@@ -13,15 +13,18 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { buildFoldedProcessLayout } from '../../lib/processGroup';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
 import { Button } from '../../ui/Button';
-import { AttachmentList } from '../chat/AttachmentList';
-import { MessageRenderer } from '../chat/MessageRenderer';
+import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
+import { formatEntryTimestamp } from '../chat/entry/rowModel';
+import { ProcessStepGroup } from '../chat/ProcessStepGroup';
 
 interface TopicHistoryDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   conversationId: string | null;
+  activeBot?: BotConfig | null;
   /** 打开哪一段。切换话题时换这个对象即可，组件内部会重新拉第一页。 */
   topic: Topic | null;
   /** 下一段的段首 id：读到它就说明已经跨出本段，停。`undefined` = 这是最新一段。 */
@@ -33,6 +36,7 @@ interface TopicHistoryDialogProps {
 }
 
 const PAGE_SIZE = 50;
+const NOOP_SELECT_BOT = () => {};
 
 /** `MM-DD HH:mm`；`ts <= 0` 表示没有时间（老数据），返回 null，调用方整块不渲染，别编 1970。 */
 const stampOf = (ts: number | null | undefined): string | null => {
@@ -51,6 +55,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   open,
   onOpenChange,
   conversationId,
+  activeBot = null,
   topic,
   nextTopicId = null,
   allBots,
@@ -168,6 +173,11 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     [entries, showTools, showThinking],
   );
   const startedAt = stampOf(topic?.startedAt);
+  const processLayout = useMemo(
+    () => buildFoldedProcessLayout(visible, { showThinking, showTools }),
+    [visible, showThinking, showTools],
+  );
+  const handleSelectBot = onSelectBot ?? NOOP_SELECT_BOT;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -225,15 +235,54 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             ) : visible.length === 0 ? (
               <p className="py-12 text-center text-xs text-[var(--text-muted)]">该话题没有可显示的内容</p>
             ) : (
-              visible.map((entry) => (
-                <HistoryEntry
-                  key={entry.id || entry.seq}
-                  entry={entry}
-                  allBots={allBots}
-                  onSelectBot={onSelectBot}
-                  showThinking={showThinking}
-                />
-              ))
+              (() => {
+                let inAssistantTurn = false;
+                return visible.map((entry, index) => {
+                  if (processLayout.hidden.has(index)) return null;
+                  const processGroup = processLayout.anchors.get(index);
+                  if (processGroup) {
+                    const showTurnHeader = !inAssistantTurn;
+                    inAssistantTurn = true;
+                    const ts = entry.ts ?? 0;
+                    const formattedTs = ts > 0 ? formatEntryTimestamp(ts) : '刚刚';
+                    return (
+                      <div key={processGroup.id} className={!showTurnHeader ? 'pl-11' : undefined}>
+                        <ProcessStepGroup
+                          group={processGroup}
+                          turnHeader={
+                            showTurnHeader ? { activeBot, timestampLabel: formattedTs } : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  }
+                  if (
+                    entry.role === 'user' ||
+                    entry.role === 'assistant' ||
+                    entry.role === 'bot-file'
+                  ) {
+                    const isBotSide = entry.role === 'assistant' || entry.role === 'bot-file';
+                    const hideHeader = isBotSide && inAssistantTurn;
+                    inAssistantTurn = isBotSide;
+                    return (
+                      <MessageBubbleRow
+                        key={entry.id || entry.seq}
+                        entry={entry}
+                        displayTs={entry.ts ?? 0}
+                        activeBot={activeBot}
+                        allBots={allBots}
+                        showThinking={showThinking && !processLayout.thinkingFolded.has(index)}
+                        hideHeader={hideHeader}
+                        onSelectBot={handleSelectBot}
+                      />
+                    );
+                  }
+                  if (entry.role !== 'tool') {
+                    inAssistantTurn = false;
+                  }
+                  return <HistoryEntry key={entry.id || entry.seq} entry={entry} />;
+                });
+              })()
             )}
           </div>
 
@@ -281,83 +330,9 @@ const summaryOf = (entry: ThreadEntry): { icon: React.ComponentType<{ className?
   return { icon: StickyNote, text: entry.text };
 };
 
-/** user / assistant 渲染 markdown 气泡；其余角色一行摘要，不可点击、不接任何轮询。 */
-const HistoryEntry: React.FC<{
-  entry: ThreadEntry;
-  allBots: BotConfig[];
-  onSelectBot?: (botId: string) => void;
-  showThinking?: boolean;
-}> = ({ entry, allBots, onSelectBot, showThinking = true }) => {
+/** 其余角色（note / bot-message / task-card / scheduled-report / 派单 tool）一行只读摘要，不接轮询。 */
+const HistoryEntry: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const stamp = stampOf(entry.ts);
-
-  if (entry.role === 'user') {
-    if (!entry.text?.trim() && (!entry.attachments || entry.attachments.length === 0)) {
-      return null;
-    }
-    return (
-      <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] sm:max-w-[75%] min-w-0 select-text whitespace-pre-wrap rounded-[var(--radius-lg)] rounded-tr-xs bg-[var(--bg-user-bubble)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs font-sans">
-          {entry.text}
-        </div>
-        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
-      </div>
-    );
-  }
-
-  if (entry.role === 'assistant') {
-    const hasText = Boolean(entry.text?.trim());
-    const hasThinking = Boolean(showThinking && entry.thinking?.trim());
-    const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
-    const hasError = Boolean(entry.error);
-    if (!hasText && !hasThinking && !hasAttachments && !hasError) {
-      return null;
-    }
-
-    return (
-      <div className="flex flex-col items-start gap-1">
-        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-[var(--radius-lg)] rounded-tl-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs">
-          {hasAttachments && (
-            <AttachmentList
-              attachments={entry.attachments ?? []}
-              entryId={entry.id}
-              conversationId={entry.conversationId}
-              className="mb-2"
-            />
-          )}
-          <MessageRenderer
-            content={entry.text}
-            thinking={entry.thinking}
-            allBots={allBots}
-            onSelectBot={onSelectBot}
-            showThinking={showThinking}
-          />
-        </div>
-        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
-      </div>
-    );
-  }
-
-  // Bot 主动投递的文件（`send_file`）：以 Bot 气泡的形式展示图片 / 文件卡，不做“一行摘要”。
-  if (entry.role === 'bot-file') {
-    if (!entry.text?.trim() && (!entry.attachments || entry.attachments.length === 0)) return null;
-    return (
-      <div className="flex flex-col items-start gap-1">
-        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-[var(--radius-lg)] rounded-tl-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs space-y-2">
-          {entry.attachments && entry.attachments.length > 0 && (
-            <AttachmentList
-              attachments={entry.attachments}
-              entryId={entry.id}
-              conversationId={entry.conversationId}
-              deletable={entry.role === 'bot-file'}
-            />
-          )}
-          {entry.text?.trim() && <div className="whitespace-pre-wrap break-words">{entry.text}</div>}
-        </div>
-        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
-      </div>
-    );
-  }
-
   const { icon: Icon, text } = summaryOf(entry);
   return (
     <div className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)]/70 px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">

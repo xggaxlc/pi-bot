@@ -34,7 +34,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
       <Dialog.Portal>
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed inset-0 z-[100] bg-black/92 backdrop-blur-sm flex items-center justify-center outline-none animate-in fade-in"
+          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center outline-none animate-in fade-in"
           onClick={(event) => {
             if (event.target === event.currentTarget) onIndexChange(null);
           }}
@@ -58,7 +58,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
                   href={current.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full border border-white/15 bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors text-[11px] font-medium"
+                  className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors text-[11px] font-medium"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">原图</span>
@@ -69,7 +69,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
               <button
                 type="button"
                 aria-label="关闭"
-                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/15 bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -81,7 +81,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
               type="button"
               aria-label="上一张"
               onClick={() => move(-1)}
-              className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/15 bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+              className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -100,14 +100,14 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
               type="button"
               aria-label="下一张"
               onClick={() => move(1)}
-              className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/15 bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+              className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
           )}
 
           {multiple && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 h-7 inline-flex items-center rounded-full border border-white/15 bg-white/10 text-white/90 text-[11px] tabular-nums select-none pb-safe">
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 h-7 inline-flex items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md text-[11px] tabular-nums select-none pb-safe">
               {(index ?? 0) + 1} / {images.length}
             </div>
           )}

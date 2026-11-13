@@ -52,7 +52,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
                 ? '追加补充要求或纠偏指示 (Enter 发送, Shift+Enter 换行)…'
                 : '当前任务已完结，不可再追加指示'
             }
-            className="w-full resize-none rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/25 disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-all max-h-24 overflow-y-auto"
+            className="block w-full min-h-10 resize-none rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/25 disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-all max-h-24 overflow-y-auto"
           />
         </div>
       )}

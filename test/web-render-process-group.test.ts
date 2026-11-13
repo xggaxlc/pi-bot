@@ -5,12 +5,16 @@ import { h, importWeb, renderUi } from './helpers/web.js';
 
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
-const { buildProcessGroupLayout } = await importWeb<{
+const { buildProcessGroupLayout, buildFoldedProcessLayout } = await importWeb<{
   buildProcessGroupLayout: (
     entries: any[],
     hidden: Set<number>,
     opts: { showThinking: boolean; showTools: boolean },
   ) => { anchors: Map<number, any>; hidden: Set<number> };
+  buildFoldedProcessLayout: (
+    entries: any[],
+    opts: { showThinking: boolean; showTools: boolean },
+  ) => { anchors: Map<number, any>; hidden: Set<number>; thinkingFolded: Set<number> };
 }>('lib/processGroup');
 
 const BOT = { id: 'bot-a', name: '豆见' };
@@ -311,4 +315,20 @@ test('没有前置过程组时，带思考与正文的回复仍正常显示已�
   assert.equal(occurrences(html, 'data-process-group=""'), 0);
   assert.match(html, /已完成深度思考/);
   assert.match(html, /这是答案/);
+});
+
+test('buildFoldedProcessLayout：把紧跟过程组的末轮思考收进上一组并标记 thinkingFolded', () => {
+  const entries = [
+    entry({ role: 'assistant', text: '', thinking: '先看状态' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'ok' }),
+    entry({ role: 'assistant', text: '完成', thinking: '总结一下' }),
+  ];
+  const layout = buildFoldedProcessLayout(entries, ON);
+  assert.equal(layout.anchors.size, 1);
+  assert.equal(layout.hidden.has(1), true);
+  assert.equal(layout.thinkingFolded.has(2), true);
+  const group = layout.anchors.get(0);
+  assert.equal(group.thinkingCount, 2);
+  assert.equal(group.toolCount, 1);
+  assert.equal(group.items.at(-1).text, '总结一下');
 });
