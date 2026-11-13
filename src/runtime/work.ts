@@ -69,6 +69,10 @@ export { stopAllMessage, toStopAllSubagent, toStopAllTask };
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+/** `assign_task` from a routine worker session (D230): model-visible, so glossary terms only (D228). */
+export const ROUTINE_ASSIGN_REFUSAL =
+  '定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。';
+
 export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /** Read a strictly positive numeric bot setting without flooring (preserves fractional test timeouts). */
@@ -151,24 +155,6 @@ export class WorkService {
     return (driver?.depth ?? 0) + 1;
   }
 
-  /**
-   * Where a dispatched task's result must be delivered (D121).
-   *
-   * A **cron run** executes in its own worker conversation (`taskId = sched:<scheduleId>`), and `finalizeRun`
-   * archives that conversation the moment the run ends. A receipt addressed there wakes nobody, so a scheduled
-   * task reports to the bot's **DM**. A board task's work-order session is left alone: the receipt is an input
-   * the delegator asked for, and it belongs in the conversation that dispatched.
-   */
-  private async receiptConversation(
-    conversationId: string,
-    thread: ThreadDoc | undefined,
-    botId: string,
-  ): Promise<string> {
-    if (!thread || thread.kind !== 'task' || !thread.taskId.startsWith('sched:')) return conversationId;
-    const dm = await this.deps.ensureDmThread(botId);
-    return String(dm.id);
-  }
-
   async assignTask(input: {
     fromConversationId: string;
     toBotId: string;
@@ -177,6 +163,14 @@ export class WorkService {
     priority?: BoardTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     const { bot: fromBot, thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
+    // D230 (supersedes D121's allowance): a routine run's worker session (`sched:` — the main run and the `watch`
+    // check alike) never dispatches. Both routine kinds (D227) must finish inside their own slot; a child task
+    // would outlive the run and overlap the next trigger. Same gate and same wording as `spawnSubagentRun`.
+    // Refused before anything is written. Rows an older version dispatched from a routine already carry the DM as
+    // `fromConversationId`, so their receipts still land there without any routing here.
+    if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+      return { ok: false, message: ROUTINE_ASSIGN_REFUSAL };
+    }
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) {
       const candidates = this.deps.store.listBots().map((bot) => bot.id);
@@ -211,7 +205,7 @@ export class WorkService {
       return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
     }
 
-    const fromConversationId = await this.receiptConversation(input.fromConversationId, fromThread, fromBot.id);
+    const fromConversationId = input.fromConversationId;
     const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const now = Date.now();
     const board: BoardTask = {

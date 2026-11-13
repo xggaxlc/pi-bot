@@ -4357,3 +4357,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 一个 Bot 目录里只有被排除的 `home/` / `uploads/` 时，仅元数据的归档里不会有这个 Bot 的目录项（没有内容可备）。
 - **验证**：`npm run check` 全绿（deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error、`npm test` **1777 / 1777 pass**）。新增 `test/daily-backup.test.ts` 4 例：仅元数据时 `skills/foo/home`、`skills/foo/uploads`、`memory/uploads`、符号链接、空目录、空 Bot 都在包里且顶层 `home/` / `uploads/` 不在；只排除 uploads 时顶层 `home/` 与 `memory/uploads` 保留；用修之前的 `--exclude` 命令行跑，自检判失败且不留归档；升级后读旧 `last.json`、写新文件后删旧文件。`daily-backup.test.ts` 在 GNU tar 1.35 与 bsdtar 3.7.7、`C.UTF-8` 与 `C` locale 下都 19/19 通过。
 - **回滚**：revert。旧代码读 `daily/last.json`：若已被删，回滚后第一次启动会多跑一轮备份，不丢数据。
+
+### D230. 定时任务的执行会话里代码拒 `assign_task`（取代 D121 的放行，落实 D227 的防叠）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/routine-no-assign`）
+- **背景**：D227 规定巡检类、执行类两类定时任务都不开分身、不派任务，免得一轮里派出去的活和下一次触发叠在一起。`spawn_subagent` 早就由代码拒（`spawnSubagentRun` 对 `sched:`），`assign_task` 却只有 `thread/routine.md` 一句话拦着；代码沿用 D121：允许派，把派单方改写成 Bot 的 DM。模型不听提示词时，派出去的任务照样会跨轮运行。
+- **决定**：
+  1. **`WorkService.assignTask` 对 `sched:` 会话直接拒**：判据与 `spawnSubagentRun` 相同（`thread.taskId` 以 `sched:` 开头，主运行会话和 `watch` 的检查会话 `sched:check:` 都算），在任何写入之前返回，不建看板行、不开任务会话、不占对方并发。拒绝文案（模型可见，术语按 D228）：「定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。」放在 `WorkService` 而不是工具层，工具和界面两条派单入口都过这一道（界面派单走 DM，不受影响）。
+  2. **被叫醒的主对话照常可以派**：D220 的 `if_needed` / `wake` 叫醒的是 Bot 的 DM，不是 `sched:` 会话，不受影响；回执按普通 DM 派单回到 DM。D220 的「上一次修复还在进行」本来就看主对话这一轮派出去的活。
+  3. **能力清单不列 `assign_task`**：`ROUTINE_SESSION_CAPABILITY_VIEW.omit` 加上它（D227 的原则：只去掉代码确实会拒的）。`tools/assign_task.md` 补一句「定时任务里不能用，剩下的交主对话」，与 `spawn_subagent` 描述对齐。工具本身仍在请求里（工具集不按会话类型裁，见 D121 第 4 条的取舍）。
+  4. **删除 `receiptConversation()`**：它只在派发时把 `sched:` 的派单方改写成 DM；第 1 条之后这条分支不可达。**旧数据兼容**：D121 时期由定时任务派出、还没收尾的任务，看板行的 `fromConversationId` 在派发时就已经写成 DM，回执、合并回执、停止全部工作都按普通 DM 派单处理，删掉它不影响这些行。
+  5. **不拦**：`message_task`（给已有任务追加话；对「因工具轮数上限停下」的任务会接着跑一轮，属于已有任务的续跑，不是新派；它是 `deferred`，定时会话要先 `tool_search` 才拿得到）、`send_message`（单向传话，不建任务）。真出现定时任务借这两条绕路再收紧。
+  6. D121 原文不改；它的第 1 条（cron 派活登记 DM）由本条取代，其余（为什么不让 worker 会话别归档等）仍是背景。
+- **测试**：`test/dialog-batch3-cron.test.ts` R7.1 从「cron 派得出去、回执落 DM」改成「cron 派活被拒、不建看板行、对方没收到请求、运行照常收尾」；新增 R7.1b「定时任务 `notify:true` 叫醒主对话后，主对话派任务成功，看板行挂 DM，回执回到 DM，执行会话收不到」；R7.3 两次触发改成「各自独立、两次派活都被拒、没有子任务留下」。原 R7.1 里「深度按看板链算、受 `runtime.maxDepth` 限制」那段随之删除——深度上限由 DM 派单的既有测试覆盖。`capability-prompt.test.ts` 改为断言定时会话清单不列 `assign_task`。
+- **回滚**：revert。恢复 D121 行为（定时任务能派，派单方改写成 DM）。无数据、配置迁移。
