@@ -30,6 +30,13 @@
 新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
 `threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。
 
+### 拆分后的仓储、提炼与弹窗模块
+
+- **`src/db.ts` 与 `src/db/*`**：`BotDb` 保留 DDL（`BOT_DB_SCHEMA_VERSION = 2`）、`migrate()`、`probeHealth()` 与公开方法签名；按表拆分仓储到 `src/db/approvals.ts`（`approvals`）、`src/db/audit.ts`（`audit` / `skill_events`）、`src/db/decisions.ts`（`work_decisions` / 进展限频）、`src/db/schedules.ts`（`scheduled_tasks` / `routine_run`），并由 `src/db.ts` 委托与重导出。
+- **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
+- **`src/runtime/session-probe.ts`**：汇总会话探活、有界等待与助手回复提取（`waitSubmissionBounded`、`sessionBusy`、`readSessionAnswer`、`readSessionProviderError`、`readFirstAssistantAnswer`、`lastAssistantText`），供 `assignment.ts`、`subagent.ts`、`routine-task.ts`、`work-task.ts`、`scheduler.ts` 复用；旧任务定义各自的 `waitBounded` 时窗语义保持不变。
+- **前端弹窗子模块**：`web/src/features/settings/EditProviderModal.tsx` 的表单 hook 与分区组件放在 `web/src/features/settings/provider/`，`web/src/features/dialogs/MemoryManagerModal.tsx` 的状态 hook 与面板组件放在 `web/src/features/dialogs/memory/`，顶层弹窗导出名与懒加载边界不变。
+
 ## 命令
 
 AGENTS 只留交付门禁。其余命令原来在同一节：
