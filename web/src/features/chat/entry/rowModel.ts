@@ -12,8 +12,11 @@ import type { ProcessGroupLayout, ProcessGroupView } from '../../../lib/processG
 import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../../../lib/dispatchCollapse';
 import {
   classifyBotMessage,
+  PLATFORM_NOTICE_LEAD,
   SUBAGENT_DONE_LEAD,
   WORKER_ROUND_LEAD,
+  workBatchCount,
+  workBatchLead,
   workerRoundOutcomeLabel,
 } from '../../../lib/botMessageKind';
 
@@ -184,6 +187,20 @@ export function describeBotMessage(
   const peerBot = getBot ? getBot(peerId) : undefined;
   const peerName = peerBot?.name ?? peerId ?? '';
 
+  // Merged receipts are self-addressed too (from = to = the receiving bot, D222): one row stands for a whole window
+  // of receipts. Naming a peer printed the same bot on both ends — 「已发消息给 pi-bot · PM」 read as if it had
+  // messaged itself. The count is display only; the classification itself stays on `notice` (D123).
+  if (kind === 'work-batch') {
+    return {
+      kind,
+      isOutgoing: false,
+      peerBot: undefined,
+      peerName: '',
+      lead: workBatchLead(workBatchCount(entry)),
+      tail: '',
+    };
+  }
+
   // A background-round wake-up is **self-addressed** (from = to = the executor) and it is not a message anyone sent:
   // the platform is telling the bot that its own round ended. 「已发消息给 <自己>」 read as if someone had actively
   // written to it, and named the same bot on both ends (D123). No peer, and the tail carries the round outcome.
@@ -207,6 +224,21 @@ export function describeBotMessage(
       peerName,
       lead: isOutgoing ? '已向' : '收到来自',
       tail: isOutgoing ? '交付任务成果' : '的任务回执',
+    };
+  }
+
+  // `send_message` refuses to deliver to the sender itself, so a real `from === to` bot-message can only be a notice
+  // the platform wrote into this bot's own dm. Never dress it up as 「已发消息给 <自己>」: a notice kind this build
+  // does not know degrades to a neutral label instead of naming a peer on both ends (D222). Empty ids are *unknown*
+  // peers, not a self-address — those keep the old 「收到的消息」 wording.
+  if (entry.from && entry.from === entry.to) {
+    return {
+      kind,
+      isOutgoing: false,
+      peerBot: undefined,
+      peerName: '',
+      lead: PLATFORM_NOTICE_LEAD,
+      tail: '',
     };
   }
 

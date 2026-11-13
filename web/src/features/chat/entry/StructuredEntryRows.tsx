@@ -15,6 +15,7 @@ import {
   MessageSquareText,
   Send,
 } from 'lucide-react';
+import { isSystemNoticeKind } from '../../../lib/botMessageKind';
 import {
   asTaskStatus,
   describeBotMessage,
@@ -70,15 +71,19 @@ export const BotMessageEntryRow: React.FC<{
   return (
     <div className="my-2 pl-10 flex justify-start max-w-full min-w-0">
       <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
-        <Hint label={kind === 'worker-round' || kind === 'subagent-done' ? '查看这一轮的回执' : '查看消息全文'}>
+        <Hint
+          label={
+            kind === 'work-batch' ? '查看这几份回执' : isSystemNoticeKind(kind) ? '查看这一轮的回执' : '查看消息全文'
+          }
+        >
           <button
             type="button"
             onClick={() => onOpenBotMessage?.(entry)}
             aria-haspopup="dialog"
             className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
           >
-            {kind === 'worker-round' || kind === 'subagent-done' ? (
-              // A system notice about the bot's own round: neither a send nor an incoming message.
+            {isSystemNoticeKind(kind) ? (
+              // A system notice (round end / merged receipts): neither a send nor an incoming message.
               <Bot className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
             ) : isOutgoing ? (
               <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
