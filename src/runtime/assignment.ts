@@ -694,9 +694,15 @@ export async function waitBounded(
   ctx: import('@earendil-works/chord').Context,
   timeoutMs: number,
   startedAt?: number,
+  /**
+   * 算剩余墙钟用的时钟：必须与写 `startedAt` 的是同一个（`app.work` 传 `deps.now`）。
+   * 不传才退到 `runtime.now()` / `Date.now()`（旧定义 `app.assignment` 的调用方）。
+   */
+  now?: () => number,
 ): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
-  const nowMs =
-    typeof (runtime as { now?: () => number }).now === 'function'
+  const nowMs = now
+    ? now()
+    : typeof (runtime as { now?: () => number }).now === 'function'
       ? (runtime as { now: () => number }).now()
       : Date.now();
   const remaining =

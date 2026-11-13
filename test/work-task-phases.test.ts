@@ -141,6 +141,91 @@ test('assignment waitBounded 与 runAssignment 重放：按 checkpoint.startedAt
   assert.equal(commits.length, 1);
 });
 
+test('app.work 的 run：剩余墙钟只按注入的 deps.now 算（与写 startedAt 的同一个时钟），不看 runtime.now()', async () => {
+  const fakeSubmission = {
+    wait: async () => ({ status: 'done' as const }),
+    abort: async () => 'aborted' as const,
+  };
+  const workTask = defineWorkTask({
+    now: () => T0 + 11 * 60_000,
+    apply: () => ({ applied: true }),
+    stampOpenColumns: () => undefined,
+    createWorker: async () => ({ conversationId: 'tc-clock' }),
+    abortWorker: async () => undefined,
+    transcript: async () => [],
+    session: {
+      conversationBusy: async () => false,
+      conversationById: async () =>
+        ({
+          entries: async () => ({ items: [{ id: 1, model: [{ role: 'assistant', content: 'done' }] }] }),
+          abort: async () => undefined,
+        }) as never,
+    },
+    delivery: {
+      routine: async () => undefined,
+      terminal: async () => undefined,
+      cancel: async () => undefined,
+    },
+  });
+  const runOnce = async (input: Record<string, unknown>): Promise<number[]> => {
+    const timers: number[] = [];
+    await workTask.definition.phases.run(
+      {
+        input,
+        state: {
+          phase: 'run',
+          checkpoint: { phase: 'run', sessionConversationId: 'tc-clock', startedAt: T0, failureReason: '' },
+        },
+      } as never,
+      {
+        taskId: 102 as never,
+        // 与 deps.now 故意不一致：若剩余时间读的是 runtime.now()，就会等满 13 分钟而不是 4 分钟。
+        now: () => T0 + 2 * 60_000,
+        signal: new AbortController().signal,
+        commit: async (fn: (tx: unknown) => unknown) => {
+          await fn({ submissionByRequest: async () => undefined });
+          return undefined as never;
+        },
+        sleepUntil: async () => undefined,
+        setTimer: (_fn: () => void, ms: number) => {
+          timers.push(ms);
+          return () => undefined;
+        },
+        conversation: async () =>
+          ({
+            submit: async () => fakeSubmission,
+            abort: async () => 'aborted',
+          }) as never,
+      } as never,
+      ctx,
+    );
+    return timers;
+  };
+
+  const assignment = await runOnce({
+    workId: 't-clock',
+    kind: 'assignment',
+    title: '时钟一致',
+    timeoutMin: 15,
+    executorBotId: 'dev',
+    fromBotId: 'pm',
+    originConversationId: 'dm-pm',
+    spec: '跑完它',
+  });
+  assert.deepEqual(assignment, [4 * 60_000], '任务：15 分钟窗口按 deps.now 已过 11 分钟');
+
+  const subagent = await runOnce({
+    workId: 'sa-clock',
+    kind: 'subagent',
+    title: '时钟一致',
+    timeoutMin: 15,
+    botId: 'dev',
+    parentConversationId: 'dm-dev',
+    spec: '跑完它',
+  });
+  assert.deepEqual(subagent, [4 * 60_000], '分身：同一个时钟');
+});
+
 test('WorkService.continueTask：并发达上限时拒绝（不抢占、不提交）；running 幂等优先；createTask 抛错时 best-effort abort 并回滚', async () => {
   const db = new BotDb(path.join(data, 'work-continue.db'));
   createEmptyLedger(db.db);

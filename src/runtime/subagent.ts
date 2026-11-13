@@ -422,8 +422,10 @@ export async function waitBounded(
   ctx: import('@earendil-works/chord').Context,
   startedAt: number,
   timeoutMs: number,
+  /** 与写 `startedAt` 同一个时钟（`app.work` 传 `deps.now`）；不传才退到 `runtime.now()` / `Date.now()`。 */
+  now?: () => number,
 ): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
-  const nowMs = runtime.now?.() ?? Date.now();
+  const nowMs = now ? now() : (runtime.now?.() ?? Date.now());
   const remaining = Math.max(1, timeoutMs - (nowMs - startedAt));
   return waitSubmissionBounded(submission, runtime, ctx, remaining);
 }

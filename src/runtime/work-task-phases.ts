@@ -515,6 +515,7 @@ async function runAssignment(
       ctx,
       timeoutMsOf(input.timeoutMin),
       checkpoint.startedAt,
+      now,
     );
     await settleAssignmentRun(deps, input, checkpoint, session, handle, waited, runtime, ctx, now);
   } finally {
@@ -558,6 +559,7 @@ async function runSubagent(
     ctx,
     checkpoint.startedAt,
     timeoutMsOf(input.timeoutMin),
+    now,
   );
   if (waited.timedOut) {
     await stopSession(handle, ctx, input.workId);
