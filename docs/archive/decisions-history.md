@@ -4310,3 +4310,30 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `npm run check` 全绿：deploy-facts 856 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1747 / 1747 pass**。
   - 新增 `test/prompt-terms.test.ts`（3 例）与 `capability-prompt` 里的 `sched:` 用例；突变对照：把「工单」写回 `prompts/tools/get_task.md` → md 与注册表两例红；写回 `get_task` 的 `taskId` 参数说明 → 注册表一例红，并指名 `tool get_task.parameters.taskId`。
 - **回滚**：revert。纯提示词 / 文案 / 测试，无数据与配置迁移。
+
+### D228. 提示词术语表作为门禁唯一数据源；规则只在 `thread/*.md` 说一次，事件只带内容；模型可见文字全部进 `prompts/`
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/prompt-p1`）
+- **背景**：D227 之后的提示词审计（P1 项）：
+  - 同一个概念有多种叫法：主对话 / DM / 主会话 / 主窗口 / 私聊 / 这段对话；定时任务 / 定时计划 / 定时运行 / 定时执行；`send-file` 里还有「worker 会话」。模型照抄给用户，界面上又只有一种叫法。
+  - 同一条规则说两遍：任务 / 分身的 spec 事件末尾重复 `thread/task.md`、`thread/subagent.md` 的交付规则；定时任务的巡检 / 执行与 `routine_complete` 规则一半在 `events/routine`、一半在 `thread/routine`；「已转到后台，完成后回来」在 DM 与 `spawn_subagent` 各写一遍；任务回执页脚是「汇报或决定」、分身是「汇总，或决定」。
+  - 记忆 80% 阈值在 5 处写死（还有一处写成 `>=`，另一处写 `≥`），代码常量是 `CAPACITY_REPLACE_ONLY_RATIO = 0.8`。
+  - 能力清单、记忆提炼的 user 提示、`platform` 工具描述仍是 TS 里的字符串，`prompts/` 不是唯一来源。
+  - 执行方不知道自己看不到发起方的对话；消息开头的标记没有解释；没有「别对用户报工具名 / 内部 id」这条。
+- **决定**：
+  1. **术语表 `docs/architecture/prompts.md`** 定标准叫法（主对话、定时任务、分身、任务、交付、汇报），其中「禁用写法」表就是 `test/prompt-terms.test.ts` 的数据源（测试解析该表，不再在测试里另写一份词表）；ASCII 词（`DM`）按整词匹配。「巡检」只保留为 D227 的定时任务类别名。`AGENTS.md` 文档地图与 `backend-structure.md` 链过去。
+  2. **规则归属**：行为规则只写在 `prompts/thread/*.md`（system，每轮都在）；`events/*-spec`、`events/routine` 只带标题 / 触发 / 内容。回执页脚统一为 `events/receipt-footer.md`（任务、分身、批量回执共用）。「已转到后台」只留在 `spawn_subagent` 描述里。`routine_complete` 的用法写在工具描述 + `thread/routine.md` 两处。
+  3. **阈值变量化**：新增 `CAPACITY_REPLACE_ONLY_PCT`（由 RATIO 算出），提示词用 `{{memory.replaceOnlyPct}}`，比较一律写 `≥`，与 `store.ts` 的 `>=` 判定一致。
+  4. **搬家**：能力清单（`kernel/capabilities.md`，`## 分类` + `- 工具名：一句话` 由 TS 解析）、定时会话的能力清单改写、6 份记忆提炼 user 提示、`platform` 工具描述进 `prompts/`；搬家单独一个提交，快照逐字不变，提炼提示由 `test/prompt-distill-user.test.ts` 对照搬家前的输出。
+  5. **事件进快照**：subagent / work-order / routine 三个场景追加 `=== event · first-user ===` 段（不计预算，时区归一成 `<TZ>`），`prompt-dedup` 把它当一段 system 扫，thread 规则抄回事件会红（反控用例）。DM 场景的首条是用户正文，不收。
+  6. **预算规则**改成「实测 × 1.05 向上取整」并收紧到 13638 / 13893 / 13509 / 13872 / 14534。
+  7. 补的指引：任务 / 分身执行方看不到发起方对话（任务：对方补充会追加进来，缺信息在交付里说清楚）；`assign_task.spec` 写明对方看不到当前会话；`kernel/conversation.md` 解释所有消息标记并要求不对用户报工具名与内部 id；`events/routine-wake` 去掉未定义的「后台任务」。
+- **取舍**：
+  - `MIN_SHARED_RUN` 重测：9 只会多抓「定时任务的执行会话」「 shell 命令」这类术语固定叫法（术语统一的必然结果），保持 10。
+  - 不改：停止全部工作的返回「N 个后台任务」（界面的停止对话框也这么叫，要改得一起改）；`collab-service.ts` 里 `[来自 X 的消息]` 后面那句引导仍在 TS；`routes/bots.ts` 给界面的「主会话」报错不是模型可见文字。
+  - 定时任务的 system 因收下规则变长（routine +89），但每次触发的首条事件少了同样的内容，单轮总量下降。
+- **验证**：
+  - 快照字符数（system + tools）：assistant-dm 12830 → 12988、dev-dm 13073 → 13231、subagent 12653 → 12865、work-order 12970 → 13211、routine 13566 → 13841；全部在新预算内。
+  - `npm run check` 全绿：deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1765 / 1765 pass**。
+- **回滚**：revert。纯提示词 / 文案 / 测试 / 预算数字，无数据与配置迁移。
