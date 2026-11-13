@@ -384,10 +384,10 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             <History className="w-3.5 h-3.5" />
                           </button>
                         </Hint>
-                        <Hint label="编辑定时计划">
+                        <Hint label="编辑定时任务">
                           <button
                             type="button"
-                            aria-label="编辑定时计划"
+                            aria-label="编辑定时任务"
                             onClick={() => onEditClick(schedule)}
                             className="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-800 hover:bg-zinc-100 transition-colors cursor-pointer"
                           >

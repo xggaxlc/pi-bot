@@ -452,7 +452,7 @@ export class MaintenanceService {
       try {
         await this.deps.workItemRetention?.();
       } catch (error) {
-        log.warn('P-e 保留扫描（工单 / 分身回收站）失败，这一轮跳过，下次再试', error);
+        log.warn('P-e 保留扫描（任务 / 分身回收站）失败，这一轮跳过，下次再试', error);
       }
       // A `*.tar.tmp` left by a killed process is never a usable artifact; drop it before this round adds its own
       // (G-35). Recorded in `removed` so "what was deleted and why" stays auditable on both outcomes.

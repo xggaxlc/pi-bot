@@ -309,7 +309,7 @@ export function upsertScheduledTaskRun(db: DatabaseSync, run: ScheduledTaskRun):
     // UNIQUE 约束抛错；写模块把它做成返回值（槽位冲突不能吃成「成功」），这里必须把它再抛出去——
     // 返回一行其实没写进去的结果会让调用方以为运行已经在册。
     throw new Error(
-      `定时运行槽位已被占用：schedule_id=${run.scheduleId} scheduled_at=${run.scheduledAt ?? 'null'}（行 id ${run.id} 没写进去）`,
+      `定时任务的执行槽位已被占用：schedule_id=${run.scheduleId} scheduled_at=${run.scheduledAt ?? 'null'}（行 id ${run.id} 没写进去）`,
     );
   }
   return getScheduledTaskRun(db, run.id)!;

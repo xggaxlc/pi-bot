@@ -46,7 +46,7 @@ export interface RollbackCheckResult {
 const CLEAR_BY_KIND: Record<InFlightWorkItem['type'], string> = {
   task: '任务：在任务卡片上点「取消」',
   subagent: '分身：侧栏「分身」里取消',
-  schedule: '定时运行：等它跑完（或到计划里停掉下一次）',
+  schedule: '定时任务：等这次执行跑完（或在定时任务里停掉下一次）',
   turn: '对话回合：等这一轮回答结束',
   runtime: '运行时任务：等它结束；不是本平台派出的任务不要手动清库',
 };

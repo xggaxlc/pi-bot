@@ -220,7 +220,7 @@ export class RetentionService {
       );
       result.trashed = moved.moved.length;
       log.info(
-        `retention: ${moved.moved.length} 条终态工单 / 分身移进回收站（保留 ${WORK_ITEM_TRASH_RETENTION_DAYS} 天），` +
+        `retention: ${moved.moved.length} 条终态任务 / 分身移进回收站（保留 ${WORK_ITEM_TRASH_RETENTION_DAYS} 天），` +
           `涉及 ${picked.perBot.length} 个 Bot，跳过 ${picked.candidates.length - movable.length} 条 harness 仍在推进的`,
       );
     });

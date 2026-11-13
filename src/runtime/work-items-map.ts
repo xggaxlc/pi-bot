@@ -349,7 +349,7 @@ function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[]
   if (optionalText(row?.from_bot_id) == null) bad('row-missing-field', 'from_bot_id', '缺 from_bot_id（owner_bot_id）');
   if (optionalText(row?.to_bot_id) == null) bad('row-missing-field', 'to_bot_id', '缺 to_bot_id（executor_bot_id）');
   if (conversationInt(row?.conversation_id) == null) {
-    bad('row-missing-field', 'conversation_id', '缺执行者 DM（conversation_id）；executor_dm_id 不接受 NULL');
+    bad('row-missing-field', 'conversation_id', '缺执行者主对话（conversation_id）；executor_dm_id 不接受 NULL');
   }
   if (isText(row?.status) === false || !WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)) {
     bad('row-invalid-status', 'status', `status 不在七值里：${String(row?.status)}`);

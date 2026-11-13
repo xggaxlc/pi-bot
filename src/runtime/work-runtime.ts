@@ -404,7 +404,7 @@ export class WorkRuntime {
       });
       if (settled.retry) {
         // 坑还握着本 run、运行行却仍是 `running`：账一个数不动，让 harness 重走 `report`（§2.3 第 4 条）。
-        throw new Error(`定时运行 ${info.runId} 的运行行还没到终态，结算推迟`);
+        throw new Error(`定时任务执行 ${info.runId} 的运行行还没到终态，结算推迟`);
       }
     } else if (work.kind === 'routine_run') {
       // 取消：清坑不 +1（取消不是「这一格跑完了」）。

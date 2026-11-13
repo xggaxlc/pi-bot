@@ -520,7 +520,7 @@ test('the dm queue is replayed in order, and a still-queued hand-off is withdraw
   assert.ok(note, 'the stop is visible in the chat');
   assert.match(
     note!.text,
-    /已停止：1 个任务、0 个后台任务。定时任务没有停。/,
+    /已停止：1 个任务、0 个分身。定时任务没有停。/,
     `stopped=${JSON.stringify(result.stopped)} left=${JSON.stringify(result.left)}`,
   );
 
@@ -635,7 +635,7 @@ test('the stop_all_work tool says what actually happened — three shapes, never
   // 2) 停了工单、没停回合：开工单那句话，turn 是 false。
   platform.db.upsertTask(boardRow('t-tool', { runtimeTaskId: '4951' }));
   const workOrder = await abortIds(() => callStopAllTool(alphaDm));
-  assert.equal(workOrder.result.output[0]!.text, '已停止：1 个任务、0 个后台任务。定时任务没有停。');
+  assert.equal(workOrder.result.output[0]!.text, '已停止：1 个任务、0 个分身。定时任务没有停。');
   assert.equal((workOrder.result.details as { turn?: boolean }).turn, false);
 
   // 3) 只有这一轮在跑：只说这一轮，不编出「0 个任务」。

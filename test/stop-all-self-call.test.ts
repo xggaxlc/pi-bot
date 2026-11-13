@@ -276,7 +276,7 @@ test('模型在 DM 里调 stop_all_work：2 秒内返回、这一轮结束、别
   assert.ok(returnedAt - issuedAt < 2000, `工具调用必须 2 秒内返回，实际 ${returnedAt - issuedAt}ms`);
   assert.equal(result.failed, false, `工具本身不该报错：${result.text}`);
   // 模型读到的就是用户在提示里看到的那一句（同一个 `stopAllMessage`）。
-  assert.match(result.text, /已停止：1 个任务、1 个后台任务。/);
+  assert.match(result.text, /已停止：1 个任务、1 个分身。/);
 
   // ② 这一轮真的结束：`running` 回到 false，而且**没有第二次模型请求**（不是继续跑到模型自己收尾）。
   await waitFor('这一轮结束', async () => !(await platform.liveState(conversationId)).running, 3000);
@@ -295,7 +295,7 @@ test('模型在 DM 里调 stop_all_work：2 秒内返回、这一轮结束、别
   // 用户侧也留了同一句话（`app.note`），不是只写在模型读得到的地方。
   const note = (await platform.transcript(conversationId)).find((entry) => entry.role === 'note');
   assert.ok(note, '停止要在会话里说一句');
-  assert.match(note.text, /已停止：1 个任务、1 个后台任务。/);
+  assert.match(note.text, /已停止：1 个任务、1 个分身。/);
 });
 
 // ---------------------------------------------------------------- ④

@@ -266,7 +266,7 @@ export class RoutineRuns {
             continue;
           }
           const run = this.deps.db.getScheduledTaskRun(schedule.runningRunId);
-          const errText = '进程重启或异常退出导致本次定时运行中断';
+          const errText = '进程重启或异常退出，这次定时任务的执行中断了';
           if (run) {
             this.deps.db.upsertScheduledTaskRun({
               ...run,

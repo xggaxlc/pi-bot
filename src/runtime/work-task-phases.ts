@@ -171,7 +171,7 @@ function reportFromRun(
 function sessionProbeOf(deps: WorkTaskDeps): WorkSessionProbe {
   const session = deps.session;
   if (!session?.conversationById) {
-    throw new Error('app.work：工单 / 分身相位需要注入 session（conversationById 必填）');
+    throw new Error('app.work：任务 / 分身相位需要注入 session（conversationById 必填）');
   }
   return session;
 }
@@ -399,7 +399,7 @@ function errorMessageOf(error: unknown): string {
 export function initialCheckpoint(input: WorkTaskInput, now: () => number): WorkTaskCheckpoint {
   if (input.resume !== true) return { phase: 'open' };
   if (input.kind !== 'assignment') {
-    throw new Error(`app.work：只有工单有续跑轮（收到 resume=true 的 ${String(input.kind)}）`);
+    throw new Error(`app.work：只有任务有续跑轮（收到 resume=true 的 ${String(input.kind)}）`);
   }
   const checkpoint: RunCheckpoint = {
     phase: 'run',
@@ -425,7 +425,7 @@ async function openAssignment(
   const executorBotId = requireText(input, 'executorBotId');
   const fromBotId = requireText(input, 'fromBotId');
   const ensureDm = deps.ensureDm;
-  if (!ensureDm) throw new Error('app.work：工单 open 需要注入 ensureDm（执行方 dm）');
+  if (!ensureDm) throw new Error('app.work：任务 open 需要注入 ensureDm（执行方 dm）');
 
   const dmConversationId = (await ensureDm(executorBotId)).conversationId;
   const created = await deps.createWorker({
@@ -481,7 +481,7 @@ async function openAssignment(
       ctx,
     );
   } catch (error) {
-    log.warn(`app.work: 工单 ${workId} 的 inbound 卡没写进去`, error);
+    log.warn(`app.work: 任务 ${workId} 的 inbound 卡没写进去`, error);
   }
 }
 
@@ -916,7 +916,7 @@ export async function runPhase(
     await runSubagent(deps, input, checkpoint, runtime, ctx, now);
     return;
   }
-  throw new Error(`app.work：${String(input.kind)} 没有 run 相位（定时运行是 open → await → report）`);
+  throw new Error(`app.work：${String(input.kind)} 没有 run 相位（定时任务的执行是 open → await → report）`);
 }
 
 /**
@@ -1017,7 +1017,7 @@ export async function drainPhase(
     await drainSubagent(deps, input, checkpoint, runtime, ctx, now);
     return;
   }
-  throw new Error(`app.work：${String(input.kind)} 没有 drain 相位（定时运行没有插话要排空）`);
+  throw new Error(`app.work：${String(input.kind)} 没有 drain 相位（定时任务的执行没有插话要排空）`);
 }
 
 /**

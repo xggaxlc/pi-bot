@@ -141,7 +141,7 @@ function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: Thread
       // 执行方的交付卡（`phase: 'delivered'`）本身就是回执，不叫「状态更新」。
       return entry.phase === 'delivered' ? '交付回执' : '状态更新';
     case 'reply':
-      return direction === 'subagent' ? '后台任务回执' : '交付回执';
+      return direction === 'subagent' ? '分身回执' : '交付回执';
     case 'progress':
       return '进展';
     case 'round':

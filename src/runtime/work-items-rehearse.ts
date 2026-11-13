@@ -100,7 +100,7 @@ function duplicateCheck(db: DatabaseSync, available: boolean): RehearseCheck {
       { key: 'rows', value: rows },
     ],
     baseline,
-    rows: groups.map((group) => ({ id: `sid=${group.sid}`, note: `${group.n} 张工单共用这个执行会话` })),
+    rows: groups.map((group) => ({ id: `sid=${group.sid}`, note: `${group.n} 个任务共用这个执行会话` })),
   };
 }
 
@@ -143,7 +143,7 @@ function dmSessionCheck(db: DatabaseSync, available: boolean): RehearseCheck {
     baseline,
     rows: rows.map((row) => ({
       id: String(row.id),
-      note: '执行会话 = 执行者 DM（映射后 session_conversation_id 写 NULL）',
+      note: '执行会话 = 执行者主对话（映射后 session_conversation_id 写 NULL）',
     })),
   };
 }
@@ -168,7 +168,7 @@ function parentManyCheck(db: DatabaseSync, available: boolean): RehearseCheck {
     baseline,
     rows: rows.map((row) => ({
       id: String(row.id),
-      note: `来源会话 ${String(row.origin)} 上有 ${Number(row.n)} 张工单（候选父不唯一）`,
+      note: `来源会话 ${String(row.origin)} 上有 ${Number(row.n)} 个任务（候选父不唯一）`,
     })),
   };
 }

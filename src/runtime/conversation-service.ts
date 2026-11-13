@@ -149,7 +149,7 @@ export class ConversationService {
     fresh?: boolean;
   }): Promise<{ conversationId: string; created: boolean }> {
     if (!(await this.deps.harness().getTask(input.runtimeTaskId, ctx))) {
-      throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：worker 会话的 owner 必须是 harness 任务 id`);
+      throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：执行会话的 owner 必须是 harness 任务 id`);
     }
     const bot = this.deps.store.requireBot(input.botId);
 

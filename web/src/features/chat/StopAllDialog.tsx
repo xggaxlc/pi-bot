@@ -105,7 +105,7 @@ function stopSentence(
   const parts: string[] = [];
   if (preview.turn) parts.push('这一轮回答');
   if (preview.willStop.tasks.length > 0) parts.push(tasksPhrase(preview.willStop.tasks, botId, botNameById));
-  if (preview.willStop.subagents.length > 0) parts.push(`${preview.willStop.subagents.length} 个后台任务`);
+  if (preview.willStop.subagents.length > 0) parts.push(`${preview.willStop.subagents.length} 个分身`);
   return `会停止：${parts.join('、')}。`;
 }
 

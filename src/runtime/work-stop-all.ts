@@ -164,7 +164,7 @@ export function toStopAllSubagent(run: SubagentRun): StopAllSubagent {
 export function stopAllMessage(input: { tasks: number; subagents: number; turn: boolean; truncated: boolean }): string {
   const tail = input.truncated ? '还有未列出的工作，停完请再点一次。' : '';
   if (input.tasks > 0 || input.subagents > 0) {
-    return `已停止：${input.tasks} 个任务、${input.subagents} 个后台任务。定时任务没有停。${tail}`;
+    return `已停止：${input.tasks} 个任务、${input.subagents} 个分身。定时任务没有停。${tail}`;
   }
   if (input.turn) return `已停止这一轮回答。定时任务没有停。${tail}`;
   return '';
