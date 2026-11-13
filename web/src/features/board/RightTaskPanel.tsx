@@ -78,10 +78,10 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             </div>
             <div>
               <h3 className="text-[13px] font-semibold text-zinc-900 leading-none">
-                检查器 (Inspector)
+                工作台
               </h3>
               <span className="text-[10px] text-zinc-400 mt-0.5 block">
-                子 Agent · 协作 · 定时任务 · 监控与能力
+                后台任务 · 协作 · 定时 · 运行状态
               </span>
             </div>
           </div>

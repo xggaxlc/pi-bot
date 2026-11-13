@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Terminal, FileText, Globe, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
+import { getToolLabel } from '../../lib/processGroup';
 
 interface ToolExecutionCardProps {
   toolName?: string;
@@ -33,27 +34,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
     }
   };
 
-  const getToolLabel = () => {
-    switch (toolName) {
-      case 'bash':
-        return '终端命令调用';
-      case 'read':
-      case 'read_file':
-        return '文件读取';
-      case 'write':
-      case 'edit':
-        return '文件写入/编辑';
-      case 'list_dir':
-        return '目录扫描';
-      case 'web_search':
-        return '联网检索';
-      case 'assign_task':
-      case 'delegate_task':
-        return '任务委派调度';
-      default:
-        return toolName;
-    }
-  };
+  const toolLabel = getToolLabel(toolName);
 
   return (
     <div className="my-1.5 w-full max-w-xl min-w-0 text-xs select-none">
@@ -65,7 +46,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         >
           <div className="flex items-center gap-2 text-zinc-700 min-w-0">
             {getToolIcon()}
-            <span className="font-medium truncate">{getToolLabel()}</span>
+            <span className="font-medium truncate">{toolLabel}</span>
             {status === 'success' ? (
               <span className="inline-flex items-center text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.2 rounded font-normal flex-shrink-0">
                 完成

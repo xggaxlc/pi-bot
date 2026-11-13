@@ -162,25 +162,20 @@ function MessageRendererImpl({
 
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">
-      {/* 思考中折叠卡片（当开启思考过程展示时渲染） */}
+      {/* 思考过程轻量折叠块（当开启思考过程展示时渲染） */}
       {showThinkingCard && reasoningText && (
-        <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/80 overflow-hidden shadow-2xs">
+        <div className="min-w-0">
           <button
             type="button"
             onClick={() => setThinkOpen(!thinkOpen)}
-            className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-zinc-600 hover:text-zinc-900 transition-colors"
+            className="inline-flex items-center gap-1.5 py-0.5 text-xs text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer select-none"
           >
-            <div className="flex items-center gap-1.5 font-medium">
-              <Sparkles className={`w-3.5 h-3.5 text-amber-500 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
-              <span>{isStreaming && !mainContent ? '正在深度思考…' : '已完成深度思考'}</span>
-            </div>
-            <div className="flex items-center gap-1 text-[11px] text-zinc-400">
-              <span>{thinkOpen ? '收起' : '展开'}</span>
-              {thinkOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            </div>
+            <Sparkles className={`w-3.5 h-3.5 text-amber-500/80 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
+            <span className="font-medium">{isStreaming && !mainContent ? '正在深度思考…' : '已完成深度思考'}</span>
+            {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
           </button>
           {thinkOpen && (
-            <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-600 bg-white/60 border-t border-zinc-100 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
+            <div className="mt-1 ml-1.5 pl-3 border-l-2 border-zinc-200/80 text-xs text-zinc-500 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
               {reasoningText}
             </div>
           )}

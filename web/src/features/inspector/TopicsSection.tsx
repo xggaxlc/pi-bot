@@ -29,7 +29,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       id="topics"
       icon={History}
       title="历史话题"
-      subtitle="按 /reset 分段归档"
+      subtitle="按「新话题」分段归档"
       badge={
         <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
           {topics.length}

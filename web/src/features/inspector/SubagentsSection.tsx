@@ -15,6 +15,7 @@ import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
 import { setSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { StatusBadge } from '../../ui/StatusBadge';
 import { InspectorSection } from './InspectorSection';
 
 /** The dialog already knows how to open a board task. A subagent is the same shape with its session id. */
@@ -165,47 +166,6 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     [subagentTasks],
   );
 
-  const getStatusBadge = (status: BoardTask['status']) => {
-    switch (status) {
-      case 'running':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-blue-600 bg-blue-50 border border-blue-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
-            <span>执行中</span>
-          </span>
-        );
-      case 'queued':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-amber-600 bg-amber-50 border border-amber-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <Clock className="w-3 h-3 shrink-0" />
-            <span>排队中</span>
-          </span>
-        );
-      case 'completed':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-emerald-600 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <CheckCircle2 className="w-3 h-3 shrink-0" />
-            <span>已完成</span>
-          </span>
-        );
-      case 'failed':
-      case 'timeout':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-rose-600 bg-rose-50 border border-rose-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            <span>失败</span>
-          </span>
-        );
-      case 'cancelled':
-      default:
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-zinc-500 bg-zinc-100 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            已取消
-          </span>
-        );
-    }
-  };
-
   const formatRelativeTime = (ts?: number) => {
     if (!ts) return '';
     const diffSec = Math.floor((Date.now() - ts) / 1000);
@@ -254,7 +214,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       }
       return (
         <div className="text-[10.5px] text-zinc-400 italic bg-zinc-50/50 p-1.5 rounded border border-zinc-100">
-          正在执行指令与工具调用…
+          正在后台处理中…
         </div>
       );
     }
@@ -299,7 +259,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           <h5 className="text-xs font-medium text-zinc-900 leading-snug line-clamp-2 group-hover:text-emerald-700 transition-colors">
             {task.title}
           </h5>
-          <div className="shrink-0">{getStatusBadge(task.status)}</div>
+          <div className="shrink-0"><StatusBadge status={task.status} /></div>
         </div>
 
         {/* 属性胶囊与宿主 Bot */}
@@ -337,12 +297,12 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     <InspectorSection
       id="subagents"
       icon={Cpu}
-      title="后台子 Agent (Subagents)"
-      subtitle={`${activeBot ? activeBot.name + ' 的' : ''}私有分身`}
+      title="后台分身"
+      subtitle={`${activeBot ? activeBot.name + ' 的' : ''}并行子任务`}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap shrink-0">
-            {activeTasks.length} 运行中
+            {activeTasks.length} 进行中
           </span>
         ) : (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap shrink-0">
@@ -363,7 +323,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
         ) : (
           <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
-            <p className="text-xs text-zinc-500 font-medium">当前无运行中的私有分身</p>
+            <p className="text-xs text-zinc-500 font-medium">当前没有进行中的后台分身</p>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
               让 Bot 把耗时或可并行的工作交给分身在后台做，分身会在这里追踪。
             </p>

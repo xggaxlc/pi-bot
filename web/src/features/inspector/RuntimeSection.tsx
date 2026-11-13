@@ -104,7 +104,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     <InspectorSection
       id="runtime"
       icon={Activity}
-      title="底座运行监控"
+      title="运行状态"
       subtitle="上下文 · 轮次 · 思考深度"
       defaultOpen={false}
       badge={
@@ -162,7 +162,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             <span className="font-mono text-[10.5px] text-zinc-700">
               <span className="font-semibold text-zinc-900">{turns}</span>
               <span className="text-zinc-400 mx-0.5">/</span>
-              <span>{maxTurns} turns</span>
+              <span>{maxTurns} 轮</span>
             </span>
           </div>
 
@@ -179,7 +179,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           <div className="flex items-center justify-between text-[11px]">
             <span className="flex items-center gap-1 text-zinc-600 font-medium">
               <Cpu className="w-3 h-3 text-zinc-400" />
-              当前执行模型
+              当前模型
             </span>
             {currentProvider && (
               <span className="text-[10px] text-zinc-400 uppercase font-mono">
@@ -240,7 +240,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             </div>
           ) : (
             <div className="flex items-center justify-between text-[10.5px] text-zinc-400 px-0.5">
-              <span>压缩调度</span>
+              <span>上下文压缩</span>
               <span className="text-zinc-500">正常</span>
             </div>
           )}

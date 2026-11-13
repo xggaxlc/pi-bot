@@ -645,7 +645,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="space-y-0.5">
                   {groupBots.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-zinc-400 italic">
-                      空文件夹 (可通过 Bot 菜单移动至此)
+                      暂无智能体（可通过右上角菜单移入）
                     </div>
                   ) : (
                     groupBots.map((bot) => renderBotItem(bot))
@@ -691,7 +691,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 底部真实系统状态与操作栏 */}
       <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
-        <Hint label={hasUpdate ? '有新版本可更新 · 点此查看平台关于与平滑升级' : '点击查看平台关于与平滑升级'}>
+        <Hint label={hasUpdate ? '有新版本可更新 · 查看版本信息与更新' : '查看版本信息与更新'}>
           <button
             type="button"
             onClick={() => {
@@ -710,9 +710,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </Hint>
 
         <div className="flex items-center gap-1 text-zinc-400">
-          <Hint label="新建文件夹/分组">
+          <Hint label="新建分组">
             <button
-              aria-label="新建文件夹/分组"
+              aria-label="新建分组"
               type="button"
               onClick={() => {
                 onCreateGroup();

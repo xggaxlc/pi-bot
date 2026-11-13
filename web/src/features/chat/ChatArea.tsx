@@ -664,10 +664,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <Hint
               label={
                 runningBotSchedulesCount > 0
-                  ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在侧边栏查看`
+                  ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在工作台查看`
                   : enabledBotSchedulesCount > 0
-                    ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在侧边栏查看与管理`
-                    : '查看或新建当前 Bot 的定时任务'
+                    ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在工作台查看与管理`
+                    : '查看或新建定时任务'
               }
             >
               <button
@@ -726,9 +726,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {/* 右侧面板折叠开关 */}
-          <Hint label={rightPanelOpen ? '折叠检查器面板' : '展开检查器面板'}>
+          <Hint label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}>
             <button
-              aria-label={rightPanelOpen ? '折叠检查器面板' : '展开检查器面板'}
+              aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
               type="button"
               onClick={() => updateRightPanelOpen(!rightPanelOpen)}
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
@@ -752,7 +752,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
             <span className="truncate">
-              智能体 <strong className="font-semibold">{otherPendingApprovals[0].botId}</strong> 等待审批
+              智能体 <strong className="font-semibold">{allBots.find((b) => b.id === otherPendingApprovals[0].botId)?.name || otherPendingApprovals[0].botId}</strong> 等待审批
             </span>
           </div>
           <button

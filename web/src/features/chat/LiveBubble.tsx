@@ -11,11 +11,12 @@
  *
  * 渲染条件原样搬过来：`running` 且**没有阻塞压缩**（这一轮正等着压缩时，气泡不出现，提示条说明原因）。
  */
-import React from 'react';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { BotConfig, LiveStateView } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
-import { ToolExecutionCard } from './ToolExecutionCard';
+import { getToolLabel } from '../../lib/processGroup';
 
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
@@ -33,6 +34,69 @@ export interface LiveBubbleProps {
   showThinking: boolean;
   showTools: boolean;
   onSelectBot: (botId: string) => void;
+}
+
+function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']> }) {
+  const [open, setOpen] = useState(false);
+  const runningTool = [...tools].reverse().find((t) => t.status === 'running');
+  // 状态只有 pending / running / done（pi-durable 的 SlotProgress）。pending 是顺序轮里还没开始的调用，
+  // 不能算进「已完成」，也不能标「完成」。实时状态里没有成败，失败要等结果条目落进历史后由过程组标红。
+  const doneCount = tools.filter((t) => t.status === 'done').length;
+  const pendingCount = tools.filter((t) => t.status === 'pending').length;
+
+  let summaryText: string;
+  if (runningTool) {
+    const label = getToolLabel(runningTool.name);
+    summaryText = doneCount > 0 ? `${label} 执行中…（已完成 ${doneCount} 项）` : `${label} 执行中…`;
+  } else if (pendingCount > 0) {
+    summaryText = doneCount > 0 ? `等待执行 ${pendingCount} 项（已完成 ${doneCount} 项）` : `等待执行 ${pendingCount} 项`;
+  } else if (tools.length === 1) {
+    summaryText = `${getToolLabel(tools[0].name)} 完成`;
+  } else {
+    summaryText = `已执行 ${tools.length} 项操作`;
+  }
+
+  return (
+    <div className="mt-2 pt-2 border-t border-zinc-200/70 text-xs select-none">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer text-left"
+      >
+        <Wrench className={`w-3.5 h-3.5 text-zinc-400 flex-shrink-0 ${runningTool ? 'animate-pulse text-amber-500' : ''}`} />
+        <span className="font-medium truncate">{summaryText}</span>
+        {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
+      </button>
+
+      {open && (
+        <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-zinc-200/80 space-y-1.5 max-h-52 overflow-y-auto">
+          {tools.map((t) => (
+            <div key={t.callId} className="space-y-1">
+              <div className="flex items-center gap-1.5 text-zinc-600">
+                <span className="font-medium">{getToolLabel(t.name)}</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded ${
+                    t.status === 'running'
+                      ? 'text-amber-600 bg-amber-50 animate-pulse'
+                      : t.status === 'done'
+                        ? 'text-emerald-600 bg-emerald-50'
+                        : 'text-zinc-500 bg-zinc-100'
+                  }`}
+                >
+                  {t.status === 'running' ? '执行中' : t.status === 'done' ? '完成' : '等待中'}
+                </span>
+              </div>
+              {t.output && (
+                <div className="p-2 rounded-lg bg-zinc-900 text-zinc-300 font-mono text-[11px] leading-relaxed max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">
+                  {t.output}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -74,18 +138,7 @@ export const LiveBubble = React.memo(function LiveBubble({
             showThinking={showThinking}
           />
 
-          {showTools && tools && tools.length > 0 && (
-            <div className="mt-2 space-y-1">
-              {tools.map((t) => (
-                <ToolExecutionCard
-                  key={t.callId}
-                  toolName={t.name}
-                  text={t.output || '正在运行中…'}
-                  status={t.status === 'running' ? 'running' : 'success'}
-                />
-              ))}
-            </div>
-          )}
+          {showTools && tools && tools.length > 0 && <LiveToolsSummary tools={tools} />}
         </div>
       </div>
     </div>
