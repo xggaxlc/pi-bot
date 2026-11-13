@@ -21,6 +21,14 @@ const { CollaborationsSection } = await importWeb<{
   CollaborationsSection: any;
 }>('features/inspector/CollaborationsSection');
 
+const { executeDeleteBot } = await importWeb<{
+  executeDeleteBot: (
+    botId: string,
+    options: { purgeConversations?: boolean } | undefined,
+    context: { bots: any[]; activeBotId: string | null; loadBootstrap: () => Promise<void> },
+  ) => Promise<void>;
+}>('app/useBotActions');
+
 const BOT_A = { id: 'bot-a', name: 'Bot A' };
 const BOT_B = { id: 'bot-b', name: 'Bot B' };
 
@@ -132,4 +140,29 @@ test('CollaborationsSection: tasksError 为 null 且无任务时正常显示空�
 
   assert.doesNotMatch(html, /data-testid="collaborations-load-error"/);
   assert.match(html, /当前没有进行中的协作任务/);
+});
+
+test('executeDeleteBot: 删光最后一个 Bot 时清空 tasksError（G-16）', async () => {
+  resetStore();
+  setBots([BOT_A]);
+  writeTasksError('看板暂时不可用');
+
+  const restoreDelete = stubFetch((url) => {
+    if (url.includes('/api/bots/bot-a')) {
+      return { status: 200, body: { ok: true } };
+    }
+    return { status: 404, body: { error: 'not found' } };
+  });
+
+  try {
+    await executeDeleteBot('bot-a', undefined, {
+      bots: [BOT_A],
+      activeBotId: 'bot-a',
+      loadBootstrap: async () => {},
+    });
+    assert.equal(store.get().board.tasksError, null);
+    assert.deepEqual(store.get().board.tasks, []);
+  } finally {
+    restoreDelete();
+  }
 });

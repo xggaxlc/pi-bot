@@ -156,7 +156,7 @@ test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug�
   assert.equal(formHook.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
   const app = readSource('app/App.tsx');
-  assert.match(app, /setSettingsTab\(\(tab \?\? 'general'\) as any\)/);
+  assert.match(app, /setSettingsTab\(tab \?\? 'general'\)/);
 
   // 行为验证（SSR）：initialTab='about' 时渲染的是「关于」页签（隐藏保存脚手架且不落回通用）。
   installSsrDialogPortal();
