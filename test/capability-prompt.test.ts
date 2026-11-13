@@ -7,6 +7,7 @@ import type { Extension } from '@earendil-works/pi-durable';
 import {
   extractToolSummary,
   renderCapabilityPrompt,
+  ROUTINE_SESSION_CAPABILITY_VIEW,
 } from '../src/runtime/capabilities.js';
 import { createCodingPlugin } from '../src/plugins/coding.js';
 import { createWebPlugin } from '../src/plugins/web.js';
@@ -233,7 +234,10 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   assert.ok(routine.includes('routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）'));
   assert.equal(routine.includes('新建 / 改 / 触发先 tool_search'), false);
   assert.ok(dm.includes('routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）'));
-  // assign_task 在 sched: 会话里由代码拒（D230，取代 D121 的放行），清单不列；get_task / list_tasks 照列。
+  // assign_task 在 sched: 会话里由代码拒（D230，取代 D121 的放行），message_task 同样拒（D231），清单都不列；get_task / list_tasks 照列。
+  // message_task 是延迟载入的，本来就不进清单；omit 里也有它（D231），将来改成常驻也不会在 sched: 里露出来。
+  assert.equal(routine.includes('message_task（'), false);
+  assert.ok(ROUTINE_SESSION_CAPABILITY_VIEW.omit?.has('message_task'));
   assert.ok(routine.includes('get_task/list_tasks（'));
   assert.ok(routine.includes('巡检类') && routine.includes('执行类'));
 });

@@ -27,6 +27,7 @@ const acceptHostKeySchema = obj(
   { open: true },
 );
 
+// `autoAccept` 只为给旧调用方一个明确的拒绝而保留在 schema 里（D231）：传 true 回 400，不再自动信任。
 const probeEnvironmentSchema = obj(
   {
     autoAccept: opt(bool()),
@@ -154,11 +155,20 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       return c.json({ error: '远程机器已停用', code: 'environment_disabled' }, 400);
     }
     const body = await parseJsonBody(c, probeEnvironmentSchema, { fallback: {} });
+    if (body.autoAccept === true) {
+      // D231：探测接口不再提供自动信任。新主机的密钥只能人工核对指纹后走 /accept（D139），
+      // 显式拒绝而不是静默忽略，免得旧调用方以为已经信任了。
+      return c.json(
+        {
+          error: '探测接口不再支持自动信任主机密钥：请先探测拿到指纹，人工核对后再调用 /accept',
+          code: 'auto_accept_unsupported',
+        },
+        400,
+      );
+    }
     try {
-      // 默认 **不** 自动信任未知主机密钥（D139）：没有显式 autoAccept=true 就必须人工核对指纹。
-      const result = await platform.probeEnvironment(id, {
-        autoAccept: body.autoAccept === true,
-      });
+      // 未知主机密钥永不自动信任（D139 / D231）：回 409 host_key_unknown + 指纹，等人工核对。
+      const result = await platform.probeEnvironment(id);
       return c.json({ ok: true, ...result });
     } catch (err) {
       if (err instanceof HostKeyConfirmationRequiredError) {

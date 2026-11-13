@@ -73,6 +73,13 @@ const ctx: Context = BACKGROUND_CONTEXT;
 export const ROUTINE_ASSIGN_REFUSAL =
   '定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。';
 
+/**
+ * `message_task` from a routine worker session (D231, supplements D230): steering a task or resuming one stopped at
+ * the tool-round cap would start work that outlives the run, the same reason `assign_task` is refused.
+ */
+export const ROUTINE_MESSAGE_TASK_REFUSAL =
+  '定时任务的执行会话里不能给已有任务补话，也不能让停住的任务继续。这一轮做完能做的；要追加要求或要它接着跑的，写进 routine_complete 的 summary（notify: true）交给主对话。';
+
 export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /** Read a strictly positive numeric bot setting without flooring (preserves fractional test timeouts). */
@@ -304,7 +311,18 @@ export class WorkService {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    /** The calling session, when the call comes from a tool. Absent for the UI / HTTP path (a person). */
+    fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }> {
+    // D231 (supplements D230): a routine worker session (`sched:`) neither steers a task nor resumes one stopped at
+    // the tool-round cap — either starts work that outlives the run. Same gate as `assignTask`, checked before the
+    // task is even looked up, so nothing is written. The DM a routine wakes is not `sched:` and is unaffected.
+    if (input.fromConversationId) {
+      const { thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
+      if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+        return { ok: false, message: ROUTINE_MESSAGE_TASK_REFUSAL };
+      }
+    }
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };

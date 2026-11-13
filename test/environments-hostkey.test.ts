@@ -293,33 +293,49 @@ test('d. 主机密钥变化：仍然 409 host_key_changed，绝不自动接受�
   }
 });
 
-test('e. 显式 autoAccept: true（CLI 路径）仍可自动信任，并留下审计记录', async () => {
+test('e. D231：probe 显式 autoAccept: true 回 400 auto_accept_unsupported，不连接、不扫描、不写 known_hosts', async () => {
   upsertEnvironment(makeEnv('cli-box', 'cli.internal'));
   const pool = platform.environmentsPool;
   const origScan = pool.scanHostKey.bind(pool);
   const origConnect = pool['doConnectSsh'].bind(pool);
   const cliLine = keyLine('pi-env-cli-box');
   let connects = 0;
+  let scans = 0;
 
   try {
-    pool.scanHostKey = async () => ({ lines: [cliLine], fingerprints: [`256 ${expectedFingerprint()} (ED25519)`] });
+    pool.scanHostKey = async () => {
+      scans++;
+      return { lines: [cliLine], fingerprints: [`256 ${expectedFingerprint()} (ED25519)`] };
+    };
     pool['doConnectSsh'] = async () => {
       connects++;
       if (connects === 1) throw new HostKeyUnknownError('host key not trusted');
       return okConnection('3.0.0');
     };
 
+    const before = knownHostsContent();
     const res = await app.request('/api/environments/cli-box/probe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ autoAccept: true }),
     });
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 400);
     const body = await res.json();
-    assert.equal(body.ok, true);
-    assert.equal(connects, 2, '自动信任后应重连一次');
-    assert.ok(knownHostsContent().includes(cliLine));
-    assert.equal(getEnvironment('cli-box')?.hostKey?.fingerprints[0].fingerprint, expectedFingerprint());
+    assert.equal(body.code, 'auto_accept_unsupported');
+    assert.equal(connects, 0, '拒绝发生在连接之前');
+    assert.equal(scans, 0);
+    assert.equal(knownHostsContent(), before, 'known_hosts 必须不变');
+    assert.equal(getEnvironment('cli-box')?.hostKey, undefined, '不能留下“已核对”的指纹记录');
+
+    // autoAccept: false 与不传等价：照常走人工确认（409 + 指纹）
+    const manual = await app.request('/api/environments/cli-box/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ autoAccept: false }),
+    });
+    assert.equal(manual.status, 409);
+    assert.equal((await manual.json()).code, 'host_key_unknown');
+    assert.equal(knownHostsContent(), before);
   } finally {
     pool.scanHostKey = origScan;
     pool['doConnectSsh'] = origConnect;

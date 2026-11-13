@@ -120,16 +120,17 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 ---
 
-### 2.2 定时任务的执行会话不派活（D230，取代 D121 的放行）
+### 2.2 定时任务的执行会话不派活（D230，取代 D121 的放行；D231 补上 `message_task`）
 
-定时任务的执行会话（`sched:<scheduleId>`，`watch` 的检查会话 `sched:check:<scheduleId>` 同样）**不开分身、不派任务**，两条都由代码拒，拒绝前什么都不写：
+定时任务的执行会话（`sched:<scheduleId>`，`watch` 的检查会话 `sched:check:<scheduleId>` 同样）**不开分身、不派任务、不给已有任务补话**，三条都由代码拒，拒绝前什么都不写：
 
 - `spawn_subagent` → `spawnSubagentRun` 拒；`assign_task` → `WorkService.assignTask` 拒（D230）。两处文案同一口径：执行类在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 `routine_complete` 的 summary（`notify: true`）交给主对话（D227）。
 - 理由：定时任务会按时再次触发，一轮里派出去的子任务活得比这一轮长，就会和下一次叠在一起跑（D227 的防叠）。巡检类、执行类都一样。
 - 能力清单（`ROUTINE_SESSION_CAPABILITY_VIEW`）不列 `assign_task`；工具描述写明「定时任务里不能用」。工具本身仍在请求里（工具集不按会话类型裁），调了就是上面的拒绝。
 - **被叫醒的主对话照常可以派**：`if_needed` / `wake` 把结果送进 Bot 的 DM，DM 不是 `sched:` 会话，`assign_task` / `spawn_subagent` 都放行，回执按普通 DM 派单回到 DM。D220 的「上一次修复还在进行」就是看这一轮主对话派出去的活。
 - **旧数据兼容**：D121 时期定时任务派出去、还没收尾的任务，看板行的 `fromConversationId` 在派发时就已经写成 DM，回执、停止全部工作、看板都按普通 DM 派单处理，不需要额外路由。`receiptConversation()`（只在派发时改写派单方）随之删除。
-- 不拦：`message_task`（只给已有任务追加话，不新建活）、`send_message`（单向传话，不建任务）。
+- **`message_task` 也拒（D231，部分取代 D230.5）**：它对「因工具轮数上限停下」的任务会再开一轮、对进行中的任务会改计划，活同样跑出这次运行。`WorkService.messageTask` 用同一判据在查任务之前拒，不写任何东西；文案同一口径（这一轮做完能做的，要追加要求或要它接着跑的写进 `routine_complete` 的 summary 交主对话）。被叫醒的主对话、界面上的补话不受影响。能力清单 `omit` 里有它（它是 `deferred`，本来就不列）。
+- 不拦：`send_message`（单向传话，不建任务）。
 
 ---
 
@@ -151,7 +152,7 @@ D122 让模型整条只写 `[SILENT]` 表达没事，实际模型常写成「无
 - **两类定时任务**（D227）：worker 按任务内容自己判断——
   - **巡检类**（检查 / 监控 / 看有没有问题）：只做简短检查和汇报，不在 worker 里做耗时修复（长活会跨过下一个触发点、和下一轮叠在一起）。有问题就 `notify: true` 交给主对话。
   - **执行类**（产出或完成一件事：写日报、整理、同步）：在这一轮做完。做完没什么要说的就 `notify: false`；结果需要用户看到、或者活太大只做了一部分，就 `notify: true` 把结果 / 剩余部分写进 summary，由主对话接手。
-  - 两类都不开分身、不派任务、不改定时计划。分类只在提示词层，计划表**没有**类型字段。
+  - 两类都不开分身、不派任务、不给已有任务补话、不改定时计划。分类只在提示词层，计划表**没有**类型字段。
   - 叫醒提示词不再假设每条都是巡检：「巡检类只检查没修、执行类做完了能做的」，在主对话里接手，耗时的开后台任务或分身，不要把长活放回定时任务。
   - 执行会话的能力清单不列会被拒的工具（`spawn_subagent`、`stop_all_work`、改计划的 `routine_*`），`routine_list` 的说明换成只读口径（`ROUTINE_SESSION_CAPABILITY_VIEW`）。
 - **上一次跟进还在进行时不重复叫醒**（只对计划自动触发）：同计划最近一次叫醒的 input 还排队 / 在跑，或那一轮 `assign_task` / `spawn_subagent` 派出的活还没终态 → 新巡检照跑、写历史，但不发卡片、不叫醒，运行行记 `followup_suppressed_by`，回执改 `waived`。主对话在和用户聊别的不算在进行；读不到状态按「不在进行」处理。

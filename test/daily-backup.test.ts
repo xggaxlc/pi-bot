@@ -441,6 +441,45 @@ test('G-37：statfs 剩余空间 < 2×归档体积：降级为仅元数据并写
   assert.match(state.note ?? '', /磁盘剩余空间不足/);
 });
 
+test('measureBots 是异步遍历：结果与同步口径一致（symlink 只计自身、uploads 只在 Bot 顶层算），遍历期间事件循环不被卡住', async () => {
+  const dataDir = makeDataDir('measure-async', 1000);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home', 'deep'), { recursive: true });
+  fs.mkdirSync(path.join(botDir, 'memory', 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'memory', 'uploads', 'note.md'), Buffer.alloc(300, 1));
+  let expectedOther = 300 + fs.statSync(path.join(botDir, 'SOUL.md')).size;
+  for (let index = 0; index < 400; index += 1) {
+    fs.writeFileSync(path.join(botDir, 'home', 'deep', `f${index}.txt`), Buffer.alloc(10, 2));
+    expectedOther += 10;
+  }
+  fs.symlinkSync('/nonexistent-target-for-measure', path.join(botDir, 'home', 'dangling'));
+  expectedOther += fs.lstatSync(path.join(botDir, 'home', 'dangling')).size;
+
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks += 1;
+  }, 0);
+  let immediates = 0;
+  let stop = false;
+  const spin = (): void => {
+    if (stop) return;
+    immediates += 1;
+    setImmediate(spin);
+  };
+  setImmediate(spin);
+  const pending = service.measureBots();
+  assert.ok(pending instanceof Promise, 'measureBots 必须返回 Promise');
+  const sizes = await pending;
+  clearInterval(timer);
+  stop = true;
+
+  assert.equal(sizes.withoutUploads, expectedOther);
+  assert.equal(sizes.total, expectedOther + 1000);
+  // 同步遍历时这里是 0：整个遍历都在一个宏任务里跑完。
+  assert.ok(immediates > 1, `遍历期间事件循环应当能转起来（immediates=${immediates}, ticks=${ticks}）`);
+});
+
 test('G-38：daily 目录只读时失败仍写进 daily-state.json（不残留 ok:true）', async (t) => {
   const dataDir = makeDataDir('ro-daily');
   const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });

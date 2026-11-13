@@ -514,13 +514,14 @@ export async function forgetEnvironment(id: string): Promise<{ ok: boolean }> {
 
 export async function probeEnvironment(
   id: string,
-  options?: { autoAccept?: boolean; signal?: AbortSignal },
+  options?: { signal?: AbortSignal },
 ): Promise<EnvironmentProbeResult> {
-  const { signal, ...bodyOptions } = options ?? {};
+  // 不带 autoAccept：未知主机必须人工核对指纹后走 acceptEnvironment（D139 / D231）。
+  const signal = options?.signal;
   const res = await fetch(`/api/environments/${encodeURIComponent(id)}/probe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(bodyOptions),
+    body: JSON.stringify({}),
     signal,
   });
   const data = await res.json().catch(() => ({}));
