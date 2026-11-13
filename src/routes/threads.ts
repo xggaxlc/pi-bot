@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import type { Cursor } from '@earendil-works/pi-durable';
 import { AttachmentError, resolveUpload, uploadContentType } from '../attachments.js';
 import type { IncomingFile } from '../attachments.js';
@@ -10,6 +12,27 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform } from '../runtime/platform.js';
 import { NoModelConfiguredError } from '../runtime/models.js';
 import { parseJsonBody } from './http.js';
+
+const editQueueItemSchema = obj({
+  text: opt(str()),
+  removeImageNames: opt(arr(str())),
+  removeImageUrls: opt(arr(str())),
+  keepImageUrls: opt(arr(str())),
+});
+
+const archiveThreadSchema = obj({
+  archived: opt(bool()),
+});
+
+const resetThreadSchema = obj({
+  handoff: opt(str()),
+});
+
+const sendMessageSchema = obj({
+  text: opt(str()),
+  mode: opt(oneOf(['steer', 'followUp', 'interrupt'] as const)),
+  threadId: opt(str()),
+});
 
 export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads', async (c) => {
@@ -172,12 +195,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
   });
 
   app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
-    const body = (await parseJsonBody(c)) as {
-      text?: string;
-      removeImageNames?: string[];
-      removeImageUrls?: string[];
-      keepImageUrls?: string[];
-    };
+    const body = await parseJsonBody(c, editQueueItemSchema);
     if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
     const success = await platform.editQueueItem(
       c.req.param('conversationId'),
@@ -236,14 +254,14 @@ export function registerThreads(app: Hono, platform: Platform): void {
   });
 
   app.post('/api/threads/:conversationId/archive', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { archived?: boolean };
+    const body = await parseJsonBody(c, archiveThreadSchema, { fallback: {} });
     await platform.archiveThread(c.req.param('conversationId'), body.archived !== false);
     return c.json({ ok: true });
   });
 
   /** Start a new context; the memory snapshot is refreshed in the same step (design §4.1). */
   app.post('/api/threads/:conversationId/reset', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { handoff?: string };
+    const body = await parseJsonBody(c, resetThreadSchema, { fallback: {} });
     try {
       await platform.resetThread(c.req.param('conversationId'), body.handoff);
       return c.json({ ok: true });
@@ -305,6 +323,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       });
       return c.json(result);
     } catch (error) {
+      if (error instanceof HTTPException) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // G-14（D152）：没配模型是一个能照做的状态，不是内部错误——400 + 错误码，前端按码引导去设置。
       if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
@@ -337,8 +356,8 @@ export function registerThreads(app: Hono, platform: Platform): void {
       }
       return { text, mode, threadId, files };
     }
-    const body = (await parseJsonBody(c)) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; threadId?: string };
-    const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
+    const body = await parseJsonBody(c, sendMessageSchema);
+    const mode = body.mode;
     return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
   }
 }

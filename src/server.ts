@@ -57,7 +57,8 @@ const app = new Hono();
 
 app.onError((err, c) => {
   if (err instanceof HTTPException) {
-    const code = err.status === 400 ? 'bad_request' : 'http_error';
+    const customCode = (err as HTTPException & { code?: string }).code;
+    const code = customCode || (err.status === 400 ? 'bad_request' : 'http_error');
     return c.json({ error: err.message, code }, err.status);
   }
   if (err instanceof SyntaxError || (err as any)?.name === 'SyntaxError') {

@@ -2,6 +2,7 @@
 // 以及文件尾部 plugins 段里的 /api/security 与 /api/user-profile（同属设置屏，一起收进来）。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { bool, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
@@ -17,6 +18,40 @@ const log = createLogger('usage');
 
 /** `uploads.retentionDays` 调小时，请求可以带的确认标记（query 或 body）。 */
 const RETENTION_CONFIRM_CODE = 'uploads.retention.confirm';
+
+const updateSettingsSchema = obj(
+  {
+    values: opt(unknown()),
+    compaction: opt(unknown()),
+    confirm: opt(union([bool(), num()])),
+  },
+  { open: true },
+);
+
+const updateModelCompactionSchema = obj(
+  {
+    modelCompaction: opt(unknown()),
+  },
+  { open: true },
+);
+
+const updateBotSettingsSchema = obj(
+  {
+    overrides: opt(unknown()),
+  },
+  { open: true },
+);
+
+const updateSecuritySchema = obj(
+  {
+    preset: oneOf(['strict', 'standard', 'open'] as const),
+  },
+  { open: true },
+);
+
+const updateUserProfileSchema = obj({
+  text: opt(str()),
+});
 
 /**
  * 在 `uploads.retentionDays` 从 `current` 调到 `next` 的那一刻，会**多**移出多少个文件。
@@ -124,7 +159,7 @@ export function registerSettings(app: Hono, platform: Platform): void {
   });
 
   app.put('/api/settings', async (c) => {
-    const body = (await parseJsonBody(c, {})) as {
+    const body = (await parseJsonBody(c, updateSettingsSchema, { fallback: {} })) as {
       values?: Record<string, unknown>;
       compaction?: Partial<CompactionPolicy>;
       /** 与 query `confirm=1` 等价（老前端 / 脚本方便：不用改 URL）。 */
@@ -191,7 +226,9 @@ export function registerSettings(app: Hono, platform: Platform): void {
   });
 
   app.put('/api/settings/model-compaction', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { modelCompaction?: Record<string, number | null> };
+    const body = (await parseJsonBody(c, updateModelCompactionSchema, { fallback: {} })) as {
+      modelCompaction?: Record<string, number | null>;
+    };
     try {
       const patch = body.modelCompaction;
       if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
@@ -212,7 +249,9 @@ export function registerSettings(app: Hono, platform: Platform): void {
   app.put('/api/bots/:id/settings', async (c) => {
     const botId = c.req.param('id');
     if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
-    const body = (await parseJsonBody(c, {})) as { overrides?: Record<string, unknown> };
+    const body = (await parseJsonBody(c, updateBotSettingsSchema, { fallback: {} })) as {
+      overrides?: Record<string, unknown>;
+    };
     try {
       if (typeof body.overrides !== 'object' || body.overrides === null || Array.isArray(body.overrides)) {
         return c.json({ error: 'overrides 必须是对象（空对象表示清空全部覆盖）' }, 400);
@@ -233,14 +272,14 @@ export function registerSettings(app: Hono, platform: Platform): void {
   });
 
   app.put('/api/security', async (c) => {
-    const body = (await parseJsonBody(c)) as Record<string, unknown>;
+    const body = await parseJsonBody(c, updateSecuritySchema);
     platform.saveSecurity(body as never);
     return c.json(loadSecurityPolicy());
   });
 
   app.get('/api/user-profile', (c) => c.json({ text: platform.store.readUserProfile() }));
   app.put('/api/user-profile', async (c) => {
-    const body = (await parseJsonBody(c)) as { text?: string };
+    const body = await parseJsonBody(c, updateUserProfileSchema);
     await platform.saveUserProfile(body.text ?? '');
     return c.json({ ok: true });
   });

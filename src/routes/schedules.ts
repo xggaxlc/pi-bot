@@ -1,9 +1,50 @@
 // 定时任务路由（D129 Step 3）：原 src/server.ts 的 `// ---- scheduled tasks` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from '../runtime/scheduler.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+
+const createScheduleSchema = obj(
+  {
+    botId: opt(str()),
+    title: opt(str()),
+    prompt: opt(str()),
+    kind: opt(oneOf(['cron', 'every', 'at', 'watch'] as const)),
+    cronExpr: opt(str()),
+    every: opt(union([str(), num()])),
+    everyMs: opt(nullable(num())),
+    at: opt(union([str(), num()])),
+    atMs: opt(nullable(num())),
+    timezone: opt(str()),
+    enabled: opt(bool()),
+    deleteAfterRun: opt(bool()),
+    context: opt(oneOf(['fresh', 'continue'] as const)),
+    deliver: opt(oneOf(['card', 'wake', 'if_needed'] as const)),
+  },
+  { open: true },
+);
+
+const updateScheduleSchema = obj(
+  {
+    title: opt(str()),
+    prompt: opt(str()),
+    kind: opt(oneOf(['cron', 'every', 'at', 'watch'] as const)),
+    cronExpr: opt(str()),
+    every: opt(union([str(), num()])),
+    everyMs: opt(nullable(num())),
+    at: opt(union([str(), num()])),
+    atMs: opt(nullable(num())),
+    timezone: opt(str()),
+    enabled: opt(bool()),
+    deleteAfterRun: opt(bool()),
+    deliver: opt(oneOf(['card', 'wake', 'if_needed'] as const)),
+    // S-e / D181：更新时允许传 context，由 service 静默忽略。
+    context: opt(unknown()),
+  },
+  { open: true },
+);
 
 export function registerSchedules(app: Hono, platform: Platform): void {
   app.get('/api/schedules', (c) => {
@@ -18,7 +59,7 @@ export function registerSchedules(app: Hono, platform: Platform): void {
   });
 
   app.post('/api/schedules', async (c) => {
-    const body = (await parseJsonBody(c, {})) as Partial<CreateScheduledTaskInput>;
+    const body = (await parseJsonBody(c, createScheduleSchema, { fallback: {} })) as Partial<CreateScheduledTaskInput>;
     if (!body.botId?.trim()) return c.json({ error: 'botId 必填' }, 400);
     const result = await platform.createScheduledTask({
       botId: body.botId.trim(),
@@ -45,7 +86,7 @@ export function registerSchedules(app: Hono, platform: Platform): void {
   app.patch('/api/schedules/:id', async (c) => {
     const id = c.req.param('id');
     if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
-    const body = (await parseJsonBody(c, {})) as UpdateScheduledTaskPatch;
+    const body = (await parseJsonBody(c, updateScheduleSchema, { fallback: {} })) as UpdateScheduledTaskPatch;
     const result = await platform.updateScheduledTask(id, body);
     if (result.ok === false) return c.json({ error: result.message }, 400);
     return c.json(result.schedule);

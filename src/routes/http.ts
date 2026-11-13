@@ -2,27 +2,131 @@
 // 单独一个模块，路由文件因此不必 import server.ts（避免循环依赖）。
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { compile, type Schema, type Static, type ValidationError, type Validator } from '@earendil-works/pi-schema';
 import { TemplateExistsError, TemplateNotFoundError } from '../domain/store.js';
 
+export interface ParseJsonOptions<T = unknown> {
+  fallback?: T;
+  code?: string;
+  message?: string | ((errors: ValidationError[]) => string);
+}
+
+export class CodedHttpException extends HTTPException {
+  readonly code: string;
+
+  constructor(status: ConstructorParameters<typeof HTTPException>[0], message: string, code: string) {
+    super(status, { message });
+    this.code = code;
+  }
+}
+
+const SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
+const validatorCache = new WeakMap<object, Validator<unknown>>();
+
+function isValidator(value: unknown): value is Validator<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as Validator<unknown>).check === 'function' &&
+    typeof (value as Validator<unknown>).errors === 'function'
+  );
+}
+
+function isSchemaObject(value: unknown): value is Schema {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.type === 'string' && SCHEMA_TYPES.has(record.type)) return true;
+  return (
+    'anyOf' in record ||
+    'oneOf' in record ||
+    'allOf' in record ||
+    'const' in record ||
+    'enum' in record ||
+    '$ref' in record ||
+    '$schema' in record
+  );
+}
+
+function getCachedValidator(schema: Schema): Validator<unknown> {
+  const key = schema as unknown as object;
+  let validator = validatorCache.get(key);
+  if (!validator) {
+    validator = compile(schema) as Validator<unknown>;
+    validatorCache.set(key, validator);
+  }
+  return validator;
+}
+
+function formatValidationErrors(errors: ValidationError[]): string {
+  if (!errors.length) return '请求参数格式无效';
+  return errors
+    .slice(0, 3)
+    .map((e) => (e.path && e.path !== '/' ? `${e.path}: ${e.message}` : e.message))
+    .join('; ');
+}
+
 /**
- * Safely parse JSON request body, raising a 400 HTTPException on malformed JSON instead of naked 500.
+ * Safely parse JSON request body, optionally validating against a pi-schema Schema or compiled Validator.
+ * Raises a 400 HTTPException (`Malformed JSON: ...` with code `bad_request`) on malformed JSON instead of naked 500.
  */
-export async function parseJsonBody<T = any>(c: Context, fallback?: T): Promise<T> {
+export async function parseJsonBody<T>(
+  c: Context,
+  validator: Validator<T>,
+  options?: ParseJsonOptions<T>,
+): Promise<T>;
+export async function parseJsonBody<S extends Schema>(
+  c: Context,
+  schema: S,
+  options: ParseJsonOptions<Static<S>>,
+): Promise<Static<S>>;
+export async function parseJsonBody<S extends Schema>(
+  c: Context,
+  schema: S & (unknown extends Static<S> ? never : unknown),
+): Promise<Static<S>>;
+export async function parseJsonBody<T = any>(c: Context, fallback?: T): Promise<T>;
+export async function parseJsonBody(c: Context, arg2?: unknown, options?: ParseJsonOptions<any>): Promise<any> {
+  const validatorArg = isValidator(arg2) ? arg2 : null;
+  const schemaArg = !validatorArg && (options !== undefined || isSchemaObject(arg2)) ? (arg2 as Schema) : null;
+  const hasSchema = validatorArg !== null || schemaArg !== null;
+
+  const hasFallback = hasSchema ? options?.fallback !== undefined : arg2 !== undefined;
+  const fallbackValue = hasSchema ? options?.fallback : arg2;
+
+  let parsed: unknown;
   try {
-    return await c.req.json<T>();
+    parsed = await c.req.json();
   } catch (err: any) {
-    if (fallback !== undefined) {
+    if (hasFallback) {
       try {
         const text = await c.req.text();
         if (!text || !text.trim()) {
-          return fallback;
+          parsed = fallbackValue;
+        } else {
+          throw new HTTPException(400, { message: `Malformed JSON: ${err?.message || 'Invalid JSON'}` });
         }
-      } catch {
-        return fallback;
+      } catch (inner) {
+        if (inner instanceof HTTPException) throw inner;
+        parsed = fallbackValue;
       }
+    } else {
+      throw new HTTPException(400, { message: `Malformed JSON: ${err?.message || 'Invalid JSON'}` });
     }
-    throw new HTTPException(400, { message: `Malformed JSON: ${err?.message || 'Invalid JSON'}` });
   }
+
+  if (!hasSchema) {
+    return parsed;
+  }
+
+  const validator = validatorArg ?? getCachedValidator(schemaArg!);
+  if (!validator.check(parsed)) {
+    const errors = validator.errors(parsed);
+    const message =
+      typeof options?.message === 'function'
+        ? options.message(errors)
+        : options?.message || formatValidationErrors(errors);
+    throw new CodedHttpException(400, message, options?.code ?? 'bad_request');
+  }
+  return parsed;
 }
 
 /**
