@@ -194,7 +194,7 @@ export interface WorkStatusOutcome {
   rejection?: WorkStatusRejection;
 }
 
-/** `failed->running` 的进度文案与 `claimAssignmentContinue` 逐字一致：G4 换过来时不改文案。 */
+/** `failed->running` 的进度文案「继续中（第 N 轮）」：调用方没传 `progress` 时的兜底（续跑只走 {@link applyWorkStatus}）。 */
 const CONTINUE_PROGRESS_SQL = "progress = '继续中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）'";
 
 /** 空串按「没有」处理（`work_items` 的空串会话 id 不是 id，与 `work-items-mutate.ts` 同一条）。 */
@@ -317,15 +317,18 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * |---|---|---|
  * | queued→running | 传了才写：`session_conversation_id` / `runtime_task_id` / `started_at` / `deadline_at` | 不写 |
  * | queued→failed | `error`、`failure_reason`、`completed_at` | `open-failed` |
- * | queued→cancelled / running→cancelled | `failure_reason=''`、`completed_at` | `cancel` |
- * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed` |
- * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed` |
- * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout` |
+ * | queued→cancelled / running→cancelled | `failure_reason=''`、`completed_at` | `cancel[:<round>]` |
+ * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed[:<round>]` |
+ * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed[:<round>]` |
+ * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout[:<round>]` |
  * | failed→running | `resume_round+1`、`completed_at=NULL`、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中（第 N 轮）」 | `continue:<round>` |
+ *
+ * `[:<round>]`：行的 `resume_round > 0`（续跑过）时事件名带 `:<resume_round>` 后缀，否则不带——同一行第二轮的
+ * 终态 / 取消不会撞上第一轮的幂等键（见 `eventKeyOf`）。
  *
  * 每条迁移都写 `updated_at = now`，并在 CAS 的 `WHERE` 里带上 `from`。
  * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason='turn_limit'`：那一行的原子性就是这条
- * `UPDATE`（与 `work-items-mutate.ts` 的 `claimAssignmentContinue` 同一条口径），先 SELECT 再 UPDATE 会让
+ * `UPDATE … RETURNING resume_round`（续跑占位的唯一写口，D232 前的旧占位函数已删），先 SELECT 再 UPDATE 会让
  * 双击加两次轮次、撞 `continue:<round>` 这个幂等键。CAS 输掉时**不**改 reason，行停在 `failed`（§6 第 6 条）。
  */
 export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): WorkStatusOutcome {

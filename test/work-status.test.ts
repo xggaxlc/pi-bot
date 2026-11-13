@@ -296,7 +296,7 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(row.failure_reason, 'turn_limit', 'reason 保持到下一轮 report 覆盖');
   assert.equal(row.completed_at, null);
   assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
-  assert.equal(row.progress, '继续中（第 1 轮）', '文案与 claimAssignmentContinue 一致');
+  assert.equal(row.progress, '继续中（第 1 轮）', '续跑的兜底进度文案');
   assert.deepEqual(
     eventsOf(db).map((event) => event.event_key),
     ['continue:1'],
