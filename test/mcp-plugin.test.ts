@@ -198,7 +198,6 @@ const {
   sanitizeMcpToolName,
   mcpToolToDurableTool,
   McpClientManager,
-  createMcpPlugin,
   createMcpPluginAsync,
   closeAllMcpClients,
   listMcpServersStatus,

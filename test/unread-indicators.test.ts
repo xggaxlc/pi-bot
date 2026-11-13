@@ -76,7 +76,7 @@ test('a watermark in the middle counts only the newer entries', () => {
 
 test('a newer entry outside the window still yields 1 instead of hiding the badge', () => {
   // The window is 30 entries ending below the watermark, yet the conversation moved past it.
-  const stale = activity([...Array.from({ length: UNREAD_COUNT_CAP }, (_, i) => 100 - i)]);
+  const stale = activity(Array.from({ length: UNREAD_COUNT_CAP }, (_, i) => 100 - i));
   assert.equal(unreadCount(stale, 100), 0);
   assert.equal(unreadCount({ ...stale, latestSeq: 101 }, 100), 1);
 });

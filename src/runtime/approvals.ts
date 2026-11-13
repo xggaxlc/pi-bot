@@ -211,7 +211,7 @@ export function createApprovals(deps: ApprovalsDeps) {
     if (ALWAYS_ASK.has(capability as Capability)) return; // D219: never a standing rule
     const bot = this.store.getBot(botId);
     if (!bot) return;
-    const rules = { ...(bot.security?.rules ?? {}), [capability]: 'allow' as const };
+    const rules = { ...bot.security?.rules, [capability]: 'allow' as const };
     this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
   },
 

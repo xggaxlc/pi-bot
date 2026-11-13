@@ -92,9 +92,9 @@ test('createStore: 通知过程中退订（组件卸载）不打乱这一轮', (
     offFirst();
   });
   box.subscribe(() => seen.push('b'));
-  box.set((state) => ({ n: 1 }));
+  box.set(() => ({ n: 1 }));
   assert.deepEqual(seen, ['a', 'b']);
-  box.set((state) => ({ n: 2 }));
+  box.set(() => ({ n: 2 }));
   assert.deepEqual(seen, ['a', 'b', 'b'], '第一个订阅者已经退订');
 });
 

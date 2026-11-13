@@ -21,7 +21,6 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-wire-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-wire-data-'));
@@ -78,7 +77,6 @@ fs.writeFileSync(
   }),
 );
 
-const ctx = BACKGROUND_CONTEXT;
 
 const { app, platform } = await import('../src/server.js');
 const { createWorkDeliveryPorts } = await import('../src/runtime/work-delivery.js');

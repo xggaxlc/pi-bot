@@ -102,7 +102,7 @@ export function validateAndBuildProviderPayload(params: {
     return { ok: false, error: '厂商 ID 不能为空' };
   }
 
-  if (!/^[a-zA-Z0-9_\-]+$/.test(trimmedId)) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(trimmedId)) {
     return { ok: false, error: '厂商 ID 只能包含英文字母、数字、下划线与连字符' };
   }
 

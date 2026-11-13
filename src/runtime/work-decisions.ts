@@ -89,8 +89,9 @@ export class WorkDecisions {
     // The options live on the entry itself, so validating one means reading that entry (never a cached copy).
     const parentConversation = await this.deps.harness().conversation(conversationIdOf(row.parentConversationId), ctx);
     const entry = parentConversation ? await this.deps.entryOf(parentConversation, row.progressId) : undefined;
-    const options = Array.isArray((entry?.data as { options?: unknown } | undefined)?.options)
-      ? ((entry?.data as { options: Array<{ id?: unknown; label?: unknown }> }).options ?? [])
+    const entryData = entry?.data as { options?: unknown } | undefined;
+    const options = Array.isArray(entryData?.options)
+      ? (entryData.options as Array<{ id?: unknown; label?: unknown }>)
       : [];
     const chosen = optionId ? options.find((option) => String(option.id ?? '') === optionId) : undefined;
     if (optionId && !chosen) return { status: 400, body: { error: '没有这个选项' } };

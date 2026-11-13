@@ -8,7 +8,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-cli-bot-test-'));
 process.env.PI_BOT_DATA = tempDir;
 
 const { DomainStore } = await import('../src/domain/store.js');
-const { runBotCli, printBotHelp } = await import('../src/cli/bot.js');
+const { runBotCli } = await import('../src/cli/bot.js');
 
 after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });

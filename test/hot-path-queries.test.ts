@@ -26,7 +26,6 @@ const {
   SUBAGENT_BY_CONVERSATION_SQL,
   SCHEDULED_RUN_BY_WORKER_SQL,
   taskQuerySql,
-  subagentQuerySql,
 } = await import('../src/db.js');
 type TaskQuery = import('../src/db.js').TaskQuery;
 type SubagentQuery = import('../src/db.js').SubagentQuery;

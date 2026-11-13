@@ -9,8 +9,7 @@ import test from 'node:test';
 const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-test-update-'));
 process.env.PI_BOT_DATA = testDataDir;
 
-import { checkUpdate, execGit, findRepoRoot, runUpgrade } from '../src/cli/update.js';
-import { formatUptime } from '../src/cli/status.js';
+import { checkUpdate, findRepoRoot, runUpgrade } from '../src/cli/update.js';
 
 test('findRepoRoot 能够正确定位工程根目录', () => {
   const root = findRepoRoot();

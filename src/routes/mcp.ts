@@ -18,7 +18,7 @@ const mcpServerSchema = obj(
   { open: true },
 );
 
-export function registerMcp(app: Hono, platform: Platform): void {
+export function registerMcp(app: Hono, _platform: Platform): void {
   app.get('/api/mcp', (c) => {
     return c.json(listMcpServersStatus());
   });
@@ -26,7 +26,7 @@ export function registerMcp(app: Hono, platform: Platform): void {
   app.put('/api/mcp/:id', async (c) => {
     const rawId = c.req.param('id');
     const id = decodeURIComponent(rawId || '').trim();
-    if (!id || !/^[a-zA-Z0-9_\-]+$/.test(id)) {
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
       return c.json({ error: '无效的 MCP 服务 ID，只允许英文字母、数字、下划线与连字符' }, 400);
     }
 

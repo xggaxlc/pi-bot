@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# pre-push：push 前跑 web 侧门禁（`npm run check:web` = web typecheck + vite build 到 /tmp），
-# 失败即阻断 push。
+# pre-push：push 前跑部署事实扫描 + web 侧门禁（`npm run check:web` = web typecheck + vite build 到 /tmp），
+# 这两步失败即阻断 push；最后再跑一次 `npm run lint`（oxlint），只报告不阻断。
 #
 # 为什么需要：根目录 `npm run typecheck` 只覆盖 src/，web/ 的类型检查原先只藏在 `web` 包的
 # build 脚本里；而 `npm run build:web` 的 outDir 是 ../public 且 emptyOutDir，会清空生产前端
@@ -48,6 +48,13 @@ fi
 if ! node scripts/check-deploy-facts.mjs; then
   echo "pre-push: 发现部署事实（主机名 / 部署路径 / 内网地址），push 已阻断。改成占位后再推" >&2
   exit 1
+fi
+
+# oxlint（全仓 ~0.2s，D224）。**故意不阻断**：现在零 warning，但 lint 是提醒不是门禁 ——
+# 有 finding 时打印出来让人自己决定，别让一个风格问题卡住推送。等 warning 真的一直清零再考虑改成阻断。
+echo "pre-push: npm run lint（oxlint，只报告不阻断）..."
+if ! npm run lint; then
+  echo "pre-push: lint 有 finding（不阻断 push）；要看明细直接跑 npm run lint" >&2
 fi
 
 echo "pre-push: npm run check:web（web typecheck + vite build 到 mkdtemp 的唯一临时目录）..."

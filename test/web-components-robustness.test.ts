@@ -5,7 +5,6 @@ import { importWeb } from './helpers/web.js';
 // 1. Model Thinking & Selector Helpers
 const {
   THINKING_ORDER,
-  THINKING_LABELS,
   thinkingLevelsOf,
   clampToModel,
   middleLevel,
@@ -31,7 +30,7 @@ const { describeBotMessage, shouldRenderChatEntry } = await importWeb('features/
 const { describeBotMessageTitle } = await importWeb('features/chat/ChatArea');
 
 // 6. Message Renderer Streaming & Thinking Helpers
-const { resolveMessageStreamingState, parseMessageContent } = await importWeb('features/chat/MessageRenderer');
+const { resolveMessageStreamingState } = await importWeb('features/chat/MessageRenderer');
 
 test('modelThinking: extreme edge cases and defensive fallbacks', () => {
   // Case A: 0 levels reported (empty array)
@@ -224,7 +223,7 @@ test('BotHandoffDialog: filterEntries respects showTools and showThinking settin
   ];
 
   // 1. When showTools is true, tool entries are included
-  const withTools = mockEntries.filter((e) => true);
+  const withTools = mockEntries.filter(() => true);
   assert.equal(withTools.length, 4);
 
   // 2. When showTools is false, tool entries are strictly filtered out

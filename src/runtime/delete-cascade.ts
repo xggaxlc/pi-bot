@@ -55,7 +55,7 @@ function chunkIds(ids: readonly number[]): number[][] {
 }
 
 function placeholders(count: number): string {
-  return new Array(count).fill('?').join(', ');
+  return Array.from({ length: count }, () => '?').join(', ');
 }
 
 type SqlValue = string | number;

@@ -43,7 +43,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-cli-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
-const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 const { MIGRATE_EXIT, newerSourceHint, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
 const { rehearseDiffLine } = await import('../src/runtime/work-items-rehearse.js');
 const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');

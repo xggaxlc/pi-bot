@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { defineTask } = await import('@earendil-works/pi-durable');
-const { app, platform } = await import('../src/server.js');
+const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 import type { BoardTask } from '../domain/types.js';
 
@@ -49,20 +49,6 @@ async function createLiveOwner(tag: string): Promise<number> {
   );
   return Number(id);
 }
-
-const getTool = (toolName: string) => {
-  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
-  const botComm = extensions.get('bot-comm');
-  const found = (botComm?.tools ?? []).find((c) => c.name === toolName);
-  assert.ok(found, `Tool ${toolName} must exist in bot-comm plugin`);
-  return found as unknown as {
-    execute: (
-      args: unknown,
-      api: unknown,
-      context: unknown,
-    ) => Promise<{ output: { text: string }[]; isError?: boolean; details?: unknown }>;
-  };
-};
 
 after(async () => {
   await platform.stop();

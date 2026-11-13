@@ -17,8 +17,9 @@
     "smoke:web": "node scripts/smoke-web.mjs",
     "typecheck": "tsc --noEmit",
     "check:web": "cd web && node scripts/check-web.mjs",
+    "lint": "oxlint",
     "check:deploy-facts": "node scripts/check-deploy-facts.mjs",
-    "check": "npm run check:deploy-facts && npm run typecheck && npm run check:web && npm test",
+    "check": "npm run check:deploy-facts && npm run typecheck && npm run check:web && npm run lint && npm test",
     "migrate:workspace-refs": "tsx scripts/migrate-workspace-refs.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
@@ -46,6 +47,7 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
+    "oxlint": "1.93.0",
     "tsx": "^4.23.15",
     "typescript": "7.0.2"
   },

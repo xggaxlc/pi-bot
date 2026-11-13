@@ -24,8 +24,7 @@ import test from 'node:test';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-db-workitems-'));
 process.env.PI_BOT_DATA = data;
 
-const { BotDb } = await import('../src/db.js');
-const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 
 const T0 = 1_700_000_000_000;

@@ -231,7 +231,7 @@ export function useSettingsForm({
 
   /** 表里出现的模型：已有覆盖的 + 各 Bot 正在用的，去重排序。 */
   const overrideModels = useMemo(() => {
-    const keys = new Set<string>([...Object.keys(payload?.modelCompaction ?? {})]);
+    const keys = new Set<string>(Object.keys(payload?.modelCompaction ?? {}));
     for (const bot of bots) {
       const key = modelKeyOf(bot.model);
       if (key) keys.add(key);

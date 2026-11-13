@@ -25,7 +25,6 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-b3cron-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-b3cron-data-'));
@@ -179,7 +178,6 @@ process.env.PI_MODELS_PATH = modelsPath;
 
 const { app, platform } = await import('../src/server.js');
 const { writeGlobalSettings, writeBotOverrides } = await import('../src/domain/settings.js');
-const ctx = BACKGROUND_CONTEXT;
 const model = { provider: 'scripted', modelId: 'scripted-1' };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -247,6 +245,8 @@ const waitRunSettled = async (scheduleId: string, count: number): Promise<void> 
   });
 
 after(async () => {
+  // 必须先快照：release() 里会 hung.delete(key)，边遍历边删是未定义行为。
+  // oxlint-disable-next-line unicorn/no-useless-spread
   for (const key of [...hung.keys()]) release(key, { kind: 'answer', text: 'teardown' });
   await platform.stop();
   provider.close();

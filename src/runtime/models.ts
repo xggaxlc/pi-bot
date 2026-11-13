@@ -1,6 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Model } from '@earendil-works/pi-ai';

@@ -1,8 +1,6 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord';
-import type { Submission } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
-import type { BoardTask, TaskStatus } from '../domain/types.js';
 import { readRemoteOutboundSource } from '../outbound-files.js';
 import type { OutboundSourceBytes } from '../outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
@@ -11,14 +9,6 @@ import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
-
-function terminalPhrase(status: TaskStatus): string {
-  if (status === 'cancelled') return '已取消';
-  if (status === 'failed') return '已失败';
-  if (status === 'timeout') return '已超时';
-  if (status === 'completed') return '已完成';
-  return '已结束';
-}
 
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
@@ -207,7 +197,7 @@ export function createBotCommPlugin(services: PluginServices) {
       status: opt(str({ description: 'queued / running / completed / failed / cancelled / timeout；省略列全部。' })),
       scope: opt(str({ description: 'all 列全部 Bot 的，省略只列自己的。' })),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { status?: string; scope?: string };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const tasks = services.listTasks({

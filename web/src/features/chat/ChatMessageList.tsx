@@ -317,17 +317,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const compactionFailure = liveState?.compactionFailure ?? null;
   const compactionFailed = compaction !== undefined && compactionFailure != null;
   const failureDismissed = compactionFailure !== null && compactionFailure.error === dismissedCompactionError;
-  const failureText = compactionFailure
-    ? `${
-        compactionFailure.trigger === 'threshold'
-          ? '上下文达到阈值，压缩失败'
-          : compactionFailure.trigger === 'overflow'
-            ? '上下文溢出，压缩失败'
-            : compactionFailure.trigger === 'manual'
-              ? '手动压缩失败'
-              : '上下文压缩失败'
-      }：${compactionFailure.error.length > 80 ? `${compactionFailure.error.slice(0, 80)}…` : compactionFailure.error}`
-    : '';
   const compactionText = compactionHintText(compaction, {
     failed: compactionFailed,
     running: liveState?.running,

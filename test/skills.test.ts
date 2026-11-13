@@ -31,7 +31,6 @@ function writeSkill(root: string, dirName: string, body: string) {
 
 const botRoot = botSkillsDir(botId);
 const agentsRoot = path.join(home, '.agents', 'skills');
-const piRoot = path.join(home, '.pi', 'agent', 'skills');
 
 writeSkill(
   botRoot,

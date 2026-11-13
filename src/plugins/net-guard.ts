@@ -102,7 +102,7 @@ export function parseIpv6(raw: string): number[] | undefined {
   if (!tail) return undefined;
   const missing = 16 - head.length - tail.length;
   if (missing < 1) return undefined;
-  return [...head, ...new Array<number>(missing).fill(0), ...tail];
+  return [...head, ...Array.from({ length: missing }, () => 0), ...tail];
 }
 
 /** 把 IPv6 后 4 字节当成 IPv4 字面量。 */
@@ -333,7 +333,7 @@ export async function guardedFetch(target: string, options: GuardedFetchOptions 
 
     let hop: HopResponse;
     try {
-      hop = await request(url, { lookup, headers: { ...REQUEST_HEADERS, ...(options.headers ?? {}) } as Record<string, string> });
+      hop = await request(url, { lookup, headers: { ...REQUEST_HEADERS, ...options.headers } as Record<string, string> });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       const message = error instanceof Error ? error.message : String(error);

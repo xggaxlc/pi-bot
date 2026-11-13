@@ -306,6 +306,8 @@ test('createBot and createBotFromTemplate generate pure alphanumeric safe IDs fo
   const botChinese = store.createBot({ name: '中文助理' });
   assert.equal(botChinese.name, '中文助理');
   assert.match(botChinese.id, /^bot-[a-z0-9]{4}$/);
+  // 正则里就是要匹配「ASCII 之外」的字符，控制字符区间是有意的（不是笔误）。
+  // oxlint-disable-next-line eslint/no-control-regex
   assert.equal(/[^\x00-\x7F]/.test(botChinese.id), false, 'ID must not contain non-ASCII characters');
 
   // 2. English name is preserved as slug
@@ -317,6 +319,7 @@ test('createBot and createBotFromTemplate generate pure alphanumeric safe IDs fo
   const botFromTpl = store.createBotFromTemplate('dev', { name: '开发专家' });
   assert.equal(botFromTpl.name, '开发专家');
   assert.match(botFromTpl.id, /^dev-[a-z0-9]{4}$/);
+  // oxlint-disable-next-line eslint/no-control-regex
   assert.equal(/[^\x00-\x7F]/.test(botFromTpl.id), false, 'Template bot ID must be pure ASCII');
 });
 

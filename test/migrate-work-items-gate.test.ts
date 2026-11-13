@@ -36,8 +36,7 @@ import test from 'node:test';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-w7-gate-'));
 process.env.PI_BOT_DATA = data;
 
-const { BotDb } = await import('../src/db.js');
-const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 const { MIGRATE_EXIT, runMigrate } = await import('../src/cli/work-items-migrate.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

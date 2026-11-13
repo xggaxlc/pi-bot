@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
 
 // In-process server + throwaway data dir; no listener, no network (same harness as `topics.test.ts`).
