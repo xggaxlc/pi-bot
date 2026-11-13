@@ -10,6 +10,8 @@ import {
   ThreadEntry,
 } from '../../types';
 import type { ScheduleDraftPayload } from '../../lib/api';
+import type { SettingsTab } from '../../store/route';
+import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
 import { LiveBubble } from './LiveBubble';
 import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
@@ -62,6 +64,8 @@ export interface ChatAreaProps {
   schedules?: ScheduledTask[];
   defaultTimezone?: string;
   focusSchedulesSeq?: number;
+  openResetSeq?: number;
+  openStopAllSeq?: number;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
@@ -86,7 +90,7 @@ export interface ChatAreaProps {
   /** 没配模型时打开设置的「模型厂商」页（G-14）。 */
   onOpenProviders?: () => void;
   /** 可选：打开全局设置弹窗。 */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: SettingsTab) => void;
   /** 可选：打开全局命令面板 (⌘K)。 */
   onOpenCommandPalette?: () => void;
   topicsPanel?: TopicsPanelData;
@@ -108,6 +112,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   schedules = [],
   defaultTimezone,
   focusSchedulesSeq = 0,
+  openResetSeq = 0,
+  openStopAllSeq = 0,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
@@ -169,7 +175,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     snapToBottomForSend: scroll.snapToBottomForSend,
     setRunsDialogTarget,
     runsDialogTarget,
+    openResetSeq,
+    openStopAllSeq,
   });
+
+  const viewport = useVisualViewport();
 
   const otherPendingApprovals = approvals.filter(
     (a) => a.botId !== activeBot?.id && a.status === 'pending'
@@ -191,7 +201,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || null;
 
   return (
-    <div className="flex-1 h-full md:h-[calc(100%-1rem)] md:my-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs flex flex-col overflow-hidden relative">
+    <div
+      style={
+        viewport
+          ? {
+              height: `${viewport.height}px`,
+              maxHeight: `${viewport.height}px`,
+              transform: viewport.offsetTop > 0 ? `translateY(${viewport.offsetTop}px)` : undefined,
+            }
+          : undefined
+      }
+      className="flex-1 h-full md:h-[calc(100%-1rem)] md:my-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs flex flex-col overflow-hidden relative"
+    >
       <ChatHeaderBar
         activeBot={activeBot}
         unreadTotal={unreadTotal}
@@ -321,7 +342,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onSlashNewTopic={activeBot ? () => ctrl.setConfirmResetOpen(true) : undefined}
                 onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? () => ctrl.setStopAllOpen(true) : undefined}
                 onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
-                onSlashSettings={onOpenSettings ?? onOpenProviders}
+                onSlashSettings={onOpenSettings ? () => onOpenSettings('general') : onOpenProviders}
               />
             </div>
           </div>

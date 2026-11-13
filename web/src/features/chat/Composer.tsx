@@ -442,8 +442,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 onMouseEnter={() => setSlashIndex(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
-                  executeSlashCommand(item);
                 }}
+                onClick={() => executeSlashCommand(item)}
                 className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
