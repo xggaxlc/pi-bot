@@ -4,6 +4,8 @@ import { X, Loader2, Clock, Target, ChevronDown } from 'lucide-react';
 import { BotConfig, BoardTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
+import { ProcessStepGroup } from './ProcessStepGroup';
+import { buildFoldedProcessLayout } from '../../lib/processGroup';
 import { describeSpecPanel, selectExecutionView } from '../../lib/taskExecutionView';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
 import { formatTime, resolveExecutor } from './handoff/handoffDescribe';
@@ -100,6 +102,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   // worker 视角切片：Spec = 实际收到的首条指令，轨迹从它之后开始（按位置排除，不做文本比较）。
   const view = selectExecutionView(entries, { showThinking, showTools });
   const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
+  const traceProcessLayout = buildFoldedProcessLayout(view.trace, { showThinking, showTools });
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -211,18 +214,29 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {/* 2. 正在排队等待接单卡片 */}
             {executionConvId && current.status === 'queued' && <HandoffQueuedCard />}
 
-            {/* 3. 执行轨迹流：工具调用轨迹、思考折叠、中间回复与中途追加 */}
-            {view.trace.map((entry, index) => (
-              <HandoffTraceItem
-                key={entry.id || `entry-${index}`}
-                entry={entry}
-                showThinking={showThinking}
-                executorBot={executorBot}
-                executorName={executorName}
-                allBots={allBots}
-                onOpenBot={onOpenBot}
-              />
-            ))}
+            {/* 3. 执行轨迹流：按主聊天框规则把纯思考与普通工具调用合并为过程组，再渲染正文产出与追加指示 */}
+            {view.trace.map((entry, index) => {
+              if (traceProcessLayout.hidden.has(index)) return null;
+              const processGroup = traceProcessLayout.anchors.get(index);
+              if (processGroup) {
+                return (
+                  <div key={processGroup.id} className="min-w-0">
+                    <ProcessStepGroup group={processGroup} />
+                  </div>
+                );
+              }
+              return (
+                <HandoffTraceItem
+                  key={entry.id || `entry-${index}`}
+                  entry={entry}
+                  showThinking={showThinking && !traceProcessLayout.thinkingFolded.has(index)}
+                  executorBot={executorBot}
+                  executorName={executorName}
+                  allBots={allBots}
+                  onOpenBot={onOpenBot}
+                />
+              );
+            })}
 
             {/* 本地乐观展示已发送的追加指示 */}
             {localInstructions.map((item) => (

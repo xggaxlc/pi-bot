@@ -162,6 +162,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
               if (!next) onCloseTopic();
             }}
             conversationId={conversationId}
+            activeBot={activeBot}
             topic={openTopic}
             nextTopicId={openTopicNextId}
             allBots={allBots}

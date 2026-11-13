@@ -259,3 +259,57 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
   }
   return true;
 }
+
+/**
+ * 构建过程组布局并把紧跟在过程组后的末轮 `assistant` 思考收进上一组（与主时间线一致）。
+ * 供历史话题弹窗、协作任务详情等轻量时间线复用，避免重复实现分组与末轮思考折叠逻辑。
+ */
+export function buildFoldedProcessLayout(
+  entries: readonly ThreadEntry[],
+  options: { showThinking: boolean; showTools: boolean },
+): ProcessGroupLayout & { thinkingFolded: Set<number> } {
+  const layout = buildProcessGroupLayout(entries, new Set(), options);
+  const thinkingFolded = new Set<number>();
+  let prevAnchorIndex: number | null = null;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    if (layout.hidden.has(i)) continue;
+    const anchor = layout.anchors.get(i);
+    if (anchor) {
+      prevAnchorIndex = i;
+      continue;
+    }
+    const e = entries[i];
+    if (
+      prevAnchorIndex !== null &&
+      options.showThinking &&
+      e.role === 'assistant' &&
+      e.thinking &&
+      !e.error
+    ) {
+      const prevGroup = layout.anchors.get(prevAnchorIndex);
+      if (prevGroup) {
+        layout.anchors.set(prevAnchorIndex, {
+          ...prevGroup,
+          thinkingCount: prevGroup.thinkingCount + 1,
+          items: [
+            ...prevGroup.items,
+            {
+              key: `${e.id || `entry-${i}`}-trailing-thinking`,
+              kind: 'thinking',
+              text: e.thinking,
+            },
+          ],
+        });
+        thinkingFolded.add(i);
+      }
+      prevAnchorIndex = null;
+      continue;
+    }
+    if (e.role !== 'tool') {
+      prevAnchorIndex = null;
+    }
+  }
+
+  return { ...layout, thinkingFolded };
+}
