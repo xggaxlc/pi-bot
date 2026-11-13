@@ -494,7 +494,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
         id: task.id,
         runtimeTaskId,
         type: 'task',
-        label: '工单',
+        label: '任务',
         status: row.status,
         botId: task.botId,
         botName: nameOf(task.botId),
@@ -553,7 +553,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
     items: items.slice(0, Math.max(1, limit)),
     message:
       `有 ${total} 项工作还在途（running / waiting / sleeping 都算），升级会重启服务并中断它们。` +
-      '请先取消或等它们结束：工单用 cancel_task，分身在侧栏「分身」里取消，定时运行等它跑完。',
+      '请先取消或等它们结束：任务在任务卡片上取消，分身在侧栏「分身」里取消，定时运行等它跑完。',
   };
 }
 
@@ -612,7 +612,7 @@ export interface VacuumCopy {
  * The copy step, as a **short-lived child process** (G-36).
  *
  * `VACUUM INTO` reads and rewrites the whole database synchronously: on a 156.6 MB `bot.db` one call stopped the
- * event loop for **748.7 ms** (QA, jp-arm; the whole round was 766 ms against a 10 ms heartbeat). The daily pass
+ * event loop for **748.7 ms** (QA, dev box; the whole round was 766 ms against a 10 ms heartbeat). The daily pass
  * runs *inside the server*, so that pause was a pause of every chat request, every SSE stream and every `/health`
  * answer — and it grows with the file. The same work in a `node -e` child costs one spawn (~40 ms measured) and
  * leaves the main thread free.

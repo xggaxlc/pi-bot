@@ -198,7 +198,7 @@ function authorOf(record: EntryRecord): string {
 
 function kindLabel(kind: string): string {
   if (kind === 'dm') return 'DM（主对话）';
-  if (kind === 'task') return '工单会话';
+  if (kind === 'task') return '任务会话';
   if (kind === 'subagent') return '私有分身会话';
   if (kind === 'routine_run') return '定时运行会话';
   return kind;

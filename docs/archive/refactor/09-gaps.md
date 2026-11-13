@@ -246,7 +246,7 @@
 
 ### G-19 `accept` 信任客户端回传的 known_hosts 行，不跟本次扫描比对 — P2
 
-**证据。** `POST /api/environments/:id/accept` 只检查 `lines` 非空，然后原样交给 `platform.acceptEnvironmentHostKey`（`src/routes/environments.ts:95-103`）。平台转到 `EnvironmentsPool.acceptHostKey`（`src/runtime/platform.ts:196-199`，`src/runtime/environments-pool.ts:139-144`）：先调 pi-env 的 `acceptHostKey(target, lines)`，再用**这些行**本地算指纹写入审计（:144，`hostKeyFingerprintsFromLines(lines)`）。注释写的「不信任调用方传入的值」指的是指纹，不是行。仓库里没有按 envId 暂存「上次 probe 扫到的行」。已安装的 `@earendil-works/pi-env@1.5.0` 里，`acceptHostKey`（`dist/ssh.js:204-227`）只做三件事：行必须属于该 alias、类型和 base64 合法、同类型已有不同密钥则 `HostKeyChangedError`；**不重新扫描**。D139 第 3 条就是这个形状：复用 `{lines}`，并写明指纹从 lines 重算。`autoAccept: true` 的路径是服务端自己扫、自己写（environments-pool.ts:211-215）。池上这条默认不自动信任的注释误写成 D138（environments-pool.ts:208，platform.ts:200），决策本文是 D139。【事实：读代码。pi-env 行为读的是 jp-arm 上已安装的 1.5.0；本轮未对真实主机调 accept】
+**证据。** `POST /api/environments/:id/accept` 只检查 `lines` 非空，然后原样交给 `platform.acceptEnvironmentHostKey`（`src/routes/environments.ts:95-103`）。平台转到 `EnvironmentsPool.acceptHostKey`（`src/runtime/platform.ts:196-199`，`src/runtime/environments-pool.ts:139-144`）：先调 pi-env 的 `acceptHostKey(target, lines)`，再用**这些行**本地算指纹写入审计（:144，`hostKeyFingerprintsFromLines(lines)`）。注释写的「不信任调用方传入的值」指的是指纹，不是行。仓库里没有按 envId 暂存「上次 probe 扫到的行」。已安装的 `@earendil-works/pi-env@1.5.0` 里，`acceptHostKey`（`dist/ssh.js:204-227`）只做三件事：行必须属于该 alias、类型和 base64 合法、同类型已有不同密钥则 `HostKeyChangedError`；**不重新扫描**。D139 第 3 条就是这个形状：复用 `{lines}`，并写明指纹从 lines 重算。`autoAccept: true` 的路径是服务端自己扫、自己写（environments-pool.ts:211-215）。池上这条默认不自动信任的注释误写成 D138（environments-pool.ts:208，platform.ts:200），决策本文是 D139。【事实：读代码。pi-env 行为读的是 {dev-host} 上已安装的 1.5.0；本轮未对真实主机调 accept】
 
 **为什么重要。** 「人工核对指纹」只在网页里成立。能 POST 这条接口的调用方（无 `Origin` 的局域网脚本，见 G-1c）可以提交任意合法密钥行。尚无记录时会被写进 `known_hosts`，审计上的指纹还会标成已核对。已有同类型密钥且不一致时，pi-env 会拒绝——洞在首次接受，以及 `forget` 之后。
 
@@ -296,7 +296,7 @@
 
 **证据。** 【实测】`test/stop-all.test.ts` 是**手写 board 行 + stub `harness.abortTask`**；「定时运行不受影响」只写了一条 DB 行、没有真 background task。**如果 stop-all 真的误杀定时运行，这条用例仍会绿**——而「不停定时运行」正是 C1-c 的核心约束。
 
-**建议。** 按 QA 的做法改造（`/home/ubuntu/verify-scripts/qa-c1c/verify.mts`）：脚本化 SSE provider + `hang` 挂住模型请求 + 真 `triggerNow`，再观察 `abortTask` 是否落到定时运行上。已知这条路可行（QA 用它造出了活的 cron worker 会话）。
+**建议。** 按 QA 的做法改造（`{verify-scripts-dir}/qa-c1c/verify.mts`）：脚本化 SSE provider + `hang` 挂住模型请求 + 真 `triggerNow`，再观察 `abortTask` 是否落到定时运行上。已知这条路可行（QA 用它造出了活的 cron worker 会话）。
 
 ### G-27 决定卡回答后前端不刷新 — P2
 
@@ -314,7 +314,7 @@
 
 ## 2c. C1-e 真进程升级/回滚演练产出（G-29…G-33）
 
-> 2026-11-11 QA 独立演练：v1=`f7b1e04` / v2=`4f03c7c`，同一数据目录、`kill -9` 真崩、真 provider（`hang` 挂住模型请求）。步骤与日志在 `/home/ubuntu/verify-scripts/qa-c1e/`。**升级方向已验证安全**（三条通道：崩溃在 `run` 能接着跑完并只回报一次、重启不重复迁移、崩溃在 `report` 去重不重复投递），下面五条是回滚侧与可观测性的缺口。
+> 2026-11-11 QA 独立演练：v1=`f7b1e04` / v2=`4f03c7c`，同一数据目录、`kill -9` 真崩、真 provider（`hang` 挂住模型请求）。步骤与日志在 `{verify-scripts-dir}/qa-c1e/`。**升级方向已验证安全**（三条通道：崩溃在 `run` 能接着跑完并只回报一次、重启不重复迁移、崩溃在 `report` 去重不重复投递），下面五条是回滚侧与可观测性的缺口。
 
 ### G-29 文档说「回滚后 v2 任务 blocked」，实测是静默丢失 — P2
 
@@ -348,7 +348,7 @@
 
 ## 2d. G-5/G-6/G-14 验收产出（G-34…G-38）
 
-> 2026-11-11 QA 对 PR #149（D152/D153/D154）的独立验收：97 条断言、4 条失败。G-5（备份+回收站）与 G-14 全 PASS，**G-6 卡在第 9 条**（探活被慢库拖死）。脚本在 `/home/ubuntu/verify-scripts/qa-g5/`。
+> 2026-11-11 QA 对 PR #149（D152/D153/D154）的独立验收：97 条断言、4 条失败。G-5（备份+回收站）与 G-14 全 PASS，**G-6 卡在第 9 条**（探活被慢库拖死）。脚本在 `{verify-scripts-dir}/qa-g5/`。
 > **2026-11-11 已修**：G-34 / G-35 / G-36 由 PR #155（D156）修掉，每条下面的「已修复」段是改动后的实测对比；验收原文保留。
 
 ### G-34 `/health` 的 DB 探针等满 `busy_timeout`，拖死探活又冻住事件循环 — **P1 阻塞** · **已修复（本 PR，D156）**
@@ -395,7 +395,7 @@
 >
 > **重要更正**：本单派工时我写的「`--dry-run` 必须非 0 退出」是**路线 B 之前的旧口径**。路线 B 落地后，DM 回填行按等式置 NULL、**不再触发回滚**，所以这份副本**能过迁移**（`--apply` 补插 360 行 = 272 工单 + 9 分身 + 79 定时）。runbook / spec / cutover-plan 四份文档一致写「退出 0 是期望」，**QA 按文档判 PASS 是对的**。
 >
-> 实测数据：dry-run 中位数 **985 ms**、apply 中位数 **1251 ms**、apply 后 `bot.db` 4,845,568 B；幂等（dry→apply→apply）后主文件 sha256 与 8 张表逻辑快照完全相同。脚本在 `/home/ubuntu/verify-scripts/qa-c1f/`。
+> 实测数据：dry-run 中位数 **985 ms**、apply 中位数 **1251 ms**、apply 后 `bot.db` 4,845,568 B；幂等（dry→apply→apply）后主文件 sha256 与 8 张表逻辑快照完全相同。脚本在 `{verify-scripts-dir}/qa-c1f/`。
 
 ### G-39 两条工单共用非 DM 会话 → 都置 NULL 并退 0 — P3（已文档化偏离）
 

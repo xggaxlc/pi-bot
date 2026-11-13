@@ -15,7 +15,8 @@ export type Capability =
   | 'network'
   | 'bot.message'
   | 'memory.write.user'
-  | 'platform.write';
+  | 'platform.write'
+  | 'skill.promote';
 
 export const CAPABILITIES: Capability[] = [
   'fs.read.inside',
@@ -28,7 +29,17 @@ export const CAPABILITIES: Capability[] = [
   'bot.message',
   'memory.write.user',
   'platform.write',
+  'skill.promote',
 ];
+
+/**
+ * Capabilities that are never allowed silently (D219): no preset — `open` included — no bot override, no bot-level
+ * 「不审批」 and no 「始终允许」 turns them into `allow`; at best they `ask`, every time. An explicit `deny` (a bot
+ * override rule) still refuses without an approval card — the exception is "never silently allowed", not
+ * "never forbidden". A narrow exception to "open lets everything through": `skill.promote` writes the
+ * instance-shared skills root that every bot reads.
+ */
+export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote']);
 
 export type Decision = 'allow' | 'ask' | 'deny';
 
@@ -47,6 +58,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'deny',
+    'skill.promote': 'ask',
   },
   standard: {
     'fs.read.inside': 'allow',
@@ -59,6 +71,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'ask',
+    'skill.promote': 'ask',
   },
   open: {
     'fs.read.inside': 'allow',
@@ -71,6 +84,8 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'allow',
+    // D219: the one capability `open` does not let through.
+    'skill.promote': 'ask',
   },
 };
 
@@ -120,7 +135,9 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
 /**
  * Global policy, then the bot's override.
  * When the global policy preset is 'open', it has absolute highest priority:
- * all capabilities are strictly allowed and no bot-level override can restrict it.
+ * all capabilities are strictly allowed and no bot-level override can restrict it —
+ * except the `ALWAYS_ASK` ones (D219): after both the preset and the override, an `allow` is forced back to `ask`,
+ * and an explicit bot `deny` for one of them is kept — under `open` too — so it refuses without asking.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
@@ -129,18 +146,33 @@ export function effectiveRules(
   if (policy.preset === 'open') {
     return {
       preset: 'open',
-      rules: { ...SECURITY_PRESETS.open },
+      rules: forceAlwaysAsk(keepAlwaysAskDeny({ ...SECURITY_PRESETS.open }, override)),
       dangerousPatterns: PROBLEMATIC,
     };
   }
   const preset = override?.preset ?? policy.preset;
   const baseRules = { ...SECURITY_PRESETS[preset] };
-  const rules = override?.rules ? { ...baseRules, ...override.rules } : baseRules;
+  const rules = forceAlwaysAsk(override?.rules ? { ...baseRules, ...override.rules } : baseRules);
   return {
     preset,
     rules,
     dangerousPatterns: PROBLEMATIC,
   };
+}
+
+/** D219: an `ALWAYS_ASK` capability is never `allow` — an `allow` from a preset or an override becomes `ask`. `deny` stays `deny`. */
+function forceAlwaysAsk(rules: Record<Capability, Decision>): Record<Capability, Decision> {
+  for (const capability of ALWAYS_ASK) if (rules[capability] === 'allow') rules[capability] = 'ask';
+  return rules;
+}
+
+/**
+ * Under `open` a bot override is otherwise ignored; for an `ALWAYS_ASK` capability its explicit `deny` still counts
+ * (D219: forbidding stays possible). Only `deny` is taken — an override `allow`/`ask` changes nothing.
+ */
+function keepAlwaysAskDeny(rules: Record<Capability, Decision>, override?: SecurityOverride): Record<Capability, Decision> {
+  for (const capability of ALWAYS_ASK) if (override?.rules?.[capability] === 'deny') rules[capability] = 'deny';
+  return rules;
 }
 
 export function isDangerousCommand(command: string, patterns: string[]): boolean {

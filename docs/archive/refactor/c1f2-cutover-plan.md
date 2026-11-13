@@ -6,7 +6,7 @@
 
 ## 与规格的差异
 
-1. **脚本不指生产目录。** 规格 §6 拒绝 `~/.pi-bot`、`/home/duwei/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`。真库步骤 1–6 走启动路径（§0、§3 步骤 6）。核对在 `$REVIEW`。不加「跳过拒绝」开关。
+1. **脚本不指生产目录。** 规格 §6 拒绝 `~/.pi-bot`、`{prod-data-dir}`、`{dev-data-dir}`。真库步骤 1–6 走启动路径（§0、§3 步骤 6）。核对在 `$REVIEW`。不加「跳过拒绝」开关。
 2. **回滚只换窗口前的 `bot.db`。** 不用规格 §4「只 DROP `work_items`」（启动后分不清有没有新行）。迁移不写 `runtime.db`，回滚不覆盖它。
 3. 演练的空 `runtime.db` 不用于本窗口。生产这份缺文件或读失败就中止。
 
@@ -15,16 +15,16 @@
 P1–P7 全过才许停机。P5 停稳后按 §2 用 `q` 再查。P8 是 §2 第 2 步，做完才许 `--dry-run`。先 `export TAG` 与 `export OLD`，否则下面第一段会退出。
 
 ```bash
-export DATA=/home/duwei/.pi-bot REPO=/home/duwei/pi-bot
+export DATA={prod-data-dir} REPO={prod-code-dir}
 : "${TAG:?先 export TAG=发布tag}" "${OLD:?先 export OLD=停机前HEAD}"
-export SRC=/home/duwei/pi-bot-cutover/src
-export KEEP=/home/duwei/pi-bot-cutover/keep REVIEW=/home/duwei/pi-bot-cutover/review
+export SRC={cutover-dir}/src
+export KEEP={cutover-dir}/keep REVIEW={cutover-dir}/review
 q() { node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("file:"+process.argv[1]+"?mode=ro&immutable=1"); console.log(JSON.stringify(db.prepare(process.argv[2]).all())); db.close();' "$1" "$2"; }
 qro() { node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("file:"+process.argv[1]+"?mode=ro"); console.log(JSON.stringify(db.prepare(process.argv[2]).all())); db.close();' "$1" "$2"; }
 ```
 
 服务已停且 `-wal` 不存在或为 0 字节时用 `q`。起来之后只用 `qro`（`immutable=1` 不读 WAL）。
-**P1 实现在 tag 里。Dave。** `mkdir -p /home/duwei/pi-bot-cutover && git -C "$REPO" fetch origin tag "$TAG" && git -C "$REPO" worktree add --detach "$SRC" "$TAG" && test -f "$SRC/scripts/migrate-work-items.ts"`。期望退出码 0，且 `git -C "$REPO" status --porcelain` 仍为空。`$SRC` 已存在、或文件不存在：中止，不要复用旧侧车，不要现写脚本。
+**P1 实现在 tag 里。Dave。** `mkdir -p {cutover-dir} && git -C "$REPO" fetch origin tag "$TAG" && git -C "$REPO" worktree add --detach "$SRC" "$TAG" && test -f "$SRC/scripts/migrate-work-items.ts"`。期望退出码 0，且 `git -C "$REPO" status --porcelain` 仍为空。`$SRC` 已存在、或文件不存在：中止，不要复用旧侧车，不要现写脚本。
 **P2 演练。** QA 回执写明 C1–C14 通过，且 §3 的两个中位数已填。没有回执就中止。
 **P3 发布与指针。Dave。** `gh release view "$TAG" --repo xggaxlc/pi-bot` 退出码 0；生产 porcelain 为空；`git -C "$REPO" rev-parse HEAD` 等于 `$OLD` 且不等于 `$TAG`。脏树或已经在新 tag 上：中止。
 **P4 侧车依赖。Dave。** 在 `$SRC` 执行 `npm ci`。`node -e 'import("node:sqlite")'` 退出码 0。失败就中止，不要装系统 `sqlite3`。窗口内不再为侧车装依赖。
@@ -45,7 +45,7 @@ process.exit(2);
 **P6 磁盘。Dave。** 期望退出码 0。不够就中止，不许删 `backups/`。
 
 ```bash
-python3 -c 'import os,shutil; d="/home/duwei/.pi-bot"; n=sum(os.path.getsize(d+"/"+x) for x in ("bot.db","runtime.db")); f=shutil.disk_usage(d).free; print(f"need={3*n} free={f}"); raise SystemExit(0 if f>=3*n else 2)'
+python3 -c 'import os,shutil; d="{prod-data-dir}"; n=sum(os.path.getsize(d+"/"+x) for x in ("bot.db","runtime.db")); f=shutil.disk_usage(d).free; print(f"need={3*n} free={f}"); raise SystemExit(0 if f>=3*n else 2)'
 ```
 
 **P7 计时已填。** 窗口记录里有 §3 的两个中位数（2026-11-11 实测：dry **1.374 s** / apply **1.723 s**，见 §3 的表）。空着就中止。
@@ -76,7 +76,7 @@ import { copyFileSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "no
 import { createHash } from "node:crypto"; import path from "node:path";
 import { backupDatabases } from "./src/cli/upgrade-guard.ts";
 const keep = process.env.KEEP; rmSync(keep, { recursive: true, force: true }); mkdirSync(keep, { recursive: true });
-const report = backupDatabases({ dataDir: "/home/duwei/.pi-bot" });
+const report = backupDatabases({ dataDir: "{prod-data-dir}" });
 const lines = report.files.map((f) => { const dest = path.join(keep, f.target); copyFileSync(f.file, dest); return createHash("sha256").update(readFileSync(dest)).digest("hex") + "  " + dest; });
 writeFileSync(path.join(keep, "manifest.txt"), lines.join("\n") + "\n"); console.log(JSON.stringify({ stamp: report.stamp, manifest: lines }));
 ' ) || exit 2
@@ -169,7 +169,7 @@ journalctl --user -u pi-bot.service -n 200 --no-pager
 
 ## 3. 时间预算
 
-**【实测 2026-11-11，两个中位数已填，P7 可过。】** 机器 **jp-arm**（4 vCPU / 23 GB，Node v24.22.2，代码 `origin/master` @ `0e4a0c8`）。副本 = 金样本 `bot.db`（**2543616 B**）+ 解开的 `config.tgz` + G-53 修好的 `runtime.db` 夹具（**122880 B**，pi-durable schema v2、`tasks` 0 行）。**每次重新解一份副本**，同一命令各跑 3 次；中位数 = 3 个数排序后取第 2 个（`sort -n | sed -n '2p'`）。测量基线 `0e4a0c8`；`0e4a0c8..fe51ba9` 的 13 个提交只新增 `src/runtime/work-task.ts`（未接进迁移 / 启动路径），`scripts/`、`src/cli/`、`src/runtime/work-items-*`、`package*.json` 都没动，换基不影响本表。
+**【实测 2026-11-11，两个中位数已填，P7 可过。】** 机器 **{dev-host}**（4 vCPU / 23 GB，Node v24.22.2，代码 `origin/master` @ `0e4a0c8`）。副本 = 金样本 `bot.db`（**2543616 B**）+ 解开的 `config.tgz` + G-53 修好的 `runtime.db` 夹具（**122880 B**，pi-durable schema v2、`tasks` 0 行）。**每次重新解一份副本**，同一命令各跑 3 次；中位数 = 3 个数排序后取第 2 个（`sort -n | sed -n '2p'`）。测量基线 `0e4a0c8`；`0e4a0c8..fe51ba9` 的 13 个提交只新增 `src/runtime/work-task.ts`（未接进迁移 / 启动路径），`scripts/`、`src/cli/`、`src/runtime/work-items-*`、`package*.json` 都没动，换基不影响本表。
 
 下表每个秒数与字节都是【实测】（没有估算）；机器、副本大小与次数见上句。
 
@@ -181,14 +181,14 @@ journalctl --user -u pi-bot.service -n 200 --no-pager
 
 `runtime.db` 三次 `--apply` 前后：**字节 122880 → 122880、mtime 不变、sha256 不变**——这是判据，3/3 PASS。迁移会在副本里**新建**两个旁车文件（`runtime.db-wal` 0 B、`runtime.db-shm` 32768 B）：`-wal` 是 0 字节，§2 第 1 步的 `-s` 检查（非空才算失败）不受影响；主文件字节与 mtime 仍是「没被迁移改过」。
 
-**测法与偏差。** jp-arm 没有 `/usr/bin/time`，墙钟用 `process.hrtime.bigint()` 包住 `npx tsx scripts/migrate-work-items.ts <mode>` 的 spawn，语义同 `/usr/bin/time -f '%e'` 的 elapsed：**含 `npx`/`tsx` 启动开销**。空跑 `npx tsx -e 'process.exit(0)'` 三次是 625 / 624 / 637 ms，所以脚本本体约 dry 0.75 s、apply 1.10 s。复现脚本（QA 机，不入库）：`/home/ubuntu/verify-scripts/qa-timing/measure-migrate.mjs`、`startup-measure.mjs`，原始结果 JSON 在同目录 `report/`。`--apply` 必须在**每次新解的副本**上跑：同一份连跑三次，后两次只重校验，中位数会偏小（本表 3 次都是新副本）。
+**测法与偏差。** {dev-host} 没有 `/usr/bin/time`，墙钟用 `process.hrtime.bigint()` 包住 `npx tsx scripts/migrate-work-items.ts <mode>` 的 spawn，语义同 `/usr/bin/time -f '%e'` 的 elapsed：**含 `npx`/`tsx` 启动开销**。空跑 `npx tsx -e 'process.exit(0)'` 三次是 625 / 624 / 637 ms，所以脚本本体约 dry 0.75 s、apply 1.10 s。复现脚本（QA 机，不入库）：`{verify-scripts-dir}/qa-timing/measure-migrate.mjs`、`startup-measure.mjs`，原始结果 JSON 在同目录 `report/`。`--apply` 必须在**每次新解的副本**上跑：同一份连跑三次，后两次只重校验，中位数会偏小（本表 3 次都是新副本）。
 
 重测（换机器时照这个跑，每换一份新副本跑一次）：
 
 ```bash
-# 有 /usr/bin/time 的机器（本单在 jp-arm 上不可用）：
+# 有 /usr/bin/time 的机器（本单在 {dev-host} 上不可用）：
 /usr/bin/time -f '%e' -o "$DRILL/time.txt" npx tsx scripts/migrate-work-items.ts --dry-run
-# jp-arm：用 date 取纳秒差，等价于 elapsed（含 npx tsx 启动）
+# {dev-host}：用 date 取纳秒差，等价于 elapsed（含 npx tsx 启动）
 s=$(date +%s%N); ( cd "$SRC" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --dry-run ); e=$(date +%s%N); echo "dry=$(( (e-s)/1000000 ))ms"
 ```
 

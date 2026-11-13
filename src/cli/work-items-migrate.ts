@@ -78,14 +78,24 @@ const MODE_LABEL: Record<MigrateMode, string> = {
   cleanup: 'CLEANUP（步骤 7，DROP 旧三表，不可回滚）',
 };
 
-/** 规格 §7 #8：这三处碰不得。比较的是 realpath 之后的字符串，不要求目录存在。 */
-export const REFUSED_DATA_DIRS: readonly { dir: string; why: string }[] = [
-  { dir: '/home/duwei/.pi-bot', why: '生产数据目录' },
-  { dir: '/home/ubuntu/pi-bot-dev-data', why: ' dev 常驻数据目录' },
-];
+/**
+ * 规格 §7 #8：这几处碰不得。比较的是 realpath 之后的字符串，不要求目录存在。
+ * 仓库里不写任何部署机上的真实路径：生产目录走下面的 `~/.pi-bot` 规则，dev 常驻目录走路径标记；
+ * 本机还有别的目录要拒绝，用环境变量 `PI_BOT_MIGRATE_REFUSE_DIRS`（按 `path.delimiter` 分隔的绝对路径）追加。
+ */
+export function refusedDataDirs(env: NodeJS.ProcessEnv = process.env): readonly { dir: string; why: string }[] {
+  return (env.PI_BOT_MIGRATE_REFUSE_DIRS ?? '')
+    .split(path.delimiter)
+    .map((dir) => dir.trim())
+    .filter((dir) => dir.length > 0)
+    .map((dir) => ({ dir: path.resolve(dir), why: '本机登记的禁碰目录（PI_BOT_MIGRATE_REFUSE_DIRS）' }));
+}
 
 /** 演练金样本目录只读（规格 §5）：路径里带这几个字就拒绝，不要求它此刻存在。 */
 export const REFUSED_PATH_MARKER = 'pi-bot-rehearse-data';
+
+/** dev 常驻数据目录的约定名：路径里带它就拒绝。 */
+export const REFUSED_DEV_DATA_MARKER = 'pi-bot-dev-data';
 
 /** 平台默认数据目录 `~/.pi-bot`：不管哪个用户的 home，都算「真库」。 */
 const DEFAULT_DATA_DIR_NAME = '.pi-bot';
@@ -96,11 +106,14 @@ const DEFAULT_DATA_DIR_NAME = '.pi-bot';
  */
 export function refuseKnownDataDir(dataDir: string): string | null {
   const resolved = realpathLoose(dataDir);
-  for (const refused of REFUSED_DATA_DIRS) {
+  for (const refused of refusedDataDirs()) {
     if (resolved === refused.dir) return `${resolved} 是${refused.why}，脚本不碰`;
   }
   if (path.basename(resolved) === DEFAULT_DATA_DIR_NAME) {
     return `${resolved} 是平台默认数据目录（${DEFAULT_DATA_DIR_NAME}），脚本不碰`;
+  }
+  if (resolved.includes(REFUSED_DEV_DATA_MARKER)) {
+    return `${resolved} 在 ${REFUSED_DEV_DATA_MARKER} 之下（dev 常驻数据目录），脚本不碰`;
   }
   if (resolved.includes(REFUSED_PATH_MARKER)) {
     return `${resolved} 在 ${REFUSED_PATH_MARKER} 之下（演练金样本只读），脚本不碰`;

@@ -108,7 +108,7 @@ function sourceText(src?: string): string {
   if (!value) return '—';
   const known = SOURCE_LABELS[value];
   if (known) return known;
-  if (value.startsWith('task/')) return `工单 ${value.slice('task/'.length)}`;
+  if (value.startsWith('task/')) return `任务 ${value.slice('task/'.length)}`;
   if (value.startsWith('subagent/')) return `分身 ${value.slice('subagent/'.length)}`;
   if (value.startsWith('routine/')) return `定时 ${value.slice('routine/'.length)}`;
   return value;

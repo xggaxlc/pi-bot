@@ -29,6 +29,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-write-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
 const {
   WorkItemsWriteError,
   backfillWorkItems,
@@ -42,9 +43,9 @@ const { useSixValueStatusCheck } = await import('./helpers/workitems-old-check.j
 
 const T0 = 1_700_000_000_000;
 
-/** 每个用例一个库。`BotDb` 的 `migrate()` 建出 `tasks` / `subagent_runs` / `scheduled_task_runs` 等。 */
+/** 每个用例一个老布局的库（旧三表在、还没有账本）：回填读的就是这个形状。 */
 function freshDb(name: string) {
-  return new BotDb(path.join(data, `${name}.db`));
+  return openLegacyBotDb(path.join(data, `${name}.db`));
 }
 
 type Row = Record<string, string | number | null>;

@@ -33,7 +33,9 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-boot-'));
 process.env.PI_BOT_DATA = root;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
 const { WorkItemsBootError, bootWorkItems } = await import('../src/runtime/work-items-boot.js');
+type BackupOutcome = import('../src/cli/work-items-migrate.js').BackupOutcome;
 const { applyWorkStatus } = await import('../src/runtime/work-status.js');
 const { readLedgerMeta, verifyWorkItems } = await import('../src/runtime/work-items-verify.js');
 const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
@@ -50,7 +52,7 @@ function caseDir(name: string): string {
 }
 
 function openBot(dir: string): BotDb {
-  return new BotDb(path.join(dir, 'bot.db'));
+  return openLegacyBotDb(path.join(dir, 'bot.db'));
 }
 
 function insert(db: DatabaseSync, table: string, row: Row): void {
@@ -264,9 +266,29 @@ function legacyCounts(db: DatabaseSync): string {
 }
 
 /** 跑一次闸门，返回日志；抛错时让调用方自己断言（用 {@link bootErrorOf}）。 */
-function runBoot(db: BotDb, dir: string, options: { log?: string[] } = {}): string[] {
+/**
+ * 跑一次启动闸门。自动步骤 7 默认**关**：这一组用例钉的是回填 / 跳过 / 拒绝的路径，步骤 7 有自己的一组（`S7-*`），
+ * 那里显式打开并注入备份。
+ */
+function runBoot(
+  db: BotDb,
+  dir: string,
+  options: {
+    log?: string[];
+    now?: number;
+    cleanupLegacy?: boolean;
+    backup?: (dataDir: string, now: () => number, reuse: boolean) => BackupOutcome;
+  } = {},
+): string[] {
   const lines = options.log ?? [];
-  bootWorkItems(db.db, { dataDir: dir, log: (line) => lines.push(line), now: () => NOW });
+  const now = options.now ?? NOW;
+  bootWorkItems(db.db, {
+    dataDir: dir,
+    log: (line) => lines.push(line),
+    now: () => now,
+    cleanupLegacy: options.cleanupLegacy ?? false,
+    ...(options.backup === undefined ? {} : { backup: options.backup }),
+  });
   return lines;
 }
 
@@ -289,12 +311,43 @@ function bootErrorOf(run: () => void): WorkItemsBootError {
 
 // ---------------------------------------------------------------- N1
 
-test('N1 空库首启：只建空账本（不备份、不读 runtime.db、不做在途检查）', () => {
+test('N1 新装：一张旧表都没有，空账本直接写 phase=cleaned（不备份、不读 runtime.db、不做在途检查）', () => {
+  const dir = caseDir('n1-fresh');
+  // 真的新装：`new BotDb()` 不再建旧三表（`BOT_DB_SCHEMA_VERSION` 2）。
+  const db = new BotDb(path.join(dir, 'bot.db'));
+  try {
+    for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+      assert.equal(tableExists(db.db, table), false, `新装不该有 ${table}`);
+    }
+    // 自动步骤 7 开着也一样：没有旧表就没有东西要删、要备份。
+    const lines = runBoot(db, dir, { cleanupLegacy: true });
+    assertLogged(lines, '[c1f2] 新装：没有旧三表；已写空 work_items，phase=cleaned');
+    const meta = readLedgerMeta(db.db);
+    assert.equal(meta?.phase, 'cleaned');
+    assert.deepEqual([meta?.tasks, meta?.subagents, meta?.runs], [0, 0, 0]);
+    assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), 0);
+    assert.equal(tableExists(db.db, 'work_item_events'), true);
+    assert.equal(fs.existsSync(path.join(dir, 'runtime.db')), false);
+    assert.deepEqual(backupFiles(dir), []);
+    // 第二次启动：cleaned 分支，什么都不写；重开 `BotDb` 也不把旧表建回来。
+    assertLogged(runBoot(db, dir, { cleanupLegacy: true }), 'phase=cleaned');
+    const reopened = new BotDb(path.join(dir, 'bot.db'));
+    try {
+      assert.equal(tableExists(reopened.db, 'tasks'), false);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('N1b 老布局、旧三表 0 行：只建空账本（不备份、不读 runtime.db、不做在途检查）', () => {
   const dir = caseDir('n1');
   const db = openBot(dir);
   try {
     const lines = runBoot(db, dir);
-    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items；未做步骤 7');
+    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items');
     const meta = readLedgerMeta(db.db);
     assert.equal(meta?.phase, 'backfilled');
     assert.deepEqual([meta?.tasks, meta?.subagents, meta?.runs], [0, 0, 0]);
@@ -418,7 +471,7 @@ test('N5 N4 之后再启动一次：migrated_at 不变、行数不变、不再�
     const backups = backupFiles(dir);
 
     const lines = runBoot(db, dir);
-    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');
+    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插');
     assert.equal(readLedgerMeta(db.db)?.migratedAt, migratedAt);
     assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), count);
     assert.deepEqual(backupFiles(dir), backups, '跳过路径不该再产一套备份');
@@ -466,7 +519,7 @@ test('G4 存量库（phase=backfilled 的跳过路径）启动后也有 work_ite
 
     // 3. 存量库启动：走 backfilled 的**跳过**分支（不跑建表），事件表仍然必须建出来。
     const lines = runBoot(db, dir);
-    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');
+    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插');
     assert.equal(tableExists(db.db, 'work_item_events'), true, '存量库启动后仍然没有事件表：终态写不进去');
 
     // 4. 同一次写终态现在过得去，且只有一行事件。
@@ -562,7 +615,7 @@ test('N7b 表在、无 meta、但旧三表 0 行：按空库首启补上 meta（
     assert.equal(readLedgerMeta(db.db), null);
 
     const lines = runBoot(db, dir);
-    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items；未做步骤 7');
+    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items');
     assert.equal(readLedgerMeta(db.db)?.phase, 'backfilled');
     assert.equal(readLedgerMeta(db.db)?.migratedAt, NOW);
     // 没有备份产物：这条路不备份。
@@ -757,6 +810,132 @@ test('verifyWorkItems：status 与 skip_reason 不自洽只进报告，不挡步
       result.report.notes.some((note) => note.includes('status 与 skip_reason 不自洽')),
       result.report.notes.join('\n'),
     );
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- S7：启动时的自动步骤 7
+
+const { LEGACY_CLEANUP_SOAK_MS } = await import('../src/runtime/work-items-boot.js');
+const { ensureBackup } = await import('../src/cli/work-items-migrate.js');
+const { schemaShape } = await import('./helpers/db-schema.js');
+const LEGACY = ['tasks', 'subagent_runs', 'scheduled_task_runs'] as const;
+
+/** 记下每次调用的 reuse，其余交给真的 `ensureBackup`（VACUUM INTO + integrity_check，写在临时数据目录里）。 */
+function recordingBackup(calls: boolean[]) {
+  return (dataDir: string, now: () => number, reuse: boolean) => {
+    calls.push(reuse);
+    return ensureBackup(dataDir, now, reuse);
+  };
+}
+
+test('S7-1 老布局升级演练：回填 → 满 7 天的那次启动先备份再删旧三表 → 结构与新装逐表一致', () => {
+  const dir = caseDir('s7-rehearse');
+  const db = openBot(dir);
+  const calls: boolean[] = [];
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    // 第一次启动：切换日，回填。同一次启动**不**做步骤 7（刚回填，在 soak 里）。
+    const first = runBoot(db, dir, { cleanupLegacy: true, backup: recordingBackup(calls) });
+    assertLogged(first, '步骤 6 已提交');
+    assert.equal(readLedgerMeta(db.db)?.phase, 'backfilled');
+    assert.deepEqual(calls, [true], '回填前一次备份（可沿用）');
+    const listed = db.listTasks({ limit: 10 }).length;
+    assert.ok(listed > 0);
+
+    // 第二次启动：还在 soak 里 → 不删、不备份。
+    const soaking = runBoot(db, dir, { cleanupLegacy: true, now: NOW + 60_000, backup: recordingBackup(calls) });
+    assertLogged(soaking, '未做步骤 7：回填才 0 天');
+    for (const table of LEGACY) assert.equal(tableExists(db.db, table), true);
+    assert.deepEqual(calls, [true]);
+
+    // 第三次启动：满 7 天。备份必须是**新做**的一套（reuse=false），然后 DROP + phase=cleaned。
+    const later = NOW + LEGACY_CLEANUP_SOAK_MS + 1;
+    const cleaned = runBoot(db, dir, { cleanupLegacy: true, now: later, backup: recordingBackup(calls) });
+    assertLogged(cleaned, '步骤 7 完成');
+    assert.deepEqual(calls, [true, false]);
+    assert.equal(readLedgerMeta(db.db)?.phase, 'cleaned');
+    for (const table of LEGACY) assert.equal(tableExists(db.db, table), false, `${table} 应已 DROP`);
+    assert.equal(db.listTasks({ limit: 10 }).length, listed, '看板读的是 work_items：删旧表不丢行');
+  } finally {
+    db.close();
+  }
+
+  // 重开：老实例不会把旧表建回来，且结构与一个新装的库逐表一致（升级与新装收敛到同一个形状）。
+  const upgraded = new BotDb(path.join(dir, 'bot.db'));
+  const freshDir = caseDir('s7-fresh');
+  const fresh = new BotDb(path.join(freshDir, 'bot.db'));
+  try {
+    runBoot(fresh, freshDir, { cleanupLegacy: true });
+    assertLogged(runBoot(upgraded, dir, { cleanupLegacy: true, now: NOW + LEGACY_CLEANUP_SOAK_MS + 2 }), 'phase=cleaned');
+    assert.deepEqual(schemaShape(upgraded.db), schemaShape(fresh.db));
+    const version = (handle: BotDb) => Number((one(handle.db, 'PRAGMA user_version') as { user_version: number }).user_version);
+    assert.equal(version(upgraded), version(fresh));
+  } finally {
+    upgraded.close();
+    fresh.close();
+  }
+});
+
+test('S7-2 备份失败：不删旧三表、phase 仍是 backfilled、启动不中止', () => {
+  const dir = caseDir('s7-backup-fail');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    const lines = runBoot(db, dir, {
+      cleanupLegacy: true,
+      now: NOW + LEGACY_CLEANUP_SOAK_MS + 1,
+      backup: () => {
+        throw new Error('disk full');
+      },
+    });
+    assertLogged(lines, '未做步骤 7：备份失败（disk full）');
+    assert.equal(readLedgerMeta(db.db)?.phase, 'backfilled');
+    for (const table of LEGACY) assert.equal(tableExists(db.db, table), true);
+  } finally {
+    db.close();
+  }
+});
+
+test('S7-3 旧三表有不在账本里的行（D214 裁剪缺口）：不自动放行，给出手动命令', () => {
+  const dir = caseDir('s7-gap');
+  const db = openBot(dir);
+  const calls: boolean[] = [];
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    // 账本里少一行（= 被保留期裁掉的那种），旧表那一行还在。
+    db.db.exec("DELETE FROM work_items WHERE id = 'tl'");
+    const lines = runBoot(db, dir, {
+      cleanupLegacy: true,
+      now: NOW + LEGACY_CLEANUP_SOAK_MS + 1,
+      backup: recordingBackup(calls),
+    });
+    assertLogged(lines, '未做步骤 7');
+    assertLogged(lines, '--cleanup --allow-pruned-source=1');
+    assert.deepEqual(calls, [], '闸没过就不备份');
+    for (const table of LEGACY) assert.equal(tableExists(db.db, table), true);
+  } finally {
+    db.close();
+  }
+});
+
+test('S7-4 老布局、旧三表 0 行：没有回填可回滚，同一次启动就做步骤 7（先备份）', () => {
+  const dir = caseDir('s7-empty');
+  const db = openBot(dir);
+  const calls: boolean[] = [];
+  try {
+    const lines = runBoot(db, dir, { cleanupLegacy: true, backup: recordingBackup(calls) });
+    assertLogged(lines, '旧三表无行');
+    assertLogged(lines, '步骤 7 完成');
+    assert.deepEqual(calls, [false]);
+    assert.equal(readLedgerMeta(db.db)?.phase, 'cleaned');
+    for (const table of LEGACY) assert.equal(tableExists(db.db, table), false);
   } finally {
     db.close();
   }

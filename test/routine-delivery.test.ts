@@ -135,7 +135,7 @@ function fakeDm(options: { wakeStatus?: 'queued' | 'placed' } = {}) {
   return { dm, records, submitted };
 }
 
-/** 一条 `deliverRunResult` 的入参（与 `Platform.deliverRoutineWork` 传的那份同形）。 */
+/** 一条 `deliverRunResult` 的入参（与 `WorkRuntime.deliverRoutineWork` 传的那份同形）。 */
 const info = (status: 'completed' | 'failed' | 'timeout' = 'completed'): ScheduledRunDelivery => ({
   scheduleId: SCHEDULE_ID,
   runId: RUN_ID,

@@ -2,18 +2,24 @@
  * C1-f2 工单 A：启动闸门（`bootWorkItems`）。
  *
  * 方案：`docs/archive/refactor/c1f2-plan.md` §1.2 / §2 / §7 A；规格 `docs/archive/refactor/01-spec-workitems-migration.md` §3。
- * 调用位置（工单 D 接线）：`Platform.start()` 拿到 runtime 锁之后、`models.init()` 之前；抛错就**不要 listen**。
- * **master 上还没有调用方**，所以本单合并不改变生产行为（生产行为与今天完全相同）。
+ * 调用位置：`Platform.start()` 拿到 runtime 锁之后、`models.init()` 之前；抛错就**不要 listen**。
  *
- * 五条路（§2 的结论，不要自行简化）：
+ * 六条路（§2 的结论，不要自行简化）：
  *
  * | 看到的状态 | 做 |
  * |---|---|
- * | 没有 `phase`、旧三表有行 | 步骤 1 在途 → 步骤 2 备份 → 步骤 3–5 提交 → 日志「未做步骤 7」 |
- * | 没有 `phase`、旧三表 0 行 | 只建空账本（`work_items` 在不在都走这条；不备份、不读 `runtime.db`、不做在途检查） |
- * | `phase=backfilled` 且水线干净 | 跳过（**不许每次启动都 apply**：生产 apply 是 1251ms 量级，不是免费的） |
+ * | 没有 `phase`、一张旧表都没有（新装） | 只建空账本，**直接写 `phase=cleaned`**（不备份、不读 `runtime.db`、不做在途检查） |
+ * | 没有 `phase`、旧三表在但 0 行 | 建空账本（`phase=backfilled` 全 0），再走下面的「自动步骤 7」 |
+ * | 没有 `phase`、旧三表有行 | 步骤 1 在途 → 步骤 2 备份 → 步骤 3–5 提交 → 日志「未做步骤 7」（同一次启动不做步骤 7） |
+ * | `phase=backfilled` 且水线干净 | 跳过补插（**不许每次启动都 apply**：生产 apply 是 1251ms 量级），再走「自动步骤 7」 |
  * | `phase=backfilled` 但水线脏 | exit 5，**不补插**（`ON CONFLICT DO NOTHING` 修不了已有行的 status） |
  * | `phase=cleaned` | 什么都不写（旧三表已经不在，不再建空表） |
+ *
+ * 自动步骤 7（{@link cleanupLegacyAtBoot}）与 `npm run migrate:work-items -- --cleanup` 同一组闸，任何一道不过都
+ * **只记日志、保留旧三表、照常启动**（它不是启动的前提）：回滚窗口（回填满 7 天，空账本不用等）→ cleanup 口径
+ * 对账通过且没有缺口（有缺口要人带 `--allow-pruned-source=<N>` 手动做，D214）→ 当次新做一套备份 →
+ * `dropLegacyTables()` 单事务 DROP + `phase=cleaned`。不做在途检查：DROP 的三张表没有任何运行时代码读写，
+ * 而 `app.routine` 长期睡着，在途检查在有定时任务的库上永远不会放行。
  *
  * 半截（`work_items` 在、`work_ledger_meta` 没有 `id = 1` 行、**旧三表还有行**）也 exit 5：
  * 人来 DROP 新表或换备份，不补插。旧三表 0 行的「有表无 meta」不是半截（没有任何东西可迁），走空账本那条。
@@ -42,13 +48,21 @@ import {
   type InFlightReport,
 } from '../cli/upgrade-guard.js';
 import { ensureBackup, type BackupOutcome } from '../cli/work-items-migrate.js';
-import { backfillWorkItems, createWorkItemsSchema, ensureWorkItemFiveColumns, staleStatusCheckOf } from './work-items-write.js';
+import {
+  backfillWorkItems,
+  createWorkItemsSchema,
+  dropLegacyTables,
+  ensureWorkItemFiveColumns,
+  staleStatusCheckOf,
+} from './work-items-write.js';
+import { hasLegacyBoardTables } from '../db-legacy-board.js';
 import { createWorkItemEventsSchema } from './work-status.js';
 import {
   assertWorkItemsVerified,
   ledgerTableExists,
   readLedgerMeta,
   sourceWatermark,
+  verifyWorkItems,
   WorkItemsVerifyError,
   type LedgerMeta,
 } from './work-items-verify.js';
@@ -79,7 +93,15 @@ export interface WorkItemsBootOptions {
   checkInFlight?: (options: { dataDir: string }) => InFlightReport;
   /** 步骤 2 的备份；默认 `ensureBackup`（与 CLI `--apply` 同一份实现，沿用最新一套已验证的）。 */
   backup?: (dataDir: string, now: () => number, reuse: boolean) => BackupOutcome;
+  /** 自动步骤 7（{@link cleanupLegacyAtBoot}）；默认开。`false` 时旧三表原样留着，与 v0.7.1 的行为相同。 */
+  cleanupLegacy?: boolean;
 }
+
+/**
+ * 回填之后多久才自动做步骤 7（毫秒）：回滚到回填之前的旧代码要靠旧三表，这段时间里不删。
+ * 空账本（三个 `*_n` 全 0）没有东西可回滚，不等。
+ */
+export const LEGACY_CLEANUP_SOAK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 一张源表在「水线闸」下看到的样子。 */
 interface SourceTableState {
@@ -182,13 +204,20 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions): voi
 
   if (meta?.phase === 'backfilled') {
     runWatermarkGate(db, meta, say);
+    if (opts.cleanupLegacy !== false) cleanupLegacyAtBoot(db, dataDir, now, backup, say);
     return;
   }
 
   // ---- 没有 phase。空账本这条不看 work_items 在不在（§2 表头一行：无表、或有表但无 meta，且旧三表 0 行）：
   // 首装 / 单测常常连 runtime.db 都还没有，0 行没有什么可迁，也没有东西要被备份。
   if (sourceRows === 0) {
-    createEmptyLedger(db, dataDir, now, say);
+    // 新装（`BotDb.migrate()` 不再建旧三表）：直接是终态布局，没有步骤 7 要做。
+    if (!hasLegacyBoardTables(db)) {
+      createEmptyLedger(db, dataDir, now, say, 'cleaned');
+      return;
+    }
+    createEmptyLedger(db, dataDir, now, say, 'backfilled');
+    if (opts.cleanupLegacy !== false) cleanupLegacyAtBoot(db, dataDir, now, backup, say);
     return;
   }
 
@@ -209,12 +238,18 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions): voi
   say('[c1f2] 步骤 6 已提交；未做步骤 7（旧三表仍在，不 DROP）');
 }
 
-/** 空库首启：建表 + 索引 + `phase=backfilled` 全 0。不备份、不读 `runtime.db`、不做在途检查。 */
+/**
+ * 空库首启：建表 + 索引 + meta 全 0。不备份、不读 `runtime.db`、不做在途检查。
+ *
+ * `phase`：新装（一张旧表都没有）写 `cleaned`——没有旧表可删，步骤 7 本来就是空操作；旧三表在但 0 行写 `backfilled`，
+ * 由调用方接着走自动步骤 7（那一步会先备份再删）。
+ */
 function createEmptyLedger(
   db: DatabaseSync,
   dataDir: string,
   now: () => number,
   say: (line: string) => void,
+  phase: 'backfilled' | 'cleaned',
 ): void {
   const migratedAt = now();
   db.exec('BEGIN IMMEDIATE');
@@ -222,9 +257,9 @@ function createEmptyLedger(
     createWorkItemsSchema(db);
     db.prepare(
       `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
-       VALUES (1, 'backfilled', 0, 0, 0, ?)
+       VALUES (1, ?, 0, 0, 0, ?)
        ON CONFLICT(id) DO NOTHING`,
-    ).run(migratedAt);
+    ).run(phase, migratedAt);
     // 与 `--apply` 同一个对账口径；空库上它只验证「表 / 索引 / meta 形状对不对」。
     assertWorkItemsVerified(db);
     db.exec('COMMIT');
@@ -245,7 +280,67 @@ function createEmptyLedger(
       `确认数据目录 ${dataDir} 可写、磁盘没满；本次已 ROLLBACK，库里没有半截表`,
     );
   }
-  say('[c1f2] 旧三表无行；已写空 work_items；未做步骤 7');
+  say(
+    phase === 'cleaned'
+      ? '[c1f2] 新装：没有旧三表；已写空 work_items，phase=cleaned'
+      : '[c1f2] 旧三表无行；已写空 work_items；步骤 7 见下一行',
+  );
+}
+
+/**
+ * 自动步骤 7：`phase=backfilled`、水线干净之后，按 `--cleanup` 的同一组闸把旧三表删掉。
+ *
+ * **永不抛**：任何一道闸不过、备份或 DROP 失败，都只写一行「为什么没做」、保留旧三表，启动照常继续——这一步是
+ * 收尾，不是启动的前提。`dropLegacyTables()` 自带单事务，失败时整次 ROLLBACK，库里不会留下半截。
+ */
+export function cleanupLegacyAtBoot(
+  db: DatabaseSync,
+  dataDir: string,
+  now: () => number,
+  backup: (dataDir: string, now: () => number, reuse: boolean) => BackupOutcome,
+  say: (line: string) => void,
+): void {
+  const meta = readLedgerMeta(db);
+  if (meta?.phase !== 'backfilled') return;
+  const migrated = meta.tasks + meta.subagents + meta.runs;
+  const age = now() - meta.migratedAt;
+  if (migrated > 0 && age < LEGACY_CLEANUP_SOAK_MS) {
+    const days = Math.max(0, Math.floor(age / (24 * 60 * 60 * 1000)));
+    say(`[c1f2] 未做步骤 7：回填才 ${days} 天，满 7 天后自动删旧三表（这段时间保留回滚到旧代码的余地）`);
+    return;
+  }
+  let verified: ReturnType<typeof verifyWorkItems>;
+  try {
+    verified = verifyWorkItems(db, { scope: 'cleanup' });
+  } catch (error) {
+    say(`[c1f2] 未做步骤 7：cleanup 口径对账读库失败（${describeError(error)}）；旧三表保留`);
+    return;
+  }
+  if (!verified.ok) {
+    const gap = verified.report.prunedSource.length;
+    say(
+      gap > 0
+        ? `[c1f2] 未做步骤 7：旧三表有 ${gap} 行不在 work_items 里（D214 的裁剪缺口要人确认）；旧三表保留。` +
+            `逐行核对后手动跑 npm run migrate:work-items -- --cleanup --allow-pruned-source=${gap}`
+        : `[c1f2] 未做步骤 7：cleanup 口径对账没通过（${verified.problems.map((item) => item.message).join('；')}）；旧三表保留`,
+    );
+    return;
+  }
+  let made: BackupOutcome;
+  try {
+    // 与 `--cleanup` 同一条：不复用旧备份，动手前必须有当时的产物。
+    made = backup(dataDir, now, false);
+  } catch (error) {
+    say(`[c1f2] 未做步骤 7：备份失败（${describeError(error)}）；旧三表保留，下次启动再试`);
+    return;
+  }
+  say(backupLine(made));
+  try {
+    const dropped = dropLegacyTables(db);
+    say(`[c1f2] 步骤 7 完成：已 DROP ${dropped.dropped.join(', ') || '（旧三表本来就不在）'}；phase=cleaned`);
+  } catch (error) {
+    say(`[c1f2] 未做步骤 7：DROP 失败已回滚（${describeError(error)}）；旧三表保留，下次启动再试`);
+  }
 }
 
 /**
@@ -393,5 +488,5 @@ function runWatermarkGate(db: DatabaseSync, meta: LedgerMeta, say: (line: string
       '停进程，按 docs/archive/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db，或先停机做一次人工对过的修复再启动；不要在启动路径里「尽量补上」',
     );
   }
-  say('[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');
+  say('[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插');
 }

@@ -55,7 +55,7 @@ export const StaleWorkNotice: React.FC<{
     const hours = Math.round(minutes / 6) / 10;
     return `${hours} 小时`;
   };
-  const label: Record<StaleWorkItem['kind'], string> = { task: '工单', subagent: '分身', schedule: '定时运行' };
+  const label: Record<StaleWorkItem['kind'], string> = { task: '任务', subagent: '分身', schedule: '定时运行' };
 
   return (
     <div className="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-3">

@@ -43,6 +43,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-cli-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
 const { MIGRATE_EXIT, newerSourceHint, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
 const { rehearseDiffLine } = await import('../src/runtime/work-items-rehearse.js');
 const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
@@ -165,7 +166,7 @@ function writeRuntimeDb(dir: string, options: { inFlight?: boolean } = {}): void
 /** 一份能直接迁移的数据目录：父工单 + 子工单 + 分身 + 计划与运行。 */
 function makeDataDir(name: string, options: { inFlight?: boolean } = {}): string {
   const dir = fs.mkdtempSync(path.join(data, `${name}-`));
-  const db = new BotDb(path.join(dir, 'bot.db'));
+  const db = openLegacyBotDb(path.join(dir, 'bot.db'));
   try {
     insert(db.db, 'tasks', taskRow());
     insert(
@@ -209,7 +210,7 @@ function sha256(file: string): string {
  */
 function makeRehearseDataDir(name: string): string {
   const dir = fs.mkdtempSync(path.join(data, `${name}-`));
-  const db = new BotDb(path.join(dir, 'bot.db'));
+  const db = openLegacyBotDb(path.join(dir, 'bot.db'));
   try {
     // 同一组重复会话：两张工单共用 5000
     insert(db.db, 'tasks', taskRow({ id: 'ta', from_conversation_id: '900', conversation_id: '100', task_conversation_id: '5000', runtime_task_id: 'rt-ta' }));
@@ -390,9 +391,19 @@ test('⑤ 对账不符（一行只在新表）：--apply / --verify-only 都退�
 });
 
 test('⑥ 拒绝生产 / dev / 演练金样本目录：退出 2，且不碰文件', () => {
-  // 三个路径各一条：前两个只问判定函数（脚本是在 jp-arm 上跑的，不能让一个回归真的打开 dev 目录）
-  assert.ok(refuseKnownDataDir('/home/duwei/.pi-bot') != null, '生产目录没被拒绝');
-  assert.ok(refuseKnownDataDir('/home/ubuntu/pi-bot-dev-data') != null, 'dev 数据目录没被拒绝');
+  // 三个路径各一条：前两个只问判定函数（不能让一个回归真的打开 dev 目录）
+  assert.ok(refuseKnownDataDir('/home/user/.pi-bot') != null, '生产目录没被拒绝');
+  assert.ok(refuseKnownDataDir('/home/user/pi-bot-dev-data') != null, 'dev 数据目录没被拒绝');
+  // 本机额外登记的目录走环境变量，仓库里不写真实路径
+  const prevRefuse = process.env.PI_BOT_MIGRATE_REFUSE_DIRS;
+  process.env.PI_BOT_MIGRATE_REFUSE_DIRS = ['/srv/example/data', '/srv/example/other'].join(path.delimiter);
+  try {
+    assert.ok(refuseKnownDataDir('/srv/example/other') != null, '环境变量登记的目录没被拒绝');
+    assert.equal(refuseKnownDataDir('/srv/example/scratch'), null, '没登记的目录被误拒');
+  } finally {
+    if (prevRefuse === undefined) delete process.env.PI_BOT_MIGRATE_REFUSE_DIRS;
+    else process.env.PI_BOT_MIGRATE_REFUSE_DIRS = prevRefuse;
+  }
   // 第三条走完整 CLI：名字里带 pi-bot-rehearse-data 的目录，内容由本用例自己造
   const rehearse = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-rehearse-data-'));
   const botDb = path.join(rehearse, 'bot.db');

@@ -70,6 +70,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
   const handleConfirmDelete = async () => {
     if (!deletingId) return;
     setDeletingLoading(true);
+    setError(null);
     try {
       await deleteProvider(deletingId);
       setDeletingId(null);
@@ -78,7 +79,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         await onProvidersChanged();
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : '删除失败');
+      setError(err instanceof Error ? err.message : '删除失败');
     } finally {
       setDeletingLoading(false);
     }

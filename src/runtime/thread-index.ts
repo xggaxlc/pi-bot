@@ -11,8 +11,8 @@
  *
  * 三条口径：
  *
- * 1. **建表是幂等的，而且不 bump `BOT_DB_SCHEMA_VERSION`**。旧代码不读这张表，`IF NOT EXISTS` 让每次 open
- *    都是 no-op，所以它不是「旧代码读到会读错」的改动（那个号服务的是这种，见 `src/db.ts` 的同名常量注释）。
+ * 1. **建表是幂等的**。旧代码不读这张表，`IF NOT EXISTS` 让每次 open 都是 no-op，回滚不会读错。
+ *    （以后再改这张表的结构要 bump `BOT_DB_SCHEMA_VERSION`，规则见 `src/db.ts` 的同名常量注释。）
  *    老库第一次启动就在 `migrate()` 里补上，与 `work_items_trash` 同一条口径（D176）。
  * 2. **文档仍是权威，表是它的派生读模型**。写路径先提交文档，再写这张表；两次之间崩溃留下的差异由
  *    `ThreadService.reconcileThreadIndex()`（启动时一次）用文档补齐——**不扫 entries**，那是 336 行元数据
@@ -92,8 +92,8 @@ export function createThreadIndexSchema(db: DatabaseSync): void {
 
 /**
  * 老库补 `purged_at`（R-17 段 2 / D204）。`CREATE TABLE IF NOT EXISTS` 对已经存在的表是 no-op，所以新列
- * 只能靠 `ALTER`。同 `work_items` 那五列的口径：`PRAGMA table_info` 缺了才加，加过就是空操作 —— 因此
- * **不 bump** `BOT_DB_SCHEMA_VERSION`（旧代码不 SELECT 这一列，读到多一列不会读错）。
+ * 只能靠 `ALTER`。同 `work_items` 那五列的口径：`PRAGMA table_info` 缺了才加，加过就是空操作；旧代码不 SELECT
+ * 这一列，读到多一列不会读错。
  */
 export function ensureThreadIndexPurgedColumn(db: DatabaseSync): void {
   const columns = new Set(

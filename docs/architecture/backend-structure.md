@@ -11,6 +11,25 @@
 
 插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向）；那是方案，不是已经拆完的现状。现状仍是 `Platform` 上的方法加 `src/routes/*`。
 
+### `Platform` 的组成（`src/runtime/platform.ts`）
+
+`Platform` 是组合根：构造函数建各个服务并接线，`start()` / `stop()` 按固定顺序起停，其余公开方法基本是一行转发。
+公开方法清单由 `test/mg-memory-service.test.ts` 锁住，加删名字要改那张表。编排的实现在这些模块里：
+
+| 模块 | 管什么 |
+| --- | --- |
+| `conversation-service.ts` | 会话归属、建会话、发消息、队列、transcript、订阅 |
+| `collab-service.ts` / `work.ts` | 派单、插话、续跑、取消、分身、传话、报进展、启动对账 |
+| `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本、回执巡检与刷桶器、回执重交与放弃 |
+| `stop-all.ts` | 「全部停止」的预览与执行 |
+| `retention-service.ts` | 删 Bot 会话级联、回收站清库、终态工单回收站、启动保留 |
+| `compaction-gate.ts` | 交给 harness 的压缩策略与每个 Bot 的阈值闸 |
+| `platform-boot.ts` | `start()` 的各段：runtime 锁、注册表与任务定义、开 harness、线程目录、启动修复、存储坏掉后自重启 |
+| `memory/service.ts`、`uploads-service.ts`、`scheduler.ts`、`thread-query.ts` | 记忆、附件、定时任务、只读线程视图 |
+
+新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
+`threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。
+
 ## 命令
 
 AGENTS 只留交付门禁。其余命令原来在同一节：
@@ -86,7 +105,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../archive/refactor/08-spec-prompt-move.md`](../archive/refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
 
-- **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*` / `mcp-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（`bot-comm` 的 11 个工具描述）、`events/`（按事件写进对话的文字）、`memory/`（`guide` 与工作记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
+- **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*` / `mcp-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（本仓库自己的工具描述，一个工具一个文件、文件名 = 工具名；只有 `platform` 还写在 `src/plugins/platform.ts` 里，`test/prompt-extract-finish.test.ts` 盯着「新工具不许再内联」）、`events/`（按事件写进对话的文字）、`memory/`（`guide`、工作记忆提炼器与会话（DM）记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
 - **名单**：`src/prompts/manifest.ts` 列全部名字。`assertPrompts()` 挂在 `server.ts` 的 `if (!PI_BOT_NO_SERVE)` **之前**（所以 `import './server.ts'` 的测试也会自检）：缺文件、或剥换行后为空，把缺的路径一次列全并抛错，进程非 0 —— 不要渲染成空段继续跑。加一个 md 就同时加名字、调用点，同一个提交。
 - **模板只有两件事**：`{{a.b}}` 单次替换 + 独占一行的 `{{#if a.b}}`（没有 else / 嵌套 / `{{#unless}}`）。缺变量抛错（`{{#if}}` 的条件也抛）、假值只有 `''` 与 `false`、`0` 渲染成 `0`、只剥文件末尾一个 `\n`、**代入的文本不再扫描**（`{{env.lines}}` / `{{mcp.lines}}` / `{{run.spec}}` / `{{text}}` 由调用方拼好传入）。
 - **模块边界**：`render.ts` 不 import `config.ts`（那个模块 import 时解析 `PATHS`，`PI_BOT_TEST=1` 且无数据目录会抛）。路径类变量（`{{paths.data}}` / `{{paths.cwd}}`）由调用方传值。
@@ -142,7 +161,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 技能读取与写入（K-b / K-c / K-d）
 
-发现规则不变：两个根（私有 `bots/<id>/skills` 先、共享 `~/.agents/skills` 后）、只扫一层、同名私有胜出。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
+发现规则：三个根，固定不可配（D219，扩展 D33）——私有 `bots/<id>/skills` 先（只有 `skill_save` 写）、实例共享 `{data-dir}/skills`（`PATHS.skills`，只有经审批的 `skill_promote` 或用户手工写）居中、`~/.agents/skills` 最后（只读，pi-bot 永不写）；只扫一层、同名高优先级胜出。`skill_promote` 是复制（私有保留），覆盖同名共享技能要 `overwrite: true`，旧目录先移到技能根以外的 `{data-dir}/skill-backups/promote/`；能力 `skill.promote` 永不静默放行：任何预设（含 `open`）、Bot 覆盖 `allow`、「不审批」、「始终允许」下都每次要审批，Bot 显式 `deny` 照样拒绝；名字不合法、私有根没有、符号链接、同名没带 `overwrite` 这类只读能判定的失败在弹审批之前就报错。实现在 `src/domain/skill-promote.ts`。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
 
 - **K-c 开关**：`hidden: true` 与上游 `disable-model-invocation: true` 是同一件事，都映射到 `Skill.hidden`；只有真正的 `true`（或字符串 `"true"`）算开，键存在但为 `false` / 其它类型仍进索引。隐藏 = 不进 `section('skills')`，`skill_list` / `skill_read` 照旧可读（没有 `/skill:` 命令，`skill_read` 就是显式调用）。缓存的 `rootSignature` 不用改：开关写在 `SKILL.md` 里，`mtimeMs:size` 本来就变。
 - **K-b 读**：`skill_read(name)` 在正文后追加 `## 同目录文件`（每行 `- 相对路径 (字节数)`，不含 `SKILL.md`，跳 `.git` / `node_modules`，逃出技能目录的符号链接不列，排序后最多 40 条 + 「还有 N 个未列出」）；`skill_read(name, file)` 只回该文件。`file` 必须是相对路径（无 `..` / 反斜杠 / 空字节、≤ 8 段），realpath 出界报 `isError` 不读盘，> 64KB 报错带真实字节数、**不截断**。清单每次 `readdir`，**不进**索引键 —— 改一个脚本不该击穿所有 Bot 的前缀缓存。嵌套 `组的子/SKILL.md` 只是文件，不是技能。
@@ -157,6 +176,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（不要提交任何被跟踪文件）。`public/assets` 里的旧 hash 由它清掉。
 - **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`build:web` 和 `check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落在它自己 `mkdtemp` 出来的唯一临时目录，成功即删、失败保留，`--keep` 强制保留）。
 - **前端体积有预算，超了构建就失败**（W-b）：`web/scripts/budget.mjs <outDir>` 读 `web/budget.json`，卡四项 gzip —— **入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的闭包；只卡入口的话把代码挪进 vendor chunk 就能骗过去）、**CSS**、**最大的单个懒加载 chunk**。`build:web` 与 `check:web` 都接了，超了非零退出。加语言 / 加弹窗 / 加依赖之后体积涨了过不去，先看 `docs/archive/refactor/07-web-perf.md` §3 的 F2/F3，别先改 `budget.json`。
+- **markdown / 代码高亮按需加载**：`react-markdown` / `remark-gfm` / `react-syntax-highlighter`（含 `lib/codeLanguages`）只在 `web/src/features/chat/markdownRuntimeImpl.ts` 里 import，经 `web/src/lib/markdownRuntime.ts` 动态加载；`main.tsx` 启动即预取。**只拆库、不降级**：`MessageRenderer` 拿不到库时按 `React.lazy` 语义挂起，`ChatArea` 把「库没到」当加载态（骨架），到了一次性挂载列表并瞬时贴底 —— 严禁先画纯文本再替换（高度跳、打断滚动跟随）。业务代码直接 import 这些库会把 `vendor-markdown` / `vendor-highlight` 拖回首屏，`test/web-lazy-markdown.test.ts` 与首屏预算会红。
 - **`check:web` 用唯一 outDir**（W-b 修）：`web/scripts/check-web.mjs` 用 `fs.mkdtempSync('/tmp/pi-bot-web-check-XXXXXX')`，同机多个 worktree / Bot 并发跑互不干扰。以前写死 `/tmp/pi-bot-web-check`，后启动的 `rm -rf` 会让前一个构建 ENOENT，或把 QA 正在验收的产物清空（响应半截）。**不要**再把 outDir 写回固定路径。
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF。

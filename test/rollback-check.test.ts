@@ -179,10 +179,10 @@ test('在途分身 / 工单（sleeping / waiting 也算）→ 退出 1，逐条 
 
   const text = result.lines.join('\n');
   assert.match(text, /现在不能回滚/);
-  assert.match(text, /\[工单\] t-night · sleeping/);
+  assert.match(text, /\[任务\] t-night · sleeping/);
   assert.match(text, /\[分身\] sa-1 · waiting/);
   assert.match(text, /夜间巡检/);
-  assert.match(text, /工单：cancel_task/);
+  assert.match(text, /任务：在任务卡片上点「取消」/);
   assert.match(text, /分身：侧栏「分身」里取消/);
   assert.equal(text.includes('✓ 可以回滚'), false);
 });

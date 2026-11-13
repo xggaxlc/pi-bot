@@ -3,7 +3,7 @@
 > 结论。推荐 **B**。迁移映射里，`task_conversation_id = conversation_id` 的行把 `session_conversation_id` 写成 NULL。不改旧表，不新造会话 id，不加状态 `unknown`。
 > A 把执行者 DM 留成专属会话：父链没有别的列可走，标量更新仍然报错。C 把同一件事做成对已上线 `tasks` 的手工 `UPDATE`，而且只处理 9 组会漏掉 3 行。不新编号。
 >
-> 副本 `/home/ubuntu/pi-bot-rehearse-data/bot.db`，sha256 `07b02020d99ad3d44c6e2d99cc6bb612a7249bef0f032d682b0faa677a0f497b`，2543616 字节。打开方式只许 `file:…?immutable=1`。查完目录仍只有 `bot.db` 与 `config.tgz`，没有 `-wal`/`-shm`。行数：tasks 272、subagent_runs 9、scheduled_task_runs 79、scheduled_tasks 7。
+> 副本 `{rehearse-data-dir}/bot.db`，sha256 `07b02020d99ad3d44c6e2d99cc6bb612a7249bef0f032d682b0faa677a0f497b`，2543616 字节。打开方式只许 `file:…?immutable=1`。查完目录仍只有 `bot.db` 与 `config.tgz`，没有 `-wal`/`-shm`。行数：tasks 272、subagent_runs 9、scheduled_task_runs 79、scheduled_tasks 7。
 
 ## 1. 九组画像
 

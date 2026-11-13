@@ -8,7 +8,7 @@
  * 输出 p50 / p99、总耗时与 SKILL.md 的实际读取次数（hot 应为 0）。
  *
  * 只读：只在自己造的 /tmp 目录里写技能，不写仓库、不连生产、不碰 ~/.pi-bot 与 ~/.agents。
- * 数字是 jp-arm 本地口径，不是生产规模。
+ * 数字是 开发机本地口径，不是生产规模。
  *
  * Run: npx tsx scripts/bench-skills.ts [--skills 80] [--iterations 1000]
  */
@@ -119,7 +119,7 @@ try {
   console.log('');
   console.log(`- 技能数：${skillCount}（私有根，每个一个 SKILL.md，约 110 字描述 + 30 行正文）`);
   console.log(`- 每档次数：${iterations}（另有 1 次预热，不计入）`);
-  console.log('- 口径：jp-arm 本地 /tmp（tmpfs 级 mtime 精度），**不是生产规模**，只用来对比冷/热两条路径');
+  console.log('- 口径：开发机本地 /tmp（tmpfs 级 mtime 精度），**不是生产规模**，只用来对比冷/热两条路径');
   console.log('');
   console.log('| 路径 | p50 | p99 | 总耗时 | SKILL.md 读取次数 |');
   console.log('|---|---|---|---|---|');

@@ -56,7 +56,7 @@ export type StaleWorkKind = StaleRunningCandidate['kind'];
 
 /** 怎么清。与回滚闸门（`npm run upgrade:rollback-check`）共用同一句话。 */
 export const CLEAR_ACTION_BY_KIND: Record<StaleWorkKind, string> = {
-  task: '工单：cancel_task（或卡片上的取消）',
+  task: '任务：在任务卡片上点「取消」',
   subagent: '分身：侧栏「分身」里取消',
   schedule: '定时运行：等它跑完（或到计划里停掉下一次）',
 };

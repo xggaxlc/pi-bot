@@ -325,7 +325,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
             <p className="text-xs text-zinc-500 font-medium">当前没有进行中的后台分身</p>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
-              当智能体把耗时或可并行的工作转到后台处理时，进度会在这里显示。
+              让 Bot 把耗时或可并行的工作交给分身在后台做，分身会在这里追踪。
             </p>
           </div>
         )}

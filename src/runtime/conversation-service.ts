@@ -19,6 +19,8 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
+import { formatPromptClock } from '../domain/cron.js';
+import { resolveInstanceTimezone } from '../domain/settings.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from './docs.js';
@@ -388,9 +390,11 @@ export class ConversationService {
 
   private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
     const saved = await storeAttachments(botId, files);
+    // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
+    // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
     const modelText = text.startsWith('[来自系统真实用户本人]')
       ? text
-      : `${renderPrompt('events/user-prefix')}\n${text}`;
+      : `${renderPrompt('events/user-prefix', { message: formatPromptClock(Date.now(), resolveInstanceTimezone()) })}\n${text}`;
     const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,

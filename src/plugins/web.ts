@@ -2,6 +2,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { wrapExternal } from './external-content.js';
 import { guardedFetch, type GuardedFetchOptions } from './net-guard.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /** Real network tools: no canned answers. A failure is reported as a failure, never as fake data. */
 interface SearchArgs {
@@ -204,7 +205,7 @@ async function acquireSearchSlot(): Promise<boolean> {
 const webSearch = defineTool({
   name: 'web_search',
   deferred: true,
-  description: '联网搜索，返回标题、链接与摘要；要读正文再用 web_fetch。',
+  description: renderPrompt('tools/web_search'),
   parameters: obj({
     query: str({ description: '搜索词。' }),
     count: opt(str({ description: '最多几条，1–10，默认 6。' })),
@@ -329,7 +330,7 @@ const fetchTool = (options: GuardedFetchOptions) =>
   defineTool({
     name: 'web_fetch',
     deferred: true,
-    description: '抓一个 URL 的正文（去掉 HTML 标签）。读文档页用它；先 web_search 找链接。',
+    description: renderPrompt('tools/web_fetch'),
     parameters: obj({
       url: str({ description: '要抓的网址，必须 http:// 或 https:// 开头。' }),
       maxChars: opt(str({ description: '最多返回多少字符，500–100000，默认 20000。' })),

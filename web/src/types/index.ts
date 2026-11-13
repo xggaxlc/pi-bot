@@ -527,7 +527,8 @@ export interface BootstrapData {
 export interface SkillEntry {
   name: string;
   description: string;
-  source: 'bot' | 'agents';
+  /** D219：`bot` 私有 > `shared` 实例共享（{data-dir}/skills）> `agents`（~/.agents/skills，只读）。 */
+  source: 'bot' | 'shared' | 'agents';
   hidden: boolean;
   /** 技能目录绝对路径（点击复制）。 */
   dir: string;
@@ -537,8 +538,10 @@ export interface SkillEntry {
   updated?: string;
   /** 私有项：覆盖了同名的共享技能。 */
   overridesShared?: boolean;
-  /** 共享项：被哪个私有技能覆盖。 */
+  /** 共享项：被哪个更高优先级的同名技能覆盖。 */
   overriddenBy?: string;
+  /** 与 `overriddenBy` 同时出现：盖住它的是本 Bot 的私有技能（`bot`），还是实例共享技能盖住了 ~/.agents 那份（`shared`）。 */
+  overriddenBySource?: 'bot' | 'shared';
 }
 
 /** `GET /api/skills/:botId`：两个来源一次给全，两处 UI 各取一半。 */
@@ -547,8 +550,8 @@ export interface SkillCatalog {
   private: SkillEntry[];
   shared: SkillEntry[];
   counts: { private: number; shared: number; indexVisible: number };
-  /** 两个来源的根目录，用于展示与复制（即使某个来源为空也能显示路径）。 */
-  roots: { private: string; shared: string };
+  /** 三个来源的根目录（D219），用于展示与复制（即使某个来源为空也能显示路径）。 */
+  roots: { private: string; shared: string; agents: string };
 }
 
 /** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */
@@ -588,7 +591,8 @@ export type Capability =
   | 'network'
   | 'bot.message'
   | 'memory.write.user'
-  | 'platform.write';
+  | 'platform.write'
+  | 'skill.promote';
 
 export type Decision = 'allow' | 'ask' | 'deny';
 export type SecurityPreset = 'strict' | 'standard' | 'open';
@@ -788,7 +792,7 @@ export interface UpgradeInFlightItem {
   /** 用户能操作的 id：工单 id、分身 run id、定时运行 id，或 harness 任务 id。 */
   id: string;
   type: 'task' | 'subagent' | 'schedule' | 'turn' | 'runtime';
-  /** `type` 的中文名（工单 / 分身 / 定时运行 / 对话回合 / 运行时任务）。 */
+  /** `type` 的中文名（任务 / 分身 / 定时运行 / 对话回合 / 运行时任务）。 */
   label: string;
   /** harness 状态：running / waiting / sleeping / pending / completing。 */
   status: string;

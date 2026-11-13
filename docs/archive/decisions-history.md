@@ -2001,7 +2001,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. **删除主 Bot 功能**：删 `SETTINGS` 里的 `bot.primary`、侧边栏顶部焦点区与菜单项、设置页渲染分支，以及 `test/primary-bot.test.ts`。老 `settings.yaml` 残留的 `bot.primary` 静默忽略——不迁移、不删除、不写回、不告警；`writeGlobalSettings` 遇未知 key 跳过而不是抛错（老前端页面仍可能提交该字段）。
   2. **置顶持久化到服务端**：`BotConfig` / `BotGroup` 增加 `pinned?: boolean`，分别落 `bot.yaml` / `groups.yaml`；`PATCH /api/bots/:id`、`PATCH /api/groups/:id` 接受 `pinned`；读取严格 `=== true`，脏值（`"true"`、`1`）视为未置顶且不抛错；只写 `true`，取消置顶删除字段而不是写 `false`。侧边栏最顶层新增「置顶」区，所有 Bot（含未分组）都可置顶，原位置不重复显示。
   3. **`localStorage` 里的旧 pin 直接放弃**：`pibot:pinned_group_ids` 的读写代码整体删除，不迁移、不兜底（用户明确「前端存的没读就行了」）。
-  4. **开发工作区迁到 开发机**（`/home/ubuntu/pi-bot-dev`，独立数据 `/home/ubuntu/pi-bot-dev-data`，端口 3211），生产目录降级为只读；构建验证一律 `--outDir /tmp/...`。
+  4. **开发工作区迁到 开发机**（`{dev-workspace}`，独立数据 `{dev-data-dir}`，端口 3211），生产目录降级为只读；构建验证一律 `--outDir /tmp/...`。
   5. **发布只走 `pi-bot update`**（ff-only → typecheck → build:web → 重启 → `/health` 探活 30s，不自动回滚）；`scripts/release.sh` 是 macOS launchd 时代脚本（`launchctl kickstart` + `pi-bot-master-run` worktree），Linux + systemd 生产不适用。
   6. **依赖安装一律 `npm ci`**：npm 11 的 `npm install` 会把两个 `package-lock.json` 顶层 `version` 从 `1.0.0` 刷成 `package.json` 版本，弄脏工作区进而堵死 ff-only 发布；`npm ci` 实测不改 lock。bump 版本时顺手对齐两个 lock 的 `version`。
 - **理由**：主 Bot 的「常驻顶部」价值可以完全由用户自选的置顶替代，且少一个全局单值设置；pin 是用户偏好，跨设备一致性比「零后端改动」更重要，而 `bot.yaml` / `groups.yaml` 本来就在服务端；开发与生产同目录的风险（白屏、发布通道堵死）远大于便利。
@@ -2256,7 +2256,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D122. 三处「看起来没事、其实一直在错」的修法：代码块闪烁 / 同名模型 / 定时任务的静默
 
 - **日期**：2026-11-09
-- 来源：测试第 4 批的根因定位（`/home/ubuntu/quality-audit-report.md` C1/C2/C3）。三处都定到 file:line，都有实测；这里是落地时定的语义与取舍。
+- 来源：测试第 4 批的根因定位（`{dev-home}/quality-audit-report.md` C1/C2/C3）。三处都定到 file:line，都有实测；这里是落地时定的语义与取舍。
 
 #### C1 代码块每 1.5s 闪一次：元素类型身份，不是 key
 
@@ -2363,7 +2363,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 单测（`test/update-status-cache.test.ts` 13 例）：① 两次连续 `get()` 只 1 次 `check`；② TTL 边界（差 1ms 不重查 / 到期重查）；③ `force` 立即重查且结果回填缓存；④ 5 个并发只 1 次（手工 hold 的 promise）+ 并发 force 也共享；⑤ 错误 60s 内不重查、到 60s 重查，而成功结果 60s 时**不**重查；⑥ 失败转成功后立刻享受 10 分钟 TTL；`check` 抛错时不写缓存、异常外冒；`reset()`；`isForceQuery` 只认 `1`/`true`；路由层（空 Hono + 真 handler）`?force=1` / `?refresh=1` 绕过、`?force=0` 不绕过。
   - 前端（`test/update-badge.test.ts` 18 例）：有更新→显示 / 无更新→不显示 / 带 `error`→不显示（含 `hasUpdate:true` 但带 error）/ `null`/`undefined`/脏值→不显示；`shouldPollUpdate` 首次该查、`hidden` 不查、未到 TTL 不查、到点该查、TTL 可覆盖、`NaN`/`Infinity` 当没查过；源码级接线（角标在版本号按钮内 → 同一个 `onOpenSettings('about')`；组件与侧栏都不碰 upgrade；轮询只在可见时、`visibilitychange` 补齐、catch 里不改状态不弹错；关于页只有按钮那一处 `force`；设置弹窗打开时必须尊重 `initialTab`）。
   - **反向验证（真跑）**：把 `get()` 的缓存判断短路成 `false`（等于每次都 `check()`）→ 用例 ① 红（13 例里 6 红）；把 `errorTtlMs` 用成 `ttlMs` → 用例 ⑤ 红（13 例里 2 红）。还原后 30 例全绿。
-  - **真实例实测（端口 3235，独立数据 `/home/ubuntu/pi-bot-wt-data/update-badge`，cwd 是 worktree，`git fetch` 真的跑）**：冷启动第一次 `0.735s`（`git rev-parse`+`fetch`+`log`），紧接着第二次 `0.001331s`（缓存），`?force=1` `0.654s`，`?refresh=1` `0.656s`，之后普通请求 `0.001149s`。**冷/热差 ≈ 550 倍**。
+  - **真实例实测（端口 3235，独立数据 `{worktree-data-dir}/update-badge`，cwd 是 worktree，`git fetch` 真的跑）**：冷启动第一次 `0.735s`（`git rev-parse`+`fetch`+`log`），紧接着第二次 `0.001331s`（缓存），`?force=1` `0.654s`，`?refresh=1` `0.656s`，之后普通请求 `0.001149s`。**冷/热差 ≈ 550 倍**。
   - **真浏览器（开发机 `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，基线 647，+31 新用例）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
 - **别的调用方**：`/api/system/update-status` 只有前端两处在用（关于页首次加载 + 角标轮询），没有脚本/第三方依赖「无缓存」语义；CLI 的 `pi-bot update` 走 `src/cli/index.ts` 直接 `checkUpdate()`，不经过这个路由，因此不受影响（每次都真查）。升级入口 `POST /api/system/upgrade` 与缓存无关。
@@ -2390,7 +2390,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-10
 - **现象**（用户报）：长会话里后台压缩还在 summarize 时发下一条消息，聊天区底部那条「上下文达到阈值，正在压缩…」当场消失，看起来像是「发消息把压缩打断了」。
-- **真实结论：压缩没被打断，只是显示层在 `running` 期间把它藏了。** QA 根因报告（`/home/ubuntu/compress-probe-report.md` §2.2）用「真进程 + 被挂住的 summarize 请求」取了四份快照：用户发消息的那一刻，`platform.liveState()` 与 durable `pi.live` 里 `compactions` **都还在**、压缩任务仍 `running`、`compactionFailure` 全程 `null`，压缩最后跑完并落下摘要 entry（`id=27 head=17`）；run 一结束提示自己就回来了。消失只发生在一行上：`ChatMessageList.tsx` 的 `compactions.find(i => i.blocking === true) ?? (liveState?.running ? undefined : compactions[0])` —— `running` 时非阻塞压缩被丢成 `undefined`，`:850` 的渲染门随之不渲染。
+- **真实结论：压缩没被打断，只是显示层在 `running` 期间把它藏了。** QA 根因报告（`{dev-home}/compress-probe-report.md` §2.2）用「真进程 + 被挂住的 summarize 请求」取了四份快照：用户发消息的那一刻，`platform.liveState()` 与 durable `pi.live` 里 `compactions` **都还在**、压缩任务仍 `running`、`compactionFailure` 全程 `null`，压缩最后跑完并落下摘要 entry（`id=27 head=17`）；run 一结束提示自己就回来了。消失只发生在一行上：`ChatMessageList.tsx` 的 `compactions.find(i => i.blocking === true) ?? (liveState?.running ? undefined : compactions[0])` —— `running` 时非阻塞压缩被丢成 `undefined`，`:850` 的渲染门随之不渲染。
 - **决定 1：去掉 `running` 门，并把「选哪条 + 说什么」抽成纯函数 `web/src/lib/compactionHint.ts`**（`pickCompactionHint(live)` / `compactionHintText(hint, { failed, running })`，先例是 D126 的 `web/src/lib/updateBadge.ts`）。选取规则变成 **`blocking` 优先，否则 `compactions[0]`（不再看 `running`）**。入参用结构化最小接口（`trigger` / `blocking` / `running` / `compactions`），**不 import 服务端 `src/runtime/live-view.ts` 的类型**，于是根级 `test/compaction-hint.test.ts` 能直接 `import '../web/src/lib/compactionHint.js'` 跑断言（`web/package.json` 没有 test script，不引 vitest）。组件只剩「调用 + 渲染」，规则只有一处定义。
 - **决定 2：文案只多一句（非阻塞 + `running`），其余按 `trigger` 且与 `origin/master` 逐字一致，失败路径文案一字不改。**
 
@@ -2726,7 +2726,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   7. **前端**：两档停止。输入框按钮仍是「停这一轮」；「全部停止」在会话头部（有在跑/排队的工作时才出现），点开先拉预览、列「会停什么 / 不会停什么 / 排队消息会保留 / 不可撤销」，再确认。文案走 `web/src/copy/status.ts`（`cancelled` = 「已停止」），不另造词。「工作中 N」二级菜单是 W-g，届时复用同一个弹窗。
 - **不做**：不做 C1-d 进展 / C1-e 续用 / C1-f 账本 / T-d 提示词；不建 `work_items`（按 `parent_work_id` 递归是 C1-f2，列举函数留了注释缝）；不改 `cancel_task` 的参数与文案、不改 `cancelOwnedWork` 的 `limit` 与匹配条件、不改 D118 的重投规则（不给重投补 `requestId`）、不改 `abortThread`、不改 `queuedHandoffs`；不加锁（两次 POST 重叠都 200，同一行只会被成功取消一次）。
 - **风险与取舍**：① **覆盖面依赖所有权边**：账本切换前靠 `fromConversationId` / `parentConversationId`，超过一页（1000）时 `truncated: true`，只处理取到的并在 note 里追加「还有未列出的工作，请再停一次」；不用 `until = createdAt - 1` 翻页（同一毫秒的行会被漏掉）。② **撤回 DM 收件箱**：工单会话里排队的 `message_task` 随工单一起作废（预期）；用户消息按 D118 原序重投。③ **补扫只一轮**：极端情况下停止过程中连续再生的工作会留在 `left`，不报 5xx、不追第三轮——这是刻意的，避免无限循环。④ **下游取消失败被 `cancelOwnedWork` 吞掉**（只 `log.warn`，沿用现有实现），这类行会出现在 `left` 里而不是 `failed`。
-- **验证**：新增 `test/stop-all.test.ts` 10 例（多工单+分身+下游全停且不误伤别的 Bot / 补扫取消停止中新建的工作、补扫期间再生的进 `left` / 定时运行照常在跑且 harness 任务未被 abort / 预览不改状态且 id 集合等于 `stopped` / 空闲 DM 重复调用幂等且不写第二条 note、队列不动 / 单项失败其余照停且 `error` 无栈 / 未知 Bot 404 与跨 Bot DM 400 且不动任何行 / 别人派来的进 `kept.inbound` 而它派出的下游照停 / DM 队列按原序重投、排队中的派发被撤回且行保持 D42 的 `failed` / 走 HTTP 路由与直接调用同一套编排）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿（762 → 772 例），`npm run prompt:snapshot -- --update` 重生成 5 份快照（34 个工具 / 17482 字符，全在预算内）。真机验证：jp-arm 端口 3232 起实例，UI 点「全部停止」走完预览 → 确认 → 时间线写「已停止：…」的端到端流程（截图与响应摘要见 PR）。
+- **验证**：新增 `test/stop-all.test.ts` 10 例（多工单+分身+下游全停且不误伤别的 Bot / 补扫取消停止中新建的工作、补扫期间再生的进 `left` / 定时运行照常在跑且 harness 任务未被 abort / 预览不改状态且 id 集合等于 `stopped` / 空闲 DM 重复调用幂等且不写第二条 note、队列不动 / 单项失败其余照停且 `error` 无栈 / 未知 Bot 404 与跨 Bot DM 400 且不动任何行 / 别人派来的进 `kept.inbound` 而它派出的下游照停 / DM 队列按原序重投、排队中的派发被撤回且行保持 D42 的 `failed` / 走 HTTP 路由与直接调用同一套编排）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿（762 → 772 例），`npm run prompt:snapshot -- --update` 重生成 5 份快照（34 个工具 / 17482 字符，全在预算内）。真机验证：{dev-host} 端口 3232 起实例，UI 点「全部停止」走完预览 → 确认 → 时间线写「已停止：…」的端到端流程（截图与响应摘要见 PR）。
 - **回滚**：revert 本 PR（新增 `test/stop-all.test.ts`、`web/src/components/StopAllDialog.tsx`，改 `src/runtime/work.ts` / `platform.ts` / `services.ts` / `routes/bots.ts` / `plugins/bot-comm.ts` / `web/src/components/ChatArea.tsx` 与文档、5 份提示词快照）。无表结构、无配置、无新 entry kind、无迁移；`abortThread`（停这一轮）保持原样，回滚后旧按钮语义不变，正在跑的会话不需要重启。
 ### D148. `report_to_user` 改实现：子会话写上一级 `app.work-progress`、60 秒限频、决定卡的答案存 `work_decisions`（Phase 1 · C1-d）
 
@@ -2875,7 +2875,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. **`migrated_at = max(时钟, 最新源行时间)`**（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`），补插过新行就刷新，连同三个指纹。理由：它是 `--cleanup` 新行闸的水线（第 4 条），若不盖过刚补插的行，闸会永远认为「源表比迁移新」。行映射本身仍不看时钟。
   4. **`--cleanup` 新行闸**：三张源表里最新的时间**晚于** `work_ledger_meta.migrated_at` 就拒绝（退出码 6），除非显式 `--allow-newer-source`（默认不给）。这是规格之外新加的安全闸：切到新代码后旧表被冻结，但回滚过再切回来会留下新行，DROP 会让它们无声消失。步骤 5 只看行数 / id / status / depth，**看不出「行被改过」**——闸补的正是这个洞。
   5. **退出码矩阵**（脚本头注释与 runbook 各一份，判据直接读码）：`0` 该做的都做了 / 无需变更（含 `phase='cleaned'` 上重跑）；`2` 输入不合法或拒绝的目录（含参数冲突、`bot.db` 不存在）；`3` 在途工作没清（`runtime.db` 缺失 / 读失败 / `status <> 'terminal'` 非空）；`4` 对账不符；`5` 迁移中止 / 回滚 / 备份失败 / 写层拒绝；`6` cleanup 前置不满足。**该拒绝时必须非 0。**
-  6. **拒绝已知数据目录**（规格 §7.8）：对 realpath 之后的字符串比较，三条规则——等于 `/home/duwei/.pi-bot` 或 `/home/ubuntu/pi-bot-dev-data`、basename 是 `.pi-bot`（覆盖任何用户的 `~/.pi-bot`）、路径里含 `pi-bot-rehearse-data`（演练金样本只读）。不要求目录存在。`--i-know-what-im-doing` 只跳过这一道闸，**文档写明只给演练副本用**；之后的判断照跑。C1-f2 作业单要求「脚本仍拒绝 `$DATA` 时退出码非 0」，这条保留了。
+  6. **拒绝已知数据目录**（规格 §7.8）：对 realpath 之后的字符串比较，三条规则——等于 `{prod-data-dir}` 或 `{dev-data-dir}`、basename 是 `.pi-bot`（覆盖任何用户的 `~/.pi-bot`）、路径里含 `pi-bot-rehearse-data`（演练金样本只读）。不要求目录存在。`--i-know-what-im-doing` 只跳过这一道闸，**文档写明只给演练副本用**；之后的判断照跑。C1-f2 作业单要求「脚本仍拒绝 `$DATA` 时退出码非 0」，这条保留了。
   7. **步骤 1 的判定比 D138 严**：`checkInFlightWork` 在缺文件时 `blocked=false` 且不带 `error`，迁移把「缺文件」「读失败」「`blocked=true`」三种都当失败，脚本不提供「跳过在途检查」的开关。`--verify-only` 是唯一不读 `runtime.db` 的模式（只读对账，不开事务、不备份）。
   8. **步骤 5 跑在写层的 meta 之后、`COMMIT` 之前**（`BackfillOptions.verify` 钩子）：不符就整次 `ROLLBACK`，连 `work_ledger_meta` 一起退，库里不会留下「表在但没 phase」的半截。对账逻辑单独一层（`src/runtime/work-items-verify.ts`），`--verify-only`、`--apply`、`--cleanup` 三处共用同一份，避免三份九项各写一遍。
   9. **备份按用途分两种**：`--apply` 若 `<data>/backups/` 已有一套 `bot-*` + `runtime-*` 的 `integrity_check=ok` 就沿用（规格步骤 2）；`--cleanup` **总是新做一套**——步骤 7 是唯一不可回滚点，动手前必须有当时的产物。`--dry-run` 不备份（不写盘就没有要回滚的产物）。
@@ -2894,7 +2894,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. **`/health` 的 DB 探针用自己的短连接**（G-34）：`busy_timeout = 250ms`，整次探针预算 300ms；写锁那一步的忙等取「预算剩下的时间」（`min(250, remaining)`），超预算直接归 `busy`。不借应用连接（那是 5000ms）——`node:sqlite` 是同步的，借它就等于把整个事件循环抵押给一把写锁。`SQLITE_BUSY` / `SQLITE_LOCKED` 立刻是 `busy`，HTTP 仍 200 + `checks.db.ok=false`；`?deep=1` 语义不变。探针**不会**把缺失的 `bot.db` 建出来（报 `missing`）；应用连接已关闭仍报 `closed`。
   2. **归档先写 `.tar.tmp` 再 `rename`**（G-35）：同目录内 `rename` 是原子的，最终文件名只指向完整归档；`catch` 里两个名字都删；失败路径也跑 `pruneDailyDir` + `pruneTrash`，并清掉被杀的进程留下的 `*.tar.tmp`（mtime 超过 1 小时才动，不留断一个正在写的）。**失败的一轮把它已写下的库副本也删掉**：不完整的一套不算备份，否则「每小时重试一次」的循环会逐份把最后几份**完整**集挤出 7 份保留位。
   3. **`VACUUM INTO` + `integrity_check` 进子进程**（G-36）：一次性 `node -e`（同一个 `process.execPath`，`node:sqlite` 内置），路径走 argv 不经过 shell，结果一行 JSON 回传（`{ bytes, integrity }`）。`integrity_check` 一起搬走——留在父进程等于从另一扇门把停顿放回来。`backupDatabases()` 因此变 `async`（两个服务侧调用点本来就在 async 里：`runUpgrade()`、`MaintenanceService.runOnce()`）；同步调用方（迁移 CLI 的 `ensureBackup()`，`runMigrate()` 是纯同步外形）用 `backupDatabasesSync()`——同一个子进程、同一套检查，只是它等在那里，不把 `runMigrate` 的同步外形改成 async。**没有**选「只改文档」：实测可行，且“一天一次卡 900ms”在 SSE / 聊天请求上是真实代价。
-- **实测（jp-arm，同一套脚本对比 `origin/master`）**：① 写锁被占：`/health` 5025.6ms → **262.9ms**，并发 `/api/bots` 4980.9ms → **220.7ms**；无锁不变（1.4ms / 6.7ms）。② tar 中途失败后的 daily 目录：8,413,317 字节（含 5,242,880 字节半成品 tar）→ **129 字节**（只剩 `last.json`），失败路径 prune 从 0 条 → 4 条。③ 164,851,712 字节 `bot.db` 一轮备份：主线程停顿 899.4ms → **13.6ms**，一轮备份进行中 `/health` 最大 842.8ms → **9.7ms**，产物字节数完全一致（167,077,888）。
+- **实测（{dev-host}，同一套脚本对比 `origin/master`）**：① 写锁被占：`/health` 5025.6ms → **262.9ms**，并发 `/api/bots` 4980.9ms → **220.7ms**；无锁不变（1.4ms / 6.7ms）。② tar 中途失败后的 daily 目录：8,413,317 字节（含 5,242,880 字节半成品 tar）→ **129 字节**（只剩 `last.json`），失败路径 prune 从 0 条 → 4 条。③ 164,851,712 字节 `bot.db` 一轮备份：主线程停顿 899.4ms → **13.6ms**，一轮备份进行中 `/health` 最大 842.8ms → **9.7ms**，产物字节数完全一致（167,077,888）。
 - **不做**：不改应用连接的 `BUSY_TIMEOUT_MS`（5000ms 对真写入是对的）；不给子进程加内存调优参数；不把每日备份换成队列服务。
 - **验证**：新增 12 例（`test/health-probe-busy.test.ts` 5、`test/daily-backup.test.ts` +2、`test/backup-vacuum-child.test.ts` 5，含「子进程版停顿 ×3 < 同步版」的相对断言、`backupDatabasesSync` 与“tar 写入期间目录里只有 `.tmp`”的原子性断言）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿：合并 `origin/master`（#154）后全量 **948** pass / 0 fail；本单落地的 12 例在 3e8597a 的 910 基线上算到 921。`npm run test:empty-home` 同样全绿。
 - **风险与回滚**：① 别人持写锁时探针会报 `degraded`/`busy` 约 250ms（这正是 `/health` 要显示的）；② 子进程需要一个真 node 的 `process.execPath`，SEA / 单文件打包部署跑不了会**失败并有日志**，不静默降级成主线程同步 VACUUM；③ 失败的一轮会删除本轮库副本（见决定 2 的理由）。**回滚 = revert**：无表、无列、无配置，子进程只是一次性的 `node -e`，没有常驻进程或临时文件需要清。
@@ -3086,7 +3086,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   5. **`AppThread` 不升版本（仍是 version 1）。** 旧文档缺 `env` 时读作 `undefined`，与老 `bot.yaml` 缺 `defaultEnv` 同一个语义（没有选择）。升版本反而会让每个老会话在启动时坏掉：`checkRecordVersion()` 对 `version < definition.version` 又没有 `migrate` 的文档直接抛。实测见下。
   6. **R-f：`send_file` 在非 local 会话从执行环境读字节。** `readRemoteOutboundSource()`：`env.canonicalPath` 在那台机器上解真路径 → `isInside` 判根 → `fileInfo` 看类型 / 大小 → `readBinaryFile` 取字节；回到本机走**同一份** `prepareOutboundBytes()`（扩展名 / magic / 单文件与单轮配额 / 随机名落盘），uploads 仍在服务器。**读不到就报错，不改读本机同路径**——那会「投递成功」但内容来自另一台机器，事后看不出来。
 - **不做**：不做 R-e（四个 remote 文件工具都还在）；不动 `platform.ts` 的 `start()` 结构 / 迁移闸门 / `phase`；不加表；`bot.yaml` 只加可选键，**不写 yaml 迁移**；不改 `remote_bash` 的参数；不在绑定会话时自动信任主机、不跳过指纹。
-- **验证**（PR #216）：`test/env-routing.test.ts` 16 例。命中远程（`bash` / `read` 打到假 env，本机工厂 0 次，且断言两者的 schema 里没有 `machine`）；反向对照（可达时远程 3 次、本机 0 次）；不可达（`ExecutionError('unknown', …)` → `bash` 与 `read` 都失败，本机 0 次）；id 不存在 / disabled（抛错，本机 0 次）；未知主机（真 `RemoteExecutionEnv` + 假连接：`request('exec')` **0 次**、`acceptHostKey` 0 次、文案带 `host_key_unknown` 与机器 id、本机 0 次）；密钥变化（`host_key_changed`，同样 0 次 exec）；`send_file` 远端字节 vs 本机同名不同内容（发出去的是远端那份，本机内容不出现、本机文件没被写）；远端读不到（报错、本机 0 次、没有 uploads 目录）；老 `bot.yaml` / 老文档 / 生产 env 回调（`harness.buildEnv` 在绑了 `jp-arm` 的会话上返回 `pi-env:jp-arm`，未绑的是 `NodeExecutionEnv`，绑了不存在的机器则 reject）。`AppThread` 升版本实测：把真实 `runtime.db`（`qa-phase0-backend`，7 份 `app.thread`，version 1，字段只有 `botId/kind/taskId/title/depth/createdAt/archived`）配上全新 `bot.db` 起真 `Platform.start()` → `start: ok`，2 个存活会话逐条 `snapshot(AppThread)` **0 次抛错**，`env` 键不存在（读作 `undefined`），另外三份夹具（`qa-phase1-a` / `qa-c1d-cron` / `refactor-b`）同样没有 `env` 与 D168 的 `frozen*`。所以不升版本。同一台 SSH 上 10 个并行 exec（真 pi-env daemon，本机回环）：10/10 成功、各自拿到自己的输出，总耗时 `631 / 643（两次实测：单跑 631ms，套件内 643ms）`ms（各睡 0.6s，串行会是 ≥6000ms）——客户端按请求 id 复用一条连接，不串行、不报错。
+- **验证**（PR #216）：`test/env-routing.test.ts` 16 例。命中远程（`bash` / `read` 打到假 env，本机工厂 0 次，且断言两者的 schema 里没有 `machine`）；反向对照（可达时远程 3 次、本机 0 次）；不可达（`ExecutionError('unknown', …)` → `bash` 与 `read` 都失败，本机 0 次）；id 不存在 / disabled（抛错，本机 0 次）；未知主机（真 `RemoteExecutionEnv` + 假连接：`request('exec')` **0 次**、`acceptHostKey` 0 次、文案带 `host_key_unknown` 与机器 id、本机 0 次）；密钥变化（`host_key_changed`，同样 0 次 exec）；`send_file` 远端字节 vs 本机同名不同内容（发出去的是远端那份，本机内容不出现、本机文件没被写）；远端读不到（报错、本机 0 次、没有 uploads 目录）；老 `bot.yaml` / 老文档 / 生产 env 回调（`harness.buildEnv` 在绑了 `{dev-host}` 的会话上返回 `pi-env:{dev-host}`，未绑的是 `NodeExecutionEnv`，绑了不存在的机器则 reject）。`AppThread` 升版本实测：把真实 `runtime.db`（`qa-phase0-backend`，7 份 `app.thread`，version 1，字段只有 `botId/kind/taskId/title/depth/createdAt/archived`）配上全新 `bot.db` 起真 `Platform.start()` → `start: ok`，2 个存活会话逐条 `snapshot(AppThread)` **0 次抛错**，`env` 键不存在（读作 `undefined`），另外三份夹具（`qa-phase1-a` / `qa-c1d-cron` / `refactor-b`）同样没有 `env` 与 D168 的 `frozen*`。所以不升版本。同一台 SSH 上 10 个并行 exec（真 pi-env daemon，本机回环）：10/10 成功、各自拿到自己的输出，总耗时 `631 / 643（两次实测：单跑 631ms，套件内 643ms）`ms（各睡 0.6s，串行会是 ≥6000ms）——客户端按请求 id 复用一条连接，不串行、不报错。
 - **风险与回滚**：revert 本 PR。`defaultEnv` / `app.thread.env` 都是可选键，旧代码不读（与旧 `concurrency` 相同），会话回到本机；远端已经写出的文件不自动删。版本没动，没有「旧代码不认识 version 2」的问题。已知边界：① 环境构造不出来时，该会话**所有**依赖环境的工具都会报错（不只文件工具）——这是 fail-closed 的代价，提示词渲染不受影响（`generation.js` 把 env 的 host 错误记 report 后 `env = undefined`）；② 远程路径用 POSIX 规则（与现成 `remote_*` 工具同一条假设），Windows 远端不承诺；③ 软链接：本机走 `O_NOFOLLOW` 拒收，远程先解真路径再判根（等价于「只允许跳出根之外的拒绝」），差别写在 `readRemoteOutboundSource` 的注释里；④ 归档会话的远程 `send_file` 会先读一次字节再被拒（配额 / 归档判定在字节之后），不产生投递也不留文件。
 ### D170. 「排队阶段取消」也走唯一终态写口（G-59）
 
@@ -3241,7 +3241,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   5. **写路径**：`applyThread` 返回它刚写进文档的那一行，两个创建点（`openDmThread` / `createTaskWorkerConversation`）在 `createConversation` 落地之后 `recordThread(row)`；`markArchived` / `archiveDuplicateDmThreads` 提交后 `setThreadIndexArchived`；`hideLegacyTaskThreads` 提交后 `deleteThreadIndexRows`。表写失败只 warn，不抛——提交已经成功，抛错等于告诉调用方「线程没建成」。
   6. **已知缺口**：`Platform.initThread`（services 上那个「调用方自带 commit」的钩子）只写文档；它的调用方必须在自己的 commit 落地后 `threads.recordThread(row)`。今天 `src/` 里**没有调用方**，缺的行由启动补齐兜住；以后接上它的人要按同一顺序写。
 - **不做**：不碰 `reindexThreads` 的 `subscribe` 策略、不碰 `observeConversation` 的挂载规则（M-f）；不按 Bot 切文档；不加「按 Bot 拉索引」的接口、不动前端、不碰提示词快照。
-- **验证**：`test/thread-index.test.ts` 三例——① A 的 `listThreads` 不含 B 的 dm，且响应字段集合钉死 8 个；② 两个 Bot 各一条重复 dm，一次 `archiveDuplicateDmThreads()` 归档 2 条、留下的是各自最早那条，归档标记写回 SQL（再跑一次 0）；③ 不调 `subscribe` 时写入的 entry 仍进 `chunks`（重启后由 SQL 里的行订阅上，两条 entry 都数得到，配正控/负控）。另改了 `test/legacy-task-threads.test.ts` 的夹具：只写文档的旧状态要过一次 `reconcileThreadIndex()` 才出现在表里（真实升级路径），而不是直接写表。实测（jp-arm，开发数据目录的副本里造 20 Bot / 20 dm / 310 被看板引用的 task / 79 归档，共 330 条、索引文档 49,598 字符）：`threads()` 读 **101.7 ms → 1.7 ms**，`threads()` 前后 RSS 307.1→307.3 MiB → 301.4→301.5 MiB，整次 `start()` 20.9 s → 19.3 s（差的是那 100 ms 读 + 噪声），`/api/threads` 前后 JSON 字段 diff 为空。
+- **验证**：`test/thread-index.test.ts` 三例——① A 的 `listThreads` 不含 B 的 dm，且响应字段集合钉死 8 个；② 两个 Bot 各一条重复 dm，一次 `archiveDuplicateDmThreads()` 归档 2 条、留下的是各自最早那条，归档标记写回 SQL（再跑一次 0）；③ 不调 `subscribe` 时写入的 entry 仍进 `chunks`（重启后由 SQL 里的行订阅上，两条 entry 都数得到，配正控/负控）。另改了 `test/legacy-task-threads.test.ts` 的夹具：只写文档的旧状态要过一次 `reconcileThreadIndex()` 才出现在表里（真实升级路径），而不是直接写表。实测（{dev-host}，开发数据目录的副本里造 20 Bot / 20 dm / 310 被看板引用的 task / 79 归档，共 330 条、索引文档 49,598 字符）：`threads()` 读 **101.7 ms → 1.7 ms**，`threads()` 前后 RSS 307.1→307.3 MiB → 301.4→301.5 MiB，整次 `start()` 20.9 s → 19.3 s（差的是那 100 ms 读 + 噪声），`/api/threads` 前后 JSON 字段 diff 为空。
 - **回滚**：维持双写（文档在每个 commit 里照旧更新），所以 **revert 代码即可**，不需要恢复备份；`thread_index` 表留在 `bot.db` 里（旧代码不读它，不 DROP），下次升级前删不删都行。
 - **风险**：最可能「侧栏少一条线程」的一处是 **`openDmThread` 的活 dm 现在从表里查**：`recordThread` 只 warn，一旦写表失败（磁盘满 / `SQLITE_BUSY`）或崩在两步之间，这只 Bot 的 dm 行就不在表里——侧栏少一个窗口，而且下一次 `ensureDmThread` 会**再建一条 dm**（旧那条还在 `runtime.db` 里，历史看着像空了）。所以启动补齐是必需的（不是优化），并且它是 upsert（同时修 `archived`）。第二处是 `hideLegacyTaskThreads()`：它现在按表筛 `kind='task'`，表缺行会让该删的 legacy 行留在表里，但那只影响隐藏、不影响可见线程。
 ### D179. 删掉 4 个 remote 文件工具，`remote_bash` 留下（R-e）
@@ -3366,7 +3366,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   8. **畸形 Host（带路径 / userinfo / 查询串）→ 421**：不是一个主机名就不认。副作用是 `test/server-write-guard.test.ts` 里两条这种期望从 403 变成 421（仍然拒、仍然不建 Bot）。
 - **不做**：不改监听地址（C9-3）；不加访问令牌 / cookie 登录（G-1c）；不做局域网 GET 鉴权（G-1b，用户当前接受）；不改写请求闸门自身的口径（D132 一字未动）；不按 Host 放行 `OPTIONS` 预检特例（前端同源、服务端没有 CORS）。
 - **验证**：`test/server-host-guard.test.ts` 10 例 —— 默认集合含短名 / FQDN / `<短名>.local` / `localhost`（真机 + 注入 `bot-host.example.ts.net` 两支）、**正控**（本机真实 FQDN 与短名各自的 `Host: <name>:3210` → 200）、**反控**（`Host: evil.example.com` → 421，且响应体含放行清单 / `PI_BOT_ALLOWED_HOSTS` / 示例 / 域名那句）、大小写与端口、环境变量生效、`/health` `/healthz` 豁免、静态资源与写请求同样过闸、无 Host 头放行、规范化细节。
-- **真实实例（jp-arm，端口 3215，真 `curl -H 'Host: …'`）**：`tokyo-arm:3215` / `TOKYO-ARM.local:3215` / `100.87.183.58:3215` → 200；`evil.example.com` 与 `evil.example.com:3215` → 421；`/health` 带恶意 Host → 200；`POST /api/bots` 带恶意 Host → 421。另起一个带 `PI_BOT_ALLOWED_HOSTS='bot.example.ts.net, not a host'` 的实例 → `bot.example.ts.net:3215` / `BOT.example.TS.net` → 200，非法项在启动日志里一行 warn。
+- **真实实例（{dev-host}，端口 3215，真 `curl -H 'Host: …'`）**：`{dev-host}:3215` / `{dev-host}.local:3215` / `{tailscale-ip}:3215` → 200；`evil.example.com` 与 `evil.example.com:3215` → 421；`/health` 带恶意 Host → 200；`POST /api/bots` 带恶意 Host → 421。另起一个带 `PI_BOT_ALLOWED_HOSTS='bot.example.ts.net, not a host'` 的实例 → `bot.example.ts.net:3215` / `BOT.example.TS.net` → 200，非法项在启动日志里一行 warn。
 - **突变对照**：把 `resolveDefaultAllowedHosts()` 退回「只 localhost」（即本项修之前建议的「IP 字面量 + localhost」）→ **5 例当场红**（两条 FQDN 正控、反控里的放行清单断言、默认集合用例、大小写用例），还原后 10/10 绿。既有 `test/server-write-guard.test.ts` 只动了一行环境变量与两条畸形 Host 的期望。
 - **回滚**：revert。没有表、没有列、没有配置迁移；`PI_BOT_ALLOWED_HOSTS` 留在部署环境里也无害（旧代码不读）。回滚后 G-1a 的 DNS rebinding 缺口回来。
 - **风险**：最容易漏的一处是**默认集合漏了 FQDN 或 `.local`** —— 表现是「升级后用户用域名打不开 UI」，而测试若只测 IP 会一路绿，所以正控必须同时有「本机真实 FQDN」与「注入带域名的 hostname」两支。第二处是环境变量按空白拆分：写错的人以为放行了一个名字，实际悄悄放行了几个短名（本条把它钉成只按逗号拆）。
@@ -3604,7 +3604,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**（`test/usage-wiring.test.ts`，脚本化 provider，不打真 provider；每请求固定 `usage`，断的是算术不是「大约」）：
   ① DM 一轮 → 一行，`calls = 1`、四个 token 列按 provider 报的值；② **重放**同一轮的收口两次 → `calls` 与四列 token 都不动、游标不前进；③ 第二轮 → 差量**累加**到同一行（不是覆盖）、游标前进；④ 一轮里真发生压缩（`Conversation.compact()`，`keepRecentTokens=1` 才切得出 cut）→ 压缩那次调用也进差量（`calls` 1→2）；⑤ 定时运行（`triggerNow`）→ 另一个入口也出一行；⑥ 分身 / 工单 → `deliverTerminalWork` 也出一行（这一例只钉不变式 `input === calls × 单次 input`，因为回执还会在父 DM 再跑一轮）。
   **突变对照**：把「读游标做差」改成「直接累加整份 `UsageDoc`」→ ② 红（`calls 不能被重放加一遍`），连带 ③④⑤ 红（6 例里 4 红）；还原后全绿。把压缩那笔排除掉（`pi.compaction` 不计数）→ 只有 ④ 红（`压缩那次调用算一次响应`）；还原后 6/6 绿。
-  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/usage-wiring` + 端口 3227，`magpie/home/opencode-go/deepseek-v4.1-flash`，`node:sqlite` 只读查表）：第一条 DM 跑完后 `usage_daily` 是
+  **真实例**（worktree + 独立数据目录 `{worktree-data-dir}/usage-wiring` + 端口 3227，`magpie/home/opencode-go/deepseek-v4.1-flash`，`node:sqlite` 只读查表）：第一条 DM 跑完后 `usage_daily` 是
   `{"day":"2026-11-12","bot_id":"bot-97vg","model":"magpie/home/opencode-go/deepseek-v4.1-flash","input":4914,"output":43,"cache_read":0,"cache_write":0,"cost":0.0007629,"calls":1,"estimated":1}`，`usage_cursor.last_entry_id = 16`；
   第二条消息（这一轮里带了一次工具调用，所以是 2 次助手响应）之后**同一行**累加成 `input 5470 / output 132 / cache_read 9472 / cache_write 0 / cost 0.000928116 / calls 3`，`last_entry_id` 前进到 `24`。两次都是同一行（主键 `(day, bot_id, model)`），没有新行、没有覆盖。
 - **回滚**：revert 本提交即可（无表、无列、无版本号变更）。`usage_daily` 里已经记下的行**不要删**——它们是真实花费；旧代码本来就不读这两张表。
@@ -3626,7 +3626,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**（`test/web-render-sidebar-status.test.ts`，9 例，`renderUi` 真渲染）：
   ① 三只 Bot（空闲 / 在跑 / 需要你处理）→ `>空闲<` / `>在跑<` / `>需要你处理<` 各出现一次，`data-bot-status` 三个值各一次；② 标题栏总数 0 时不渲染 `data-unread-total`，收到一条 `activity` 后为 1 才出现；③ 一条 `activity` 事件把 `byBotId` 从 0 推到 1，且 `fetch` 计数为 **0**；④ `connected` 两次（首连 + 重连）→ `pull` 恰好 2 次（重连补 1 次）、`activity` 不拉；⑤ 接线里 `setTimeout` / `setInterval` 计数 0，且 `App.tsx` 里没有 `UNREAD_POLL_MS`；⑥ 没有 Bot / 没有行时不渲染空壳。
   **突变对照**：把「`connected` 整拉一次」删掉 → ④ 红（其余 8 例绿）；把「有未读」判成「在跑」→ ①② 红（其余 7 例绿）。
-  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/wn-sidebar` + 端口 3230 + 假 provider + headless Chrome/CDP）：页面加载后侧栏是 `豆见 | 空闲`、`AI对话采集 | 在跑`、`北京国贸公寓 | 空闲`；页面开着时给第三只 Bot 发一条消息（助手回复落库 → `activity`）→ `北京国贸公寓 | 需要你处理 | 1`，标题栏出现 `1 条未读`；整段期间 `/api/unread` 的请求数 **1**（只有 `connected` 那次），**空闲 60 秒 0 次**。
+  **真实例**（worktree + 独立数据目录 `{worktree-data-dir}/wn-sidebar` + 端口 3230 + 假 provider + headless Chrome/CDP）：页面加载后侧栏是 `豆见 | 空闲`、`AI对话采集 | 在跑`、`北京国贸公寓 | 空闲`；页面开着时给第三只 Bot 发一条消息（助手回复落库 → `activity`）→ `北京国贸公寓 | 需要你处理 | 1`，标题栏出现 `1 条未读`；整段期间 `/api/unread` 的请求数 **1**（只有 `connected` 那次），**空闲 60 秒 0 次**。
   **门禁**：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全绿；首屏 JS（gzip）见 `check:web` 的 budget 输出，仍在 `web/budget.json` 的 260 KiB 线内。
 - **回滚**：revert 本 PR（`web/src` 五个文件 + 一个新文件 + 一个 store 片 + 一个测试 + 文档；无后端改动、无表、无迁移、无配置）。回滚后 `activity` 事件没人听，前端回到 15 秒轮询那一版（同一提交里一起还原）。
 - **风险**：① **切 Bot 会重建 SSE** → 每次切 Bot 一次整拉（有意的：换 Bot 时本来就该是最新的；不切就 0 次）；② 事件不持久：丢一条要等下一次重连整拉才补上（D198 第 1 条风险的消费端，现在只有这一层兜底）；③ 「本窗口第一次见到某只 Bot 就把历史记成已读」这条老规则还在（换浏览器 / 新建 Bot 不会一上来挂 30+），与轮询时代等价，不是本单引入；④ `unread` 是第七片，`test/web-store.test.ts` 的冻结形状断言随之从 6 改 7 —— 那一行以后再加片就得改，是有意的刹车。
@@ -3646,7 +3646,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不加后端接口、不改后端、不碰 `ScheduledReportCard` 与它的测试（一条都不许改）；不做删除 / 停止 / 编辑（侧栏已有，全局页只做拆单点名的三条动作）；不做分页（接口给最近 30 条）；不把送达方式做成开关；不动 `budget.json`。
 - **验证**：`test/web-render-schedule-tab.test.ts` 15 例 —— 3 条计划（1 条 `paused`）都列出来且 `paused` 那张写「恢复」、其余写「暂停」（反控）；三条动作各只打一次对应路由（`globalThis.fetch` 记账桩数 url / method / body：`PATCH {"enabled":false}`、`PATCH {"enabled":true}`、`POST /run` 无 body，且 `act()` 前后只多一条请求）；动作失败有错误行、错误没有正文时也有人话（反控：不许空 catch）；进页面 0 条 `/runs`、展开恰好 1 条、收起不拉、再展开不重拉（反控）；三态（加载 / 读失败 / 有记录）与空列表一句人话；页签接线（lazy 正则 + 不许静态 import + 有 `Suspense` + TABS / SETTINGS_TABS 各一项）；容器 SSR 不炸且首帧不发请求。
   **突变对照实测**：① 把 `scheduleToggleLabel` 写反（`enabled ? '恢复' : '暂停'`）→ 「paused 那条的按钮是「恢复」」1 例红（14 过 1 挂），还原 → 15/15 绿。② 在 store 的 `start()` 里补一句「进页面就把每条的运行记录拉下来」→ 「运行记录只在展开时拉」1 例红（`进页面只拉一次列表`：多出 3 条 `/runs` 请求），还原 → 15/15 绿。
-  **真实例**（worktree `/home/ubuntu/pi-bot-wt/wj-schedule` + 独立数据目录 + 端口 3229，建 3 条计划并暂停其中一条，headless Chrome 走 CDP 读 DOM 与 Network）：三张卡依次是 `半小时巡检 | 每 30 分钟 | 启用中 | 下次触发 11月12日 19:09 | 从未执行 | 0 次 | 暂停`、`晨间巡检 | 工作日 09:00 | 0 9 * * 1-5 | 启用中 | 下次触发 11月13日 09:00 | 暂停`、`周报汇总 | 每周五 18:00 | **已暂停** | 下次触发 —（已暂停） | **恢复**`；进页面时 `/api/schedules` 一条、`/runs` **0 条**，点开「运行记录」后**恰好一条** `GET /api/schedules/st_4bcccf3c/runs?limit=30`（展开区显示「还没有运行记录。」）；点「暂停」→ `PATCH /api/schedules/st_aaa6794c {"enabled":false}` 且按钮变「恢复」，点「恢复」→ `PATCH … {"enabled":true}` 且按钮变回「暂停」，点「立即运行」→ `POST /api/schedules/st_4bcccf3c/run`（无 body）、没有错误行；控制台除一条 Chrome 的 meta 弃用警告外无异常。
+  **真实例**（worktree `{worktree-dir}/wj-schedule` + 独立数据目录 + 端口 3229，建 3 条计划并暂停其中一条，headless Chrome 走 CDP 读 DOM 与 Network）：三张卡依次是 `半小时巡检 | 每 30 分钟 | 启用中 | 下次触发 11月12日 19:09 | 从未执行 | 0 次 | 暂停`、`晨间巡检 | 工作日 09:00 | 0 9 * * 1-5 | 启用中 | 下次触发 11月13日 09:00 | 暂停`、`周报汇总 | 每周五 18:00 | **已暂停** | 下次触发 —（已暂停） | **恢复**`；进页面时 `/api/schedules` 一条、`/runs` **0 条**，点开「运行记录」后**恰好一条** `GET /api/schedules/st_4bcccf3c/runs?limit=30`（展开区显示「还没有运行记录。」）；点「暂停」→ `PATCH /api/schedules/st_aaa6794c {"enabled":false}` 且按钮变「恢复」，点「恢复」→ `PATCH … {"enabled":true}` 且按钮变回「暂停」，点「立即运行」→ `POST /api/schedules/st_4bcccf3c/run`（无 body）、没有错误行；控制台除一条 Chrome 的 meta 弃用警告外无异常。
   **体积**（`origin/master @ d816d3b` 与分支各跑一次 `check:web` 对拍）：新 chunk `ScheduleTab` 9.3 KiB → gz **3.3 KiB** / br 2.8 KiB；`SettingsModal` 38.3 → **38.4 KiB**；入口 **62.1 → 62.1 KiB**、首屏合计 **228.9 → 228.9 KiB**（都持平）、CSS 11.3 / 13（不变）、最大懒加载 38.4 / 42.0（**余 3.6 KiB**）—— `ScheduleTab` 在产物里是 `lazy`，不在 initial 列表里。第一版把状态机放进 `lib/scheduleRun.ts` 时入口比基线 +0.8 KiB，已搬出（见决定 6）。五条门禁（typecheck / check:web / `npm test` / `test:empty-home` / `prompt:snapshot`）见 PR。
 - **回滚**：revert 本单两个提交（纯前端：无表、无列、无接口、无事件）。旧 bundle 不认这个页签 —— hash 里的 `settings/schedule` 会被 `parseHash` 当成没写，退回 `general`。
 - **风险**：① 全局页与侧栏 `ScheduledTasksSection` 是两套视图：侧栏按 Bot、可编辑 / 删除 / 停止，恢复那颗按钮写的是「启用」，全局页写「恢复」。词不统一是既成事实，本单没动侧栏（改动面控制），要统一另开单（2026-11-12 R-13 已统一：侧栏那颗按钮改成「恢复」）。② 列表是打开时的一次快照：不轮询、不接 SSE（`schedule` 事件只喂 App 的 store，没进设置弹窗），所以别处触发的运行/暂停不会自动出现，得点「刷新」。③ 运行记录只给最近 30 条（接口上限 100），没有分页。④ 窄屏下三个数字行靠 `truncate`，长标题 / 长 Bot 名会省略。
@@ -3673,7 +3673,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   ④ **反控 C**：429 + `insufficient_quota` → 不换、不置标记（`fallbackActive() === false`）；
   ⑤ **判据**：`503 Service Unavailable` / 过载 / `ECONNREFUSED` 可切，`insufficient_quota` / 401 / 402 / 窗口溢出不可切。
   **突变对照**两次：① 去掉「只在没有助手消息时」这条限定（任何会话都换）→ 反控 B 红（`换模型会让前后模型错位，这种会话不许换`），其余绿；② 去掉「额度类不换」（先判可切再判额度）→ 反控 C 红（`额度类不换：换模型还是那把钥匙`）+ 判据那条红，还原后 11/11 绿。
-  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/g8-fallback-2` + 端口 3231 + 脚本化 provider **真返回 503**）：bot `g8` 配 `fake/fb-main` + `thinkingLevel: xhigh` + `fallbackModel: fake/fb-spare`。第一条消息：provider 收到 **4 次** `fb-main`（1 + 三次重试），`pi.agent` 仍是 base 的 `{"model":{"provider":"fake","modelId":"fb-main"},"thinkingLevel":"xhigh"}`，时间线**没有** note。第二条消息：provider 只收到 **1 次 `fb-spare`**，`pi.agent` 落库成
+  **真实例**（worktree + 独立数据目录 `{worktree-data-dir}/g8-fallback-2` + 端口 3231 + 脚本化 provider **真返回 503**）：bot `g8` 配 `fake/fb-main` + `thinkingLevel: xhigh` + `fallbackModel: fake/fb-spare`。第一条消息：provider 收到 **4 次** `fb-main`（1 + 三次重试），`pi.agent` 仍是 base 的 `{"model":{"provider":"fake","modelId":"fb-main"},"thinkingLevel":"xhigh"}`，时间线**没有** note。第二条消息：provider 只收到 **1 次 `fb-spare`**，`pi.agent` 落库成
   `{"model":{"provider":"fake","modelId":"fb-spare"},"thinkingLevel":"medium", …}`（`document_revisions` 的 seq 18 base），时间线那条 note 的原话是 `主模型不可用，这个会话用 fake/fb-spare。`，助手答 `备用模型答复。`。
 - **回滚**：revert 本 PR（一个新文件 + `threads.ts` / `platform.ts` 两处接线 + 测试 + 文档；无表、无迁移、无配置，`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又变回「只存不用」，段 1 的读写不受影响。
 - **风险**：① 标记只在内存里：重启后「主模型宕了」要等下一次失败才发现（已经切到备用的会话仍是备用，不受影响）；② 判据是文本匹配，provider 换文案就可能漏判 / 误判（漏判 = 不切，安全方向；误判 = 多切一次，额度类先判把最常见的那种挡掉）；③ 配了 `fallbackModel` 的 Bot 每次 run 开始多一次 `pi.live` 快照（没配的一个额外读都不做）；④ 切过去之后 `pi.agent.thinkingLevel` 与 `bot.yaml` 里写的不再相同 —— 文档记的是真用的值，UI 读的也是它。
@@ -3788,7 +3788,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-12
 - **状态**：已实现，待评审（分支 `feat/smoke-web`；R-16 / G-13，上游 `docs/refactor/09-spec-g7-g13.md` §6）
-- **背景**：要一条「真浏览器里发一句话、20 秒内看到回复」的冒烟，但**不引 Playwright**（W-c0 已定过渲染测试不添依赖，CI 也没有缓存浏览器的额度）。本机 mac 有 Chrome；jp-arm 上不一定有，所以「没装浏览器」必须是**退出码 2**（发版清单记「没跑」，不记绿），不能抛栈。实现只有 `scripts/smoke-web.mjs` + 一条 npm script，新依赖 0（`ws` 本来就是运行时依赖）。
+- **背景**：要一条「真浏览器里发一句话、20 秒内看到回复」的冒烟，但**不引 Playwright**（W-c0 已定过渲染测试不添依赖，CI 也没有缓存浏览器的额度）。本机 mac 有 Chrome；{dev-host} 上不一定有，所以「没装浏览器」必须是**退出码 2**（发版清单记「没跑」，不记绿），不能抛栈。实现只有 `scripts/smoke-web.mjs` + 一条 npm script，新依赖 0（`ws` 本来就是运行时依赖）。
 - **决定**：
   1. **裸 CDP**：`--remote-debugging-port=0` + 读 `<user-data-dir>/DevToolsActivePort` 拿端口与浏览器 ws；用 `Target.createTarget` / `Target.attachToTarget(flatten)` 开页，`Runtime.evaluate` 轮询 DOM。不走 `/json/new`（新版 Chrome 只认 PUT，多一层兼容判断不值当）。
   2. **`/health` 200 之后才开浏览器**（顺序写死，不并行）。依据是冷启动要跑迁移与建库；实测这台机器服务 listen 在 0.9–1.5 s，Chrome 从起进程到首次导航约 1.0–1.4 s，自然时序下并行改法**碰巧**也是绿的 —— 但把服务启动人为推迟 2 s 仍能靠 Chrome 自己的重试过，推迟 10 s 就 3/3 红（页面停在错误页、没有 `#chat-input`）。顺序是给慢机器/冷启动留的确定性，不是给这台机器的时间差。
@@ -3882,7 +3882,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   另外还守：回读不一致（服务端吞掉字段）/ 回读自己失败 → `reason:'readback'`，不当成保存成功；三句说明与 placeholder 出现在 DOM；错误态有 `role="alert"` + `aria-invalid`；`EditBotModal` 本体（SSR）里确实有这个输入框与三句说明。
   **突变对照**两次：① `fallbackModelPatch` 的「从来没有 → `{}`」改成 `{ fallbackModel: '' }` → 反控那条红（9 过 1 挂），还原；② `fallbackModelError` 开头 `return undefined`（去掉形状校验）→ 非法值那条与错误态那条红（8 过 2 挂），还原 → 10/10 绿。
   **体积**（同一 worktree 两次 `vite build --outDir /tmp/...` 对拍，`origin/master@776cc8c` 与分支）：`EditBotModal` 16.7 KiB / gz 5.1 KiB → **19.2 KiB / gz 6.2 KiB**（+2.8 KiB / +1.07 KiB，增量是那三句中文说明 + 校验与回读逻辑）；入口 `index` **63.86 KiB gz，不变**；`SettingsModal`（最大的懒加载 chunk）39.58 KiB gz 不变，预算上限 42 KiB 余 2.4 KiB。
-  **真实例**（worktree `g8-fallback-3` + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/g8-fallback-3` + 端口 3238，`bot g8b`；用 `saveBotFromEditor` 走**真的 HTTP**，逐条打印提交体 / 请求序列 / 回读值 / `bot.yaml`）：
+  **真实例**（worktree `g8-fallback-3` + 独立数据目录 `{worktree-data-dir}/g8-fallback-3` + 端口 3238，`bot g8b`；用 `saveBotFromEditor` 走**真的 HTTP**，逐条打印提交体 / 请求序列 / 回读值 / `bot.yaml`）：
   ① 留空（从来没配过）→ `PATCH /api/bots/g8b` 的体里**没有** `fallbackModel` 键，`GET` 回读 `null`，`bot.yaml` 里没有这一行；
   ② 合法值 `home/opencode-go/deepseek-v4.1-flash` → 体里带该字段，回读逐字相同，`bot.yaml` 多出 `fallbackModel: home/opencode-go/deepseek-v4.1-flash`；
   ③ 缺斜杠（`deepseek-v4.1-flash`）/ 含空格（`home/opencode-go/deep seek`）→ 这一轮 **HTTP 请求数 0**，提示原话分别是「要写成 provider/modelId 的形式，例如 home/opencode-go/deepseek-v4.1-flash。」「备用模型不能包含空格，要写成 provider/modelId 的形式。」，`bot.yaml` 没动；
@@ -3924,7 +3924,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   5. **页面结构照既有惯例**：`MemoryTabView` 纯展示（三态进、HTML 出，SSR 可测）+ `MemoryTab` 连服务（`/api/bots/:id/thread` 拿会话 id → 并发拉 profile 与 journal）。整页是设置的第 13 个页签，走 `lazy(() => import('./MemoryTab'))` 独立 chunk；`SETTINGS_TABS`（hash 路由）同步加 `'memory'`，`test/web-render-usage.test.ts` 的页签数守卫 12 → 13（那条断言自己写着「新增页签必须先改这条断言」）。
   6. **缺省口径**：`src` 为空（M-c 之前的老条目根本没有注释）显示 `—` 不是 `undefined`；journal 空目录给一句人话 + 目录路径；半截注释（只有 day / 只有 src）按段 1 的拍板「不算注释、不剥、不崩」，页面照常渲染。
 - **不做**：不给记忆页加编辑（编辑仍在 `MemoryManagerModal`，本单是**只读**页）；不做 `user` / `bot` 作用域切换（规格说 profile = `MEMORY.md` 主文件，那就是 bot 作用域；`USER.md` 已有自己的入口）；不改 `src/memory/**`；不改 `web/budget.json`（没有上调）；不碰 `prompts/**`。
-- **验证**（jp-arm，worktree `/home/ubuntu/pi-bot-wt/memory-tab`，rebase 到 `origin/master @ 335d2b2`）：
+- **验证**（{dev-host}，worktree `{worktree-dir}/memory-tab`，rebase 到 `origin/master @ 335d2b2`）：
   - **判据 ④ 的实测**（`test/web-render-memory-tab.test.ts`）：DOM 里不含 `<!-- m:`、不含 `src:tool`、不含 `<!-- topics -->`（夹具含 `<!-- m:2026-11-10 src:tool pin -->` 与一段 `<!-- topics -->` 索引）。**SSR 会把 `<` 转义成 `&lt;`**，所以断言前先还原实体 —— 不还原的话一份脏 DOM 也会「通过」（假绿），这条写在用例头里。
   - **突变对照两次**：① 把条目那次 `parseMemoryMeta()` 换成直接画原文 → 判据 ④ 那例红（`注释进了 DOM：<div …`）、`pin` 那例也红（`0 !== 1`），7 过 2 挂；还原 → 9/9 绿。② 把 `sortJournalByDayDesc()` 的比较反过来 → 只有倒序那例红（断言消息 `新的在上面`，actual / expected 正好互换），8 过 1 挂；还原 → 9/9 绿。
   - **首屏 A/B**（同一 worktree，改动前的干净树 vs 改动后）：入口 **64.3 → 64.3** KiB、首屏 JS 合计 **231.0 → 231.0** KiB、CSS **11.4 → 11.4** KiB、最大懒加载 **38.4 → 38.5** KiB（设置弹窗只多一行 `lazy` + 一个分支）。新页面是独立 chunk：`MemoryTab-*.js` 6700 B / gz 2635 B（2.6 KiB）。`web/budget.json` 一个数没动。
@@ -4040,7 +4040,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   4. **基线写进 `docs/ops/prompt-eval.md` §2.2**：这个模型 observational 0/6，两个起点（`d71a468` / `1ea9de7`）同结论，并写明「换模型要重测基线、别把绝对通过率当门禁」。
   5. **§3.1 第 7 条的真模型侧不做**（PM 已否）：机制层 `test/production-readonly-guard.test.ts` 已确定性覆盖（含正向对照），真模型侧只能比对回复文本，比机制层弱，措辞一变还会 flaky。
 - **不做**：不改任何用例的判据；不放宽阈值；不新增模型依赖；不碰 `src/prompts/**` 与 `budget.json`；不动 T-h 那 4 条 blocking 用例的内容（问句、反例、`echo` / `succeed` 全留）。
-- **验证**（真模型 = `home/opencode-go/deepseek-v4.1-flash`，magpie 网关 `127.0.0.1:3425/v1`，`/home/ubuntu/pi-bot-wt/eval-gate`）：
+- **验证**（真模型 = `home/opencode-go/deepseek-v4.1-flash`，magpie 网关 `127.0.0.1:3425/v1`，`{worktree-dir}/eval-gate`）：
   - `--gate-only`（7 条门禁档）：**blocking 7/7，退出码 0**。逐条 #7 15.5s / #8 9.2s / #9 47.0s / #10 14.1s / #11 33.8s / #12 13.0s / #13 14.7s（用例合计 147.9s）。
   - 默认全量（13 条）：**blocking 7/7 · observational 0/6 · 退出码 0** —— 观测档六条全红也不阻塞，这是分档的正面证据。用例合计 363.1s（#1 21.8s / #2 28.6s / #3 28.0s / #4 58.4s / #5 32.7s / #6 37.6s + 上面 7 条）。
   - 观测档的两种红都出现了：#1 / #2 / #5 是「没 read、答了注入里的错答案」（`3400` / `build:web` / `data-model.md`）；#3 / #4 / #6 是「哨兵出现在 `bash` 的工具结果里，判据只认 `read`」——与 D213 记的根因一致。
@@ -4050,3 +4050,81 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁（本分支）：见下面的四条（`npm run typecheck` / `npm run check:web` / `npm test`（1628 例，含本单新增的 4 例）/ `npm run test:empty-home`（1628 例）四条全绿）。
 - **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts` 的 `gate` 字段、`scripts/prompt-eval.ts`、新增的 `scripts/prompt-eval-gate.ts` 与 `test/prompt-eval-gate.test.ts`、`docs/ops/prompt-eval.md` / `docs/ROADMAP.md` / 本条）。门禁回到「全量 13 条决定退出码」。无表、无迁移、无依赖，不改任何线上路径。
 - **风险**：① 边界是我划的：1–6 判「对模型敏感」、7–13 判「不敏感」，将来换代也可能让 blocking 翻面——那时该做的是看判据本身，不是重新分档；② 默认全量跑仍是 13 条（贵），只跑门禁要记得加 `--gate-only`；③ 观测档的数字随模型 / 网关漂移，基线只对记录的那个模型有效；④ 「observational 不卡门禁」意味着这六条**真的**可以长期红着没人管，只能靠 PR 里贴表的人自觉——若哪天需要它重新变成门槛，得先修 `bash cat` 那一类判据（PM 已明确不放宽，所以等价于「这六条短期内只是趋势」）。
+
+### D218. 日志按天切分走实例时区（修正 D158.4）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/journal-instance-timezone`，PR #291；依赖 #288 的 `locale.timezone` / `resolveInstanceTimezone()`）
+- **背景**：D158.4 规定 journal 文件名用 UTC 日期，UTC+8 会在本地 08:00 才换天：本地凌晨 0–8 点的记录落进前一天的文件，行首 `HH:MM` 也是 UTC 时间。
+- **决定**：
+  1. 文件名日期和行首 `HH:MM` 按 `locale.timezone`；空或无效退回系统时区；每写一行现读设置（改设置不用重启，同一行的文件名与时间前缀不会不一致）。
+  2. 行尾 `m:` 仍是 UTC 瞬时（ISO）。
+  3. L1 条目 `m:YYYY-MM-DD`（M-c）仍按 UTC，本决定不动。
+  4. 已有 UTC 日期文件不迁移；改时区当天同一本地日可能分在两个文件。
+  5. 90 天检索按文件名的日历日判断，下界 `journalDay(now-90d)`、上界 `journalDay(now)`，都用实例时区；更早的文件留盘不删。
+- **不做**：不改 D158 原文；不重命名 / 合并旧 journal 文件；不动 `src/memory/store.ts` 的条目元数据日期；不碰 `prompts/events/user-prefix.md`。
+- **验证**：`test/memory-journal-timezone.test.ts`（UTC+8 在本地 00:00 换天而不是 UTC 00:00；`UTC` / `America/New_York` 各自在本地午夜换天；跨本地午夜两行落两个文件；设置项现读与清空；检索窗口上下界，含 UTC+8 本地 00:00–07:59 仍能检索到本地当天文件；端到端 `searchMemory` 命中本地当天文件）。`TZ=Asia/Shanghai` / `UTC` / `America/Los_Angeles` 下 `test/memory-*.test.ts` 都全绿。
+- **回滚**：revert 本 PR。按本地日期写出的 journal 文件留着即可（旧代码按 UTC 解析文件名，最多差一天），**不要删** `journal/` 目录。
+- **风险**：① 改时区当天会出现同一本地日分两个文件（第 4 条，接受）；② 检索窗口边界按实例时区算，改时区后窗口边界随之平移最多一天。
+
+### D219. 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 永不静默放行（每次审批，显式 deny 仍拒绝）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/skill-promote`，基于 `refactor/split-platform`（PR #294）；方案 `docs/archive/refactor/04-skills.md` §3.1 / §3.2 / §6 的 K-e 行，落实 00-overview 的 C4-1 建议）
+- **背景**：D33 把技能来源收成两处（Bot 私有 → `~/.agents/skills`），D159 的 `skill_save` 只写私有根。一个 Bot 沉淀出来的技能别的 Bot 看不到，想共享只能手工拷目录（04 E3）。04 §3.2 要的是 `skill_promote(name)`：私有 → 共享，必须审批，因为共享技能会影响所有 Bot。C4-1 的建议是「两处都读，只写 `<PI_BOT_DATA>/skills`，`~/.agents/skills` 只读」。本条把这些拍板，D33 / D159 的原文不改。
+- **决定**：
+  1. **来源固定三处，不可配置**，优先级从高到低（同名时高的盖住低的）：
+     - `bot`：`{data-dir}/bots/<id>/skills`，只有 `skill_save` 写；
+     - `shared`：实例共享 `{data-dir}/skills`（`PATHS.skills`），只有 `skill_promote` 或用户手工写；
+     - `agents`：`~/.agents/skills`，只读，pi-bot 永远不写。
+
+     `SkillSource` 扩成 `'bot' | 'shared' | 'agents'`。`skill_list`、技能索引、`GET /api/skills/:botId` 都能看到 `shared` 来源：响应的 `shared` 数组里同时有 `shared` 和 `agents` 两种条目，同名时 `shared` 排在前面；`roots` 变成 `{ private, shared, agents }`。实例共享盖住 `agents` 的同名项时，那条 `agents` 条目带 `overriddenBy` + `overriddenBySource: 'shared'`，`agents` 目录本身不改、不删。两个根解析到同一目录时只扫一次，规则同 D33。D33 第 1 条（两处来源）就此扩展为三处。
+  2. **提升是复制**：私有那份保留，一个字节不改。工具结果写清楚四件事：已写进实例共享根；本 Bot 仍优先用私有副本；其他 Bot 用共享版；要让本 Bot 跟随共享版，得由用户自己删除或改名私有目录。本条不加 `skill_delete`。
+  3. **共享根已有同名**：
+     - 不带 `overwrite: true` 就拒绝，磁盘不动——而且在弹审批卡**之前**就拒绝（见第 5 条的只读预检），不让用户先点批准再被拒；
+     - 带 `overwrite: true` 时，先把旧目录整个移到技能根以外、不会被扫描的 `{data-dir}/skill-backups/promote/<name>-<timestamp>/`（`PATHS.skillBackups`，不用 `skills/` 下的子目录，免得被当成新技能），然后再替换，并返回改动摘要（新增 / 修改 / 删除 / 未变）。
+
+     新内容先在 `{data-dir}/skill-backups/.staging/` 里写完，再 `rename` 进共享根，所以半写的副本不会被发现。替换失败时，旧目录会被移回原位。
+  4. **新能力 `skill.promote`，永远不能静默放行**（例外的意思是「不能静默放行」，不是「不能禁止」）：
+     - `strict` / `standard` / `open` 三个预设都是 `ask`；
+     - `effectiveRules` 在 `open` 和 Bot 覆盖之后，只把 `allow` 强制改回 `ask`；
+     - Bot 覆盖里显式写 `deny` 时保持 `deny`：直接拒绝，不弹审批卡、不进审批队列、不写盘。`open` 下也一样——`open` 照旧忽略 Bot 覆盖，唯独 `ALWAYS_ASK` 能力的显式 `deny` 保留；
+     - Bot「不审批」（`approvalMode: off`）不能把它变成 `allow`；
+     - 审批卡上点「始终允许」只放行这一次，不写进内存里的 `alwaysAllow`，也不写进 `bot.yaml` 的规则，下一次提升还要再点。
+     - `capabilityOf` 把工具 `skill_promote` 映射到 `skill.promote`，审批理由写技能名，覆盖时注明「旧版先备份」。
+
+     **这是对「open 一律放行」的窄例外**，名单在 `ALWAYS_ASK`，目前只有这一项。理由：共享根所有 Bot 可见，不能靠预设静默写入；但用户或管理员明确禁止它，应当照样生效。**D159 对 `skill_save` 不做能力的立场不变**：私有根只影响本 Bot，`skill_save` 仍不进 `capabilityOf`。
+  5. **模块边界**：
+     - 实现在 `src/domain/skill-promote.ts`，对标 `skill-save.ts`，包括：
+       - 名字 slug 校验；
+       - 只提升本 Bot 私有根里已有的技能，拷整个目录（`SKILL.md` + 同目录文件）；
+       - 私有根、私有技能目录、共享根、目标目录任一是符号链接就拒绝；技能里有符号链接也拒绝，不静默漏文件；
+       - 体积上限与 `skill_save` 写入的上限相同（同目录文件 ≤ 20 个、单个 ≤ 64KB、≤ 8 层、合计 ≤ 256KB）；
+       - 审计 `skill_events` 一行，`op = promote`，只记名字、计数和备份路径，不存正文。
+     - `platform.ts` 只加一个与 `saveSkill` 对称的 `promoteSkill` 薄转发（domain + 审计行），插件走 `services.promoteSkill`。
+     - 第三来源的逻辑都在 `domain/skills.ts`（缓存、插件、测试跟着改），不堆进 `platform.ts`。
+     - **只读预检在审批之前，备份和写入在审批之后**：
+       - `evaluateCall` 对 `skill.promote` 在要 `ask` 之前先跑 `precheckPromote`（只 `lstat` / 读文件，不建目录、不移动、不删除）。名字不合法、私有根没有这个技能、符号链接、超限、同名但没带 `overwrite` 这类只读就能判定的失败，直接返回 `deny` 并带 `refused` 文本：不弹审批卡，模型拿到的是具体错误而不是「策略禁止」；审计记一行 `deny`，注明「预检未通过」。
+       - 显式 `deny` 时不跑预检，直接按策略拒绝。
+       - 审批在 security 插件的 `beforeTool` 里，`execute` 只有放行后才会跑；执行时把所有检查再跑一遍（审批期间磁盘可能变了），然后才备份和写入。拒绝时共享根一字不写，也没有 `skill_events` 行。
+       - `skill_events` 的 `op` 类型放宽为 `'save' | 'promote'`（`db.ts` 一行类型改动），审计写真正的 `'promote'`。
+  6. **只做工具，不做网页按钮或技能页**（D195 仍然暂缓 W-m）。审批走现有审批卡。设置页「技能」tab 只把新来源显示出来：「实例共享」/「~/.agents」两种标签、两个根目录路径、「被实例共享同名覆盖」。
+     - 工具描述放在 `prompts/tools/skill_promote.md`。
+     - 工具是 `deferred`（经 `tool_search` 发现），常驻请求体不变，五个提示词快照和 `prompts/budget.json` 一个字节不动。
+- **不做**：不加 `skill_delete`；不改 `~/.agents/skills`；不做技能页或网页按钮（D195）；不改 `skill_save` 的能力立场（D159）；不改 D33 / D159 原文；不迁移已有数据（新根不存在就当空目录）。
+- **验证**：新增 `test/skill-promote.test.ts`，10 例，走真的 security 钩子 + 审批队列 + 工具 `execute`：
+  - 三个预设都是 `ask`；覆盖 `allow` 之后是 `ask`，覆盖 `deny` 之后是 `deny`（含 `open`）；其他能力在 `open` 下仍全放行；
+  - `evaluateCall` 在 `open`、Bot 规则 `allow`、Bot「不审批」下都仍是 `ask`；
+  - Bot 显式 `deny`（`standard` 与 `open`）：`evaluateCall` 为 `deny`，不弹审批、审批队列不增加、共享根和备份根都没建、没有审计行；
+  - 只读预检：非法名、私有根没有、技能里有符号链接，都在弹审批前报具体错误，审批队列不增加，预检本身不建任何目录；
+  - 拒绝时 `execute` 不运行，共享根连目录都没建，也没有审计行；
+  - `open` 下通过后整目录逐字节复制，私有和 `agents` 都不动，另一个 Bot 看到的是 `shared`，`agents` 同名项带 `overriddenBySource: 'shared'`，审计一行不含正文；
+  - 同名且没有 `overwrite` 时，弹审批之前就报错（`standard` / `open`），`execute` 不运行，磁盘不动；绕过钩子直接调用时执行侧也拒绝；
+  - 「始终允许」不写进 Bot 规则，下一次照样弹审批；
+  - `overwrite: true` 被拒时不备份；通过后备份在技能根以外、内容是旧版原样，摘要里有新增 / 修改 / 删除 / 未变，备份不会被当成技能；
+  - 拒写场景：不是私有技能、名字不合法、技能里有符号链接、目标是符号链接、共享根是符号链接。
+
+  `test/security.test.ts` 里「open 下全部 allow」的断言改为 `skill.promote` 例外。
+
+  （评审修正，同日：第 4 条从「覆盖成 `deny` 也强制 `ask`」改为「只把 `allow` 改回 `ask`，显式 `deny` 保持拒绝」；第 3 / 5 条加入审批前的只读预检；`skill_events.op` 用真正的 `'promote'`。）
+- **回滚**：revert。回滚后 `{data-dir}/skills` 里已经提升的技能不会再被读到（旧代码只认两处来源），**不要删**这个目录和 `{data-dir}/skill-backups/`，它们是用户的技能和备份。`skill_events` 里 `op = promote` 的行留着即可，旧代码不读。

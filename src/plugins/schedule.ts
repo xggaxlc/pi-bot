@@ -5,6 +5,7 @@ import type { ScheduledContext, ScheduledTask, ScheduledTaskRun } from '../domai
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { renderPrompt } from '../prompts/render.js';
 
 function formatTs(ts: number | null | undefined, tz?: string): string {
   if (!ts) return '—';
@@ -157,8 +158,7 @@ const idParameters = () => obj({ id: str({ description: '定时计划 id（routi
 export function createSchedulePlugin(services: PluginServices) {
   const routineList = defineTool({
     name: 'routine_list',
-    description:
-      '列出属于当前 Bot 的全部定时计划（routine）：状态、计划、下次触发、上次执行与累计次数。只读；定时运行会话里也能用。',
+    description: renderPrompt('tools/routine_list'),
     parameters: obj({}),
     execute: async (_rawArgs, api) => {
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
@@ -185,7 +185,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_create',
     // S-g：除 `routine_list` 外全部延迟（P-d），模型先 `tool_search` 载入。
     deferred: true,
-    description: '创建一个定时计划。cron / every / at / watch 怎么写、必填哪些参数见参数说明；定时运行会话里不能创建。',
+    description: renderPrompt('tools/routine_create'),
     parameters: obj({
       title: str({ description: '计划标题，一句话说明这次要做什么' }),
       prompt: str({ description: '每次触发时发给 worker 会话的完整指令' }),
@@ -258,8 +258,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineUpdate = defineTool({
     name: 'routine_update',
     deferred: true,
-    description:
-      '修改一个定时计划（routine）的标题、指令、计划（cron / every / at / watch）或启用状态。定时运行会话里不能改。',
+    description: renderPrompt('tools/routine_update'),
     parameters: obj({
       id: str({ description: '定时计划 id（routine_list 可以查）' }),
       title: opt(str({ description: '新的标题' })),
@@ -323,7 +322,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routinePause = defineTool({
     name: 'routine_pause',
     deferred: true,
-    description: '暂停一个定时计划（routine）：不再按时触发，计划本身保留，之后可以用 routine_resume 恢复。',
+    description: renderPrompt('tools/routine_pause'),
     parameters: idParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_pause', api, ctx);
@@ -347,7 +346,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineResume = defineTool({
     name: 'routine_resume',
     deferred: true,
-    description: '让一个已停用的定时计划（routine）重新按时触发（恢复 / 重新启用）。',
+    description: renderPrompt('tools/routine_resume'),
     parameters: idParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_resume', api, ctx);
@@ -374,7 +373,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineDelete = defineTool({
     name: 'routine_delete',
     deferred: true,
-    description: '删除一个定时计划（routine）及它的执行记录。不可恢复。',
+    description: renderPrompt('tools/routine_delete'),
     parameters: idParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_delete', api, ctx);
@@ -396,7 +395,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineRunNow = defineTool({
     name: 'routine_run_now',
     deferred: true,
-    description: '立即触发一次定时计划（routine），不等下一次到点（手动运行 / run now）。',
+    description: renderPrompt('tools/routine_run_now'),
     parameters: idParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_run_now', api, ctx);
@@ -423,7 +422,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineCancelRun = defineTool({
     name: 'routine_cancel_run',
     deferred: true,
-    description: '中止一个定时计划（routine）正在执行的那一次运行（cancel run / 停止）。',
+    description: renderPrompt('tools/routine_cancel_run'),
     parameters: idParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_cancel_run', api, ctx);
@@ -445,7 +444,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineHistory = defineTool({
     name: 'routine_history',
     deferred: true,
-    description: '查看一个定时计划（routine）最近的执行记录（runs / 历史）：状态、开始时间、结果摘要。只读；定时运行会话里也能用。',
+    description: renderPrompt('tools/routine_history'),
     parameters: idParameters(),
     execute: async (rawArgs, api) => {
       const picked = requiredId(rawArgs);

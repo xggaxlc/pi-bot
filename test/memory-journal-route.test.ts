@@ -33,6 +33,7 @@ const getJournal = async (query: string, scope = 'bot'): Promise<{ status: numbe
   return { status: res.status, body: await res.json() };
 };
 
+// 时区钉成 UTC：日期 / `HH:MM` 前缀按实例时区算（见 `test/memory-journal-timezone.test.ts`），这里只测注释剥离。
 const DAY_A = Date.UTC(2026, 10, 9, 8, 31);
 const DAY_B = Date.UTC(2026, 10, 10, 9, 2);
 
@@ -54,13 +55,13 @@ test('空目录：200 + `days: []` + 目录路径（不是 404，也不是 undef
 
 test('真 ISO 注释在响应里一个字都不剩，正文一字不改；按天升序', async () => {
   assert.equal(
-    appendJournalLine({ botId: bot.id, text: '记忆 add：生产端口是 3210。', src: 'tool', at: DAY_A }),
+    appendJournalLine({ botId: bot.id, text: '记忆 add：生产端口是 3210。', src: 'tool', at: DAY_A, timeZone: 'UTC' }),
     true,
   );
-  assert.equal(appendJournalLine({ botId: bot.id, text: '定时运行完成', src: 'routine/abc', at: DAY_B }), true);
+  assert.equal(appendJournalLine({ botId: bot.id, text: '定时运行完成', src: 'routine/abc', at: DAY_B, timeZone: 'UTC' }), true);
 
   // 先确认盘上确实写进了注释（否则这条用例什么也没证明）。
-  const raw = fs.readFileSync(journalFile(bot.id, DAY_B), 'utf-8');
+  const raw = fs.readFileSync(journalFile(bot.id, DAY_B, 'UTC'), 'utf-8');
   assert.match(raw, /<!-- m:\d{4}-\d{2}-\d{2}T[\d:.]+Z src:routine\/abc -->/, `盘上的行应该带注释：${raw}`);
 
   const res = await getJournal(`?conversationId=${conversationId}`);

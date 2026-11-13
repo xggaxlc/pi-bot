@@ -44,7 +44,7 @@ export interface RollbackCheckResult {
 
 /** 每类在途工作「怎么清」。与升级对话框同一句话，别写第二套口径。 */
 const CLEAR_BY_KIND: Record<InFlightWorkItem['type'], string> = {
-  task: '工单：cancel_task（或卡片上的取消）',
+  task: '任务：在任务卡片上点「取消」',
   subagent: '分身：侧栏「分身」里取消',
   schedule: '定时运行：等它跑完（或到计划里停掉下一次）',
   turn: '对话回合：等这一轮回答结束',

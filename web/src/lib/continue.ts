@@ -100,7 +100,7 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
  * 正是后端唯一认的组合。所以这里不是免责说明，只是一句正向口径——顺便说明为什么别处没有这个按钮。
  */
 export function continueCaveat(task: Pick<BoardTask, 'status' | 'failureReason'>): string | undefined {
-  return continueState(task) === 'continue' ? '只有轮次上限停住的工单能接着跑。' : undefined;
+  return continueState(task) === 'continue' ? '只有轮次上限停住的任务能接着跑。' : undefined;
 }
 
 /**

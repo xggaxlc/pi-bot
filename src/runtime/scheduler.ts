@@ -6,7 +6,7 @@
  * 这里只留：构造、`now` / `timeoutMinFor` / `publish`（三个文件都要用时钟和事件，集中放才不会各写一份）、
  * 公开方法的一行转发、投递那三个薄口、以及**旧定义** `app.scheduled_run`（`defineRunTask`，只给在途任务收尾）。
  *
- * 网关的公开面在这些刀里没有变：`platform.ts:2876` 起那组转发与既有测试的 import 都不用改。
+ * 网关的公开面在这些刀里没有变：`platform.ts` 里那组定时任务转发与既有测试的 import 都不用改。
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord';

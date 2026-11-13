@@ -90,6 +90,21 @@ export function resolveDefaultTimezone(): string {
   return 'UTC';
 }
 
+/**
+ * 给模型看的「当前时间」三件套：`now` 与定时任务 `prompts/events/routine.md` 的写法逐字同源
+ * （`toLocaleString('zh-CN', { hour12: false })`，如 `2026/1/5 09:30:00`），另加星期与 IANA 时区名。
+ * 时区坏了退回 `resolveDefaultTimezone()`，不让一条消息因此发不出去。
+ */
+export function formatPromptClock(epochMs: number, timeZone: string): { now: string; weekday: string; timezone: string } {
+  const tz = isValidTimezone(timeZone) ? timeZone.trim() : resolveDefaultTimezone();
+  const date = new Date(epochMs);
+  const now = date.toLocaleString('zh-CN', { timeZone: tz, hour12: false });
+  const weekdayIndex = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(date),
+  );
+  return { now, weekday: WEEKDAY_CN[weekdayIndex] ?? '', timezone: tz };
+}
+
 export function isValidTimezone(tz: string): boolean {
   const trimmed = tz.trim();
   if (!trimmed) return false;

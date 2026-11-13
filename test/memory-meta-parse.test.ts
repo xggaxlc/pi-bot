@@ -55,10 +55,10 @@ test('完整注释：三项都解析出来，正文不含注释，且与 bodyLen
 });
 
 test('没有 pin 时 meta 里没有 pinned 这个键（存在即真，不是 false）', () => {
-  const parsed = parseMemoryMeta('部署机是 jp-arm，端口 3211。 <!-- m:2026-11-06 src:review -->');
+  const parsed = parseMemoryMeta('部署机是 dev-vps，端口 3211。 <!-- m:2026-11-06 src:review -->');
   assert.deepEqual(parsed.meta, { day: '2026-11-06', src: 'review' });
   assert.equal('pinned' in (parsed.meta ?? {}), false);
-  assert.equal(parsed.body, '部署机是 jp-arm，端口 3211。');
+  assert.equal(parsed.body, '部署机是 dev-vps，端口 3211。');
 });
 
 test('拿不到任何一项时 meta 是 undefined，不是 {}', () => {
