@@ -32,7 +32,7 @@ after(async () => {
 const ctx = { abortSignal: new AbortController().signal } as never;
 
 saveEnvironments({
-  'jp-arm': { id: 'jp-arm', name: 'JP ARM', description: '', host: 'jp.example.com', port: 22, user: 'ubuntu', cwd: '/srv/app' },
+  'dev-vps': { id: 'dev-vps', name: 'Dev VPS', description: '', host: 'dev.example.com', port: 22, user: 'ubuntu', cwd: '/srv/app' },
   dormant: { id: 'dormant', name: 'Dormant', description: '', host: 'off.example.com', port: 22, user: 'ubuntu', cwd: '/srv/app', enabled: false },
 } as never);
 
@@ -59,7 +59,7 @@ const execFile = (text: string) => Buffer.from(text, 'utf8');
 function fakeRemoteEnv() {
   const calls = { exec: [] as string[], readTextFile: [] as string[], readBinaryFile: [] as string[], accept: 0 };
   const env = {
-    id: 'pi-env:jp-arm',
+    id: 'pi-env:dev-vps',
     cwd: '/srv/app',
     exec: async (command: string) => {
       calls.exec.push(command);
@@ -137,7 +137,7 @@ function fakeApi(env: unknown) {
 function fakeRemoteFile(bytes: Buffer, options: { kind?: string; missing?: boolean; size?: number } = {}) {
   const calls = { canonicalPath: [] as string[], readBinaryFile: [] as string[], fileInfo: 0 };
   const env = {
-    id: 'pi-env:jp-arm',
+    id: 'pi-env:dev-vps',
     cwd: '/srv/app',
     canonicalPath: async (target: string) => {
       calls.canonicalPath.push(target);
@@ -166,12 +166,12 @@ test('顺序：会话 env ?? defaultEnv ?? local，空字符串当缺省', () =>
   assert.equal(resolveConversationEnvId('', ''), 'local');
   assert.equal(resolveConversationEnvId('  ', '\t'), 'local');
   // 会话覆盖 Bot 默认
-  assert.equal(resolveConversationEnvId('jp-arm', 'other-machine'), 'jp-arm');
+  assert.equal(resolveConversationEnvId('dev-vps', 'other-machine'), 'dev-vps');
   // 会话没有选择时落到 Bot 默认
-  assert.equal(resolveConversationEnvId('', 'jp-arm'), 'jp-arm');
-  assert.equal(resolveConversationEnvId(undefined, ' jp-arm '), 'jp-arm');
+  assert.equal(resolveConversationEnvId('', 'dev-vps'), 'dev-vps');
+  assert.equal(resolveConversationEnvId(undefined, ' dev-vps '), 'dev-vps');
   // 显式 local 也是一个选择，能压掉 Bot 的远程默认（UI 把「本机」写进会话时就走这条）
-  assert.equal(resolveConversationEnvId('local', 'jp-arm'), 'local');
+  assert.equal(resolveConversationEnvId('local', 'dev-vps'), 'local');
 });
 
 test('老 bot.yaml 没有 defaultEnv：行为与今天一致（本机，且本机只被构造一次）', () => {
@@ -193,8 +193,8 @@ test('老 bot.yaml 没有 defaultEnv：行为与今天一致（本机，且本�
 
 test('bot.yaml 往返 defaultEnv：写了读得回来，空串等于没写', () => {
   const bot = platform.store.createBot({ name: 'OnArm' } as never);
-  platform.store.saveBot({ ...bot, defaultEnv: 'jp-arm' });
-  assert.equal(platform.store.getBot(bot.id)?.defaultEnv, 'jp-arm');
+  platform.store.saveBot({ ...bot, defaultEnv: 'dev-vps' });
+  assert.equal(platform.store.getBot(bot.id)?.defaultEnv, 'dev-vps');
 
   // 空白串会被写到 yaml 里（`saveBot` 原样写），但读回来等于没设 —— 与 `app.thread.env` 同一口径。
   platform.store.saveBot({ ...bot, defaultEnv: '   ' });
@@ -210,7 +210,7 @@ test('命中远程：会话绑了 env，bash / read 打到那台机器，本机�
   const remote = fakeRemoteEnv();
   const { pool } = fakePool(remote.env);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv(resolveConversationEnvId('jp-arm', undefined), '/srv/app', { pool, local });
+  const env = buildConversationEnv(resolveConversationEnvId('dev-vps', undefined), '/srv/app', { pool, local });
 
   // 绑定之后 `bash` 就在那台机器上，调用里不出现 `machine`：schema 里根本没有这个参数。
   const bash = createShellBashTool();
@@ -235,7 +235,7 @@ test('反向对照：可达时远程被调用 N 次、本机仍 0 次', async ()
   const remote = fakeRemoteEnv();
   const { pool } = fakePool(remote.env);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
   const bash = createShellBashTool();
   for (const command of ['echo 1', 'echo 2', 'echo 3']) {
     await bash.execute({ command, timeout: 5 }, fakeApi(env).api, ctx);
@@ -247,14 +247,14 @@ test('反向对照：可达时远程被调用 N 次、本机仍 0 次', async ()
 test('不可达不落回本机：SSH 断线时报错，本机零调用', async () => {
   // 传输层断掉：`RemoteExecutionEnv` 把任意非 daemon 错误包成 `ExecutionError('unknown', …)`。
   const broken = {
-    id: 'pi-env:jp-arm',
+    id: 'pi-env:dev-vps',
     cwd: '/srv/app',
     exec: async () => ({ ok: false, error: new ExecutionError('unknown', 'pi-env connection lost') }),
     readTextFile: async () => ({ ok: false, error: new FileError('unknown', 'pi-env connection lost', '/srv/app') }),
   };
   const { pool } = fakePool(broken);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
 
   const bash = createShellBashTool();
   await assert.rejects(
@@ -273,7 +273,7 @@ test('机器 id 不存在 / disabled：报错不执行，本机零调用', async
 
   assert.throws(
     () => buildConversationEnv('no-such-machine', '/srv/app', { pool, local }),
-    (error: Error) => error.message.includes('未找到远程机器环境') && error.message.includes('jp-arm'),
+    (error: Error) => error.message.includes('未找到远程机器环境') && error.message.includes('dev-vps'),
   );
   assert.throws(
     () => buildConversationEnv('dormant', '/srv/app', { pool, local }),
@@ -288,23 +288,23 @@ test('未知主机：host_key_unknown 原样交回、零次 exec、不在这条�
   const connection = {
     info: async () => {
       counts.connects += 1;
-      throw new HostKeyUnknownError('The host key of jp.example.com is not trusted yet');
+      throw new HostKeyUnknownError('The host key of dev.example.com is not trusted yet');
     },
     request: async () => {
       counts.execRequests += 1;
-      throw new HostKeyUnknownError('The host key of jp.example.com is not trusted yet');
+      throw new HostKeyUnknownError('The host key of dev.example.com is not trusted yet');
     },
     close: () => undefined,
   };
-  const realEnv = new RemoteExecutionEnv({ connection: connection as never, id: 'pi-env:jp-arm', cwd: '/srv/app' });
+  const realEnv = new RemoteExecutionEnv({ connection: connection as never, id: 'pi-env:dev-vps', cwd: '/srv/app' });
   const { pool, calls: poolCalls } = fakePool(realEnv);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
 
   const bash = createShellBashTool();
   await assert.rejects(
     () => bash.execute({ command: 'echo hi', timeout: 5 }, fakeApi(env).api, ctx),
-    (error: Error) => error.message.includes('host_key_unknown') && error.message.includes('jp-arm'),
+    (error: Error) => error.message.includes('host_key_unknown') && error.message.includes('dev-vps'),
   );
   const read = await readTool.execute({ path: 'notes.txt' }, fakeApi(env).api, ctx).then(
     () => undefined,
@@ -324,7 +324,7 @@ test('密钥变化：host_key_changed 原样交回，同样是零次 exec', asyn
   const connection = {
     info: async () => {
       throw new (class HostKeyChanged extends Error {})(
-        'The host key of jp.example.com changed; remove the old key to continue',
+        'The host key of dev.example.com changed; remove the old key to continue',
       );
     },
     request: async () => {
@@ -333,10 +333,10 @@ test('密钥变化：host_key_changed 原样交回，同样是零次 exec', asyn
     },
     close: () => undefined,
   };
-  const realEnv = new RemoteExecutionEnv({ connection: connection as never, id: 'pi-env:jp-arm', cwd: '/srv/app' });
+  const realEnv = new RemoteExecutionEnv({ connection: connection as never, id: 'pi-env:dev-vps', cwd: '/srv/app' });
   const { pool } = fakePool(realEnv);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
   await assert.rejects(
     () => createShellBashTool().execute({ command: 'echo hi', timeout: 5 }, fakeApi(env).api, ctx),
     (error: Error) => error.message.includes('host_key_changed'),
@@ -359,7 +359,7 @@ test('send_file：远程会话从执行环境读字节；本机同名文件不�
 
   const { pool } = fakePool(remote.env);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
 
   const source = await readRemoteOutboundSource({ env, root: (env as { cwd: string }).cwd, rawPath: 'report.txt', context: ctx });
   assert.deepEqual(remote.calls.readBinaryFile, ['/srv/app/report.txt']);
@@ -383,7 +383,7 @@ test('send_file：远端读不到就报错，不改读本机同路径', async ()
   const remote = fakeRemoteFile(execFile(''), { missing: true });
   const { pool } = fakePool(remote.env);
   const { calls: localCalls, local } = countingLocal();
-  const env = buildConversationEnv('jp-arm', '/srv/app', { pool, local });
+  const env = buildConversationEnv('dev-vps', '/srv/app', { pool, local });
 
   await assert.rejects(
     () => readRemoteOutboundSource({ env, root: '/srv/app', rawPath: 'report.txt', context: ctx }),
@@ -431,13 +431,13 @@ test('生产 env 回调：会话 env 生效（下一轮生效的那条路），�
   const bound = await platform.ensureDmThread(bot.id);
   await platform.harness.commit(async (tx) => {
     const doc = await tx.doc(AppThread, conversationIdOf(String(bound.id)));
-    doc.env = 'jp-arm';
+    doc.env = 'dev-vps';
   }, BACKGROUND_CONTEXT);
 
   const remote = await platform.harness.buildEnv(bound.id, BACKGROUND_CONTEXT);
   assert.ok(remote, '绑了机器就有环境');
   assert.ok(!(remote instanceof NodeExecutionEnv), '不是本机环境');
-  assert.equal((remote as { id: string }).id, 'pi-env:jp-arm');
+  assert.equal((remote as { id: string }).id, 'pi-env:dev-vps');
   assert.equal((remote as { cwd: string }).cwd, '/srv/app', 'cwd 用那台机器的（同一份 environments.yaml）');
 
   // 另一个没绑的会话还是本机 —— 同一个 Bot、同一条回调。

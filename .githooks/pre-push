@@ -44,6 +44,12 @@ if [ ! -x web/node_modules/.bin/tsc ] || [ ! -x web/node_modules/.bin/vite ]; th
   exit 1
 fi
 
+# 部署事实扫描很快（< 1s），放在 check:web 前面；本机可在 gitignore 的 .deploy-facts.local 里登记具体名字
+if ! node scripts/check-deploy-facts.mjs; then
+  echo "pre-push: 发现部署事实（主机名 / 部署路径 / 内网地址），push 已阻断。改成占位后再推" >&2
+  exit 1
+fi
+
 echo "pre-push: npm run check:web（web typecheck + vite build 到 mkdtemp 的唯一临时目录）..."
 started=$(date +%s)
 if ! npm run check:web; then

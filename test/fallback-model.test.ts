@@ -156,7 +156,7 @@ test('往返：只改 name 保存后 fallbackModel 与其它字段都还在', as
     ...platform.store.requireBot(bot.id),
     fallbackModel: REF,
     thinkingLevel: 'medium',
-    defaultEnv: 'jp-arm',
+    defaultEnv: 'dev-vps',
     plugins: { 'bot-comm': { scope: 'global' } },
     overrides: { 'runtime.concurrency': 2 },
   });
@@ -172,7 +172,7 @@ test('往返：只改 name 保存后 fallbackModel 与其它字段都还在', as
   assert.equal(saved?.name, '往返Bot改名');
   assert.equal(saved?.fallbackModel, REF, '改别的字段不能把备用模型抹掉');
   assert.equal(saved?.thinkingLevel, 'medium');
-  assert.equal(saved?.defaultEnv, 'jp-arm');
+  assert.equal(saved?.defaultEnv, 'dev-vps');
   assert.deepEqual(saved?.overrides, { 'runtime.concurrency': 2 });
 
   const fresh = new DomainStore();

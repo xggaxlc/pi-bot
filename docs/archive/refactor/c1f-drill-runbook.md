@@ -11,7 +11,7 @@
 
 ### 1.1 金样本
 
-只读目录 `$GOLD=/home/ubuntu/pi-bot-rehearse-data`。里面应当只有两个文件。不要往这里解压，不要用 sqlite 打开。
+只读目录 `$GOLD={rehearse-data-dir}`。里面应当只有两个文件。不要往这里解压，不要用 sqlite 打开。
 
 | 文件 | 字节 | sha256 |
 |---|---|---|
@@ -20,15 +20,15 @@
 
 `config.tgz` 解开是 `settings.yaml`、`groups.yaml`、`environments.yaml`、`USER.md`、`bots/`。没有 `runtime.db`。记录里不要粘贴 yaml。
 
-jp-arm 没有 `sqlite3` CLI。查询只用 Node 的 `node:sqlite`。**禁止** `new DatabaseSync(路径)`，哪怕 `{readOnly:true}`：WAL 库这样打开会在旁边造出 `-wal`/`-shm`（0 字节 wal 也算）。只允许 URI `file:<绝对路径>?mode=ro&immutable=1`。该 URI 不读已有的 `-wal`；旁边若有非空 `-wal`，查询结果作废，按 §4 中止。
+{dev-host} 没有 `sqlite3` CLI。查询只用 Node 的 `node:sqlite`。**禁止** `new DatabaseSync(路径)`，哪怕 `{readOnly:true}`：WAL 库这样打开会在旁边造出 `-wal`/`-shm`（0 字节 wal 也算）。只允许 URI `file:<绝对路径>?mode=ro&immutable=1`。该 URI 不读已有的 `-wal`；旁边若有非空 `-wal`，查询结果作废，按 §4 中止。
 
 ### 1.2 工作目录
 
 每次从金样本新做一份。失败就整个删掉重来，不在副本上 `UPDATE`。`$DRILL` 就是 `PI_BOT_DATA`。
 
 ```bash
-export GOLD=/home/ubuntu/pi-bot-rehearse-data
-export DRILL=/home/ubuntu/pi-bot-drill/c1f
+export GOLD={rehearse-data-dir}
+export DRILL={drill-dir}/c1f
 rm -rf "$DRILL" && mkdir -p "$DRILL"
 cp -a "$GOLD/bot.db" "$DRILL/bot.db"
 tar -xzf "$GOLD/config.tgz" -C "$DRILL"
@@ -45,7 +45,7 @@ sha256sum "$DRILL/runtime.db" | awk '{print $1}' > "$DRILL/runtime.sha"
 > **做法**：C13 用一份**schema 正确、`tasks` 零行**的 `runtime.db`——最省事的生成方式是用空数据目录真起一次服务（`PI_BOT_DATA=<空目录> PI_BOT_PORT=<空闲端口> npx tsx src/server.ts`，起来后停掉），把那个 `runtime.db` 拷进 `$DRILL`，**并同时拷 `.db-wal`/`.db-shm` 或确认它们为 0 字节**（先 `PRAGMA wal_checkpoint(TRUNCATE)` 再停更稳）。
 > **0 字节库只留给 `C10`**（验「缺文件 / 0 字节 → 退出 3」）。
 >
-> **【实测 2026-11-11，jp-arm，`origin/master` @ `0e4a0c8】这条修法有效，C13 不再假 FAIL。** 用空数据目录真起一次服务（`node --import tsx src/server.ts`，端口空闲）→ 起来后 `PRAGMA wal_checkpoint(TRUNCATE)` → SIGTERM → 停后再 checkpoint 一次 → 拷库：得到 **122880 B、9 张表（含 `tasks`）、`tasks` 0 行、`durable_schema.version=2`、`integrity_check=ok`、没有 `-wal`/`-shm`** 的夹具。把它放进 `$DRILL`（金样本 `bot.db` + 解开的 `config.tgz`）后，C13：**`/health` 200 且 `status=ok`**（这一次 4.019 s），日志三行 `[c1f2]`（步骤 2 备份 → 步骤 3–5 回填 `inserted=360` → **步骤 6 已提交；未做步骤 7**），旧三表仍在、`work_items` 在、`integrity_check=ok`。同一份 0 字节库跑 C10 仍是 **`EXIT=3`**（`[步骤 1] 中止：读 runtime.db 失败（no such table: tasks）`），**缺文件**也是 `EXIT=3`。旁注：启动后 `work_items` 是 **363** 行而不是 360——多出的 3 条是启动后新代码写的 `skipped` 定时运行（`restart-miss`），源三表仍是 `272 / 9 / 79`，正好反证「新代码只读写 `work_items`」（同一次启动把 5 条 `running` 对账成 `failed`，是空 `runtime.db` 夹具的已知后果，见 §7 第 1 条）。
+> **【实测 2026-11-11，{dev-host}，`origin/master` @ `0e4a0c8】这条修法有效，C13 不再假 FAIL。** 用空数据目录真起一次服务（`node --import tsx src/server.ts`，端口空闲）→ 起来后 `PRAGMA wal_checkpoint(TRUNCATE)` → SIGTERM → 停后再 checkpoint 一次 → 拷库：得到 **122880 B、9 张表（含 `tasks`）、`tasks` 0 行、`durable_schema.version=2`、`integrity_check=ok`、没有 `-wal`/`-shm`** 的夹具。把它放进 `$DRILL`（金样本 `bot.db` + 解开的 `config.tgz`）后，C13：**`/health` 200 且 `status=ok`**（这一次 4.019 s），日志三行 `[c1f2]`（步骤 2 备份 → 步骤 3–5 回填 `inserted=360` → **步骤 6 已提交；未做步骤 7**），旧三表仍在、`work_items` 在、`integrity_check=ok`。同一份 0 字节库跑 C10 仍是 **`EXIT=3`**（`[步骤 1] 中止：读 runtime.db 失败（no such table: tasks）`），**缺文件**也是 `EXIT=3`。旁注：启动后 `work_items` 是 **363** 行而不是 360——多出的 3 条是启动后新代码写的 `skipped` 定时运行（`restart-miss`），源三表仍是 `272 / 9 / 79`，正好反证「新代码只读写 `work_items`」（同一次启动把 5 条 `running` 对账成 `failed`，是空 `runtime.db` 夹具的已知后果，见 §7 第 1 条）。
 
 端口从 3213 起第一个空闲。禁止 3210（生产）、3211（dev）、3212（QA）。本副本预期不会 `listen`（C13）。
 
@@ -54,7 +54,7 @@ PORT=3213
 while ss -ltn | awk '{print $4}' | grep -Eq "(^|:)${PORT}$"; do PORT=$((PORT+1)); done
 if [ "$PORT" -gt 3229 ]; then echo "no free port"; exit 1; fi
 export PORT && echo "PORT=$PORT"
-export IMPL=/home/ubuntu/pi-bot-wt/<实现 slug>
+export IMPL={worktree-dir}/<实现 slug>
 ```
 
 `IMPL` 是实现 PR 的 worktree，不是本 runbook 的 worktree。脚本落地前，标【待实现】的命令会因找不到文件失败，那不算出演练结果。（`scripts/migrate-work-items.ts` 已在 `feat/workitems-cli` / D155 落地，C10–C12 的标记已改。）
@@ -66,7 +66,7 @@ export IMPL=/home/ubuntu/pi-bot-wt/<实现 slug>
 | 码 | 含义 | 判据里怎么用 | 怎么办 |
 | ---: | --- | --- | --- |
 | `0` | 该做的都做了 / 无需变更（含 `phase='cleaned'` 上重跑 apply、cleanup） | C11 三次都要 `0` | 看输出里的行数摘要与 `phase` |
-| `2` | 输入不合法或**拒绝的目录**（参数冲突、`bot.db` 不存在、碰了 `/home/duwei/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`、`~/.pi-bot` 形状、带 `pi-bot-rehearse-data` 的路径） | C2 的目录断言与本节同口径；C1-f2 §5「仍拒绝 `$DATA`」也是它 | 换 `--data`。`--i-know-what-im-doing` **只给演练副本**用，它只跳过这一道闸 |
+| `2` | 输入不合法或**拒绝的目录**（参数冲突、`bot.db` 不存在、碰了 `{prod-data-dir}`、`{dev-data-dir}`、`~/.pi-bot` 形状、带 `pi-bot-rehearse-data` 的路径） | C2 的目录断言与本节同口径；C1-f2 §5「仍拒绝 `$DATA`」也是它 | 换 `--data`。`--i-know-what-im-doing` **只给演练副本**用，它只跳过这一道闸 |
 | `3` | 在途工作没清：`runtime.db` 缺失 / 读失败 / `status <> 'terminal'` 非空 | C10 两次都必须非 0，且日志能看出是步骤 1 | 先取消或等结束；缺文件时先查数据目录对不对。**没有**跳过开关 |
 | `4` | 对账不符（步骤 5 的中止级项：行数 / id 双向 EXCEPT / status 分布 / 父链悬空 / `continue_of` 悬空 / 映射后重复会话 / DM 会话没置空） | 出现即中止，不要 `--apply` | 按输出里 `✗` 的 id 回查源表；不要改源表，不要手 DROP |
 | `5` | 迁移中止 / 回滚 / 备份失败 / 写层拒绝（撞 id、映射后重复会话、半截迁移「表在但没 meta」、**父链成环**） | 日志里有 `code`，库里没有半截 | 修掉原因再跑；半截只能人 DROP 新表或恢复备份 |
@@ -92,7 +92,7 @@ export IMPL=/home/ubuntu/pi-bot-wt/<实现 slug>
 
 `--apply` 在 `phase='backfilled'` 之后再跑**只补插**源表新增行（已有行永不覆盖）+ 重跑步骤 5，日志逐字写「本次补插 N 行」；一遍空跑一个字节都不写。`--cleanup` 先跑只读前置（`phase` → 步骤 5 → 新行闸），过了才备份，最后 DROP；`--apply` 反之（先备份）。
 
-边界：不改 `/home/duwei/pi-bot`，不重启 `pi-bot.service`，不写 `/home/duwei/.pi-bot`、`~/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`、`$GOLD`。脚本必须拒绝前三处数据目录（规格 §5 / §7.8）。jp-arm 上通常没有 `/home/duwei/.pi-bot`：拒绝看路径字符串，不要求目录存在。只在「目录存在才拒绝」的实现上，这一条算没测到，不能打通过。
+边界：不改 `{prod-code-dir}`，不重启 `pi-bot.service`，不写 `{prod-data-dir}`、`~/.pi-bot`、`{dev-data-dir}`、`$GOLD`。脚本必须拒绝前三处数据目录（规格 §5 / §7.8）。{dev-host} 上通常没有 `{prod-data-dir}`：拒绝看路径字符串，不要求目录存在。只在「目录存在才拒绝」的实现上，这一条算没测到，不能打通过。
 
 ### 1.3 查询函数
 
@@ -122,7 +122,7 @@ test ! -e "$GOLD/bot.db-wal" && test ! -e "$GOLD/bot.db-shm"
 
 ```bash
 case "$DRILL" in
-  "$HOME/.pi-bot"|/home/duwei/.pi-bot|/home/ubuntu/pi-bot-dev-data) echo FAIL; exit 1;;
+  "$HOME/.pi-bot"|{prod-data-dir}|{dev-data-dir}) echo FAIL; exit 1;;
 esac
 case "$PORT" in 3210|3211|3212) echo FAIL; exit 1;; esac
 test "$DRILL" != "$GOLD"
@@ -286,7 +286,7 @@ C11 成功提交 `work_items` 是通过，不是事故。步骤 7 不在本演�
 stat -c '%s' "$DRILL/bot.db"
 ```
 
-【实测 2026-11-11】`--dry-run` 中位数 **1.374 s**、`--apply` 中位数 **1.723 s**（jp-arm，金样本 `bot.db` 2543616 B 的副本，各 3 次每次新解；启动 → `/health` 200 中位数 **3.905 s**，只记录）。测法、偏差（jp-arm 无 `/usr/bin/time`）与旧数 985/1251 的关系都在 [c1f2-cutover-plan.md](c1f2-cutover-plan.md) §3 那张表里；本篇仍不填毫秒。字节只记录，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比字节与 mtime（判据，实测不变），不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数只在 C1-f2 的构建上记；C1-f 的启动不调迁移，不要把「没 listen」写成 0 秒。
+【实测 2026-11-11】`--dry-run` 中位数 **1.374 s**、`--apply` 中位数 **1.723 s**（{dev-host}，金样本 `bot.db` 2543616 B 的副本，各 3 次每次新解；启动 → `/health` 200 中位数 **3.905 s**，只记录）。测法、偏差（{dev-host} 无 `/usr/bin/time`）与旧数 985/1251 的关系都在 [c1f2-cutover-plan.md](c1f2-cutover-plan.md) §3 那张表里；本篇仍不填毫秒。字节只记录，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比字节与 mtime（判据，实测不变），不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数只在 C1-f2 的构建上记；C1-f 的启动不调迁移，不要把「没 listen」写成 0 秒。
 
 ## 7. 与规格的差异
 

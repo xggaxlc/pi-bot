@@ -34,7 +34,7 @@
 （来自 AGENTS.local.md）
 # 本部署
 
-- 开发机：jp-arm
+- 开发机：devbox
 - 开发端口：3211
 - 升级：用户自己在 Web UI 点
 </workspace-rules>
