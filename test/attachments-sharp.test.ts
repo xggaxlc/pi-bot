@@ -140,3 +140,160 @@ test('handles mixed attachments with text and images', async () => {
   assert.equal(saved[1].data, undefined);
   assert.equal(fs.readFileSync(saved[1].path, 'utf-8'), 'hello attachment world');
 });
+
+function makeBmp24(width: number, height: number, options: { topDown?: boolean } = {}): Buffer {
+  const rowStride = Math.floor((width * 3 + 3) / 4) * 4;
+  const pixelBytes = rowStride * height;
+  const buf = Buffer.alloc(54 + pixelBytes);
+  buf.write('BM', 0, 'ascii');
+  buf.writeUInt32LE(buf.length, 2);
+  buf.writeUInt32LE(54, 10);
+  buf.writeUInt32LE(40, 14);
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(options.topDown ? -height : height, 22);
+  buf.writeUInt16LE(1, 26);
+  buf.writeUInt16LE(24, 28);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const off = 54 + y * rowStride + x * 3;
+      buf[off] = 200; // B
+      buf[off + 1] = 100; // G
+      buf[off + 2] = 50; // R
+    }
+  }
+  return buf;
+}
+
+function makeBmp32Alpha(width: number, height: number): Buffer {
+  const pixelBytes = width * height * 4;
+  const buf = Buffer.alloc(54 + pixelBytes);
+  buf.write('BM', 0, 'ascii');
+  buf.writeUInt32LE(buf.length, 2);
+  buf.writeUInt32LE(54, 10);
+  buf.writeUInt32LE(40, 14);
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(height, 22);
+  buf.writeUInt16LE(1, 26);
+  buf.writeUInt16LE(32, 28);
+  for (let i = 0; i < width * height; i++) {
+    const off = 54 + i * 4;
+    buf[off] = 10; // B
+    buf[off + 1] = 20; // G
+    buf[off + 2] = 240; // R
+    buf[off + 3] = i % 2 === 0 ? 128 : 255; // A (semi-transparent + opaque)
+  }
+  return buf;
+}
+
+test('transcodes opaque 24-bit BMP (including top-down) to image/jpeg', async () => {
+  const bmp = makeBmp24(64, 48, { topDown: true });
+  const saved = await storeAttachments('bot-test', [
+    { name: 'screen.bmp', mime: 'image/bmp', bytes: bmp },
+  ]);
+
+  assert.equal(saved.length, 1);
+  const item = saved[0];
+  assert.equal(item.kind, 'image');
+  assert.equal(item.mime, 'image/jpeg');
+  assert.ok(item.storedName.endsWith('.jpg'));
+  assert.ok(item.data);
+
+  const meta = await sharp(item.path).metadata();
+  assert.equal(meta.format, 'jpeg');
+  assert.equal(meta.width, 64);
+  assert.equal(meta.height, 48);
+});
+
+test('transcodes 32-bit BMP with alpha channel to image/webp', async () => {
+  const bmp = makeBmp32Alpha(32, 32);
+  const saved = await storeAttachments('bot-test', [
+    { name: 'overlay.bmp', mime: 'image/x-ms-bmp', bytes: bmp },
+  ]);
+
+  assert.equal(saved.length, 1);
+  const item = saved[0];
+  assert.equal(item.kind, 'image');
+  assert.equal(item.mime, 'image/webp');
+  assert.ok(item.storedName.endsWith('.webp'));
+
+  const meta = await sharp(item.path).metadata();
+  assert.equal(meta.format, 'webp');
+  assert.equal(meta.hasAlpha, true);
+  assert.equal(meta.width, 32);
+  assert.equal(meta.height, 32);
+});
+
+test('rejects corrupted BMP with AttachmentError', async () => {
+  await assert.rejects(
+    () => storeAttachments('bot-test', [{ name: 'bad.bmp', mime: 'image/bmp', bytes: Buffer.from('BM-corrupt') }]),
+    (err: unknown) => err instanceof AttachmentError && /不是一张有效的图片/.test(err.message),
+  );
+});
+
+test('transcodes TIFF opaque -> JPEG and TIFF with alpha -> WebP, downscaling > 2000px', async () => {
+  const opaqueTiff = await sharp({
+    create: { width: 2400, height: 1200, channels: 3, background: { r: 20, g: 120, b: 220 } },
+  }).tiff().toBuffer();
+
+  const alphaRaw = Buffer.alloc(80 * 60 * 4, 200);
+  alphaRaw[3] = 128;
+  const alphaTiff = await sharp(alphaRaw, { raw: { width: 80, height: 60, channels: 4 } })
+    .tiff({ compression: 'lzw' })
+    .toBuffer();
+
+  const saved = await storeAttachments('bot-test', [
+    { name: 'scan.tiff', mime: 'image/tiff', bytes: opaqueTiff },
+    { name: 'stamp.tif', mime: 'application/octet-stream', bytes: alphaTiff },
+  ]);
+
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].mime, 'image/jpeg');
+  assert.ok(saved[0].storedName.endsWith('.jpg'));
+  const scanMeta = await sharp(saved[0].path).metadata();
+  assert.equal(scanMeta.width, 2000);
+  assert.equal(scanMeta.height, 1000);
+
+  assert.equal(saved[1].mime, 'image/webp');
+  assert.ok(saved[1].storedName.endsWith('.webp'));
+  const stampMeta = await sharp(saved[1].path).metadata();
+  assert.equal(stampMeta.hasAlpha, true);
+  assert.equal(stampMeta.width, 80);
+  assert.equal(stampMeta.height, 60);
+});
+
+test('transcodes AVIF when sharp supports heif/avif in this environment', async (t) => {
+  if (!sharp.format.heif?.output?.buffer || !sharp.format.heif?.input?.buffer) {
+    t.skip('sharp heif/avif not supported in this build');
+    return;
+  }
+  const avifBytes = await sharp({
+    create: { width: 120, height: 90, channels: 3, background: { r: 180, g: 90, b: 40 } },
+  }).avif().toBuffer();
+
+  const saved = await storeAttachments('bot-test', [
+    { name: 'photo.avif', mime: 'image/avif', bytes: avifBytes },
+  ]);
+
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].mime, 'image/jpeg');
+  assert.ok(saved[0].storedName.endsWith('.jpg'));
+  const meta = await sharp(saved[0].path).metadata();
+  assert.equal(meta.width, 120);
+  assert.equal(meta.height, 90);
+});
+
+test('applies EXIF orientation before checking 2000px bounds', async () => {
+  // 2400x1200 with EXIF orientation 6 (rotated 90deg CW -> effective 1200x2400 -> downscales to 1000x2000)
+  const rotated = await sharp({
+    create: { width: 2400, height: 1200, channels: 3, background: { r: 30, g: 60, b: 90 } },
+  }).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+
+  const saved = await storeAttachments('bot-test', [
+    { name: 'portrait.jpg', mime: 'image/jpeg', bytes: rotated },
+  ]);
+
+  assert.equal(saved.length, 1);
+  const meta = await sharp(saved[0].path).metadata();
+  assert.equal(meta.width, 1000);
+  assert.equal(meta.height, 2000);
+});

@@ -1,25 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import sharp, { type Metadata } from 'sharp';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { botUploadsDir, ensureDir } from './config.js';
+import {
+  ImageProcessError,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_EDGE,
+  processImageBytes,
+} from './image-process.js';
+
+export { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE };
 
 /** A pasted block longer than this is stored as a file. The model reads it by path. */
 export const PASTE_FILE_CHARS = 4000;
 export const MAX_ATTACHMENTS = 8;
-/**
- * Providers take an inline image only up to 4.5MB of base64, and at most 2000px on a side.
- * The file itself has to stay under the base64 cap.
- */
-const MAX_IMAGE_BASE64_CHARS = Math.floor(4.5 * 1024 * 1024);
-export const MAX_IMAGE_BYTES = Math.floor(MAX_IMAGE_BASE64_CHARS / 4) * 3;
-export const MAX_IMAGE_EDGE = 2000;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
 /** Splits the short bubble text from the path note the model sees. */
 export const ATTACHMENT_NOTE_MARK = '\n\n这些文件已经在磁盘上。';
 export const ATTACHMENT_GUIDE_TEXT =
-  '文本用 read 按路径读取需要的部分。图片可以直接看。PDF/PPT/Word/Excel 等各类文档在磁盘上，可使用 bash 工具配合 python3（环境中已内置 pdfplumber, pptx, docx 等库）按路径直接解析读取。';
+  '文本和图片可用 read 按路径读取。PDF/PPT/Word/Excel 等各类文档在磁盘上，可使用 bash 工具配合 python3（已内置 pdfplumber、pptx、docx）读取；扫描版 PDF 可用 pdftoppm 转为 PNG 后用 read 查看。';
 
 const IMAGE_MIME = new Map<string, string>([
   ['image/png', 'image/png'],
@@ -27,6 +27,13 @@ const IMAGE_MIME = new Map<string, string>([
   ['image/jpg', 'image/jpeg'],
   ['image/gif', 'image/gif'],
   ['image/webp', 'image/webp'],
+  ['image/heic', 'image/heic'],
+  ['image/heif', 'image/heif'],
+  ['image/bmp', 'image/bmp'],
+  ['image/x-ms-bmp', 'image/bmp'],
+  ['image/x-bmp', 'image/bmp'],
+  ['image/tiff', 'image/tiff'],
+  ['image/avif', 'image/avif'],
 ]);
 
 const IMAGE_EXT = new Map<string, string>([
@@ -35,6 +42,12 @@ const IMAGE_EXT = new Map<string, string>([
   ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'],
   ['.webp', 'image/webp'],
+  ['.heic', 'image/heic'],
+  ['.heif', 'image/heif'],
+  ['.bmp', 'image/bmp'],
+  ['.tiff', 'image/tiff'],
+  ['.tif', 'image/tiff'],
+  ['.avif', 'image/avif'],
 ]);
 
 const TEXT_EXT = new Set([
@@ -53,28 +66,49 @@ const DOCUMENT_EXT = new Map<string, string>([
   ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['.xls', 'application/vnd.ms-excel'],
   ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['.rtf', 'application/rtf'],
+  ['.odt', 'application/vnd.oasis.opendocument.text'],
+  ['.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
+  ['.odp', 'application/vnd.oasis.opendocument.presentation'],
+  ['.epub', 'application/epub+zip'],
   ['.zip', 'application/zip'],
   ['.tar', 'application/x-tar'],
   ['.gz', 'application/gzip'],
   ['.tgz', 'application/gzip'],
   ['.7z', 'application/x-7z-compressed'],
+  ['.rar', 'application/vnd.rar'],
+  ['.bz2', 'application/x-bzip2'],
+  ['.xz', 'application/x-xz'],
+  ['.eml', 'message/rfc822'],
+  ['.sqlite', 'application/vnd.sqlite3'],
+  ['.db', 'application/vnd.sqlite3'],
+  ['.parquet', 'application/vnd.apache.parquet'],
 ]);
 
-const DOCUMENT_MIME = new Set([
-  'application/pdf',
-  'application/vnd.ms-powerpoint',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'application/x-mspowerpoint',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/zip',
-  'application/x-zip-compressed',
-  'application/x-tar',
-  'application/gzip',
-  'application/x-gzip',
-  'application/x-7z-compressed',
+const DOCUMENT_MIME_ALIASES = new Map<string, string>([
+  ['application/x-mspowerpoint', '.ppt'],
+  ['application/x-zip-compressed', '.zip'],
+  ['application/x-gzip', '.gz'],
+  ['text/rtf', '.rtf'],
+  ['application/x-rar-compressed', '.rar'],
+  ['application/x-sqlite3', '.sqlite'],
+  ['application/x-parquet', '.parquet'],
+]);
+
+const DOCUMENT_MIME_TO_EXT = (() => {
+  const map = new Map<string, string>();
+  for (const [ext, mime] of DOCUMENT_EXT) {
+    if (!map.has(mime)) map.set(mime, ext);
+  }
+  for (const [mime, ext] of DOCUMENT_MIME_ALIASES) {
+    if (!map.has(mime)) map.set(mime, ext);
+  }
+  return map;
+})();
+
+const DOCUMENT_MIME = new Set<string>([
+  ...DOCUMENT_EXT.values(),
+  ...DOCUMENT_MIME_ALIASES.keys(),
 ]);
 
 export class AttachmentError extends Error {}
@@ -116,7 +150,7 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
   for (const file of files) {
     const kind = classify(file);
     if (!kind) {
-      throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`);
+      throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp、heic、bmp、tiff、avif）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`);
     }
     if (file.bytes.length === 0) throw new AttachmentError(`「${file.name}」是空的。`);
 
@@ -136,7 +170,7 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
         const mb = Math.round((MAX_TEXT_BYTES / (1024 * 1024)) * 10) / 10;
         throw new AttachmentError(`「${file.name}」超过 ${mb}MB，请缩小后再发。`);
       }
-      const processed = await processImage(file.name, kind.mime, file.bytes);
+      const processed = await processInboundImage(file.name, kind.mime, file.bytes);
       finalBytes = processed.bytes;
       finalMime = processed.mime;
       if (finalBytes.length > MAX_IMAGE_BYTES) {
@@ -204,13 +238,33 @@ export function uploadContentType(storedName: string): string {
   return 'application/octet-stream';
 }
 
+const BINARY_EXT = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.o', '.a', '.lib', '.obj',
+  '.class', '.pyc', '.pyo', '.wasm', '.msi', '.dmg', '.iso', '.img',
+  '.pkg', '.deb', '.rpm', '.apk', '.ipa', '.com', '.scr',
+]);
+
+const TEXT_APPLICATION_MIME = new Set([
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-yaml',
+  'application/sql',
+  'image/svg+xml',
+]);
+
 function classify(file: IncomingFile): { kind: 'image' | 'text' | 'file'; mime: string; ext: string } | undefined {
   const name = file.name || 'file';
   const ext = path.extname(name).toLowerCase();
   const mime = file.mime.toLowerCase().split(';')[0]?.trim() ?? '';
   const imageMime = IMAGE_MIME.get(mime) ?? (mime === '' || mime === 'application/octet-stream' ? IMAGE_EXT.get(ext) : undefined);
   if (imageMime) return { kind: 'image', mime: imageMime, ext: ext || extForMime(imageMime) };
-  if (mime.startsWith('text/') || TEXT_EXT.has(ext) || mime === 'application/json' || mime === 'application/xml' || mime === 'application/javascript' || mime === 'application/typescript' || mime === 'application/x-yaml' || mime === 'application/sql') {
+  if (
+    (mime.startsWith('text/') && mime !== 'text/rtf') ||
+    TEXT_EXT.has(ext) ||
+    TEXT_APPLICATION_MIME.has(mime)
+  ) {
     return { kind: 'text', mime: mime.startsWith('text/') ? mime : 'text/plain', ext: ext || '.txt' };
   }
   const docMime = DOCUMENT_EXT.get(ext) ?? (DOCUMENT_MIME.has(mime) ? mime : undefined);
@@ -218,33 +272,28 @@ function classify(file: IncomingFile): { kind: 'image' | 'text' | 'file'; mime: 
     const finalMime = docMime ?? (mime && mime !== 'application/octet-stream' ? mime : 'application/octet-stream');
     return { kind: 'file', mime: finalMime, ext: ext || extForDocMime(finalMime) };
   }
+  if (!BINARY_EXT.has(ext) && file.bytes.length <= MAX_TEXT_BYTES && isUtf8Text(file.bytes)) {
+    return { kind: 'text', mime: 'text/plain', ext: ext || '.txt' };
+  }
   return undefined;
 }
 
 function extForDocMime(mime: string): string {
-  switch (mime) {
-    case 'application/pdf': return '.pdf';
-    case 'application/vnd.ms-powerpoint': return '.ppt';
-    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation': return '.pptx';
-    case 'application/msword': return '.doc';
-    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': return '.docx';
-    case 'application/vnd.ms-excel': return '.xls';
-    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return '.xlsx';
-    case 'application/zip':
-    case 'application/x-zip-compressed': return '.zip';
-    case 'application/x-tar': return '.tar';
-    case 'application/gzip':
-    case 'application/x-gzip': return '.gz';
-    case 'application/x-7z-compressed': return '.7z';
-    default: return '.bin';
-  }
+  return DOCUMENT_MIME_TO_EXT.get(mime) ?? '.bin';
 }
 
 function extForMime(mime: string): string {
-  if (mime === 'image/jpeg') return '.jpg';
-  if (mime === 'image/gif') return '.gif';
-  if (mime === 'image/webp') return '.webp';
-  return '.png';
+  switch (mime) {
+    case 'image/jpeg': return '.jpg';
+    case 'image/gif': return '.gif';
+    case 'image/webp': return '.webp';
+    case 'image/heic': return '.heic';
+    case 'image/heif': return '.heif';
+    case 'image/bmp': return '.bmp';
+    case 'image/tiff': return '.tiff';
+    case 'image/avif': return '.avif';
+    default: return '.png';
+  }
 }
 
 function uniqueName(dir: string, rawName: string, fallbackExt: string): string {
@@ -270,7 +319,14 @@ function formatSize(bytes: number): string {
 
 
 function isUtf8Text(bytes: Buffer): boolean {
-  if (bytes.includes(0)) return false;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b === 0) return false;
+    // Reject non-whitespace C0 control bytes (allow \t, \n, \v, \f, \r, and ESC for ANSI logs).
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0b && b !== 0x0c && b !== 0x0d && b !== 0x1b) {
+      return false;
+    }
+  }
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     return true;
@@ -287,118 +343,27 @@ function imageFileName(name: string, kind: { kind: 'image' | 'text' | 'file'; mi
   return `${stem}${extForMime(kind.mime)}`;
 }
 
-async function processImage(
+async function processInboundImage(
   name: string,
   mime: string,
   bytes: Buffer,
 ): Promise<{ bytes: Buffer; mime: string }> {
-  // 1. GIF 动图：D10 规定「GIF 超限明确阻断不静默丢帧」
-  if (mime === 'image/gif') {
-    const size = imageEdges(bytes, mime);
-    if (!size) throw new AttachmentError(`「${name}」不是一张有效的图片。`);
-    if (size.width > MAX_IMAGE_EDGE || size.height > MAX_IMAGE_EDGE) {
-      throw new AttachmentError(`「${name}」尺寸超过 ${MAX_IMAGE_EDGE}×${MAX_IMAGE_EDGE}，请缩小后再发。`);
-    }
-    return { bytes, mime };
-  }
-
-  // 2. 静态图片：sharp 读取元数据校验有效性
-  let metadata: Metadata;
   try {
-    metadata = await sharp(bytes).metadata();
-  } catch {
-    throw new AttachmentError(`「${name}」不是一张有效的图片。`);
-  }
-
-  const width = metadata.width;
-  const height = metadata.height;
-  if (!width || !height) {
-    throw new AttachmentError(`「${name}」不是一张有效的图片。`);
-  }
-
-  // 考虑 EXIF 旋转后的有效显示边长（orientation 5..8 会交换宽高）
-  const orientation = metadata.orientation ?? 1;
-  const isRotated90 = orientation >= 5 && orientation <= 8;
-  const effectiveWidth = isRotated90 ? height : width;
-  const effectiveHeight = isRotated90 ? width : height;
-  const needsResize = effectiveWidth > MAX_IMAGE_EDGE || effectiveHeight > MAX_IMAGE_EDGE;
-
-  try {
-    let pipeline = sharp(bytes).rotate(); // 自动按 EXIF 纠偏方向并剥离敏感 EXIF 元数据
-
-    if (needsResize) {
-      pipeline = pipeline.resize({
-        width: MAX_IMAGE_EDGE,
-        height: MAX_IMAGE_EDGE,
-        fit: 'inside',
-        withoutEnlargement: true,
-      });
-    }
-
-    if (mime === 'image/jpeg') {
-      pipeline = pipeline.jpeg({ quality: 85 });
-    } else if (mime === 'image/png') {
-      pipeline = pipeline.png({ compressionLevel: 8 });
-    } else if (mime === 'image/webp') {
-      pipeline = pipeline.webp({ quality: 85 });
-    }
-
-    const processed = await pipeline.toBuffer();
-
-    // D10 规则：若尺寸本就在 2000px 盒内，且压缩后体积不小于原图，回退原图
-    if (!needsResize && processed.length >= bytes.length) {
-      return { bytes, mime };
-    }
-
-    return { bytes: processed, mime };
+    const res = await processImageBytes(bytes, mime);
+    return { bytes: res.bytes, mime: res.mimeType };
   } catch (err) {
-    if (err instanceof AttachmentError) throw err;
+    if (err instanceof ImageProcessError) {
+      if (err.code === 'invalid') {
+        throw new AttachmentError(`「${name}」不是一张有效的图片。`);
+      }
+      if (err.code === 'gif_too_large') {
+        throw new AttachmentError(`「${name}」尺寸超过 ${MAX_IMAGE_EDGE}×${MAX_IMAGE_EDGE}，请缩小后再发。`);
+      }
+      if (err.code === 'too_large') {
+        const mb = Math.round((MAX_IMAGE_BYTES / (1024 * 1024)) * 10) / 10;
+        throw new AttachmentError(`「${name}」压缩后仍超过 ${mb}MB，请缩小后再发。`);
+      }
+    }
     throw new AttachmentError(`处理「${name}」失败: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-
-function imageEdges(bytes: Buffer, mime: string): { width: number; height: number } | undefined {
-  if (mime === 'image/png') {
-    if (bytes.length < 24 || bytes.toString('hex', 0, 8) !== '89504e470d0a1a0a') return undefined;
-    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
-  }
-  if (mime === 'image/gif') {
-    if (bytes.length < 10 || (bytes.toString('ascii', 0, 4) !== 'GIF8')) return undefined;
-    return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
-  }
-  if (mime === 'image/webp') return webpEdges(bytes);
-  if (mime === 'image/jpeg') return jpegEdges(bytes);
-  return undefined;
-}
-
-function webpEdges(bytes: Buffer): { width: number; height: number } | undefined {
-  if (bytes.length < 30 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') return undefined;
-  const fourcc = bytes.toString('ascii', 12, 16);
-  if (fourcc === 'VP8 ') return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
-  if (fourcc === 'VP8L') {
-    const bits = bytes.readUInt32LE(21);
-    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
-  }
-  if (fourcc === 'VP8X') {
-    const uint24 = (offset: number) => bytes.readUInt16LE(offset) + (bytes[offset + 2]! << 16);
-    return { width: uint24(24) + 1, height: uint24(27) + 1 };
-  }
-  return undefined;
-}
-
-function jpegEdges(bytes: Buffer): { width: number; height: number } | undefined {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
-  for (let offset = 2; offset + 9 <= bytes.length;) {
-    if (bytes[offset] !== 0xff) return undefined;
-    const marker = bytes[offset + 1]!;
-    if (marker === 0xff) {
-      offset += 1;
-      continue;
-    }
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
-    }
-    offset += 2 + bytes.readUInt16BE(offset + 2);
-  }
-  return undefined;
 }

@@ -1,9 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
+import {
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+  DEFAULT_IMAGE_LIMITS,
+  type ImageLimits,
+  type ImageProcessor,
+} from '@earendil-works/pi-durable/tools';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { detectExtendedImageMimeType, prepareImageForModel } from '../image-process.js';
 import { renderPrompt } from '../prompts/render.js';
+
+const sharpImageProcessor: ImageProcessor = {
+  prepare: prepareImageForModel,
+};
+
+const EXTENDED_IMAGE_EXT = new Map<string, string>([
+  ['.tif', 'image/tiff'],
+  ['.tiff', 'image/tiff'],
+  ['.heic', 'image/heic'],
+  ['.heif', 'image/heif'],
+  ['.avif', 'image/avif'],
+]);
+
+function unwrapEnv<T>(result: { ok: true; value: T } | { ok: false; error: Error }): T {
+  if (!result.ok) throw result.error;
+  return result.value;
+}
 
 /**
  * File tools. Path containment is *not* checked here: every call goes through the `security`
@@ -14,7 +39,81 @@ import { renderPrompt } from '../prompts/render.js';
  * `open: true`（允许额外参数）—— 改注解不改接受什么；`defineTool()` 是恒等函数，包装后仍走上游的 `execute`。
  * 不改 `node_modules`：那样 `npm ci` 一次就没了（规格 §2.2 把这三个点名为「仓库里没有文本」的那一档）。
  */
-const upstreamRead = createReadTool();
+const upstreamRead = createReadTool({ images: sharpImageProcessor });
+
+type ReadExecute = typeof upstreamRead.execute;
+
+async function readExtendedImage(
+  rawPath: string,
+  extMime: string,
+  api: Parameters<ReadExecute>[1],
+  ctx: Parameters<ReadExecute>[2],
+): Promise<ReturnType<ReadExecute>> {
+  const env = api.env!;
+  const normalized = rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
+  const absolutePath = unwrapEnv(await env.absolutePath(normalized, ctx));
+  const reader = unwrapEnv(await env.openBinaryReader(absolutePath, undefined, ctx));
+  try {
+    const info = unwrapEnv(await reader.info(ctx));
+    const bytes = unwrapEnv(await reader.read(0, info.size, ctx));
+    const mimeType = detectExtendedImageMimeType(bytes) ?? extMime;
+
+    const ref = typeof api.agent === 'function' ? (await api.agent(ctx)).model : undefined;
+    const model = ref === undefined || !api.models ? undefined : api.models.getModel(ref.provider, ref.modelId);
+    const resize = model?.inputLimits?.images?.resize;
+    const limits: ImageLimits = {
+      maxWidth: resize?.maxWidth ?? DEFAULT_IMAGE_LIMITS.maxWidth,
+      maxHeight: resize?.maxHeight ?? DEFAULT_IMAGE_LIMITS.maxHeight,
+      maxBytes: resize?.maxBytes ?? DEFAULT_IMAGE_LIMITS.maxBytes,
+    };
+    const vision = model?.input.includes('image') ?? true;
+
+    const prepared = await sharpImageProcessor.prepare(bytes, mimeType, limits);
+    if (prepared === undefined) {
+      return {
+        output: [],
+        isError: true,
+        diagnostics: [
+          {
+            severity: 'error',
+            code: 'unsupported_image',
+            message: `${rawPath} is an image (${mimeType}) that cannot be prepared for the model`,
+          },
+        ],
+      };
+    }
+
+    const notes: string[] = [];
+    if (prepared.convertedFrom !== undefined) {
+      notes.push(`Converted from ${prepared.convertedFrom} to ${prepared.mimeType}.`);
+    }
+    if (prepared.resized !== undefined) {
+      const { from, to } = prepared.resized;
+      const scale = (from.width / to.width).toFixed(2);
+      notes.push(
+        `Resized from ${from.width}x${from.height} to ${to.width}x${to.height}. Multiply coordinates by ${scale} to map them to the original.`,
+      );
+    }
+    if (!vision) {
+      notes.push('The current model does not support images; it sees a placeholder instead.');
+    }
+
+    const block = { type: 'image' as const, data: prepared.data, mimeType: prepared.mimeType };
+    return {
+      output: [block],
+      structuredOutput: block,
+      diagnostics: [
+        {
+          severity: 'info',
+          code: 'image',
+          message: [`Read image file [${prepared.mimeType}].`, ...notes].join(' '),
+        },
+      ],
+    };
+  } finally {
+    await reader.close(ctx);
+  }
+}
 
 export const readTool: typeof upstreamRead = {
   ...upstreamRead,
@@ -28,6 +127,13 @@ export const readTool: typeof upstreamRead = {
     },
     { open: true },
   ),
+  execute: async (args, api, ctx) => {
+    const extMime = EXTENDED_IMAGE_EXT.get(path.extname(args.path).toLowerCase());
+    if (extMime && args.offset === undefined && args.limit === undefined && api.env) {
+      return readExtendedImage(args.path, extMime, api, ctx);
+    }
+    return upstreamRead.execute(args, api, ctx);
+  },
 };
 
 const upstreamWrite = createWriteTool();
