@@ -32,7 +32,7 @@ const {
 } = await import('../src/runtime/desktop-rfb.js');
 const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
 const { AUTH_COOKIE_NAME, createSessionToken, resolveInstanceSecret } = await import('../src/routes/auth.js');
-const { runDesktopCli } = await import('../src/cli/desktop.js');
+const { buildEnablePrimaryDesktopCommand, runDesktopCli } = await import('../src/cli/desktop.js');
 const { runDoctor } = await import('../src/cli/doctor.js');
 
 after(async () => {
@@ -754,6 +754,88 @@ test('DesktopService (simulated Linux): 宿主机存在 GNOME Wayland 环境变�
   }
 });
 
+test('DesktopService (simulated Linux): 检测到主桌面 Xorg 与 x11vnc 时直接共享原桌面，不启动 xstartup', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-primary-x11vnc-'));
+  let portUp = false;
+  let nextPid = 61000;
+  const spawned: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv; child: FakeChildProcess }> = [];
+  const killed: Array<{ pid: number; signal?: NodeJS.Signals | number }> = [];
+
+  const svc = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 1000,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 300,
+    detectPrimaryXorgDisplay: () => ({ display: ':0', authFile: '/run/user/1000/gdm/Xauthority' }),
+    whichCommand: (cmd) => cmd === 'x11vnc',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command, args, opts) => {
+      const pid = ++nextPid;
+      const child = new FakeChildProcess(pid);
+      spawned.push({ command, args, env: opts?.env, child });
+      if (command === 'x11vnc') {
+        setTimeout(() => {
+          portUp = true;
+        }, 15);
+      }
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM') {
+        portUp = false;
+      }
+    },
+  });
+
+  const initial = await svc.status();
+  assert.equal(initial.platform, 'linux');
+  assert.equal(initial.supported, true);
+  assert.equal(initial.installed, true);
+  assert.equal(initial.managed, true);
+  assert.equal(initial.running, false);
+  assert.equal(initial.display, ':0');
+  assert.match(initial.message, /已检测到本机主桌面 \(DISPLAY=:0\)/);
+
+  const started = await svc.start();
+  assert.equal(started.ok, true);
+  assert.equal(started.status.running, true);
+  assert.equal(started.status.display, ':0');
+  assert.equal(started.status.pid, 61001);
+  assert.match(started.status.message, /主桌面共享运行中/);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].command, 'x11vnc');
+  assert.deepEqual(spawned[0].args, [
+    '-display',
+    ':0',
+    '-auth',
+    '/run/user/1000/gdm/Xauthority',
+    '-localhost',
+    '-rfbauth',
+    path.join(svcDataDir, 'desktop', 'vnc.passwd'),
+    '-rfbport',
+    '5999',
+    '-forever',
+    '-shared',
+    '-noxdamage',
+  ]);
+  assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xstartup')), false);
+  assert.equal(fs.readFileSync(path.join(svcDataDir, 'desktop', 'xvnc.pid'), 'utf8').trim(), '61001');
+
+  const stopped = await svc.stop();
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.status.running, false);
+  assert.deepEqual(
+    killed.map((k) => [k.pid, k.signal]),
+    [[61001, 'SIGTERM']],
+  );
+  assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xvnc.pid')), false);
+});
+
 // ---------------------------------------------------------------------------
 // 2. RfbBridgeSession against real local net.createServer mock RFB 3.8
 // ---------------------------------------------------------------------------
@@ -1303,6 +1385,22 @@ test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
     await runDesktopCli(['stop'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
     assert.ok(logs.some((l) => l.includes('远程桌面已启动')));
     assert.ok(logs.some((l) => l.includes('远程桌面已停止')));
+
+    const primaryCmd = buildEnablePrimaryDesktopCommand('duwei');
+    assert.match(primaryCmd, /apt-get install -y x11vnc/);
+    assert.match(primaryCmd, /WaylandEnable=false/);
+    assert.match(primaryCmd, /AutomaticLogin=duwei/);
+
+    let primaryRanCmd = '';
+    await runDesktopCli(['primary'], {
+      service: fakeSvc as unknown as InstanceType<typeof DesktopService>,
+      runInteractiveCommand: async (cmd) => {
+        primaryRanCmd = cmd;
+        return 0;
+      },
+    });
+    assert.match(primaryRanCmd, /apt-get install -y x11vnc/);
+    assert.ok(logs.some((l) => l.includes('已安装 x11vnc 并配置 Xorg 会话')));
 
     // 未知子命令设 exitCode = 1
     process.exitCode = 0;
