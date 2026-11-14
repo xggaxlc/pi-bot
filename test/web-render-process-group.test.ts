@@ -16,7 +16,8 @@ const { resolveTrailingLiveTurn } = await importWeb<{
     showTools: boolean;
   }) => { trailingProcessGroup: any | null; hideHeader: boolean };
 }>('features/chat/ChatEntryRow');
-const { buildProcessGroupLayout, buildFoldedProcessLayout, mergeLiveProcessGroup } = await importWeb<{
+const { alignSendFileEntries, buildProcessGroupLayout, buildFoldedProcessLayout, mergeLiveProcessGroup } = await importWeb<{
+  alignSendFileEntries: (entries: any[]) => any[];
   buildProcessGroupLayout: (
     entries: any[],
     hidden: Set<number>,
@@ -665,4 +666,106 @@ test('流式文案统一为「处理中」，不再使用「输出中」/「正�
     assert.equal(src.includes('输出中'), false, `${rel} 不再出现「输出中」`);
     assert.equal(src.includes('正在生成回复'), false, `${rel} 不再出现「正在生成回复」`);
   }
+});
+
+test('alignSendFileEntries & ChatMessageList：send_file 与 bot-file(带说明文字) 合并到上方过程组，不再落到正文下方', async () => {
+  // 1) 前面已有思考/工具调用：send_file 并入同一过程组，不另起孤立的「发送文件 完成」卡片
+  const withPriorTools = [
+    entry({ role: 'user', text: '截图看看' }),
+    entry({ role: 'assistant', text: '', thinking: '先远程截屏' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'remote_bash', text: 'ok' }),
+    entry({
+      kind: 'app.bot-file',
+      role: 'bot-file',
+      text: '这是修复后的桌面截图。',
+      attachments: [{ kind: 'image', name: 'desktop.png', url: '/uploads/desktop.png', bytes: 18800 }],
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'send_file', text: '已投递 desktop.png', failed: false }),
+  ];
+
+  const htmlMerged = await renderUi(
+    h(ChatMessageList, {
+      entries: withPriorTools,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+
+  assert.equal(occurrences(htmlMerged, 'data-process-group=""'), 1, 'send_file 并入上方过程组，只留 1 个过程组');
+  assert.match(htmlMerged, /已完成思考与 2 次操作/);
+  assert.match(htmlMerged, /发送文件/);
+  assert.ok(
+    htmlMerged.indexOf('发送文件') < htmlMerged.indexOf('/uploads/desktop.png'),
+    '发送文件在图片之前，不再隔着说明文字挂在底部',
+  );
+  assert.ok(
+    htmlMerged.indexOf('/uploads/desktop.png') < htmlMerged.indexOf('这是修复后的桌面截图'),
+    '图片紧随过程组之后，说明文字在图下方',
+  );
+
+  // 2) 前面没有其它工具，只有 send_file + 带 caption 的图：发送文件直接贴在图片上方
+  const standalone = [
+    entry({ role: 'user', text: '发我看看' }),
+    entry({
+      kind: 'app.bot-file',
+      role: 'bot-file',
+      text: '附件说明正文',
+      attachments: [{ kind: 'image', name: 'only.png', url: '/uploads/only.png', bytes: 1024 }],
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'send_file', text: '已投递 only.png', failed: false }),
+  ];
+
+  const htmlStandalone = await renderUi(
+    h(ChatMessageList, {
+      entries: standalone,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+
+  assert.equal(occurrences(htmlStandalone, 'data-process-group=""'), 1);
+  assert.ok(
+    htmlStandalone.indexOf('发送文件') < htmlStandalone.indexOf('/uploads/only.png'),
+    '单独调用 send_file 时也贴在图片上方',
+  );
+  assert.ok(
+    htmlStandalone.indexOf('/uploads/only.png') < htmlStandalone.indexOf('附件说明正文'),
+    '说明文字不会夹在图和发送文件之间',
+  );
+
+  // 3) 并行发送多个文件、中间有空 tool-call assistant、以及失败的 send_file 保持原位
+  const parallel = [
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'prep' }),
+    entry({ role: 'assistant', text: '' }),
+    entry({ kind: 'app.bot-file', role: 'bot-file', text: '', attachments: [{ kind: 'image', name: 'a.png', url: '/u/a.png' }] }),
+    entry({ kind: 'app.bot-file', role: 'bot-file', text: '', attachments: [{ kind: 'image', name: 'b.png', url: '/u/b.png' }] }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'send_file', text: 'ok a', failed: false }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'send_file', text: 'ok b', failed: false }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'send_file', text: 'denied', failed: true }),
+  ];
+  const aligned = alignSendFileEntries(parallel);
+  assert.deepEqual(
+    aligned.map((e: any) => (e.role === 'tool' ? `${e.toolName}:${e.failed ? 'err' : e.text}` : e.role)),
+    ['bash:prep', 'assistant', 'send_file:ok a', 'send_file:ok b', 'bot-file', 'bot-file', 'send_file:err'],
+  );
+
+  // 4) 流式阶段 resolveTrailingLiveTurn：已落库的 bot-file + send_file 不再被当成尾部过程组
+  const liveTurn = resolveTrailingLiveTurn({
+    entries: withPriorTools,
+    tasks: [],
+    showThinking: true,
+    showTools: true,
+  });
+  assert.equal(liveTurn.trailingProcessGroup, null);
+  assert.equal(liveTurn.hideHeader, true);
 });

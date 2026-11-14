@@ -131,6 +131,59 @@ export function isStandaloneProcessEntry(
   return false;
 }
 
+function isInvisibleProcessBridge(entry: ThreadEntry): boolean {
+  if (entry.role !== 'assistant') return false;
+  if (entry.error) return false;
+  if (entry.attachments && entry.attachments.length > 0) return false;
+  if ((entry.text ?? '').trim().length > 0) return false;
+  return !(entry.thinking && entry.thinking.trim().length > 0);
+}
+
+/**
+ * `send_file` 执行期间会先把 `app.bot-file`（图片/文件与 caption）写进会话，返回时才落库 `toolResult`；
+ * 直接按 `seq` 渲染会导致「图片 → caption 正文 → 孤立的『发送文件 完成』卡片」，把图和命令拆成两截。
+ *
+ * 展示层将紧随 `bot-file` 之后且未失败的 `send_file` 工具结果前移到该组 `bot-file` 之前：
+ * - 前面已有思考/工具过程时，自然并入同一个 `ProcessStepGroup`；
+ * - 前面没有其它过程时，直接紧贴在投递的文件/图片上方，不再被正文隔开；
+ * - 失败的 `send_file` 与已删/过期的 `bot-file` 不做前移。
+ *
+ * 只重排引用数组，不修改任何 entry 对象（`ChatEntryRow` 的 memo 与 `seq` 游标同步均不受影响）。
+ */
+export function alignSendFileEntries<T extends ThreadEntry>(entries: readonly T[]): T[] {
+  if (entries.length < 2) return entries.slice();
+  const result: T[] = [];
+  for (const entry of entries) {
+    if (entry.role === 'tool' && entry.toolName === 'send_file' && !entry.failed) {
+      let pos = result.length;
+      let seenBotFile = false;
+      while (pos > 0) {
+        const prev = result[pos - 1]!;
+        if (prev.role === 'bot-file') {
+          seenBotFile = true;
+          pos -= 1;
+          continue;
+        }
+        if (isInvisibleProcessBridge(prev)) {
+          pos -= 1;
+          continue;
+        }
+        break;
+      }
+      if (seenBotFile) {
+        // 停在前方的纯空 tool-call assistant 之后、第一个 `bot-file` 之前，保留原相邻关系。
+        while (pos < result.length && result[pos]!.role !== 'bot-file') {
+          pos += 1;
+        }
+        result.splice(pos, 0, entry);
+        continue;
+      }
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
 /**
  * 这一行在当前开关下本来就不画（`ChatEntryRow` 返回 null）：关掉工具时的非派单工具结果，
  * 以及没有正文、没有附件、没有错误、（按当前开关）也没有可显示思考的 assistant 回合（常见于只发工具调用的那一轮）。

@@ -9,7 +9,7 @@
  *    （`role="alert"`），**不空 catch**。
  * 3. 本组件是**懒加载**的（`ChatEntryRow` 里 `React.lazy`）：它不进首屏包，`web/budget.json` 不受影响。
  */
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Loader2, Send, X } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../../types';
@@ -49,10 +49,23 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
   const affordance = workAffordance(card, task);
   const gesture = affordance ? splitGestureLabel(affordance.label) : null;
   const gate = useRef(createWorkGestureGate());
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (!text) {
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    const borderHeight = el.offsetHeight - el.clientHeight;
+    el.style.height = `${Math.min(el.scrollHeight + borderHeight, 96)}px`;
+  }, [text]);
 
   const send = useCallback(async () => {
     if (!affordance || pending) return;
@@ -152,20 +165,27 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
                   插话给 {peerName}
                 </label>
                 <textarea
+                  ref={textareaRef}
                   id="work-detail-interject"
                   data-work-interject-input=""
                   value={text}
                   onChange={(event) => setText(event.target.value)}
-                  rows={2}
-                  placeholder={`插话给 ${peerName}（这一轮还在跑，这句话会递进这个任务的会话）`}
-                  className="flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                      event.preventDefault();
+                      void send();
+                    }
+                  }}
+                  rows={1}
+                  placeholder={`插话给 ${peerName}（Enter 发送，Shift+Enter 换行）`}
+                  className="min-w-0 flex-1 min-h-10 max-h-24 resize-none overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--accent-brand)]/20 transition-colors"
                 />
                 <button
                   type="button"
                   onClick={send}
                   disabled={pending}
                   data-work-gesture="interject"
-                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 px-3 py-2 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] hover:opacity-90 px-4 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
                 >
                   {pending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                   <span>{gesture?.verb}</span>
@@ -179,7 +199,7 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
                   onClick={send}
                   disabled={pending}
                   data-work-gesture="continue"
-                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 px-3 py-2 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                  className="inline-flex h-10 shrink-0 items-center justify-center gap-1 rounded-[var(--radius-md)] bg-[var(--accent-brand)] hover:opacity-90 px-4 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
                 >
                   {pending ? (
                     '继续中…'

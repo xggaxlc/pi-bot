@@ -118,6 +118,11 @@ test('运行中的详情里只有插话输入框，占位文字写明说话对�
   assert.equal(count(html, 'data-work-gesture="interject"'), 1, '一个提交按钮');
   assert.equal(count(html, 'data-work-gesture="continue"'), 0);
   assert.match(textOf(html), /插话给 AI对话采集/, '07-web-ux §3.4：输入框里写明对象');
+  const textareaMatch = html.match(/<textarea[^>]*data-work-interject-input[^>]*>/);
+  assert.ok(textareaMatch, '应渲染插话 textarea');
+  assert.match(textareaMatch[0], /\brows="1"/, '单行紧凑输入框');
+  assert.match(textareaMatch[0], /\bmin-h-10\b/, '输入框最小高度与右侧按钮对齐');
+  assert.match(html, /<button[^>]*data-work-gesture="interject"[^>]*h-10|<button[^>]*h-10[^>]*data-work-gesture="interject"/, '按钮与输入框同高对齐');
   assert.equal(count(html, 'data-work-detail-stage='), 0, '没有阶段就不画空列表');
 });
 

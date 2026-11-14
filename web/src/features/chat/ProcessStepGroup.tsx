@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileText,
   Globe,
+  Paperclip,
   Sparkles,
   Terminal,
   Wrench,
@@ -27,6 +28,8 @@ function ToolStepIcon({ toolName }: { toolName?: string }) {
     case 'web_search':
     case 'web_fetch':
       return <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+    case 'send_file':
+      return <Paperclip className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     default:
       return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
   }

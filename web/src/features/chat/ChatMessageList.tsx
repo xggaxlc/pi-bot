@@ -12,7 +12,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { buildWorkCardLayout } from '../../lib/workCard';
 import { stackScheduledReports } from '../../lib/scheduled-report-stack';
-import { buildProcessGroupLayout } from '../../lib/processGroup';
+import { alignSendFileEntries, buildProcessGroupLayout } from '../../lib/processGroup';
 import { toDecisionView } from '../../lib/workDecision';
 import type { WorkDecisionView } from '../../lib/workDecision';
 import {
@@ -139,8 +139,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const [decisionPatches, setDecisionPatches] = useState<Record<string, DecisionPatch>>({});
   /** 决定卡上那一行结果话：409「已经回答过（你选了…）」/「没送出」。 */
   const [decisionNotices, setDecisionNotices] = useState<Record<string, string>>({});
-  // 补丁在**渲染前**盖上去：工作卡聚合与两处 DecisionCard 都读这份 entries（不改原数组，不写 entry）。
-  const shownEntries = useMemo(() => applyDecisionPatches(entries, decisionPatches), [entries, decisionPatches]);
+  // 补丁在**渲染前**盖上去：未回答过的保持原引用（memo 少重算），点过的那一秒才把答案盖上；
+  // 再按展示规则把 `send_file` 工具结果对齐到对应的 `bot-file` 之前，保持两份数组下标一一对应。
+  const alignedEntries = useMemo(() => alignSendFileEntries(entries), [entries]);
+  const shownEntries = useMemo(
+    () => alignSendFileEntries(applyDecisionPatches(entries, decisionPatches)),
+    [entries, decisionPatches],
+  );
   /** `progressId → 卡片视图`：把 409 里的 `optionId` 翻成选项文案要用它。 */
   const decisionViews = useMemo(() => {
     const map = new Map<string, WorkDecisionView>();
@@ -296,7 +301,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
    */
   const rows: ChatEntryRowModel[] = buildChatEntryRows({
-    entries,
+    entries: alignedEntries,
     shownEntries,
     workCards,
     reportStacks,

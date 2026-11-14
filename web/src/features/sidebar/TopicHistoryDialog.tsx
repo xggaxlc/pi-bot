@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
-import { buildFoldedProcessLayout } from '../../lib/processGroup';
+import { alignSendFileEntries, buildFoldedProcessLayout } from '../../lib/processGroup';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
 import { Button } from '../../ui/Button';
 import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
@@ -150,26 +150,28 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
 
   const visible = useMemo(
     () =>
-      entries.filter((entry) => {
-        if (entry.role === 'divider') return false;
-        // 当 !showTools 时，彻底过滤/不渲染工具调用条目
-        if (!showTools && entry.role === 'tool') return false;
-        if (entry.role === 'assistant') {
-          const hasText = Boolean(entry.text?.trim());
-          const hasThinking = Boolean(showThinking && entry.thinking?.trim());
-          const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
-          const hasError = Boolean(entry.error);
-          return hasText || hasThinking || hasAttachments || hasError;
-        }
-        if (entry.role === 'user') {
-          return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-        }
-        // Bot 主动投递的文件：历史里也要看得到，不能当空条目过滤掉。
-        if (entry.role === 'bot-file') {
-          return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-        }
-        return true;
-      }),
+      alignSendFileEntries(
+        entries.filter((entry) => {
+          if (entry.role === 'divider') return false;
+          // 当 !showTools 时，彻底过滤/不渲染工具调用条目
+          if (!showTools && entry.role === 'tool') return false;
+          if (entry.role === 'assistant') {
+            const hasText = Boolean(entry.text?.trim());
+            const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+            const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+            const hasError = Boolean(entry.error);
+            return hasText || hasThinking || hasAttachments || hasError;
+          }
+          if (entry.role === 'user') {
+            return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+          }
+          // Bot 主动投递的文件：历史里也要看得到，不能当空条目过滤掉。
+          if (entry.role === 'bot-file') {
+            return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+          }
+          return true;
+        }),
+      ),
     [entries, showTools, showThinking],
   );
   const startedAt = stampOf(topic?.startedAt);
