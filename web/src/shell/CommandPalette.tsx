@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   Check,
+  Lock,
   Monitor,
   Moon,
   OctagonX,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
+import { logoutSession, useAuthState } from '../lib/auth';
 import { useThemeMode, type ThemeMode } from '../lib/theme';
 import {
   disableNotifications,
@@ -84,6 +86,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
   const notifState = useNotificationSettings();
+  const authState = useAuthState();
 
   // Global Cmd+K / Ctrl+K shortcut when mounted on the client
   useEffect(() => {
@@ -239,6 +242,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         }),
     });
 
+    if (authState.enabled) {
+      out.push({
+        id: 'action:logout',
+        section: 'actions',
+        sectionLabel: '快捷操作',
+        label: '锁定工作区（退出登录）',
+        keywords: 'lock logout 锁定 退出登录 密码',
+        description: '清除当前设备登录态，下次访问需重新输入密码',
+        icon: <Lock className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(() => void logoutSession()),
+      });
+    }
+
     const themeChoices: Array<{ mode: ThemeMode; label: string; keywords: string; icon: React.ReactNode }> = [
       {
         mode: 'auto',
@@ -306,6 +322,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectBot,
     onOpenSettings,
     notifState,
+    authState.enabled,
   ]);
 
   const filteredItems = useMemo(() => {

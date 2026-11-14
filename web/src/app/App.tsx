@@ -13,7 +13,9 @@ import { TooltipProvider } from '../components/Tooltip';
 import { PiBotLogo } from '../components/PiBotLogo';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
 import { api, getBotThreadId } from '../lib/api';
+import { useAuthState } from '../lib/auth';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
@@ -100,6 +102,7 @@ export default function App() {
   const transcriptSeqRef = useRef(0);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
+  const auth = useAuthState();
   const { loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics, bootstrapping, bootstrapError } =
     useAppBootstrap(conversationId);
   const { refreshUnread, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
@@ -214,6 +217,22 @@ export default function App() {
         turn: Boolean(liveState?.running),
       })
     : 0;
+
+  if (auth.required) {
+    return (
+      <PasswordLoginScreen
+        onAuthenticated={async () => {
+          await loadBootstrap();
+          await loadTasksAndApprovals();
+          await refreshUnread();
+          const currentBotId = store.get().session.activeBotId;
+          if (currentBotId) {
+            await loadConversation(currentBotId);
+          }
+        }}
+      />
+    );
+  }
 
   if (bootstrapping) {
     return (
