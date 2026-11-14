@@ -60,8 +60,9 @@ export const BOARD_PAGE = 200;
  * - 1: everything up to v0.7.1 (the number never moved while tables and columns were added).
  * - 2: fresh installs no longer create `tasks` / `subagent_runs` / `scheduled_task_runs`; the ledger starts at
  *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
+ * - 3: add `bot_read_watermarks` for cross-device unread sync.
  */
-export const BOT_DB_SCHEMA_VERSION = 2;
+export const BOT_DB_SCHEMA_VERSION = 3;
 
 /**
  * `busy_timeout` of the connection `/health` probes with (G-34), in ms.
@@ -329,6 +330,13 @@ export class BotDb {
 
       -- 进展限频（C1-d）：一个桶 = <目标会话 id>:<工作键>，只记真正写出的 progress / plan_change。
       CREATE TABLE IF NOT EXISTS work_progress_rate (bucket TEXT PRIMARY KEY, last_at INTEGER NOT NULL);
+
+      -- 跨端已读水线：每个 Bot 在服务端保存最新的已读 entry seq，只增不减。
+      CREATE TABLE IF NOT EXISTS bot_read_watermarks (
+        bot_id TEXT PRIMARY KEY,
+        read_seq INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
 
     `);
 
@@ -860,5 +868,66 @@ export class BotDb {
   }
   markProgressAt(bucket: string, at: number): void {
     decisionsRepo.markProgressAt(this.db, bucket, at);
+  }
+
+  // --------------------------------------------------- bot read watermarks
+  getReadWatermark(botId: string): number | undefined {
+    const row = this.db
+      .prepare('SELECT read_seq FROM bot_read_watermarks WHERE bot_id = ?')
+      .get(botId) as { read_seq: number } | undefined;
+    return row ? Number(row.read_seq) : undefined;
+  }
+
+  listReadWatermarks(): Record<string, number> {
+    const rows = this.db
+      .prepare('SELECT bot_id, read_seq FROM bot_read_watermarks')
+      .all() as { bot_id: string; read_seq: number }[];
+    const marks: Record<string, number> = {};
+    for (const row of rows) {
+      marks[String(row.bot_id)] = Number(row.read_seq);
+    }
+    return marks;
+  }
+
+  /**
+   * Monotonically advance one bot's read watermark (`MAX(existing, seq)`).
+   * Returns `changed: true` only when a row was inserted or `read_seq` moved forward.
+   */
+  advanceReadWatermark(
+    botId: string,
+    seq: number,
+    now: number = Date.now(),
+  ): { readSeq: number; updatedAt: number; changed: boolean } {
+    const normalized = Number.isFinite(seq) ? Math.max(0, Math.trunc(seq)) : 0;
+    const existing = this.db
+      .prepare('SELECT read_seq, updated_at FROM bot_read_watermarks WHERE bot_id = ?')
+      .get(botId) as { read_seq: number; updated_at: number } | undefined;
+    if (existing && Number(existing.read_seq) >= normalized) {
+      return {
+        readSeq: Number(existing.read_seq),
+        updatedAt: Number(existing.updated_at),
+        changed: false,
+      };
+    }
+    this.db
+      .prepare(
+        `INSERT INTO bot_read_watermarks (bot_id, read_seq, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(bot_id) DO UPDATE SET
+           read_seq = MAX(bot_read_watermarks.read_seq, excluded.read_seq),
+           updated_at = CASE
+             WHEN excluded.read_seq > bot_read_watermarks.read_seq THEN excluded.updated_at
+             ELSE bot_read_watermarks.updated_at
+           END`,
+      )
+      .run(botId, normalized, now);
+    const saved = this.db
+      .prepare('SELECT read_seq, updated_at FROM bot_read_watermarks WHERE bot_id = ?')
+      .get(botId) as { read_seq: number; updated_at: number };
+    return {
+      readSeq: Number(saved.read_seq),
+      updatedAt: Number(saved.updated_at),
+      changed: true,
+    };
   }
 }

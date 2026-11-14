@@ -52,9 +52,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     <div className="space-y-5">
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3.5">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">压缩</h3>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">对话自动整理</h3>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            上下文累计到阈值就压缩；改完对下一次运行生效，不用重启。
+            当对话内容过长时自动总结早期内容，保持流畅响应；修改后将在下次对话时生效，无需重启。
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             <summary className="flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer select-none list-none">
               <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-              高级
+              高级选项
             </summary>
             <div className="px-3 pb-3 pt-1 space-y-3">
               {advancedSpecs.map(renderSetting)}
@@ -84,12 +84,12 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">按模型覆盖</h3>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">按模型单独设置</h3>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            留空走全局阈值；填了就以这个模型为准（超过窗口 90% 仍会被限制）。
+            留空则使用上方的全局设置；填写后将优先按该模型的数值执行（最高仍不超过模型自身容量的 90%）。
           </p>
         </div>
-        <Suspense fallback={<TabSkeleton label="正在加载按模型覆盖…" />}>
+        <Suspense fallback={<TabSkeleton label="正在加载模型配置…" />}>
           <ModelCompactionTable
             models={overrideModels}
             drafts={overrideDrafts}

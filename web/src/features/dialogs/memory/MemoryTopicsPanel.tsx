@@ -45,12 +45,12 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
     <div className="w-full sm:w-56 border-b sm:border-b-0 sm:border-r border-[var(--border-subtle)] overflow-y-auto overscroll-contain p-3 space-y-2 max-h-44 sm:max-h-none shrink-0 bg-[var(--bg-surface)]">
       <Button variant="primary" size="sm" className="w-full" onClick={onStartCreateTopic}>
         <Plus className="size-3.5" />
-        <span>新建主题文件</span>
+        <span>新建专题笔记</span>
       </Button>
 
       {topics.length === 0 && !creatingTopic ? (
         <div className="py-6 text-center text-[11px] text-[var(--text-muted)] px-2">
-          暂无主题文件。可将同一模块的细碎坑点归档至此，释放 L1 容量。
+          暂无专题笔记。较长的背景资料或专题细节可以整理到这里，不占用常用记忆容量。
         </div>
       ) : (
         <div className="space-y-1">
@@ -81,20 +81,16 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
     <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-3">
       {!creatingTopic && !selectedTopic ? (
         <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-12">
-          <p className="text-xs text-[var(--text-secondary)] max-w-sm">
-            L3 主题文件存放在{' '}
-            <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">
-              topics/*.md
-            </code>
-            ，首行{' '}
+          <p className="text-xs text-[var(--text-secondary)] max-w-sm leading-relaxed">
+            专题笔记用于存放较长的背景资料或专题说明，不占用常用记忆容量；第一行写{' '}
             <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">
               # 标题
             </code>{' '}
-            会自动生成到 L1 索引且不占 L1 字符上限。
+            会自动作为笔记摘要。
           </p>
           <Button variant="primary" size="sm" onClick={onStartCreateTopic}>
             <Plus className="size-3.5" />
-            <span>新建第一篇主题文件</span>
+            <span>新建第一篇专题笔记</span>
           </Button>
         </div>
       ) : (
@@ -106,16 +102,16 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
                   type="text"
                   value={newTopicName}
                   onChange={(e) => onNewTopicNameChange(e.target.value)}
-                  placeholder="文件名（如 scheduler.md）"
+                  placeholder="笔记名称（如 project-setup）"
                   autoFocus
                   className="w-60 max-w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                 />
-                <span className="text-[11px] text-[var(--text-muted)] shrink-0">首行 `# 标题` 将作为索引摘要</span>
+                <span className="text-[11px] text-[var(--text-muted)] shrink-0">首行 `# 标题` 将作为笔记摘要</span>
               </div>
             ) : (
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-xs font-mono font-semibold text-[var(--text-primary)] truncate">
-                  topics/{selectedTopic}
+                <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                  {selectedTopic?.replace(/\.md$/, '')}
                 </span>
                 {topicSavedHint && (
                   <span className="text-[11px] text-[var(--accent-brand)] font-medium">已保存</span>
@@ -138,7 +134,7 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
                 <Button
                   variant="outline"
                   size="xs"
-                  aria-label={`删除主题文件 ${selectedTopic}`}
+                  aria-label={`删除专题笔记 ${selectedTopic}`}
                   onClick={() => onRequestDeleteTopic(selectedTopic)}
                   className="text-rose-600 dark:text-rose-400 border-rose-500/25 hover:bg-rose-500/10"
                 >
@@ -154,7 +150,7 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
                 disabled={topicLoading || topicText.length > topicLimit}
               >
                 <Save className="size-3" />
-                <span>{topicSaving ? '保存中…' : '保存主题'}</span>
+                <span>{topicSaving ? '保存中…' : '保存笔记'}</span>
               </Button>
             </div>
           </div>
@@ -172,7 +168,7 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
               value={topicText}
               onChange={(e) => onTopicTextChange(e.target.value)}
               className="flex-1 min-h-60 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs font-mono text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
-              placeholder="# 主题标题&#10;&#10;- 记录详细约束、模块结构与排查路径…"
+              placeholder="# 专题标题&#10;&#10;- 记录详细背景、约定或排查要点…"
             />
           )}
         </>

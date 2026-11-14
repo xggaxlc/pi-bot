@@ -29,10 +29,10 @@ export const MemoryModalHeader: React.FC<MemoryModalHeaderProps> = ({
         </div>
         <div className="min-w-0 flex-1">
           <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] truncate">
-            长期记忆管理 · {botName}
+            记忆管理 · {botName}
           </Dialog.Title>
           <Dialog.Description className="hidden sm:block text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
-            L1 常驻系统提示（冻结快照保缓存）；专题细节放进 L3 主题文件，索引不占 L1 配额
+            常用记忆会在每次对话中自动参考；较长的细节可整理到专题笔记中，不占用常用记忆容量
           </Dialog.Description>
         </div>
       </div>
@@ -58,7 +58,7 @@ export const MemoryModalHeader: React.FC<MemoryModalHeaderProps> = ({
         aria-label="记忆作用域"
         options={[
           { value: 'bot', label: 'Bot 记忆', icon: <BookOpen className="size-3" /> },
-          { value: 'user', label: '用户档案', icon: <User className="size-3" /> },
+          { value: 'user', label: '全局偏好', icon: <User className="size-3" /> },
         ]}
       />
 

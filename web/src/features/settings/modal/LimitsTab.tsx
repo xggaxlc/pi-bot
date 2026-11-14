@@ -21,7 +21,7 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
     <div>
       <h3 className="text-xs font-semibold text-[var(--text-primary)]">运行限制</h3>
       <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-        这些是断路器，不是工作流预算。列表来自服务端 schema，新增设置项会自动出现。
+        用于保护系统稳定运行的安全上限，避免任务卡死或消耗过多资源。
       </p>
     </div>
     <div className="space-y-4">
@@ -37,7 +37,7 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
       ))}
     </div>
     {specs.length === 0 && (
-      <p className="text-[11px] text-[var(--text-muted)]">服务端没有 `limits` 分组的设置项。</p>
+      <p className="text-[11px] text-[var(--text-muted)]">暂无可用的运行限制设置项。</p>
     )}
   </div>
 );

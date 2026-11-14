@@ -75,13 +75,13 @@ export function opLabel(op: string): { label: string; tone: string } {
     };
   if (op.startsWith('topic-delete:')) {
     return {
-      label: `删除主题 ${op.slice('topic-delete:'.length)}`,
+      label: `删除专题 ${op.slice('topic-delete:'.length)}`,
       tone: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
     };
   }
   if (op.startsWith('topic:')) {
     return {
-      label: `写入主题 ${op.slice('topic:'.length)}`,
+      label: `更新专题 ${op.slice('topic:'.length)}`,
       tone: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20',
     };
   }

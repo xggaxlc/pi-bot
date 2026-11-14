@@ -77,6 +77,8 @@ export interface ProcessGroupItem {
   toolName?: string;
   text: string;
   failed?: boolean;
+  /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
+  status?: 'pending' | 'running' | 'done';
 }
 
 export interface ProcessGroupView {
@@ -87,6 +89,15 @@ export interface ProcessGroupView {
   failedCount: number;
   /** 去重后的工具显示名列表（保持首次出现顺序），用于折叠摘要预览。 */
   toolLabels: string[];
+  /** 当前组是否仍处于未出正文/仍在执行的活跃回合中。 */
+  live?: boolean;
+}
+
+export interface LiveToolProgress {
+  callId: string;
+  name: string;
+  status: string;
+  output?: string;
 }
 
 export interface ProcessGroupLayout {
@@ -240,7 +251,8 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
     a.items.length !== b.items.length ||
     a.thinkingCount !== b.thinkingCount ||
     a.toolCount !== b.toolCount ||
-    a.failedCount !== b.failedCount
+    a.failedCount !== b.failedCount ||
+    Boolean(a.live) !== Boolean(b.live)
   ) {
     return false;
   }
@@ -252,12 +264,86 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.kind !== y.kind ||
       x.toolName !== y.toolName ||
       x.text !== y.text ||
-      x.failed !== y.failed
+      x.failed !== y.failed ||
+      x.status !== y.status
     ) {
       return false;
     }
   }
   return true;
+}
+
+/**
+ * 把时间线末尾已落库的过程组（`trailingGroup`）与当前流式思考/工具进度合并为单个 `ProcessGroupView`，
+ * 避免上面显示「已完成…」下面又另起一块流式进度。
+ */
+export function mergeLiveProcessGroup(params: {
+  trailingGroup?: ProcessGroupView | null;
+  liveThinking?: string | null;
+  liveTools?: readonly LiveToolProgress[] | null;
+  showThinking: boolean;
+  showTools: boolean;
+  hasMainContent: boolean;
+}): ProcessGroupView | null {
+  const { trailingGroup, liveThinking, liveTools, showThinking, showTools, hasMainContent } = params;
+  const items: ProcessGroupItem[] = trailingGroup ? [...trailingGroup.items] : [];
+
+  const thinkingText = showThinking && liveThinking ? liveThinking.trim() : '';
+  const visibleTools = showTools && liveTools ? liveTools : [];
+
+  const lastItem = items[items.length - 1];
+  const duplicateThinking = lastItem?.kind === 'thinking' && lastItem.text === thinkingText;
+  if (thinkingText && !duplicateThinking) {
+    // 工具已开始或正文已开始输出时，该轮思考已结束。
+    const thinkingRunning = !hasMainContent && visibleTools.length === 0;
+    items.push({
+      key: 'live-thinking',
+      kind: 'thinking',
+      text: thinkingText,
+      status: thinkingRunning ? 'running' : 'done',
+    });
+  }
+
+  for (const tool of visibleTools) {
+    const status: ProcessGroupItem['status'] =
+      tool.status === 'running' ? 'running' : tool.status === 'pending' ? 'pending' : 'done';
+    items.push({
+      key: `live-tool-${tool.callId}`,
+      kind: 'tool',
+      toolName: tool.name,
+      text: tool.output ?? '',
+      status,
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  let thinkingCount = 0;
+  let toolCount = 0;
+  let failedCount = 0;
+  const labelSet = new Set<string>();
+
+  for (const item of items) {
+    if (item.kind === 'thinking') {
+      thinkingCount += 1;
+    } else {
+      toolCount += 1;
+      if (item.failed) failedCount += 1;
+      labelSet.add(getToolLabel(item.toolName));
+    }
+  }
+
+  const hasActiveItem = items.some((i) => i.status === 'running' || i.status === 'pending');
+
+  return {
+    id: trailingGroup?.id ?? 'live-process',
+    items,
+    thinkingCount,
+    toolCount,
+    failedCount,
+    toolLabels: Array.from(labelSet),
+    live: hasActiveItem || !hasMainContent,
+  };
 }
 
 /**

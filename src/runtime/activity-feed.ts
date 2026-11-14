@@ -6,11 +6,15 @@
 import type { BotDb } from '../db.js';
 import { createLogger } from '../log.js';
 import type { ConversationService } from './conversation-service.js';
-import type { ActivityReason, DmActivity, EventBus } from './events.js';
+import type { ActivityReason, DmActivity, EventBus, ReadWatermarkEvent } from './events.js';
 import type { ThreadService } from './threads.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
+
+export function publishReadWatermark(events: EventBus, data: ReadWatermarkEvent): void {
+  events.publish({ type: 'read', data });
+}
 
 export interface ActivityFeedDeps {
   readonly db: BotDb;
@@ -77,6 +81,18 @@ export class ActivityFeed {
   }
 
   publishActivity(bots: DmActivity[], reason: ActivityReason): void {
-    this.deps.events.publish({ type: 'activity', data: { bots, total: bots.length, reason } });
+    const withReadMarks = bots.map((row) => {
+      if (row.readSeq !== undefined) return row;
+      const readSeq = this.deps.db.getReadWatermark(row.botId);
+      return readSeq === undefined ? row : { ...row, readSeq };
+    });
+    this.deps.events.publish({
+      type: 'activity',
+      data: { bots: withReadMarks, total: withReadMarks.length, reason },
+    });
+  }
+
+  publishRead(botId: string, readSeq: number, updatedAt: number): void {
+    publishReadWatermark(this.deps.events, { botId, readSeq, updatedAt });
   }
 }

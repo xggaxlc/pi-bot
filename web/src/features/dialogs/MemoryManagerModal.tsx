@@ -50,7 +50,6 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
 
             <MemoryCapacityTabs
               scope={m.scope}
-              botName={activeBot.name}
               used={m.used}
               limit={m.limit}
               pct={m.pct}
@@ -83,6 +82,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 rawDraft={m.rawDraft}
                 rawError={m.rawError}
                 onRawDraftChange={m.setRawDraft}
+                onEnterRaw={m.enterRawMode}
                 onCancelRaw={() => m.setRawMode(false)}
                 onSaveRaw={() => void m.handleSaveRaw()}
                 adding={m.adding}
@@ -157,7 +157,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
         onOpenChange={(next) => {
           if (!next) m.setPendingDeleteEntry(null);
         }}
-        title="删除这条长期记忆？"
+        title="删除这条记忆？"
         description="删除后可随时在「变更记录」标签页中一键撤销恢复。"
         confirmText="确认删除"
         loading={m.deleting}
@@ -169,9 +169,9 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
         onOpenChange={(next) => {
           if (!next) m.setPendingDeleteTopic(null);
         }}
-        title={`删除主题文件 ${m.pendingDeleteTopic ?? ''}？`}
-        description="该主题文件及其在 MEMORY.md 中的索引链接将被移除，后续仍可在「变更记录」中撤销。"
-        confirmText="删除主题文件"
+        title={`删除专题笔记 ${m.pendingDeleteTopic ?? ''}？`}
+        description="该专题笔记及其索引链接将被移除，后续仍可在「变更记录」中撤销。"
+        confirmText="确认删除"
         loading={m.deleting}
         onConfirm={m.handleConfirmDeleteTopic}
       />

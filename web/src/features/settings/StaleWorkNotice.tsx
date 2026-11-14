@@ -41,7 +41,7 @@ export const StaleWorkNotice: React.FC<{
         <div className="min-w-0">
           <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">无法判断有没有卡住的任务</div>
           <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-words">
-            {report.error || '运行时没读出在跑的任务'}。这一次的结论是「没查成」，不是「没有」。
+            {report.error || '未能读取当前正在执行的任务列表'}。这一次的结论是「没查成」，不是「没有」。
           </p>
         </div>
       </div>
@@ -66,7 +66,7 @@ export const StaleWorkNotice: React.FC<{
             有 {report.total} 个运行中的任务卡住了，不会再有任何进展
           </div>
           <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
-            它们占着这个 Bot 的并发名额：不取消，新的活就一直排不上。下面是运行时那边的判断依据。
+            这些任务仍在占用 Bot 的同时执行名额，若不取消可能会影响新任务排队。详情如下：
           </p>
         </div>
       </div>

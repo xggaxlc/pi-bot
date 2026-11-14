@@ -99,13 +99,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             onChange={(e) => onDraftChange(spec.key, e.target.value)}
             className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors disabled:opacity-60"
           >
-            <option value="">自动（跟随模型目录挑选）</option>
+            <option value="">自动选择（推荐）</option>
             {models.map((model) => (
               <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
                 {model.id}（{model.provider}）
               </option>
             ))}
-            {value && !known && <option value={value}>{value}（不在目录里）</option>}
+            {value && !known && <option value={value}>{value}（当前不可用）</option>}
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
@@ -144,7 +144,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         <div>
           <h3 className="text-xs font-semibold text-[var(--text-primary)]">模型与默认行为</h3>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            会话窗口里可临时切换模型；这里只决定新会话的默认值。
+            新对话将使用以下默认配置；你仍可在具体对话窗口中随时切换模型。
           </p>
         </div>
         <div className="space-y-4">
@@ -166,7 +166,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           )}
         </div>
         {specs.length === 0 && (
-          <p className="text-[11px] text-[var(--text-muted)]">服务端没有 `general` 分组的设置项。</p>
+          <p className="text-[11px] text-[var(--text-muted)]">暂无可用的通用设置项。</p>
         )}
       </section>
     </div>

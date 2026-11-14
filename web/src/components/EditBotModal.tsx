@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
+import { BookOpen, Bot, Brain, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
+import { memoryBodyLength } from '../lib/memoryMeta';
 import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog, WorkspaceConfig } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
@@ -43,6 +44,8 @@ interface EditBotModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => Promise<void> | void;
+  onOpenMemory?: (bot: BotConfig) => Promise<void> | void;
+  memoryRefreshSeq?: number;
 }
 
 export const EditBotModal: React.FC<EditBotModalProps> = ({
@@ -50,6 +53,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   open,
   onOpenChange,
   onSaved,
+  onOpenMemory,
+  memoryRefreshSeq = 0,
 }) => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,8 +65,9 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
   const [color, setColor] = useState(DEFAULT_BOT_COLOR);
   const [soul, setSoul] = useState('');
-  const [memory, setMemory] = useState('');
+  const [memoryUsed, setMemoryUsed] = useState(0);
   const [memoryLimit, setMemoryLimit] = useState(0);
+  const [openingMemory, setOpeningMemory] = useState(false);
   /**
    * `inherit` 不写 `approvalMode`（完全跟随全局安全策略）；`off` 是 Bot 级强制放行。
    * 没有第三个「强制审批」档：全局 preset 为 `open` 时引擎直通（`domain/security.ts` 的
@@ -157,7 +163,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       if (detail.avatar?.icon) setIcon(detail.avatar.icon);
       if (detail.avatar?.color) setColor(detail.avatar.color);
       setSoul(detail.soul ?? '');
-      setMemory(detail.memory?.text ?? '');
+      const rawMemoryText = detail.memory?.text ?? '';
+      setMemoryUsed(typeof detail.memory?.used === 'number' ? detail.memory.used : memoryBodyLength(rawMemoryText));
       setMemoryLimit(detail.memory?.limit ?? 0);
       // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
       setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
@@ -260,6 +267,23 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     };
   }, [open, bot?.id, skillsReload]);
 
+  // 记忆管理弹窗发生修改后，仅刷新只读记忆摘要，避免覆盖用户在当前弹窗里的未保存草稿。
+  useEffect(() => {
+    if (!open || !bot?.id || memoryRefreshSeq <= 0) return;
+    let cancelled = false;
+    api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`)
+      .then((detail) => {
+        if (cancelled) return;
+        const rawMemoryText = detail.memory?.text ?? '';
+        setMemoryUsed(typeof detail.memory?.used === 'number' ? detail.memory.used : memoryBodyLength(rawMemoryText));
+        setMemoryLimit(detail.memory?.limit ?? 0);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, bot?.id, memoryRefreshSeq]);
+
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
     const count = EDIT_BOT_TABS.length;
     let nextIndex: number | null = null;
@@ -341,7 +365,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             name: trimmedName,
             avatar: { icon, color, shape: 'squircle' },
             soul,
-            memory,
             // 传 `null` 而不是 `undefined`：JSON 会丢掉 undefined，后端 PATCH 就会保留旧的 `off`，
             // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
             approvalMode: approvalMode === 'off' ? 'off' : null,
@@ -616,31 +639,75 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   name="soul"
                   value={soul}
                   onChange={(e) => setSoul(e.target.value)}
-                  rows={5}
-                  className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[8rem] h-40 sm:h-44 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+                  rows={7}
+                  className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[10rem] h-48 sm:h-56 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="edit-bot-memory" className="font-medium text-[var(--text-primary)]">
-                    记忆
-                  </label>
-                  {memoryLimit > 0 && (
-                    <span className="text-[11px] text-[var(--text-muted)] font-mono">{memory.length}/{memoryLimit}</span>
+              <div
+                id="edit-bot-memory-summary"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 p-3.5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+                      <Brain className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-[var(--text-primary)]">记忆摘要</div>
+                      <div className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
+                        {memoryLimit > 0
+                          ? `核心记忆：${memoryUsed} / ${memoryLimit} 字符`
+                          : `核心记忆：${memoryUsed} 字符`}
+                      </div>
+                    </div>
+                  </div>
+                  {onOpenMemory && bot && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      loading={openingMemory}
+                      onClick={async () => {
+                        if (openingMemory) return;
+                        setOpeningMemory(true);
+                        try {
+                          await onOpenMemory(bot);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : '打开记忆管理失败');
+                        } finally {
+                          setOpeningMemory(false);
+                        }
+                      }}
+                    >
+                      <span>打开记忆管理</span>
+                    </Button>
                   )}
                 </div>
-                <textarea
-                  id="edit-bot-memory"
-                  name="memory"
-                  value={memory}
-                  onChange={(e) => setMemory(e.target.value)}
-                  rows={5}
-                  aria-describedby="edit-bot-memory-hint"
-                  className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[8rem] h-40 sm:h-44 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
-                />
-                <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                  这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
+
+                {memoryLimit > 0 && (
+                  <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        Math.round((memoryUsed / Math.max(1, memoryLimit)) * 100) >= 80
+                          ? 'bg-amber-500'
+                          : 'bg-[var(--accent-brand)]'
+                      }`}
+                      style={{
+                        width: `${Math.max(
+                          Math.min(100, Math.round((memoryUsed / Math.max(1, memoryLimit)) * 100)),
+                          memoryUsed > 0 ? 2 : 0,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                <p id="edit-bot-memory-hint" className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  Bot 的记忆会在对话中自动积累与整理，新话题和上下文压缩不会清除记忆。
+                  {onOpenMemory
+                    ? '如需查看、增删条目或整理专题笔记，请点击「打开记忆管理」。'
+                    : '如需查看、增删条目或整理专题笔记，请前往对话右侧「工作台 → 运行与记忆 → 核心记忆」查看与管理。'}
                 </p>
               </div>
             </div>

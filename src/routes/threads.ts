@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import type { Cursor } from '@earendil-works/pi-durable';
 import { AttachmentError, resolveUpload, uploadContentType } from '../attachments.js';
 import type { IncomingFile } from '../attachments.js';
+import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform } from '../runtime/platform.js';
 import { NoModelConfiguredError } from '../runtime/models.js';
@@ -34,6 +35,10 @@ const sendMessageSchema = obj({
   threadId: opt(str()),
 });
 
+const markReadSchema = obj({
+  seq: int({ minimum: 0 }),
+});
+
 export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads', async (c) => {
     const botId = c.req.query('botId');
@@ -42,11 +47,31 @@ export function registerThreads(app: Hono, platform: Platform): void {
   });
 
   /**
-   * Sidebar unread badges: the newest entry seq of every bot's DM. The watermark that turns these numbers into a count
-   * lives in the browser (localStorage) — the server keeps no read state, which is what makes this endpoint a pure
-   * read. Polled from the sidebar alone; the per-conversation SSE cannot tell a window about other bots' messages.
+   * Sidebar unread badges: the newest entry seq of every bot's DM plus any server-persisted read watermark (`readSeq`).
    */
   app.get('/api/unread', async (c) => c.json({ bots: await platform.dmActivities() }));
+
+  /**
+   * Advance a bot's server-side read watermark monotonically (`MAX(existing, seq)`) and broadcast SSE `read`
+   * so other open tabs/devices clear their badges in real time.
+   */
+  app.post('/api/bots/:id/read', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const body = await parseJsonBody(c, markReadSchema);
+    if (!Number.isSafeInteger(body.seq) || body.seq < 0) {
+      return c.json({ error: 'seq 必须是非负整数', code: 'invalid_seq' }, 400);
+    }
+    const result = platform.db.advanceReadWatermark(botId, body.seq);
+    if (result.changed) {
+      publishReadWatermark(platform.events, {
+        botId,
+        readSeq: result.readSeq,
+        updatedAt: result.updatedAt,
+      });
+    }
+    return c.json({ ok: true, botId, readSeq: result.readSeq, updatedAt: result.updatedAt });
+  });
 
   app.get('/api/threads/:conversationId', async (c) => {
     const conversationId = c.req.param('conversationId');

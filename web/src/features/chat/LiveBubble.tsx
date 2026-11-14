@@ -11,12 +11,12 @@
  *
  * 渲染条件原样搬过来：`running` 且**没有阻塞压缩**（这一轮正等着压缩时，气泡不出现，提示条说明原因）。
  */
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
+import React from 'react';
 import type { BotConfig, LiveStateView } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
-import { MessageRenderer } from './MessageRenderer';
-import { getToolLabel } from '../../lib/processGroup';
+import { MessageRenderer, parseMessageContent } from './MessageRenderer';
+import { mergeLiveProcessGroup, type ProcessGroupView } from '../../lib/processGroup';
+import { ProcessStepGroup } from './ProcessStepGroup';
 
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
@@ -29,76 +29,15 @@ export interface LiveBubbleProps {
   tools?: LiveStateView['tools'];
   /** 有阻塞压缩时气泡不画（这一轮在等压缩，提示条会说明）。 */
   blockingCompaction?: boolean;
+  /** 时间线末尾已落库但尚未出正文的过程组，与当前流式思考/工具合并进同一折叠组。 */
+  trailingProcessGroup?: ProcessGroupView | null;
   activeBot: BotConfig | null;
   allBots: BotConfig[];
   showThinking: boolean;
   showTools: boolean;
-  /** 本轮前面已经有带头像的 ProcessStepGroup 时隐藏重复头像与名字。 */
+  /** 本轮前面已经有带头像的非过程气泡（正文 / 附件）时隐藏重复头像与名字。 */
   hideHeader?: boolean;
   onSelectBot: (botId: string) => void;
-}
-
-function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']> }) {
-  const [open, setOpen] = useState(false);
-  const runningTool = [...tools].reverse().find((t) => t.status === 'running');
-  // 状态只有 pending / running / done（pi-durable 的 SlotProgress）。pending 是顺序轮里还没开始的调用，
-  // 不能算进「已完成」，也不能标「完成」。实时状态里没有成败，失败要等结果条目落进历史后由过程组标红。
-  const doneCount = tools.filter((t) => t.status === 'done').length;
-  const pendingCount = tools.filter((t) => t.status === 'pending').length;
-
-  let summaryText: string;
-  if (runningTool) {
-    const label = getToolLabel(runningTool.name);
-    summaryText = doneCount > 0 ? `${label} 执行中…（已完成 ${doneCount} 项）` : `${label} 执行中…`;
-  } else if (pendingCount > 0) {
-    summaryText = doneCount > 0 ? `等待执行 ${pendingCount} 项（已完成 ${doneCount} 项）` : `等待执行 ${pendingCount} 项`;
-  } else if (tools.length === 1) {
-    summaryText = `${getToolLabel(tools[0].name)} 完成`;
-  } else {
-    summaryText = `已执行 ${tools.length} 项操作`;
-  }
-
-  return (
-    <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] text-xs select-none">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left"
-      >
-        <Wrench className={`w-3.5 h-3.5 flex-shrink-0 ${runningTool ? 'animate-pulse text-amber-500' : 'text-[var(--text-muted)]'}`} />
-        <span className="font-medium truncate">{summaryText}</span>
-        {open ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
-      </button>
-
-      {open && (
-        <div className="mt-1.5 ml-1.5 pl-3 border-l border-[var(--border-strong)] space-y-1.5 max-h-52 overflow-y-auto">
-          {tools.map((t) => (
-            <div key={t.callId} className="space-y-1">
-              <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                <span className="font-medium text-[var(--text-primary)]">{getToolLabel(t.name)}</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium ${
-                    t.status === 'running'
-                      ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10 animate-pulse'
-                      : t.status === 'done'
-                        ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
-                        : 'text-[var(--text-muted)] bg-[var(--bg-surface-2)]'
-                  }`}
-                >
-                  {t.status === 'running' ? '执行中' : t.status === 'done' ? '完成' : '等待中'}
-                </span>
-              </div>
-              {t.output && (
-                <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">
-                  {t.output}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /**
@@ -111,6 +50,7 @@ export const LiveBubble = React.memo(function LiveBubble({
   partialThinking,
   tools,
   blockingCompaction = false,
+  trailingProcessGroup = null,
   activeBot,
   allBots,
   showThinking,
@@ -120,45 +60,67 @@ export const LiveBubble = React.memo(function LiveBubble({
 }: LiveBubbleProps) {
   if (!running || blockingCompaction) return null;
 
+  const { mainContent, reasoningText } = parseMessageContent(partial, partialThinking);
+  const hasMainContent = mainContent.trim().length > 0;
+  const unifiedGroup = mergeLiveProcessGroup({
+    trailingGroup: trailingProcessGroup,
+    liveThinking: reasoningText,
+    liveTools: tools,
+    showThinking,
+    showTools,
+    hasMainContent,
+  });
+  const showReplyStream = hasMainContent || !unifiedGroup;
+  const hideReplyHeader = hideHeader || Boolean(unifiedGroup);
+
   return (
-    <div className={hideHeader ? 'flex items-start pl-11' : 'flex items-start gap-3'} data-live-bubble="">
-      {!hideHeader && (
-        <div className="mt-0.5 select-none shrink-0">
-          <BotAvatarIcon
-            avatar={activeBot?.avatar}
-            name={activeBot?.name || 'Bot'}
-            size="md"
-          />
-        </div>
+    <div className="space-y-4 sm:space-y-5" data-live-bubble="">
+      {unifiedGroup && (
+        <ProcessStepGroup
+          key="live-process-group"
+          group={unifiedGroup}
+          turnHeader={!hideHeader ? { activeBot, streaming: true } : undefined}
+        />
       )}
 
-      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
-        {!hideHeader && (
-          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
-            <span className="font-semibold text-[var(--text-primary)]">
-              {activeBot?.name || '智能体'}
-            </span>
-            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-              <span>输出中</span>
-            </span>
+      {showReplyStream && (
+        <div className={hideReplyHeader ? 'flex items-start pl-11' : 'flex items-start gap-3'}>
+          {!hideReplyHeader && (
+            <div className="mt-0.5 select-none shrink-0">
+              <BotAvatarIcon
+                avatar={activeBot?.avatar}
+                name={activeBot?.name || 'Bot'}
+                size="md"
+              />
+            </div>
+          )}
+
+          <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+            {!hideReplyHeader && (
+              <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {activeBot?.name || '智能体'}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+                  <span>处理中</span>
+                </span>
+              </div>
+            )}
+
+            {/* Editorial borderless streaming stream */}
+            <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
+              <MessageRenderer
+                content={mainContent}
+                isStreaming={true}
+                allBots={allBots}
+                onSelectBot={onSelectBot}
+                showThinking={false}
+              />
+            </div>
           </div>
-        )}
-
-        {/* Editorial borderless streaming stream */}
-        <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
-          <MessageRenderer
-            content={partial}
-            thinking={partialThinking}
-            isStreaming={true}
-            allBots={allBots}
-            onSelectBot={onSelectBot}
-            showThinking={showThinking}
-          />
-
-          {showTools && tools && tools.length > 0 && <LiveToolsSummary tools={tools} />}
         </div>
-      </div>
+      )}
     </div>
   );
 });

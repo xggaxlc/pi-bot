@@ -24,7 +24,7 @@ test('G-15: AboutTab 收到 inFlight.error 时渲染黄色（amber）警告横�
 
 test('G-15: AboutTab 无 inFlight.error 时不渲染预检警告横幅', async () => {
   const html = await renderUi(h(AboutTab));
-  assert.doesNotMatch(html, /在途工作预检未能读取 runtime\.db/);
+  assert.doesNotMatch(html, /未能读取 runtime\.db/);
 });
 
 test('G-15: AboutTab 接线检查——触发升级后读取 res.inFlight?.error，且不含 any', () => {

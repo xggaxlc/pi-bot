@@ -11,6 +11,15 @@ export interface DmActivity {
   conversationId: string;
   latestSeq: number;
   recentSeqs: number[];
+  /** Server-stored read watermark from `bot_read_watermarks`, omitted when never recorded. */
+  readSeq?: number;
+}
+
+/** Cross-device read watermark update broadcast when a client advances a bot's `read_seq`. */
+export interface ReadWatermarkEvent {
+  botId: string;
+  readSeq: number;
+  updatedAt: number;
 }
 
 /** Why an `activity` fired: an unread-worthy entry landed, or a work order changed status. */
@@ -18,7 +27,7 @@ export type ActivityReason = 'entry' | 'task';
 
 /**
  * 侧栏可能变了。`bots` 是**受影响** Bot 的未读行（与 `/api/unread` 的行同形，直接拿来更新本地数字），
- * `total` 是行数。已读水线在浏览器里，服务端不存，所以这里不可能给出「真正未读几条」——只给行。
+ * `total` 是行数。若服务端已存水线，每行带上 `readSeq`。
  */
 export interface ActivityEvent {
   bots: DmActivity[];
@@ -42,7 +51,9 @@ export type PlatformEvent =
   /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */
   | { type: 'global'; data: { what: GlobalChange; revision: number } }
   /** R-07（D198）：一个 Bot 的侧栏未读行变了，省掉前端每 60 秒一次 `/api/unread`。 */
-  | { type: 'activity'; data: ActivityEvent };
+  | { type: 'activity'; data: ActivityEvent }
+  /** 跨端已读水线推进：别的标签页/设备读到最新 seq，通知其余客户端实时清零徽标。 */
+  | { type: 'read'; data: ReadWatermarkEvent };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

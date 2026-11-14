@@ -197,6 +197,8 @@ app.get('/api/bootstrap', async (c) => {
 });
 
 // ---------------------------------------------------------------- system
+const SERVER_STARTED_AT = Date.now();
+
 app.get('/api/system/version', (c) => {
   const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
   const port = Number(process.env.PI_BOT_PORT ?? 3210);
@@ -241,6 +243,7 @@ app.get('/api/system/version', (c) => {
     arch: process.arch,
     pid: process.pid,
     port,
+    startedAt: SERVER_STARTED_AT,
   });
 });
 

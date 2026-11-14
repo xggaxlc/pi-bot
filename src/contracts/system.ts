@@ -13,6 +13,7 @@ export interface SystemVersionInfo {
   arch: string;
   pid: number;
   port: number;
+  startedAt?: number;
 }
 
 export interface UpdateCheckResult {
@@ -51,6 +52,11 @@ export interface UpgradeResult {
   ok: boolean;
   message: string;
   version?: string;
+  current?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  fromCommit?: string;
+  toCommit?: string;
   /** 被拒时的在途清单：`ok:false` + `inFlight.blocked:true`，清单可能被截到 20 条（`total` 是真实总数）；读失败放行时也会带 `error`。 */
   inFlight?: {
     blocked: boolean;
@@ -69,6 +75,10 @@ export interface UpgradeResult {
     kept: number;
   };
   rollback?: { attempted: boolean; ok: boolean; commit: string; restored: string[]; message: string };
+}
+
+export interface UpgradeStatusResponse {
+  report: UpgradeResult | null;
 }
 
 /** 看板行说的那种工作。与 `InFlightKind` 的前三种同义。 */

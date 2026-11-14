@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
+const { ChatArea } = await importWeb<{ ChatArea: any }>('features/chat/ChatArea');
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
-const { buildProcessGroupLayout, buildFoldedProcessLayout } = await importWeb<{
+const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('features/chat/MessageRenderer');
+const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
+const { resolveTrailingLiveTurn } = await importWeb<{
+  resolveTrailingLiveTurn: (params: {
+    entries: any[];
+    tasks: any[];
+    showThinking: boolean;
+    showTools: boolean;
+  }) => { trailingProcessGroup: any | null; hideHeader: boolean };
+}>('features/chat/ChatEntryRow');
+const { buildProcessGroupLayout, buildFoldedProcessLayout, mergeLiveProcessGroup } = await importWeb<{
   buildProcessGroupLayout: (
     entries: any[],
     hidden: Set<number>,
@@ -15,6 +26,14 @@ const { buildProcessGroupLayout, buildFoldedProcessLayout } = await importWeb<{
     entries: any[],
     opts: { showThinking: boolean; showTools: boolean },
   ) => { anchors: Map<number, any>; hidden: Set<number>; thinkingFolded: Set<number> };
+  mergeLiveProcessGroup: (params: {
+    trailingGroup?: any | null;
+    liveThinking?: string | null;
+    liveTools?: any[] | null;
+    showThinking: boolean;
+    showTools: boolean;
+    hasMainContent: boolean;
+  }) => any | null;
 }>('lib/processGroup');
 
 const BOT = { id: 'bot-a', name: '豆见' };
@@ -347,4 +366,303 @@ test('新话题只有 divider（无可见消息）时，ChatMessageList 显示�
     }),
   );
   assert.match(html, /向 豆见 发起对话/);
+});
+
+test('mergeLiveProcessGroup：把已落库尾部过程组与流式思考/工具合并为单组，并按开关过滤', () => {
+  const trailingGroup = {
+    id: 'g1',
+    items: [
+      { key: 't1', kind: 'thinking', text: '先查一下' },
+      { key: 'tool1', kind: 'tool', toolName: 'read', text: 'file1', failed: false },
+    ],
+    thinkingCount: 1,
+    toolCount: 1,
+    failedCount: 0,
+    toolLabels: ['文件读取'],
+  };
+
+  const merged = mergeLiveProcessGroup({
+    trailingGroup,
+    liveThinking: '继续思考',
+    liveTools: [
+      { callId: 'c2', name: 'bash', status: 'running', output: 'running...' },
+      { callId: 'c3', name: 'write', status: 'pending' },
+    ],
+    showThinking: true,
+    showTools: true,
+    hasMainContent: false,
+  });
+
+  assert.ok(merged);
+  assert.equal(merged.items.length, 5);
+  assert.equal(merged.thinkingCount, 2);
+  assert.equal(merged.toolCount, 3);
+  assert.equal(merged.live, true);
+  assert.equal(merged.items[2].status, 'done', '工具已开始执行时，该轮思考标记为 done');
+  assert.equal(merged.items[3].status, 'running');
+  assert.equal(merged.items[4].status, 'pending');
+
+  // 仅流式思考（无工具、无正文）时，thinking 状态为 running
+  const thinkingOnly = mergeLiveProcessGroup({
+    trailingGroup: null,
+    liveThinking: '正在推理',
+    liveTools: [],
+    showThinking: true,
+    showTools: true,
+    hasMainContent: false,
+  });
+  assert.equal(thinkingOnly.items.length, 1);
+  assert.equal(thinkingOnly.items[0].status, 'running');
+
+  // 开关关闭时不并入对应条目；无任何内容时返回 null
+  const hidden = mergeLiveProcessGroup({
+    trailingGroup: null,
+    liveThinking: '隐藏思考',
+    liveTools: [{ callId: 'c1', name: 'bash', status: 'running' }],
+    showThinking: false,
+    showTools: false,
+    hasMainContent: false,
+  });
+  assert.equal(hidden, null);
+});
+
+test('resolveTrailingLiveTurn：正确识别尾部过程组与是否已有回合头', () => {
+  // 1) 回合以过程组开头：抽出过程组，且由 LiveBubble 承担头像（hideHeader=false）
+  const case1 = resolveTrailingLiveTurn({
+    entries: [
+      entry({ role: 'user', text: '帮我查一下' }),
+      entry({ role: 'assistant', text: '', thinking: '先看看' }),
+      entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'ok' }),
+    ],
+    tasks: [],
+    showThinking: true,
+    showTools: true,
+  });
+  assert.ok(case1.trailingProcessGroup);
+  assert.equal(case1.trailingProcessGroup.items.length, 2);
+  assert.equal(case1.hideHeader, false);
+
+  // 2) 前面已经有正文气泡：抽出尾部过程组，但隐藏重复头像（hideHeader=true）
+  const case2 = resolveTrailingLiveTurn({
+    entries: [
+      entry({ role: 'user', text: '帮我查一下' }),
+      entry({ role: 'assistant', text: '我先去查下日志。' }),
+      entry({ role: 'assistant', text: '', thinking: '看看报错' }),
+      entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: 'err' }),
+    ],
+    tasks: [],
+    showThinking: true,
+    showTools: true,
+  });
+  assert.ok(case2.trailingProcessGroup);
+  assert.equal(case2.hideHeader, true);
+
+  // 3) 末尾是可见正文气泡：无尾部过程组，hideHeader=true
+  const case3 = resolveTrailingLiveTurn({
+    entries: [
+      entry({ role: 'user', text: 'hi' }),
+      entry({ role: 'assistant', text: '你好' }),
+    ],
+    tasks: [],
+    showThinking: true,
+    showTools: true,
+  });
+  assert.equal(case3.trailingProcessGroup, null);
+  assert.equal(case3.hideHeader, true);
+});
+
+test('ProcessStepGroup 展开态同时展示已完成项与进行中/等待中实时项及其输出', async () => {
+  const group = mergeLiveProcessGroup({
+    trailingGroup: {
+      id: 'g1',
+      items: [
+        { key: 't1', kind: 'thinking', text: '已完成思考内容' },
+        { key: 'tool1', kind: 'tool', toolName: 'read', text: 'done output', failed: false },
+      ],
+      thinkingCount: 1,
+      toolCount: 1,
+      failedCount: 0,
+      toolLabels: ['文件读取'],
+    },
+    liveThinking: '实时思考内容',
+    liveTools: [
+      { callId: 'c2', name: 'bash', status: 'running', output: 'live stdout' },
+      { callId: 'c3', name: 'write', status: 'pending' },
+    ],
+    showThinking: true,
+    showTools: true,
+    hasMainContent: false,
+  });
+
+  const collapsedHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group,
+      turnHeader: { activeBot: BOT, streaming: true },
+    }),
+  );
+  assert.match(collapsedHtml, /正在思考与执行操作（已完成 1 次，进行中 2 项）…/);
+  assert.match(collapsedHtml, /处理中/);
+  assert.equal(collapsedHtml.includes('输出中'), false);
+
+  const expandedHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group,
+      defaultOpen: true,
+      turnHeader: { activeBot: BOT, streaming: true },
+    }),
+  );
+  assert.match(expandedHtml, /完成/);
+  assert.match(expandedHtml, /执行中/);
+  assert.match(expandedHtml, /等待中/);
+  assert.match(expandedHtml, /文件读取/);
+  assert.match(expandedHtml, /终端命令调用/);
+  assert.match(expandedHtml, /文件写入\/编辑/);
+});
+
+test('ChatArea：流式进行中时，已落库过程组与实时思考/工具统一收进单个 ProcessStepGroup，下面无重复块或空框', async () => {
+  const entries = [
+    entry({ role: 'user', text: '检查一下仓库' }),
+    entry({ role: 'assistant', text: '', thinking: '先列出目录' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'list_dir', text: 'src/\ntest/' }),
+  ];
+
+  const html = await renderUi(
+    h(ChatArea, {
+      activeBot: { ...BOT, model: { provider: 'fake', modelId: 'm1' } },
+      allBots: [{ ...BOT, model: { provider: 'fake', modelId: 'm1' } }, PEER],
+      availableModels: [],
+      entries,
+      liveState: {
+        conversationId: 'conv-1',
+        running: true,
+        partial: '',
+        partialThinking: '接下来跑测试',
+        tools: [{ callId: 'c-live', name: 'bash', status: 'running', output: 'running tests' }],
+        compactions: [],
+        compactionFailure: null,
+      },
+      tasks: [],
+      showThinking: true,
+      showTools: true,
+      onSendMessage: async () => {},
+      onResetThread: async () => {},
+      onSelectBot: () => {},
+      onUpdateBot: async () => {},
+    }),
+  );
+
+  // 只有一个统一的过程组，没有上面「已完成…」下面又另起一块工具/思考卡片
+  assert.equal(occurrences(html, 'data-process-group=""'), 1);
+  assert.equal(html.includes('已完成思考与 1 次操作'), false, '不再把已落库和实时部分拆成两段');
+  assert.match(html, /正在思考与执行操作（已完成 1 次，进行中 1 项）…/);
+  // Bot 名字在聊天区仅出现一次（没有重复头像行）
+  assert.equal(occurrences(html, 'class="font-semibold text-[var(--text-primary)]">豆见<'), 1);
+  // partial 为空时，过程组下方不渲染空白回复框或「正在生成回复…」/「处理中…」占位
+  assert.equal(html.includes('正在生成回复'), false);
+  assert.equal(html.includes('处理中…'), false);
+  assert.equal(html.includes('prose'), false);
+  assert.match(html, /处理中/);
+});
+
+test('ChatArea：流式正文已开始输出时，思考与工具留在上方统一过程组，正文在下方渲染且不重复思考块', async () => {
+  const entries = [
+    entry({ role: 'user', text: '检查一下仓库' }),
+    entry({ role: 'assistant', text: '', thinking: '先列出目录' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'list_dir', text: 'src/\ntest/' }),
+  ];
+
+  const html = await renderUi(
+    h(ChatArea, {
+      activeBot: { ...BOT, model: { provider: 'fake', modelId: 'm1' } },
+      allBots: [{ ...BOT, model: { provider: 'fake', modelId: 'm1' } }, PEER],
+      availableModels: [],
+      entries,
+      liveState: {
+        conversationId: 'conv-1',
+        running: true,
+        partial: '检查完毕，一切正常。',
+        partialThinking: '整理最终结论',
+        tools: [],
+        compactions: [],
+        compactionFailure: null,
+      },
+      tasks: [],
+      showThinking: true,
+      showTools: true,
+      onSendMessage: async () => {},
+      onResetThread: async () => {},
+      onSelectBot: () => {},
+      onUpdateBot: async () => {},
+    }),
+  );
+
+  assert.equal(occurrences(html, 'data-process-group=""'), 1);
+  assert.match(html, /检查完毕，一切正常/);
+  // 思考已折进上方 ProcessStepGroup，下方正文里不重复出现思考卡片
+  assert.equal(html.includes('已完成深度思考'), false);
+  assert.equal(html.includes('正在深度思考'), false);
+  // 头像只出现一次
+  assert.equal(occurrences(html, 'class="font-semibold text-[var(--text-primary)]">豆见<'), 1);
+});
+
+test('LiveBubble：无正文且有实时思考/工具时，仅渲染单个过程组，下方无空占位框', async () => {
+  const html = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '',
+      partialThinking: '正在分析问题',
+      tools: [],
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+
+  assert.equal(occurrences(html, 'data-process-group=""'), 1);
+  assert.match(html, /正在深度思考…/);
+  assert.match(html, /处理中/);
+  assert.equal(html.includes('处理中…'), false, '已有活跃过程组时下方不再多出「处理中…」占位');
+  assert.equal(html.includes('prose'), false, '无正文时不渲染空正文框');
+});
+
+test('流式文案统一为「处理中」，不再使用「输出中」/「正在生成回复…」', async () => {
+  const rendererWaiting = await renderUi(
+    h(MessageRenderer, {
+      content: '',
+      isStreaming: true,
+      showThinking: false,
+    }),
+  );
+  assert.match(rendererWaiting, /处理中…/);
+  assert.equal(rendererWaiting.includes('正在生成回复'), false);
+
+  const liveWaiting = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '',
+      partialThinking: '',
+      tools: [],
+      activeBot: BOT,
+      allBots: [BOT],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.match(liveWaiting, />处理中</);
+  assert.match(liveWaiting, />处理中…</);
+  assert.equal(liveWaiting.includes('输出中'), false);
+  assert.equal(liveWaiting.includes('正在生成回复'), false);
+
+  for (const rel of [
+    'features/chat/LiveBubble.tsx',
+    'features/chat/ProcessStepGroup.tsx',
+    'features/chat/MessageRenderer.tsx',
+  ]) {
+    const src = readWebSource(rel);
+    assert.equal(src.includes('输出中'), false, `${rel} 不再出现「输出中」`);
+    assert.equal(src.includes('正在生成回复'), false, `${rel} 不再出现「正在生成回复」`);
+  }
 });

@@ -13,7 +13,7 @@ import { TooltipProvider } from '../components/Tooltip';
 import { PiBotLogo } from '../components/PiBotLogo';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { api } from '../lib/api';
+import { api, getBotThreadId } from '../lib/api';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
@@ -50,6 +50,9 @@ const EditBotModal = lazy(() => import('../components/EditBotModal').then((m) =>
 const CreateBotModal = lazy(() => import('../components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const CloneBotModal = lazy(() => import('../components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
 const GroupNameModal = lazy(() => import('../components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })));
+const MemoryManagerModal = lazy(() =>
+  import('../features/dialogs/MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
+);
 
 export default function App() {
   const bots = useSlice((state) => state.session.bots);
@@ -83,6 +86,8 @@ export default function App() {
   useHashRoute();
 
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
+  const [memoryModalTarget, setMemoryModalTarget] = useState<{ bot: BotConfig; conversationId: string } | null>(null);
+  const [memoryRefreshSeq, setMemoryRefreshSeq] = useState(0);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -193,6 +198,14 @@ export default function App() {
   const scheduleActions = useScheduleActions();
 
   const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
+  const handleOpenBotMemory = useCallback(
+    async (bot: BotConfig) => {
+      const currentCid = bot.id === activeBotId ? activeConversationId || conversationId : '';
+      const resolvedCid = currentCid || (await getBotThreadId(bot.id)).conversationId;
+      setMemoryModalTarget({ bot, conversationId: resolvedCid });
+    },
+    [activeBotId, activeConversationId, conversationId],
+  );
   const activeStoppableCount = activeBot
     ? stoppableCount({
         botId: activeBot.id,
@@ -386,6 +399,24 @@ export default function App() {
                   if (!open) setEditingBot(null);
                 }}
                 onSaved={loadBootstrap}
+                onOpenMemory={handleOpenBotMemory}
+                memoryRefreshSeq={memoryRefreshSeq}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+
+        {memoryModalTarget ? (
+          <ErrorBoundary title="记忆管理模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
+              <MemoryManagerModal
+                open={Boolean(memoryModalTarget)}
+                onOpenChange={(open) => {
+                  if (!open) setMemoryModalTarget(null);
+                }}
+                activeBot={memoryModalTarget.bot}
+                conversationId={memoryModalTarget.conversationId}
+                onChanged={() => setMemoryRefreshSeq((n) => n + 1)}
               />
             </Suspense>
           </ErrorBoundary>

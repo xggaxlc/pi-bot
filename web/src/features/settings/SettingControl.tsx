@@ -45,10 +45,10 @@ export function toStoredValue(spec: SettingSpec, draft: string | boolean): numbe
 
 /** 阈值输入下方那行实时提示；窗口未知时不给后半句，免得出现 `undefined`。 */
 export function triggerSummary(triggerTokens: number, windowTokens: number | undefined): string {
-  const head = `当前生效：${formatGroupedK(triggerTokens)}k 触发`;
+  const head = `当前生效：累计约 ${formatGroupedK(triggerTokens)}k 字符时触发整理`;
   if (!windowTokens || windowTokens <= 0) return head;
   const capped = Math.min(triggerTokens, Math.floor(windowTokens * 0.9));
-  return `${head}；模型窗口 ${formatGroupedK(windowTokens)}k → 超过 ${formatGroupedK(capped)}k 触发压缩（90% 兜底 = ${formatGroupedK(Math.floor(windowTokens * 0.9))}k）`;
+  return `${head}；当前模型容量 ${formatGroupedK(windowTokens)}k → 超过 ${formatGroupedK(capped)}k 时自动整理（最多不超过容量的 90%，即 ${formatGroupedK(Math.floor(windowTokens * 0.9))}k）`;
 }
 
 interface SettingControlProps {
@@ -82,11 +82,11 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             {spec.label}
           </label>
           {overridden && (
-            <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand)] font-medium align-middle">已改过</span>
+            <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand)] font-medium align-middle">已自定义</span>
           )}
         </div>
         {spec.hint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{spec.hint}</p>}
-        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">不可按 Bot 覆盖</p>}
+        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">全局生效（不支持按 Bot 单独设置）</p>}
       </div>
 
       {spec.type === 'boolean' ? (

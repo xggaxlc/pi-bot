@@ -44,7 +44,7 @@ test('有卡住的行：真渲染出 id / 标题 / Bot 名字 / 判据 / 怎么�
   const html = await renderUi(h(StaleWorkNotice, { report: REPORT }));
   assert.match(html, /有 1 个运行中的任务卡住了/);
   assert.match(html, /不会再有任何进展/);
-  assert.match(html, /占着这个 Bot 的并发名额/);
+  assert.match(html, /仍在占用 Bot 的同时执行名额/);
   assert.match(html, /sa-1/);
   assert.match(html, /\[分身\]/);
   assert.match(html, /并行调研/);

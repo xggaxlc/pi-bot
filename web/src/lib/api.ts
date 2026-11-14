@@ -2,6 +2,7 @@ import type {
   EnvironmentProbeResult,
   EnvironmentScanResult,
   EnvironmentHostKeyRecord,
+  MarkBotReadResult,
   McpServerInput,
   McpServerStatus,
   ProviderInput,
@@ -18,6 +19,7 @@ import type {
   ThreadEntry,
   UpdateCheckResult,
   UpgradeResult,
+  UpgradeStatusResponse,
 } from '../types';
 import { continuePath } from './continue';
 
@@ -563,9 +565,9 @@ export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpSe
   });
 }
 
-export function getSystemVersion(): Promise<SystemVersionInfo> {
+export function getSystemVersion(options: { signal?: AbortSignal } = {}): Promise<SystemVersionInfo> {
   // 版本/更新状态必须每次回源：关于页每次打开都要看到真实情况，不能被中间层缓存成旧的。
-  return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store' });
+  return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store', signal: options.signal });
 }
 
 export function getUpdateStatus(options: { force?: boolean } = {}): Promise<UpdateCheckResult> {
@@ -581,12 +583,26 @@ export function triggerUpgrade(): Promise<UpgradeResult> {
   });
 }
 
+export function getUpgradeStatus(options: { signal?: AbortSignal } = {}): Promise<UpgradeStatusResponse> {
+  return api<UpgradeStatusResponse>('/api/system/upgrade-status', {
+    cache: 'no-store',
+    signal: options.signal,
+  });
+}
+
 /**
  * 卡住的运行行（G-31）。只在打开「设置 → 关于」时查一次：这不是轮询接口，而且后台每分钟自己扫一轮。
  * 服务端扫描失败会回 500 + `ok:false`，`api()` 会抛错——调用方要显示「查不到」，不能当成「没有」。
  */
 export function getStaleWork(): Promise<StaleWorkReport> {
   return api<StaleWorkReport>('/api/system/stale-work', { cache: 'no-store' });
+}
+
+export function markBotRead(botId: string, seq: number): Promise<MarkBotReadResult> {
+  return api<MarkBotReadResult>(`/api/bots/${encodeURIComponent(botId)}/read`, {
+    method: 'POST',
+    body: { seq },
+  });
 }
 
 

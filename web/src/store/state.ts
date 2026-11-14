@@ -17,6 +17,7 @@
 
 import { INITIAL_TRANSCRIPT_STATE, type TranscriptState } from '../lib/transcriptLoad';
 import {
+  applyReadMark,
   foldUnread,
   pruneUnread,
   readWatermarks,
@@ -153,8 +154,12 @@ export const INITIAL_STATE: AppState = {
 
 export const store = createStore<AppState>(INITIAL_STATE);
 
+/** 服务端已确认的每只 Bot 已读水线（不入 `state.unread`，保持七片及初始形状不变）。 */
+let serverReadMarks: Record<string, number> = {};
+
 /** 单测用：每个用例从一个干净状态开始（不共享上一轮的残留）。 */
 export function resetStore(initial: AppState = INITIAL_STATE): void {
+  serverReadMarks = {};
   store.set(() => initial);
 }
 
@@ -245,15 +250,28 @@ function sameRecord(a: Record<string, unknown>, b: Record<string, unknown>): boo
 const sameUnread = (a: UnreadState, b: UnreadState): boolean =>
   sameRecord(a.rows, b.rows) && sameRecord(a.marks, b.marks) && sameRecord(a.byBotId, b.byBotId);
 
-/** 写回 `localStorage`。`writeWatermarks` 自己吞掉配额 / 隐私模式的失败：徽标不是别的东西依赖的状态。 */
+/** 记录服务端返回的已读水线（只升不降），供去重判断哪些本地水线需要同步到服务端。 */
+export function recordServerReadMark(botId: string, readSeq: number): void {
+  if (!botId || typeof readSeq !== 'number' || !Number.isFinite(readSeq) || readSeq < 0) return;
+  const normalized = Math.trunc(readSeq);
+  const prev = serverReadMarks[botId];
+  if (typeof prev !== 'number' || normalized > prev) {
+    serverReadMarks = { ...serverReadMarks, [botId]: normalized };
+  }
+}
+
+export function getServerReadMarks(): Record<string, number> {
+  return serverReadMarks;
+}
+
+/** 写回 `localStorage` 作为本地快速缓存。`writeWatermarks` 自己吞掉配额 / 隐私模式的失败。 */
 function persistMarks(previous: Record<string, number>): void {
   const marks = store.get().unread.marks;
   if (marks !== previous) writeWatermarks(marks);
 }
 
 /**
- * 首屏把 `localStorage` 里的水线读回内存（一次）。不读就等于把「已经读过」的记录丢掉 —— 每只 Bot 都会按满窗算。
- * 必须在第一次 `applyUnreadRows(…, { replaceAll: true })` **之前**调用（`App` 的挂载 effect 早于 SSE 建连）。
+ * 首屏把 `localStorage` 里的水线读回内存（一次），早于第一次 `/api/unread` 返回，避免首屏闪烁。
  */
 export function hydrateUnread(storage?: Storage): void {
   const marks = readWatermarks(storage);
@@ -265,12 +283,14 @@ export function hydrateUnread(storage?: Storage): void {
 }
 
 /**
- * 收到一批未读行：**替换行 + 用本窗口水线重算**（`foldUnread()`），然后把水线写回 `localStorage`。
+ * 收到一批未读行：**替换行 + 合并服务端/本地水线并重算**（`foldUnread()`），然后把水线缓存写回 `localStorage`。
  *
  * `replaceAll: true` = 整表（`GET /api/unread`）；`false` = 只替换 `rows` 里出现的这些 Bot（`activity` 事件）。
- * 两条路走同一个函数，所以「推送」与「刚好又拉了一次」算出来的数字逐字相同。
  */
 export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAll?: boolean } = {}): void {
+  for (const row of rows) {
+    if (row.readSeq !== undefined) recordServerReadMark(row.botId, row.readSeq);
+  }
   const before = store.get().unread.marks;
   store.set((state) => {
     const unread = foldUnread({
@@ -285,6 +305,19 @@ export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAl
 }
 
 /**
+ * 收到服务端跨端已读事件（SSE `read`）或写入确认：单调推进水线并立刻重算未读数。
+ */
+export function applyReadWatermark(botId: string, readSeq: number): void {
+  recordServerReadMark(botId, readSeq);
+  const before = store.get().unread.marks;
+  store.set((state) => {
+    const unread = applyReadMark(state.unread, botId, readSeq, state.session.activeBotId);
+    return unread === state.unread ? state : { ...state, unread };
+  });
+  persistMarks(before);
+}
+
+/**
  * 切 Bot / 会话就绪：把当前 Bot 的水线推到它最新的 seq（消息就在眼前），所有条数按新水线重算。
  * 只重算、不拉取 —— 红点要毫秒级消退，不能等下一次事件。
  */
@@ -294,6 +327,12 @@ export function markActiveBotRead(): void {
 
 /** 别的窗口删了 Bot：丢掉不在清单里的行与水线（残留会让侧栏徽标与标题栏总数挂着幽灵数字）。 */
 export function pruneUnreadBots(botIds: readonly string[]): void {
+  const keep = new Set(botIds);
+  const nextServerMarks: Record<string, number> = {};
+  for (const [botId, seq] of Object.entries(serverReadMarks)) {
+    if (keep.has(botId)) nextServerMarks[botId] = seq;
+  }
+  serverReadMarks = nextServerMarks;
   const before = store.get().unread.marks;
   store.set((state) => {
     const unread = pruneUnread(state.unread, botIds, state.session.activeBotId);

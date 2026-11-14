@@ -116,6 +116,13 @@ interface UnreadRow {
   conversationId: string;
   latestSeq: number;
   recentSeqs: number[];
+  readSeq?: number;
+}
+
+interface ReadPayload {
+  botId: string;
+  readSeq: number;
+  updatedAt: number;
 }
 
 /** 事件体（`ActivityEvent`，`src/runtime/events.ts`）。形状写进回执与 `docs/architecture/backend-structure.md`。 */
@@ -180,6 +187,7 @@ async function unreadRow(botId: string): Promise<UnreadRow> {
 
 interface Stream {
   activities: ActivityPayload[];
+  reads: ReadPayload[];
   close: () => void;
 }
 
@@ -193,6 +201,7 @@ interface Stream {
 function openStream(): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const activities: ActivityPayload[] = [];
+    const reads: ReadPayload[] = [];
     let buffer = '';
     const req = http.get(`${base}/api/events`, { agent: false }, (res) => {
       assert.equal(res.statusCode, 200);
@@ -206,12 +215,13 @@ function openStream(): Promise<Stream> {
           const event = /^event: (.+)$/m.exec(block)?.[1];
           const payload = /^data: (.+)$/m.exec(block)?.[1];
           if (event === 'activity' && payload) activities.push(JSON.parse(payload) as ActivityPayload);
+          if (event === 'read' && payload) reads.push(JSON.parse(payload) as ReadPayload);
           at = buffer.indexOf('\n\n');
         }
       });
       // 关流之后 ECONNRESET 之类的错误不该冒成未处理异常。
       res.on('error', () => {});
-      resolve({ activities, close: () => req.destroy() });
+      resolve({ activities, reads, close: () => req.destroy() });
     });
     req.on('error', (error) => reject(error));
   });
@@ -363,5 +373,96 @@ test('/api/unread 的返回结构不变（老页面 / 断线重连还要用）',
     assert.deepEqual(Object.keys(row).sort(), ['botId', 'conversationId', 'latestSeq', 'recentSeqs']);
     assert.equal(typeof row.latestSeq, 'number');
     assert.ok(Array.isArray(row.recentSeqs));
+  }
+});
+
+// ---------------------------------------------------------------- 5. 跨端已读水线：POST /api/bots/:id/read + read SSE + /api/unread
+test('POST /api/bots/:id/read 参数与未知 Bot 校验', async () => {
+  const missing = await postJson('/api/bots/no-such-bot/read', { seq: 1 });
+  assert.equal(missing.status, 404);
+
+  const bot = await newBot('read-validate');
+  const negative = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, { seq: -1 });
+  assert.equal(negative.status, 400);
+
+  const nonInt = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, { seq: 1.5 });
+  assert.equal(nonInt.status, 400);
+
+  const badBody = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, {});
+  assert.equal(badBody.status, 400);
+});
+
+test('POST /api/bots/:id/read 单调落库、广播 SSE read 且随 /api/unread 与 activity 返回', async () => {
+  gate = undefined;
+  replyText = '第一条回复';
+  const bot = await newBot('read-sync');
+  const stream = await openStream();
+  try {
+    const firstSend = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/messages`, { text: '你好' });
+    assert.equal(firstSend.status, 200);
+    await waitFor(
+      () => stream.activities.some((event) => event.bots.some((row) => row.botId === bot.id)),
+      '第一条回复 activity',
+    );
+    const firstRow = await unreadRow(bot.id);
+    assert.equal(firstRow.readSeq, undefined);
+    assert.ok(firstRow.latestSeq > 0);
+
+    // 1. 推进到 firstRow.latestSeq：返回 200、推 SSE read、/api/unread 带上 readSeq
+    const mark1 = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, { seq: firstRow.latestSeq });
+    assert.equal(mark1.status, 200);
+    const parsed1 = JSON.parse(mark1.text) as { ok: boolean; botId: string; readSeq: number; updatedAt: number };
+    assert.equal(parsed1.ok, true);
+    assert.equal(parsed1.botId, bot.id);
+    assert.equal(parsed1.readSeq, firstRow.latestSeq);
+    assert.ok(parsed1.updatedAt > 0);
+
+    await waitFor(
+      () => stream.reads.some((event) => event.botId === bot.id && event.readSeq === firstRow.latestSeq),
+      '第一次 SSE read 事件',
+    );
+    const afterMark1 = await unreadRow(bot.id);
+    assert.equal(afterMark1.readSeq, firstRow.latestSeq);
+    assert.equal(unreadCount(afterMark1, afterMark1.readSeq ?? 0), 0);
+
+    // 2. 过期/更低 seq：单调不倒退，不重复推 SSE read
+    const readsBeforeStale = stream.reads.filter((event) => event.botId === bot.id).length;
+    const stale = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, {
+      seq: Math.max(0, firstRow.latestSeq - 1),
+    });
+    assert.equal(stale.status, 200);
+    const parsedStale = JSON.parse(stale.text) as { ok: boolean; botId: string; readSeq: number; updatedAt: number };
+    assert.equal(parsedStale.readSeq, firstRow.latestSeq);
+    assert.equal(parsedStale.updatedAt, parsed1.updatedAt);
+    await sleep(150);
+    assert.equal(stream.reads.filter((event) => event.botId === bot.id).length, readsBeforeStale);
+
+    // 3. 下一条回复触发的 activity 也保留 readSeq=firstRow.latestSeq，然后再次推进到新 latestSeq
+    replyText = '第二条回复';
+    const secondSend = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/messages`, { text: '再来一句' });
+    assert.equal(secondSend.status, 200);
+    await waitFor(
+      () =>
+        stream.activities.some((event) =>
+          event.bots.some((row) => row.botId === bot.id && row.latestSeq > firstRow.latestSeq),
+        ),
+      '第二条回复 activity',
+    );
+    const secondActivity = stream.activities.find((event) =>
+      event.bots.some((row) => row.botId === bot.id && row.latestSeq > firstRow.latestSeq),
+    )!;
+    const secondRow = secondActivity.bots.find((row) => row.botId === bot.id)!;
+    assert.equal(secondRow.readSeq, firstRow.latestSeq);
+    assert.equal(unreadCount(secondRow, secondRow.readSeq), 1);
+
+    const mark2 = await postJson(`/api/bots/${encodeURIComponent(bot.id)}/read`, { seq: secondRow.latestSeq });
+    assert.equal(mark2.status, 200);
+    await waitFor(
+      () => stream.reads.some((event) => event.botId === bot.id && event.readSeq === secondRow.latestSeq),
+      '第二次 SSE read 事件',
+    );
+    assert.equal((await unreadRow(bot.id)).readSeq, secondRow.latestSeq);
+  } finally {
+    stream.close();
   }
 });

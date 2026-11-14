@@ -338,7 +338,7 @@ const MODAL_CASES: ModalCase[] = [
     module: 'features/dialogs/MemoryManagerModal',
     exportName: 'MemoryManagerModal',
     props: { open: true, onOpenChange: noop, activeBot: BOT, conversationId: '1' },
-    landmarks: ['长期记忆管理', 'L1 事实条目', 'ALPHA'],
+    landmarks: ['记忆管理', '核心记忆', 'ALPHA'],
   },
   {
     module: 'features/board/ScheduleTaskModal',

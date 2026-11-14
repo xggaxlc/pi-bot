@@ -1,12 +1,11 @@
 import React from 'react';
-import { BookOpen, Code2, FileText, History, Plus } from 'lucide-react';
+import { BookOpen, FileText, History, Plus } from 'lucide-react';
 import type { MemoryScope } from '../../../lib/api';
 import { Button } from '../../../ui/Button';
 import { cn, type ModalTab } from './memoryHelpers';
 
 interface MemoryCapacityTabsProps {
   scope: MemoryScope;
-  botName: string;
   used: number;
   limit: number;
   pct: number;
@@ -23,7 +22,6 @@ interface MemoryCapacityTabsProps {
 
 export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
   scope,
-  botName,
   used,
   limit,
   pct,
@@ -42,11 +40,11 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span className="font-medium text-[var(--text-primary)]">
-            {scope === 'bot' ? `MEMORY.md（${botName} 独享）` : 'USER.md（全部 Bot 共享）'}
+            {scope === 'bot' ? '常用记忆（当前 Bot 独享）' : '全局偏好（所有 Bot 共享）'}
           </span>
           {nearCap && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-              <span>≥ 80% 警戒线：优先合并或下沉至 L3 主题</span>
+              <span>容量快满了，建议合并相似条目或移入专题笔记</span>
             </span>
           )}
         </div>
@@ -56,9 +54,9 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           <span>{limit} 字符</span>
           <span className="text-[var(--text-muted)] ml-1">({pct}%)</span>
           <span className="text-[var(--border-strong)] mx-1.5">·</span>
-          <span>{entriesCount} 条事实</span>
+          <span>{entriesCount} 条</span>
           <span className="text-[var(--border-strong)] mx-1.5">·</span>
-          <span>{topicsCount} 篇 L3 主题</span>
+          <span>{topicsCount} 篇专题</span>
         </div>
       </div>
 
@@ -83,7 +81,7 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           )}
         >
           <BookOpen className="size-3.5" />
-          <span>L1 事实条目 ({entriesCount})</span>
+          <span>核心记忆 ({entriesCount})</span>
         </button>
         <button
           type="button"
@@ -96,7 +94,7 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           )}
         >
           <FileText className="size-3.5" />
-          <span>L3 主题文件 ({topicsCount})</span>
+          <span>专题笔记 ({topicsCount})</span>
         </button>
         <button
           type="button"
@@ -115,18 +113,14 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
 
       {tab === 'entries' && (
         <div className="flex items-center justify-end gap-1.5 pb-2 sm:pb-1.5 shrink-0">
-          <Button
-            variant={rawMode ? 'primary' : 'outline'}
-            size="xs"
-            onClick={onToggleRawMode}
-          >
-            <Code2 className="size-3" />
-            <span>{rawMode ? '返回卡片视图' : '整篇编辑'}</span>
-          </Button>
-          {!rawMode && (
+          {rawMode ? (
+            <Button variant="outline" size="xs" onClick={onToggleRawMode}>
+              <span>返回卡片视图</span>
+            </Button>
+          ) : (
             <Button variant="primary" size="xs" onClick={onStartAddEntry}>
               <Plus className="size-3" />
-              <span>新增条目</span>
+              <span>新增记忆</span>
             </Button>
           )}
         </div>

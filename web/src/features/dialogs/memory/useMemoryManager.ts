@@ -109,7 +109,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       })
       .catch((err) => {
         if (!active) return;
-        setTopicError(err instanceof Error ? err.message : '读取主题文件失败');
+        setTopicError(err instanceof Error ? err.message : '读取专题笔记失败');
       })
       .finally(() => {
         if (active) setTopicLoading(false);
@@ -222,7 +222,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
   const startCreateTopic = () => {
     setCreatingTopic(true);
     setNewTopicName('');
-    setTopicText('# 主题标题\n\n- 记录该子系统的核心机制、坑点与约定\n');
+    setTopicText('# 专题标题\n\n- 记录详细背景、约定与排查要点\n');
     setTopicError(null);
     setTopicSavedHint(false);
   };
@@ -236,11 +236,11 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
     if (!conversationId) return;
     const targetName = creatingTopic ? newTopicName.trim() : selectedTopic;
     if (!targetName) {
-      setTopicError('请填写主题文件名（例如 scheduler 或 memory-sync）');
+      setTopicError('请填写笔记名称（例如 project-setup 或 api-guide）');
       return;
     }
     if (!topicText.trim()) {
-      setTopicError('主题文件内容不能为空');
+      setTopicError('专题笔记内容不能为空');
       return;
     }
     setTopicSaving(true);
@@ -255,7 +255,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       setTopicSavedHint(true);
       onChanged?.();
     } catch (err) {
-      setTopicError(err instanceof Error ? err.message : '保存主题文件失败');
+      setTopicError(err instanceof Error ? err.message : '保存专题笔记失败');
     } finally {
       setTopicSaving(false);
     }
@@ -272,7 +272,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setTopicError(err instanceof Error ? err.message : '删除主题文件失败');
+      setTopicError(err instanceof Error ? err.message : '删除专题笔记失败');
       throw err;
     } finally {
       setDeleting(false);

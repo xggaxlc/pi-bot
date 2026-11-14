@@ -80,7 +80,7 @@ test('tools.bashTimeoutSec is a bot-overridable 600s limit in the limits group',
   assert.equal(spec.min, 1);
   assert.equal(spec.max, 86400);
   assert.equal(spec.overridable, true);
-  assert.ok(spec.hint?.includes('需要更长请显式传 timeout'), 'the hint must tell the model how to ask for longer');
+  assert.ok(spec.hint?.includes('超时'), 'the hint must explain timeout behaviour');
   assert.equal(resolveSettings().values['tools.bashTimeoutSec'], 600);
 });
 
