@@ -6,6 +6,28 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.14.1 — 2026-11-14
+
+### 用户可见
+
+- **修复内置桌面「画面全黑」**：在本身就登录着图形桌面（Ubuntu 的 GNOME Wayland）的机器上打开「电脑桌面」，以前是一片全黑，宿主屏幕上还会多出一条白色横条并弹出「合成器不支持 wlr-layer-shell 协议」的报错。现在远程桌面使用自己独立的环境变量、私有 `XDG_RUNTIME_DIR` 与私有 D-Bus 会话，只画在网页里那块屏上，宿主桌面不再被影响，打开就能看到完整桌面（顶部面板 + 桌面图标）。
+- **补了初始底色**：壁纸还没画出来时不再是纯黑，而是深色底。
+
+### 升级须知
+
+- **没有库结构变化**，不需要迁移。
+- **升级后请重启一次桌面**（面板里点电源 → 重启，或运行 `pi-bot desktop restart`）：旧的 `xstartup` 会在下次启动时按新逻辑重写。
+- **新增可选能力**：`PI_BOT_DESKTOP_EXTERNAL=1` 可以让 Linux 直连宿主已有的 VNC 服务（默认 `5900`），不再自己起 `Xvnc`。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的命令会被直接终止，别让长命令跑着的时候点升级。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+
+### 内部
+
+- `src/runtime/desktop-service.ts`：新增 `buildIsolatedDesktopEnv()` 与 `buildXstartupScript(runtimeDir)`，剥离 `WAYLAND_DISPLAY` / `SWAYSOCK` / `GNOME_*` / `SESSION_MANAGER` / `DBUS_SESSION_BUS_ADDRESS` / `SYSTEMD_EXEC_PID` 等宿主会话变量，强制 `GDK_BACKEND=x11`、`QT_QPA_PLATFORM=xcb`、`XDG_SESSION_TYPE=x11`、`XDG_CURRENT_DESKTOP=XFCE`，并给桌面会话一个私有 `XDG_RUNTIME_DIR`（`<dataDir>/desktop/runtime`，`0700`）。
+- `xstartup` 改用 `dbus-run-session` 起私有 D-Bus 会话（回退 `dbus-launch`），`xsetroot -solid "#1e293b"` 兜底底色；`stop()` 对会话进程组发 `SIGTERM`（`kill(-pid)`）整棵回收，避免残留 XFCE 进程。
+- 新增 `PI_BOT_DESKTOP_EXTERNAL=1`（`managed:false`，直连宿主 VNC 服务，端口/密码可配）。
+- 本版基于 v0.14.0。合并前 PM 在真实的 GNOME Wayland 宿主（生产机）上做端到端验证：用同一份 `xstartup` 在 `:98` 起会话，`xfwm4` / `xfce4-panel` / `xfdesktop` 全部正常启动，抓屏可见顶部面板与桌面图标；修复前同机 `:99` 抓屏为纯黑（平均色 `#000000`）。
+
 ## v0.14.0 — 2026-11-14
 
 ### 用户可见
