@@ -204,6 +204,7 @@ test('service worker sw.js never caches API/health/SSE/assets and handles notifi
   );
   assert.equal(shouldBypass(makeRequest('https://bot.example.com/health'), new URL('https://bot.example.com/health')), true);
   assert.equal(shouldBypass(makeRequest('https://bot.example.com/healthz'), new URL('https://bot.example.com/healthz')), true);
+  assert.equal(shouldBypass(makeRequest('https://bot.example.com/health/live'), new URL('https://bot.example.com/health/live')), true);
   assert.equal(shouldBypass(makeRequest('https://bot.example.com/api/bootstrap'), new URL('https://bot.example.com/api/bootstrap')), true);
   assert.equal(shouldBypass(makeRequest('https://bot.example.com/api/chat', 'POST'), new URL('https://bot.example.com/api/chat')), true);
 
@@ -253,6 +254,20 @@ test('service worker sw.js never caches API/health/SSE/assets and handles notifi
   });
   await Promise.all(clickWait2);
   assert.deepEqual(openedUrls, ['https://bot.example.com/#/b/bot-2']);
+
+  // notificationclick blocks protocol-relative, backslash, and external open-redirect URLs
+  for (const evilUrl of ['//evil.com', '/\\evil.com', '/\t/evil.com', 'https://evil.com/phish', '///evil.com']) {
+    const evilWait: Promise<unknown>[] = [];
+    listeners.get('notificationclick')?.({
+      notification: {
+        close: () => {},
+        data: { url: evilUrl, botId: 'bot-evil' },
+      },
+      waitUntil: (p: Promise<unknown>) => evilWait.push(p),
+    });
+    await Promise.all(evilWait);
+    assert.equal(openedUrls[openedUrls.length - 1], 'https://bot.example.com/', `must reject ${evilUrl}`);
+  }
 });
 
 test('notifications helper handles non-secure HTTP, iOS standalone hint, permissions, and preferences', async () => {

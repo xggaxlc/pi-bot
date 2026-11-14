@@ -1,7 +1,29 @@
 /* Pi-Bot Service Worker — safe PWA installability & notification click handler. */
 
-const BYPASS_PREFIXES = ['/api/', '/uploads/'];
-const BYPASS_EXACT = new Set(['/api', '/health', '/healthz', '/sw.js']);
+const BYPASS_PREFIXES = ['/api/', '/uploads/', '/health'];
+const BYPASS_EXACT = new Set(['/api', '/sw.js']);
+
+function resolveSafeTarget(rawUrl) {
+  const fallbackUrl = new URL('/', self.location.origin);
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl.startsWith('/') ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\')
+  ) {
+    return { targetPath: '/', targetUrl: fallbackUrl.href };
+  }
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    if (parsed.origin !== self.location.origin) {
+      return { targetPath: '/', targetUrl: fallbackUrl.href };
+    }
+    const targetPath = `${parsed.pathname}${parsed.search}${parsed.hash}` || '/';
+    return { targetPath, targetUrl: parsed.href };
+  } catch {
+    return { targetPath: '/', targetUrl: fallbackUrl.href };
+  }
+}
 
 function shouldBypassRequest(request, url) {
   if (!request || request.method !== 'GET') return true;
@@ -48,8 +70,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification && event.notification.data ? event.notification.data : {};
-  const targetPath = typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
-  const targetUrl = new URL(targetPath, self.location.origin).href;
+  const { targetPath, targetUrl } = resolveSafeTarget(data.url);
 
   event.waitUntil(
     (async () => {
