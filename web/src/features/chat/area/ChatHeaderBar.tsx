@@ -9,6 +9,7 @@ import {
   CalendarClock,
   Menu,
   MessageSquarePlus,
+  Monitor,
   PanelRight,
   Search,
   ShieldAlert,
@@ -26,6 +27,7 @@ export interface ChatHeaderBarProps {
   enabledBotSchedulesCount: number;
   runningBotSchedulesCount: number;
   stoppableCount: number;
+  desktopOpen?: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
   onOpenMobileMenu?: () => void;
@@ -33,6 +35,7 @@ export interface ChatHeaderBarProps {
   onOpenSchedulesInspector: () => void;
   onOpenStopAll: () => void;
   onOpenConfirmReset: () => void;
+  onToggleDesktop?: () => void;
   onToggleRightPanel: () => void;
 }
 
@@ -48,6 +51,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   enabledBotSchedulesCount,
   runningBotSchedulesCount,
   stoppableCount,
+  desktopOpen = false,
   rightPanelOpen,
   hasRunningTasks,
   onOpenMobileMenu,
@@ -55,6 +59,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onOpenSchedulesInspector,
   onOpenStopAll,
   onOpenConfirmReset,
+  onToggleDesktop,
   onToggleRightPanel,
 }) => (
   <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-md flex items-center justify-between gap-2 select-none z-10 shrink-0">
@@ -193,6 +198,24 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       )}
 
       <ThemeSwitcher variant="compact" size="xs" className="hidden sm:inline-flex" />
+
+      {/* 电脑桌面面板开关 */}
+      {onToggleDesktop && (
+        <Hint label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}>
+          <button
+            aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+            type="button"
+            onClick={onToggleDesktop}
+            className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
+              desktopOpen
+                ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <Monitor className="w-4 h-4" />
+          </button>
+        </Hint>
+      )}
 
       {/* 右侧面板折叠开关 */}
       <Hint label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}>

@@ -97,6 +97,7 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
+  const [toggleDesktopSeq, setToggleDesktopSeq] = useState(0);
 
   const sseLiveRef = useRef<string | null>(null);
   const transcriptSeqRef = useRef(0);
@@ -348,6 +349,7 @@ export default function App() {
           focusSchedulesSeq={focusSchedulesSeq}
           openResetSeq={newTopicSeq}
           openStopAllSeq={stopAllSeq}
+          toggleDesktopSeq={toggleDesktopSeq}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -501,6 +503,7 @@ export default function App() {
           onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
           onNewTopic={activeBot ? () => setNewTopicSeq((n) => n + 1) : undefined}
           onStopAll={activeBot && activeStoppableCount > 0 ? () => setStopAllSeq((n) => n + 1) : undefined}
+          onToggleDesktop={() => setToggleDesktopSeq((n) => n + 1)}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
         />

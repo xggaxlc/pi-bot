@@ -43,7 +43,7 @@ interface BoundarySite {
   title: string;
 }
 
-/** 7 处：App 里 5 个懒弹窗 + 工作台面板 + 「全部停止」（与派单 D221 的清单逐条对应）。 */
+/** 8 处：App 里 5 个懒弹窗 + 工作台面板 + 电脑桌面面板 + 「全部停止」（与派单 D221 及远程桌面清单逐条对应）。 */
 const SITES: BoundarySite[] = [
   { source: 'app/App.tsx', condition: 'settingsOpen', tag: 'SettingsModal', skeleton: 'ModalSkeleton', title: '设置模块加载异常' },
   { source: 'app/App.tsx', condition: 'editingBot', tag: 'EditBotModal', skeleton: 'ModalSkeleton', title: 'Bot 设置模块加载异常' },
@@ -58,6 +58,13 @@ const SITES: BoundarySite[] = [
     title: '工作台面板加载异常',
   },
   {
+    source: 'features/chat/ChatArea.tsx',
+    condition: 'desktopOpen',
+    tag: 'DesktopPanel',
+    skeleton: 'InspectorSkeleton',
+    title: '电脑桌面面板加载异常',
+  },
+  {
     source: 'features/chat/area/ChatAreaModals.tsx',
     condition: 'stopAllDialogOpen',
     tag: 'StopAllDialog',
@@ -66,7 +73,7 @@ const SITES: BoundarySite[] = [
   },
 ];
 
-test('D221 作用域：7 个懒加载挂载点都包了 ErrorBoundary，且边界里只有这一个挂载点', () => {
+test('D221 作用域：8 个懒加载挂载点都包了 ErrorBoundary，且边界里只有这一个挂载点', () => {
   for (const site of SITES) {
     // 边界组件必须是静态 import：懒加载一个边界等于「chunk 挂了没人接」。
     assert.equal(

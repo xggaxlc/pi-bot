@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useMemo } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -48,6 +48,9 @@ export { describeBotMessageTitle } from './area/chatTitles';
 const RightTaskPanel = lazy(() =>
   import('../board/RightTaskPanel').then((m) => ({ default: m.RightTaskPanel })),
 );
+const DesktopPanel = lazy(() =>
+  import('../desktop/DesktopPanel').then((m) => ({ default: m.DesktopPanel })),
+);
 
 export interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -68,6 +71,7 @@ export interface ChatAreaProps {
   focusSchedulesSeq?: number;
   openResetSeq?: number;
   openStopAllSeq?: number;
+  toggleDesktopSeq?: number;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
@@ -117,6 +121,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   focusSchedulesSeq = 0,
   openResetSeq = 0,
   openStopAllSeq = 0,
+  toggleDesktopSeq = 0,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
@@ -152,6 +157,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setRunsDialogTarget,
     openSchedulesInspector,
   } = useInspectorPanel(focusSchedulesSeq);
+
+  const [desktopOpen, setDesktopOpen] = useState(false);
+  const updateDesktopOpen = useCallback((next: boolean) => {
+    setDesktopOpen(next);
+  }, []);
+  const lastToggleDesktopSeqRef = useRef(toggleDesktopSeq);
+  useEffect(() => {
+    if (toggleDesktopSeq !== lastToggleDesktopSeqRef.current) {
+      lastToggleDesktopSeqRef.current = toggleDesktopSeq;
+      if (toggleDesktopSeq > 0) {
+        setDesktopOpen((prev) => !prev);
+      }
+    }
+  }, [toggleDesktopSeq]);
 
   const currentHandoffTask = useSlice((state) => state.ui.work);
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
@@ -238,6 +257,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
         runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
         stoppableCount={ctrl.stoppableCount}
+        desktopOpen={desktopOpen}
         rightPanelOpen={rightPanelOpen}
         hasRunningTasks={tasks.some((t) => t.status === 'running')}
         onOpenMobileMenu={onOpenMobileMenu}
@@ -245,6 +265,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onOpenSchedulesInspector={openSchedulesInspector}
         onOpenStopAll={() => ctrl.setStopAllOpen(true)}
         onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
+        onToggleDesktop={() => updateDesktopOpen(!desktopOpen)}
         onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpen)}
       />
 
@@ -363,6 +384,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 远程电脑桌面面板 (按需懒加载，默认关闭以节省流量) */}
+        {desktopOpen ? (
+          <ErrorBoundary title="电脑桌面面板加载异常">
+            <Suspense fallback={<InspectorSkeleton />}>
+              <DesktopPanel
+                open={desktopOpen}
+                onClose={() => updateDesktopOpen(false)}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
 
         {/* 右侧折叠面板 (按需懒加载) */}
         {rightPanelOpen ? (

@@ -134,6 +134,7 @@ test('懒加载接线：重弹窗与工作台面板一个都不少（设置 / Bo
     'features/chat/BotHandoffDialog',
     'features/sidebar/TopicHistoryDialog',
     'features/board/RightTaskPanel',
+    'features/desktop/DesktopPanel',
     'features/chat/StopAllDialog',
   ]) {
     assert.ok(modules.has(required), `${required} 应当走 React.lazy（否则它整个进了首屏）`);
@@ -436,6 +437,14 @@ const MODAL_CASES: ModalCase[] = [
     exportName: 'StopAllDialog',
     props: { open: true, onOpenChange: noop, botId: BOT.id, botName: BOT.name, conversationId: 'conv-1', preview: null },
     landmarks: ['全部工作？', '停掉这个 Bot 发起的全部工作'],
+  },
+  {
+    // 内置远程电脑桌面面板按需懒加载。
+    module: 'features/desktop/DesktopPanel',
+    exportName: 'DesktopPanel',
+    dialog: false,
+    props: { open: true, onClose: noop },
+    landmarks: ['电脑桌面', '省流'],
   },
 ];
 
