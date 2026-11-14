@@ -1590,6 +1590,67 @@ test('DesktopService: start()/stop()/restart() 生命周期串行化防止竞态
   assert.equal(restartRes.status.running, true);
   assert.equal(spawned.filter((s) => s.command.endsWith('xstartup')).length, 1);
 
+  // 3) restart() 在 doStop() 阶段被并发 stop() 中断：绝不继续拉起新 Xvnc
+  spawned.length = 0;
+  killed.length = 0;
+  let delayedStopResolve: (() => void) | null = null;
+  const svc3 = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 300,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command) => {
+      const child = new FakeChildProcess(++nextPid);
+      spawned.push({ command, child });
+      if (command === 'Xvnc') {
+        setTimeout(() => {
+          portUp = true;
+        }, 10);
+      }
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM') {
+        if (delayedStopResolve) {
+          // 模拟进程收到 SIGTERM 后稍晚释放端口，给并发 stop() 留出打断窗口
+          setTimeout(() => {
+            portUp = false;
+            delayedStopResolve?.();
+            delayedStopResolve = null;
+          }, 30);
+        } else {
+          portUp = false;
+        }
+      }
+    },
+  });
+
+  portUp = false;
+  assert.equal((await svc3.start()).ok, true);
+  spawned.length = 0;
+  killed.length = 0;
+
+  const sigtermSent = new Promise<void>((resolve) => {
+    delayedStopResolve = resolve;
+  });
+  const pRestart3 = svc3.restart();
+  await waitFor(() => killed.some((k) => k.signal === 'SIGTERM'));
+  const pStop3 = svc3.stop();
+  await sigtermSent;
+
+  const [restartRes3, stopRes3] = await Promise.all([pRestart3, pStop3]);
+  assert.equal(restartRes3.ok, false);
+  assert.equal(stopRes3.ok, true);
+  assert.equal(stopRes3.status.running, false);
+  assert.equal(spawned.length, 0, 'restart() interrupted during doStop() must not spawn new Xvnc/xstartup');
+
   await svc2.stop();
 });
 

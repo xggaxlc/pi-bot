@@ -587,7 +587,8 @@ export class DesktopService {
   }
 
   start(): Promise<DesktopStartResult> {
-    return this.runWithLifecycleLock(() => this.doStart(this.lifecycleEpoch));
+    const targetEpoch = this.lifecycleEpoch;
+    return this.runWithLifecycleLock(() => this.doStart(targetEpoch));
   }
 
   private async doStart(epoch: number): Promise<DesktopStartResult> {
@@ -598,11 +599,11 @@ export class DesktopService {
     if (!current.managed) {
       return { ok: current.running, status: current };
     }
-    if (current.running) {
-      return { ok: true, status: current };
-    }
     if (epoch !== this.lifecycleEpoch) {
       return { ok: false, status: { ...current, message: '桌面启动已取消' } };
+    }
+    if (current.running) {
+      return { ok: true, status: current };
     }
 
     const { passwdFile } = this.ensureManagedVncAuth();
@@ -979,10 +980,10 @@ export class DesktopService {
   }
 
   restart(): Promise<DesktopStartResult> {
-    this.lifecycleEpoch += 1;
+    const targetEpoch = ++this.lifecycleEpoch;
     return this.runWithLifecycleLock(async () => {
       await this.doStop();
-      return this.doStart(this.lifecycleEpoch);
+      return this.doStart(targetEpoch);
     });
   }
 
