@@ -1,4 +1,5 @@
 import type { ThreadEntry } from '../types';
+import { alignSendFileEntries } from './processGroup';
 
 /**
  * The task-execution dialog is a **worker console**: it shows what the executor bot itself was told, not the work
@@ -151,13 +152,15 @@ export function selectExecutionView(
   const list = entries ?? [];
   const handoff = list.find((entry) => isInstructionEntry(entry)) ?? null;
   let skipped = false;
-  const trace = list.filter((entry) => {
-    if (!skipped && entry === handoff) {
-      skipped = true;
-      return false;
-    }
-    return isTraceEntry(entry, options);
-  });
+  const trace = alignSendFileEntries(
+    list.filter((entry) => {
+      if (!skipped && entry === handoff) {
+        skipped = true;
+        return false;
+      }
+      return isTraceEntry(entry, options);
+    }),
+  );
   return { spec: (handoff?.text ?? '').trim(), handoffId: handoff?.id ?? null, trace };
 }
 

@@ -1,5 +1,5 @@
 import type { ThreadEntry } from '../types';
-import { buildFoldedProcessLayout, type ProcessGroupLayout } from './processGroup';
+import { alignSendFileEntries, buildFoldedProcessLayout, type ProcessGroupLayout } from './processGroup';
 import { describeMessageBody } from './taskExecutionView';
 
 export interface RunTraceOptions {
@@ -120,7 +120,9 @@ export function buildRunTranscriptView(
   options: RunTraceOptions = {},
 ): RunTranscriptView {
   const showThinking = options.showThinking ?? true;
-  const visibleEntries = (entries ?? []).filter((entry) => isVisibleRunEntry(entry, { showThinking }));
+  const visibleEntries = alignSendFileEntries(
+    (entries ?? []).filter((entry) => isVisibleRunEntry(entry, { showThinking })),
+  );
   const processLayout = buildFoldedProcessLayout(visibleEntries, {
     showThinking,
     showTools: true,

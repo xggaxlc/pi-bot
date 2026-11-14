@@ -13,6 +13,7 @@ import {
   type ScheduledReportStacks,
 } from '../../../lib/scheduled-report-stack';
 import {
+  alignSendFileEntries,
   buildProcessGroupLayout,
   type ProcessGroupLayout,
   type ProcessGroupView,
@@ -277,18 +278,19 @@ export function resolveTrailingLiveTurn(params: {
   if (entries.length === 0) {
     return { trailingProcessGroup: null, hideHeader: false };
   }
-  const workCards = buildWorkCardLayout(entries, tasks);
-  const reportStacks = stackScheduledReports(entries);
+  const alignedEntries = alignSendFileEntries(entries);
+  const workCards = buildWorkCardLayout(alignedEntries, tasks);
+  const reportStacks = stackScheduledReports(alignedEntries);
   const preHidden = new Set<number>([
     ...workCards.hidden,
     ...workCards.anchors.keys(),
     ...reportStacks.folded,
     ...reportStacks.stacks.keys(),
   ]);
-  const processGroups = buildProcessGroupLayout(entries, preHidden, { showThinking, showTools });
+  const processGroups = buildProcessGroupLayout(alignedEntries, preHidden, { showThinking, showTools });
   const rows = buildChatEntryRows({
-    entries,
-    shownEntries: entries,
+    entries: alignedEntries,
+    shownEntries: alignedEntries,
     workCards,
     reportStacks,
     processGroups,
@@ -306,7 +308,7 @@ export function resolveTrailingLiveTurn(params: {
 
   return {
     trailingProcessGroup: null,
-    hideHeader: hasActiveTurnHeader(entries, { showThinking, showTools }),
+    hideHeader: hasActiveTurnHeader(alignedEntries, { showThinking, showTools }),
   };
 }
 

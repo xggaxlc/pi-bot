@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Terminal, FileText, Globe, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
+import { Terminal, FileText, Globe, Paperclip, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
 import { getToolLabel } from '../../lib/processGroup';
 
 interface ToolExecutionCardProps {
@@ -29,6 +29,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
       case 'web_search':
       case 'web_fetch':
         return <Globe className="w-3.5 h-3.5 text-[var(--text-secondary)]" />;
+      case 'send_file':
+        return <Paperclip className="w-3.5 h-3.5 text-[var(--text-secondary)]" />;
       default:
         return <Wrench className="w-3.5 h-3.5 text-[var(--text-secondary)]" />;
     }
