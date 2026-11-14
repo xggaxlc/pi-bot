@@ -18,13 +18,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
-
-// 必须在 import 任何弹窗**之前**（`module.registerHooks` 是进程内的 resolve 钩子）。
-installSsrDialogPortal();
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const { WorkCard } = await importWeb<{ WorkCard: any }>('features/board/WorkCard');
-const { WorkCardDetail } = await importWeb<{ WorkCardDetail: any }>('features/board/WorkCardDetail');
 const { continueAffordance } = await importWeb<{ continueAffordance: (task: any) => any }>('lib/continue');
 const { createWorkGestureGate, runWorkGesture, workAffordance } = await importWeb<{
   createWorkGestureGate: () => any;
@@ -76,54 +72,24 @@ const workCard = (over: Record<string, unknown> = {}): any => ({
 const renderCard = (props: Record<string, unknown> = {}): Promise<string> =>
   renderUi(h(WorkCard, { card: workCard(), peerBot: PEER, allBots: [BOT, PEER], ...props }));
 
-const renderDetail = (props: Record<string, unknown> = {}): Promise<string> =>
-  renderUi(
-    h(WorkCardDetail, {
-      open: true,
-      onOpenChange: () => {},
-      card: workCard(),
-      peerBot: PEER,
-      ...props,
-    }),
-  );
-
 /** 只数关键节点，不比对整棵树（class 名一改就全红的断言只会被删掉）。 */
 const count = (html: string, pattern: string): number => (html.match(new RegExp(pattern, 'g')) ?? []).length;
 /** 可见文字：去掉标签再断言，否则「继续」+`<span>`「交代」这种分词永远匹配不上。 */
 const textOf = (html: string): string => html.replace(/<[^>]*>/g, '');
 
-// ─────────────────────────────────── 1. 运行中 → 插话
+// ─────────────────────────────────── 1. 运行中不画插话按钮（点标题直接进执行详情）
 
-test('运行中的卡显示「插话」，不显示「继续交代」', async () => {
+test('运行中的卡不显示「插话」与「继续交代」', async () => {
   const html = await renderCard({
     card: workCard({ status: 'running', latest: '正在写第 2 节' }),
     task: boardTask({ status: 'running' }),
-    onInterject: () => {},
     onContinue: () => {},
   });
 
-  assert.equal(count(html, 'data-work-interject='), 1, '一个「插话」');
-  assert.match(html, />插话</, '文案是短的那一个');
+  assert.equal(count(html, 'data-work-interject='), 0, '工作卡不再保留「插话」按钮');
+  assert.equal(textOf(html).includes('插话'), false);
   assert.equal(count(html, 'data-work-continue='), 0, '运行中不给「继续交代」');
   assert.equal(textOf(html).includes('继续交代'), false);
-});
-
-test('运行中的详情里只有插话输入框，占位文字写明说话对象', async () => {
-  const html = await renderDetail({
-    card: workCard({ status: 'running' }),
-    task: boardTask({ status: 'running' }),
-  });
-
-  assert.equal(count(html, 'data-work-interject-input='), 1, '一个输入框');
-  assert.equal(count(html, 'data-work-gesture="interject"'), 1, '一个提交按钮');
-  assert.equal(count(html, 'data-work-gesture="continue"'), 0);
-  assert.match(textOf(html), /插话给 AI对话采集/, '07-web-ux §3.4：输入框里写明对象');
-  const textareaMatch = html.match(/<textarea[^>]*data-work-interject-input[^>]*>/);
-  assert.ok(textareaMatch, '应渲染插话 textarea');
-  assert.match(textareaMatch[0], /\brows="1"/, '单行紧凑输入框');
-  assert.match(textareaMatch[0], /\bmin-h-10\b/, '输入框最小高度与右侧按钮对齐');
-  assert.match(html, /<button[^>]*data-work-gesture="interject"[^>]*h-10|<button[^>]*h-10[^>]*data-work-gesture="interject"/, '按钮与输入框同高对齐');
-  assert.equal(count(html, 'data-work-detail-stage='), 0, '没有阶段就不画空列表');
 });
 
 // ─────────────────────────────── 2 / 3. D190 的两态：只有 turn_limit 给「继续交代」
@@ -132,19 +98,13 @@ test('failed + turn_limit 的卡显示「继续交代」，同一行不出现第
   const html = await renderCard({
     task: boardTask({ failureReason: 'turn_limit', error: '已达工具轮次上限（1/1）' }),
     onContinue: () => {},
-    onInterject: () => {},
   });
 
   assert.equal(count(html, 'data-work-continue='), 1, '恰好一个「继续交代」');
-  assert.equal(count(html, 'data-work-interject='), 0, '不留一个既按不动的「插话」');
+  assert.equal(count(html, 'data-work-interject='), 0);
   assert.match(textOf(html), /继续交代/, '文案来自 CONTINUE_LABELS');
   // 既有断言（`test/web-render-workcard.test.ts`）钉着「继续」单独成词：动词与后缀是两个文本节点。
   assert.match(html, />继续</);
-
-  const detail = await renderDetail({ task: boardTask({ failureReason: 'turn_limit' }) });
-  assert.equal(count(detail, 'data-work-gesture="continue"'), 1);
-  assert.match(textOf(detail), /继续交代/);
-  assert.match(textOf(detail), /只有轮次上限停住的任务能接着跑/, 'caveat 与判定同源（continueCaveat）');
 });
 
 test('failed + provider_error 两个都不显示（D190：这个组合点下去后端必拒）', async () => {
@@ -152,7 +112,6 @@ test('failed + provider_error 两个都不显示（D190：这个组合点下去�
   const html = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: quota }),
     onContinue: () => {},
-    onInterject: () => {},
   });
 
   assert.equal(count(html, 'data-work-interject='), 0);
@@ -161,12 +120,6 @@ test('failed + provider_error 两个都不显示（D190：这个组合点下去�
   assert.equal(visible.includes('插话'), false, '插话也不给（后端 messageTask 对终态只放行 turn_limit）');
   assert.equal(visible.includes('继续交代'), false);
   assert.match(visible, /已达到 5 小时的使用上限/, '失败原因仍然看得见（D146 那一行没被本单改掉）');
-
-  const detail = await renderDetail({ task: boardTask({ failureReason: 'provider_error', error: quota }) });
-  assert.equal(count(detail, 'data-work-gesture="'), 0, '详情里也没有手势按钮');
-  assert.equal(count(detail, 'data-work-interject-input='), 0);
-  assert.equal(count(detail, 'data-work-gesture-none='), 1, '详情如实说没有可做的动作，不摆一个灰按钮');
-  assert.match(textOf(detail), /已达到 5 小时的使用上限/);
 });
 
 test('适配器只做过滤，不另判状态：running / turn_limit / provider_error 与 continueAffordance 同答案', () => {
@@ -295,22 +248,20 @@ test('失败响应 → 服务端原话带回来，卡上出现错误行（不是
 
 // ─────────────────────────────────── 铁律守卫（源码级）
 
-test('铁律：卡片与详情里没有第二套判定，也没有路由字符串', () => {
-  for (const file of ['features/board/WorkCard', 'features/board/WorkCardDetail']) {
-    const source = readWebSource(file);
-    assert.equal(source.includes("'/api/"), false, `${file} 里不许出现路由字符串（只许用 affordance.path）`);
-    assert.equal(source.includes('"/api/'), false, `${file} 里不许出现路由字符串`);
-    assert.equal(source.includes('turn_limit'), false, `${file} 里不许自己判轮次上限（那是 continue.ts / D190）`);
-  }
+test('铁律：卡片里没有第二套判定，也没有路由字符串', () => {
+  const source = readWebSource('features/board/WorkCard');
+  assert.equal(source.includes("'/api/"), false, 'features/board/WorkCard 里不许出现路由字符串（只许用 affordance.path）');
+  assert.equal(source.includes('"/api/'), false, 'features/board/WorkCard 里不许出现路由字符串');
+  assert.equal(source.includes('turn_limit'), false, 'features/board/WorkCard 里不许自己判轮次上限（那是 continue.ts / D190）');
   // 路由字符串的唯一来源仍然只有 continue.ts（api.ts 只是复用它的那两个函数）。
   const continueSource = readWebSource('lib/continue');
   assert.match(continueSource, /\/api\/tasks\/\$\{/);
   assert.match(continueSource, /\/api\/bots\/\$\{/);
 });
 
-// ─────────────────────────────────── 接线：卡片标题进详情（懒加载）
+// ─────────────────────────────────── 接线：卡片标题直接进执行详情
 
-test('接线：卡片标题是进详情的入口，详情点开之前不进 DOM', async () => {
+test('接线：卡片标题是进执行详情的入口，点开前不挂旧 WorkCardDetail', async () => {
   const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
   const html = await renderUi(
     h(ChatEntryRow, {
@@ -339,7 +290,42 @@ test('接线：卡片标题是进详情的入口，详情点开之前不进 DOM'
   );
 
   assert.equal(count(html, 'data-work-card='), 1, '行里画的是工作卡');
-  assert.equal(count(html, 'data-work-open='), 1, '标题是一个能进详情的按钮（行把 `onOpenCard` 接上了）');
-  assert.equal(count(html, 'data-work-interject='), 1, '运行中的卡给「插话」');
-  assert.equal(count(html, 'data-work-detail='), 0, '详情是懒加载的，点开之前不进 DOM');
+  assert.equal(count(html, 'data-work-open='), 1, '标题直接进详情（行把 `onOpenCard` 接到 `openWorkDetail`）');
+  assert.equal(count(html, 'data-work-interject='), 0, '工作卡不绘制「插话」按钮');
+  assert.equal(count(html, 'data-work-detail='), 0);
+
+  // 点击标题应触发 onSelectTask（直接进 BotHandoffDialog），而不是本地再打开旧详情弹窗。
+  let openedTask: any = null;
+  const { WorkCardRow } = await importWeb<{ WorkCardRow: any }>('features/chat/entry/WorkCardRow');
+  const rowEl = WorkCardRow({
+    workCard: workCard({ status: 'running' }),
+    entry: {
+      id: 'e1',
+      conversationId: 'conv-1',
+      kind: 'app.task-card',
+      role: 'task-card',
+      taskId: 't1',
+      title: '写周报',
+      text: '写周报',
+      ts: T0,
+      seq: 1,
+    },
+    task: boardTask({ status: 'running' }),
+    activeBot: BOT,
+    allBots: [BOT, PEER],
+    showThinking: false,
+    showTools: false,
+    expanded: false,
+    continuePending: false,
+    stopPending: false,
+    onSelectBot: () => {},
+    onSelectTask: (t: any) => {
+      openedTask = t;
+    },
+    onToggleWorkCard: () => {},
+    onContinueWork: () => {},
+    onAnswerDecision: () => {},
+  });
+  rowEl.props.onOpenCard();
+  assert.equal(openedTask?.id, 't1', '点卡片标题直接打开执行详情（与打开详情同路径）');
 });

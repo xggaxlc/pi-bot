@@ -507,20 +507,18 @@ test('历史卡：工作项行早被清理、时间线里只剩回执 → 卡片
  * `failed + turn_limit` 给「继续交代」（上面 f 节那三条仍钉着它），其它终态两个都不给。
  * 这里补的是「运行中」与「provider_error」两态 —— 它们是 D190 收窄之后最容易分叉出一套 `status === …` 的地方。
  */
-test('运行中的卡给「插话」，provider_error 两个都不给（R-06 / D190）', async () => {
+test('运行中的卡不再绘制「插话」按钮，provider_error 也不给「继续交代」（D190）', async () => {
   const running = await renderCard({
     task: boardTask({ status: 'running', failureReason: '', taskConversationId: 'conv-work' }),
     card: workCard({ status: 'running', latest: '正在写第 2 节' }),
-    onInterject: () => {},
     onContinue: () => {},
   });
-  assert.equal((running.match(/data-work-interject=/g) ?? []).length, 1, '一个「插话」');
-  assert.match(running, />插话</);
+  assert.equal((running.match(/data-work-interject=/g) ?? []).length, 0, '工作卡删除了插话按钮');
+  assert.equal(running.includes('>插话<'), false);
   assert.equal((running.match(/data-work-continue=/g) ?? []).length, 0, '运行中不给「继续交代」');
 
   const provider = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: '模型服务出错：quota' }),
-    onInterject: () => {},
     onContinue: () => {},
   });
   assert.equal((provider.match(/data-work-interject=/g) ?? []).length, 0);

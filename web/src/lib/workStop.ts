@@ -27,7 +27,7 @@ import { type WorkGestureGate } from './workGesture';
 export type StopAction = 'stop';
 
 /** 按钮文案的唯一来源（07-web-copy §1 第 9 条「短」）。 */
-export const STOP_LABELS: Record<StopAction, string> = { stop: '停止这一条' };
+export const STOP_LABELS: Record<StopAction, string> = { stop: '停止' };
 
 /** 请求体里那句原因：看板行的 `progress` 会写成「已取消：用户停止」。 */
 export const STOP_REASON = '用户停止';

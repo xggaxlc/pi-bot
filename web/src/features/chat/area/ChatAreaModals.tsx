@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import type {
   BoardTask,
   BotConfig,
@@ -128,8 +128,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onLightboxIndexChange,
   onSelectBot,
 }) => {
+  const [handoffPreviewQueueItem, setHandoffPreviewQueueItem] = useState<QueuedSubmission | null>(null);
   const handoffOpen = currentHandoffTask !== null;
   const stopAllDialogOpen = Boolean(activeBot && stopAllOpen);
+  const activePreviewQueueItem = previewQueueItem ?? handoffPreviewQueueItem;
 
   return (
     <>
@@ -140,7 +142,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             open={handoffOpen}
             onOpenChange={(next) => {
               // 关掉 = 清 store；DOM 里 hash 的 `work/:id` 部分由 App 的同步 effect 跟着写回去。
-              if (!next) closeWork();
+              if (!next) {
+                setHandoffPreviewQueueItem(null);
+                closeWork();
+              }
             }}
             task={currentHandoffTask}
             fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
@@ -149,6 +154,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             showTools={showTools}
             showThinking={showThinking}
             onOpenBot={onSelectBot}
+            onPreviewQueueItem={setHandoffPreviewQueueItem}
           />
         </Suspense>
       ) : null}
@@ -174,15 +180,18 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 队列消息全文预览弹窗 */}
-      {previewQueueItem ? (
+      {activePreviewQueueItem ? (
         <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
           <TextPreviewDialog
             open
             onOpenChange={(next) => {
-              if (!next) onClosePreviewQueue();
+              if (!next) {
+                onClosePreviewQueue();
+                setHandoffPreviewQueueItem(null);
+              }
             }}
-            title={previewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
-            content={previewQueueItem.text ?? ''}
+            title={activePreviewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
+            content={activePreviewQueueItem.text ?? ''}
           />
         </Suspense>
       ) : null}

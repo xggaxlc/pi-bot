@@ -291,7 +291,7 @@ test('服务端回 200 + ok:false 时不算成功，原话带出来', async () =
 });
 
 // ------------------------------------------------------- 4. 入口只在该在的卡上
-test('工作卡上的「停止这一条」：queued / running 有，终态、分身卡、没有看板行都没有', async () => {
+test('工作卡上的「停止」：queued / running 有，终态、分身卡、没有看板行都没有', async () => {
   const cardOf = (status: string | undefined, direction = 'outbound') => ({
     taskId: 't1',
     title: '写周报',
@@ -307,7 +307,8 @@ test('工作卡上的「停止这一条」：queued / running 有，终态、分
 
   const running = await html({});
   assert.equal((running.match(/data-work-stop=/g) ?? []).length, 1, 'running 有一张停止入口');
-  assert.match(running, /停止这一条/);
+  assert.match(running, />停止</);
+  assert.equal(running.includes('停止这一条'), false);
 
   const queued = await html({ card: cardOf('queued'), task: { ...taskRow, status: 'queued' } });
   assert.equal((queued.match(/data-work-stop=/g) ?? []).length, 1, 'queued 也能停');
@@ -342,6 +343,6 @@ test('工作卡上的「停止这一条」：queued / running 有，终态、分
   assert.match(pending, /没停下来/, '失败原因画在卡上，不吞');
 
   // 判定本身：终态一律 null，`queued` / `running` 才是入口（唯一判据在 `lib/workStop`）。
-  assert.equal(cardStopAffordance(cardOf('running') as never, taskRow as never)?.label, '停止这一条');
+  assert.equal(cardStopAffordance(cardOf('running') as never, taskRow as never)?.label, '停止');
   assert.equal(cardStopAffordance(cardOf('completed') as never, taskRow as never), null);
 });

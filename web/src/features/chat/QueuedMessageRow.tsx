@@ -16,6 +16,8 @@ export interface QueuedMessageRowProps {
   ) => Promise<void>;
   onPreviewFullText?: (item: QueuedSubmission) => void;
   onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+  /** 任务执行控制台中：bot 来源的追加指示也允许操作（干预 / 打断 / 取消）。默认 false 保持主聊天框只读。 */
+  allowBotQueueActions?: boolean;
 }
 
 function errorText(err: unknown): string {
@@ -36,12 +38,14 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   onSaveEdit,
   onPreviewFullText,
   onOpenLightbox,
+  allowBotQueueActions = false,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(item.text);
   const [draftImages, setDraftImages] = useState<ThreadAttachment[]>([]);
   const [saving, setSaving] = useState(false);
-  /** 编辑 / 打断失败的原因，显示在这条排队消息下面（`role="alert"`），不弹浏览器原生弹窗。 */
+  const [busyAction, setBusyAction] = useState(false);
+  /** 编辑 / 干预 / 打断 / 取消失败的原因，显示在这条排队消息下面（`role="alert"`），不弹浏览器原生弹窗。 */
   const [actionError, setActionError] = useState('');
 
   React.useEffect(() => {
@@ -91,13 +95,16 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
     }
   };
 
-  const handleInterrupt = async () => {
-    if (!onInterruptQueue) return;
+  const runRowAction = async (label: string, fn?: (id: string) => Promise<void> | void) => {
+    if (!fn || busyAction) return;
+    setBusyAction(true);
     setActionError('');
     try {
-      await onInterruptQueue(item.id);
+      await fn(item.id);
     } catch (err) {
-      setActionError(`打断排队消息失败: ${errorText(err)}`);
+      setActionError(`${label}失败: ${errorText(err)}`);
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -185,7 +192,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const pending = item.id.startsWith('temp-queue-');
   const isSteerMode = item.mode === 'steer';
   const origin = item.origin ?? 'user';
-  const readOnly = origin !== 'user';
+  const readOnly = origin === 'system' || (origin === 'bot' && !allowBotQueueActions);
   const fromName =
     origin === 'bot'
       ? item.from
@@ -236,7 +243,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
 
       {origin === 'bot' && (
         <span className="shrink-0 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-          收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
+          收到 {fromName} 的消息{isSteerMode || allowBotQueueActions ? '' : '（排队中）'}
         </span>
       )}
 
@@ -273,7 +280,10 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         ) : (
           <>
             {isSteerMode ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0">
+              <span
+                title="steer：当前工具轮结束后处理"
+                className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0"
+              >
                 <Zap className="w-3 h-3 shrink-0" />
                 <span>干预中</span>
               </span>
@@ -284,24 +294,26 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               </span>
             )}
 
-            <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
-              <button
-                type="button"
-                disabled={pending || !onSaveEdit}
-                onClick={handleStartEdit}
-                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Pencil className="w-3 h-3 shrink-0" />
-                <span>编辑</span>
-              </button>
-            </Hint>
+            {(origin === 'user' || Boolean(onSaveEdit)) && (
+              <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
+                <button
+                  type="button"
+                  disabled={pending || !onSaveEdit}
+                  onClick={handleStartEdit}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3 shrink-0" />
+                  <span>编辑</span>
+                </button>
+              </Hint>
+            )}
 
             {!isSteerMode && onSteerQueue && (
               <Hint label="当前轮工具调用结束后立即处理这条消息">
                 <button
                   type="button"
-                  disabled={pending}
-                  onClick={() => onSteerQueue(item.id)}
+                  disabled={pending || busyAction}
+                  onClick={() => void runRowAction('切换干预', onSteerQueue)}
                   className="px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   干预
@@ -313,8 +325,8 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               <Hint label="停掉当前回复，马上执行这条排队消息">
                 <button
                   type="button"
-                  disabled={pending}
-                  onClick={() => void handleInterrupt()}
+                  disabled={pending || busyAction}
+                  onClick={() => void runRowAction('打断排队消息', onInterruptQueue)}
                   className="px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-200 hover:bg-amber-500/10 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   打断
@@ -326,8 +338,8 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               <Hint label="取消这条消息">
                 <button
                   type="button"
-                  disabled={pending}
-                  onClick={() => onCancelQueue(item.id)}
+                  disabled={pending || busyAction}
+                  onClick={() => void runRowAction('取消排队消息', onCancelQueue)}
                   className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <X className="w-3 h-3 shrink-0" />

@@ -31,10 +31,8 @@ export interface WorkCardProps {
   expanded?: boolean;
   onToggle?: () => void;
   onOpenDetail?: () => void;
-  /** 点卡片本体进「工作详情」（R-06 的 `WorkCardDetail`，懒加载）。不传就只有下面那条「打开详情」链接。 */
+  /** 点卡片标题直接打开执行详情（与右下「打开详情 →」同一入口）。 */
   onOpenCard?: () => void;
-  /** 「插话」：这一轮还在跑，点开详情里的输入框（与卡片共用同一个 `workAffordance()`，不另判一次）。 */
-  onInterject?: () => void;
   /**
    * 「继续交代」：撞上工具轮次上限的工单从同一会话接着跑（D146）。
    *
@@ -88,7 +86,6 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   onToggle,
   onOpenDetail,
   onOpenCard,
-  onInterject,
   onContinue,
   continuePending = false,
   continueError,
@@ -109,8 +106,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const affordance = workAffordance(card, task);
   const gesture = affordance ? splitGestureLabel(affordance.label) : null;
   const canContinue = affordance?.action === 'continue' && Boolean(onContinue);
-  const canInterject = affordance?.action === 'interject' && Boolean(onInterject);
-  // 「停止这一条」的判定同样来自 lib（`cardStopAffordance`）：这里只把回调接上。
+  // 「停止」的判定同样来自 lib（`cardStopAffordance`）：这里只把回调接上。
   const stop = cardStopAffordance(card, task);
   const canStop = Boolean(stop && onStop);
   // The named failure (D146) is shown as text, not only in the badge's tooltip: a provider quota / rate-limit
@@ -196,19 +192,6 @@ export const WorkCard: React.FC<WorkCardProps> = ({
 
             <span className="flex items-center gap-1.5 min-w-0">
               {showId ? <span className="truncate text-[var(--text-muted)] font-mono">#{card.taskId}</span> : null}
-              {/* 手势入口只有一个：`continueAffordance()` 说是什么就画什么（D190 / R-06）。 */}
-              {canInterject ? (
-                <button
-                  type="button"
-                  onClick={onInterject}
-                  data-work-interject=""
-                  title="这一轮还在跑：把一句话递进这个任务的会话（并进当前工具轮）"
-                  className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
-                >
-                  {gesture?.verb}
-                  {gesture?.rest ? <span className="text-[var(--text-muted)]">{gesture.rest}</span> : null}
-                </button>
-              ) : null}
               {canContinue ? (
                 <button
                   type="button"
