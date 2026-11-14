@@ -1,9 +1,57 @@
 import child_process from 'node:child_process';
+import os from 'node:os';
 import { DesktopService } from '../runtime/desktop-service.js';
 
 export interface DesktopCliDeps {
   service?: DesktopService;
   runInteractiveCommand?: (command: string) => Promise<number> | number;
+}
+
+function resolveDesktopUsername(explicit?: string): string {
+  const candidate = explicit ?? process.env.SUDO_USER;
+  if (candidate) return candidate.trim();
+  try {
+    return os.userInfo().username.trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Build a one-line Ubuntu command that installs `x11vnc` and configures GDM3
+ * to run Xorg with automatic login so pi-bot can mirror the primary desktop.
+ */
+export function buildEnablePrimaryDesktopCommand(username?: string): string {
+  const rawUser = resolveDesktopUsername(username);
+  const safeUser = /^[a-z_][a-z0-9._-]*$/i.test(rawUser) && rawUser !== 'root' ? rawUser : '';
+  const conf = '/etc/gdm3/custom.conf';
+  const sedExprs = [
+    's/^[#[:space:]]*WaylandEnable[[:space:]]*=.*/WaylandEnable=false/',
+    ...(safeUser
+      ? [
+          's/^[#[:space:]]*AutomaticLoginEnable[[:space:]]*=.*/AutomaticLoginEnable=true/',
+          `s/^[#[:space:]]*AutomaticLogin[[:space:]]*=.*/AutomaticLogin=${safeUser}/`,
+        ]
+      : []),
+  ];
+  const ensureChecks: Array<[string, string]> = [
+    ['^WaylandEnable=false', 'WaylandEnable=false'],
+    ...(safeUser
+      ? ([
+          ['^AutomaticLoginEnable=true', 'AutomaticLoginEnable=true'],
+          [`^AutomaticLogin=${safeUser}`, `AutomaticLogin=${safeUser}`],
+        ] as Array<[string, string]>)
+      : []),
+  ];
+  const ensureParts = ensureChecks.map(
+    ([pattern, line]) => `{ grep -q '${pattern}' ${conf} || sudo sed -i '/^\\[daemon\\]/a ${line}' ${conf}; }`,
+  );
+
+  return [
+    'sudo apt-get update && sudo apt-get install -y x11vnc',
+    `sudo sed -i.bak -E '${sedExprs.join('; ')}' ${conf}`,
+    ...ensureParts,
+  ].join(' && ');
 }
 
 export function printDesktopHelp(): void {
@@ -15,8 +63,9 @@ pi-bot desktop - 内置远程桌面环境管理
 
 子命令:
   status        查看桌面环境与运行状态 (默认)
-  setup         安装 Linux 轻量桌面依赖 (Xvnc + XFCE + dbus-x11 + 中文字体)
-  start         启动托管远程桌面 (Linux Xvnc)
+  setup         安装 Linux 轻量桌面依赖 (Xvnc + XFCE + dbus-x11 + x11vnc + 中文字体)
+  primary       配置 Ubuntu 主桌面直连共享 (安装 x11vnc + 启用 Xorg 会话)
+  start         启动托管远程桌面 (主桌面 x11vnc 或虚拟桌面 Xvnc)
   stop          停止由 pi-bot 启动的托管远程桌面
 
 选项:
@@ -158,6 +207,34 @@ export async function runDesktopCli(args: string[], deps: DesktopCliDeps = {}): 
       } else {
         console.error('❌ 安装未能完成。你也可以手动运行:');
         console.error(`   ${status.aptCommand}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    case 'primary': {
+      const status = await service.status();
+      if (status.platform !== 'linux') {
+        if (!status.supported) {
+          console.error(`❌ ${status.message}`);
+          process.exitCode = 1;
+        } else {
+          console.log(`ℹ️  ${status.message}`);
+        }
+        break;
+      }
+
+      const cmd = buildEnablePrimaryDesktopCommand();
+      console.log('正在配置 Ubuntu 主桌面共享（安装 x11vnc 并启用 Xorg + 自动登录）...');
+      console.log(`执行: ${cmd}`);
+      const execInteractive = deps.runInteractiveCommand ?? defaultRunInteractiveCommand;
+      const code = await execInteractive(cmd);
+      if (code === 0) {
+        console.log('✅ 已安装 x11vnc 并配置 Xorg 会话！');
+        console.log('ℹ️  请执行 `sudo systemctl restart gdm3`（或重启电脑）使 Xorg 生效，之后在网页端打开桌面即可直连原桌面。');
+      } else {
+        console.error('❌ 主桌面共享配置未能完成。你也可以手动运行:');
+        console.error(`   ${cmd}`);
         process.exitCode = 1;
       }
       break;

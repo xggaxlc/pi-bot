@@ -36,7 +36,7 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                        选项:
                          --detach         脱钩在后台执行升级（不阻塞当前进程）
   bot <subcommand>     智能体管理 (list, create)
-  desktop [subcommand] 内置远程桌面管理 (status, setup, start, stop)
+  desktop [subcommand] 内置远程桌面管理 (status, setup, primary, start, stop)
 
 全局选项:
   -h, --help           显示此帮助信息
