@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, File, FileArchive, FileCode2, FileText, Trash2 } from 'lucide-react';
+import { Download, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
@@ -26,13 +26,26 @@ export function formatAttachmentSize(bytes?: number): string {
   return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
 }
 
+const SPREADSHEET_EXTS = new Set(['xls', 'xlsx', 'csv', 'tsv', 'ods']);
 const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz']);
 const CODE_EXTS = new Set([
-  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'kt', 'swift',
-  'rb', 'php', 'lua', 'sql', 'css', 'scss', 'sh', 'bash', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'diff',
-  'patch',
+  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'java', 'c', 'h', 'cpp', 'hpp', 'cc', 'cs', 'kt', 'swift',
+  'rb', 'php', 'lua', 'sql', 'css', 'scss', 'sh', 'bash', 'zsh', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'diff',
+  'patch', 'html', 'htm', 'vue', 'svelte', 'graphql', 'prisma', 'proto', 'ini', 'env',
 ]);
-const TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'log', 'csv', 'tsv', 'rtf']);
+const TEXT_AND_DOC_EXTS = new Set([
+  'txt', 'md', 'markdown', 'log', 'rst', 'tex', 'eml',
+  'doc', 'docx', 'ppt', 'pptx', 'rtf', 'odt', 'odp', 'epub', 'pdf',
+]);
+
+type FileIcon = React.FC<{ className?: string }>;
+
+const ICON_GROUPS: Array<[Set<string>, FileIcon]> = [
+  [SPREADSHEET_EXTS, FileSpreadsheet],
+  [ARCHIVE_EXTS, FileArchive],
+  [CODE_EXTS, FileCode2],
+  [TEXT_AND_DOC_EXTS, FileText],
+];
 
 function extensionOf(name: string): string {
   const index = name.lastIndexOf('.');
@@ -40,11 +53,11 @@ function extensionOf(name: string): string {
   return name.slice(index + 1).toLowerCase();
 }
 
-function iconFor(name: string): React.FC<{ className?: string }> {
+function iconFor(name: string): FileIcon {
   const ext = extensionOf(name);
-  if (ARCHIVE_EXTS.has(ext)) return FileArchive;
-  if (CODE_EXTS.has(ext)) return FileCode2;
-  if (TEXT_EXTS.has(ext) || ext === 'pdf') return FileText;
+  for (const [exts, Icon] of ICON_GROUPS) {
+    if (exts.has(ext)) return Icon;
+  }
   return File;
 }
 

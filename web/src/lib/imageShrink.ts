@@ -22,7 +22,7 @@
  * candidate: an opaque source also gets a jpeg candidate (re-encoding an already
  * well-compressed photo to webp often *grows* it) and the smallest of the two wins.
  */
-import { classifyFile, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE } from './attachments';
+import { classifyFile, isServerTranscodedImage, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE } from './attachments';
 
 /** 代码里用的是同一个常量；对外仍从这里导出，避免老调用方改路径。 */
 export { MAX_IMAGE_EDGE };
@@ -252,9 +252,12 @@ export async function shrinkImage(file: File): Promise<ShrinkResult> {
   if (classifyFile(file) !== 'image') return untouched;
 
   const decoded = await decode(file);
-  // Every attachable image format decodes in current browsers, so a failure here means a
-  // broken file: dimensions cannot be judged, and the server could only reject it.
-  if (!decoded) return { file, shrunk: false, blocked: true, note: UNDECODABLE_NOTE };
+  if (!decoded) {
+    // Non-inline / transcodable formats (HEIC, HEIF, BMP, TIFF, AVIF) may lack a browser codec;
+    // pass through untouched so the server's sharp pipeline can transcode them.
+    if (isServerTranscodedImage(file)) return untouched;
+    return { file, shrunk: false, blocked: true, note: UNDECODABLE_NOTE };
+  }
 
   try {
     const withinEdges = decoded.width <= MAX_IMAGE_EDGE && decoded.height <= MAX_IMAGE_EDGE;
