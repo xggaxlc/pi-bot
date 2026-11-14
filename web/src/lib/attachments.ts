@@ -12,8 +12,57 @@ export const MAX_IMAGE_EDGE = 2000;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
 
-const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+/**
+ * 浏览器不支持内联展示、需要服务端 sharp 转码的图片格式。
+ * 它们在送达服务端之前可以放宽到 `MAX_TEXT_BYTES`（8MB，与 `src/attachments.ts` 对齐），
+ * 由服务端统一转码压进 4.5MB base64 上限；`gif` 不在其中（服务端保留动图不做转码）。
+ */
+const TRANSCODABLE_IMAGE_MIME = new Set([
+  'image/heic',
+  'image/heic-sequence',
+  'image/heif',
+  'image/heif-sequence',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'image/tiff',
+  'image/x-tiff',
+  'image/avif',
+]);
+
+const TRANSCODABLE_IMAGE_EXT = new Set(['heic', 'heif', 'bmp', 'tiff', 'tif', 'avif']);
+
+/** 浏览器普遍无法直接在 `<img>` 中渲染的图片格式，待发列表跳过预览直接展示图片图标。 */
+const NON_PREVIEWABLE_IMAGE_MIME = new Set([
+  'image/heic',
+  'image/heic-sequence',
+  'image/heif',
+  'image/heif-sequence',
+  'image/tiff',
+  'image/x-tiff',
+]);
+
+const NON_PREVIEWABLE_IMAGE_EXT = new Set(['heic', 'heif', 'tiff', 'tif']);
+
+const IMAGE_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  ...TRANSCODABLE_IMAGE_MIME,
+]);
+
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', ...TRANSCODABLE_IMAGE_EXT]);
+
+const TEXT_MIME = new Set([
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
+  'application/x-yaml',
+  'application/sql',
+]);
+
 const TEXT_EXT = new Set([
   'txt', 'md', 'markdown', 'json', 'jsonl', 'csv', 'tsv', 'yaml', 'yml', 'xml',
   'html', 'htm', 'css', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'py', 'go', 'rs',
@@ -31,37 +80,111 @@ const DOCUMENT_MIME = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/rtf',
+  'text/rtf',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/epub+zip',
   'application/zip',
   'application/x-zip-compressed',
   'application/x-tar',
   'application/gzip',
   'application/x-gzip',
   'application/x-7z-compressed',
+  'application/vnd.rar',
+  'application/x-rar-compressed',
+  'application/x-rar',
+  'application/x-bzip2',
+  'application/bzip2',
+  'application/x-xz',
+  'application/xz',
+  'message/rfc822',
+  'application/vnd.sqlite3',
+  'application/x-sqlite3',
+  'application/vnd.apache.parquet',
+  'application/x-parquet',
 ]);
 
 const DOCUMENT_EXT = new Set([
-  'pdf', 'ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx',
-  'zip', 'tar', 'gz', 'tgz', '7z',
+  'pdf', 'ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx', 'rtf',
+  'odt', 'ods', 'odp', 'epub',
+  'zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz',
+  'eml', 'sqlite', 'db', 'parquet',
 ]);
 
 export type AttachmentKind = 'image' | 'text' | 'file';
 
+function mimeOf(file: File): string {
+  return (file.type || '').toLowerCase().split(';')[0]?.trim() ?? '';
+}
+
+function fileExtension(name: string): string {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0 || dot === name.length - 1) return '';
+  return name.slice(dot + 1).toLowerCase();
+}
+
+function matchesImageSet(file: File, mimes: Set<string>, exts: Set<string>): boolean {
+  const mime = mimeOf(file);
+  const ext = fileExtension(file.name);
+  if (mimes.has(mime)) return true;
+  if ((mime === '' || mime === 'application/octet-stream') && exts.has(ext)) return true;
+  return !IMAGE_MIME.has(mime) && exts.has(ext);
+}
+
+/** Whether the image requires/supports server sharp transcoding (can be up to MAX_TEXT_BYTES before transcode). */
+export function isServerTranscodedImage(file: File): boolean {
+  return matchesImageSet(file, TRANSCODABLE_IMAGE_MIME, TRANSCODABLE_IMAGE_EXT);
+}
+
+/** Whether browsers can generally render this image inline via `<img>`. */
+export function canBrowserPreviewImage(file: File): boolean {
+  return !matchesImageSet(file, NON_PREVIEWABLE_IMAGE_MIME, NON_PREVIEWABLE_IMAGE_EXT);
+}
+
 export function classifyFile(file: File): AttachmentKind | null {
-  const mime = (file.type || '').toLowerCase().split(';')[0]?.trim() ?? '';
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const mime = mimeOf(file);
+  const ext = fileExtension(file.name);
   if (IMAGE_MIME.has(mime) || ((mime === '' || mime === 'application/octet-stream') && IMAGE_EXT.has(ext))) return 'image';
-  if (mime.startsWith('text/') || TEXT_EXT.has(ext)) return 'text';
-  if (['application/json', 'application/xml', 'application/javascript', 'application/typescript', 'application/x-yaml', 'application/sql'].includes(mime)) {
-    return 'text';
-  }
-  if (DOCUMENT_MIME.has(mime) || DOCUMENT_EXT.has(ext)) return 'file';
+  if (DOCUMENT_MIME.has(mime)) return 'file';
+  if (mime.startsWith('text/') || TEXT_EXT.has(ext) || TEXT_MIME.has(mime)) return 'text';
+  if (DOCUMENT_EXT.has(ext)) return 'file';
   return null;
 }
 
+/**
+ * Synchronous classification with an async UTF-8 content sniff fallback so
+ * extensionless or uncommon text files (Dockerfile, Makefile, .conf, .proto)
+ * are accepted just like the server does.
+ */
+export async function classifyFileWithSniff(file: File): Promise<AttachmentKind | null> {
+  const syncKind = classifyFile(file);
+  if (syncKind) return syncKind;
+  if (file.size <= 0 || file.size > MAX_TEXT_BYTES) return null;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.includes(0)) return null;
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return 'text';
+  } catch {
+    return null;
+  }
+}
+
 export function attachmentError(file: File, kind: AttachmentKind | null): string | null {
-  if (!kind) return `不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`;
+  if (!kind) {
+    return `不支持「${file.name || '未命名文件'}」。可以添加图片（PNG、JPEG、GIF、WebP、HEIC、BMP、TIFF、AVIF 等）、纯文本/代码文件，以及常用文档和压缩包（PDF、Office、EPUB、ZIP 等）。`;
+  }
   if (file.size === 0) return `「${file.name}」是空的。`;
-  const limit = kind === 'image' ? MAX_IMAGE_BYTES : kind === 'file' ? MAX_DOCUMENT_BYTES : MAX_TEXT_BYTES;
+  const limit =
+    kind === 'image'
+      ? isServerTranscodedImage(file)
+        ? MAX_TEXT_BYTES
+        : MAX_IMAGE_BYTES
+      : kind === 'file'
+        ? MAX_DOCUMENT_BYTES
+        : MAX_TEXT_BYTES;
   if (file.size > limit) {
     const mb = Math.round((limit / (1024 * 1024)) * 10) / 10;
     return `「${file.name}」超过 ${mb}MB，请缩小后再发。`;

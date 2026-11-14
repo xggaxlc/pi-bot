@@ -112,7 +112,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10700 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10707 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -723,7 +723,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB，单轮 ≤8 个、合计 ≤40MB。"
+            "description": "相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/office/压缩包 ≤30MB，单轮 ≤8 个、合计 ≤40MB。"
           },
           "caption": {
             "type": "string",

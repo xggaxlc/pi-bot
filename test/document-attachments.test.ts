@@ -137,3 +137,79 @@ test('FILE_ACCEPT is set to */* to ensure mobile OS invokes system document pick
   assert.equal(FILE_ACCEPT, '*/*');
 });
 
+test('expanded document, archive, email, and database extensions are accepted and served with accurate MIME', async () => {
+  const samples = [
+    { name: 'memo.rtf', mime: 'text/rtf', expectedMime: 'application/rtf', payload: Buffer.from('{\\rtf1\\ansi hello}') },
+    { name: 'report.odt', mime: 'application/octet-stream', expectedMime: 'application/vnd.oasis.opendocument.text', payload: Buffer.from('PK\x03\x04odt') },
+    { name: 'sheet.ods', mime: '', expectedMime: 'application/vnd.oasis.opendocument.spreadsheet', payload: Buffer.from('PK\x03\x04ods') },
+    { name: 'deck.odp', mime: '', expectedMime: 'application/vnd.oasis.opendocument.presentation', payload: Buffer.from('PK\x03\x04odp') },
+    { name: 'book.epub', mime: '', expectedMime: 'application/epub+zip', payload: Buffer.from('PK\x03\x04epub') },
+    { name: 'pack.rar', mime: '', expectedMime: 'application/vnd.rar', payload: Buffer.from('Rar!\x1a\x07\x00') },
+    { name: 'logs.bz2', mime: '', expectedMime: 'application/x-bzip2', payload: Buffer.from('BZh91AY&SY') },
+    { name: 'dump.xz', mime: '', expectedMime: 'application/x-xz', payload: Buffer.from('\xfd7zXZ\x00') },
+    { name: 'thread.eml', mime: 'message/rfc822', expectedMime: 'message/rfc822', payload: Buffer.from('From: a@example.com\r\nSubject: Hi\r\n\r\nBody') },
+    { name: 'app.sqlite', mime: '', expectedMime: 'application/vnd.sqlite3', payload: Buffer.from('SQLite format 3\x00') },
+    { name: 'cache.db', mime: '', expectedMime: 'application/vnd.sqlite3', payload: Buffer.from('SQLite format 3\x00') },
+    { name: 'events.parquet', mime: '', expectedMime: 'application/vnd.apache.parquet', payload: Buffer.from('PAR1\x00\x01') },
+  ];
+
+  // MAX_ATTACHMENTS is 8 per call, so store in two batches.
+  const firstBatch = await storeAttachments('bot-doc-test', samples.slice(0, 8).map(({ name, mime, payload }) => ({ name, mime, bytes: payload })));
+  const secondBatch = await storeAttachments('bot-doc-test', samples.slice(8).map(({ name, mime, payload }) => ({ name, mime, bytes: payload })));
+  const allSaved = [...firstBatch, ...secondBatch];
+
+  assert.equal(allSaved.length, samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i]!;
+    const item = allSaved[i]!;
+    assert.equal(item.kind, 'file', `${sample.name} must be classified as file`);
+    assert.equal(item.mime, sample.expectedMime);
+    assert.equal(uploadContentType(item.storedName), sample.expectedMime);
+  }
+});
+
+test('SVG attachments are stored as text (not inline raster image) and served as text/plain', async () => {
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+  const saved = await storeAttachments('bot-doc-test', [
+    { name: 'diagram.svg', mime: 'image/svg+xml', bytes: svg },
+  ]);
+
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].kind, 'text');
+  assert.equal(saved[0].data, undefined);
+  assert.equal(uploadContentType(saved[0].storedName), 'text/plain; charset=utf-8');
+});
+
+test('UTF-8 files with unknown extensions or no extension (Dockerfile, Makefile, .conf, .proto, .nix) classify as text', async () => {
+  const saved = await storeAttachments('bot-doc-test', [
+    { name: 'Dockerfile', mime: 'application/octet-stream', bytes: Buffer.from('FROM node:24-alpine\nRUN echo ok\n') },
+    { name: 'Makefile', mime: '', bytes: Buffer.from('all:\n\techo building\n') },
+    { name: 'nginx.conf', mime: '', bytes: Buffer.from('server { listen 80; }\n') },
+    { name: 'service.proto', mime: 'application/octet-stream', bytes: Buffer.from('syntax = "proto3";\nmessage Ping {}\n') },
+    { name: 'flake.nix', mime: '', bytes: Buffer.from('{ description = "env"; }\n') },
+  ]);
+
+  assert.equal(saved.length, 5);
+  for (const item of saved) {
+    assert.equal(item.kind, 'text', `${item.name} should classify as text`);
+    assert.equal(item.mime, 'text/plain');
+    assert.equal(item.data, undefined);
+  }
+  assert.ok(saved[0].storedName.endsWith('.txt'));
+  assert.ok(saved[2].storedName.endsWith('.conf'));
+  assert.ok(saved[3].storedName.endsWith('.proto'));
+  assert.ok(saved[4].storedName.endsWith('.nix'));
+
+  // Non-UTF-8 binary payload with unknown extension must still be rejected.
+  await assert.rejects(
+    () => storeAttachments('bot-doc-test', [{ name: 'blob.dat', mime: '', bytes: Buffer.from([0xff, 0xfe, 0x00, 0x01]) }]),
+    (err: unknown) => err instanceof AttachmentError && /不支持「blob.dat」/.test(err.message),
+  );
+});
+
+test('guide text hints read and pdftoppm for scanned PDFs', async () => {
+  const { ATTACHMENT_GUIDE_TEXT } = await import('../src/attachments.js');
+  assert.ok(ATTACHMENT_GUIDE_TEXT.includes('read'));
+  assert.ok(ATTACHMENT_GUIDE_TEXT.includes('pdftoppm'));
+});
+

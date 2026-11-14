@@ -310,20 +310,22 @@ export function registerThreads(app: Hono, platform: Platform): void {
     try {
       const bytes = await fs.promises.readFile(file);
       const contentType = uploadContentType(name);
-      // Images stay `inline` — an <img> pointing here must render. Everything else is a *download*: this endpoint has
-      // no authentication, so a browser must never decide on its own to render the body as a document (an `.svg` or
-      // `.html` served inline would be stored XSS on the app's own origin).
+      // Images stay `inline` — an <img> pointing here must render. Everything else is served as an attachment
+      // with `nosniff` and `Content-Security-Policy: sandbox` as defense-in-depth so a browser can never execute
+      // scripts (such as `.html` or `.svg` served as `text/plain; charset=utf-8`) in the app's own origin.
       const isImage = contentType.startsWith('image/');
-      return new Response(bytes, {
-        headers: {
-          'Content-Type': contentType,
-          'Content-Disposition': isImage
-            ? `inline; filename="${encodeURIComponent(name)}"`
-            : `attachment; filename="${encodeURIComponent(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'private, max-age=3600',
-        },
-      });
+      const headers: Record<string, string> = {
+        'Content-Type': contentType,
+        'Content-Disposition': isImage
+          ? `inline; filename="${encodeURIComponent(name)}"`
+          : `attachment; filename="${encodeURIComponent(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=3600',
+      };
+      if (!isImage) {
+        headers['Content-Security-Policy'] = 'sandbox';
+      }
+      return new Response(bytes, { headers });
     } catch (err: any) {
       if (err?.code === 'ENOENT') {
         return c.json({ error: '文件不存在' }, 404);
