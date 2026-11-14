@@ -6,6 +6,22 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.12.0 — 2026-11-14
+
+### 用户可见
+
+- **可以给工作区加一道访问密码（可选，默认关闭）**：在 Tailscale / 局域网里把 Web UI 露在外面时，可以用一个密码挡住「谁打开都有全部权限」。只有密码、没有用户名；手机 PWA 和桌面浏览器登录一次后长期免输——Cookie 有效期 365 天，每 24 小时访问自动续期，升级与重启都不掉线；改密码会让所有设备立刻重新登录。命令面板里多了「锁定工作区（退出登录）」，脚本可以用 `Authorization: Bearer <密码>` 直接调 API。怎么开：见 README「安全与隔离规范」第 6 条。
+
+### 升级须知
+
+- **默认行为不变**：没有配置访问密码时（`PI_BOT_PASSWORD` 与 `<数据目录>/auth.password` 都没有），一切照旧，升级后不需要任何动作。
+- 一旦启用密码：`<数据目录>/secrets/` 下会新建 `.auth-secret`（0600，签名密钥，别删——删了所有设备都要重新登录）。这个目录**不在每日备份里**，要留底请单独备份。
+- **它挡的是没登录的浏览器，不是能跑代码的 Bot**：访问密码对 Bot 的 shell 可见（只靠输出脱敏），别把它当模型侧安全边界。
+
+### 内部
+
+- 新增 `src/routes/auth.ts`（`authGuard` + `registerAuth`：`/api/auth/status|login|logout`）与 `web/src/lib/auth.ts`、`web/src/features/auth/PasswordLoginScreen.tsx`；`server.ts` 在所有路由之前挂闸门，`/health` 与静态资源放行。签名密钥由密码 + `${PATHS.secrets}/.auth-secret` 派生，改密码即全量失效；`bash` 工具剔除并脱敏 `PI_BOT_PASSWORD`，`approvals` 把 `<数据目录>/auth.password` 与 `secrets/` 同等保护。决策记录 D236，实现 PR #335。
+
 ## v0.11.0 — 2026-11-14
 
 ### 用户可见
