@@ -246,6 +246,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             schedule={runsDialogSchedule}
             initialRunId={runsDialogRunId}
             allBots={allBots}
+            showThinking={showThinking}
             onSelectBot={onSelectBot}
             onRunNow={onRunScheduleNow}
           />
