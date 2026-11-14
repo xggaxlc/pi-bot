@@ -33,6 +33,7 @@ const {
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { resolveOutboundSource } = await import('../src/outbound-files.js');
 const { codingTools } = await import('../src/plugins/coding.js');
+const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { SecretRequests } = await import('../src/runtime/secret-requests.js');
@@ -686,4 +687,78 @@ test('request_secret, HTTP vault & submit routes, replay 409, zero DB/SSE/export
   } finally {
     off();
   }
+});
+
+test('list_secrets tool returns metadata only scoped to whoIs(conversationId).bot.id and kernel/secrets gates on request_secret', async () => {
+  const botA = platform.store.createBot({ name: 'SecretsToolBotA', model: noModel });
+  const botB = platform.store.createBot({ name: 'SecretsToolBotB', model: noModel });
+  const dmA = await platform.ensureDmThread(botA.id);
+  const dmB = await platform.ensureDmThread(botB.id);
+
+  const ext = createBotCommPlugin({
+    whoIs: async (cid: string) => {
+      if (cid === String(dmA.id)) return { bot: botA };
+      if (cid === String(dmB.id)) return { bot: botB };
+      throw new Error(`unknown conversation ${cid}`);
+    },
+  } as never);
+  const listTool = ext.tools?.find((t) => t.name === 'list_secrets');
+  assert.ok(listTool, 'bot-comm must register list_secrets');
+  assert.equal((listTool as { deferred?: boolean }).deferred, true, 'list_secrets should be deferred');
+
+  // Empty vault
+  const emptyRes = await listTool.execute(
+    {},
+    { conversationId: Number(dmA.id) } as never,
+    { abortSignal: new AbortController().signal } as never,
+  );
+  assert.equal(emptyRes.isError, undefined);
+  assert.deepEqual(emptyRes.details, { secrets: [] });
+
+  const secretA = 'SecretValue_BotA_Alpha987';
+  const secretB = 'SecretValue_BotB_Beta654';
+  setBotSecret({ botId: botA.id, name: 'BOT_A_TOKEN', value: secretA, label: 'Bot A Token', now: 1700000001000 });
+  setBotSecret({ botId: botB.id, name: 'BOT_B_TOKEN', value: secretB, label: 'Bot B Token', now: 1700000002000 });
+
+  const resA = await listTool.execute(
+    {},
+    { conversationId: Number(dmA.id) } as never,
+    { abortSignal: new AbortController().signal } as never,
+  );
+  const serializedA = JSON.stringify(resA);
+  assert.ok(serializedA.includes('BOT_A_TOKEN'));
+  assert.ok(serializedA.includes('Bot A Token'));
+  assert.ok(!serializedA.includes(secretA), 'list_secrets must never expose secret values');
+  assert.ok(!serializedA.includes('BOT_B_TOKEN'), 'list_secrets must never expose another bot secrets');
+  assert.ok(!serializedA.includes(secretB), 'list_secrets must never expose another bot secret values');
+  assert.deepEqual(resA.details, {
+    secrets: [{ name: 'BOT_A_TOKEN', label: 'Bot A Token', updatedAt: 1700000001000 }],
+  });
+
+  // Verify kernel/secrets is injected when request_secret is registered, and omitted when bot-comm is removed
+  const withSecretsInstructions = String(
+    platform.threadService.agentChangeFor(platform.store.getBot(botA.id)!, {
+      kind: 'dm',
+      title: botA.name,
+      depth: 0,
+    }).instructions,
+  );
+  assert.ok(withSecretsInstructions.includes('## 凭据与密钥'));
+  assert.ok(withSecretsInstructions.includes('request_secret'));
+
+  const noCommBot = platform.store.saveBot({
+    ...botB,
+    plugins: { remove: ['bot-comm'] },
+  });
+  const withoutSecretsInstructions = String(
+    platform.threadService.agentChangeFor(noCommBot, {
+      kind: 'dm',
+      title: noCommBot.name,
+      depth: 0,
+    }).instructions,
+  );
+  assert.equal(withoutSecretsInstructions.includes('## 凭据与密钥'), false);
+
+  deleteBotSecrets(botA.id);
+  deleteBotSecrets(botB.id);
 });

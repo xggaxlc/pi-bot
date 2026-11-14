@@ -6,6 +6,7 @@ import type { OutboundSourceBytes } from '../outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
+import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -386,6 +387,47 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  const listSecrets = defineTool({
+    name: 'list_secrets',
+    deferred: true,
+    description: renderPrompt('tools/list_secrets'),
+    parameters: obj({}),
+    execute: async (_rawArgs, api, _ctx) => {
+      try {
+        const { bot } = await services.whoIs(conversationKey(api.conversationId));
+        const secrets = listBotSecrets(bot.id).map((secret) => ({
+          name: secret.name,
+          ...(secret.label ? { label: secret.label } : {}),
+          updatedAt: secret.updatedAt,
+        }));
+        if (secrets.length === 0) {
+          return {
+            output: [{ type: 'text' as const, text: '（当前 Bot 尚未保存任何凭据）' }],
+            details: { secrets: [] },
+          };
+        }
+        const lines = secrets.map((secret) => {
+          const updated = secret.updatedAt ? new Date(secret.updatedAt).toISOString() : '未知';
+          return `- ${secret.name}${secret.label ? `（${secret.label}）` : ''} · 更新于 ${updated}`;
+        });
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `当前 Bot 已保存的凭据（仅元数据，不含明文；本地 bash 可直接引用 $KEY_NAME）：\n${lines.join('\n')}`,
+            },
+          ],
+          details: { secrets },
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
   const roster = defineTool({
     name: 'list_bots',
     description: renderPrompt('tools/list_bots'),
@@ -415,6 +457,7 @@ export function createBotCommPlugin(services: PluginServices) {
       sendFile,
       reportToUser,
       requestSecret,
+      listSecrets,
       roster,
     ],
   });
