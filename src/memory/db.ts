@@ -16,10 +16,29 @@ export const CHUNKS_PER_CONVERSATION = 2000;
  */
 export class MemoryDb {
   readonly db: DatabaseSync;
+  private pendingChunksRebuild = false;
 
   constructor(file: string = PATHS.memoryDb, options: OpenDbOptions = {}) {
     this.db = openDb(file, options);
     this.migrate();
+  }
+
+  private inTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Keep the original error if SQLite already closed/aborted the transaction.
+        }
+      }
+      throw error;
+    }
   }
 
   close(): void {
@@ -96,6 +115,7 @@ export class MemoryDb {
         this.db.exec('DROP INDEX IF EXISTS chunks_scope');
         this.db.exec('ALTER TABLE chunks DROP COLUMN team_id');
         this.db.exec('CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id)');
+        this.pendingChunksRebuild = true;
         log.info('dropped chunks.team_id');
       }
     } catch (error) {
@@ -107,52 +127,115 @@ export class MemoryDb {
   /**
    * Mirror one memory file into the index. The FTS table has `content=memory_docs`, so a changed
    * row is removed with FTS5's `'delete'` command (a plain DELETE corrupts the index) and the new
-   * text inserted afterwards.
+   * text inserted afterwards. Content and FTS writes commit atomically so a crash never drifts them.
    */
-  upsertMemoryDoc(input: { scope: MemoryScope; owner: string; path: string; text: string }): number {
-    const existing = this.db
-      .prepare('SELECT rowid AS rid, rev, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-      .get(input.scope, input.owner, input.path) as { rid: number; rev: number; text: string } | undefined;
-    const rev = (existing?.rev ?? 0) + 1;
+  upsertMemoryDoc(
+    input: { scope: MemoryScope; owner: string; path: string; text: string },
+    options?: { skipIfUnchanged?: boolean },
+  ): number {
+    return this.inTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT rowid AS rid, rev, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+        .get(input.scope, input.owner, input.path) as { rid: number; rev: number; text: string } | undefined;
+      if (options?.skipIfUnchanged && existing && existing.text === input.text) {
+        return existing.rev;
+      }
+      const rev = (existing?.rev ?? 0) + 1;
 
-    this.db
-      .prepare(
-        `INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(scope, owner, path) DO UPDATE SET rev=excluded.rev, text=excluded.text, updated_at=excluded.updated_at`,
-      )
-      .run(input.scope, input.owner, input.path, rev, input.text, Date.now());
-
-    if (existing) {
       this.db
-        .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
-        .run(existing.rid, existing.text);
-    }
-    const row = this.db
-      .prepare('SELECT rowid AS rid FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-      .get(input.scope, input.owner, input.path) as { rid: number } | undefined;
-    if (row) this.db.prepare('INSERT INTO memory_docs_fts (rowid, text) VALUES (?, ?)').run(row.rid, input.text);
-    return rev;
+        .prepare(
+          `INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scope, owner, path) DO UPDATE SET rev=excluded.rev, text=excluded.text, updated_at=excluded.updated_at`,
+        )
+        .run(input.scope, input.owner, input.path, rev, input.text, Date.now());
+
+      if (existing) {
+        this.db
+          .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
+          .run(existing.rid, existing.text);
+      }
+      const row = this.db
+        .prepare('SELECT rowid AS rid FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+        .get(input.scope, input.owner, input.path) as { rid: number } | undefined;
+      if (row) this.db.prepare('INSERT INTO memory_docs_fts (rowid, text) VALUES (?, ?)').run(row.rid, input.text);
+      return rev;
+    });
   }
 
   /** Remove one deleted memory file from both `memory_docs_fts` and `memory_docs`. */
   deleteMemoryDoc(input: { scope: MemoryScope; owner: string; path: string }): void {
-    const existing = this.db
-      .prepare('SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-      .get(input.scope, input.owner, input.path) as { rid: number; text: string } | undefined;
-    if (!existing) return;
-    this.db
-      .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
-      .run(existing.rid, existing.text);
-    this.db
-      .prepare('DELETE FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-      .run(input.scope, input.owner, input.path);
+    this.inTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+        .get(input.scope, input.owner, input.path) as { rid: number; text: string } | undefined;
+      if (!existing) return;
+      this.db
+        .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
+        .run(existing.rid, existing.text);
+      this.db
+        .prepare('DELETE FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+        .run(input.scope, input.owner, input.path);
+    });
   }
 
-  /** Rebuild both FTS indexes from their content tables (used after a bulk reindex). */
+  /**
+   * Check whether an external-content FTS5 index has drifted from its content table.
+   *
+   * Note: `SELECT COUNT(*) FROM <fts_table>` reads the external content table directly, NOT the FTS index,
+   * so we must inspect the FTS5 `_docsize` shadow table (`id` = indexed rowid) instead.
+   */
+  private isFtsOutOfSync(which: 'memory_docs' | 'chunks'): boolean {
+    if (which === 'chunks' && this.pendingChunksRebuild) return true;
+    const sql =
+      which === 'memory_docs'
+        ? {
+            contentStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(rowid), 0) AS minId, COALESCE(MAX(rowid), 0) AS maxId FROM memory_docs',
+            ftsStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM memory_docs_fts_docsize',
+            missingFromFts: 'SELECT 1 FROM memory_docs d WHERE NOT EXISTS (SELECT 1 FROM memory_docs_fts_docsize f WHERE f.id = d.rowid) LIMIT 1',
+            phantomInFts: 'SELECT 1 FROM memory_docs_fts_docsize f WHERE NOT EXISTS (SELECT 1 FROM memory_docs d WHERE d.rowid = f.id) LIMIT 1',
+          }
+        : {
+            contentStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM chunks',
+            ftsStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM chunks_fts_docsize',
+            missingFromFts: 'SELECT 1 FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM chunks_fts_docsize f WHERE f.id = c.id) LIMIT 1',
+            phantomInFts: 'SELECT 1 FROM chunks_fts_docsize f WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = f.id) LIMIT 1',
+          };
+    try {
+      const content = this.db.prepare(sql.contentStats).get() as { n: number; minId: number; maxId: number };
+      const fts = this.db.prepare(sql.ftsStats).get() as { n: number; minId: number; maxId: number };
+      if (content.n !== fts.n || content.minId !== fts.minId || content.maxId !== fts.maxId) return true;
+      if (content.n === 0) return false;
+      return Boolean(this.db.prepare(sql.missingFromFts).get() || this.db.prepare(sql.phantomInFts).get());
+    } catch {
+      return true;
+    }
+  }
+
+  /** Rebuild both FTS indexes unconditionally from their content tables. */
   rebuildIndexes(): void {
     // FTS5's external-content `rebuild` command; the two statements are literal, never assembled.
     this.db.exec("INSERT INTO memory_docs_fts(memory_docs_fts) VALUES('rebuild')");
     this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')");
+    this.pendingChunksRebuild = false;
+  }
+
+  /** Rebuild each FTS index only when its `_docsize` shadow table has drifted from its content table (or after migration). */
+  rebuildIndexesIfNeeded(): { memoryDocs: boolean; chunks: boolean } {
+    let memoryDocs = false;
+    let chunks = false;
+    if (this.isFtsOutOfSync('memory_docs')) {
+      this.db.exec("INSERT INTO memory_docs_fts(memory_docs_fts) VALUES('rebuild')");
+      memoryDocs = true;
+    }
+    if (this.isFtsOutOfSync('chunks')) {
+      this.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')");
+      this.pendingChunksRebuild = false;
+      chunks = true;
+    }
+    if (memoryDocs || chunks) {
+      log.info(`rebuilt FTS index(es): memory_docs=${memoryDocs}, chunks=${chunks}`);
+    }
+    return { memoryDocs, chunks };
   }
 
   docRev(scope: MemoryScope, owner: string, file: string): number {
@@ -278,14 +361,16 @@ export class MemoryDb {
   }): void {
     const text = chunk.text.trim();
     if (text.length < 3) return;
-    const existing = this.db
-      .prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?')
-      .get(chunk.conversationId, chunk.entryId) as { id: number } | undefined;
-    if (existing) return;
-    this.db
-      .prepare('INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
-    this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
+    this.inTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?')
+        .get(chunk.conversationId, chunk.entryId) as { id: number } | undefined;
+      if (existing) return;
+      this.db
+        .prepare('INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
+      this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
+    });
   }
 
   /**
@@ -423,17 +508,12 @@ export class MemoryDb {
 
     const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
     const dropRow = this.db.prepare('DELETE FROM chunks WHERE id = ?');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.inTransaction(() => {
       for (const row of victims) {
         dropIndex.run(row.id, row.text);
         dropRow.run(row.id);
       }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
     return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
   }
 
@@ -455,13 +535,16 @@ export class MemoryDb {
   }
 
   forgetConversation(conversationId: string): void {
-    const rows = this.db
-      .prepare('SELECT id, text FROM chunks WHERE conversation_id = ?')
-      .all(conversationId) as { id: number; text: string }[];
-    for (const row of rows) {
-      this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)").run(row.id, row.text);
-    }
-    this.db.prepare('DELETE FROM chunks WHERE conversation_id = ?').run(conversationId);
+    this.inTransaction(() => {
+      const rows = this.db
+        .prepare('SELECT id, text FROM chunks WHERE conversation_id = ?')
+        .all(conversationId) as { id: number; text: string }[];
+      const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
+      for (const row of rows) {
+        dropIndex.run(row.id, row.text);
+      }
+      this.db.prepare('DELETE FROM chunks WHERE conversation_id = ?').run(conversationId);
+    });
   }
 
   state(key: string): string | undefined {

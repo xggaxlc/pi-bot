@@ -47,6 +47,11 @@ export class ModelManager {
   private runtime: ModelRuntime | undefined;
   private initialized = false;
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
+  private _catalogVersion = 0;
+
+  get catalogVersion(): number {
+    return this._catalogVersion;
+  }
 
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -64,6 +69,7 @@ export class ModelManager {
         log.error('no model catalog available', fallbackError);
       }
     }
+    this._catalogVersion += 1;
     this.initialized = true;
   }
 
@@ -78,6 +84,7 @@ export class ModelManager {
       modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
     } as never);
     this.runtime = newRuntime;
+    this._catalogVersion += 1;
     log.info(`hot-reloaded ${this.list().length} models`);
   }
 

@@ -5,10 +5,14 @@
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`）。`Platform.allowThresholdCompaction`
  * 是同名转发。
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord';
 import type { Harness } from '@earendil-works/pi-durable';
+import { PATHS, botDir } from '../config.js';
 import { loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
+import { resolveModelsJsonPath } from '../domain/providers.js';
 import { getSpec, triggerTokensForModel } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -21,6 +25,38 @@ import type { ModelManager } from './models.js';
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+function statSignature(file: string): string {
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return `${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function cloneCompactionPolicy(value: CompactionPolicyResult): CompactionPolicyResult {
+  const modelOverrides: Record<string, { reserveTokens: number }> = {};
+  for (const [key, entry] of Object.entries(value.modelOverrides)) {
+    modelOverrides[key] = { reserveTokens: entry.reserveTokens };
+  }
+  return { ...value, modelOverrides };
+}
+
+export interface CompactionPolicyResult {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
+  backgroundTokens: number;
+  modelOverrides: Record<string, { reserveTokens: number }>;
+}
+
+interface CompactionSettingsCache {
+  readonly signature: string;
+  readonly contextWindowFn: ModelManager['contextWindow'];
+  readonly listBotsFn: DomainStore['listBots'];
+  readonly value: CompactionPolicyResult;
+}
+
 export interface CompactionGateDeps {
   readonly store: DomainStore;
   readonly models: ModelManager;
@@ -30,11 +66,27 @@ export interface CompactionGateDeps {
 }
 
 export class CompactionGate {
+  private settingsCache: CompactionSettingsCache | undefined;
+
   constructor(private readonly deps: CompactionGateDeps) {}
 
   private compactionTriggerDefault(): number {
     const fallback = Number(getSpec('compaction.triggerTokens')?.default ?? 400_000);
     return Number.isFinite(fallback) && fallback > 0 ? fallback : 400_000;
+  }
+
+  private compactionCacheSignature(): string {
+    const botIds = this.deps.store.readBotIds().slice().sort();
+    const botsSig = botIds.map((id) => `${id}=${statSignature(path.join(botDir(id), 'bot.yaml'))}`).join('|');
+    const modelsPath = resolveModelsJsonPath();
+    const catalogVersion = (this.deps.models as { catalogVersion?: number }).catalogVersion ?? 0;
+    return [
+      `settings:${statSignature(PATHS.settings)}`,
+      `modelsPath:${modelsPath}:${statSignature(modelsPath)}`,
+      `catalog:${catalogVersion}`,
+      `env:${process.env.PI_BOT_MODEL ?? ''}`,
+      `bots:${botsSig}`,
+    ].join('\n');
   }
 
   /**
@@ -47,13 +99,18 @@ export class CompactionGate {
    * the global value — never a bot-level setting, since a bot's model can change). A model no bot names
    * falls back to the most conservative entry we know, or to the legacy reserve when nothing is known.
    */
-  compactionSettings(): {
-    enabled: boolean;
-    reserveTokens: number;
-    keepRecentTokens: number;
-    backgroundTokens: number;
-    modelOverrides: Record<string, { reserveTokens: number }>;
-  } {
+  compactionSettings(): CompactionPolicyResult {
+    const signature = this.compactionCacheSignature();
+    const cached = this.settingsCache;
+    if (
+      cached &&
+      cached.signature === signature &&
+      cached.contextWindowFn === this.deps.models.contextWindow &&
+      cached.listBotsFn === this.deps.store.listBots
+    ) {
+      return cloneCompactionPolicy(cached.value);
+    }
+
     const bots = this.deps.store.listBots();
     // One policy for the harness: the global block as stored. Per-model thresholds below turn the
     // user-facing `triggerTokens` into the reserve the base library wants; there is no bot level any more.
@@ -85,7 +142,14 @@ export class CompactionGate {
           )
         : global.reserveTokens;
 
-    return { ...global, reserveTokens, modelOverrides };
+    const value: CompactionPolicyResult = { ...global, reserveTokens, modelOverrides };
+    this.settingsCache = {
+      signature,
+      contextWindowFn: this.deps.models.contextWindow,
+      listBotsFn: this.deps.store.listBots,
+      value,
+    };
+    return cloneCompactionPolicy(value);
   }
 
   /**

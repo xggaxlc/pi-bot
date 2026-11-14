@@ -487,13 +487,16 @@ export class MemoryStore {
           continue;
         }
         if (!entry.name.endsWith('.md')) continue;
-        this.db.upsertMemoryDoc({ scope, owner, path: full, text: readText(full) });
+        this.db.upsertMemoryDoc({ scope, owner, path: full, text: readText(full) }, { skipIfUnchanged: true });
         count += 1;
       }
     };
 
     if (fs.existsSync(PATHS.user)) {
-      this.db.upsertMemoryDoc({ scope: 'user', owner: 'global', path: PATHS.user, text: readText(PATHS.user) });
+      this.db.upsertMemoryDoc(
+        { scope: 'user', owner: 'global', path: PATHS.user, text: readText(PATHS.user) },
+        { skipIfUnchanged: true },
+      );
       count += 1;
     }
     for (const [scope, root] of [['bot', PATHS.bots]] as const) {

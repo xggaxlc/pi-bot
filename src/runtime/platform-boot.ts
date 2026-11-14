@@ -165,7 +165,11 @@ export async function openPlatformHarness(
         // One harness policy plus a per-model entry, so the user-facing `compaction.triggerTokens`
         // (a model's own row beats the global value) decides when each model compacts. Each bot still
         // accepts or declines the attempt in `allowThresholdCompaction`.
-        compaction: deps.compactionSettings(),
+        // Getter so `SessionImpl`'s per-document/commit reads of `documentRetentionMs` and
+        // `progress.persistWithinMs` do not evaluate `compactionSettings()` eagerly.
+        get compaction() {
+          return deps.compactionSettings();
+        },
       }),
       conversationCreated: async (tx, conversation) => {
         // Every conversation gets its thread document, so prompt sections never see a missing one.
@@ -278,7 +282,7 @@ export async function runBootRepairs(deps: {
     log.warn('backfilling thread docs failed', error);
   }
   deps.memory.reindex();
-  deps.memoryDb.rebuildIndexes();
+  deps.memoryDb.rebuildIndexesIfNeeded();
   // Not awaited, exactly as before the move: subscribing is observation, not readiness.
   void deps.reindexThreads();
 }
