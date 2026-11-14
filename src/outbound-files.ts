@@ -19,7 +19,8 @@ import { isInside } from './domain/security.js';
  * - **The caller is untrusted.** The path comes from the model, so it is resolved against the bot's single root,
  *   containment is decided by `realpath` (`isInside`), symlinks are refused, and the bytes are read from an
  *   `O_NOFOLLOW` fd — never re-opened by path (no check-then-copy window).
- * - **The stored name must not be guessable.** `GET /api/bots/:id/uploads/:name` has no authentication, so a
+ * - **The stored name must not be guessable.** `GET /api/bots/:id/uploads/:name` has no per-file authorization
+ *   (the optional access-password gate of D236 guards the whole `/api/*` surface, not individual files), so a
  *   stored name derived from the original one would turn "can read the workspace" into "guess a URL and download
  *   it". Every delivered file therefore lands under a random 128-bit prefix, and the original name is only kept
  *   for display.
