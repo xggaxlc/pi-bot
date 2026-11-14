@@ -188,11 +188,11 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
   return (
     <div className="space-y-4" data-testid="memory-tab">
-      <p className="text-[11px] text-[var(--text-secondary)]">{who}：L1 主文件按条目列出，下面是每天一行的时间线（journal）。</p>
+      <p className="text-[11px] text-[var(--text-secondary)]">{who}：上方为长期记住的核心记忆，下方是按天记录的工作日志。</p>
 
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-profile">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">主文件 MEMORY.md</h3>
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">核心记忆</h3>
           <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-profile-chars">
             {profile.chars} / {profile.limit} 字符
           </span>
@@ -208,7 +208,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
         </p>
         {profile.entries.length === 0 ? (
           <p className="mt-2 text-[11.5px] text-[var(--text-secondary)]" data-testid="memory-profile-empty">
-            这个 Bot 还没有 L1 记忆条目。主题索引段不计入字符数。
+            这个 Bot 还没有保存的核心记忆。专题笔记索引不计入字数上限。
           </p>
         ) : (
           <ul className="mt-2.5 space-y-1.5">
@@ -221,7 +221,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-journal">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">时间线（journal）</h3>
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">每日工作日志</h3>
           {journal.length > 0 && (
             <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-journal-count">
               {journal.length} 天
@@ -231,11 +231,11 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
         {journal.length === 0 ? (
           <div className="mt-2" data-testid="memory-journal-empty">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
-              journal 还是空的 —— 这个 Bot 还没有写过任何一天的时间线。记忆写入、任务与定时收尾时各留一行。
+              工作日志还是空的 —— 这个 Bot 还没有写过任何一天的记录。保存记忆、完成任务或定时执行后会自动记录于此。
             </p>
             {state.journalDir && (
               <p className="mt-1 truncate text-[10.5px] text-[var(--text-muted)]" title={state.journalDir}>
-                目录：{state.journalDir}
+                存储目录：{state.journalDir}
               </p>
             )}
           </div>
@@ -247,7 +247,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
                   {day.day}
                 </h4>
                 {day.lines.length === 0 ? (
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">这一天还没有写下的行。</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">这一天暂无记录。</p>
                 ) : (
                   <ul className="mt-1 space-y-0.5">
                     {day.lines.map((line, index) => (

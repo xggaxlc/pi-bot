@@ -5,6 +5,7 @@ import {
   ArrowUpCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Cpu,
@@ -17,11 +18,198 @@ import {
 } from 'lucide-react';
 import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
-import { getStaleWork, getSystemVersion, getUpdateStatus, triggerUpgrade } from '../../lib/api';
-import type { StaleWorkReport, SystemVersionInfo, UpdateCheckResult } from '../../types';
+import {
+  getStaleWork,
+  getSystemVersion,
+  getUpdateStatus,
+  getUpgradeStatus,
+  triggerUpgrade,
+} from '../../lib/api';
+import type {
+  StaleWorkReport,
+  SystemVersionInfo,
+  UpdateCheckResult,
+  UpgradeResult,
+} from '../../types';
 
 export interface AboutTabProps {
   initialInFlightWarning?: string | null;
+}
+
+export interface ServerIdentity {
+  pid: number | null;
+  commit: string | null;
+  uptime: number | null;
+  startedAt: number | null;
+}
+
+export const UPGRADE_POLL_TIMEOUT_MS = 120_000;
+export const UPGRADE_POLL_INTERVAL_MS = 1500;
+export const UPGRADE_RELOAD_DELAY_MS = 1500;
+
+const UPGRADE_PHASE_LABELS: Record<string, string> = {
+  preflight: '正在检查当前是否有正在进行的任务…',
+  backup: '正在备份数据…',
+  pull: '正在拉取更新…',
+  deps: '正在更新运行依赖…',
+  typecheck: '正在检查代码兼容性…',
+  build: '正在编译界面资源…',
+  sync: '正在同步更新文件…',
+  restart: '正在重启服务…',
+  probe: '正在等待新服务就绪…',
+  rollback: '更新未通过校验，正在自动恢复原版本…',
+};
+
+export function getUpgradePhaseText(step?: string | null, reconnecting = false): string {
+  if (reconnecting) return '正在重启服务，等待重新连接…';
+  if (step && UPGRADE_PHASE_LABELS[step]) return UPGRADE_PHASE_LABELS[step];
+  return '正在准备更新…';
+}
+
+export interface UpgradePollDeps {
+  preIdentity: ServerIdentity;
+  upgradeStartedAt: number;
+  fetchUpgradeStatus: () => Promise<{ report: UpgradeResult | null }>;
+  probeHealth: () => Promise<boolean>;
+  fetchVersion: () => Promise<SystemVersionInfo | null>;
+}
+
+export interface UpgradePollState {
+  sawRestart: boolean;
+}
+
+export type UpgradePollOutcome =
+  | { status: 'pending'; phaseText: string; sawRestart: boolean }
+  | { status: 'ready' }
+  | { status: 'failed'; error: string };
+
+function isNewServerIdentity(pre: ServerIdentity, next: SystemVersionInfo | null): boolean {
+  if (!next) return false;
+  if (pre.pid !== null && typeof next.pid === 'number' && next.pid !== pre.pid) return true;
+  if (
+    pre.startedAt !== null &&
+    typeof next.startedAt === 'number' &&
+    next.startedAt > pre.startedAt
+  ) {
+    return true;
+  }
+  if (pre.uptime !== null && typeof next.uptime === 'number' && next.uptime + 1 < pre.uptime) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Evaluate one polling round after `triggerUpgrade()` returned `ok: true`.
+ *
+ * Never marks upgrade complete purely from `/health` 200 OK while `upgrade-status`
+ * still reports `finished === false` (the old bug hit the pre-restart `/health`).
+ */
+export async function evaluateUpgradePoll(
+  deps: UpgradePollDeps,
+  state: UpgradePollState,
+): Promise<UpgradePollOutcome> {
+  let sawRestart = state.sawRestart;
+  let report: UpgradeResult | null = null;
+  let statusReadOk = false;
+
+  try {
+    const res = await deps.fetchUpgradeStatus();
+    statusReadOk = true;
+    report = res.report ?? null;
+  } catch {
+    // Transient network/connection error is expected while the daemon restarts.
+    sawRestart = true;
+  }
+
+  // Ignore a stale report left over from an earlier upgrade before this trigger.
+  const isCurrentReport =
+    report !== null &&
+    (typeof report.startedAt !== 'number' || report.startedAt >= deps.upgradeStartedAt - 5000);
+
+  if (statusReadOk && isCurrentReport && report) {
+    if (report.current === 'restart' || report.current === 'probe') {
+      sawRestart = true;
+    }
+
+    if (report.finished === true) {
+      if (!report.ok) {
+        const errorMsg =
+          report.rollback?.message || report.message || '更新未能完成，请检查日志后重试。';
+        return { status: 'failed', error: errorMsg };
+      }
+
+      const healthy = await deps.probeHealth().catch(() => false);
+      if (healthy) {
+        return { status: 'ready' };
+      }
+      return {
+        status: 'pending',
+        phaseText: getUpgradePhaseText('probe', true),
+        sawRestart: true,
+      };
+    }
+
+    return {
+      status: 'pending',
+      phaseText: getUpgradePhaseText(report.current, false),
+      sawRestart,
+    };
+  }
+
+  // Either upgrade-status failed transiently during restart, or report is not yet written / stale.
+  if (sawRestart) {
+    const healthy = await deps.probeHealth().catch(() => false);
+    if (healthy) {
+      // Re-check upgrade-status once the server responds to /health so a rollback (`finished && !ok`)
+      // is never mistaken for a successful upgrade.
+      try {
+        const recheck = await deps.fetchUpgradeStatus();
+        const latest = recheck.report ?? null;
+        const latestIsCurrent =
+          latest !== null &&
+          (typeof latest.startedAt !== 'number' ||
+            latest.startedAt >= deps.upgradeStartedAt - 5000);
+        if (latestIsCurrent && latest) {
+          if (latest.finished === true) {
+            if (!latest.ok) {
+              return {
+                status: 'failed',
+                error:
+                  latest.rollback?.message ||
+                  latest.message ||
+                  '更新未能完成，请检查日志后重试。',
+              };
+            }
+            return { status: 'ready' };
+          }
+          return {
+            status: 'pending',
+            phaseText: getUpgradePhaseText(latest.current, false),
+            sawRestart,
+          };
+        }
+      } catch {
+        // Fall through to identity check below.
+      }
+
+      const ver = await deps.fetchVersion().catch(() => null);
+      if (isNewServerIdentity(deps.preIdentity, ver)) {
+        return { status: 'ready' };
+      }
+    }
+    return {
+      status: 'pending',
+      phaseText: getUpgradePhaseText(null, true),
+      sawRestart,
+    };
+  }
+
+  return {
+    status: 'pending',
+    phaseText: getUpgradePhaseText('preflight', false),
+    sawRestart,
+  };
 }
 
 export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = null }) => {
@@ -34,19 +222,30 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Upgrade pipeline state
+  // Upgrade state
   const [upgrading, setUpgrading] = useState(false);
-  const [upgradeStep, setUpgradeStep] = useState<number>(0);
+  const [upgradePhaseText, setUpgradePhaseText] = useState<string>('正在准备更新…');
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
-  // 升级被拒时在途工作的总数：拒绝不是错误，别用报错的红框让人以为接口坏了（P-h / D138）。
+  // 升级被拒时正在执行的任务总数：拒绝不是错误，不用报错红框让人以为接口坏了（P-h / D138）。
   const [upgradeBlocked, setUpgradeBlocked] = useState<number | null>(null);
   // 预检读 runtime.db 失败但按 D138 放行继续时的警告（G-15）。
   const [inFlightWarning, setInFlightWarning] = useState<string | null>(initialInFlightWarning);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
-  const [countdown, setCountdown] = useState<number>(3);
 
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unmountedRef = useRef(false);
+
+  const clearUpgradeTimers = () => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (reloadTimerRef.current) {
+      clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = null;
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -84,10 +283,11 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   };
 
   useEffect(() => {
+    unmountedRef.current = false;
     void loadData();
     return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      unmountedRef.current = true;
+      clearUpgradeTimers();
     };
   }, []);
 
@@ -125,79 +325,107 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   };
 
   const handleStartUpgrade = async () => {
+    clearUpgradeTimers();
     setUpgrading(true);
-    setUpgradeStep(1);
+    setUpgradePhaseText('正在检查当前是否有正在进行的任务…');
     setUpgradeError(null);
     setUpgradeBlocked(null);
     setInFlightWarning(null);
     setUpgradeCompleted(false);
-    setCountdown(3);
 
     try {
+      const baseline = await getSystemVersion({ signal: AbortSignal.timeout(2500) }).catch(
+        () => versionInfo,
+      );
+      const preIdentity: ServerIdentity = {
+        pid: baseline?.pid ?? null,
+        commit: baseline?.commit ?? null,
+        uptime: baseline?.uptime ?? null,
+        startedAt: baseline?.startedAt ?? null,
+      };
+      const localTriggeredAt = Date.now();
+
       const res = await triggerUpgrade();
       setInFlightWarning(res.inFlight?.error ?? null);
       if (!res.ok) {
         setUpgrading(false);
-        // 有在途工作 → 升级被拒：消息里已经是一条一行的清单（`formatInFlightReport()` 拼的）。
         setUpgradeBlocked(res.inFlight?.blocked ? res.inFlight.total : null);
-        setUpgradeError(res.message || '启动升级流水线失败');
+        setUpgradeError(res.message || '启动更新失败，请稍后重试');
         return;
       }
 
-      // Step 1: Typecheck (approx 2s)
-      setTimeout(() => {
-        setUpgradeStep(2);
-      }, 2000);
+      const upgradeStartedAt =
+        typeof res.startedAt === 'number' ? res.startedAt : localTriggeredAt;
+      const pollBeginAt = Date.now();
+      let pollState: UpgradePollState = { sawRestart: false };
 
-      // Step 2: Build web (approx 4s)
-      setTimeout(() => {
-        setUpgradeStep(3);
-      }, 4500);
+      const pollDeps: UpgradePollDeps = {
+        preIdentity,
+        upgradeStartedAt,
+        fetchUpgradeStatus: () => getUpgradeStatus({ signal: AbortSignal.timeout(2500) }),
+        probeHealth: async () => {
+          const probe = await fetch('/health', {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(2000),
+          });
+          return probe.ok;
+        },
+        fetchVersion: () =>
+          getSystemVersion({ signal: AbortSignal.timeout(2000) }).catch(() => null),
+      };
 
-      // Step 3 & 4: Start polling /health
-      const startPollTime = Date.now();
-      pollTimerRef.current = setInterval(async () => {
-        try {
-          const probe = await fetch('/health', { signal: AbortSignal.timeout(1200) });
-          if (probe.ok) {
-            // Service is back online!
-            if (pollTimerRef.current) {
-              clearInterval(pollTimerRef.current);
-              pollTimerRef.current = null;
+      const scheduleNext = () => {
+        if (unmountedRef.current) return;
+        pollTimerRef.current = setTimeout(() => {
+          void tick();
+        }, UPGRADE_POLL_INTERVAL_MS);
+      };
+
+      const tick = async () => {
+        if (unmountedRef.current) return;
+        const outcome = await evaluateUpgradePoll(pollDeps, pollState);
+        if (unmountedRef.current) return;
+
+        if (outcome.status === 'ready') {
+          setUpgradeCompleted(true);
+          reloadTimerRef.current = setTimeout(() => {
+            if (!unmountedRef.current) {
+              window.location.reload();
             }
-            setUpgradeStep(4);
-            setUpgradeCompleted(true);
-
-            // Start 3-second countdown to reload
-            let remaining = 3;
-            countdownTimerRef.current = setInterval(() => {
-              remaining -= 1;
-              setCountdown(remaining);
-              if (remaining <= 0) {
-                if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-                window.location.reload();
-              }
-            }, 1000);
-          }
-        } catch {
-          // Restarting in progress, continue waiting
-          if (Date.now() - startPollTime > 45000) {
-            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-            setUpgrading(false);
-            setUpgradeError('服务重启超时 (45秒未恢复响应)，请检查后台服务状态或手动刷新。');
-          }
+          }, UPGRADE_RELOAD_DELAY_MS);
+          return;
         }
-      }, 1500);
+
+        if (outcome.status === 'failed') {
+          setUpgrading(false);
+          setUpgradeError(outcome.error);
+          return;
+        }
+
+        pollState = { sawRestart: outcome.sawRestart };
+        setUpgradePhaseText(outcome.phaseText);
+
+        if (Date.now() - pollBeginAt >= UPGRADE_POLL_TIMEOUT_MS) {
+          setUpgrading(false);
+          setUpgradeError('服务更新超时（120 秒未确认恢复），请检查后台服务状态或手动刷新页面。');
+          return;
+        }
+
+        scheduleNext();
+      };
+
+      scheduleNext();
     } catch (err: unknown) {
       setUpgrading(false);
-      setUpgradeError(err instanceof Error ? err.message : '发起平滑升级请求异常');
+      setUpgradeError(err instanceof Error ? err.message : '发起更新请求时出现异常');
     }
   };
 
   // 拿不到版本号时不能假装是 v0.1.0：加载中显示占位、失败显示「未知」。
-  // （旧前端缓存时接口拿不到数据，一个假版本号会让人以为装的还是初版。）
   const currentVer = versionInfo?.version
-    ? (versionInfo.version.startsWith('v') ? versionInfo.version : `v${versionInfo.version}`)
+    ? versionInfo.version.startsWith('v')
+      ? versionInfo.version
+      : `v${versionInfo.version}`
     : loading
       ? '加载中…'
       : '版本未知';
@@ -205,7 +433,6 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   type UpdateStatusKind = 'loading' | 'error' | 'non-git' | 'has-update' | 'up-to-date';
 
   const statusKind: UpdateStatusKind = (() => {
-    // 还没拿到结果时必须显示「检查中」，不能落进 up-to-date——否则页面会谎称「已是最新」。
     if (loading) return 'loading';
     if (!updateResult) return 'error';
     if (updateResult.isGitRepo === false) return 'non-git';
@@ -213,13 +440,6 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     if (updateResult.hasUpdate) return 'has-update';
     return 'up-to-date';
   })();
-
-  const PIPELINE_STEPS = [
-    { num: 1, title: '类型与质量检查', desc: '验证后端与插件 TypeScript 类型契约' },
-    { num: 2, title: '前端生产构建', desc: '编译压缩 Vite React 生产静态资产' },
-    { num: 3, title: '平滑热重载', desc: '独立会话脱钩重启系统守护进程' },
-    { num: 4, title: '探活重连', desc: '轮询 /health 健康检查验证服务就绪' },
-  ];
 
   return (
     <div className="space-y-6 pb-6 select-text">
@@ -236,22 +456,22 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             </span>
           </div>
           <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-            轻量、坚固的多智能体持久化协作平台。基于 durable 语义打造可靠的会话调度与原生运维。
+            轻量、可靠的多智能体协作平台，支持持久化对话、定时自动化与团队协作。
           </p>
         </div>
       </div>
 
-      {/* 2. 版本状态与一键平滑升级专区 */}
+      {/* 2. 版本状态与一键更新专区 */}
       <StaleWorkNotice report={staleWork} error={staleWorkError} />
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
           <div>
             <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              版本状态与升级
+              版本状态与更新
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              支持一键脱钩平滑热重载，自动执行编译校验并优雅重连，无需手动登入终端。
+              支持自动检查并一键更新到最新版本，更新完成后服务会自动重启并恢复连接。
             </p>
           </div>
 
@@ -262,7 +482,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               onClick={() => void handleCheckUpdate()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`}
+              />
               <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
             </button>
           </div>
@@ -277,7 +499,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             <div className="min-w-0">
               <div className="text-xs font-medium text-[var(--text-primary)]">正在检查最新版本…</div>
               <p className="text-[11px] text-[var(--text-muted)] mt-0.5 break-words">
-                正在从远端获取最新提交信息
+                正在获取远程更新信息
               </p>
             </div>
           </div>
@@ -299,7 +521,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                   </span>
                 </div>
                 <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
-                  {updateResult?.error || '无法获取远端更新信息'}
+                  {updateResult?.error || '无法获取更新信息'}
                 </p>
               </div>
             </div>
@@ -327,14 +549,14 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-medium text-[var(--text-primary)]">
-                    独立运行环境（非 Git 源码仓库）
+                    独立运行模式
                   </span>
                   <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                    单包环境
+                    离线包
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  当前运行环境无 Git 仓库元数据，建议通过 npm、包管理器或镜像升级。
+                  当前安装方式不支持在线自动更新，请通过包管理器或更新镜像升级。
                 </p>
               </div>
             </div>
@@ -350,14 +572,16 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-semibold text-sky-900 dark:text-sky-200">
-                    发现可升级的新版本
+                    发现新版本
                   </span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-500/25">
-                    新提交: {updateResult?.latestCommit || '最新'}
-                  </span>
+                  {updateResult?.latestVersion && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-500/25">
+                      v{updateResult.latestVersion}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
-                  落后远程 master {updateResult?.commitsBehind ?? 0} 个提交
+                  有 {updateResult?.commitsBehind ?? 0} 项新更新可供安装
                 </p>
               </div>
             </div>
@@ -369,7 +593,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-[var(--shadow-xs)] transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
               >
                 <ArrowUpCircle className="w-4 h-4" />
-                立即一键平滑升级
+                立即更新
               </button>
             )}
           </div>
@@ -384,27 +608,27 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-medium text-[var(--text-primary)]">
-                    当前代码已是最新
+                    当前已是最新版本
                   </span>
                   <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
                     已是最新
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  当前已部署最新提交 ({versionInfo?.commit || '本地'})
+                  已安装最新版本，无需额外操作。
                 </p>
               </div>
             </div>
           </div>
         )}
 
-        {/* 更新日志卡片 */}
+        {/* 更新内容摘要卡片 */}
         {statusKind === 'has-update' && Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
               <span className="flex items-center gap-1.5">
                 <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                待更新提交日志 ({updateResult.changelog.length})
+                更新内容摘要 ({updateResult.changelog.length})
               </span>
             </div>
             <div className="p-3 bg-zinc-950 text-zinc-200 rounded-[var(--radius-lg)] font-mono text-[11px] max-h-36 overflow-y-auto space-y-1.5 shadow-inner border border-[var(--border-subtle)]">
@@ -418,67 +642,38 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           </div>
         )}
 
-        {/* 升级进行中 4 阶段步骤指示器 */}
+        {/* 简洁更新进度指示器 */}
         {upgrading && (
-          <div className="p-4 rounded-[var(--radius-lg)] border border-emerald-500/25 bg-emerald-500/10 space-y-3.5 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
-                <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">平滑升级流水线执行中...</span>
-              </div>
-              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">步骤 {upgradeStep} / 4</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              {PIPELINE_STEPS.map((step) => {
-                const isFinished = upgradeStep > step.num || (upgradeStep === 4 && upgradeCompleted);
-                const isCurrent = upgradeStep === step.num && !upgradeCompleted;
-                return (
-                  <div
-                    key={step.num}
-                    className={`p-2.5 rounded-[var(--radius-md)] border text-left transition-all ${
-                      isFinished
-                        ? 'bg-[var(--bg-elevated)] border-emerald-500/40 shadow-[var(--shadow-xs)]'
-                        : isCurrent
-                        ? 'bg-[var(--bg-elevated)] border-emerald-500 shadow-[var(--shadow-sm)] ring-1 ring-emerald-500/30'
-                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] opacity-60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-mono font-bold text-[var(--text-muted)]">0{step.num}</span>
-                      {isFinished ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      ) : isCurrent ? (
-                        <RefreshCw className="w-3 h-3 text-emerald-600 dark:text-emerald-400 animate-spin" />
-                      ) : (
-                        <span className="w-2 h-2 rounded-full bg-[var(--border-strong)]" />
-                      )}
-                    </div>
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">{step.title}</div>
-                    <div className="text-[10px] text-[var(--text-muted)] leading-tight mt-0.5">{step.desc}</div>
-                  </div>
-                );
-              })}
-            </div>
-
+          <div
+            data-testid="upgrade-progress"
+            className="p-4 rounded-[var(--radius-lg)] border border-emerald-500/25 bg-emerald-500/10 space-y-2.5 animate-in fade-in duration-200"
+          >
             {upgradeCompleted ? (
-              <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-[var(--radius-md)] flex items-center justify-between text-xs text-emerald-900 dark:text-emerald-200">
+              <div className="flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                  <span className="font-medium">升级完成并探活成功！页面将在 {countdown} 秒后自动刷新...</span>
+                  <span className="font-medium">更新完成，服务已恢复！页面即将自动刷新…</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-500 text-[11px] cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-500 text-[11px] cursor-pointer shrink-0"
                 >
                   立即刷新
                 </button>
               </div>
             ) : (
-              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-relaxed">
-                升级在后台脱钩执行，守护进程重启时可能会短暂断开网络，重连成功后将自动就绪。
-              </p>
+              <>
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
+                  <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    正在更新并重启服务，通常需要十几秒到一分钟，请勿关闭页面…
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 pl-6">
+                  {upgradePhaseText}
+                </p>
+              </>
             )}
           </div>
         )}
@@ -491,7 +686,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                在途工作预检未能读取 runtime.db，已按无在途工作继续升级（依赖备份兜底）
+                启动前检查未能读取 runtime.db，已自动跳过检查并继续更新（已保留数据备份兜底）
               </div>
               <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
                 原因：{inFlightWarning}
@@ -511,108 +706,141 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
             <div className="flex-1 space-y-1">
               {upgradeBlocked !== null && (
-                <div className="font-semibold">有 {upgradeBlocked} 项工作在途，升级已拒绝（清单如下）</div>
+                <div className="font-semibold">
+                  当前有 {upgradeBlocked} 项任务正在执行中，为避免中断工作已暂缓更新（清单如下）
+                </div>
               )}
-              {/* 在途清单是一条一行：`whitespace-pre-line` 才不会被 HTML 折叠成一大段。 */}
+              {/* 任务清单是一条一行：`whitespace-pre-line` 才不会被 HTML 折叠成一大段。 */}
               <span className="whitespace-pre-line leading-relaxed block">{upgradeError}</span>
             </div>
           </div>
         )}
       </div>
 
-      {/* 3. 系统环境概要卡片 */}
+      {/* 3. 运行概要与可折叠技术详情 */}
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-3.5">
         <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
           <Layers className="w-4 h-4 text-[var(--text-secondary)]" />
-          系统环境概要
+          运行信息
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          {/* 端口与 PID */}
-          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
-              <span className="flex items-center gap-1.5">
-                <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                监听端口 / PID
-              </span>
-            </div>
-            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
-              :{versionInfo?.port ?? 3210} / PID {versionInfo?.pid ?? '-'}
-            </div>
-          </div>
-
-          {/* 运行时间 */}
           <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                运行时间
+                已运行时间
               </span>
             </div>
-            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
+            <div className="text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all">
               {versionInfo?.uptimeFormatted || '刚刚启动'}
             </div>
           </div>
 
-          {/* Node.js 运行时 */}
           <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                Node.js 运行时
+                <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                访问端口
               </span>
             </div>
-            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
-              {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
-            </div>
-          </div>
-
-          {/* 当前提交 (Commit) */}
-          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
-              <span className="flex items-center gap-1.5">
-                <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                当前提交 (Commit)
-              </span>
-              {versionInfo?.commit && (
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard(versionInfo.commit, 'commit')}
-                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors cursor-pointer shrink-0"
-                  title="复制 Commit Hash"
-                >
-                  {copiedKey === 'commit' ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
-            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
-              {versionInfo?.commit ?? 'unknown'}
-            </div>
-          </div>
-
-          {/* 数据持久化目录 (跨 2 列) */}
-          <div className="sm:col-span-2 p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
-              <span className="flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                数据持久化目录 (PI_BOT_DATA)
-              </span>
-              {versionInfo?.dataDir && (
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard(versionInfo.dataDir, 'dataDir')}
-                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors flex-shrink-0 cursor-pointer"
-                  title="复制目录路径"
-                >
-                  {copiedKey === 'dataDir' ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
-            <div className="bg-[var(--bg-elevated)] px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] break-all select-all">
-              {versionInfo?.dataDir || '~/.pi-bot'}
+            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all">
+              {versionInfo?.port ?? 3210}
             </div>
           </div>
         </div>
+
+        <details
+          data-testid="about-tech-details"
+          className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          <summary className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none list-none">
+            <span>技术详情</span>
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-180" />
+          </summary>
+
+          <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            {/* 端口与 PID */}
+            <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
+                <span className="flex items-center gap-1.5">
+                  <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  监听端口 / 进程 ID (PID)
+                </span>
+              </div>
+              <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
+                :{versionInfo?.port ?? 3210} / PID {versionInfo?.pid ?? '-'}
+              </div>
+            </div>
+
+            {/* Node.js 运行时 */}
+            <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
+                <span className="flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  Node.js 运行时
+                </span>
+              </div>
+              <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
+                {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
+              </div>
+            </div>
+
+            {/* 当前提交 (Commit) */}
+            <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
+                <span className="flex items-center gap-1.5">
+                  <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  当前提交 (Commit)
+                </span>
+                {versionInfo?.commit && (
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(versionInfo.commit, 'commit')}
+                    className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors cursor-pointer shrink-0"
+                    title="复制 Commit Hash"
+                  >
+                    {copiedKey === 'commit' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
+                {versionInfo?.commit ?? 'unknown'}
+              </div>
+            </div>
+
+            {/* 数据存储目录 */}
+            <div className="sm:col-span-2 p-3 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
+                <span className="flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  数据存储目录 (PI_BOT_DATA)
+                </span>
+                {versionInfo?.dataDir && (
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(versionInfo.dataDir, 'dataDir')}
+                    className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors flex-shrink-0 cursor-pointer"
+                    title="复制目录路径"
+                  >
+                    {copiedKey === 'dataDir' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="bg-[var(--bg-surface)] px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] break-all select-all">
+                {versionInfo?.dataDir || '~/.pi-bot'}
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   );

@@ -101,6 +101,7 @@ export type {
   UpdateCheckResult,
   UpgradeInFlightItem,
   UpgradeResult,
+  UpgradeStatusResponse,
   UploadsUsagePayload,
   WorkDecision,
   WorkDecisionAnswer,

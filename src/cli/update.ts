@@ -506,11 +506,17 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       fs.closeSync(logFd);
 
       const scopeInfo = usedSystemdScope ? ' (systemd transient scope)' : '';
-      return finish(
-        true,
+      const launchMessage =
         `平滑升级任务已脱钩在后台启动 (PID: ${child.pid}${scopeInfo})，日志路径: ${logFile}；` +
-          '合并前的在途复核、数据库备份与探活回滚都在后台进程里继续，结果见「升级进度」',
-      );
+        '合并前的在途复核、数据库备份与探活回滚都在后台进程里继续，结果见「升级进度」';
+      // 落盘的 upgrade-status.json 必须保持 finished: false，避免前端轮询在子进程写下第一步之前误判为已完成。
+      report.current = 'preflight';
+      report.message = launchMessage;
+      persist();
+      return {
+        ...report,
+        ok: true,
+      };
     } catch (err: any) {
       return finish(false, `脱钩启动平滑升级失败: ${err?.message || String(err)}`);
     }

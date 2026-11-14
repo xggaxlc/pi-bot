@@ -35,29 +35,29 @@ export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
 export const SETTINGS: SettingSpec[] = [
   // Picked for a conversation with no model of its own; the chat window can still switch per session.
-  { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新会话用它；聊天窗口里可临时切换到别的模型。留空 = 自动挑选。', type: 'string', default: '', overridable: false },
+  { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新对话默认使用的模型；在聊天窗口里也可以随时临时切换。留空则自动选择可用模型。', type: 'string', default: '', overridable: false },
   // Instance timezone for the "current time" stamped on dm user messages (prompts/events/user-prefix.md).
   // Empty = follow the system timezone (`resolveDefaultTimezone()`); read through `resolveInstanceTimezone()`.
-  { key: 'locale.timezone', group: 'general', label: '时区', hint: 'IANA 时区名，如 Asia/Shanghai、UTC、America/New_York。告诉 Bot 的当前时间按它换算；留空 = 跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
-  { key: 'ui.showThinking', group: 'general', label: '展示思考过程', hint: '是否在聊天中展示模型的深度思考折叠卡片。关闭后仅展示最终正文回复。', type: 'boolean', default: true, overridable: true },
-  { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中展示工具调用的执行卡片。关闭后主时间线保持清爽，仅展示最终回复内容。', type: 'boolean', default: false, overridable: true },
-  { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具轮次上限', hint: '防止模型陷入死循环的断路器，不是工作流预算', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
-  { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单任务墙钟上限', hint: '慢模型可能跑很久，默认 180 分钟', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
-  { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', hint: '全局默认 2；每个 Bot 可以在自己的设置里覆盖（派活的并发守卫按它拦）', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
-  { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
+  { key: 'locale.timezone', group: 'general', label: '时区', hint: '例如 Asia/Shanghai、UTC、America/New_York。用于确定 Bot 感知的当前时间；留空则跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
+  { key: 'ui.showThinking', group: 'general', label: '展示思考过程', hint: '是否在聊天中展示模型的思考过程。关闭后仅展示最终正文回复。', type: 'boolean', default: true, overridable: true },
+  { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中显示工具执行的详细过程。关闭后界面更清爽，仅展示最终回复。', type: 'boolean', default: false, overridable: true },
+  { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具调用上限', hint: '防止模型反复执行陷入死循环的安全上限；达到上限后会暂停并提示你确认是否继续。', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
+  { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单个任务最长运行时间', hint: '任务超过该时间后会自动停止，防止长时间卡死（默认 180 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
+  { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
+  { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
   // busy-spinning script waited forever (docs/TODO.md P0#1). Overridable: a bot that runs long builds can ask
   // for more without changing the global value every other bot inherits.
-  { key: 'tools.bashTimeoutSec', group: 'limits', label: '命令默认超时（秒）', hint: 'bash / remote_bash 没显式传 timeout 时用它；超过这个时间的命令会被终止，需要更长请显式传 timeout', type: 'int', default: 600, overridable: true, min: 1, max: 86400 },
-  { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: false },
+  { key: 'tools.bashTimeoutSec', group: 'limits', label: '命令默认超时时间（秒）', hint: '执行本地或远程命令未单独指定超时时间时使用此默认值，超时将自动终止执行。', type: 'int', default: 600, overridable: true, min: 1, max: 86400 },
+  { key: 'compaction.enabled', group: 'context', label: '自动压缩对话记录', hint: '当对话较长时自动总结早期内容，避免超出模型记忆容量。', type: 'boolean', default: true, overridable: false },
   // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.
-  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: false, min: 8192, max: 2_000_000 },
-  { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: false, min: 1000, max: 500_000 },
-  { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: false, min: 0, max: 500_000 },
+  { key: 'compaction.triggerTokens', group: 'context', label: '触发压缩的长度阈值', hint: '默认 400k；对话内容累计达到该长度时自动整理压缩（最高不超过模型容量的 90%）。', type: 'int', unit: 'k', default: 400000, overridable: false, min: 8192, max: 2_000_000 },
+  { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩时保留近期对话长度', hint: '整理历史对话时，最近这部分原文内容会完整保留（默认 20000）。', type: 'int', default: 20000, overridable: false, min: 1000, max: 500_000 },
+  { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前整理阈值', hint: '在达到上限前提前这么多长度开始后台整理，减少等待感；填 0 表示关闭。', type: 'int', default: 16384, overridable: false, min: 0, max: 500_000 },
   // `uploads/` lifecycle (D115/D116). Global only: the directory is per bot but the ceiling is a disk budget,
   // and a per-bot override would make "how much room do I have" depend on which bot you asked.
-  { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 投递与用户上传的文件超过这个天数会被自动清理：磁盘文件删除，历史消息里不再显示该附件（1–365 天）', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
-  { key: 'uploads.quotaMb', group: 'data', label: '附件总配额', hint: '所有 Bot 的 uploads 目录合计上限（MB）；超了从最旧的文件开始删到配额以下（100–102400 MB）', type: 'int', unit: 'count', default: 2048, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
+  { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 发送与用户上传的文件超过此天数后将自动清理，避免占用过多空间（1–365 天）。', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
+  { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 2048, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
 ];
 
 const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));
@@ -148,7 +148,7 @@ function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
       if (spec.format === 'timezone') {
         const trimmed = raw.trim();
         if (trimmed && !isValidTimezone(trimmed)) {
-          throw new Error(`${spec.label}（${spec.key}）不是有效的 IANA 时区：「${trimmed}」（示例：Asia/Shanghai、UTC、America/New_York）`);
+          throw new Error(`${spec.label}（${spec.key}）不是有效的时区名称：「${trimmed}」（示例：Asia/Shanghai、UTC、America/New_York）`);
         }
         return trimmed;
       }

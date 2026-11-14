@@ -19,6 +19,7 @@ import type {
   ThreadEntry,
   UpdateCheckResult,
   UpgradeResult,
+  UpgradeStatusResponse,
 } from '../types';
 import { continuePath } from './continue';
 
@@ -564,9 +565,9 @@ export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpSe
   });
 }
 
-export function getSystemVersion(): Promise<SystemVersionInfo> {
+export function getSystemVersion(options: { signal?: AbortSignal } = {}): Promise<SystemVersionInfo> {
   // 版本/更新状态必须每次回源：关于页每次打开都要看到真实情况，不能被中间层缓存成旧的。
-  return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store' });
+  return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store', signal: options.signal });
 }
 
 export function getUpdateStatus(options: { force?: boolean } = {}): Promise<UpdateCheckResult> {
@@ -579,6 +580,13 @@ export function getUpdateStatus(options: { force?: boolean } = {}): Promise<Upda
 export function triggerUpgrade(): Promise<UpgradeResult> {
   return api<UpgradeResult>('/api/system/upgrade', {
     method: 'POST',
+  });
+}
+
+export function getUpgradeStatus(options: { signal?: AbortSignal } = {}): Promise<UpgradeStatusResponse> {
+  return api<UpgradeStatusResponse>('/api/system/upgrade-status', {
+    cache: 'no-store',
+    signal: options.signal,
   });
 }
 

@@ -75,8 +75,7 @@ export const DataTab: React.FC<DataTabProps> = ({
       <div>
         <h3 className="text-xs font-semibold text-[var(--text-primary)]">附件存储</h3>
         <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-          Bot 投递的文件和用户上传的附件都落在各自 Bot 的 uploads 目录。超过保留期、或总量超过配额的会被自动清理；
-          清理只删磁盘文件，聊天记录不改，只是不再显示已经不存在的附件。
+          Bot 发送的文件和用户上传的附件会保存在本地。超出保留天数或总空间上限后将自动移入回收站，仅清理对应文件，不会影响聊天记录本身。
         </p>
       </div>
       <div className="space-y-4">
@@ -92,7 +91,7 @@ export const DataTab: React.FC<DataTabProps> = ({
         ))}
       </div>
       {specs.length === 0 && (
-        <p className="text-[11px] text-[var(--text-muted)]">服务端没有 `data` 分组的设置项。</p>
+        <p className="text-[11px] text-[var(--text-muted)]">暂无可用的存储设置项。</p>
       )}
     </div>
 
@@ -100,7 +99,7 @@ export const DataTab: React.FC<DataTabProps> = ({
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-[var(--text-secondary)]">当前占用</span>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" aria-label="uploads 当前占用">
+          <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" aria-label="附件当前占用">
             {uploadsUsage ? formatUsageBytes(uploadsUsage.totalBytes) : uploadsUsageError ? '读取失败' : '读取中…'}
           </span>
           <button
@@ -126,7 +125,7 @@ export const DataTab: React.FC<DataTabProps> = ({
       {/* 回收站（P-e 后半 / D180）：一行只读，不新开版式。 */}
       {uploadsUsage && (
         <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)] leading-relaxed" data-testid="uploads-trash">
-          回收站 {uploadsUsage.trashFiles} 个文件 · 保留 {uploadsUsage.trashRetentionDays} 天（到期物理删除）
+          回收站中有 {uploadsUsage.trashFiles} 个已清理文件 · 暂存 {uploadsUsage.trashRetentionDays} 天后彻底清除
         </p>
       )}
     </div>
@@ -178,7 +177,7 @@ export const DataTab: React.FC<DataTabProps> = ({
       </div>
       {trash && trash.entries.length === 0 && (
         <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-          没有删除的 Bot。删除会移到这里，不直接删文件。
+          暂无已删除的 Bot。删除的 Bot 会先移入回收站暂存，期间可随时恢复。
         </p>
       )}
       {trash && trash.entries.length > 0 && (
@@ -198,7 +197,7 @@ export const DataTab: React.FC<DataTabProps> = ({
                     ? 'cursor-not-allowed border-[var(--border-subtle)] text-[var(--text-muted)] opacity-60'
                     : 'border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
                 }`}
-                title={entry.idTaken ? '同 id 的 Bot 已存在，不能恢复' : '把这个 Bot 恢复到 bots/<id>'}
+                title={entry.idTaken ? '已存在相同 ID 的 Bot，无法恢复' : '将此 Bot 恢复到工作区'}
               >
                 {restoring === entry.dirname ? '恢复中…' : '恢复'}
               </button>
