@@ -6,6 +6,35 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.11.0 — 2026-11-14
+
+### 用户可见
+
+- **Bot 可以直接问你要密钥了，不用再往聊天里贴**：需要密码或 API key 时，聊天里弹出密码输入卡（可显示 / 隐藏、提交 / 拒绝）。值只存进这个 Bot 自己的保险库，不进对话记录、不进模型上下文、不进日志和导出；本机 bash 运行时自动注入成环境变量，输出里原样泄露出来的值会自动打码。Bot 编辑弹窗里能看到已有哪些密钥（只有名字和说明）、轮换或吊销。
+- **可以装成应用、开浏览器通知**：支持安装成独立窗口（PWA）；页面不在前台时通知你 —— 新回复、Bot 发来的文件、等你决定的事项、定时任务报告、待审批、不活跃 Bot 有新动静。默认关闭，「设置 → 通用」、侧栏和命令面板都能开。需要 HTTPS 或 localhost，局域网 http 打开会提示用不了。
+- **未读数在多端一致**：手机和电脑看到的是同一个数，切走再回来不会错。
+- **一键升级更稳**：升级进度改成简洁提示，旧服务还在响应时不会提前显示「完成」；PID / Commit / 数据目录收进可折叠的「技术详情」。
+- **记忆管理更直白**：编辑 Bot 弹窗里去掉了原始 MEMORY.md 文本框（以前保存 Bot 会把记忆覆盖掉），改成字符用量摘要 + 一键进「记忆管理」；记忆界面里不再出现 L1/L3、MEMORY.md 这类术语。
+- **思考与工具调用合并折叠**：正在生成的思考和工具进度收进同一个「处理中」块，不再出现重复或空白气泡。
+- **设置页文案用户化**：研发术语换成直白中文，内部配置项与默认值都没变。
+
+### 升级须知
+
+- **库结构 2 → 4**：启动时自动建两张新表（`bot_read_watermarks` 未读水位、`secret_requests` 密钥申请元数据），不改旧表、不回填数据，升级后 `/health` 里 `migrations.version` 应为 4。
+- **密钥保险库不在每日备份里**：`secrets/` 是数据目录下独立的文件（目录 0700、文件 0600），每日备份只含三个数据库和 `bots/` 归档。要留底请自己单独备份这个目录，或者升级后重新录入。
+- **密钥只在主对话 + 本机环境生效**：定时任务、派出去的任务、分身以及远端机器上的命令都不会请求、也不会注入密钥。
+- **浏览器通知需要安全上下文**：HTTPS 或 `localhost` 才能开；用局域网 http 打开时设置里会提示不可用，装成应用的手势也有所不同。
+- **编辑 Bot 不再能直接改 MEMORY.md**：防止保存 Bot 信息时顺手覆盖记忆，改记忆请走「记忆管理」。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的会被直接终止，别让长命令跑着的时候点升级。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+
+### 内部
+
+- #331 未读跨端同步（`bot_read_watermarks` 表，schema 2 → 3；`GET /api/unread` 返回 `readSeq`，新增 `POST /api/bots/:id/read` 单调推进并广播 SSE `read`）；修复 `runUpgrade({ detach: true })` 在启动子进程前过早写 `finished: true`，`AboutTab` 改用 `/api/system/upgrade-status` + `/health` + 实例标识判定完成态，去掉四步流程卡片；设置 / 记忆界面文案重写（schema key、类型、边界与默认值不变）；`EditBotModal` 移除 `MEMORY.md` 文本框；进行中的 `partialThinking` 与工具进度合并进同一个尾部 `ProcessStepGroup`。
+- #332 PWA：`web/public/manifest.webmanifest`（standalone）、PNG 图标（192/512/maskable/180）、`scripts/generate-pwa-icons.mjs`；安全 Service Worker（不拦 `/api/*`、`/health*`、`/uploads/*`、非 GET、跨域与 SSE；`notificationclick` 同源校验后聚焦窗口或打开 `/#/b/<botId>`）；`isSecureContext` + `serviceWorker` 双重守卫注册；通知偏好存 `localStorage`（默认关），仅页面不可见或非当前会话时发，带去重与回放；`/sw.js`、`/manifest.webmanifest` 加 `no-cache` 与正确 MIME。
+- #333 密钥保险库（schema 3 → 4 + `secret_requests` 表只存元数据）：`src/domain/secrets.ts` 每 Bot 独立 JSON（0700 目录、`O_CREAT|O_EXCL|O_NOFOLLOW` 临时文件 + 原子 rename、拒符号链接、botId 穿越校验）、环境变量名与值校验（`BLOCKED_SECRET_NAMES` / `BLOCKED_SECRET_PREFIXES`、4 B ~ 64 KiB）、`request_secret` 工具（拒定时任务 / 任务 / 分身 / 远端环境）与聊天输入卡、`/api/bots/:id/secrets` 与 `/api/secret-requests/:id/submit`（pending → provided/declined 原子迁移、重放 409、失败回滚保险库与数据库行）、每次 bash 调用独立 `prepare` 注入 + 流式脱敏（精确 / 多行 / base64 64·76 列 / URL 编码 / JSON 转义 / 溢出文件，256 KiB 分块）、`approvals` 路径归一化（Unicode 空白、前导 `@`、悬空符号链接、darwin/win32 大小写）并挡住 `PATHS.secrets`、`purgeBot` 与保留策略清理保险库和过期申请。
+- #334 修 `test/secrets.test.ts` 的大小写变体断言：只在 darwin / win32（大小写不敏感文件系统）上要求 `list_dir(<data>/SECRETS)` 被拒，Linux 上该目录是另一个不存在的目录，原来会在 Linux 门禁上假红。
+
 ## v0.10.0 — 2026-11-14
 
 ### 用户可见
