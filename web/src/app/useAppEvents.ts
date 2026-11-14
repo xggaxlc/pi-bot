@@ -11,7 +11,7 @@ import {
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
 import { actions, applyUnreadRows, store } from '../store/state';
-import type { ApprovalRequest, BoardTask, LiveStateView, ScheduledTask, ThreadEntry } from '../types';
+import type { ApprovalRequest, BoardTask, LiveStateView, ScheduledTask, SecretRequestStatus, ThreadEntry } from '../types';
 import {
   releaseTempMedia,
   setEntries,
@@ -202,6 +202,27 @@ export function useAppEvents({
     es.addEventListener('approval_resolved', (e: MessageEvent) => {
       const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
       if (patch?.id) writeApprovals((prev) => patchApprovalStatus(prev, patch));
+    });
+    es.addEventListener('secret_request_resolved', (e: MessageEvent) => {
+      const patch = parseEventData<{ id: string; conversationId: string; status: SecretRequestStatus; resolvedAt?: number }>(
+        e,
+        'secret_request_resolved',
+      );
+      if (!patch?.id || patch.conversationId !== conversationId) return;
+      setEntries((prev) =>
+        prev.map((entry) =>
+          entry.role === 'secret-request' && entry.secretRequest?.id === patch.id
+            ? {
+                ...entry,
+                secretRequest: {
+                  ...entry.secretRequest,
+                  status: patch.status,
+                  resolvedAt: patch.resolvedAt ?? entry.secretRequest.resolvedAt,
+                },
+              }
+            : entry,
+        ),
+      );
     });
 
     es.addEventListener('schedule', (e: MessageEvent) => {

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { botUploadsDir } from '../config.js';
+import { fileURLToPath } from 'node:url';
+import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { precheckPromote } from '../domain/skill-promote.js';
@@ -226,6 +228,30 @@ export function createApprovals(deps: ApprovalsDeps) {
     // R-d：会话跑在哪台机器上，决定审批里的路径基准与 `[ssh:<id>]` 标记；本地会话这里是 `undefined`。
     const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
 
+    // 隔离凭据目录（`${PI_BOT_DATA}/secrets`）对任何文件工具永远不可访问，包括全局 open 模式。
+    if (remote === undefined && (FS_READ_TOOLS.has(input.tool) || FS_WRITE_TOOLS.has(input.tool) || input.tool === 'send_file')) {
+      const root = this.store.resolveCwd(bot);
+      const rawPath = typeof input.args.path === 'string' ? input.args.path : '.';
+      if (isProtectedSecretsTarget(root, rawPath)) {
+        const cap: Capability = FS_WRITE_TOOLS.has(input.tool)
+          ? 'fs.write.outside'
+          : input.tool === 'send_file'
+            ? 'bot.message'
+            : 'fs.read.outside';
+        const refused = '策略禁止访问隔离凭据存储目录（secrets）。';
+        this.db.audit({
+          botId: bot.id,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          tool: input.tool,
+          capability: cap,
+          decision: 'deny',
+          detail: refused,
+        });
+        return { decision: 'deny', capability: cap, reason: refused, refused };
+      }
+    }
+
     // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
     // 任何 Bot 的局部 security 覆盖、历史 approvalMode 字段或其他局部配置，绝对不得覆盖全局 open 模式。
     // 所有的工具调用（无论是 bash、高危命令、越界文件读写还是未识别工具）一律恒定返回 'allow'，绝不生成 approval 审批弹窗。
@@ -384,4 +410,31 @@ function realpathOf(target: string): string | undefined {
     if (parent === target) return undefined;
     return realpathOf(parent);
   }
+}
+
+function expandToolPath(cwd: string, rawPath: string): string {
+  let normalized = rawPath;
+  if (normalized === '~') {
+    normalized = os.homedir();
+  } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith('~\\'))) {
+    normalized = path.join(os.homedir(), normalized.slice(2));
+  } else if (normalized.startsWith('file://')) {
+    try {
+      normalized = fileURLToPath(normalized);
+    } catch {
+      // keep raw path on malformed file URI
+    }
+  }
+  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
+}
+
+function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
+  const target = expandToolPath(cwd, rawPath);
+  const secretsRoot = path.resolve(PATHS.secrets);
+  const withSep = secretsRoot.endsWith(path.sep) ? secretsRoot : `${secretsRoot}${path.sep}`;
+  if (target === secretsRoot || target.startsWith(withSep)) return true;
+  if (fs.existsSync(secretsRoot)) {
+    return isInside(secretsRoot, target, realpathOf);
+  }
+  return false;
 }

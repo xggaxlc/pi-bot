@@ -7,6 +7,7 @@ import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from '../features/settings/SkillRow';
 import { FallbackModelField } from './FallbackModelField';
+import { BotSecretsSection } from './BotSecretsSection';
 import { fallbackModelError, saveBotFromEditor } from '../lib/fallbackModel';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
@@ -971,6 +972,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
                 </p>
               </section>
+              {bot ? <BotSecretsSection botId={bot.id} active={open && activeTab === 'security'} /> : null}
             </div>
           </>
         )}

@@ -28,6 +28,7 @@ import { registerMemory } from './routes/memory.js';
 import { registerPlugins } from './routes/plugins.js';
 import { registerProviders } from './routes/providers.js';
 import { registerSchedules } from './routes/schedules.js';
+import { registerSecrets } from './routes/secrets.js';
 import { registerSettings } from './routes/settings.js';
 import { registerSkills } from './routes/skills.js';
 import { registerSystemUpgrade } from './routes/system-upgrade.js';
@@ -312,6 +313,9 @@ registerTasks(app, platform);
 
 // ---------------------------------------------------------- work decisions
 registerWorkDecisions(app, platform);
+
+// ----------------------------------------------------------------- secrets
+registerSecrets(app, platform);
 
 // --------------------------------------------------------- scheduled tasks
 registerSchedules(app, platform);

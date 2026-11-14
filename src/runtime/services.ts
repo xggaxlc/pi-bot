@@ -327,6 +327,17 @@ export interface PluginServices {
   listModels(): ModelInfo[];
   defaultModelRef(): ModelRef | undefined;
   refreshBotThreads(botId: string): Promise<void>;
+
+  // ----------------------------------------------------------------- secrets
+  requestSecret?(input: {
+    botId: string;
+    conversationId: string;
+    name: string;
+    label: string;
+    reason: string;
+    envId: string;
+    taskId?: string;
+  }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }>;
 }
 
 /** Everything a thread needs at creation time. */

@@ -13,6 +13,8 @@ import type {
   ScheduleKind,
   ScheduledTask,
   ScheduledTaskRun,
+  SecretMeta,
+  SecretRequestView,
   SshConfigResponse,
   StaleWorkReport,
   SystemVersionInfo,
@@ -604,6 +606,49 @@ export function markBotRead(botId: string, seq: number): Promise<MarkBotReadResu
     body: { seq },
   });
 }
+
+export function listBotSecrets(botId: string): Promise<{ secrets: SecretMeta[] }> {
+  return api<{ secrets: SecretMeta[] }>(`/api/bots/${encodeURIComponent(botId)}/secrets`, {
+    cache: 'no-store',
+  });
+}
+
+export function putBotSecret(
+  botId: string,
+  name: string,
+  input: { value: string; label?: string },
+): Promise<{ secret: SecretMeta }> {
+  return api<{ secret: SecretMeta }>(
+    `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
+    {
+      method: 'PUT',
+      body: input,
+    },
+  );
+}
+
+export function deleteBotSecret(botId: string, name: string): Promise<{ ok: boolean; deleted: boolean }> {
+  return api<{ ok: boolean; deleted: boolean }>(
+    `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function submitSecretRequest(
+  id: string,
+  input: { value?: string; decline?: boolean },
+): Promise<{ request: SecretRequestView }> {
+  return api<{ request: SecretRequestView }>(
+    `/api/secret-requests/${encodeURIComponent(id)}/submit`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  );
+}
+
 
 
 

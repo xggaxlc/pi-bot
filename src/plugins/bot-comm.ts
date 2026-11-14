@@ -351,6 +351,40 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  const requestSecret = defineTool({
+    name: 'request_secret',
+    description: renderPrompt('tools/request_secret'),
+    parameters: obj({
+      name: str({
+        description: '注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。',
+      }),
+      label: str({ description: '卡片展示的凭据标题（例如「GitHub Personal Access Token」）。' }),
+      reason: str({ description: '向用户说明为什么需要该凭据及其用途。' }),
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { name?: string; label?: string; reason?: string };
+      if (!services.requestSecret) {
+        return { output: [{ type: 'text' as const, text: '凭据服务未就绪' }], isError: true };
+      }
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      const botId = thread?.botId || services.botIdOf(conversationKey(api.conversationId)) || '';
+      const envId = resolveConversationEnvId(thread?.env, botId ? services.store.getBot(botId)?.defaultEnv : undefined);
+      const result = await services.requestSecret({
+        botId,
+        conversationId: conversationKey(api.conversationId),
+        name: args.name ?? '',
+        label: args.label ?? '',
+        reason: args.reason ?? '',
+        envId,
+        taskId: thread?.taskId,
+      });
+      if (!result.ok) {
+        return { output: [{ type: 'text' as const, text: result.error }], isError: true };
+      }
+      return { output: [{ type: 'text' as const, text: result.message }] };
+    },
+  });
+
   const roster = defineTool({
     name: 'list_bots',
     description: renderPrompt('tools/list_bots'),
@@ -379,6 +413,7 @@ export function createBotCommPlugin(services: PluginServices) {
       sendMessage,
       sendFile,
       reportToUser,
+      requestSecret,
       roster,
     ],
   });

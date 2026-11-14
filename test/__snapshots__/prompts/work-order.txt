@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1708 字符）===
+=== system · instructions（1752 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -94,7 +94,7 @@
 - 定时任务：routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
-- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
+- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、request_secret（向用户发起凭据输入卡片，安全收集密码或 API Key）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
 - 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部任务与分身，含它们的下游）
@@ -108,7 +108,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 10196 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10682 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -397,11 +397,11 @@
         "properties": {
           "command": {
             "type": "string",
-            "description": "要执行的 shell 命令。"
+            "description": "要执行的 bash 命令"
           },
           "timeout": {
             "type": "number",
-            "description": "超时秒数，省略用设置里的默认值（600 秒）。"
+            "description": "超时秒数；不填走默认"
           }
         },
         "required": [
@@ -761,6 +761,36 @@
         },
         "required": [
           "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "request_secret",
+      "description": "向用户展示凭据输入卡片收集密码或密钥，保存至隔离库并在本地 bash 以 $<name> 注入，原文不可见。调用后暂停等待。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。"
+          },
+          "label": {
+            "type": "string",
+            "description": "卡片展示的凭据标题（例如「GitHub Personal Access Token」）。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "向用户说明为什么需要该凭据及其用途。"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "reason"
         ],
         "additionalProperties": false
       }

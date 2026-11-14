@@ -109,7 +109,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10646 字符；下面是格式化后的同一份）===
+=== tools（27 个，紧凑 JSON 11132 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -398,11 +398,11 @@
         "properties": {
           "command": {
             "type": "string",
-            "description": "要执行的 shell 命令。"
+            "description": "要执行的 bash 命令"
           },
           "timeout": {
             "type": "number",
-            "description": "超时秒数，省略用设置里的默认值（600 秒）。"
+            "description": "超时秒数；不填走默认"
           }
         },
         "required": [
@@ -762,6 +762,36 @@
         },
         "required": [
           "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "request_secret",
+      "description": "向用户展示凭据输入卡片收集密码或密钥，保存至隔离库并在本地 bash 以 $<name> 注入，原文不可见。调用后暂停等待。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。"
+          },
+          "label": {
+            "type": "string",
+            "description": "卡片展示的凭据标题（例如「GitHub Personal Access Token」）。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "向用户说明为什么需要该凭据及其用途。"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "reason"
         ],
         "additionalProperties": false
       }

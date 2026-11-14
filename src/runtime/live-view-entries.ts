@@ -10,6 +10,7 @@ import type {
 } from '../domain/types.js';
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { conversationKey } from './ids.js';
+import type { SecretRequestView } from '../contracts/secrets.js';
 import type {
   PromptPreviewView,
   ThreadAttachment,
@@ -79,7 +80,12 @@ export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
   // assistant 必须真的有正文：只有思考或只有 toolCall 的中间轮次不是回复。
   if (entry.role === 'assistant') return entry.text.trim().length > 0;
   // `bot-file` 是 Bot 主动发过来的东西（图 / 文件卡），哪怕没有 caption 也是要看的回复。
-  return entry.role === 'bot-message' || entry.role === 'scheduled-report' || entry.role === 'bot-file';
+  return (
+    entry.role === 'bot-message' ||
+    entry.role === 'scheduled-report' ||
+    entry.role === 'bot-file' ||
+    entry.role === 'secret-request'
+  );
 }
 
 /** 一轮提示词的来源，按它落成的 entry kind 判（与 `QueuedSubmission.origin` 同一组三桶）。 */
@@ -246,6 +252,7 @@ export interface FormatThreadEntryDeps {
   attachmentsFor(conversationId: string, entryId: string, raw: unknown): ThreadAttachment[] | undefined;
   markAttachmentHidden(conversationId: string, entryId: string, index: number): void;
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
+  secretRequestOf?(requestId: string): SecretRequestView | undefined;
   dispatchToolName: string;
 }
 
@@ -321,11 +328,31 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       closedReason: decision?.closedReason,
     };
   }
-  if (record.kind === 'app.work-answer') {
-    // The user's answer to a decision card is delivered as an input into the *asking* conversation, with this
-    // entry so the transcript records it. It is not a bubble in the parent timeline (D140 / D148): the card
-    // itself turns into「你选择了…」, and the answer text is already in the model's context.
+  if (record.kind === 'app.work-answer' || record.kind === 'app.secret-answer') {
+    // The user's answer to a decision card or secret request is delivered as an input into the *asking* conversation,
+    // with this entry so the transcript records it. It is not a bubble in the timeline: the card itself updates.
     return undefined;
+  }
+  if (record.kind === 'app.secret-request') {
+    const data = (record.data ?? {}) as { keyName?: unknown; label?: unknown; reason?: unknown; at?: unknown };
+    const projected = deps.secretRequestOf?.(id);
+    const keyName = projected?.keyName ?? (typeof data.keyName === 'string' ? data.keyName : '');
+    const label = projected?.label ?? (typeof data.label === 'string' ? data.label : '');
+    const reason = projected?.reason ?? (typeof data.reason === 'string' ? data.reason : '');
+    const createdAt = projected?.createdAt ?? (typeof data.at === 'number' ? data.at : base.ts);
+    return {
+      ...base,
+      role: 'secret-request',
+      text: label || keyName,
+      secretRequest: projected ?? {
+        id,
+        keyName,
+        label,
+        reason,
+        status: 'pending',
+        createdAt,
+      },
+    };
   }
   // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
   // these fields instead of guessing the peer from the text (see toThreadEntry in web).

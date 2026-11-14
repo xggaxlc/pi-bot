@@ -1,0 +1,246 @@
+import type { JsonValue } from '@earendil-works/chord';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord';
+import type { Harness } from '@earendil-works/pi-durable';
+import type { SecretRequestRecord, SecretRequestView } from '../contracts/secrets.js';
+import type { BotDb } from '../db.js';
+import {
+  SecretValidationError,
+  assertSafeBotId,
+  setBotSecret,
+  validateSecretName,
+} from '../domain/secrets.js';
+import type { DomainStore } from '../domain/store.js';
+import { createLogger } from '../log.js';
+import { isLocalEnvId } from './conversation-env.js';
+import type { EventBus } from './events.js';
+import { conversationIdOf } from './ids.js';
+
+const log = createLogger('secrets');
+const ctx: Context = BACKGROUND_CONTEXT;
+
+export interface SecretRequestsDeps {
+  readonly db: BotDb;
+  readonly store: DomainStore;
+  readonly events: EventBus;
+  harness(): Harness;
+}
+
+function toView(row: SecretRequestRecord): SecretRequestView {
+  return {
+    id: row.id,
+    keyName: row.keyName,
+    label: row.label,
+    reason: row.reason,
+    status: row.status,
+    createdAt: row.createdAt,
+    ...(row.resolvedAt !== undefined ? { resolvedAt: row.resolvedAt } : {}),
+  };
+}
+
+export class SecretRequests {
+  constructor(private readonly deps: SecretRequestsDeps) {}
+
+  secretRequestOf(id: string): SecretRequestView | undefined {
+    const row = this.deps.db.getSecretRequest(id);
+    return row ? toView(row) : undefined;
+  }
+
+  async requestSecret(input: {
+    botId: string;
+    conversationId: string;
+    name: string;
+    label: string;
+    reason: string;
+    envId: string;
+    taskId?: string;
+    now?: number;
+  }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }> {
+    const now = input.now ?? Date.now();
+    try {
+      assertSafeBotId(input.botId);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!this.deps.store.getBot(input.botId)) {
+      return { ok: false, error: `找不到 Bot「${input.botId}」` };
+    }
+    if (input.taskId?.startsWith('sched:')) {
+      return {
+        ok: false,
+        error: '定时任务的一次执行不支持等待交互式凭据输入，请在 Bot 设置的凭据库中提前配置该凭据。',
+      };
+    }
+    if (!isLocalEnvId(input.envId)) {
+      return {
+        ok: false,
+        error: `当前对话绑定了远程执行环境「${input.envId}」：隔离凭据仅用于本机 bash，不会自动发送到远程主机。`,
+      };
+    }
+    const keyCheck = validateSecretName(input.name);
+    if (!keyCheck.ok) {
+      return { ok: false, error: keyCheck.error };
+    }
+
+    const label = input.label.trim();
+    const reason = input.reason.trim();
+    if (!label) return { ok: false, error: 'label 不能为空，请写明凭据名称或用途标签' };
+    if (!reason) return { ok: false, error: 'reason 不能为空，请说明需要该凭据的原因' };
+    if (label.length > 120) return { ok: false, error: 'label 最长 120 个字符' };
+    if (reason.length > 500) return { ok: false, error: 'reason 最长 500 个字符' };
+
+    const cidKey = input.conversationId;
+    const conversation = await this.deps.harness().conversation(conversationIdOf(cidKey), ctx);
+    if (!conversation) {
+      return { ok: false, error: '找不到当前对话，无法发送凭据输入卡片' };
+    }
+
+    const data: Record<string, JsonValue> = {
+      keyName: keyCheck.name,
+      label,
+      reason,
+      at: now,
+    };
+    const submission = await conversation.submit(
+      { type: 'write', entry: { kind: 'app.secret-request', data } },
+      ctx,
+    );
+    const settled = await submission.wait(ctx);
+    const withEntry = settled as { entry?: unknown };
+    const requestId =
+      withEntry.entry === undefined || withEntry.entry === null ? String(submission.id) : String(withEntry.entry);
+
+    this.deps.db.insertSecretRequest({
+      id: requestId,
+      botId: input.botId,
+      conversationId: cidKey,
+      keyName: keyCheck.name,
+      label,
+      reason,
+      createdAt: now,
+    });
+
+    log.info(`secret request created bot=${input.botId} conversation=${cidKey} id=${requestId} key=${keyCheck.name}`);
+    return {
+      ok: true,
+      id: requestId,
+      message: `已向用户展示凭据输入卡片（变量名：${keyCheck.name}，请求编号：${requestId}）。请立即暂停当前操作并结束本轮回复，等待用户通过卡片提交或拒绝；不要要求用户在聊天消息中发送明文密码或密钥。`,
+    };
+  }
+
+  async submitSecretRequest(input: {
+    id: string;
+    value?: string;
+    decline?: boolean;
+    now?: number;
+  }): Promise<{ status: number; body: Record<string, unknown> }> {
+    const now = input.now ?? Date.now();
+    const row = this.deps.db.getSecretRequest(input.id);
+    if (!row) {
+      return { status: 404, body: { error: '凭据请求不存在' } };
+    }
+    if (row.status !== 'pending') {
+      return { status: 409, body: { error: '该凭据请求已处理', request: toView(row) } };
+    }
+    if (!this.deps.store.getBot(row.botId)) {
+      return { status: 404, body: { error: '对应的 Bot 不存在' } };
+    }
+
+    const keyCheck = validateSecretName(row.keyName);
+    if (!keyCheck.ok) {
+      return { status: 400, body: { error: keyCheck.error } };
+    }
+
+    const decline = input.decline === true;
+    if (!decline) {
+      if (typeof input.value !== 'string' || input.value.length === 0 || input.value.trim().length === 0) {
+        return { status: 400, body: { error: '凭据内容不能为空' } };
+      }
+    }
+
+    const conversation = await this.deps.harness().conversation(conversationIdOf(row.conversationId), ctx);
+    if (!conversation) {
+      return { status: 404, body: { error: '对应的对话不存在，无法投递凭据回执' } };
+    }
+
+    const nextStatus = decline ? 'declined' : 'provided';
+    const claimed = this.deps.db.resolveSecretRequest(input.id, nextStatus, now);
+    if (claimed.kind === 'not_found') {
+      return { status: 404, body: { error: '凭据请求不存在' } };
+    }
+    if (claimed.kind === 'conflict') {
+      return { status: 409, body: { error: '该凭据请求已处理', request: toView(claimed.record) } };
+    }
+
+    if (!decline) {
+      try {
+        setBotSecret({
+          botId: row.botId,
+          name: keyCheck.name,
+          value: input.value!,
+          label: row.label,
+          now,
+        });
+      } catch (error) {
+        try {
+          this.deps.db.revertSecretRequestPending(input.id);
+        } catch (rollbackError) {
+          log.warn(`secret request ${input.id} rollback after vault error failed`, rollbackError);
+        }
+        if (error instanceof SecretValidationError) {
+          return { status: 400, body: { error: error.message } };
+        }
+        log.error(`failed to persist secret for request ${input.id}`, error);
+        return { status: 500, body: { error: '保存凭据失败' } };
+      }
+    }
+
+    const noticeText = decline
+      ? `用户已拒绝提供凭据 ${keyCheck.name}。请尊重用户决定，不要继续向用户索取该凭据。`
+      : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在本地 bash 中直接通过 $${keyCheck.name} 引用，原文不可查看）。`;
+
+    try {
+      await conversation.submit(
+        {
+          type: 'input',
+          requestId: `secret-req:${input.id}`,
+          whenBusy: 'followUp',
+          content: noticeText,
+          entry: {
+            kind: 'app.secret-answer',
+            data: {
+              requestId: input.id,
+              keyName: keyCheck.name,
+              status: nextStatus,
+              at: now,
+            },
+          },
+        },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`secret request ${input.id} notification failed`, error);
+      try {
+        this.deps.db.revertSecretRequestPending(input.id);
+      } catch (rollbackError) {
+        log.warn(`secret request ${input.id} rollback after submit error failed`, rollbackError);
+      }
+      return { status: 500, body: { error: '通知对话失败，请稍后重试' } };
+    }
+
+    this.deps.events.publish({
+      type: 'secret_request_resolved',
+      data: {
+        id: input.id,
+        botId: row.botId,
+        conversationId: row.conversationId,
+        keyName: keyCheck.name,
+        status: nextStatus,
+        resolvedAt: now,
+      },
+    });
+
+    log.info(`secret request resolved id=${input.id} bot=${row.botId} key=${keyCheck.name} status=${nextStatus}`);
+    return { status: 200, body: { request: toView(claimed.record) } };
+  }
+}

@@ -1,4 +1,4 @@
-import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
+import type { EntryRecord, ConversationView } from '@earendil-works/pi-durable';
 import type { DomainStore } from '../domain/store.js';
 import type {
   WorkDecisionAnswer,
@@ -8,6 +8,7 @@ import { createLogger } from '../log.js';
 import type { ThreadDoc } from './docs.js';
 import { conversationKey } from './ids.js';
 import type { ModelManager } from './models.js';
+import type { SecretRequestView } from '../contracts/secrets.js';
 import type {
   CompactionFailureView,
   CompactionView,
@@ -95,6 +96,7 @@ export interface LiveViewDeps {
    * column and the live status of the work (see `Platform.decisionOf`).
    */
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
+  secretRequestOf?(requestId: string): SecretRequestView | undefined;
 }
 
 /**
@@ -293,13 +295,14 @@ export function createLiveView(deps: LiveViewDeps) {
         markAttachmentHidden: (conversationId, entryId, index) =>
           this.markAttachmentHidden(conversationId, entryId, index),
         decisionOf: deps.decisionOf,
+        secretRequestOf: deps.secretRequestOf,
         dispatchToolName: DISPATCH_TOOL_NAME,
       });
     },
 
     indexEntry(conversationId: string, record: EntryRecord): void {
       const entry = this.toThreadEntry(record);
-      if (!entry) return;
+      if (!entry || entry.role === 'secret-request') return;
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;

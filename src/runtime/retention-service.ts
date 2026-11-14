@@ -85,6 +85,9 @@ export class RetentionService {
         }
       },
     });
+    if (!options.createdBefore) {
+      this.deps.db.deleteSecretRequestsForBot(botId);
+    }
     if (runtime.conversationIds.length > 0 || threads.rows > 0) {
       log.info(
         `删 Bot 级联 ${botId}：thread_index 标记 ${threads.rows} 行 / 文档摘掉 ${threads.entries} 条 / ` +

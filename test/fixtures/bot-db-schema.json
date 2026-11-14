@@ -1,9 +1,10 @@
 {
-  "version": 3,
+  "version": 4,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
-    "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3"
+    "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3",
+    "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60"
   },
   "shape": [
     {
@@ -422,6 +423,96 @@
           "columns": [
             "enabled",
             "next_run_at"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "secret_requests",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "key_name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "resolved_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_secret_requests_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "created_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_secret_requests_conv",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "conversation_id",
+            "created_at"
           ],
           "where": null
         }
