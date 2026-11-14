@@ -64,17 +64,13 @@ const ALWAYS_MOUNTED: Record<string, string> = {
  * `fallback` 是 `null` 的例外。留空的兜底等于「chunk 没到时这块不出内容」——弹窗上就是白屏，
  * 所以只允许**内联**的小块，并且要写清为什么不会跳版。
  */
-const BARE_FALLBACK_BY_DESIGN: Record<string, string> = {
-  'features/chat/entry/WorkCardRow.tsx#WorkCardDetail':
-    '卡片里的内联展开详情（不是弹窗）：父行已经渲染好，chunk 没到时只是这一块暂时不出内容，没有版式跳动。要做成「一行骨架」是产品改动，不在 D226 的范围（PR 回执里已报备）。',
-};
+const BARE_FALLBACK_BY_DESIGN: Record<string, string> = {};
 
 /** 名单键：`<相对路径>#<标签>`。同一个标签可能在两个文件里各有一条接线（`GroupNameModal`），所以键里带路径。 */
 const keyOf = (entry: { relPath: string; tag: string }): string => `${entry.relPath}#${entry.tag}`;
 
 /** 别处已经有「本体静态渲染」用例的懒加载模块 —— 值是那个测试文件，改坏了知道去哪找。 */
 const SSR_COVERED_ELSEWHERE: Record<string, string> = {
-  'features/chat/entry/WorkCardRow.tsx#WorkCardDetail': 'test/web-render-workdetail.test.ts',
   'features/settings/modal/DataTab.tsx#UsageSection': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
 };

@@ -432,6 +432,10 @@ export class ConversationService {
     return this.queue.noteInterruptedHandoffs(conversation, interrupted, context);
   }
 
+  isInterruptingQueue(conversationId: string): boolean {
+    return this.queue.isInterrupting(conversationId);
+  }
+
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
     return this.queue.steerQueueItem(conversationId, submissionId);
   }

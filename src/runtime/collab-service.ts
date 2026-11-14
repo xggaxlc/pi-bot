@@ -149,6 +149,7 @@ export interface CollabServiceDeps {
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   listThreads: (botId?: string) => Promise<ThreadSummary[]>;
   releaseApprovals: (conversationId: string) => void;
+  isInterruptingQueue?: (conversationId: string) => boolean;
 }
 
 /**
@@ -211,6 +212,7 @@ export class CollabService {
 
   /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */
   async conversationBusy(conversationId: string): Promise<boolean> {
+    if (this.deps.isInterruptingQueue?.(conversationId)) return true;
     const id = conversationIdOf(conversationId);
     const [live, inbox] = await Promise.all([
       this.deps.harness().snapshot(LiveDoc, id, ctx),

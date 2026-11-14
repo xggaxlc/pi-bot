@@ -31,8 +31,9 @@ export interface QueuedMessagesPanelProps {
     text: string,
     options?: { keepImageUrls?: string[]; removeImageUrls?: string[]; removeImageNames?: string[] }
   ) => Promise<void>;
-  onOpenLightbox: (images: ThreadAttachment[], index: number) => void;
-  onPreviewFullText: (item: QueuedSubmission) => void;
+  onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+  onPreviewFullText?: (item: QueuedSubmission) => void;
+  allowBotQueueActions?: boolean;
 }
 
 /** 输入框上方的排队消息区域（超过 2 条时折叠，懒加载 `QueuedMessageRow`）。 */
@@ -47,6 +48,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   onEditQueue,
   onOpenLightbox,
   onPreviewFullText,
+  allowBotQueueActions = false,
 }) => {
   if (!queue || queue.length === 0) return null;
   const hasMultiQueue = queue.length > 2;
@@ -110,6 +112,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
               onSaveEdit={onEditQueue}
               onOpenLightbox={onOpenLightbox}
               onPreviewFullText={onPreviewFullText}
+              allowBotQueueActions={allowBotQueueActions}
             />
           ))}
         </Suspense>

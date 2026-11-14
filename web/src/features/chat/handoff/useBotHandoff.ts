@@ -1,11 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BoardTask, SubagentRun, ThreadEntry } from '../../../types';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { BoardTask, QueuedSubmission, SubagentRun, ThreadEntry } from '../../../types';
 import { api } from '../../../lib/api';
-import {
-  reconcileOptimistic,
-  resolveExecutionTarget,
-  type OptimisticInstruction,
-} from '../../../lib/taskExecutionView';
+import { resolveExecutionTarget } from '../../../lib/taskExecutionView';
 import {
   isSubagentId,
   POLL_INTERVAL_MS,
@@ -13,20 +9,38 @@ import {
   TERMINAL_STATUSES,
 } from './handoffDescribe';
 
-/** 管理任务执行控制台的条目拉取、轮询刷新、追加指示和中止操作。 */
+interface ThreadDetailResponse {
+  entries?: ThreadEntry[];
+  live?: { queue?: QueuedSubmission[] };
+}
+
+/** 弹窗刚打开且首次条目落盘后，只自动跳一次到底部；后续轮询或重绘不打断用户回看上文。 */
+export function shouldScrollHandoffToBottom(input: {
+  open: boolean;
+  targetKey: string | null;
+  entriesReady: boolean;
+  alreadyScrolledKey: string | null;
+}): boolean {
+  return Boolean(input.open && input.targetKey && input.entriesReady && input.alreadyScrolledKey !== input.targetKey);
+}
+
+/** 管理任务执行控制台的条目拉取、实时队列操作、首次到底部滚动与中止。 */
 export function useBotHandoff(open: boolean, task: BoardTask | null) {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  const [queue, setQueue] = useState<QueuedSubmission[]>([]);
+  const [queueExpanded, setQueueExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [liveTask, setLiveTask] = useState<BoardTask | null>(null);
 
   const [instructionText, setInstructionText] = useState('');
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [localInstructions, setLocalInstructions] = useState<OptimisticInstruction[]>([]);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const initialScrolledKeyRef = useRef<string | null>(null);
 
   const current = liveTask ?? task;
   // 会话目标：任务专用会话优先，否则执行方 dm。私有分身的会话写在 taskConversationId 上。`task.spec` 不读。
@@ -34,68 +48,127 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
   const subagent = isSubagentId(current?.id);
   const executionConvId = target.conversationId;
   const isActive = current?.status === 'running' || current?.status === 'queued';
+  const targetKey = task ? `${task.id}:${executionConvId ?? ''}` : null;
+  // 只有独立任务/分身会话才展示并允许操作队列；回退到执行方 DM 或父会话的条目绝不挂在工单窗里。
+  const canReadTaskQueue = target.source === 'task-session';
+  const activeTargetRef = useRef<string | null>(open ? targetKey : null);
+  activeTargetRef.current = open ? targetKey : null;
 
-  // 打开时重置状态
+  // 打开或关闭时重置状态
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setLoadedKey(null);
+      initialScrolledKeyRef.current = null;
+      return;
+    }
     setEntries([]);
+    setQueue([]);
+    setQueueExpanded(false);
     setLiveTask(null);
     setInstructionText('');
     setActionError(null);
-    setLocalInstructions([]);
     setLoading(false);
+    setLoadedKey(null);
+    initialScrolledKeyRef.current = null;
   }, [open, task?.id]);
 
-  // 拉取条目数据
-  const fetchEntries = useCallback(async (convId: string, taskId: string) => {
+  // 拉取条目与实时队列
+  const fetchEntries = useCallback(async (convId: string, taskId: string, allowQueue: boolean) => {
+    const requestKey = `${taskId}:${convId}`;
     try {
-      const res = await api<{ entries: ThreadEntry[] }>(
+      const res = await api<ThreadDetailResponse>(
         `/api/threads/${encodeURIComponent(convId)}?taskId=${encodeURIComponent(taskId)}`,
       );
+      if (activeTargetRef.current !== requestKey) return;
       if (res?.entries) {
         setEntries(res.entries);
-        // 真实 entry 已到：撤掉对应的乐观卡片，别让同一条指示显示两遍。
-        setLocalInstructions((prev) => reconcileOptimistic(prev, res.entries));
+      }
+      if (allowQueue && res?.live) {
+        setQueue(res.live.queue ?? []);
+      } else if (!allowQueue) {
+        setQueue([]);
       }
     } catch {
       // 容错忽略
     }
   }, []);
 
-  // 初始加载执行流数据
+  // 初始加载执行流数据与实时队列
   useEffect(() => {
     if (!open || !task || !executionConvId) {
       setEntries([]);
+      setQueue([]);
       return;
     }
     let cancelled = false;
+    const key = `${task.id}:${executionConvId}`;
     setLoading(true);
-    api<{ entries: ThreadEntry[] }>(
+    api<ThreadDetailResponse>(
       `/api/threads/${encodeURIComponent(executionConvId)}?taskId=${encodeURIComponent(task.id)}`,
     )
       .then((res) => {
-        if (!cancelled) setEntries(res?.entries ?? []);
+        if (cancelled || activeTargetRef.current !== key) return;
+        setEntries(res?.entries ?? []);
+        setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
       })
       .catch(() => {
-        if (!cancelled) setEntries([]);
+        if (cancelled || activeTargetRef.current !== key) return;
+        setEntries([]);
+        setQueue([]);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setLoadedKey(key);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, executionConvId]);
+  }, [open, task?.id, executionConvId, canReadTaskQueue]);
 
-  // 轮询刷新任务状态与条目
+  const entriesReady = Boolean(open && task && (!executionConvId || (loadedKey === targetKey && !loading)));
+
+  // 弹窗打开且初次数据渲染完后，默认跳到底部
+  useLayoutEffect(() => {
+    if (!open || !targetKey) {
+      initialScrolledKeyRef.current = null;
+      return;
+    }
+    if (
+      !shouldScrollHandoffToBottom({
+        open,
+        targetKey,
+        entriesReady,
+        alreadyScrolledKey: initialScrolledKeyRef.current,
+      })
+    ) {
+      return;
+    }
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    initialScrolledKeyRef.current = targetKey;
+    el.scrollTop = el.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+        }
+      });
+    }
+  }, [open, targetKey, entriesReady, entries.length, queue.length]);
+
+  // 轮询刷新任务状态、条目与排队消息
   const status = current?.status;
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
     const fetchLatest = () => {
       const apply = (updated: BoardTask) => {
         setLiveTask(updated);
-        const convId = resolveExecutionTarget(updated).conversationId;
-        if (convId) void fetchEntries(convId, task.id);
+        const resolved = resolveExecutionTarget(updated);
+        if (resolved.conversationId) {
+          void fetchEntries(resolved.conversationId, task.id, resolved.source === 'task-session');
+        }
       };
       if (isSubagentId(task.id)) {
         void api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`)
@@ -112,7 +185,7 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     return () => clearInterval(timer);
   }, [open, task?.id, status, fetchEntries]);
 
-  // 追加指示直接打进任务会话。私有分身不可寻址，这个入口对它们不开放。
+  // 追加指示直接打进任务会话，并立即回拉 live.queue（关闭再打开也从同一份服务端队列读回）。
   const handleSendInstruction = async () => {
     const text = instructionText.trim();
     if (!text || sending || !isActive || !current || isSubagentId(current.id)) return;
@@ -124,24 +197,51 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
         body: { text, mode: 'steer' },
       });
       setInstructionText('');
-      setLocalInstructions((prev) => [...prev, { id: `local-${Date.now()}`, text, ts: Date.now() }]);
       if (executionConvId) {
-        await fetchEntries(executionConvId, current.id);
+        await fetchEntries(executionConvId, current.id, canReadTaskQueue);
       }
-      setTimeout(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTo({
-            top: scrollContainerRef.current.scrollHeight,
-            behavior: 'smooth',
-          });
-        }
-      }, 100);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setActionError(msg || '追加指示发送失败');
     } finally {
       setSending(false);
     }
+  };
+
+  const handleSteerQueue = async (submissionId: string) => {
+    if (!executionConvId || !current || !canReadTaskQueue) return;
+    const res = await api<{ ok: boolean }>(
+      `/api/threads/${encodeURIComponent(executionConvId)}/queue/${encodeURIComponent(submissionId)}/steer`,
+      { method: 'POST' },
+    );
+    if (!res?.ok) {
+      throw new Error('切换干预失败，该消息可能已发出');
+    }
+    await fetchEntries(executionConvId, current.id, true);
+  };
+
+  const handleInterruptQueue = async (submissionId: string) => {
+    if (!executionConvId || !current || !canReadTaskQueue) return;
+    const res = await api<{ ok: boolean }>(
+      `/api/threads/${encodeURIComponent(executionConvId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+      { method: 'POST' },
+    );
+    if (!res?.ok) {
+      throw new Error('打断失败，该消息可能已在执行或已发出');
+    }
+    await fetchEntries(executionConvId, current.id, true);
+  };
+
+  const handleCancelQueue = async (submissionId: string) => {
+    if (!executionConvId || !current || !canReadTaskQueue) return;
+    const res = await api<{ ok: boolean }>(
+      `/api/threads/${encodeURIComponent(executionConvId)}/queue/${encodeURIComponent(submissionId)}`,
+      { method: 'DELETE' },
+    );
+    if (!res?.ok) {
+      throw new Error('取消失败，该消息可能已发出');
+    }
+    await fetchEntries(executionConvId, current.id, true);
   };
 
   // 立即中止任务
@@ -159,7 +259,7 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
       });
       setLiveTask((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
       if (executionConvId) {
-        await fetchEntries(executionConvId, current.id);
+        await fetchEntries(executionConvId, current.id, canReadTaskQueue);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -179,6 +279,9 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
 
   return {
     entries,
+    queue,
+    queueExpanded,
+    setQueueExpanded,
     loading,
     current,
     target,
@@ -190,10 +293,12 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     sending,
     cancelling,
     actionError,
-    localInstructions,
     scrollContainerRef,
     textareaRef,
     handleSendInstruction,
+    handleSteerQueue,
+    handleInterruptQueue,
+    handleCancelQueue,
     handleCancelTask,
     handleKeyDown,
   };

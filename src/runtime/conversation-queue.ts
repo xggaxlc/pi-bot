@@ -39,7 +39,24 @@ export interface ConversationQueueDeps {
 
 /** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
 export class ConversationQueue {
+  /**
+   * 正在执行 `interruptQueueItem`（abort 旧 run → 重投目标消息）的会话计数。
+   * 在 abort 已落盘、目标消息尚未重投进队列的瞬时窗口内，让 `conversationBusy` 保持为真，
+   * 防止 `app.work` 的 `settleAssignmentRun` / `runSubagent` 误判会话空闲而提前结束任务。
+   */
+  private readonly activeInterrupts = new Map<string, number>();
+
   constructor(private readonly deps: ConversationQueueDeps) {}
+
+  isInterrupting(conversationId: string): boolean {
+    return (this.activeInterrupts.get(conversationId) ?? 0) > 0;
+  }
+
+  private bumpInterrupt(conversationId: string, delta: 1 | -1): void {
+    const next = (this.activeInterrupts.get(conversationId) ?? 0) + delta;
+    if (next <= 0) this.activeInterrupts.delete(conversationId);
+    else this.activeInterrupts.set(conversationId, next);
+  }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
   async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
@@ -216,39 +233,44 @@ export class ConversationQueue {
 
     // Same abort + recovery as every other stop path (D118): the queue snapshot above is reused so the target
     // is found in the same id space that gets withdrawn.
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
+    this.bumpInterrupt(conversationId, 1);
+    try {
+      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
 
-    const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
-    if (!targetWithdrawn) {
-      // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return false;
-    }
+      const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
+      if (!targetWithdrawn) {
+        // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
+        await this.requeueWithdrawn(conversation, withdrawn, ctx);
+        await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+        return false;
+      }
 
-    // Submit target item first so it executes immediately as a followUp
-    await conversation.submit(
-      {
-        type: 'input',
-        content: targetWithdrawn.content,
-        whenBusy: 'followUp',
-        entry: {
-          kind: targetWithdrawn.entry?.kind ?? 'app.chat',
-          data: (targetWithdrawn.entry?.data ?? { author: 'user' }) as JsonValue,
+      // Submit target item first so it executes immediately as a followUp
+      await conversation.submit(
+        {
+          type: 'input',
+          content: targetWithdrawn.content,
+          whenBusy: 'followUp',
+          entry: {
+            kind: targetWithdrawn.entry?.kind ?? 'app.chat',
+            data: (targetWithdrawn.entry?.data ?? { author: 'user' }) as JsonValue,
+          },
         },
-      },
-      ctx,
-    );
+        ctx,
+      );
 
-    // Replay remaining withdrawn items behind the target
-    await this.requeueWithdrawn(
-      conversation,
-      withdrawn.filter((item) => String(item.id) !== String(submissionId)),
-      ctx,
-    );
+      // Replay remaining withdrawn items behind the target
+      await this.requeueWithdrawn(
+        conversation,
+        withdrawn.filter((item) => String(item.id) !== String(submissionId)),
+        ctx,
+      );
 
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-    return true;
+      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+      return true;
+    } finally {
+      this.bumpInterrupt(conversationId, -1);
+    }
   }
 
   /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
@@ -395,6 +417,14 @@ export class ConversationQueue {
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
     const cid = conversationIdOf(conversationId);
+    const numericId = Number(submissionId);
+    if (Number.isSafeInteger(numericId) && numericId > 0) {
+      // 真实 submission 先走 abortSubmission：同事务结算为 unanswered 并从 InboxDoc 移出；
+      // 若已被放置或结算，拒绝假成功；仅测试夹具直接写 InboxDoc 时才回退下面的 splice。
+      const outcome = await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+      if (outcome === 'aborted') return true;
+      if (outcome === 'already_placed' || outcome === 'settled') return false;
+    }
     return (
       (await this.deps.harness().commit(async (tx) => {
         const inbox = await tx.doc(InboxDoc, cid);

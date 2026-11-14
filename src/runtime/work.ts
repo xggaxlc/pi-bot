@@ -539,7 +539,8 @@ export class WorkService {
     const previousId = previousToken
       ? await this.deps.harness().commit(async (tx) => {
           const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, previousToken));
-          return record?.id;
+          // 已经被用户从队列撤回（unanswered）的上一版不再当成待折叠或已执行过的前版。
+          return record && record.status !== 'unanswered' ? record.id : undefined;
         }, ctx)
       : undefined;
     return foldChange({

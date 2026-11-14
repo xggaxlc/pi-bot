@@ -10,8 +10,8 @@
  *    失败时把服务端原话带回去，调用方画在卡上 —— 不吞异常。
  * 3. {@link createWorkGestureGate} —— 同一下点两次只发一次（真正的幂等在后端那条同步 UPDATE，D146）。
  *
- * 卡片（`features/board/WorkCard`）与详情（`features/board/WorkCardDetail`）都只从这里拿结果，
- * 各自不写 `status === …`、也不写路由字符串。
+ * 卡片（`features/board/WorkCard`）只从这里拿结果，
+ * 不写 `status === …`、也不写路由字符串。
  */
 import type { BoardTask } from '../types';
 import type { WorkCardView } from './workCard';

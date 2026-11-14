@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Loader2, Clock, Target, ChevronDown } from 'lucide-react';
-import { BotConfig, BoardTask } from '../../types';
+import { BotConfig, BoardTask, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { ProcessStepGroup } from './ProcessStepGroup';
@@ -10,13 +10,15 @@ import { describeSpecPanel, selectExecutionView } from '../../lib/taskExecutionV
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
 import { formatTime, resolveExecutor } from './handoff/handoffDescribe';
 import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
-import { HandoffOptimisticItem, HandoffTraceItem } from './handoff/HandoffTraceItem';
+import { HandoffTraceItem } from './handoff/HandoffTraceItem';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
 import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
+import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
 
 export { HandoffTraceMessage, type HandoffTraceMessageProps } from './handoff/HandoffTraceItem';
 export { describeHandoff, type HandoffHeadline } from './handoff/handoffDescribe';
+export { shouldScrollHandoffToBottom } from './handoff/useBotHandoff';
 
 interface BotHandoffDialogProps {
   open: boolean;
@@ -31,6 +33,10 @@ interface BotHandoffDialogProps {
   showThinking?: boolean;
   /** 切到某个 Bot 的对话（用于「查看工作过程」）；不传则链接不显示。 */
   onOpenBot?: (botId: string) => void;
+  /** 查看队列消息完整内容（打开上层 TextPreviewDialog）。 */
+  onPreviewQueueItem?: (item: QueuedSubmission) => void;
+  /** 测试注入的初始排队列表（SSR 静态渲染用）。 */
+  initialQueue?: QueuedSubmission[];
 }
 
 /**
@@ -47,9 +53,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   showTools = false,
   showThinking = true,
   onOpenBot,
+  onPreviewQueueItem,
+  initialQueue,
 }) => {
   const {
     entries,
+    queue,
+    queueExpanded,
+    setQueueExpanded,
     loading,
     current,
     target,
@@ -61,13 +72,16 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     sending,
     cancelling,
     actionError,
-    localInstructions,
     scrollContainerRef,
     textareaRef,
     handleSendInstruction,
+    handleSteerQueue,
+    handleInterruptQueue,
+    handleCancelQueue,
     handleCancelTask,
     handleKeyDown,
   } = useBotHandoff(open, task);
+  const effectiveQueue = queue.length > 0 ? queue : initialQueue ?? [];
 
   const [specExpanded, setSpecExpanded] = useState(false);
   /**
@@ -238,14 +252,26 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               );
             })}
 
-            {/* 本地乐观展示已发送的追加指示 */}
-            {localInstructions.map((item) => (
-              <HandoffOptimisticItem key={item.id} item={item} />
-            ))}
-
             {/* 4 & 5. 实时执行状态与终态结论卡片 */}
             <HandoffOutcomeCards current={current} allBots={allBots} onOpenBot={onOpenBot} />
           </div>
+
+          {/* 尚未生效的待处理队列（仅限独立任务/分身会话）：关闭重开不丢，可取消或打断立即执行 */}
+          {target.source === 'task-session' && effectiveQueue.length > 0 && (
+            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
+              <QueuedMessagesPanel
+                queue={effectiveQueue}
+                expanded={queueExpanded}
+                onExpandedChange={setQueueExpanded}
+                allBots={allBots}
+                onSteerQueue={handleSteerQueue}
+                onInterruptQueue={handleInterruptQueue}
+                onCancelQueue={handleCancelQueue}
+                onPreviewFullText={onPreviewQueueItem}
+                allowBotQueueActions
+              />
+            </div>
+          )}
 
           {/* 底部常驻控制与追加输入栏 */}
           <HandoffInstructionBar

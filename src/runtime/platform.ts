@@ -370,6 +370,7 @@ export class Platform {
       listThreads: (botId) => this.conversations.listThreads(botId),
       // 审批留在 `Platform`（规格 §5）。
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
+      isInterruptingQueue: (conversationId) => this.conversations.isInterruptingQueue(conversationId),
     });
     this.memoryService = new MemoryService({
       store: this.store,
