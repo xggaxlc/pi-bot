@@ -212,11 +212,15 @@ export function createShellBashTool(
     ) {
       // The model's own `timeout` always wins; the setting only fills a hole.
       const seconds = args.timeout ?? defaultBashTimeoutSec(services, conversationKey(api.conversationId));
-      const allSecretValues = collectAllSecretValuesForRedaction();
+      const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
+      const allSecretValues = adminPassword
+        ? [...collectAllSecretValuesForRedaction(), adminPassword]
+        : collectAllSecretValuesForRedaction();
       let needles = buildRedactionNeedles(allSecretValues);
 
       const base = createBashTool({
         prepare: async (execution, execApi, execContext) => {
+          delete execution.env.PI_BOT_PASSWORD;
           const scope = await resolveExecutionScope(services, execApi, execContext);
           if (!scope.botId || !scope.isLocal) return;
           const { env, values } = resolveBotSecretsForExecution(scope.botId);

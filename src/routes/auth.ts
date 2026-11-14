@@ -1,0 +1,460 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
+import { obj, opt, str } from '@earendil-works/pi-schema';
+import { PATHS } from '../config.js';
+import { createLogger } from '../log.js';
+import { parseJsonBody } from './http.js';
+
+const log = createLogger('auth');
+
+export const AUTH_COOKIE_NAME = 'pibot_session';
+/** 默认登录有效期：365 天（秒）。配合滑动续期，常用设备只需登录一次。 */
+export const AUTH_MAX_AGE_SEC = 365 * 24 * 60 * 60;
+/** 滑动续期阈值：Cookie 签发满 24 小时后，下一次访问自动续期回 365 天。 */
+export const AUTH_RENEW_AFTER_SEC = 24 * 60 * 60;
+/** 登录失败限流窗口：60 秒内最多允许 10 次错误尝试。 */
+export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+export const AUTH_RATE_LIMIT_MAX_FAILURES = 10;
+
+export const AUTH_EXEMPT_API_PATHS: ReadonlySet<string> = new Set([
+  '/api/auth/status',
+  '/api/auth/login',
+  '/api/auth/logout',
+]);
+
+const LOGIN_BODY_SCHEMA = obj(
+  {
+    password: opt(str()),
+  },
+  { open: true },
+);
+
+export interface AuthOptions {
+  /** 显式注入密码（或读取函数）；不传则默认读 `process.env.PI_BOT_PASSWORD` 或 `<PI_BOT_DATA>/auth.password`。 */
+  password?: string | (() => string | undefined);
+  /** 显式注入实例签名密钥；不传则持久化在 `${PATHS.secrets}/.auth-secret`（0600）。 */
+  secret?: string | (() => string);
+  /** 当前时间戳（毫秒），供测试注入以验证过期与滑动续期。 */
+  now?: () => number;
+  /** Cookie 有效期（秒），默认 365 天。 */
+  maxAgeSec?: number;
+  /** 滑动续期阈值（秒），默认 24 小时。 */
+  renewAfterSec?: number;
+  /** 登录失败限流窗口（毫秒），默认 60 秒。 */
+  rateLimitWindowMs?: number;
+  /** 窗口内允许的最大连续失败次数，默认 10 次。 */
+  rateLimitMaxFailures?: number;
+}
+
+/** 读取当前配置的访问密码；未配置或为空白时返回 `undefined`（即不启用密码鉴权）。 */
+export function resolveConfiguredPassword(override?: string | (() => string | undefined)): string | undefined {
+  if (typeof override === 'function') {
+    const val = override()?.trim();
+    return val ? val : undefined;
+  }
+  if (typeof override === 'string') {
+    const val = override.trim();
+    return val ? val : undefined;
+  }
+  const fromEnv = process.env.PI_BOT_PASSWORD?.trim();
+  if (fromEnv) return fromEnv;
+
+  const passwordFile = path.join(PATHS.data, 'auth.password');
+  try {
+    if (fs.existsSync(passwordFile)) {
+      const stat = fs.lstatSync(passwordFile);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const line = fs.readFileSync(passwordFile, 'utf8').split(/\r?\n/)[0]?.trim();
+        if (line) return line;
+      }
+    }
+  } catch {
+    // Ignore file read errors and treat as unset
+  }
+  return undefined;
+}
+
+export function isAuthEnabled(override?: string | (() => string | undefined)): boolean {
+  return resolveConfiguredPassword(override) !== undefined;
+}
+
+const instanceSecretByDir = new Map<string, string>();
+
+/**
+ * 读取或生成持久化的实例级签名盐（`${PATHS.secrets}/.auth-secret`，0600）。
+ *
+ * 为什么持久化在 `PATHS.secrets`：
+ * 1. 服务重启或 `pi-bot update` 升级后密钥不变，已登录的手机 PWA 与桌面浏览器不会掉线；
+ * 2. `PATHS.secrets` 目录权限为 `0700`，且被 `approvals.ts` 永久禁止任何 Bot 文件工具访问（含 `open` 预设）；
+ * 3. 以 `.` 开头、非 `.json` 后缀，`secrets.ts` 扫描 Bot 凭据库时天然跳过。
+ */
+export function resolveInstanceSecret(override?: string | (() => string)): string {
+  if (typeof override === 'function') return override();
+  if (typeof override === 'string' && override) return override;
+
+  const secretsDir = path.resolve(PATHS.secrets);
+  const cached = instanceSecretByDir.get(secretsDir);
+  if (cached) return cached;
+
+  const secretFile = path.join(secretsDir, '.auth-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const stat = fs.lstatSync(secretFile);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const existing = fs.readFileSync(secretFile, 'utf8').trim();
+        if (existing.length >= 32) {
+          if ((stat.mode & 0o777) !== 0o600) {
+            try {
+              fs.chmodSync(secretFile, 0o600);
+            } catch {
+              // ignore chmod error
+            }
+          }
+          instanceSecretByDir.set(secretsDir, existing);
+          return existing;
+        }
+      }
+    }
+    fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(secretsDir, 0o700);
+    const generated = crypto.randomBytes(32).toString('hex');
+    const tmpFile = path.join(secretsDir, `.auth-secret.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+    fs.writeFileSync(tmpFile, `${generated}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.chmodSync(tmpFile, 0o600);
+    fs.renameSync(tmpFile, secretFile);
+    fs.chmodSync(secretFile, 0o600);
+    instanceSecretByDir.set(secretsDir, generated);
+    return generated;
+  } catch (err) {
+    log.warn('无法持久化 .auth-secret，回退至进程内存密钥', err);
+    const fallback = crypto.randomBytes(32).toString('hex');
+    instanceSecretByDir.set(secretsDir, fallback);
+    return fallback;
+  }
+}
+
+let cachedDerivedKey: { password: string; secret: string; key: Buffer } | undefined;
+
+/**
+ * 由「当前密码 + 实例持久化密钥」共同派生 HMAC 签名密钥：
+ * - 实例重启/升级不改密码 → 派生出的 key 完全一致，所有已登录设备继续有效；
+ * - 用户修改 `PI_BOT_PASSWORD` → 派生出的 key 立即变化，所有旧 Cookie 自动失效。
+ */
+function deriveSigningKey(password: string, secret: string): Buffer {
+  if (cachedDerivedKey && cachedDerivedKey.password === password && cachedDerivedKey.secret === secret) {
+    return cachedDerivedKey.key;
+  }
+  const key = crypto.scryptSync(password, `pi-bot-auth-v1:${secret}`, 32);
+  cachedDerivedKey = { password, secret, key };
+  return key;
+}
+
+/** 恒定时间比对密码（先做 SHA-256 摘要再 `timingSafeEqual`，不泄露密码长度与字符位置）。 */
+export function verifyPassword(input: string, expected: string): boolean {
+  if (typeof input !== 'string' || typeof expected !== 'string' || !expected) return false;
+  const digestInput = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const digestExpected = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(digestInput, digestExpected);
+}
+
+export function createSessionToken(params: {
+  password: string;
+  secret: string;
+  nowMs?: number;
+  maxAgeSec?: number;
+}): string {
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  const maxAgeSec = params.maxAgeSec ?? AUTH_MAX_AGE_SEC;
+  const expiresAtSec = nowSec + maxAgeSec;
+  const payload = `v1.${nowSec}.${expiresAtSec}`;
+  const key = deriveSigningKey(params.password, params.secret);
+  const sig = crypto.createHmac('sha256', key).update(payload, 'utf8').digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export interface VerifiedSessionToken {
+  valid: boolean;
+  issuedAtSec?: number;
+  expiresAtSec?: number;
+  shouldRenew?: boolean;
+}
+
+export function verifySessionToken(
+  token: string | undefined,
+  params: {
+    password: string;
+    secret: string;
+    nowMs?: number;
+    renewAfterSec?: number;
+  },
+): VerifiedSessionToken {
+  if (!token || typeof token !== 'string') return { valid: false };
+  const parts = token.split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') return { valid: false };
+  const [, issuedRaw, expiresRaw, sigRaw] = parts;
+  if (!/^\d+$/.test(issuedRaw) || !/^\d+$/.test(expiresRaw) || !sigRaw) {
+    return { valid: false };
+  }
+  const issuedAtSec = Number(issuedRaw);
+  const expiresAtSec = Number(expiresRaw);
+  if (!Number.isSafeInteger(issuedAtSec) || !Number.isSafeInteger(expiresAtSec) || expiresAtSec <= issuedAtSec) {
+    return { valid: false };
+  }
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  if (nowSec >= expiresAtSec || issuedAtSec > nowSec + 300) {
+    return { valid: false };
+  }
+
+  const payload = `v1.${issuedAtSec}.${expiresAtSec}`;
+  const key = deriveSigningKey(params.password, params.secret);
+  const expectedSig = crypto.createHmac('sha256', key).update(payload, 'utf8').digest();
+  let actualSig: Buffer;
+  try {
+    actualSig = Buffer.from(sigRaw, 'base64url');
+  } catch {
+    return { valid: false };
+  }
+  if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+    return { valid: false };
+  }
+
+  const renewAfterSec = params.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
+  const shouldRenew = nowSec - issuedAtSec >= renewAfterSec;
+  return {
+    valid: true,
+    issuedAtSec,
+    expiresAtSec,
+    shouldRenew,
+  };
+}
+
+export function parseCookieValue(cookieHeader: string | undefined, cookieName = AUTH_COOKIE_NAME): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== cookieName) continue;
+    const rawValue = part.slice(eqIdx + 1).trim();
+    try {
+      return decodeURIComponent(rawValue);
+    } catch {
+      return rawValue;
+    }
+  }
+  return undefined;
+}
+
+export function isSecureRequest(c: Context): boolean {
+  const forwardedProto = c.req.header('x-forwarded-proto');
+  if (forwardedProto) {
+    const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
+    if (first === 'https') return true;
+    if (first === 'http') return false;
+  }
+  try {
+    return new URL(c.req.url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatSessionCookie(
+  token: string,
+  options: { maxAgeSec?: number; nowMs?: number; secure?: boolean } = {},
+): string {
+  const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
+  const nowMs = options.nowMs ?? Date.now();
+  const expires = new Date(nowMs + maxAgeSec * 1000).toUTCString();
+  const secureFlag = options.secure ? '; Secure' : '';
+  return `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}; Expires=${expires}${secureFlag}`;
+}
+
+export function formatClearSessionCookie(options: { secure?: boolean } = {}): string {
+  const secureFlag = options.secure ? '; Secure' : '';
+  return `${AUTH_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secureFlag}`;
+}
+
+function isProtectedApiPath(pathname: string): boolean {
+  if (pathname !== '/api' && !pathname.startsWith('/api/')) return false;
+  if (AUTH_EXEMPT_API_PATHS.has(pathname)) return false;
+  return true;
+}
+
+function authenticateRequest(
+  c: Context,
+  params: {
+    password: string;
+    secret: string;
+    nowMs: number;
+    renewAfterSec: number;
+  },
+): { authenticated: boolean; shouldRenewCookie: boolean; hadInvalidCookie: boolean } {
+  const cookieToken = parseCookieValue(c.req.header('cookie'));
+  if (cookieToken) {
+    const verified = verifySessionToken(cookieToken, {
+      password: params.password,
+      secret: params.secret,
+      nowMs: params.nowMs,
+      renewAfterSec: params.renewAfterSec,
+    });
+    if (verified.valid) {
+      return {
+        authenticated: true,
+        shouldRenewCookie: Boolean(verified.shouldRenew),
+        hadInvalidCookie: false,
+      };
+    }
+  }
+
+  const authHeader = c.req.header('authorization');
+  if (authHeader && /^bearer\s+/i.test(authHeader)) {
+    const bearerToken = authHeader.replace(/^bearer\s+/i, '').trim();
+    if (bearerToken && verifyPassword(bearerToken, params.password)) {
+      return {
+        authenticated: true,
+        shouldRenewCookie: false,
+        hadInvalidCookie: false,
+      };
+    }
+  }
+
+  return {
+    authenticated: false,
+    shouldRenewCookie: false,
+    hadInvalidCookie: Boolean(cookieToken),
+  };
+}
+
+function clientIpKey(c: Context): string {
+  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  if (forwarded) return forwarded;
+  const realIp = c.req.header('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  return 'local';
+}
+
+/**
+ * 访问密码闸门：
+ * - 未配置 `PI_BOT_PASSWORD`（且无 `<PI_BOT_DATA>/auth.password`）时完全透明放行；
+ * - 配置后拦截所有 `/api/*`（除 `/api/auth/*`），静态资源与 `/health` 放行以承载登录页与升级探活；
+ * - 校验通过且签发超过 24 小时时自动下发新 Cookie 顺延 365 天（滑动续期）。
+ */
+export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
+  const nowFn = options.now ?? Date.now;
+  const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
+  const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
+
+  return async (c, next) => {
+    if (!isProtectedApiPath(c.req.path)) return next();
+
+    const password = resolveConfiguredPassword(options.password);
+    if (!password) return next();
+
+    const secret = resolveInstanceSecret(options.secret);
+    const nowMs = nowFn();
+    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec });
+
+    if (!result.authenticated) {
+      if (result.hadInvalidCookie) {
+        c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
+      }
+      return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
+    }
+
+    if (result.shouldRenewCookie && c.req.path !== '/api/events') {
+      const refreshed = createSessionToken({ password, secret, nowMs, maxAgeSec });
+      c.header(
+        'Set-Cookie',
+        formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
+        { append: true },
+      );
+    }
+
+    return next();
+  };
+}
+
+export function registerAuth(app: Hono, options: AuthOptions = {}): void {
+  const nowFn = options.now ?? Date.now;
+  const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
+  const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
+  const rateLimitWindowMs = options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS;
+  const rateLimitMaxFailures = options.rateLimitMaxFailures ?? AUTH_RATE_LIMIT_MAX_FAILURES;
+
+  const failureBuckets = new Map<string, number[]>();
+
+  const pruneFailures = (key: string, nowMs: number): number[] => {
+    const prev = failureBuckets.get(key);
+    if (!prev || prev.length === 0) return [];
+    const cutoff = nowMs - rateLimitWindowMs;
+    const kept = prev.filter((ts) => ts > cutoff);
+    if (kept.length === 0) failureBuckets.delete(key);
+    else failureBuckets.set(key, kept);
+    return kept;
+  };
+
+  app.get('/api/auth/status', (c) => {
+    const password = resolveConfiguredPassword(options.password);
+    if (!password) {
+      return c.json({ enabled: false, authenticated: true });
+    }
+    const secret = resolveInstanceSecret(options.secret);
+    const nowMs = nowFn();
+    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec });
+    if (result.authenticated && result.shouldRenewCookie) {
+      const refreshed = createSessionToken({ password, secret, nowMs, maxAgeSec });
+      c.header(
+        'Set-Cookie',
+        formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
+        { append: true },
+      );
+    }
+    return c.json({ enabled: true, authenticated: result.authenticated });
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const body = await parseJsonBody(c, LOGIN_BODY_SCHEMA, { fallback: {} });
+    const password = resolveConfiguredPassword(options.password);
+    if (!password) {
+      return c.json({ ok: true, enabled: false });
+    }
+
+    const nowMs = nowFn();
+    const ipKey = clientIpKey(c);
+    const recentFailures = pruneFailures(ipKey, nowMs);
+    if (recentFailures.length >= rateLimitMaxFailures) {
+      log.warn(`密码尝试次数过多（来源：${ipKey}）`);
+      return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
+    }
+
+    const inputPassword = typeof body.password === 'string' ? body.password.trim() : '';
+    if (!inputPassword) {
+      return c.json({ error: '请输入访问密码', code: 'password_required' }, 400);
+    }
+
+    if (!verifyPassword(inputPassword, password)) {
+      recentFailures.push(nowMs);
+      failureBuckets.set(ipKey, recentFailures);
+      log.warn(`访问密码校验失败（来源：${ipKey}）`);
+      return c.json({ error: '密码错误，请重试', code: 'invalid_password' }, 401);
+    }
+
+    failureBuckets.delete(ipKey);
+    const secret = resolveInstanceSecret(options.secret);
+    const token = createSessionToken({ password, secret, nowMs, maxAgeSec });
+    c.header(
+      'Set-Cookie',
+      formatSessionCookie(token, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
+      { append: true },
+    );
+    return c.json({ ok: true, enabled: true });
+  });
+
+  app.post('/api/auth/logout', (c) => {
+    c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
+    return c.json({ ok: true });
+  });
+}

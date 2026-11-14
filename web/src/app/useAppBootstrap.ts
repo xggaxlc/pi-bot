@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
 import { actions, pruneUnreadBots, store } from '../store/state';
 import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPayload } from '../types';
 import {
@@ -32,6 +33,8 @@ export async function refreshTasksAndApprovals(): Promise<void> {
   if (tasksResult.status === 'fulfilled') {
     writeTasks(tasksResult.value);
     writeTasksError(null);
+  } else if (isUnauthorizedError(tasksResult.reason)) {
+    markAuthRequired();
   } else {
     console.error('Failed to load tasks:', tasksResult.reason);
     const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : '看板读取失败';
@@ -40,6 +43,8 @@ export async function refreshTasksAndApprovals(): Promise<void> {
 
   if (approvalsResult.status === 'fulfilled') {
     writeApprovals(approvalsResult.value);
+  } else if (isUnauthorizedError(approvalsResult.reason)) {
+    markAuthRequired();
   } else {
     console.error('Failed to load approvals:', approvalsResult.reason);
   }
@@ -52,6 +57,7 @@ export function useAppBootstrap(conversationId: string | null) {
   const loadBootstrap = useCallback(async () => {
     try {
       const data = await api<BootstrapData>('/api/bootstrap');
+      markAuthAuthenticated(Boolean(data.auth?.enabled));
       setBootstrapError(null);
       if (data.version) setSystemVersion(data.version);
       const nextBots = data.bots || [];
@@ -69,6 +75,11 @@ export function useAppBootstrap(conversationId: string | null) {
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        markAuthRequired();
+        setBootstrapError(null);
+        return;
+      }
       console.error('Failed to load bootstrap data:', err);
       setBootstrapError(err instanceof Error ? err.message : '连接工作区失败');
     } finally {

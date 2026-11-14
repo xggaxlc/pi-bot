@@ -130,6 +130,9 @@ export type StaleWorkReport = StaleRunningReport;
 
 export interface BootstrapData {
   version?: string;
+  auth?: {
+    enabled: boolean;
+  };
   bots: BotConfig[];
   groups: BotGroup[];
   templates: BotTemplateSummary[];

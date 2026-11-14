@@ -486,12 +486,21 @@ function expandToolPath(cwd: string, rawPath: string): string {
 function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
   const secretsRoot = path.resolve(PATHS.secrets);
   const resolvedSecrets = resolveTargetWithSymlinks(secretsRoot);
+  const authPasswordFile = path.resolve(PATHS.data, 'auth.password');
+  const resolvedAuthPassword = resolveTargetWithSymlinks(authPasswordFile);
   const candidates = [rawPath, rawPath.trim()];
   for (const candidate of candidates) {
     const target = expandToolPath(cwd, candidate);
-    if (isEqualOrChildPath(target, secretsRoot)) return true;
+    if (isEqualOrChildPath(target, secretsRoot) || isEqualOrChildPath(target, authPasswordFile)) {
+      return true;
+    }
     const resolvedTarget = resolveTargetWithSymlinks(target);
-    if (isEqualOrChildPath(resolvedTarget, resolvedSecrets)) return true;
+    if (
+      isEqualOrChildPath(resolvedTarget, resolvedSecrets) ||
+      isEqualOrChildPath(resolvedTarget, resolvedAuthPassword)
+    ) {
+      return true;
+    }
   }
   return false;
 }

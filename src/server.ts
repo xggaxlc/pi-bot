@@ -19,6 +19,7 @@ import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-s
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
 import { registerApprovals } from './routes/approvals.js';
+import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBots } from './routes/bots.js';
 import { registerEnvironments } from './routes/environments.js';
@@ -79,6 +80,13 @@ log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].jo
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
 app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
+
+// 单密码访问闸门：未配置 PI_BOT_PASSWORD（及 auth.password）时完全透明放行；配置后保护所有 /api/*（除 /api/auth/*），
+// 登录态通过 365 天签名 Cookie + 24 小时滑动续期保持，服务重启或升级不掉线。
+app.use('*', authGuard());
+if (isAuthEnabled()) {
+  log.info('密码鉴权：已启用（单密码模式，Cookie 有效期 365 天并支持滑动续期）');
+}
 
 // 请求级 traceId（R-15 / D205）：一条 HTTP 请求一个 `randomBytes(4)` 的十六进制串，跟在这条请求的每一行日志后面，
 // 这样一次点击产生的多行（路由 / 服务 / 交付）能串起来。
@@ -173,10 +181,15 @@ const healthProbes: HealthProbes = {
 };
 
 // ---------------------------------------------------------------- bootstrap
+registerAuth(app);
+
 app.get('/api/bootstrap', async (c) => {
   const bots = platform.store.listBots();
   return c.json({
     version: getHealthStatus().version,
+    auth: {
+      enabled: isAuthEnabled(),
+    },
     bots,
     groups: platform.store.listGroups(),
     templates: platform.store.listTemplates().map((template) => ({

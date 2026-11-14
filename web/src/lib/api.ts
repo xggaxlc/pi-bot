@@ -24,6 +24,7 @@ import type {
   UpgradeStatusResponse,
 } from '../types';
 import { continuePath } from './continue';
+import { markAuthRequired } from './auth';
 
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: any;
@@ -35,9 +36,14 @@ export interface ApiOptions extends Omit<RequestInit, 'body'> {
  * 文案仍用服务端那句（前端不重写后端能改的东西），但 `code` 让调用方能把「没配模型」和一次普通失败区分开：
  * 前者该引导去设置，后者该重试。不改 `api()` 的返回/抛出形状，老调用方不受影响。
  */
-export function withErrorCode(error: Error, body: unknown): Error {
+export function withErrorCode(error: Error, body: unknown, status?: number): Error {
   const code = (body as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && code) (error as Error & { code?: string }).code = code;
+  const enriched = error as Error & { code?: string; status?: number };
+  if (typeof code === 'string' && code) enriched.code = code;
+  if (typeof status === 'number') enriched.status = status;
+  if (status === 401 && code === 'unauthorized') {
+    markAuthRequired();
+  }
   return error;
 }
 
@@ -68,7 +74,7 @@ export async function postMessage(
     } catch {
       // ignore
     }
-    throw withErrorCode(new Error(errMessage), errBody);
+    throw withErrorCode(new Error(errMessage), errBody, res.status);
   }
   return res.json();
 }
@@ -104,7 +110,7 @@ export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T>
     } catch {
       // ignore
     }
-    throw withErrorCode(new Error(errMessage), errBody);
+    throw withErrorCode(new Error(errMessage), errBody, res.status);
   }
 
   const text = await res.text();
