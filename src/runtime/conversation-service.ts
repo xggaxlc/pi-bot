@@ -83,6 +83,8 @@ export interface ConversationServiceDeps {
    * `/api/unread`。只在追加时叫，回填/续读历史不会（`subscribe` 的 seed 段不经过这里）。
    */
   onUnreadAppended: (conversationId: string) => void;
+  /** 会话 `live.running` 发生切换或订阅关闭时通知平台，用于实时同步非当前活跃 Bot 的运行状态。 */
+  onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean) => void;
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
@@ -581,6 +583,17 @@ export class ConversationService {
     const seen = new Set<string>();
     let stopped = false;
     let watchHandle: { stop: () => Promise<unknown> } | undefined;
+    let lastRunning: boolean | undefined;
+
+    const reportRunning = (running: boolean, view?: ConversationView) => {
+      if (lastRunning === running) return;
+      lastRunning = running;
+      const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
+      const ownerBotId =
+        (typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined) ??
+        this.deps.threads.botIdOf(conversationId);
+      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running);
+    };
 
     const subscription: ThreadSubscription = {
       listeners,
@@ -589,6 +602,7 @@ export class ConversationService {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        reportRunning(false);
         void watchHandle?.stop();
         if (this.deps.subscriptions.get(conversationId) === subscription) {
           this.deps.subscriptions.delete(conversationId);
@@ -620,6 +634,7 @@ export class ConversationService {
           return;
         }
         const fresh = this.liveFrom(watch.value);
+        reportRunning(fresh.running, watch.value);
         for (const target of listeners) target.onLive(fresh);
 
         watch.start(async (call) => {
@@ -641,6 +656,7 @@ export class ConversationService {
               if (appended.some((entry) => countsAsUnread(entry))) this.deps.onUnreadAppended(conversationId);
             }
             const live = this.liveFrom(call.value);
+            reportRunning(live.running, call.value);
             for (const target of listeners) target.onLive(live);
           } catch (error) {
             log.warn(`thread subscription callback failed for ${conversationId}`, error);
@@ -648,6 +664,7 @@ export class ConversationService {
         });
       } catch (error) {
         log.warn(`thread subscription failed for ${conversationId}`, error);
+        reportRunning(false);
         // Only drop the entry this attempt created: a later `subscribe()` may already have replaced it.
         if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
         try {

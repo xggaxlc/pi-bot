@@ -2,7 +2,9 @@ import { useCallback } from 'react';
 import { api, postMessage } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
+import { transcriptWatermark } from '../lib/transcriptSync';
 import { normalizeForCompare } from '../store/reducers';
+import { store } from '../store/state';
 import type { ApprovalRequest, CompactionPolicy, LiveStateView, SendMode, ThreadEntry } from '../types';
 import {
   releaseTempMedia,
@@ -188,13 +190,21 @@ export function useThreadActions(params: {
 
   const handleResetThread = async () => {
     if (!conversationId) return;
+    const preResetWatermark = transcriptWatermark(store.get().threads.entries);
     await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
       method: 'POST',
       body: {},
     });
-    setEntries([]);
+    if (store.get().threads.conversationId !== conversationId) return;
+    // SSE 可能在 POST 返回前已经把新话题的 `pi.reset`（及后续条目）推过来：
+    // 只清掉 reset 之前的旧条目，不把刚到达的新话题切分线抹掉。
+    setEntries((prev) =>
+      prev.filter((item) => item.seq > preResetWatermark && item.seq < Number.MAX_SAFE_INTEGER),
+    );
     setTranscriptTruncated(false);
-    setLiveState(null);
+    setLiveState((prev) =>
+      prev && prev.conversationId === conversationId && !prev.running ? prev : null,
+    );
     await loadTopics();
   };
 

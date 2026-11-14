@@ -214,6 +214,12 @@ export class Platform {
   private readonly decisions: WorkDecisions;
   /** 隔离凭据请求状态投影与提交通知：实现在 `secret-requests.ts`（不增 `Platform` 公开方法）。 */
   private readonly secretRequests: SecretRequests;
+  /** 当前处于 `live.running === true` 的会话 → 所属 Bot ID（用于 `botStatuses()` 覆盖 DM/分身等实时运行态）。 */
+  private readonly runningConversations = new Map<string, string>();
+  /** 上次向 SSE 广播的 Bot 状态（`idle` / `busy`），仅在状态翻转时发 `bot_status`。 */
+  private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy'>();
+  private stopping = false;
+  private eventsUnsub?: () => void;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     return await scanEnvironmentHostKeyImpl(this.environmentsPool, envId);
@@ -330,6 +336,8 @@ export class Platform {
       queuedHandoffs: (conversationId) => this.collab.queuedHandoffs(conversationId),
       markInterruptedHandoffs: (pending) => this.collab.markInterruptedHandoffs(pending),
       onUnreadAppended: (conversationId) => this.activityFeed.noteEntryActivity(conversationId),
+      onLiveRunningChange: (conversationId, botId, running) =>
+        this.handleLiveRunningChange(conversationId, botId, running),
     });
     this.activityFeed = new ActivityFeed({
       db: this.db,
@@ -420,6 +428,7 @@ export class Platform {
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.appendJournal(input),
       noteWorkActivity: (workId) => this.activityFeed.noteWorkActivity(workId),
+      onWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
       now: () => this.workClock(),
     });
     this.stopAll = new StopAll({
@@ -443,6 +452,13 @@ export class Platform {
       threads: () => this.threads,
       unsubscribe: (conversationId) => this.conversations.unsubscribe(conversationId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
+    });
+    this.eventsUnsub = this.events.subscribe((event) => {
+      if (event.type === 'task') {
+        this.emitBotStatusIfChanged(event.data.toBotId);
+      } else if (event.type === 'schedule') {
+        this.emitBotStatusIfChanged(event.data.botId);
+      }
     });
   }
 
@@ -630,6 +646,11 @@ export class Platform {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    this.eventsUnsub?.();
+    this.eventsUnsub = undefined;
+    this.runningConversations.clear();
+    this.publishedBotStatuses.clear();
     this.environmentsPool.closeAll();
     this.scheduler.stop();
     this.workRuntime.stopClocks();
@@ -936,8 +957,11 @@ export class Platform {
     return await this.collab.cancelTask(input);
   }
 
-  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
-    return this.collab.cancelSubagent(input);
+  async cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
+    const res = await this.collab.cancelSubagent(input);
+    const run = this.db.getSubagent(input.runId);
+    if (run) this.emitBotStatusIfChanged(run.botId);
+    return res;
   }
 
   /**
@@ -1181,11 +1205,54 @@ export class Platform {
   }
 
   // ---------------------------------------------------------------- status
+  private isBotBusy(botId: string): boolean {
+    for (const ownerBotId of this.runningConversations.values()) {
+      if (ownerBotId === botId) return true;
+    }
+    return (
+      this.db.countRunning(botId) > 0 ||
+      this.db.countRunningSubagents(botId) > 0 ||
+      this.db.countRunningSchedules(botId) > 0
+    );
+  }
+
+  private handleWorkStatusChange(workId: string): void {
+    const botId =
+      this.db.getTask(workId)?.toBotId ??
+      this.db.getSubagent(workId)?.botId ??
+      this.db.getScheduledTaskRun(workId)?.botId;
+    if (botId) this.emitBotStatusIfChanged(botId);
+  }
+
+  private emitBotStatusIfChanged(botId: string): void {
+    if (this.stopping || !botId) return;
+    const next: 'idle' | 'busy' = this.isBotBusy(botId) ? 'busy' : 'idle';
+    const prev = this.publishedBotStatuses.get(botId) ?? 'idle';
+    if (prev === next) return;
+    this.publishedBotStatuses.set(botId, next);
+    this.events.publish({ type: 'bot_status', data: { botId, status: next } });
+  }
+
+  private handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean): void {
+    const prevBotId = this.runningConversations.get(conversationId);
+    const resolvedBotId = botId || prevBotId || this.threads?.botIdOf(conversationId);
+    if (running && resolvedBotId) {
+      this.runningConversations.set(conversationId, resolvedBotId);
+      this.emitBotStatusIfChanged(resolvedBotId);
+      return;
+    }
+    if (!running && prevBotId !== undefined) {
+      this.runningConversations.delete(conversationId);
+      this.emitBotStatusIfChanged(prevBotId);
+    } else if (!running && resolvedBotId) {
+      this.emitBotStatusIfChanged(resolvedBotId);
+    }
+  }
+
   botStatuses(): Record<string, 'idle' | 'busy'> {
     const statuses: Record<string, 'idle' | 'busy'> = {};
     for (const bot of this.store.listBots()) {
-      statuses[bot.id] =
-        this.db.countRunning(bot.id) > 0 || this.db.countRunningSchedules(bot.id) > 0 ? 'busy' : 'idle';
+      statuses[bot.id] = this.isBotBusy(bot.id) ? 'busy' : 'idle';
     }
     return statuses;
   }

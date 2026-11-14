@@ -51,6 +51,7 @@ const RightTaskPanel = lazy(() =>
 
 export interface ChatAreaProps {
   activeBot: BotConfig | null;
+  conversationId?: string | null;
   allBots: BotConfig[];
   availableModels: ModelInfo[];
   entries: ThreadEntry[];
@@ -101,6 +102,7 @@ export interface ChatAreaProps {
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   activeBot,
+  conversationId = null,
   allBots,
   availableModels,
   entries,
@@ -210,7 +212,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     running: Boolean(liveState && liveState.running),
   });
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
-  const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || null;
+  const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
 
   return (
     <div

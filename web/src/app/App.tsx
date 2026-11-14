@@ -183,6 +183,7 @@ export default function App() {
 
   useAppEvents({
     conversationId,
+    authRequired: auth.required,
     sseLiveRef,
     transcriptSeqRef,
     loadConversation,
@@ -200,7 +201,7 @@ export default function App() {
   });
   const scheduleActions = useScheduleActions();
 
-  const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
+  const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || '';
   const handleOpenBotMemory = useCallback(
     async (bot: BotConfig) => {
       const currentCid = bot.id === activeBotId ? activeConversationId || conversationId : '';
@@ -332,6 +333,7 @@ export default function App() {
 
         <ChatArea
           activeBot={activeBot}
+          conversationId={conversationId}
           allBots={bots}
           availableModels={availableModels}
           entries={entries}

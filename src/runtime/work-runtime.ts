@@ -75,6 +75,8 @@ export interface WorkRuntimeDeps {
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   /** R-07（D198）：一次工单状态变化，推侧栏 `activity`。 */
   noteWorkActivity(workId: string): void;
+  /** 任意工作项（工单 / 分身 / 定时运行）状态经 CAS 落库变更时通知平台同步 Bot 状态。 */
+  onWorkStatusChange?(workId: string): void;
   /**
    * `app.work` 的墙钟（定时任务执行的超时判定、各相位落的时间戳）。不给 = `Date.now()`。
    * 调用时才取，测试可以在跑到一半时把钟往前拨（`Platform` 的 `workClock`），不用真等一分钟。
@@ -218,7 +220,10 @@ export class WorkRuntime {
         const outcome = ledger.apply(change);
         // R-07（D198）：CAS 真的命中了才算一次状态变化（`queued→running` / 终态 / 续跑的 `failed→running`）。
         // D187 那条 `boardStarted` 只负责把行推给窗口，这条管的是「侧栏那一行可能要变」。
-        if (outcome.applied) this.deps.noteWorkActivity(change.workId);
+        if (outcome.applied) {
+          this.deps.noteWorkActivity(change.workId);
+          this.deps.onWorkStatusChange?.(change.workId);
+        }
         return outcome;
       },
       stampOpenColumns: (columns) => stampOpenColumns(this.deps.db.db, columns),

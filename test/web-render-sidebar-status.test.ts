@@ -23,6 +23,15 @@ const { Sidebar, botStatusOf, BOT_STATUS_LABEL } = await importWeb<{
   botStatusOf: (unread: number, running: boolean) => 'idle' | 'running' | 'needs-you';
   BOT_STATUS_LABEL: Record<string, string>;
 }>('features/sidebar/Sidebar');
+const { isBotCurrentlyActive } = await importWeb<{
+  isBotCurrentlyActive: (
+    botId: string,
+    activeBotId: string | null,
+    isLiveRunning: boolean,
+    runningBotIds: Set<string>,
+    botStatuses: Record<string, string>,
+  ) => boolean;
+}>('features/sidebar/sidebarHelpers');
 const { ChatArea } = await importWeb<{ ChatArea: any }>('features/chat/ChatArea');
 const { attachUnreadFeed, parseActivityRows } = await importWeb<{
   attachUnreadFeed: any;
@@ -130,12 +139,14 @@ class FakeEventSource {
 
 // ------------------------------------------------------------------ 侧栏三态徽标
 
-test('侧栏三只 Bot：空闲 / 在跑 / 需要你处理，三种徽标文案各出现一次', async () => {
+test('侧栏三只 Bot：空闲 / 绿点运行中（无「在跑」文字）/ 需要你处理，状态与文案各自准确', async () => {
   const html = await renderSidebar();
 
   // `>文案<` 只命中标签体（`title` 里的同名字样不会被算进来）。
   assert.equal(countOf(html, '>空闲<'), 1, html);
-  assert.equal(countOf(html, '>在跑<'), 1, html);
+  assert.equal(countOf(html, '>在跑<'), 0, '「在跑」文字已去掉，由绿色状态点 + 正在思考与回复… 表示');
+  assert.equal(countOf(html, '>正在思考与回复…<'), 1, html);
+  assert.equal(countOf(html, 'bg-emerald-400 opacity-75'), 1, '运行中 Bot 头像应显示绿色呼吸状态点');
   assert.equal(countOf(html, '>需要你处理<'), 1, html);
 
   // 结构上也对得上：每只 Bot 恰好一个状态徽标。
@@ -145,13 +156,20 @@ test('侧栏三只 Bot：空闲 / 在跑 / 需要你处理，三种徽标文案�
   assert.equal(countOf(html, 'data-bot-status='), 3);
 });
 
-test('徽标判据：有未读优先于在跑，两者都不满足才是空闲', () => {
+test('徽标判据：有未读优先于运行中，两者都不满足才是空闲；切走后仍以 botStatuses 显示忙碌态', () => {
   assert.equal(botStatusOf(0, false), 'idle');
   assert.equal(botStatusOf(0, true), 'running');
   assert.equal(botStatusOf(3, false), 'needs-you');
-  // 同时在跑又有未读 → 需要你处理（未读优先）
+  // 同时运行又有未读 → 需要你处理（未读优先）
   assert.equal(botStatusOf(3, true), 'needs-you');
-  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '在跑', 'needs-you': '需要你处理' });
+  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '', 'needs-you': '需要你处理' });
+
+  // 切到别的 Bot（activeBotId = bot-b）时，bot-a 仅靠 botStatuses === 'busy' 也必须判为运行中
+  assert.equal(isBotCurrentlyActive('bot-a', 'bot-b', false, new Set(), { 'bot-a': 'busy' }), true);
+  assert.equal(isBotCurrentlyActive('bot-a', 'bot-b', false, new Set(), { 'bot-a': 'idle' }), false);
+  // 当前打开的 Bot 若后台有任务/分身 busy（isLiveRunning=false），也保持运行态
+  assert.equal(isBotCurrentlyActive('bot-b', 'bot-b', false, new Set(), { 'bot-b': 'busy' }), true);
+  assert.equal(isBotCurrentlyActive('bot-b', 'bot-b', true, new Set(), { 'bot-b': 'idle' }), true);
 });
 
 // ------------------------------------------------------------------ 标题栏总未读
@@ -329,6 +347,14 @@ test('`web/src/app/` 里没有未读轮询了（定时器不许加回来），�
 });
 
 // ------------------------------------------------------------------ 无数据不渲染空壳
+
+test('useAppEvents 监听 bot_status 与 connected.statuses 以实时同步其他 Bot 状态', () => {
+  const eventsProgram = parseWebSource('app/useAppEvents.ts');
+  const botStatusCalls = findCalls(eventsProgram, 'patchBotStatus');
+  assert.equal(botStatusCalls.length, 1, 'useAppEvents 必须用 patchBotStatus 消费 SSE bot_status 事件');
+  const connectedCalls = findCalls(eventsProgram, 'setBotStatuses');
+  assert.equal(connectedCalls.length, 1, 'useAppEvents 的 connected 必须用 setBotStatuses 对齐切换/重连后的状态');
+});
 
 test('无数据：没有 Bot 就没有徽标，没有未读就没有标题栏元素', async () => {
   resetStore();
