@@ -1,4 +1,5 @@
 import type {
+  BuiltinProviderPreset,
   EnvironmentProbeResult,
   EnvironmentScanResult,
   EnvironmentHostKeyRecord,
@@ -409,6 +410,10 @@ export function listProviders(): Promise<ProviderSummary[]> {
   return api<ProviderSummary[]>('/api/providers');
 }
 
+export function listProviderPresets(): Promise<BuiltinProviderPreset[]> {
+  return api<BuiltinProviderPreset[]>('/api/providers/presets');
+}
+
 export function updateProvider(id: string, input: ProviderInput): Promise<ProviderSummary> {
   return api<ProviderSummary>(`/api/providers/${encodeURIComponent(id)}`, {
     method: 'PUT',
@@ -424,7 +429,7 @@ export function deleteProvider(id: string): Promise<{ ok: boolean; id: string }>
 
 export function probeProvider(
   id: string,
-  draft?: { apiKey?: string; baseUrl?: string; headers?: Record<string, string> },
+  draft?: { api?: string; apiKey?: string; baseUrl?: string; headers?: Record<string, string> },
 ): Promise<ProviderProbeResult> {
   return api<ProviderProbeResult>(`/api/providers/${encodeURIComponent(id)}/probe`, {
     method: 'POST',

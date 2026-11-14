@@ -7,6 +7,7 @@ import {
   fetchProviderModels,
   KNOWN_APIS,
   KNOWN_PROVIDERS,
+  listBuiltinProviderPresets,
   listProviders,
   probeProvider,
   readModelsJson,
@@ -59,6 +60,10 @@ export function registerProviders(app: Hono, platform: Platform): void {
   app.get('/api/providers', (c) => {
     const providers = listProviders(undefined, platform.models);
     return c.json(providers);
+  });
+
+  app.get('/api/providers/presets', (c) => {
+    return c.json(listBuiltinProviderPresets());
   });
 
   app.put('/api/providers/:id', async (c) => {

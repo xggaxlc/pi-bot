@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { builtinProviders, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import { createLogger } from '../log.js';
 import type {
+  BuiltinProviderPreset,
   FetchedModel,
   FetchModelsInput,
   FetchModelsResult,
@@ -17,6 +19,7 @@ import type {
 import { executeProviderGet, resolveProviderModelsRequest } from './provider-probe.js';
 
 export type {
+  BuiltinProviderPreset,
   FetchedModel,
   FetchModelsInput,
   FetchModelsResult,
@@ -44,55 +47,16 @@ export const KNOWN_APIS = new Set([
   'pi-messages',
 ]);
 
-export const KNOWN_PROVIDERS = new Set([
-  'amazon-bedrock',
-  'ant-ling',
-  'anthropic',
-  'google',
-  'google-vertex',
-  'openai',
-  'azure',
-  'openai-codex',
-  'radius',
-  'typesafe',
-  'nvidia',
-  'deepseek',
-  'github-copilot',
-  'xai',
-  'groq',
-  'cerebras',
-  'openrouter',
-  'vercel-ai-gateway',
-  'zai',
-  'zai-coding-cn',
-  'mistral',
-  'minimax',
-  'minimax-cn',
-  'moonshotai',
-  'moonshotai-cn',
+export const KNOWN_PROVIDERS = new Set<string>([
+  ...getBuiltinProviders(),
   'moonshot',
-  'huggingface',
-  'fireworks',
-  'together',
-  'baseten',
-  'opencode',
-  'opencode-go',
-  'kimi-coding',
-  'meta',
-  'cloudflare-workers-ai',
-  'cloudflare-ai-gateway',
   'cloudflare',
-  'qwen-token-plan',
-  'qwen-token-plan-cn',
-  'qwen-token-plan-individual',
   'qwen',
-  'xiaomi',
-  'xiaomi-token-plan-cn',
-  'xiaomi-token-plan-ams',
-  'xiaomi-token-plan-sgp',
   'perplexity',
   'cohere',
 ]);
+
+export { listBuiltinProviderPresets } from './provider-probe.js';
 
 export const STANDARD_THINKING_LEVELS = [
   'minimal',
@@ -349,6 +313,9 @@ export function saveProvider(
         ...prev,
         ...m,
       };
+      if (m.name === '' || m.name === null) {
+        delete modelObj.name;
+      }
 
       // 深度合并保留未显式传入的 input、cost 与 compat
       if (m.input !== undefined) {
@@ -440,6 +407,93 @@ export async function probeProvider(
   return { ok: true, status: outcome.res.status };
 }
 
+let cachedBuiltinVisionIndex:
+  | { byProviderAndId: Map<string, boolean>; byModelId: Map<string, boolean> }
+  | undefined;
+
+function getBuiltinVisionIndex(): { byProviderAndId: Map<string, boolean>; byModelId: Map<string, boolean> } {
+  if (cachedBuiltinVisionIndex) return cachedBuiltinVisionIndex;
+
+  const byProviderAndId = new Map<string, boolean>();
+  const byModelId = new Map<string, boolean>();
+  for (const provider of builtinProviders()) {
+    const pid = provider.id.toLowerCase();
+    for (const model of provider.getModels()) {
+      const mid = model.id.toLowerCase();
+      const supportsImage = Array.isArray(model.input) && model.input.includes('image');
+      const fullKey = `${pid}/${mid}`;
+      byProviderAndId.set(fullKey, Boolean(byProviderAndId.get(fullKey)) || supportsImage);
+      byModelId.set(mid, Boolean(byModelId.get(mid)) || supportsImage);
+    }
+  }
+  cachedBuiltinVisionIndex = { byProviderAndId, byModelId };
+  return cachedBuiltinVisionIndex;
+}
+
+function stripRoutingSuffix(modelId: string): string[] {
+  const candidates = new Set<string>([modelId]);
+  let current = modelId.replace(/:[a-z0-9_-]+$/i, '');
+  candidates.add(current);
+  // Iteratively strip trailing thinking/routing tags (e.g. `-high`, `-build-fast`) used by gateways.
+  for (let i = 0; i < 2; i++) {
+    const next = current.replace(/-(minimal|low|medium|high|xhigh|max|fast|build|thinking)$/i, '');
+    if (next === current || !next) break;
+    candidates.add(next);
+    current = next;
+  }
+  return Array.from(candidates);
+}
+
+/**
+ * Fallback lookup against `@earendil-works/pi-ai` built-in models when an upstream `/models` payload
+ * omits explicit modality/vision fields. Handles gateway prefixes like `opencode-go/deepseek-v4.1-flash`
+ * or `remote-magpie/opencode-go/deepseek-v4.1-flash` and thinking suffixes like `cpa/gemini-3.8-flash-high`.
+ */
+export function resolveBuiltinModelVision(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized) return false;
+
+  const { byProviderAndId, byModelId } = getBuiltinVisionIndex();
+  const segments = normalized.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length - 1; i++) {
+    const providerAndModel = `${segments[i]}/${segments.slice(i + 1).join('/')}`;
+    if (byProviderAndId.has(providerAndModel)) {
+      return byProviderAndId.get(providerAndModel) === true;
+    }
+  }
+
+  const exactCandidates: string[] = [normalized];
+  if (segments.length >= 2) {
+    exactCandidates.push(segments.slice(1).join('/'));
+    exactCandidates.push(segments[segments.length - 1]!);
+  }
+  for (const exact of exactCandidates) {
+    if (byModelId.has(exact)) {
+      return byModelId.get(exact) === true;
+    }
+  }
+
+  const candidateIds = new Set<string>(stripRoutingSuffix(normalized));
+  const lastSegment = segments[segments.length - 1];
+  if (lastSegment) {
+    for (const c of stripRoutingSuffix(lastSegment)) {
+      candidateIds.add(c);
+    }
+  }
+  if (segments.length >= 2) {
+    for (const c of stripRoutingSuffix(segments.slice(1).join('/'))) {
+      candidateIds.add(c);
+    }
+  }
+
+  for (const candidate of candidateIds) {
+    if (byModelId.get(candidate) === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
   if (!raw || typeof raw !== 'object') return [];
   const anyRaw = raw as Record<string, unknown>;
@@ -495,18 +549,42 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
 
     const thinkingLevelMap = reasoningLevels.length > 0 ? buildThinkingLevelMap(reasoningLevels) : undefined;
 
-    // 多模态 input 解析强化
+    // 多模态 input 解析强化：优先读上游显式字段，若上游未提供任何模态字段则查内置目录兜底
     const arch = m.architecture && typeof m.architecture === 'object' ? (m.architecture as Record<string, unknown>) : undefined;
     const caps = m.capabilities && typeof m.capabilities === 'object' ? (m.capabilities as Record<string, unknown>) : undefined;
-    const hasVision =
+    const hasExplicitModality =
+      Array.isArray(m.input) ||
+      Array.isArray(arch?.input_modalities) ||
+      (typeof arch?.modality === 'string' && arch.modality.trim() !== '') ||
+      (typeof m.modality === 'string' && m.modality.trim() !== '') ||
+      Array.isArray(m.input_modalities) ||
+      Array.isArray(m.modalities) ||
+      typeof caps?.vision === 'boolean' ||
+      typeof caps?.image === 'boolean' ||
+      typeof caps?.image_input === 'boolean' ||
+      typeof m.supports_vision === 'boolean' ||
+      typeof m.supportsVision === 'boolean' ||
+      typeof m.vision === 'boolean' ||
+      typeof m.vision === 'number' ||
+      (typeof m.vision === 'string' && m.vision.trim() !== '');
+
+    const upstreamVision =
       (Array.isArray(m.input) && m.input.some((x) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
       (Array.isArray(arch?.input_modalities) && arch.input_modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
       (typeof arch?.modality === 'string' && arch.modality.toLowerCase().includes('image')) ||
+      (typeof m.modality === 'string' && m.modality.toLowerCase().includes('image')) ||
       (Array.isArray(m.input_modalities) && m.input_modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
       (Array.isArray(m.modalities) && m.modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
       caps?.vision === true ||
+      caps?.image === true ||
+      caps?.image_input === true ||
+      m.supports_vision === true ||
+      m.supportsVision === true ||
       m.vision === true ||
-      m.vision === 1;
+      m.vision === 1 ||
+      (typeof m.vision === 'string' && m.vision.trim().toLowerCase() === 'true');
+
+    const hasVision = hasExplicitModality ? upstreamVision : resolveBuiltinModelVision(id);
 
     const input: ('text' | 'image')[] = hasVision ? ['text', 'image'] : ['text'];
 

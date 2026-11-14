@@ -16,13 +16,14 @@ import { deleteProvider, listProviders, probeProvider } from '../../lib/api';
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
-import { findPresetById } from './presetProviders';
+import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
 
 interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
 }
 
 export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }) => {
+  useBuiltinPresetsLoaded();
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);

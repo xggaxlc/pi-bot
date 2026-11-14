@@ -1,6 +1,6 @@
 export interface ProviderModelInput {
   id: string;
-  name?: string;
+  name?: string | null;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
@@ -90,4 +90,12 @@ export interface FetchModelsResult {
   ok: boolean;
   models?: FetchedModel[];
   error?: string;
+}
+
+export interface BuiltinProviderPreset {
+  id: string;
+  apiProtocol: string;
+  defaultBaseUrl?: string;
+  envKeyHint?: string;
+  modelCount: number;
 }
