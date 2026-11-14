@@ -48,13 +48,13 @@ test('EditBotModal 渲染四分区 tablist 与对应 tabpanel，且所有字段�
   assert.ok(html.includes('id="edit-bot-panel-runtime" aria-labelledby="edit-bot-tab-runtime" hidden=""'));
   assert.ok(html.includes('id="edit-bot-panel-security" aria-labelledby="edit-bot-tab-security" hidden=""'));
 
-  // 四个分区的核心控件全部保留在表单中
+  // 四个分区的核心控件全部保留在表单中（记忆已改为只读摘要卡，不再提供原始 textarea）
   for (const id of [
     'edit-bot-name',
     'edit-bot-id',
     'edit-bot-workspace',
     'edit-bot-soul',
-    'edit-bot-memory',
+    'edit-bot-memory-summary',
     'edit-bot-fallback-model',
     'edit-bot-concurrency',
     'edit-bot-show-thinking',
@@ -63,6 +63,34 @@ test('EditBotModal 渲染四分区 tablist 与对应 tabpanel，且所有字段�
   ]) {
     assert.ok(html.includes(`id="${id}"`), `缺少表单控件 #${id}`);
   }
+  assert.equal(html.includes('id="edit-bot-memory"'), false, '不应再渲染原始 MEMORY.md textarea');
+  assert.equal(html.includes('name="memory"'), false, '不应再保留 name="memory" 表单字段');
+  assert.ok(html.includes('核心记忆：0 字符'), '应渲染只读核心记忆摘要');
+});
+
+test('EditBotModal 记忆摘要卡：传入 onOpenMemory 时展示「打开记忆管理」按钮，且保存不回传 memory 覆盖字段', async () => {
+  const htmlWithCallback = await renderUi(
+    h(EditBotModal, {
+      open: true,
+      onOpenChange: () => {},
+      bot: BOT,
+      onSaved: async () => {},
+      onOpenMemory: () => {},
+    }),
+  );
+  assert.ok(htmlWithCallback.includes('打开记忆管理'), '有回调时应展示「打开记忆管理」按钮');
+
+  const htmlWithoutCallback = await renderUi(
+    h(EditBotModal, { open: true, onOpenChange: () => {}, bot: BOT, onSaved: async () => {} }),
+  );
+  assert.equal(htmlWithoutCallback.includes('打开记忆管理'), false, '无回调时不渲染空按钮');
+  assert.ok(htmlWithoutCallback.includes('工作台 → 运行与记忆 → 核心记忆'), '无回调时应提示前往工作台管理');
+
+  const modalSource = readWebSource('components/EditBotModal.tsx');
+  assert.ok(modalSource.includes('memoryBodyLength'), '应使用 memoryBodyLength 与后端同口径计算正文长度');
+  const patchBlock = modalSource.match(/saveBotFromEditor\([\s\S]*?bot:\s*\{([\s\S]*?)\}/);
+  assert.ok(patchBlock, '应找到 saveBotFromEditor 的 bot 参数块');
+  assert.equal(/\bmemory\b/.test(patchBlock[1]), false, 'PATCH /api/bots/:id 提交体不应携带 memory 覆盖记忆');
 });
 
 test('EditBotModal 移动端底部抽屉、安全区适配与 AvatarColorPicker 语义化主题在位', () => {

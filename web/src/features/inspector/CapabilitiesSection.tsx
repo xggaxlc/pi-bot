@@ -14,9 +14,11 @@ const MemoryManagerModal = lazy(() =>
 interface CapabilitiesSectionProps {
   activeBot?: BotConfig | null;
   conversationId?: string | null;
+  defaultOpen?: boolean;
+  initialMemory?: MemoryData | null;
 }
 
-interface MemoryData {
+export interface MemoryData {
   used: number;
   limit: number;
   entriesCount: number;
@@ -26,10 +28,12 @@ interface MemoryData {
 export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   activeBot,
   conversationId,
+  defaultOpen = false,
+  initialMemory = null,
 }) => {
   const [skills, setSkills] = useState<SkillCatalog | null>(null);
   const [skillsLoading, setSkillsLoading] = useState(false);
-  const [memory, setMemory] = useState<MemoryData | null>(null);
+  const [memory, setMemory] = useState<MemoryData | null>(initialMemory);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
 
@@ -114,13 +118,13 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         id="capabilities"
         icon={Brain}
         title="记忆与能力"
-        subtitle="长期记忆 · 技能工具"
+        subtitle="记忆 · 技能"
         badge={
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
             {totalSkills} 技能
           </span>
         }
-        defaultOpen={false}
+        defaultOpen={defaultOpen}
       >
         <div className="space-y-3.5">
           {/* 1. 当前 Bot 记忆用量（点击打开记忆管理弹窗） */}
@@ -136,7 +140,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
                 <BookOpen className="size-3 text-[var(--text-muted)]" />
-                <span>长期记忆</span>
+                <span>核心记忆</span>
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[var(--text-secondary)] text-[10.5px] tabular-nums">
                 {memoryLoading && !memory ? (
@@ -164,10 +168,10 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
 
             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
               <span>
-                {entriesCount > 0 ? `已记录 ${entriesCount} 条事实条目` : '暂无事实条目 · 点击添加'}
+                {entriesCount > 0 ? `${entriesCount} 条常用记忆` : '暂无常用记忆 · 点击添加'}
               </span>
               <span>
-                {topicsCount > 0 ? `记忆主题 ${topicsCount} 篇 · 点击管理` : '点击查看 / 整理'}
+                {topicsCount > 0 ? `${topicsCount} 篇专题笔记 · 管理` : '点击查看 / 管理'}
               </span>
             </div>
           </button>

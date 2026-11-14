@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { Code2, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import type { MemoryScope } from '../../../lib/api';
 import { Button } from '../../../ui/Button';
 import { Surface } from '../../../ui/Surface';
@@ -13,6 +13,7 @@ interface MemoryEntriesPanelProps {
   rawDraft: string;
   rawError: string | null;
   onRawDraftChange: (value: string) => void;
+  onEnterRaw: () => void;
   onCancelRaw: () => void;
   onSaveRaw: () => void;
   adding: boolean;
@@ -42,6 +43,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
   rawDraft,
   rawError,
   onRawDraftChange,
+  onEnterRaw,
   onCancelRaw,
   onSaveRaw,
   adding,
@@ -73,11 +75,9 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
           <span>
-            条目之间以单独一行{' '}
+            多条记忆之间请用单独一行{' '}
             <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">§</code>{' '}
-            分隔；末尾{' '}
-            <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">&lt;!-- topics --&gt;</code>{' '}
-            索引会在保存后自动同步。
+            分隔；专题笔记索引会在保存后自动同步，无需手动维护。
           </span>
           <span
             className={cn(
@@ -95,7 +95,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
           onChange={(e) => onRawDraftChange(e.target.value)}
           rows={16}
           className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs font-mono text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
-          placeholder="输入长期记忆内容，多条之间用单独一行 § 分隔…"
+          placeholder="输入记忆内容，多条之间用单独一行 § 分隔…"
         />
         {rawError && (
           <div className="rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
@@ -123,7 +123,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
         {adding && (
           <Surface variant="elevated" className="p-3.5 space-y-2.5 border-[var(--border-strong)]">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[var(--text-primary)]">新增 L1 记忆条目</span>
+              <span className="font-medium text-[var(--text-primary)]">新增记忆</span>
               <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                 本条 {addDraft.trim().length} 字符
               </span>
@@ -133,7 +133,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
               onChange={(e) => onAddDraftChange(e.target.value)}
               rows={3}
               autoFocus
-              placeholder="写清现象、根因与正确做法（避免写一次性任务流水账或密钥）…"
+              placeholder="写下希望记住的偏好、背景或约定（请勿填写密钥或密码）…"
               className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
             />
             {addError && (
@@ -147,7 +147,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
               </Button>
               <Button variant="primary" size="xs" onClick={onSaveAdd} loading={savingEntry}>
                 <Save className="size-3" />
-                <span>{savingEntry ? '写入中…' : '保存条目'}</span>
+                <span>{savingEntry ? '写入中…' : '保存'}</span>
               </Button>
             </div>
           </Surface>
@@ -156,10 +156,10 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
         {entries.length === 0 && !adding ? (
           <Surface
             variant="inset"
-            className="py-14 text-center space-y-3 border-dashed border-[var(--border-strong)]"
+            className="py-12 text-center space-y-3 border-dashed border-[var(--border-strong)]"
           >
             <p className="text-xs text-[var(--text-secondary)]">
-              当前还没有记录任何 {scope === 'bot' ? 'Bot 专属' : '全局用户'} 长期记忆条目。
+              还没有任何{scope === 'bot' ? '常用记忆' : '全局偏好'}，在对话中会自动积累，也可以手动添加。
             </p>
             <Button variant="primary" size="sm" onClick={onStartAdd}>
               <Plus className="size-3.5" />
@@ -173,22 +173,21 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
               <Surface
                 key={`${idx}-${entry.slice(0, 24)}`}
                 variant="surface"
-                className="p-3.5 space-y-2 hover:border-[var(--border-strong)] transition-colors"
+                className="group p-3 sm:p-3.5 space-y-2 hover:border-[var(--border-strong)] transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
-                    <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] font-semibold">
-                      #{idx + 1}
-                    </span>
-                    <span>{entry.length} 字符</span>
+                  <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)] font-mono tabular-nums">
+                    <span className="text-[var(--text-secondary)] font-medium">#{idx + 1}</span>
+                    <span>·</span>
+                    <span>{entry.length} 字</span>
                   </div>
                   {!isEditing && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 sm:opacity-75 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         type="button"
                         aria-label={`编辑第 ${idx + 1} 条记忆`}
                         onClick={() => onStartEdit(idx, entry)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                       >
                         <Pencil className="size-3" />
                         <span>编辑</span>
@@ -197,7 +196,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
                         type="button"
                         aria-label={`删除第 ${idx + 1} 条记忆`}
                         onClick={() => onRequestDelete(entry)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
                         <Trash2 className="size-3" />
                         <span>删除</span>
@@ -242,6 +241,17 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
             );
           })
         )}
+
+        <div className="pt-1 flex justify-end">
+          <button
+            type="button"
+            onClick={onEnterRaw}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <Code2 className="size-3" />
+            <span>整篇编辑</span>
+          </button>
+        </div>
       </>
     )}
   </div>

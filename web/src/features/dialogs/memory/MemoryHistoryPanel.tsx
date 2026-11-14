@@ -32,9 +32,9 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         variant="inset"
         className="py-14 text-center space-y-2 border-dashed border-[var(--border-strong)]"
       >
-        <p className="text-xs text-[var(--text-secondary)]">暂无写入或修改记录。</p>
+        <p className="text-xs text-[var(--text-secondary)]">暂无变更记录。</p>
         <Button variant="outline" size="sm" onClick={onBackToEntries}>
-          返回条目列表
+          返回记忆列表
         </Button>
       </Surface>
     ) : (
