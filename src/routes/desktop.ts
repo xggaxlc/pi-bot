@@ -330,11 +330,15 @@ export function attachDesktopWebSocket(
       }
 
       ws.off('message', earlyMessageHandler);
+      const managedPassword =
+        typeof (desktop as { getRfbPassword?: () => string | undefined }).getRfbPassword === 'function'
+          ? (desktop as { getRfbPassword: () => string | undefined }).getRfbPassword()
+          : undefined;
       const session = new RfbBridgeSession({
         ws,
         host: status.host || '127.0.0.1',
         port: status.port,
-        password: options.rfbPassword ?? process.env.PI_BOT_DESKTOP_PASSWORD,
+        password: options.rfbPassword ?? process.env.PI_BOT_DESKTOP_PASSWORD ?? managedPassword,
         quality: effectiveQuality,
         connect: options.connectRfb,
       });

@@ -296,6 +296,26 @@ export function vncDesEncrypt(challenge: Uint8Array, password: string): Buffer {
   return out;
 }
 
+const VNC_PASSWD_OBFUSCATION_KEY = new Uint8Array([23, 82, 107, 6, 35, 78, 88, 7]);
+
+/**
+ * Encode an up-to-8-character VNC password into the 8-byte `vncpasswd` file format
+ * expected by `Xvnc -rfbauth <file>`.
+ */
+export function encodeVncPasswordFile(password: string): Buffer {
+  const key = new Uint8Array(8);
+  for (let i = 0; i < 8; i++) {
+    key[i] = reverseByteBits(VNC_PASSWD_OBFUSCATION_KEY[i]);
+  }
+  const block = new Uint8Array(8);
+  const pwBytes = Buffer.from(password, 'latin1');
+  const len = Math.min(8, pwBytes.length);
+  for (let i = 0; i < len; i++) {
+    block[i] = pwBytes[i];
+  }
+  return Buffer.from(desEncryptBlock(block, key));
+}
+
 // ---------------------------------------------------------------------------
 // RFB wire helpers
 // ---------------------------------------------------------------------------
@@ -553,6 +573,7 @@ export class RfbBridgeSession {
   private closed = false;
   private frameTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingUpdateInFlight = false;
+  private pendingNonIncrementalInFlight = false;
 
   constructor(options: RfbBridgeOptions) {
     this.ws = options.ws;
@@ -702,6 +723,11 @@ export class RfbBridgeSession {
           chosen = 2;
         }
         if (chosen === undefined) {
+          if (types.some((t) => t === 30 || t === 33 || t === 35 || t === 36)) {
+            throw new Error(
+              `Unsupported RFB security types: [${types.join(', ')}]（macOS 屏幕共享当前仅开启了 Apple 私有认证，请在「系统设置 → 通用 → 共享 → 屏幕共享 → 电脑设置…」中勾选「VNC 显示器可以使用密码控制屏幕」并配置 PI_BOT_DESKTOP_PASSWORD）`,
+            );
+          }
           throw new Error(`Unsupported RFB security types: [${types.join(', ')}]`);
         }
         stream.write(Buffer.from([chosen]));
@@ -717,6 +743,9 @@ export class RfbBridgeSession {
               if (reasonLen > 0) {
                 reason = (await reader.readBytes(reasonLen)).toString('utf8');
               }
+            }
+            if (chosen === 2 && !this.password) {
+              reason = `${reason}（未配置 VNC 密码，请设置环境变量 PI_BOT_DESKTOP_PASSWORD）`;
             }
             throw new Error(reason);
           }
@@ -820,6 +849,7 @@ export class RfbBridgeSession {
     }
 
     this.pendingUpdateInFlight = false;
+    this.pendingNonIncrementalInFlight = false;
     this.scheduleNextFrame();
   }
 
@@ -845,7 +875,14 @@ export class RfbBridgeSession {
 
   private requestUpdate(incremental: boolean): void {
     if (this.closed || !this.initialized || this.width <= 0 || this.height <= 0) return;
-    this.pendingUpdateInFlight = true;
+    if (incremental) {
+      if (this.pendingUpdateInFlight) return;
+      this.pendingUpdateInFlight = true;
+    } else {
+      if (this.pendingNonIncrementalInFlight) return;
+      this.pendingNonIncrementalInFlight = true;
+      this.pendingUpdateInFlight = true;
+    }
     this.writeRfb(buildFramebufferUpdateRequest(incremental, 0, 0, this.width, this.height));
   }
 

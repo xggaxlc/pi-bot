@@ -492,6 +492,7 @@ installCrashHandlers({
   stop: async () => {
     maintenance.stop();
     staleWork.stop();
+    await desktopWs?.close();
     await desktopService.stop();
     await platform.stop();
   },

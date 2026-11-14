@@ -1,4 +1,5 @@
 import child_process from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -11,6 +12,7 @@ import type {
   DesktopStatus,
 } from '../contracts/desktop.js';
 import { createLogger, type Logger } from '../log.js';
+import { encodeVncPasswordFile } from './desktop-rfb.js';
 
 const defaultLog = createLogger('desktop-service');
 
@@ -67,6 +69,7 @@ export interface DesktopServiceDeps {
     onLine: (line: string) => void,
   ) => Promise<{ ok: boolean; error?: string }>;
   killProcess?: (pid: number, signal?: NodeJS.Signals | number) => void;
+  verifyManagedPid?: (pid: number) => boolean;
   dataDir?: string;
   host?: string;
   port?: number;
@@ -199,6 +202,44 @@ function parsePositivePort(raw: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 && n <= 65535 ? n : fallback;
 }
 
+function defaultVerifyManagedPid(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') return false;
+  }
+
+  if (fs.existsSync('/proc')) {
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ');
+      if (/\bX(tiger)?vnc\b/i.test(cmdline)) return true;
+    } catch {
+      // fall through
+    }
+    try {
+      const comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+      if (/^X(tiger)?vnc$/i.test(comm)) return true;
+    } catch {
+      // fall through
+    }
+    return false;
+  }
+
+  try {
+    const out = child_process
+      .execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
+        encoding: 'utf8',
+        timeout: 1000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      .trim();
+    return /\bX(tiger)?vnc\b/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
 function buildXstartupScript(): string {
   return [
     '#!/bin/sh',
@@ -230,6 +271,7 @@ export class DesktopService {
     onLine: (line: string) => void,
   ) => Promise<{ ok: boolean; error?: string }>;
   private readonly customKillProcess: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+  private readonly verifyManagedPid: (pid: number) => boolean;
   private readonly dataDir: string;
   private readonly configuredHost: string | undefined;
   private readonly configuredPort: number | undefined;
@@ -257,6 +299,7 @@ export class DesktopService {
     this.runSetupCommandFn =
       deps.runSetupCommand ?? ((cmd, onLine) => defaultRunSetupCommand(this.spawnProcess, cmd, onLine));
     this.customKillProcess = deps.killProcess;
+    this.verifyManagedPid = deps.verifyManagedPid ?? defaultVerifyManagedPid;
     this.dataDir = deps.dataDir ?? resolveDefaultDesktopDataDir();
     this.configuredHost = deps.host;
     this.configuredPort = deps.port;
@@ -284,6 +327,99 @@ export class DesktopService {
 
   private xstartupPath(): string {
     return path.join(this.desktopDir(), 'xstartup');
+  }
+
+  private vncKeyPath(): string {
+    return path.join(this.desktopDir(), 'vnc.key');
+  }
+
+  private vncPasswdPath(): string {
+    return path.join(this.desktopDir(), 'vnc.passwd');
+  }
+
+  private ensureManagedVncAuth(): { password: string; passwdFile: string } {
+    const dir = this.desktopDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // ignore chmod errors on filesystems without POSIX permissions
+    }
+
+    const keyFile = this.vncKeyPath();
+    const passwdFile = this.vncPasswdPath();
+    let password = process.env.PI_BOT_DESKTOP_PASSWORD?.trim().slice(0, 8) || '';
+
+    if (!password) {
+      try {
+        if (fs.existsSync(keyFile)) {
+          const existing = fs.readFileSync(keyFile, 'utf8').trim();
+          if (existing.length >= 6 && existing.length <= 8 && /^[\x21-\x7e]+$/.test(existing)) {
+            password = existing;
+          }
+        }
+      } catch {
+        // generate new password below
+      }
+    }
+
+    if (!password) {
+      password = crypto.randomBytes(9).toString('base64url').slice(0, 8);
+      fs.writeFileSync(keyFile, `${password}\n`, { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.chmodSync(keyFile, 0o600);
+      } catch {
+        // ignore
+      }
+    }
+
+    const obfuscated = encodeVncPasswordFile(password);
+    fs.writeFileSync(passwdFile, obfuscated, { mode: 0o600 });
+    try {
+      fs.chmodSync(passwdFile, 0o600);
+    } catch {
+      // ignore
+    }
+
+    return { password, passwdFile };
+  }
+
+  getRfbPassword(): string | undefined {
+    const envPw = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
+    if (envPw) return envPw;
+    if (this.platformKind() === 'linux') {
+      try {
+        const keyFile = this.vncKeyPath();
+        if (fs.existsSync(keyFile)) {
+          const pw = fs.readFileSync(keyFile, 'utf8').trim();
+          if (pw) return pw;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return undefined;
+  }
+
+  private cleanupStaleDisplayLock(display: string): void {
+    if (this.rawPlatform !== 'linux' || this.customKillProcess) return;
+    const match = /^:(\d+)$/.exec(display.trim());
+    if (!match) return;
+    const num = match[1];
+    const lockFile = `/tmp/.X${num}-lock`;
+    const sockFile = `/tmp/.X11-unix/X${num}`;
+    try {
+      if (!fs.existsSync(lockFile)) return;
+      const content = fs.readFileSync(lockFile, 'utf8').trim();
+      const lockPid = Number(content);
+      if (Number.isSafeInteger(lockPid) && lockPid > 1 && this.verifyManagedPid(lockPid)) {
+        return;
+      }
+      fs.rmSync(lockFile, { force: true });
+      fs.rmSync(sockFile, { force: true });
+    } catch {
+      // ignore cleanup failures
+    }
   }
 
   private readPidFile(): number | undefined {
@@ -349,7 +485,7 @@ export class DesktopService {
         setup,
         message: running
           ? `macOS 屏幕共享运行中 (${host}:${port})`
-          : '未检测到本地 VNC 服务，请在「系统设置 → 通用 → 共享 → 屏幕共享」中开启',
+          : '未检测到本地 VNC 服务，请在「系统设置 → 通用 → 共享 → 屏幕共享」中开启，并在「电脑设置…」中勾选「VNC 显示器可以使用密码控制屏幕」（通过 PI_BOT_DESKTOP_PASSWORD 配置密码）',
       };
     }
 
@@ -409,9 +545,12 @@ export class DesktopService {
     ];
 
     const installed = hasXvnc && sessionInstalled && hasDbus;
-    const diskPid = this.trackedPid ?? this.readPidFile();
-    if (!running && !this.xvncChild && diskPid !== undefined) {
-      this.removePidFile();
+    let diskPid = this.trackedPid ?? this.readPidFile();
+    if (!this.xvncChild && diskPid !== undefined) {
+      if (!running || !this.verifyManagedPid(diskPid)) {
+        this.removePidFile();
+        diskPid = undefined;
+      }
     }
     const pid = running ? diskPid : undefined;
 
@@ -469,17 +608,24 @@ export class DesktopService {
     }
 
     const dir = this.desktopDir();
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const xstartupFile = this.xstartupPath();
     fs.writeFileSync(xstartupFile, buildXstartupScript(), { encoding: 'utf8', mode: 0o755 });
     fs.chmodSync(xstartupFile, 0o755);
 
+    const { passwdFile } = this.ensureManagedVncAuth();
     const display = current.display ?? ':99';
+    this.cleanupStaleDisplayLock(display);
+
     const xvncArgs = [
       display,
       '-localhost',
+      '-nolisten',
+      'tcp',
       '-SecurityTypes',
-      'None',
+      'VncAuth',
+      '-rfbauth',
+      passwdFile,
       '-AlwaysShared',
       '-AcceptSetDesktopSize=1',
       '-geometry',
@@ -492,11 +638,20 @@ export class DesktopService {
 
     let exitedEarly = false;
     let exitError = '';
+    let stderrSnippet = '';
     const xvncChild = this.spawnProcess('Xvnc', xvncArgs, {
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
     xvncChild.unref?.();
+
+    if (xvncChild.stderr) {
+      xvncChild.stderr.on('data', (chunk: Buffer | string) => {
+        if (stderrSnippet.length >= 512) return;
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        stderrSnippet = (stderrSnippet + text).slice(0, 512);
+      });
+    }
 
     this.xvncChild = xvncChild;
     this.trackedPid = typeof xvncChild.pid === 'number' && xvncChild.pid > 0 ? xvncChild.pid : undefined;
@@ -516,7 +671,8 @@ export class DesktopService {
 
     xvncChild.on('exit', (code: number | null, signal: string | null) => {
       exitedEarly = true;
-      exitError = `Xvnc 提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+      const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
+      exitError = `Xvnc 提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail ? `: ${detail}` : ''}`;
       if (this.xvncChild === xvncChild) {
         this.xvncChild = undefined;
         this.trackedPid = undefined;
@@ -535,14 +691,26 @@ export class DesktopService {
       await new Promise((r) => setTimeout(r, this.readyPollIntervalMs));
     }
 
+    if (xvncChild.stderr) {
+      try {
+        xvncChild.stderr.removeAllListeners();
+        (xvncChild.stderr as { destroy?: () => void }).destroy?.();
+      } catch {
+        // ignore
+      }
+    }
+
     if (!ready) {
       await this.stop();
       const failedStatus = await this.status();
+      const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
       return {
         ok: false,
         status: {
           ...failedStatus,
-          message: exitError || `Xvnc 启动超时（端口 ${current.port} 未就绪）`,
+          message:
+            exitError ||
+            `Xvnc 启动超时（端口 ${current.port} 未就绪）${detail ? `: ${detail}` : ''}`,
         },
       };
     }
@@ -567,6 +735,10 @@ export class DesktopService {
   }
 
   private terminateTrackedChild(child: DesktopChildProcess | undefined, pid: number | undefined): void {
+    if (pid !== undefined && (pid <= 1 || pid === process.pid)) {
+      return;
+    }
+
     if (this.customKillProcess && pid !== undefined && pid > 1) {
       try {
         this.customKillProcess(pid, 'SIGTERM');
@@ -601,8 +773,18 @@ export class DesktopService {
       this.terminateTrackedChild(xstartupChild, xstartupPid);
     }
 
-    const pid = this.trackedPid ?? this.readPidFile();
-    const hadManagedProcess = Boolean(this.xvncChild || (pid !== undefined && pid > 1));
+    let pid: number | undefined;
+    let hadManagedProcess = false;
+    if (this.xvncChild) {
+      pid = this.trackedPid ?? this.readPidFile();
+      hadManagedProcess = true;
+    } else {
+      const diskPid = this.trackedPid ?? this.readPidFile();
+      if (diskPid !== undefined && diskPid > 1 && diskPid !== process.pid && this.verifyManagedPid(diskPid)) {
+        pid = diskPid;
+        hadManagedProcess = true;
+      }
+    }
     if (hadManagedProcess) {
       this.terminateTrackedChild(this.xvncChild, pid);
     }

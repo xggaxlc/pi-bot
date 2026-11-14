@@ -97,6 +97,9 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   const [desktopSize, setDesktopSize] = useState<{ width: number; height: number }>(() =>
     parseResolution(initialStatus?.resolution),
   );
+  const [initialCanvasSize] = useState<{ width: number; height: number }>(() =>
+    parseResolution(initialStatus?.resolution),
+  );
   const [reconnectSeq, setReconnectSeq] = useState<number>(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -105,11 +108,12 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   qualityRef.current = quality;
 
   const isComposingRef = useRef<boolean>(false);
-  const pressedKeysRef = useRef<Set<number>>(new Set());
+  const pressedKeysRef = useRef<Map<string, number>>(new Map());
   const bytesCounterRef = useRef<number>(0);
   const renderQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pausedByVisibilityRef = useRef<boolean>(false);
   const copyTimerRef = useRef<number | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const lastButtonsRef = useRef<number>(0);
 
   const fetchStatus = useCallback(async (opts?: { silent?: boolean }): Promise<DesktopStatus | null> => {
@@ -119,7 +123,15 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
       setStatus(next);
       setStatusError(null);
       if (next.resolution) {
-        setDesktopSize((curr) => (wsRef.current ? curr : parseResolution(next.resolution)));
+        const parsed = parseResolution(next.resolution);
+        setDesktopSize((curr) => (wsRef.current ? curr : parsed));
+        if (!wsRef.current) {
+          const canvas = canvasRef.current;
+          if (canvas && (canvas.width !== parsed.width || canvas.height !== parsed.height)) {
+            canvas.width = parsed.width;
+            canvas.height = parsed.height;
+          }
+        }
       }
       return next;
     } catch (err) {
@@ -131,11 +143,12 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
     }
   }, []);
 
-  // 打开面板时拉取一次状态；卸载时清理拷贝提示计时器
+  // 打开面板时拉取一次状态；卸载时清理拷贝提示计时器与拖拽监听
   useEffect(() => {
     if (!open) return;
     void fetchStatus();
     return () => {
+      resizeCleanupRef.current?.();
       if (copyTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -304,7 +317,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
               setDesktopSize({ width: nextW, height: nextH });
               enqueueCanvasWork(() => {
                 const canvas = canvasRef.current;
-                if (canvas) {
+                if (canvas && (canvas.width !== nextW || canvas.height !== nextH)) {
                   canvas.width = nextW;
                   canvas.height = nextH;
                 }
@@ -489,23 +502,30 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
     if (keysym === null) return;
     e.preventDefault();
     e.stopPropagation();
-    pressedKeysRef.current.add(keysym);
+    const keyId = e.code || e.key;
+    const prevKeysym = pressedKeysRef.current.get(keyId);
+    if (prevKeysym !== undefined && prevKeysym !== keysym) {
+      sendWsJson({ type: 'key', keysym: prevKeysym, down: false });
+    }
+    pressedKeysRef.current.set(keyId, keysym);
     sendWsJson({ type: 'key', keysym, down: true });
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (e.nativeEvent.isComposing || e.key === 'Process') return;
-    const keysym = domKeyToKeysym(e.key, e.code);
+    const keyId = e.code || e.key;
+    const recordedKeysym = pressedKeysRef.current.get(keyId);
+    const keysym = recordedKeysym ?? domKeyToKeysym(e.key, e.code);
     if (keysym === null) return;
     e.preventDefault();
     e.stopPropagation();
-    pressedKeysRef.current.delete(keysym);
+    pressedKeysRef.current.delete(keyId);
     sendWsJson({ type: 'key', keysym, down: false });
   };
 
   const handleCanvasBlur = () => {
     if (pressedKeysRef.current.size === 0) return;
-    for (const keysym of pressedKeysRef.current) {
+    for (const keysym of pressedKeysRef.current.values()) {
       sendWsJson({ type: 'key', keysym, down: false });
     }
     pressedKeysRef.current.clear();
@@ -616,6 +636,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window === 'undefined' || fullscreen) return;
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startWidth = width;
     let latestWidth = startWidth;
@@ -627,10 +648,16 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
       setWidth(latestWidth);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
+      resizeCleanupRef.current = null;
       setResizing(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    const onUp = () => {
+      cleanup();
       try {
         window.localStorage.setItem(DESKTOP_WIDTH_STORAGE_KEY, String(latestWidth));
       } catch {
@@ -638,8 +665,10 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
       }
     };
 
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const qualityOptions = useMemo<SegmentedOption<DesktopQualityMode>[]>(
@@ -1138,8 +1167,8 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
           <div className="flex-1 min-h-0 flex items-center justify-center bg-[#111110] overflow-hidden relative p-1 sm:p-2">
             <canvas
               ref={canvasRef}
-              width={desktopSize.width}
-              height={desktopSize.height}
+              width={initialCanvasSize.width}
+              height={initialCanvasSize.height}
               tabIndex={0}
               aria-label="远程电脑桌面画面"
               style={{ aspectRatio: `${desktopSize.width} / ${desktopSize.height}` }}

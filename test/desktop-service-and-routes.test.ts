@@ -487,7 +487,7 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
   assert.equal(afterInstall.installed, true);
   assert.equal(afterInstall.running, false);
 
-  // 3) 启动桌面：写入 xstartup (0755)、启动 Xvnc 与 xstartup、写 xvnc.pid
+  // 3) 启动桌面：写入 xstartup (0755)、vnc.key/vnc.passwd (0600)、启动 Xvnc (VncAuth + -nolisten tcp) 与 xstartup、写 xvnc.pid
   const started = await svc.start();
   assert.equal(started.ok, true);
   assert.equal(started.status.running, true);
@@ -495,6 +495,11 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
   assert.equal(spawned.length, 2);
   assert.equal(spawned[0].command, 'Xvnc');
   assert.ok(spawned[0].args.includes(':99'));
+  assert.ok(spawned[0].args.includes('-nolisten'));
+  assert.ok(spawned[0].args.includes('tcp'));
+  assert.ok(spawned[0].args.includes('VncAuth'));
+  assert.ok(spawned[0].args.includes('-rfbauth'));
+  assert.ok(spawned[0].args.includes(path.join(svcDataDir, 'desktop', 'vnc.passwd')));
   assert.ok(spawned[0].args.includes('1280x800'));
   assert.ok(spawned[0].args.includes('5999'));
   assert.equal(spawned[1].command, path.join(svcDataDir, 'desktop', 'xstartup'));
@@ -502,6 +507,12 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
 
   const xstartupStat = fs.statSync(path.join(svcDataDir, 'desktop', 'xstartup'));
   assert.equal(xstartupStat.mode & 0o777, 0o755);
+  const vncKeyStat = fs.statSync(path.join(svcDataDir, 'desktop', 'vnc.key'));
+  assert.equal(vncKeyStat.mode & 0o777, 0o600);
+  const vncPasswdStat = fs.statSync(path.join(svcDataDir, 'desktop', 'vnc.passwd'));
+  assert.equal(vncPasswdStat.mode & 0o777, 0o600);
+  assert.equal(vncPasswdStat.size, 8);
+  assert.equal(svc.getRfbPassword()?.length, 8);
   assert.equal(fs.readFileSync(path.join(svcDataDir, 'desktop', 'xvnc.pid'), 'utf8').trim(), '41001');
 
   // 4) 停止桌面：只 SIGTERM 跟踪的 PID，清理 pid 文件
@@ -516,6 +527,18 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
       [41001, 'SIGTERM'],
     ],
   );
+
+  // 4b) 跨进程残留 xvnc.pid 防护：若 pid 不是 Xvnc 进程（或为自身 pid），stop() 仅清理 pidfile 而不发 SIGTERM
+  killed.length = 0;
+  fs.writeFileSync(path.join(svcDataDir, 'desktop', 'xvnc.pid'), `${process.pid}\n`, 'utf8');
+  await svc.stop();
+  assert.equal(killed.length, 0);
+  assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xvnc.pid')), false);
+
+  fs.writeFileSync(path.join(svcDataDir, 'desktop', 'xvnc.pid'), '54321\n', 'utf8');
+  await svc.stop();
+  assert.equal(killed.length, 0);
+  assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xvnc.pid')), false);
 
   // 5) 重启桌面：起新进程
   const restarted = await svc.restart();
