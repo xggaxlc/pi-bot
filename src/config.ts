@@ -59,6 +59,8 @@ export const PATHS = {
   botDb: path.join(DATA_DIR, 'bot.db'),
   /** Memory files mirror, memory change log, and the L2 recall index. Rebuildable at any time. */
   memoryDb: path.join(DATA_DIR, 'memory.db'),
+  /** Isolated per-bot secret vaults (`0o700` dir, `0o600` files); never mirrored into DBs or exports. */
+  secrets: path.join(DATA_DIR, 'secrets'),
 } as const;
 
 export const DEFAULTS = {
@@ -95,6 +97,8 @@ export function ensureLayout(): void {
   ]) {
     ensureDir(dir);
   }
+  fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
+  fs.chmodSync(PATHS.secrets, 0o700);
 }
 
 export function botDir(botId: string): string {

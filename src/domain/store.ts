@@ -38,6 +38,7 @@ import {
   type WorkspaceLookup,
 } from './workspaces.js';
 import { DEFAULT_SECURITY } from './security.js';
+import { deleteBotSecrets } from './secrets.js';
 import { moveBotToTrash } from './trash.js';
 import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
@@ -243,6 +244,7 @@ export class DomainStore {
     const bot = this.getBot(botId);
     if (!bot) return;
     moveBotToTrash(botId);
+    deleteBotSecrets(botId);
     this.notify('bots');
   }
 

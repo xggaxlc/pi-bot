@@ -26,6 +26,9 @@ import * as approvalsRepo from './db/approvals.js';
 import * as auditRepo from './db/audit.js';
 import * as decisionsRepo from './db/decisions.js';
 import * as schedulesRepo from './db/schedules.js';
+import * as secretRequestsRepo from './db/secret-requests.js';
+import type { SecretRequestRecord } from './contracts/secrets.js';
+import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
 import { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
 import { AUDIT_ROWS, type AuditEntry, type AuditInput, type SkillEventEntry, type SkillEventInput } from './db/audit.js';
 import type { AnswerWorkDecisionResult, InsertWorkDecisionInput, WorkDecisionAnswerInput } from './db/decisions.js';
@@ -61,8 +64,9 @@ export const BOARD_PAGE = 200;
  * - 2: fresh installs no longer create `tasks` / `subagent_runs` / `scheduled_task_runs`; the ledger starts at
  *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
  * - 3: add `bot_read_watermarks` for cross-device unread sync.
+ * - 4: add `secret_requests` metadata table (no secret plaintext ever stored).
  */
-export const BOT_DB_SCHEMA_VERSION = 3;
+export const BOT_DB_SCHEMA_VERSION = 4;
 
 /**
  * `busy_timeout` of the connection `/health` probes with (G-34), in ms.
@@ -337,6 +341,21 @@ export class BotDb {
         read_seq INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      -- 凭据请求元数据（仅存请求状态与键名/用途，绝不存凭据明文）。
+      CREATE TABLE IF NOT EXISTS secret_requests (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        key_name TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        resolved_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_secret_requests_bot ON secret_requests(bot_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_secret_requests_conv ON secret_requests(conversation_id, created_at);
 
     `);
 
@@ -929,5 +948,30 @@ export class BotDb {
       updatedAt: Number(saved.updated_at),
       changed: true,
     };
+  }
+
+  // ------------------------------------------------------- secret requests
+  insertSecretRequest(input: InsertSecretRequestInput): SecretRequestRecord {
+    return secretRequestsRepo.insertSecretRequest(this.db, input);
+  }
+
+  getSecretRequest(id: string): SecretRequestRecord | undefined {
+    return secretRequestsRepo.getSecretRequest(this.db, id);
+  }
+
+  resolveSecretRequest(
+    id: string,
+    status: 'provided' | 'declined',
+    resolvedAt: number,
+  ): ResolveSecretRequestResult {
+    return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt);
+  }
+
+  revertSecretRequestPending(id: string): void {
+    secretRequestsRepo.revertSecretRequestPending(this.db, id);
+  }
+
+  deleteSecretRequestsForBot(botId: string, createdBefore?: number): number {
+    return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore);
   }
 }

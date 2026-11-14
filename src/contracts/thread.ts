@@ -1,4 +1,5 @@
 import type { ScheduledDelivery } from './schedule.js';
+import type { SecretRequestView } from './secrets.js';
 import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
@@ -39,7 +40,8 @@ export interface ThreadEntry {
     | 'scheduled-report'
     | 'divider'
     | 'bot-file'
-    | 'work-progress';
+    | 'work-progress'
+    | 'secret-request';
   text: string;
   toolName?: string;
   /**
@@ -144,6 +146,8 @@ export interface ThreadEntry {
   answeredWith?: WorkDecisionAnswer;
   /** `work-progress` + `progressKind: 'decision'`: why the card can no longer be answered (absent = answerable). */
   closedReason?: WorkDecisionClosedReason;
+  /** `secret-request` only: projected non-plaintext metadata + resolution status from `secret_requests`. */
+  secretRequest?: SecretRequestView;
   /**
    * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
    * (pi-ai `ThinkingContent`) in the order the model produced them. Never mixed into `text`, never indexed

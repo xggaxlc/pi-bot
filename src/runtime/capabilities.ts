@@ -106,6 +106,7 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'assign_task',
     'message_task',
     'stop_all_work',
+    'request_secret',
     'routine_create',
     'routine_update',
     'routine_pause',

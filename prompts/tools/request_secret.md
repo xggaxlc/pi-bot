@@ -1,0 +1,1 @@
+弹出凭据输入卡片收集密码或密钥，存隔离库并在本地 bash 以 $<name> 注入。调用后暂停等待；用 tool_search 查 list_secrets。

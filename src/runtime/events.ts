@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
+import type { SecretRequestStatus } from '../contracts/secrets.js';
 import type { BoardTask, GlobalChange, ScheduledTask } from '../domain/types.js';
 
 /**
@@ -47,6 +48,10 @@ export type PlatformEvent =
   | { type: 'schedule'; data: { botId: string; schedule?: ScheduledTask; deletedId?: string } }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }
+  | {
+      type: 'secret_request_resolved';
+      data: { id: string; botId: string; conversationId: string; keyName: string; status: SecretRequestStatus; resolvedAt: number };
+    }
   | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }
   /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */
   | { type: 'global'; data: { what: GlobalChange; revision: number } }

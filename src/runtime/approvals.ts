@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { botUploadsDir } from '../config.js';
+import { fileURLToPath } from 'node:url';
+import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { precheckPromote } from '../domain/skill-promote.js';
@@ -226,6 +228,30 @@ export function createApprovals(deps: ApprovalsDeps) {
     // R-d：会话跑在哪台机器上，决定审批里的路径基准与 `[ssh:<id>]` 标记；本地会话这里是 `undefined`。
     const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
 
+    // 隔离凭据目录（`${PI_BOT_DATA}/secrets`）对任何文件工具永远不可访问，包括全局 open 模式。
+    if (remote === undefined && (FS_READ_TOOLS.has(input.tool) || FS_WRITE_TOOLS.has(input.tool) || input.tool === 'send_file')) {
+      const root = this.store.resolveCwd(bot);
+      const rawPath = typeof input.args.path === 'string' ? input.args.path : '.';
+      if (isProtectedSecretsTarget(root, rawPath)) {
+        const cap: Capability = FS_WRITE_TOOLS.has(input.tool)
+          ? 'fs.write.outside'
+          : input.tool === 'send_file'
+            ? 'bot.message'
+            : 'fs.read.outside';
+        const refused = '策略禁止访问隔离凭据存储目录（secrets）。';
+        this.db.audit({
+          botId: bot.id,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          tool: input.tool,
+          capability: cap,
+          decision: 'deny',
+          detail: refused,
+        });
+        return { decision: 'deny', capability: cap, reason: refused, refused };
+      }
+    }
+
     // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
     // 任何 Bot 的局部 security 覆盖、历史 approvalMode 字段或其他局部配置，绝对不得覆盖全局 open 模式。
     // 所有的工具调用（无论是 bash、高危命令、越界文件读写还是未识别工具）一律恒定返回 'allow'，绝不生成 approval 审批弹窗。
@@ -300,7 +326,11 @@ export function createApprovals(deps: ApprovalsDeps) {
     const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      const target = pathArg ? path.resolve(scopeRoot, pathArg) : scopeRoot;
+      const target = pathArg
+        ? remote === undefined
+          ? expandToolPath(scopeRoot, pathArg)
+          : path.resolve(scopeRoot, normalizeToolPath(pathArg))
+        : scopeRoot;
       // 机器上 cwd 不知道（id 拼错 / 机器已删）时，`isInside('' , …)` 不成立，于是按「工作区外」去问人，
       // 而不是拿本机目录当成基准放行。
       const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
@@ -376,6 +406,15 @@ const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
 
+const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+
+/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
+function normalizeToolPath(rawPath: string): string {
+  const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
+  return normalized.startsWith('@') ? normalized.slice(1) : normalized;
+}
+
 function realpathOf(target: string): string | undefined {
   try {
     return fs.realpathSync(target);
@@ -384,4 +423,75 @@ function realpathOf(target: string): string | undefined {
     if (parent === target) return undefined;
     return realpathOf(parent);
   }
+}
+
+/**
+ * Resolves `target` even when intermediate or leaf symlinks are dangling or ancestors do not exist yet,
+ * so a symlink pointing to a non-existent `<data>/secrets/<botId>.json` is still caught.
+ */
+function resolveTargetWithSymlinks(target: string, depth = 0): string {
+  const resolved = path.resolve(target);
+  if (depth > 16) return resolved;
+  const parsed = path.parse(resolved);
+  const parts = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let cur = parsed.root;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const next = path.join(cur, parts[i]!);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      const realAncestor = realpathOf(cur) ?? cur;
+      return path.resolve(realAncestor, ...parts.slice(i));
+    }
+    if (stat.isSymbolicLink()) {
+      try {
+        cur = fs.realpathSync(next);
+      } catch {
+        const linkDest = fs.readlinkSync(next);
+        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
+        return resolveTargetWithSymlinks(rebased, depth + 1);
+      }
+    } else {
+      cur = next;
+    }
+  }
+  return realpathOf(cur) ?? cur;
+}
+
+function isEqualOrChildPath(candidate: string, root: string): boolean {
+  const a = CASE_INSENSITIVE_FS ? candidate.toLowerCase() : candidate;
+  const b = CASE_INSENSITIVE_FS ? root.toLowerCase() : root;
+  const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+  return a === b || a.startsWith(withSep);
+}
+
+function expandToolPath(cwd: string, rawPath: string): string {
+  let normalized = normalizeToolPath(rawPath);
+  if (normalized === '~') {
+    normalized = os.homedir();
+  } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith('~\\'))) {
+    normalized = path.join(os.homedir(), normalized.slice(2));
+  } else if (normalized.startsWith('file://')) {
+    try {
+      normalized = fileURLToPath(normalized);
+    } catch {
+      // keep raw path on malformed file URI
+    }
+  }
+  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
+}
+
+function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
+  const secretsRoot = path.resolve(PATHS.secrets);
+  const resolvedSecrets = resolveTargetWithSymlinks(secretsRoot);
+  const candidates = [rawPath, rawPath.trim()];
+  for (const candidate of candidates) {
+    const target = expandToolPath(cwd, candidate);
+    if (isEqualOrChildPath(target, secretsRoot)) return true;
+    const resolvedTarget = resolveTargetWithSymlinks(target);
+    if (isEqualOrChildPath(resolvedTarget, resolvedSecrets)) return true;
+  }
+  return false;
 }

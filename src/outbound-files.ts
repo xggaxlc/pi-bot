@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
-import { botUploadsDir, ensureDir } from './config.js';
+import { PATHS, botUploadsDir, ensureDir } from './config.js';
 import { isInside } from './domain/security.js';
 
 /**
@@ -292,6 +292,15 @@ export function resolveOutboundSource(root: string, rawPath: string): ResolvedSo
   if (!raw) throw new OutboundFileError('empty_path', 'path 不能为空：给出工作区内的文件路径。');
   const target = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
   const shown = echoPath(raw);
+  const secretsRoot = path.resolve(PATHS.secrets);
+  const secretsSep = secretsRoot.endsWith(path.sep) ? secretsRoot : `${secretsRoot}${path.sep}`;
+  if (
+    target === secretsRoot ||
+    target.startsWith(secretsSep) ||
+    (fs.existsSync(secretsRoot) && isInside(secretsRoot, target, realpathOf))
+  ) {
+    throw new OutboundFileError('outside_root', '策略禁止投递隔离凭据目录中的文件。');
+  }
   if (!isInside(root, target, realpathOf)) {
     throw new OutboundFileError(
       'outside_root',

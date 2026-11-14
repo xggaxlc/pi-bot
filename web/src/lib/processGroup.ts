@@ -45,6 +45,8 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   cancel_subagent: '停止分身',
   send_message: '给 Bot 传话',
   send_file: '发送文件',
+  request_secret: '请求安全凭据',
+  list_secrets: '查看已保存凭据',
   report_to_user: '向用户汇报',
   list_bots: '查看 Bot 列表',
   // 定时任务

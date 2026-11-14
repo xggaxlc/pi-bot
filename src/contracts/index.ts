@@ -4,6 +4,7 @@ export * from './mcp.js';
 export * from './memory.js';
 export * from './providers.js';
 export * from './schedule.js';
+export * from './secrets.js';
 export * from './settings.js';
 export * from './system.js';
 export * from './thread.js';

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
@@ -95,12 +96,34 @@ const listDir = defineTool({
     }
 
     const skip = new Set(['node_modules', '.git', 'dist', '.cache', '.next', 'target', '.pi']);
+    const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+    const { PATHS } = await import('../config.js');
+    const secretsPath = path.resolve(PATHS.secrets);
+    let secretsRealPath = secretsPath;
+    try {
+      secretsRealPath = fs.realpathSync(secretsPath);
+    } catch {
+      // directory may not exist yet
+    }
+    const isHiddenSecretsEntry = (absDir: string, entryName: string): boolean => {
+      if (env.id !== 'node:local') return false;
+      const joined = path.resolve(absDir, entryName);
+      const cmp = (a: string, b: string) => (caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b);
+      if (cmp(joined, secretsPath) || cmp(joined, secretsRealPath)) return true;
+      try {
+        return cmp(fs.realpathSync(joined), secretsRealPath);
+      } catch {
+        return false;
+      }
+    };
     const lines: string[] = [];
     const walk = async (dir: string, prefix: string, level: number): Promise<void> => {
       const listing = await env.listDir(dir, ctx);
       if (listing.ok === false) return;
+      const absRes = await env.absolutePath(dir, ctx);
+      const absDir = absRes.ok ? absRes.value : dir;
       const entries = [...listing.value]
-        .filter((entry) => !skip.has(entry.name))
+        .filter((entry) => !skip.has(entry.name) && !isHiddenSecretsEntry(absDir, entry.name))
         .sort(
           (a, b) =>
             Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name),

@@ -106,7 +106,7 @@ test('system 里点过名的工具，必须在同一份快照的 tools 里（点
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（15 个 + env_list），常驻的那一档在', () => {
+test('延迟的那一档不在快照的请求体里（15 个 + env_list + list_secrets），常驻的那一档在', () => {
   const deferred = [
     'remote_bash',
     // S-g：`schedule_task` 拆成 9 个 `routine_*`，只留 `routine_list` 常驻，其余 8 个延迟。
@@ -125,6 +125,7 @@ test('延迟的那一档不在快照的请求体里（15 个 + env_list），常
     'cancel_task',
     'cancel_subagent',
     'env_list',
+    'list_secrets',
   ];
   const resident = [
     'tool_search',

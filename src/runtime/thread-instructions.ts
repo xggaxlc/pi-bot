@@ -121,6 +121,9 @@ export function buildThreadInstructions(params: {
   if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
     lines.push(renderPrompt('kernel/send-file'));
   }
+  if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'request_secret'))) {
+    lines.push(renderPrompt('kernel/secrets'));
+  }
 
   if (facts.remote) {
     lines.push(facts.remote);

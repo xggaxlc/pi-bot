@@ -16,6 +16,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/conversation',
   'kernel/peers',
   'kernel/recent-work',
+  'kernel/secrets',
   'kernel/send-file',
   'kernel/skills-index',
   'memory/guide',
@@ -41,6 +42,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/send_message',
   'tools/send_file',
   'tools/report_to_user',
+  'tools/request_secret',
+  'tools/list_secrets',
   'tools/list_bots',
   // 提交 5：platform.ts 的用户正文前缀（§1.3 #23），无变量
   'events/user-prefix',

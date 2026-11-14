@@ -16,6 +16,7 @@ import { BotHandoffBanner } from './BotHandoffBanner';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
+import { SecretRequestCard } from './SecretRequestCard';
 import {
   botsContentKey,
   formatEntryTimestamp,
@@ -194,6 +195,9 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         onAnswerDecision={onAnswerDecision}
       />
     );
+  }
+  if (entry.role === 'secret-request' && entry.secretRequest) {
+    return <SecretRequestCard request={entry.secretRequest} showId={showTools} />;
   }
 
   if (entry.role === 'bot-message') {

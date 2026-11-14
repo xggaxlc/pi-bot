@@ -26,6 +26,7 @@
 - send_message：发送普通即时消息给同伴
 - send_file：向当前会话投递一个文件（图片可预览，其它可下载）
 - report_to_user：向用户推送进度简报
+- request_secret：向用户发起凭据输入卡片，安全收集密码或 API Key
 - list_bots：查看可协作的 Bot 列表
 ## 技能扩展
 - skill_list/skill_read：查看与加载特定技能说明

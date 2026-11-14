@@ -82,6 +82,7 @@ import { StopAll } from './stop-all.js';
 import { CompactionGate } from './compaction-gate.js';
 import { RetentionService } from './retention-service.js';
 import { ActivityFeed } from './activity-feed.js';
+import { SecretRequests } from './secret-requests.js';
 import { WorkDecisions } from './work-decisions.js';
 import { buildPluginServices } from './platform-services.js';
 import {
@@ -211,6 +212,8 @@ export class Platform {
   private readonly activityFeed: ActivityFeed;
   /** 决定卡状态投影与回答投递（D148）：实现在 `work-decisions.ts`。 */
   private readonly decisions: WorkDecisions;
+  /** 隔离凭据请求状态投影与提交通知：实现在 `secret-requests.ts`（不增 `Platform` 公开方法）。 */
+  private readonly secretRequests: SecretRequests;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     return await scanEnvironmentHostKeyImpl(this.environmentsPool, envId);
@@ -265,6 +268,7 @@ export class Platform {
       memoryDb: this.memoryDb,
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
       decisionOf: (progressId) => this.decisionOf(progressId),
+      secretRequestOf: (requestId) => this.secretRequests.secretRequestOf(requestId),
     });
     // `harness` only exists once `start()` has run, so the read models reach it through a getter.
     this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
@@ -337,6 +341,12 @@ export class Platform {
       db: this.db,
       harness: () => this.harness,
       entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
+    });
+    this.secretRequests = new SecretRequests({
+      db: this.db,
+      store: this.store,
+      events: this.events,
+      harness: () => this.harness,
     });
     this.collab = new CollabService({
       db: this.db,
@@ -662,6 +672,7 @@ export class Platform {
       work: this.work,
       collab: this.collab,
       usagePost: this.usagePost,
+      secretRequests: this.secretRequests,
       threads: () => this.threads,
       harness: () => this.harness,
     });
