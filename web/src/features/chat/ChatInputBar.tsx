@@ -3,8 +3,15 @@ import { BotConfig, ModelInfo, SendMode, ThreadAttachment } from '../../types';
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
-import { FileText, X } from 'lucide-react';
-import { attachmentError, classifyFile, MAX_ATTACHMENTS, MAX_IMAGE_EDGE, type AttachmentKind } from '../../lib/attachments';
+import { FileText, Image as ImageIcon, X } from 'lucide-react';
+import {
+  attachmentError,
+  canBrowserPreviewImage,
+  classifyFileWithSniff,
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_EDGE,
+  type AttachmentKind,
+} from '../../lib/attachments';
 import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
@@ -68,6 +75,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const currentBotIdRef = useRef<string | undefined>(activeBot?.id);
   const [attachError, setAttachError] = useState('');
   const [sending, setSending] = useState(false);
+  const [brokenPreviews, setBrokenPreviews] = useState<Record<string, true>>({});
 
   // 换了 Bot：当前那份列表在每次改动时就已经写回它自己的 key 了，这里只负责载入新 Bot 的列表。
   // layout effect 在绘制前跑，界面上不会先闪一下上一个 Bot 的附件（与 Composer 的草稿换手一致）。
@@ -104,7 +112,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     // 下载完就缓存，一批里多张图只解析一次；`await` 期间界面照旧（附件列表本来就等压缩完才出现）。
     let shrink: typeof import('../../lib/imageShrink').shrinkImage | null = null;
     for (const original of list) {
-      const kind = classifyFile(original);
+      const kind = await classifyFileWithSniff(original);
       let file = original;
       let shrunk = false;
       let note: string | undefined;
@@ -143,7 +151,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         file: item.file,
         kind: item.kind,
         shrunk: item.shrunk,
-        previewUrl: item.kind === 'image' ? URL.createObjectURL(item.file) : undefined,
+        previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
       });
     }
     bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
@@ -196,8 +204,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   }, [pendingFiles, sending, activeBot, onBeforeSend, onSendMessage]);
 
   const imagePendingFiles = useMemo(
-    () => pendingFiles.filter((f) => f.kind === 'image' && f.previewUrl),
-    [pendingFiles]
+    () => pendingFiles.filter((f) => f.kind === 'image' && f.previewUrl && !brokenPreviews[f.id]),
+    [pendingFiles, brokenPreviews]
   );
 
   const attachmentsNode = useMemo(() => {
@@ -206,7 +214,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     return (
       <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
         {pendingFiles.map((item) => {
-          const imageIndex = item.kind === 'image' && item.previewUrl
+          const hasPreview = Boolean(item.previewUrl && !brokenPreviews[item.id]);
+          const imageIndex = item.kind === 'image' && hasPreview
             ? imagePendingFiles.findIndex((f) => f.id === item.id)
             : -1;
 
@@ -215,7 +224,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
               key={item.id}
               className="flex items-center gap-1.5 max-w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-1.5 py-1"
             >
-              {item.previewUrl ? (
+              {hasPreview ? (
                 <Hint label="点击查看大图">
                   <button
                     type="button"
@@ -235,13 +244,14 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
                     <img
                       src={item.previewUrl}
                       alt=""
+                      onError={() => setBrokenPreviews((prev) => (prev[item.id] ? prev : { ...prev, [item.id]: true }))}
                       className="w-8 h-8 rounded-lg object-cover hover:opacity-90 transition-opacity"
                     />
                   </button>
                 </Hint>
               ) : (
                 <span className="w-8 h-8 rounded-lg bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
-                  <FileText className="w-3.5 h-3.5" />
+                  {item.kind === 'image' ? <ImageIcon className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
                 </span>
               )}
               <span className="truncate max-w-[160px] text-[11px] text-[var(--text-primary)]">{item.file.name}</span>
@@ -265,7 +275,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         })}
       </ul>
     );
-  }, [pendingFiles, imagePendingFiles, onOpenLightbox, removePending]);
+  }, [pendingFiles, brokenPreviews, imagePendingFiles, onOpenLightbox, removePending]);
 
   const placeholder = running
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
