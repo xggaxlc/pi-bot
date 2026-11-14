@@ -138,20 +138,13 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            <div>
               <input
                 type="text"
                 value={model.id}
                 onChange={(e) => onModelChange(idx, 'id', e.target.value)}
-                placeholder="模型 ID (如 qwen2.5-72b)"
+                placeholder="模型 ID (如 opencode-go/deepseek-v4.1-flash)"
                 className="w-full h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans focus:outline-none focus:border-[var(--border-strong)] font-mono"
-              />
-              <input
-                type="text"
-                value={model.name}
-                onChange={(e) => onModelChange(idx, 'name', e.target.value)}
-                placeholder="显示名称 (如 Qwen 2.5 72B)"
-                className="w-full h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
               />
             </div>
 

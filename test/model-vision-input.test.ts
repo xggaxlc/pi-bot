@@ -92,11 +92,63 @@ test('extractModelsFromResponse correctly parses various upstream vision multimo
         id: 'model-pure-text',
         name: 'Model Pure Text',
       },
+      // 10. Gateway model omitting modality fields, matched via built-in pi-ai catalog
+      {
+        id: 'opencode-go/deepseek-v4.1-flash',
+        display_name: 'DeepSeek V4.1 Flash 1017',
+      },
+      {
+        id: 'remote-magpie/opencode-go/deepseek-v4.1-flash',
+      },
+      {
+        id: 'cpa/gemini-3.8-flash-high',
+      },
+      {
+        id: 'cpa/grok-4.7-build-fast',
+      },
+      {
+        id: 'cpa/translate',
+      },
+      // 11. Explicit negative upstream modality must NOT be overridden by built-in catalog
+      {
+        id: 'opencode-go/deepseek-v4.1-flash',
+        vision: false,
+      },
+      {
+        id: 'cpa/grok-4.7',
+        input: ['text'],
+      },
+      // 12. Additional upstream vision conventions
+      {
+        id: 'custom-caps-image',
+        capabilities: { image: true },
+      },
+      {
+        id: 'custom-supports-vision',
+        supports_vision: true,
+      },
+      {
+        id: 'custom-vision-str',
+        vision: 'true',
+      },
+      // 13. Empty string vision / modality must not block built-in vision fallback
+      {
+        id: 'opencode-go/deepseek-v4.1-flash',
+        vision: '',
+      },
+      {
+        id: 'cpa/grok-4.7',
+        architecture: { modality: '   ' },
+      },
+      // 14. Multi-segment provider prefix (gateway/org/model) matches built-in catalog
+      {
+        id: 'huggingface/zai-org/GLM-5.3',
+      },
     ],
   };
 
   const models = extractModelsFromResponse(rawResponse);
-  assert.equal(models.length, 9);
+  assert.equal(models.length, 22);
 
   // 1-8 all support vision
   assert.deepEqual(models[0].input, ['text', 'image']);
@@ -110,6 +162,29 @@ test('extractModelsFromResponse correctly parses various upstream vision multimo
 
   // 9 pure text
   assert.deepEqual(models[8].input, ['text']);
+
+  // 10 gateway models matched from pi-ai built-in catalog
+  assert.deepEqual(models[9].input, ['text', 'image']);
+  assert.deepEqual(models[10].input, ['text', 'image']);
+  assert.deepEqual(models[11].input, ['text', 'image']);
+  assert.deepEqual(models[12].input, ['text', 'image']);
+  assert.deepEqual(models[13].input, ['text']);
+
+  // 11 explicit upstream negative preserved
+  assert.deepEqual(models[14].input, ['text']);
+  assert.deepEqual(models[15].input, ['text']);
+
+  // 12 additional upstream vision fields
+  assert.deepEqual(models[16].input, ['text', 'image']);
+  assert.deepEqual(models[17].input, ['text', 'image']);
+  assert.deepEqual(models[18].input, ['text', 'image']);
+
+  // 13 empty-string modality/vision falls back to built-in vision index
+  assert.deepEqual(models[19].input, ['text', 'image']);
+  assert.deepEqual(models[20].input, ['text', 'image']);
+
+  // 14 multi-segment provider prefix matches built-in text-only model accurately
+  assert.deepEqual(models[21].input, ['text']);
 });
 
 test('toProviderSummary exposes input field for configured models', () => {
@@ -213,6 +288,27 @@ test('saveProvider preserves unsubmitted fields (input, cost, compat) via deep m
 
     onDisk = readModelsJson(modelsPath);
     modelOnDisk = onDisk.providers?.['merge-provider']?.models?.[0] as any;
+    assert.deepEqual(modelOnDisk.input, ['text']);
+    assert.deepEqual(modelOnDisk.cost, { input: 2.5, output: 10, cacheRead: 1.25 });
+    assert.equal(modelOnDisk.name, 'GPT-4o Renamed');
+
+    // 4. Passing name: '' clears stale display name while preserving other unsubmitted fields
+    saveProvider(
+      'merge-provider',
+      {
+        models: [
+          {
+            id: 'gpt-4o',
+            name: '',
+          },
+        ],
+      },
+      modelsPath,
+    );
+
+    onDisk = readModelsJson(modelsPath);
+    modelOnDisk = onDisk.providers?.['merge-provider']?.models?.[0] as any;
+    assert.equal('name' in modelOnDisk, false);
     assert.deepEqual(modelOnDisk.input, ['text']);
     assert.deepEqual(modelOnDisk.cost, { input: 2.5, output: 10, cacheRead: 1.25 });
   } finally {

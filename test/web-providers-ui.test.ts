@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { h, importWeb, renderUi } from './helpers/web.js';
+
+const {
+  COMMON_APIS,
+  modelDraftsFromFetched,
+  validateAndBuildProviderPayload,
+} = await importWeb('features/settings/provider/providerFormHelpers');
+const { ModelListEditor } = await importWeb('features/settings/provider/ModelListEditor');
+const {
+  PRESET_PROVIDERS,
+  findPresetById,
+  isPresetProvider,
+  mergeBuiltinProviderPresets,
+} = await importWeb('features/settings/presetProviders');
+
+test('COMMON_APIS includes openai-responses alongside openai-completions', () => {
+  const values = COMMON_APIS.map((a: { value: string }) => a.value);
+  assert.ok(values.includes('openai-completions'));
+  assert.ok(values.includes('openai-responses'));
+  assert.ok(values.includes('azure-openai-responses'));
+  assert.ok(values.includes('anthropic-messages'));
+  assert.ok(values.includes('google-generative-ai'));
+});
+
+test('ModelListEditor renders only model ID input without a separate display-name box', async () => {
+  const fetched = modelDraftsFromFetched([
+    {
+      id: 'opencode-go/deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash 1017',
+      contextWindow: 1000000,
+      reasoning: true,
+      input: ['text', 'image'],
+    },
+  ]);
+
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0].id, 'opencode-go/deepseek-v4.1-flash');
+  assert.equal(fetched[0].vision, true);
+  assert.equal('name' in fetched[0], false);
+
+  const html = await renderUi(
+    h(ModelListEditor, {
+      models: fetched,
+      fetchingModels: false,
+      fetchSuccess: null,
+      fetchError: null,
+      onFetchModels: () => {},
+      onAddModel: () => {},
+      onRemoveModel: () => {},
+      onModelChange: () => {},
+    }),
+  );
+
+  assert.match(html, /value="opencode-go\/deepseek-v4\.1-flash"/);
+  assert.doesNotMatch(html, /显示名称/);
+  assert.doesNotMatch(html, /DeepSeek V4\.1 Flash 1017/);
+
+  const built = validateAndBuildProviderPayload({
+    id: 'magpie-local',
+    name: '本机 Magpie',
+    apiProtocol: 'openai-responses',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    apiKey: '',
+    mode: 'custom',
+    models: fetched,
+    selectedPreset: null,
+  });
+
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    assert.equal(built.payload.api, 'openai-responses');
+    assert.equal(built.payload.models?.length, 1);
+    assert.equal(built.payload.models?.[0].id, 'opencode-go/deepseek-v4.1-flash');
+    assert.equal(built.payload.models?.[0].name, '');
+    assert.deepEqual(built.payload.models?.[0].input, ['text', 'image']);
+  }
+});
+
+test('mergeBuiltinProviderPresets exposes newly added pi-ai providers before custom', () => {
+  const merged = mergeBuiltinProviderPresets([
+    {
+      id: 'openai',
+      apiProtocol: 'openai-responses',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+      envKeyHint: 'OPENAI_API_KEY',
+      modelCount: 44,
+    },
+    {
+      id: 'future-pi-provider',
+      apiProtocol: 'openai-responses',
+      defaultBaseUrl: 'https://api.future.example/v1',
+      envKeyHint: 'FUTURE_API_KEY',
+      modelCount: 12,
+    },
+  ]);
+
+  assert.ok(merged.length >= PRESET_PROVIDERS.length + 1);
+  assert.equal(merged[merged.length - 1].isCustom, true);
+  assert.equal(isPresetProvider('future-pi-provider'), true);
+  assert.equal(findPresetById('future-pi-provider')?.apiProtocol, 'openai-responses');
+  assert.equal(findPresetById('opencode-go')?.id, 'opencode-go');
+  assert.equal(findPresetById('openai')?.apiProtocol, 'openai-responses');
+});

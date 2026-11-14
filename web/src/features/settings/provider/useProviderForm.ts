@@ -6,6 +6,7 @@ import {
   type PresetProviderMeta,
   findPresetById,
   searchPresets,
+  useBuiltinPresetsLoaded,
 } from '../presetProviders';
 import {
   type ModelDraftRow,
@@ -29,6 +30,7 @@ export function useProviderForm({
   onSaved,
 }: UseProviderFormParams) {
   const isCreate = !provider;
+  const presetsRev = useBuiltinPresetsLoaded();
 
   const [mode, setMode] = useState<'preset' | 'custom'>('preset');
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,6 +113,15 @@ export function useProviderForm({
     }
   }, [open, provider]);
 
+  useEffect(() => {
+    if (!open || !provider || presetsRev === 0) return;
+    const preset = findPresetById(provider.id);
+    if (preset && !preset.isCustom) {
+      setMode('preset');
+      setSelectedPreset(preset);
+    }
+  }, [open, provider, presetsRev]);
+
   const handleSelectPreset = (preset: PresetProviderMeta) => {
     if (preset.isCustom) {
       setMode('custom');
@@ -160,7 +171,7 @@ export function useProviderForm({
     setModels([createEmptyModelRow('default-1')]);
   };
 
-  const filteredPresets = useMemo(() => searchPresets(searchQuery), [searchQuery]);
+  const filteredPresets = useMemo(() => searchPresets(searchQuery), [searchQuery, presetsRev]);
 
   const handleAddModel = () => {
     setModels((prev) => [...prev, createEmptyModelRow()]);
@@ -235,7 +246,10 @@ export function useProviderForm({
     setError(null);
 
     try {
-      const draftPayload: { apiKey?: string; baseUrl?: string } = {};
+      const draftPayload: { api?: string; apiKey?: string; baseUrl?: string } = {};
+      if (apiProtocol.trim()) {
+        draftPayload.api = apiProtocol.trim();
+      }
       if (apiKey.trim()) {
         draftPayload.apiKey = apiKey.trim();
       }

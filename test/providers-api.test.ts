@@ -362,3 +362,78 @@ test('POST /api/providers/fetch-models pulls models and metadata correctly', asy
   assert.equal(json.models[1].contextWindow, 32768);
   assert.equal(json.models[1].reasoning, false);
 });
+
+test('GET /api/providers/presets exposes all pi-ai built-in providers and supports openai-responses', async () => {
+  const res = await app.request('/api/providers/presets');
+  assert.equal(res.status, 200);
+  const presets = (await res.json()) as Array<{
+    id: string;
+    apiProtocol: string;
+    defaultBaseUrl?: string;
+    envKeyHint?: string;
+    modelCount: number;
+  }>;
+  assert.ok(Array.isArray(presets));
+  assert.ok(presets.length >= 35, `expected all pi-ai built-in chat providers, got ${presets.length}`);
+
+  const byId = new Map(presets.map((p) => [p.id, p]));
+  assert.equal(byId.get('openai')?.apiProtocol, 'openai-responses');
+  assert.equal(byId.get('xai')?.apiProtocol, 'openai-responses');
+  assert.ok(byId.has('opencode-go'));
+  assert.ok(byId.has('kimi-coding'));
+  assert.ok(byId.has('zai-coding-cn'));
+  assert.equal(byId.has('typesafe'), false, 'zero-model classifier provider should not be listed');
+
+  // Built-in provider from pi-ai (e.g. opencode-go) can be saved without explicit models
+  const putPresetRes = await app.request('/api/providers/opencode-go', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'OpenCode Go',
+      api: 'openai-completions',
+      apiKey: '$OPENCODE_API_KEY',
+    }),
+  });
+  assert.equal(putPresetRes.status, 200);
+  const models = platform.models.list();
+  assert.ok(models.some((m) => m.provider === 'opencode-go' && m.id === 'deepseek-v4.1-flash'));
+
+  // Custom provider using openai-responses protocol is accepted
+  const putResponsesRes = await app.request('/api/providers/custom-responses', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Custom Responses',
+      api: 'openai-responses',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      models: [{ id: 'gpt-5.4' }],
+    }),
+  });
+  assert.equal(putResponsesRes.status, 200);
+});
+
+test('provider-probe resolves google v1beta and opencode-go protocol-specific URLs without duplication', async () => {
+  const { defaultBaseUrl, resolveProviderModelsRequest } = await import('../src/domain/provider-probe.js');
+
+  assert.equal(
+    defaultBaseUrl('opencode-go', 'openai-completions'),
+    'https://opencode.ai/inference/go/openai/v1',
+  );
+  assert.equal(
+    defaultBaseUrl('opencode-go', 'anthropic-messages'),
+    'https://opencode.ai/inference/go/anthropic',
+  );
+
+  const opencodeReq = resolveProviderModelsRequest({
+    providerId: 'opencode-go',
+    saved: { apiKey: 'test-key' },
+    draft: { api: 'openai-completions' },
+  });
+  assert.equal(opencodeReq.url, 'https://opencode.ai/inference/go/openai/v1/models');
+
+  const googleReq = resolveProviderModelsRequest({
+    providerId: 'google',
+    saved: { apiKey: 'gem-key' },
+  });
+  assert.equal(googleReq.url, 'https://generativelanguage.googleapis.com/v1beta/models');
+});

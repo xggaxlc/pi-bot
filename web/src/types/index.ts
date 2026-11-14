@@ -15,6 +15,7 @@ export type {
   BotTemplate,
   BotTemplateDetail,
   BotTemplateSummary,
+  BuiltinProviderPreset,
   Capability,
   CompactionFailureView,
   CompactionPolicy,

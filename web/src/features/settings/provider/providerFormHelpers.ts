@@ -9,7 +9,6 @@ import { isPresetProvider, type PresetProviderMeta } from '../presetProviders';
 export interface ModelDraftRow {
   key: string;
   id: string;
-  name: string;
   contextWindow: string;
   reasoning: boolean;
   vision: boolean;
@@ -18,12 +17,16 @@ export interface ModelDraftRow {
 }
 
 export const COMMON_APIS = [
-  { value: 'openai-completions', label: 'OpenAI 兼容 (openai-completions)' },
+  { value: 'openai-completions', label: 'OpenAI Completions (openai-completions)' },
+  { value: 'openai-responses', label: 'OpenAI Responses (openai-responses)' },
   { value: 'anthropic-messages', label: 'Anthropic 兼容 (anthropic-messages)' },
   { value: 'google-generative-ai', label: 'Google Gemini 兼容 (google-generative-ai)' },
   { value: 'mistral-conversations', label: 'Mistral 兼容 (mistral-conversations)' },
   { value: 'azure-openai-responses', label: 'Azure OpenAI 兼容 (azure-openai-responses)' },
+  { value: 'openai-codex-responses', label: 'OpenAI Codex (openai-codex-responses)' },
   { value: 'google-vertex', label: 'Google Vertex 兼容 (google-vertex)' },
+  { value: 'bedrock-converse-stream', label: 'AWS Bedrock (bedrock-converse-stream)' },
+  { value: 'pi-messages', label: 'Pi Messages (pi-messages)' },
 ] as const;
 
 export const CONTEXT_PILLS = [32768, 65536, 131072, 1048576] as const;
@@ -48,7 +51,6 @@ export function createEmptyModelRow(keyPrefix = 'model'): ModelDraftRow {
         ? 'default-1'
         : `${keyPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     id: '',
-    name: '',
     contextWindow: '131072',
     reasoning: false,
     vision: false,
@@ -59,7 +61,6 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
   return models.map((m, idx) => ({
     key: `${m.id}-${idx}`,
     id: m.id,
-    name: m.name || '',
     contextWindow: m.contextWindow ? String(m.contextWindow) : '',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
@@ -73,7 +74,6 @@ export function modelDraftsFromFetched(models: ProviderModelInput[]): ModelDraft
   return models.map((m, idx) => ({
     key: `fetched-${m.id}-${idx}-${now}`,
     id: m.id,
-    name: m.name || m.id,
     contextWindow: m.contextWindow ? String(m.contextWindow) : '131072',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
@@ -131,7 +131,7 @@ export function validateAndBuildProviderPayload(params: {
 
       validModels.push({
         id: modelId,
-        name: m.name.trim() || undefined,
+        name: '',
         contextWindow: parsedContext,
         reasoning: m.reasoning || undefined,
         input: m.vision ? ['text', 'image'] : ['text'],
