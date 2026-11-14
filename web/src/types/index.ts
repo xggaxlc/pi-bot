@@ -116,6 +116,15 @@ export type {
   WorkspaceConfig,
 } from '../../../src/contracts/index.js';
 
+export type {
+  DesktopDependencyItem,
+  DesktopPlatformKind,
+  DesktopQualityMode,
+  DesktopSetupProgress,
+  DesktopStartResult,
+  DesktopStatus,
+} from '../../../src/contracts/desktop.js';
+
 export interface MarkBotReadResult {
   ok: boolean;
   botId: string;

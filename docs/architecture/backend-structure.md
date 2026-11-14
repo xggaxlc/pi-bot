@@ -40,7 +40,7 @@
 
 ### 拆分后的契约、仓储、提炼与前端模块
 
-- **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`environments.ts`、`mcp.ts`、`memory.ts`、`providers.ts`、`schedule.ts`、`settings.ts`、`system.ts`、`thread.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 均从此单一数据源重导出。
+- **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`desktop.ts`、`environments.ts`、`mcp.ts`、`memory.ts`、`providers.ts`、`schedule.ts`、`settings.ts`、`system.ts`、`thread.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 均从此单一数据源重导出。
 - **`src/domain/store.ts` 的拆分**：模板在 `src/domain/templates.ts`，工作目录在 `src/domain/workspaces.ts`，provider 模型端点请求构造与带超时 GET 执行在 `src/domain/provider-probe.ts`（`providers.ts` 保留已知 API / 供应商常量、配置读写与 `probeProvider` / `fetchProviderModels`）；`store.ts` 保留 Bot / 分组与 `BOT_FIELDS`。
 - **`src/db.ts` 与 `src/db/*`**：`BotDb` 保留 DDL（`BOT_DB_SCHEMA_VERSION = 2`）、`migrate()`、`probeHealth()` 与公开方法签名；按表拆分仓储到 `src/db/approvals.ts`（`approvals`）、`src/db/audit.ts`（`audit` / `skill_events`）、`src/db/decisions.ts`（`work_decisions` / 进展限频）、`src/db/schedules.ts`（`scheduled_tasks` / `routine_run`），并由 `src/db.ts` 委托与重导出。
 - **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
@@ -79,7 +79,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **写请求闸门**（D132）：`src/routes/write-guard.ts` 在 `server.ts` 里于所有路由之前 `app.use`。写请求（POST/PUT/PATCH/DELETE）跨站 Origin → 403，带体但不是 `application/json` → 415。新增接受 multipart / 二进制体的接口，必须在 `MULTIPART_ROUTES` 登记；前端写请求一律走 `api()`（自带 JSON 头）。测试里的写请求带体时要带 `content-type: application/json`。额外允许的来源用环境变量 `PI_BOT_ALLOWED_ORIGINS`（逗号分隔的完整 origin，默认空）。
 - **可选单密码访问闸门**：`src/routes/auth.ts`（`authGuard` + `registerAuth`：`/api/auth/status`、`/api/auth/login`、`/api/auth/logout`）。默认未配置 `PI_BOT_PASSWORD`（且无 `<PI_BOT_DATA>/auth.password`）时完全透明放行；配置后拦截所有 `/api/*`（除 `/api/auth/*`），登录成功后下发 365 天 `HttpOnly; SameSite=Lax` HMAC 签名 Cookie（`pibot_session`，签名密钥由密码与 `${PATHS.secrets}/.auth-secret` 派生，满 24 小时访问自动滑动续期，跨重启与升级不掉线，改密码即刻失效），并支持 `Authorization: Bearer <password>` 供脚本调用。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、全局 `app.use` 闸门、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
-- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
+- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop-service.ts` 与 `src/runtime/desktop-rfb.ts` 提供 `/api/desktop/*` 及 `/api/desktop/ws`）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
 ## SSE 事件清单（`GET /api/events`，D45 / R-07）
 

@@ -22,6 +22,7 @@ import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBots } from './routes/bots.js';
+import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEnvironments } from './routes/environments.js';
 import { registerGroups } from './routes/groups.js';
 import { registerMcp } from './routes/mcp.js';
@@ -50,6 +51,7 @@ import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
+import { DesktopService } from './runtime/desktop-service.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
@@ -79,7 +81,8 @@ app.use('*', hostGuard({ allowedHosts: extraAllowedHosts }));
 log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].join(', ')}（IP 直连一律放行；/health 豁免）`);
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
-app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
+const allowedOrigins = parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS);
+app.use('*', writeGuard({ allowedOrigins }));
 
 // 单密码访问闸门：未配置 PI_BOT_PASSWORD（及 auth.password）时完全透明放行；配置后保护所有 /api/*（除 /api/auth/*），
 // 登录态通过 365 天签名 Cookie + 24 小时滑动续期保持，服务重启或升级不掉线。
@@ -345,6 +348,10 @@ registerMemory(app, platform);
 // ------------------------------------------------------------------ plugins
 registerPlugins(app, platform);
 
+// ------------------------------------------------------------------ desktop
+const desktopService = new DesktopService();
+registerDesktop(app, desktopService);
+
 // /api/security 与 /api/user-profile 同属设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
 // --------------------------------------------------------------------- SSE
@@ -449,21 +456,28 @@ app.use('/*', serveStatic({ root: './public', precompressed: true }));
 assertPrompts();
 
 const port = DEFAULTS.port;
+let desktopWs: DesktopWebSocketHandle | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
-  serve({ fetch: app.fetch, port }, () => {
+  const httpServer = serve({ fetch: app.fetch, port }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
+  });
+  desktopWs = attachDesktopWebSocket(httpServer, desktopService, {
+    allowedHosts: extraAllowedHosts,
+    allowedOrigins,
   });
 }
 
-export { app, platform, maintenance };
+export { app, platform, maintenance, desktopService };
 
 const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);
   maintenance.stop();
   staleWork.stop();
   alarmAudit.stop();
+  await desktopWs?.close();
+  await desktopService.stop();
   await platform.stop();
   process.exit(0);
 };
@@ -478,6 +492,8 @@ installCrashHandlers({
   stop: async () => {
     maintenance.stop();
     staleWork.stop();
+    await desktopWs?.close();
+    await desktopService.stop();
     await platform.stop();
   },
   logger: log,

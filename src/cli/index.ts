@@ -6,6 +6,7 @@ import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
 import { checkUpdate, runUpgrade } from './update.js';
 import { runBotCli } from './bot.js';
+import { runDesktopCli } from './desktop.js';
 
 export const CLI_VERSION = '0.1.1';
 
@@ -35,6 +36,7 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                        选项:
                          --detach         脱钩在后台执行升级（不阻塞当前进程）
   bot <subcommand>     智能体管理 (list, create)
+  desktop [subcommand] 内置远程桌面管理 (status, setup, start, stop)
 
 全局选项:
   -h, --help           显示此帮助信息
@@ -124,6 +126,12 @@ export async function main(
         console.log(`ℹ️  [网络端口] ${result.port.message}`);
       } else {
         console.error(`❌ [网络端口] ${result.port.message}`);
+      }
+
+      // Remote desktop (informational)
+      if (result.desktop) {
+        const icon = result.desktop.installed && result.desktop.running ? '✅' : 'ℹ️ ';
+        console.log(`${icon} [远程桌面] ${result.desktop.message}`);
       }
 
       console.log('');
@@ -265,6 +273,11 @@ export async function main(
 
     case 'bot': {
       await runBotCli(args.slice(1));
+      break;
+    }
+
+    case 'desktop': {
+      await runDesktopCli(args.slice(1));
       break;
     }
 

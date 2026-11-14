@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import type { DesktopPlatformKind } from '../contracts/desktop.js';
+import { DesktopService } from '../runtime/desktop-service.js';
 
 export interface DoctorResult {
   allOk: boolean;
@@ -16,6 +18,13 @@ export interface DoctorResult {
     message: string;
   };
   port: { ok: boolean; port: number; inUse: boolean; message: string };
+  desktop?: {
+    ok: boolean;
+    platform: DesktopPlatformKind;
+    installed: boolean;
+    running: boolean;
+    message: string;
+  };
 }
 
 export function compareSemver(v1: string, v2: string): number {
@@ -152,9 +161,33 @@ export async function checkPort(port: number): Promise<DoctorResult['port']> {
   });
 }
 
+export async function checkDesktop(
+  service: DesktopService = new DesktopService(),
+): Promise<NonNullable<DoctorResult['desktop']>> {
+  try {
+    const status = await service.status();
+    return {
+      ok: status.supported && status.installed,
+      platform: status.platform,
+      installed: status.installed,
+      running: status.running,
+      message: status.message,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      platform: process.platform === 'linux' ? 'linux' : process.platform === 'darwin' ? 'darwin' : 'unsupported',
+      installed: false,
+      running: false,
+      message: `远程桌面状态探测失败: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 export async function runDoctor(options?: {
   dataDir?: string;
   port?: number;
+  desktopService?: DesktopService;
 }): Promise<DoctorResult> {
   const dataDir = options?.dataDir ?? process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
   const port = options?.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
@@ -163,6 +196,7 @@ export async function runDoctor(options?: {
   const sharpResult = await checkSharp();
   const dataDirResult = checkDataDir(dataDir);
   const portResult = await checkPort(port);
+  const desktopResult = await checkDesktop(options?.desktopService ?? new DesktopService({ dataDir }));
 
   const allOk = nodeResult.ok && sharpResult.ok && (dataDirResult.ok || !dataDirResult.exists) && portResult.ok;
 
@@ -172,5 +206,6 @@ export async function runDoctor(options?: {
     sharp: sharpResult,
     dataDir: dataDirResult,
     port: portResult,
+    desktop: desktopResult,
   };
 }
