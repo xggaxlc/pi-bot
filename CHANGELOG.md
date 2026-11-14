@@ -6,6 +6,28 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.13.0 — 2026-11-14
+
+### 用户可见
+
+- **发文件、收文件的类型放宽了很多**：Bot 给你的文件现在支持 Word / Excel / PPT（docx / xlsx / pptx）、RTF、各种压缩包（zip / tar / gz / tgz / 7z / bz2 / xz）以及 html / svg 网页文件；反过来你发给 Bot 的，除原有格式外还多了手机拍的 HEIC、扫描件常用 TIFF / BMP / AVIF 图片，以及 odt / ods / odp、epub、eml 邮件、sqlite / parquet 等数据文件。以前这些会直接报「不支持的文件类型」，现在能收能发。
+- **附件能在线预览了**：附件卡片上多了一个预览按钮 —— HTML 和 SVG 在**沙盒里**渲染（脚本被隔离，碰不到工作区数据）、JSON 自动美化缩进、文本和源码直接看，可在「效果预览 / 源码」之间切换，也能一键复制或下载。单文件预览上限 1 MB，超过就提示下载查看。
+- **Bot 能直接「看」图片文件**：read 工具读图片不再是报错或乱码，而是把图片真的喂给模型（HEIC / TIFF / AVIF 等会自动转成通用格式、过大自动缩放）；用的模型不支持图像时会明确告诉你「它看到的是占位符」。
+
+### 升级须知
+
+- **没有库结构变化**，不需要迁移；老对话、老附件照常打开。
+- **以前被拒的扩展名现在放开了**（docx / xlsx / pptx / rtf / tar / gz / tgz / 7z / bz2 / xz，以及 html / htm / svg）。html / svg 仍按「纯文本」保存、下载时强制当附件并加沙盒策略，不会在你的工作区里被执行。
+- **仍然被拒**：`.doc` / `.ppt` / `.xls`（旧版二进制 Office）、`.rar`、脚本与可执行文件、密钥文件。伪装成文本的可执行文件（ELF / Mach-O / PE）在内容校验时还会再被挡一次。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的命令会被直接终止，别让长命令跑着的时候点升级。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+
+### 内部
+
+- #338 附件与投递格式扩展（`src/outbound-files.ts` 表驱动：`FILE_SPEC_ENTRIES` 统一扩展名 / MIME / 大小上限 / 魔数，新增 tar 的 `ustar`（偏移 257）、rtf、7z、xz、bz2、gzip 魔数，并把「可执行文件头」拦截提前到所有类型之前；`src/attachments.ts` 收窄文本判定为非空白 C0 控制字节 + 严格 UTF-8，并补 heic/tiff/avif/bmp 与 odt/epub/eml/sqlite/parquet 等）。图片处理从 `attachments.ts` 抽到 `src/image-process.ts`，与 `read` 工具共用一套 sharp 处理器（EXIF 纠偏、2000px 限制、质量回退、BMP 解码）。`GET /api/bots/:id/uploads/:name` 对非图片统一补 `Content-Security-Policy: sandbox`（仍是 `attachment` + `nosniff`）。前端新增 `FilePreviewDialog`（`iframe[sandbox]` + `srcDoc`，HTML 给 `allow-scripts` 但不给 `allow-same-origin`，SVG 给空 sandbox），`AttachmentList` 加预览入口，`web/src/lib/attachments.ts` 与后端格式表对齐。
+- #337 供应商视觉能力探测改进、去掉模型显示名、新增 `openai-responses` 协议与全部 pi-ai 预设（上一批合并，本版一并发布）。
+- 合并后跑了一遍完整门禁：typecheck / oxlint / check:web / `npm test` 1839 条全绿（#337 与 #338 都动了图像视觉，合完单独验过一次）。
+
 ## v0.12.0 — 2026-11-14
 
 ### 用户可见
