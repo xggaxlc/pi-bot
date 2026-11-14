@@ -1,6 +1,8 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -23,6 +25,11 @@ import { PiBotLogo } from '../../components/PiBotLogo';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import { cn } from '../../lib/utils';
+import {
+  disableNotifications,
+  requestAndEnableNotifications,
+  useNotificationSettings,
+} from '../../lib/notifications';
 import type { SettingsTab } from '../../store/route';
 import { ApprovalRequest, BotConfig, BotGroup, ScheduledTask } from '../../types';
 import { Kbd } from '../../ui/Kbd';
@@ -153,6 +160,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const notif = useNotificationSettings();
+
+  const notifUnavailable =
+    notif.support === 'insecure' || notif.support === 'unsupported' || notif.support === 'denied';
+  const notifLabel = notif.active
+    ? '关闭浏览器通知'
+    : notifUnavailable
+      ? '浏览器通知不可用（点击查看说明）'
+      : '开启浏览器通知';
+  const handleToggleNotifications = () => {
+    if (notif.active) {
+      disableNotifications();
+      return;
+    }
+    if (notifUnavailable) {
+      onOpenSettings('general');
+      onCloseMobile?.();
+      return;
+    }
+    void requestAndEnableNotifications();
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -597,6 +625,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </Hint>
+                <Hint label={notifLabel}>
+                  <button
+                    aria-label={notifLabel}
+                    type="button"
+                    onClick={handleToggleNotifications}
+                    className={cn(
+                      'p-1.5 rounded-[var(--radius-sm)] transition-colors cursor-pointer',
+                      notif.active
+                        ? 'text-[var(--accent-brand)] hover:bg-[var(--bg-hover)]'
+                        : 'hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                    )}
+                  >
+                    {notif.active ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                  </button>
+                </Hint>
                 <Hint label="平台与模型设置">
                   <button
                     aria-label="平台与模型设置"
@@ -644,16 +687,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </Hint>
 
             {desktopCollapsed && (
-              <Hint label="平台与模型设置" side="right">
-                <button
-                  aria-label="平台与模型设置"
-                  type="button"
-                  onClick={() => onOpenSettings()}
-                  className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              </Hint>
+              <>
+                <Hint label={notifLabel} side="right">
+                  <button
+                    aria-label={notifLabel}
+                    type="button"
+                    onClick={handleToggleNotifications}
+                    className={cn(
+                      'p-1.5 rounded-[var(--radius-sm)] transition-colors cursor-pointer',
+                      notif.active
+                        ? 'text-[var(--accent-brand)] hover:bg-[var(--bg-hover)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                    )}
+                  >
+                    {notif.active ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                  </button>
+                </Hint>
+                <Hint label="平台与模型设置" side="right">
+                  <button
+                    aria-label="平台与模型设置"
+                    type="button"
+                    onClick={() => onOpenSettings()}
+                    className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4" />
+                  </button>
+                </Hint>
+              </>
             )}
           </div>
         </div>

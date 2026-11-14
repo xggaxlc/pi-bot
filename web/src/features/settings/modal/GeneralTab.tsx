@@ -3,6 +3,7 @@ import { ChevronDown, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
+import { NotificationSettingsCard } from './NotificationSettingsCard';
 
 interface GeneralTabProps {
   specs: SettingSpec[];
@@ -138,6 +139,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 浏览器通知 */}
+      <NotificationSettingsCard />
 
       {/* 模型默认配置 */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
