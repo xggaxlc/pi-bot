@@ -72,6 +72,38 @@ test('GET /api/bots/:id/uploads/:name asynchronously serves uploaded files and h
   assert.equal(resBot404.status, 404);
 });
 
+test('GET /api/bots/:id/uploads/:name serves .html and .svg as sandboxed attachments while keeping images inline', async () => {
+  const bot = platform.store.createBot({ name: 'SandboxUploadBot' });
+  const uploadsDir = path.join(PATHS.bots, bot.id, 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const htmlBody = '<!doctype html><script>alert(1)</script>';
+  const svgBody = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+  fs.writeFileSync(path.join(uploadsDir, 'page.html'), htmlBody, 'utf-8');
+  fs.writeFileSync(path.join(uploadsDir, 'diagram.svg'), svgBody, 'utf-8');
+  fs.writeFileSync(path.join(uploadsDir, 'pixel.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  for (const [name, expectedBody] of [
+    ['page.html', htmlBody],
+    ['diagram.svg', svgBody],
+  ] as const) {
+    const res = await app.request(`/api/bots/${bot.id}/uploads/${name}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
+    assert.match(res.headers.get('content-disposition') ?? '', /^attachment;/);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('content-security-policy'), 'sandbox');
+    assert.equal(await res.text(), expectedBody);
+  }
+
+  const imgRes = await app.request(`/api/bots/${bot.id}/uploads/pixel.png`);
+  assert.equal(imgRes.status, 200);
+  assert.equal(imgRes.headers.get('content-type'), 'image/png');
+  assert.match(imgRes.headers.get('content-disposition') ?? '', /^inline;/);
+  assert.equal(imgRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(imgRes.headers.get('content-security-policy'), null);
+});
+
 test('GET /api/bootstrap strips obsolete and unconsumed fields', async () => {
   const res = await app.request('/api/bootstrap');
   assert.equal(res.status, 200);
