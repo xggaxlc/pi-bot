@@ -1,9 +1,8 @@
 import child_process from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveDataDir } from '../config.js';
 import type {
   DesktopDependencyItem,
   DesktopPlatformKind,
@@ -12,29 +11,34 @@ import type {
   DesktopStatus,
 } from '../contracts/desktop.js';
 import { createLogger, type Logger } from '../log.js';
+import {
+  buildIsolatedDesktopEnv,
+  buildXstartupScript,
+  defaultCheckPasswordlessSudo,
+  defaultDetectPrimaryXorgDisplay,
+  defaultProbeTcpPort,
+  defaultVerifyManagedPid,
+  defaultWhichCommand,
+  normalizeVncPassword,
+  parsePositivePort,
+  type DetectPrimaryXorgOptions,
+  type NormalizedVncPassword,
+  type PrimaryXorgDisplay,
+} from './desktop-env.js';
 import { encodeVncPasswordFile } from './desktop-rfb.js';
 
+export {
+  buildIsolatedDesktopEnv,
+  buildXstartupScript,
+  defaultDetectPrimaryXorgDisplay,
+  defaultVerifyManagedPid,
+  normalizeVncPassword,
+  type DetectPrimaryXorgOptions,
+  type NormalizedVncPassword,
+  type PrimaryXorgDisplay,
+};
+
 const defaultLog = createLogger('desktop-service');
-
-function resolveDefaultDesktopDataDir(): string {
-  const prodDataDir = path.resolve(path.join(os.homedir(), '.pi-bot'));
-  const rawDataEnv = process.env.PI_BOT_DATA?.trim();
-
-  if (process.env.PI_BOT_TEST === '1') {
-    if (!rawDataEnv) {
-      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
-    }
-    const resolved = path.resolve(rawDataEnv);
-    const relative = path.relative(prodDataDir, resolved);
-    const isInsideOrEqual = !relative.startsWith('..') && !path.isAbsolute(relative);
-    if (resolved === prodDataDir || isInsideOrEqual) {
-      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
-    }
-    return resolved;
-  }
-
-  return rawDataEnv ? path.resolve(rawDataEnv) : prodDataDir;
-}
 
 export const DESKTOP_INSTALL_COMMAND = 'pi-bot desktop setup';
 export const DESKTOP_APT_COMMAND =
@@ -43,11 +47,6 @@ export const DESKTOP_NONINTERACTIVE_APT_COMMAND =
   'sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y tigervnc-standalone-server xfce4 xfce4-terminal dbus-x11 fonts-noto-cjk x11vnc';
 
 const SETUP_LOG_MAX_LINES = 200;
-
-export interface PrimaryXorgDisplay {
-  display: string;
-  authFile?: string;
-}
 
 export interface DesktopChildProcess {
   pid?: number;
@@ -85,64 +84,6 @@ export interface DesktopServiceDeps {
   readyPollIntervalMs?: number;
   stopTimeoutMs?: number;
   logger?: Logger;
-}
-
-function defaultWhichCommand(cmd: string): boolean {
-  if (!cmd) return false;
-  if (cmd.includes('/')) {
-    try {
-      const stat = fs.statSync(cmd);
-      if (!stat.isFile()) return false;
-      fs.accessSync(cmd, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const pathEnv = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, cmd);
-    try {
-      const stat = fs.statSync(candidate);
-      if (!stat.isFile()) continue;
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return true;
-    } catch {
-      // keep searching
-    }
-  }
-  return false;
-}
-
-function defaultCheckPasswordlessSudo(platform: NodeJS.Platform): Promise<boolean> {
-  if (platform !== 'linux') return Promise.resolve(false);
-  if (typeof process.getuid === 'function' && process.getuid() === 0) {
-    return Promise.resolve(true);
-  }
-  return new Promise((resolve) => {
-    child_process.execFile('sudo', ['-n', 'true'], { timeout: 3000 }, (err) => {
-      resolve(!err);
-    });
-  });
-}
-
-function defaultProbeTcpPort(host: string, port: number, timeoutMs = 500): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(ok);
-    };
-
-    const socket = net.createConnection({ host, port });
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => done(true));
-    socket.once('timeout', () => done(false));
-    socket.once('error', () => done(false));
-  });
 }
 
 function defaultRunSetupCommand(
@@ -202,196 +143,6 @@ function defaultRunSetupCommand(
   });
 }
 
-function parsePositivePort(raw: string | undefined, fallback: number): number {
-  if (!raw) return fallback;
-  const n = Number(raw);
-  return Number.isInteger(n) && n > 0 && n <= 65535 ? n : fallback;
-}
-
-function defaultVerifyManagedPid(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') return false;
-  }
-
-  if (fs.existsSync('/proc')) {
-    try {
-      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ');
-      if (/\b(?:X(?:tiger)?vnc|x11vnc)\b/i.test(cmdline)) return true;
-    } catch {
-      // fall through
-    }
-    try {
-      const comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
-      if (/^(?:X(?:tiger)?vnc|x11vnc)$/i.test(comm)) return true;
-    } catch {
-      // fall through
-    }
-    return false;
-  }
-
-  try {
-    const out = child_process
-      .execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
-        encoding: 'utf8',
-        timeout: 1000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      .trim();
-    return /\b(?:X(?:tiger)?vnc|x11vnc)\b/i.test(out);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Detect the logged-in user's active Linux Xorg display (`:0` / `:1` / `:2`) so
- * `x11vnc` can mirror the real primary desktop instead of spinning up `:99`.
- * Under Wayland (`wayland-0`), returns null unless forced because capturing Xwayland
- * yields a black screen.
- */
-function defaultDetectPrimaryXorgDisplay(rawPlatform: NodeJS.Platform): PrimaryXorgDisplay | null {
-  if (rawPlatform !== 'linux') return null;
-  if (process.env.PI_BOT_TEST === '1') return null;
-  if (process.env.PI_BOT_DESKTOP_MODE?.trim() === 'virtual') return null;
-
-  const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
-  if (uid < 0) return null;
-
-  if (process.env.PI_BOT_DESKTOP_FORCE_X11VNC !== '1' && fs.existsSync(`/run/user/${uid}/wayland-0`)) {
-    return null;
-  }
-
-  for (const num of [0, 1, 2]) {
-    const sockPath = `/tmp/.X11-unix/X${num}`;
-    try {
-      const stat = fs.statSync(sockPath);
-      if (stat.uid !== uid) continue;
-
-      const candidates = [
-        process.env.XAUTHORITY?.trim(),
-        `/run/user/${uid}/gdm/Xauthority`,
-        path.join(os.homedir(), '.Xauthority'),
-      ].filter((p): p is string => Boolean(p));
-
-      let authFile: string | undefined;
-      for (const candidate of candidates) {
-        try {
-          fs.accessSync(candidate, fs.constants.R_OK);
-          authFile = candidate;
-          break;
-        } catch {
-          // try next Xauthority candidate
-        }
-      }
-
-      return { display: `:${num}`, ...(authFile ? { authFile } : {}) };
-    } catch {
-      // socket absent or inaccessible
-    }
-  }
-
-  return null;
-}
-
-const ISOLATED_DESKTOP_UNSET_KEYS = [
-  'WAYLAND_DISPLAY',
-  'SWAYSOCK',
-  'I3SOCK',
-  'SESSION_MANAGER',
-  'DBUS_SESSION_BUS_ADDRESS',
-  'GNOME_DESKTOP_SESSION_ID',
-  'GNOME_SHELL_SESSION_MODE',
-  'GNOME_SETUP_DISPLAY',
-  'GNOME_TERMINAL_SCREEN',
-  'GNOME_TERMINAL_SERVICE',
-  'SYSTEMD_EXEC_PID',
-  'INVOCATION_ID',
-  'JOURNAL_STREAM',
-  'MANAGERPID',
-  'XDG_SESSION_ID',
-  'XDG_SEAT',
-  'XDG_VTNR',
-  'AT_SPI_BUS_ADDRESS',
-  'GTK_MODULES',
-] as const;
-
-function buildIsolatedDesktopOverrides(display: string, runtimeDir: string): Record<string, string> {
-  return {
-    DISPLAY: display,
-    XDG_RUNTIME_DIR: runtimeDir,
-    GDK_BACKEND: 'x11',
-    QT_QPA_PLATFORM: 'xcb',
-    SDL_VIDEODRIVER: 'x11',
-    CLUTTER_BACKEND: 'x11',
-    XDG_SESSION_TYPE: 'x11',
-    XDG_CURRENT_DESKTOP: 'XFCE',
-    XDG_SESSION_DESKTOP: 'xfce',
-    DESKTOP_SESSION: 'xfce',
-    NO_AT_BRIDGE: '1',
-  };
-}
-
-/**
- * Strip host Wayland / GNOME / systemd-user session variables and enforce an
- * isolated X11 + XFCE environment so GUI apps render only inside Xvnc.
- */
-export function buildIsolatedDesktopEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  display: string,
-  runtimeDir: string,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
-  for (const key of ISOLATED_DESKTOP_UNSET_KEYS) {
-    delete env[key];
-  }
-  return {
-    ...env,
-    ...buildIsolatedDesktopOverrides(display, runtimeDir),
-  };
-}
-
-function escapeShellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-export function buildXstartupScript(runtimeDir: string): string {
-  const unsetLines = ISOLATED_DESKTOP_UNSET_KEYS.map((key) => `unset ${key}`);
-  const overrides = buildIsolatedDesktopOverrides('', runtimeDir);
-  const exportLines = Object.entries(overrides)
-    .filter(([key]) => key !== 'DISPLAY')
-    .map(([key, value]) => `export ${key}=${key === 'XDG_RUNTIME_DIR' ? escapeShellSingleQuote(value) : value}`);
-
-  return [
-    '#!/bin/sh',
-    ...unsetLines,
-    ...exportLines,
-    'export LANG=C.UTF-8',
-    'mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true',
-    'if command -v xsetroot >/dev/null 2>&1; then',
-    '  xsetroot -solid "#1e293b" >/dev/null 2>&1 || true',
-    'fi',
-    'run_session() {',
-    '  if command -v dbus-run-session >/dev/null 2>&1; then',
-    '    exec dbus-run-session -- "$@"',
-    '  elif command -v dbus-launch >/dev/null 2>&1; then',
-    '    exec dbus-launch --exit-with-session "$@"',
-    '  else',
-    '    exec "$@"',
-    '  fi',
-    '}',
-    'if command -v startxfce4 >/dev/null 2>&1; then',
-    '  run_session startxfce4',
-    'elif command -v openbox-session >/dev/null 2>&1; then',
-    '  run_session openbox-session',
-    'fi',
-    'exit 1',
-    '',
-  ].join('\n');
-}
-
 export class DesktopService {
   private readonly rawPlatform: NodeJS.Platform;
   private readonly whichCommand: (cmd: string) => Promise<boolean> | boolean;
@@ -422,7 +173,9 @@ export class DesktopService {
   private trackedPid: number | undefined;
   private xvncChild: DesktopChildProcess | undefined;
   private xstartupChild: DesktopChildProcess | undefined;
-  private startPromise: Promise<DesktopStartResult> | null = null;
+  private readonly stoppingChildren = new WeakSet<DesktopChildProcess>();
+  private lifecycleLock: Promise<void> = Promise.resolve();
+  private lifecycleEpoch = 0;
   private setupPromise: Promise<DesktopSetupProgress> | null = null;
   private setupState: DesktopSetupProgress = { state: 'idle', logs: [] };
 
@@ -439,7 +192,7 @@ export class DesktopService {
       deps.runSetupCommand ?? ((cmd, onLine) => defaultRunSetupCommand(this.spawnProcess, cmd, onLine));
     this.customKillProcess = deps.killProcess;
     this.verifyManagedPid = deps.verifyManagedPid ?? defaultVerifyManagedPid;
-    this.dataDir = deps.dataDir ?? resolveDefaultDesktopDataDir();
+    this.dataDir = deps.dataDir ?? resolveDataDir();
     this.configuredHost = deps.host;
     this.configuredPort = deps.port;
     this.configuredDisplay = deps.display;
@@ -448,6 +201,17 @@ export class DesktopService {
     this.readyPollIntervalMs = deps.readyPollIntervalMs ?? 80;
     this.stopTimeoutMs = deps.stopTimeoutMs ?? 1500;
     this.log = deps.logger ?? defaultLog;
+  }
+
+  private runWithLifecycleLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.lifecycleLock;
+    let release!: () => void;
+    this.lifecycleLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(fn).finally(() => {
+      release();
+    });
   }
 
   private platformKind(): DesktopPlatformKind {
@@ -484,6 +248,21 @@ export class DesktopService {
     return path.join(this.desktopDir(), 'vnc.passwd');
   }
 
+  private readManagedKeyFile(): string | undefined {
+    try {
+      const keyFile = this.vncKeyPath();
+      if (fs.existsSync(keyFile)) {
+        const existing = fs.readFileSync(keyFile, 'utf8').trim();
+        if (existing.length >= 6 && existing.length <= 8 && /^[\x21-\x7e]+$/.test(existing)) {
+          return existing;
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+    return undefined;
+  }
+
   private ensureManagedVncAuth(): { password: string; passwdFile: string } {
     const dir = this.desktopDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -495,19 +274,15 @@ export class DesktopService {
 
     const keyFile = this.vncKeyPath();
     const passwdFile = this.vncPasswdPath();
-    let password = process.env.PI_BOT_DESKTOP_PASSWORD?.trim().slice(0, 8) || '';
+    const envNormalized = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
+    if (envNormalized.warning) {
+      this.log.warn(envNormalized.warning);
+    }
+
+    let password = envNormalized.password ?? '';
 
     if (!password) {
-      try {
-        if (fs.existsSync(keyFile)) {
-          const existing = fs.readFileSync(keyFile, 'utf8').trim();
-          if (existing.length >= 6 && existing.length <= 8 && /^[\x21-\x7e]+$/.test(existing)) {
-            password = existing;
-          }
-        }
-      } catch {
-        // generate new password below
-      }
+      password = this.readManagedKeyFile() ?? '';
     }
 
     if (!password) {
@@ -532,18 +307,10 @@ export class DesktopService {
   }
 
   getRfbPassword(): string | undefined {
-    const envPw = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
-    if (envPw) return envPw;
+    const envNormalized = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
+    if (envNormalized.password) return envNormalized.password;
     if (this.platformKind() === 'linux' && !this.isExternalDesktopMode()) {
-      try {
-        const keyFile = this.vncKeyPath();
-        if (fs.existsSync(keyFile)) {
-          const pw = fs.readFileSync(keyFile, 'utf8').trim();
-          if (pw) return pw;
-        }
-      } catch {
-        // ignore
-      }
+      return this.readManagedKeyFile();
     }
     return undefined;
   }
@@ -618,6 +385,7 @@ export class DesktopService {
       const running = await this.probeTcpPort(host, port);
       return {
         platform,
+        mode: 'darwin',
         supported: true,
         installed: true,
         running,
@@ -640,6 +408,7 @@ export class DesktopService {
       const port = this.configuredPort ?? parsePositivePort(process.env.PI_BOT_DESKTOP_PORT, 5999);
       return {
         platform,
+        mode: 'unsupported',
         supported: false,
         installed: false,
         running: false,
@@ -662,6 +431,7 @@ export class DesktopService {
       const running = await this.probeTcpPort(host, port);
       return {
         platform,
+        mode: 'external',
         supported: true,
         installed: true,
         running,
@@ -700,6 +470,7 @@ export class DesktopService {
       const display = this.configuredDisplay ?? primaryXorg.display;
       return {
         platform,
+        mode: 'primary-x11vnc',
         supported: true,
         installed: true,
         running,
@@ -730,6 +501,16 @@ export class DesktopService {
     const display = this.configuredDisplay ?? (process.env.PI_BOT_DESKTOP_DISPLAY || ':99');
     const sessionInstalled = hasXfce || hasOpenbox;
     const dependencies: DesktopDependencyItem[] = [
+      ...(primaryXorg && !hasX11vnc
+        ? [
+            {
+              name: 'x11vnc (主桌面共享)',
+              installed: false,
+              command: 'x11vnc',
+              packageHint: 'x11vnc',
+            },
+          ]
+        : []),
       {
         name: 'Xvnc (TigerVNC)',
         installed: hasXvnc,
@@ -753,7 +534,17 @@ export class DesktopService {
     const installed = hasXvnc && sessionInstalled && hasDbus;
 
     let message: string;
-    if (!installed) {
+    if (primaryXorg && !hasX11vnc) {
+      if (!installed) {
+        message = passwordlessSudo
+          ? `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可运行 pi-bot desktop primary 安装），且轻量虚拟桌面依赖尚未安装（可一键自动安装或运行 pi-bot desktop setup）`
+          : `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可运行 pi-bot desktop primary 安装），且轻量虚拟桌面依赖尚未安装（请在终端运行 pi-bot desktop setup）`;
+      } else if (running) {
+        message = `轻量桌面运行中 (${host}:${port}, DISPLAY=${display})；已检测到主桌面 (${primaryXorg.display}) 但未安装 x11vnc`;
+      } else {
+        message = `已检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但未安装 x11vnc（运行 pi-bot desktop primary 可直连主桌面）；当前将使用虚拟桌面`;
+      }
+    } else if (!installed) {
       message = passwordlessSudo
         ? '尚未安装轻量桌面依赖，可一键自动安装或运行 pi-bot desktop setup'
         : '尚未安装轻量桌面依赖，请在终端运行 pi-bot desktop setup';
@@ -765,6 +556,7 @@ export class DesktopService {
 
     return {
       platform,
+      mode: 'virtual-xvnc',
       supported: true,
       installed,
       running,
@@ -794,17 +586,11 @@ export class DesktopService {
     return running ? diskPid : undefined;
   }
 
-  async start(): Promise<DesktopStartResult> {
-    if (this.startPromise) {
-      return this.startPromise;
-    }
-    this.startPromise = this.doStart().finally(() => {
-      this.startPromise = null;
-    });
-    return this.startPromise;
+  start(): Promise<DesktopStartResult> {
+    return this.runWithLifecycleLock(() => this.doStart(this.lifecycleEpoch));
   }
 
-  private async doStart(): Promise<DesktopStartResult> {
+  private async doStart(epoch: number): Promise<DesktopStartResult> {
     const current = await this.status();
     if (!current.supported || !current.installed) {
       return { ok: false, status: current };
@@ -815,6 +601,9 @@ export class DesktopService {
     if (current.running) {
       return { ok: true, status: current };
     }
+    if (epoch !== this.lifecycleEpoch) {
+      return { ok: false, status: { ...current, message: '桌面启动已取消' } };
+    }
 
     const { passwdFile } = this.ensureManagedVncAuth();
     const [primaryXorg, hasX11vnc] = await Promise.all([
@@ -822,6 +611,10 @@ export class DesktopService {
       Promise.resolve(this.whichCommand('x11vnc')),
     ]);
     const usePrimaryX11vnc = Boolean(primaryXorg && hasX11vnc);
+
+    if (epoch !== this.lifecycleEpoch) {
+      return { ok: false, status: { ...current, message: '桌面启动已取消' } };
+    }
 
     let serverCommand: string;
     let serverArgs: string[];
@@ -911,8 +704,10 @@ export class DesktopService {
     }
 
     vncChild.on('error', (err: unknown) => {
-      exitedEarly = true;
-      exitError = err instanceof Error ? err.message : String(err);
+      if (!this.stoppingChildren.has(vncChild)) {
+        exitedEarly = true;
+        exitError = err instanceof Error ? err.message : String(err);
+      }
       if (this.xvncChild === vncChild) {
         this.xvncChild = undefined;
         this.trackedPid = undefined;
@@ -921,9 +716,11 @@ export class DesktopService {
     });
 
     vncChild.on('exit', (code: number | null, signal: string | null) => {
-      exitedEarly = true;
-      const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
-      exitError = `${serverCommand} 提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail ? `: ${detail}` : ''}`;
+      if (!this.stoppingChildren.has(vncChild)) {
+        exitedEarly = true;
+        const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
+        exitError = `${serverCommand} 提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail ? `: ${detail}` : ''}`;
+      }
       if (this.xvncChild === vncChild) {
         this.xvncChild = undefined;
         this.trackedPid = undefined;
@@ -933,10 +730,23 @@ export class DesktopService {
 
     const deadline = Date.now() + this.readyTimeoutMs;
     let ready = false;
+    let cancelled = false;
     while (Date.now() < deadline) {
+      if (epoch !== this.lifecycleEpoch) {
+        cancelled = true;
+        break;
+      }
       if (exitedEarly) break;
       if (await this.probeTcpPort(current.host, current.port)) {
+        if (epoch !== this.lifecycleEpoch) {
+          cancelled = true;
+          break;
+        }
         ready = true;
+        break;
+      }
+      if (epoch !== this.lifecycleEpoch) {
+        cancelled = true;
         break;
       }
       await new Promise((r) => setTimeout(r, this.readyPollIntervalMs));
@@ -951,35 +761,90 @@ export class DesktopService {
       }
     }
 
-    if (!ready) {
-      await this.stop();
-      const failedStatus = await this.status();
+    if (!ready || cancelled) {
+      // Capture failure reason before doStop() sends SIGTERM and triggers exit handlers.
+      const capturedEarlyExit = exitedEarly ? exitError : '';
+      const timedOut = !ready && !exitedEarly && !cancelled;
       const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
+      const stopRes = await this.doStop();
+      const failureMessage = capturedEarlyExit
+        ? capturedEarlyExit
+        : cancelled
+          ? `${serverCommand} 启动已取消`
+          : timedOut
+            ? `${serverCommand} 启动超时（端口 ${current.port} 未就绪）${detail ? `: ${detail}` : ''}`
+            : `${serverCommand} 启动失败`;
       return {
         ok: false,
         status: {
-          ...failedStatus,
-          message:
-            exitError ||
-            `${serverCommand} 启动超时（端口 ${current.port} 未就绪）${detail ? `: ${detail}` : ''}`,
+          ...stopRes.status,
+          message: failureMessage,
         },
       };
     }
 
     if (xstartupFile) {
+      let xstartupExitedEarly = false;
+      let xstartupExitError = '';
+      let xstartupStderr = '';
       const xstartupChild = this.spawnProcess(xstartupFile, [], {
         env: isolatedChildEnv,
         detached: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'pipe'],
       });
       xstartupChild.unref?.();
       this.xstartupChild = xstartupChild;
-      xstartupChild.on('error', () => {
+
+      if (xstartupChild.stderr) {
+        (xstartupChild.stderr as { unref?: () => void }).unref?.();
+        xstartupChild.stderr.on('data', (chunk: Buffer | string) => {
+          if (xstartupStderr.length >= 512) return;
+          const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+          xstartupStderr = (xstartupStderr + text).slice(0, 512);
+        });
+      }
+
+      xstartupChild.on('error', (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!this.stoppingChildren.has(xstartupChild)) {
+          xstartupExitedEarly = true;
+          xstartupExitError = `xstartup 启动失败: ${msg}`;
+          this.log.warn(xstartupExitError);
+        }
         if (this.xstartupChild === xstartupChild) this.xstartupChild = undefined;
       });
-      xstartupChild.on('exit', () => {
+
+      xstartupChild.on('exit', (code: number | null, signal: string | null) => {
         if (this.xstartupChild === xstartupChild) this.xstartupChild = undefined;
+        if (xstartupChild.stderr) {
+          try {
+            xstartupChild.stderr.removeAllListeners();
+            (xstartupChild.stderr as { destroy?: () => void }).destroy?.();
+          } catch {
+            // ignore
+          }
+        }
+        if (!this.stoppingChildren.has(xstartupChild) && code !== 0) {
+          const detail = xstartupStderr.trim().replace(/\s+/g, ' ');
+          xstartupExitedEarly = true;
+          xstartupExitError = `xstartup 提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail ? `: ${detail}` : ''}`;
+          this.log.warn(xstartupExitError);
+        }
       });
+
+      const checkDelayMs = Math.min(this.readyPollIntervalMs, 20);
+      await new Promise((r) => setTimeout(r, checkDelayMs));
+
+      if (xstartupExitedEarly || epoch !== this.lifecycleEpoch) {
+        const stopRes = await this.doStop();
+        return {
+          ok: false,
+          status: {
+            ...stopRes.status,
+            message: xstartupExitError || `${serverCommand} 启动已取消`,
+          },
+        };
+      }
     }
 
     const status = await this.status();
@@ -993,6 +858,7 @@ export class DesktopService {
     child: DesktopChildProcess | undefined,
     pid: number | undefined,
     killProcessGroup = false,
+    signal: NodeJS.Signals | number = 'SIGTERM',
   ): void {
     if (pid !== undefined && (pid <= 1 || pid === process.pid)) {
       return;
@@ -1000,7 +866,7 @@ export class DesktopService {
 
     if (this.customKillProcess && pid !== undefined && pid > 1) {
       try {
-        this.customKillProcess(pid, 'SIGTERM');
+        this.customKillProcess(pid, signal);
       } catch {
         // ignore ESRCH
       }
@@ -1009,7 +875,7 @@ export class DesktopService {
 
     if (killProcessGroup && pid !== undefined && pid > 1) {
       try {
-        process.kill(-pid, 'SIGTERM');
+        process.kill(-pid, signal);
         return;
       } catch {
         // fall through to single-process termination if process group does not exist
@@ -1018,7 +884,7 @@ export class DesktopService {
 
     if (child && typeof child.kill === 'function') {
       try {
-        child.kill('SIGTERM');
+        child.kill(signal);
       } catch {
         // ignore
       }
@@ -1027,14 +893,19 @@ export class DesktopService {
 
     if (pid !== undefined && pid > 1) {
       try {
-        process.kill(pid, 'SIGTERM');
+        process.kill(pid, signal);
       } catch {
         // ignore ESRCH / EPERM
       }
     }
   }
 
-  async stop(): Promise<DesktopStartResult> {
+  stop(): Promise<DesktopStartResult> {
+    this.lifecycleEpoch += 1;
+    return this.runWithLifecycleLock(() => this.doStop());
+  }
+
+  private async doStop(): Promise<DesktopStartResult> {
     if (this.isExternalDesktopMode() && !this.xvncChild && !this.xstartupChild) {
       const status = await this.status();
       return { ok: true, status };
@@ -1042,13 +913,18 @@ export class DesktopService {
 
     const xstartupChild = this.xstartupChild;
     const xstartupPid = xstartupChild?.pid;
+    if (xstartupChild) {
+      this.stoppingChildren.add(xstartupChild);
+    }
     if (xstartupChild || xstartupPid) {
-      this.terminateTrackedChild(xstartupChild, xstartupPid, true);
+      this.terminateTrackedChild(xstartupChild, xstartupPid, true, 'SIGTERM');
     }
 
+    const xvncChild = this.xvncChild;
     let pid: number | undefined;
     let hadManagedProcess = false;
-    if (this.xvncChild) {
+    if (xvncChild) {
+      this.stoppingChildren.add(xvncChild);
       pid = this.trackedPid ?? this.readPidFile();
       hadManagedProcess = true;
     } else {
@@ -1059,7 +935,38 @@ export class DesktopService {
       }
     }
     if (hadManagedProcess) {
-      this.terminateTrackedChild(this.xvncChild, pid);
+      this.terminateTrackedChild(xvncChild, pid, false, 'SIGTERM');
+    }
+
+    if (hadManagedProcess && this.platformKind() === 'linux') {
+      const host = this.configuredHost ?? '127.0.0.1';
+      const port = this.configuredPort ?? parsePositivePort(process.env.PI_BOT_DESKTOP_PORT, 5999);
+      const deadline = Date.now() + this.stopTimeoutMs;
+      let stillRunning = await this.probeTcpPort(host, port);
+      while (stillRunning && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, this.readyPollIntervalMs));
+        stillRunning = await this.probeTcpPort(host, port);
+      }
+
+      if (stillRunning && !this.customKillProcess) {
+        const isManaged = Boolean(xvncChild) || (pid !== undefined && this.verifyManagedPid(pid));
+        if (isManaged) {
+          this.log.warn(
+            `desktop process did not exit within ${this.stopTimeoutMs}ms after SIGTERM; sending SIGKILL (pid=${pid ?? 'unknown'})`,
+          );
+          if (xstartupChild || xstartupPid) {
+            this.terminateTrackedChild(xstartupChild, xstartupPid, true, 'SIGKILL');
+          }
+          this.terminateTrackedChild(xvncChild, pid, true, 'SIGKILL');
+
+          const killDeadline = Date.now() + Math.min(this.stopTimeoutMs, 500);
+          stillRunning = await this.probeTcpPort(host, port);
+          while (stillRunning && Date.now() < killDeadline) {
+            await new Promise((r) => setTimeout(r, this.readyPollIntervalMs));
+            stillRunning = await this.probeTcpPort(host, port);
+          }
+        }
+      }
     }
 
     this.xstartupChild = undefined;
@@ -1067,23 +974,16 @@ export class DesktopService {
     this.trackedPid = undefined;
     this.removePidFile();
 
-    if (hadManagedProcess && this.platformKind() === 'linux') {
-      const host = this.configuredHost ?? '127.0.0.1';
-      const port = this.configuredPort ?? parsePositivePort(process.env.PI_BOT_DESKTOP_PORT, 5999);
-      const deadline = Date.now() + this.stopTimeoutMs;
-      while (Date.now() < deadline) {
-        if (!(await this.probeTcpPort(host, port))) break;
-        await new Promise((r) => setTimeout(r, this.readyPollIntervalMs));
-      }
-    }
-
     const status = await this.status();
     return { ok: true, status };
   }
 
-  async restart(): Promise<DesktopStartResult> {
-    await this.stop();
-    return this.start();
+  restart(): Promise<DesktopStartResult> {
+    this.lifecycleEpoch += 1;
+    return this.runWithLifecycleLock(async () => {
+      await this.doStop();
+      return this.doStart(this.lifecycleEpoch);
+    });
   }
 
   async runSetup(): Promise<DesktopSetupProgress> {

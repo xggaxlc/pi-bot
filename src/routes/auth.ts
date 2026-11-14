@@ -283,16 +283,23 @@ function isProtectedApiPath(pathname: string): boolean {
   return true;
 }
 
-function authenticateRequest(
-  c: Context,
-  params: {
-    password: string;
-    secret: string;
-    nowMs: number;
-    renewAfterSec: number;
-  },
-): { authenticated: boolean; shouldRenewCookie: boolean; hadInvalidCookie: boolean } {
-  const cookieToken = parseCookieValue(c.req.header('cookie'));
+export interface AuthenticateHeadersParams {
+  cookieHeader?: string;
+  authorizationHeader?: string;
+  password: string;
+  secret: string;
+  nowMs?: number;
+  renewAfterSec?: number;
+}
+
+export interface AuthenticateHeadersResult {
+  authenticated: boolean;
+  shouldRenewCookie: boolean;
+  hadInvalidCookie: boolean;
+}
+
+export function authenticateHeaders(params: AuthenticateHeadersParams): AuthenticateHeadersResult {
+  const cookieToken = parseCookieValue(params.cookieHeader);
   if (cookieToken) {
     const verified = verifySessionToken(cookieToken, {
       password: params.password,
@@ -309,8 +316,8 @@ function authenticateRequest(
     }
   }
 
-  const authHeader = c.req.header('authorization');
-  if (authHeader && /^bearer\s+/i.test(authHeader)) {
+  const authHeader = params.authorizationHeader;
+  if (typeof authHeader === 'string' && /^bearer\s+/i.test(authHeader)) {
     const bearerToken = authHeader.replace(/^bearer\s+/i, '').trim();
     if (bearerToken && verifyPassword(bearerToken, params.password)) {
       return {
@@ -326,6 +333,22 @@ function authenticateRequest(
     shouldRenewCookie: false,
     hadInvalidCookie: Boolean(cookieToken),
   };
+}
+
+function authenticateRequest(
+  c: Context,
+  params: {
+    password: string;
+    secret: string;
+    nowMs: number;
+    renewAfterSec: number;
+  },
+): AuthenticateHeadersResult {
+  return authenticateHeaders({
+    cookieHeader: c.req.header('cookie'),
+    authorizationHeader: c.req.header('authorization'),
+    ...params,
+  });
 }
 
 function clientIpKey(c: Context): string {

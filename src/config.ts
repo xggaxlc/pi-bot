@@ -6,7 +6,7 @@ import path from 'node:path';
  * Every path the platform touches. The whole runtime state lives in the data directory, except
  * the pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
  */
-function resolveDataDir(): string {
+export function resolveDataDir(): string {
   const prodDataDir = path.resolve(path.join(os.homedir(), '.pi-bot'));
   const rawDataEnv = process.env.PI_BOT_DATA?.trim();
 

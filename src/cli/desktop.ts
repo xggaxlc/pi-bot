@@ -1,5 +1,6 @@
 import child_process from 'node:child_process';
 import os from 'node:os';
+import type { DesktopMode } from '../contracts/desktop.js';
 import { DesktopService } from '../runtime/desktop-service.js';
 
 export interface DesktopCliDeps {
@@ -54,6 +55,21 @@ export function buildEnablePrimaryDesktopCommand(username?: string): string {
   ].join(' && ');
 }
 
+export function formatDesktopModeLabel(mode: DesktopMode): string {
+  switch (mode) {
+    case 'primary-x11vnc':
+      return '主桌面共享 (x11vnc)';
+    case 'virtual-xvnc':
+      return '托管虚拟桌面 (Xvnc)';
+    case 'external':
+      return '外部 VNC 桌面';
+    case 'darwin':
+      return 'macOS 屏幕共享';
+    case 'unsupported':
+      return '不可用';
+  }
+}
+
 export function printDesktopHelp(): void {
   console.log(`
 pi-bot desktop - 内置远程桌面环境管理
@@ -67,6 +83,7 @@ pi-bot desktop - 内置远程桌面环境管理
   primary       配置 Ubuntu 主桌面直连共享 (安装 x11vnc + 启用 Xorg 会话)
   start         启动托管远程桌面 (主桌面 x11vnc 或虚拟桌面 Xvnc)
   stop          停止由 pi-bot 启动的托管远程桌面
+  restart       重启托管远程桌面 (主桌面 x11vnc 或虚拟桌面 Xvnc)
 
 选项:
   -h, --help    显示帮助信息
@@ -96,7 +113,7 @@ export async function runDesktopCli(args: string[], deps: DesktopCliDeps = {}): 
       const status = await service.status();
       console.log('--- pi-bot 远程桌面状态 ---');
       console.log(`平台:     ${status.platform} (${status.supported ? '支持' : '不支持'})`);
-      console.log(`模式:     ${status.managed ? '托管虚拟桌面 (Xvnc)' : status.supported ? '本机屏幕共享' : '不可用'}`);
+      console.log(`模式:     ${formatDesktopModeLabel(status.mode)}`);
       console.log(`安装状态: ${status.installed ? '✅ 已就绪' : '❌ 未安装'}`);
       console.log(
         `运行状态: ${
@@ -141,6 +158,18 @@ export async function runDesktopCli(args: string[], deps: DesktopCliDeps = {}): 
       const res = await service.stop();
       if (res.ok) {
         console.log('✅ 远程桌面已停止');
+      } else {
+        console.error(`❌ ${res.status.message}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    case 'restart': {
+      const res = await service.restart();
+      if (res.ok) {
+        const displayInfo = res.status.display ? `, DISPLAY=${res.status.display}` : '';
+        console.log(`✅ 远程桌面已重启 (${res.status.host}:${res.status.port}${displayInfo})`);
       } else {
         console.error(`❌ ${res.status.message}`);
         process.exitCode = 1;

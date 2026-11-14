@@ -1,5 +1,7 @@
 export type DesktopPlatformKind = 'linux' | 'darwin' | 'unsupported';
 
+export type DesktopMode = 'primary-x11vnc' | 'virtual-xvnc' | 'external' | 'darwin' | 'unsupported';
+
 export type DesktopQualityMode = 'hd' | 'saver';
 
 export interface DesktopDependencyItem {
@@ -19,6 +21,7 @@ export interface DesktopSetupProgress {
 
 export interface DesktopStatus {
   platform: DesktopPlatformKind;
+  mode: DesktopMode;
   supported: boolean;
   installed: boolean;
   running: boolean;

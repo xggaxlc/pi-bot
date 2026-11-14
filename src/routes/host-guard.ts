@@ -145,7 +145,7 @@ export function defaultAllowedHosts(): readonly string[] {
   return cachedDefaults;
 }
 
-function toAllowedSet(...groups: ReadonlyArray<readonly string[] | undefined>): Set<string> {
+export function toAllowedHostSet(...groups: ReadonlyArray<readonly string[] | undefined>): Set<string> {
   const set = new Set<string>();
   for (const group of groups) {
     for (const item of group ?? []) {
@@ -163,28 +163,39 @@ export function isHostAllowed(rawHost: string, allowed: ReadonlySet<string>): bo
   return isIpLiteral(host) || allowed.has(host);
 }
 
+export type HostHeaderCheckResult =
+  | { ok: true }
+  | { ok: false; host: string; allowedHosts: string[] };
+
+/**
+ * 校验 HTTP/WS 请求的 Host 头是否在允许集合内；缺失 Host 头时放行（与 HTTP 中间件口径一致）。
+ */
+export function verifyHostHeader(rawHost: string | undefined, allowed: ReadonlySet<string>): HostHeaderCheckResult {
+  // 没有 Host 头：见文件头第 5 条，不是浏览器能造出来的请求。
+  if (rawHost === undefined) return { ok: true };
+  if (isHostAllowed(rawHost, allowed)) return { ok: true };
+  return { ok: false, host: rawHost, allowedHosts: [...allowed].sort() };
+}
+
 export function hostGuard(options: HostGuardOptions = {}): MiddlewareHandler {
-  const allowed = toAllowedSet(options.defaults ?? defaultAllowedHosts(), options.allowedHosts);
+  const allowed = toAllowedHostSet(options.defaults ?? defaultAllowedHosts(), options.allowedHosts);
   const exempt = new Set(options.exemptPaths ?? HOST_GUARD_EXEMPT_PATHS);
 
   return async (c, next) => {
     if (exempt.has(c.req.path)) return next();
 
-    const host = c.req.header('host');
-    // 没有 Host 头：见文件头第 5 条，不是浏览器能造出来的请求。
-    if (host === undefined) return next();
-    if (isHostAllowed(host, allowed)) return next();
+    const check = verifyHostHeader(c.req.header('host'), allowed);
+    if (check.ok) return next();
 
-    const names = [...allowed].sort();
-    log.warn(`Host 不在允许列表（${c.req.method} ${c.req.path}）：${host}`);
+    log.warn(`Host 不在允许列表（${c.req.method} ${c.req.path}）：${check.host}`);
     return c.json(
       {
-        error: `Host 不在允许列表里：${host}`,
+        error: `Host 不在允许列表里：${check.host}`,
         code: 'host_not_allowed',
-        host,
-        allowedHosts: names,
+        host: check.host,
+        allowedHosts: check.allowedHosts,
         hint:
-          `当前允许：${names.join('、')}（用 IP 直连一律放行）。` +
+          `当前允许：${check.allowedHosts.join('、')}（用 IP 直连一律放行）。` +
           '如果你是用域名访问，把域名加进 PI_BOT_ALLOWED_HOSTS 后重启 pi-bot，' +
           '例如 PI_BOT_ALLOWED_HOSTS=bot.example.ts.net,my-mac.local（逗号分隔，可带端口，比较时忽略端口与大小写）。',
       },
