@@ -32,7 +32,21 @@ function ToolStepIcon({ toolName }: { toolName?: string }) {
   }
 }
 
-function StatusTag({ failed }: { failed?: boolean }) {
+function StatusTag({ failed, status }: { failed?: boolean; status?: ProcessGroupItem['status'] }) {
+  if (status === 'running') {
+    return (
+      <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
+        执行中
+      </span>
+    );
+  }
+  if (status === 'pending') {
+    return (
+      <span className="inline-flex items-center text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+        等待中
+      </span>
+    );
+  }
   if (failed) {
     return (
       <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
@@ -49,34 +63,49 @@ function StatusTag({ failed }: { failed?: boolean }) {
 
 function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
+  const canToggleDetail = Boolean(item.text) || (item.status !== 'running' && item.status !== 'pending');
+
+  const dotColor = item.failed
+    ? 'bg-rose-500'
+    : item.status === 'running'
+      ? 'bg-amber-500 animate-pulse'
+      : item.status === 'pending'
+        ? 'bg-[var(--text-muted)]/40'
+        : 'bg-[var(--border-strong)]';
 
   return (
     <div className="min-w-0 pl-3">
       <div className="relative">
         <span
           aria-hidden="true"
-          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
-            item.failed ? 'bg-rose-500' : 'bg-[var(--border-strong)]'
-          }`}
+          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${dotColor}`}
         />
-        <button
-          type="button"
-          onClick={() => setDetailOpen((prev) => !prev)}
-          className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
-        >
-          <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+        {canToggleDetail ? (
+          <button
+            type="button"
+            onClick={() => setDetailOpen((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+              <ToolStepIcon toolName={item.toolName} />
+              <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
+              <StatusTag failed={item.failed} status={item.status} />
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+              <span>{detailOpen ? '收起' : '详情'}</span>
+              {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </span>
+          </button>
+        ) : (
+          <div className="w-full flex items-center gap-1.5 py-1 px-2 min-w-0 text-xs text-[var(--text-secondary)]">
             <ToolStepIcon toolName={item.toolName} />
             <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
-            <StatusTag failed={item.failed} />
+            <StatusTag failed={item.failed} status={item.status} />
           </div>
-          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-            <span>{detailOpen ? '收起' : '详情'}</span>
-            {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          </span>
-        </button>
+        )}
       </div>
 
-      {detailOpen && (
+      {detailOpen && canToggleDetail && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
           {item.text}
         </div>
@@ -85,26 +114,111 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   );
 }
 
-function formatGroupSummary(group: ProcessGroupView): string {
+interface GroupActivityStats {
+  runningTools: ProcessGroupItem[];
+  pendingTools: ProcessGroupItem[];
+  doneToolsCount: number;
+  runningThinking: boolean;
+  hasActive: boolean;
+}
+
+function getGroupActivityStats(group: ProcessGroupView): GroupActivityStats {
+  const runningTools: ProcessGroupItem[] = [];
+  const pendingTools: ProcessGroupItem[] = [];
+  let doneToolsCount = 0;
+  let runningThinking = false;
+
+  for (const item of group.items) {
+    if (item.kind === 'thinking') {
+      if (item.status === 'running') runningThinking = true;
+    } else if (item.status === 'running') {
+      runningTools.push(item);
+    } else if (item.status === 'pending') {
+      pendingTools.push(item);
+    } else {
+      doneToolsCount += 1;
+    }
+  }
+
+  const hasActive = runningTools.length > 0 || pendingTools.length > 0 || runningThinking;
+  return { runningTools, pendingTools, doneToolsCount, runningThinking, hasActive };
+}
+
+function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats): { text: string; includesToolLabel: boolean } {
   const { thinkingCount, toolCount } = group;
-  if (thinkingCount > 0 && toolCount > 0) {
-    return `已完成思考与 ${toolCount} 次操作`;
+  const { runningTools, pendingTools, doneToolsCount, runningThinking, hasActive } = stats;
+
+  if (!hasActive) {
+    if (thinkingCount > 0 && toolCount > 0) {
+      return { text: `已完成思考与 ${toolCount} 次操作`, includesToolLabel: false };
+    }
+    if (toolCount > 0) {
+      return { text: `已执行 ${toolCount} 次操作`, includesToolLabel: false };
+    }
+    return { text: `${thinkingCount} 段思考过程`, includesToolLabel: false };
   }
-  if (toolCount > 0) {
-    return `已执行 ${toolCount} 次操作`;
+
+  const activeToolCount = runningTools.length + pendingTools.length;
+
+  if (runningTools.length > 0) {
+    const currentLabel = getToolLabel(runningTools[runningTools.length - 1]!.toolName);
+    if (thinkingCount === 0) {
+      if (doneToolsCount > 0) {
+        return { text: `${currentLabel} 执行中…（已完成 ${doneToolsCount} 项）`, includesToolLabel: true };
+      }
+      if (pendingTools.length > 0) {
+        return { text: `${currentLabel} 执行中…（等待 ${pendingTools.length} 项）`, includesToolLabel: true };
+      }
+      return { text: `${currentLabel} 执行中…`, includesToolLabel: true };
+    }
+    if (doneToolsCount > 0) {
+      return {
+        text: `正在思考与执行操作（已完成 ${doneToolsCount} 次，进行中 ${activeToolCount} 项）…`,
+        includesToolLabel: false,
+      };
+    }
+    return { text: '正在思考与执行操作…', includesToolLabel: false };
   }
-  return `${thinkingCount} 段思考过程`;
+
+  if (pendingTools.length > 0) {
+    if (thinkingCount === 0) {
+      return {
+        text: doneToolsCount > 0
+          ? `等待执行 ${pendingTools.length} 项（已完成 ${doneToolsCount} 项）`
+          : `等待执行 ${pendingTools.length} 项`,
+        includesToolLabel: false,
+      };
+    }
+    return {
+      text: doneToolsCount > 0
+        ? `正在思考与执行操作（已完成 ${doneToolsCount} 次，等待 ${pendingTools.length} 项）…`
+        : `正在思考，等待执行 ${pendingTools.length} 项…`,
+      includesToolLabel: false,
+    };
+  }
+
+  if (runningThinking) {
+    return {
+      text: doneToolsCount > 0 ? `正在思考与执行操作（已完成 ${doneToolsCount} 次操作）…` : '正在深度思考…',
+      includesToolLabel: false,
+    };
+  }
+
+  return { text: '处理中…', includesToolLabel: false };
 }
 
 function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
+  const isRunning = item.status === 'running';
 
   return (
     <div className="min-w-0 pl-3">
       <div className="relative">
         <span
           aria-hidden="true"
-          className="absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
+          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
+            isRunning ? 'bg-amber-500 animate-pulse' : 'bg-amber-500/80'
+          }`}
         />
         <button
           type="button"
@@ -112,8 +226,13 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
           className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
         >
           <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />
+            <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 flex-shrink-0 ${isRunning ? 'animate-pulse' : ''}`} />
             <span className="font-medium text-[var(--text-primary)] truncate">思考过程</span>
+            {isRunning && (
+              <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
+                思考中
+              </span>
+            )}
           </div>
           <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
             <span>{detailOpen ? '收起' : '详情'}</span>
@@ -135,6 +254,8 @@ export interface ProcessStepGroupProps {
   group: ProcessGroupView;
   /** 齐左对齐（无左侧头像列，如协作任务详情弹窗），不加 `pl-11` 缩进。 */
   flush?: boolean;
+  /** 默认是否展开（测试或受控场景用，默认折叠）。 */
+  defaultOpen?: boolean;
   /** 当此过程组是本轮助手回复的第一个可见块时，由它承载头像与名字，避免总结条悬在头像上方。 */
   turnHeader?: {
     activeBot: BotConfig | null;
@@ -147,14 +268,30 @@ export interface ProcessStepGroupProps {
  * 时间线上的「中间过程折叠组」：把连续的 thinking-only 回合与工具调用收拢为一行轻量时间线轨道摘要，
  * 避免每个中间步骤单独占一个头像气泡或厚重卡片。
  */
-export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush = false, turnHeader }) => {
-  const [open, setOpen] = useState(false);
+export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
+  group,
+  flush = false,
+  defaultOpen = false,
+  turnHeader,
+}) => {
+  const [open, setOpen] = useState(defaultOpen);
 
   const singleItem = group.items.length === 1 ? group.items[0] : null;
   const isSingleTool = singleItem?.kind === 'tool';
   const isSingleThinking = singleItem?.kind === 'thinking';
+  const stats = getGroupActivityStats(group);
+  const summary = !singleItem ? formatGroupSummary(group, stats) : null;
 
   const renderLeadIcon = () => {
+    if (stats.runningTools.length > 0) {
+      return <Wrench className="w-3.5 h-3.5 text-amber-500 animate-pulse flex-shrink-0" />;
+    }
+    if (stats.runningThinking) {
+      return <Sparkles className="w-3.5 h-3.5 text-amber-500 animate-pulse flex-shrink-0" />;
+    }
+    if (stats.pendingTools.length > 0) {
+      return <Wrench className="w-3.5 h-3.5 text-amber-500/80 flex-shrink-0" />;
+    }
     if (group.failedCount > 0) {
       return <AlertCircle className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />;
     }
@@ -168,9 +305,11 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush
   };
 
   const toolPreview =
-    !singleItem && group.toolLabels.length > 0
+    !singleItem && !summary?.includesToolLabel && group.toolLabels.length > 0
       ? ` · ${group.toolLabels.slice(0, 3).join('、')}${group.toolLabels.length > 3 ? '…' : ''}`
       : '';
+
+  const showInlineProcessingBadge = Boolean(group.live && !stats.hasActive && !turnHeader);
 
   const groupBody = (
     <div
@@ -184,18 +323,26 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush
       >
         {renderLeadIcon()}
         {isSingleTool ? (
-          <>
+          singleItem.status === 'running' ? (
             <span className="font-medium text-[var(--text-secondary)] truncate">
-              {getToolLabel(singleItem.toolName)}
+              {getToolLabel(singleItem.toolName)} 执行中…
             </span>
-            <StatusTag failed={singleItem.failed} />
-          </>
+          ) : (
+            <>
+              <span className="font-medium text-[var(--text-secondary)] truncate">
+                {getToolLabel(singleItem.toolName)}
+              </span>
+              <StatusTag failed={singleItem.failed} status={singleItem.status} />
+            </>
+          )
         ) : isSingleThinking ? (
-          <span className="font-medium text-[var(--text-secondary)] truncate">已完成深度思考</span>
+          <span className="font-medium text-[var(--text-secondary)] truncate">
+            {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
+          </span>
         ) : (
           <>
             <span className="font-medium text-[var(--text-secondary)] truncate">
-              {formatGroupSummary(group)}
+              {summary?.text}
               {toolPreview && (
                 <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
               )}
@@ -207,6 +354,12 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush
             )}
           </>
         )}
+        {showInlineProcessingBadge && (
+          <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+            <span>处理中</span>
+          </span>
+        )}
         <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0 ml-0.5">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
@@ -215,9 +368,15 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush
       {open && (
         <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
           {isSingleTool ? (
-            <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-              {singleItem.text}
-            </div>
+            singleItem.text ? (
+              <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+                {singleItem.text}
+              </div>
+            ) : (
+              <div className="py-1 text-xs text-[var(--text-muted)]">
+                {singleItem.status === 'running' ? '正在执行…' : singleItem.status === 'pending' ? '等待执行…' : ''}
+              </div>
+            )
           ) : isSingleThinking ? (
             <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
               {singleItem.text}
@@ -255,7 +414,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush
           {turnHeader.streaming ? (
             <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-              <span>输出中</span>
+              <span>处理中</span>
             </span>
           ) : turnHeader.timestampLabel ? (
             <>

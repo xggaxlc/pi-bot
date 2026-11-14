@@ -29,6 +29,7 @@ import { SafetyApprovalCard } from '../board/SafetyApprovalCard';
 import {
   ChatEntryRow,
   buildChatEntryRows,
+  findTrailingProcessRowIndex,
   formatEntryTimestamp,
   type ChatEntryRowModel,
 } from './ChatEntryRow';
@@ -323,6 +324,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     running: liveState?.running,
   });
 
+  // 这一轮还在跑（且未阻塞在压缩上）时，把末尾的过程组交还给 `LiveBubble` 与流式思考/工具合成同一组，
+  // 不在这里提前画出一块「已完成…」，避免上下两段割裂。
+  const deferTrailingProcess = Boolean(liveState?.running) && compaction?.blocking !== true;
+  const trailingProcessIdx = deferTrailingProcess
+    ? findTrailingProcessRowIndex(rows, { showThinking, showTools })
+    : null;
+
   const hasVisibleRow = rows.some(
     (row) => !row.hidden && (row.entry.role !== 'divider' || row.entry.kind === 'app.compaction'),
   );
@@ -388,11 +396,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           rowKey={row.rowKey}
           workCard={row.workCard}
           processGroup={row.processGroup}
-          hidden={row.hidden}
+          hidden={row.hidden || idx === trailingProcessIdx}
           reportStack={row.reportStack}
           collapsedIntoPrev={row.collapsedIntoPrev}
           showTurnHeader={row.showTurnHeader}
           turnStreaming={
+            !deferTrailingProcess &&
             Boolean(row.showTurnHeader && liveState?.running) &&
             !rows.slice(idx + 1).some((later) => !later.hidden)
           }

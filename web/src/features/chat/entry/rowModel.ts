@@ -6,9 +6,17 @@ import type {
   ThreadEntry,
 } from '../../../types';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import type { WorkCardLayout, WorkCardView } from '../../../lib/workCard';
-import type { ScheduledReportStack, ScheduledReportStacks } from '../../../lib/scheduled-report-stack';
-import type { ProcessGroupLayout, ProcessGroupView } from '../../../lib/processGroup';
+import { buildWorkCardLayout, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
+import {
+  stackScheduledReports,
+  type ScheduledReportStack,
+  type ScheduledReportStacks,
+} from '../../../lib/scheduled-report-stack';
+import {
+  buildProcessGroupLayout,
+  type ProcessGroupLayout,
+  type ProcessGroupView,
+} from '../../../lib/processGroup';
 import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../../../lib/dispatchCollapse';
 import {
   classifyBotMessage,
@@ -187,6 +195,9 @@ export function buildChatEntryRows(params: {
     }
     const role = row.entry.role;
     if (role === 'assistant' || role === 'bot-file') {
+      if (role === 'assistant' && !shouldRenderChatEntry(row.entry, { showThinking })) {
+        continue;
+      }
       if (inAssistantTurn) {
         row.hideBubbleHeader = true;
       } else {
@@ -223,6 +234,80 @@ export function buildChatEntryRows(params: {
   }
 
   return built;
+}
+
+/**
+ * 查找时间线末尾尚未落出正文的活跃过程组行下标（在 `live.running` 期间交给 `LiveBubble` 与流式思考/工具合并）。
+ */
+export function findTrailingProcessRowIndex(
+  rows: readonly ChatEntryRowModel[],
+  options: { showThinking: boolean; showTools: boolean },
+): number | null {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    if (row.workCard) return null;
+    if (row.hidden) continue;
+    if (row.processGroup) return i;
+    const { entry } = row;
+    if (entry.role === 'tool' && !isDispatchToolEntry(entry) && !options.showTools) continue;
+    if (entry.role === 'assistant' && !shouldRenderChatEntry(entry, { showThinking: options.showThinking })) {
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 计算流式回合尾部状态：
+ * - 若时间线末尾存在活跃过程组，则把它抽出来交给 `LiveBubble` 与流式思考/工具合并成同一个 `ProcessStepGroup`，
+ *   并根据该过程组原本是否承载回合头来决定 `LiveBubble` 是否隐藏重复头像；
+ * - 否则回退到常规的 `hasActiveTurnHeader` 判断。
+ */
+export function resolveTrailingLiveTurn(params: {
+  entries: ThreadEntry[];
+  tasks: BoardTask[];
+  showThinking: boolean;
+  showTools: boolean;
+}): {
+  trailingProcessGroup: ProcessGroupView | null;
+  hideHeader: boolean;
+} {
+  const { entries, tasks, showThinking, showTools } = params;
+  if (entries.length === 0) {
+    return { trailingProcessGroup: null, hideHeader: false };
+  }
+  const workCards = buildWorkCardLayout(entries, tasks);
+  const reportStacks = stackScheduledReports(entries);
+  const preHidden = new Set<number>([
+    ...workCards.hidden,
+    ...workCards.anchors.keys(),
+    ...reportStacks.folded,
+    ...reportStacks.stacks.keys(),
+  ]);
+  const processGroups = buildProcessGroupLayout(entries, preHidden, { showThinking, showTools });
+  const rows = buildChatEntryRows({
+    entries,
+    shownEntries: entries,
+    workCards,
+    reportStacks,
+    processGroups,
+    showThinking,
+  });
+
+  const trailingIdx = findTrailingProcessRowIndex(rows, { showThinking, showTools });
+  if (trailingIdx !== null) {
+    const row = rows[trailingIdx]!;
+    return {
+      trailingProcessGroup: row.processGroup ?? null,
+      hideHeader: !row.showTurnHeader,
+    };
+  }
+
+  return {
+    trailingProcessGroup: null,
+    hideHeader: hasActiveTurnHeader(entries, { showThinking, showTools }),
+  };
 }
 
 /**

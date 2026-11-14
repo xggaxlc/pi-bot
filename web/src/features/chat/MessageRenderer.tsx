@@ -186,7 +186,7 @@ function MessageRendererImpl({
       {showStreamingIndicator && (
         <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] py-1">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse shrink-0" />
-          <span>正在生成回复…</span>
+          <span>处理中…</span>
         </div>
       )}
 

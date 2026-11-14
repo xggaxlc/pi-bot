@@ -13,7 +13,7 @@ import type { ScheduleDraftPayload } from '../../lib/api';
 import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
-import { hasActiveTurnHeader } from './entry/rowModel';
+import { resolveTrailingLiveTurn } from './ChatEntryRow';
 import { LiveBubble } from './LiveBubble';
 import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
 import { pickCompactionHint } from '../../lib/compactionHint';
@@ -190,6 +190,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 指纹就是这几项的全部内容（见 lib/liveBanner.ts）
   const listLiveState = useMemo(() => narrowChatLiveBanner(liveState), [liveBannerKey]);
   const blockingCompaction = pickCompactionHint(listLiveState)?.blocking === true;
+  const liveTurnTail = useMemo(() => {
+    if (!liveState?.running || blockingCompaction) {
+      return { trailingProcessGroup: null, hideHeader: false };
+    }
+    return resolveTrailingLiveTurn({
+      entries,
+      tasks,
+      showThinking,
+      showTools,
+    });
+  }, [liveState?.running, blockingCompaction, entries, tasks, showThinking, showTools]);
 
   const markdownRuntimeError = markdownRuntime.status === 'error' && !transcriptError;
   const transcriptView = resolveTranscriptView({
@@ -284,11 +295,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       partialThinking={liveState?.partialThinking}
                       tools={liveState?.tools}
                       blockingCompaction={blockingCompaction}
+                      trailingProcessGroup={liveTurnTail.trailingProcessGroup}
                       activeBot={activeBot}
                       allBots={allBots}
                       showThinking={showThinking}
                       showTools={showTools}
-                      hideHeader={hasActiveTurnHeader(entries, { showThinking, showTools })}
+                      hideHeader={liveTurnTail.hideHeader}
                       onSelectBot={onSelectBot}
                     />
                   </>
