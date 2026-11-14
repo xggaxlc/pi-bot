@@ -229,6 +229,8 @@ check 名为 `typecheck-and-test`。
 4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。
 5. **代码协作规范**：全员遵循「独立 worktree 开分支 → PR（CI 自动跑 `typecheck-and-test`）→ 合并 master → bump 版本 + 打 tag + 创建 GitHub Release」流程。开发不自行合并 PR、不 bump 版本、不打 tag；发布由 PM 执行。
 
+6. **局域网访问密码（可选，默认关闭）**：想在 Tailscale / 局域网里给 Web UI 加一道「只问密码、不问用户名」的门，把密码写进 `<数据目录>/auth.password` 首行（`chmod 600`），或用环境变量 `PI_BOT_PASSWORD` 启动服务；未配置时行为与以前完全一致。登录后签发 365 天 `HttpOnly` Cookie，满 24 小时访问自动续期；改密码（文件首行即时生效，环境变量需重启）会让所有设备重新登录，忘记密码直接改文件首行。命令面板有「锁定工作区（退出登录）」，脚本可用 `Authorization: Bearer <密码>`。**它挡的是没登录的浏览器，不是能跑 bash 的 Bot**——访问密码对 Bot 的 shell 可见，只靠输出脱敏；要防 Bot 读密码得另行设计（见 D236）。
+
 ---
 
 ## 📄 许可证

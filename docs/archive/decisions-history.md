@@ -4510,3 +4510,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **日期**：2026-11-14
 - **状态**：已落地
 - **决定**：D235 原文回退的是命令沙箱、硬禁区、环境变量过滤与 `allowSsh`。伪造身份标签降级（`neutralizeIdentityPrefixes`）属提示词层防护，与沙箱无关，恢复保留：外部内容（`wrapExternal`）以及同伴消息、委派任务、追加要求、回执、分身插话、定时任务唤醒与指令等进模型的正文里，`[来自…]`、`[任务 #…]`、`[分身 #…]`、`[私有分身 #…]`、`[本窗口…]`、`[定时任务…]` 的半角 `[` 换成全角 `［`；平台自己渲染的标记和 entry 里的显示原文不动。
+
+### D236. 可选单密码访问闸门（局域网 / Tailscale 自托管；默认关闭）
+
+- **日期**：2026-11-14
+- **状态**：已落地（PR #335）
+- **背景**：单人自托管（局域网 / Tailscale）把 Web UI 暴露在「能连到这台机器」的主机上，需要一个门槛挡住「同网段谁打开都有全部权限」，但又不想维护用户名 + 账号体系；手机 PWA 与桌面浏览器必须登录一次后长期免输密码。
+- **决定**：
+  1. **默认关闭**：`PI_BOT_PASSWORD` 与 `<PI_BOT_DATA>/auth.password` 都没配时 `authGuard` 直接放行，行为与以前完全一致（零迁移、零感知）。
+  2. **只问密码**：`POST /api/auth/login` 只收 `password`；成功下发 `pibot_session`（`HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`，HTTPS / `X-Forwarded-Proto: https` 下再附 `Secure`）。`SameSite=Lax` 配合 D132 的写请求 Origin 闸门挡 CSRF。
+  3. **保护面**：拦截所有 `/api/*`（`/api/auth/status|login|logout` 除外）；`/health`、静态资源（`/assets/*`、SPA 壳、`sw.js`）放行——登录页自己要能下载，升级探活也要能打。上传下载在 `/api/bots/:id/uploads/:name` 下，因此也在闸门内。
+  4. **签名密钥由密码派生**：`scryptSync(password, 'pi-bot-auth-v1:' + secret)`，`secret` 持久化在 `${PATHS.secrets}/.auth-secret`（目录 0700 / 文件 0600，Bot 文件工具禁入）。效果：重启与 `pi-bot update` 后已登录设备不掉线；一改密码，旧 Cookie 立刻全废。
+  5. **365 天 + 24 小时滑动续期**：签发满 24 小时的合法 Cookie 在任意受保护请求上重签一次（`/api/events` 除外，避免 SSE 上反复下发）。手机 PWA 不会因为静置被踢下线。
+  6. **脚本可用**：`Authorization: Bearer <密码>` 直接放行，不下发 Cookie。
+  7. **限流与恒定时间比对**：同一来源 IP 60 秒内 10 次失败后 `429 too_many_attempts`；密码比对先 SHA-256 摘要再 `timingSafeEqual`，不泄露长度与字符位置。
+  8. **防泄漏**：`bash` 工具在 `prepare` 里剔除执行环境的 `PI_BOT_PASSWORD` 并把它单独加进脱敏词；`approvals.isProtectedSecretsTarget` 把 `<data>/auth.password` 与 `secrets/` 同等保护，Bot 文件工具读不到也写不到。
+  9. **配置每次请求现读**：改 `auth.password` 首行即时生效（环境变量需重启）。前端任何 `/api/*` 返回 401 `unauthorized` 即切解锁页，命令面板提供「锁定工作区（退出登录）」。
+- **取舍 / 已知边界**：
+  - **它挡的是「没登录的浏览器」，不是「已经能跑代码的 Bot」**：D235 之后本机 shell 不再过滤环境变量，Bot 用 `bash` 仍能从 `env` 看到 `PI_BOT_PASSWORD`（原值输出会被脱敏，但模型可以编码 / 变形绕过），也能 `cat <data>/auth.password`。要防「Bot 读访问密码」得另行设计，别把这道闸门当模型侧安全边界。
+  - 限流来源 IP 取 `X-Forwarded-For` / `X-Real-IP`，直连场景可伪造；它只防手滑与脚本暴力，不防定向攻击，密码强度仍由用户负责。
+  - Cookie 是无状态签名，没有按设备吊销列表：「改密码」是唯一的全量失效手段，单设备用「锁定工作区」清本地 Cookie。
+  - `/api/auth/status` 匿名可读，会暴露「这台机器开了密码鉴权」；必须如此，否则登录页无从判断要不要显示。
+  - 静态资源与 `/health` 不鉴权：SPA 壳与前端 bundle 公开，`/health` 只回版本与探活信息。
+- **验证**：
+  - `test/server-auth.test.ts`：默认关闭放行、开启后 API / SSE / uploads 401 与白名单放行、登录 / Bearer / 登出闭环、24h 滑动续期、跨重启持久化、改密码即刻失效、限流 429，以及前端 SSR 与状态机（隐藏 `username` + `current-password` 触发密码管理器自动填充）。
+  - PM 侧端到端复验（jp-arm worktree `pw-auth`，端口 3220，独立数据目录）：未登录 `/api/bootstrap` 401、`/health` 200、错密码 401 `invalid_password`、正确密码 200 且 Cookie 为 HttpOnly、带 Cookie 后 `/api/bootstrap` 与 `/api/events` 200、Bearer 200、`secrets/` 0700 与 `.auth-secret` 0600、同密码重启后旧 Cookie 仍 200、改密码后旧 Cookie 401、不配置时全放行、`auth.password` 文件模式可登录；`typecheck` / `lint` / `check:web` / `npm test`（1801 条）全绿。
+- **回滚**：revert。`.auth-secret` 留着无害；Cookie 名与路径只出现在新增代码里，旧代码不读。
