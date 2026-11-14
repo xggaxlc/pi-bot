@@ -273,7 +273,7 @@ export function createBotCommPlugin(services: PluginServices) {
       // 段 1 从描述里删掉的大小与类型限制，在这里说全（D212 风险 ①，规格 §2.2 第 2 条）。
       path: str({
         description:
-          '相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB，单轮 ≤8 个、合计 ≤40MB。',
+          '相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/office/压缩包 ≤30MB，单轮 ≤8 个、合计 ≤40MB。',
       }),
       caption: opt(str({ description: '可选的说明文字，显示在文件上方，最多 500 字。' })),
     }),

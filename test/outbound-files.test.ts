@@ -122,7 +122,15 @@ test('directories, device-ish paths, empty files and missing files are refused',
 
 // ------------------------------------------------------------------ allow-list
 
-test('the allow-list is exactly images / text / pdf+zip, and returns the right preview kind', () => {
+function makeUstarTar(entryName = 'report.txt'): Buffer {
+  const header = Buffer.alloc(512, 0);
+  Buffer.from(entryName).copy(header, 0);
+  Buffer.from('ustar\0').copy(header, 257);
+  Buffer.from('00').copy(header, 263);
+  return Buffer.concat([header, Buffer.alloc(512, 0)]);
+}
+
+test('the allow-list covers images / text / pdf+office+archives, and returns the right preview kind', () => {
   assert.deepEqual(
     ['.png', '.jpg', '.jpeg', '.gif', '.webp'].map((ext) => classifyOutboundExt(ext).kind),
     ['image', 'image', 'image', 'image', 'image'],
@@ -130,19 +138,32 @@ test('the allow-list is exactly images / text / pdf+zip, and returns the right p
   for (const ext of ['.md', '.txt', '.log', '.csv', '.json', '.jsonl', '.yaml', '.py', '.ts', '.tsx', '.go', '.rs', '.sql', '.diff', '.patch']) {
     assert.equal(classifyOutboundExt(ext).kind, 'file', ext);
   }
-  assert.equal(classifyOutboundExt('.pdf').kind, 'file');
-  assert.equal(classifyOutboundExt('.zip').kind, 'file');
+  for (const ext of ['.pdf', '.zip', '.docx', '.xlsx', '.pptx', '.rtf', '.tar', '.gz', '.tgz', '.7z', '.bz2', '.xz']) {
+    const spec = classifyOutboundExt(ext);
+    assert.equal(spec.kind, 'file', ext);
+    assert.equal(spec.maxBytes, ARCHIVE_MAX_BYTES, ext);
+  }
   assert.equal(classifyOutboundExt('.PDF').kind, 'file', 'extension matching is case-insensitive');
+  assert.equal(classifyOutboundExt('.DOCX').magic, 'zip', 'OpenXML extension matching is case-insensitive');
 });
 
 test('rejected types are refused by extension, and secrets by file name', () => {
-  for (const ext of ['.svg', '.html', '.sh', '.bash', '.ps1', '.exe', '.so', '.jar', '.ppt', '.doc', '.xls', '.tar', '.gz', '.7z', '.bin', '.dmg']) {
+  for (const ext of [
+    '.svg', '.html', '.htm',
+    '.ppt', '.doc', '.xls', '.rar',
+    '.sh', '.bash', '.zsh', '.fish', '.bat', '.cmd', '.ps1',
+    '.exe', '.dll', '.so', '.dylib', '.bin', '.app', '.dmg', '.msi', '.deb', '.rpm', '.com', '.scr', '.jar',
+  ]) {
     rejects(() => classifyOutboundExt(ext), 'type_not_allowed');
   }
   // Secrets carry no extension at all, so they are matched on the basename.
   rejects(() => classifyOutboundExt('', '.env'), 'type_not_allowed');
+  rejects(() => classifyOutboundExt('.local', '.env.local'), 'type_not_allowed');
+  rejects(() => classifyOutboundExt('.env', 'prod.env'), 'type_not_allowed');
   rejects(() => classifyOutboundExt('.pem', '.pem'), 'type_not_allowed');
   rejects(() => classifyOutboundExt('.key', 'server.key'), 'type_not_allowed');
+  rejects(() => classifyOutboundExt('.p12', 'cert.p12'), 'type_not_allowed');
+  rejects(() => classifyOutboundExt('.pfx', 'cert.pfx'), 'type_not_allowed');
   rejects(() => classifyOutboundExt('.kdbx', 'vault.kdbx'), 'type_not_allowed');
   rejects(() => classifyOutboundExt(''), 'type_not_allowed');
 });
@@ -156,11 +177,61 @@ test('magic numbers have to match the extension', () => {
   assert.equal(matchesMagic('webp', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])), true);
   assert.equal(matchesMagic('pdf', Buffer.from('%PDF-1.7')), true);
   assert.equal(matchesMagic('zip', Buffer.from('PK\u0003\u0004')), true);
+  assert.equal(matchesMagic('gzip', Buffer.from([0x1f, 0x8b, 0x08, 0x00])), true);
+  assert.equal(matchesMagic('7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04])), true);
+  assert.equal(matchesMagic('bz2', Buffer.from([0x42, 0x5a, 0x68, 0x39])), true);
+  assert.equal(matchesMagic('xz', Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00])), true);
+  assert.equal(matchesMagic('tar', makeUstarTar()), true);
+  assert.equal(matchesMagic('rtf', Buffer.from('{\\rtf1\\ansi Hello}')), true);
   assert.equal(matchesMagic('png', Buffer.from('not a png at all')), false);
+  assert.equal(matchesMagic('tar', Buffer.from('not a tar')), false);
+  assert.equal(matchesMagic('tar', Buffer.alloc(512, 0)), false);
 
   rejects(() => validateOutboundContent({ kind: 'image', maxBytes: 1, mime: 'image/png', magic: 'png' }, Buffer.from('GIF89a...'), 'x.png'), 'magic_mismatch');
   rejects(() => validateOutboundContent({ kind: 'file', maxBytes: 1, mime: 'application/pdf', magic: 'pdf' }, Buffer.from('MZ...'), 'x.pdf'), 'magic_mismatch');
   rejects(() => validateOutboundContent({ kind: 'file', maxBytes: 1, mime: 'application/zip', magic: 'zip' }, Buffer.from('hello'), 'x.zip'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.docx'), Buffer.from('plain text fake docx'), 'fake.docx'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.xlsx'), Buffer.from('plain text fake xlsx'), 'fake.xlsx'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.pptx'), Buffer.from('plain text fake pptx'), 'fake.pptx'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.gz'), Buffer.from('not gzip'), 'fake.gz'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.tgz'), Buffer.from('not tgz'), 'fake.tgz'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.7z'), Buffer.from('not 7z'), 'fake.7z'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.bz2'), Buffer.from('not bz2'), 'fake.bz2'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.xz'), Buffer.from('not xz'), 'fake.xz'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.tar'), Buffer.from('not tar'), 'fake.tar'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.tar'), Buffer.alloc(512, 0), 'zero.tar'), 'magic_mismatch');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.rtf'), Buffer.from('not rtf'), 'fake.rtf'), 'magic_mismatch');
+  // Polyglot executable headers are rejected even if later bytes match a container magic (e.g. MZ... + ustar).
+  const polyglotTar = makeUstarTar('MZ-polyglot');
+  rejects(() => validateOutboundContent(classifyOutboundExt('.tar'), polyglotTar, 'poly.tar'), 'magic_mismatch', /PE/);
+  const elfTar = makeUstarTar();
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46]).copy(elfTar, 0);
+  rejects(() => validateOutboundContent(classifyOutboundExt('.tar'), elfTar, 'elf.tar'), 'magic_mismatch', /ELF/);
+});
+
+test('end-to-end prepareOutboundFile succeeds for office, archives and rtf with matching magics', () => {
+  const dir = workdir();
+  const samples: Array<[string, Buffer]> = [
+    ['report.docx', Buffer.from('PK\x03\x04docx')],
+    ['sheet.xlsx', Buffer.from('PK\x03\x04xlsx')],
+    ['deck.pptx', Buffer.from('PK\x03\x04pptx')],
+    ['bundle.tar', makeUstarTar()],
+    ['archive.gz', Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00])],
+    ['archive.tgz', Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00])],
+    ['archive.7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04])],
+    ['archive.bz2', Buffer.from([0x42, 0x5a, 0x68, 0x39, 0x31])],
+    ['archive.xz', Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00])],
+    ['notes.rtf', Buffer.from('{\\rtf1\\ansi Hello}')],
+  ];
+  for (const [name, bytes] of samples) {
+    writeFile(dir, name, bytes);
+    const delivery = delivered(dir, name);
+    assert.equal(delivery.displayName, name);
+    assert.equal(delivery.kind, 'file');
+    assert.equal(delivery.bytes, bytes.length);
+  }
+  writeFile(dir, 'bad.docx', 'not a zip');
+  rejects(() => delivered(dir, 'bad.docx'), 'magic_mismatch');
 });
 
 test('a binary wearing a .txt hat is refused, and so are NUL / non-UTF-8 bytes', () => {
@@ -322,10 +393,20 @@ test('neither the tool result nor the entry carries the file body (base64 or raw
   assert.ok(!result.includes(delivery.storedName), 'the tool result shows the display name, not the stored one');
 });
 
-test('the delivery result names the type in Chinese for images and archives', () => {
+test('the delivery result names the type in Chinese for images, office docs, and archives', () => {
   const base = { bytes: 1024 * 1024 };
   assert.equal(describeDelivery({ ...base, displayName: 'a.png', ext: '.png', kind: 'image' }), '已投递 a.png（PNG 图片，1 MB）');
   assert.equal(describeDelivery({ ...base, displayName: 'a.zip', ext: '.zip', kind: 'file' }), '已投递 a.zip（ZIP 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.docx', ext: '.docx', kind: 'file' }), '已投递 a.docx（Word 文档，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.xlsx', ext: '.xlsx', kind: 'file' }), '已投递 a.xlsx（Excel 表格，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.pptx', ext: '.pptx', kind: 'file' }), '已投递 a.pptx（PPT 演示文稿，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.rtf', ext: '.rtf', kind: 'file' }), '已投递 a.rtf（RTF 文档，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.tar', ext: '.tar', kind: 'file' }), '已投递 a.tar（TAR 归档，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.gz', ext: '.gz', kind: 'file' }), '已投递 a.gz（GZIP 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.tgz', ext: '.tgz', kind: 'file' }), '已投递 a.tgz（TGZ 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.7z', ext: '.7z', kind: 'file' }), '已投递 a.7z（7Z 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.bz2', ext: '.bz2', kind: 'file' }), '已投递 a.bz2（BZIP2 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.xz', ext: '.xz', kind: 'file' }), '已投递 a.xz（XZ 压缩包，1 MB）');
 });
 
 test('the audit detail carries the code, extension, size and name — never a path', () => {
