@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  Bell,
+  BellOff,
   Check,
   Monitor,
   Moon,
@@ -17,6 +19,11 @@ import {
 import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
 import { useThemeMode, type ThemeMode } from '../lib/theme';
+import {
+  disableNotifications,
+  requestAndEnableNotifications,
+  useNotificationSettings,
+} from '../lib/notifications';
 import { cn } from '../lib/utils';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
@@ -76,6 +83,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
+  const notifState = useNotificationSettings();
 
   // Global Cmd+K / Ctrl+K shortcut when mounted on the client
   useEffect(() => {
@@ -199,6 +207,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    const notifUnavailable =
+      notifState.support === 'insecure' ||
+      notifState.support === 'unsupported' ||
+      notifState.support === 'denied';
+    out.push({
+      id: 'action:toggle-notifications',
+      section: 'actions',
+      sectionLabel: '快捷操作',
+      label: notifState.active
+        ? '关闭浏览器通知'
+        : notifUnavailable
+          ? '浏览器通知（查看状态说明）'
+          : '开启浏览器通知',
+      keywords: 'notifications notify push pwa 通知 系统通知 提醒',
+      description: notifUnavailable ? notifState.hint : undefined,
+      icon: notifState.active ? (
+        <Bell className="h-4 w-4 text-[var(--accent-brand)]" />
+      ) : (
+        <BellOff className="h-4 w-4 text-[var(--text-secondary)]" />
+      ),
+      onExecute: () =>
+        closeAndRun(() => {
+          if (notifState.active) {
+            disableNotifications();
+          } else if (notifUnavailable) {
+            onOpenSettings('general');
+          } else {
+            void requestAndEnableNotifications();
+          }
+        }),
+    });
+
     const themeChoices: Array<{ mode: ThemeMode; label: string; keywords: string; icon: React.ReactNode }> = [
       {
         mode: 'auto',
@@ -265,6 +305,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     closeAndRun,
     onSelectBot,
     onOpenSettings,
+    notifState,
   ]);
 
   const filteredItems = useMemo(() => {

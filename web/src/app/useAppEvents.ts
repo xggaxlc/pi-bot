@@ -8,14 +8,25 @@ import {
   catchUpPath,
   transcriptWatermark,
 } from '../lib/transcriptSync';
+import {
+  attachNotificationClickHandler,
+  buildActivityNotification,
+  buildApprovalNotification,
+  buildEntryNotification,
+  dispatchNotification,
+  markEntryActivitySeen,
+  seedSeenEntries,
+} from '../lib/notifications';
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
 import { actions, applyUnreadRows, store } from '../store/state';
 import type { ApprovalRequest, BoardTask, LiveStateView, ScheduledTask, SecretRequestStatus, ThreadEntry } from '../types';
 import {
   releaseTempMedia,
+  setActiveBotId,
   setEntries,
   setLiveState,
+  setMobileMenuOpen,
   setTranscriptTruncated,
   writeApprovals,
   writeSchedules,
@@ -68,6 +79,7 @@ export function useAppEvents({
         `/api/threads/${encodeURIComponent(cid)}`,
       );
       if (!isCurrent()) return;
+      seedSeenEntries(detail.entries ?? []);
       actions.threads((threads) => {
         const absorbed = applyTranscriptEntries(threads, detail.entries ?? [], Date.now());
         for (const item of absorbed.dropped) releaseTempMedia(item);
@@ -93,6 +105,7 @@ export function useAppEvents({
         if (store.get().threads.conversationId !== cid || store.get().session.activeBotId !== botId) return;
         const incoming = result?.entries ?? [];
         if (incoming.length > 0) {
+          seedSeenEntries(incoming);
           const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
           for (const item of absorbed.dropped) releaseTempMedia(item);
           setEntries(absorbed.window.entries);
@@ -116,6 +129,15 @@ export function useAppEvents({
   }, [refreshTranscript]);
 
   useEffect(() => {
+    return attachNotificationClickHandler(({ botId }) => {
+      if (botId) {
+        setActiveBotId(botId);
+        setMobileMenuOpen(false);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
@@ -132,6 +154,7 @@ export function useAppEvents({
         const data = JSON.parse(e.data);
         if (data && data.conversationId === conversationId) {
           const incoming: ThreadEntry[] = data.entries || [];
+          seedSeenEntries(incoming);
           sseLiveRef.current = conversationId;
           setEntries(orderEntries(incoming));
           setTranscriptTruncated(Boolean(data.truncated));
@@ -153,6 +176,26 @@ export function useAppEvents({
           const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
           for (const item of absorbed.dropped) releaseTempMedia(item);
           setEntries(absorbed.window.entries);
+
+          const state = store.get();
+          const visibilityState = typeof document !== 'undefined' ? document.visibilityState : 'visible';
+          const unreadRowBotId = Object.values(state.unread.rows).find(
+            (row) => row.conversationId === conversationId,
+          )?.botId;
+          const entryBotId = state.session.activeBotId ?? unreadRowBotId ?? null;
+          const botName = entryBotId
+            ? state.session.bots.find((bot) => bot.id === entryBotId)?.name
+            : undefined;
+          for (const entry of incoming) {
+            markEntryActivitySeen(entry.conversationId, entry.seq);
+            const payload = buildEntryNotification(entry, {
+              botId: entryBotId,
+              botName,
+              activeConversationId: state.threads.conversationId,
+              visibilityState,
+            });
+            if (payload) void dispatchNotification(payload);
+          }
         }
       } catch (err) {
         console.error('Error parsing entries event:', err);
@@ -187,6 +230,21 @@ export function useAppEvents({
     attachUnreadFeed(es, {
       pull: refreshUnread,
       apply: (rows, replaceAll) => applyUnreadRows(rows, { replaceAll }),
+      onActivity: (rows, reason) => {
+        const state = store.get();
+        for (const row of rows) {
+          const prevLatestSeq = state.unread.rows[row.botId]?.latestSeq;
+          const botName = state.session.bots.find((bot) => bot.id === row.botId)?.name;
+          const payload = buildActivityNotification(row, {
+            reason,
+            prevLatestSeq,
+            botName,
+            activeBotId: state.session.activeBotId,
+            activeConversationId: state.threads.conversationId,
+          });
+          if (payload) void dispatchNotification(payload);
+        }
+      },
     });
 
     es.addEventListener('task', (e: MessageEvent) => {
@@ -196,7 +254,17 @@ export function useAppEvents({
 
     es.addEventListener('approval', (e: MessageEvent) => {
       const next = parseEventData<ApprovalRequest>(e, 'approval');
-      if (next?.id) writeApprovals((prev) => upsertApproval(prev, next));
+      if (next?.id) {
+        writeApprovals((prev) => upsertApproval(prev, next));
+        const state = store.get();
+        const botName = state.session.bots.find((bot) => bot.id === next.botId)?.name;
+        const payload = buildApprovalNotification(next, {
+          botName,
+          activeBotId: state.session.activeBotId,
+          visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+        });
+        if (payload) void dispatchNotification(payload);
+      }
     });
 
     es.addEventListener('approval_resolved', (e: MessageEvent) => {

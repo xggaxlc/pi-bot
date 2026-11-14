@@ -29,6 +29,8 @@ export interface UnreadFeedDeps {
   onRead?: (botId: string, readSeq: number) => void;
   /** 解析失败 / 行不合法时收口：默认 `console.error`，不静默。 */
   onError?: (context: string, detail: unknown) => void;
+  /** 实时收到 `activity` 事件时回调（早于 `apply`，便于与已有行对比是否新增未读回复）。 */
+  onActivity?: (rows: readonly UnreadRow[], reason: string | undefined) => void;
 }
 
 /**
@@ -103,6 +105,11 @@ export function attachUnreadFeed(source: EventSourceLike, deps: UnreadFeedDeps):
       report('Activity event without rows:', raw);
       return;
     }
+    const reason =
+      raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as { reason?: unknown }).reason === 'string'
+        ? (raw as { reason: string }).reason
+        : undefined;
+    deps.onActivity?.(rows, reason);
     deps.apply(rows, false);
   });
 
