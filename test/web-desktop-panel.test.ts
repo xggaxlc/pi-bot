@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import type { DesktopStatus } from '../src/contracts/desktop.js';
-import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
 
 installSsrDialogPortal();
 
@@ -10,17 +12,30 @@ const {
   DESKTOP_SHORTCUTS,
   buildDesktopWsUrl,
   clampDesktopWidth,
+  createBoundedRenderQueue,
   domButtonsToRfbMask,
   domKeyToKeysym,
   formatBandwidth,
   parseDirtyRectFrame,
+  resolveDesktopLifecycleAction,
+  resolveDesktopStatusBadge,
   resolveInitialDesktopQuality,
+  shouldPollDesktopStatus,
 } = await importWeb<typeof import('../web/src/features/desktop/desktopHelpers.js')>(
   'features/desktop/desktopHelpers',
 );
 
 const { DesktopPanel } = await importWeb<typeof import('../web/src/features/desktop/DesktopPanel.js')>(
   'features/desktop/DesktopPanel',
+);
+const { DesktopToolbar } = await importWeb<typeof import('../web/src/features/desktop/DesktopToolbar.js')>(
+  'features/desktop/DesktopToolbar',
+);
+const { DesktopSetupGuide } = await importWeb<typeof import('../web/src/features/desktop/DesktopSetupGuide.js')>(
+  'features/desktop/DesktopSetupGuide',
+);
+const { DesktopCanvasView } = await importWeb<typeof import('../web/src/features/desktop/DesktopCanvasView.js')>(
+  'features/desktop/DesktopCanvasView',
 );
 const { ChatHeaderBar } = await importWeb<typeof import('../web/src/features/chat/area/ChatHeaderBar.js')>(
   'features/chat/area/ChatHeaderBar',
@@ -32,6 +47,7 @@ const { CommandPalette } = await importWeb<typeof import('../web/src/shell/Comma
 function makeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
   return {
     platform: 'linux',
+    mode: 'virtual-xvnc',
     supported: true,
     installed: true,
     running: true,
@@ -56,7 +72,7 @@ function makeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
     },
     message: '虚拟桌面运行中',
     ...overrides,
-  };
+  } as DesktopStatus;
 }
 
 test('desktopHelpers: formatBandwidth 正确格式化 B/s、KB/s 与 MB/s', () => {
@@ -377,4 +393,208 @@ test('接线：ChatHeaderBar 电脑桌面开关按钮与 CommandPalette 快捷�
   const appSource = readWebSource('app/App.tsx');
   assert.match(appSource, /toggleDesktopSeq=\{toggleDesktopSeq\}/);
   assert.match(appSource, /onToggleDesktop=\{\(\) => setToggleDesktopSeq/);
+});
+
+test('Phase 1 回归: vite.config.ts /api 代理启用 ws: true 并同步重写 proxyReqWs Origin', () => {
+  const viteConfig = fs.readFileSync(path.join(repoRoot, 'web', 'vite.config.ts'), 'utf8');
+  assert.match(viteConfig, /ws:\s*true/);
+  assert.match(viteConfig, /proxy\.on\('proxyReq',\s*rewriteOrigin\)/);
+  assert.match(viteConfig, /proxy\.on\('proxyReqWs',\s*rewriteOrigin\)/);
+});
+
+test('Phase 1 回归: wsState === "error" 渲染 rose 连接异常徽章且不回落为运行中/未启动', async () => {
+  const runningStatus = makeStatus({ running: true });
+  const errorBadge = resolveDesktopStatusBadge({
+    paused: false,
+    wsState: 'error',
+    statusLoading: false,
+    status: runningStatus,
+    manuallyStopped: false,
+  });
+  assert.equal(errorBadge.label, '连接异常');
+  assert.ok(errorBadge.pill.includes('rose'));
+  assert.ok(errorBadge.dot.includes('rose'));
+
+  const noop = () => {};
+  const toolbarHtml = await renderUi(
+    h(DesktopToolbar, {
+      status: runningStatus,
+      statusLoading: false,
+      wsState: 'error',
+      paused: false,
+      manuallyStopped: false,
+      bandwidthBps: 0,
+      desktopSize: { width: 1280, height: 800 },
+      quality: 'hd',
+      fullscreen: false,
+      actionBusy: null,
+      quickText: '',
+      onQualityChange: noop,
+      onToggleFullscreen: noop,
+      onRestartDesktop: noop,
+      onStopDesktop: noop,
+      onClose: noop,
+      onQuickTextChange: noop,
+      onCompositionStart: noop,
+      onCompositionEnd: noop,
+      onSendQuickText: noop,
+      onShortcut: noop,
+      onRefreshScreen: noop,
+    }),
+  );
+  assert.ok(toolbarHtml.includes('连接异常'));
+  assert.ok(toolbarHtml.includes('text-rose-700'));
+  assert.equal(toolbarHtml.includes('运行中'), false);
+
+  const canvasHtml = await renderUi(
+    h(DesktopCanvasView, {
+      canvasRef: { current: null },
+      desktopSize: { width: 1280, height: 800 },
+      wsState: 'error',
+      wsError: 'RFB 握手失败',
+      onPointerDown: noop,
+      onPointerMove: noop,
+      onPointerUp: noop,
+      onKeyDown: noop,
+      onKeyUp: noop,
+      onBlur: noop,
+      onReconnect: noop,
+    }),
+  );
+  assert.ok(canvasHtml.includes('桌面连接异常'));
+  assert.ok(canvasHtml.includes('RFB 握手失败'));
+  assert.ok(canvasHtml.includes('重新连接'));
+});
+
+test('Phase 1 回归: start/restart 校验 res.ok，失败时报错且不触发重连', () => {
+  const failed = resolveDesktopLifecycleAction(
+    { ok: false, status: makeStatus({ running: false, message: 'Xvnc 启动超时' }) },
+    '启动桌面失败',
+  );
+  assert.equal(failed.ok, false);
+  assert.equal(failed.shouldReconnect, false);
+  assert.equal(failed.error, 'Xvnc 启动超时');
+
+  const failedNoMsg = resolveDesktopLifecycleAction(
+    { ok: false, status: makeStatus({ running: false, message: '' }) },
+    '重启桌面失败',
+  );
+  assert.equal(failedNoMsg.ok, false);
+  assert.equal(failedNoMsg.shouldReconnect, false);
+  assert.equal(failedNoMsg.error, '重启桌面失败');
+
+  const succeeded = resolveDesktopLifecycleAction(
+    { ok: true, status: makeStatus({ running: true }) },
+    '启动桌面失败',
+  );
+  assert.equal(succeeded.ok, true);
+  assert.equal(succeeded.shouldReconnect, true);
+  assert.equal(succeeded.error, null);
+
+  const connSource = readWebSource('features/desktop/useDesktopConnection.ts');
+  assert.match(connSource, /resolveDesktopLifecycleAction\(res,\s*fallbackError\)/);
+  assert.match(connSource, /if\s*\(!outcome\.ok\)\s*\{[\s\S]*?setActionError\(outcome\.error\);\s*return;/);
+});
+
+test('Phase 1 回归: handleStopDesktop 在 POST 前屏蔽 WS 错误并在失败时回滚；轮询依赖拆细；移除 initialCanvasSize', () => {
+  const connSource = readWebSource('features/desktop/useDesktopConnection.ts');
+  const stopBlockMatch = connSource.match(/const handleStopDesktop = useCallback\(async \(\) => \{[\s\S]*?\}, \[manuallyStopped\]\);/);
+  assert.ok(stopBlockMatch, '应存在 handleStopDesktop');
+  const stopBlock = stopBlockMatch[0];
+  const suppressIdx = stopBlock.indexOf('suppressWsErrorRef.current = true');
+  const manualIdx = stopBlock.indexOf('setManuallyStopped(true)');
+  const apiIdx = stopBlock.indexOf("await api<DesktopStartResult>('/api/desktop/stop'");
+  assert.ok(suppressIdx !== -1 && manualIdx !== -1 && apiIdx !== -1);
+  assert.ok(suppressIdx < apiIdx && manualIdx < apiIdx, '停止请求前必须先置 suppressWsError 与 manuallyStopped');
+  assert.match(stopBlock, /catch \(err\)[\s\S]*?suppressWsErrorRef\.current = false[\s\S]*?setManuallyStopped\(prevManuallyStopped\)/);
+
+  // 轮询间隔判断与依赖数组不得依赖整个 status 对象
+  assert.deepEqual(shouldPollDesktopStatus(undefined, undefined), { poll: false, intervalMs: 2500 });
+  assert.deepEqual(shouldPollDesktopStatus(false, 'idle'), { poll: true, intervalMs: 2500 });
+  assert.deepEqual(shouldPollDesktopStatus(false, 'running'), { poll: true, intervalMs: 1500 });
+  assert.deepEqual(shouldPollDesktopStatus(true, 'idle'), { poll: false, intervalMs: 2500 });
+  assert.match(connSource, /\[open,\s*statusInstalled,\s*setupState,\s*fetchStatus\]/);
+
+  // 移除 initialCanvasSize 与 fetchStatus 内的命令式 canvas.width/height 赋值
+  const panelSource = readWebSource('features/desktop/DesktopPanel.tsx');
+  const canvasViewSource = readWebSource('features/desktop/DesktopCanvasView.tsx');
+  assert.equal(panelSource.includes('initialCanvasSize'), false);
+  assert.equal(canvasViewSource.includes('initialCanvasSize'), false);
+  assert.equal(connSource.includes('canvas.width = parsed.width'), false);
+});
+
+test('Phase 1 回归: createBoundedRenderQueue 在积压时丢弃最旧 WebP 帧但绝不丢弃 resize 与 copyrect', async () => {
+  const queue = createBoundedRenderQueue(3);
+  const executed: string[] = [];
+
+  let releaseBlocker!: () => void;
+  const blocker = new Promise<void>((resolve) => {
+    releaseBlocker = resolve;
+  });
+
+  queue.enqueue(async () => {
+    executed.push('blocker:start');
+    await blocker;
+    executed.push('blocker:end');
+  });
+
+  for (let i = 1; i <= 5; i += 1) {
+    queue.enqueue(() => {
+      executed.push(`webp-${i}`);
+    }, { droppable: true });
+    if (i === 2) {
+      queue.enqueue(() => {
+        executed.push('resize-1');
+      }, { droppable: false });
+      queue.enqueue(() => {
+        executed.push('copyrect-1');
+      }, { droppable: false });
+    }
+  }
+
+  // 队列中积压数大于 0，可丢弃 WebP 队列最多保留 3 个最新帧（webp-3, webp-4, webp-5）
+  assert.ok(queue.getPendingCount() >= 5);
+  assert.equal(queue.getPendingDroppableCount(), 3);
+
+  // 单帧异常不影响后续帧执行
+  queue.enqueue(() => {
+    throw new Error('decode failed');
+  }, { droppable: false });
+  queue.enqueue(() => {
+    executed.push('after-error');
+  }, { droppable: false });
+
+  releaseBlocker();
+  await queue.whenIdle();
+
+  assert.equal(queue.getPendingCount(), 0);
+  assert.equal(queue.getPendingDroppableCount(), 0);
+  assert.deepEqual(executed, [
+    'blocker:start',
+    'blocker:end',
+    'resize-1',
+    'copyrect-1',
+    'webp-3',
+    'webp-4',
+    'webp-5',
+    'after-error',
+  ]);
+});
+
+test('Phase 2 回归: DesktopSetupGuide 子组件独立静态渲染', async () => {
+  const html = await renderUi(
+    h(DesktopSetupGuide, {
+      status: makeStatus({
+        installed: false,
+        running: false,
+        setup: { state: 'failed', logs: ['E: Unable to locate package'], error: 'apt exited with 100' },
+      }),
+      actionBusy: null,
+      onRunSetup: () => {},
+    }),
+  );
+  assert.ok(html.includes('尚未安装虚拟桌面组件'));
+  assert.ok(html.includes('安装失败'));
+  assert.ok(html.includes('apt exited with 100'));
+  assert.ok(html.includes('E: Unable to locate package'));
 });

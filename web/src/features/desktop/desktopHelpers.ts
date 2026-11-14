@@ -1,8 +1,45 @@
-import type { DesktopQualityMode } from '../../types';
+import type {
+  DesktopQualityMode,
+  DesktopSetupProgress,
+  DesktopStartResult,
+  DesktopStatus,
+} from '../../types';
 
 export const DEFAULT_DESKTOP_WIDTH = 640;
 export const MIN_DESKTOP_WIDTH = 420;
 export const DESKTOP_WIDTH_STORAGE_KEY = 'pi-desktop-panel-width';
+export const MAX_PENDING_WEBP_FRAMES = 4;
+
+export type WsConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
+
+export interface DesktopSize {
+  width: number;
+  height: number;
+}
+
+export interface DesktopStatusBadge {
+  label: string;
+  pill: string;
+  dot: string;
+}
+
+export interface RenderQueueTaskOptions {
+  droppable?: boolean;
+}
+
+export interface BoundedRenderQueue {
+  enqueue: (task: () => Promise<void> | void, options?: RenderQueueTaskOptions) => void;
+  getPendingCount: () => number;
+  getPendingDroppableCount: () => number;
+  whenIdle: () => Promise<void>;
+}
+
+export interface DesktopLifecycleOutcome {
+  status?: DesktopStatus;
+  ok: boolean;
+  error: string | null;
+  shouldReconnect: boolean;
+}
 
 export interface NetworkConnectionLike {
   saveData?: boolean;
@@ -212,4 +249,208 @@ export function domButtonsToRfbMask(buttons: number): number {
   if (buttons & 4) mask |= 2;
   if (buttons & 2) mask |= 4;
   return mask;
+}
+
+/** 解析 `'1280x800'` 分辨率字符串，不合法时回退到 `1280x800`。 */
+export function parseResolution(resolution?: string): DesktopSize {
+  if (!resolution) return { width: 1280, height: 800 };
+  const match = /^(\d{2,5})x(\d{2,5})$/i.exec(resolution.trim());
+  if (!match) return { width: 1280, height: 800 };
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 1280, height: 800 };
+  }
+  return { width, height };
+}
+
+/** 读取本地存储的桌面面板宽度并按当前视口钳位。 */
+export function readStoredDesktopWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_DESKTOP_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(DESKTOP_WIDTH_STORAGE_KEY);
+    if (!raw) return clampDesktopWidth(DEFAULT_DESKTOP_WIDTH, window.innerWidth);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return clampDesktopWidth(DEFAULT_DESKTOP_WIDTH, window.innerWidth);
+    return clampDesktopWidth(parsed, window.innerWidth);
+  } catch {
+    return DEFAULT_DESKTOP_WIDTH;
+  }
+}
+
+/** 将浏览器指针坐标映射为远程画布上的整数像素坐标。 */
+export function mapCanvasPointerCoords(
+  canvas: {
+    getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+    width: number;
+    height: number;
+  },
+  clientX: number,
+  clientY: number,
+): { x: number; y: number } | null {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || canvas.width <= 0 || canvas.height <= 0) return null;
+  const x = Math.max(
+    0,
+    Math.min(canvas.width - 1, Math.round(((clientX - rect.left) / rect.width) * canvas.width)),
+  );
+  const y = Math.max(
+    0,
+    Math.min(canvas.height - 1, Math.round(((clientY - rect.top) / rect.height) * canvas.height)),
+  );
+  return { x, y };
+}
+
+/** 计算桌面顶部状态徽章文案与样式。 */
+export function resolveDesktopStatusBadge(params: {
+  paused: boolean;
+  wsState: WsConnectionState;
+  statusLoading: boolean;
+  status: DesktopStatus | null;
+  manuallyStopped: boolean;
+}): DesktopStatusBadge {
+  const { paused, wsState, statusLoading, status, manuallyStopped } = params;
+  if (paused) {
+    return {
+      label: '已省流暂停',
+      pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
+      dot: 'bg-amber-500 dark:bg-amber-400',
+    };
+  }
+  if (wsState === 'connected') {
+    return {
+      label: '已连接',
+      pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
+      dot: 'bg-emerald-500 dark:bg-emerald-400',
+    };
+  }
+  if (wsState === 'connecting') {
+    return {
+      label: '连接中…',
+      pill: 'text-sky-700 bg-sky-500/10 border-sky-500/20 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-400/25',
+      dot: 'bg-sky-500 dark:bg-sky-400 animate-pulse',
+    };
+  }
+  if (wsState === 'error') {
+    return {
+      label: '连接异常',
+      pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
+      dot: 'bg-rose-500 dark:bg-rose-400',
+    };
+  }
+  if (statusLoading && !status) {
+    return {
+      label: '检测中…',
+      pill: 'text-[var(--text-secondary)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
+      dot: 'bg-[var(--text-muted)] animate-pulse',
+    };
+  }
+  if (status && !status.supported) {
+    return {
+      label: '不支持',
+      pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
+      dot: 'bg-rose-500 dark:bg-rose-400',
+    };
+  }
+  if (status && !status.installed) {
+    return {
+      label: '未安装',
+      pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
+      dot: 'bg-amber-500 dark:bg-amber-400',
+    };
+  }
+  if (status && status.running && !manuallyStopped) {
+    return {
+      label: '运行中',
+      pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
+      dot: 'bg-emerald-500 dark:bg-emerald-400',
+    };
+  }
+  return {
+    label: '未启动',
+    pill: 'text-[var(--text-muted)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
+    dot: 'bg-[var(--text-muted)]',
+  };
+}
+
+/** 判定 `/api/desktop/start` 或 `/api/desktop/restart` 响应是否允许重连 WS。 */
+export function resolveDesktopLifecycleAction(
+  res: DesktopStartResult,
+  fallbackError: string,
+): DesktopLifecycleOutcome {
+  if (!res.ok) {
+    return {
+      status: res.status,
+      ok: false,
+      error: res.status?.message || fallbackError,
+      shouldReconnect: false,
+    };
+  }
+  return {
+    status: res.status,
+    ok: true,
+    error: null,
+    shouldReconnect: true,
+  };
+}
+
+/** 判定是否需要轮询桌面状态以及轮询间隔（安装中 1.5s，未安装 2.5s）。 */
+export function shouldPollDesktopStatus(
+  installed: boolean | undefined,
+  setupState: DesktopSetupProgress['state'] | undefined,
+): { poll: boolean; intervalMs: number } {
+  const poll = installed === false || setupState === 'running';
+  return {
+    poll,
+    intervalMs: setupState === 'running' ? 1500 : 2500,
+  };
+}
+
+/**
+ * 创建有界画布渲染队列：当积压的可丢弃帧（脏矩形 WebP）超过阈值时丢弃最旧的中间帧，
+ * 但绝不丢弃 `resize` / `copyrect` 等不可丢弃任务。
+ */
+export function createBoundedRenderQueue(
+  maxPendingDroppable = MAX_PENDING_WEBP_FRAMES,
+): BoundedRenderQueue {
+  let chain: Promise<void> = Promise.resolve();
+  let pendingCount = 0;
+  const droppableQueue: Array<{ cancelled: boolean }> = [];
+
+  const enqueue = (
+    task: () => Promise<void> | void,
+    options: RenderQueueTaskOptions = {},
+  ): void => {
+    const token = options.droppable ? { cancelled: false } : null;
+    if (token) {
+      droppableQueue.push(token);
+      while (droppableQueue.length > maxPendingDroppable) {
+        const stale = droppableQueue.shift();
+        if (stale) stale.cancelled = true;
+      }
+    }
+    pendingCount += 1;
+    chain = chain
+      .then(async () => {
+        if (token) {
+          const idx = droppableQueue.indexOf(token);
+          if (idx !== -1) droppableQueue.splice(idx, 1);
+          if (token.cancelled) return;
+        }
+        await task();
+      })
+      .catch(() => {
+        // 忽略单帧渲染错误，避免中断后续帧队列
+      })
+      .finally(() => {
+        pendingCount = Math.max(0, pendingCount - 1);
+      });
+  };
+
+  return {
+    enqueue,
+    getPendingCount: () => pendingCount,
+    getPendingDroppableCount: () => droppableQueue.length,
+    whenIdle: () => chain,
+  };
 }
