@@ -401,7 +401,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const restartService = options.restartService ?? ((config: { dataDir: string }) => restartDaemon(config));
   const stopService = options.stopService ?? ((config: { dataDir: string }) => stopDaemon(config));
   const notify = options.onProgress ?? (() => {});
-  const probeTimeoutMs = options.probeTimeoutMs ?? 30000;
+  // 探活窗口要能覆盖「服务真的启动完」：启动耗时随存量数据增长（生产在 558 个 thread、
+  // 215MB memory.db 时约 31 秒），30 秒窗口会卡在边界，表现为「探活失败 → 自动回滚」的假失败。
+  const probeTimeoutMs = options.probeTimeoutMs ?? 90000;
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
   const totalSteps = UPGRADE_STEPS.length;
 
