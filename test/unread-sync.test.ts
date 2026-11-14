@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-unread-sync-'));
+process.env.PI_BOT_DATA = dataDir;
+
+import { importWeb } from './helpers/web.js';
+
+const { BotDb } = await import('../src/db.js');
+const { foldUnread, applyReadMark, pendingReadSyncs } = await importWeb('lib/unread');
+const { parseReadEvent, attachUnreadFeed } = await importWeb('lib/unreadFeed');
+const {
+  store,
+  actions,
+  resetStore,
+  applyUnreadRows,
+  applyReadWatermark,
+  pruneUnreadBots,
+  getServerReadMarks,
+  recordServerReadMark,
+} = await importWeb('store/state');
+
+after(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------ 1. BotDb watermarks
+test('BotDb read watermarks advance monotonically and persist across reopen', () => {
+  const dbPath = path.join(dataDir, 'watermarks.db');
+  const db1 = new BotDb(dbPath);
+  try {
+    assert.equal(db1.getReadWatermark('bot-a'), undefined);
+    assert.deepEqual(db1.listReadWatermarks(), {});
+
+    const first = db1.advanceReadWatermark('bot-a', 12, 1000);
+    assert.deepEqual(first, { readSeq: 12, updatedAt: 1000, changed: true });
+    assert.equal(db1.getReadWatermark('bot-a'), 12);
+
+    // Lower or equal seq must be a no-op with changed=false and preserve original updatedAt.
+    const stale = db1.advanceReadWatermark('bot-a', 8, 2000);
+    assert.deepEqual(stale, { readSeq: 12, updatedAt: 1000, changed: false });
+    const equal = db1.advanceReadWatermark('bot-a', 12, 2500);
+    assert.deepEqual(equal, { readSeq: 12, updatedAt: 1000, changed: false });
+
+    // Higher seq advances monotonically.
+    const second = db1.advanceReadWatermark('bot-a', 19, 3000);
+    assert.deepEqual(second, { readSeq: 19, updatedAt: 3000, changed: true });
+
+    db1.advanceReadWatermark('bot-b', 4, 3500);
+    assert.deepEqual(db1.listReadWatermarks(), { 'bot-a': 19, 'bot-b': 4 });
+  } finally {
+    db1.close();
+  }
+
+  const db2 = new BotDb(dbPath);
+  try {
+    assert.equal(db2.getReadWatermark('bot-a'), 19);
+    assert.deepEqual(db2.listReadWatermarks(), { 'bot-a': 19, 'bot-b': 4 });
+  } finally {
+    db2.close();
+  }
+});
+
+// ------------------------------------------------------------------ 2. foldUnread / applyReadMark / pendingReadSyncs
+test('foldUnread hydrates from server readSeq on a fresh browser without local marks', () => {
+  const next = foldUnread({
+    rows: {},
+    marks: {},
+    byBotId: {},
+    incoming: [
+      { botId: 'a', conversationId: '1', latestSeq: 10, recentSeqs: [4, 7, 10], readSeq: 5 },
+      { botId: 'b', conversationId: '2', latestSeq: 6, recentSeqs: [3, 6], readSeq: 6 },
+    ],
+    replaceAll: true,
+    activeBotId: null,
+  });
+
+  assert.deepEqual(next.marks, { a: 5, b: 6 });
+  assert.deepEqual(next.byBotId, { a: 2, b: 0 });
+});
+
+test('foldUnread seeds latestSeq only when neither server nor local has a watermark', () => {
+  const next = foldUnread({
+    rows: {},
+    marks: {},
+    byBotId: {},
+    incoming: [{ botId: 'legacy', conversationId: '1', latestSeq: 14, recentSeqs: [10, 12, 14] }],
+    replaceAll: true,
+    activeBotId: null,
+  });
+
+  assert.deepEqual(next.marks, { legacy: 14 });
+  assert.deepEqual(next.byBotId, { legacy: 0 });
+});
+
+test('foldUnread preserves valid higher local marks for upgrade migration, but discards corrupt marks > latestSeq', () => {
+  const next = foldUnread({
+    rows: {},
+    marks: {
+      migrating: 8, // valid local mark ahead of server readSeq=5 and <= latestSeq=10
+      corrupt: 99, // bogus local mark > latestSeq=10
+    },
+    byBotId: {},
+    incoming: [
+      { botId: 'migrating', conversationId: '1', latestSeq: 10, recentSeqs: [5, 8, 10], readSeq: 5 },
+      { botId: 'corrupt', conversationId: '2', latestSeq: 10, recentSeqs: [5, 8, 10], readSeq: 6 },
+    ],
+    replaceAll: true,
+    activeBotId: null,
+  });
+
+  assert.deepEqual(next.marks, { migrating: 8, corrupt: 6 });
+  assert.deepEqual(next.byBotId, { migrating: 1, corrupt: 2 });
+});
+
+test('applyReadMark clears badges monotonically and ignores invalid or lower seqs', () => {
+  const initial = foldUnread({
+    rows: {},
+    marks: {},
+    byBotId: {},
+    incoming: [{ botId: 'a', conversationId: '1', latestSeq: 10, recentSeqs: [4, 7, 10], readSeq: 4 }],
+    replaceAll: true,
+    activeBotId: null,
+  });
+  assert.equal(initial.byBotId.a, 2);
+
+  // Stale / equal / invalid inputs return the exact same object reference.
+  assert.equal(applyReadMark(initial, 'a', 4, null), initial);
+  assert.equal(applyReadMark(initial, 'a', 2, null), initial);
+  assert.equal(applyReadMark(initial, 'a', -1, null), initial);
+  assert.equal(applyReadMark(initial, 'a', Number.NaN, null), initial);
+  assert.equal(applyReadMark(initial, '', 10, null), initial);
+
+  const cleared = applyReadMark(initial, 'a', 10, null);
+  assert.equal(cleared.marks.a, 10);
+  assert.equal(cleared.byBotId.a, 0);
+});
+
+test('pendingReadSyncs selects only bots whose local mark is ahead of confirmed server mark', () => {
+  const rows = {
+    a: { botId: 'a', conversationId: '1', latestSeq: 10, recentSeqs: [10], readSeq: 5 },
+    b: { botId: 'b', conversationId: '2', latestSeq: 8, recentSeqs: [8], readSeq: 8 },
+    c: { botId: 'c', conversationId: '3', latestSeq: 4, recentSeqs: [4] },
+  };
+  const pending = pendingReadSyncs(
+    { a: 10, b: 8, c: 4, deleted: 9 },
+    { a: 5, b: 8 },
+    rows,
+  );
+  assert.deepEqual(pending, [
+    { botId: 'a', seq: 10 },
+    { botId: 'c', seq: 4 },
+  ]);
+});
+
+// ------------------------------------------------------------------ 3. SSE read feed & store
+test('parseReadEvent validates payloads and attachUnreadFeed dispatches read events', () => {
+  assert.deepEqual(parseReadEvent({ botId: 'a', readSeq: 7.9, updatedAt: 123 }), { botId: 'a', readSeq: 7 });
+  assert.equal(parseReadEvent(null), null);
+  assert.equal(parseReadEvent([]), null);
+  assert.equal(parseReadEvent({ botId: '', readSeq: 5 }), null);
+  assert.equal(parseReadEvent({ botId: 'a', readSeq: -1 }), null);
+  assert.equal(parseReadEvent({ botId: 'a', readSeq: Number.NaN }), null);
+
+  const listeners = new Map<string, Array<(event: { data?: unknown }) => void>>();
+  const source = {
+    addEventListener(type: string, listener: (event: { data?: unknown }) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+  };
+
+  const receivedReads: Array<{ botId: string; readSeq: number }> = [];
+  const errors: string[] = [];
+  attachUnreadFeed(source, {
+    pull: () => {},
+    apply: () => {},
+    onRead: (botId: string, readSeq: number) => receivedReads.push({ botId, readSeq }),
+    onError: (context: string) => errors.push(context),
+  });
+
+  for (const fn of listeners.get('read') ?? []) {
+    fn({ data: JSON.stringify({ botId: 'a', readSeq: 12, updatedAt: 100 }) });
+    fn({ data: { botId: 'b', readSeq: 5 } });
+    fn({ data: 'not-json{' });
+    fn({ data: JSON.stringify({ botId: '', readSeq: 1 }) });
+  }
+
+  assert.deepEqual(receivedReads, [
+    { botId: 'a', readSeq: 12 },
+    { botId: 'b', readSeq: 5 },
+  ]);
+  assert.equal(errors.length, 2);
+});
+
+test('store applyUnreadRows and applyReadWatermark synchronize badges and serverReadMarks across devices', () => {
+  resetStore();
+  actions.session((slice) => ({ ...slice, activeBotId: 'a' }));
+
+  applyUnreadRows(
+    [
+      { botId: 'a', conversationId: '1', latestSeq: 10, recentSeqs: [10], readSeq: 10 },
+      { botId: 'b', conversationId: '2', latestSeq: 15, recentSeqs: [11, 13, 15], readSeq: 10 },
+    ],
+    { replaceAll: true },
+  );
+
+  assert.deepEqual(getServerReadMarks(), { a: 10, b: 10 });
+  assert.equal(store.get().unread.byBotId.b, 3);
+
+  // Another device reads bot b up to seq 15 via SSE read.
+  applyReadWatermark('b', 15);
+  assert.deepEqual(getServerReadMarks(), { a: 10, b: 15 });
+  assert.equal(store.get().unread.marks.b, 15);
+  assert.equal(store.get().unread.byBotId.b, 0);
+
+  // Stale lower readSeq does not roll back serverReadMarks or local marks.
+  recordServerReadMark('b', 12);
+  applyReadWatermark('b', 12);
+  assert.equal(getServerReadMarks().b, 15);
+  assert.equal(store.get().unread.marks.b, 15);
+
+  // Pruning a deleted bot removes both store mark and serverReadMarks entry.
+  pruneUnreadBots(['a']);
+  assert.deepEqual(getServerReadMarks(), { a: 10 });
+  assert.equal('b' in store.get().unread.marks, false);
+});

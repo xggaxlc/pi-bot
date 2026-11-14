@@ -1,8 +1,9 @@
 {
-  "version": 2,
+  "version": 3,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
-    "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e"
+    "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
+    "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3"
   },
   "shape": [
     {
@@ -183,6 +184,33 @@
           "where": null
         }
       ]
+    },
+    {
+      "name": "bot_read_watermarks",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "read_seq",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
     },
     {
       "name": "scheduled_tasks",

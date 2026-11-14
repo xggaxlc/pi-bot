@@ -54,7 +54,7 @@ import { createMigrations } from './migrations.js';
 import type { BotPurgeResult } from './delete-cascade.js';
 import type { TrashEntry } from '../domain/trash.js';
 import type { ThreadDoc } from './docs.js';
-import { EventBus } from './events.js';
+import { EventBus, type DmActivity } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { ConversationService } from './conversation-service.js';
@@ -745,10 +745,15 @@ export class Platform {
     return await this.conversations.thread(conversationId);
   }
 
-  async dmActivities(
-    limit = 30,
-  ): Promise<Array<{ botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] }>> {
-    return await this.conversations.dmActivities(limit);
+  async dmActivities(limit = 30): Promise<DmActivity[]> {
+    const [rows, marks] = await Promise.all([
+      this.conversations.dmActivities(limit),
+      Promise.resolve(this.db.listReadWatermarks()),
+    ]);
+    return rows.map((row) => {
+      const readSeq = marks[row.botId];
+      return readSeq === undefined ? row : { ...row, readSeq };
+    });
   }
 
   async archiveThread(conversationId: string, archived: boolean): Promise<void> {

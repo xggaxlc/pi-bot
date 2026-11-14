@@ -2,6 +2,7 @@ import type {
   EnvironmentProbeResult,
   EnvironmentScanResult,
   EnvironmentHostKeyRecord,
+  MarkBotReadResult,
   McpServerInput,
   McpServerStatus,
   ProviderInput,
@@ -587,6 +588,13 @@ export function triggerUpgrade(): Promise<UpgradeResult> {
  */
 export function getStaleWork(): Promise<StaleWorkReport> {
   return api<StaleWorkReport>('/api/system/stale-work', { cache: 'no-store' });
+}
+
+export function markBotRead(botId: string, seq: number): Promise<MarkBotReadResult> {
+  return api<MarkBotReadResult>(`/api/bots/${encodeURIComponent(botId)}/read`, {
+    method: 'POST',
+    body: { seq },
+  });
 }
 
 

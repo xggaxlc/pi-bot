@@ -107,6 +107,8 @@ export function unreadCount(activity: BotActivity, watermark: number | undefined
 export interface UnreadRow extends BotActivity {
   botId: string;
   conversationId: string;
+  /** 服务端已存储的已读水线（`bot_read_watermarks`）；未写过时省略。 */
+  readSeq?: number;
 }
 
 /** 未读表的三样东西：本地已知的行、本窗口的水线、算好的条数（store 的 `unread` 片就是它）。 */
@@ -114,6 +116,11 @@ export interface UnreadState {
   rows: Record<string, UnreadRow>;
   marks: Record<string, number>;
   byBotId: Record<string, number>;
+}
+
+export interface ReadSyncTarget {
+  botId: string;
+  seq: number;
 }
 
 export interface FoldUnreadInput extends UnreadState {
@@ -130,21 +137,76 @@ export interface FoldUnreadInput extends UnreadState {
 /**
  * 收到一批行之后的新表：**替换行 + 重算条数**，不做别的。
  *
- * 条数仍走 `unreadCount()`（与轮询时同一个函数、同一份水线），所以「事件推来的」与「刚好又拉了一次」相等。
- * 本窗口第一次见到某只 Bot（没有水线）时把它的现有历史记成已读：否则换一个浏览器打开，每只没点开过的 Bot
- * 都挂一个「30+」，这个标记就没意义了。`activity` 也走这条规则 —— 等价性优先于「新 Bot 也亮一下」。
+ * 条数仍走 `unreadCount()`（与服务端水线 / 本地缓存水线同一套口径）：
+ * - 若服务端带有 `readSeq`，优先以服务端水线为真值（只在本地已有更高有效水线 `<= latestSeq` 时保留乐观值/待迁移的旧缓存）；
+ * - 若服务端尚无记录（`readSeq === undefined`），保留本地已有水线；两边都没有时才把现有历史记为已读，避免新库或升级首屏满窗 `30+`。
  */
 export function foldUnread({ rows, marks, incoming, replaceAll, activeBotId }: FoldUnreadInput): UnreadState {
   const nextRows: Record<string, UnreadRow> = replaceAll ? {} : { ...rows };
   const nextMarks: Record<string, number> = { ...marks };
   for (const row of incoming) {
     nextRows[row.botId] = row;
-    if (!(row.botId in nextMarks)) nextMarks[row.botId] = row.latestSeq;
+    if (typeof row.readSeq === 'number' && Number.isFinite(row.readSeq) && row.readSeq >= 0) {
+      const serverRead = Math.trunc(row.readSeq);
+      const prev = nextMarks[row.botId];
+      if (typeof prev === 'number' && Number.isFinite(prev) && prev >= 0) {
+        nextMarks[row.botId] =
+          prev > row.latestSeq && serverRead <= row.latestSeq ? serverRead : Math.max(prev, serverRead);
+      } else {
+        nextMarks[row.botId] = serverRead;
+      }
+    } else if (!(row.botId in nextMarks)) {
+      nextMarks[row.botId] = row.latestSeq;
+    }
   }
   if (activeBotId && nextRows[activeBotId]) {
-    nextMarks[activeBotId] = Math.max(nextMarks[activeBotId], nextRows[activeBotId].latestSeq);
+    const prev = nextMarks[activeBotId];
+    const activeLatest = nextRows[activeBotId].latestSeq;
+    nextMarks[activeBotId] =
+      typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, activeLatest) : activeLatest;
   }
   return { rows: nextRows, marks: nextMarks, byBotId: countRows(nextRows, nextMarks, activeBotId) };
+}
+
+/**
+ * 收到 SSE `read` 事件或 `POST /api/bots/:id/read` 回执：单调推进对应 Bot 的水线并重算未读条数。
+ * 忽略非法或未比当前水线更大的值（返回原引用，不触发无意义重渲染）。
+ */
+export function applyReadMark(
+  state: UnreadState,
+  botId: string,
+  readSeq: number,
+  activeBotId: string | null,
+): UnreadState {
+  if (!botId || typeof readSeq !== 'number' || !Number.isFinite(readSeq) || readSeq < 0) {
+    return state;
+  }
+  const normalized = Math.trunc(readSeq);
+  const prev = state.marks[botId];
+  const next = typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, normalized) : normalized;
+  if (prev === next) return state;
+  const nextMarks = { ...state.marks, [botId]: next };
+  return { rows: state.rows, marks: nextMarks, byBotId: countRows(state.rows, nextMarks, activeBotId) };
+}
+
+/**
+ * 找出本地水线领先于服务端已确认水线（`serverMarks`）的 Bot，供客户端幂等补推 `POST /api/bots/:id/read`。
+ */
+export function pendingReadSyncs(
+  marks: Record<string, number>,
+  serverMarks: Record<string, number>,
+  rows: Record<string, UnreadRow>,
+): ReadSyncTarget[] {
+  const pending: ReadSyncTarget[] = [];
+  for (const [botId, seq] of Object.entries(marks)) {
+    if (!(botId in rows)) continue;
+    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) continue;
+    const normalized = Math.trunc(seq);
+    const confirmed = serverMarks[botId];
+    if (typeof confirmed === 'number' && Number.isFinite(confirmed) && confirmed >= normalized) continue;
+    pending.push({ botId, seq: normalized });
+  }
+  return pending;
 }
 
 /**

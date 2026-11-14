@@ -109,3 +109,16 @@ export type {
   WorkProgressKind,
   WorkspaceConfig,
 } from '../../../src/contracts/index.js';
+
+export interface MarkBotReadResult {
+  ok: boolean;
+  botId: string;
+  readSeq: number;
+  updatedAt: number;
+}
+
+export interface ReadWatermarkEvent {
+  botId: string;
+  readSeq: number;
+  updatedAt: number;
+}

@@ -12,6 +12,7 @@
  * 丢失场景（断线、在别处打开）。
  */
 
+import { applyReadWatermark } from '../store/state';
 import type { UnreadRow } from './unread';
 
 /** 只用到 `addEventListener`：真的 `EventSource` 与测试里的假对象都满足。 */
@@ -24,6 +25,8 @@ export interface UnreadFeedDeps {
   pull: () => unknown;
   /** 把一批行并进 store；`replaceAll` 决定是整表还是「只替换这些 Bot」。 */
   apply: (rows: UnreadRow[], replaceAll: boolean) => void;
+  /** 其它设备/标签页通过 `POST /api/bots/:id/read` 推进已读水线时触发；默认写入 store。 */
+  onRead?: (botId: string, readSeq: number) => void;
   /** 解析失败 / 行不合法时收口：默认 `console.error`，不静默。 */
   onError?: (context: string, detail: unknown) => void;
 }
@@ -42,6 +45,15 @@ export function parseActivityRows(raw: unknown): UnreadRow[] | null {
   return bots.filter(isUnreadRow);
 }
 
+/** 解析 `read` 事件体 `{ botId, readSeq, updatedAt? }`。 */
+export function parseReadEvent(raw: unknown): { botId: string; readSeq: number } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const payload = raw as Record<string, unknown>;
+  if (typeof payload.botId !== 'string' || payload.botId === '') return null;
+  if (typeof payload.readSeq !== 'number' || !Number.isFinite(payload.readSeq) || payload.readSeq < 0) return null;
+  return { botId: payload.botId, readSeq: Math.trunc(payload.readSeq) };
+}
+
 const isUnreadRow = (value: unknown): value is UnreadRow => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
@@ -52,15 +64,17 @@ const isUnreadRow = (value: unknown): value is UnreadRow => {
     typeof row.latestSeq === 'number' &&
     Number.isFinite(row.latestSeq) &&
     Array.isArray(row.recentSeqs) &&
-    row.recentSeqs.every((seq) => typeof seq === 'number' && Number.isFinite(seq))
+    row.recentSeqs.every((seq) => typeof seq === 'number' && Number.isFinite(seq)) &&
+    (row.readSeq === undefined || (typeof row.readSeq === 'number' && Number.isFinite(row.readSeq) && row.readSeq >= 0))
   );
 };
 
 /**
- * 把两条事件接上。**每次（重）连上都整拉一次**是这里唯一会打 `/api/unread` 的地方（`activity` 不拉）。
+ * 把三条事件接上：`connected` 整拉、 `activity` 局部替换、`read` 跨端同步已读水线。
  */
 export function attachUnreadFeed(source: EventSourceLike, deps: UnreadFeedDeps): void {
   const report = deps.onError ?? ((context: string, detail: unknown) => console.error(context, detail));
+  const handleRead = deps.onRead ?? applyReadWatermark;
 
   source.addEventListener('connected', () => {
     try {
@@ -90,5 +104,23 @@ export function attachUnreadFeed(source: EventSourceLike, deps: UnreadFeedDeps):
       return;
     }
     deps.apply(rows, false);
+  });
+
+  source.addEventListener('read', (event) => {
+    let raw: unknown = event?.data;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch (error) {
+        report('Error parsing read event:', error);
+        return;
+      }
+    }
+    const parsed = parseReadEvent(raw);
+    if (!parsed) {
+      report('Read event without valid payload:', raw);
+      return;
+    }
+    handleRead(parsed.botId, parsed.readSeq);
   });
 }
