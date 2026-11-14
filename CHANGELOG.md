@@ -6,12 +6,11 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
-## v0.13.1 — 2026-11-14
+## v0.14.0 — 2026-11-14
 
 ### 用户可见
 
 - **新增内置宿主「电脑桌面」查看与远程控制**：对话顶栏新增桌面按钮（命令面板 `⌘K` 亦可切换），支持右侧可拖拽分栏与全屏浏览。桌面画面经自建桥接转为 WebP 脏矩形帧推送，提供「高清 / 省流」模式（蜂窝 / 慢速网络自动默认省流），页面切后台 30 秒自动暂停、切回自动重连；支持中文 / 任意文本直投输入与常用快捷键栏。Ubuntu 主机未装桌面依赖时可在网页引导页一键安装或运行 `pi-bot desktop setup`，macOS 直接复用系统屏幕共享。
-- **定时任务历史弹窗与状态同步修复（#339 / #340）**：优化定时任务执行历史弹窗并消除空白卡片；恢复切后台后的 SSE 同步，修复记忆变更预览与新话题闪烁，并实时同步各 Bot 运行状态。
 
 ### 升级须知
 
@@ -23,7 +22,27 @@
 ### 内部
 
 - 新增内置远程桌面全栈：`src/contracts/desktop.ts`、`src/runtime/desktop-rfb.ts`（纯 TypeScript RFB 3.8 / VNC DES 认证 / WebP 脏矩形编码）、`src/runtime/desktop-service.ts`（平台探测、VNC 生命周期与装机管理）、`src/routes/desktop.ts`（`/api/desktop/*` 与 `/api/desktop/ws` 鉴权/Host/Origin 守卫）、`src/cli/desktop.ts`（`pi-bot desktop` 子命令与 `doctor` 探测）、`web/src/features/desktop/DesktopPanel.tsx` 与 `desktopHelpers.ts`。
-- 包含前置修复 `#339`（定时任务执行历史弹窗）与 `#340`（切后台 SSE 同步、记忆变更预览、Bot 运行状态实时同步）。
+- 本版基于已发布的 v0.13.1（`#339` 定时任务执行历史弹窗、`#340` 切后台 SSE 同步与 Bot 运行状态实时同步）。
+
+## v0.13.1 — 2026-11-14
+
+### 用户可见
+
+- **切后台回来不再断线**：手机锁屏、浏览器切到别的标签页再回来，消息推送会自动重连并补拉这段时间的更新，不用手动刷新；服务端 45 秒没心跳也会兜底重连。
+- **侧栏实时显示所有 Bot 的运行状态**：正在干活的 Bot 绿点会一直亮着，切到别的 Bot 也不丢，并去掉多余的「在跑」文字。
+- **定时任务「执行历史」弹窗重做**：空白气泡卡片不再渲染，连续工具调用收拢为一个可展开的过程组，长或分行的触发指令默认收成一行，时间按该任务自己的时区显示，加载失败给出原因和「重试」。
+- **记忆「变更记录」可滚动预览与点开放大查看**（改动前后对比）；新建话题时侧栏不再闪一下空白记忆。
+
+### 升级须知
+
+- **没有库结构变化**，不需要迁移。
+- **本版主要是前端改动**：升级后建议强刷一次页面（或用应用内「检查更新」）拿到新前端资源。
+
+### 内部
+
+- `#340`：新增 `web/src/lib/sseHealth.ts`（`visibilitychange` / `pageshow` / `online` / `focus` + 45s ping 看门狗），新增 `bot_status` SSE 事件与 `connected` / `/api/bootstrap` 快照，`MemoryHistoryPanel` 去掉 `line-clamp-3`，reset 首条消息前保留 `conversationId`。
+- `#339`：新增 `web/src/lib/scheduleRunsView.ts` 与 `ScheduleRunTranscript.tsx`，`ScheduleRunsDialog` 用请求序号防串号并在刷新时重拉选中轨迹。
+- 合并前完整门禁：typecheck / check:web / oxlint / `npm test` 1858 条 + `test:empty-home` 1858 条全绿。
 
 ## v0.13.0 — 2026-11-14
 
