@@ -240,16 +240,96 @@ function defaultVerifyManagedPid(pid: number): boolean {
   }
 }
 
-function buildXstartupScript(): string {
+const ISOLATED_DESKTOP_UNSET_KEYS = [
+  'WAYLAND_DISPLAY',
+  'SWAYSOCK',
+  'I3SOCK',
+  'SESSION_MANAGER',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'GNOME_DESKTOP_SESSION_ID',
+  'GNOME_SHELL_SESSION_MODE',
+  'GNOME_SETUP_DISPLAY',
+  'GNOME_TERMINAL_SCREEN',
+  'GNOME_TERMINAL_SERVICE',
+  'SYSTEMD_EXEC_PID',
+  'INVOCATION_ID',
+  'JOURNAL_STREAM',
+  'MANAGERPID',
+  'XDG_SESSION_ID',
+  'XDG_SEAT',
+  'XDG_VTNR',
+  'AT_SPI_BUS_ADDRESS',
+  'GTK_MODULES',
+] as const;
+
+function buildIsolatedDesktopOverrides(display: string, runtimeDir: string): Record<string, string> {
+  return {
+    DISPLAY: display,
+    XDG_RUNTIME_DIR: runtimeDir,
+    GDK_BACKEND: 'x11',
+    QT_QPA_PLATFORM: 'xcb',
+    SDL_VIDEODRIVER: 'x11',
+    CLUTTER_BACKEND: 'x11',
+    XDG_SESSION_TYPE: 'x11',
+    XDG_CURRENT_DESKTOP: 'XFCE',
+    XDG_SESSION_DESKTOP: 'xfce',
+    DESKTOP_SESSION: 'xfce',
+    NO_AT_BRIDGE: '1',
+  };
+}
+
+/**
+ * Strip host Wayland / GNOME / systemd-user session variables and enforce an
+ * isolated X11 + XFCE environment so GUI apps render only inside Xvnc.
+ */
+export function buildIsolatedDesktopEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  display: string,
+  runtimeDir: string,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of ISOLATED_DESKTOP_UNSET_KEYS) {
+    delete env[key];
+  }
+  return {
+    ...env,
+    ...buildIsolatedDesktopOverrides(display, runtimeDir),
+  };
+}
+
+function escapeShellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildXstartupScript(runtimeDir: string): string {
+  const unsetLines = ISOLATED_DESKTOP_UNSET_KEYS.map((key) => `unset ${key}`);
+  const overrides = buildIsolatedDesktopOverrides('', runtimeDir);
+  const exportLines = Object.entries(overrides)
+    .filter(([key]) => key !== 'DISPLAY')
+    .map(([key, value]) => `export ${key}=${key === 'XDG_RUNTIME_DIR' ? escapeShellSingleQuote(value) : value}`);
+
   return [
     '#!/bin/sh',
-    'unset SESSION_MANAGER',
-    'unset DBUS_SESSION_BUS_ADDRESS',
+    ...unsetLines,
+    ...exportLines,
     'export LANG=C.UTF-8',
+    'mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true',
+    'if command -v xsetroot >/dev/null 2>&1; then',
+    '  xsetroot -solid "#1e293b" >/dev/null 2>&1 || true',
+    'fi',
+    'run_session() {',
+    '  if command -v dbus-run-session >/dev/null 2>&1; then',
+    '    exec dbus-run-session -- "$@"',
+    '  elif command -v dbus-launch >/dev/null 2>&1; then',
+    '    exec dbus-launch --exit-with-session "$@"',
+    '  else',
+    '    exec "$@"',
+    '  fi',
+    '}',
     'if command -v startxfce4 >/dev/null 2>&1; then',
-    '  exec dbus-launch --exit-with-session startxfce4',
+    '  run_session startxfce4',
     'elif command -v openbox-session >/dev/null 2>&1; then',
-    '  exec dbus-launch --exit-with-session openbox-session',
+    '  run_session openbox-session',
     'fi',
     'exit 1',
     '',
@@ -317,8 +397,16 @@ export class DesktopService {
     return 'unsupported';
   }
 
+  private isExternalDesktopMode(): boolean {
+    return this.rawPlatform === 'linux' && process.env.PI_BOT_DESKTOP_EXTERNAL?.trim() === '1';
+  }
+
   private desktopDir(): string {
     return path.join(this.dataDir, 'desktop');
+  }
+
+  private runtimeDir(): string {
+    return path.join(this.desktopDir(), 'runtime');
   }
 
   private pidFilePath(): string {
@@ -387,7 +475,7 @@ export class DesktopService {
   getRfbPassword(): string | undefined {
     const envPw = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
     if (envPw) return envPw;
-    if (this.platformKind() === 'linux') {
+    if (this.platformKind() === 'linux' && !this.isExternalDesktopMode()) {
       try {
         const keyFile = this.vncKeyPath();
         if (fs.existsSync(keyFile)) {
@@ -510,6 +598,29 @@ export class DesktopService {
     }
 
     // Linux
+    if (this.isExternalDesktopMode()) {
+      const port = this.configuredPort ?? parsePositivePort(process.env.PI_BOT_DESKTOP_PORT, 5900);
+      const running = await this.probeTcpPort(host, port);
+      return {
+        platform,
+        supported: true,
+        installed: true,
+        running,
+        managed: false,
+        host,
+        port,
+        resolution,
+        passwordlessSudo: false,
+        installCommand: DESKTOP_INSTALL_COMMAND,
+        aptCommand: DESKTOP_APT_COMMAND,
+        dependencies: [],
+        setup,
+        message: running
+          ? `外部 VNC 桌面运行中 (${host}:${port})`
+          : `未检测到本地 VNC 服务 (${host}:${port})，请在主桌面会话中开启本地 VNC/屏幕共享（可通过 PI_BOT_DESKTOP_PORT / PI_BOT_DESKTOP_PASSWORD 配置端口与密码）`,
+      };
+    }
+
     const port = this.configuredPort ?? parsePositivePort(process.env.PI_BOT_DESKTOP_PORT, 5999);
     const display = this.configuredDisplay ?? (process.env.PI_BOT_DESKTOP_DISPLAY || ':99');
 
@@ -608,14 +719,22 @@ export class DesktopService {
     }
 
     const dir = this.desktopDir();
+    const runtimeDir = this.runtimeDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(runtimeDir, 0o700);
+    } catch {
+      // ignore chmod errors on filesystems without POSIX permissions
+    }
     const xstartupFile = this.xstartupPath();
-    fs.writeFileSync(xstartupFile, buildXstartupScript(), { encoding: 'utf8', mode: 0o755 });
+    fs.writeFileSync(xstartupFile, buildXstartupScript(runtimeDir), { encoding: 'utf8', mode: 0o755 });
     fs.chmodSync(xstartupFile, 0o755);
 
     const { passwdFile } = this.ensureManagedVncAuth();
     const display = current.display ?? ':99';
     this.cleanupStaleDisplayLock(display);
+    const childEnv = buildIsolatedDesktopEnv(process.env, display, runtimeDir);
 
     const xvncArgs = [
       display,
@@ -640,6 +759,7 @@ export class DesktopService {
     let exitError = '';
     let stderrSnippet = '';
     const xvncChild = this.spawnProcess('Xvnc', xvncArgs, {
+      env: childEnv,
       detached: true,
       stdio: ['ignore', 'ignore', 'pipe'],
     });
@@ -716,7 +836,7 @@ export class DesktopService {
     }
 
     const xstartupChild = this.spawnProcess(xstartupFile, [], {
-      env: { ...process.env, DISPLAY: display },
+      env: childEnv,
       detached: true,
       stdio: 'ignore',
     });
@@ -734,7 +854,11 @@ export class DesktopService {
     return { ok: status.running, status };
   }
 
-  private terminateTrackedChild(child: DesktopChildProcess | undefined, pid: number | undefined): void {
+  private terminateTrackedChild(
+    child: DesktopChildProcess | undefined,
+    pid: number | undefined,
+    killProcessGroup = false,
+  ): void {
     if (pid !== undefined && (pid <= 1 || pid === process.pid)) {
       return;
     }
@@ -746,6 +870,15 @@ export class DesktopService {
         // ignore ESRCH
       }
       return;
+    }
+
+    if (killProcessGroup && pid !== undefined && pid > 1) {
+      try {
+        process.kill(-pid, 'SIGTERM');
+        return;
+      } catch {
+        // fall through to single-process termination if process group does not exist
+      }
     }
 
     if (child && typeof child.kill === 'function') {
@@ -767,10 +900,15 @@ export class DesktopService {
   }
 
   async stop(): Promise<DesktopStartResult> {
+    if (this.isExternalDesktopMode() && !this.xvncChild && !this.xstartupChild) {
+      const status = await this.status();
+      return { ok: true, status };
+    }
+
     const xstartupChild = this.xstartupChild;
     const xstartupPid = xstartupChild?.pid;
     if (xstartupChild || xstartupPid) {
-      this.terminateTrackedChild(xstartupChild, xstartupPid);
+      this.terminateTrackedChild(xstartupChild, xstartupPid, true);
     }
 
     let pid: number | undefined;

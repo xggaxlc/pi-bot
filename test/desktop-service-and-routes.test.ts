@@ -612,6 +612,148 @@ test('DesktopService: runSetup 失败时记录 failed 状态，且 simulated mac
   assert.equal(winStatus.installed, false);
 });
 
+test('DesktopService (simulated Linux): 宿主机存在 GNOME Wayland 环境变量时彻底隔离 Xvnc/xstartup 环境与外部 VNC 模式', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-wayland-iso-'));
+  const spawned: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv; child: FakeChildProcess }> = [];
+  let portUp = false;
+  let nextPid = 51000;
+
+  const envKeys = [
+    'WAYLAND_DISPLAY',
+    'XDG_SESSION_TYPE',
+    'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS',
+    'GDK_BACKEND',
+    'GNOME_DESKTOP_SESSION_ID',
+    'PI_BOT_DESKTOP_EXTERNAL',
+    'PI_BOT_DESKTOP_PORT',
+    'PI_BOT_DESKTOP_PASSWORD',
+  ] as const;
+  const savedEnv = new Map<string, string | undefined>();
+  for (const key of envKeys) {
+    savedEnv.set(key, process.env[key]);
+  }
+
+  try {
+    process.env.WAYLAND_DISPLAY = 'wayland-0';
+    process.env.XDG_SESSION_TYPE = 'wayland';
+    process.env.XDG_RUNTIME_DIR = '/run/user/1000';
+    process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/run/user/1000/bus';
+    process.env.GDK_BACKEND = 'wayland';
+    process.env.GNOME_DESKTOP_SESSION_ID = 'this-is-deprecated';
+    delete process.env.PI_BOT_DESKTOP_EXTERNAL;
+    delete process.env.PI_BOT_DESKTOP_PORT;
+    delete process.env.PI_BOT_DESKTOP_PASSWORD;
+
+    const svc = new DesktopService({
+      platform: 'linux',
+      dataDir: svcDataDir,
+      host: '127.0.0.1',
+      port: 5999,
+      display: ':99',
+      readyTimeoutMs: 1000,
+      readyPollIntervalMs: 10,
+      stopTimeoutMs: 200,
+      whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+      checkPasswordlessSudo: () => false,
+      probeTcpPort: async () => portUp,
+      spawnProcess: (command, args, opts) => {
+        const pid = ++nextPid;
+        const child = new FakeChildProcess(pid);
+        spawned.push({ command, args, env: opts?.env, child });
+        if (command === 'Xvnc') {
+          setTimeout(() => {
+            portUp = true;
+          }, 15);
+        }
+        return child;
+      },
+      killProcess: (_pid, signal) => {
+        if (signal === 'SIGTERM') portUp = false;
+      },
+    });
+
+    const started = await svc.start();
+    assert.equal(started.ok, true);
+    assert.equal(spawned.length, 2);
+
+    const expectedRuntimeDir = path.join(svcDataDir, 'desktop', 'runtime');
+    assert.equal(fs.existsSync(expectedRuntimeDir), true);
+
+    const xstartupEnv = spawned[1].env;
+    assert.ok(xstartupEnv, 'expected xstartup env to be passed');
+    assert.equal(xstartupEnv.WAYLAND_DISPLAY, undefined);
+    assert.equal(xstartupEnv.DBUS_SESSION_BUS_ADDRESS, undefined);
+    assert.equal(xstartupEnv.GNOME_DESKTOP_SESSION_ID, undefined);
+    assert.equal(xstartupEnv.DISPLAY, ':99');
+    assert.equal(xstartupEnv.GDK_BACKEND, 'x11');
+    assert.equal(xstartupEnv.XDG_SESSION_TYPE, 'x11');
+    assert.equal(xstartupEnv.XDG_CURRENT_DESKTOP, 'XFCE');
+    assert.equal(xstartupEnv.XDG_RUNTIME_DIR, expectedRuntimeDir);
+    assert.notEqual(xstartupEnv.XDG_RUNTIME_DIR, '/run/user/1000');
+
+    const xvncEnv = spawned[0].env;
+    assert.ok(xvncEnv, 'expected Xvnc env to be passed');
+    assert.equal(xvncEnv.WAYLAND_DISPLAY, undefined);
+    assert.equal(xvncEnv.XDG_RUNTIME_DIR, expectedRuntimeDir);
+
+    const xstartupScript = fs.readFileSync(path.join(svcDataDir, 'desktop', 'xstartup'), 'utf8');
+    assert.match(xstartupScript, /^unset WAYLAND_DISPLAY$/m);
+    assert.match(xstartupScript, /^unset DBUS_SESSION_BUS_ADDRESS$/m);
+    assert.match(xstartupScript, /^export GDK_BACKEND=x11$/m);
+    assert.match(xstartupScript, /^export XDG_SESSION_TYPE=x11$/m);
+    assert.match(xstartupScript, /\bdbus-run-session\b/);
+
+    await svc.stop();
+
+    // 外部 VNC 模式 (PI_BOT_DESKTOP_EXTERNAL=1)：直连宿主机现有桌面端口（默认 5900），不启动 Xvnc 且不泄露托管 vnc.key
+    process.env.PI_BOT_DESKTOP_EXTERNAL = '1';
+    let probedPort: number | undefined;
+    const extSvc = new DesktopService({
+      platform: 'linux',
+      dataDir: svcDataDir,
+      host: '127.0.0.1',
+      whichCommand: () => false,
+      probeTcpPort: async (_h, p) => {
+        probedPort = p;
+        return false;
+      },
+    });
+    const extDown = await extSvc.status();
+    assert.equal(extDown.managed, false);
+    assert.equal(extDown.installed, true);
+    assert.equal(extDown.running, false);
+    assert.equal(extDown.port, 5900);
+    assert.equal(probedPort, 5900);
+    assert.equal(extSvc.getRfbPassword(), undefined);
+
+    process.env.PI_BOT_DESKTOP_PORT = '5901';
+    process.env.PI_BOT_DESKTOP_PASSWORD = 'host-vnc-pw';
+    const extUpSvc = new DesktopService({
+      platform: 'linux',
+      dataDir: svcDataDir,
+      probeTcpPort: async (_h, p) => {
+        probedPort = p;
+        return true;
+      },
+    });
+    const extUp = await extUpSvc.status();
+    assert.equal(extUp.managed, false);
+    assert.equal(extUp.running, true);
+    assert.equal(extUp.port, 5901);
+    assert.equal(probedPort, 5901);
+    assert.equal(extUpSvc.getRfbPassword(), 'host-vnc-pw');
+  } finally {
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2. RfbBridgeSession against real local net.createServer mock RFB 3.8
 // ---------------------------------------------------------------------------
