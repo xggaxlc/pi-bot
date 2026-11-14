@@ -24,13 +24,13 @@ export const sumUnread = (
   activeBotId: string | null,
 ): number => bots.reduce((total, bot) => total + unreadOfBot(bot.id, unreadByBot, activeBotId), 0);
 
-/** 侧栏每只 Bot 的状态（R-08 / W-n）：需要你处理 > 在跑 > 空闲。 */
+/** 侧栏每只 Bot 的状态（R-08 / W-n）：需要你处理 > 运行中 > 空闲。 */
 export type BotStatus = 'idle' | 'running' | 'needs-you';
 
-/** 三种状态的徽标文案。文案就是判据的名字：读屏与测试都按它断言。 */
+/** 三种状态的徽标文案。运行中由头像绿色状态点表示，不再额外显示「在跑」二字。 */
 export const BOT_STATUS_LABEL: Record<BotStatus, string> = {
   idle: '空闲',
-  running: '在跑',
+  running: '',
   'needs-you': '需要你处理',
 };
 
@@ -44,10 +44,10 @@ export const BOT_STATUS_CLASS: Record<BotStatus, string> = {
 /**
  * 一只 Bot 的状态。判据只有两条（R-08 规格）：
  * - 有未读（本窗口还没看过的助手回复 / 回执 = 侧栏那一行 > 0）→ **需要你处理**；
- * - 否则看板上有 `running` 的工作项 → **在跑**；
+ * - 否则有正在进行的对话 / 看板任务 / 分身 / 定时运行 → **running**；
  * - 都不满足 → **空闲**。
  *
- * 「需要你处理」优先于「在跑」：一只 Bot 可以同时在跑又有未读，这时先让人看未读。
+ * 「需要你处理」优先于「running」：一只 Bot 可以同时在执行又有未读，这时先让人看未读。
  */
 export function botStatusOf(unread: number, running: boolean): BotStatus {
   if (unread > 0) return 'needs-you';
@@ -59,8 +59,8 @@ export const botStatusHint = (status: BotStatus, unread: number): string =>
   status === 'needs-you'
     ? `需要你处理：${formatUnreadCount(unread)} 条未读`
     : status === 'running'
-      ? '在跑：看板上有正在执行的工作'
-      : '空闲：没有未读，也没有在跑的工作';
+      ? '正在思考与执行工作中'
+      : '空闲：没有未读，也没有正在执行的工作';
 
 /** 分组排序：置顶分组排在前面，组内保持原顺序。 */
 export function sortSidebarGroups(groups: BotGroup[]): BotGroup[] {
@@ -134,7 +134,8 @@ export function isBotCurrentlyActive(
   runningBotIds: Set<string>,
   botStatuses: Record<string, string>,
 ): boolean {
-  if (botId === activeBotId) return isLiveRunning;
   const status = botStatuses[botId];
-  return runningBotIds.has(botId) || status === 'busy' || status === 'running' || status === 'active';
+  const backendBusy = runningBotIds.has(botId) || status === 'busy' || status === 'running' || status === 'active';
+  if (botId === activeBotId) return isLiveRunning || backendBusy;
+  return backendBusy;
 }

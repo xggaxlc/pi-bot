@@ -143,16 +143,27 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
           </div>
 
           <div className="mt-0.5 flex items-center gap-1 min-w-0 text-[11px] leading-tight">
-            {/* 状态标签（R-08）：空闲 / 在跑 / 需要你处理 */}
-            <span
-              data-bot-status={status}
-              title={botStatusHint(status, unread)}
-              className={cn('shrink-0 whitespace-nowrap', BOT_STATUS_CLASS[status])}
-            >
-              {BOT_STATUS_LABEL[status]}
-            </span>
-            {running && (
-              <span className="truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
+            {status === 'running' ? (
+              <span
+                data-bot-status={status}
+                title={botStatusHint(status, unread)}
+                className="truncate text-[var(--text-muted)]"
+              >
+                正在思考与回复…
+              </span>
+            ) : (
+              <>
+                <span
+                  data-bot-status={status}
+                  title={botStatusHint(status, unread)}
+                  className={cn('shrink-0 whitespace-nowrap', BOT_STATUS_CLASS[status])}
+                >
+                  {BOT_STATUS_LABEL[status]}
+                </span>
+                {running && (
+                  <span className="truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
+                )}
+              </>
             )}
           </div>
         </div>

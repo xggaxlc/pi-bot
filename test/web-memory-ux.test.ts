@@ -234,10 +234,84 @@ test('MemoryEntriesPanel / MemoryTopicsPanel / MemoryHistoryPanel：整篇编辑
     }),
   );
   assert.ok(historyHtml.includes('返回记忆列表'));
+
+  const historyItemsHtml = await renderUi(
+    h(MemoryHistoryPanel, {
+      history: [
+        {
+          id: 101,
+          ts: 1_700_000_000_000,
+          scope: 'bot',
+          owner: 'bot-a',
+          op: 'topic:ops-safety.md',
+          before: '# 旧标题\n旧内容第一行\n旧内容第二行',
+          after: '# 命令安全与运维踩坑\n第一行\n第二行\n第三行内容完整可见',
+          actor: 'bot-a',
+          source: 'tool',
+          conversationId: 'conv-1',
+        },
+      ],
+      historyError: null,
+      undoingId: null,
+      onUndo: () => {},
+      onBackToEntries: () => {},
+    }),
+  );
+  assert.equal(historyItemsHtml.includes('line-clamp-'), false, '变更记录预览不应使用 line-clamp 截断导致半行裁切');
+  assert.ok(historyItemsHtml.includes('overflow-y-auto'), '变更记录预览区应支持纵向滚动');
+  assert.ok(historyItemsHtml.includes('查看全文'), '变更记录应提供点开放大查看全文入口');
+  assert.ok(historyItemsHtml.includes('第三行内容完整可见'));
+  for (const term of JARGON) {
+    assert.equal(historyItemsHtml.includes(term), false, `MemoryHistoryPanel 不应出现「${term}」`);
+  }
+
+  const whitespaceAfterHtml = await renderUi(
+    h(MemoryHistoryPanel, {
+      history: [
+        {
+          id: 102,
+          ts: 1_700_000_001_000,
+          scope: 'bot',
+          owner: 'bot-a',
+          op: 'replace',
+          before: '删除前的记忆正文',
+          after: '   \n\t  ',
+          actor: 'user',
+          source: 'manual',
+          conversationId: 'conv-1',
+        },
+      ],
+      historyError: null,
+      undoingId: null,
+      onUndo: () => {},
+      onBackToEntries: () => {},
+    }),
+  );
+  assert.ok(whitespaceAfterHtml.includes('删除前的记忆正文'), 'after 仅为空白字符时预览应回退展示 before');
 });
 
 test('App.tsx：EditBotModal 的 onOpenMemory 已接入懒加载 MemoryManagerModal', () => {
   const appSource = readWebSource('app/App.tsx');
   assert.match(appSource, /<EditBotModal[\s\S]*onOpenMemory=\{handleOpenBotMemory\}/);
   assert.match(appSource, /<MemoryManagerModal[\s\S]*conversationId=\{memoryModalTarget\.conversationId\}/);
+});
+
+test('新话题 reset 后仍保留 conversationId，侧边栏记忆卡片不会在首条消息前掉空', () => {
+  const appSource = readWebSource('app/App.tsx');
+  assert.match(appSource, /<ChatArea[\s\S]*conversationId=\{conversationId\}/, 'App.tsx 必须把 conversationId 传给 ChatArea');
+
+  const chatAreaSource = readWebSource('features/chat/ChatArea.tsx');
+  assert.match(
+    chatAreaSource,
+    /const activeConversationId = conversationId \|\| liveState\?\.conversationId \|\| entries\[0\]\?\.conversationId \|\| null;/,
+    'ChatArea 必须优先使用显式传入的 conversationId，避免 reset 后 entries/liveState 为空导致侧边栏记忆变空',
+  );
+
+  const actionsSource = readWebSource('app/useThreadActions.ts');
+  assert.match(actionsSource, /preResetWatermark/, 'handleResetThread 需按 reset 前水位清理旧条目，避免抹掉已先经 SSE 到达的 pi.reset');
+  assert.match(
+    actionsSource,
+    /store\.get\(\)\.threads\.conversationId !== conversationId/,
+    'handleResetThread 在 async 请求返回后需校验当前会话未切换，避免串台覆盖',
+  );
 });

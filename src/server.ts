@@ -383,7 +383,11 @@ app.get('/api/events', async (c) => {
       void send(event.type, event.data);
     });
 
-    await send('connected', { at: Date.now(), conversationId: conversationId ?? null });
+    await send('connected', {
+      at: Date.now(),
+      conversationId: conversationId ?? null,
+      statuses: platform.botStatuses(),
+    });
 
     // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
     // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。

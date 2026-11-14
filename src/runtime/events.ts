@@ -40,8 +40,8 @@ export interface ActivityEvent {
  * The bus carries **global** facts only. Per-conversation entries / live state do not ride here: they go through
  * `Platform.subscribe(conversationId)` and reach the client on the same SSE stream (D45).
  *
- * Every member must have a publisher — a variant nobody publishes is a promise nobody keeps, so the four dead
- * ones (`thread`, `entry`, `live`, `bot_status`) were removed.
+ * Every member must have a publisher — a variant nobody publishes is a promise nobody keeps, so dead ones
+ * (`thread`, `entry`, `live`) stay excluded.
  */
 export type PlatformEvent =
   | { type: 'task'; data: BoardTask }
@@ -58,7 +58,9 @@ export type PlatformEvent =
   /** R-07（D198）：一个 Bot 的侧栏未读行变了，省掉前端每 60 秒一次 `/api/unread`。 */
   | { type: 'activity'; data: ActivityEvent }
   /** 跨端已读水线推进：别的标签页/设备读到最新 seq，通知其余客户端实时清零徽标。 */
-  | { type: 'read'; data: ReadWatermarkEvent };
+  | { type: 'read'; data: ReadWatermarkEvent }
+  /** 某个 Bot 在全局视角下进入/离开工作态（覆盖 DM 对话、工单、分身与定时运行），用于切换 Bot 后保持侧栏状态同步。 */
+  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

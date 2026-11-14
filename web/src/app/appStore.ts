@@ -35,6 +35,13 @@ export const setAvailableModels = (next: Setter<ModelInfo[]>) =>
 export const setBotStatuses = (next: Record<string, string>) =>
   actions.session((session) => ({ ...session, statuses: next }));
 
+export const patchBotStatus = (botId: string, status: string) =>
+  actions.session((session) =>
+    session.statuses[botId] === status
+      ? session
+      : { ...session, statuses: { ...session.statuses, [botId]: status } },
+  );
+
 export const setActiveBotId = (next: string | null) =>
   actions.session((session) => (session.activeBotId === next ? session : { ...session, activeBotId: next }));
 

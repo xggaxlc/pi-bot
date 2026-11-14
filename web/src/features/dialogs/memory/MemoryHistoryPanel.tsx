@@ -1,7 +1,8 @@
-import React from 'react';
-import { RotateCcw } from 'lucide-react';
+import React, { useState } from 'react';
+import { Maximize2, RotateCcw } from 'lucide-react';
 import type { MemoryEventItem } from '../../../lib/api';
 import { Button } from '../../../ui/Button';
+import { DialogShell } from '../../../ui/DialogShell';
 import { Surface } from '../../../ui/Surface';
 import { cn, formatEventTime, isUndoableOp, opLabel, sourceLabel } from './memoryHelpers';
 
@@ -13,69 +14,190 @@ interface MemoryHistoryPanelProps {
   onBackToEntries: () => void;
 }
 
+const MOBILE_SHEET_CLASS =
+  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
+
 export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
   history,
   historyError,
   undoingId,
   onUndo,
   onBackToEntries,
-}) => (
-  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-2.5 bg-[var(--bg-canvas)]/40">
-    {historyError && (
-      <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
-        {historyError}
-      </div>
-    )}
+}) => {
+  const [detailItem, setDetailItem] = useState<MemoryEventItem | null>(null);
+  const detailBadge = detailItem ? opLabel(detailItem.op) : null;
+  const detailCanUndo = detailItem ? isUndoableOp(detailItem.op) : false;
+  const detailBefore = detailItem?.before.trim() ?? '';
+  const detailAfter = detailItem?.after.trim() ?? '';
+  const hasBothVersions = Boolean(detailBefore && detailAfter && detailBefore !== detailAfter);
 
-    {history.length === 0 ? (
-      <Surface
-        variant="inset"
-        className="py-14 text-center space-y-2 border-dashed border-[var(--border-strong)]"
-      >
-        <p className="text-xs text-[var(--text-secondary)]">暂无变更记录。</p>
-        <Button variant="outline" size="sm" onClick={onBackToEntries}>
-          返回记忆列表
-        </Button>
-      </Surface>
-    ) : (
-      history.map((item) => {
-        const badge = opLabel(item.op);
-        const canUndo = isUndoableOp(item.op);
-        const preview = (item.after || item.before || '').trim();
-        return (
-          <Surface key={item.id} variant="surface" className="p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className={cn('px-2 py-0.5 rounded-full text-[10.5px] font-medium border', badge.tone)}>
-                  {badge.label}
-                </span>
-                <span className="text-[11px] text-[var(--text-secondary)]">{sourceLabel(item.source)}</span>
-                <span className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
-                  {formatEventTime(item.ts)}
-                </span>
-              </div>
+  const openDetailIfNotSelecting = (item: MemoryEventItem) => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+    setDetailItem(item);
+  };
 
-              {canUndo && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  loading={undoingId === item.id}
-                  onClick={() => onUndo(item)}
-                >
-                  <RotateCcw className="size-3" />
-                  <span>{undoingId === item.id ? '撤销中…' : '回滚至此变更前'}</span>
-                </Button>
-              )}
-            </div>
+  return (
+    <>
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-2.5 bg-[var(--bg-canvas)]/40">
+        {historyError && (
+          <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+            {historyError}
+          </div>
+        )}
 
-            {preview && (
-              <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 font-mono bg-[var(--bg-surface-2)] rounded-[var(--radius-sm)] px-2.5 py-1.5 whitespace-pre-wrap">
-                {preview}
-              </p>
-            )}
+        {history.length === 0 ? (
+          <Surface
+            variant="inset"
+            className="py-14 text-center space-y-2 border-dashed border-[var(--border-strong)]"
+          >
+            <p className="text-xs text-[var(--text-secondary)]">暂无变更记录。</p>
+            <Button variant="outline" size="sm" onClick={onBackToEntries}>
+              返回记忆列表
+            </Button>
           </Surface>
-        );
-      })
-    )}
-  </div>
-);
+        ) : (
+          history.map((item) => {
+            const badge = opLabel(item.op);
+            const canUndo = isUndoableOp(item.op);
+            const preview = item.after.trim() || item.before.trim();
+            const hasDetail = Boolean(item.after.trim() || item.before.trim());
+            return (
+              <Surface key={item.id} variant="surface" className="p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className={cn('px-2 py-0.5 rounded-full text-[10.5px] font-medium border', badge.tone)}>
+                      {badge.label}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">{sourceLabel(item.source)}</span>
+                    <span className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
+                      {formatEventTime(item.ts)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {hasDetail && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label="放大查看变更详情"
+                        onClick={() => setDetailItem(item)}
+                      >
+                        <Maximize2 className="size-3" />
+                        <span>查看全文</span>
+                      </Button>
+                    )}
+                    {canUndo && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        loading={undoingId === item.id}
+                        onClick={() => onUndo(item)}
+                      >
+                        <RotateCcw className="size-3" />
+                        <span>{undoingId === item.id ? '撤销中…' : '回滚至此变更前'}</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {preview && (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label="点击放大查看完整记忆变更"
+                    onClick={() => openDetailIfNotSelecting(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setDetailItem(item);
+                      }
+                    }}
+                    className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-2)] px-2.5 py-2 cursor-pointer hover:border-[var(--border-strong)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
+                  >
+                    <pre className="max-h-28 overflow-y-auto text-[11px] leading-[1.55] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
+                      {preview}
+                    </pre>
+                  </div>
+                )}
+              </Surface>
+            );
+          })
+        )}
+      </div>
+
+      <DialogShell
+        open={Boolean(detailItem)}
+        onOpenChange={(open) => {
+          if (!open) setDetailItem(null);
+        }}
+        title={detailBadge?.label ?? '变更详情'}
+        description={detailItem ? `${sourceLabel(detailItem.source)} · ${formatEventTime(detailItem.ts)}` : undefined}
+        maxWidthClassName="max-w-2xl"
+        contentClassName={MOBILE_SHEET_CLASS}
+        bodyClassName="space-y-3"
+        footer={
+          <div className="flex items-center justify-end gap-2 pb-safe">
+            <Button variant="outline" size="sm" onClick={() => setDetailItem(null)}>
+              关闭
+            </Button>
+            {detailItem && detailCanUndo && (
+              <Button
+                variant="primary"
+                size="sm"
+                loading={undoingId === detailItem.id}
+                onClick={() => {
+                  onUndo(detailItem);
+                  setDetailItem(null);
+                }}
+              >
+                <RotateCcw className="size-3" />
+                <span>{undoingId === detailItem.id ? '撤销中…' : '回滚至此变更前'}</span>
+              </Button>
+            )}
+          </div>
+        }
+      >
+        {hasBothVersions ? (
+          <>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">变更后</div>
+              <Surface
+                variant="sunken"
+                className="max-h-[38vh] overflow-y-auto overscroll-contain select-text rounded-[var(--radius-md)] px-3.5 py-2.5"
+              >
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--text-primary)]">
+                  {detailAfter}
+                </pre>
+              </Surface>
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">变更前</div>
+              <Surface
+                variant="sunken"
+                className="max-h-[28vh] overflow-y-auto overscroll-contain select-text rounded-[var(--radius-md)] px-3.5 py-2.5"
+              >
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {detailBefore}
+                </pre>
+              </Surface>
+            </div>
+          </>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+              {detailAfter ? '变更后内容' : '变更前内容'}
+            </div>
+            <Surface
+              variant="sunken"
+              className="max-h-[56vh] overflow-y-auto overscroll-contain select-text rounded-[var(--radius-md)] px-3.5 py-2.5"
+            >
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--text-primary)]">
+                {detailAfter || detailBefore}
+              </pre>
+            </Surface>
+          </div>
+        )}
+      </DialogShell>
+    </>
+  );
+};
