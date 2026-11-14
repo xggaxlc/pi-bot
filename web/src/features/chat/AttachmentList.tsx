@@ -4,7 +4,9 @@ import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
-import { FilePreviewDialog, previewKindFor } from './FilePreviewDialog';
+import { FilePreviewDialog, formatAttachmentSize, previewKindFor } from './FilePreviewDialog';
+
+export { formatAttachmentSize };
 
 /**
  * 统一的附件展示，用户上传（`attachments.ts` 方向）和 Bot 主动投递（`send_file` / `app.bot-file`）用同一份渲染：
@@ -18,14 +20,6 @@ import { FilePreviewDialog, previewKindFor } from './FilePreviewDialog';
  *
  * 后端仍然决定什么能上传 / 投递；这里只负责显示，所以未知类型退化成通用文件图标。
  */
-
-/** 与 `src/outbound-files.ts` 的 `formatBytes` 保持一致（字节 → 可读大小）。 */
-export function formatAttachmentSize(bytes?: number): string {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
-  return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
-}
 
 const SPREADSHEET_EXTS = new Set(['xls', 'xlsx', 'csv', 'tsv', 'ods']);
 const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz']);

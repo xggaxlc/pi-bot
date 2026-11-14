@@ -95,7 +95,8 @@ export function formatJsonPreview(raw: string): string {
   }
 }
 
-function formatSize(bytes?: number): string {
+/** 与 `src/outbound-files.ts` 的 `formatBytes` 保持一致（字节 → 可读大小）。 */
+export function formatAttachmentSize(bytes?: number): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
@@ -167,7 +168,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
         if (contentLengthHeader) {
           const declared = Number(contentLengthHeader);
           if (Number.isFinite(declared) && declared > MAX_PREVIEW_BYTES) {
-            throw new Error(`文件过大（${formatSize(declared)}），超过 1 MB 在线预览上限，请直接下载查看。`);
+            throw new Error(`文件过大（${formatAttachmentSize(declared)}），超过 1 MB 在线预览上限，请直接下载查看。`);
           }
         }
         const text = await res.text();
@@ -201,7 +202,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   } else if (tooLarge) {
     effectiveState = {
       status: 'error',
-      message: `文件过大（${formatSize(bytes)}），超过 1 MB 在线预览上限，请直接下载查看。`,
+      message: `文件过大（${formatAttachmentSize(bytes)}），超过 1 MB 在线预览上限，请直接下载查看。`,
     };
   } else {
     effectiveState = loadState;
@@ -209,7 +210,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
 
   const readyContent = effectiveState.status === 'ready' ? effectiveState.content : null;
   const hasSandboxToggle = effectiveState.status === 'ready' && (kind === 'html' || kind === 'svg');
-  const sizeText = formatSize(bytes);
+  const sizeText = formatAttachmentSize(bytes);
   const subtitle = [sizeText, kind ? KIND_LABELS[kind] : null].filter(Boolean).join(' · ');
 
   const handleCopy = async () => {
