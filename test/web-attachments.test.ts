@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+
+installSsrDialogPortal();
 
 const {
   MAX_DOCUMENT_BYTES,
@@ -16,6 +18,15 @@ const {
 const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
 const { AttachmentList } = await importWeb<typeof import('../web/src/features/chat/AttachmentList.js')>(
   'features/chat/AttachmentList',
+);
+const {
+  FilePreviewDialog,
+  MAX_PREVIEW_BYTES,
+  formatJsonPreview,
+  previewKindFor,
+  wrapSvgDocument,
+} = await importWeb<typeof import('../web/src/features/chat/FilePreviewDialog.js')>(
+  'features/chat/FilePreviewDialog',
 );
 
 function sizedFile(name: string, type: string, size: number): File {
@@ -221,4 +232,110 @@ test('AttachmentList renders distinct icons for spreadsheets, office docs, archi
   assert.equal((html.match(/lucide-file-archive/g) ?? []).length, 3, 'rar, bz2, xz -> FileArchive');
   assert.match(html, /lucide-file(?![a-z-])/, 'parquet -> generic File icon');
   assert.match(html, /<img[^>]+src="\/uploads\/photo\.jpg"/, 'image attachment renders thumbnail');
+});
+
+// ------------------------------------------------------------------ FilePreviewDialog & previewKindFor
+
+test('previewKindFor classifies html, svg, json, text extensions and rejects binaries', () => {
+  assert.equal(previewKindFor('report.html'), 'html');
+  assert.equal(previewKindFor('REPORT.HTM'), 'html');
+  assert.equal(previewKindFor('chart.svg'), 'svg');
+  assert.equal(previewKindFor('nested/dir/data.json'), 'json');
+
+  for (const name of ['README.md', 'app.ts', 'notes.txt', 'config.yaml', 'query.sql', '.env']) {
+    assert.equal(previewKindFor(name), 'text', `${name} -> text`);
+  }
+
+  for (const name of ['archive.zip', 'proposal.docx', 'deck.pdf', 'photo.png', 'Makefile', 'broken.']) {
+    assert.equal(previewKindFor(name), null, `${name} -> null`);
+  }
+});
+
+test('AttachmentList renders download link and preview button only for previewable attachments with url', async () => {
+  const html = await renderUi(
+    h(AttachmentList, {
+      attachments: [
+        { name: 'page.html', kind: 'text', url: '/uploads/page.html', bytes: 1200 },
+        { name: 'icon.svg', kind: 'text', url: '/uploads/icon.svg', bytes: 500 },
+        { name: 'data.json', kind: 'text', url: '/uploads/data.json', bytes: 300 },
+        { name: 'archive.zip', kind: 'file', url: '/uploads/archive.zip', bytes: 2048 },
+        { name: 'spec.docx', kind: 'file', url: '/uploads/spec.docx', bytes: 4096 },
+        { name: 'missing-url.html', kind: 'text', bytes: 100 },
+      ],
+    }),
+  );
+
+  for (const name of ['page.html', 'icon.svg', 'data.json', 'archive.zip', 'spec.docx']) {
+    assert.match(html, new RegExp(`data-attachment-file="${name.replace('.', '\\.')}"`), `${name} has download link`);
+  }
+
+  assert.match(html, /data-attachment-preview="page\.html"/);
+  assert.match(html, /data-attachment-preview="icon\.svg"/);
+  assert.match(html, /data-attachment-preview="data\.json"/);
+
+  assert.doesNotMatch(html, /data-attachment-preview="archive\.zip"/);
+  assert.doesNotMatch(html, /data-attachment-preview="spec\.docx"/);
+  assert.doesNotMatch(html, /data-attachment-preview="missing-url\.html"/);
+
+  // .html and .svg both use FileCode2
+  assert.ok((html.match(/lucide-file-code/g) ?? []).length >= 2, 'html and svg use FileCode2');
+});
+
+test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without allow-same-origin', async () => {
+  const source = readWebSource('features/chat/FilePreviewDialog.tsx');
+  assert.equal(source.includes('allow-same-origin'), false, 'FilePreviewDialog must NEVER include allow-same-origin');
+
+  const htmlPreview = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'demo.html', url: '/uploads/demo.html', bytes: 64 },
+      initialContent: '<h1>Hi</h1><script>window.x=1</script>',
+    }),
+  );
+  assert.match(htmlPreview, /role="dialog"/);
+  assert.match(htmlPreview, /效果预览/);
+  assert.match(htmlPreview, /源码/);
+  assert.match(htmlPreview, /<iframe[^>]+sandbox="allow-scripts"/);
+  assert.match(htmlPreview, /<iframe[^>]+referrerPolicy="no-referrer"/i);
+  assert.doesNotMatch(htmlPreview, /allow-same-origin/);
+  assert.match(htmlPreview, /<a[^>]+href="\/uploads\/demo\.html"[^>]+download="demo\.html"/);
+
+  const svgPreview = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'diagram.svg', url: '/uploads/diagram.svg', bytes: 64 },
+      initialContent: '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
+    }),
+  );
+  assert.match(svgPreview, /<iframe[^>]+sandbox=""/);
+  assert.doesNotMatch(svgPreview, /sandbox="allow-scripts"/);
+  assert.doesNotMatch(svgPreview, /allow-same-origin/);
+  assert.match(svgPreview, /<iframe[^>]+referrerPolicy="no-referrer"/i);
+  assert.match(wrapSvgDocument('<svg/>'), /display:\s*flex/);
+
+  const jsonPreview = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'config.json', url: '/uploads/config.json', bytes: 32 },
+      initialContent: '{"a":1,"b":[2,3]}',
+    }),
+  );
+  assert.doesNotMatch(jsonPreview, /<iframe/);
+  assert.match(jsonPreview, /<pre[\s>]/);
+  assert.equal(formatJsonPreview('{"a":1}'), '{\n  "a": 1\n}');
+  assert.equal(formatJsonPreview('{broken'), '{broken');
+
+  const oversizedPreview = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'huge.html', url: '/uploads/huge.html', bytes: MAX_PREVIEW_BYTES + 1 },
+    }),
+  );
+  assert.doesNotMatch(oversizedPreview, /<iframe/);
+  assert.match(oversizedPreview, /超过 1 MB/);
+  assert.match(oversizedPreview, /href="\/uploads\/huge\.html"[^>]+download="huge\.html"/);
 });
