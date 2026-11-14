@@ -14,6 +14,7 @@ const { NodeExecutionEnv } = await import('@earendil-works/pi-durable/env/node')
 const { PATHS, ensureLayout } = await import('../src/config.js');
 const {
   BLOCKED_SECRET_NAMES,
+  MAX_SECRET_VALUE_BYTES,
   REDACTED_MARKER,
   SecretValidationError,
   assertSafeBotId,
@@ -26,10 +27,12 @@ const {
   redactSecrets,
   resolveBotSecretsForExecution,
   setBotSecret,
+  setBotSecretWithUndo,
   validateSecretName,
 } = await import('../src/domain/secrets.js');
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { resolveOutboundSource } = await import('../src/outbound-files.js');
+const { codingTools } = await import('../src/plugins/coding.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { SecretRequests } = await import('../src/runtime/secret-requests.js');
@@ -110,6 +113,23 @@ test('key name validation, dangerous env var denylist, botId traversal, and syml
 
   for (const blocked of [
     ...BLOCKED_SECRET_NAMES,
+    'PS4',
+    'PROMPT_COMMAND',
+    'ZDOTDIR',
+    'TMPDIR',
+    'JAVA_TOOL_OPTIONS',
+    '_JAVA_OPTIONS',
+    'OPENSSL_CONF',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'CURL_HOME',
+    'WGETRC',
+    'NETRC',
+    'GIT_EXEC_PATH',
+    'GIT_EXTERNAL_DIFF',
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_ANY',
+    'BASH_FUNC_MY_CMD',
     'PI_BOT_DATA',
     'PI_BOT_PORT',
     'PI_API_KEY',
@@ -119,6 +139,20 @@ test('key name validation, dangerous env var denylist, botId traversal, and syml
     const check = validateSecretName(blocked);
     assert.equal(check.ok, false, `expected dangerous env ${blocked} to be rejected`);
   }
+
+  // Min length (< 4) and max length (> 64 KiB) and label length (> 120) must be rejected
+  assert.throws(
+    () => setBotSecret({ botId: 'len-bot', name: 'SHORT_VAL', value: 'abc' }),
+    SecretValidationError,
+  );
+  assert.throws(
+    () => setBotSecret({ botId: 'len-bot', name: 'HUGE_VAL', value: 'x'.repeat(MAX_SECRET_VALUE_BYTES + 1) }),
+    SecretValidationError,
+  );
+  assert.throws(
+    () => setBotSecret({ botId: 'len-bot', name: 'LONG_LABEL', value: 'valid-secret-1234', label: 'a'.repeat(121) }),
+    SecretValidationError,
+  );
 
   assert.throws(() => assertSafeBotId('../escape'), SecretValidationError);
   assert.throws(() => assertSafeBotId('bot/slash'), SecretValidationError);
@@ -184,6 +218,25 @@ test('redaction handles exact, multiline, base64 (+newline), urlencoded, json-es
   assert.ok(cleaned.includes('keep=abc'));
   assert.ok(cleaned.includes(REDACTED_MARKER));
 
+  // Wrapped base64 (76-col GNU & 64-col OpenSSL) for >= 58-byte secrets, and short multiline lines don't over-redact
+  const longPat = 'ghp_LongPersonalAccessTokenExample_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const wrap = (s: string, w: number) => {
+    const out: string[] = [];
+    for (let i = 0; i < s.length; i += w) out.push(s.slice(i, i + w));
+    return out.join('\n');
+  };
+  const b64Wrap76 = wrap(Buffer.from(`${longPat}\n`, 'utf8').toString('base64'), 76);
+  const b64Wrap64 = wrap(Buffer.from(`${longPat}\n`, 'utf8').toString('base64'), 64);
+  const multiWithShort = 'true\nuser\nLongMultilineSecretPart_9988';
+  const redactedLong = redactSecrets(
+    `w76:\n${b64Wrap76}\nw64:\n${b64Wrap64}\nstatus=true user=alice secret=${multiWithShort}`,
+    [longPat, multiWithShort],
+  );
+  assert.ok(!redactedLong.includes(b64Wrap76));
+  assert.ok(!redactedLong.includes(b64Wrap64));
+  assert.ok(!redactedLong.includes('LongMultilineSecretPart_9988'));
+  assert.ok(redactedLong.includes('status=true user=alice'));
+
   // Streaming chunk boundary split in the middle of secret
   const pieces: string[] = [];
   const stream = createStreamRedactor(needles, (chunk) => pieces.push(chunk));
@@ -227,9 +280,10 @@ test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and
     outputWindow: undefined,
     output: (chunk: string) => chunks.push(chunk),
     retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
-    diagnostic: (kind: string, detail?: unknown) => {
-      if (kind === 'full_output' && detail && typeof detail === 'object' && 'path' in detail) {
-        spillPath = String((detail as { path: unknown }).path);
+    diagnostic: (diag: { code?: string; message?: string }) => {
+      if (diag?.code === 'full_output' && typeof diag.message === 'string') {
+        const match = /^Full output:\s*(.+)$/.exec(diag.message);
+        if (match?.[1]) spillPath = match[1].trim();
       }
       return undefined;
     },
@@ -267,25 +321,28 @@ test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and
   const textErr = JSON.stringify(resErr) + chunks.join('');
   assert.ok(!textErr.includes(secretVal), 'secret leaked on error exit');
 
-  // 3. Large output triggering spill log file redacts the spill file on disk too
+  // 3. Large output triggering spill log file (>2000 lines / >51200 bytes) redacts the spill file on disk too
   chunks.length = 0;
   spillPath = undefined;
   const resSpill = await bashTool.execute(
     {
       command:
-        'node -e \'const s = process.env.MY_DEPLOY_KEY; for (let i=0;i<600;i++) console.log(i + ":" + s);\'',
+        'node -e \'const s = process.env.MY_DEPLOY_KEY; for (let i=0;i<2400;i++) console.log(i + ":" + s);\'',
     },
     fakeApi,
     ctx,
   );
   const textSpill = JSON.stringify(resSpill) + chunks.join('');
   assert.ok(!textSpill.includes(secretVal), 'secret leaked in large output');
-  if (spillPath && fs.existsSync(spillPath)) {
-    const spillContent = fs.readFileSync(spillPath, 'utf8');
-    assert.ok(!spillContent.includes(secretVal), 'secret leaked in spill log file');
-  }
+  const structuredSpillPath = (resSpill.structuredOutput as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+  const effectiveSpillPath = spillPath || structuredSpillPath;
+  assert.ok(effectiveSpillPath && fs.existsSync(effectiveSpillPath), 'expected large output to create a spill file');
+  const spillContent = fs.readFileSync(effectiveSpillPath, 'utf8');
+  assert.ok(!spillContent.includes(secretVal), 'secret leaked in spill log file');
+  assert.ok(spillContent.includes(REDACTED_MARKER), 'spill log file should contain redacted marker');
+  fs.rmSync(effectiveSpillPath, { force: true });
 
-  // 4. Remote conversation (isLocalConversation === false) must NOT inject local secrets
+  // 4. Remote conversation, non-local env.id, and AppThread snapshot error all fail closed (must NOT inject local secrets)
   const remoteApi = {
     conversationId: 999999,
     env: localEnv,
@@ -301,6 +358,39 @@ test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and
     ctx,
   );
   assert.ok(JSON.stringify(resRemote).includes('REMOTE_CHECK=MISSING'));
+
+  const nonLocalEnvApi = {
+    conversationId: cidNum,
+    env: Object.assign(Object.create(Object.getPrototypeOf(localEnv)), localEnv, { id: 'ssh:prod' }),
+    outputWindow: undefined,
+    output: (chunk: string) => chunks.push(chunk),
+    retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
+    diagnostic: () => undefined,
+  } as never;
+  const resNonLocalEnv = await bashTool.execute(
+    { command: 'echo "NONLOCAL_ENV=${MY_DEPLOY_KEY:-MISSING}"' },
+    nonLocalEnvApi,
+    ctx,
+  );
+  assert.ok(JSON.stringify(resNonLocalEnv).includes('NONLOCAL_ENV=MISSING'));
+
+  const brokenSnapshotApi = {
+    conversationId: cidNum,
+    env: localEnv,
+    snapshot: async () => {
+      throw new Error('snapshot unavailable');
+    },
+    outputWindow: undefined,
+    output: (chunk: string) => chunks.push(chunk),
+    retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
+    diagnostic: () => undefined,
+  } as never;
+  const resBrokenSnap = await bashTool.execute(
+    { command: 'echo "SNAP_ERR=${MY_DEPLOY_KEY:-MISSING}"' },
+    brokenSnapshotApi,
+    ctx,
+  );
+  assert.ok(JSON.stringify(resBrokenSnap).includes('SNAP_ERR=MISSING'));
 });
 
 test('approvals and outbound-files block reading/writing/listing/sending PATHS.secrets even in open preset', async () => {
@@ -323,12 +413,24 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
     const symlinkInWorkspace = path.join(cwd, 'sneaky-link.json');
     fs.symlinkSync(vaultFile, symlinkInWorkspace);
 
+    // Dangling symlink pointing to a non-existent secrets file must also be blocked!
+    const danglingVaultTarget = path.join(PATHS.secrets, 'nonexistent-peer-bot.json');
+    const danglingLink = path.join(cwd, 'dangling-link.json');
+    fs.symlinkSync(danglingVaultTarget, danglingLink);
+
     const targets = [
       { tool: 'read', path: vaultFile },
+      { tool: 'read', path: `@${vaultFile}` },
+      { tool: 'read', path: `\u00A0${vaultFile}` },
       { tool: 'read', path: pathToFileURL(vaultFile).href },
+      { tool: 'read', path: `@${pathToFileURL(vaultFile).href}` },
       { tool: 'read', path: symlinkInWorkspace },
+      { tool: 'read', path: danglingLink },
+      { tool: 'write', path: danglingLink },
       { tool: 'list_dir', path: PATHS.secrets },
+      { tool: 'list_dir', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') },
       { tool: 'write', path: vaultFile },
+      { tool: 'write', path: `@${vaultFile}` },
       { tool: 'edit', path: vaultFile },
       { tool: 'send_file', path: vaultFile },
     ];
@@ -342,6 +444,39 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
       });
       assert.equal(decision.decision, 'deny', `expected ${t.tool}(${t.path}) to be denied under open preset`);
     }
+
+    // Standard/strict preset: @/outside-file must classify as fs.read.outside (ask/deny), NOT fs.read.inside!
+    saveSecurityPolicy({ preset: 'standard' });
+    const outsideFile = path.join(data, 'outside-secret.txt');
+    fs.writeFileSync(outsideFile, 'outside', 'utf8');
+    const capDecision = await approvals.evaluateCall({
+      conversationId: '1',
+      taskId: 'task-sec-2',
+      tool: 'read',
+      args: { path: `@${outsideFile}` },
+    });
+    assert.equal(capDecision.capability, 'fs.read.outside');
+    assert.equal(capDecision.decision, 'ask');
+
+    saveSecurityPolicy({ preset: 'strict' });
+    const strictCapDecision = await approvals.evaluateCall({
+      conversationId: '1',
+      taskId: 'task-sec-3',
+      tool: 'write',
+      args: { path: `@${outsideFile}`, content: 'x' },
+    });
+    assert.equal(strictCapDecision.capability, 'fs.write.outside');
+    assert.equal(strictCapDecision.decision, 'deny');
+
+    // list_dir on PATHS.data omits `secrets/` so <botId>.json filenames cannot be enumerated
+    const listRes = await codingTools.listDir.execute(
+      { path: data, depth: '2' },
+      { env: new NodeExecutionEnv({ cwd }) } as never,
+      { abortSignal: new AbortController().signal } as never,
+    );
+    const listText = JSON.stringify(listRes);
+    assert.ok(!listText.includes('secrets/'));
+    assert.ok(!listText.includes(`${bot.id}.json`));
 
     assert.throws(() => resolveOutboundSource(cwd, vaultFile), /隔离凭据目录|工作区内/);
   } finally {
@@ -422,6 +557,38 @@ test('request_secret, HTTP vault & submit routes, replay 409, zero DB/SSE/export
       taskId: 'sched:run-1',
     });
     assert.equal(schedReject.ok, false);
+
+    // Rejects subagent and work-order task sessions (invisible card in DM)
+    const subagentReject = await sr.requestSecret({
+      botId: bot.id,
+      conversationId: dmId,
+      name: 'SUBAGENT_KEY_TEST',
+      label: 'Test',
+      reason: 'Need key',
+      envId: 'local',
+      threadKind: 'task',
+      taskId: 'sa123456',
+    });
+    assert.equal(subagentReject.ok, false);
+
+    const taskThreadReject = await sr.requestSecret({
+      botId: bot.id,
+      conversationId: dmId,
+      name: 'TASK_KEY_TEST',
+      label: 'Test',
+      reason: 'Need key',
+      envId: 'local',
+      threadKind: 'task',
+    });
+    assert.equal(taskThreadReject.ok, false);
+
+    // Vault undo helper rolls back newly created or overwritten secrets cleanly
+    setBotSecret({ botId: bot.id, name: 'ROLLBACK_KEY', value: 'BeforeRollback_1111' });
+    const appliedUndo = setBotSecretWithUndo({ botId: bot.id, name: 'ROLLBACK_KEY', value: 'AfterRollback_2222' });
+    assert.equal(resolveBotSecretsForExecution(bot.id).env.ROLLBACK_KEY, 'AfterRollback_2222');
+    appliedUndo.undo();
+    assert.equal(resolveBotSecretsForExecution(bot.id).env.ROLLBACK_KEY, 'BeforeRollback_1111');
+    deleteBotSecret(bot.id, 'ROLLBACK_KEY');
 
     // Valid secret request
     const reqRes = await sr.requestSecret({

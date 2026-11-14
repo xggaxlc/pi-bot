@@ -121,7 +121,10 @@ export function revertSecretRequestPending(db: DatabaseSync, id: string): void {
   db.prepare("UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
 }
 
-export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string): number {
-  const result = db.prepare('DELETE FROM secret_requests WHERE bot_id = ?').run(botId);
+export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {
+  const result =
+    createdBefore === undefined
+      ? db.prepare('DELETE FROM secret_requests WHERE bot_id = ?').run(botId)
+      : db.prepare('DELETE FROM secret_requests WHERE bot_id = ? AND created_at <= ?').run(botId, createdBefore);
   return Number(result.changes ?? 0);
 }

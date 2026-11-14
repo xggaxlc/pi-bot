@@ -19,31 +19,78 @@ export const BLOCKED_SECRET_NAMES: ReadonlySet<string> = new Set([
   'HOME',
   'SHELL',
   'USER',
+  'LOGNAME',
   'TERM',
   'LANG',
+  'LOCPATH',
+  'NLSPATH',
+  'GCONV_PATH',
+  'HOSTALIASES',
   'IFS',
   'ENV',
   'BASH_ENV',
   'CDPATH',
+  'PS4',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+  'MAIL',
+  'MAILPATH',
+  'FCEDIT',
+  'GLOBIGNORE',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
   'NODE_OPTIONS',
   'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
   'DYLD_FRAMEWORK_PATH',
   'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'PYTHONHOME',
   'RUBYOPT',
+  'RUBYLIB',
   'PERL5OPT',
+  'PERL5LIB',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'OPENSSL_CONF',
+  'OPENSSL_ENGINES',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'CURL_HOME',
+  'WGETRC',
+  'NETRC',
   'GIT_SSH_COMMAND',
   'GIT_ASKPASS',
+  'GIT_EXEC_PATH',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CONFIG',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
   'SSH_ASKPASS',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
 ]);
 
-export const BLOCKED_SECRET_PREFIXES: readonly string[] = ['PI_BOT_', 'PI_', 'LD_', 'DYLD_'];
+export const BLOCKED_SECRET_PREFIXES: readonly string[] = [
+  'PI_BOT_',
+  'PI_',
+  'LD_',
+  'DYLD_',
+  'GIT_CONFIG_',
+  'BASH_FUNC_',
+];
+
+export const MIN_SECRET_VALUE_LEN = 4;
+export const MAX_SECRET_VALUE_BYTES = 64 * 1024;
+export const MAX_SECRET_LABEL_LEN = 120;
 
 export const REDACTED_MARKER = '[REDACTED]';
 
@@ -193,23 +240,39 @@ export function listBotSecrets(botId: string): SecretMeta[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function setBotSecret(input: {
+export function validateSecretValue(value: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) {
+    throw new SecretValidationError('凭据值不能为空');
+  }
+  if (value.length < MIN_SECRET_VALUE_LEN) {
+    throw new SecretValidationError(`凭据长度至少需要 ${MIN_SECRET_VALUE_LEN} 个字符，以确保可安全脱敏`);
+  }
+  if (Buffer.byteLength(value, 'utf8') > MAX_SECRET_VALUE_BYTES) {
+    throw new SecretValidationError(`凭据内容过长（上限 ${MAX_SECRET_VALUE_BYTES / 1024} KiB）`);
+  }
+  return value;
+}
+
+export function setBotSecretWithUndo(input: {
   botId: string;
   name: string;
   value: string;
   label?: string;
   now?: number;
-}): SecretMeta {
+}): { meta: SecretMeta; undo: () => void } {
   const key = assertValidSecretName(input.name);
-  if (typeof input.value !== 'string' || input.value.length === 0 || input.value.trim().length === 0) {
-    throw new SecretValidationError('凭据值不能为空');
+  const value = validateSecretValue(input.value);
+  const rawLabel = typeof input.label === 'string' ? input.label.trim() : '';
+  if (rawLabel.length > MAX_SECRET_LABEL_LEN) {
+    throw new SecretValidationError(`凭据说明最长 ${MAX_SECRET_LABEL_LEN} 个字符`);
   }
   const now = input.now ?? Date.now();
   const vault = readBotVault(input.botId);
   const existing = vault.secrets[key];
-  const label = typeof input.label === 'string' && input.label.trim() ? input.label.trim() : existing?.label;
+  const previous = existing ? { ...existing } : undefined;
+  const label = rawLabel || existing?.label;
   const record: StoredSecretRecord = {
-    value: input.value,
+    value,
     ...(label ? { label } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -217,13 +280,38 @@ export function setBotSecret(input: {
   };
   vault.secrets[key] = record;
   writeBotVaultAtomic(input.botId, vault);
-  return {
+  const meta: SecretMeta = {
     name: key,
     ...(record.label ? { label: record.label } : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     ...(record.lastUsedAt !== undefined ? { lastUsedAt: record.lastUsedAt } : {}),
   };
+  const undo = () => {
+    const latestVault = readBotVault(input.botId);
+    if (previous) {
+      latestVault.secrets[key] = previous;
+      writeBotVaultAtomic(input.botId, latestVault);
+      return;
+    }
+    delete latestVault.secrets[key];
+    if (Object.keys(latestVault.secrets).length === 0) {
+      fs.rmSync(botSecretsPath(input.botId), { force: true });
+      return;
+    }
+    writeBotVaultAtomic(input.botId, latestVault);
+  };
+  return { meta, undo };
+}
+
+export function setBotSecret(input: {
+  botId: string;
+  name: string;
+  value: string;
+  label?: string;
+  now?: number;
+}): SecretMeta {
+  return setBotSecretWithUndo(input).meta;
 }
 
 export function deleteBotSecret(botId: string, name: string): boolean {
@@ -314,11 +402,19 @@ export function collectAllSecretValuesForRedaction(): string[] {
   return values;
 }
 
+function wrapColumns(text: string, width: number, eol = '\n'): string {
+  const lines: string[] = [];
+  for (let i = 0; i < text.length; i += width) {
+    lines.push(text.slice(i, i + width));
+  }
+  return lines.join(eol);
+}
+
 /**
  * Build sorted deduplicated redaction needles (longest first) covering:
  * - exact values (>= 4 chars)
- * - multiline normalized forms and individual lines (>= 4 chars)
- * - base64 (`value` and `value + "\n"`), unpadded base64, base64url (>= 6 chars)
+ * - multiline normalized forms and individual lines (>= 8 chars to avoid false-positive corruption)
+ * - base64 (`value` and `value + "\n"`), 64/76-col wrapped base64, unpadded base64, base64url (>= 6 chars)
  * - URL-encoded (`encodeURIComponent` / `encodeURI`, >= 6 chars)
  * - JSON string escaped form (>= 4 chars)
  */
@@ -338,9 +434,9 @@ export function buildRedactionNeedles(values: readonly string[]): string[] {
       add(lf, 4);
       add(crlf, 4);
       for (const line of lf.split('\n')) {
-        add(line, 4);
+        add(line, 8);
         const trimmed = line.trim();
-        add(trimmed, 4);
+        add(trimmed, 8);
       }
     }
 
@@ -348,11 +444,19 @@ export function buildRedactionNeedles(values: readonly string[]): string[] {
     add(b64, 6);
     add(b64.replace(/=+$/, ''), 6);
     add(Buffer.from(raw, 'utf8').toString('base64url'), 6);
+    if (b64.length > 64) {
+      add(wrapColumns(b64, 64), 6);
+      add(wrapColumns(b64, 76), 6);
+    }
 
     // `echo "$SECRET" | base64` appends a trailing newline before encoding.
     const b64Nl = Buffer.from(`${raw}\n`, 'utf8').toString('base64');
     add(b64Nl, 6);
     add(b64Nl.replace(/=+$/, ''), 6);
+    if (b64Nl.length > 64) {
+      add(wrapColumns(b64Nl, 64), 6);
+      add(wrapColumns(b64Nl, 76), 6);
+    }
 
     try {
       add(encodeURIComponent(raw), 6);

@@ -7,10 +7,12 @@ import type { BotDb } from '../db.js';
 import {
   SecretValidationError,
   assertSafeBotId,
-  setBotSecret,
+  setBotSecretWithUndo,
   validateSecretName,
+  validateSecretValue,
 } from '../domain/secrets.js';
 import type { DomainStore } from '../domain/store.js';
+import type { ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { isLocalEnvId } from './conversation-env.js';
 import type { EventBus } from './events.js';
@@ -53,6 +55,7 @@ export class SecretRequests {
     label: string;
     reason: string;
     envId: string;
+    threadKind?: ThreadKind;
     taskId?: string;
     now?: number;
   }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }> {
@@ -69,6 +72,12 @@ export class SecretRequests {
       return {
         ok: false,
         error: '定时任务的一次执行不支持等待交互式凭据输入，请在 Bot 设置的凭据库中提前配置该凭据。',
+      };
+    }
+    if (input.threadKind === 'task' || (typeof input.taskId === 'string' && input.taskId.trim().length > 0)) {
+      return {
+        ok: false,
+        error: '分身或子任务执行会话不支持弹出凭据输入卡片，请在返回结果中说明缺少的环境变量名，或请用户在 Bot 设置的隔离凭据库中提前配置。',
       };
     }
     if (!isLocalEnvId(input.envId)) {
@@ -153,8 +162,13 @@ export class SecretRequests {
 
     const decline = input.decline === true;
     if (!decline) {
-      if (typeof input.value !== 'string' || input.value.length === 0 || input.value.trim().length === 0) {
-        return { status: 400, body: { error: '凭据内容不能为空' } };
+      try {
+        validateSecretValue(input.value ?? '');
+      } catch (error) {
+        return {
+          status: 400,
+          body: { error: error instanceof Error ? error.message : '凭据内容不合法' },
+        };
       }
     }
 
@@ -172,15 +186,17 @@ export class SecretRequests {
       return { status: 409, body: { error: '该凭据请求已处理', request: toView(claimed.record) } };
     }
 
+    let undoVault: (() => void) | undefined;
     if (!decline) {
       try {
-        setBotSecret({
+        const applied = setBotSecretWithUndo({
           botId: row.botId,
           name: keyCheck.name,
           value: input.value!,
           label: row.label,
           now,
         });
+        undoVault = applied.undo;
       } catch (error) {
         try {
           this.deps.db.revertSecretRequestPending(input.id);
@@ -220,6 +236,13 @@ export class SecretRequests {
       );
     } catch (error) {
       log.warn(`secret request ${input.id} notification failed`, error);
+      if (undoVault) {
+        try {
+          undoVault();
+        } catch (vaultRollbackErr) {
+          log.warn(`secret request ${input.id} vault rollback after submit error failed`, vaultRollbackErr);
+        }
+      }
       try {
         this.deps.db.revertSecretRequestPending(input.id);
       } catch (rollbackError) {

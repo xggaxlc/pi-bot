@@ -30,6 +30,15 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
   const [deletingName, setDeletingName] = useState('');
 
   useEffect(() => {
+    setNameDraft('');
+    setLabelDraft('');
+    setValueDraft('');
+    setShowValue(false);
+    setError('');
+    setNotice('');
+  }, [botId, active]);
+
+  useEffect(() => {
     if (!active || !botId) return;
     let cancelled = false;
     setLoading(true);

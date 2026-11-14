@@ -36,6 +36,8 @@ test('SecretRequestCard renders pending password input safely and never renders 
   assert.match(html, /安全提交/);
   assert.match(html, /拒绝/);
   assert.match(html, /显示凭据/);
+  assert.match(html, /仅存于本机隔离凭据库/);
+  assert.doesNotMatch(html, /加密保存/);
 });
 
 test('SecretRequestCard renders resolved provided and declined states without password input', async () => {
@@ -128,4 +130,10 @@ test('EditBotModal, ChatEntryRow, and useAppEvents are wired to secrets componen
 
   const sseSource = readWebSource('app/useAppEvents.ts');
   assert.match(sseSource, /secret_request_resolved/);
+
+  const cardSource = readWebSource('features/chat/SecretRequestCard.tsx');
+  assert.match(cardSource, /conflictReq/);
+
+  const sectionSource = readWebSource('components/BotSecretsSection.tsx');
+  assert.match(sectionSource, /\}, \[botId, active\]\);/);
 });

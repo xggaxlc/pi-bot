@@ -376,6 +376,7 @@ export function createBotCommPlugin(services: PluginServices) {
         label: args.label ?? '',
         reason: args.reason ?? '',
         envId,
+        threadKind: thread?.kind,
         taskId: thread?.taskId,
       });
       if (!result.ok) {

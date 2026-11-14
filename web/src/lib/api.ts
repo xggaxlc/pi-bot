@@ -636,17 +636,31 @@ export function deleteBotSecret(botId: string, name: string): Promise<{ ok: bool
   );
 }
 
-export function submitSecretRequest(
+export async function submitSecretRequest(
   id: string,
   input: { value?: string; decline?: boolean },
 ): Promise<{ request: SecretRequestView }> {
-  return api<{ request: SecretRequestView }>(
-    `/api/secret-requests/${encodeURIComponent(id)}/submit`,
-    {
-      method: 'POST',
-      body: input,
-    },
-  );
+  const res = await fetch(`/api/secret-requests/${encodeURIComponent(id)}/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  let data: { request?: SecretRequestView; error?: string } | undefined;
+  try {
+    data = (await res.json()) as { request?: SecretRequestView; error?: string };
+  } catch {
+    // ignore malformed or empty error payload
+  }
+  if (!res.ok) {
+    const err = withErrorCode(new Error(data?.error || `HTTP ${res.status}`), data) as Error & {
+      status?: number;
+      request?: SecretRequestView;
+    };
+    err.status = res.status;
+    if (data?.request) err.request = data.request;
+    throw err;
+  }
+  return { request: data?.request as SecretRequestView };
 }
 
 

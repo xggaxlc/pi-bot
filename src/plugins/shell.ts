@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { createBashTool } from '@earendil-works/pi-durable/tools';
 import { defineExtension } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import {
+  REDACTED_MARKER,
   buildRedactionNeedles,
   collectAllSecretValuesForRedaction,
   createStreamRedactor,
@@ -22,6 +25,8 @@ import { renderPrompt } from '../prompts/render.js';
  * fact and replaces the text.
  */
 const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
+const SPILL_CHUNK_BYTES = 256 * 1024;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 
 function redactValue<T>(value: T, needles: readonly string[]): T {
   if (needles.length === 0) return value;
@@ -37,18 +42,119 @@ function redactValue<T>(value: T, needles: readonly string[]): T {
   return value;
 }
 
-function redactSpillFiles(paths: ReadonlySet<string>, needles: readonly string[]): void {
-  if (needles.length === 0 || paths.size === 0) return;
-  for (const spillPath of paths) {
+/**
+ * Streams a local spill file through `createStreamRedactor` into an atomic temp file so arbitrary-size logs
+ * never exhaust memory. Fails closed: on any error unlinks `spillPath` and returns `false` so callers strip
+ * `fullOutputPath` / `full_output` diagnostics rather than leaving unredacted secrets on disk.
+ */
+function redactOneSpillFile(spillPath: string, needles: readonly string[]): boolean {
+  let exists = false;
+  try {
+    exists = fs.existsSync(spillPath);
+  } catch {
+    return false;
+  }
+  if (!exists) return true;
+  if (needles.length === 0) return true;
+
+  let readFd: number | undefined;
+  let writeFd: number | undefined;
+  const tmpPath = `${spillPath}.redact.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    const stat = fs.lstatSync(spillPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error('Refusing non-regular spill file');
+    }
+    readFd = fs.openSync(spillPath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    writeFd = fs.openSync(
+      tmpPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW,
+      0o600,
+    );
+    const decoder = new StringDecoder('utf8');
+    const redactor = createStreamRedactor(needles, (chunk) => {
+      if (writeFd !== undefined && chunk) {
+        fs.writeSync(writeFd, chunk, null, 'utf8');
+      }
+    });
+    const buf = Buffer.allocUnsafe(SPILL_CHUNK_BYTES);
+    while (true) {
+      const n = fs.readSync(readFd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      const decoded = decoder.write(buf.subarray(0, n));
+      if (decoded) redactor.push(decoded);
+    }
+    const tail = decoder.end();
+    if (tail) redactor.push(tail);
+    redactor.flush();
+    fs.closeSync(readFd);
+    readFd = undefined;
+    fs.closeSync(writeFd);
+    writeFd = undefined;
+    fs.renameSync(tmpPath, spillPath);
+    return true;
+  } catch {
+    if (readFd !== undefined) {
+      try {
+        fs.closeSync(readFd);
+      } catch {
+        // ignore close error
+      }
+    }
+    if (writeFd !== undefined) {
+      try {
+        fs.closeSync(writeFd);
+      } catch {
+        // ignore close error
+      }
+    }
     try {
-      if (!fs.existsSync(spillPath)) continue;
-      const raw = fs.readFileSync(spillPath, 'utf8');
-      const cleaned = redactWithNeedles(raw, needles);
-      if (cleaned !== raw) fs.writeFileSync(spillPath, cleaned, 'utf8');
+      fs.rmSync(tmpPath, { force: true });
     } catch {
-      // ignore remote/unreadable temp paths
+      // ignore temp cleanup failure
+    }
+    try {
+      fs.rmSync(spillPath, { force: true });
+    } catch {
+      // ignore spill unlink failure
+    }
+    return false;
+  }
+}
+
+function redactSpillFiles(paths: ReadonlySet<string>, needles: readonly string[]): Set<string> {
+  const failed = new Set<string>();
+  for (const spillPath of paths) {
+    if (!redactOneSpillFile(spillPath, needles)) {
+      failed.add(spillPath);
     }
   }
+  return failed;
+}
+
+function stripFailedSpillPaths<T>(value: T, failedPaths: ReadonlySet<string>): T {
+  if (failedPaths.size === 0) return value;
+  if (typeof value === 'string') {
+    let out: string = value;
+    for (const p of failedPaths) {
+      if (out.includes(p)) {
+        out = out.split(p).join(REDACTED_MARKER);
+      }
+    }
+    return out as T;
+  }
+  if (Array.isArray(value)) return value.map((item) => stripFailedSpillPaths(item, failedPaths)) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (key === 'fullOutputPath' && typeof item === 'string' && failedPaths.has(item)) {
+        continue;
+      }
+      out[key] = stripFailedSpillPaths(item, failedPaths);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 async function resolveExecutionScope(
@@ -56,6 +162,10 @@ async function resolveExecutionScope(
   api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
   context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
 ): Promise<{ botId?: string; isLocal: boolean }> {
+  // Never forward local secrets if the runtime execution env is not explicitly `node:local`.
+  if (api.env && api.env.id !== 'node:local') {
+    return { botId: undefined, isLocal: false };
+  }
   let threadEnv: string | undefined;
   let threadBotId: string | undefined;
   const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
@@ -65,7 +175,8 @@ async function resolveExecutionScope(
       threadEnv = thread?.env;
       threadBotId = thread?.botId;
     } catch {
-      // unit tests with partial mock APIs may not carry AppThread state
+      // Fail closed: if thread metadata cannot be read, do not guess whether env is local.
+      return { botId: undefined, isLocal: false };
     }
   }
   const botId = threadBotId || services?.botIdOf?.(conversationKey(api.conversationId));
@@ -84,17 +195,8 @@ async function resolveExecutionScope(
 export function createShellBashTool(
   services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>,
 ) {
-  const base = createBashTool({
-    prepare: async (execution, api, context) => {
-      const scope = await resolveExecutionScope(services, api, context);
-      if (!scope.botId || !scope.isLocal) return;
-      const { env } = resolveBotSecretsForExecution(scope.botId);
-      Object.assign(execution.env, env);
-    },
-  });
-
   return {
-    ...base,
+    name: 'bash',
     description: renderPrompt('tools/bash'),
     parameters: obj(
       {
@@ -104,28 +206,39 @@ export function createShellBashTool(
       { open: true },
     ),
     async execute(
-      args: Parameters<typeof base.execute>[0],
-      api: Parameters<typeof base.execute>[1],
-      context: Parameters<typeof base.execute>[2],
+      args: { command: string; timeout?: number; [key: string]: unknown },
+      api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
+      context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
     ) {
       // The model's own `timeout` always wins; the setting only fills a hole.
       const seconds = args.timeout ?? defaultBashTimeoutSec(services, conversationKey(api.conversationId));
       const allSecretValues = collectAllSecretValuesForRedaction();
-      const needles = buildRedactionNeedles(allSecretValues);
+      let needles = buildRedactionNeedles(allSecretValues);
 
-      if (needles.length === 0) {
-        try {
-          return await base.execute({ ...args, timeout: seconds }, api, context);
-        } catch (error) {
-          if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) throw new Error(timeoutText(seconds));
-          throw error;
-        }
-      }
-
-      const spillPaths = new Set<string>();
-      const streamRedactor = createStreamRedactor(needles, (chunk) => {
-        api.output(chunk);
+      const base = createBashTool({
+        prepare: async (execution, execApi, execContext) => {
+          const scope = await resolveExecutionScope(services, execApi, execContext);
+          if (!scope.botId || !scope.isLocal) return;
+          const { env, values } = resolveBotSecretsForExecution(scope.botId);
+          Object.assign(execution.env, env);
+          if (values.length > 0) {
+            needles = buildRedactionNeedles([...allSecretValues, ...values]);
+          }
+        },
       });
+
+      type DiagArg = Parameters<typeof api.diagnostic>[0];
+      const spillPaths = new Set<string>();
+      const deferredFullOutputDiags: Array<{ diag: DiagArg; spillPath?: string }> = [];
+      let streamRedactor: ReturnType<typeof createStreamRedactor> | undefined;
+      const getRedactor = () => {
+        if (!streamRedactor) {
+          streamRedactor = createStreamRedactor(needles, (chunk) => {
+            api.output(chunk);
+          });
+        }
+        return streamRedactor;
+      };
 
       const wrappedApi = new Proxy(api, {
         get(target, prop, receiver) {
@@ -133,12 +246,12 @@ export function createShellBashTool(
           if (prop === 'output') {
             return (chunk: string | Uint8Array) => {
               const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
-              streamRedactor.push(text);
+              getRedactor().push(text);
             };
           }
           if (prop === 'retainedOutput') {
             return () => {
-              streamRedactor.flush();
+              getRedactor().flush();
               const retained = target.retainedOutput();
               return {
                 text: redactWithNeedles(retained.text, needles),
@@ -147,10 +260,13 @@ export function createShellBashTool(
             };
           }
           if (prop === 'diagnostic') {
-            return (diag: Parameters<typeof target.diagnostic>[0]) => {
+            return (diag: DiagArg) => {
               if (diag?.code === 'full_output' && typeof diag.message === 'string') {
                 const match = /^Full output:\s*(.+)$/.exec(diag.message);
-                if (match?.[1]) spillPaths.add(match[1].trim());
+                const spillPath = match?.[1]?.trim();
+                if (spillPath) spillPaths.add(spillPath);
+                deferredFullOutputDiags.push({ diag, spillPath });
+                return;
               }
               target.diagnostic(redactValue(diag, needles));
             };
@@ -160,18 +276,27 @@ export function createShellBashTool(
         },
       });
 
+      const finalizeSpills = () => {
+        getRedactor().flush();
+        const failedSpillPaths = redactSpillFiles(spillPaths, needles);
+        for (const item of deferredFullOutputDiags) {
+          if (item.spillPath && failedSpillPaths.has(item.spillPath)) continue;
+          api.diagnostic(redactValue(item.diag, needles));
+        }
+        return failedSpillPaths;
+      };
+
       try {
         const res = await base.execute({ ...args, timeout: seconds }, wrappedApi, context);
-        streamRedactor.flush();
         const structured = res.structuredOutput as { fullOutputPath?: unknown } | undefined;
         if (typeof structured?.fullOutputPath === 'string' && structured.fullOutputPath) {
           spillPaths.add(structured.fullOutputPath);
         }
-        redactSpillFiles(spillPaths, needles);
-        return redactValue(res, needles);
+        const failedSpillPaths = finalizeSpills();
+        const sanitized = stripFailedSpillPaths(res, failedSpillPaths);
+        return redactValue(sanitized, needles);
       } catch (error) {
-        streamRedactor.flush();
-        redactSpillFiles(spillPaths, needles);
+        finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
           throw new Error(timeoutText(seconds));
         }

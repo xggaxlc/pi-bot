@@ -88,6 +88,12 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
     } catch (err) {
       setValue('');
       setVisible(false);
+      const conflictReq = (err as { request?: SecretRequestView } | null)?.request;
+      if (conflictReq && (conflictReq.status === 'provided' || conflictReq.status === 'declined')) {
+        setLocalResolved(conflictReq);
+        onResolved?.(conflictReq);
+        return;
+      }
       setError(err instanceof Error ? err.message : '提交失败，请重试');
     } finally {
       setPending(false);
@@ -105,6 +111,14 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       setLocalResolved(res.request);
       onResolved?.(res.request);
     } catch (err) {
+      setValue('');
+      setVisible(false);
+      const conflictReq = (err as { request?: SecretRequestView } | null)?.request;
+      if (conflictReq && (conflictReq.status === 'provided' || conflictReq.status === 'declined')) {
+        setLocalResolved(conflictReq);
+        onResolved?.(conflictReq);
+        return;
+      }
       setError(err instanceof Error ? err.message : '操作失败，请重试');
     } finally {
       setPending(false);
@@ -152,7 +166,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               disabled={pending}
               autoComplete="new-password"
               spellCheck={false}
-              placeholder={`输入 ${effective.keyName}（提交后仅加密保存，模型不可见原文）`}
+              placeholder={`输入 ${effective.keyName}（提交后仅存于本机隔离凭据库，模型不可见原文）`}
               aria-label={`输入凭据 ${effective.keyName}`}
               className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)]"
             />

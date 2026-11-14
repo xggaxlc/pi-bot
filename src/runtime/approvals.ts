@@ -326,7 +326,11 @@ export function createApprovals(deps: ApprovalsDeps) {
     const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      const target = pathArg ? path.resolve(scopeRoot, pathArg) : scopeRoot;
+      const target = pathArg
+        ? remote === undefined
+          ? expandToolPath(scopeRoot, pathArg)
+          : path.resolve(scopeRoot, normalizeToolPath(pathArg))
+        : scopeRoot;
       // 机器上 cwd 不知道（id 拼错 / 机器已删）时，`isInside('' , …)` 不成立，于是按「工作区外」去问人，
       // 而不是拿本机目录当成基准放行。
       const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
@@ -402,6 +406,15 @@ const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
 
+const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+
+/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
+function normalizeToolPath(rawPath: string): string {
+  const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
+  return normalized.startsWith('@') ? normalized.slice(1) : normalized;
+}
+
 function realpathOf(target: string): string | undefined {
   try {
     return fs.realpathSync(target);
@@ -412,8 +425,50 @@ function realpathOf(target: string): string | undefined {
   }
 }
 
+/**
+ * Resolves `target` even when intermediate or leaf symlinks are dangling or ancestors do not exist yet,
+ * so a symlink pointing to a non-existent `<data>/secrets/<botId>.json` is still caught.
+ */
+function resolveTargetWithSymlinks(target: string, depth = 0): string {
+  const resolved = path.resolve(target);
+  if (depth > 16) return resolved;
+  const parsed = path.parse(resolved);
+  const parts = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let cur = parsed.root;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const next = path.join(cur, parts[i]!);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      const realAncestor = realpathOf(cur) ?? cur;
+      return path.resolve(realAncestor, ...parts.slice(i));
+    }
+    if (stat.isSymbolicLink()) {
+      try {
+        cur = fs.realpathSync(next);
+      } catch {
+        const linkDest = fs.readlinkSync(next);
+        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
+        return resolveTargetWithSymlinks(rebased, depth + 1);
+      }
+    } else {
+      cur = next;
+    }
+  }
+  return realpathOf(cur) ?? cur;
+}
+
+function isEqualOrChildPath(candidate: string, root: string): boolean {
+  const a = CASE_INSENSITIVE_FS ? candidate.toLowerCase() : candidate;
+  const b = CASE_INSENSITIVE_FS ? root.toLowerCase() : root;
+  const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+  return a === b || a.startsWith(withSep);
+}
+
 function expandToolPath(cwd: string, rawPath: string): string {
-  let normalized = rawPath;
+  let normalized = normalizeToolPath(rawPath);
   if (normalized === '~') {
     normalized = os.homedir();
   } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith('~\\'))) {
@@ -429,12 +484,14 @@ function expandToolPath(cwd: string, rawPath: string): string {
 }
 
 function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
-  const target = expandToolPath(cwd, rawPath);
   const secretsRoot = path.resolve(PATHS.secrets);
-  const withSep = secretsRoot.endsWith(path.sep) ? secretsRoot : `${secretsRoot}${path.sep}`;
-  if (target === secretsRoot || target.startsWith(withSep)) return true;
-  if (fs.existsSync(secretsRoot)) {
-    return isInside(secretsRoot, target, realpathOf);
+  const resolvedSecrets = resolveTargetWithSymlinks(secretsRoot);
+  const candidates = [rawPath, rawPath.trim()];
+  for (const candidate of candidates) {
+    const target = expandToolPath(cwd, candidate);
+    if (isEqualOrChildPath(target, secretsRoot)) return true;
+    const resolvedTarget = resolveTargetWithSymlinks(target);
+    if (isEqualOrChildPath(resolvedTarget, resolvedSecrets)) return true;
   }
   return false;
 }

@@ -336,6 +336,7 @@ export interface PluginServices {
     label: string;
     reason: string;
     envId: string;
+    threadKind?: ThreadKind;
     taskId?: string;
   }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }>;
 }

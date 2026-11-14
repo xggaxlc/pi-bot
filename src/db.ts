@@ -971,7 +971,7 @@ export class BotDb {
     secretRequestsRepo.revertSecretRequestPending(this.db, id);
   }
 
-  deleteSecretRequestsForBot(botId: string): number {
-    return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId);
+  deleteSecretRequestsForBot(botId: string, createdBefore?: number): number {
+    return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore);
   }
 }
