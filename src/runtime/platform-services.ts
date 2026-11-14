@@ -18,6 +18,7 @@ import { conversationIdOf } from './ids.js';
 import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
+import type { FollowUpService } from './followups.js';
 import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from './thread-index.js';
 import type { ThreadService } from './threads.js';
@@ -95,6 +96,7 @@ export interface BuildPluginServicesDeps {
   readonly collab: CollabService;
   readonly usagePost: UsagePost;
   readonly secretRequests: SecretRequests;
+  readonly followUps: FollowUpService;
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */
@@ -177,6 +179,9 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     listModels: () => deps.models.list(),
     defaultModelRef: () => deps.models.defaultModelRef(),
     requestSecret: (input) => deps.secretRequests.requestSecret(input),
+    scheduleFollowUp: (input) => deps.followUps.scheduleFollowUp(input),
+    cancelFollowUp: (input) => deps.followUps.cancelFollowUp(input),
+    listFollowUps: (input) => deps.followUps.listFollowUps(input),
     refreshBotThreads: async (botId: string) => {
       const threads = await platform.listThreads(botId);
       for (const thread of threads) {

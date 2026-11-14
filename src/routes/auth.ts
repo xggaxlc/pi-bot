@@ -277,9 +277,12 @@ export function formatClearSessionCookie(options: { secure?: boolean } = {}): st
   return `${AUTH_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secureFlag}`;
 }
 
+const WEBHOOK_INGRESS_PATH = /^\/api\/webhooks\/in\/[^/]+$/;
+
 function isProtectedApiPath(pathname: string): boolean {
   if (pathname !== '/api' && !pathname.startsWith('/api/')) return false;
   if (AUTH_EXEMPT_API_PATHS.has(pathname)) return false;
+  if (WEBHOOK_INGRESS_PATH.test(pathname)) return false;
   return true;
 }
 

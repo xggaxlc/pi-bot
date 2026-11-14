@@ -111,6 +111,15 @@ export function installTaskDefinitions(registry: ReturnType<typeof createRegistr
   registry.install(assignmentExtension);
 }
 
+/** Install the durable follow-up timer task definition (`app.followup`) as its own extension. */
+export function installFollowUpTask(registry: ReturnType<typeof createRegistry>, task: unknown): void {
+  const extension = {
+    name: 'followup-tasks',
+    tasks: [task],
+  } as unknown as Extension;
+  registry.install(extension);
+}
+
 /**
  * The conversation's `app.thread` document, or `undefined` when the read itself fails.
  *

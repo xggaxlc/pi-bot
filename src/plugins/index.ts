@@ -17,6 +17,7 @@ import { createSecurityPlugin } from './security.js';
 import { createRemoteToolsPlugin } from './remote-tools.js';
 import { createMcpPlugin } from './mcp.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
+import { createFollowUpPlugin } from './followup.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /**
@@ -53,6 +54,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'skills' },
   { id: 'bot-comm' },
   { id: 'schedule', alwaysOn: true },
+  { id: 'followup', alwaysOn: true },
   { id: 'mcp', alwaysOn: true },
 ];
 
@@ -90,6 +92,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createSkillsPlugin(services));
   add(createBotCommPlugin(services));
   add(createSchedulePlugin(services));
+  add(createFollowUpPlugin(services));
   add(createMcpPlugin());
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());

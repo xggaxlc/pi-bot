@@ -60,6 +60,10 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   routine_cancel_run: '取消定时任务执行',
   routine_history: '查看定时任务记录',
   routine_complete: '定时任务收尾汇报',
+  // 会话跟进提醒
+  followup_set: '设置跟进提醒',
+  followup_cancel: '取消跟进提醒',
+  followup_list: '查看跟进提醒',
 };
 
 /** MCP 工具的注册名是 `mcp_<服务>_<工具>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`），统一叫外部工具。 */

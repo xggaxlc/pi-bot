@@ -43,6 +43,7 @@ export interface RetentionDeps {
   /** 摘订阅（`ConversationService.unsubscribe`）：删正文之前要先停 watch。 */
   unsubscribe(conversationId: string): void;
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
+  deleteWebhookSecretsForBot?(botId: string): void;
 }
 
 export class RetentionService {
@@ -86,6 +87,11 @@ export class RetentionService {
       },
     });
     this.deps.db.deleteSecretRequestsForBot(botId, options.createdBefore);
+    this.deps.db.deleteFollowUpsForBot(botId, options.createdBefore);
+    if (options.createdBefore === undefined) {
+      this.deps.deleteWebhookSecretsForBot?.(botId);
+    }
+    this.deps.db.deleteWebhooksForBot(botId, options.createdBefore);
     if (runtime.conversationIds.length > 0 || threads.rows > 0) {
       log.info(
         `删 Bot 级联 ${botId}：thread_index 标记 ${threads.rows} 行 / 文档摘掉 ${threads.entries} 条 / ` +

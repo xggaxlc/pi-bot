@@ -1,10 +1,11 @@
 {
-  "version": 4,
+  "version": 5,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
     "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3",
-    "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60"
+    "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60",
+    "5": "2bc5da0da893823b8bb0c118d46b31381e1d2c19a704a7b605e39394ed59c432"
   },
   "shape": [
     {
@@ -212,6 +213,121 @@
         }
       ],
       "indexes": []
+    },
+    {
+      "name": "follow_ups",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cancelled_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "fire_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "fired_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "runtime_task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_follow_ups_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "created_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_follow_ups_conv",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "conversation_id",
+            "status",
+            "fire_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_follow_ups_status_fire",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "status",
+            "fire_at"
+          ],
+          "where": null
+        }
+      ]
     },
     {
       "name": "scheduled_tasks",
@@ -782,6 +898,220 @@
         }
       ],
       "indexes": []
+    },
+    {
+      "name": "webhook_endpoints",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "last_event_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "secret_hash",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "secret_prefix",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_webhook_endpoints_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "created_at"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "webhook_events",
+      "columns": [
+        {
+          "name": "attempts",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "batch_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "endpoint_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "event_type",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "external_event_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "headers_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "payload_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "processed_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_webhook_events_dedup",
+          "unique": 1,
+          "partial": 1,
+          "columns": [
+            "bot_id",
+            "source",
+            "external_event_id"
+          ],
+          "where": "WHERE external_event_id IS NOT NULL"
+        },
+        {
+          "name": "idx_webhook_events_pending",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "status",
+            "created_at"
+          ],
+          "where": null
+        }
+      ]
     },
     {
       "name": "work_decisions",

@@ -120,4 +120,11 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/skill_promote',
   // P1：最后一个内联的工具描述（platform），逐字搬运
   'tools/platform',
+  // 会话轻量跟进提醒工具与唤醒提示
+  'tools/followup_set',
+  'tools/followup_cancel',
+  'tools/followup_list',
+  'events/followup-wake',
+  // 外部 Webhook 收件箱批量投递提示
+  'events/webhook-inbox',
 ];

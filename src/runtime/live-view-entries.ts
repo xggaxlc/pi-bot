@@ -455,6 +455,26 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       error: data.error || undefined,
     };
   }
+  if (record.kind === 'app.followup-wake') {
+    const data = (record.data ?? {}) as { summary?: unknown; reason?: unknown; wake?: unknown };
+    const summary =
+      typeof data.summary === 'string' && data.summary.trim()
+        ? data.summary.trim()
+        : typeof data.reason === 'string' && data.reason.trim()
+          ? `跟进提醒：${data.reason.trim()}`
+          : '';
+    if (summary) return { ...base, role: 'note', text: summary };
+    if (data.wake === true) return undefined;
+    return undefined;
+  }
+  if (record.kind === 'app.webhook-event') {
+    const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };
+    const summary =
+      typeof data.summary === 'string' && data.summary.trim()
+        ? data.summary.trim()
+        : `收到 ${typeof data.count === 'number' ? data.count : 1} 条 Webhook 事件`;
+    return { ...base, role: 'note', text: summary };
+  }
   if (record.kind === 'pi.compaction') {
     // A compaction summary is bookkeeping, not something the user said, so it must not render as a user
     // bubble (it used to, with tens of thousands of characters of raw markdown). The UI shows a hairline

@@ -14,6 +14,9 @@ const log = createLogger('write-guard');
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+/** Authenticated external webhook ingress: carries no browser cookies/same-origin headers; verified by secret/HMAC inside handler. */
+export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
+
 /** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
 const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/bots\/[^/]+\/messages$/ },
@@ -77,6 +80,7 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
   return async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (SAFE_METHODS.has(method)) return next();
+    if (method === 'POST' && WEBHOOK_INGRESS_ROUTE.test(c.req.path)) return next();
 
     const origin = c.req.header('origin');
     if (origin !== undefined) {
