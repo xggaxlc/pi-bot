@@ -135,8 +135,11 @@ test('the allow-list covers images / text / pdf+office+archives, and returns the
     ['.png', '.jpg', '.jpeg', '.gif', '.webp'].map((ext) => classifyOutboundExt(ext).kind),
     ['image', 'image', 'image', 'image', 'image'],
   );
-  for (const ext of ['.md', '.txt', '.log', '.csv', '.json', '.jsonl', '.yaml', '.py', '.ts', '.tsx', '.go', '.rs', '.sql', '.diff', '.patch']) {
-    assert.equal(classifyOutboundExt(ext).kind, 'file', ext);
+  for (const ext of ['.md', '.txt', '.log', '.csv', '.json', '.jsonl', '.yaml', '.html', '.htm', '.svg', '.py', '.ts', '.tsx', '.go', '.rs', '.sql', '.diff', '.patch']) {
+    const spec = classifyOutboundExt(ext);
+    assert.equal(spec.kind, 'file', ext);
+    assert.equal(spec.mime, 'text/plain; charset=utf-8', ext);
+    assert.equal(spec.maxBytes, TEXT_MAX_BYTES, ext);
   }
   for (const ext of ['.pdf', '.zip', '.docx', '.xlsx', '.pptx', '.rtf', '.tar', '.gz', '.tgz', '.7z', '.bz2', '.xz']) {
     const spec = classifyOutboundExt(ext);
@@ -149,7 +152,6 @@ test('the allow-list covers images / text / pdf+office+archives, and returns the
 
 test('rejected types are refused by extension, and secrets by file name', () => {
   for (const ext of [
-    '.svg', '.html', '.htm',
     '.ppt', '.doc', '.xls', '.rar',
     '.sh', '.bash', '.zsh', '.fish', '.bat', '.cmd', '.ps1',
     '.exe', '.dll', '.so', '.dylib', '.bin', '.app', '.dmg', '.msi', '.deb', '.rpm', '.com', '.scr', '.jar',
@@ -232,6 +234,31 @@ test('end-to-end prepareOutboundFile succeeds for office, archives and rtf with 
   }
   writeFile(dir, 'bad.docx', 'not a zip');
   rejects(() => delivered(dir, 'bad.docx'), 'magic_mismatch');
+});
+
+test('end-to-end prepareOutboundFile succeeds for .html, .htm, and .svg as text/plain and rejects executable disguises', () => {
+  const dir = workdir();
+  const samples: Array<[string, string]> = [
+    ['report.html', '<!doctype html><html><body><h1>Hi</h1></body></html>'],
+    ['legacy.htm', '<html><body><p>Hello</p></body></html>'],
+    ['chart.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'],
+  ];
+  for (const [name, content] of samples) {
+    writeFile(dir, name, content);
+    const delivery = delivered(dir, name);
+    assert.equal(delivery.displayName, name);
+    assert.equal(delivery.kind, 'file');
+    assert.equal(delivery.mime, 'text/plain; charset=utf-8');
+    assert.equal(delivery.bytes, Buffer.byteLength(content, 'utf8'));
+    assert.equal(fs.readFileSync(path.join(uploads, delivery.storedName), 'utf8'), content);
+  }
+
+  writeFile(dir, 'elf.html', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]));
+  rejects(() => delivered(dir, 'elf.html'), 'magic_mismatch', /ELF/);
+  writeFile(dir, 'pe.svg', Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
+  rejects(() => delivered(dir, 'pe.svg'), 'magic_mismatch', /PE/);
+  writeFile(dir, 'binary.svg', Buffer.from([0xff, 0xfe, 0xfd]));
+  rejects(() => delivered(dir, 'binary.svg'), 'magic_mismatch');
 });
 
 test('a binary wearing a .txt hat is refused, and so are NUL / non-UTF-8 bytes', () => {
@@ -407,6 +434,9 @@ test('the delivery result names the type in Chinese for images, office docs, and
   assert.equal(describeDelivery({ ...base, displayName: 'a.7z', ext: '.7z', kind: 'file' }), '已投递 a.7z（7Z 压缩包，1 MB）');
   assert.equal(describeDelivery({ ...base, displayName: 'a.bz2', ext: '.bz2', kind: 'file' }), '已投递 a.bz2（BZIP2 压缩包，1 MB）');
   assert.equal(describeDelivery({ ...base, displayName: 'a.xz', ext: '.xz', kind: 'file' }), '已投递 a.xz（XZ 压缩包，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.html', ext: '.html', kind: 'file' }), '已投递 a.html（HTML 文件，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.htm', ext: '.htm', kind: 'file' }), '已投递 a.htm（HTML 文件，1 MB）');
+  assert.equal(describeDelivery({ ...base, displayName: 'a.svg', ext: '.svg', kind: 'file' }), '已投递 a.svg（SVG 矢量图，1 MB）');
 });
 
 test('the audit detail carries the code, extension, size and name — never a path', () => {

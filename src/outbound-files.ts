@@ -36,9 +36,10 @@ export const ARCHIVE_MAX_BYTES = 30 * 1024 * 1024;
 
 /** Previewable inline (and openable in the lightbox). Everything else is a download card. */
 export const OUTBOUND_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
-/** Plain text / source code: a card with a download link, never a preview (no markdown / pdf.js rendering). */
+/** Plain text / source code / markup: stored as `text/plain; charset=utf-8` (download card; sandboxed preview in UI). */
 export const OUTBOUND_TEXT_EXTS = [
   '.md', '.markdown', '.txt', '.log', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.toml',
+  '.html', '.htm', '.svg',
   '.py', '.ts', '.tsx', '.js', '.jsx', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.hpp', '.sql', '.css',
   '.diff', '.patch',
 ] as const;
@@ -50,12 +51,10 @@ export const OUTBOUND_ARCHIVE_EXTS = [
 ] as const;
 
 /**
- * Extensions that are refused *and* worth a sentence of their own: they render as markup or run as code in a
- * browser, or they are a container for something executable. `.svg` / `.html` are the two that actually bite — a
- * file card pointing at an unauthenticated endpoint that returns `image/svg+xml` is a stored-XSS shape.
+ * Extensions that are refused *and* worth a sentence of their own: legacy binary formats without magic-free
+ * validation, shell/script files, executables, and secrets.
  */
 export const OUTBOUND_REJECTED_EXTS = [
-  '.svg', '.html', '.htm',
   '.ppt', '.doc', '.xls',
   '.rar',
   '.sh', '.bash', '.zsh', '.fish', '.bat', '.cmd', '.ps1',
@@ -190,6 +189,9 @@ const TYPE_LABELS = new Map<string, string>([
   ['.yml', 'YAML 文件'],
   ['.xml', 'XML 文件'],
   ['.toml', 'TOML 文件'],
+  ['.html', 'HTML 文件'],
+  ['.htm', 'HTML 文件'],
+  ['.svg', 'SVG 矢量图'],
   ['.log', '日志文件'],
   ['.diff', 'Diff 文件'],
   ['.patch', '补丁文件'],
@@ -255,11 +257,11 @@ export function classifyOutboundExt(rawExt: string, rawName?: string): OutboundS
     return { kind: 'file', maxBytes: TEXT_MAX_BYTES, mime: 'text/plain; charset=utf-8', ext };
   }
   if (REJECTED_EXTS.has(ext)) {
-    throw new OutboundFileError('type_not_allowed', `不允许投递 ${ext} 文件（可执行 / 脚本 / 密钥 / 会被浏览器执行的风险类型）。`);
+    throw new OutboundFileError('type_not_allowed', `不允许投递 ${ext} 文件（可执行文件 / 脚本 / 密钥 / 旧版二进制容器）。`);
   }
   throw new OutboundFileError(
     'type_not_allowed',
-    `不支持的文件类型 ${ext}。可投递：图片（png/jpg/gif/webp）、纯文本与源码、pdf、office（docx/xlsx/pptx/rtf）、压缩包（zip/tar/gz/tgz/7z/bz2/xz）。`,
+    `不支持的文件类型 ${ext}。可投递：图片（png/jpg/gif/webp）、纯文本与源码（含 html/svg）、pdf、office（docx/xlsx/pptx/rtf）、压缩包（zip/tar/gz/tgz/7z/bz2/xz）。`,
   );
 }
 
