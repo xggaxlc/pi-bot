@@ -23,6 +23,8 @@ before(() => {
   fs.mkdirSync(assetsDir, { recursive: true });
   fs.writeFileSync(path.join(publicDir, 'index.html'), '<!doctype html><html><body>index</body></html>', 'utf-8');
   fs.writeFileSync(path.join(publicDir, 'favicon.ico'), 'fake-ico', 'utf-8');
+  fs.writeFileSync(path.join(publicDir, 'sw.js'), 'self.addEventListener("fetch", () => {});', 'utf-8');
+  fs.writeFileSync(path.join(publicDir, 'manifest.webmanifest'), '{"name":"Pi-Bot"}', 'utf-8');
   fs.writeFileSync(path.join(assetsDir, testAssetFile), 'console.log("asset");', 'utf-8');
 });
 
@@ -32,6 +34,8 @@ after(async () => {
   try {
     fs.unlinkSync(path.join(publicDir, 'index.html'));
     fs.unlinkSync(path.join(publicDir, 'favicon.ico'));
+    fs.unlinkSync(path.join(publicDir, 'sw.js'));
+    fs.unlinkSync(path.join(publicDir, 'manifest.webmanifest'));
     fs.unlinkSync(path.join(assetsDir, testAssetFile));
     if (createdPublicDir) {
       fs.rmSync(publicDir, { recursive: true, force: true });
@@ -74,6 +78,18 @@ test('GET /assets/:file for missing asset returns 404 without immutable cache he
   if (cacheControl) {
     assert.doesNotMatch(cacheControl, /immutable/);
   }
+});
+
+test('GET /sw.js and /manifest.webmanifest return Cache-Control: no-cache and proper MIME types', async () => {
+  const swRes = await app.request('http://localhost/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.equal(swRes.headers.get('cache-control'), 'no-cache');
+  assert.match(swRes.headers.get('content-type') ?? '', /javascript/);
+
+  const manifestRes = await app.request('http://localhost/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.equal(manifestRes.headers.get('cache-control'), 'no-cache');
+  assert.match(manifestRes.headers.get('content-type') ?? '', /manifest\+json/);
 });
 
 test('GET /api/* is never injected with static Cache-Control headers', async () => {
