@@ -1,5 +1,6 @@
 import './helpers/hermetic-models.js';
 import assert from 'node:assert/strict';
+import child_process from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -19,7 +20,15 @@ process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 
 const { app, platform, desktopService } = await import('../src/server.js');
-const { DesktopService } = await import('../src/runtime/desktop-service.js');
+const {
+  DesktopService,
+  buildIsolatedDesktopEnv,
+  buildXstartupScript,
+  defaultDetectPrimaryXorgDisplay,
+  defaultVerifyManagedPid,
+  normalizeVncPassword,
+} = await import('../src/runtime/desktop-service.js');
+const desktopEnvMod = await import('../src/runtime/desktop-env.js');
 const {
   DIRTY_RECT_FORMAT_WEBP,
   DIRTY_RECT_MAGIC,
@@ -28,10 +37,15 @@ const {
   RFB_ENCODING_DESKTOP_SIZE,
   RFB_ENCODING_RAW,
   RfbBridgeSession,
+  encodeVncPasswordFile,
   vncDesEncrypt,
 } = await import('../src/runtime/desktop-rfb.js');
 const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
-const { AUTH_COOKIE_NAME, createSessionToken, resolveInstanceSecret } = await import('../src/routes/auth.js');
+const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, resolveInstanceSecret } = await import(
+  '../src/routes/auth.js'
+);
+const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
+const { isOriginAllowed, toAllowedOriginSet } = await import('../src/routes/write-guard.js');
 const { buildEnablePrimaryDesktopCommand, runDesktopCli } = await import('../src/cli/desktop.js');
 const { runDoctor } = await import('../src/cli/doctor.js');
 
@@ -90,6 +104,7 @@ class FakeBridgeWebSocket extends EventEmitter {
 function makeFakeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
   return {
     platform: 'linux',
+    mode: 'virtual-xvnc',
     supported: true,
     installed: true,
     running: true,
@@ -462,6 +477,7 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
   // 1) 未安装状态
   const initial = await svc.status();
   assert.equal(initial.platform, 'linux');
+  assert.equal(initial.mode, 'virtual-xvnc');
   assert.equal(initial.supported, true);
   assert.equal(initial.installed, false);
   assert.equal(initial.running, false);
@@ -586,6 +602,7 @@ test('DesktopService: runSetup 失败时记录 failed 状态，且 simulated mac
 
   const macDown = await macSvc.status();
   assert.equal(macDown.platform, 'darwin');
+  assert.equal(macDown.mode, 'darwin');
   assert.equal(macDown.supported, true);
   assert.equal(macDown.installed, true);
   assert.equal(macDown.managed, false);
@@ -608,6 +625,7 @@ test('DesktopService: runSetup 失败时记录 failed 状态，且 simulated mac
   });
   const winStatus = await winSvc.status();
   assert.equal(winStatus.platform, 'unsupported');
+  assert.equal(winStatus.mode, 'unsupported');
   assert.equal(winStatus.supported, false);
   assert.equal(winStatus.installed, false);
 });
@@ -720,6 +738,7 @@ test('DesktopService (simulated Linux): 宿主机存在 GNOME Wayland 环境变�
       },
     });
     const extDown = await extSvc.status();
+    assert.equal(extDown.mode, 'external');
     assert.equal(extDown.managed, false);
     assert.equal(extDown.installed, true);
     assert.equal(extDown.running, false);
@@ -738,11 +757,12 @@ test('DesktopService (simulated Linux): 宿主机存在 GNOME Wayland 环境变�
       },
     });
     const extUp = await extUpSvc.status();
+    assert.equal(extUp.mode, 'external');
     assert.equal(extUp.managed, false);
     assert.equal(extUp.running, true);
     assert.equal(extUp.port, 5901);
     assert.equal(probedPort, 5901);
-    assert.equal(extUpSvc.getRfbPassword(), 'host-vnc-pw');
+    assert.equal(extUpSvc.getRfbPassword(), 'host-vnc');
   } finally {
     for (const [key, value] of savedEnv) {
       if (value === undefined) {
@@ -794,6 +814,7 @@ test('DesktopService (simulated Linux): 检测到主桌面 Xorg 与 x11vnc 时�
 
   const initial = await svc.status();
   assert.equal(initial.platform, 'linux');
+  assert.equal(initial.mode, 'primary-x11vnc');
   assert.equal(initial.supported, true);
   assert.equal(initial.installed, true);
   assert.equal(initial.managed, true);
@@ -937,7 +958,7 @@ test('RfbBridgeSession: 完整校验 RFB 3.8 握手、Raw->WebP、CopyRect、Des
 
     await waitFor(() => rfb.updateRequests.length > reqBeforeResize);
     const incAfterResize = rfb.updateRequests[rfb.updateRequests.length - 1];
-    assert.equal(incAfterResize.incremental, true);
+    assert.equal(incAfterResize.incremental, false);
     assert.equal(incAfterResize.width, 1024);
     assert.equal(incAfterResize.height, 768);
 
@@ -1074,6 +1095,11 @@ test('HTTP routes: /api/desktop/{status,start,stop,restart,setup} 正常路径�
   assert.equal(startUninstalled.status, 409);
   assert.equal(((await startUninstalled.json()) as { code: string }).code, 'desktop_not_installed');
 
+  // POST /restart when not installed -> 409 desktop_not_installed
+  const restartUninstalled = await mini.request('http://localhost/api/desktop/restart', { method: 'POST' });
+  assert.equal(restartUninstalled.status, 409);
+  assert.equal(((await restartUninstalled.json()) as { code: string }).code, 'desktop_not_installed');
+
   // POST /setup without passwordless sudo -> 409 sudo_password_required
   const setupNoSudo = await mini.request('http://localhost/api/desktop/setup', { method: 'POST' });
   assert.equal(setupNoSudo.status, 409);
@@ -1081,11 +1107,21 @@ test('HTTP routes: /api/desktop/{status,start,stop,restart,setup} 正常路径�
   assert.equal(setupNoSudoBody.code, 'sudo_password_required');
   assert.equal(setupNoSudoBody.installCommand, 'pi-bot desktop setup');
 
-  // POST /start when unsupported -> 409 desktop_unsupported
-  currentStatus = makeFakeStatus({ platform: 'unsupported', supported: false, installed: false, running: false });
+  // POST /start & /restart when unsupported -> 409 desktop_unsupported
+  currentStatus = makeFakeStatus({
+    platform: 'unsupported',
+    mode: 'unsupported',
+    supported: false,
+    installed: false,
+    running: false,
+  });
   const startUnsupported = await mini.request('http://localhost/api/desktop/start', { method: 'POST' });
   assert.equal(startUnsupported.status, 409);
   assert.equal(((await startUnsupported.json()) as { code: string }).code, 'desktop_unsupported');
+
+  const restartUnsupported = await mini.request('http://localhost/api/desktop/restart', { method: 'POST' });
+  assert.equal(restartUnsupported.status, 409);
+  assert.equal(((await restartUnsupported.json()) as { code: string }).code, 'desktop_unsupported');
 
   // POST /setup when non-linux -> 409 desktop_setup_unsupported
   const setupUnsupported = await mini.request('http://localhost/api/desktop/setup', { method: 'POST' });
@@ -1346,6 +1382,7 @@ test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
     status: async () => mockStatus,
     start: async () => ({ ok: true, status: makeFakeStatus({ running: true }) }),
     stop: async () => ({ ok: true, status: makeFakeStatus({ running: false }) }),
+    restart: async () => ({ ok: true, status: makeFakeStatus({ running: true, display: ':99' }) }),
     runSetup: async () => {
       setupCalls += 1;
       mockSetupProgress = { state: 'succeeded', logs: ['done installing'] };
@@ -1358,11 +1395,31 @@ test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
   try {
     await runDesktopCli(['--help']);
     assert.ok(logs.some((l) => l.includes('pi-bot desktop - 内置远程桌面环境管理')));
+    assert.ok(logs.some((l) => l.includes('restart')));
 
     logs.length = 0;
     await runDesktopCli(['status'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
+    assert.ok(logs.some((l) => l.includes('模式:     托管虚拟桌面 (Xvnc)')));
     assert.ok(logs.some((l) => l.includes('安装状态: ❌ 未安装')));
     assert.ok(logs.some((l) => l.includes('安装命令:')));
+
+    for (const [mode, expectedLabel] of [
+      ['primary-x11vnc', '主桌面共享 (x11vnc)'],
+      ['virtual-xvnc', '托管虚拟桌面 (Xvnc)'],
+      ['external', '外部 VNC 桌面'],
+      ['darwin', 'macOS 屏幕共享'],
+      ['unsupported', '不可用'],
+    ] as const) {
+      logs.length = 0;
+      const saved = mockStatus;
+      mockStatus = makeFakeStatus({ mode });
+      await runDesktopCli(['status'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
+      assert.ok(
+        logs.some((l) => l.includes(`模式:     ${expectedLabel}`)),
+        `expected mode label ${expectedLabel} for ${mode}`,
+      );
+      mockStatus = saved;
+    }
 
     logs.length = 0;
     await runDesktopCli(['setup'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
@@ -1383,8 +1440,10 @@ test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
 
     await runDesktopCli(['start'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
     await runDesktopCli(['stop'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
+    await runDesktopCli(['restart'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
     assert.ok(logs.some((l) => l.includes('远程桌面已启动')));
     assert.ok(logs.some((l) => l.includes('远程桌面已停止')));
+    assert.ok(logs.some((l) => l.includes('远程桌面已重启')));
 
     const primaryCmd = buildEnablePrimaryDesktopCommand('duwei');
     assert.match(primaryCmd, /apt-get install -y x11vnc/);
@@ -1435,4 +1494,510 @@ test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
     console.error = origError;
     process.exitCode = origExitCode;
   }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Phase 1 & Phase 2 regression tests
+// ---------------------------------------------------------------------------
+
+test('DesktopService: start()/stop()/restart() 生命周期串行化防止竞态生成孤儿 xstartup', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-race-'));
+  let nextPid = 71000;
+  let portUp = false;
+  const spawned: Array<{ command: string; child: FakeChildProcess }> = [];
+  const killed: Array<{ pid: number; signal?: NodeJS.Signals | number }> = [];
+
+  const svc = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 100,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command) => {
+      const child = new FakeChildProcess(++nextPid);
+      spawned.push({ command, child });
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        portUp = false;
+      }
+    },
+  });
+
+  // 1) start() 在探测就绪前被并发 stop() 中断：绝不继续启动 xstartup
+  const pStart = svc.start();
+  await waitFor(() => spawned.some((s) => s.command === 'Xvnc'));
+  portUp = true; // 模拟刚好此刻端口起来，但 stop() 已被调用
+  const pStop = svc.stop();
+
+  const [startRes, stopRes] = await Promise.all([pStart, pStop]);
+  assert.equal(startRes.ok, false);
+  assert.equal(stopRes.ok, true);
+  assert.equal(stopRes.status.running, false);
+  assert.equal(
+    spawned.some((s) => s.command.endsWith('xstartup')),
+    false,
+    'stop() called during start() must never spawn xstartup',
+  );
+  assert.ok(killed.some((k) => k.pid === 71001 && k.signal === 'SIGTERM'));
+
+  // 2) start() 进行中被并发 restart() 中断：前一次中止，随后 restart() 正常拉起新实例
+  spawned.length = 0;
+  killed.length = 0;
+  portUp = false;
+
+  const svc2 = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 100,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command) => {
+      const child = new FakeChildProcess(++nextPid);
+      spawned.push({ command, child });
+      if (command === 'Xvnc' && spawned.filter((s) => s.command === 'Xvnc').length >= 2) {
+        setTimeout(() => {
+          portUp = true;
+        }, 15);
+      }
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM') portUp = false;
+    },
+  });
+
+  const pStart2 = svc2.start();
+  await waitFor(() => spawned.some((s) => s.command === 'Xvnc'));
+  const pRestart = svc2.restart();
+
+  const [res2, restartRes] = await Promise.all([pStart2, pRestart]);
+  assert.equal(res2.ok, false);
+  assert.equal(restartRes.ok, true);
+  assert.equal(restartRes.status.running, true);
+  assert.equal(spawned.filter((s) => s.command.endsWith('xstartup')).length, 1);
+
+  // 3) restart() 在 doStop() 阶段被并发 stop() 中断：绝不继续拉起新 Xvnc
+  spawned.length = 0;
+  killed.length = 0;
+  let delayedStopResolve: (() => void) | null = null;
+  const svc3 = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 300,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command) => {
+      const child = new FakeChildProcess(++nextPid);
+      spawned.push({ command, child });
+      if (command === 'Xvnc') {
+        setTimeout(() => {
+          portUp = true;
+        }, 10);
+      }
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM') {
+        if (delayedStopResolve) {
+          // 模拟进程收到 SIGTERM 后稍晚释放端口，给并发 stop() 留出打断窗口
+          setTimeout(() => {
+            portUp = false;
+            delayedStopResolve?.();
+            delayedStopResolve = null;
+          }, 30);
+        } else {
+          portUp = false;
+        }
+      }
+    },
+  });
+
+  portUp = false;
+  assert.equal((await svc3.start()).ok, true);
+  spawned.length = 0;
+  killed.length = 0;
+
+  const sigtermSent = new Promise<void>((resolve) => {
+    delayedStopResolve = resolve;
+  });
+  const pRestart3 = svc3.restart();
+  await waitFor(() => killed.some((k) => k.signal === 'SIGTERM'));
+  const pStop3 = svc3.stop();
+  await sigtermSent;
+
+  const [restartRes3, stopRes3] = await Promise.all([pRestart3, pStop3]);
+  assert.equal(restartRes3.ok, false);
+  assert.equal(stopRes3.ok, true);
+  assert.equal(stopRes3.status.running, false);
+  assert.equal(spawned.length, 0, 'restart() interrupted during doStop() must not spawn new Xvnc/xstartup');
+
+  await svc2.stop();
+});
+
+test('DesktopService: doStart 超时保留超时报错不被 SIGTERM 覆盖，且失败路径仅调用两次 status()', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-timeout-'));
+  let probeCalls = 0;
+
+  const svc = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 40,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 50,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => {
+      probeCalls += 1;
+      return false;
+    },
+    spawnProcess: () => {
+      const child = new FakeChildProcess(72001);
+      // 模拟 kill('SIGTERM') 同步触发 exit(null, 'SIGTERM')
+      child.kill = (sig) => {
+        child.killedSignals.push(sig);
+        child.emit('exit', null, typeof sig === 'string' ? sig : 'SIGTERM');
+        return true;
+      };
+      return child;
+    },
+  });
+
+  let statusCalls = 0;
+  const origStatus = svc.status.bind(svc);
+  svc.status = async () => {
+    statusCalls += 1;
+    return origStatus();
+  };
+
+  const failed = await svc.start();
+  assert.equal(failed.ok, false);
+  assert.match(failed.status.message, /Xvnc 启动超时（端口 5999 未就绪）/);
+  assert.doesNotMatch(failed.status.message, /提前退出/);
+  assert.equal(statusCalls, 2);
+  assert.ok(probeCalls >= 2);
+});
+
+test('DesktopService: stop() 在 SIGTERM 超时后若端口仍由托管进程占用则发送 SIGKILL', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-sigkill-'));
+  // 启动真实子进程监听本地端口并忽略 SIGTERM
+  const serverPortPromise = new Promise<{ child: child_process.ChildProcess; port: number }>((resolve, reject) => {
+    const script = [
+      "const net = require('node:net');",
+      "process.on('SIGTERM', () => {});",
+      'const s = net.createServer();',
+      "s.listen(0, '127.0.0.1', () => { process.stdout.write(String(s.address().port) + '\\n'); });",
+    ].join(' ');
+    const child = child_process.spawn(process.execPath, ['-e', script], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    child.stdout?.on('data', (chunk) => {
+      out += chunk.toString('utf8');
+      const m = /^(\d+)\r?\n/.exec(out);
+      if (m) resolve({ child, port: Number(m[1]) });
+    });
+    child.once('error', reject);
+  });
+
+  const { child, port } = await serverPortPromise;
+  let exitSignal: string | null = null;
+  const exited = new Promise<void>((resolve) => {
+    child.once('exit', (_code, sig) => {
+      exitSignal = sig;
+      resolve();
+    });
+  });
+
+  const svc = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 15,
+    stopTimeoutMs: 60,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    verifyManagedPid: (pid) => pid === child.pid,
+    spawnProcess: () => child as unknown as FakeChildProcess,
+  });
+
+  try {
+    // 写入托管 pid 文件并验证 stop() 走 SIGTERM -> SIGKILL 闭环（不传入 customKillProcess）
+    fs.mkdirSync(path.join(svcDataDir, 'desktop'), { recursive: true });
+    fs.writeFileSync(path.join(svcDataDir, 'desktop', 'xvnc.pid'), `${child.pid}\n`, 'utf8');
+
+    const stopped = await svc.stop();
+    await exited;
+    assert.equal(stopped.ok, true);
+    assert.equal(stopped.status.running, false);
+    assert.equal(exitSignal, 'SIGKILL');
+    assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xvnc.pid')), false);
+  } finally {
+    try {
+      if (child.exitCode === null && child.signalCode === null && child.pid) {
+        process.kill(-child.pid, 'SIGKILL');
+      }
+    } catch {
+      // ignore
+    }
+  }
+});
+
+test('DesktopService: xstartupChild 启动期异常退出时记录日志、清理 Xvnc 并返回失败', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-xstartup-fail-'));
+  let portUp = false;
+  let nextPid = 73000;
+  const warnings: string[] = [];
+  const killed: Array<{ pid: number; signal?: NodeJS.Signals | number }> = [];
+
+  const svc = new DesktopService({
+    platform: 'linux',
+    dataDir: svcDataDir,
+    host: '127.0.0.1',
+    port: 5999,
+    readyTimeoutMs: 500,
+    readyPollIntervalMs: 10,
+    stopTimeoutMs: 100,
+    whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+    checkPasswordlessSudo: () => false,
+    probeTcpPort: async () => portUp,
+    spawnProcess: (command) => {
+      const child = new FakeChildProcess(++nextPid);
+      if (command === 'Xvnc') {
+        setTimeout(() => {
+          portUp = true;
+        }, 10);
+      } else if (command.endsWith('xstartup')) {
+        setTimeout(() => {
+          child.emit('exit', 1, null);
+        }, 2);
+      }
+      return child;
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal });
+      if (signal === 'SIGTERM') portUp = false;
+    },
+    logger: {
+      debug: () => {},
+      info: () => {},
+      warn: (msg) => warnings.push(msg),
+      error: (msg) => warnings.push(msg),
+    },
+  });
+
+  const res = await svc.start();
+  assert.equal(res.ok, false);
+  assert.match(res.status.message, /xstartup 提前退出 \(code=1/);
+  assert.ok(warnings.some((w) => w.includes('xstartup 提前退出')));
+  assert.ok(killed.some((k) => k.pid === 73001 && k.signal === 'SIGTERM'));
+  assert.equal(fs.existsSync(path.join(svcDataDir, 'desktop', 'xvnc.pid')), false);
+});
+
+test('defaultDetectPrimaryXorgDisplay 与 status(): 检测 wayland-*、跳过死 X0 套接字及缺少 x11vnc 提示', async () => {
+  // Unix socket sun_path 在 macOS 上限为 104 字节，使用短路径 /tmp/pbx-*
+  const base = fs.mkdtempSync('/tmp/pbx-');
+  const runUserDir = path.join(base, 'ru');
+  const x11Dir = path.join(base, 'x11');
+  const homeDir = path.join(base, 'hm');
+  fs.mkdirSync(path.join(runUserDir, 'gdm'), { recursive: true });
+  fs.mkdirSync(x11Dir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+
+  const xauthFile = path.join(runUserDir, 'gdm', 'Xauthority');
+  fs.writeFileSync(xauthFile, 'mock-xauth-cookie', 'utf8');
+
+  // 1) wayland-1 存在时返回 null；仅 wayland-0.lock 不应拦截
+  fs.writeFileSync(path.join(runUserDir, 'wayland-0.lock'), '123', 'utf8');
+  fs.writeFileSync(path.join(runUserDir, 'wayland-1'), '', 'utf8');
+
+  // 建一个真实的 X1 Unix socket（X0 不监听）
+  const liveX1Sock = path.join(x11Dir, 'X1');
+  const x1Server = net.createServer();
+  await new Promise<void>((resolve) => x1Server.listen(liveX1Sock, () => resolve()));
+
+  try {
+    const blockedByWayland = await defaultDetectPrimaryXorgDisplay('linux', {
+      env: {},
+      runUserDir,
+      x11SocketDir: x11Dir,
+      homedir: homeDir,
+      ignoreTestEnv: true,
+    });
+    assert.equal(blockedByWayland, null);
+
+    // 移除 wayland-1 后（仅保留 wayland-0.lock），应跳过不存在/不可连的 X0，命中真实可连的 :1
+    fs.rmSync(path.join(runUserDir, 'wayland-1'));
+    const staleX0Sock = path.join(x11Dir, 'X0');
+    fs.writeFileSync(staleX0Sock, '', 'utf8');
+
+    const detected = await defaultDetectPrimaryXorgDisplay('linux', {
+      env: {},
+      runUserDir,
+      x11SocketDir: x11Dir,
+      homedir: homeDir,
+      ignoreTestEnv: true,
+      probeUnixSocket: async (sockPath) => {
+        if (sockPath === staleX0Sock) return false;
+        const { defaultProbeUnixSocket } = desktopEnvMod;
+        return defaultProbeUnixSocket(sockPath);
+      },
+    });
+    assert.deepEqual(detected, { display: ':1', authFile: xauthFile });
+
+    // 2) status(): 检测到主桌面但缺少 x11vnc 时，应明确暴露 x11vnc 依赖与提示
+    const svcNoX11vnc = new DesktopService({
+      platform: 'linux',
+      dataDir: path.join(tempDataDir, 'svc-no-x11vnc'),
+      detectPrimaryXorgDisplay: () => ({ display: ':0', authFile: xauthFile }),
+      whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+      checkPasswordlessSudo: () => false,
+      probeTcpPort: async () => false,
+    });
+
+    const st = await svcNoX11vnc.status();
+    assert.equal(st.mode, 'virtual-xvnc');
+    assert.equal(st.installed, true);
+    assert.ok(st.dependencies.some((d) => d.command === 'x11vnc' && !d.installed));
+    assert.match(st.message, /DISPLAY=:0/);
+    assert.match(st.message, /x11vnc/);
+    assert.match(st.message, /pi-bot desktop primary/);
+  } finally {
+    await new Promise<void>((resolve) => x1Server.close(() => resolve()));
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('DesktopService: PI_BOT_DESKTOP_PASSWORD 规范化与 ensureManagedVncAuth / getRfbPassword 一致性', async () => {
+  const svcDataDir = fs.mkdtempSync(path.join(tempDataDir, 'svc-pw-norm-'));
+  const savedPw = process.env.PI_BOT_DESKTOP_PASSWORD;
+  let portUp = false;
+  const warnings: string[] = [];
+
+  try {
+    // 1) 前后空格 + 超长 (>8) 一致裁剪并截断为 8 位
+    process.env.PI_BOT_DESKTOP_PASSWORD = '  my-long-secret-pw  ';
+    const svc = new DesktopService({
+      platform: 'linux',
+      dataDir: svcDataDir,
+      port: 5999,
+      readyTimeoutMs: 300,
+      readyPollIntervalMs: 10,
+      stopTimeoutMs: 50,
+      whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+      checkPasswordlessSudo: () => false,
+      probeTcpPort: async () => portUp,
+      spawnProcess: (cmd) => {
+        if (cmd === 'Xvnc') setTimeout(() => { portUp = true; }, 10);
+        return new FakeChildProcess(74001);
+      },
+      killProcess: (_pid, sig) => {
+        if (sig === 'SIGTERM') portUp = false;
+      },
+      logger: {
+        debug: () => {},
+        info: () => {},
+        warn: (msg) => warnings.push(msg),
+        error: () => {},
+      },
+    });
+
+    assert.equal(svc.getRfbPassword(), 'my-long-');
+    const started = await svc.start();
+    assert.equal(started.ok, true);
+    const writtenPasswd = fs.readFileSync(path.join(svcDataDir, 'desktop', 'vnc.passwd'));
+    assert.deepEqual(writtenPasswd, encodeVncPasswordFile('my-long-'));
+    assert.ok(warnings.some((w) => w.includes('超过 8 位')));
+    await svc.stop();
+
+    // 2) 非 ASCII 密码回退到托管 vnc.key
+    process.env.PI_BOT_DESKTOP_PASSWORD = '密码不能用';
+    const svc2 = new DesktopService({
+      platform: 'linux',
+      dataDir: path.join(tempDataDir, 'svc-pw-nonascii'),
+      port: 5999,
+      readyTimeoutMs: 300,
+      readyPollIntervalMs: 10,
+      stopTimeoutMs: 50,
+      whichCommand: (cmd) => cmd === 'Xvnc' || cmd === 'startxfce4' || cmd === 'dbus-launch',
+      checkPasswordlessSudo: () => false,
+      probeTcpPort: async () => portUp,
+      spawnProcess: (cmd) => {
+        if (cmd === 'Xvnc') setTimeout(() => { portUp = true; }, 10);
+        return new FakeChildProcess(74002);
+      },
+      killProcess: (_pid, sig) => {
+        if (sig === 'SIGTERM') portUp = false;
+      },
+      logger: {
+        debug: () => {},
+        info: () => {},
+        warn: (msg) => warnings.push(msg),
+        error: () => {},
+      },
+    });
+    assert.equal(svc2.getRfbPassword(), undefined);
+    const started2 = await svc2.start();
+    assert.equal(started2.ok, true);
+    const fallbackPw = svc2.getRfbPassword();
+    assert.ok(fallbackPw && fallbackPw.length === 8);
+    await svc2.stop();
+  } finally {
+    if (savedPw === undefined) {
+      delete process.env.PI_BOT_DESKTOP_PASSWORD;
+    } else {
+      process.env.PI_BOT_DESKTOP_PASSWORD = savedPw;
+    }
+  }
+});
+
+test('Phase 2 兼容导出与纯守卫辅助函数校验', () => {
+  assert.equal(buildIsolatedDesktopEnv, desktopEnvMod.buildIsolatedDesktopEnv);
+  assert.equal(buildXstartupScript, desktopEnvMod.buildXstartupScript);
+  assert.equal(defaultDetectPrimaryXorgDisplay, desktopEnvMod.defaultDetectPrimaryXorgDisplay);
+  assert.equal(defaultVerifyManagedPid, desktopEnvMod.defaultVerifyManagedPid);
+  assert.equal(normalizeVncPassword, desktopEnvMod.normalizeVncPassword);
+
+  const hosts = toAllowedHostSet(['localhost'], ['example.ts.net:3210']);
+  assert.equal(verifyHostHeader('example.ts.net:8443', hosts).ok, true);
+  assert.equal(verifyHostHeader('evil.example', hosts).ok, false);
+
+  const origins = toAllowedOriginSet(['https://allowed.example']);
+  assert.equal(isOriginAllowed({ origin: 'https://allowed.example', host: 'localhost:3210', allowedOrigins: origins }), true);
+  assert.equal(isOriginAllowed({ origin: 'http://localhost:3210', host: 'localhost:3210', allowedOrigins: origins }), true);
+  assert.equal(isOriginAllowed({ origin: 'https://evil.example', host: 'localhost:3210', allowedOrigins: origins }), false);
+
+  const secret = resolveInstanceSecret();
+  const token = createSessionToken({ password: 'p1', secret });
+  assert.equal(
+    authenticateHeaders({ cookieHeader: `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`, password: 'p1', secret })
+      .authenticated,
+    true,
+  );
+  assert.equal(authenticateHeaders({ authorizationHeader: 'Bearer p1', password: 'p1', secret }).authenticated, true);
+  assert.equal(authenticateHeaders({ authorizationHeader: 'Bearer wrong', password: 'p1', secret }).authenticated, false);
 });

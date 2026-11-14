@@ -1,20 +1,15 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { DesktopQualityMode } from '../contracts/desktop.js';
 import { createLogger } from '../log.js';
+import { normalizeVncPassword } from '../runtime/desktop-env.js';
 import { RfbBridgeSession } from '../runtime/desktop-rfb.js';
 import type { DesktopService } from '../runtime/desktop-service.js';
-import {
-  parseCookieValue,
-  resolveConfiguredPassword,
-  resolveInstanceSecret,
-  verifyPassword,
-  verifySessionToken,
-} from './auth.js';
-import { defaultAllowedHosts, isHostAllowed, normalizeHostToken } from './host-guard.js';
-import { normalizeOrigin } from './write-guard.js';
+import { authenticateHeaders, resolveConfiguredPassword, resolveInstanceSecret } from './auth.js';
+import { defaultAllowedHosts, toAllowedHostSet, verifyHostHeader } from './host-guard.js';
+import { isOriginAllowed, toAllowedOriginSet } from './write-guard.js';
 
 const log = createLogger('desktop-route');
 
@@ -39,107 +34,53 @@ export type DesktopUpgradeGuardResult =
   | { ok: true }
   | { ok: false; status: number; statusText: string; body: Record<string, unknown> };
 
-function toAllowedHostSet(...groups: ReadonlyArray<readonly string[] | undefined>): Set<string> {
-  const set = new Set<string>();
-  for (const group of groups) {
-    for (const item of group ?? []) {
-      const normalized = normalizeHostToken(item);
-      if (normalized) set.add(normalized);
-    }
-  }
-  return set;
-}
-
-function normalizeHostForOrigin(host: string, protocol: string): string | null {
-  const raw = host.trim();
-  if (!raw || /[\s/\\@?#]/.test(raw)) return null;
-  try {
-    return new URL(`${protocol}//${raw}`).host;
-  } catch {
-    return null;
-  }
-}
-
 export function verifyDesktopUpgradeRequest(
   req: IncomingMessage,
   options: DesktopWebSocketOptions = {},
 ): DesktopUpgradeGuardResult {
   // 1. Host whitelist guard (421)
   const allowedHosts = toAllowedHostSet(options.defaultHosts ?? defaultAllowedHosts(), options.allowedHosts);
-  const rawHost = req.headers.host;
-  if (rawHost !== undefined && !isHostAllowed(rawHost, allowedHosts)) {
-    const names = [...allowedHosts].sort();
+  const hostCheck = verifyHostHeader(req.headers.host, allowedHosts);
+  if (!hostCheck.ok) {
     return {
       ok: false,
       status: 421,
       statusText: 'Misdirected Request',
       body: {
-        error: `Host 不在允许列表里：${rawHost}`,
+        error: `Host 不在允许列表里：${hostCheck.host}`,
         code: 'host_not_allowed',
-        host: rawHost,
-        allowedHosts: names,
+        host: hostCheck.host,
+        allowedHosts: hostCheck.allowedHosts,
       },
     };
   }
 
   // 2. Same-origin / allowedOrigins guard when Origin header is present (403)
-  const rawOrigin = req.headers.origin;
-  if (rawOrigin !== undefined) {
-    const normalizedOrigin = normalizeOrigin(rawOrigin);
-    let originOk = false;
-    if (normalizedOrigin) {
-      const protocol = normalizedOrigin.slice(0, normalizedOrigin.indexOf('//'));
-      const expectedHost = normalizedOrigin.slice(protocol.length + 2);
-      const allowedOrigins = new Set(
-        (options.allowedOrigins ?? [])
-          .map((item) => normalizeOrigin(item))
-          .filter((item): item is string => Boolean(item)),
-      );
-      if (allowedOrigins.has(normalizedOrigin)) {
-        originOk = true;
-      } else if (rawHost !== undefined) {
-        originOk = normalizeHostForOrigin(rawHost, protocol) === expectedHost;
-      }
-    }
-    if (!originOk) {
-      return {
-        ok: false,
-        status: 403,
-        statusText: 'Forbidden',
-        body: {
-          error: '跨站 WebSocket 请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里',
-          code: 'forbidden_origin',
-        },
-      };
-    }
+  const allowedOrigins = toAllowedOriginSet(options.allowedOrigins);
+  if (!isOriginAllowed({ origin: req.headers.origin, host: req.headers.host, allowedOrigins })) {
+    return {
+      ok: false,
+      status: 403,
+      statusText: 'Forbidden',
+      body: {
+        error: '跨站 WebSocket 请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里',
+        code: 'forbidden_origin',
+      },
+    };
   }
 
   // 3. Single-password auth guard (401)
   const password = resolveConfiguredPassword(options.password);
   if (password) {
     const secret = resolveInstanceSecret(options.secret);
-    const nowMs = options.now?.();
-    let authenticated = false;
-
-    const cookieToken = parseCookieValue(req.headers.cookie);
-    if (cookieToken) {
-      const verified = verifySessionToken(cookieToken, { password, secret, nowMs });
-      if (verified.valid) {
-        authenticated = true;
-      }
-    }
-
-    if (!authenticated) {
-      const authHeader = req.headers.authorization;
-      if (typeof authHeader === 'string' && /^bearer\s+/i.test(authHeader)) {
-        const bearer = authHeader.replace(/^bearer\s+/i, '').trim();
-        if (bearer && verifyPassword(bearer, password)) {
-          authenticated = true;
-        }
-      }
-    }
-
-    if (!authenticated) {
+    const authResult = authenticateHeaders({
+      cookieHeader: req.headers.cookie,
+      authorizationHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+      password,
+      secret,
+      nowMs: options.now?.(),
+    });
+    if (!authResult.authenticated) {
       return {
         ok: false,
         status: 401,
@@ -179,6 +120,30 @@ function rejectUpgrade(
   }, 1000).unref();
 }
 
+function rejectNotStartable(c: Context, current: Awaited<ReturnType<DesktopService['status']>>) {
+  if (!current.supported) {
+    return c.json(
+      {
+        error: current.message || '当前平台不支持内置远程桌面',
+        code: 'desktop_unsupported',
+        status: current,
+      },
+      409,
+    );
+  }
+  if (!current.installed) {
+    return c.json(
+      {
+        error: '尚未安装轻量桌面运行环境',
+        code: 'desktop_not_installed',
+        status: current,
+      },
+      409,
+    );
+  }
+  return null;
+}
+
 export function registerDesktop(app: Hono, desktop: DesktopService): void {
   app.get('/api/desktop/status', async (c) => {
     const status = await desktop.status();
@@ -187,26 +152,8 @@ export function registerDesktop(app: Hono, desktop: DesktopService): void {
 
   app.post('/api/desktop/start', async (c) => {
     const current = await desktop.status();
-    if (!current.supported) {
-      return c.json(
-        {
-          error: current.message || '当前平台不支持内置远程桌面',
-          code: 'desktop_unsupported',
-          status: current,
-        },
-        409,
-      );
-    }
-    if (!current.installed) {
-      return c.json(
-        {
-          error: '尚未安装轻量桌面运行环境',
-          code: 'desktop_not_installed',
-          status: current,
-        },
-        409,
-      );
-    }
+    const rejected = rejectNotStartable(c, current);
+    if (rejected) return rejected;
     const result = await desktop.start();
     return c.json(result);
   });
@@ -217,6 +164,9 @@ export function registerDesktop(app: Hono, desktop: DesktopService): void {
   });
 
   app.post('/api/desktop/restart', async (c) => {
+    const current = await desktop.status();
+    const rejected = rejectNotStartable(c, current);
+    if (rejected) return rejected;
     const result = await desktop.restart();
     return c.json(result);
   });
@@ -330,15 +280,13 @@ export function attachDesktopWebSocket(
       }
 
       ws.off('message', earlyMessageHandler);
-      const managedPassword =
-        typeof (desktop as { getRfbPassword?: () => string | undefined }).getRfbPassword === 'function'
-          ? (desktop as { getRfbPassword: () => string | undefined }).getRfbPassword()
-          : undefined;
+      const managedPassword = typeof desktop.getRfbPassword === 'function' ? desktop.getRfbPassword() : undefined;
+      const envPassword = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password;
       const session = new RfbBridgeSession({
         ws,
         host: status.host || '127.0.0.1',
         port: status.port,
-        password: options.rfbPassword ?? process.env.PI_BOT_DESKTOP_PASSWORD ?? managedPassword,
+        password: options.rfbPassword ?? managedPassword ?? envPassword,
         quality: effectiveQuality,
         connect: options.connectRfb,
       });

@@ -71,25 +71,35 @@ function mediaType(contentType: string | undefined): string {
   return (contentType ?? '').split(';')[0].trim().toLowerCase();
 }
 
+export function toAllowedOriginSet(allowedOrigins?: readonly string[]): Set<string> {
+  return new Set((allowedOrigins ?? []).map((o) => normalizeOrigin(o)).filter((o): o is string => !!o));
+}
+
+export function isOriginAllowed(params: {
+  origin: string | undefined;
+  host: string | undefined;
+  allowedOrigins?: ReadonlySet<string>;
+}): boolean {
+  if (params.origin === undefined) return true;
+  const normalized = normalizeOrigin(params.origin);
+  if (!normalized) return false;
+  if (params.allowedOrigins?.has(normalized)) return true;
+  if (params.host === undefined) return false;
+  const protocol = normalized.slice(0, normalized.indexOf('//'));
+  const expectedHost = normalized.slice(protocol.length + 2);
+  return normalizeHost(params.host, protocol) === expectedHost;
+}
+
 export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
-  const allowed = new Set((options.allowedOrigins ?? []).map((o) => normalizeOrigin(o)).filter((o): o is string => !!o));
+  const allowed = toAllowedOriginSet(options.allowedOrigins);
 
   return async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (SAFE_METHODS.has(method)) return next();
 
-    const origin = c.req.header('origin');
-    if (origin !== undefined) {
-      const normalized = normalizeOrigin(origin);
-      let ok = false;
-      if (normalized) {
-        const protocol = normalized.slice(0, normalized.indexOf('//'));
-        const host = c.req.header('host') ?? new URL(c.req.url).host;
-        ok = normalizeHost(host, protocol) === normalized.slice(protocol.length + 2) || allowed.has(normalized);
-      }
-      if (!ok) {
-        return c.json({ error: '跨站请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里', code: 'forbidden_origin' }, 403);
-      }
+    const host = c.req.header('host') ?? new URL(c.req.url).host;
+    if (!isOriginAllowed({ origin: c.req.header('origin'), host, allowedOrigins: allowed })) {
+      return c.json({ error: '跨站请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里', code: 'forbidden_origin' }, 403);
     }
 
     if (hasBody(c.req.raw.headers)) {
