@@ -429,7 +429,10 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
       { tool: 'read', path: danglingLink },
       { tool: 'write', path: danglingLink },
       { tool: 'list_dir', path: PATHS.secrets },
-      { tool: 'list_dir', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') },
+      // 大小写变体只在大小写不敏感的文件系统上是同一个目录（darwin / win32）；Linux 上是另一个（不存在的）目录。
+      ...(process.platform === 'darwin' || process.platform === 'win32'
+        ? [{ tool: 'list_dir', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') }]
+        : []),
       { tool: 'write', path: vaultFile },
       { tool: 'write', path: `@${vaultFile}` },
       { tool: 'edit', path: vaultFile },
