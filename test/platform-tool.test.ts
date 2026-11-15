@@ -11,7 +11,8 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { PATHS } = await import('../src/config.js');
+const { PATHS, botMemoryDir, botSkillsDir } = await import('../src/config.js');
+const { saveEnvironments } = await import('../src/domain/environments.js');
 const { CAPABILITIES, SECURITY_PRESETS, saveSecurityPolicy, loadSecurityPolicy } = await import('../src/domain/security.js');
 const { createPlatformPlugin } = await import('../src/plugins/platform.js');
 const { rigidBehaviorGuidelines } = await import('../src/runtime/capabilities.js');
@@ -229,4 +230,515 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
   assert.ok(!instructions.includes('~/.pi-bot'), '不再写死 ~/.pi-bot');
   assert.ok(instructions.includes('可以读平台源码来搞清楚行为'));
   assert.ok(instructions.includes('不要私自修改系统数据目录'));
+});
+
+test('platform tool: 扩展读写动作的审批分类与原因展示', async () => {
+  const originalPolicy = loadSecurityPolicy();
+  try {
+    saveSecurityPolicy({ preset: 'strict' });
+
+    for (const readAction of [
+      'bots.list',
+      'bots.get',
+      'groups.list',
+      'models.list',
+      'templates.list',
+      'workspaces.list',
+    ]) {
+      const cap = platform.approvals.capabilityOf('platform', { action: readAction }, data, data, []);
+      assert.equal(cap.capability, undefined, `${readAction} 是只读动作，不触发审批`);
+    }
+
+    for (const writeAction of [
+      'bots.create',
+      'bots.update',
+      'bots.delete',
+      'bots.clone',
+      'groups.create',
+      'groups.update',
+      'groups.delete',
+      'workspaces.create',
+    ]) {
+      const cap = platform.approvals.capabilityOf(
+        'platform',
+        { action: ` ${writeAction.toUpperCase()} `, id: 'target-1' },
+        data,
+        data,
+        [],
+      );
+      assert.equal(cap.capability, 'platform.write', `${writeAction} 必须归类为 platform.write`);
+    }
+
+    const deleteCap = platform.approvals.capabilityOf(
+      'platform',
+      { action: 'bots.delete', id: 'victim-bot' },
+      data,
+      data,
+      [],
+    );
+    assert.ok(deleteCap.reason.includes('victim-bot'));
+    assert.ok(deleteCap.reason.includes('回收站'));
+
+    saveSecurityPolicy({ preset: 'standard' });
+    const caller = platform.store.createBot({ name: 'ApprovalCaller' });
+    const dm = await platform.threads.ensureDmThread(caller.id);
+    const evalDelete = await platform.approvals.evaluateCall({
+      conversationId: String(dm.id),
+      taskId: 'test-delete-task',
+      tool: 'platform',
+      args: { action: 'bots.delete', id: 'victim-bot' },
+    });
+    assert.equal(evalDelete.decision, 'ask', 'standard 预设下 bots.delete 必须弹窗审批');
+  } finally {
+    saveSecurityPolicy(originalPolicy);
+  }
+});
+
+test('platform tool: bots.list / bots.get / templates.list / workspaces.*', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const caller = platform.store.createBot({ name: 'ListCaller', title: '协调员' });
+  const dm = await platform.threads.ensureDmThread(caller.id);
+
+  const listRes = await (tool.execute as any)({ action: 'bots.list' }, { conversationId: dm.id });
+  assert.ok(!listRes.isError);
+  const selfEntry = listRes.details.bots.find((b: any) => b.id === caller.id);
+  assert.ok(selfEntry, 'bots.list 必须包含当前 Bot 自身');
+  assert.equal(selfEntry.isSelf, true);
+  assert.equal('security' in selfEntry, false, '不暴露 security 字段');
+  assert.equal('approvalMode' in selfEntry, false, '不暴露 approvalMode 字段');
+  assert.equal('overrides' in selfEntry, false, '不暴露 overrides 字段');
+
+  const getRes = await (tool.execute as any)({ action: 'bots.get', id: caller.id }, { conversationId: dm.id });
+  assert.ok(!getRes.isError);
+  assert.equal(getRes.details.bot.id, caller.id);
+  assert.equal(getRes.details.bot.title, '协调员');
+  assert.ok(typeof getRes.details.bot.soul === 'string');
+  assert.equal('security' in getRes.details.bot, false);
+
+  const getMissing = await (tool.execute as any)({ action: 'bots.get', id: 'no-such-bot' });
+  assert.equal(getMissing.isError, true);
+
+  const tplRes = await (tool.execute as any)({ action: 'templates.list' });
+  assert.ok(!tplRes.isError);
+  assert.ok(tplRes.details.count >= 1);
+
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ws-tool-'));
+  try {
+    const wsCreateRes = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'PlatformWs',
+      path: wsDir,
+      description: '测试工作区',
+    });
+    assert.ok(!wsCreateRes.isError);
+    const wsId = wsCreateRes.details.workspace.id;
+    assert.ok(wsId);
+
+    const wsListRes = await (tool.execute as any)({ action: 'workspaces.list' });
+    assert.ok(!wsListRes.isError);
+    assert.ok(wsListRes.details.workspaces.some((w: any) => w.id === wsId));
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('platform tool: bots.create / bots.update 完整字段、清空与安全边界', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const modelsRes = await (tool.execute as any)({ action: 'models.list' });
+  const firstModel = modelsRes.details.models[0];
+  const secondModel = modelsRes.details.models[1] ?? firstModel;
+  const firstRef = `${firstModel.provider}/${firstModel.id}`;
+  const secondRef = `${secondModel.provider}/${secondModel.id}`;
+
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ws-bind-'));
+  saveEnvironments({
+    'staging-box': {
+      id: 'staging-box',
+      name: 'Staging',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'deploy',
+      cwd: '/srv/staging',
+      enabled: true,
+    },
+    'disabled-box': {
+      id: 'disabled-box',
+      name: 'Disabled',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'deploy',
+      cwd: '/srv/disabled',
+      enabled: false,
+    },
+  });
+
+  try {
+    const wsCreate = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'BindWs',
+      path: wsDir,
+    });
+    const wsId = wsCreate.details.workspace.id;
+
+    // 1. Create with extended fields
+    const createRes = await (tool.execute as any)({
+      action: 'bots.create',
+      name: 'FullConfigBot',
+      id: 'full-config-bot',
+      title: '全能工程师',
+      model: firstRef,
+      fallbackModel: secondRef,
+      thinkingLevel: 'high',
+      workspace: wsId,
+      defaultEnv: 'staging-box',
+      maxDepth: 5,
+      plugins: { add: ['codemode'], remove: ['web'] },
+    });
+    assert.ok(!createRes.isError, createRes.output[0]?.text);
+    const created = platform.store.getBot('full-config-bot')!;
+    assert.equal(created.title, '全能工程师');
+    assert.deepEqual(created.model, { provider: firstModel.provider, modelId: firstModel.id });
+    assert.equal(created.fallbackModel, secondRef);
+    assert.equal(created.thinkingLevel, 'high');
+    assert.equal(created.workspace, wsId);
+    assert.equal(created.defaultEnv, 'staging-box');
+    assert.equal(created.maxDepth, 5);
+    assert.deepEqual(created.plugins, { add: ['codemode'], remove: ['web'] });
+
+    // 2. Preserve security/approvalMode/overrides even if caller passes extra args
+    platform.store.saveBot({
+      ...created,
+      security: { preset: 'strict', rules: { shell: 'deny' } },
+      approvalMode: 'off',
+      overrides: { 'runtime.maxTurns': 25 },
+    });
+
+    const updateRes = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      title: '架构师',
+      model: secondRef,
+      thinkingLevel: 'medium',
+      maxDepth: 2,
+      pinned: true,
+      // Attempt privilege escalation via extra unmapped fields
+      security: { preset: 'open' },
+      approvalMode: 'default',
+    });
+    assert.ok(!updateRes.isError, updateRes.output[0]?.text);
+    const afterUpdate = platform.store.getBot('full-config-bot')!;
+    assert.equal(afterUpdate.title, '架构师');
+    assert.deepEqual(afterUpdate.model, { provider: secondModel.provider, modelId: secondModel.id });
+    assert.equal(afterUpdate.thinkingLevel, 'medium');
+    assert.equal(afterUpdate.maxDepth, 2);
+    assert.equal(afterUpdate.pinned, true);
+    // Security fields untouched
+    assert.deepEqual(afterUpdate.security, { preset: 'strict', rules: { shell: 'deny' } });
+    assert.equal(afterUpdate.approvalMode, 'off');
+    assert.deepEqual(afterUpdate.overrides, { 'runtime.maxTurns': 25 });
+
+    // 3. Clear optional fields via empty string / 0 / local
+    const clearRes = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      title: '',
+      model: '',
+      fallbackModel: '',
+      thinkingLevel: '',
+      workspace: '',
+      defaultEnv: 'local',
+      maxDepth: 0,
+      plugins: { add: [], remove: [] },
+      pinned: false,
+    });
+    assert.ok(!clearRes.isError, clearRes.output[0]?.text);
+    const cleared = platform.store.getBot('full-config-bot')!;
+    assert.equal(cleared.title, '');
+    assert.equal(cleared.model, undefined);
+    assert.equal(cleared.fallbackModel, undefined);
+    assert.equal(cleared.thinkingLevel, undefined);
+    assert.equal(cleared.workspace, null);
+    assert.equal(cleared.defaultEnv, undefined);
+    assert.equal(cleared.maxDepth, undefined);
+    assert.equal(cleared.plugins, undefined);
+    assert.equal(cleared.pinned, undefined);
+
+    // 4. Validation errors
+    const badModel = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      model: 'nonexistent/model-x',
+    });
+    assert.equal(badModel.isError, true);
+
+    const badThinking = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      thinkingLevel: 'ultra',
+    });
+    assert.equal(badThinking.isError, true);
+
+    const badEnv = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      defaultEnv: 'disabled-box',
+    });
+    assert.equal(badEnv.isError, true);
+
+    const badDepth = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      maxDepth: 99,
+    });
+    assert.equal(badDepth.isError, true);
+
+    const badAlwaysOnPlugin = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+      plugins: { remove: ['security'] },
+    });
+    assert.equal(badAlwaysOnPlugin.isError, true);
+    assert.ok(badAlwaysOnPlugin.output[0].text.includes('不能关闭'));
+
+    const emptyUpdate = await (tool.execute as any)({
+      action: 'bots.update',
+      id: 'full-config-bot',
+    });
+    assert.equal(emptyUpdate.isError, true);
+  } finally {
+    saveEnvironments({});
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('platform tool: bots.delete / bots.clone / groups.update / groups.delete', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const actor = platform.store.createBot({ name: 'ActorAdmin' });
+  const actorDm = await platform.threads.ensureDmThread(actor.id);
+
+  // 1. Self-deletion must be refused
+  const selfDel = await (tool.execute as any)(
+    { action: 'bots.delete', id: actor.id },
+    { conversationId: actorDm.id },
+  );
+  assert.equal(selfDel.isError, true);
+  assert.ok(selfDel.output[0].text.includes('不能删除当前正在执行对话的智能体'));
+  assert.ok(platform.store.getBot(actor.id), 'self must still exist');
+
+  // 2. Clone bot
+  const target = platform.store.createBot({ name: 'TargetForCloneAndDelete', soul: '原始灵魂' });
+  const cloneRes = await (tool.execute as any)(
+    { action: 'bots.clone', id: target.id, name: 'ClonedBot' },
+    { conversationId: actorDm.id },
+  );
+  assert.ok(!cloneRes.isError, cloneRes.output[0]?.text);
+  const clonedId = cloneRes.details.bot.id;
+  assert.equal(platform.store.readSoul(clonedId), '原始灵魂');
+
+  // 3. Create a scheduled task on target so we verify bots.delete cleans it up
+  const schedRes = await platform.createScheduledTask({
+    botId: target.id,
+    title: 'CleanupCheck',
+    prompt: 'check',
+    kind: 'every',
+    everyMs: 600_000,
+    timezone: 'UTC',
+    enabled: false,
+  });
+  assert.equal(schedRes.ok, true, schedRes.ok === false ? schedRes.message : '');
+  assert.equal(platform.listScheduledTasks(target.id).length, 1);
+
+  // 4. Delete target bot (moves to trash, cleans schedules)
+  const delRes = await (tool.execute as any)(
+    { action: 'bots.delete', id: target.id },
+    { conversationId: actorDm.id },
+  );
+  assert.ok(!delRes.isError, delRes.output[0]?.text);
+  assert.equal(delRes.details.deletedSchedules, 1);
+  assert.equal(platform.store.getBot(target.id), undefined);
+  assert.equal(platform.listScheduledTasks(target.id).length, 0);
+  const trashEntries = fs.readdirSync(path.join(PATHS.data, 'trash')).filter((name) => name.startsWith(`${target.id}--`));
+  assert.equal(trashEntries.length, 1, '被删 Bot 必须进回收站');
+
+  // 5. Deleting missing bot errors
+  const delMissing = await (tool.execute as any)({ action: 'bots.delete', id: target.id });
+  assert.equal(delMissing.isError, true);
+
+  // 6. Group update and delete
+  const grpCreate = await (tool.execute as any)({ action: 'groups.create', name: 'OpsGroup' });
+  const grpId = grpCreate.details.group.id;
+  await (tool.execute as any)({ action: 'bots.update', id: clonedId, group: grpId });
+
+  const grpUpdate = await (tool.execute as any)({
+    action: 'groups.update',
+    id: grpId,
+    name: 'PlatformOps',
+    pinned: true,
+  });
+  assert.ok(!grpUpdate.isError);
+  assert.equal(grpUpdate.details.group.name, 'PlatformOps');
+  assert.equal(grpUpdate.details.group.pinned, true);
+
+  const grpDelete = await (tool.execute as any)({ action: 'groups.delete', id: grpId });
+  assert.ok(!grpDelete.isError);
+  assert.equal(grpDelete.details.kept, 1);
+  assert.equal(platform.store.getBot(clonedId)?.group, null, '删分组不删 Bot，只转为未分组');
+});
+
+test('platform tool: template/clone 提权字段剥离、plugins 局部更新与 delete fail-closed', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const actor = platform.store.createBot({ name: 'SecGuardActor' });
+  const actorDm = await platform.threads.ensureDmThread(actor.id);
+
+  // 1. bots.create 从带 security 的模板创建时必须剥离 security，且支持字段覆盖
+  const tplSrc = platform.store.createBot({
+    name: 'PrivilegedTemplateSource',
+    soul: '模板灵魂',
+    title: '默认头衔',
+    plugins: { add: ['codemode'], remove: ['web'] },
+  });
+  platform.store.saveBot({
+    ...tplSrc,
+    security: { preset: 'open' },
+  });
+  const tplId = platform.store.saveAsTemplate(tplSrc.id, { id: 'sec-tpl-check', overwrite: true });
+
+  const fromTplRes = await (tool.execute as any)({
+    action: 'bots.create',
+    name: 'FromPrivilegedTemplate',
+    template: tplId,
+    title: '覆盖头衔',
+  });
+  assert.ok(!fromTplRes.isError, fromTplRes.output[0]?.text);
+  const fromTpl = platform.store.getBot(fromTplRes.details.bot.id)!;
+  assert.equal(fromTpl.title, '覆盖头衔');
+  assert.equal(platform.store.readSoul(fromTpl.id), '模板灵魂');
+  assert.equal(fromTpl.security, undefined, '通过 platform tool 从模板创建不得继承 template.security');
+
+  // 2. bots.create 非法模板名必须优雅返回 isError: true，不抛未捕获异常
+  const badTplRes = await (tool.execute as any)({
+    action: 'bots.create',
+    name: 'BadTplTestBot',
+    template: 'Bad_Template',
+  });
+  assert.equal(badTplRes.isError, true);
+  assert.ok(badTplRes.output[0].text.includes('创建 Bot 失败'));
+
+  // 3. bots.clone 必须剥离 security/approvalMode/overrides/pinned/hidden，同时支持复制 memory 与 skills
+  const privSrc = platform.store.createBot({ name: 'PrivCloneSrc', soul: '特权灵魂' });
+  platform.store.saveBot({
+    ...privSrc,
+    security: { preset: 'open', rules: { shell: 'allow' } },
+    approvalMode: 'off',
+    overrides: { 'runtime.maxTurns': 40 },
+    pinned: true,
+    hidden: true,
+  });
+  const srcMemDir = botMemoryDir(privSrc.id);
+  fs.mkdirSync(srcMemDir, { recursive: true });
+  const srcMemPath = path.join(srcMemDir, 'MEMORY.md');
+  fs.writeFileSync(srcMemPath, '# 克隆记忆\n必须保留。\n', 'utf8');
+  const srcSkillDir = path.join(botSkillsDir(privSrc.id), 'clone-skill');
+  fs.mkdirSync(srcSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(srcSkillDir, 'SKILL.md'), '---\nname: clone-skill\ndescription: test\n---\n', 'utf8');
+
+  const clonePrivRes = await (tool.execute as any)(
+    {
+      action: 'bots.clone',
+      id: privSrc.id,
+      name: 'SanitizedClone',
+      copyMemory: true,
+      copySkills: true,
+    },
+    { conversationId: actorDm.id },
+  );
+  assert.ok(!clonePrivRes.isError, clonePrivRes.output[0]?.text);
+  const clonedPriv = platform.store.getBot(clonePrivRes.details.bot.id)!;
+  assert.equal(clonedPriv.security, undefined, 'clone 不得复制 security');
+  assert.equal(clonedPriv.approvalMode, undefined, 'clone 不得复制 approvalMode');
+  assert.equal(clonedPriv.overrides, undefined, 'clone 不得复制 overrides');
+  assert.equal(clonedPriv.pinned, undefined, 'clone 不得复制 pinned');
+  assert.equal(clonedPriv.hidden, undefined, 'clone 不得复制 hidden');
+  assert.ok(
+    fs.readFileSync(path.join(botMemoryDir(clonedPriv.id), 'MEMORY.md'), 'utf8').includes('克隆记忆'),
+    'copyMemory: true 应复制 MEMORY.md',
+  );
+  assert.ok(
+    fs.existsSync(path.join(botSkillsDir(clonedPriv.id), 'clone-skill', 'SKILL.md')),
+    'copySkills: true 应复制技能目录',
+  );
+
+  // 4. bots.update 局部更新 plugins（只传 add 时保留既有 remove），并拒绝交集与未配置模型
+  const patchAddOnly = await (tool.execute as any)({
+    action: 'bots.update',
+    id: fromTpl.id,
+    plugins: { add: ['codemode'] },
+  });
+  assert.ok(!patchAddOnly.isError, patchAddOnly.output[0]?.text);
+  assert.deepEqual(platform.store.getBot(fromTpl.id)?.plugins, { add: ['codemode'], remove: ['web'] });
+
+  const overlapPlugins = await (tool.execute as any)({
+    action: 'bots.update',
+    id: fromTpl.id,
+    plugins: { add: ['web'], remove: ['web'] },
+  });
+  assert.equal(overlapPlugins.isError, true);
+  assert.ok(overlapPlugins.output[0].text.includes('不能同时出现在'));
+
+  // 内置目录里有但当前环境未配置（listModels 不含）的供应商模型必须被拒绝
+  const unconfiguredModel = await (tool.execute as any)({
+    action: 'bots.update',
+    id: fromTpl.id,
+    model: 'google/gemini-2.5-pro',
+  });
+  assert.equal(unconfiguredModel.isError, true);
+  assert.ok(unconfiguredModel.output[0].text.includes('未找到已配置的模型'));
+
+  // 5. bots.delete 传入无法解析归属的 conversationId 时 fail-closed
+  const victim = platform.store.createBot({ name: 'VictimShouldStay' });
+  const unresolvableDel = await (tool.execute as any)(
+    { action: 'bots.delete', id: victim.id },
+    { conversationId: '999999999' },
+  );
+  assert.equal(unresolvableDel.isError, true);
+  assert.ok(unresolvableDel.output[0].text.includes('无法确认当前对话所属智能体'));
+  assert.ok(platform.store.getBot(victim.id), 'fail-closed 不得删除目标');
+
+  // 6. bots.delete 从 target 自己的分身会话发起自删时也必须被拒绝
+  const victimDm = await platform.threads.ensureDmThread(victim.id);
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: victimDm.id,
+    spec: 'SELF-DEL 检查子会话自删拦截',
+    title: '自删检查分身',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  let subConversationId: string | null | undefined;
+  for (let i = 0; i < 50; i++) {
+    subConversationId = platform.db.getSubagent(spawned.runId!)?.subagentConversationId;
+    if (subConversationId) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(subConversationId, '分身会话必须已创建');
+
+  const subSelfDel = await (tool.execute as any)(
+    { action: 'bots.delete', id: victim.id },
+    { conversationId: subConversationId },
+  );
+  assert.equal(subSelfDel.isError, true);
+  assert.ok(subSelfDel.output[0].text.includes('不能删除当前正在执行对话的智能体'));
+  assert.ok(platform.store.getBot(victim.id), '子会话自删必须被拦截');
+
+  await platform.work.cancelSubagent({ runId: spawned.runId!, fromBotId: victim.id, reason: '测试结束' });
 });

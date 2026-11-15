@@ -753,6 +753,7 @@ export class Platform {
       secretRequests: this.secretRequests,
       followUps: this.followUps,
       deferApproval: (input) => this.approvals.deferApproval(input),
+      knownPlugins: PLUGIN_META,
       threads: () => this.threads,
       harness: () => this.harness,
     });

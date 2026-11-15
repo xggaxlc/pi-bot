@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
+import type { PluginMeta } from '../domain/plugins.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import { resolveMemoryConfig } from '../memory/config.js';
@@ -83,6 +84,8 @@ export interface PlatformServiceHost extends PlatformForwardedServices {
   refreshMemory(conversationId: string): Promise<void>;
   liveState(conversationId: string): Promise<LiveStateView>;
   listThreads(botId?: string): Promise<ThreadIndexRow[]>;
+  settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }>;
+  deleteScheduledTasksForBot(botId: string): Promise<number>;
 }
 
 export interface BuildPluginServicesDeps {
@@ -99,6 +102,7 @@ export interface BuildPluginServicesDeps {
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
+  readonly knownPlugins?: readonly PluginMeta[];
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */
@@ -181,6 +185,15 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     deleteScheduledTask: (id, actorBotId) => platform.deleteScheduledTask(id, actorBotId),
     listModels: () => deps.models.list(),
     defaultModelRef: () => deps.models.defaultModelRef(),
+    knownPlugins: () => deps.knownPlugins ?? [],
+    deleteBot: async (botId) => {
+      const existing = deps.store.getBot(botId);
+      if (!existing) return { ok: false, message: `未找到 ID 为「${botId}」的智能体。` };
+      const { settled } = await platform.settleTasksOfDeletedBot({ botId, botName: existing.name });
+      const deletedSchedules = await platform.deleteScheduledTasksForBot(botId);
+      deps.store.deleteBot(botId);
+      return { ok: true, settledTasks: settled, deletedSchedules };
+    },
     requestSecret: (input) => deps.secretRequests.requestSecret(input),
     scheduleFollowUp: (input) => deps.followUps.scheduleFollowUp(input),
     cancelFollowUp: (input) => deps.followUps.cancelFollowUp(input),

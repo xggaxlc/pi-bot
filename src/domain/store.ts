@@ -40,7 +40,7 @@ import {
 import { DEFAULT_SECURITY } from './security.js';
 import { deleteBotSecrets } from './secrets.js';
 import { moveBotToTrash } from './trash.js';
-import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type { BotConfig, BotGroup, BotShape, GlobalChange, PluginOverride, ThinkingLevel, WorkspaceConfig } from './types.js';
 
 export {
   REPO_TEMPLATES_DIR,
@@ -254,9 +254,13 @@ export class DomainStore {
     avatar?: BotConfig['avatar'];
     soul?: string;
     model?: BotConfig['model'];
+    fallbackModel?: string;
     thinkingLevel?: ThinkingLevel;
     group?: string | null;
     workspace?: string | null;
+    plugins?: PluginOverride;
+    defaultEnv?: string;
+    maxDepth?: number;
     id?: string;
   }): BotConfig {
     const id = this.allocateBotId(input.id, slug(input.name, 'bot'));
@@ -266,9 +270,13 @@ export class DomainStore {
       title: input.title ?? '',
       avatar: input.avatar ?? { icon: 'bot', color: '#10b981', shape: 'squircle' },
       model: input.model,
+      fallbackModel: input.fallbackModel,
       thinkingLevel: input.thinkingLevel,
       group: input.group ?? null,
       workspace: input.workspace ?? null,
+      plugins: input.plugins,
+      defaultEnv: input.defaultEnv,
+      maxDepth: input.maxDepth,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -288,11 +296,20 @@ export class DomainStore {
     templateId: string,
     options: {
       name?: string;
+      title?: string;
       group?: string | null;
       workspace?: string | null;
       avatar?: BotConfig['avatar'];
       soul?: string;
+      model?: BotConfig['model'];
+      fallbackModel?: string;
+      thinkingLevel?: ThinkingLevel;
+      plugins?: PluginOverride;
+      defaultEnv?: string;
+      maxDepth?: number;
       id?: string;
+      /** Bot 工具调用时传 false，避免从自定义模板继承高危安全规则。 */
+      inheritSecurity?: boolean;
     } = {},
   ): BotConfig {
     validateTemplateId(templateId);
@@ -304,13 +321,17 @@ export class DomainStore {
     const bot: BotConfig = {
       id,
       name: options.name ?? template.name,
-      title: template.title,
+      title: options.title ?? template.title,
       avatar: options.avatar ?? template.avatar,
-      thinkingLevel: template.thinkingLevel,
+      model: options.model,
+      fallbackModel: options.fallbackModel,
+      thinkingLevel: options.thinkingLevel ?? template.thinkingLevel,
       group: options.group ?? null,
       workspace: options.workspace ?? null,
-      plugins: template.plugins,
-      security: template.security,
+      plugins: options.plugins ?? template.plugins,
+      security: options.inheritSecurity === false ? undefined : template.security,
+      defaultEnv: options.defaultEnv,
+      maxDepth: options.maxDepth,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -325,19 +346,30 @@ export class DomainStore {
    */
   cloneBot(
     sourceId: string,
-    options: { name: string; copyMemory?: boolean; copySkills?: boolean },
+    options: { name: string; copyMemory?: boolean; copySkills?: boolean; inheritSecurity?: boolean },
   ): BotConfig {
     const source = this.requireBot(sourceId);
     const taken = new Set(this.readBotIds());
     const id = uniqueId(slug(options.name), taken);
+    const stripPrivilege = options.inheritSecurity === false;
+    const baseSource: BotConfig = stripPrivilege
+      ? {
+          ...source,
+          security: undefined,
+          approvalMode: undefined,
+          overrides: undefined,
+          pinned: undefined,
+          hidden: undefined,
+        }
+      : source;
     const bot: BotConfig = {
-      ...source,
+      ...baseSource,
       id,
       name: options.name,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    this.saveBot(bot);
+    const saved = this.saveBot(bot);
     writeTextAtomic(path.join(botDir(id), 'SOUL.md'), this.readSoul(sourceId));
     if (options.copyMemory) {
       const memory = readText(path.join(botMemoryDir(sourceId), 'MEMORY.md'));
@@ -349,7 +381,7 @@ export class DomainStore {
         fs.cpSync(skillsRoot, botSkillsDir(id), { recursive: true });
       }
     }
-    return bot;
+    return saved;
   }
 
   // -------------------------------------------------------------- templates

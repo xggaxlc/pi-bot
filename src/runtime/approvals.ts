@@ -536,10 +536,33 @@ export function createApprovals(deps: ApprovalsDeps) {
     }
 
     if (tool === 'platform') {
-      const action = String(args.action ?? '').trim();
-      const writeActions = new Set(['bots.create', 'bots.update', 'groups.create']);
+      const action = String(args.action ?? '').trim().toLowerCase();
+      const writeActions = new Set([
+        'bots.create',
+        'bots.update',
+        'bots.delete',
+        'bots.clone',
+        'groups.create',
+        'groups.update',
+        'groups.delete',
+        'workspaces.create',
+      ]);
       if (writeActions.has(action)) {
-        return { capability: 'platform.write', reason: `平台写入操作：${action}` };
+        const targetId = String(args.id ?? '').trim();
+        const targetName = String(args.name ?? '').trim();
+        if (action === 'bots.delete') {
+          return {
+            capability: 'platform.write',
+            reason: targetId
+              ? `平台写入操作：bots.delete（删除智能体 ${targetId}，移入回收站）`
+              : '平台写入操作：bots.delete',
+          };
+        }
+        const detail = targetId || targetName;
+        return {
+          capability: 'platform.write',
+          reason: detail ? `平台写入操作：${action}（${detail}）` : `平台写入操作：${action}`,
+        };
       }
       return { capability: undefined, reason: '' };
     }

@@ -8,6 +8,7 @@ import type { Decision } from '../domain/security.js';
 import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
+import type { PluginMeta } from '../domain/plugins.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
@@ -336,6 +337,8 @@ export interface PluginServices {
   // ----------------------------------------------------------------- models & bots
   listModels(): ModelInfo[];
   defaultModelRef(): ModelRef | undefined;
+  deleteBot?(botId: string): Promise<{ ok: true; settledTasks: number; deletedSchedules: number } | { ok: false; message: string }>;
+  knownPlugins?(): readonly PluginMeta[];
   refreshBotThreads(botId: string): Promise<void>;
 
   // ----------------------------------------------------------------- secrets
