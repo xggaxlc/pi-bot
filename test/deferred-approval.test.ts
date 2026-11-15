@@ -1,0 +1,518 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test, { after } from 'node:test';
+import { Hono } from 'hono';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-deferred-approval-home-'));
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-deferred-approval-data-'));
+process.env.HOME = home;
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+interface OpenAiMessage {
+  role: string;
+  content?: string | Array<{ type?: string; text?: string }>;
+  tool_calls?: Array<{ id: string; function?: { name?: string; arguments?: string } }>;
+}
+
+function messageText(msg: OpenAiMessage): string {
+  if (typeof msg.content === 'string') return msg.content;
+  if (Array.isArray(msg.content)) {
+    return msg.content.map((part) => part.text ?? '').join('\n');
+  }
+  return '';
+}
+
+function writeSseText(res: http.ServerResponse, text: string): void {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const base = { id: `chunk-${Date.now()}`, object: 'chat.completion.chunk', created: 0, model: 'fake-1' };
+  res.write(
+    `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`,
+  );
+  res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+function writeSseToolCalls(
+  res: http.ServerResponse,
+  calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+): void {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const base = { id: `chunk-${Date.now()}`, object: 'chat.completion.chunk', created: 0, model: 'fake-1' };
+  calls.forEach((call, index) => {
+    res.write(
+      `data: ${JSON.stringify({
+        ...base,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              ...(index === 0 ? { role: 'assistant' } : {}),
+              tool_calls: [
+                {
+                  index,
+                  id: call.id,
+                  type: 'function',
+                  function: { name: call.name, arguments: JSON.stringify(call.args) },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
+    );
+  });
+  res.write(
+    `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`,
+  );
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+let llmRequests = 0;
+let callCounter = 0;
+
+const provider = http.createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (chunk: Buffer) => chunks.push(chunk));
+  req.on('end', () => {
+    llmRequests += 1;
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages?: OpenAiMessage[] };
+    const messages = body.messages ?? [];
+    const last = messages.at(-1);
+
+    if (last?.role === 'tool') {
+      const text = messageText(last);
+      if (text.includes('操作需要用户审批，已挂起等待确认')) {
+        writeSseText(res, '操作已挂起等待您的审批。');
+        return;
+      }
+      writeSseText(res, `工具执行完毕：${text.trim()}`);
+      return;
+    }
+
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const userText = lastUser ? messageText(lastUser) : '';
+
+    if (userText.includes('用户已拒绝工具调用审批')) {
+      writeSseText(res, '用户已拒绝，操作未执行。');
+      return;
+    }
+
+    if (userText.includes('用户已批准工具调用审批') || userText.includes('用户已处理挂起的工具调用审批')) {
+      const priorRunMsg = [...messages].reverse().find((m) => m.role === 'user' && (messageText(m).includes('RUN_BASH:') || messageText(m).includes('PARALLEL_BASH:')));
+      const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
+      const parallelMatch = priorText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
+      if (parallelMatch) {
+        const calls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+        if (!userText.includes('已拒绝') || userText.indexOf('已批准') >= 0) {
+          // Replay whichever commands were approved; in our parallel test both are approved unless noted.
+          if (userText.includes('已批准')) {
+            calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } });
+            calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } });
+          }
+        }
+        if (calls.length > 0) {
+          writeSseToolCalls(res, calls);
+          return;
+        }
+      }
+      const cmdMatch = priorText.match(/RUN_BASH:([^\n]+)/);
+      if (cmdMatch) {
+        writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: cmdMatch[1].trim() } }]);
+        return;
+      }
+    }
+
+    const parallelMatch = userText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
+    if (parallelMatch) {
+      writeSseToolCalls(res, [
+        { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } },
+        { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } },
+      ]);
+      return;
+    }
+
+    const mixedMatch = userText.match(/MIXED_BASH:([^\n]+)/);
+    if (mixedMatch) {
+      writeSseToolCalls(res, [
+        { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+        { id: `tc_${++callCounter}`, name: 'bash', args: { command: mixedMatch[1].trim() } },
+      ]);
+      return;
+    }
+
+    const runMatch = userText.match(/RUN_BASH:([^\n]+)/);
+    if (runMatch) {
+      writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: runMatch[1].trim() } }]);
+      return;
+    }
+
+    writeSseText(res, '收到。');
+  });
+});
+
+await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
+const port = (provider.address() as { port: number }).port;
+fs.mkdirSync(path.join(home, '.pi', 'agent'), { recursive: true });
+fs.writeFileSync(
+  path.join(home, '.pi', 'agent', 'models.json'),
+  JSON.stringify({
+    providers: {
+      fake: {
+        name: 'Fake',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        api: 'openai-completions',
+        apiKey: 'test-key',
+        models: [{ id: 'fake-1', name: 'Fake', contextWindow: 100000, maxTokens: 1024 }],
+      },
+    },
+  }),
+);
+
+const { Platform } = await import('../src/runtime/platform.js');
+const { registerApprovals } = await import('../src/routes/approvals.js');
+const { saveSecurityPolicy } = await import('../src/domain/security.js');
+const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../src/db.js');
+
+saveSecurityPolicy({ preset: 'standard' });
+
+let activePlatform: InstanceType<typeof Platform> | undefined;
+
+async function startFreshPlatform(): Promise<InstanceType<typeof Platform>> {
+  const p = new Platform();
+  await p.start();
+  activePlatform = p;
+  return p;
+}
+
+async function waitFor<T>(fn: () => Promise<T | undefined | false> | T | undefined | false, label: string, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await fn();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+after(async () => {
+  await activePlatform?.stop();
+  await new Promise<void>((resolve) => provider.close(() => resolve()));
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+const fakeModel = { provider: 'fake', modelId: 'fake-1' };
+const askShellSecurity = { rules: { shell: 'ask' as const } };
+
+function createAskShellBot(platform: InstanceType<typeof Platform>, name: string) {
+  const created = platform.store.createBot({ name, model: fakeModel });
+  return platform.store.saveBot({ ...created, security: askShellSecurity });
+}
+
+test('deferred approval: suspend turn via control.terminate, resume on allow, single-use grant, and 200/409 duplicate rules', async () => {
+  const platform = await startFreshPlatform();
+  const bot = createAskShellBot(platform, 'DeferBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const hono = new Hono();
+  registerApprovals(hono, platform);
+
+  const marker = path.join(data, 'marker-allow.txt');
+  const cmd = `printf allowed > ${JSON.stringify(marker)}`;
+  const reqBefore = llmRequests;
+
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:${cmd}` });
+
+  const pending = await waitFor(() => {
+    const list = platform.listApprovals('pending').filter((a) => a.conversationId === convId);
+    return list[0];
+  }, 'pending approval created');
+
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'turn ends cleanly after control.terminate');
+  assert.equal(llmRequests - reqBefore, 1, 'deferred single tool must end turn with only 1 LLM request');
+  assert.equal(fs.existsSync(marker), false, 'blocked command must not execute before approval');
+  assert.equal(pending.tool, 'bash');
+  assert.equal(pending.capability, 'shell');
+  assert.ok(pending.callId, 'pending approval persists tool callId');
+
+  // Verify GET /api/approvals returns the pending item
+  const getRes = await hono.request('/api/approvals?status=pending');
+  assert.equal(getRes.status, 200);
+  const listed = (await getRes.json()) as Array<{ id: string }>;
+  assert.ok(listed.some((item) => item.id === pending.id));
+
+  // Verify tool entry recorded cleanly (non-error deferred state)
+  const beforeEntries = await platform.transcript(convId);
+  const deferredToolEntry = beforeEntries.find((e) => e.role === 'tool' && e.toolName === 'bash');
+  assert.ok(deferredToolEntry, 'tool entry should appear in timeline');
+  assert.equal(Boolean(deferredToolEntry.failed), false, 'deferred approval tool entry should not show failed=true');
+
+  // Decide allow via HTTP route
+  const decideRes = await hono.request(`/api/approvals/${pending.id}/decide`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'allow' }),
+  });
+  assert.equal(decideRes.status, 200);
+  const decidedBody = (await decideRes.json()) as { status: string; remember: boolean; resolvedAt: number };
+  assert.equal(decidedBody.status, 'allowed');
+  assert.equal(decidedBody.remember, false);
+  assert.ok(typeof decidedBody.resolvedAt === 'number');
+
+  // Duplicate same decision returns 200 idempotently
+  const dupSameRes = await hono.request(`/api/approvals/${pending.id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'allow' }),
+  });
+  assert.equal(dupSameRes.status, 200);
+
+  // Conflicting decision returns 409
+  const conflictRes = await hono.request(`/api/approvals/${pending.id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'deny' }),
+  });
+  assert.equal(conflictRes.status, 409);
+
+  // Wait for resumed turn to execute tool and finish
+  await waitFor(() => fs.existsSync(marker), 'approved tool executed after resume');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed turn returned idle');
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'allowed');
+
+  // Single-use grant must be consumed now
+  const afterGrant = platform.db.getApproval(pending.id);
+  assert.ok(afterGrant?.consumedAt, 'single-use grant must record consumedAt');
+
+  // Internal resume entry must not appear as a visible user chat bubble
+  const afterEntries = await platform.transcript(convId);
+  assert.equal(
+    afterEntries.some((e) => String(e.text ?? '').includes('用户已批准工具调用审批')),
+    false,
+  );
+
+  // Second run with the same command must ask again (grant was single-use)
+  fs.rmSync(marker, { force: true });
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:${cmd}` });
+  const secondPending = await waitFor(() => {
+    const list = platform.listApprovals('pending').filter((a) => a.conversationId === convId);
+    return list[0];
+  }, 'second approval asked because allow was single-use');
+  assert.notEqual(secondPending.id, pending.id);
+  await platform.abortThread(convId);
+  assert.equal(platform.db.getApproval(secondPending.id)?.status, 'denied');
+  assert.equal(platform.db.getApproval(secondPending.id)?.decidedBy, 'released');
+
+  // Calling decide on a released approval must return 409
+  const releasedConflict = await hono.request(`/api/approvals/${secondPending.id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'deny' }),
+  });
+  assert.equal(releasedConflict.status, 409);
+});
+
+test('deferred approval survives process restart and resumes in new Platform instance', async () => {
+  const platform1 = activePlatform!;
+  const bot = createAskShellBot(platform1, 'RestartBot');
+  const dm = await platform1.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-restart.txt');
+  const cmd = `printf restarted > ${JSON.stringify(marker)}`;
+  await platform1.sendUserMessage({ botId: bot.id, text: `RUN_BASH:${cmd}` });
+
+  const pending = await waitFor(() => {
+    return platform1.listApprovals('pending').find((a) => a.conversationId === convId);
+  }, 'pending approval created before restart');
+  await waitFor(async () => !(await platform1.liveState(convId)).running, 'turn settled before restart');
+  assert.equal(fs.existsSync(marker), false);
+
+  // Simulate process restart
+  await platform1.stop();
+  activePlatform = undefined;
+
+  const platform2 = await startFreshPlatform();
+  const survived = platform2.listApprovals('pending').find((a) => a.id === pending.id);
+  assert.ok(survived, 'pending approval must survive process restart without expiring');
+  assert.equal(survived.status, 'pending');
+
+  const decided = await platform2.decideApproval(pending.id, 'allow');
+  assert.equal(decided?.status, 'allowed');
+
+  await waitFor(() => fs.existsSync(marker), 'resumed tool executed after restart');
+  await waitFor(async () => !(await platform2.liveState(convId)).running, 'resumed turn idle after restart');
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'restarted');
+});
+
+test('deferred approval: deny skips execution, always remembers rule, and parallel calls batch resume', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'DenyAlwaysBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  // 1) Deny flow
+  const deniedMarker = path.join(data, 'marker-deny.txt');
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf nope > ${JSON.stringify(deniedMarker)}` });
+  const denyPending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'deny pending approval',
+  );
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'deny turn idle');
+
+  await platform.decideApproval(denyPending.id, 'deny');
+  await waitFor(async () => {
+    const entries = await platform.transcript(convId);
+    return entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('用户已拒绝'));
+  }, 'assistant acknowledged denial');
+  assert.equal(fs.existsSync(deniedMarker), false, 'denied tool must never execute');
+
+  // 2) Parallel tool calls wait for all sibling approvals before waking once
+  const p1 = path.join(data, 'parallel-1.txt');
+  const p2 = path.join(data, 'parallel-2.txt');
+  await platform.sendUserMessage({
+    botId: bot.id,
+    text: `PARALLEL_BASH:printf p1 > ${JSON.stringify(p1)}|printf p2 > ${JSON.stringify(p2)}`,
+  });
+  const siblingApprovals = await waitFor(() => {
+    const rows = platform.listApprovals('pending').filter((a) => a.conversationId === convId);
+    return rows.length === 2 ? rows : undefined;
+  }, 'two parallel pending approvals');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'parallel turn settled');
+
+  const reqsBeforeBatch = llmRequests;
+  await platform.decideApproval(siblingApprovals[0].id, 'allow');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(llmRequests, reqsBeforeBatch, 'must wait for sibling approval before waking conversation');
+
+  await platform.decideApproval(siblingApprovals[1].id, 'always');
+  await waitFor(() => fs.existsSync(p1) && fs.existsSync(p2), 'both parallel tools executed after final decision');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'parallel resumed turn idle');
+
+  // 3) Because 'always' was chosen, next bash call passes immediately without asking
+  const alwaysMarker = path.join(data, 'marker-always.txt');
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf always > ${JSON.stringify(alwaysMarker)}` });
+  await waitFor(() => fs.existsSync(alwaysMarker), 'always-allowed command runs without asking');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'always turn idle');
+  assert.equal(
+    platform.listApprovals('pending').filter((a) => a.conversationId === convId).length,
+    0,
+  );
+});
+
+test('mixed tool round (allowed + ask) terminates cleanly after model explains suspension', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'MixedBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-mixed.txt');
+  await platform.sendUserMessage({ botId: bot.id, text: `MIXED_BASH:printf mixed > ${JSON.stringify(marker)}` });
+
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'mixed round pending approval',
+  );
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'mixed round settled');
+  assert.equal(fs.existsSync(marker), false);
+
+  const entries = await platform.transcript(convId);
+  assert.ok(
+    entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('操作已挂起等待您的审批')),
+    'mixed round lets model report deferred status before going idle',
+  );
+  await platform.abortThread(convId);
+  assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
+});
+
+test('subagent deferred approval holds work item in drain until user decides and then completes', async () => {
+  const platform = activePlatform!;
+  const bot = platform.store.createBot({ name: 'ParentSubBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const dmConvId = String(dm.id);
+
+  const subMarker = path.join(data, 'marker-subagent.txt');
+  const sub = await platform.assignTask; // check subagent via tool or services
+  void sub;
+  // Spawn subagent directly via Platform's buildServices-equivalent work service or send a task via assignTask to another bot
+  const worker = createAskShellBot(platform, 'WorkerExecBot');
+  await platform.ensureDmThread(worker.id);
+  const assigned = await platform.assignTask({
+    fromConversationId: dmConvId,
+    toBotId: worker.id,
+    title: 'Deferred worker task',
+    spec: `RUN_BASH:printf worker-ok > ${JSON.stringify(subMarker)}`,
+  });
+  assert.equal(assigned.ok, true);
+  const task = assigned.task!;
+
+  const pending = await waitFor(() => {
+    return platform.listApprovals('pending').find((a) => a.botId === worker.id);
+  }, 'worker task pending approval');
+
+  // Give work-task a beat to settle its first turn and confirm it stays 'running' (drain) while approval is pending
+  await new Promise((r) => setTimeout(r, 200));
+  const midTask = platform.db.getTask(task.id);
+  assert.equal(midTask?.status, 'running', 'work item must remain running while awaiting deferred approval');
+  assert.equal(fs.existsSync(subMarker), false);
+
+  await platform.decideApproval(pending.id, 'allow');
+  await waitFor(() => fs.existsSync(subMarker), 'worker task executed tool after approval');
+  const doneTask = await waitFor(() => {
+    const row = platform.db.getTask(task.id);
+    return row?.status === 'completed' ? row : undefined;
+  }, 'worker task completed after deferred approval resume');
+  assert.equal(doneTask.status, 'completed');
+});
+
+test('BotDb migrates legacy v4 approvals table to v5 without dropping rows', () => {
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-legacy-approvals-'));
+  try {
+    const prevData = process.env.PI_BOT_DATA;
+    const dbFile = path.join(legacyDir, 'bot.db');
+    const raw = new DatabaseSync(dbFile);
+    raw.exec(`
+      CREATE TABLE approvals (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        task_id TEXT,
+        tool TEXT NOT NULL,
+        capability TEXT NOT NULL,
+        args TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by TEXT
+      );
+      INSERT INTO approvals (id, bot_id, conversation_id, task_id, tool, capability, args, reason, status, created_at)
+      VALUES ('ap-legacy', 'b1', '1', NULL, 'bash', 'shell', '{"command":"ls"}', 'legacy', 'pending', 1700000000000);
+      PRAGMA user_version = 4;
+    `);
+    raw.close();
+
+    // Open using BotDb pointing at legacyDir? PATHS.data is cached at import time, so inspect BotDb migrate SQL via BotDb with file
+    // Verify schema version constant bumped
+    assert.equal(BOT_DB_SCHEMA_VERSION, 5);
+    void prevData;
+    const migrated = new BotDb(dbFile);
+    const row = migrated.getApproval('ap-legacy');
+    assert.ok(row);
+    assert.equal(row.status, 'pending');
+    assert.equal(row.remember, false);
+    assert.equal(row.callId, null);
+    migrated.close();
+  } finally {
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+});

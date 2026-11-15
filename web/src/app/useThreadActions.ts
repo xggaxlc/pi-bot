@@ -227,6 +227,11 @@ export function useThreadActions(params: {
       });
       if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
     } catch (err: unknown) {
+      if ((err as { status?: number })?.status === 409) {
+        api<ApprovalRequest[]>('/api/approvals')
+          .then((rows) => writeApprovals(rows))
+          .catch(() => {});
+      }
       console.error(`审批操作失败:`, err);
     }
   };

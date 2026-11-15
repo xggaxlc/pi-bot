@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord';
+import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
@@ -10,8 +13,13 @@ import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside,
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
+import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
+import { conversationIdOf } from './ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
+
+const log = createLogger('approvals');
+const ctx: Context = BACKGROUND_CONTEXT;
 
 /**
  * What the security policy says about one tool call. `refused` is set when a read-only precheck already knows the
@@ -68,20 +76,33 @@ export interface EvaluationInput {
   args: Record<string, unknown>;
 }
 
-/** Input of `requestApproval`: the prompt a waiting tool call raises. */
+/** Input of `requestApproval` / `deferApproval`: the prompt a waiting tool call raises. */
 export interface ApprovalInput {
   conversationId: string;
   taskId: string;
+  callId?: string;
   tool: string;
   capability: string;
   args: Record<string, unknown>;
   reason: string;
 }
 
+export type DeferApprovalResult =
+  | { status: 'approved' }
+  | { status: 'deferred'; approval: ApprovalRequest };
+
+export type DecideApprovalOutcome =
+  | { status: 404; error: string }
+  | { status: 409; error: string; approval: ApprovalRequest }
+  | { status: 500; error: string }
+  | { status: 200; approval: ApprovalRequest };
+
 export interface ApprovalsDeps {
   db: BotDb;
   events: EventBus;
   store: DomainStore;
+  /** Optional `Harness` accessor (populated on `Platform` once `start()` runs) for waking conversations on decision. */
+  harness?: () => Harness | undefined;
   /**
    * Bot behind a conversation, and the conversation's own `app.thread` document; the platform owns that lookup
    * (thread docs + index). The document is what says which machine the call runs on (R-d), so the approval prompt
@@ -105,10 +126,27 @@ export function remoteApprovalScope(threadEnv: string | undefined, botDefaultEnv
   return { id: envId, cwd: getEnvironment(envId)?.cwd };
 }
 
+function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {
+  if (batch.length === 1) {
+    const a = batch[0];
+    if (a.status === 'allowed') {
+      return `用户已批准工具调用审批（编号：${a.id}，工具：${a.tool}，能力：${a.capability}${
+        a.remember ? '，并已记住同类操作始终允许' : ''
+      }）。请立即使用相同参数重新调用 ${a.tool} 完成刚才被挂起的操作。`;
+    }
+    return `用户已拒绝工具调用审批（编号：${a.id}，工具：${a.tool}，能力：${a.capability}）。请尊重用户决定，不要再尝试执行该操作，直接继续或向用户说明情况。`;
+  }
+  const lines = batch.map((a) => {
+    const verdict = a.status === 'allowed' ? (a.remember ? '已批准（并记住始终允许）' : '已批准') : '已拒绝';
+    return `- 编号：${a.id}，工具：${a.tool}，能力：${a.capability}，结果：${verdict}`;
+  });
+  return `用户已处理挂起的工具调用审批：\n${lines.join('\n')}\n请对已批准的调用使用相同参数重新调用工具完成操作；对已拒绝的调用不要再尝试执行，直接继续或向用户说明情况。`;
+}
+
 /**
  * The approval queue and the decision that feeds it: `evaluateCall` maps a tool call to a capability and the
- * bot's security policy to allow/ask/deny; the queue then carries the prompt to an answer. The bodies are moved
- * verbatim from `Platform`.
+ * bot's security policy to allow/ask/deny; deferred calls persist in `bot.db` across restarts and resume the
+ * conversation with a durable follow-up input once decided.
  */
 export function createApprovals(deps: ApprovalsDeps) {
   const approvals = {
@@ -117,24 +155,43 @@ export function createApprovals(deps: ApprovalsDeps) {
     store: deps.store,
     whoIs: deps.whoIs,
     alwaysAllow: new Set<string>(),
-    pendingApprovals: new Map<string, (approved: boolean) => void>(),
 
-  async requestApproval(input: {
-    conversationId: string;
-    taskId: string;
-    tool: string;
-    capability: string;
-    args: Record<string, unknown>;
-    reason: string;
-  }): Promise<boolean> {
+  async deferApproval(input: ApprovalInput): Promise<DeferApprovalResult> {
     const policy = loadSecurityPolicy();
     // D219: an `ALWAYS_ASK` capability (`skill.promote`) asks under `open` too, and 「始终允许」 never skips it.
     const alwaysAsk = ALWAYS_ASK.has(input.capability as Capability);
-    if (policy.preset === 'open' && !alwaysAsk) return true;
+    if (policy.preset === 'open' && !alwaysAsk) return { status: 'approved' };
 
     const { bot } = await this.whoIs(input.conversationId);
     const rememberKey = `${bot.id}:${input.capability}`;
-    if (!alwaysAsk && this.alwaysAllow.has(rememberKey)) return true;
+    if (!alwaysAsk && this.alwaysAllow.has(rememberKey)) return { status: 'approved' };
+
+    const grant = this.db.consumeApprovalGrant({
+      botId: bot.id,
+      conversationId: input.conversationId,
+      tool: input.tool,
+      capability: input.capability,
+      args: input.args,
+    });
+    if (grant) {
+      this.db.audit({
+        botId: bot.id,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        tool: input.tool,
+        capability: input.capability,
+        decision: 'allowed',
+        detail: `使用已批准授权（${grant.id}）：${input.reason}`,
+      });
+      return { status: 'approved' };
+    }
+
+    if (input.callId) {
+      const existing = this.db.findPendingApprovalByCall(input.conversationId, input.callId);
+      if (existing) {
+        return { status: 'deferred', approval: existing };
+      }
+    }
 
     const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const approval: ApprovalRequest = {
@@ -142,68 +199,154 @@ export function createApprovals(deps: ApprovalsDeps) {
       botId: bot.id,
       conversationId: input.conversationId,
       taskId: input.taskId,
+      callId: input.callId ?? null,
       tool: input.tool,
       capability: input.capability,
       args: input.args,
       reason: input.reason,
       status: 'pending',
+      remember: false,
       createdAt: Date.now(),
     };
     this.db.createApproval(approval);
     this.events.publish({ type: 'approval', data: approval });
-
-    const approved = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pendingApprovals.delete(id)) {
-          this.db.decideApproval(id, 'expired', 'timeout');
-          this.events.publish({ type: 'approval_resolved', data: { id, status: 'expired' } });
-          resolve(false);
-        }
-      }, 600 * 1000);
-      this.pendingApprovals.set(id, (value) => {
-        clearTimeout(timer);
-        this.pendingApprovals.delete(id);
-        resolve(value);
-      });
-    });
-
-    this.db.audit({
-      botId: bot.id,
-      conversationId: input.conversationId,
-      taskId: input.taskId,
-      tool: input.tool,
-      capability: input.capability,
-      decision: approved ? 'allowed' : 'denied',
-      detail: input.reason,
-    });
-    return approved;
+    return { status: 'deferred', approval };
   },
 
-  decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
-    const pending = this.db.getApproval(id);
-    if (!pending || pending.status !== 'pending') return pending;
+  async requestApproval(input: ApprovalInput): Promise<boolean> {
+    const result = await this.deferApproval(input);
+    return result.status === 'approved';
+  },
+
+  async decideApprovalWithStatus(
+    id: string,
+    decision: 'allow' | 'deny' | 'always',
+  ): Promise<DecideApprovalOutcome> {
+    const existing = this.db.getApproval(id);
+    if (!existing) return { status: 404, error: '审批不存在' };
+
     // D219: 「始终允许」 on an `ALWAYS_ASK` capability counts as this one approval only — nothing is remembered,
     // in memory or in `bot.yaml`, so the next promote asks again.
-    const remember = decision === 'always' && !ALWAYS_ASK.has(pending.capability as Capability);
-    if (remember) {
-      this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
-      this.rememberAllow(pending.botId, pending.capability);
+    const alwaysAsk = ALWAYS_ASK.has(existing.capability as Capability);
+    const remember = decision === 'always' && !alwaysAsk;
+    const targetStatus: 'allowed' | 'denied' = decision === 'deny' ? 'denied' : 'allowed';
+
+    if (existing.status !== 'pending') {
+      const same =
+        existing.decidedBy !== 'released' &&
+        existing.status === targetStatus &&
+        (targetStatus === 'denied' || Boolean(existing.remember) === remember);
+      return same
+        ? { status: 200, approval: existing }
+        : { status: 409, error: '该审批请求已处理', approval: existing };
     }
-    const status = decision === 'deny' ? 'denied' : 'allowed';
-    const updated = this.db.decideApproval(id, status, remember ? 'always' : 'user');
-    this.pendingApprovals.get(id)?.(decision !== 'deny');
-    this.events.publish({ type: 'approval_resolved', data: { id, status } });
-    return updated;
+
+    if (!this.store.getBot(existing.botId)) {
+      return { status: 404, error: '对应的 Bot 不存在' };
+    }
+
+    let conversation: Conversation | undefined;
+    const harness = deps.harness?.();
+    if (harness) {
+      conversation = await harness.conversation(conversationIdOf(existing.conversationId), ctx);
+      if (!conversation) {
+        return { status: 404, error: '对应的对话不存在，无法恢复工具调用' };
+      }
+    }
+
+    const now = Date.now();
+    const claimed = this.db.claimApprovalDecision(id, {
+      status: targetStatus,
+      remember,
+      by: remember ? 'always' : 'user',
+      now,
+    });
+    if (claimed.kind === 'not_found') {
+      return { status: 404, error: '审批不存在' };
+    }
+    if (claimed.kind === 'already_same') {
+      return { status: 200, approval: claimed.approval };
+    }
+    if (claimed.kind === 'conflict') {
+      return { status: 409, error: '该审批请求已处理', approval: claimed.approval };
+    }
+
+    const batch = this.db.claimResolvedBatchForNotification(existing.conversationId, now);
+    if (batch.length > 0 && conversation) {
+      const requestId =
+        batch.length === 1
+          ? `approval:${batch[0].id}`
+          : `approval-batch:${batch.map((item) => item.id).join(',')}`;
+      const content = formatApprovalResumePrompt(batch);
+      try {
+        await conversation.submit(
+          {
+            type: 'input',
+            requestId,
+            whenBusy: 'followUp',
+            content,
+            entry: {
+              kind: 'app.approval-resume',
+              data: {
+                approvalIds: batch.map((item) => item.id),
+                decisions: batch.map((item) => ({
+                  id: item.id,
+                  tool: item.tool,
+                  capability: item.capability,
+                  status: item.status,
+                  remember: Boolean(item.remember),
+                })),
+                at: now,
+              },
+            },
+          },
+          ctx,
+        );
+      } catch (error) {
+        log.warn(`approval ${id} resume input could not be delivered`, error);
+        try {
+          this.db.unmarkApprovalsNotified(batch.map((item) => item.id));
+          this.db.revertApprovalPending(id);
+        } catch (rollbackError) {
+          log.warn(`approval ${id} rollback failed`, rollbackError);
+        }
+        return { status: 500, error: '通知对话失败，请稍后重试' };
+      }
+    }
+
+    if (remember) {
+      this.alwaysAllow.add(`${claimed.approval.botId}:${claimed.approval.capability}`);
+      this.rememberAllow(claimed.approval.botId, claimed.approval.capability);
+    }
+
+    this.db.audit({
+      botId: claimed.approval.botId,
+      conversationId: claimed.approval.conversationId,
+      taskId: claimed.approval.taskId ?? '',
+      tool: claimed.approval.tool,
+      capability: claimed.approval.capability,
+      decision: targetStatus,
+      detail: remember ? '用户选择始终允许' : existing.reason,
+    });
+
+    this.events.publish({ type: 'approval_resolved', data: { id, status: claimed.approval.status } });
+    return { status: 200, approval: claimed.approval };
+  },
+
+  async decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> {
+    const outcome = await this.decideApprovalWithStatus(id, decision);
+    return 'approval' in outcome ? outcome.approval : undefined;
   },
 
   listApprovals(status?: string): ApprovalRequest[] {
     return this.db.listApprovals(status);
   },
 
-  /** Decline prompts that are holding a run open, so abort can reach idle. */
+  /** Decline prompts for a stopped/aborted/deleted conversation without waking it up. */
   releaseApprovals(conversationId: string): void {
-    for (const approval of this.listApprovals('pending')) {
-      if (approval.conversationId === conversationId) this.decideApproval(approval.id, 'deny');
+    const released = this.db.releasePendingApprovalsForConversation(conversationId);
+    for (const approval of released) {
+      this.events.publish({ type: 'approval_resolved', data: { id: approval.id, status: approval.status } });
     }
   },
 
@@ -398,6 +541,41 @@ export function createApprovals(deps: ApprovalsDeps) {
   };
 
   return approvals;
+}
+
+export type ApprovalsController = ReturnType<typeof createApprovals>;
+
+const approvalsControllers = new WeakMap<object, ApprovalsController>();
+
+export function registerApprovalsController(owner: object, controller: ApprovalsController): void {
+  approvalsControllers.set(owner, controller);
+}
+
+export async function deferApprovalForPlatform(
+  owner: { requestApproval(input: ApprovalInput): Promise<boolean> },
+  input: ApprovalInput,
+): Promise<DeferApprovalResult> {
+  const controller = approvalsControllers.get(owner);
+  if (controller) {
+    return await controller.deferApproval(input);
+  }
+  const approved = await owner.requestApproval(input);
+  if (approved) return { status: 'approved' };
+  throw new Error('deferApprovalForPlatform fallback cannot fabricate pending ApprovalRequest');
+}
+
+export async function decideApprovalForPlatform(
+  owner: { decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> | ApprovalRequest | undefined },
+  id: string,
+  decision: 'allow' | 'deny' | 'always',
+): Promise<DecideApprovalOutcome> {
+  const controller = approvalsControllers.get(owner);
+  if (controller) {
+    return await controller.decideApprovalWithStatus(id, decision);
+  }
+  const approval = await owner.decideApproval(id, decision);
+  if (!approval) return { status: 404, error: '审批不存在' };
+  return { status: 200, approval };
 }
 
 const FS_READ_TOOLS = new Set(['read', 'list_dir']);

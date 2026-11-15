@@ -328,9 +328,13 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       closedReason: decision?.closedReason,
     };
   }
-  if (record.kind === 'app.work-answer' || record.kind === 'app.secret-answer') {
-    // The user's answer to a decision card or secret request is delivered as an input into the *asking* conversation,
-    // with this entry so the transcript records it. It is not a bubble in the timeline: the card itself updates.
+  if (
+    record.kind === 'app.work-answer' ||
+    record.kind === 'app.secret-answer' ||
+    record.kind === 'app.approval-resume'
+  ) {
+    // Internal resume inputs (decision cards / secret requests / deferred approvals) are recorded in the
+    // transcript for the model, not rendered as user chat bubbles.
     return undefined;
   }
   if (record.kind === 'app.secret-request') {

@@ -1,41 +1,83 @@
 import { ToolTask, defineExtension, hook } from '@earendil-works/pi-durable';
+import type { ApprovalRequest } from '../contracts/work.js';
+import { deferApprovalForPlatform } from '../runtime/approvals.js';
 import type { PluginServices } from '../runtime/services.js';
 
-/**
- * The system plugin that cannot be switched off: every tool call of every bot passes through it.
- * Tools themselves do no policy checks; this is the single place where a capability becomes a
- * decision (`allow` / `ask` / `deny`), and where the audit trail is written.
- */
+function deferKey(conversationId: unknown, taskId: unknown, callId: string): string {
+  return `${String(conversationId)}:${String(taskId)}:${callId}`;
+}
+
 export function createSecurityPlugin(services: PluginServices) {
+  const pendingDeferrals = new Map<string, ApprovalRequest>();
+
   return defineExtension({
     name: 'security',
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api) => {
+          const conversationId = String(api.conversationId);
+          const taskId = String(api.taskId);
+          const args = (call.arguments ?? {}) as Record<string, unknown>;
           const verdict = await services.evaluateCall({
-            conversationId: String(api.conversationId),
-            taskId: String(api.taskId),
+            conversationId,
+            taskId,
             tool: call.name,
-            args: (call.arguments ?? {}) as Record<string, unknown>,
+            args,
           });
-
-          // In open mode or any allowed decision, pass through directly with zero prompts.
           if (verdict.decision === 'allow') return undefined;
           if (verdict.decision === 'deny') {
-            // D219: a read-only precheck already knew the call would fail — its error, not 「策略禁止」, and no card.
             if (verdict.refused) return { block: verdict.refused };
             return { block: `策略禁止该操作（${verdict.capability}）：${verdict.reason}` };
           }
-
-          const approved = await services.requestApproval({
-            conversationId: String(api.conversationId),
-            taskId: String(api.taskId),
+          const input = {
+            conversationId,
+            taskId,
+            callId: call.id,
             tool: call.name,
             capability: verdict.capability,
-            args: (call.arguments ?? {}) as Record<string, unknown>,
+            args,
             reason: verdict.reason,
-          });
-          return approved ? undefined : { block: `用户未批准该操作（${verdict.capability}）：${verdict.reason}` };
+          };
+          const outcome = services.deferApproval
+            ? await services.deferApproval(input)
+            : await deferApprovalForPlatform(services, input);
+          if (outcome.status === 'approved') return undefined;
+
+          pendingDeferrals.set(deferKey(api.conversationId, api.taskId, call.id), outcome.approval);
+          return {
+            block: `等待用户审批（${outcome.approval.id}，${outcome.approval.capability}）：${outcome.approval.reason}`,
+          };
+        },
+        afterTool: async (call, result, api) => {
+          const key = deferKey(api.conversationId, api.taskId, call.id);
+          const deferred = pendingDeferrals.get(key);
+          if (!deferred) return result;
+          pendingDeferrals.delete(key);
+
+          const isBlocked = result.diagnostics?.some((diag) => diag.code === 'blocked') ?? false;
+          if (!isBlocked) return result;
+
+          return {
+            output: [
+              {
+                type: 'text',
+                text:
+                  `操作需要用户审批，已挂起等待确认（审批编号：${deferred.id}，工具：${deferred.tool}，能力：${deferred.capability}，原因：${deferred.reason || deferred.capability}）。` +
+                  `请不要重试该操作或尝试绕过，只需简短告知用户正在等待审批即可。`,
+              },
+            ],
+            isError: false,
+            details: {
+              deferredApproval: {
+                id: deferred.id,
+                tool: deferred.tool,
+                capability: deferred.capability,
+                reason: deferred.reason,
+              },
+            },
+            diagnostics: [],
+            ...(call.parent ? {} : { control: { terminate: true } }),
+          };
         },
       }),
     ],

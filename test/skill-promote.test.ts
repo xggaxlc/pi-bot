@@ -100,29 +100,29 @@ async function promoteThroughGate(
 ): Promise<{ asked: boolean; blocked?: string; result?: ToolResult }> {
   callSeq += 1;
   const before = new Set(platform.listApprovals('pending').map((approval) => approval.id));
-  let asked = false;
-  let settled = false;
-  const answering = (async () => {
-    for (let i = 0; i < 200 && !settled; i += 1) {
-      const fresh = platform.listApprovals('pending').find((approval) => !before.has(approval.id));
-      if (fresh) {
-        asked = true;
-        assert.equal(fresh.capability, 'skill.promote');
-        assert.equal(fresh.tool, 'skill_promote');
-        platform.decideApproval(fresh.id, decide);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-  })();
   const verdict = await beforeTool(
     { id: `call-${callSeq}`, name: 'skill_promote', arguments: args },
     { conversationId: Number(conversationId), taskId: `task-${callSeq}` },
   );
-  settled = true;
-  await answering;
-  if (verdict?.block) return { asked, blocked: verdict.block };
-  return { asked, result: await execute(args, fakeApi, undefined) };
+  if (!verdict?.block) {
+    return { asked: false, result: await execute(args, fakeApi, undefined) };
+  }
+  const fresh = platform.listApprovals('pending').find((approval) => !before.has(approval.id));
+  if (!fresh) {
+    return { asked: false, blocked: verdict.block };
+  }
+  assert.equal(fresh.capability, 'skill.promote');
+  assert.equal(fresh.tool, 'skill_promote');
+  await platform.decideApproval(fresh.id, decide);
+  if (decide === 'deny') {
+    return { asked: true, blocked: verdict.block };
+  }
+  const replay = await beforeTool(
+    { id: `call-${callSeq}-resume`, name: 'skill_promote', arguments: args },
+    { conversationId: Number(conversationId), taskId: `task-${callSeq}-resume` },
+  );
+  assert.equal(replay?.block, undefined, 'single-use grant should allow the resumed call without re-asking');
+  return { asked: true, result: await execute(args, fakeApi, undefined) };
 }
 
 const promoteEvents = () => platform.db.listSkillEvents(author.id).filter((event) => event.op === 'promote');

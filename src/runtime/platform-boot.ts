@@ -250,8 +250,7 @@ export async function runBootRepairs(deps: {
     log.warn('reconciling thread_index from app.thread-index failed', error);
   }
 
-  const expired = deps.db.expirePendingApprovals();
-  if (expired > 0) log.info(`expired ${expired} approval(s) left over from a previous process`);
+  // Durable deferred approvals survive restarts so users can approve/deny after rebooting.
   // M1 runs every task in the target bot's own dm, so the legacy `kind: 'task'` threads are dead index
   // entries. Drop them before `reindexThreads()` subscribes to them. Never fatal: a failure here must not
   // keep the platform from starting.

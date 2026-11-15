@@ -95,7 +95,7 @@ export class StopAll {
     let interrupted: BoardTask[] = [];
     let withdrawn: QueuedInput[] = [];
     if (options.fromOwnRun) {
-      if (turn) this.deps.releaseApprovals(conversationId);
+      this.deps.releaseApprovals(conversationId);
     } else {
       // The ordinary abort (never `background`), keeping the withdrawn queue in hand: it is replayed at the end, in
       // the original order (D118), so a stop still never eats a message.

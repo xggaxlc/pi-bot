@@ -43,7 +43,7 @@ import type {
 } from './db/webhooks.js';
 import type { SecretRequestRecord } from './contracts/secrets.js';
 import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
-import { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
+import { TERMINAL_APPROVALS, type ApprovalRequest, type ClaimApprovalResult } from './db/approvals.js';
 import { AUDIT_ROWS, type AuditEntry, type AuditInput, type SkillEventEntry, type SkillEventInput } from './db/audit.js';
 import type { AnswerWorkDecisionResult, InsertWorkDecisionInput, WorkDecisionAnswerInput } from './db/decisions.js';
 import {
@@ -54,7 +54,7 @@ import {
   type UpsertScheduledTaskInput,
 } from './db/schedules.js';
 
-export { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
+export { TERMINAL_APPROVALS, type ApprovalRequest, type ClaimApprovalResult } from './db/approvals.js';
 export { AUDIT_ROWS, type AuditEntry } from './db/audit.js';
 export { SCHEDULE_RUNS_PER_TASK, SCHEDULED_RUN_BY_WORKER_SQL } from './db/schedules.js';
 
@@ -79,7 +79,8 @@ export const BOARD_PAGE = 200;
  *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
  * - 3: add `bot_read_watermarks` for cross-device unread sync.
  * - 4: add `secret_requests` metadata table (no secret plaintext ever stored).
- * - 5: add `follow_ups`, `webhook_endpoints`, and `webhook_events` tables.
+ * - 5: add `follow_ups`, `webhook_endpoints`, and `webhook_events` tables; add durable deferred
+ *   approval columns and grant lookup indexes on `approvals`.
  */
 export const BOT_DB_SCHEMA_VERSION = 5;
 
@@ -257,14 +258,20 @@ export class BotDb {
         bot_id TEXT NOT NULL,
         conversation_id TEXT NOT NULL,
         task_id TEXT,
+        call_id TEXT,
         tool TEXT NOT NULL,
         capability TEXT NOT NULL,
         args TEXT NOT NULL,
+        args_hash TEXT NOT NULL DEFAULT '',
         reason TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL,
+        remember INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         decided_at INTEGER,
-        decided_by TEXT
+        decided_by TEXT,
+        resolved_at INTEGER,
+        consumed_at INTEGER,
+        notified_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status);
 
@@ -431,6 +438,7 @@ export class BotDb {
     `);
 
     this.migrateScheduledDelivery();
+    this.migrateDeferredApprovals();
     // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
     //
     // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
@@ -630,6 +638,30 @@ export class BotDb {
       this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
       log.info('added scheduled_tasks.check_run_id');
     }
+  }
+
+  private migrateDeferredApprovals(): void {
+    const approvalColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((column) => column.name),
+    );
+    const additions: Array<[string, string]> = [
+      ['call_id', 'TEXT'],
+      ['args_hash', "TEXT NOT NULL DEFAULT ''"],
+      ['remember', 'INTEGER NOT NULL DEFAULT 0'],
+      ['resolved_at', 'INTEGER'],
+      ['consumed_at', 'INTEGER'],
+      ['notified_at', 'INTEGER'],
+    ];
+    for (const [column, definition] of additions) {
+      if (!approvalColumns.has(column)) {
+        this.db.exec(`ALTER TABLE approvals ADD COLUMN ${column} ${definition}`);
+        log.info(`added approvals.${column}`);
+      }
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS approvals_conv_status ON approvals(conversation_id, status);
+      CREATE INDEX IF NOT EXISTS approvals_grant_lookup ON approvals(bot_id, conversation_id, tool, capability, args_hash, status, consumed_at);
+    `);
   }
 
 
@@ -839,8 +871,42 @@ export class BotDb {
   createApproval(approval: ApprovalRequest): ApprovalRequest {
     return approvalsRepo.createApproval(this.db, approval);
   }
+  findPendingApprovalByCall(conversationId: string, callId: string): ApprovalRequest | undefined {
+    return approvalsRepo.findPendingApprovalByCall(this.db, conversationId, callId);
+  }
   decideApproval(id: string, status: 'allowed' | 'denied' | 'expired', by = 'user'): ApprovalRequest | undefined {
     return approvalsRepo.decideApproval(this.db, id, status, by);
+  }
+  claimApprovalDecision(
+    id: string,
+    input: { status: 'allowed' | 'denied'; remember: boolean; by: string; now?: number },
+  ): ClaimApprovalResult {
+    return approvalsRepo.claimApprovalDecision(this.db, id, input);
+  }
+  revertApprovalPending(id: string): void {
+    approvalsRepo.revertApprovalPending(this.db, id);
+  }
+  consumeApprovalGrant(input: {
+    botId: string;
+    conversationId: string;
+    tool: string;
+    capability: string;
+    args: Record<string, unknown>;
+    now?: number;
+  }): ApprovalRequest | undefined {
+    return approvalsRepo.consumeApprovalGrant(this.db, input);
+  }
+  claimResolvedBatchForNotification(conversationId: string, now = Date.now()): ApprovalRequest[] {
+    return approvalsRepo.claimResolvedBatchForNotification(this.db, conversationId, now);
+  }
+  unmarkApprovalsNotified(ids: string[]): void {
+    approvalsRepo.unmarkApprovalsNotified(this.db, ids);
+  }
+  releasePendingApprovalsForConversation(conversationId: string, now = Date.now()): ApprovalRequest[] {
+    return approvalsRepo.releasePendingApprovalsForConversation(this.db, conversationId, now);
+  }
+  hasPendingApprovalsForConversation(conversationId: string): boolean {
+    return approvalsRepo.hasPendingApprovalsForConversation(this.db, conversationId);
   }
   getApproval(id: string): ApprovalRequest | undefined {
     return approvalsRepo.getApproval(this.db, id);

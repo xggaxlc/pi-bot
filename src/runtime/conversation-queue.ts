@@ -129,8 +129,8 @@ export class ConversationQueue {
     // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
     const pendingHandoffs = await this.deps.queuedHandoffs(conversationId);
     const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
-    // A tool waiting on approval never goes idle, so those prompts are declined as the abort starts.
-    if (live.running) this.deps.releaseApprovals(conversationId);
+    // Deferred approvals persist while idle too, so aborting releases any pending prompts for this conversation.
+    this.deps.releaseApprovals(conversationId);
     await stopping;
     const interrupted = await this.deps.markInterruptedHandoffs(pendingHandoffs);
     return { interrupted, withdrawn: await this.withdrawnQueuedItems(queued) };

@@ -444,7 +444,7 @@ async function settleAssignmentRun(
   carryInto(next, carry);
   if (maxTurns !== undefined) next.maxTurns = maxTurns;
 
-  if (await sessionBusy(session, conversationId)) {
+  if ((await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, ...next, phase: 'drain' }, ctx);
     return;
   }
@@ -572,8 +572,8 @@ async function runSubagent(
     );
     return;
   }
-  if (await sessionBusy(session, conversationId)) {
-    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, checkpoint, ctx);
+  if ((await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
+    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, phase: 'drain' }, ctx);
     return;
   }
   const result = await readSessionAnswer(session, conversationId, ctx);
@@ -627,12 +627,13 @@ async function drainWaitOrTimeout(
   const session = sessionProbeOf(deps);
   const conversationId = checkpoint.sessionConversationId;
   if (now() - checkpoint.startedAt >= timeoutMsOf(input.timeoutMin)) {
+    deps.releaseApprovals?.(conversationId);
     const handle = await session.conversationById(conversationId);
     if (handle) await stopSession(handle, ctx, input.workId);
     await toReport(runtime, ctx, reportFromRun(checkpoint, { status: 'timeout', result: '', error: timeoutError }));
     return undefined;
   }
-  if (await sessionBusy(session, conversationId)) {
+  if ((await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, checkpoint, ctx);
     return undefined;
   }
