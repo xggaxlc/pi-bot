@@ -1,6 +1,6 @@
 {
   "name": "pi-bot",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "类 Grok Bot 的个人 Bot 平台：Bot 是一等公民，多 Bot 组队协作，pi-durable 持久化运行时",
   "main": "index.js",
   "bin": {
@@ -12,8 +12,8 @@
     "dev:web": "cd web && npm run dev",
     "build:web": "cd web && npm run build",
     "start": "tsx src/server.ts",
-    "test": "PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
-    "test:empty-home": "HOME=\"$(mktemp -d)\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
+    "test": "PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
+    "test:empty-home": "HOME=\"$(mktemp -d)\" PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
     "smoke:web": "node scripts/smoke-web.mjs",
     "typecheck": "tsc --noEmit",
     "check:web": "cd web && node scripts/check-web.mjs",
