@@ -2,7 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Brain, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
 import { memoryBodyLength } from '../lib/memoryMeta';
-import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog, WorkspaceConfig } from '../types';
+import type {
+  BotConfig,
+  BotSettingsPayload,
+  PluginOverride,
+  PluginsFile,
+  SecurityPayload,
+  SecurityPreset,
+  SettingsPayload,
+  SkillCatalog,
+  WorkspaceConfig,
+} from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from '../features/settings/SkillRow';
@@ -19,6 +29,30 @@ const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
   standard: '标准',
   strict: '严格',
 };
+
+export type BotCodemodeChoice = 'inherit' | 'enable' | 'disable';
+
+export function readBotCodemodeChoice(plugins?: PluginOverride): BotCodemodeChoice {
+  // 与服务端 resolvePluginIds 一致：remove 优先于 add。
+  if (plugins?.remove?.includes('codemode')) return 'disable';
+  if (plugins?.add?.includes('codemode')) return 'enable';
+  return 'inherit';
+}
+
+export function buildBotCodemodePluginsPatch(
+  base: PluginOverride | undefined,
+  choice: BotCodemodeChoice,
+): PluginOverride | null {
+  const add = (base?.add ?? []).filter((id) => id !== 'codemode');
+  const remove = (base?.remove ?? []).filter((id) => id !== 'codemode');
+  if (choice === 'enable') add.push('codemode');
+  if (choice === 'disable') remove.push('codemode');
+  const next: PluginOverride = {};
+  if (add.length > 0) next.add = add;
+  if (remove.length > 0) next.remove = remove;
+  if (base?.config && Object.keys(base.config).length > 0) next.config = base.config;
+  return Object.keys(next).length > 0 ? next : null;
+}
 
 type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security';
 
@@ -96,6 +130,12 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [globalShowTools, setGlobalShowTools] = useState(false);
   /** 当前 Bot 的工具调用展示覆盖草稿：'inherit' | 'show' | 'hide'。 */
   const [showToolsDraft, setShowToolsDraft] = useState<'inherit' | 'show' | 'hide'>('inherit');
+  /** 读到的原始 plugins 覆盖（保存时保留除 codemode 以外的插件配置）。 */
+  const [loadedPlugins, setLoadedPlugins] = useState<PluginOverride | undefined>(undefined);
+  /** 全局 Codemode 对本 Bot 的默认生效状态（用于「跟随全局」提示）。 */
+  const [globalCodemodeEnabled, setGlobalCodemodeEnabled] = useState(false);
+  /** 当前 Bot 的 Codemode 覆盖草稿：'inherit' | 'enable' | 'disable'。 */
+  const [codemodeDraft, setCodemodeDraft] = useState<BotCodemodeChoice>('inherit');
   /** 全局默认模型（`values['model.default']`）；空串表示自动挑选。模型不再在 Bot 里选。 */
   const [globalModel, setGlobalModel] = useState('');
   /** 只读技能清单：本 Bot 私有那一半。共享的一半在设置面板里看。 */
@@ -114,25 +154,38 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   /** 打开弹窗时 `bot.workspace` 匹配到的工作目录路径（用户输入原路径或原 ID 都算未改动）。 */
   const [loadedWorkspacePath, setLoadedWorkspacePath] = useState('');
 
+  /** 列表轮询会替换 bot 对象引用，用 ref 读取当前快照，避免打断正在编辑的草稿与页签。 */
+  const botSnapshotRef = useRef(bot);
+  botSnapshotRef.current = bot;
+  const botId = bot?.id ?? '';
+
   useEffect(() => {
-    if (!open || !bot) return;
+    const snapshot = botSnapshotRef.current;
+    if (!open || !snapshot) return;
     let cancelled = false;
     setLoading(true);
     setError('');
     setActiveTab('basic');
-    setName(bot.name ?? '');
-    setIcon(bot.avatar?.icon || DEFAULT_BOT_ICON);
-    setColor(bot.avatar?.color || DEFAULT_BOT_COLOR);
+    setName(snapshot.name ?? '');
+    setIcon(snapshot.avatar?.icon || DEFAULT_BOT_ICON);
+    setColor(snapshot.avatar?.color || DEFAULT_BOT_COLOR);
+    setSoul('');
+    setMemoryUsed(0);
+    setMemoryLimit(0);
+    setApprovalMode('inherit');
     setConcurrencyDraft('');
     setGlobalConcurrency(2);
     setFallbackError('');
     // 列表里的值先垫上（读详情之前就别让用户看到一个假的空值），详情回来后再对一次。
-    setFallbackDraft(bot.fallbackModel ?? '');
-    setLoadedFallback(bot.fallbackModel ?? '');
+    setFallbackDraft(snapshot.fallbackModel ?? '');
+    setLoadedFallback(snapshot.fallbackModel ?? '');
+    setLoadedPlugins(snapshot.plugins);
+    setCodemodeDraft(readBotCodemodeChoice(snapshot.plugins));
+    setGlobalCodemodeEnabled(false);
     setEffectiveCwd('');
     setWorkspaces([]);
-    setWorkspaceDraft(bot.workspace ?? '');
-    setLoadedWorkspace(bot.workspace ?? '');
+    setWorkspaceDraft(snapshot.workspace ?? '');
+    setLoadedWorkspace(snapshot.workspace ?? '');
     setLoadedWorkspacePath('');
 
     // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
@@ -156,7 +209,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     const loadWorkspaces = api<WorkspaceConfig[]>('/api/workspaces').catch((): WorkspaceConfig[] => []);
 
     const loadDetail = Promise.all([
-      api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`),
+      api<BotEditorPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}`),
       loadWorkspaces,
     ]).then(([detail, wsList]) => {
       if (cancelled) return;
@@ -171,6 +224,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
       setFallbackDraft(detail.fallbackModel ?? '');
       setLoadedFallback(detail.fallbackModel ?? '');
+      setLoadedPlugins(detail.plugins);
+      setCodemodeDraft(readBotCodemodeChoice(detail.plugins));
       setEffectiveCwd(detail.cwd ?? '');
       const list = Array.isArray(wsList) ? wsList : [];
       setWorkspaces(list);
@@ -186,7 +241,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       }
     });
 
-    const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(bot.id)}/settings`)
+    const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}/settings`)
       .then((settings) => {
         if (cancelled) return;
         const fallbackDefault = Number(
@@ -232,6 +287,23 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         }
       });
 
+    api<PluginsFile>('/api/plugins')
+      .then((plugins) => {
+        if (cancelled) return;
+        const selection = plugins?.codemode;
+        let effectiveGlobal = false;
+        if (selection?.scope === 'global') {
+          effectiveGlobal = !(selection.deny ?? []).includes(snapshot.id);
+        } else if (selection?.scope === 'selected') {
+          effectiveGlobal =
+            (selection.bots ?? []).includes(snapshot.id) && !(selection.deny ?? []).includes(snapshot.id);
+        }
+        setGlobalCodemodeEnabled(effectiveGlobal);
+      })
+      .catch(() => {
+        if (!cancelled) setGlobalCodemodeEnabled(false);
+      });
+
     Promise.all([loadDetail, loadBotSettings])
       .catch((err: Error) => {
         if (!cancelled) setError(err.message || '读取失败');
@@ -243,7 +315,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, bot]);
+  }, [open, botId]);
 
   // 单独取技能：`bot` 对象每次列表轮询都可能换引用，技能清单没必要跟着重读。
   useEffect(() => {
@@ -369,6 +441,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             // 传 `null` 而不是 `undefined`：JSON 会丢掉 undefined，后端 PATCH 就会保留旧的 `off`，
             // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
             approvalMode: approvalMode === 'off' ? 'off' : null,
+            plugins: buildBotCodemodePluginsPatch(loadedPlugins, codemodeDraft),
             ...workspacePatch,
           },
           settings: {
@@ -842,6 +915,41 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     </div>
                     <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
                       是否在聊天中展示工具调用卡片。
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
+                    <label htmlFor="edit-bot-codemode" className="font-medium text-[var(--text-primary)]">
+                      脚本编排插件（Codemode）
+                    </label>
+                    {codemodeDraft !== 'inherit' && (
+                      <button
+                        type="button"
+                        onClick={() => setCodemodeDraft('inherit')}
+                        className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                      >
+                        重置（默认{globalCodemodeEnabled ? '开启' : '关闭'}）
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[15rem_1fr] sm:items-center gap-1.5 sm:gap-3">
+                    <div className="relative">
+                      <select
+                        id="edit-bot-codemode"
+                        value={codemodeDraft}
+                        onChange={(e) => setCodemodeDraft(e.target.value as BotCodemodeChoice)}
+                        className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                      >
+                        <option value="inherit">跟随全局（默认：{globalCodemodeEnabled ? '开启' : '关闭'}）</option>
+                        <option value="enable">强制开启</option>
+                        <option value="disable">强制关闭</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      允许该 Bot 在沙盒内编写一次性脚本并发/顺序编排工具调用，适合多步骤数据处理。
                     </p>
                   </div>
                 </div>

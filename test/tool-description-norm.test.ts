@@ -42,6 +42,11 @@ const OVER_LIMIT: Record<string, { limit: number; reason: string }> = {
     reason:
       '规格 §2.4 定稿的 121：要同时装下「什么时候用」「分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一被允许的行为句（说完就停）；压到 90 必须删掉规格要求保留的一条',
   },
+  codemode: {
+    limit: 2445,
+    reason:
+      '上游 @earendil-works/pi-durable 提供的 QuickJS 沙盒编程工具，描述含 globals/store/load/models 完整 API 契约（英文原样保留以防翻译漂移），仅在启用 codemode 插件时暴露给模型',
+  },
 };
 
 /** 常用英文虚词。工具名 / 参数名是英文标识符，不在拦截范围里。 */
@@ -123,6 +128,11 @@ interface RegisteredTool {
   description?: string;
   parameters?: SchemaNode;
   deferred?: boolean;
+  callers?: string[];
+}
+
+function isModelCallable(tool: RegisteredTool): boolean {
+  return !tool.callers || tool.callers.includes('model');
 }
 
 /** 注册表里的全部工具，按名字排序。MCP 的记在 `mcp` 扩展下（描述由外部服务器给，本仓库说了不算）。 */
@@ -166,6 +176,7 @@ test('每个工具描述都不超过 90 字（唯一例外 spawn_subagent / 121�
   const over: string[] = [];
   for (const { extension, tool } of rows) {
     if (extension === 'mcp') continue;
+    if (!isModelCallable(tool)) continue;
     const limit = OVER_LIMIT[tool.name]?.limit ?? GLOBAL_LIMIT;
     const text = tool.description ?? '';
     const length = Array.from(text).length;
@@ -187,7 +198,7 @@ test('例外表不是摆设：每条都还在超 90、理由具体，且没有�
 
 test('每个参数都有非空 description（含 items 里的嵌套参数）', () => {
   const problems: string[] = [];
-  const tools = registeredTools().filter((row) => row.extension !== 'mcp');
+  const tools = registeredTools().filter((row) => row.extension !== 'mcp' && isModelCallable(row.tool));
   for (const { tool } of tools) problems.push(...missingParameterDescriptions(tool.parameters?.properties, tool.name));
   assert.deepEqual(problems, [], `这些参数没有 description：\n${problems.join('\n')}`);
   // 数字只用来发现「扫描器扫空了」：今天 41 个工具 / 108 个参数。只增不减，减了要在这里说明。

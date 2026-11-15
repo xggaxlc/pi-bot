@@ -17,6 +17,7 @@ import type {
   PromptPreviewView,
   ThreadAttachment,
   ThreadEntry,
+  ThreadNestedCall,
 } from '../contracts/thread.js';
 
 /**
@@ -573,7 +574,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     // guess "failed" from the absence of something else (see D44).
     const result = message as {
       isError?: boolean;
-      details?: { taskId?: unknown; to?: unknown; title?: unknown } | null;
+      details?: { taskId?: unknown; to?: unknown; title?: unknown; calls?: unknown } | null;
     };
     const details = result.details ?? {};
     // `base.taskId` is `byTaskId`: the task that *ran* this call, not the task it dispatched. A hand-off id
@@ -581,6 +582,33 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     const taskId = typeof details.taskId === 'string' && details.taskId ? details.taskId : undefined;
     const to = typeof details.to === 'string' && details.to ? details.to : undefined;
     const title = typeof details.title === 'string' && details.title ? details.title : undefined;
+    const nestedCalls: ThreadNestedCall[] | undefined = Array.isArray(details.calls)
+      ? details.calls
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              typeof (item as { id?: unknown }).id === 'number' &&
+              typeof (item as { name?: unknown }).name === 'string',
+          )
+          .map((item) => {
+            const rawStatus = item.status;
+            const status: ThreadNestedCall['status'] =
+              rawStatus === 'running' || rawStatus === 'ok' || rawStatus === 'error' || rawStatus === 'cancelled'
+                ? rawStatus
+                : 'ok';
+            return {
+              id: item.id as number,
+              name: item.name as string,
+              args: typeof item.args === 'string' ? item.args : '',
+              status,
+              ...(typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)
+                ? { durationMs: item.durationMs }
+                : {}),
+              ...(typeof item.error === 'string' && item.error ? { error: item.error } : {}),
+            };
+          })
+      : undefined;
     return {
       ...base,
       role: 'tool',
@@ -592,6 +620,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       taskId,
       to,
       title,
+      ...(nestedCalls && nestedCalls.length > 0 ? { nestedCalls } : {}),
     };
   }
   return undefined;

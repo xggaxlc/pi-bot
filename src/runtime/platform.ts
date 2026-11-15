@@ -40,6 +40,7 @@ import type {
 } from '../domain/types.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { closeCodemodeSandbox } from '../plugins/codemode.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
@@ -729,6 +730,7 @@ export class Platform {
     this.db.close();
     this.memoryDb.close();
     await closeAllMcpClients();
+    await closeCodemodeSandbox(this.extensions?.get('codemode'));
     this.runtimeLock?.release();
   }
 

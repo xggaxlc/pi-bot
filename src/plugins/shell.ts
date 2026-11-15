@@ -195,6 +195,7 @@ async function resolveExecutionScope(
 export function createShellBashTool(
   services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>,
 ) {
+  const upstreamMeta = createBashTool();
   return {
     name: 'bash',
     description: renderPrompt('tools/bash'),
@@ -205,6 +206,8 @@ export function createShellBashTool(
       },
       { open: true },
     ),
+    structuredOutputSchema: upstreamMeta.structuredOutputSchema,
+    outputLimits: upstreamMeta.outputLimits,
     async execute(
       args: { command: string; timeout?: number; [key: string]: unknown },
       api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],

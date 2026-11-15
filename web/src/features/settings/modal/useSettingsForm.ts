@@ -4,6 +4,7 @@ import type {
   BackupStatusPayload,
   BotConfig,
   ModelInfo,
+  PluginsFile,
   SecurityPayload,
   SecurityPolicy,
   SettingSpec,
@@ -59,6 +60,8 @@ export function useSettingsForm({
   const [securityDraft, setSecurityDraft] = useState<SecurityPolicy | null>(null);
   const [securityLoading, setSecurityLoading] = useState(false);
   const [securityError, setSecurityError] = useState('');
+  const [pluginsPayload, setPluginsPayload] = useState<PluginsFile | null>(null);
+  const [codemodeScope, setCodemodeScope] = useState<'global' | 'selected' | 'off'>('off');
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
   /**
@@ -114,6 +117,11 @@ export function useSettingsForm({
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  const updateCodemodeScope = useCallback((next: 'global' | 'selected' | 'off') => {
+    setCodemodeScope(next);
+    setSaved(false);
   }, []);
 
   /** 数据 tab 的占用统计：只读，失败不影响设置本身能不能改。 */
@@ -178,6 +186,17 @@ export function useSettingsForm({
     }
   }, []);
 
+  const loadPlugins = useCallback(async () => {
+    try {
+      const next = await api<PluginsFile>('/api/plugins');
+      setPluginsPayload(next);
+      setCodemodeScope(next?.codemode?.scope ?? 'off');
+    } catch {
+      setPluginsPayload(null);
+      setCodemodeScope('off');
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
@@ -186,6 +205,7 @@ export function useSettingsForm({
     setSaved(false);
     void load();
     void loadSecurity();
+    void loadPlugins();
     void loadUploadsUsage();
     void loadMaintenance();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
@@ -207,7 +227,7 @@ export function useSettingsForm({
         setModelWindows({});
         setModels([]);
       });
-  }, [open, load, loadSecurity, loadUploadsUsage, loadMaintenance]);
+  }, [open, load, loadSecurity, loadPlugins, loadUploadsUsage, loadMaintenance]);
 
   const reloadModels = useCallback(() => {
     api<ModelInfo[]>('/api/models')
@@ -350,6 +370,21 @@ export function useSettingsForm({
           setSecurityDraft(updated);
         }
       }
+      if (pluginsPayload) {
+        const currentCodemodeScope = pluginsPayload.codemode?.scope ?? 'off';
+        if (codemodeScope !== currentCodemodeScope) {
+          const nextPlugins: PluginsFile = {
+            ...pluginsPayload,
+            codemode: {
+              ...pluginsPayload.codemode,
+              scope: codemodeScope,
+            },
+          };
+          const updatedPlugins = await api<PluginsFile>('/api/plugins', { method: 'PUT', body: nextPlugins });
+          setPluginsPayload(updatedPlugins);
+          setCodemodeScope(updatedPlugins?.codemode?.scope ?? 'off');
+        }
+      }
       if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
       setSaved(true);
     } catch (err) {
@@ -375,6 +410,9 @@ export function useSettingsForm({
     securityDraft,
     securityLoading,
     securityError,
+    pluginsLoaded: pluginsPayload !== null,
+    codemodeScope,
+    setCodemodeScope: updateCodemodeScope,
     bots,
     models,
     loading,

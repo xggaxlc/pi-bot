@@ -10,7 +10,12 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { getToolLabel, type ProcessGroupItem, type ProcessGroupView } from '../../lib/processGroup';
+import {
+  getToolLabel,
+  type ProcessGroupItem,
+  type ProcessGroupView,
+  type ProcessNestedToolItem,
+} from '../../lib/processGroup';
 import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 
@@ -64,9 +69,49 @@ function StatusTag({ failed, status }: { failed?: boolean; status?: ProcessGroup
   );
 }
 
+function NestedToolsList({ nestedTools }: { nestedTools?: readonly ProcessNestedToolItem[] }) {
+  if (!nestedTools || nestedTools.length === 0) return null;
+  return (
+    <div className="mt-1 ml-2 pl-2.5 border-l border-[var(--border-subtle)] space-y-1" data-nested-tools="">
+      {nestedTools.map((sub) => (
+        <div key={sub.key} className="min-w-0 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ToolStepIcon toolName={sub.name} />
+            <span className="font-medium text-[var(--text-primary)] truncate">
+              {getToolLabel(sub.name)}
+            </span>
+            <StatusTag
+              failed={sub.status === 'error'}
+              status={sub.status === 'error' ? 'done' : sub.status}
+            />
+            {typeof sub.durationMs === 'number' && (
+              <span className="text-[10px] text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                {sub.durationMs}ms
+              </span>
+            )}
+          </div>
+          {sub.args && (
+            <div className="mt-0.5 pl-5 font-mono text-[10.5px] text-[var(--text-muted)] truncate select-text">
+              {sub.args}
+            </div>
+          )}
+          {sub.error && (
+            <div className="mt-0.5 pl-5 text-[10.5px] text-rose-600 dark:text-rose-400 break-words select-text">
+              {sub.error}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
-  const canToggleDetail = Boolean(item.text) || (item.status !== 'running' && item.status !== 'pending');
+  const canToggleDetail =
+    Boolean(item.text) ||
+    Boolean(item.nestedTools?.length) ||
+    (item.status !== 'running' && item.status !== 'pending');
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -108,9 +153,11 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
         )}
       </div>
 
+      <NestedToolsList nestedTools={item.nestedTools} />
+
       {detailOpen && canToggleDetail && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-          {item.text}
+          {item.text || (item.nestedTools?.length ? '已记录以上子步骤调用' : '')}
         </div>
       )}
     </div>
@@ -329,11 +376,23 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           singleItem.status === 'running' ? (
             <span className="font-medium text-[var(--text-secondary)] truncate">
               {getToolLabel(singleItem.toolName)} 执行中…
+              {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
+                <span className="font-normal text-[var(--text-muted)]">
+                  {' '}
+                  · {singleItem.nestedTools.length} 步
+                </span>
+              )}
             </span>
           ) : (
             <>
               <span className="font-medium text-[var(--text-secondary)] truncate">
                 {getToolLabel(singleItem.toolName)}
+                {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
+                  <span className="font-normal text-[var(--text-muted)]">
+                    {' '}
+                    · {singleItem.nestedTools.length} 步
+                  </span>
+                )}
               </span>
               <StatusTag failed={singleItem.failed} status={singleItem.status} />
             </>
@@ -371,15 +430,18 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       {open && (
         <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
           {isSingleTool ? (
-            singleItem.text ? (
-              <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-                {singleItem.text}
-              </div>
-            ) : (
-              <div className="py-1 text-xs text-[var(--text-muted)]">
-                {singleItem.status === 'running' ? '正在执行…' : singleItem.status === 'pending' ? '等待执行…' : ''}
-              </div>
-            )
+            <div className="space-y-1.5">
+              <NestedToolsList nestedTools={singleItem.nestedTools} />
+              {singleItem.text ? (
+                <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+                  {singleItem.text}
+                </div>
+              ) : !singleItem.nestedTools?.length ? (
+                <div className="py-1 text-xs text-[var(--text-muted)]">
+                  {singleItem.status === 'running' ? '正在执行…' : singleItem.status === 'pending' ? '等待执行…' : ''}
+                </div>
+              ) : null}
+            </div>
           ) : isSingleThinking ? (
             <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
               {singleItem.text}

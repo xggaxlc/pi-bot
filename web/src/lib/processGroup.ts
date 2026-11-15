@@ -1,4 +1,4 @@
-import type { ThreadEntry } from '../types';
+import type { LiveNestedToolProgress, ThreadEntry, ThreadNestedCall } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
 
 /**
@@ -33,6 +33,9 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   skill_save: '保存技能',
   skill_promote: '技能设为共享',
   tool_search: '查找可用工具',
+  codemode: '脚本编排执行',
+  'pi.codemode.models.classify': '分类模型调用',
+  'pi.codemode.models.generateImages': '生图模型调用',
   platform: '平台管理',
   // 协作：任务、分身、传话
   assign_task: '任务委派调度',
@@ -77,6 +80,15 @@ export function getToolLabel(toolName?: string): string {
   return '工具调用';
 }
 
+export interface ProcessNestedToolItem {
+  key: string;
+  name: string;
+  args?: string;
+  status: 'pending' | 'running' | 'done' | 'error';
+  durationMs?: number;
+  error?: string;
+}
+
 export interface ProcessGroupItem {
   key: string;
   kind: 'thinking' | 'tool';
@@ -85,6 +97,8 @@ export interface ProcessGroupItem {
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
+  /** `codemode` 等容器工具内部的嵌套工具调用步骤。 */
+  nestedTools?: readonly ProcessNestedToolItem[];
 }
 
 export interface ProcessGroupView {
@@ -206,6 +220,36 @@ function isInvisibleEntry(
   return !(options.showThinking && entry.thinking);
 }
 
+function formatNestedArgs(args: unknown): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  if (typeof args === 'string') return args;
+  try {
+    return JSON.stringify(args);
+  } catch {
+    return String(args);
+  }
+}
+
+function mapPersistedNestedCalls(
+  keyPrefix: string,
+  calls?: readonly ThreadNestedCall[],
+): ProcessNestedToolItem[] | undefined {
+  if (!calls || calls.length === 0) return undefined;
+  return calls.map((call, idx) => ({
+    key: `${keyPrefix}-nested-${idx}`,
+    name: call.name,
+    args: formatNestedArgs(call.args),
+    status:
+      call.error || call.status === 'error' || call.status === 'cancelled'
+        ? 'error'
+        : call.status === 'running'
+          ? 'running'
+          : 'done',
+    durationMs: call.durationMs,
+    error: call.error ?? (call.status === 'cancelled' ? '已取消' : undefined),
+  }));
+}
+
 function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
   const key = entry.id ? `${entry.id}:${entry.seq ?? index}` : `proc-${index}`;
   if (entry.role === 'tool') {
@@ -215,6 +259,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       toolName: entry.toolName,
       text: entry.text,
       failed: entry.failed,
+      nestedTools: mapPersistedNestedCalls(key, entry.nestedCalls),
     };
   }
   return {
@@ -324,9 +369,26 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.toolName !== y.toolName ||
       x.text !== y.text ||
       x.failed !== y.failed ||
-      x.status !== y.status
+      x.status !== y.status ||
+      (x.nestedTools?.length ?? 0) !== (y.nestedTools?.length ?? 0)
     ) {
       return false;
+    }
+    if (x.nestedTools && y.nestedTools) {
+      for (let j = 0; j < x.nestedTools.length; j += 1) {
+        const nx = x.nestedTools[j]!;
+        const ny = y.nestedTools[j]!;
+        if (
+          nx.key !== ny.key ||
+          nx.name !== ny.name ||
+          nx.status !== ny.status ||
+          nx.durationMs !== ny.durationMs ||
+          nx.error !== ny.error ||
+          nx.args !== ny.args
+        ) {
+          return false;
+        }
+      }
     }
   }
   return true;
@@ -340,11 +402,20 @@ export function mergeLiveProcessGroup(params: {
   trailingGroup?: ProcessGroupView | null;
   liveThinking?: string | null;
   liveTools?: readonly LiveToolProgress[] | null;
+  liveNestedTools?: readonly LiveNestedToolProgress[] | null;
   showThinking: boolean;
   showTools: boolean;
   hasMainContent: boolean;
 }): ProcessGroupView | null {
-  const { trailingGroup, liveThinking, liveTools, showThinking, showTools, hasMainContent } = params;
+  const {
+    trailingGroup,
+    liveThinking,
+    liveTools,
+    liveNestedTools,
+    showThinking,
+    showTools,
+    hasMainContent,
+  } = params;
   const items: ProcessGroupItem[] = trailingGroup ? [...trailingGroup.items] : [];
 
   const thinkingText = showThinking && liveThinking ? liveThinking.trim() : '';
@@ -363,15 +434,45 @@ export function mergeLiveProcessGroup(params: {
     });
   }
 
+  const nestedByParent = new Map<string, ProcessNestedToolItem[]>();
+  if (showTools && liveNestedTools && liveNestedTools.length > 0) {
+    for (const nested of liveNestedTools) {
+      const parentId = nested.parentCallId;
+      if (!parentId) continue;
+      let list = nestedByParent.get(parentId);
+      if (!list) {
+        list = [];
+        nestedByParent.set(parentId, list);
+      }
+      const nestedStatus: ProcessNestedToolItem['status'] = nested.isError
+        ? 'error'
+        : nested.status === 'running'
+          ? 'running'
+          : nested.status === 'pending'
+            ? 'pending'
+            : 'done';
+      list.push({
+        key: nested.callId,
+        name: nested.name,
+        args: nested.args,
+        status: nestedStatus,
+        durationMs: nested.durationMs,
+        error: nested.error,
+      });
+    }
+  }
+
   for (const tool of visibleTools) {
     const status: ProcessGroupItem['status'] =
       tool.status === 'running' ? 'running' : tool.status === 'pending' ? 'pending' : 'done';
+    const nestedTools = nestedByParent.get(tool.callId);
     items.push({
       key: `live-tool-${tool.callId}`,
       kind: 'tool',
       toolName: tool.name,
       text: tool.output ?? '',
       status,
+      nestedTools: nestedTools && nestedTools.length > 0 ? nestedTools : undefined,
     });
   }
 

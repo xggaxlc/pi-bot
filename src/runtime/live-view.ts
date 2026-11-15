@@ -12,6 +12,7 @@ import type { SecretRequestView } from '../contracts/secrets.js';
 import type {
   CompactionFailureView,
   CompactionView,
+  LiveNestedToolProgress,
   LiveStateView,
   PromptPreviewView,
   QueuedSubmission,
@@ -42,6 +43,7 @@ import {
 export type {
   CompactionFailureView,
   CompactionView,
+  LiveNestedToolProgress,
   LiveStateView,
   PromptPreviewView,
   QueuedSubmission,
@@ -155,6 +157,15 @@ export function createLiveView(deps: LiveViewDeps) {
             run?: unknown;
             generation?: { message?: { content?: unknown } };
             tools?: { callId: string; name: string; status: string; output?: string }[];
+            nestedTools?: {
+              callId: string;
+              parentCallId: string;
+              name: string;
+              status: string;
+              output?: string;
+              arguments?: unknown;
+              summary?: { isError?: boolean; durationMs?: number; error?: string };
+            }[];
             compactions?: Array<{
               taskId?: unknown;
               trigger?: unknown;
@@ -221,6 +232,35 @@ export function createLiveView(deps: LiveViewDeps) {
           return queued;
         });
 
+      const nestedTools: LiveNestedToolProgress[] = (live?.nestedTools ?? []).map((slot) => {
+        let args: string | undefined;
+        if (slot.arguments && typeof slot.arguments === 'object') {
+          try {
+            const raw = JSON.stringify(slot.arguments);
+            if (raw && raw !== '{}') args = raw.length > 160 ? `${raw.slice(0, 159)}…` : raw;
+          } catch {
+            // ignore non-serializable
+          }
+        }
+        const status =
+          slot.status === 'done'
+            ? slot.summary?.isError
+              ? 'error'
+              : 'ok'
+            : slot.status;
+        return {
+          callId: slot.callId,
+          parentCallId: slot.parentCallId,
+          name: slot.name,
+          status,
+          ...(args ? { args } : {}),
+          ...(slot.output !== undefined ? { output: slot.output } : {}),
+          ...(slot.summary?.isError !== undefined ? { isError: slot.summary.isError } : {}),
+          ...(typeof slot.summary?.durationMs === 'number' ? { durationMs: slot.summary.durationMs } : {}),
+          ...(slot.summary?.error ? { error: slot.summary.error } : {}),
+        };
+      });
+
       return {
         conversationId: conversationKey(conversationView.conversation.id),
         running: live?.run !== undefined,
@@ -234,6 +274,7 @@ export function createLiveView(deps: LiveViewDeps) {
           status: tool.status,
           output: tool.output,
         })),
+        ...(nestedTools.length > 0 ? { nestedTools } : {}),
         queue,
         compactions: (live?.compactions ?? []).map((item) => {
           const compaction: CompactionView = {

@@ -64,7 +64,8 @@ test('注册表里本仓库自己的工具，描述都来自 prompts/tools/<name
   }).extensions;
   const seen: string[] = [];
   for (const extension of extensions.values()) {
-    if (extension.name === 'mcp') continue;
+    // MCP 描述来自外部服务器；codemode（含内部 models.* 工具）描述由上游 @earendil-works/pi-durable/codemode 原样提供，都不归本仓库 prompts/tools/。
+    if (extension.name === 'mcp' || extension.name === 'codemode') continue;
     for (const tool of extension.tools ?? []) {
       seen.push(tool.name);
       const promptName = `tools/${tool.name}`;

@@ -144,6 +144,9 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
         sources={form.payload?.sources}
         disabled={form.saving || form.loading}
         onDraftChange={form.setDraft}
+        codemodeScope={form.codemodeScope}
+        pluginsDisabled={!form.pluginsLoaded}
+        onCodemodeScopeChange={form.setCodemodeScope}
       />
     );
   }

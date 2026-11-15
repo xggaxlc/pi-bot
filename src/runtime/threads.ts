@@ -475,7 +475,17 @@ export class ThreadService {
       // 没配（或目录里解析不到）备用模型的 Bot 走的是同一行代码，一个额外读都不做：反控 A 就是这条。
       const choice = await this.modelChoiceFor(bot, conversationId, current?.model);
       const change = this.agentChangeFor(bot, identity, facts, choice.model);
-      const expected = { cwd: change.cwd, maxTurns: change.maxTurns, instructions: change.instructions };
+      const nextExtensionNames = (Array.isArray(change.extensions) ? change.extensions : []).map((ext) => ext.name);
+      const currentExtensionNames = Array.isArray(current?.extensions) ? current.extensions : [];
+      const extensionsStale =
+        nextExtensionNames.length !== currentExtensionNames.length ||
+        nextExtensionNames.some((name, idx) => currentExtensionNames[idx] !== name);
+      const expected = {
+        cwd: change.cwd,
+        maxTurns: change.maxTurns,
+        instructions: change.instructions,
+        ...(extensionsStale ? { extensions: change.extensions } : {}),
+      };
       const stale = current?.cwd !== expected.cwd;
       const turnsStale = current?.maxTurns !== expected.maxTurns;
       const instructionsStale = current?.instructions !== expected.instructions;
@@ -487,7 +497,16 @@ export class ThreadService {
       // `takenAt` is non-zero and the section never touches the disk again.
       const skills = await this.harness.snapshot(AppSkills, conversationIdOf(conversationId), this.background);
       const skillsMissing = !skills?.takenAt;
-      if (!stale && !turnsStale && !instructionsStale && !modelStale && !choice.switched && frozen && !skillsMissing) {
+      if (
+        !stale &&
+        !turnsStale &&
+        !instructionsStale &&
+        !extensionsStale &&
+        !modelStale &&
+        !choice.switched &&
+        frozen &&
+        !skillsMissing
+      ) {
         return false;
       }
       // 没走备用模型的会话交的仍是今天的三个字段（`expected`）：一个字节都不变，模型不碰。

@@ -336,6 +336,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       partial={liveState?.partial ?? ''}
                       partialThinking={liveState?.partialThinking}
                       tools={liveState?.tools}
+                      nestedTools={liveState?.nestedTools}
                       blockingCompaction={blockingCompaction}
                       trailingProcessGroup={liveTurnTail.trailingProcessGroup}
                       activeBot={activeBot}
