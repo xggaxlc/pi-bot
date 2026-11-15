@@ -157,7 +157,7 @@ function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: Thread
  *
  * ⚠️ 只用于**显示**（标题兜底 + 摘要），不参与任何判定：判定一律看结构化字段。
  */
-const HEADER_PREFIX = /^\[(?:任务|分身) #[^\]]*\]\s*/;
+const HEADER_PREFIX = /^(?:\[|［)(?:任务|分身) #[^\]］]*[\]］]\s*/;
 
 /** 拆出表头尾巴（标题）与正文。没有表头时 `head` 为空、`body` 是全文。 */
 export function splitHeader(text: string): { head: string; body: string } {
@@ -260,7 +260,8 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
           // 工单会话里那条 request（别人的派单）正文就是 spec，摘要能直接用。
           kind === 'dispatch' && entry.role === 'tool'
           ? ''
-          : clip(text);
+          : // 交付回执卡（`app.task-card`）的 `summary` 是回执正文的前 500 字，同样是 markdown。
+            clip(stripMarkdownInline(text));
     return {
       entryId: entry.id,
       at: entry.ts,

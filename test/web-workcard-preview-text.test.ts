@@ -73,6 +73,33 @@ test('展开态的阶段正文保持原文（剥符号只发生在折叠态那�
   assert.match(card.stages[0].text, /\*\*粗\*\*/, '展开态交给 markdown 渲染器，别先吃掉符号');
 });
 
+test('工单表头与分身表头一样被剥掉（生产字符是全角 `［`，两种都试）', () => {
+  const fullWidth = onlyCard([subagentReply('［分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句')]);
+  assert.equal(fullWidth.latest, '分身回执：正文第一句', '全角表头（生产 prompts/events/*-header-*.md 的字符）');
+
+  const halfWidth = onlyCard([subagentReply('[分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句')]);
+  assert.equal(halfWidth.latest, '分身回执：正文第一句', '半角表头也认（老数据 / 手写夹具）');
+});
+
+test('工单交付回执卡（app.task-card）的摘要同样剥 markdown', () => {
+  const card = onlyCard([
+    entry({
+      kind: 'app.task-card',
+      role: 'task-card',
+      taskId: 't1',
+      title: '写周报',
+      status: 'completed',
+      cardDirection: 'inbound',
+      phase: 'delivered',
+      summary: '## 结论\n\n**已合并** `main` 上的第 3 个提交',
+    }),
+  ]);
+
+  assert.match(card.latest, /交付回执：结论 已合并 main 上的第 3 个提交/);
+  assert.equal(card.latest.includes('**'), false);
+  assert.equal(card.latest.includes('##'), false);
+});
+
 test('长正文截断成一行（折叠态不撑高卡片）', () => {
   const long = '结论：' + '很长的正文。'.repeat(80);
   const card = onlyCard([subagentReply(`［分身 #sa1 完成] 修 4 个 UX 问题\n\n${long}`)]);

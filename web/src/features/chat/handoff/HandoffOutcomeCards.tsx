@@ -23,17 +23,20 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   current,
   allBots,
   onOpenBot,
-}) => (
+}) => {
+  // 只有空格 / 换行的 progress 等于没有：画一个空 chip 比不画更让人以为卡住了。
+  const progress = (current.progress ?? '').trim();
+  return (
   <>
     {/*
       「执行中」这件事弹窗顶部已经有一个徽标了，这里不再写一遍标题；只留一行真实的 `progress`
       （「排队中」「第 3 轮」这种人话）。没有 progress 就整块不画——一块空的蓝卡比不画更让人以为卡住了。
     */}
-    {current.status === 'running' && current.progress ? (
+    {current.status === 'running' && progress ? (
       <div className="rounded-[var(--radius-md)] border border-sky-500/25 bg-sky-500/10 px-2.5 py-1.5 flex items-center gap-2 min-w-0 text-[11px] font-mono text-sky-800 dark:text-sky-200">
         <Loader2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
-        <span className="min-w-0 flex-1 truncate" title={current.progress}>
-          {current.progress}
+        <span className="min-w-0 flex-1 truncate" title={progress}>
+          {progress}
         </span>
       </div>
     ) : null}
@@ -120,4 +123,5 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
       </div>
     )}
   </>
-);
+  );
+};

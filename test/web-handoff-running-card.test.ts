@@ -64,6 +64,11 @@ test('执行中 + 没有 progress：整块不渲染（不留一块空的蓝卡�
   assert.equal(html.includes('正在调用工具'), false);
 });
 
+test('progress 只有空白：同样整块不渲染（不留空 chip）', async () => {
+  const html = await render(task({ progress: '   \n  ' }));
+  assert.equal(html.trim(), '', '全是空白等于没有进度');
+});
+
 test('终态的情况一个字不改：已完成仍然有结论卡', async () => {
   const html = await render(task({ status: 'completed', progress: '已完成', result: '结论：可以合并', completedAt: 1_700_000_060_000 }));
   assert.match(html, /任务执行结论/);
