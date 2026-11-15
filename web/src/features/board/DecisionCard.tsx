@@ -29,10 +29,12 @@ import {
   multiQuestionAnswerItems,
   nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
+  resolveCustomDecisionSubmit,
   resolveDecisionKeyAction,
   shouldSubmitDecision,
   stripMarkdownInline,
   toggleDecisionOption,
+  willCustomSubmitImmediately,
 } from '../../lib/workDecision';
 
 export interface DecisionCardProps {
@@ -293,6 +295,10 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       submit({ optionId });
       return;
     }
+    if (!hasMultipleSteps) {
+      submit({ answers: [{ questionId: activeQuestion.id, optionId }] });
+      return;
+    }
     setDrafts((prev) => ({ ...prev, [activeQuestion.id]: { optionId } }));
     setCustomOpenByQ((prev) => ({ ...prev, [activeQuestion.id]: false }));
     const next = nextQuestionStepAfterAnswer(questions.length, safeStep);
@@ -345,15 +351,21 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   };
 
   const submitCustomForActive = () => {
-    const trimmed = activeCustomText.trim();
-    if (!trimmed) return;
-    if (!activeQuestion) {
-      submit({ text: trimmed });
+    const outcome = resolveCustomDecisionSubmit({
+      questions,
+      step: safeStep,
+      drafts,
+      rawText: activeCustomText,
+    });
+    if (outcome.type === 'noop') return;
+    if (outcome.drafts) {
+      setDrafts(outcome.drafts);
+    }
+    if (outcome.type === 'submit') {
+      submit(outcome.answer);
       return;
     }
-    setDrafts((prev) => ({ ...prev, [activeQuestion.id]: { text: trimmed } }));
-    const next = nextQuestionStepAfterAnswer(questions.length, safeStep);
-    if (next !== safeStep) goToStep(next);
+    goToStep(outcome.nextStep);
   };
 
   const readyAnswers = isMultiQuestion ? buildMultiQuestionAnswers(questions, drafts) : undefined;
@@ -361,6 +373,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
     ? questions.filter((q) => isQuestionDraftComplete(q, drafts[q.id])).length
     : 0;
   const activeQuestionComplete = activeQuestion ? isQuestionDraftComplete(activeQuestion, activeDraft) : false;
+  const customSubmitsImmediately = willCustomSubmitImmediately(questions, safeStep, drafts);
+  const showMultiQuestionFooter = hasMultipleSteps || (isMultiQuestion && activeMultiSelect);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
@@ -434,7 +448,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         tabIndex={-1}
         data-decision-surface=""
         onKeyDown={handleKeyDown}
-        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-sm overflow-hidden max-w-xl max-w-full min-w-0 w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/35"
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-sm overflow-hidden max-w-xl max-w-full min-w-0 w-full transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/35 data-[located=true]:ring-2 data-[located=true]:ring-[var(--accent-brand)]/45"
       >
         <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-amber-500/[0.06] dark:bg-amber-400/[0.06]">
           <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300 min-w-0">
@@ -649,9 +663,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 disabled={!open}
                 onChange={(event) => handleCustomTextChange(event.target.value)}
                 placeholder={
-                  isMultiQuestion
-                    ? '写一句（最多 200 字，Enter 确认，Esc 收起）'
-                    : '写一句（最多 200 字，Enter 发送，Esc 收起）'
+                  customSubmitsImmediately
+                    ? hasMultipleSteps
+                      ? '写一句（最多 200 字，Enter 提交，Esc 收起）'
+                      : '写一句（最多 200 字，Enter 发送，Esc 收起）'
+                    : '写一句（最多 200 字，Enter 确认，Esc 收起）'
                 }
                 data-decision-input=""
                 className="flex-1 min-w-0 text-[12px] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
@@ -664,18 +680,13 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 onClick={submitCustomForActive}
                 data-decision-send=""
               >
-                {isMultiQuestion ? '确定' : '发送'}
+                {customSubmitsImmediately ? (hasMultipleSteps ? '提交全部' : '发送') : '确定'}
               </Button>
             </div>
           ) : null}
 
-          {isMultiQuestion ? (
-            <div
-              className={cn(
-                'mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap',
-                hasMultipleSteps ? 'justify-between' : 'justify-end',
-              )}
-            >
+          {showMultiQuestionFooter ? (
+            <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
               {hasMultipleSteps ? (
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -703,7 +714,15 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                     </Button>
                   ) : null}
                 </div>
-              ) : null}
+              ) : (
+                <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                  {activeDraft?.text
+                    ? '已填写自定义内容'
+                    : activeDraft?.optionIds?.length
+                      ? `已选 ${activeDraft.optionIds.length} 项`
+                      : '请至少选择一项'}
+                </span>
+              )}
               <Button
                 type="button"
                 variant="primary"
@@ -717,7 +736,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 {hasMultipleSteps ? `提交全部 (${answeredCount}/${questions.length})` : '确认选择'}
               </Button>
             </div>
-          ) : decision.multiSelect ? (
+          ) : !isMultiQuestion && decision.multiSelect ? (
             <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
               <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
                 {selectedIds.length > 0 ? `已选 ${selectedIds.length} 项` : '请至少选择一项'}

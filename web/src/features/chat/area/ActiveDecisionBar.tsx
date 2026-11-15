@@ -3,7 +3,12 @@ import { LocateFixed, Sparkles } from 'lucide-react';
 import { Kbd } from '../../../ui/Kbd';
 import { cn } from '../../../lib/utils';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import { shouldSubmitDecision, stripMarkdownInline, type WorkDecisionView } from '../../../lib/workDecision';
+import {
+  buildDockOptionAnswer,
+  shouldSubmitDecision,
+  stripMarkdownInline,
+  type WorkDecisionView,
+} from '../../../lib/workDecision';
 
 export interface ActiveDecisionBarProps {
   decision: WorkDecisionView;
@@ -24,8 +29,15 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
   onLocateCard,
 }) => {
   const open = shouldSubmitDecision(decision, pending);
-  const questionCount = decision.questions?.length ?? 0;
-  const isMultiQuestion = questionCount > 0;
+  const questions = decision.questions ?? [];
+  const questionCount = questions.length;
+  const hasMultipleQuestions = questionCount > 1;
+  const singleQuestion = questionCount === 1 ? questions[0] : undefined;
+  const effectiveMultiSelect = singleQuestion ? singleQuestion.multiSelect : decision.multiSelect;
+  const effectiveOptions = singleQuestion ? singleQuestion.options : decision.options;
+  const headerPrompt = singleQuestion
+    ? stripMarkdownInline(singleQuestion.prompt || decision.prompt)
+    : stripMarkdownInline(decision.prompt);
 
   return (
     <div
@@ -36,13 +48,13 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
           <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
-            {isMultiQuestion ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}
+            {hasMultipleQuestions ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}
           </span>
           <span
             className="text-[12px] font-medium text-[var(--text-primary)] truncate"
-            title={stripMarkdownInline(decision.prompt)}
+            title={headerPrompt}
           >
-            {stripMarkdownInline(decision.prompt)}
+            {headerPrompt}
           </span>
         </div>
         <button
@@ -52,27 +64,27 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
           className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
           <LocateFixed className="w-3 h-3 shrink-0" />
-          <span>{isMultiQuestion ? '去作答' : decision.multiSelect ? '定位去选择' : '定位卡片'}</span>
+          <span>{hasMultipleQuestions ? '去作答' : effectiveMultiSelect ? '定位去选择' : '定位卡片'}</span>
         </button>
       </div>
 
-      {isMultiQuestion ? (
+      {hasMultipleQuestions ? (
         <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
-          {decision.questions!.map((q, idx) => `${idx + 1}. ${stripMarkdownInline(q.prompt)}`).join(' / ')}
+          {questions.map((q, idx) => `${idx + 1}. ${stripMarkdownInline(q.prompt)}`).join(' / ')}
         </p>
-      ) : decision.multiSelect ? (
+      ) : effectiveMultiSelect ? (
         <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
-          多选（{decision.options.length} 项可选）：
-          {decision.options.map((option) => stripMarkdownInline(option.label)).join(' / ')}
+          多选（{effectiveOptions.length} 项可选）：
+          {effectiveOptions.map((option) => stripMarkdownInline(option.label)).join(' / ')}
         </p>
-      ) : decision.options.length > 0 ? (
+      ) : effectiveOptions.length > 0 ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          {decision.options.map((option, idx) => (
+          {effectiveOptions.map((option, idx) => (
             <button
               key={option.id}
               type="button"
               disabled={!open}
-              onClick={() => onAnswer(workId, decision.progressId, { optionId: option.id })}
+              onClick={() => onAnswer(workId, decision.progressId, buildDockOptionAnswer(decision, option.id))}
               data-decision-dock-option={option.id}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default max-w-[14rem]',

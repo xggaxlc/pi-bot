@@ -241,6 +241,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     () => findLatestOpenDecision(entries, decisionAnswers.patches),
     [entries, decisionAnswers.patches],
   );
+  const locateHighlightRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
+  useEffect(
+    () => () => {
+      if (locateHighlightRef.current) {
+        window.clearTimeout(locateHighlightRef.current.timer);
+        delete locateHighlightRef.current.el.dataset.located;
+      }
+    },
+    [],
+  );
   const handleLocateDecisionCard = useCallback((progressId: string) => {
     if (typeof document === 'undefined') return;
     const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(progressId) : progressId;
@@ -249,6 +259,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     const surface = el.querySelector<HTMLElement>('[data-decision-surface]') ?? el;
     surface.focus({ preventScroll: true });
+    if (locateHighlightRef.current) {
+      window.clearTimeout(locateHighlightRef.current.timer);
+      delete locateHighlightRef.current.el.dataset.located;
+    }
+    surface.dataset.located = 'true';
+    const timer = window.setTimeout(() => {
+      delete surface.dataset.located;
+      if (locateHighlightRef.current?.el === surface) {
+        locateHighlightRef.current = null;
+      }
+    }, 900);
+    locateHighlightRef.current = { el: surface, timer };
   }, []);
 
   return (
