@@ -1,6 +1,6 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord';
-import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
+import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { readRemoteOutboundSource } from '../outbound-files.js';
 import type { OutboundSourceBytes } from '../outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
@@ -324,20 +324,30 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'report_to_user',
     description: renderPrompt('tools/report_to_user'),
     parameters: obj({
-      text: str({ description: '一条进展的正文，几句话。' }),
+      text: str({ description: '一条进展的正文，或向用户提问时的简明问题描述。' }),
       kind: opt(str({ description: 'progress（默认）/ result / decision / blocked / plan_change。' })),
       options: opt(
-        arr(unknown(), {
-          description: 'decision 用的 2–4 个选项，每项 {label, recommended?}，最多一个 recommended。',
-        }),
+        arr(
+          obj({
+            id: opt(str({ description: '可选选项 id。' })),
+            label: str({ description: '选项标题，最多 40 字。' }),
+            description: opt(str({ description: '可选的简短补充说明，最多 120 字。' })),
+            recommended: opt(bool({ description: '是否推荐，最多一个 true。' })),
+          }),
+          {
+            description: 'decision 用的 2–4 个选项，每项 { label, description?, recommended? }，最多一个 recommended。',
+          },
+        ),
       ),
+      multiSelect: opt(bool({ description: '仅 kind 为 decision 时可用；为 true 时允许用户多选。' })),
       level: opt(str({ description: '已废弃，传了也会被忽略。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as {
         text?: string;
         kind?: string;
-        options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+        options?: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+        multiSelect?: boolean;
         level?: string;
       };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
@@ -347,6 +357,7 @@ export function createBotCommPlugin(services: PluginServices) {
         text: args.text ?? '',
         kind: (args.kind ?? 'progress') as never,
         options: Array.isArray(args.options) ? args.options : undefined,
+        multiSelect: args.multiSelect,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },

@@ -301,18 +301,23 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       text?: unknown;
       options?: unknown;
       allowCustom?: unknown;
+      multiSelect?: unknown;
     };
     const progressKind = WORK_PROGRESS_KINDS.includes(data.kind as WorkProgressKind)
       ? (data.kind as WorkProgressKind)
       : undefined;
     const options = Array.isArray(data.options)
-      ? (data.options as Array<{ id?: unknown; label?: unknown; recommended?: unknown }>)
+      ? (data.options as Array<{ id?: unknown; label?: unknown; description?: unknown; recommended?: unknown }>)
           .filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string')
-          .map((option) => ({
-            id: String(option.id),
-            label: String(option.label),
-            ...(option.recommended === true ? { recommended: true as const } : {}),
-          }))
+          .map((option) => {
+            const description = typeof option.description === 'string' ? option.description.trim() : '';
+            return {
+              id: String(option.id),
+              label: String(option.label),
+              ...(description ? { description } : {}),
+              ...(option.recommended === true ? { recommended: true as const } : {}),
+            };
+          })
       : undefined;
     // The card's answer / closed state is a projection: the entry itself can never change.
     const decision = progressKind === 'decision' ? deps.decisionOf(id) : undefined;
@@ -324,6 +329,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       progressKind,
       options,
       allowCustom: data.allowCustom === true ? true : undefined,
+      multiSelect: data.multiSelect === true ? true : undefined,
       answeredWith: decision?.answeredWith,
       closedReason: decision?.closedReason,
     };

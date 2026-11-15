@@ -39,7 +39,8 @@ export interface ReportToUserInput {
   conversationId: string;
   text: string;
   kind?: WorkProgressKind;
-  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+  options?: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+  multiSelect?: boolean;
 }
 
 export interface ReportToUserResult {
@@ -54,6 +55,7 @@ export interface ReportToUserResult {
 export const PROGRESS_WINDOW_MS = 60_000;
 const PROGRESS_TEXT_MAX = 500;
 const DECISION_LABEL_MAX = 40;
+const DECISION_DESC_MAX = 120;
 const DECISION_OPTION_MAX = 4;
 const DECISION_OPTION_MIN = 2;
 const DECISION_OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -76,7 +78,7 @@ function truncated(text: string, max: number): string {
 }
 
 type CheckedReport =
-  | { ok: true; kind: WorkProgressKind; text: string; options?: WorkDecisionOption[]; note?: string }
+  | { ok: true; kind: WorkProgressKind; text: string; options?: WorkDecisionOption[]; multiSelect?: boolean; note?: string }
   | { ok: false; message: string };
 
 /**
@@ -94,7 +96,11 @@ function checkReport(input: ReportToUserInput): CheckedReport {
   const raw = input.options ?? [];
   if (kind !== 'decision') {
     if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
+    if (input.multiSelect !== undefined) return { ok: false, message: '只有 kind 为 decision 时才能带 multiSelect。这次没有写出。' };
     return { ok: true, kind, text };
+  }
+  if (input.multiSelect !== undefined && typeof input.multiSelect !== 'boolean') {
+    return { ok: false, message: 'multiSelect 必须是布尔值。这次没有写出。' };
   }
   if (raw.length < DECISION_OPTION_MIN || raw.length > DECISION_OPTION_MAX) {
     return { ok: false, message: `决定卡需要 ${DECISION_OPTION_MIN} 到 ${DECISION_OPTION_MAX} 个选项。这次没有写出。` };
@@ -104,12 +110,14 @@ function checkReport(input: ReportToUserInput): CheckedReport {
   let recommendedSeen = false;
   for (const [index, option] of raw.entries()) {
     const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    const desc = typeof option?.description === 'string' ? option.description.trim() : '';
     const id = typeof option?.id === 'string' ? option.id.trim() : '';
     const bad =
       !option ||
       typeof option !== 'object' ||
       !label ||
       codePoints(label) > DECISION_LABEL_MAX ||
+      (option.description !== undefined && (typeof option.description !== 'string' || codePoints(desc) > DECISION_DESC_MAX)) ||
       (option.recommended !== undefined && typeof option.recommended !== 'boolean') ||
       (id !== '' && !DECISION_OPTION_ID.test(id)) ||
       (id !== '' && seen.has(id));
@@ -123,9 +131,21 @@ function checkReport(input: ReportToUserInput): CheckedReport {
     // 多个推荐只留第一个：不失败，其余当普通选项写下去。
     const recommended = option.recommended === true && !recommendedSeen;
     if (recommended) recommendedSeen = true;
-    options.push({ id: optionId, label: truncated(label, DECISION_LABEL_MAX), ...(recommended ? { recommended: true as const } : {}) });
+    options.push({
+      id: optionId,
+      label: truncated(label, DECISION_LABEL_MAX),
+      ...(desc ? { description: truncated(desc, DECISION_DESC_MAX) } : {}),
+      ...(recommended ? { recommended: true as const } : {}),
+    });
   }
-  return { ok: true, kind, text, options, note: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1 ? '多个推荐只保留了第一项。' : undefined };
+  return {
+    ok: true,
+    kind,
+    text,
+    options,
+    ...(input.multiSelect === true ? { multiSelect: true } : {}),
+    note: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1 ? '多个推荐只保留了第一项。' : undefined,
+  };
 }
 
 /**
@@ -476,6 +496,7 @@ export class CollabService {
       sourceConversationId: source,
       ...(checked.options ? { options: checked.options } : {}),
       ...(checked.kind === 'decision' ? { allowCustom: true } : {}),
+      ...(checked.multiSelect ? { multiSelect: true } : {}),
     };
     const submission = await conversation.submit(
       { type: 'write', entry: { kind: 'app.work-progress', data: data as unknown as JsonValue } },
@@ -517,7 +538,7 @@ export class CollabService {
     const message =
       checked.kind === 'decision'
         ? where === 'dm'
-          ? `已在这条聊天挂出决定卡（${count} 个选项）。${suffix}`
+          ? `已在这条聊天挂出决定卡（${count} 个选项）。请简短说明并结束本轮，等待用户选择。${suffix}`
           : `已在上一级会话挂出决定卡（${count} 个选项）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : where === 'dm'
           ? '已写到这条聊天。'

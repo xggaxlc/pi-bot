@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
-import type { BoardTask, GlobalChange, ScheduledTask } from '../domain/types.js';
+import type { BoardTask, GlobalChange, ScheduledTask, WorkDecisionAnswer } from '../domain/types.js';
 
 /**
  * Sidebar unread for one bot: the newest entries a reader would actually see as a reply (newest first). This is
@@ -51,6 +51,10 @@ export type PlatformEvent =
   | {
       type: 'secret_request_resolved';
       data: { id: string; botId: string; conversationId: string; keyName: string; status: SecretRequestStatus; resolvedAt: number };
+    }
+  | {
+      type: 'decision_resolved';
+      data: { conversationId: string; workId: string; progressId: string; answer: WorkDecisionAnswer };
     }
   | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }
   /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */

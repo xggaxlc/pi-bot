@@ -879,6 +879,9 @@ export class BotDb {
   answerWorkDecision(progressId: string, answer: WorkDecisionAnswerInput): AnswerWorkDecisionResult | undefined {
     return decisionsRepo.answerWorkDecision(this.db, progressId, answer);
   }
+  clearWorkDecisionAnswer(progressId: string): void {
+    decisionsRepo.clearWorkDecisionAnswer(this.db, progressId);
+  }
   deleteWorkDecision(progressId: string): void {
     decisionsRepo.deleteWorkDecision(this.db, progressId);
   }

@@ -1,9 +1,47 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkDecision, WorkDecisionAnswer } from '../domain/types.js';
 
+function decodeStoredOption(raw: unknown): { optionId?: string; optionIds?: string[] } {
+  const value = raw === null || raw === undefined ? '' : String(raw);
+  if (!value) return {};
+  if (value.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        const optionIds = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+        return optionIds.length > 0 ? { optionIds } : {};
+      }
+    } catch {
+      // Malformed JSON falls back to literal optionId.
+    }
+  }
+  return { optionId: value };
+}
+
+function encodeStoredOption(answer: { optionId?: string; optionIds?: string[] }): string {
+  if (answer.optionIds && answer.optionIds.length > 0) {
+    return JSON.stringify(answer.optionIds);
+  }
+  return answer.optionId ?? '';
+}
+
+function sameOptionIds(a?: readonly string[], b?: readonly string[]): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+export function sameDecisionAnswer(
+  a: { optionId?: string; optionIds?: string[]; text?: string },
+  b: { optionId?: string; optionIds?: string[]; text?: string },
+): boolean {
+  return (a.optionId ?? '') === (b.optionId ?? '') && (a.text ?? '') === (b.text ?? '') && sameOptionIds(a.optionIds, b.optionIds);
+}
+
 export function toWorkDecision(row: Record<string, unknown>): WorkDecision {
   const answeredAt = row.answered_at === null || row.answered_at === undefined ? undefined : Number(row.answered_at);
-  const optionId = row.answer_option_id === null || row.answer_option_id === undefined ? '' : String(row.answer_option_id);
+  const optionChoice = decodeStoredOption(row.answer_option_id);
   const text = row.answer_text === null || row.answer_text === undefined ? '' : String(row.answer_text);
   return {
     progressId: String(row.progress_id),
@@ -14,7 +52,7 @@ export function toWorkDecision(row: Record<string, unknown>): WorkDecision {
     answer:
       answeredAt === undefined
         ? undefined
-        : { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: answeredAt },
+        : { ...optionChoice, ...(text ? { text } : {}), at: answeredAt },
     createdAt: Number(row.created_at),
   };
 }
@@ -29,6 +67,7 @@ export interface InsertWorkDecisionInput {
 
 export interface WorkDecisionAnswerInput {
   optionId?: string;
+  optionIds?: string[];
   text?: string;
   at: number;
 }
@@ -91,18 +130,20 @@ export function answerWorkDecision(
       return undefined;
     }
     if (row.answered_at !== null && row.answered_at !== undefined) {
+      const optionChoice = decodeStoredOption(row.answer_option_id);
+      const existingText = String(row.answer_text ?? '');
       const existing: WorkDecisionAnswer = {
-        ...(String(row.answer_option_id ?? '') ? { optionId: String(row.answer_option_id) } : {}),
-        ...(String(row.answer_text ?? '') ? { text: String(row.answer_text) } : {}),
+        ...optionChoice,
+        ...(existingText ? { text: existingText } : {}),
         at: Number(row.answered_at),
       };
-      const same = (existing.optionId ?? '') === (answer.optionId ?? '') && (existing.text ?? '') === (answer.text ?? '');
+      const same = sameDecisionAnswer(existing, answer);
       db.exec('COMMIT');
       return { status: same ? 'same' : 'other', answer: existing };
     }
     db.prepare(
       `UPDATE work_decisions SET answer_option_id = ?, answer_text = ?, answered_at = ? WHERE progress_id = ?`,
-    ).run(answer.optionId ?? '', answer.text ?? '', answer.at, progressId);
+    ).run(encodeStoredOption(answer), answer.text ?? '', answer.at, progressId);
     db.exec('COMMIT');
     return { status: 'inserted', answer: { ...answer } };
   } catch (error) {
@@ -113,6 +154,13 @@ export function answerWorkDecision(
     }
     throw error;
   }
+}
+
+/** Roll back the answer columns when delivery (`submit`) throws, keeping the card row for retries. */
+export function clearWorkDecisionAnswer(db: DatabaseSync, progressId: string): void {
+  db.prepare(
+    `UPDATE work_decisions SET answer_option_id = '', answer_text = '', answered_at = NULL WHERE progress_id = ?`,
+  ).run(progressId);
 }
 
 /** Roll back a card whose answer could not be delivered (`submit` threw). */

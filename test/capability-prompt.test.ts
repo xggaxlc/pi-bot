@@ -166,7 +166,7 @@ test('full bot instructions include capability section before communication guid
   assert.equal(instructions.includes('任务看板与协作'), false, 'P1：两个近义分类合并了');
   assert.ok(instructions.includes('get_task/list_tasks（查看任务状态与进度）'));
   assert.ok(instructions.includes('send_message（发送普通即时消息给同伴）'));
-  assert.ok(instructions.includes('report_to_user（向用户推送进度简报）'));
+  assert.ok(instructions.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
 
   assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
   assert.ok(instructions.includes('skill_list/skill_read（查看与加载特定技能说明）'));

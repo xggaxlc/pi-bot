@@ -347,6 +347,7 @@ export class Platform {
     });
     this.decisions = new WorkDecisions({
       db: this.db,
+      events: this.events,
       harness: () => this.harness,
       entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
     });
@@ -996,6 +997,7 @@ export class Platform {
     workId: string;
     progressId: string;
     optionId?: string;
+    optionIds?: string[];
     text?: string;
     now?: number;
   }): Promise<{ status: number; body: Record<string, unknown> }> {
