@@ -6,6 +6,34 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.16.0 — 2026-11-15
+
+### 用户可见
+
+- **决策卡片可以直接点选了**：Bot 需要你拍板时不再只能打字回复，点选项就行（键盘 1–N 也能选），支持多选、支持一次问几个问题并按顺序作答，选项下面还能带一句说明。答完卡片自动收起，没答的会在输入框上方常驻提示。
+- **记忆会自己整理了**：新增定期「记忆整理」，每 24 小时回顾一次近期的每日记录和核心记忆，合并重复条目、更新过时内容、把长期规律沉淀下来。默认开启，可以在设置里关。
+- **危险命令认得更多了**：`$IFS` 拼接、引号绕过、管道直接喂给 shell、反弹 shell、`find -delete`、fork 炸弹这类混淆写法现在都能识别出来。
+- **审批不再被重启弄丢**：工具审批挂起时如果服务重启或崩溃，恢复后审批还在，不用重新发起一遍。
+- **Bot 能自己定时回访**：可以让 Bot 在指定时间回来跟进一件事，比如「两小时后问我部署结果」。
+- **可以接外部事件了**：配好 webhook 之后，外部系统把事件推进来，Bot 会批量处理（带签名校验、去重、体积上限）。
+
+### 升级须知
+
+- **`bot.db` 结构升级到 v5**：新增 `follow_ups`、`webhook_endpoints`、`webhook_events` 三张表，以及 `approvals` 上的几列。启动时自动迁移，不需要手工操作；升级前照常自动备份两份库。
+- **记忆整理默认开启**：升级后每 24 小时会自动给每个 Bot 跑一次记忆整理——**会调用模型、会改写 `MEMORY.md` 和 `topics/*.md`**。不想让它动记忆，升级后在设置里关掉「定期跨会话记忆整理」（`memory.dreamEnabled`）。
+- **需要重启服务**才算升级完成。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的命令会被直接终止。
+
+### 内部
+
+- #348：会话跟进定时器（`follow_ups` 表 + `app.followup` 任务 + `followup_set` / `followup_cancel` / `followup_list` 工具，`requestId = followup:<id>` 幂等唤醒）＋ 通用 webhook 事件收件箱（HMAC-SHA256 / Bearer 常量时间比较、256 KiB 上限、`(bot_id, source, external_event_id)` 去重、单 Bot 串行 drainer、`wrapExternal` 包裹外部内容）。
+- #349：工具审批持久化——`approvals` 增加 `call_id` / `args_hash` / `remember` / `resolved_at` / `consumed_at` / `notified_at`，`beforeTool` 消费一次性授权，`afterTool` 把挂起转成非错误结果并 `control.terminate`，`decideApprovalWithStatus` 原子认领（重放 200 / 冲突 409），重启后仍可恢复。
+- #350：`MemoryDreamer` 后台整理（`app.memory.dream`、容量 80% 闸门、`[pin]` 保护、幂等游标）＋ `RiskClassifier` 自动模式（`normalizeShellForRisk` / `analyzeShellRisk`，`security.autoMode` 默认关闭）。
+- #351：决策卡片交互（`optionIds` / `multiSelect` / `questions` / `answers` 契约、`decision_resolved` SSE、DM 场景投递修正、`prompts/budget.json` 重算）。
+- **合并冲突处理**：#348 与 #349 都声称 `BOT_DB_SCHEMA_VERSION = 5`，合并为同一个 v5（两者都不曾发布），`test/fixtures/bot-db-schema.json` 的 v5 快照哈希更新为合并后的结构；`platform.ts` / `platform-services.ts` 三处「两边各加一行」取并集。
+- 门禁：`typecheck` / `check:web` / `lint`（0 error）/ `prompt:snapshot`（5 场景在预算内）/ `npm test` **1951 条全绿**。
+
 ## v0.15.0 — 2026-11-15
 
 ### 用户可见
