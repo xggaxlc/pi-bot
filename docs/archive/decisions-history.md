@@ -4536,3 +4536,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/server-auth.test.ts`：默认关闭放行、开启后 API / SSE / uploads 401 与白名单放行、登录 / Bearer / 登出闭环、24h 滑动续期、跨重启持久化、改密码即刻失效、限流 429，以及前端 SSR 与状态机（隐藏 `username` + `current-password` 触发密码管理器自动填充）。
   - PM 侧端到端复验（jp-arm worktree `pw-auth`，端口 3220，独立数据目录）：未登录 `/api/bootstrap` 401、`/health` 200、错密码 401 `invalid_password`、正确密码 200 且 Cookie 为 HttpOnly、带 Cookie 后 `/api/bootstrap` 与 `/api/events` 200、Bearer 200、`secrets/` 0700 与 `.auth-secret` 0600、同密码重启后旧 Cookie 仍 200、改密码后旧 Cookie 401、不配置时全放行、`auth.password` 文件模式可登录；`typecheck` / `lint` / `check:web` / `npm test`（1801 条）全绿。
 - **回滚**：revert。`.auth-secret` 留着无害；Cookie 名与路径只出现在新增代码里，旧代码不读。
+
+### D237. 对话页顶栏窄屏收纳：只留未读与新话题，其余收进「更多」（CSS 断点，桌面端零改动）
+
+- **日期**：2026-11-15
+- **状态**：已落地（PR 待合）
+- **背景**：手机竖屏（390–430 CSS px）打开对话页，顶栏一行挤了 8 颗元素（未读 / 轮次 / 上下文环 / 命令面板 / 定时 / 全部停止 / 新话题 / 电脑桌面 / 工作台开关）：未读徽标压到左侧头像上、右侧被裁掉，间距被压没。根因是这一排全是 `flex-shrink-0` 的固定宽度控件，宽度只够 3–4 颗。
+- **决定**：
+  1. **断点沿用 `sm`（640px）**，不是 `md`：这个头栏里「隐藏标签 / 隐藏主题切换 / 隐藏 ⌘K」本来就都写在 `sm:` 上（`hidden sm:inline`、`hidden sm:inline-flex`），收纳跟着同一条线，才不会出现「640–768 之间标签出来了、但按钮收在菜单里」这种半吊子状态。
+  2. **窄屏（< sm）留在栏上的只有两颗高频项**：「N 条未读」与「新话题（＋）」，加上新的「更多（⋯）」触发器，一共三颗；CTA 与开关类（轮次 / 上下文环 / 定时 / 全部停止 / 主题 / 电脑桌面 / 工作台面板）全部收进「更多」。
+  3. **收纳是纯 CSS**：两组次要控件各套一个 `hidden sm:flex items-center gap-1.5` 外壳，外壳内部 JSX **逐字未改**（顺序、间距、`sm:px-2.5`、tooltip 都还在），组件不读 `window.innerWidth` / `matchMedia` —— 那会让 SSR 与首帧渲染桌面版、水合后才变窄屏版，手机上先挤出横向滚动再跳回来。
+  4. **弹层自己实现，不用 `@radix-ui/react-dropdown-menu`**：Radix 的 Portal 在 `renderToStaticMarkup` 下恒为空串（`installSsrDialogPortal` 只盖 react-dialog），展开态既测不了也截不了图。这里用 `role="group"` + 普通按钮（不做方向键巡航），`pointerdown`（capture）点外部收起、`Escape` 收起并把焦点还给触发器、`focusout` 到块外收起，动作一律「先收起再执行」，给 `open` 受控 prop 供静态渲染测试与截图。
+  5. **收起不等于藏信号**：触发器上有小圆点 —— 有可停项时玫红（对应「全部停止」），有定时运行 / 有任务在跑时天蓝；菜单项文案带数字（`1 运行中` / `全部停止 1`）。
+  6. **桌面端一字不改**：≥ sm 的 DOM 顺序（未读 → 轮次 → 上下文 → ⌘K → 定时 → 全部停止 → 新话题 → 主题 → 桌面 → 工作台）、间距 `gap-1.5`、每个控件的类名全部保持原样，被收纳的控件仍在同一份 DOM 里（`hidden` 而不是条件渲染），因此既有的顶栏结构断言（`test/web-desktop-panel.test.ts` / `test/web-render-sidebar-status.test.ts`）**一条都不用改**。
+  7. **一个功能都没删**：主题切换与命令面板在窄屏本来就是 `hidden sm:*`（早于本项），这次保持原样、也没有塞进「更多」——它们要独立的可视化开关，塞进去等于把一个隐藏项变成两层入口。没有任何元素被判为「手机上多余」。
+- **取舍 / 已知边界**：
+  - 「全部停止」在手机上是紧急动作，现在藏在「更多」里：靠触发器的玫红点 + 菜单里那一行的玫红底保证可发现性；没有把它留在栏上，否则 8 颗的拥挤只解决了一半。
+  - 面板是 `absolute` 定位在头栏下方（`top: calc(100% + 6px)`、`right: 0`、`w-14rem`、`max-w: calc(100vw - 1.5rem)`），只盖住转录区顶部；不做 Radix 的碰撞翻转 —— 它在窄屏永远有空间（宽 224px、被视口夹住）。
+  - 没有实现方向键巡航（不是 `role="menu"`）：手机上主要靠触摸，「Tab 进来 / Esc 出去」够用；以后要真菜单语义再换 Radix，届时展开态测试得改成真浏览器。
+  - 窄屏 8 颗里的「未读」不做图标化（仍显示 `N 条未读`）：它在 390px 下与「新话题」「更多」加起来只占右侧 ~130px，收窄它没有收益。
+- **验证**：
+  - `test/web-render-chat-header-mobile.test.ts`（新增 5 条）：收起态只剩未读 / 新话题 / 更多且被收起的控件仍在 DOM 里；桌面端顺序与 `hidden sm:flex` × 2 外壳（外加「不许出现 `innerWidth` / `matchMedia`」的反向断言）；受控展开态的 4 个动作 + 2 行只读信息 / 各自 aria-label / 面板贴触发器往下开且不是全屏遮罩；空态不留空壳；点外部 / Esc / Tab 与 `runAndClose` 的源码接线。
+  - 真浏览器（jp-arm，`google-chrome --headless=new` + 裸 CDP，390×844 @2x，隔离实例 `PI_BOT_PORT=3213` + 临时 `PI_BOT_DATA`）：15/15 —— 顶栏在 390 / 430px 都不溢出（右侧簇 `scrollWidth === clientWidth`）、点「更多」展开（`aria-expanded=true`）、面板底边 151px < 输入框顶边 713px、右侧不出屏、点转录区收起、Esc 收起且焦点回到触发器、点菜单项后收起、1280px 下「更多」不占位而定时 / 电脑桌面 / 工作台仍在栏上。
+  - 真样式截图（同一份 props 与各自分支的 Tailwind 产物，390px @2x）：收纳前 8 颗挤在 390px 里（未读压住头像、右侧裁切），收纳后 `未读 / ＋ / ⋯` 三颗 + 展开面板（轮次 1 / 400、上下文 8.2k / 100k、定时 1 运行中、全部停止 1、电脑桌面已收起、工作台面板已展开），浅色与深色各一张。
+  - 门禁：`typecheck` / `check:web` / `lint` / `npm test` 全绿（数字见 PR）。
+- **回滚**：revert。新增文件只有 `web/src/features/chat/area/ChatHeaderMoreMenu.tsx` 与一条测试；`ChatHeaderBar.tsx` 的改动是「加两个外壳 + 挂上菜单」，revert 即回到 8 颗一行。
