@@ -6,6 +6,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.18.1 — 2026-11-15
+
+### 用户可见
+
+- **用文字回答后，决策卡自己收起了**：以前 Bot 给你挂选择题，你懒得点按钮、直接在对话框里打字把答案说了，卡片还端着「待你选择（共 2 题）」，输入框上方那条常驻提示也一直挂着——明明已经答完了，界面却当你没答。现在只要你在那个会话里发了消息，该会话所有还开着的卡片都会收起，显示「你已用文字回复」，底部常驻条同时消失。
+- **问题不会消失**：卡片留在消息流里，当时问了什么、你怎么回的，随时能翻回去看。
+- **只认你自己发的消息**：系统后台的输入（审批恢复、定时任务）不会误关你的卡片。
+
+### 升级须知
+
+- **没有库结构变化**，不需要迁移（复用原有的 `closed_reason` 列）。
+- 关掉的卡片不会再接受点击（点了会提示已用文字回复），要重新做选择就让 Bot 再问一次。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的命令会被直接终止。
+
+### 内部
+
+- 新增关闭原因 `answered_by_text`（`WorkDecisionClosedReason`），与 `superseded`（同一项工作又挂了新卡）严格区分；`closed_reason` 列不变，行上的 `superseded: boolean` 收敛为 `storedClosedReason`，不再用两个字段表达同一列。
+- `closeOpenDecisionsAnsweredByText()`：一条 `UPDATE … RETURNING`，按 `parent_conversation_id` 关闭该会话里 `answered_at IS NULL AND closed_reason = ''` 的卡，返回被关的行用于逐张广播 `decision_resolved`。
+- 唯一触发点：`POST /api/bots/:id/messages` 成功写入用户消息之后。系统注入 / `app.approval-resume` / 定时任务输入 / 别的 Bot 的 `send_message` 均不触发。作用域是该会话里**所有** open 的卡（用户的取舍：已经在说话了，界面就不该继续举着待办）。
+- `decision_resolved` 事件：`answer` 改为可选，新增 `closedReason`（两者至少一个）。
+- 前端：`CLOSED_TEXT.answered_by_text = '你已用文字回复'`，卡片不画按钮，`isDecisionOpen()` / `findLatestOpenDecision()` 自动跳过它。
+- D239 决策记录（D238 已被 #353 占用，合并时改号并重算行号）；`data-model` / `backend-structure` / `collab` / `pitfalls` / `AGENTS.md` 坑表同步。合并冲突只在两份文档，代码零冲突。
+- 门禁：`typecheck` / `check:web` / `lint`（0 error）/ `npm test` **1983 条全绿** / `decisions-index --check` ok / `check-docs-links` 743 链接 0 broken。
+
 ## v0.18.0 — 2026-11-15
 
 ### 用户可见
