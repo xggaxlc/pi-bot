@@ -547,10 +547,10 @@ async function handleBotsDelete(args: PlatformToolArgs, ctx: ActionContext): Pro
   const id = (args.id ?? '').trim();
   if (!id) return toolError('删除 Bot 失败：参数 id 不能为空。');
 
-  if (ctx.hasConversationId && !ctx.callerBotId) {
+  if (!ctx.callerBotId) {
     return toolError('删除 Bot 失败：无法确认当前对话所属智能体，拒绝执行删除。');
   }
-  if (ctx.callerBotId && ctx.callerBotId === id) {
+  if (ctx.callerBotId === id) {
     return toolError(`删除 Bot 失败：不能删除当前正在执行对话的智能体（\`${id}\`）。请让其他智能体或在界面中执行删除。`);
   }
 

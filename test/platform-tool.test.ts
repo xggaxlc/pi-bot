@@ -570,8 +570,12 @@ test('platform tool: bots.delete / bots.clone / groups.update / groups.delete', 
   assert.equal(trashEntries.length, 1, '被删 Bot 必须进回收站');
 
   // 5. Deleting missing bot errors
-  const delMissing = await (tool.execute as any)({ action: 'bots.delete', id: target.id });
+  const delMissing = await (tool.execute as any)(
+    { action: 'bots.delete', id: target.id },
+    { conversationId: actorDm.id },
+  );
   assert.equal(delMissing.isError, true);
+  assert.ok(delMissing.output[0].text.includes('未找到 ID 为'));
 
   // 6. Group update and delete
   const grpCreate = await (tool.execute as any)({ action: 'groups.create', name: 'OpsGroup' });
@@ -715,6 +719,12 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   assert.equal(unresolvableDel.isError, true);
   assert.ok(unresolvableDel.output[0].text.includes('无法确认当前对话所属智能体'));
   assert.ok(platform.store.getBot(victim.id), 'fail-closed 不得删除目标');
+
+  // 5b. bots.delete 未传入 conversationId（例如定时任务/后台上下文）时同样 fail-closed
+  const noConvDel = await (tool.execute as any)({ action: 'bots.delete', id: victim.id });
+  assert.equal(noConvDel.isError, true);
+  assert.ok(noConvDel.output[0].text.includes('无法确认当前对话所属智能体'));
+  assert.ok(platform.store.getBot(victim.id), '无 conversationId 上下文不得删除目标');
 
   // 6. bots.delete 从 target 自己的分身会话发起自删时也必须被拒绝
   const victimDm = await platform.threads.ensureDmThread(victim.id);
