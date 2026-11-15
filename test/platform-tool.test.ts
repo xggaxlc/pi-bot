@@ -812,3 +812,49 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
 
   await platform.work.cancelSubagent({ runId: spawned.runId!, fromBotId: victim.id, reason: '测试结束' });
 });
+
+test('platform tool: bots.delete / bots.update 等破坏性操作执行成功后落 audit（不管审批是否跳过）', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const adminBot = platform.store.createBot({ name: 'AdminAuditCaller' });
+  const adminDm = await platform.threads.ensureDmThread(adminBot.id);
+
+  const victimBot = platform.store.createBot({ name: 'VictimForAudit' });
+
+  // 1. 测试 bots.update 成功后落 audit
+  const updateRes = await (tool.execute as any)(
+    { action: 'bots.update', id: victimBot.id, title: '新职位', soul: '更新的人设' },
+    { conversationId: adminDm.id },
+  );
+  assert.ok(!updateRes.isError, updateRes.output[0]?.text);
+
+  const auditsAfterUpdate = platform.db.listAudit(10);
+  const updateAudit = auditsAfterUpdate.find(
+    (a: any) => a.tool === 'platform' && a.detail.includes('action=bots.update') && a.detail.includes(`target=${victimBot.id}`),
+  );
+  assert.ok(updateAudit, 'bots.update 执行成功后必须落 audit');
+  assert.equal(updateAudit.botId, adminBot.id);
+  assert.equal(updateAudit.decision, 'allow');
+  assert.ok(updateAudit.detail.includes(`actor=${adminBot.id}`));
+  assert.ok(updateAudit.detail.includes('result=success'));
+  assert.ok(updateAudit.detail.includes('updatedFields=title,soul'));
+
+  // 2. 测试 bots.delete 成功后落 audit
+  const deleteRes = await (tool.execute as any)(
+    { action: 'bots.delete', id: victimBot.id },
+    { conversationId: adminDm.id },
+  );
+  assert.ok(!deleteRes.isError, deleteRes.output[0]?.text);
+
+  const auditsAfterDelete = platform.db.listAudit(10);
+  const deleteAudit = auditsAfterDelete.find(
+    (a: any) => a.tool === 'platform' && a.detail.includes('action=bots.delete') && a.detail.includes(`target=${victimBot.id}`),
+  );
+  assert.ok(deleteAudit, 'bots.delete 执行成功后必须落 audit');
+  assert.equal(deleteAudit.botId, adminBot.id);
+  assert.equal(deleteAudit.decision, 'allow');
+  assert.ok(deleteAudit.detail.includes(`actor=${adminBot.id}`));
+  assert.ok(deleteAudit.detail.includes('result=success'));
+});

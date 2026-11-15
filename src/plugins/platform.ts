@@ -43,6 +43,8 @@ interface ActionContext {
   services: PluginServices;
   callerBotId?: string;
   hasConversationId: boolean;
+  conversationId?: string | null;
+  taskId?: string | null;
 }
 
 type Validation<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -53,6 +55,36 @@ function toolOk(text: string, details?: Record<string, unknown>): ToolExecutionR
     output: [{ type: 'text' as const, text }],
     ...(details ? { details } : {}),
   };
+}
+
+function recordPlatformAudit(
+  ctx: ActionContext,
+  entry: {
+    action: string;
+    target: string;
+    result?: string;
+    detail?: string;
+  },
+): void {
+  try {
+    const actor = ctx.callerBotId ?? 'unknown';
+    const result = entry.result ?? 'success';
+    const detail = entry.detail
+      ? `actor=${actor} action=${entry.action} target=${entry.target} result=${result} ${entry.detail}`
+      : `actor=${actor} action=${entry.action} target=${entry.target} result=${result}`;
+
+    ctx.services.db?.audit?.({
+      botId: actor,
+      conversationId: ctx.conversationId ?? null,
+      taskId: ctx.taskId ?? null,
+      tool: 'platform',
+      capability: 'platform.write',
+      decision: 'allow',
+      detail,
+    });
+  } catch {
+    // 审计日志写入异常不阻断业务逻辑
+  }
 }
 
 function toolError(text: string): ToolExecutionResult<any> {
@@ -414,6 +446,7 @@ async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContext): Pro
     return toolError(`创建 Bot 失败：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  recordPlatformAudit(ctx, { action: 'bots.create', target: bot.id, result: 'success', detail: `name=${bot.name}` });
   return toolOk(
     `已成功创建智能体「${bot.name}」（ID: \`${bot.id}\`）：\n` +
       `- 分组：${bot.group ? `\`${bot.group}\`` : '无（未分组）'}\n` +
@@ -532,6 +565,7 @@ async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContext): Pro
     return toolError(`更新 Bot 失败：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  recordPlatformAudit(ctx, { action: 'bots.update', target: id, result: 'success', detail: `updatedFields=${patchKeys.join(',')}` });
   return toolOk(
     `已更新智能体「${updated.name}」（ID: \`${updated.id}\`）${onlyGroupOrPin ? '' : '并触发热重载'}：\n` +
       `- 分组：${updated.group ? `\`${updated.group}\`` : '无（未分组）'}\n` +
@@ -564,6 +598,12 @@ async function handleBotsDelete(args: PlatformToolArgs, ctx: ActionContext): Pro
   try {
     const result = await ctx.services.deleteBot(id);
     if (!result.ok) return toolError(`删除 Bot 失败：${result.message}`);
+    recordPlatformAudit(ctx, {
+      action: 'bots.delete',
+      target: id,
+      result: 'success',
+      detail: `settledTasks=${result.settledTasks} deletedSchedules=${result.deletedSchedules}`,
+    });
     return toolOk(
       `已删除智能体「${existing.name}」（ID: \`${id}\`）：\n` +
         `- 已结算在途任务：${result.settledTasks} 项\n` +
@@ -594,6 +634,12 @@ async function handleBotsClone(args: PlatformToolArgs, ctx: ActionContext): Prom
       copySkills: Boolean(args.copySkills),
       inheritSecurity: false,
     });
+    recordPlatformAudit(ctx, {
+      action: 'bots.clone',
+      target: cloned.id,
+      result: 'success',
+      detail: `sourceBotId=${id} name=${cloned.name}`,
+    });
     return toolOk(
       `已成功从 \`${id}\` 克隆创建智能体「${cloned.name}」（ID: \`${cloned.id}\`）：\n` +
         `- 复制记忆：${args.copyMemory ? '是' : '否'}\n` +
@@ -622,6 +668,7 @@ async function handleGroupsCreate(args: PlatformToolArgs, ctx: ActionContext): P
 
   try {
     const group = ctx.services.store.createGroup(name);
+    recordPlatformAudit(ctx, { action: 'groups.create', target: group.id, result: 'success', detail: `name=${group.name}` });
     return toolOk(`已成功创建分组「${group.name}」（ID: \`${group.id}\`）。`, { group });
   } catch (error) {
     return toolError(`创建分组失败：${error instanceof Error ? error.message : String(error)}`);
@@ -639,6 +686,7 @@ async function handleGroupsUpdate(args: PlatformToolArgs, ctx: ActionContext): P
     if (args.name !== undefined) patch.name = args.name;
     if (args.pinned !== undefined) patch.pinned = args.pinned === true;
     const group = ctx.services.store.updateGroup(id, patch);
+    recordPlatformAudit(ctx, { action: 'groups.update', target: id, result: 'success' });
     return toolOk(`已更新分组「${group.name}」（ID: \`${group.id}\`）${group.pinned ? ' [置顶]' : ''}。`, { group });
   } catch (error) {
     return toolError(`更新分组失败：${error instanceof Error ? error.message : String(error)}`);
@@ -650,6 +698,7 @@ async function handleGroupsDelete(args: PlatformToolArgs, ctx: ActionContext): P
   if (!id) return toolError('删除分组失败：参数 id 不能为空。');
   try {
     const kept = ctx.services.store.deleteGroup(id);
+    recordPlatformAudit(ctx, { action: 'groups.delete', target: id, result: 'success', detail: `retainedBots=${kept}` });
     return toolOk(`已删除分组 \`${id}\`，原分组内的 ${kept} 个智能体已转为未分组（Bot 本身未删除）。`, {
       id,
       kept,
@@ -685,6 +734,7 @@ async function handleWorkspacesCreate(args: PlatformToolArgs, ctx: ActionContext
       path: dirPath,
       description: args.description,
     });
+    recordPlatformAudit(ctx, { action: 'workspaces.create', target: workspace.id, result: 'success', detail: `path=${workspace.path}` });
     return toolOk(`已登记工作目录「${workspace.name}」（ID: \`${workspace.id}\`，路径: \`${workspace.path}\`）。`, {
       workspace,
     });
@@ -802,9 +852,17 @@ export function createPlatformPlugin(services: PluginServices) {
         );
       }
 
-      const hasConversationId = api?.conversationId !== undefined && api?.conversationId !== null && String(api.conversationId).trim() !== '';
-      const callerBotId = await resolveCallerBotId(services, api?.conversationId);
-      return await handler(args, { services, callerBotId, hasConversationId });
+      const conversationId =
+        api?.conversationId !== undefined && api?.conversationId !== null && String(api.conversationId).trim() !== ''
+          ? String(api.conversationId).trim()
+          : null;
+      const taskId =
+        api?.taskId !== undefined && api?.taskId !== null && String(api.taskId).trim() !== ''
+          ? String(api.taskId).trim()
+          : null;
+      const hasConversationId = conversationId !== null;
+      const callerBotId = await resolveCallerBotId(services, conversationId);
+      return await handler(args, { services, callerBotId, hasConversationId, conversationId, taskId });
     },
   });
 
