@@ -54,6 +54,9 @@ const RightTaskPanel = lazy(() =>
 const DesktopPanel = lazy(() =>
   import('../desktop/DesktopPanel').then((m) => ({ default: m.DesktopPanel })),
 );
+const TodoPanel = lazy(() =>
+  import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
+);
 
 export interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -235,6 +238,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   });
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
+  const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const latestOpenDecision = useMemo(
@@ -318,6 +322,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         <div className="flex-1 flex flex-col min-w-0 h-full">
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+            {hasTodos ? (
+              <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
+                <div className="max-w-[780px] mx-auto w-full">
+                  <Suspense fallback={null}>
+                    <TodoPanel todos={liveState!.todos!} />
+                  </Suspense>
+                </div>
+              </div>
+            ) : null}
+
             <div
               ref={scroll.scrollContainerRef}
               onScroll={scroll.handleScroll}
