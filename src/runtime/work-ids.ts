@@ -170,6 +170,14 @@ export const SUBAGENT_STEER_PREFIX = 'subagent-steer:';
 export const subagentSteerRequestId = (runId: string, token: string): string =>
   `${SUBAGENT_STEER_PREFIX}${runId}:${token}`;
 
+/** `followup:<followUpId>` — deterministic wake input for a one-shot session follow-up timer. */
+export const FOLLOWUP_WAKE_PREFIX = 'followup:';
+export const followUpWakeRequestId = (followUpId: string): string => `${FOLLOWUP_WAKE_PREFIX}${followUpId}`;
+
+/** `webhook-batch:<batchId>` — deterministic wake input for one drained webhook inbox batch. */
+export const WEBHOOK_BATCH_PREFIX = 'webhook-batch:';
+export const webhookBatchRequestId = (batchId: string): string => `${WEBHOOK_BATCH_PREFIX}${batchId}`;
+
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
  * `WorkService.markInterrupted`, so replaying it would run the target bot with nobody collecting the result.

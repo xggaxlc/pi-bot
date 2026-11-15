@@ -30,6 +30,7 @@ export interface StopAllDeps {
   harness(): Harness;
   liveState(conversationId: string): Promise<LiveStateView>;
   releaseApprovals(conversationId: string): void;
+  cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
 }
 
 export class StopAll {
@@ -179,6 +180,14 @@ export class StopAll {
 
     const stoppedTaskRows = [...stoppedTasks.values()];
     const stoppedSubagentRows = [...stoppedSubagents.values()];
+    if (this.deps.cancelFollowUpsForConversation) {
+      await this.deps.cancelFollowUpsForConversation(conversationId);
+      for (const task of stoppedTaskRows) {
+        if (task.taskConversationId) {
+          await this.deps.cancelFollowUpsForConversation(task.taskConversationId);
+        }
+      }
+    }
     const text = stopAllMessage({
       tasks: stoppedTaskRows.length,
       subagents: stoppedSubagentRows.length,

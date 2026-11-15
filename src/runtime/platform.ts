@@ -83,6 +83,8 @@ import { CompactionGate } from './compaction-gate.js';
 import { RetentionService } from './retention-service.js';
 import { ActivityFeed } from './activity-feed.js';
 import { SecretRequests } from './secret-requests.js';
+import { FollowUpService } from './followups.js';
+import { attachWebhookInbox, WebhookInboxService } from './webhooks.js';
 import { WorkDecisions } from './work-decisions.js';
 import { buildPluginServices } from './platform-services.js';
 import {
@@ -90,6 +92,7 @@ import {
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
+  installFollowUpTask,
   installTaskDefinitions,
   openPlatformHarness,
   recoverFromStorageFailure,
@@ -214,6 +217,10 @@ export class Platform {
   private readonly decisions: WorkDecisions;
   /** 隔离凭据请求状态投影与提交通知：实现在 `secret-requests.ts`（不增 `Platform` 公开方法）。 */
   private readonly secretRequests: SecretRequests;
+  /** 轻量一次性会话跟进提醒：实现在 `followups.ts`（不增 `Platform` 公开方法）。 */
+  private readonly followUps: FollowUpService;
+  /** 外部 Webhook 事件收件箱：实现在 `webhooks.ts`（不增 `Platform` 公开方法）。 */
+  private readonly webhooks: WebhookInboxService;
   /** 当前处于 `live.running === true` 的会话 → 所属 Bot ID（用于 `botStatuses()` 覆盖 DM/分身等实时运行态）。 */
   private readonly runningConversations = new Map<string, string>();
   /** 上次向 SSE 广播的 Bot 状态（`idle` / `busy`），仅在状态翻转时发 `bot_status`。 */
@@ -356,6 +363,22 @@ export class Platform {
       events: this.events,
       harness: () => this.harness,
     });
+    this.followUps = new FollowUpService({
+      db: this.db,
+      store: this.store,
+      harness: () => this.harness,
+      conversationById: async (conversationId) => await this.harness.conversation(conversationIdOf(conversationId), ctx),
+      subscribe: (conversationId) => this.subscribe(conversationId),
+      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
+    });
+    this.webhooks = new WebhookInboxService({
+      db: this.db,
+      store: this.store,
+      ensureDmThread: (botId) => this.ensureDmThread(botId),
+      subscribe: (conversationId) => this.subscribe(conversationId),
+      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
+    });
+    attachWebhookInbox(this, this.webhooks);
     this.collab = new CollabService({
       db: this.db,
       store: this.store,
@@ -439,6 +462,7 @@ export class Platform {
       harness: () => this.harness,
       liveState: (conversationId) => this.liveState(conversationId),
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
+      cancelFollowUpsForConversation: (conversationId) => this.followUps.cancelForConversation(conversationId),
     });
     this.compaction = new CompactionGate({
       store: this.store,
@@ -453,6 +477,7 @@ export class Platform {
       threads: () => this.threads,
       unsubscribe: (conversationId) => this.conversations.unsubscribe(conversationId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
+      deleteWebhookSecretsForBot: (botId) => this.webhooks.deleteSecretsForBot(botId),
     });
     this.eventsUnsub = this.events.subscribe((event) => {
       if (event.type === 'task') {
@@ -584,6 +609,7 @@ export class Platform {
       this.workTask,
       this.scheduler.routineTask,
     ]);
+    installFollowUpTask(this.registry, this.followUps.followUpTask);
 
     this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
     this.harness = await openPlatformHarness(
@@ -623,10 +649,12 @@ export class Platform {
     await this.collab.reconcileBoardTasks();
     await this.collab.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
+    await this.followUps.reconcileFollowUps();
     // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
     await this.applyRetention();
     this.scheduler.start();
+    this.webhooks.start();
     // H4 回执巡检 + H4b 刷桶器：与 `scheduler.start()` 同一段，都是「启动之后才有的钟」。
     this.workRuntime.startClocks();
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
@@ -654,6 +682,8 @@ export class Platform {
     this.publishedBotStatuses.clear();
     this.environmentsPool.closeAll();
     this.scheduler.stop();
+    this.followUps.stop();
+    await this.webhooks.stop();
     this.workRuntime.stopClocks();
     this.uploads.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
@@ -695,6 +725,7 @@ export class Platform {
       collab: this.collab,
       usagePost: this.usagePost,
       secretRequests: this.secretRequests,
+      followUps: this.followUps,
       threads: () => this.threads,
       harness: () => this.harness,
     });

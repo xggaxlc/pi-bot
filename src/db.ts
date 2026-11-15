@@ -27,6 +27,20 @@ import * as auditRepo from './db/audit.js';
 import * as decisionsRepo from './db/decisions.js';
 import * as schedulesRepo from './db/schedules.js';
 import * as secretRequestsRepo from './db/secret-requests.js';
+import * as followUpsRepo from './db/followups.js';
+import * as webhooksRepo from './db/webhooks.js';
+import type { FollowUpRecord, FollowUpStatus } from './contracts/followup.js';
+import type {
+  WebhookEndpointRecord,
+  WebhookEventRecord,
+  WebhookEventStatus,
+} from './contracts/webhooks.js';
+import type { InsertFollowUpInput } from './db/followups.js';
+import type {
+  InsertWebhookEndpointInput,
+  InsertWebhookEventInput,
+  InsertWebhookEventResult,
+} from './db/webhooks.js';
 import type { SecretRequestRecord } from './contracts/secrets.js';
 import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
 import { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
@@ -65,8 +79,9 @@ export const BOARD_PAGE = 200;
  *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
  * - 3: add `bot_read_watermarks` for cross-device unread sync.
  * - 4: add `secret_requests` metadata table (no secret plaintext ever stored).
+ * - 5: add `follow_ups`, `webhook_endpoints`, and `webhook_events` tables.
  */
-export const BOT_DB_SCHEMA_VERSION = 4;
+export const BOT_DB_SCHEMA_VERSION = 5;
 
 /**
  * `busy_timeout` of the connection `/health` probes with (G-34), in ms.
@@ -356,6 +371,62 @@ export class BotDb {
       );
       CREATE INDEX IF NOT EXISTS idx_secret_requests_bot ON secret_requests(bot_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_secret_requests_conv ON secret_requests(conversation_id, created_at);
+
+      -- 轻量一次性会话跟进提醒（不进用户的定时任务列表）。
+      CREATE TABLE IF NOT EXISTS follow_ups (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        fire_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        runtime_task_id TEXT,
+        created_at INTEGER NOT NULL,
+        fired_at INTEGER,
+        cancelled_at INTEGER,
+        error TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_follow_ups_status_fire ON follow_ups(status, fire_at);
+      CREATE INDEX IF NOT EXISTS idx_follow_ups_conv ON follow_ups(conversation_id, status, fire_at);
+      CREATE INDEX IF NOT EXISTS idx_follow_ups_bot ON follow_ups(bot_id, created_at);
+
+      -- 外部 Webhook 端点配置（密钥哈希与元数据）。
+      CREATE TABLE IF NOT EXISTS webhook_endpoints (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'generic',
+        secret_hash TEXT NOT NULL,
+        secret_prefix TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_event_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_bot ON webhook_endpoints(bot_id, created_at);
+
+      -- 外部 Webhook 事件收件箱（202 快速入库 + 幂等去重 + 后台串行批处理）。
+      CREATE TABLE IF NOT EXISTS webhook_events (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        endpoint_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        external_event_id TEXT,
+        event_type TEXT NOT NULL DEFAULT '',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        batch_id TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        processed_at INTEGER,
+        error TEXT NOT NULL DEFAULT ''
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_dedup
+        ON webhook_events(bot_id, source, external_event_id)
+        WHERE external_event_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
+        ON webhook_events(bot_id, status, created_at);
 
     `);
 
@@ -973,5 +1044,102 @@ export class BotDb {
 
   deleteSecretRequestsForBot(botId: string, createdBefore?: number): number {
     return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore);
+  }
+
+  // ------------------------------------------------------- follow-ups
+  insertFollowUp(input: InsertFollowUpInput): FollowUpRecord {
+    return followUpsRepo.insertFollowUp(this.db, input);
+  }
+
+  getFollowUp(id: string): FollowUpRecord | undefined {
+    return followUpsRepo.getFollowUp(this.db, id);
+  }
+
+  listFollowUps(options: { conversationId?: string; botId?: string; status?: FollowUpStatus; limit?: number } = {}): FollowUpRecord[] {
+    return followUpsRepo.listFollowUps(this.db, options);
+  }
+
+  setFollowUpRuntimeTaskId(id: string, runtimeTaskId: string | null, options: { claimOnly?: boolean } = {}): boolean {
+    return followUpsRepo.setFollowUpRuntimeTaskId(this.db, id, runtimeTaskId, options);
+  }
+
+  markFollowUpFired(id: string, firedAt: number): boolean {
+    return followUpsRepo.markFollowUpFired(this.db, id, firedAt);
+  }
+
+  markFollowUpCancelled(id: string, cancelledAt: number): boolean {
+    return followUpsRepo.markFollowUpCancelled(this.db, id, cancelledAt);
+  }
+
+  markFollowUpFailed(id: string, error: string, at: number): boolean {
+    return followUpsRepo.markFollowUpFailed(this.db, id, error, at);
+  }
+
+  cancelPendingFollowUpsForConversation(conversationId: string, cancelledAt: number): FollowUpRecord[] {
+    return followUpsRepo.cancelPendingFollowUpsForConversation(this.db, conversationId, cancelledAt);
+  }
+
+  deleteFollowUpsForBot(botId: string, createdBefore?: number): number {
+    return followUpsRepo.deleteFollowUpsForBot(this.db, botId, createdBefore);
+  }
+
+  // ------------------------------------------------------- webhooks
+  insertWebhookEndpoint(input: InsertWebhookEndpointInput): WebhookEndpointRecord {
+    return webhooksRepo.insertWebhookEndpoint(this.db, input);
+  }
+
+  getWebhookEndpoint(id: string): WebhookEndpointRecord | undefined {
+    return webhooksRepo.getWebhookEndpoint(this.db, id);
+  }
+
+  listWebhookEndpoints(botId?: string): WebhookEndpointRecord[] {
+    return webhooksRepo.listWebhookEndpoints(this.db, botId);
+  }
+
+  updateWebhookEndpoint(
+    id: string,
+    patch: { name?: string; source?: string; enabled?: boolean; updatedAt: number },
+  ): WebhookEndpointRecord | undefined {
+    return webhooksRepo.updateWebhookEndpoint(this.db, id, patch);
+  }
+
+  touchWebhookEndpointLastEvent(id: string, at: number): void {
+    webhooksRepo.touchWebhookEndpointLastEvent(this.db, id, at);
+  }
+
+  deleteWebhookEndpoint(id: string): boolean {
+    return webhooksRepo.deleteWebhookEndpoint(this.db, id);
+  }
+
+  insertWebhookEvent(input: InsertWebhookEventInput): InsertWebhookEventResult {
+    return webhooksRepo.insertWebhookEvent(this.db, input);
+  }
+
+  listWebhookEvents(botId: string, options: { status?: WebhookEventStatus; limit?: number } = {}): WebhookEventRecord[] {
+    return webhooksRepo.listWebhookEvents(this.db, botId, options);
+  }
+
+  listBotsWithPendingWebhooks(): string[] {
+    return webhooksRepo.listBotsWithPendingWebhooks(this.db);
+  }
+
+  claimWebhookBatch(botId: string, newBatchId: string, limit = 10): { batchId: string; events: WebhookEventRecord[] } | undefined {
+    return webhooksRepo.claimWebhookBatch(this.db, botId, newBatchId, limit);
+  }
+
+  markWebhookBatchProcessed(batchId: string, processedAt: number): number {
+    return webhooksRepo.markWebhookBatchProcessed(this.db, batchId, processedAt);
+  }
+
+  markWebhookBatchFailed(batchId: string, error: string, processedAt: number): number {
+    return webhooksRepo.markWebhookBatchFailed(this.db, batchId, error, processedAt);
+  }
+
+  markPendingWebhooksFailedForBot(botId: string, error: string, at: number): number {
+    return webhooksRepo.markPendingWebhooksFailedForBot(this.db, botId, error, at);
+  }
+
+  deleteWebhooksForBot(botId: string, createdBefore?: number): number {
+    return webhooksRepo.deleteWebhooksForBot(this.db, botId, createdBefore);
   }
 }

@@ -1,5 +1,5 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, WorkProgressKind } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
 import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
@@ -339,6 +339,20 @@ export interface PluginServices {
     threadKind?: ThreadKind;
     taskId?: string;
   }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }>;
+
+  // ------------------------------------------------------------- follow-ups
+  scheduleFollowUp(input: {
+    botId: string;
+    conversationId: string;
+    reason: string;
+    delaySec?: number;
+    atIso?: string;
+  }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
+  cancelFollowUp(input: {
+    id: string;
+    conversationId: string;
+  }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
+  listFollowUps(input: { conversationId: string; status?: FollowUpStatus }): FollowUpRecord[];
 }
 
 /** Everything a thread needs at creation time. */

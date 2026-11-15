@@ -37,3 +37,11 @@ export {
   type ScheduledTask,
   type ScheduledTaskRun,
 } from '../contracts/schedule.js';
+export { type FollowUpRecord, type FollowUpStatus } from '../contracts/followup.js';
+export {
+  type WebhookEndpointRecord,
+  type WebhookEndpointView,
+  type WebhookEventRecord,
+  type WebhookEventStatus,
+  type WebhookEventView,
+} from '../contracts/webhooks.js';
