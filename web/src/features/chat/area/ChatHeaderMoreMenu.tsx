@@ -1,0 +1,261 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square } from 'lucide-react';
+import { ContextRing, formatTokens } from '../../../components/ContextRing';
+import { cn } from '../../../lib/utils';
+
+export interface ChatHeaderMoreMenuProps {
+  /** 没有选中 Bot 时「定时任务 / 全部停止」不该出现（与栏上那两颗同一条门控）。 */
+  hasActiveBot: boolean;
+  turns: number | null;
+  maxTurns: number | null;
+  turnBudgetTight: boolean;
+  contextTokens: number | null;
+  contextWindow: number | null;
+  enabledBotSchedulesCount: number;
+  runningBotSchedulesCount: number;
+  stoppableCount: number;
+  desktopOpen: boolean;
+  rightPanelOpen: boolean;
+  hasRunningTasks: boolean;
+  onOpenSchedulesInspector: () => void;
+  onOpenStopAll: () => void;
+  onToggleDesktop?: () => void;
+  onToggleRightPanel: () => void;
+  /** 受控开合（静态渲染测试与截图证据用）；不传则组件自己管。 */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}
+
+/** 面板里一行：图标 + 名称 + 右侧值，动作行与只读行共用（只读行的图标位置用等宽占位）。 */
+const ROW = 'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs transition-colors';
+const ACTION_ROW = cn(
+  ROW,
+  'cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+);
+const VALUE = 'ml-auto shrink-0 text-[11px] tabular-nums text-[var(--text-muted)]';
+
+/**
+ * 窄屏（< sm）顶栏的「更多」：把**独立于正在做的事**的指示与开关收进一个可点的弹层里
+ * （轮次 / 上下文环 / 定时任务 / 全部停止 / 电脑桌面 / 工作台面板）；未读与新话题留在栏上。
+ *
+ * 为什么不是 `@radix-ui/react-dropdown-menu`（侧栏 Bot 行用的是它）：本项要能在**静态渲染**里
+ * 断言「展开态」——Radix 的 Portal 在 `renderToStaticMarkup` 下恒为空串（`test/helpers/web.ts` 的
+ * `installSsrDialogPortal` 只盖了 react-dialog）。这里用 `role="group"` + 普通按钮，不做菜单式的
+ * 方向键巡航，换取「展开态可静态渲染、可截图」，交互（点外部 / Esc / Tab 出去就收起）自己实现。
+ *
+ * 出现位置固定在触发按钮下方（`top-[calc(100%+6px)]`），宽度 `w-56` 且被视口宽度夹住，只盖住
+ * 转录区顶部，不碰输入框。
+ */
+export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
+  hasActiveBot,
+  turns,
+  maxTurns,
+  turnBudgetTight,
+  contextTokens,
+  contextWindow,
+  enabledBotSchedulesCount,
+  runningBotSchedulesCount,
+  stoppableCount,
+  desktopOpen,
+  rightPanelOpen,
+  hasRunningTasks,
+  onOpenSchedulesInspector,
+  onOpenStopAll,
+  onToggleDesktop,
+  onToggleRightPanel,
+  open: controlledOpen,
+  onOpenChange,
+}) => {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    // capture 阶段先于任何按钮自己的 onClick：点面板外面那一下顺手把菜单收起，不会再被它弹回来。
+    const handlePointerDown = (event: PointerEvent) => {
+      const root = rootRef.current;
+      if (root && event.target instanceof Node && root.contains(event.target)) return;
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, setOpen]);
+
+  /** 焦点移出整块（Tab 走）就收起。`relatedTarget` 为空（点到不可聚焦处）时不收 —— 那种用手势关。 */
+  const handleBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const next = event.relatedTarget;
+    if (!(next instanceof Node)) return;
+    if (rootRef.current?.contains(next)) return;
+    setOpen(false);
+  };
+
+  /** 动作一律「先收起再执行」：手机上别让浮层压在刚弹出的对话框 / 抽屉上。 */
+  const runAndClose = (action?: () => void) => () => {
+    setOpen(false);
+    action?.();
+  };
+
+  // 收起态也要让「有东西可停 / 有东西在跑」在栏上留个点：收进菜单不等于把信号也藏了。
+  const attention = stoppableCount > 0 || runningBotSchedulesCount > 0 || hasRunningTasks;
+
+  return (
+    <div ref={rootRef} onBlur={handleBlur} className="sm:hidden relative" data-chat-header-more-root="">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-label="更多操作"
+        aria-expanded={open}
+        data-chat-header-more-trigger=""
+        className={cn(
+          'relative w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer',
+          open
+            ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+        )}
+      >
+        <MoreHorizontal className="w-4 h-4" />
+        {attention && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'w-1.5 h-1.5 rounded-full absolute top-1 right-1',
+              stoppableCount > 0 ? 'bg-rose-500' : 'bg-sky-500',
+            )}
+          />
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="group"
+          aria-label="更多操作"
+          data-chat-header-more-panel=""
+          className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 max-w-[calc(100vw-1.5rem)] p-1.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg text-xs select-none animate-in fade-in"
+        >
+          {turns !== null && (
+            <div data-more-info="turns" className={cn(ROW, 'text-[var(--text-secondary)]')}>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'w-3.5 shrink-0 text-center',
+                  turnBudgetTight ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]',
+                )}
+              >
+                ⚡
+              </span>
+              <span>本轮工具轮次</span>
+              <span className={cn(VALUE, turnBudgetTight && 'text-amber-700 dark:text-amber-300')}>
+                {turns}
+                {maxTurns !== null ? ` / ${maxTurns}` : ''}
+              </span>
+            </div>
+          )}
+
+          {contextTokens !== null && contextWindow !== null && (
+            <div data-more-info="context" className={cn(ROW, 'text-[var(--text-secondary)]')}>
+              <ContextRing tokens={contextTokens} window={contextWindow} />
+              <span>上下文用量</span>
+              <span className={VALUE}>
+                {formatTokens(contextTokens)} / {formatTokens(contextWindow)}
+              </span>
+            </div>
+          )}
+
+          {hasActiveBot && (
+            <button
+              type="button"
+              onClick={runAndClose(onOpenSchedulesInspector)}
+              aria-label="查看当前 Bot 的定时任务"
+              data-more-item="schedules"
+              className={ACTION_ROW}
+            >
+              <CalendarClock
+                className={cn(
+                  'w-3.5 h-3.5 shrink-0',
+                  runningBotSchedulesCount > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-[var(--text-muted)]',
+                )}
+              />
+              <span>定时任务</span>
+              <span className={VALUE}>
+                {runningBotSchedulesCount > 0
+                  ? `${runningBotSchedulesCount} 运行中`
+                  : enabledBotSchedulesCount > 0
+                    ? `${enabledBotSchedulesCount} 个启用`
+                    : '查看'}
+              </span>
+            </button>
+          )}
+
+          {hasActiveBot && stoppableCount > 0 && (
+            <button
+              type="button"
+              onClick={runAndClose(onOpenStopAll)}
+              aria-label="全部停止"
+              data-more-item="stop-all"
+              className={cn(
+                ROW,
+                'cursor-pointer text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20',
+              )}
+            >
+              <Square className="w-3.5 h-3.5 shrink-0 fill-current" />
+              <span>全部停止</span>
+              <span className={cn(VALUE, 'font-semibold text-rose-600 dark:text-rose-300')}>{stoppableCount}</span>
+            </button>
+          )}
+
+          {/* 上面是指示 / 动作，下面是两个「开关」，一条细线分开。 */}
+          <div className="my-1 h-px bg-[var(--border-subtle)]" aria-hidden="true" />
+
+          {onToggleDesktop && (
+            <button
+              type="button"
+              onClick={runAndClose(onToggleDesktop)}
+              aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+              aria-pressed={desktopOpen}
+              data-more-item="desktop"
+              className={ACTION_ROW}
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span>电脑桌面</span>
+              <span className={VALUE}>{desktopOpen ? '已展开' : '已收起'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={runAndClose(onToggleRightPanel)}
+            aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
+            aria-pressed={rightPanelOpen}
+            data-more-item="right-panel"
+            className={ACTION_ROW}
+          >
+            <PanelRight className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span>工作台面板</span>
+            <span className={VALUE}>{rightPanelOpen ? '已展开' : '已收起'}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -5,6 +5,7 @@ import { ContextRing } from '../../../components/ContextRing';
 import { Hint } from '../../../components/Tooltip';
 import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { Kbd } from '../../../ui/Kbd';
+import { ChatHeaderMoreMenu } from './ChatHeaderMoreMenu';
 import {
   CalendarClock,
   Menu,
@@ -30,6 +31,9 @@ export interface ChatHeaderBarProps {
   desktopOpen?: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
+  /** 窄屏「更多」菜单的受控开合（静态渲染测试与截图证据用）；不传则菜单自己管。 */
+  moreMenuOpen?: boolean;
+  onMoreMenuOpenChange?: (open: boolean) => void;
   onOpenMobileMenu?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenSchedulesInspector: () => void;
@@ -39,7 +43,14 @@ export interface ChatHeaderBarProps {
   onToggleRightPanel: () => void;
 }
 
-/** 聊天区顶部轻量栏（Bot 标题、全局未读、轮次/上下文指示、主题切换、命令面板、定时/全部停止/新话题/工作台开关）。 */
+/**
+ * 聊天区顶部轻量栏（Bot 标题、全局未读、轮次/上下文指示、主题切换、命令面板、定时/全部停止/新话题/工作台开关）。
+ *
+ * 窄屏（< sm，手机竖屏 390–430px）放不下这么多颗按钮：只留「未读」和「新话题」两颗最高频的，
+ * 其余指示与开关收进右侧「更多」（`ChatHeaderMoreMenu`）。收纳纯靠 CSS（`hidden sm:flex`），
+ * **≥ sm 的 DOM、顺序与间距一个字节都没动** —— 桌面端视觉与交互保持原样，也不用 JS 读视口宽度
+ * （那样 SSR 与首帧会抖）。
+ */
 export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   activeBot,
   unreadTotal,
@@ -54,6 +65,8 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   desktopOpen = false,
   rightPanelOpen,
   hasRunningTasks,
+  moreMenuOpen,
+  onMoreMenuOpenChange,
   onOpenMobileMenu,
   onOpenCommandPalette,
   onOpenSchedulesInspector,
@@ -87,7 +100,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
     </div>
 
     <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
-      {/* 标题栏未读数（R-08）：只在 > 0 时出现 —— 0 条不该在标题栏留一个空壳。 */}
+      {/* 标题栏未读数（R-08）：只在 > 0 时出现 —— 0 条不该在标题栏留一个空壳。窄屏保留。 */}
       {unreadTotal > 0 && (
         <Hint label={`其他智能体还有 ${unreadTotal} 条未读 · 在侧栏切过去看`}>
           <span
@@ -100,89 +113,94 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
           </span>
         </Hint>
       )}
-      {turns !== null && (
-        <Hint label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}>
-          <span
-            className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-[var(--radius-sm)] border truncate ${
-              turnBudgetTight
-                ? 'text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10'
-                : 'text-[var(--text-secondary)] border-[var(--border-subtle)] bg-[var(--bg-surface-2)]'
-            }`}
-          >
-            ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
-          </span>
-        </Hint>
-      )}
 
-      {contextTokens !== null && contextWindow !== null && (
-        <ContextRing tokens={contextTokens} window={contextWindow} />
-      )}
+      {/* 次要指示与动作：窄屏（< sm）收进「更多」，≥ sm 原样摆在这 —— 外层只是 display，不改顺序与间距。 */}
+      <div className="hidden sm:flex items-center gap-1.5">
+        {turns !== null && (
+          <Hint label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}>
+            <span
+              className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-[var(--radius-sm)] border truncate ${
+                turnBudgetTight
+                  ? 'text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10'
+                  : 'text-[var(--text-secondary)] border-[var(--border-subtle)] bg-[var(--bg-surface-2)]'
+              }`}
+            >
+              ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
+            </span>
+          </Hint>
+        )}
 
-      {onOpenCommandPalette && (
-        <Hint label="打开快速命令面板 (⌘K)">
-          <button
-            type="button"
-            onClick={onOpenCommandPalette}
-            aria-label="打开命令面板"
-            className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-          >
-            <Search className="w-3 h-3 text-[var(--text-muted)]" />
-            <Kbd>⌘K</Kbd>
-          </button>
-        </Hint>
-      )}
+        {contextTokens !== null && contextWindow !== null && (
+          <ContextRing tokens={contextTokens} window={contextWindow} />
+        )}
 
-      {activeBot && (
-        <Hint
-          label={
-            runningBotSchedulesCount > 0
-              ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在工作台查看`
-              : enabledBotSchedulesCount > 0
-                ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在工作台查看与管理`
-                : '查看或新建定时任务'
-          }
-        >
-          <button
-            type="button"
-            aria-label="查看当前 Bot 的定时任务"
-            onClick={onOpenSchedulesInspector}
-            className={`flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums ${
+        {onOpenCommandPalette && (
+          <Hint label="打开快速命令面板 (⌘K)">
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              aria-label="打开命令面板"
+              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <Search className="w-3 h-3 text-[var(--text-muted)]" />
+              <Kbd>⌘K</Kbd>
+            </button>
+          </Hint>
+        )}
+
+        {activeBot && (
+          <Hint
+            label={
               runningBotSchedulesCount > 0
-                ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在工作台查看`
                 : enabledBotSchedulesCount > 0
-                  ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[var(--accent-brand)]/25 hover:brightness-95'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
+                  ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在工作台查看与管理`
+                  : '查看或新建定时任务'
+            }
           >
-            <CalendarClock className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="hidden sm:inline">定时</span>
-            {(enabledBotSchedulesCount > 0 || runningBotSchedulesCount > 0) && (
-              <span className="font-semibold">
-                {runningBotSchedulesCount > 0 ? `${runningBotSchedulesCount} 运行` : enabledBotSchedulesCount}
-              </span>
-            )}
-            {runningBotSchedulesCount > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
-            )}
-          </button>
-        </Hint>
-      )}
+            <button
+              type="button"
+              aria-label="查看当前 Bot 的定时任务"
+              onClick={onOpenSchedulesInspector}
+              className={`flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums ${
+                runningBotSchedulesCount > 0
+                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                  : enabledBotSchedulesCount > 0
+                    ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[var(--accent-brand)]/25 hover:brightness-95'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="hidden sm:inline">定时</span>
+              {(enabledBotSchedulesCount > 0 || runningBotSchedulesCount > 0) && (
+                <span className="font-semibold">
+                  {runningBotSchedulesCount > 0 ? `${runningBotSchedulesCount} 运行` : enabledBotSchedulesCount}
+                </span>
+              )}
+              {runningBotSchedulesCount > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+              )}
+            </button>
+          </Hint>
+        )}
 
-      {activeBot && stoppableCount > 0 && (
-        <Hint label="停掉这个 Bot 发起的全部工作（会先列出会停什么）">
-          <button
-            type="button"
-            aria-label="全部停止"
-            onClick={onOpenStopAll}
-            className="flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20 rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums"
-          >
-            <Square className="w-3 h-3 fill-current" />
-            <span className="hidden sm:inline">全部停止</span>
-            <span className="font-semibold">{stoppableCount}</span>
-          </button>
-        </Hint>
-      )}
+        {activeBot && stoppableCount > 0 && (
+          <Hint label="停掉这个 Bot 发起的全部工作（会先列出会停什么）">
+            <button
+              type="button"
+              aria-label="全部停止"
+              onClick={onOpenStopAll}
+              className="flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20 rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span className="hidden sm:inline">全部停止</span>
+              <span className="font-semibold">{stoppableCount}</span>
+            </button>
+          </Hint>
+        )}
+      </div>
 
+      {/* 新话题：窄屏保留（与「未读」并列的两颗高频项之一）。 */}
       {activeBot && (
         <Hint label="清空当前上下文并开启新话题（需确认）">
           <button
@@ -197,44 +215,68 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         </Hint>
       )}
 
-      <ThemeSwitcher variant="compact" size="xs" className="hidden sm:inline-flex" />
+      <div className="hidden sm:flex items-center gap-1.5">
+        <ThemeSwitcher variant="compact" size="xs" className="hidden sm:inline-flex" />
 
-      {/* 电脑桌面面板开关 */}
-      {onToggleDesktop && (
-        <Hint label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}>
+        {/* 电脑桌面面板开关 */}
+        {onToggleDesktop && (
+          <Hint label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}>
+            <button
+              aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+              type="button"
+              onClick={onToggleDesktop}
+              className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
+                desktopOpen
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Monitor className="w-4 h-4" />
+            </button>
+          </Hint>
+        )}
+
+        {/* 右侧面板折叠开关 */}
+        <Hint label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}>
           <button
-            aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+            aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
             type="button"
-            onClick={onToggleDesktop}
+            onClick={onToggleRightPanel}
             className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
-              desktopOpen
+              rightPanelOpen
                 ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <Monitor className="w-4 h-4" />
+            <PanelRight className="w-4 h-4" />
+            {(hasRunningTasks || runningBotSchedulesCount > 0) && (
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 absolute top-1 right-1" />
+            )}
           </button>
         </Hint>
-      )}
+      </div>
 
-      {/* 右侧面板折叠开关 */}
-      <Hint label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}>
-        <button
-          aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
-          type="button"
-          onClick={onToggleRightPanel}
-          className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
-            rightPanelOpen
-              ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <PanelRight className="w-4 h-4" />
-          {(hasRunningTasks || runningBotSchedulesCount > 0) && (
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-500 absolute top-1 right-1" />
-          )}
-        </button>
-      </Hint>
+      {/* 窄屏「更多」：收纳上面两组（轮次 / 上下文 / 命令面板 / 定时 / 全部停止 / 主题 / 桌面 / 工作台）。 */}
+      <ChatHeaderMoreMenu
+        hasActiveBot={activeBot !== null}
+        turns={turns}
+        maxTurns={maxTurns}
+        turnBudgetTight={turnBudgetTight}
+        contextTokens={contextTokens}
+        contextWindow={contextWindow}
+        enabledBotSchedulesCount={enabledBotSchedulesCount}
+        runningBotSchedulesCount={runningBotSchedulesCount}
+        stoppableCount={stoppableCount}
+        desktopOpen={desktopOpen}
+        rightPanelOpen={rightPanelOpen}
+        hasRunningTasks={hasRunningTasks}
+        onOpenSchedulesInspector={onOpenSchedulesInspector}
+        onOpenStopAll={onOpenStopAll}
+        onToggleDesktop={onToggleDesktop}
+        onToggleRightPanel={onToggleRightPanel}
+        open={moreMenuOpen}
+        onOpenChange={onMoreMenuOpenChange}
+      />
     </div>
   </header>
 );
