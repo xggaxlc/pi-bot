@@ -156,15 +156,28 @@ export function createBotCommPlugin(services: PluginServices) {
       title: opt(str({ description: '一句话标题，显示在工作卡上。' })),
       done: opt(str({ description: '做完的判据，写给分身看。' })),
       continueId: opt(str({ description: '要继续的分身 runId；在同一个分身会话里接着做就填它。' })),
+      model: opt(str({ description: '可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。' })),
+      thinkingLevel: opt(
+        str({ description: '可选，思考等级：off / minimal / low / medium / high / xhigh / max；省略则继承当前 Bot 的思考等级。' }),
+      ),
     }),
     execute: async (rawArgs, api, _ctx) => {
-      const args = rawArgs as { spec?: string; title?: string; done?: string; continueId?: string };
+      const args = rawArgs as {
+        spec?: string;
+        title?: string;
+        done?: string;
+        continueId?: string;
+        model?: string;
+        thinkingLevel?: string;
+      };
       const result = await services.spawnSubagent({
         conversationId: conversationKey(api.conversationId),
         spec: (args.spec ?? '').trim(),
         title: args.title,
         done: args.done,
         continueId: args.continueId,
+        model: args.model,
+        thinkingLevel: args.thinkingLevel,
       });
       return {
         output: [{ type: 'text' as const, text: result.message }],

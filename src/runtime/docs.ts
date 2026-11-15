@@ -1,5 +1,9 @@
 import type { JsonValue } from '@earendil-works/chord';
 import { defineDoc } from '@earendil-works/pi-durable';
+import type { ThinkingLevel } from '../domain/types.js';
+
+/** Plain object alias satisfying `JsonObject` under strict mode (`ModelRef` is an `interface`). */
+export type ThreadModelRef = { provider: string; modelId: string };
 
 /** Document payloads must be plain JSON objects, so every one of them carries an index signature. */
 interface JsonDoc {
@@ -45,6 +49,16 @@ export type ThreadDoc = {
    * already means the right thing. Measured on a real `runtime.db`, see docs/decisions D169.
    */
   env?: string;
+  /**
+   * Optional per-thread model override (e.g. a subagent started with `spawn_subagent({ model })`).
+   * Version 1 stays version 1 for existing docs (`undefined` = inherit the bot's own model).
+   */
+  model?: ThreadModelRef;
+  /**
+   * Optional per-thread thinking level override (e.g. a subagent started with `spawn_subagent({ thinkingLevel })`).
+   * Version 1 stays version 1 for existing docs (`undefined` = inherit the bot's own thinking level).
+   */
+  thinkingLevel?: ThinkingLevel;
 };
 
 export const AppThread = defineDoc<ThreadDoc>({

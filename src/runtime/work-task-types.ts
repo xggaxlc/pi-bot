@@ -7,6 +7,7 @@
  */
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryId, EntryRecord, Task, TaskId, TaskRuntime } from '@earendil-works/pi-durable';
+import type { ModelRef, ThinkingLevel } from '../domain/types.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkKind } from './work-kind.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
@@ -56,6 +57,10 @@ export interface WorkTaskInput {
   parentConversationId?: string;
   /** 续用轮：上一轮的分身会话，`open` 复用而不新建。 */
   reusedConversationId?: string;
+  /** 分身指定模型（缺席继承 Bot 默认模型）。 */
+  model?: ModelRef;
+  /** 分身指定思考等级（缺席继承 Bot 默认思考等级，按目标模型钳位）。 */
+  thinkingLevel?: ThinkingLevel;
 }
 
 /**
@@ -188,7 +193,15 @@ export interface WorkTaskDeps {
     kind: WorkKind;
     title: string;
     runtimeTaskId: TaskId<WorkTaskResult>;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string }>;
+  /** 分身 `continueId` 续用已有会话且指定了模型 / 思考等级时，同步写回 `app.thread` 与 `pi.agent`。 */
+  reconfigureWorker?(input: {
+    conversationId: string;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
+  }): Promise<void>;
   /** 工单 `open` 的执行方 dm：inbound 卡投在这里，checkpoint 也存它。 */
   ensureDm?(botId: string): Promise<{ conversationId: string }>;
   /** 中止执行会话（`Platform.abortConversation`：先放审批，再 abort）。 */

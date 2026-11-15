@@ -1,14 +1,16 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Loader2, Clock, Target, ChevronDown } from 'lucide-react';
-import { BotConfig, BoardTask, QueuedSubmission } from '../../types';
+import { X, Loader2, Clock, Target, ChevronDown, Cpu, Sparkles } from 'lucide-react';
+import { BotConfig, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { useSlice } from '../../store/useStore';
+import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { MessageRenderer } from './MessageRenderer';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { buildFoldedProcessLayout } from '../../lib/processGroup';
 import { describeSpecPanel, selectExecutionView } from '../../lib/taskExecutionView';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
-import { formatTime, resolveExecutor } from './handoff/handoffDescribe';
+import { formatTime, type HandoffTask, resolveExecutor, resolveSubagentModelLabel } from './handoff/handoffDescribe';
 import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
 import { HandoffTraceItem } from './handoff/HandoffTraceItem';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
@@ -23,10 +25,12 @@ export { shouldScrollHandoffToBottom } from './handoff/useBotHandoff';
 interface BotHandoffDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  task: BoardTask | null;
+  task: HandoffTask | null;
   fromBot: BotConfig | null;
   toBot: BotConfig | null;
   allBots: BotConfig[];
+  /** 可选传入模型目录（测试 / SSR 静态渲染用；缺省读全局 store）。 */
+  availableModels?: ModelInfo[];
   /** 是否展示工具调用步骤。受全局/Bot 设置 ui.showTools 驱动。 */
   showTools?: boolean;
   /** 是否展示思考过程折叠卡片。受全局/Bot 设置 ui.showThinking 驱动。 */
@@ -50,12 +54,15 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   fromBot,
   toBot,
   allBots,
+  availableModels,
   showTools = false,
   showThinking = true,
   onOpenBot,
   onPreviewQueueItem,
   initialQueue,
 }) => {
+  const storeModels = useSlice((state) => state.session.models);
+  const catalogModels = availableModels ?? storeModels;
   const {
     entries,
     queue,
@@ -65,6 +72,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     current,
     target,
     subagent,
+    subagentModel,
+    subagentThinking,
     executionConvId,
     isActive,
     instructionText,
@@ -112,6 +121,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
+  const subagentModelLabel = subagent ? resolveSubagentModelLabel(subagentModel, catalogModels) : '';
 
   // worker 视角切片：Spec = 实际收到的首条指令，轨迹从它之后开始（按位置排除，不做文本比较）。
   const view = selectExecutionView(entries, { showThinking, showTools });
@@ -136,11 +146,35 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             <div className="flex items-center gap-3 min-w-0">
               <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
               <div className="flex flex-col min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
                   <span className="font-bold text-sm text-[var(--text-primary)] truncate">
                     {executorName} · 任务执行
                   </span>
                   <HandoffStatusBadge status={current.status} />
+                  {subagent && (subagentModelLabel || subagentThinking) && (
+                    <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                      {subagentModelLabel && subagentModel && (
+                        <span
+                          data-testid="subagent-model-badge"
+                          title={`${subagentModel.provider}/${subagentModel.modelId}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] max-w-[180px] sm:max-w-[240px]"
+                        >
+                          <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                          <span className="truncate">{subagentModelLabel}</span>
+                        </span>
+                      )}
+                      {subagentThinking && (
+                        <span
+                          data-testid="subagent-thinking-badge"
+                          title={`思考等级：${THINKING_LABELS[subagentThinking] ?? subagentThinking}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] shrink-0"
+                        >
+                          <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                          <span>{formatThinkingLabel(subagentThinking)}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">
                   任务 #{current.id.slice(0, 12)}

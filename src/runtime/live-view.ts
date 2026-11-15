@@ -1,8 +1,11 @@
 import type { EntryRecord, ConversationView } from '@earendil-works/pi-durable';
 import type { DomainStore } from '../domain/store.js';
-import type {
-  WorkDecisionAnswer,
-  WorkDecisionClosedReason,
+import {
+  THINKING_LEVELS,
+  type ModelRef,
+  type ThinkingLevel,
+  type WorkDecisionAnswer,
+  type WorkDecisionClosedReason,
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { ThreadDoc } from './docs.js';
@@ -181,7 +184,25 @@ export function createLiveView(deps: LiveViewDeps) {
       // `pi.live.run.turns` counts the tool rounds of the run in flight; `pi.agent.maxTurns` is its cap
       // (unset there means no limit). Both are read straight from the docs so no extra bookkeeping is kept.
       const turns = (live?.run as { turns?: unknown } | undefined)?.turns;
-      const maxTurns = (conversationView.docs['pi.agent'] as { maxTurns?: unknown } | undefined)?.maxTurns;
+      const agentDoc = conversationView.docs['pi.agent'] as
+        | { maxTurns?: unknown; model?: unknown; thinkingLevel?: unknown }
+        | undefined;
+      const maxTurns = agentDoc?.maxTurns;
+      const agentModelRaw = agentDoc?.model as { provider?: unknown; modelId?: unknown } | undefined;
+      const agentModel: ModelRef | undefined =
+        agentModelRaw &&
+        typeof agentModelRaw === 'object' &&
+        typeof agentModelRaw.provider === 'string' &&
+        agentModelRaw.provider &&
+        typeof agentModelRaw.modelId === 'string' &&
+        agentModelRaw.modelId
+          ? { provider: agentModelRaw.provider, modelId: agentModelRaw.modelId }
+          : undefined;
+      const agentThinkingRaw = agentDoc?.thinkingLevel;
+      const agentThinkingLevel: ThinkingLevel | undefined =
+        typeof agentThinkingRaw === 'string' && (THINKING_LEVELS as readonly string[]).includes(agentThinkingRaw)
+          ? (agentThinkingRaw as ThinkingLevel)
+          : undefined;
 
       const inbox = conversationView.docs['pi.inbox'] as {
         items?: Array<{
@@ -204,11 +225,10 @@ export function createLiveView(deps: LiveViewDeps) {
         (live?.generation?.message as { usage?: UsageLike } | undefined)?.usage,
         this.lastEntryUsage(conversationView.entries),
       ]);
-      // Window of the model this bot is configured with; unknown stays unfilled so a UI can say "未知".
+      // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
       const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
-      const contextWindow = threadBot
-        ? this.models.contextWindow(threadBot.model ?? this.models.defaultModelRef())
-        : undefined;
+      const effectiveModel = agentModel ?? threadBot?.model ?? (threadBot ? this.models.defaultModelRef() : undefined);
+      const contextWindow = effectiveModel ? this.models.contextWindow(effectiveModel) : undefined;
       const queue: QueuedSubmission[] = (inbox?.items ?? [])
         .filter((item) => item && typeof item === 'object' && 'content' in item)
         .map((item) => {
@@ -296,6 +316,8 @@ export function createLiveView(deps: LiveViewDeps) {
           : null,
         turns: typeof turns === 'number' && Number.isFinite(turns) ? turns : undefined,
         maxTurns: typeof maxTurns === 'number' && maxTurns > 0 ? Math.floor(maxTurns) : undefined,
+        ...(agentModel ? { model: agentModel } : {}),
+        ...(agentThinkingLevel ? { thinkingLevel: agentThinkingLevel } : {}),
         contextTokens,
         contextWindow,
       };

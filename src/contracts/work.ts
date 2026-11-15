@@ -1,3 +1,5 @@
+import type { ModelRef, ThinkingLevel } from './bot.js';
+
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 
 /** One unit of work a bot hands to another bot. */
@@ -94,6 +96,10 @@ export interface SubagentRun {
   error: string;
   turns?: number;
   cost?: number;
+  /** Resolved model ref used by this subagent run, when recorded. */
+  model?: ModelRef;
+  /** Clamped thinking level used by this subagent run, when recorded. */
+  thinkingLevel?: ThinkingLevel;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;

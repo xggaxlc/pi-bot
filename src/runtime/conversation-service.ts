@@ -14,7 +14,7 @@ import { displayMessage, modelContent, storeAttachments } from '../attachments.j
 import type { IncomingFile, UserContent } from '../attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig } from '../domain/types.js';
+import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
@@ -156,6 +156,8 @@ export class ConversationService {
     runtimeTaskId: TaskId;
     /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
     fresh?: boolean;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string; created: boolean }> {
     if (!(await this.deps.harness().getTask(input.runtimeTaskId, ctx))) {
       throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：执行会话的 owner 必须是 harness 任务 id`);
@@ -183,6 +185,8 @@ export class ConversationService {
             // The board id, not the harness id: this is what the prompt renders as 「任务 #x」.
             taskId: input.boardTaskId,
             depth: input.depth,
+            model: input.model,
+            thinkingLevel: input.thinkingLevel,
           });
         },
       },

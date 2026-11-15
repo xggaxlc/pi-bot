@@ -35,8 +35,10 @@ import type {
   BotConfig,
   BoardTask,
   GlobalChange,
+  ModelRef,
   ScheduledTask,
   ScheduledTaskRun,
+  ThinkingLevel,
 } from '../domain/types.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -313,6 +315,7 @@ export class Platform {
       db: this.db,
       store: this.store,
       events: this.events,
+      models: this.models,
       // `threads`, the harness and the assignment task only exist once `start()` has run, so both are reached
       // through getters rather than captured here.
       get threads() {
@@ -470,6 +473,8 @@ export class Platform {
       archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
       liveState: (conversationId) => this.liveState(conversationId),
+      reconfigureWorker: ({ conversationId, model, thinkingLevel }) =>
+        this.threads.setThreadAgentOverrides(conversationId, { model, thinkingLevel }),
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.appendJournal(input),
       noteWorkActivity: (workId) => this.activityFeed.noteWorkActivity(workId),
@@ -825,6 +830,8 @@ export class Platform {
     runtimeTaskId: TaskId;
     /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
     fresh?: boolean;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string; created: boolean }> {
     return await this.conversations.createTaskWorkerConversation(input);
   }

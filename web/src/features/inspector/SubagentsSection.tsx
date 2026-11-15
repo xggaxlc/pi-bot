@@ -16,33 +16,8 @@ import { setSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { StatusBadge } from '../../ui/StatusBadge';
+import { subagentAsTask } from '../chat/handoff/handoffDescribe';
 import { InspectorSection } from './InspectorSection';
-
-/** The dialog already knows how to open a board task. A subagent is the same shape with its session id. */
-function asBoardTask(run: SubagentRun): BoardTask {
-  return {
-    id: run.id,
-    title: run.title,
-    spec: run.spec,
-    priority: 'normal',
-    status: run.status,
-    fromBotId: run.botId,
-    fromConversationId: run.parentConversationId,
-    toBotId: run.botId,
-    conversationId: run.parentConversationId,
-    taskConversationId: run.subagentConversationId ?? undefined,
-    runtimeTaskId: run.runtimeTaskId,
-    depth: 1,
-    progress: run.progress,
-    result: run.result,
-    error: run.error,
-    createdAt: run.createdAt,
-    updatedAt: run.updatedAt,
-    completedAt: run.completedAt,
-    turns: run.turns,
-    cost: run.cost,
-  };
-}
 
 export interface SubagentsSectionProps {
   tasks: BoardTask[];
@@ -151,7 +126,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   // 有东西在动吗：分身运行/排队中，或当前会话正在生成。决定用 15 秒还是 60 秒那一档（见 `lib/pollSchedule`）。
   const busy = botBusy || runs.some((run) => run.status === 'running' || run.status === 'queued');
 
-  const subagentTasks = useMemo(() => runs.map(asBoardTask), [runs]);
+  const subagentTasks = useMemo(() => runs.map(subagentAsTask), [runs]);
 
   // 1. 进行中的子 Agent（排队中 或 执行中）
   const activeTasks = useMemo(

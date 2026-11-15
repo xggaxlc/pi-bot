@@ -37,11 +37,13 @@
 import type { SqlQuery, SubagentQuery, TaskQuery } from '../db.js';
 import type {
   BoardTask,
+  ModelRef,
   ScheduledRunSkipReason,
   ScheduledRunStatus,
   ScheduledTaskRun,
   SubagentRun,
   TaskStatus,
+  ThinkingLevel,
 } from '../domain/types.js';
 import type { WorkItemKind, WorkItemPriority, WorkItemStatus } from './work-items-map.js';
 
@@ -258,6 +260,7 @@ function resolvedDepth(row: WorkItemRow): number {
  * （第一轮），**不**把历史行抬成 2。
  */
 export function readSubagent(row: WorkItemRow): SubagentRun {
+  const { model, thinkingLevel } = subagentMetaOf(row.meta);
   return {
     id: textOf(row.id),
     botId: textOf(row.owner_bot_id),
@@ -274,6 +277,8 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
     error: textOf(row.error),
     turns: optionalInt(row.turns) ?? undefined,
     cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
     createdAt: intOr(row.created_at, 0),
     updatedAt: intOr(row.updated_at, 0),
     completedAt: optionalInt(row.completed_at),
@@ -319,15 +324,9 @@ export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRu
 
 /** D220 的三个 `meta` 键：只在写过时出现（缺席不是 `undefined` 键，旧用例的 `deepEqual` 不受影响）。 */
 function routineMetaOf(meta: unknown): Pick<ScheduledTaskRun, 'notify' | 'wakeRequestedAt' | 'followUpSuppressedBy'> {
-  if (typeof meta !== 'string' || meta === '') return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(meta);
-  } catch {
-    return {};
-  }
-  if (parsed === null || typeof parsed !== 'object') return {};
-  const { notify, wake_requested_at: wakeRequestedAt, followup_suppressed_by: suppressedBy } = parsed as Record<string, unknown>;
+  const obj = parseMetaObject(meta);
+  if (!obj) return {};
+  const { notify, wake_requested_at: wakeRequestedAt, followup_suppressed_by: suppressedBy } = obj;
   return {
     ...(typeof notify === 'boolean' ? { notify } : {}),
     ...(typeof wakeRequestedAt === 'number' ? { wakeRequestedAt } : {}),
@@ -335,16 +334,56 @@ function routineMetaOf(meta: unknown): Pick<ScheduledTaskRun, 'notify' | 'wakeRe
   };
 }
 
-/** `meta.trigger`：只认 `'manual'`，其余（含 meta 不是 JSON、缺列）都是 `'scheduled'`，与 `toScheduledTaskRun()` 同。 */
-function triggerOf(meta: unknown): ScheduledTaskRun['trigger'] {
-  if (typeof meta !== 'string' || meta === '') return 'scheduled';
+/** 安全解析 `work_items.meta` 的顶层 JSON 对象；非对象 / 非法 JSON 一律返回 `undefined`。 */
+function parseMetaObject(meta: unknown): Record<string, unknown> | undefined {
+  if (typeof meta !== 'string' || meta === '') return undefined;
   try {
     const parsed: unknown = JSON.parse(meta);
-    const trigger = parsed !== null && typeof parsed === 'object' ? (parsed as { trigger?: unknown }).trigger : null;
-    return trigger === 'manual' ? 'manual' : 'scheduled';
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
   } catch {
-    return 'scheduled';
+    return undefined;
   }
+}
+
+/** `work-items-read` 保持纯类型导入，用 `satisfies` 在编译期对齐 `ThinkingLevel` 七值。 */
+const VALID_THINKING_LEVELS = {
+  off: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+} as const satisfies Record<ThinkingLevel, true>;
+
+/** 分身 `meta` 里的 `model` / `thinkingLevel`（缺省或不合法的字段静默省略，兼容历史 `{}` 行）。 */
+function subagentMetaOf(meta: unknown): { model?: ModelRef; thinkingLevel?: ThinkingLevel } {
+  const obj = parseMetaObject(meta);
+  if (!obj) return {};
+  const rawModel = obj.model;
+  let model: ModelRef | undefined;
+  if (rawModel !== null && typeof rawModel === 'object' && !Array.isArray(rawModel)) {
+    const { provider, modelId } = rawModel as { provider?: unknown; modelId?: unknown };
+    if (typeof provider === 'string' && provider && typeof modelId === 'string' && modelId) {
+      model = { provider, modelId };
+    }
+  }
+  const rawThinking = obj.thinkingLevel;
+  const thinkingLevel =
+    typeof rawThinking === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, rawThinking)
+      ? (rawThinking as ThinkingLevel)
+      : undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
+/** `meta.trigger`：只认 `'manual'`，其余（含 meta 不是 JSON、缺列）都是 `'scheduled'`，与 `toScheduledTaskRun()` 同。 */
+function triggerOf(meta: unknown): ScheduledTaskRun['trigger'] {
+  return parseMetaObject(meta)?.trigger === 'manual' ? 'manual' : 'scheduled';
 }
 
 /** `skip_reason` 只允许两值（`domain/types.ts` 的 `ScheduledRunSkipReason`），其余读成 `null`。 */

@@ -15,6 +15,7 @@ import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
+import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
 import type { createSubagentTask } from './subagent.js';
 import type { ThreadService } from './threads.js';
@@ -100,6 +101,7 @@ export interface WorkDeps {
   db: BotDb;
   store: DomainStore;
   events: EventBus;
+  models?: ModelManager;
   threads: ThreadService;
   /** Late-bound: the harness only exists after `Platform.start()`. */
   harness(): Harness;
@@ -828,6 +830,8 @@ export class WorkService {
     title?: string;
     done?: string;
     continueId?: string;
+    model?: string;
+    thinkingLevel?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
     return spawnSubagentRun(
       this.deps,

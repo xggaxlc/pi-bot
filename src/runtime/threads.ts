@@ -9,7 +9,7 @@ import { resolvePluginIds } from '../domain/plugins.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
-import { AppMemory, AppSkills, AppThread, AppThreadIndex } from './docs.js';
+import { AppMemory, AppSkills, AppThread, AppThreadIndex, type ThreadModelRef } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import {
   deleteThreadIndexRows,
@@ -47,6 +47,8 @@ export interface ThreadInit {
   title: string;
   taskId?: string;
   depth?: number;
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
 }
 
 export interface ThreadSummary {
@@ -241,8 +243,10 @@ export class ThreadService {
     thread: ThreadInstructionContext,
     /** Omitted at a freeze point, where the volatile facts are read live (see `liveFacts`). */
     facts: PromptFacts = this.liveFacts(bot),
-    /** 真正要用的模型；缺省是 Bot 自己的主模型。只有备用模型（G-8）会传进来。 */
+    /** 真正要用的模型；缺省是 Bot 自己的主模型。备用模型（G-8）或分身指定模型会传进来。 */
     model: ModelRef | undefined = bot.model ?? this.defaultModel(),
+    /** 可选的会话级思考等级覆写（分身指定 thinkingLevel 时传进来）。 */
+    thinkingLevel?: ThinkingLevel,
   ): AgentChange {
     const extensions = this.extensionsForThread(bot, thread);
     // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
@@ -256,6 +260,7 @@ export class ThreadService {
       cwd,
       facts,
       model,
+      thinkingLevel,
       supportedThinkingLevels: this.supportedThinkingLevels,
       clampThinkingLevel: this.clampThinkingLevel,
     });
@@ -305,6 +310,8 @@ export class ThreadService {
     doc.frozenPeers = facts.peers;
     doc.frozenRemote = facts.remote;
     doc.frozenAt = Date.now();
+    if (init.model) doc.model = toThreadModelRef(init.model);
+    if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
 
     // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
     const memory = await tx.doc(AppMemory, conversationId);
@@ -318,10 +325,15 @@ export class ThreadService {
 
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
     // G-8：主模型宕了（标记有效）时，新建的会话直接生在备用模型上，并留一句话说明为什么 —— 新会话没有助手消息，
-    // 换模型不会造成前后错位，这正是标记唯一的用处。
-    const fallback = this.fallbackRef(bot);
+    // 换模型不会造成前后错位，这正是标记唯一的用处。若会话显式指定了模型（分身），不落回备用模型。
+    const explicitModel = init.model ? toThreadModelRef(init.model) : undefined;
+    const fallback = explicitModel ? undefined : this.fallbackRef(bot);
     const useFallback = fallback && this.fallbackMarks.active(bot.id) ? fallback : undefined;
-    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }, facts, useFallback));
+    await configure(
+      tx,
+      conversationId,
+      this.agentChangeFor(bot, { ...init, depth }, facts, explicitModel ?? useFallback, init.thinkingLevel),
+    );
     if (useFallback) {
       await tx.appendEntry(conversationId, {
         kind: 'app.note',
@@ -470,28 +482,37 @@ export class ThreadService {
         : undefined;
       const facts = frozen ?? this.liveFacts(bot);
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
+      const threadModel =
+        doc?.model?.provider && doc.model.modelId ? toThreadModelRef(doc.model) : undefined;
+      const threadThinking = doc?.thinkingLevel;
       // G-8 备用模型（R-14 段 2）：只在**这个会话还没有助手消息**、而且主模型确实宕了（上一轮是可切的服务不可用类
       // 错误）时，把它换到备用模型上。换过就留在备用上，不因为后面的成功又改回主模型。
       // 没配（或目录里解析不到）备用模型的 Bot 走的是同一行代码，一个额外读都不做：反控 A 就是这条。
-      const choice = await this.modelChoiceFor(bot, conversationId, current?.model);
-      const change = this.agentChangeFor(bot, identity, facts, choice.model);
+      // 若会话显式覆写了模型（分身），不落回备用模型。
+      const choice = threadModel
+        ? { model: threadModel, useFallback: false, switched: false }
+        : await this.modelChoiceFor(bot, conversationId, current?.model);
+      const change = this.agentChangeFor(bot, identity, facts, choice.model, threadThinking);
       const nextExtensionNames = (Array.isArray(change.extensions) ? change.extensions : []).map((ext) => ext.name);
       const currentExtensionNames = Array.isArray(current?.extensions) ? current.extensions : [];
       const extensionsStale =
         nextExtensionNames.length !== currentExtensionNames.length ||
         nextExtensionNames.some((name, idx) => currentExtensionNames[idx] !== name);
+      const modelStale = threadModel
+        ? !sameModel(current?.model, threadModel)
+        : current?.model !== undefined && !sameModel(current.model, change.model);
+      const thinkingStale = threadThinking !== undefined && current?.thinkingLevel !== change.thinkingLevel;
       const expected = {
         cwd: change.cwd,
         maxTurns: change.maxTurns,
         instructions: change.instructions,
         ...(extensionsStale ? { extensions: change.extensions } : {}),
+        ...(threadModel && modelStale ? { model: threadModel } : {}),
+        ...(threadThinking !== undefined && thinkingStale ? { thinkingLevel: change.thinkingLevel } : {}),
       };
       const stale = current?.cwd !== expected.cwd;
       const turnsStale = current?.maxTurns !== expected.maxTurns;
       const instructionsStale = current?.instructions !== expected.instructions;
-      // 模型只在**会话里已经写过一个模型**时才比：启动回填出来的旧会话没有 `pi.agent.model`，拿主模型去「补齐」
-      // 会改掉它实际上一直在用的模型（规格 §3：「启动回填也不碰」）。
-      const modelStale = current?.model !== undefined && !sameModel(current.model, change.model);
       // A conversation created before K-f carries no skills snapshot either, and its section would render nothing at
       // all. Freeze it once here — the one place every run passes through — instead of on each turn: after this write
       // `takenAt` is non-zero and the section never touches the disk again.
@@ -503,6 +524,7 @@ export class ThreadService {
         !instructionsStale &&
         !extensionsStale &&
         !modelStale &&
+        !thinkingStale &&
         !choice.switched &&
         frozen &&
         !skillsMissing
@@ -791,8 +813,10 @@ export class ThreadService {
     const bot = this.store.requireBot(thread.botId);
     const snapshot = this.memory.snapshot(bot);
     const facts = this.liveFacts(bot);
+    const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
+    const threadModel = doc?.model?.provider && doc.model.modelId ? toThreadModelRef(doc.model) : undefined;
     // 一个冻结点不能把已经切到备用模型的会话改回主模型（G-8）：它写的是整个 `AgentChange`，包括模型。
-    const fallback = this.fallbackRef(bot);
+    const fallback = threadModel ? undefined : this.fallbackRef(bot);
     const current = fallback
       ? await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background)
       : undefined;
@@ -806,7 +830,8 @@ export class ThreadService {
         taskId: thread.taskId,
       },
       facts,
-      keepFallback,
+      threadModel ?? keepFallback,
+      doc?.thinkingLevel,
     );
     await this.harness.commit(async (tx) => {
       await configure(tx, conversationIdOf(conversationId), agent);
@@ -843,8 +868,38 @@ export class ThreadService {
     doc.takenAt = Date.now();
   }
 
+  /**
+   * 覆写已有会话的 `app.thread` 与 `pi.agent` 模型 / 思考等级（分身 `continueId` 续用且换模或换档时调用）。
+   */
+  async setThreadAgentOverrides(
+    conversationId: string,
+    overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel },
+  ): Promise<void> {
+    if (!overrides.model && overrides.thinkingLevel === undefined) return;
+    const cid = conversationIdOf(conversationId);
+    const currentAgent = await this.harness.snapshot(AgentDoc, cid, this.background);
+    const nextModel = overrides.model ? toThreadModelRef(overrides.model) : currentAgent?.model;
+    const nextThinking =
+      overrides.thinkingLevel !== undefined
+        ? this.clampThinkingLevel(nextModel, overrides.thinkingLevel)
+        : undefined;
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(AppThread, cid);
+      if (overrides.model) doc.model = toThreadModelRef(overrides.model);
+      if (nextThinking !== undefined) doc.thinkingLevel = nextThinking;
+      await configure(tx, cid, {
+        ...(overrides.model ? { model: toThreadModelRef(overrides.model) } : {}),
+        ...(nextThinking !== undefined ? { thinkingLevel: nextThinking } : {}),
+      });
+    }, this.background);
+  }
+
   /** `BACKGROUND_CONTEXT`: nothing we open is cancellable by a request. */
   private readonly background = BACKGROUND_CONTEXT;
+}
+
+function toThreadModelRef(ref: ModelRef): ThreadModelRef {
+  return { provider: ref.provider, modelId: ref.modelId };
 }
 
 /** 两个模型引用指向同一个模型？（任一方缺省 = 不是。） */
