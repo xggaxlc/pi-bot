@@ -10,6 +10,11 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-codemode-data-'));
 process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
+// 有些 Linux 开发机（缺 zh_CN.UTF-8 locale）每启动一个 bash 都会往 stderr 打 setlocale 警告，
+// 而 `tools.bash()` 的 output 会把 stderr 合并进来，导致下面按 stdout 精确断言的用例变红。
+// 固定成 C locale，让脚本输出只包含命令本身的内容。
+process.env.LC_ALL ??= 'C';
+process.env.LANG ??= 'C';
 process.env.PI_MODELS_PATH = path.join(home, 'models.json');
 
 interface CapturedModelRequest {
@@ -315,7 +320,14 @@ test('默认关闭时不注入 codemode；按 Bot 开启后既暴露 codemode+�
     truncated: boolean;
   };
   assert.equal(parsedTurn1.exitCode, 0);
-  assert.equal(parsedTurn1.stdout, 'hello-codemode');
+  // `tools.bash()` 把 stderr 合并进 output；缺 locale 的开发机上 bash 启动会打 setlocale 警告，
+  // 那是环境噪音不是脚本输出，断言只看命令自己产生的内容。
+  const stdoutLines = parsedTurn1.stdout
+    .split('\n')
+    .filter((line) => !line.includes('setlocale'))
+    .join('\n')
+    .trim();
+  assert.equal(stdoutLines, 'hello-codemode');
   assert.equal(parsedTurn1.truncated, false);
   assert.equal(parsedTurn1.files.length, 2);
   assert.ok(parsedTurn1.files[0]!.includes('ALPHA-FILE'));
