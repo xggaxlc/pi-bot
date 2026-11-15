@@ -4561,3 +4561,31 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 真样式截图（同一份 props 与各自分支的 Tailwind 产物，390px @2x）：收纳前 8 颗挤在 390px 里（未读压住头像、右侧裁切），收纳后 `未读 / ＋ / ⋯` 三颗 + 展开面板（轮次 1 / 400、上下文 8.2k / 100k、定时 1 运行中、全部停止 1、电脑桌面已收起、工作台面板已展开），浅色与深色各一张。
   - 门禁：`typecheck` / `check:web` / `lint` / `npm test` 全绿（数字见 PR）。
 - **回滚**：revert。新增文件只有 `web/src/features/chat/area/ChatHeaderMoreMenu.tsx` 与一条测试；`ChatHeaderBar.tsx` 的改动是「加两个外壳 + 挂上菜单」，revert 即回到 8 颗一行。
+
+### D238. 跨会话记忆整理（dream）的模型与思考级别改成全局设置
+
+- **日期**：2026-11-15
+- **状态**：已落地（PR #353）
+- **背景**：`memory dream`（`src/memory/distill-dream.ts`，0.16.0 引入）挑模型走的是 `resolveReviewChatModel(models, bot, memCfg.reviewModel)`：Bot 的 memory 插件 `reviewModel` → 该 Bot 自己的模型 → 全局默认模型。界面上既看不到也改不了；思考级别在 `invokeDistillModel` 里硬编码 `clampThinkingLevel(model, 'off')`（永远不思考）。可整理是**实例级**的后台动作 —— 一轮扫描所有 Bot，却跟着「每个 Bot 各自配什么」漂移：某个 Bot 换成贵模型，整理成本跟着涨；想「用小模型 + 中等思考整理」则无处可设。
+- **决定**：
+  1. **两个全局设置项**（`context` 组，`overridable: false`，Bot 设置页不出现）：`memory.dreamModel`（默认 `''` = 跟随全局默认模型）、`memory.dreamThinking`（默认 `'medium'`）。它们和 `memory.dreamEnabled` / `memory.dreamIntervalHours` 排在一起。
+  2. **模型解析只看全局**：`resolveDreamChatModel(models, settings)` = `memory.dreamModel` → `models.defaultModelRef()`。**不看 `bot.model`，也不再读 Bot 级的 `memCfg.reviewModel`**；函数签名里根本没有 bot，`bot.model` 结构性无从参与。配的模型不在目录里（手改 YAML / 模型被删）时退回全局默认并 warn，不把整轮整理跳过。
+  3. **序列化沿用既有写法**：`memory.dreamModel` 是字符串 `<provider>/<modelId>`，与 `model.default`、`settings.yaml` 的 `modelCompaction` 表同一种形状。工单里写的「默认 null」落地成**空字符串**：`SettingValue` 只有 `string | number | boolean`（`src/contracts/settings.ts`），YAML 里没有这个键读出来就是 `spec.default`，`model.default` 早就用 `''` 表达「没设置」。不新造 model 专用设置类型或对象形态。
+  4. **思考级别存全集、界面按模型过滤**：`memory.dreamThinking` 是第一个 `type: 'enum'` 的设置项，`options` 取 `ThinkingLevel` 全集 —— 写入时还不知道将来配哪个模型，存值不能按模型收窄；界面上的可选项由**所选模型的 `thinkingLevels`**（`GET /api/models`，`src/contracts/bot.ts` 的约束：「界面必须渲染这个列表，不能写死一个固定列表」）决定，换模型即重算。读到不认识的级别落回 `medium`。
+  5. **真正发出去之前仍然钳制**：`invokeDistillModel` 新增可选 `thinking?: ThinkingLevel`，默认 `'off'`（任务后提炼 / DM 蒸馏 / 风险分类器三条链路行为完全不变），内部继续走 pi-ai 的 `clampThinkingLevel(model, level)`；钳制改变了级别时打一条 info（`logContext` + 模型 id + 请求级别 + 实际级别），整理落地时 `memory dream applied` 日志里带 `model` 与 `thinking`。非 reasoning 模型的 `thinkingLevels` 只有 `['off']`，所以「medium」在它上面必然落回 `off` —— 请求是上限式的，不是保证。
+  6. **界面**：「上下文」tab 新增「跨会话记忆整理」一块（四个键从「高级选项」里提出来，塞在折叠里既看不到也没法按模型过滤）：开关 / 周期 / 整理用的模型 / 思考级别。模型下拉第一项是「跟随全局默认：<真实生效的模型名>」，名字来自 `GET /api/settings` 新增的只读字段 `defaultModel`（`ModelManager.defaultModelRef()`）—— 前端不去复算 `model.default` → `PI_BOT_MODEL` → 自动挑选那套规则，否则显示的会和真跑的不一致；一个可用模型都没有时写「尚未配置可用模型」，不留空占位。模型只报 `['off']` 时整行置灰、下拉禁用，并写「该模型不支持思考」；存着的级别该模型不支持时显示钳制后的实际值 + 一句说明（**不**偷偷改存储值，只有用户点选/保存才写）。
+  7. **老配置零迁移**：`settings.yaml` 没有这两个键（或整份文件是升级前的）时读出来就是默认值（模型跟随全局默认、思考 `medium`），`sources` 记 `default`，文件不会被改写；`writeGlobalSettings` 也不会把「等于默认值」的键写进去。
+  8. **顺手补上 schema 驱动的 UI 缺口**：`enum` 是第一个真正使用的非标量类型，`SettingControl` / `displayValue` / `toStoredValue` 原来只认 int / boolean / string（enum 会掉进数字输入框、保存时抛「需要是数字」）。现在 enum 渲染为 `<select>`、草稿按文本处理并校验取值集合。将来的 enum 设置项（不管落在哪个 tab）都不会再踩这个坑。
+- **取舍 / 已知边界**：
+  - **不做 per-bot**：整理一轮扫所有 Bot，按 Bot 配会让同一个后台动作有 N 套成本模型，而用户要的就是「一处设置」。代价是某个 Bot 不能单独「用更强的模型整理自己的记忆」——真需要时再加 Bot 覆盖（`overridable: true` + `resolveSettings(botId)`），本次不做。
+  - `resolveReviewChatModel` 与 memory 插件的 `reviewModel` **原样保留**：任务后提炼（`app.memory.distill`）、DM 蒸馏（`app.memory.distill-dm`）、风险分类器仍走那条链路，本次只搬 dream。
+  - 界面过滤与后端钳制是两件事：界面只列模型支持的级别，后端仍必须 clamp —— 老值、手改 YAML、模型目录热更新都可能越界。
+  - 「思考级别」的四行 UI 只覆盖全局值；Bot 设置页不会出现这两项（`overridable: false` 的老口径：不允许 Bot 覆盖）。
+- **验证**：
+  - `test/memory-dream-settings.test.ts`（新增 7 条）：两个设置项的注册形状（context / 字符串模型引用 / enum 全集 / 非 overridable）、默认值两层都是 default、**老 `settings.yaml`（只有旧布尔键）解析出默认值且旧键照常生效**、写入 / 非法级别被拒 / 改回默认后不落盘、`resolveDreamChatModel` 的五种情形（没设置 → 全局默认、空白 → 全局默认、显式指定 → 用它、目录里没有 → 退回默认、全无模型 → undefined）、`resolveDreamThinking` 的默认与容错、`invokeDistillModel` 的钳制矩阵（支持 → 原样；不支持思考 → 落回 `off` 且请求不带 `reasoning`；不支持 medium → 升到 `high`；不传 → `off`）。
+  - `test/memory-dream.test.ts` 加 1 条端到端：Bot 自己的模型是 `fake-2`，假的 OpenAI 服务收到的请求 `model` 必须是 `fake-1`（全局默认模型）；`writeGlobalSettings({ 'memory.dreamModel': 'fake/fake-2' })` 之后才改成 `fake-2`。
+  - `test/web-dream-memory-section.test.ts`（新增 8 条，`renderUi` 真渲染）：默认项显示「跟随全局默认：Think All」、无模型时不留空占位、思考级别选项 = 该模型 `thinkingLevels` 且默认选 medium、换模型后选项重算、不支持思考时置灰 + 禁用 + 文案、存着 `xhigh` 而模型最高 `high` 时显示钳制值 + 说明、`disabled` 透传、四行都在。
+  - 门禁（在提交后的树上跑）：`npm run typecheck` / `npm run check:web` / `npm run lint` 全绿，`npm test` 1972 条全过（tests 1972 / pass 1972 / fail 0）。
+  - 真实例（jp-arm worktree `dream-model-settings`，端口 3213，独立数据目录 + 临时 `models.json`）：`GET /api/settings` 里两个新 spec 的 `type` / `default` / `group` / `overridable` / `options` 与契约一致，`defaultModel` 解析成 `{provider:'demo', modelId:'demo-think'}`；`PUT` 写入 `demo/demo-plain` + `high` 后 `settings.yaml` 只有这两行；再改回 `''` + `medium` 后文件变回 `{}`（默认值不落盘）；`memory.dreamThinking: 'turbo'` 返回 400 与「只能取 off / minimal / low / medium / high / xhigh / max」。
+  - 真浏览器（同一实例，`google-chrome --headless=new` + 裸 CDP，`#/b/<bot>/settings/context`）：默认态截图显示「跟随全局默认：Demo Think」+「Medium (中等)」；切到不支持思考的模型后整行置灰、下拉禁用并显示「该模型不支持思考」。思考下拉的真实状态：`demo-plain → {disabled:true, value:'off', options:['off']}`，切回跟随默认（reasoning 模型）→ `{disabled:false, value:'medium', options:['off','minimal','low','medium','high']}`（没有 `xhigh` / `max`：该模型没映射这两个级别）。
+- **回滚**：revert。`settings.yaml` 里多出来的两个键旧代码不认（`readGlobalState` 只读注册过的 spec），留着无害；不需要数据迁移，也不需要改 `bot.yaml`。
