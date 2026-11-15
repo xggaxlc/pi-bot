@@ -5,16 +5,46 @@
  * 「点两次只发一次请求」这种约束没法靠模拟点击验证 —— 所以判定抽成纯函数，组件用它、测试也用它。
  * React 里不做第二套判断。
  */
-import type { ThreadEntry } from '../types';
+import type { ThreadEntry, WorkDecisionQuestionAnswer } from '../types';
+
+export interface WorkDecisionOptionView {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface WorkDecisionQuestionView {
+  id: string;
+  prompt: string;
+  options: WorkDecisionOptionView[];
+  multiSelect: boolean;
+  allowCustom: boolean;
+}
+
+export interface WorkDecisionQuestionDraft {
+  optionId?: string;
+  optionIds?: string[];
+  text?: string;
+}
+
+export type WorkDecisionDraftMap = Record<string, WorkDecisionQuestionDraft>;
 
 /** 决定卡在界面上要的一切，从一条 `work-progress` entry 摊平。 */
 export interface WorkDecisionView {
   progressId: string;
   prompt: string;
-  options: Array<{ id: string; label: string; description?: string; recommended?: boolean }>;
+  options: WorkDecisionOptionView[];
   multiSelect: boolean;
   allowCustom: boolean;
-  answer?: { optionId?: string; optionIds?: string[]; text?: string; at: number };
+  questions?: WorkDecisionQuestionView[];
+  answer?: {
+    optionId?: string;
+    optionIds?: string[];
+    text?: string;
+    answers?: WorkDecisionQuestionAnswer[];
+    at: number;
+  };
   closedReason?: 'stopped' | 'completed' | 'failed' | 'timeout' | 'superseded';
   at: number;
 }
@@ -36,6 +66,16 @@ export function isDecisionEntry(entry: ThreadEntry): boolean {
 /** 一条 `work-progress` entry → 决定卡视图；不是决定卡返回 `undefined`。 */
 export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined {
   if (!isDecisionEntry(entry)) return undefined;
+  const questions: WorkDecisionQuestionView[] | undefined =
+    Array.isArray(entry.questions) && entry.questions.length > 0
+      ? entry.questions.map((q) => ({
+          id: q.id,
+          prompt: (q.prompt ?? '').trim(),
+          options: Array.isArray(q.options) ? q.options : [],
+          multiSelect: q.multiSelect === true,
+          allowCustom: q.allowCustom !== false,
+        }))
+      : undefined;
   return {
     progressId: entry.id,
     prompt: (entry.text ?? '').trim(),
@@ -43,6 +83,7 @@ export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined
     multiSelect: entry.multiSelect === true,
     // 平台恒加「其他…」（规格 §4）；旧数据没有这个字段也当能自由输入。
     allowCustom: entry.allowCustom !== false,
+    ...(questions ? { questions } : {}),
     answer: entry.answeredWith,
     closedReason: entry.closedReason,
     at: entry.ts,
@@ -58,6 +99,7 @@ export function isDecisionOpen(decision: WorkDecisionView | undefined): boolean 
   if (!decision) return false;
   if (decision.answer) return false;
   if (decision.closedReason) return false;
+  if (decision.questions && decision.questions.length > 0) return true;
   // 一个选项都没有、又没有自由输入的卡不画按钮（选项不合法时平台根本没写出 entry，这里只防脏数据）。
   return decision.options.length > 0 || decision.allowCustom;
 }
@@ -72,19 +114,110 @@ export function shouldSubmitDecision(decision: WorkDecisionView | undefined, inF
   return isDecisionOpen(decision);
 }
 
-/** 留痕那一行的正文：「你选择了「…」」/「你选择了「A」、「B」」/「你写了「…」」。 */
+export interface MultiQuestionAnswerItem {
+  index: number;
+  questionId: string;
+  prompt: string;
+  choiceText: string;
+}
+
+function formatChoiceLabels(
+  options: readonly WorkDecisionOptionView[],
+  choice: { optionId?: string; optionIds?: string[]; text?: string },
+): string {
+  if (choice.text) return `「${choice.text}」`;
+  if (Array.isArray(choice.optionIds) && choice.optionIds.length > 0) {
+    const labels = choice.optionIds.map(
+      (id) => options.find((item) => item.id === id)?.label ?? id,
+    );
+    return `「${labels.join('」、「')}」`;
+  }
+  const option = options.find((item) => item.id === choice.optionId);
+  return `「${option?.label ?? choice.optionId ?? ''}」`;
+}
+
+/** 将多题回答拆成带题干与可读选项文案的条目列表（供留痕与 409 提示共用）。 */
+export function multiQuestionAnswerItems(decision: WorkDecisionView): MultiQuestionAnswerItem[] {
+  const answers = decision.answer?.answers;
+  if (!Array.isArray(answers) || answers.length === 0) return [];
+  const questions = decision.questions ?? [];
+  return answers.map((item, index) => {
+    const question = questions.find((q) => q.id === item.questionId);
+    const options = question?.options ?? [];
+    return {
+      index,
+      questionId: item.questionId,
+      prompt: question?.prompt ?? '',
+      choiceText: formatChoiceLabels(options, item),
+    };
+  });
+}
+
+/** 留痕那一行的正文：「你选择了「…」」/「你选择了「A」、「B」」/「你写了「…」」或多题汇总。 */
 export function answerText(decision: WorkDecisionView): string {
   const answer = decision.answer;
   if (!answer) return '';
-  if (answer.text) return `你写了「${answer.text}」`;
-  if (Array.isArray(answer.optionIds) && answer.optionIds.length > 0) {
-    const labels = answer.optionIds.map(
-      (id) => decision.options.find((item) => item.id === id)?.label ?? id,
-    );
-    return `你选择了「${labels.join('」、「')}」`;
+  if (Array.isArray(answer.answers) && answer.answers.length > 0) {
+    const items = multiQuestionAnswerItems(decision);
+    return items
+      .map((item) => `${item.index + 1}. ${item.prompt ? `${item.prompt} → ` : ''}${item.choiceText}`)
+      .join('；');
   }
-  const option = decision.options.find((item) => item.id === answer.optionId);
-  return `你选择了「${option?.label ?? answer.optionId ?? ''}」`;
+  if (answer.text) return `你写了${formatChoiceLabels(decision.options, answer)}`;
+  return `你选择了${formatChoiceLabels(decision.options, answer)}`;
+}
+
+/** 判断多题决定卡中的单个问题草稿是否已作答完成。 */
+export function isQuestionDraftComplete(
+  question: { multiSelect?: boolean; allowCustom?: boolean },
+  draft: WorkDecisionQuestionDraft | undefined,
+): boolean {
+  if (!draft) return false;
+  const trimmedText = typeof draft.text === 'string' ? draft.text.trim() : '';
+  if (question.allowCustom !== false && trimmedText.length > 0) return true;
+  if (question.multiSelect) {
+    return Array.isArray(draft.optionIds) && draft.optionIds.some((id) => Boolean(id.trim()));
+  }
+  return typeof draft.optionId === 'string' && draft.optionId.trim().length > 0;
+}
+
+/** 答完当前题后自动推进到的下一步索引（已是最后一题时停在原地）。 */
+export function nextQuestionStepAfterAnswer(questionsLength: number, currentStep: number): number {
+  if (questionsLength <= 0 || currentStep < 0) return 0;
+  return currentStep < questionsLength - 1 ? currentStep + 1 : currentStep;
+}
+
+/** 校验并组装多题回答数组（多选 `optionIds` 按问题选项顺序规范化）；任一题未完成返回 `undefined`。 */
+export function buildMultiQuestionAnswers(
+  questions: ReadonlyArray<{
+    id: string;
+    options: readonly { id: string }[];
+    multiSelect?: boolean;
+    allowCustom?: boolean;
+  }>,
+  drafts: WorkDecisionDraftMap,
+): WorkDecisionQuestionAnswer[] | undefined {
+  if (questions.length === 0) return undefined;
+  const result: WorkDecisionQuestionAnswer[] = [];
+  for (const question of questions) {
+    const draft = drafts[question.id];
+    if (!isQuestionDraftComplete(question, draft) || !draft) return undefined;
+    const trimmedText = typeof draft.text === 'string' ? draft.text.trim() : '';
+    if (question.allowCustom !== false && trimmedText.length > 0) {
+      result.push({ questionId: question.id, text: trimmedText });
+      continue;
+    }
+    if (question.multiSelect) {
+      const ordered = orderDecisionOptionIds(question.options, draft.optionIds ?? []);
+      if (ordered.length === 0) return undefined;
+      result.push({ questionId: question.id, optionIds: ordered });
+      continue;
+    }
+    const optionId = typeof draft.optionId === 'string' ? draft.optionId.trim() : '';
+    if (!optionId) return undefined;
+    result.push({ questionId: question.id, optionId });
+  }
+  return result;
 }
 
 /** 多选切换：已选则取消，未选则追加（纯函数，不改原数组）。 */
@@ -124,6 +257,7 @@ export function findLatestOpenDecision(
           ...(patch.options !== undefined ? { options: patch.options } : {}),
           ...(patch.multiSelect !== undefined ? { multiSelect: patch.multiSelect } : {}),
           ...(patch.allowCustom !== undefined ? { allowCustom: patch.allowCustom } : {}),
+          ...(patch.questions !== undefined ? { questions: patch.questions } : {}),
           ...(patch.answer !== undefined ? { answer: patch.answer } : {}),
           ...(patch.closedReason !== undefined ? { closedReason: patch.closedReason } : {}),
         }

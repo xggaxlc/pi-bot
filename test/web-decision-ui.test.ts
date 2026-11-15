@@ -14,16 +14,24 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const {
   answerText,
+  buildMultiQuestionAnswers,
   CLOSED_TEXT,
   findLatestOpenDecision,
+  isDecisionOpen,
+  isQuestionDraftComplete,
+  nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
   resolveDecisionKeyAction,
   toDecisionView,
   toggleDecisionOption,
 } = await importWeb<{
   answerText: (decision: any) => string;
+  buildMultiQuestionAnswers: (questions: any[], drafts: Record<string, any>) => any[] | undefined;
   CLOSED_TEXT: Record<string, string>;
   findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => { decision: any; workId: string } | undefined;
+  isDecisionOpen: (decision: any) => boolean;
+  isQuestionDraftComplete: (question: any, draft: any) => boolean;
+  nextQuestionStepAfterAnswer: (questionsLength: number, currentStep: number) => number;
   orderDecisionOptionIds: (options: readonly { id: string }[], selected: readonly string[]) => string[];
   resolveDecisionKeyAction: (input: any) => any;
   toDecisionView: (entry: any) => any;
@@ -240,4 +248,131 @@ test('ActiveDecisionBar：单选直选按钮与定位按钮；多选摘要与定
   assert.equal(multiHtml.includes('data-decision-dock-option'), false);
   assert.match(multiHtml, /正在送出…/);
   assert.match(multiHtml, /没送出：连不上服务/);
+});
+
+const multiQuestionEntry = (over: Record<string, unknown> = {}): any =>
+  decisionEntry({
+    id: 'dec-mq-1',
+    text: '发布前先确认两件事',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: '先部署哪个环境？',
+        options: [
+          { id: 'o1', label: 'Staging', recommended: true },
+          { id: 'o2', label: 'Production' },
+        ],
+        multiSelect: false,
+        allowCustom: true,
+      },
+      {
+        id: 'q2',
+        prompt: '需要跑哪些检查？',
+        options: [
+          { id: 'o1', label: '单元测试' },
+          { id: 'o2', label: '集成测试' },
+          { id: 'o3', label: '端到端回归' },
+        ],
+        multiSelect: true,
+        allowCustom: true,
+      },
+    ],
+    ...over,
+  });
+
+test('多题决定卡纯逻辑：isDecisionOpen / isQuestionDraftComplete / nextQuestionStepAfterAnswer / buildMultiQuestionAnswers / answerText', () => {
+  const view = toDecisionView(multiQuestionEntry());
+  assert.equal(view.questions.length, 2);
+  assert.equal(view.questions[0].multiSelect, false);
+  assert.equal(view.questions[0].allowCustom, true);
+  assert.equal(view.questions[1].multiSelect, true);
+  assert.equal(isDecisionOpen(view), true);
+  assert.equal(isDecisionOpen(toDecisionView(multiQuestionEntry({ closedReason: 'completed' }))), false);
+
+  assert.equal(isQuestionDraftComplete(view.questions[0], undefined), false);
+  assert.equal(isQuestionDraftComplete(view.questions[0], { optionId: 'o1' }), true);
+  assert.equal(isQuestionDraftComplete(view.questions[0], { text: '   ' }), false);
+  assert.equal(isQuestionDraftComplete(view.questions[0], { text: ' 灰度 10% ' }), true);
+  assert.equal(isQuestionDraftComplete(view.questions[1], { optionIds: [] }), false);
+  assert.equal(isQuestionDraftComplete(view.questions[1], { optionIds: ['o3', 'o1'] }), true);
+
+  assert.equal(nextQuestionStepAfterAnswer(2, 0), 1);
+  assert.equal(nextQuestionStepAfterAnswer(2, 1), 1);
+  assert.equal(nextQuestionStepAfterAnswer(3, 1), 2);
+
+  // 未答完返回 undefined
+  assert.equal(buildMultiQuestionAnswers(view.questions, { q1: { optionId: 'o1' } }), undefined);
+
+  // 多选按选项规范顺序输出，自定义输入去首尾空白
+  const built = buildMultiQuestionAnswers(view.questions, {
+    q1: { text: '  只发布 Canary  ' },
+    q2: { optionIds: ['o3', 'o1'] },
+  });
+  assert.deepEqual(built, [
+    { questionId: 'q1', text: '只发布 Canary' },
+    { questionId: 'q2', optionIds: ['o1', 'o3'] },
+  ]);
+
+  const answered = toDecisionView(
+    multiQuestionEntry({
+      answeredWith: {
+        answers: built,
+        at: T0 + 60_000,
+      },
+    }),
+  );
+  assert.equal(isDecisionOpen(answered), false);
+  assert.equal(
+    answerText(answered),
+    '1. 先部署哪个环境？ → 「只发布 Canary」；2. 需要跑哪些检查？ → 「单元测试」、「端到端回归」',
+  );
+});
+
+test('DecisionCard 与 ActiveDecisionBar：多题向导渲染、自定义输入、留痕与悬浮提示条', async () => {
+  const openView = toDecisionView(multiQuestionEntry());
+  const html = await renderUi(h(DecisionCard, { decision: openView }));
+  assert.match(html, /问题 1 \/ 2/);
+  assert.match(html, /发布前先确认两件事/);
+  assert.match(html, /data-decision-step-pill="1"/);
+  assert.match(html, /data-decision-step-pill="2"/);
+  assert.match(html, /先部署哪个环境？/);
+  assert.match(html, /Staging/);
+  assert.match(html, /其他…/);
+  assert.match(html, /data-decision-custom/);
+  assert.match(html, /data-decision-prev/);
+  assert.match(html, /上一题/);
+  assert.match(html, /data-decision-submit-all/);
+  assert.match(html, /提交全部 \(0\/2\)/);
+
+  const answeredView = toDecisionView(
+    multiQuestionEntry({
+      answeredWith: {
+        answers: [
+          { questionId: 'q1', optionId: 'o1' },
+          { questionId: 'q2', text: '只跑冒烟脚本' },
+        ],
+        at: T0 + 120_000,
+      },
+    }),
+  );
+  const answeredHtml = await renderUi(h(DecisionCard, { decision: answeredView, showId: true }));
+  assert.match(answeredHtml, /data-decision-closed/);
+  assert.match(answeredHtml, /发布前先确认两件事/);
+  assert.match(answeredHtml, /1\. 先部署哪个环境？ → 「Staging」/);
+  assert.match(answeredHtml, /2\. 需要跑哪些检查？ → 「只跑冒烟脚本」/);
+  assert.match(answeredHtml, /#dec-mq-1/);
+
+  const dockHtml = await renderUi(
+    h(ActiveDecisionBar, {
+      decision: openView,
+      workId: 'dm:conv-1',
+      onAnswer: () => {},
+      onLocateCard: () => {},
+    }),
+  );
+  assert.match(dockHtml, /待你选择（共 2 题）：/);
+  assert.match(dockHtml, /发布前先确认两件事/);
+  assert.match(dockHtml, /去作答/);
+  assert.equal(dockHtml.includes('data-decision-dock-option'), false);
 });

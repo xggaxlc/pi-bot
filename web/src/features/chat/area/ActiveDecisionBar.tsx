@@ -24,6 +24,8 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
   onLocateCard,
 }) => {
   const open = shouldSubmitDecision(decision, pending);
+  const questionCount = decision.questions?.length ?? 0;
+  const isMultiQuestion = questionCount > 0;
 
   return (
     <div
@@ -33,7 +35,9 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">待你选择：</span>
+          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
+            {isMultiQuestion ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}
+          </span>
           <span className="text-[12px] font-medium text-[var(--text-primary)] truncate" title={decision.prompt}>
             {decision.prompt}
           </span>
@@ -45,11 +49,15 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
           className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
           <LocateFixed className="w-3 h-3 shrink-0" />
-          <span>{decision.multiSelect ? '定位去选择' : '定位卡片'}</span>
+          <span>{isMultiQuestion ? '去作答' : decision.multiSelect ? '定位去选择' : '定位卡片'}</span>
         </button>
       </div>
 
-      {decision.multiSelect ? (
+      {isMultiQuestion ? (
+        <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
+          {decision.questions!.map((q, idx) => `${idx + 1}. ${q.prompt}`).join(' / ')}
+        </p>
+      ) : decision.multiSelect ? (
         <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
           多选（{decision.options.length} 项可选）：{decision.options.map((option) => option.label).join(' / ')}
         </p>

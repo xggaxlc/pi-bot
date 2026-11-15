@@ -198,3 +198,73 @@ test('选项 description、多选（multiSelect）、completed 关闭原因与�
   assert.match(completedHtml, /评论 #7 和 #9 的意见相反，按哪个改？/);
   assert.match(completedHtml, /已关闭 · 这项工作已结束/);
 });
+
+test('多题决定卡在工作卡与时间线中的开放态与已回答留痕', async () => {
+  const mqOpenEntry = decisionEntry({
+    id: '41',
+    text: '重构前确认接口与测试策略',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: '接口是否兼容旧版？',
+        options: [
+          { id: 'o1', label: '保持兼容' },
+          { id: 'o2', label: '直接升级' },
+        ],
+      },
+      {
+        id: 'q2',
+        prompt: '测试范围',
+        options: [
+          { id: 'o1', label: '单测' },
+          { id: 'o2', label: '集成' },
+        ],
+        multiSelect: true,
+      },
+    ],
+  });
+  const card = cardOf(workEntries(mqOpenEntry));
+  assert.equal(card.decisions.length, 1);
+  const openHtml = await renderUi(h(WorkCard, { card, expanded: false }));
+  assert.match(openHtml, /问题 1 \/ 2/);
+  assert.match(openHtml, /接口是否兼容旧版？/);
+  assert.match(openHtml, /提交全部 \(0\/2\)/);
+
+  const mqAnsweredEntries = [
+    decisionEntry({
+      id: '42',
+      workId: 'dm:conv-1',
+      taskId: undefined,
+      text: '确认发版信息',
+      options: undefined,
+      questions: [
+        {
+          id: 'q1',
+          prompt: '发版频道',
+          options: [
+            { id: 'o1', label: 'stable' },
+            { id: 'o2', label: 'beta' },
+          ],
+        },
+      ],
+      answeredWith: {
+        answers: [{ questionId: 'q1', optionId: 'o1' }],
+        at: T0 + 60_000,
+      },
+    }),
+  ];
+  const answeredHtml = await renderUi(
+    h(ChatMessageList, {
+      entries: mqAnsweredEntries,
+      activeBot: BOT,
+      allBots: [BOT],
+      tasks: [],
+      liveState: null,
+      showTools: false,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.match(answeredHtml, /确认发版信息/);
+  assert.match(answeredHtml, /1\. 发版频道 → 「stable」/);
+});

@@ -300,4 +300,72 @@ test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删�
   const card = readWebSource('features/board/DecisionCard.tsx');
   assert.match(card, /notice\?: string/, '卡片有地方显示结果话');
   assert.match(card, /data-decision-notice/, '提示节点可被断言');
+
+  const apiSource = readWebSource('lib/api.ts');
+  assert.match(apiSource, /answers\?: WorkDecisionQuestionAnswer\[\]/, 'API 支持提交多题 answers');
+});
+
+test('多题决定卡 200 与 409：answers 落到留痕并正确格式化冲突文案', async () => {
+  const multiQuestion = decisionEntry({
+    id: 'dec-mq',
+    text: '部署前需要确认两项',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: '目标环境',
+        options: [
+          { id: 'o1', label: '预发' },
+          { id: 'o2', label: '生产' },
+        ],
+      },
+      {
+        id: 'q2',
+        prompt: '回滚策略',
+        options: [
+          { id: 'o1', label: '自动回滚' },
+          { id: 'o2', label: '人工确认' },
+        ],
+        multiSelect: true,
+      },
+    ],
+  });
+  const mqView = toDecisionView(multiQuestion);
+  const serverAnswers = [
+    { questionId: 'q1', optionId: 'o2' },
+    { questionId: 'q2', optionIds: ['o1', 'o2'] },
+  ];
+
+  const ok = await submit({
+    progressId: 'dec-mq',
+    decision: mqView,
+    answer: { answers: serverAnswers } as any,
+    post: async () => ({ status: 200, body: { answer: { answers: serverAnswers, at: T0 + 3000 } } }),
+  });
+  assert.equal(ok?.kind, 'answered');
+  assert.deepEqual(ok?.answer, { answers: serverAnswers, at: T0 + 3000 });
+
+  const patched = applyDecisionPatches([multiQuestion], { 'dec-mq': ok?.patch });
+  const html = await renderUi(h(DecisionCard, { decision: toDecisionView(patched[0]) }));
+  assert.match(html, /1\. 目标环境 → 「生产」/);
+  assert.match(html, /2\. 回滚策略 → 「自动回滚」、「人工确认」/);
+
+  const conflict = answerOutcome(
+    {
+      status: 409,
+      body: {
+        error: '已经回答过',
+        answer: {
+          answers: [
+            { questionId: 'q1', optionId: 'o1' },
+            { questionId: 'q2', text: '保留快照两小时' },
+          ],
+          at: T0 + 4000,
+        },
+      },
+    },
+    mqView,
+  );
+  assert.equal(conflict.kind, 'conflict');
+  assert.equal(conflict.notice, '已经回答过（1. 目标环境 → 「预发」；2. 回滚策略 → 「保留快照两小时」）');
 });
