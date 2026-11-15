@@ -203,7 +203,7 @@ test('validateAndApplyDreamDecision merges, prunes, archives to topic, respects 
   assert.ok(topicText.includes('VACUUM INTO'));
 
   // Clean out bot memory entries before integration tests below.
-  for (const e of [...view.entries]) {
+  for (const e of view.entries) {
     if (!e.includes('用户固定红线')) {
       platform.memory.apply('bot', { action: 'remove', oldText: e }, bot, actor);
     }
