@@ -279,6 +279,31 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
     assert.ok(deleteCap.reason.includes('victim-bot'));
     assert.ok(deleteCap.reason.includes('回收站'));
 
+    // bots.update 审批 reason 必须列出变更的字段名，且不泄露具体敏感值
+    const updateCap = platform.approvals.capabilityOf(
+      'platform',
+      { action: 'bots.update', id: 'target-bot', name: 'NewName', model: 'sensitive-model-name' },
+      data,
+      data,
+      [],
+    );
+    assert.equal(updateCap.capability, 'platform.write');
+    assert.ok(updateCap.reason.includes('target-bot'));
+    assert.ok(updateCap.reason.includes('修改 name、model'));
+    assert.equal(updateCap.reason.includes('sensitive-model-name'), false, '不得在 reason 中泄露具体模型名称');
+
+    // workspaces.create 审批 reason 必须带上 path
+    const wsCap = platform.approvals.capabilityOf(
+      'platform',
+      { action: 'workspaces.create', name: 'my-workspace', path: '/home/ubuntu/repo' },
+      data,
+      data,
+      [],
+    );
+    assert.equal(wsCap.capability, 'platform.write');
+    assert.ok(wsCap.reason.includes('my-workspace'));
+    assert.ok(wsCap.reason.includes('/home/ubuntu/repo'));
+
     saveSecurityPolicy({ preset: 'standard' });
     const caller = platform.store.createBot({ name: 'ApprovalCaller' });
     const dm = await platform.threads.ensureDmThread(caller.id);

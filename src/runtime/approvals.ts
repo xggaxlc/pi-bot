@@ -558,6 +558,44 @@ export function createApprovals(deps: ApprovalsDeps) {
               : '平台写入操作：bots.delete',
           };
         }
+        if (action === 'bots.update') {
+          const knownFields = [
+            'name',
+            'title',
+            'soul',
+            'group',
+            'workspace',
+            'model',
+            'fallbackModel',
+            'thinkingLevel',
+            'defaultEnv',
+            'maxDepth',
+            'plugins',
+            'pinned',
+          ];
+          const patchFields = knownFields.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
+          const parts: string[] = [];
+          if (targetId) parts.push(targetId);
+          if (patchFields.length > 0) {
+            parts.push(`修改 ${patchFields.join('、')}`);
+          }
+          const detail = parts.join('，');
+          return {
+            capability: 'platform.write',
+            reason: detail ? `平台写入操作：bots.update（${detail}）` : '平台写入操作：bots.update',
+          };
+        }
+        if (action === 'workspaces.create') {
+          const targetPath = String((args as Record<string, unknown>).path ?? '').trim();
+          const parts: string[] = [];
+          if (targetName) parts.push(targetName);
+          if (targetPath) parts.push(targetPath);
+          const detail = parts.join('，');
+          return {
+            capability: 'platform.write',
+            reason: detail ? `平台写入操作：workspaces.create（${detail}）` : '平台写入操作：workspaces.create',
+          };
+        }
         const detail = targetId || targetName;
         return {
           capability: 'platform.write',
