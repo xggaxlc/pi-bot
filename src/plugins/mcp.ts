@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { Extension, ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable';
+import type { CodemodeNamespace } from '@earendil-works/pi-durable/codemode';
 import {
   McpClient,
   StdioTransport,
@@ -303,6 +304,7 @@ export const globalMcpManager = new McpClientManager();
 /** Helper to close all active global MCP clients */
 export async function closeAllMcpClients(): Promise<void> {
   await globalMcpManager.closeAll();
+  syncCodemodeMcpNamespaces();
 }
 
 // Ensure connections are closed when the node process exits
@@ -331,6 +333,23 @@ export interface CreateMcpPluginOptions {
 
 /** Shared dynamic tools array for the MCP extension */
 export const mcpTools: ToolRegistration[] = [];
+
+/** Shared dynamic MCP namespaces for codemode tool discovery (`describeNamespace` / `codemode` section). */
+export const codemodeMcpNamespaces: CodemodeNamespace[] = [];
+
+function syncCodemodeMcpNamespaces(): void {
+  codemodeMcpNamespaces.length = 0;
+  const seen = new Set<string>();
+  for (const { name } of globalMcpManager.listClients()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    codemodeMcpNamespaces.push({
+      name,
+      prefix: sanitizeMcpToolName(name, ''),
+      description: `MCP server "${name}"`,
+    });
+  }
+}
 
 /** Removes all registered tools for a given server from mcpTools */
 export function removeToolsForServer(serverName: string): void {
@@ -413,6 +432,7 @@ export async function upsertMcpServer(
     log.warn(`MCP server "${name}" upserted but connection failed:`, error);
     globalMcpManager.setServerInfo(name, { tools: [], error: message });
   }
+  syncCodemodeMcpNamespaces();
 
   const all = listMcpServersStatus(customPath);
   const found = all.find((s) => s.name === name);
@@ -440,6 +460,7 @@ export async function removeMcpServer(name: string, customPath?: string): Promis
 
   await globalMcpManager.disconnectServer(name);
   removeToolsForServer(name);
+  syncCodemodeMcpNamespaces();
   log.info(`MCP server "${name}" removed`);
   return true;
 }
@@ -477,10 +498,12 @@ export async function testMcpServer(
     for (const tool of serverTools) {
       mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
     }
+    syncCodemodeMcpNamespaces();
     const all = listMcpServersStatus(customPath);
     const status = all.find((s) => s.name === name)!;
     return { ok: true, status };
   } catch (error) {
+    syncCodemodeMcpNamespaces();
     const message = error instanceof Error ? error.message : String(error);
     globalMcpManager.setServerInfo(name, { tools: [], error: message });
     const all = listMcpServersStatus(customPath);
@@ -566,6 +589,9 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
     }
   }
 
+  if (manager === globalMcpManager) {
+    syncCodemodeMcpNamespaces();
+  }
   return mcpTools;
 }
 

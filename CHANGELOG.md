@@ -6,6 +6,35 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.19.0 — 2026-11-15
+
+### 用户可见
+
+- **新增「代码编排」（codemode）能力，默认关闭**：开启后 Bot 可以写一段 JavaScript，在一个沙箱里同时调用多个工具、只有最后的结果摘要回到对话里。适合「一次查十几个东西再汇总」的活——以前每条命令都要走一轮，现在一段脚本一次完成。
+- **脚本里干了什么看得见**：脚本内部调用的每个工具、耗时、结果摘要，都会在消息里以嵌套步骤展示，不用猜它偷偷做了什么。
+- **脚本里碰到需要你确认的操作会停下来**：不会假装成功，也不会悄悄跳过，而是明确挂起等你审批（审批编号会写出来）。
+- **开关粒度**：设置页「配额与默认」可以全局开/关；单个 Bot 的编辑页「运行」里可以覆盖成跟随全局 / 强制开 / 强制关。
+
+### 升级须知
+
+- **默认关闭，不开启就完全没有影响**——不占内存、不暴露工具。
+- **开启后破坏面比单条命令大**：脚本可以一次批量调用多个工具。现有的安全策略仍然生效（写操作、网络、远程机器都会走审批），但建议先在 1–2 个 Bot 上试，观察几天。
+- 每个 Bot 最多同时跑 **2 个脚本**（可用 `PI_CODEMODE_MAX_WORKERS` 调整），单次沙箱内存上限 256 MB。
+- **没有库结构变化**，不需要迁移。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的命令会被直接终止。
+
+### 内部
+
+- 接入 `@earendil-works/pi-codemode@1.5.0`（QuickJS WASM 沙箱）：`src/plugins/codemode.ts` 注册可开关插件 `{ id: 'codemode' }`（不在 `alwaysOn` 里，默认关闭），256 MB 内存上限、worker 并发限制、按扩展实例隔离沙箱（`WeakMap`），`Platform.stop()` 只关本实例。
+- **嵌套审批不静默**：脚本内工具触发 `ask` 时，`afterTool` 保持 `isError: true` 并附 `severity: 'error'` / `code: 'approval_pending'` 诊断，让 QuickJS 里的这次调用显式 reject，而不是 resolve 成 `undefined` 或误当成功。
+- `pi.codemode.models.*`（`classify` / `generateImages`）纳入 `network` 能力，受既有安全策略与审批规则约束。
+- `bash` 工具透传 `structuredOutputSchema` 与 `outputLimits`；MCP 命名空间（`codemodeMcpNamespaces`）在服务增删、重连失败、关闭时同步刷新。
+- 全栈嵌套进度投影：`ThreadNestedCall` / `LiveNestedToolProgress` / `ThreadEntry.nestedCalls` / `LiveStateView.nestedTools`，前端 `ProcessStepGroup` 增加 codemode 与模型调用的中文标签和子步骤渲染。
+- `ensureAgentChange` 检测插件集合变化，开关在既有会话的下一轮生效。
+- 顺手修了一处测试环境依赖：`test/codemode.test.ts` 的 stdout 断言在缺 `zh_CN.UTF-8` locale 的机器上会被 bash 的 setlocale stderr 警告污染，现在过滤掉这类噪音（不影响功能）。
+- 门禁：`typecheck` / `check:web` / `lint`（0 error）/ `prompt:snapshot`（5 场景在预算内）/ `npm test` **1996 条全绿**。
+
 ## v0.18.2 — 2026-11-15
 
 ### 用户可见

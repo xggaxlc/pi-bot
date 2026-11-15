@@ -57,16 +57,15 @@ export function createSecurityPlugin(services: PluginServices) {
           const isBlocked = result.diagnostics?.some((diag) => diag.code === 'blocked') ?? false;
           if (!isBlocked) return result;
 
+          const message =
+            `操作需要用户审批，已挂起等待确认（审批编号：${deferred.id}，工具：${deferred.tool}，能力：${deferred.capability}，原因：${deferred.reason || deferred.capability}）。` +
+            `请不要重试该操作或尝试绕过，只需简短告知用户正在等待审批即可。`;
+
           return {
-            output: [
-              {
-                type: 'text',
-                text:
-                  `操作需要用户审批，已挂起等待确认（审批编号：${deferred.id}，工具：${deferred.tool}，能力：${deferred.capability}，原因：${deferred.reason || deferred.capability}）。` +
-                  `请不要重试该操作或尝试绕过，只需简短告知用户正在等待审批即可。`,
-              },
-            ],
-            isError: false,
+            output: [{ type: 'text', text: message }],
+            // 嵌套在 codemode 脚本内时保持 isError=true 与 error diagnostic，避免 structured/unstructured
+            // nested call 静默 resolve 成 undefined 或误当成功；顶层直调仍按挂起结束本轮。
+            isError: Boolean(call.parent),
             details: {
               deferredApproval: {
                 id: deferred.id,
@@ -75,7 +74,7 @@ export function createSecurityPlugin(services: PluginServices) {
                 reason: deferred.reason,
               },
             },
-            diagnostics: [],
+            diagnostics: call.parent ? [{ severity: 'error', code: 'approval_pending', message }] : [],
             ...(call.parent ? {} : { control: { terminate: true } }),
           };
         },

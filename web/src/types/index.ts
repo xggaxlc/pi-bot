@@ -32,6 +32,7 @@ export type {
   HistoryPage,
   HostKeyFingerprint,
   InFlightKind,
+  LiveNestedToolProgress,
   LiveStateView,
   McpConfigFile,
   McpHttpServerConfig,
@@ -98,6 +99,7 @@ export type {
   ThinkingLevel,
   ThreadAttachment,
   ThreadEntry,
+  ThreadNestedCall,
   ThreadKind,
   Topic,
   TopicsPayload,
@@ -126,6 +128,15 @@ export type {
   DesktopStartResult,
   DesktopStatus,
 } from '../../../src/contracts/desktop.js';
+
+export interface PluginSelection {
+  scope: 'global' | 'selected' | 'off';
+  bots?: string[];
+  deny?: string[];
+  config?: Record<string, unknown>;
+}
+
+export type PluginsFile = Record<string, PluginSelection>;
 
 export interface MarkBotReadResult {
   ok: boolean;

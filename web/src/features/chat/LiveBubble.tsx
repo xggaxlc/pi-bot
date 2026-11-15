@@ -27,6 +27,8 @@ export interface LiveBubbleProps {
   partialThinking?: string;
   /** 这一轮已经跑过的工具（`liveState.tools`）。 */
   tools?: LiveStateView['tools'];
+  /** 容器工具（如 `codemode`）内部的嵌套工具进度（`liveState.nestedTools`）。 */
+  nestedTools?: LiveStateView['nestedTools'];
   /** 有阻塞压缩时气泡不画（这一轮在等压缩，提示条会说明）。 */
   blockingCompaction?: boolean;
   /** 时间线末尾已落库但尚未出正文的过程组，与当前流式思考/工具合并进同一折叠组。 */
@@ -49,6 +51,7 @@ export const LiveBubble = React.memo(function LiveBubble({
   partial,
   partialThinking,
   tools,
+  nestedTools,
   blockingCompaction = false,
   trailingProcessGroup = null,
   activeBot,
@@ -66,6 +69,7 @@ export const LiveBubble = React.memo(function LiveBubble({
     trailingGroup: trailingProcessGroup,
     liveThinking: reasoningText,
     liveTools: tools,
+    liveNestedTools: nestedTools,
     showThinking,
     showTools,
     hasMainContent,

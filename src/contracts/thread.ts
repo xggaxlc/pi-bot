@@ -20,6 +20,27 @@ export interface ThreadAttachment {
   bytes?: number;
 }
 
+export interface ThreadNestedCall {
+  id: number;
+  name: string;
+  args: string;
+  status: 'running' | 'ok' | 'error' | 'cancelled';
+  durationMs?: number;
+  error?: string;
+}
+
+export interface LiveNestedToolProgress {
+  callId: string;
+  parentCallId: string;
+  name: string;
+  status: string;
+  args?: string;
+  output?: string;
+  isError?: boolean;
+  durationMs?: number;
+  error?: string;
+}
+
 export interface ThreadEntry {
   id: string;
   conversationId: string;
@@ -71,6 +92,8 @@ export interface ThreadEntry {
   failed?: boolean;
   /** `tool` / `app.scheduled-report`: dispatched task or schedule title, from structured fields (never parsed from text). */
   title?: string;
+  /** `tool` only (e.g. `codemode`): nested tool calls executed inside this call. */
+  nestedCalls?: ThreadNestedCall[];
   /**
    * `app.compaction` only: the `seq` of the first entry the compaction **kept** (`record.head`). A compaction
    * summary is appended at the tail but describes a boundary further up, so the UI sorts it by this key to draw
@@ -232,6 +255,7 @@ export interface LiveStateView {
   partialThinking?: string;
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
+  nestedTools?: LiveNestedToolProgress[];
   queue?: QueuedSubmission[];
   /** Tool rounds this run has taken. Resets to 0 on every run. */
   turns?: number;
