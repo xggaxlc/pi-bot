@@ -2,16 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Context } from '@earendil-works/chord';
-import type { Message } from '@earendil-works/pi-ai';
+import type { Api, Message, Model } from '@earendil-works/pi-ai';
 import { botMemoryDir } from '../config.js';
+import { THINKING_LEVELS } from '../contracts/bot.js';
 import { CAPACITY_REPLACE_ONLY_PCT, type MemoryActor } from '../contracts/memory.js';
+import type { SettingValue } from '../contracts/settings.js';
 import { resolvePluginIds } from '../domain/plugins.js';
 import { resolveInstanceTimezone, resolveSettings } from '../domain/settings.js';
-import type { BotConfig } from '../domain/types.js';
+import type { BotConfig, ThinkingLevel } from '../domain/types.js';
+import type { ModelManager } from '../runtime/models.js';
 import { createLogger } from '../log.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { renderPrompt } from '../prompts/render.js';
-import { resolveMemoryConfig } from './config.js';
 import {
   MAX_DISTILLED_ENTRY_CHARS,
   MAX_DISTILLED_SUMMARY_CHARS,
@@ -24,7 +26,6 @@ import {
   isNearMemoryCap,
   normalizeEntryText,
   parseJsonObjectRecord,
-  resolveReviewChatModel,
   type DistillDeps,
   type DistillOutcome,
 } from './distill-trace.js';
@@ -482,6 +483,38 @@ function buildMemorySnapshotText(memory: DistillDeps['memory'], bot: BotConfig):
   return { view, snapshotText, topicsText };
 }
 
+/**
+ * Model used for the periodic dream (D238): the global `memory.dreamModel`, else the global default model.
+ *
+ * Deliberately ignores `bot.model` and the memory plugin's per-bot `reviewModel`: 整理是实例级的后台动作，
+ * 不该跟着「活跃的 Bot 用什么模型」漂移。A configured model that is no longer in the catalog falls back to
+ * the default with a warning instead of silently skipping every sweep.
+ */
+export function resolveDreamChatModel(
+  models: ModelManager,
+  settings: Record<string, SettingValue>,
+): Model<Api> | undefined {
+  const configured = typeof settings['memory.dreamModel'] === 'string' ? settings['memory.dreamModel'].trim() : '';
+  if (configured) {
+    const found = models.findModel(configured);
+    if (found) return found;
+    log.warn(`memory.dreamModel「${configured}」不在模型目录里，改用全局默认模型`);
+  }
+  const fallback = models.defaultModelRef();
+  return fallback ? models.findModel(fallback) : undefined;
+}
+
+/**
+ * Thinking level for the dream: the global `memory.dreamThinking` (default `medium`), narrowed to the
+ * contract's list. Whether the chosen model can actually do it is decided later by `clampThinkingLevel`
+ * — a stale stored value must not stop the sweep.
+ */
+export function resolveDreamThinking(settings: Record<string, SettingValue>): ThinkingLevel {
+  const raw = settings['memory.dreamThinking'];
+  if (typeof raw === 'string' && THINKING_LEVELS.includes(raw as ThinkingLevel)) return raw as ThinkingLevel;
+  return 'medium';
+}
+
 export type DreamDeps = Omit<DistillDeps, 'harness'> & {
   harness?: DistillDeps['harness'];
 };
@@ -516,7 +549,6 @@ async function runDreamBotMemory(
     return emptyOutcome('skipped', 'plugin_disabled');
   }
 
-  const memCfg = resolveMemoryConfig(bot);
   const settings = resolveSettings(bot.id).values;
   if (!input.force && settings['memory.dreamEnabled'] === false) {
     return emptyOutcome('skipped', 'dream_disabled');
@@ -553,10 +585,11 @@ async function runDreamBotMemory(
     }
   }
 
-  const model = resolveReviewChatModel(deps.models, bot, memCfg.reviewModel);
+  const model = resolveDreamChatModel(deps.models, settings);
   if (!model) {
     return emptyOutcome('skipped', 'no_model', { fingerprint, day: today });
   }
+  const thinking = resolveDreamThinking(settings);
 
   const pct = Math.round((view.used / Math.max(1, view.limit)) * 100);
   const capacityLine = `当前容量：${view.used} / ${view.limit} 字符（${pct}%，阈值 ${CAPACITY_REPLACE_ONLY_PCT}%）`;
@@ -586,6 +619,7 @@ async function runDreamBotMemory(
   const response = await invokeDistillModel({
     models: deps.models,
     model,
+    thinking,
     messages,
     signal,
     logContext: `dream:${bot.id}`,
@@ -636,6 +670,8 @@ async function runDreamBotMemory(
     });
     log.info('memory dream applied', {
       botId: bot.id,
+      model: `${model.provider}/${model.id}`,
+      thinking: response.thinking,
       ...outcome,
     });
   }

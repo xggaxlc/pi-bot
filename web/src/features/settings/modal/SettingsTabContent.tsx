@@ -120,6 +120,9 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       <ContextTab
         specByKey={form.specByKey}
         advancedSpecs={form.advancedContextSpecs}
+        dreamSpecs={form.dreamContextSpecs}
+        models={form.models}
+        defaultModel={form.payload?.defaultModel ?? null}
         drafts={form.drafts}
         sources={form.payload?.sources}
         overrideModels={form.overrideModels}

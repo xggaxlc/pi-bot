@@ -6,7 +6,7 @@ import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works
 import type { BotDb } from '../db.js';
 import { resolvePluginIds } from '../domain/plugins.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, ModelRef } from '../domain/types.js';
+import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -562,15 +562,28 @@ function assistantResponseText(message: AssistantMessage): string {
     .trim();
 }
 
-/** Invoke the distillation review model once and normalize abort/error outcomes. */
+/**
+ * Invoke the distillation review model once and normalize abort/error outcomes.
+ *
+ * `thinking` defaults to `'off'` (trace / dm / risk review never pay for reasoning). The periodic memory
+ * dream passes the global `memory.dreamThinking` instead (D238); either way the request carries
+ * `clampThinkingLevel(model, level)`, i.e. only a level this model really accepts. A model without
+ * reasoning collapses to `'off'` here, and the substitution is logged so an operator can tell which
+ * level actually ran.
+ */
 export async function invokeDistillModel(input: {
   models: ModelManager;
   model: Model<Api>;
   messages: Message[];
   signal?: AbortSignal;
   logContext: string;
-}): Promise<{ rawText: string } | { settled: boolean; outcome: DistillOutcome }> {
-  const thinking = clampThinkingLevel(input.model, 'off');
+  thinking?: ThinkingLevel;
+}): Promise<{ rawText: string; thinking: ThinkingLevel } | { settled: boolean; outcome: DistillOutcome }> {
+  const requested = input.thinking ?? 'off';
+  const thinking = clampThinkingLevel(input.model, requested) as ThinkingLevel;
+  if (thinking !== requested) {
+    log.info(`${input.logContext} 模型 ${input.model.id} 不支持 thinking=${requested}，实际使用 ${thinking}`);
+  }
   const response = await input.models.models.completeSimple(
     input.model,
     { messages: input.messages },
@@ -594,7 +607,7 @@ export async function invokeDistillModel(input: {
     return { settled: true, outcome: { status: 'skipped', reason: `model_${response.stopReason}` } };
   }
 
-  return { rawText: assistantResponseText(response) };
+  return { rawText: assistantResponseText(response), thinking };
 }
 
 /** Deduplicate concurrent in-flight distillation runs sharing the same idempotency key. */

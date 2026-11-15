@@ -14,6 +14,7 @@ process.env.PI_BOT_TEST = '1';
 process.env.PI_BOT_NO_SERVE = '1';
 
 interface ChatRequestPayload {
+  model?: string;
   messages?: Array<{ role: string; content: unknown }>;
 }
 
@@ -82,7 +83,11 @@ fs.writeFileSync(
         baseUrl: `http://127.0.0.1:${port}/v1`,
         api: 'openai-completions',
         apiKey: 'fake-local-key',
-        models: [{ id: 'fake-1', name: 'Fake', contextWindow: 100000, maxTokens: 2048 }],
+        // 两个模型：默认模型是 fake-1，Bot 自己的模型可以指到 fake-2 —— 记忆整理必须落在前者（D238）。
+        models: [
+          { id: 'fake-1', name: 'Fake', contextWindow: 100000, maxTokens: 2048 },
+          { id: 'fake-2', name: 'Fake Two', contextWindow: 100000, maxTokens: 2048 },
+        ],
       },
     },
   }),
@@ -395,4 +400,39 @@ test('Platform.evaluateCall integrates RiskClassifier with security.autoMode end
   });
   assert.equal(obfRes.decision, 'ask');
   assert.equal(obfRes.capability, 'shell.dangerous');
+});
+
+test('dream 用全局默认模型，不看 bot.model；设了 memory.dreamModel 才改用它（D238）', async () => {
+  const deps = {
+    db: platform.db,
+    store: platform.store,
+    memory: platform.memory,
+    memoryDb: platform.memoryDb,
+    models: platform.models,
+  };
+  // 这个 Bot 自己的模型是 fake-2；整理不该跟着它走。
+  const modelBot = platform.store.createBot({ name: 'DreamModelBot', model: { provider: 'fake', modelId: 'fake-2' } });
+  appendJournalLine({ botId: modelBot.id, at: Date.now(), src: 'dm', text: '记一条：先看服务端日志再改配置' });
+
+  dreamQueue.push(JSON.stringify({ ops: [] }));
+  const before = dreamRequests.length;
+  const first = await dreamBotMemory({ botId: modelBot.id, force: true }, deps);
+  assert.equal(first.status, 'done', JSON.stringify(first));
+  assert.equal(dreamRequests.length, before + 1);
+  assert.equal(
+    dreamRequests.at(-1)?.model,
+    'fake-1',
+    '没设置 memory.dreamModel 时用全局默认模型，不是 bot.yaml 里的 fake-2',
+  );
+
+  // 显式指定整理用的模型：全局设置优先。
+  writeGlobalSettings({ 'memory.dreamModel': 'fake/fake-2' });
+  try {
+    dreamQueue.push(JSON.stringify({ ops: [] }));
+    const second = await dreamBotMemory({ botId: modelBot.id, force: true }, deps);
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal(dreamRequests.at(-1)?.model, 'fake-2', 'memory.dreamModel 优先于全局默认模型');
+  } finally {
+    writeGlobalSettings({ 'memory.dreamModel': null });
+  }
 });

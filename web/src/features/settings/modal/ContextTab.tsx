@@ -1,7 +1,8 @@
 import React, { Suspense, lazy } from 'react';
 import { ChevronDown } from 'lucide-react';
-import type { SettingSpec, SettingsPayload } from '../../../types';
+import type { ModelInfo, ModelRef, SettingSpec, SettingsPayload } from '../../../types';
 import { SettingControl, displayValue, triggerSummary } from '../SettingControl';
+import { DreamMemorySection } from './DreamMemorySection';
 import { TabSkeleton } from './TabSkeleton';
 
 const ModelCompactionTable = lazy(() =>
@@ -11,6 +12,12 @@ const ModelCompactionTable = lazy(() =>
 interface ContextTabProps {
   specByKey: Map<string, SettingSpec>;
   advancedSpecs: SettingSpec[];
+  /** 跨会话记忆整理的四项（`memory.dream*`），单独一块渲染；缺省 = 不渲染这一块（老调用方）。 */
+  dreamSpecs?: SettingSpec[];
+  /** 模型目录（`/api/models`）：思考级别的可选项按所选模型的 `thinkingLevels` 过滤。 */
+  models?: ModelInfo[];
+  /** 实际生效的全局默认模型，用于「跟随全局默认：<模型名>」显示真实名字。 */
+  defaultModel?: ModelRef | null;
   drafts: Record<string, string | boolean>;
   sources?: SettingsPayload['sources'];
   overrideModels: string[];
@@ -26,6 +33,9 @@ interface ContextTabProps {
 export const ContextTab: React.FC<ContextTabProps> = ({
   specByKey,
   advancedSpecs,
+  dreamSpecs = [],
+  models = [],
+  defaultModel = null,
   drafts,
   sources,
   overrideModels,
@@ -100,6 +110,18 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           />
         </Suspense>
       </section>
+
+      {dreamSpecs.length > 0 && (
+        <DreamMemorySection
+          specs={dreamSpecs}
+          drafts={drafts}
+          sources={sources}
+          models={models}
+          defaultModel={defaultModel}
+          disabled={disabled}
+          onDraftChange={onDraftChange}
+        />
+      )}
     </div>
   );
 };
