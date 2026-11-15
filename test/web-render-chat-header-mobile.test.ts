@@ -191,10 +191,28 @@ test('空态不渲染空壳：没有轮次 / 上下文 / 可停项时，面板�
   assert.equal(countOf(html, 'data-more-item="'), 3, '定时 + 电脑桌面 + 工作台面板');
   assert.ok(!html.includes('data-unread-total'), '0 条未读不留空壳');
 
+  assert.equal(countOf(html, 'my-1 h-px'), 1, '上面有指示 / 动作时才有那条分隔线');
+
   // 没有选中 Bot 时「定时任务」整行不出现 —— 与栏上那颗同一条门控（`{activeBot && …}`）
   const noBot = await renderUi(h(ChatHeaderBar, { ...FULL, activeBot: null, moreMenuOpen: true }));
   assert.equal(countOf(noBot, 'data-more-item="schedules"'), 0, '没有 Bot 就不摆「定时任务」');
   assert.equal(countOf(noBot, 'data-more-item="'), 2, '电脑桌面 + 工作台面板');
+
+  // 上面什么都没有时，面板顶上不留一条孤零零的分隔线
+  const bare = await renderUi(
+    h(ChatHeaderBar, {
+      ...FULL,
+      activeBot: null,
+      turns: null,
+      maxTurns: null,
+      contextTokens: null,
+      contextWindow: null,
+      stoppableCount: 0,
+      unreadTotal: 0,
+      moreMenuOpen: true,
+    }),
+  );
+  assert.equal(countOf(bare, 'my-1 h-px'), 0, '面板顶上不留孤零零的分隔线');
 });
 
 test('交互接线：点外部 / Esc / Tab 出去收起，动作先收起再执行', () => {

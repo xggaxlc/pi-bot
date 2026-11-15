@@ -117,6 +117,9 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
 
   // 收起态也要让「有东西可停 / 有东西在跑」在栏上留个点：收进菜单不等于把信号也藏了。
   const attention = stoppableCount > 0 || runningBotSchedulesCount > 0 || hasRunningTasks;
+  // 分隔线只隔「有内容 / 没内容」两半：没有选中 Bot 又没有轮次与上下文时，别在面板顶上留一条孤线。
+  const hasRowsAboveDivider =
+    turns !== null || (contextTokens !== null && contextWindow !== null) || hasActiveBot;
 
   return (
     <div ref={rootRef} onBlur={handleBlur} className="sm:hidden relative" data-chat-header-more-root="">
@@ -225,7 +228,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
           )}
 
           {/* 上面是指示 / 动作，下面是两个「开关」，一条细线分开。 */}
-          <div className="my-1 h-px bg-[var(--border-subtle)]" aria-hidden="true" />
+          {hasRowsAboveDivider && <div className="my-1 h-px bg-[var(--border-subtle)]" aria-hidden="true" />}
 
           {onToggleDesktop && (
             <button
