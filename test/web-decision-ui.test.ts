@@ -10,12 +10,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const {
   answerText,
   CLOSED_TEXT,
   findLatestOpenDecision,
+  orderDecisionOptionIds,
   resolveDecisionKeyAction,
   toDecisionView,
   toggleDecisionOption,
@@ -23,6 +24,7 @@ const {
   answerText: (decision: any) => string;
   CLOSED_TEXT: Record<string, string>;
   findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => { decision: any; workId: string } | undefined;
+  orderDecisionOptionIds: (options: readonly { id: string }[], selected: readonly string[]) => string[];
   resolveDecisionKeyAction: (input: any) => any;
   toDecisionView: (entry: any) => any;
   toggleDecisionOption: (selected: readonly string[], optionId: string) => string[];
@@ -62,6 +64,20 @@ test('toggleDecisionOption：纯函数增删选中项，不修改原数组', () 
   const removed = toggleDecisionOption(added, 'o1');
   assert.deepEqual(removed, ['o2']);
   assert.deepEqual(added, ['o1', 'o2']);
+});
+
+test('orderDecisionOptionIds：无论点击顺序如何都按卡片选项顺序输出，保证服务端幂等一致', () => {
+  const options = [{ id: 'o1' }, { id: 'o2' }, { id: 'o3' }];
+  assert.deepEqual(orderDecisionOptionIds(options, ['o3', 'o1']), ['o1', 'o3']);
+  assert.deepEqual(orderDecisionOptionIds(options, ['o2', 'o3', 'o1']), ['o1', 'o2', 'o3']);
+  assert.deepEqual(orderDecisionOptionIds(options, ['o1', 'ghost', 'o1']), ['o1']);
+
+  const cardSource = readWebSource('features/board/DecisionCard.tsx');
+  assert.match(cardSource, /orderDecisionOptionIds\(options, selectedIds\)/, '多选提交按选项规范顺序');
+  assert.match(cardSource, /keyCode === 229/, '兼容 Safari/CJK 输入法组合态');
+
+  const hookSource = readWebSource('features/chat/useDecisionAnswers.ts');
+  assert.match(hookSource, /setNotices\(\{\}\)/, '切换会话时清理残留错误提示');
 });
 
 test('findLatestOpenDecision：倒序找最新未决卡片并尊重本地补丁', () => {

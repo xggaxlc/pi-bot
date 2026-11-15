@@ -236,7 +236,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
 
-  const decisionAnswers = useDecisionAnswers(entries);
+  const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const latestOpenDecision = useMemo(
     () => findLatestOpenDecision(entries, decisionAnswers.patches),
     [entries, decisionAnswers.patches],

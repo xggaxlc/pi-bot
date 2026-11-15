@@ -21,6 +21,7 @@ import type { WorkDecisionView } from '../../lib/workDecision';
 import {
   CLOSED_TEXT,
   answerText,
+  orderDecisionOptionIds,
   resolveDecisionKeyAction,
   shouldSubmitDecision,
   toggleDecisionOption,
@@ -157,7 +158,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       customOpen: custom,
       inTextInput,
       inCustomInput,
-      isComposing: event.nativeEvent.isComposing,
+      isComposing: event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229,
       hasModifier: event.metaKey || event.ctrlKey || event.altKey,
       open,
     });
@@ -188,9 +189,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         setCustom(false);
         cardRef.current?.focus();
         break;
-      case 'submit-multi':
-        if (selectedIds.length > 0) submit({ optionIds: selectedIds });
+      case 'submit-multi': {
+        const ordered = orderDecisionOptionIds(options, selectedIds);
+        if (ordered.length > 0) submit({ optionIds: ordered });
         break;
+      }
       case 'submit-custom': {
         const trimmed = text.trim();
         if (trimmed) submit({ text: trimmed });
@@ -381,7 +384,10 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 variant="primary"
                 size="xs"
                 disabled={!open || selectedIds.length === 0}
-                onClick={() => submit({ optionIds: selectedIds })}
+                onClick={() => {
+                  const ordered = orderDecisionOptionIds(options, selectedIds);
+                  if (ordered.length > 0) submit({ optionIds: ordered });
+                }}
                 data-decision-confirm=""
               >
                 确认选择

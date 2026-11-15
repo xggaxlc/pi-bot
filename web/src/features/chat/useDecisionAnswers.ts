@@ -23,11 +23,18 @@ export interface DecisionAnswersController {
   answer: (workId: string, progressId: string, input: DecisionAnswerInput) => void;
 }
 
-export function useDecisionAnswers(entries: readonly ThreadEntry[]): DecisionAnswersController {
+export function useDecisionAnswers(
+  entries: readonly ThreadEntry[],
+  conversationId?: string | null,
+): DecisionAnswersController {
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [decisionGate] = useState(() => createDecisionGate());
   const [patches, setPatches] = useState<Record<string, DecisionPatch>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setNotices({});
+  }, [conversationId]);
 
   const decisionViews = useMemo(() => {
     const map = new Map<string, WorkDecisionView>();

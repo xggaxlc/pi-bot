@@ -94,6 +94,15 @@ export function toggleDecisionOption(selected: readonly string[], optionId: stri
     : [...selected, optionId];
 }
 
+/** 按卡片选项展示顺序规范化多选 id，确保无论点击顺序如何都与服务端幂等校验口径一致。 */
+export function orderDecisionOptionIds(
+  options: readonly { id: string }[],
+  selected: readonly string[],
+): string[] {
+  const picked = new Set(selected);
+  return options.map((option) => option.id).filter((id) => picked.has(id));
+}
+
 /**
  * 在当前会话 entries 中找**最新**一张仍可回答的决定卡（倒序扫描，叠加本地补丁）。
  *
