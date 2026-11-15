@@ -84,6 +84,9 @@ export const PROMPT_NAMES: readonly string[] = [
   'memory/distill-dm-user',
   'memory/distill-dm-capacity-near',
   'memory/distill-dm-capacity-normal',
+  'memory/distill-dream-system',
+  'memory/distill-dream-user',
+  'security/risk-classifier',
   // 提示词抽离收尾：其余插件仍内联在 TS 里的工具描述（T-f 已改好文字，这里只搬家，逐字不变）。
   'tools/tool_search',
   'tools/memory',

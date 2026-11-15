@@ -25,10 +25,10 @@ import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import { saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
-import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
+import { resolveSettings, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
 import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
-import { saveSecurityPolicy } from '../domain/security.js';
+import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import type { EnvironmentHostKeyRecord } from '../domain/environments.js';
 import type {
@@ -45,11 +45,13 @@ import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import { MemoryDreamer, type createMemoryDreamTask } from '../memory/distill-dream.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
+import { RiskClassifier, createModelRiskClassifier } from './risk-classifier.js';
 import { createMigrations } from './migrations.js';
 import type { BotPurgeResult } from './delete-cascade.js';
 import type { TrashEntry } from '../domain/trash.js';
@@ -90,6 +92,7 @@ import {
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
+  installMemoryDreamTask,
   installTaskDefinitions,
   openPlatformHarness,
   recoverFromStorageFailure,
@@ -181,6 +184,9 @@ export class Platform {
   private readonly usagePost: UsagePost;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
+  private memoryDreamTask!: ReturnType<typeof createMemoryDreamTask>;
+  private readonly memoryDreamer: MemoryDreamer;
+  private readonly riskClassifier: RiskClassifier;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
@@ -267,6 +273,17 @@ export class Platform {
       events: this.events,
       store: this.store,
       whoIs: (conversationId) => this.whoIs(conversationId),
+    });
+    this.riskClassifier = new RiskClassifier({
+      autoClassifier: createModelRiskClassifier(this.models, this.store),
+    });
+    this.memoryDreamer = new MemoryDreamer({
+      db: this.db,
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      models: this.models,
+      harness: () => this.harness,
     });
     this.live = createLiveView({
       store: this.store,
@@ -573,6 +590,7 @@ export class Platform {
     this.subagentTask = tasks.subagentTask;
     this.memoryDistillTask = tasks.memoryDistillTask;
     this.dmDistillTask = tasks.dmDistillTask;
+    this.memoryDreamTask = tasks.memoryDreamTask;
     this.workTask = this.workRuntime.buildWorkTask();
     installTaskDefinitions(this.registry, [
       this.assignmentTask,
@@ -584,6 +602,7 @@ export class Platform {
       this.workTask,
       this.scheduler.routineTask,
     ]);
+    installMemoryDreamTask(this.registry, this.memoryDreamTask);
 
     this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
     this.harness = await openPlatformHarness(
@@ -632,6 +651,7 @@ export class Platform {
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
     // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
     this.startUploadsGc();
+    this.memoryDreamer.start();
 
     this.harness.closed.then((end) => {
       if (end.kind !== 'failed') return;
@@ -656,6 +676,7 @@ export class Platform {
     this.scheduler.stop();
     this.workRuntime.stopClocks();
     this.uploads.stop();
+    this.memoryDreamer.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
@@ -1076,7 +1097,32 @@ export class Platform {
 
   // -------------------------------------------------------------- security
   async evaluateCall(input: EvaluationInput): Promise<Decision> {
-    return this.approvals.evaluateCall(input);
+    const base = await this.approvals.evaluateCall(input);
+    const { bot } = await this.whoIs(input.conversationId);
+    const policy = loadSecurityPolicy();
+    const { preset } = effectiveRules(policy, bot.security);
+    const settings = resolveSettings(bot.id).values;
+    const classified = await this.riskClassifier.classify({
+      botId: bot.id,
+      preset,
+      autoMode: settings['security.autoMode'] === true,
+      approvalMode: bot.approvalMode,
+      tool: input.tool,
+      args: input.args,
+      cwd: this.store.resolveCwd(bot),
+      base,
+    });
+    if (classified.source !== 'base') {
+      this.db.audit({
+        botId: bot.id,
+        conversationId: input.conversationId,
+        tool: input.tool,
+        capability: classified.decision.capability,
+        decision: classified.decision.decision,
+        detail: classified.decision.reason,
+      });
+    }
+    return classified.decision;
   }
 
   async requestApproval(input: ApprovalInput): Promise<boolean> {

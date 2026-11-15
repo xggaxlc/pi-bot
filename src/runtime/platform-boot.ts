@@ -16,6 +16,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import { createMemoryDreamTask } from '../memory/distill-dream.js';
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
@@ -93,6 +94,7 @@ export function createTaskDefinitions(deps: {
     subagentTask: createSubagentTask(deps.services),
     memoryDistillTask: createMemoryDistillTask({ ...distillDeps }),
     dmDistillTask: createDmDistillTask({ ...distillDeps }),
+    memoryDreamTask: createMemoryDreamTask({ ...distillDeps }),
   };
 }
 
@@ -109,6 +111,18 @@ export function installTaskDefinitions(registry: ReturnType<typeof createRegistr
     tasks,
   } as unknown as Extension;
   registry.install(assignmentExtension);
+}
+
+/**
+ * Install the periodic cross-session memory dreaming task definition (`app.memory.dream`) in its own extension
+ * so the legacy+`app.work` `assignments` extension array stays intact.
+ */
+export function installMemoryDreamTask(registry: ReturnType<typeof createRegistry>, task: unknown): void {
+  const dreamExtension = {
+    name: 'memory-dream',
+    tasks: [task],
+  } as unknown as Extension;
+  registry.install(dreamExtension);
 }
 
 /**

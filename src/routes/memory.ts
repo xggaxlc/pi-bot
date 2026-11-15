@@ -3,8 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Hono } from 'hono';
-import { num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
+import { dreamBotMemory } from '../memory/distill-dream.js';
 import { JOURNAL_DIR, journalDayOfPath, journalHitLine } from '../memory/journal.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { Platform } from '../runtime/platform.js';
@@ -39,6 +40,12 @@ const writeTopicSchema = obj({
 
 const deleteTopicSchema = obj({
   conversationId: opt(str()),
+});
+
+const dreamMemorySchema = obj({
+  botId: opt(str()),
+  conversationId: opt(str()),
+  force: opt(bool()),
 });
 
 export function registerMemory(app: Hono, platform: Platform): void {
@@ -278,5 +285,41 @@ export function registerMemory(app: Hono, platform: Platform): void {
     if (!conversationId || !query) return c.json({ error: 'conversationId 和 query 必填' }, 400);
     const text = await platform.searchMemory({ conversationId, query, scope: 'all', via: 'http' });
     return c.json({ text });
+  });
+
+  app.post('/api/memory/dream', async (c) => {
+    const body = await parseJsonBody(c, dreamMemorySchema, { fallback: {} });
+    let botId = body.botId?.trim();
+    if (!botId && body.conversationId) {
+      try {
+        const who = await platform.whoIs(body.conversationId);
+        botId = who.bot.id;
+      } catch {
+        return c.json({ error: '未知会话' }, 404);
+      }
+    }
+    if (!botId) return c.json({ error: 'botId 或 conversationId 必填' }, 400);
+    const bot = platform.store.getBot(botId);
+    if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
+
+    // Note: intentionally does NOT refresh live DM snapshots so prompt caches stay intact.
+    const outcome = await dreamBotMemory(
+      {
+        botId: bot.id,
+        force: body.force ?? true,
+        trigger: 'manual',
+      },
+      {
+        db: platform.db,
+        store: platform.store,
+        memory: platform.memory,
+        memoryDb: platform.memoryDb,
+        models: platform.models,
+      },
+    );
+    return c.json({
+      outcome,
+      view: platform.memory.read('bot', bot),
+    });
   });
 }
