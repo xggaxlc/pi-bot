@@ -47,7 +47,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
         onKeyUp={onKeyUp}
         onBlur={onBlur}
         onContextMenu={(e) => e.preventDefault()}
-        className="max-w-full max-h-full w-auto h-auto rounded-[var(--radius-sm)] shadow-lg bg-black outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/50 touch-none cursor-crosshair"
+        className="max-w-full max-h-full w-auto h-auto rounded-[var(--radius-sm)] shadow-lg bg-black outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/50 touch-none cursor-default"
       />
 
       {wsState === 'connecting' && (

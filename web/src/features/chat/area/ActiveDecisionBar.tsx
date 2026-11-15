@@ -3,7 +3,7 @@ import { LocateFixed, Sparkles } from 'lucide-react';
 import { Kbd } from '../../../ui/Kbd';
 import { cn } from '../../../lib/utils';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import { shouldSubmitDecision, type WorkDecisionView } from '../../../lib/workDecision';
+import { shouldSubmitDecision, stripMarkdownInline, type WorkDecisionView } from '../../../lib/workDecision';
 
 export interface ActiveDecisionBarProps {
   decision: WorkDecisionView;
@@ -38,8 +38,11 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
           <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
             {isMultiQuestion ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}
           </span>
-          <span className="text-[12px] font-medium text-[var(--text-primary)] truncate" title={decision.prompt}>
-            {decision.prompt}
+          <span
+            className="text-[12px] font-medium text-[var(--text-primary)] truncate"
+            title={stripMarkdownInline(decision.prompt)}
+          >
+            {stripMarkdownInline(decision.prompt)}
           </span>
         </div>
         <button
@@ -55,11 +58,12 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
 
       {isMultiQuestion ? (
         <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
-          {decision.questions!.map((q, idx) => `${idx + 1}. ${q.prompt}`).join(' / ')}
+          {decision.questions!.map((q, idx) => `${idx + 1}. ${stripMarkdownInline(q.prompt)}`).join(' / ')}
         </p>
       ) : decision.multiSelect ? (
         <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
-          多选（{decision.options.length} 项可选）：{decision.options.map((option) => option.label).join(' / ')}
+          多选（{decision.options.length} 项可选）：
+          {decision.options.map((option) => stripMarkdownInline(option.label)).join(' / ')}
         </p>
       ) : decision.options.length > 0 ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -78,7 +82,7 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
               )}
             >
               <Kbd className="text-[9.5px] px-1 py-0 shrink-0">{idx + 1}</Kbd>
-              <span className="truncate">{option.label}</span>
+              <span className="truncate">{stripMarkdownInline(option.label)}</span>
               {option.recommended ? <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" /> : null}
             </button>
           ))}

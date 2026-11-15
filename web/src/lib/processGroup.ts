@@ -154,17 +154,50 @@ function isInvisibleProcessBridge(entry: ThreadEntry): boolean {
  *
  * 只重排引用数组，不修改任何 entry 对象（`ChatEntryRow` 的 memo 与 `seq` 游标同步均不受影响）。
  */
+const TOOL_ARTIFACT_ROLES: Readonly<Record<string, ThreadEntry['role']>> = {
+  send_file: 'bot-file',
+  report_to_user: 'work-progress',
+  request_secret: 'secret-request',
+};
+
+function isAlignableWorkProgress(entry: ThreadEntry): boolean {
+  if (entry.role !== 'work-progress') return false;
+  const workId = (entry.workId ?? '').trim();
+  if (!workId || workId.startsWith('dm:')) return true;
+  return (entry.conversationId ?? '').startsWith('sched:');
+}
+
+function progressScope(entry: ThreadEntry): string {
+  return entry.workId && !entry.workId.startsWith('dm:') ? entry.workId : '';
+}
+
+/**
+ * 把工具执行期间先发出的产物消息对齐到工具结果后面显示（或者把工具结果挪到产物之前），
+ * 让 `send_file` / `report_to_user` / `request_secret` 的 tool_result 与当前轮其它工具合并进同一条过程组，
+ * 不至于在卡片下方再冒出孤立的「已完成 1 次操作」与重复头像。
+ */
 export function alignSendFileEntries<T extends ThreadEntry>(entries: readonly T[]): T[] {
   if (entries.length < 2) return entries.slice();
   const result: T[] = [];
   for (const entry of entries) {
-    if (entry.role === 'tool' && entry.toolName === 'send_file' && !entry.failed) {
+    const targetRole =
+      entry.role === 'tool' && !entry.failed && entry.toolName
+        ? TOOL_ARTIFACT_ROLES[entry.toolName]
+        : undefined;
+    if (targetRole) {
       let pos = result.length;
-      let seenBotFile = false;
+      let seenArtifact = false;
+      let targetScope: string | null = null;
       while (pos > 0) {
         const prev = result[pos - 1]!;
-        if (prev.role === 'bot-file') {
-          seenBotFile = true;
+        if (prev.role === targetRole) {
+          if (targetRole === 'work-progress') {
+            if (!isAlignableWorkProgress(prev)) break;
+            const scope = progressScope(prev);
+            if (targetScope === null) targetScope = scope;
+            else if (scope !== targetScope) break;
+          }
+          seenArtifact = true;
           pos -= 1;
           continue;
         }
@@ -174,9 +207,9 @@ export function alignSendFileEntries<T extends ThreadEntry>(entries: readonly T[
         }
         break;
       }
-      if (seenBotFile) {
-        // 停在前方的纯空 tool-call assistant 之后、第一个 `bot-file` 之前，保留原相邻关系。
-        while (pos < result.length && result[pos]!.role !== 'bot-file') {
+      if (seenArtifact) {
+        // 停在前方的纯空 tool-call assistant 之后、第一个目标产物之前，保留原相邻关系。
+        while (pos < result.length && result[pos]!.role !== targetRole) {
           pos += 1;
         }
         result.splice(pos, 0, entry);

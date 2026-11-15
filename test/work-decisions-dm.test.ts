@@ -74,7 +74,7 @@ test('主对话决定卡：提交单选回答会投递 app.work-answer 并发送
       { now: Date.now() },
     );
     assert.equal(created.ok, true, created.message);
-    assert.match(created.message, /请简短说明并结束本轮，等待用户选择/);
+    assert.match(created.message, /直接结束本轮等待用户选择/);
 
     const card = (await progressOf(alphaDm)).find((entry) => entry.id === created.progressId)!;
     const workId = `dm:${alphaDm}`;

@@ -6,7 +6,7 @@ import type {
   ThreadEntry,
 } from '../../../types';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import { buildWorkCardLayout, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
+import { buildWorkCardLayout, workGroupKey, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
 import {
   stackScheduledReports,
   type ScheduledReportStack,
@@ -230,6 +230,14 @@ export function buildChatEntryRows(params: {
       continue;
     }
     if (role === 'tool') continue;
+    if (role === 'work-progress' || role === 'secret-request') {
+      // 未决卡片 / 进展不拆断当前助手轮次；已回答或已关闭代表用户已交互、进入新回合，恢复独立头像。
+      if (isResolvedInteractionCard(row.entry)) {
+        inAssistantTurn = false;
+      }
+      prevProcessRow = null;
+      continue;
+    }
     inAssistantTurn = false;
     prevProcessRow = null;
   }
@@ -312,6 +320,16 @@ export function resolveTrailingLiveTurn(params: {
   };
 }
 
+function isResolvedInteractionCard(entry: ThreadEntry): boolean {
+  if (entry.role === 'work-progress') {
+    return Boolean(entry.answeredWith || entry.closedReason);
+  }
+  if (entry.role === 'secret-request') {
+    return Boolean(entry.secretRequest && entry.secretRequest.status !== 'pending');
+  }
+  return false;
+}
+
 /**
  * 判断时间线尾部是否已经处在当前 Bot 回复轮次中（已画过过程组或助手气泡），
  * 用来决定流式 `LiveBubble` 是否需要隐藏重复头像与名字。
@@ -322,7 +340,7 @@ export function hasActiveTurnHeader(
 ): boolean {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e.taskId) return false;
+    if (e.taskId || workGroupKey(e)) return false;
     const role = e.role;
     if (role === 'assistant') {
       if (e.text.trim() || e.error || (options.showThinking && e.thinking)) return true;
@@ -333,6 +351,10 @@ export function hasActiveTurnHeader(
       continue;
     }
     if (role === 'bot-file') return true;
+    if (role === 'work-progress' || role === 'secret-request') {
+      if (isResolvedInteractionCard(e)) return false;
+      continue;
+    }
     return false;
   }
   return false;

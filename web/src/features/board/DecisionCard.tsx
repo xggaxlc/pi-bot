@@ -13,8 +13,10 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, HelpCircle, PenLine, Sparkles } from 'lucide-react';
+import type { Components } from 'react-markdown';
 import { Button } from '../../ui/Button';
 import { Kbd } from '../../ui/Kbd';
+import { readMarkdownRuntime } from '../../lib/markdownRuntime';
 import { cn } from '../../lib/utils';
 import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
 import type { WorkDecisionDraftMap, WorkDecisionOptionView, WorkDecisionView } from '../../lib/workDecision';
@@ -22,12 +24,14 @@ import {
   CLOSED_TEXT,
   answerText,
   buildMultiQuestionAnswers,
+  hasSelectModeHint,
   isQuestionDraftComplete,
   multiQuestionAnswerItems,
   nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
   resolveDecisionKeyAction,
   shouldSubmitDecision,
+  stripMarkdownInline,
   toggleDecisionOption,
 } from '../../lib/workDecision';
 
@@ -42,6 +46,78 @@ export interface DecisionCardProps {
   /** 开发者视图：显示 entry id。 */
   showId?: boolean;
 }
+
+const INLINE_MARKDOWN_COMPONENTS: Components = {
+  p: ({ children }) => <>{children}</>,
+  a: ({ href, children, ...props }) => (
+    <a href={href} target="_blank" rel="noreferrer" {...props}>
+      {children}
+    </a>
+  ),
+};
+
+const OPTION_MARKDOWN_COMPONENTS: Components = {
+  p: ({ children }) => <>{children}</>,
+  // 选项外层本身是 <button>，里面不渲染嵌套 <a>
+  a: ({ children }) => <span className="underline">{children}</span>,
+};
+
+const BLOCK_MARKDOWN_COMPONENTS: Components = {
+  p: ({ children }) => <p className="mb-1.5 last:mb-0">{children}</p>,
+  ul: ({ children }) => <ul className="list-disc pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ul>,
+  ol: ({ children }) => <ol className="list-decimal pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ol>,
+  a: ({ href, children, ...props }) => (
+    <a href={href} target="_blank" rel="noreferrer" {...props}>
+      {children}
+    </a>
+  ),
+};
+
+const DecisionMarkdown: React.FC<{
+  content: string;
+  inline?: boolean;
+  bare?: boolean;
+  inButton?: boolean;
+  className?: string;
+  dataPrompt?: boolean;
+}> = ({ content, inline = false, bare = false, inButton = false, className, dataPrompt = false }) => {
+  if (!content) return null;
+  const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
+  if (inline) {
+    const md = (
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        components={inButton ? OPTION_MARKDOWN_COMPONENTS : INLINE_MARKDOWN_COMPONENTS}
+      >
+        {content}
+      </ReactMarkdown>
+    );
+    if (bare) return md;
+    return (
+      <span
+        className={cn('prose min-w-0 [overflow-wrap:anywhere]', className)}
+        style={{ color: 'inherit', lineHeight: 'inherit' }}
+      >
+        {md}
+      </span>
+    );
+  }
+  return (
+    <div
+      {...(dataPrompt ? { 'data-decision-prompt': '' } : {})}
+      className={cn('min-w-0 [overflow-wrap:anywhere]', className)}
+    >
+      <div
+        className="prose min-w-0 [overflow-wrap:anywhere]"
+        style={{ color: 'inherit', lineHeight: 'inherit' }}
+      >
+        <ReactMarkdown remarkPlugins={remarkPlugins} components={BLOCK_MARKDOWN_COMPONENTS}>
+          {content}
+        </ReactMarkdown>
+      </div>
+    </div>
+  );
+};
 
 function clock(at: number): string {
   if (!at || at <= 0) return '';
@@ -69,6 +145,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 
   const questions = decision.questions ?? [];
   const isMultiQuestion = questions.length > 0;
+  const hasMultipleSteps = questions.length > 1;
   const safeStep = isMultiQuestion ? Math.min(Math.max(step, 0), questions.length - 1) : 0;
   const activeQuestion = isMultiQuestion ? questions[safeStep] : undefined;
 
@@ -120,12 +197,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       >
         <div className="min-w-0 max-w-xl">
           {decision.prompt ? (
-            <p
-              data-decision-prompt=""
-              className="text-[11px] text-[var(--text-muted)] line-clamp-2 mb-0.5 break-words"
-            >
-              {decision.prompt}
-            </p>
+            <DecisionMarkdown
+              dataPrompt
+              content={decision.prompt}
+              className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-1.5"
+            />
           ) : null}
           {multiItems.length > 0 ? (
             <div className="space-y-0.5">
@@ -133,9 +209,18 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 {multiItems.map((item) => (
                   <li key={item.questionId} className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="break-words">
-                      {item.index + 1}. {item.prompt ? `${item.prompt} → ` : ''}
-                      {item.choiceText}
+                    <span
+                      className="prose break-words [overflow-wrap:anywhere]"
+                      style={{ color: 'inherit', lineHeight: 'inherit' }}
+                    >
+                      {item.index + 1}.{' '}
+                      {item.prompt ? (
+                        <>
+                          <DecisionMarkdown inline bare content={item.prompt} />
+                          {' → '}
+                        </>
+                      ) : null}
+                      {item.isCustom ? item.choiceText : <DecisionMarkdown inline bare content={item.choiceText} />}
                     </span>
                   </li>
                 ))}
@@ -151,8 +236,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           ) : (
             <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>
-                {answerText(decision)}
+              <span className="prose break-words [overflow-wrap:anywhere]" style={{ color: 'inherit', lineHeight: 'inherit' }}>
+                {decision.answer?.text ? answerText(decision) : <DecisionMarkdown inline bare content={answerText(decision)} />}
                 {time ? ` · ${time}` : ''}
               </span>
               {showId ? <span className="text-[var(--text-muted)] font-mono">#{decision.progressId}</span> : null}
@@ -177,12 +262,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       >
         <div className="min-w-0 max-w-xl">
           {decision.prompt ? (
-            <p
-              data-decision-prompt=""
-              className="text-[11px] text-[var(--text-muted)] line-clamp-2 mb-0.5 break-words"
-            >
-              {decision.prompt}
-            </p>
+            <DecisionMarkdown
+              dataPrompt
+              content={decision.prompt}
+              className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-1.5"
+            />
           ) : null}
           <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
             <HelpCircle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
@@ -355,12 +439,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-amber-500/[0.06] dark:bg-amber-400/[0.06]">
           <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300 min-w-0">
             <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-            {isMultiQuestion ? (
+            {hasMultipleSteps ? (
               <span data-decision-step="">
                 问题 {safeStep + 1} / {questions.length}
               </span>
             ) : (
-              <span>{decision.multiSelect ? '多选 · 需要你选择' : '需要你选择'}</span>
+              <span>{activeMultiSelect ? '多选 · 需要你选择' : '需要你选择'}</span>
             )}
             {showId ? (
               <span className="text-[var(--text-muted)] font-mono font-normal truncate">#{decision.progressId}</span>
@@ -384,24 +468,24 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           {isMultiQuestion ? (
             <>
               {decision.prompt ? (
-                <p
-                  data-decision-prompt=""
-                  className="text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap break-words mb-2"
-                >
-                  {decision.prompt}
-                </p>
+                <DecisionMarkdown
+                  dataPrompt
+                  content={decision.prompt}
+                  className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-2.5"
+                />
               ) : null}
-              <div className="flex flex-wrap items-center gap-1.5 mb-3" aria-label="问题步骤">
-                {questions.map((q, idx) => {
-                  const isCurrent = idx === safeStep;
-                  const isDone = isQuestionDraftComplete(q, drafts[q.id]);
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      disabled={!open}
-                      onClick={() => goToStep(idx)}
-                      title={q.prompt}
+              {hasMultipleSteps ? (
+                <div className="flex flex-wrap items-center gap-1.5 mb-3" aria-label="问题步骤">
+                  {questions.map((q, idx) => {
+                    const isCurrent = idx === safeStep;
+                    const isDone = isQuestionDraftComplete(q, drafts[q.id]);
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        disabled={!open}
+                        onClick={() => goToStep(idx)}
+                        title={stripMarkdownInline(q.prompt)}
                       aria-current={isCurrent ? 'step' : undefined}
                       data-decision-step-pill={String(idx + 1)}
                       className={cn(
@@ -419,25 +503,29 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                   );
                 })}
               </div>
-              <p
+              ) : null}
+              <div
                 data-decision-question-prompt=""
-                className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] whitespace-pre-wrap break-words mb-3"
+                className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] mb-3"
               >
-                {activeQuestion!.prompt}
-                <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">
-                  {activeMultiSelect ? '（可多选）' : '（单选）'}
-                </span>
-              </p>
+                <DecisionMarkdown inline content={activeQuestion!.prompt} />
+                {hasSelectModeHint(activeQuestion!.prompt) ? null : (
+                  <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">
+                    {activeMultiSelect ? '（可多选）' : '（单选）'}
+                  </span>
+                )}
+              </div>
             </>
           ) : (
-            <p className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] whitespace-pre-wrap break-words mb-3">
-              {decision.prompt}
-            </p>
+            <DecisionMarkdown
+              content={decision.prompt}
+              className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] mb-3"
+            />
           )}
 
           <div
             role={activeMultiSelect ? 'group' : 'radiogroup'}
-            aria-label={activeQuestion ? activeQuestion.prompt : decision.prompt}
+            aria-label={stripMarkdownInline(activeQuestion ? activeQuestion.prompt : decision.prompt)}
             className="space-y-1.5"
           >
             {options.map((option, idx) => {
@@ -506,7 +594,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                   <span className="flex-1 min-w-0">
                     <span className="flex items-center flex-wrap gap-1.5">
                       <span className="text-[13px] font-medium text-[var(--text-primary)] leading-snug break-words">
-                        {option.label}
+                        <DecisionMarkdown inline inButton content={option.label} />
                       </span>
                       {option.recommended ? (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-brand)] shrink-0">
@@ -517,7 +605,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                     </span>
                     {option.description ? (
                       <span className="block mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)] break-words">
-                        {option.description}
+                        <DecisionMarkdown inline inButton content={option.description} />
                       </span>
                     ) : null}
                   </span>
@@ -582,33 +670,40 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           ) : null}
 
           {isMultiQuestion ? (
-            <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={!open || safeStep === 0}
-                  onClick={() => goToStep(safeStep - 1)}
-                  data-decision-prev=""
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>上一题</span>
-                </Button>
-                {safeStep < questions.length - 1 && activeQuestionComplete ? (
+            <div
+              className={cn(
+                'mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap',
+                hasMultipleSteps ? 'justify-between' : 'justify-end',
+              )}
+            >
+              {hasMultipleSteps ? (
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
-                    variant="secondary"
+                    variant="ghost"
                     size="xs"
-                    disabled={!open}
-                    onClick={() => goToStep(safeStep + 1)}
-                    data-decision-next=""
+                    disabled={!open || safeStep === 0}
+                    onClick={() => goToStep(safeStep - 1)}
+                    data-decision-prev=""
                   >
-                    <span>下一题</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>上一题</span>
                   </Button>
-                ) : null}
-              </div>
+                  {safeStep < questions.length - 1 && activeQuestionComplete ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      disabled={!open}
+                      onClick={() => goToStep(safeStep + 1)}
+                      data-decision-next=""
+                    >
+                      <span>下一题</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <Button
                 type="button"
                 variant="primary"
@@ -619,7 +714,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 }}
                 data-decision-submit-all=""
               >
-                提交全部 ({answeredCount}/{questions.length})
+                {hasMultipleSteps ? `提交全部 (${answeredCount}/${questions.length})` : '确认选择'}
               </Button>
             </div>
           ) : decision.multiSelect ? (

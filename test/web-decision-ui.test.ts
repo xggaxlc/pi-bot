@@ -17,11 +17,13 @@ const {
   buildMultiQuestionAnswers,
   CLOSED_TEXT,
   findLatestOpenDecision,
+  hasSelectModeHint,
   isDecisionOpen,
   isQuestionDraftComplete,
   nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
   resolveDecisionKeyAction,
+  stripMarkdownInline,
   toDecisionView,
   toggleDecisionOption,
 } = await importWeb<{
@@ -29,11 +31,13 @@ const {
   buildMultiQuestionAnswers: (questions: any[], drafts: Record<string, any>) => any[] | undefined;
   CLOSED_TEXT: Record<string, string>;
   findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => { decision: any; workId: string } | undefined;
+  hasSelectModeHint: (prompt: string) => boolean;
   isDecisionOpen: (decision: any) => boolean;
   isQuestionDraftComplete: (question: any, draft: any) => boolean;
   nextQuestionStepAfterAnswer: (questionsLength: number, currentStep: number) => number;
   orderDecisionOptionIds: (options: readonly { id: string }[], selected: readonly string[]) => string[];
   resolveDecisionKeyAction: (input: any) => any;
+  stripMarkdownInline: (text: string) => string;
   toDecisionView: (entry: any) => any;
   toggleDecisionOption: (selected: readonly string[], optionId: string) => string[];
 }>('lib/workDecision');
@@ -375,4 +379,119 @@ test('DecisionCard 与 ActiveDecisionBar：多题向导渲染、自定义输入�
   assert.match(dockHtml, /发布前先确认两件事/);
   assert.match(dockHtml, /去作答/);
   assert.equal(dockHtml.includes('data-decision-dock-option'), false);
+});
+
+test('DecisionCard 与 ActiveDecisionBar：Markdown 渲染、单题 questions 去冗余、已答完整保留及摘要条剥除标记', async () => {
+  assert.equal(
+    stripMarkdownInline('**为什么**：问题出在 `xfwm4`\n\n**会不会再来**：会'),
+    '为什么：问题出在 xfwm4 会不会再来：会',
+  );
+  assert.equal(stripMarkdownInline('* 第一项\n* 第二项\n* 第三项'), '第一项 第二项 第三项');
+  assert.equal(stripMarkdownInline('### [文档](https://example.com) 说明'), '文档 说明');
+  assert.equal(hasSelectModeHint('要不要做点预防？（可多选）'), true);
+  assert.equal(hasSelectModeHint('要不要做点预防？ (单选)'), true);
+  assert.equal(hasSelectModeHint('要不要做点预防？'), false);
+
+  const singleQEntry = decisionEntry({
+    id: 'dec-md-1',
+    text: '**为什么**：问题出在 `xfwm4`\n\n**会不会再来**：会',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: '要不要做点预防？（可多选）',
+        multiSelect: true,
+        options: [
+          {
+            id: 'o1',
+            label: '启用 `xfwm4` [守护](https://example.com)',
+            description: '监听 **崩溃** 自动拉起',
+            recommended: true,
+          },
+          { id: 'o2', label: '先不动，只观察' },
+        ],
+      },
+    ],
+  });
+
+  const openHtml = await renderUi(h(DecisionCard, { decision: toDecisionView(singleQEntry) }));
+  assert.match(openHtml, /<strong>为什么<\/strong>/);
+  assert.match(openHtml, /<strong>会不会再来<\/strong>/);
+  assert.match(openHtml, /<code>xfwm4<\/code>/);
+  assert.match(openHtml, /<strong>崩溃<\/strong>/);
+  assert.equal(openHtml.includes('<a '), false, '选项按钮内部不渲染嵌套 <a> 标签');
+  assert.equal(openHtml.includes('问题 1 / 1'), false);
+  assert.equal(openHtml.includes('data-decision-step-pill'), false);
+  assert.equal(openHtml.includes('data-decision-prev'), false);
+  assert.match(openHtml, /多选 · 需要你选择/);
+  assert.match(openHtml, /data-decision-submit-all/);
+  assert.match(openHtml, /确认选择/);
+  assert.equal(
+    openHtml.replace(/<[^>]+>/g, '').split('（可多选）').length - 1,
+    1,
+    '题目自带（可多选）时可见正文不再重复追加',
+  );
+
+  const answeredHtml = await renderUi(
+    h(DecisionCard, {
+      decision: toDecisionView({
+        ...singleQEntry,
+        answeredWith: { answers: [{ questionId: 'q1', optionIds: ['o1'] }], at: T0 + 60_000 },
+      }),
+    }),
+  );
+  assert.match(answeredHtml, /<strong>为什么<\/strong>/);
+  assert.match(answeredHtml, /<p[^>]*>/);
+  assert.match(answeredHtml, /<code>xfwm4<\/code>/);
+  assert.equal(answeredHtml.includes('line-clamp-2'), false);
+
+  const closedHtml = await renderUi(
+    h(DecisionCard, {
+      decision: toDecisionView({
+        ...singleQEntry,
+        closedReason: 'stopped',
+      }),
+    }),
+  );
+  assert.match(closedHtml, /<strong>为什么<\/strong>/);
+  assert.match(closedHtml, /<p[^>]*>/);
+  assert.equal(closedHtml.includes('line-clamp-2'), false);
+
+  const mqDockHtml = await renderUi(
+    h(ActiveDecisionBar, {
+      decision: toDecisionView({
+        ...singleQEntry,
+        questions: [
+          ...singleQEntry.questions,
+          { id: 'q2', prompt: '**预防** 方案', options: [{ id: 'o3', label: '方案A' }] },
+        ],
+      }),
+      workId: 'dm:conv-1',
+      onAnswer: () => {},
+      onLocateCard: () => {},
+    }),
+  );
+  assert.match(mqDockHtml, /为什么：问题出在 xfwm4 会不会再来：会/);
+  assert.match(mqDockHtml, /2\. 预防 方案/);
+  assert.equal(mqDockHtml.includes('**'), false);
+  assert.equal(mqDockHtml.includes('`'), false);
+
+  const singleOptionDockHtml = await renderUi(
+    h(ActiveDecisionBar, {
+      decision: toDecisionView(
+        decisionEntry({
+          id: 'dec-md-dock',
+          text: '**确认** 重启 `xfwm4`？',
+          options: [{ id: 'o1', label: '启用 `xfwm4` 守护' }],
+        }),
+      ),
+      workId: 'dm:conv-1',
+      onAnswer: () => {},
+      onLocateCard: () => {},
+    }),
+  );
+  assert.match(singleOptionDockHtml, /确认 重启 xfwm4？/);
+  assert.match(singleOptionDockHtml, /启用 xfwm4 守护/);
+  assert.equal(singleOptionDockHtml.includes('**'), false);
+  assert.equal(singleOptionDockHtml.includes('`'), false);
 });
