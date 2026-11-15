@@ -14,6 +14,7 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const {
   answerText,
+  buildDockOptionAnswer,
   buildMultiQuestionAnswers,
   CLOSED_TEXT,
   findLatestOpenDecision,
@@ -22,12 +23,15 @@ const {
   isQuestionDraftComplete,
   nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
+  resolveCustomDecisionSubmit,
   resolveDecisionKeyAction,
   stripMarkdownInline,
   toDecisionView,
   toggleDecisionOption,
+  willCustomSubmitImmediately,
 } = await importWeb<{
   answerText: (decision: any) => string;
+  buildDockOptionAnswer: (decision: any, optionId: string) => any;
   buildMultiQuestionAnswers: (questions: any[], drafts: Record<string, any>) => any[] | undefined;
   CLOSED_TEXT: Record<string, string>;
   findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => { decision: any; workId: string } | undefined;
@@ -36,10 +40,12 @@ const {
   isQuestionDraftComplete: (question: any, draft: any) => boolean;
   nextQuestionStepAfterAnswer: (questionsLength: number, currentStep: number) => number;
   orderDecisionOptionIds: (options: readonly { id: string }[], selected: readonly string[]) => string[];
+  resolveCustomDecisionSubmit: (input: any) => any;
   resolveDecisionKeyAction: (input: any) => any;
   stripMarkdownInline: (text: string) => string;
   toDecisionView: (entry: any) => any;
   toggleDecisionOption: (selected: readonly string[], optionId: string) => string[];
+  willCustomSubmitImmediately: (questions: any[], step: number, drafts: Record<string, any>) => boolean;
 }>('lib/workDecision');
 
 const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/DecisionCard');
@@ -494,4 +500,166 @@ test('DecisionCard 与 ActiveDecisionBar：Markdown 渲染、单题 questions �
   assert.match(singleOptionDockHtml, /启用 xfwm4 守护/);
   assert.equal(singleOptionDockHtml.includes('**'), false);
   assert.equal(singleOptionDockHtml.includes('`'), false);
+});
+
+test('单题 questions 卡片与自定义输入提交：直达提交、不留无用确定按钮、悬浮条直接快选', async () => {
+  const singleSelectQEntry = decisionEntry({
+    id: 'dec-sq-1',
+    text: '不是 `.ssh/config` 的问题。',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: 'setlocale 警告怎么修？',
+        multiSelect: false,
+        options: [
+          { id: 'o1', label: '远端生成 zh_CN.UTF-8', recommended: true },
+          { id: 'o2', label: '不继承 locale 变量' },
+        ],
+      },
+    ],
+  });
+  const singleView = toDecisionView(singleSelectQEntry);
+
+  // 1. 悬浮条单题 questions（单选）不显示「共 1 题」与「去作答」，直接渲染可点快捷选项并包装 answers
+  const singleDockHtml = await renderUi(
+    h(ActiveDecisionBar, {
+      decision: singleView,
+      workId: 'dm:conv-1',
+      onAnswer: () => {},
+      onLocateCard: () => {},
+    }),
+  );
+  assert.match(singleDockHtml, /待你选择：/);
+  assert.equal(singleDockHtml.includes('共 1 题'), false);
+  assert.equal(singleDockHtml.includes('去作答'), false);
+  assert.match(singleDockHtml, /定位卡片/);
+  assert.match(singleDockHtml, /setlocale 警告怎么修？/);
+  assert.match(singleDockHtml, /data-decision-dock-option="o1"/);
+  assert.match(singleDockHtml, /data-decision-dock-option="o2"/);
+  assert.deepEqual(buildDockOptionAnswer(singleView, 'o1'), {
+    answers: [{ questionId: 'q1', optionId: 'o1' }],
+  });
+  assert.deepEqual(buildDockOptionAnswer(toDecisionView(decisionEntry()), 'o2'), { optionId: 'o2' });
+
+  // 2. 悬浮条单题 questions（多选）显示「定位去选择」与多选摘要
+  const multiSelectQView = toDecisionView(
+    decisionEntry({
+      id: 'dec-sq-multi',
+      options: undefined,
+      questions: [
+        {
+          id: 'q1',
+          prompt: '勾选需要保留的配置',
+          multiSelect: true,
+          options: [
+            { id: 'o1', label: 'A' },
+            { id: 'o2', label: 'B' },
+          ],
+        },
+      ],
+    }),
+  );
+  const multiDockHtml = await renderUi(
+    h(ActiveDecisionBar, {
+      decision: multiSelectQView,
+      workId: 'dm:conv-1',
+      onAnswer: () => {},
+      onLocateCard: () => {},
+    }),
+  );
+  assert.equal(multiDockHtml.includes('共 1 题'), false);
+  assert.match(multiDockHtml, /定位去选择/);
+  assert.match(multiDockHtml, /多选（2 项可选）/);
+  assert.equal(multiDockHtml.includes('data-decision-dock-option'), false);
+
+  // 3. 单题单选 questions 卡片不渲染多余的「确认选择」底栏
+  const cardHtml = await renderUi(h(DecisionCard, { decision: singleView }));
+  assert.equal(cardHtml.includes('data-decision-submit-all'), false);
+  assert.equal(cardHtml.includes('确认选择'), false);
+  assert.match(cardHtml, /role="radiogroup"/);
+
+  // 4. resolveCustomDecisionSubmit 与 willCustomSubmitImmediately
+  assert.equal(willCustomSubmitImmediately([], 0, {}), true);
+  assert.equal(willCustomSubmitImmediately(singleView.questions, 0, {}), true);
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: [],
+      step: 0,
+      drafts: {},
+      rawText: '  我自己修  ',
+    }),
+    { type: 'submit', answer: { text: '我自己修' } },
+  );
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: singleView.questions,
+      step: 0,
+      drafts: {},
+      rawText: '  不是 SetEnv 的问题  ',
+    }),
+    {
+      type: 'submit',
+      answer: { answers: [{ questionId: 'q1', text: '不是 SetEnv 的问题' }] },
+      drafts: { q1: { text: '不是 SetEnv 的问题' } },
+    },
+  );
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: singleView.questions,
+      step: 0,
+      drafts: {},
+      rawText: '   ',
+    }),
+    { type: 'noop' },
+  );
+
+  // 多题向导：第 1 题确定跳第 2 题；第 2 题若第 1 题已答则直接提交，若第 1 题未答则跳回第 1 题
+  const mqQuestions = toDecisionView(multiQuestionEntry()).questions;
+  assert.equal(willCustomSubmitImmediately(mqQuestions, 0, {}), false);
+  assert.equal(willCustomSubmitImmediately(mqQuestions, 1, { q1: { optionId: 'o1' } }), true);
+  assert.equal(willCustomSubmitImmediately(mqQuestions, 1, {}), false);
+
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: mqQuestions,
+      step: 0,
+      drafts: {},
+      rawText: 'Canary',
+    }),
+    { type: 'step', nextStep: 1, drafts: { q1: { text: 'Canary' } } },
+  );
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: mqQuestions,
+      step: 1,
+      drafts: { q1: { optionId: 'o1' } },
+      rawText: '只跑单测',
+    }),
+    {
+      type: 'submit',
+      answer: {
+        answers: [
+          { questionId: 'q1', optionId: 'o1' },
+          { questionId: 'q2', text: '只跑单测' },
+        ],
+      },
+      drafts: { q1: { optionId: 'o1' }, q2: { text: '只跑单测' } },
+    },
+  );
+  assert.deepEqual(
+    resolveCustomDecisionSubmit({
+      questions: mqQuestions,
+      step: 1,
+      drafts: {},
+      rawText: '只跑单测',
+    }),
+    { type: 'step', nextStep: 0, drafts: { q2: { text: '只跑单测' } } },
+  );
+
+  const cardSource = readWebSource('features/board/DecisionCard.tsx');
+  assert.match(cardSource, /resolveCustomDecisionSubmit/, '自定义提交走统一纯函数');
+  assert.match(cardSource, /willCustomSubmitImmediately/, '自定义按钮文案与回车提示同步实际行为');
+  const dockSource = readWebSource('features/chat/area/ActiveDecisionBar.tsx');
+  assert.match(dockSource, /buildDockOptionAnswer/, '悬浮条直选兼容单题 questions');
 });

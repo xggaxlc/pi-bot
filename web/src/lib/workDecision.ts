@@ -224,6 +224,94 @@ export function nextQuestionStepAfterAnswer(questionsLength: number, currentStep
   return currentStep < questionsLength - 1 ? currentStep + 1 : currentStep;
 }
 
+/**
+ * 悬浮条直选某一项时要提交的回答结构：
+ * - 旧单题卡直接 `{ optionId }`
+ * - 单题 `questions` 卡（`questions.length === 1`）按后端协议包装成 `{ answers: [{ questionId, optionId }] }`
+ */
+export function buildDockOptionAnswer(
+  decision: Pick<WorkDecisionView, 'questions'>,
+  optionId: string,
+): { optionId: string } | { answers: WorkDecisionQuestionAnswer[] } {
+  const questions = decision.questions ?? [];
+  if (questions.length === 1) {
+    return { answers: [{ questionId: questions[0].id, optionId }] };
+  }
+  return { optionId };
+}
+
+export type CustomDecisionSubmitResult =
+  | { type: 'noop' }
+  | {
+      type: 'submit';
+      answer: { text: string } | { answers: WorkDecisionQuestionAnswer[] };
+      drafts?: WorkDecisionDraftMap;
+    }
+  | { type: 'step'; nextStep: number; drafts: WorkDecisionDraftMap };
+
+/**
+ * 处理决定卡「自定义输入」框的提交动作（点击发送/确定按钮或按 Enter）：
+ * - 旧单题卡、或只有 1 道题的 `questions` 卡：直接提交，不再要求额外再点一次确认；
+ * - 多题向导（`questions.length > 1`）：
+ *   - 未到最后一题：保存当前题草稿并推进到下一题；
+ *   - 已在最后一题且其余题均已完成：直接提交整套 `answers`；
+ *   - 已在最后一题但前面还有未答题：保存当前题草稿并跳回第一道未答题。
+ */
+export function resolveCustomDecisionSubmit(input: {
+  questions: ReadonlyArray<{
+    id: string;
+    options: readonly { id: string }[];
+    multiSelect?: boolean;
+    allowCustom?: boolean;
+  }>;
+  step: number;
+  drafts: WorkDecisionDraftMap;
+  rawText: string;
+}): CustomDecisionSubmitResult {
+  const trimmed = input.rawText.trim();
+  if (!trimmed) return { type: 'noop' };
+  if (input.questions.length === 0) {
+    return { type: 'submit', answer: { text: trimmed } };
+  }
+  const safeStep = Math.min(Math.max(input.step, 0), input.questions.length - 1);
+  const activeQuestion = input.questions[safeStep];
+  const nextDrafts: WorkDecisionDraftMap = {
+    ...input.drafts,
+    [activeQuestion.id]: { text: trimmed },
+  };
+  if (input.questions.length === 1) {
+    const answers = buildMultiQuestionAnswers(input.questions, nextDrafts);
+    return answers ? { type: 'submit', answer: { answers }, drafts: nextDrafts } : { type: 'noop' };
+  }
+  if (safeStep < input.questions.length - 1) {
+    return { type: 'step', nextStep: safeStep + 1, drafts: nextDrafts };
+  }
+  const answers = buildMultiQuestionAnswers(input.questions, nextDrafts);
+  if (answers) {
+    return { type: 'submit', answer: { answers }, drafts: nextDrafts };
+  }
+  const firstIncomplete = input.questions.findIndex(
+    (q) => !isQuestionDraftComplete(q, nextDrafts[q.id]),
+  );
+  return {
+    type: 'step',
+    nextStep: firstIncomplete >= 0 ? firstIncomplete : safeStep,
+    drafts: nextDrafts,
+  };
+}
+
+/** 当前自定义输入框点按钮 / 按 Enter 时是否会直接提交（而非跳到下一题）。 */
+export function willCustomSubmitImmediately(
+  questions: ReadonlyArray<{ id: string; multiSelect?: boolean; allowCustom?: boolean }>,
+  step: number,
+  drafts: WorkDecisionDraftMap,
+): boolean {
+  if (questions.length <= 1) return true;
+  const safeStep = Math.min(Math.max(step, 0), questions.length - 1);
+  if (safeStep < questions.length - 1) return false;
+  return questions.every((q, idx) => idx === safeStep || isQuestionDraftComplete(q, drafts[q.id]));
+}
+
 /** 校验并组装多题回答数组（多选 `optionIds` 按问题选项顺序规范化）；任一题未完成返回 `undefined`。 */
 export function buildMultiQuestionAnswers(
   questions: ReadonlyArray<{
