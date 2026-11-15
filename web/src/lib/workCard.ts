@@ -19,7 +19,7 @@
 import type { BoardTask, ThreadEntry } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
 import type { WorkDecisionView } from './workDecision';
-import { toDecisionView } from './workDecision';
+import { stripMarkdownInline, toDecisionView } from './workDecision';
 
 /** 卡片里的一个阶段 —— 一条 entry 折进来的一种形态。 */
 export type WorkStageKind = 'dispatch' | 'card' | 'reply' | 'progress' | 'round';
@@ -252,7 +252,10 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
     const text = kind === 'card' ? (entry.summary ?? '').trim() : raw;
     const summary =
       kind === 'reply' || kind === 'round' || kind === 'progress'
-        ? clip(body || head || raw)
+        ? // 折叠态那一行是**纯文本一行**：回执 / 进展的正文是给渲染器看的 markdown（`## 结论`、`**基线**`、
+          // `` `merge-base` ``、`- 第一点`），原样塞进 `clip()` 只会把符号一起截进去（用户看到的现场）。
+          // 先按行剥符号再单行截断——`stripMarkdownInline` 的标题 / 列表规则是行锚的，所以必须在压成一行**之前**剥。
+          clip(stripMarkdownInline(body || head || raw))
         : // 派单工具结果是**给模型看的**输出（带“任务 #id 已派给…”这种术语），不当摘要；
           // 工单会话里那条 request（别人的派单）正文就是 spec，摘要能直接用。
           kind === 'dispatch' && entry.role === 'tool'
