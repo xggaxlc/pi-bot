@@ -53,7 +53,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（2083 字符）===
+=== system · instructions（2196 字符）===
 <instructions>
 你是 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -64,13 +64,14 @@
 问近期工作先 list_tasks，要细节再 get_task。
 三件事不要混：send_message 是单向传话；assign_task 派正式任务，对方在任务会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话。
 短问答当场答复。多步、写代码、跑测试这类会卡住主对话的活，用 spawn_subagent 转到后台。
+需要用户拍板选型或一次确认 1–4 组选项时，调 report_to_user（kind: 'decision'，多题传 questions）挂出交互卡，不要在正文手写编号列表；说明简短并结束本轮等用户选择。
 ## 当前可用能力与工具
 - 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）、get_task/list_tasks（查看任务状态与进度）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
 - 定时任务：routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
-- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、request_secret（向用户发起凭据输入卡片，安全收集密码或 API Key）、list_bots（查看可协作的 Bot 列表）
+- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报或发起交互选项卡）、request_secret（向用户发起凭据输入卡片，安全收集密码或 API Key）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
 - 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部任务与分身，含它们的下游）
@@ -88,7 +89,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10707 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 11910 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -717,13 +718,13 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推一条进展，不结束这一轮。主对话里直接写进对话；任务或分身里写到上一级会话的工作卡；定时任务写进自己的执行会话，且不能用 decision。kind 省略是 progress。",
+      "description": "推送进展或挂决定卡（任务/分身写上级卡，定时任务禁 decision）。主对话提问择一、多选或步进多题用 decision（questions/multiSelect）。",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
-            "description": "一条进展的正文，几句话。"
+            "description": "一条进展的正文，或向用户提问时的简明问题描述。"
           },
           "kind": {
             "type": "string",
@@ -731,8 +732,91 @@
           },
           "options": {
             "type": "array",
-            "items": {},
-            "description": "decision 用的 2–4 个选项，每项 {label, recommended?}，最多一个 recommended。"
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "可选选项 id。"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "选项标题，最多 40 字。"
+                },
+                "description": {
+                  "type": "string",
+                  "description": "可选的简短补充说明，最多 120 字。"
+                },
+                "recommended": {
+                  "type": "boolean",
+                  "description": "是否推荐，最多一个 true。"
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "additionalProperties": false
+            },
+            "description": "decision 用的 2–4 个选项，每项 { label, description?, recommended? }，最多一个 recommended。"
+          },
+          "multiSelect": {
+            "type": "boolean",
+            "description": "仅 kind 为 decision 时可用；为 true 时允许用户多选。"
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "可选问题 id（如 q1）。"
+                },
+                "prompt": {
+                  "type": "string",
+                  "description": "这一题的问题正文，最多 500 字。"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "可选选项 id。"
+                      },
+                      "label": {
+                        "type": "string",
+                        "description": "选项标题，最多 40 字。"
+                      },
+                      "description": {
+                        "type": "string",
+                        "description": "可选的简短补充说明，最多 120 字。"
+                      },
+                      "recommended": {
+                        "type": "boolean",
+                        "description": "是否推荐，最多一个 true。"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "description": "该题的 2–4 个选项。"
+                },
+                "multiSelect": {
+                  "type": "boolean",
+                  "description": "该题是否允许用户多选。"
+                }
+              },
+              "required": [
+                "prompt",
+                "options"
+              ],
+              "additionalProperties": false
+            },
+            "description": "decision 一次提 1–4 个相关问题；传入 questions 时不要再传顶层 options 或 multiSelect。"
           },
           "level": {
             "type": "string",

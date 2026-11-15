@@ -11,14 +11,16 @@
  * 而服务端的 `entries` 事件只推**新增** entry，`snapshot`（刷新 / 切会话）才带上 `answeredWith`。所以重拉拿不到
  * 新东西（只会白打一枪），前端必须用 `POST` 的返回体自己打这个补丁。
  */
-import type { ThreadEntry } from '../types';
+import type { ThreadEntry, WorkDecisionQuestionAnswer } from '../types';
 import { answerText, CLOSED_TEXT } from './workDecision';
 import type { WorkDecisionView } from './workDecision';
 
-/** 一次回答：选项或自由输入，二选一（后端会再校验一遍，见 D148 §4）。 */
+/** 一次回答：单选、多选、自由输入，或多题 `answers`（后端会再校验一遍，见 D148 §4）。 */
 export interface DecisionAnswerInput {
   optionId?: string;
+  optionIds?: string[];
   text?: string;
+  answers?: WorkDecisionQuestionAnswer[];
 }
 
 /**
@@ -92,17 +94,52 @@ function failureNotice(detail: string): string {
 
 /** 返回体的最小形状（服务端 D148 §4；`at` 用不上就不信它）。 */
 interface DecisionAnswerBody {
-  answer?: { optionId?: string; text?: string; at?: number };
+  answer?: {
+    optionId?: string;
+    optionIds?: string[];
+    text?: string;
+    answers?: WorkDecisionQuestionAnswer[];
+    at?: number;
+  };
   closedReason?: WorkDecisionView['closedReason'];
   error?: string;
+}
+
+function normalizeQuestionAnswers(raw: unknown): WorkDecisionQuestionAnswer[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const normalized: WorkDecisionQuestionAnswer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as { questionId?: unknown; optionId?: unknown; optionIds?: unknown; text?: unknown };
+    const questionId = typeof row.questionId === 'string' ? row.questionId.trim() : '';
+    if (!questionId) continue;
+    const optionIds = Array.isArray(row.optionIds)
+      ? row.optionIds.map((id) => String(id)).filter(Boolean)
+      : undefined;
+    const optionId = typeof row.optionId === 'string' && row.optionId ? row.optionId : undefined;
+    const text = typeof row.text === 'string' && row.text ? row.text : undefined;
+    normalized.push({
+      questionId,
+      ...(optionId ? { optionId } : {}),
+      ...(optionIds && optionIds.length > 0 ? { optionIds } : {}),
+      ...(text ? { text } : {}),
+    });
+  }
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function answerOf(body: DecisionAnswerBody): NonNullable<WorkDecisionView['answer']> | undefined {
   const answer = body.answer;
   if (!answer || typeof answer.at !== 'number') return undefined;
+  const optionIds = Array.isArray(answer.optionIds)
+    ? answer.optionIds.map((id) => String(id)).filter(Boolean)
+    : undefined;
+  const answers = normalizeQuestionAnswers(answer.answers);
   return {
     ...(answer.optionId ? { optionId: String(answer.optionId) } : {}),
+    ...(optionIds && optionIds.length > 0 ? { optionIds } : {}),
     ...(answer.text ? { text: String(answer.text) } : {}),
+    ...(answers ? { answers } : {}),
     at: answer.at,
   };
 }
@@ -132,7 +169,7 @@ export function answerOutcome(response: DecisionAnswerResponse, decision?: WorkD
       return {
         kind: 'conflict',
         status,
-        notice: `已经关闭（${CLOSED_TEXT[closedReason] ?? '这项工作已经结束'}）`,
+        notice: `已经关闭（${CLOSED_TEXT[closedReason] ?? '这项工作已结束'}）`,
         patch: { closedReason },
       };
     }

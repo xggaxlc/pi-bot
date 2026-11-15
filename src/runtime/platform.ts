@@ -38,7 +38,7 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
 } from '../domain/types.js';
-import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
+import type { WorkDecisionAnswer, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryService } from '../memory/service.js';
@@ -373,6 +373,7 @@ export class Platform {
     });
     this.decisions = new WorkDecisions({
       db: this.db,
+      events: this.events,
       harness: () => this.harness,
       entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
     });
@@ -1051,7 +1052,9 @@ export class Platform {
     workId: string;
     progressId: string;
     optionId?: string;
+    optionIds?: string[];
     text?: string;
+    answers?: WorkDecisionQuestionAnswer[];
     now?: number;
   }): Promise<{ status: number; body: Record<string, unknown> }> {
     return await this.decisions.answerWorkDecision(input);

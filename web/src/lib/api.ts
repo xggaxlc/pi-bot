@@ -23,6 +23,7 @@ import type {
   UpdateCheckResult,
   UpgradeResult,
   UpgradeStatusResponse,
+  WorkDecisionQuestionAnswer,
 } from '../types';
 import { continuePath } from './continue';
 import { markAuthRequired } from './auth';
@@ -188,7 +189,7 @@ export function createSchedule(payload: ScheduleDraftPayload & { botId: string; 
 export async function answerWorkDecision(
   workId: string,
   progressId: string,
-  answer: { optionId?: string; text?: string },
+  answer: { optionId?: string; optionIds?: string[]; text?: string; answers?: WorkDecisionQuestionAnswer[] },
 ): Promise<{ status: number; body: unknown }> {
   const res = await fetch(
     `/api/work/${encodeURIComponent(workId)}/decisions/${encodeURIComponent(progressId)}`,

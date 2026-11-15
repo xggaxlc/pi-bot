@@ -6,6 +6,8 @@ import { isAttachmentPresent, visibleAttachments } from '../uploads-gc.js';
 import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
+  WorkDecisionOption,
+  WorkDecisionQuestion,
   WorkProgressKind,
 } from '../domain/types.js';
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';
@@ -256,6 +258,43 @@ export interface FormatThreadEntryDeps {
   dispatchToolName: string;
 }
 
+function projectDecisionOptions(raw: unknown): WorkDecisionOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return (raw as Array<{ id?: unknown; label?: unknown; description?: unknown; recommended?: unknown }>)
+    .filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string')
+    .map((option) => {
+      const description = typeof option.description === 'string' ? option.description.trim() : '';
+      return {
+        id: String(option.id),
+        label: String(option.label),
+        ...(description ? { description } : {}),
+        ...(option.recommended === true ? { recommended: true as const } : {}),
+      };
+    });
+}
+
+function projectDecisionQuestions(raw: unknown): WorkDecisionQuestion[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const questions = (
+    raw as Array<{
+      id?: unknown;
+      prompt?: unknown;
+      options?: unknown;
+      multiSelect?: unknown;
+      allowCustom?: unknown;
+    }>
+  )
+    .filter((q) => q && typeof q.id === 'string' && typeof q.prompt === 'string')
+    .map((q) => ({
+      id: String(q.id),
+      prompt: String(q.prompt),
+      options: projectDecisionOptions(q.options) ?? [],
+      ...(q.multiSelect === true ? { multiSelect: true } : {}),
+      ...(q.allowCustom === true ? { allowCustom: true } : {}),
+    }));
+  return questions.length > 0 ? questions : undefined;
+}
+
 export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDeps): ThreadEntry | undefined {
   const id = String(record.id);
   const base = {
@@ -301,19 +340,14 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       text?: unknown;
       options?: unknown;
       allowCustom?: unknown;
+      multiSelect?: unknown;
+      questions?: unknown;
     };
     const progressKind = WORK_PROGRESS_KINDS.includes(data.kind as WorkProgressKind)
       ? (data.kind as WorkProgressKind)
       : undefined;
-    const options = Array.isArray(data.options)
-      ? (data.options as Array<{ id?: unknown; label?: unknown; recommended?: unknown }>)
-          .filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string')
-          .map((option) => ({
-            id: String(option.id),
-            label: String(option.label),
-            ...(option.recommended === true ? { recommended: true as const } : {}),
-          }))
-      : undefined;
+    const options = projectDecisionOptions(data.options);
+    const questions = projectDecisionQuestions(data.questions);
     // The card's answer / closed state is a projection: the entry itself can never change.
     const decision = progressKind === 'decision' ? deps.decisionOf(id) : undefined;
     return {
@@ -324,6 +358,8 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       progressKind,
       options,
       allowCustom: data.allowCustom === true ? true : undefined,
+      multiSelect: data.multiSelect === true ? true : undefined,
+      ...(questions ? { questions } : {}),
       answeredWith: decision?.answeredWith,
       closedReason: decision?.closedReason,
     };

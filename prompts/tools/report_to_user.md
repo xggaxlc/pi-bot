@@ -1,1 +1,1 @@
-推一条进展，不结束这一轮。主对话里直接写进对话；任务或分身里写到上一级会话的工作卡；定时任务写进自己的执行会话，且不能用 decision。kind 省略是 progress。
+推送进展或挂决定卡（任务/分身写上级卡，定时任务禁 decision）。主对话提问择一、多选或步进多题用 decision（questions/multiSelect）。

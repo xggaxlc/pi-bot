@@ -24,6 +24,8 @@ export {
   type WorkDecisionAnswer,
   type WorkDecisionClosedReason,
   type WorkDecisionOption,
+  type WorkDecisionQuestion,
+  type WorkDecisionQuestionAnswer,
   type WorkProgressKind,
 } from '../contracts/work.js';
 export {

@@ -27,7 +27,15 @@ import {
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { TEMP_ID_PREFIX, mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
 import { actions, applyUnreadRows, store } from '../store/state';
-import type { ApprovalRequest, BoardTask, LiveStateView, ScheduledTask, SecretRequestStatus, ThreadEntry } from '../types';
+import type {
+  ApprovalRequest,
+  BoardTask,
+  LiveStateView,
+  ScheduledTask,
+  SecretRequestStatus,
+  ThreadEntry,
+  WorkDecisionAnswer,
+} from '../types';
 import {
   patchBotStatus,
   releaseTempMedia,
@@ -58,6 +66,16 @@ function mergeLiveState(prev: LiveStateView | null, data: LiveStateView | null |
   };
 }
 
+function optionIdsEqual(a?: readonly string[], b?: readonly string[]): boolean {
+  if (a === b) return true;
+  if (!a && !b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -72,6 +90,7 @@ function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadEntry[])
       left.anchorSeq !== right.anchorSeq ||
       (left.attachments?.length ?? 0) !== (right.attachments?.length ?? 0) ||
       left.answeredWith?.optionId !== right.answeredWith?.optionId ||
+      !optionIdsEqual(left.answeredWith?.optionIds, right.answeredWith?.optionIds) ||
       left.answeredWith?.text !== right.answeredWith?.text ||
       left.closedReason !== right.closedReason ||
       left.secretRequest?.status !== right.secretRequest?.status
@@ -476,6 +495,25 @@ export function useAppEvents({
                     resolvedAt: patch.resolvedAt ?? entry.secretRequest.resolvedAt,
                   },
                 }
+              : entry,
+          ),
+        );
+      });
+
+      es.addEventListener('decision_resolved', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const patch = parseEventData<{
+          conversationId: string;
+          workId: string;
+          progressId: string;
+          answer: WorkDecisionAnswer;
+        }>(e, 'decision_resolved');
+        if (!patch?.progressId || !patch.answer || patch.conversationId !== conversationId) return;
+        setEntries((prev) =>
+          prev.map((entry) =>
+            entry.id === patch.progressId && entry.role === 'work-progress' && entry.progressKind === 'decision'
+              ? { ...entry, answeredWith: patch.answer }
               : entry,
           ),
         );

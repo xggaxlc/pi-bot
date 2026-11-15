@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -13,16 +13,9 @@ import { StatusBadge } from '../../ui/StatusBadge';
 import { buildWorkCardLayout } from '../../lib/workCard';
 import { stackScheduledReports } from '../../lib/scheduled-report-stack';
 import { alignSendFileEntries, buildProcessGroupLayout } from '../../lib/processGroup';
-import { toDecisionView } from '../../lib/workDecision';
-import type { WorkDecisionView } from '../../lib/workDecision';
-import {
-  applyDecisionPatches,
-  createDecisionGate,
-  submitDecisionAnswer,
-  type DecisionAnswerInput,
-  type DecisionPatch,
-} from '../../lib/decisionAnswer';
-import { answerWorkDecision, continueTask } from '../../lib/api';
+import { applyDecisionPatches } from '../../lib/decisionAnswer';
+import { continueTask } from '../../lib/api';
+import { useDecisionAnswers, type DecisionAnswersController } from './useDecisionAnswers';
 import { runWorkStop } from '../../lib/workStop';
 import { createWorkGestureGate } from '../../lib/workGesture';
 import { SafetyApprovalCard } from '../board/SafetyApprovalCard';
@@ -71,6 +64,8 @@ export interface ChatMessageListProps {
   onOpenCompaction?: (entry: ThreadEntry) => void;
   dismissedCompactionError?: string | null;
   onDismissCompactionError?: (err: string) => void;
+  /** 可选：由 `ChatArea` 提升并共享给悬浮待选择条的决定卡控制器。 */
+  decisionAnswers?: DecisionAnswersController;
 }
 
 /**
@@ -104,6 +99,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   onOpenCompaction,
   dismissedCompactionError,
   onDismissCompactionError,
+  decisionAnswers: externalDecisionAnswers,
 }) => {
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
@@ -120,77 +116,20 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const continuingRef = useRef<Record<string, boolean>>({});
   const [continueError, setContinueError] = useState<Record<string, string>>({});
   /**
-   * 正在送出的决定卡（`progressId → true`）。
-   *
-   * 幂等不靠这里：后端 `answerWorkDecision` 用一行 `BEGIN IMMEDIATE` 占位，同一答案重放是 200。这里只是
-   * 不把同一个请求发两遍。真正的重入闸是 `decisionGate`（`Set` 语义，同一个 tick 内的两次点击都读得到最新
-   * 集合，state 会漏）；闸本身在 `lib/decisionAnswer`，由 `test/web-decision-answer.test.ts` 直接驱动。
+   * 决定卡应答状态（默认使用自身 hook，当挂在 `ChatArea` 下时共享同一份控制器以便与悬浮待选择条同步）。
    */
-  const [answeringDecisions, setAnsweringDecisions] = useState<Record<string, boolean>>({});
-  /** 跨渲染一个实例：惰性初始化，`useState` 不会每渲染重建它。 */
-  const [decisionGate] = useState(() => createDecisionGate());
-  /**
-   * 本端已经答过的卡（`progressId → 补丁`）。
-   *
-   * 回答只改 `work_decisions` 一行、不写 entry（D140），服务端的 `entries` 事件只推**新增** entry，所以这张卡
-   * 不会自己收到 SSE；这里用 `POST` 的返回体立刻打补丁，刷新 / 切会话后的 `snapshot` 再由服务端的
-   * `answeredWith` 接手（两边一致）。
-   */
-  const [decisionPatches, setDecisionPatches] = useState<Record<string, DecisionPatch>>({});
-  /** 决定卡上那一行结果话：409「已经回答过（你选了…）」/「没送出」。 */
-  const [decisionNotices, setDecisionNotices] = useState<Record<string, string>>({});
+  const fallbackDecisionAnswers = useDecisionAnswers(entries);
+  const activeDecisionAnswers = externalDecisionAnswers ?? fallbackDecisionAnswers;
+  const answeringDecisions = activeDecisionAnswers.pending;
+  const decisionPatches = activeDecisionAnswers.patches;
+  const decisionNotices = activeDecisionAnswers.notices;
+  const answerDecision = activeDecisionAnswers.answer;
   // 补丁在**渲染前**盖上去：未回答过的保持原引用（memo 少重算），点过的那一秒才把答案盖上；
   // 再按展示规则把 `send_file` 工具结果对齐到对应的 `bot-file` 之前，保持两份数组下标一一对应。
   const alignedEntries = useMemo(() => alignSendFileEntries(entries), [entries]);
   const shownEntries = useMemo(
     () => alignSendFileEntries(applyDecisionPatches(entries, decisionPatches)),
     [entries, decisionPatches],
-  );
-  /** `progressId → 卡片视图`：把 409 里的 `optionId` 翻成选项文案要用它。 */
-  const decisionViews = useMemo(() => {
-    const map = new Map<string, WorkDecisionView>();
-    for (const item of shownEntries) {
-      const view = toDecisionView(item);
-      if (view) map.set(view.progressId, view);
-    }
-    return map;
-  }, [shownEntries]);
-  // 回答那一刻再读（effect 同步，点击一定发生在它之后）：这样 `answerDecision` 的 identity 不随 entries /
-  // 决定卡补丁变化，行级 memo 才不会因为「时间线上多了一条消息」而整表失效（W-c 第三刀）。
-  const decisionViewsRef = useRef(decisionViews);
-  useEffect(() => {
-    decisionViewsRef.current = decisionViews;
-  }, [decisionViews]);
-  const answerDecision = useCallback(
-    (workId: string, progressId: string, answer: DecisionAnswerInput) => {
-      void submitDecisionAnswer({
-        progressId,
-        decision: decisionViewsRef.current.get(progressId),
-        answer,
-        gate: decisionGate,
-        post: (body) => answerWorkDecision(workId, progressId, body),
-        onStart: () => setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true })),
-        onOutcome: (outcome) => {
-          setAnsweringDecisions((prev) => {
-            const next = { ...prev };
-            delete next[progressId];
-            return next;
-          });
-          if ('patch' in outcome && outcome.patch) {
-            const patch = outcome.patch;
-            setDecisionPatches((prev) => ({ ...prev, [progressId]: patch }));
-          }
-          setDecisionNotices((prev) => {
-            const next = { ...prev };
-            const notice = 'notice' in outcome ? outcome.notice : '';
-            if (notice) next[progressId] = notice;
-            else delete next[progressId];
-            return next;
-          });
-        },
-      });
-    },
-    [decisionGate],
   );
   const continueWork = useCallback(async (taskId: string) => {
     if (continuingRef.current[taskId]) return;

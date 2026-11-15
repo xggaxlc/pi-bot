@@ -174,7 +174,14 @@ export interface PluginServices {
       conversationId: string;
       text: string;
       kind?: WorkProgressKind;
-      options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+      options?: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+      multiSelect?: boolean;
+      questions?: Array<{
+        id?: string;
+        prompt: string;
+        options: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+        multiSelect?: boolean;
+      }>;
     },
     options?: { now?: number },
   ): Promise<ReportToUserResult>;

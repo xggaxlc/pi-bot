@@ -18,8 +18,8 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 interface Outcome {
   kind: 'answered' | 'conflict' | 'failed';
   status: number;
-  answer?: { optionId?: string; text?: string; at: number };
-  patch?: { answer?: { optionId?: string; text?: string; at: number }; closedReason?: string };
+  answer?: { optionId?: string; optionIds?: string[]; text?: string; at: number };
+  patch?: { answer?: { optionId?: string; optionIds?: string[]; text?: string; at: number }; closedReason?: string };
   notice?: string;
   error?: string;
 }
@@ -148,6 +148,30 @@ test('自由输入的 409：文案是「你写了「…」」', () => {
   assert.equal(outcome.notice, '已经回答过（你写了「先维持接口，下周再改」）');
 });
 
+test('多选 200 与 409：optionIds 落到留痕并格式化全部已选项', async () => {
+  const multiView = toDecisionView(decisionEntry({ multiSelect: true }));
+  const ok = await submit({
+    decision: multiView,
+    answer: { optionIds: ['o1', 'o2'] } as any,
+    post: async () => ({ status: 200, body: { answer: { optionIds: ['o1', 'o2'], at: T0 + 1000 } } }),
+  });
+  assert.equal(ok?.kind, 'answered');
+  assert.deepEqual(ok?.answer, { optionIds: ['o1', 'o2'], at: T0 + 1000 });
+
+  const conflict = answerOutcome(
+    { status: 409, body: { answer: { optionIds: ['o1', 'o2'], at: T0 + 2000 } } },
+    multiView,
+  );
+  assert.equal(conflict.kind, 'conflict');
+  assert.equal(conflict.notice, '已经回答过（你选择了「现在就发」、「等评审」）');
+  assert.deepEqual(conflict.patch, { answer: { optionIds: ['o1', 'o2'], at: T0 + 2000 } });
+
+  const completed = answerOutcome({ status: 409, body: { closedReason: 'completed' } }, multiView);
+  assert.equal(completed.kind, 'conflict');
+  assert.equal(completed.notice, '已经关闭（这项工作已结束）');
+  assert.deepEqual(completed.patch, { closedReason: 'completed' });
+});
+
 test('网络失败：一行原因 + 按钮恢复可点，再点一次真能发出去', async () => {
   const gate = createDecisionGate();
   let pending = false;
@@ -256,13 +280,92 @@ test('补丁只动决定卡：没有补丁时原样返回同一个数组', () =>
 });
 
 test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删掉补丁就红）', () => {
-  const source = readWebSource('features/chat/ChatMessageList.tsx');
-  assert.match(source, /createDecisionGate\(\)/, '重入闸是被测试驱动的那个实现');
-  assert.match(source, /submitDecisionAnswer\(\{/, '回答走 submitDecisionAnswer');
-  assert.match(source, /applyDecisionPatches\(entries, decisionPatches\)/, '渲染前盖上本地补丁');
-  assert.equal(source.includes('answeringDecisionsRef'), false, '原来那个没被覆盖的裸 ref 闸已经删除');
+  const hookSource = readWebSource('features/chat/useDecisionAnswers.ts');
+  assert.match(hookSource, /createDecisionGate\(\)/, '重入闸是被测试驱动的那个实现');
+  assert.match(hookSource, /submitDecisionAnswer\(\{/, '回答走 submitDecisionAnswer');
+
+  const listSource = readWebSource('features/chat/ChatMessageList.tsx');
+  assert.match(listSource, /useDecisionAnswers/, '列表接入共享决定卡控制器');
+  assert.match(listSource, /applyDecisionPatches\(entries, decisionPatches\)/, '渲染前盖上本地补丁');
+  assert.equal(listSource.includes('answeringDecisionsRef'), false, '原来那个没被覆盖的裸 ref 闸已经删除');
+
+  const areaSource = readWebSource('features/chat/ChatArea.tsx');
+  assert.match(areaSource, /useDecisionAnswers/, 'ChatArea 提升决定卡状态供悬浮条与列表共享');
+  assert.match(areaSource, /findLatestOpenDecision/, 'ChatArea 计算当前会话最新未决卡片');
+  assert.match(areaSource, /ActiveDecisionBar/, 'ChatArea 渲染输入区上方悬浮待选择条');
+
+  const eventsSource = readWebSource('app/useAppEvents.ts');
+  assert.match(eventsSource, /decision_resolved/, 'SSE 消费 decision_resolved 跨端同步');
 
   const card = readWebSource('features/board/DecisionCard.tsx');
   assert.match(card, /notice\?: string/, '卡片有地方显示结果话');
   assert.match(card, /data-decision-notice/, '提示节点可被断言');
+
+  const apiSource = readWebSource('lib/api.ts');
+  assert.match(apiSource, /answers\?: WorkDecisionQuestionAnswer\[\]/, 'API 支持提交多题 answers');
+});
+
+test('多题决定卡 200 与 409：answers 落到留痕并正确格式化冲突文案', async () => {
+  const multiQuestion = decisionEntry({
+    id: 'dec-mq',
+    text: '部署前需要确认两项',
+    options: undefined,
+    questions: [
+      {
+        id: 'q1',
+        prompt: '目标环境',
+        options: [
+          { id: 'o1', label: '预发' },
+          { id: 'o2', label: '生产' },
+        ],
+      },
+      {
+        id: 'q2',
+        prompt: '回滚策略',
+        options: [
+          { id: 'o1', label: '自动回滚' },
+          { id: 'o2', label: '人工确认' },
+        ],
+        multiSelect: true,
+      },
+    ],
+  });
+  const mqView = toDecisionView(multiQuestion);
+  const serverAnswers = [
+    { questionId: 'q1', optionId: 'o2' },
+    { questionId: 'q2', optionIds: ['o1', 'o2'] },
+  ];
+
+  const ok = await submit({
+    progressId: 'dec-mq',
+    decision: mqView,
+    answer: { answers: serverAnswers } as any,
+    post: async () => ({ status: 200, body: { answer: { answers: serverAnswers, at: T0 + 3000 } } }),
+  });
+  assert.equal(ok?.kind, 'answered');
+  assert.deepEqual(ok?.answer, { answers: serverAnswers, at: T0 + 3000 });
+
+  const patched = applyDecisionPatches([multiQuestion], { 'dec-mq': ok?.patch });
+  const html = await renderUi(h(DecisionCard, { decision: toDecisionView(patched[0]) }));
+  assert.match(html, /1\. 目标环境 → 「生产」/);
+  assert.match(html, /2\. 回滚策略 → 「自动回滚」、「人工确认」/);
+
+  const conflict = answerOutcome(
+    {
+      status: 409,
+      body: {
+        error: '已经回答过',
+        answer: {
+          answers: [
+            { questionId: 'q1', optionId: 'o1' },
+            { questionId: 'q2', text: '保留快照两小时' },
+          ],
+          at: T0 + 4000,
+        },
+      },
+    },
+    mqView,
+  );
+  assert.equal(conflict.kind, 'conflict');
+  assert.equal(conflict.notice, '已经回答过（1. 目标环境 → 「预发」；2. 回滚策略 → 「保留快照两小时」）');
 });

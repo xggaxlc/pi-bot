@@ -112,23 +112,44 @@ export const WORK_PROGRESS_KINDS: readonly WorkProgressKind[] = ['progress', 're
 export interface WorkDecisionOption {
   id: string;
   label: string;
+  /** 可选的简短补充说明（最多 120 字）。 */
+  description?: string;
   recommended?: true;
 }
 
-/** 用户对某张决定卡的回答。只有一种形态：选了某一项，或者写了一句（1–200 字）。 */
+/** 多题决定卡里的单个问题（1–4 题，每题 2–4 个选项）。 */
+export interface WorkDecisionQuestion {
+  id: string;
+  prompt: string;
+  options: WorkDecisionOption[];
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+}
+
+/** 多题决定卡里用户对单题的回答。 */
+export interface WorkDecisionQuestionAnswer {
+  questionId: string;
+  optionId?: string;
+  optionIds?: string[];
+  text?: string;
+}
+
+/** 用户对某张决定卡的回答：单选 `optionId`、多选 `optionIds`、自由输入 `text`（1–200 字），或多题 `answers`。 */
 export interface WorkDecisionAnswer {
   optionId?: string;
+  optionIds?: string[];
   text?: string;
+  answers?: WorkDecisionQuestionAnswer[];
   at: number;
 }
 
 /**
  * 决定卡为什么不能再答。
  *
- * `superseded` 是行上的持久字段（同一项工作又挂了一张新卡）；其余三种按工作当前状态**现算**，
+ * `superseded` 是行上的持久字段（同一项工作又挂了一张新卡）；其余四种按工作当前状态**现算**，
  * 所以工作后来变回可答时不用回写数据库。已回答的卡永远不关闭（留痕优先）。
  */
-export type WorkDecisionClosedReason = 'stopped' | 'failed' | 'timeout' | 'superseded';
+export type WorkDecisionClosedReason = 'stopped' | 'failed' | 'timeout' | 'superseded' | 'completed';
 
 /** `work_decisions` 一行：一张决定卡 + 它的答案（未回答时 `answer` 为空）。 */
 export interface WorkDecision {

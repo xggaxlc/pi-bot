@@ -15,6 +15,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../../ui/StatusBadge';
+import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
 import type { WorkCardView } from '../../lib/workCard';
 import { splitGestureLabel, workAffordance } from '../../lib/workGesture';
 import { cardStopAffordance } from '../../lib/workStop';
@@ -62,7 +63,7 @@ export interface WorkCardProps {
    * 回答这张卡下面的决定卡（C1-d / D148）。`workId` 由调用方绑定（就是 `card.taskId`）。
    * 幂等在两层：组件里的 `shouldSubmitDecision` 不发重复请求，后端一行 `BEGIN IMMEDIATE` 只答一次。
    */
-  onAnswerDecision?: (progressId: string, answer: { optionId?: string; text?: string }) => void;
+  onAnswerDecision?: (progressId: string, answer: DecisionAnswerInput) => void;
   /** 正在送出的决定卡（`progressId → true`）：按钮置灰。 */
   decisionPending?: Record<string, boolean>;
   /** 决定卡上的结果话（`progressId → 一行字`）：409「已经回答过」/「没送出」（G-27）。 */

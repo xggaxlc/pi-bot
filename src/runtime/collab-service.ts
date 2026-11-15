@@ -4,7 +4,13 @@ import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
+import type {
+  BoardTask,
+  BotConfig,
+  WorkDecisionOption,
+  WorkDecisionQuestion,
+  WorkProgressKind,
+} from '../domain/types.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -34,12 +40,21 @@ export type ReportToUserCode =
   | 'routine_decision'
   | 'bad_session';
 
+export interface ReportToUserQuestionInput {
+  id?: string;
+  prompt: string;
+  options: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+  multiSelect?: boolean;
+}
+
 export interface ReportToUserInput {
   fromBotId: string;
   conversationId: string;
   text: string;
   kind?: WorkProgressKind;
-  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+  options?: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+  multiSelect?: boolean;
+  questions?: ReportToUserQuestionInput[];
 }
 
 export interface ReportToUserResult {
@@ -54,8 +69,11 @@ export interface ReportToUserResult {
 export const PROGRESS_WINDOW_MS = 60_000;
 const PROGRESS_TEXT_MAX = 500;
 const DECISION_LABEL_MAX = 40;
+const DECISION_DESC_MAX = 120;
 const DECISION_OPTION_MAX = 4;
 const DECISION_OPTION_MIN = 2;
+const DECISION_QUESTION_MIN = 1;
+const DECISION_QUESTION_MAX = 4;
 const DECISION_OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 /** 平台自己加「其他…」，模型不能再写一个（否则会出现两个「其他」）。 */
 const DECISION_OTHER_LABELS = new Set(['其他', '其他…', '其他...']);
@@ -76,12 +94,76 @@ function truncated(text: string, max: number): string {
 }
 
 type CheckedReport =
-  | { ok: true; kind: WorkProgressKind; text: string; options?: WorkDecisionOption[]; note?: string }
+  | {
+      ok: true;
+      kind: WorkProgressKind;
+      text: string;
+      options?: WorkDecisionOption[];
+      multiSelect?: boolean;
+      questions?: WorkDecisionQuestion[];
+      note?: string;
+    }
   | { ok: false; message: string };
+
+type CheckedOptions =
+  | { ok: true; options: WorkDecisionOption[]; multiRecommended: boolean }
+  | { ok: false; message: string };
+
+function checkDecisionOptions(
+  raw: ReadonlyArray<{ id?: string; label: string; description?: string; recommended?: boolean }>,
+  questionIndex?: number,
+): CheckedOptions {
+  const scope = questionIndex === undefined ? '' : `第 ${questionIndex + 1} 个问题的`;
+  if (raw.length < DECISION_OPTION_MIN || raw.length > DECISION_OPTION_MAX) {
+    const target = questionIndex === undefined ? '决定卡' : `第 ${questionIndex + 1} 个问题`;
+    return {
+      ok: false,
+      message: `${target}需要 ${DECISION_OPTION_MIN} 到 ${DECISION_OPTION_MAX} 个选项。这次没有写出。`,
+    };
+  }
+  const options: WorkDecisionOption[] = [];
+  const seen = new Set<string>();
+  let recommendedSeen = false;
+  for (const [index, option] of raw.entries()) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    const desc = typeof option?.description === 'string' ? option.description.trim() : '';
+    const id = typeof option?.id === 'string' ? option.id.trim() : '';
+    const bad =
+      !option ||
+      typeof option !== 'object' ||
+      !label ||
+      codePoints(label) > DECISION_LABEL_MAX ||
+      (option.description !== undefined && (typeof option.description !== 'string' || codePoints(desc) > DECISION_DESC_MAX)) ||
+      (option.recommended !== undefined && typeof option.recommended !== 'boolean') ||
+      (id !== '' && !DECISION_OPTION_ID.test(id)) ||
+      (id !== '' && seen.has(id));
+    if (bad) return { ok: false, message: `${scope}第 ${index + 1} 个选项不合法。这次没有写出。` };
+    if (DECISION_OTHER_LABELS.has(label)) {
+      return { ok: false, message: '不要自己加「其他…」，平台会加。这次没有写出。' };
+    }
+    const optionId = id || `o${index + 1}`;
+    if (seen.has(optionId)) return { ok: false, message: `${scope}第 ${index + 1} 个选项不合法。这次没有写出。` };
+    seen.add(optionId);
+    // 多个推荐只留第一个：不失败，其余当普通选项写下去。
+    const recommended = option.recommended === true && !recommendedSeen;
+    if (recommended) recommendedSeen = true;
+    options.push({
+      id: optionId,
+      label: truncated(label, DECISION_LABEL_MAX),
+      ...(desc ? { description: truncated(desc, DECISION_DESC_MAX) } : {}),
+      ...(recommended ? { recommended: true as const } : {}),
+    });
+  }
+  return {
+    ok: true,
+    options,
+    multiRecommended: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1,
+  };
+}
 
 /**
  * Validate one `report_to_user` call. Order matters: empty text → bad kind → options on a non-decision → the
- * options themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
+ * options/questions themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
  */
 function checkReport(input: ReportToUserInput): CheckedReport {
   const text = (input.text ?? '').trim();
@@ -92,40 +174,95 @@ function checkReport(input: ReportToUserInput): CheckedReport {
     return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
   }
   const raw = input.options ?? [];
+  const hasQuestionsProp = input.questions !== undefined;
   if (kind !== 'decision') {
     if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
+    if (input.multiSelect !== undefined) return { ok: false, message: '只有 kind 为 decision 时才能带 multiSelect。这次没有写出。' };
+    if (hasQuestionsProp) return { ok: false, message: '只有 kind 为 decision 时才能带 questions。这次没有写出。' };
     return { ok: true, kind, text };
   }
-  if (raw.length < DECISION_OPTION_MIN || raw.length > DECISION_OPTION_MAX) {
-    return { ok: false, message: `决定卡需要 ${DECISION_OPTION_MIN} 到 ${DECISION_OPTION_MAX} 个选项。这次没有写出。` };
-  }
-  const options: WorkDecisionOption[] = [];
-  const seen = new Set<string>();
-  let recommendedSeen = false;
-  for (const [index, option] of raw.entries()) {
-    const label = typeof option?.label === 'string' ? option.label.trim() : '';
-    const id = typeof option?.id === 'string' ? option.id.trim() : '';
-    const bad =
-      !option ||
-      typeof option !== 'object' ||
-      !label ||
-      codePoints(label) > DECISION_LABEL_MAX ||
-      (option.recommended !== undefined && typeof option.recommended !== 'boolean') ||
-      (id !== '' && !DECISION_OPTION_ID.test(id)) ||
-      (id !== '' && seen.has(id));
-    if (bad) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
-    if (DECISION_OTHER_LABELS.has(label)) {
-      return { ok: false, message: '不要自己加「其他…」，平台会加。这次没有写出。' };
+  if (hasQuestionsProp) {
+    if (!Array.isArray(input.questions)) {
+      return { ok: false, message: 'questions 必须是数组。这次没有写出。' };
     }
-    const optionId = id || `o${index + 1}`;
-    if (seen.has(optionId)) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
-    seen.add(optionId);
-    // 多个推荐只留第一个：不失败，其余当普通选项写下去。
-    const recommended = option.recommended === true && !recommendedSeen;
-    if (recommended) recommendedSeen = true;
-    options.push({ id: optionId, label: truncated(label, DECISION_LABEL_MAX), ...(recommended ? { recommended: true as const } : {}) });
+    if (raw.length > 0 && input.questions.length > 0) {
+      return { ok: false, message: 'options 与 questions 不能同时传。这次没有写出。' };
+    }
+    if (input.questions.length > 0) {
+      if (input.multiSelect !== undefined) {
+        return { ok: false, message: '传入 questions 时不能在顶层传 multiSelect，请写在对应问题上。这次没有写出。' };
+      }
+      if (input.questions.length > DECISION_QUESTION_MAX) {
+        return {
+          ok: false,
+          message: `决定卡的 questions 需要 ${DECISION_QUESTION_MIN} 到 ${DECISION_QUESTION_MAX} 个问题。这次没有写出。`,
+        };
+      }
+      const questions: WorkDecisionQuestion[] = [];
+      const seenQuestions = new Set<string>();
+      let multiRecommended = false;
+      for (const [qIndex, rawQuestion] of input.questions.entries()) {
+        if (!rawQuestion || typeof rawQuestion !== 'object') {
+          return { ok: false, message: `第 ${qIndex + 1} 个问题不合法。这次没有写出。` };
+        }
+        const prompt = typeof rawQuestion.prompt === 'string' ? rawQuestion.prompt.trim() : '';
+        if (!prompt || codePoints(prompt) > PROGRESS_TEXT_MAX) {
+          return {
+            ok: false,
+            message: `第 ${qIndex + 1} 个问题的 prompt 不能为空且最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。`,
+          };
+        }
+        const id = typeof rawQuestion.id === 'string' ? rawQuestion.id.trim() : '';
+        if (id !== '' && !DECISION_OPTION_ID.test(id)) {
+          return { ok: false, message: `第 ${qIndex + 1} 个问题的 id 不合法。这次没有写出。` };
+        }
+        const questionId = id || `q${qIndex + 1}`;
+        if (seenQuestions.has(questionId)) {
+          return { ok: false, message: `第 ${qIndex + 1} 个问题的 id 重复。这次没有写出。` };
+        }
+        seenQuestions.add(questionId);
+        if (rawQuestion.multiSelect !== undefined && typeof rawQuestion.multiSelect !== 'boolean') {
+          return { ok: false, message: `第 ${qIndex + 1} 个问题的 multiSelect 必须是布尔值。这次没有写出。` };
+        }
+        const checkedOptions = checkDecisionOptions(Array.isArray(rawQuestion.options) ? rawQuestion.options : [], qIndex);
+        if (!checkedOptions.ok) return checkedOptions;
+        if (checkedOptions.multiRecommended) multiRecommended = true;
+        questions.push({
+          id: questionId,
+          prompt: truncated(prompt, PROGRESS_TEXT_MAX),
+          options: checkedOptions.options,
+          allowCustom: true,
+          ...(rawQuestion.multiSelect === true ? { multiSelect: true } : {}),
+        });
+      }
+      return {
+        ok: true,
+        kind,
+        text,
+        questions,
+        note: multiRecommended ? '多个推荐只保留了第一项。' : undefined,
+      };
+    }
+    if (raw.length === 0) {
+      return {
+        ok: false,
+        message: `决定卡的 questions 需要 ${DECISION_QUESTION_MIN} 到 ${DECISION_QUESTION_MAX} 个问题。这次没有写出。`,
+      };
+    }
   }
-  return { ok: true, kind, text, options, note: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1 ? '多个推荐只保留了第一项。' : undefined };
+  if (input.multiSelect !== undefined && typeof input.multiSelect !== 'boolean') {
+    return { ok: false, message: 'multiSelect 必须是布尔值。这次没有写出。' };
+  }
+  const checkedOptions = checkDecisionOptions(raw);
+  if (!checkedOptions.ok) return checkedOptions;
+  return {
+    ok: true,
+    kind,
+    text,
+    options: checkedOptions.options,
+    ...(input.multiSelect === true ? { multiSelect: true } : {}),
+    note: checkedOptions.multiRecommended ? '多个推荐只保留了第一项。' : undefined,
+  };
 }
 
 /**
@@ -475,7 +612,9 @@ export class CollabService {
       at: now,
       sourceConversationId: source,
       ...(checked.options ? { options: checked.options } : {}),
+      ...(checked.questions ? { questions: checked.questions } : {}),
       ...(checked.kind === 'decision' ? { allowCustom: true } : {}),
+      ...(checked.multiSelect ? { multiSelect: true } : {}),
     };
     const submission = await conversation.submit(
       { type: 'write', entry: { kind: 'app.work-progress', data: data as unknown as JsonValue } },
@@ -512,13 +651,15 @@ export class CollabService {
       }
     }
 
+    const qCount = checked.questions?.length ?? 0;
     const count = checked.options?.length ?? 0;
+    const detail = qCount > 0 ? `${qCount} 个问题` : `${count} 个选项`;
     const suffix = checked.note ?? '';
     const message =
       checked.kind === 'decision'
         ? where === 'dm'
-          ? `已在这条聊天挂出决定卡（${count} 个选项）。${suffix}`
-          : `已在上一级会话挂出决定卡（${count} 个选项）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
+          ? `已在这条聊天挂出决定卡（${detail}）。请简短说明并结束本轮，等待用户选择。${suffix}`
+          : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : where === 'dm'
           ? '已写到这条聊天。'
           : where === 'parent'
