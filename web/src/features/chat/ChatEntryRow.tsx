@@ -85,6 +85,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.onSelectBot === next.onSelectBot &&
     prev.onSelectTask === next.onSelectTask &&
     prev.onOpenHandoff === next.onOpenHandoff &&
+    prev.onOpenSubagent === next.onOpenSubagent &&
     prev.onOpenRunsDialog === next.onOpenRunsDialog &&
     prev.onOpenLightbox === next.onOpenLightbox &&
     prev.onOpenBotMessage === next.onOpenBotMessage &&
@@ -128,6 +129,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onSelectBot,
   onSelectTask,
   onOpenHandoff,
+  onOpenSubagent,
   onOpenRunsDialog,
   onOpenLightbox,
   onOpenBotMessage,
@@ -158,6 +160,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         onSelectBot={onSelectBot}
         onSelectTask={onSelectTask}
         onOpenHandoff={onOpenHandoff}
+        onOpenSubagent={onOpenSubagent}
         onToggleWorkCard={onToggleWorkCard}
         onContinueWork={onContinueWork}
         onStopWork={onStopWork}

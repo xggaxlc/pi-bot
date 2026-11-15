@@ -5,11 +5,13 @@ import type {
   LiveStateView,
   ScheduledTask,
   SendMode,
+  SubagentRun,
   ThreadAttachment,
   ThreadEntry,
   Topic,
 } from '../../../types';
 import { api } from '../../../lib/api';
+import { subagentAsTask } from '../handoff/handoffDescribe';
 import { openWork } from '../../../store/state';
 import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
@@ -205,6 +207,29 @@ export function useChatAreaController({
     });
   }, [findTaskForEntry]);
 
+  /**
+   * 分身卡片的「打开详情」：先按 runId 取真实 run，再开同一个执行控制台。
+   *
+   * 分身回执的 entry 上没有 spec / result（正文才带结论），所以不能走 `handleOpenHandoff` 那条按 entry 合成
+   * 任务的路——那正是「执行目标：等待执行启动 / 兜底结论 / 耗时 0 秒」的来源。检查器「历史子 Agent」读的是
+   * `GET /api/subagents`，这里读同一个接口的单条，弹窗内容两边一致。
+   * 取不到（404 / 网络错）就退回交接弹窗：至少让用户看到回执正文，而不是一个假的空结论。
+   */
+  const handleOpenSubagent = useCallback(
+    (runId: string, entry: ThreadEntry) => {
+      void api<SubagentRun>(`/api/subagents/${encodeURIComponent(runId)}`)
+        .then((run) => {
+          if (run && run.id) {
+            openWork(subagentAsTask(run));
+            return;
+          }
+          handleOpenHandoff(entry);
+        })
+        .catch(() => handleOpenHandoff(entry));
+    },
+    [handleOpenHandoff],
+  );
+
   const handleSelectTask = useCallback((task: BoardTask) => openWork(task), []);
   const handleOpenRunsDialog = useCallback((scheduleId: string, runId?: string | null) => {
     setRunsDialogTarget({ scheduleId, runId });
@@ -266,6 +291,7 @@ export function useChatAreaController({
     stopAllConversationId,
     stoppableCount,
     handleOpenHandoff,
+    handleOpenSubagent,
     handleSelectTask,
     handleOpenRunsDialog,
     handleOpenLightbox,

@@ -344,6 +344,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       onSelectBot={onSelectBot}
                       onSelectTask={ctrl.handleSelectTask}
                       onOpenHandoff={ctrl.handleOpenHandoff}
+                      onOpenSubagent={ctrl.handleOpenSubagent}
                       onOpenRunsDialog={ctrl.handleOpenRunsDialog}
                       onDecideApproval={onDecideApproval}
                       onOpenLightbox={ctrl.handleOpenLightbox}
