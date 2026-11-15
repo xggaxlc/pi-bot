@@ -58,10 +58,11 @@ export function effectiveThinkingLevel(
   ref: ModelRef | undefined,
   supportedThinkingLevels: (ref: ModelRef | string | undefined) => ThinkingLevel[],
   clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
+  thinkingLevel?: ThinkingLevel,
 ): ThinkingLevel {
   const levels = supportedThinkingLevels(ref);
   const middle = levels[Math.floor((levels.length - 1) / 2)] ?? 'medium';
-  return clampThinkingLevel(ref, bot.thinkingLevel ?? middle);
+  return clampThinkingLevel(ref, thinkingLevel ?? bot.thinkingLevel ?? middle);
 }
 
 /**
@@ -147,15 +148,17 @@ export function buildAgentChange(params: {
   cwd: string;
   facts: PromptFacts;
   model: ModelRef | undefined;
+  thinkingLevel?: ThinkingLevel;
   supportedThinkingLevels: (ref: ModelRef | string | undefined) => ThinkingLevel[];
   clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel;
 }): AgentChange {
-  const { bot, thread, extensions, cwd, facts, model, supportedThinkingLevels, clampThinkingLevel } = params;
+  const { bot, thread, extensions, cwd, facts, model, thinkingLevel, supportedThinkingLevels, clampThinkingLevel } =
+    params;
   return {
     model,
     // 思考档按**真正要用的那个模型**重钳（G-8）：备用模型的上限比主模型低时（比如只到 `medium`），
     // 写进 `pi.agent` 的必须是钳过的值，不是 `bot.yaml` 里那个主模型才支持的档。
-    thinkingLevel: effectiveThinkingLevel(bot, model, supportedThinkingLevels, clampThinkingLevel),
+    thinkingLevel: effectiveThinkingLevel(bot, model, supportedThinkingLevels, clampThinkingLevel, thinkingLevel),
     extensions,
     cwd,
     maxTurns: maxTurnsForBot(bot),

@@ -1,3 +1,4 @@
+import type { ModelRef, ThinkingLevel } from './bot.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
 import type {
@@ -265,6 +266,10 @@ export interface LiveStateView {
   contextTokens?: number;
   /** The conversation model's context window; absent when the catalog does not know it. */
   contextWindow?: number;
+  /** Stored `pi.agent.model` for this conversation, when configured on the agent doc. */
+  model?: ModelRef;
+  /** Stored `pi.agent.thinkingLevel` for this conversation, when configured on the agent doc. */
+  thinkingLevel?: ThinkingLevel;
   /** Compactions in flight, in task id order; empty when none. */
   compactions?: CompactionView[];
   /** The newest compaction failure, kept after the task ends so a UI can explain a retry. */

@@ -380,6 +380,13 @@ async function openSubagent(
       failOpen(deps, workId, '会话已经不在了', now());
       throw new Error(`分身会话已经不在了: ${reused}`);
     }
+    if (input.model !== undefined || input.thinkingLevel !== undefined) {
+      await deps.reconfigureWorker?.({
+        conversationId: reused,
+        model: input.model,
+        thinkingLevel: input.thinkingLevel,
+      });
+    }
     await commitSubagentRunning(deps, runtime, ctx, workId, reused, now());
     return;
   }
@@ -390,6 +397,8 @@ async function openSubagent(
     kind: 'subagent',
     title: input.title,
     runtimeTaskId: runtime.taskId,
+    ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
   });
   await commitSubagentRunning(deps, runtime, ctx, workId, created.conversationId, now());
 }

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BoardTask, QueuedSubmission, SubagentRun, ThreadEntry } from '../../../types';
+import { BoardTask, ModelRef, QueuedSubmission, SubagentRun, ThinkingLevel, ThreadEntry } from '../../../types';
 import { api } from '../../../lib/api';
 import { resolveExecutionTarget } from '../../../lib/taskExecutionView';
 import {
+  HandoffTask,
   isSubagentId,
   POLL_INTERVAL_MS,
   subagentAsTask,
@@ -11,7 +12,7 @@ import {
 
 interface ThreadDetailResponse {
   entries?: ThreadEntry[];
-  live?: { queue?: QueuedSubmission[] };
+  live?: { queue?: QueuedSubmission[]; model?: ModelRef; thinkingLevel?: ThinkingLevel };
 }
 
 /** 弹窗刚打开且首次条目落盘后，只自动跳一次到底部；后续轮询或重绘不打断用户回看上文。 */
@@ -25,13 +26,14 @@ export function shouldScrollHandoffToBottom(input: {
 }
 
 /** 管理任务执行控制台的条目拉取、实时队列操作、首次到底部滚动与中止。 */
-export function useBotHandoff(open: boolean, task: BoardTask | null) {
+export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [queue, setQueue] = useState<QueuedSubmission[]>([]);
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [liveTask, setLiveTask] = useState<BoardTask | null>(null);
+  const [liveTask, setLiveTask] = useState<HandoffTask | null>(null);
+  const [subagentRuntime, setSubagentRuntime] = useState<{ model?: ModelRef; thinkingLevel?: ThinkingLevel } | null>(null);
 
   const [instructionText, setInstructionText] = useState('');
   const [sending, setSending] = useState(false);
@@ -65,6 +67,7 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     setQueue([]);
     setQueueExpanded(false);
     setLiveTask(null);
+    setSubagentRuntime(null);
     setInstructionText('');
     setActionError(null);
     setLoading(false);
@@ -82,6 +85,12 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
       if (activeTargetRef.current !== requestKey) return;
       if (res?.entries) {
         setEntries(res.entries);
+      }
+      if (allowQueue && isSubagentId(taskId) && (res?.live?.model || res?.live?.thinkingLevel)) {
+        setSubagentRuntime((prev) => ({
+          model: res.live?.model ?? prev?.model,
+          thinkingLevel: res.live?.thinkingLevel ?? prev?.thinkingLevel,
+        }));
       }
       if (allowQueue && res?.live) {
         setQueue(res.live.queue ?? []);
@@ -110,6 +119,12 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
         if (cancelled || activeTargetRef.current !== key) return;
         setEntries(res?.entries ?? []);
         setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
+        if (canReadTaskQueue && subagent && (res?.live?.model || res?.live?.thinkingLevel)) {
+          setSubagentRuntime((prev) => ({
+            model: res.live?.model ?? prev?.model,
+            thinkingLevel: res.live?.thinkingLevel ?? prev?.thinkingLevel,
+          }));
+        }
       })
       .catch(() => {
         if (cancelled || activeTargetRef.current !== key) return;
@@ -125,7 +140,22 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, executionConvId, canReadTaskQueue]);
+  }, [open, task?.id, executionConvId, canReadTaskQueue, subagent]);
+
+  // 终态分身从时间线卡片打开且尚未携带模型/等级时，补查一次该轮分身元数据（避免被父会话或后续续用轮次覆盖）。
+  useEffect(() => {
+    if (!open || !task || !subagent || !TERMINAL_STATUSES.includes(task.status)) return;
+    if (task.model) return;
+    let cancelled = false;
+    void api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`)
+      .then((run) => {
+        if (!cancelled) setLiveTask(subagentAsTask(run));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, task?.id, task?.status, task?.model, subagent]);
 
   const entriesReady = Boolean(open && task && (!executionConvId || (loadedKey === targetKey && !loading)));
 
@@ -162,8 +192,10 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
   const status = current?.status;
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
+    let cancelled = false;
     const fetchLatest = () => {
       const apply = (updated: BoardTask) => {
+        if (cancelled) return;
         setLiveTask(updated);
         const resolved = resolveExecutionTarget(updated);
         if (resolved.conversationId) {
@@ -182,7 +214,10 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     };
     void fetchLatest();
     const timer = setInterval(fetchLatest, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [open, task?.id, status, fetchEntries]);
 
   // 追加指示直接打进任务会话，并立即回拉 live.queue（关闭再打开也从同一份服务端队列读回）。
@@ -277,6 +312,17 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     }
   };
 
+  const subagentModel = subagent
+    ? isActive
+      ? (subagentRuntime?.model ?? current?.model)
+      : (current?.model ?? subagentRuntime?.model)
+    : undefined;
+  const subagentThinking = subagent
+    ? isActive
+      ? (subagentRuntime?.thinkingLevel ?? current?.thinkingLevel)
+      : (current?.thinkingLevel ?? subagentRuntime?.thinkingLevel)
+    : undefined;
+
   return {
     entries,
     queue,
@@ -286,6 +332,8 @@ export function useBotHandoff(open: boolean, task: BoardTask | null) {
     current,
     target,
     subagent,
+    subagentModel,
+    subagentThinking,
     executionConvId,
     isActive,
     instructionText,

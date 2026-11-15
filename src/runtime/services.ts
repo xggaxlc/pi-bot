@@ -1,5 +1,5 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, ThinkingLevel, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
 import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
@@ -62,6 +62,8 @@ export interface PluginServices {
     runtimeTaskId: TaskId;
     /** Open a new conversation even if this task already owns one (`fresh: true`). */
     fresh?: boolean;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string; created: boolean }>;
 
   assignTask(input: {
@@ -154,6 +156,8 @@ export interface PluginServices {
     title?: string;
     done?: string;
     continueId?: string;
+    model?: string;
+    thinkingLevel?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }>;
   /** Stop one private subagent. `fromBotId`, when set, must be the owner. */
   cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }>;

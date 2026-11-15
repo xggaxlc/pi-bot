@@ -188,14 +188,32 @@ export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: 
   return Number(result.changes ?? 0) > 0;
 }
 
+/** 分身行的 `meta` JSON：只在创建时记录指定/解析出的 `model` 与 `thinkingLevel`；缺席留 `{}`。 */
+function subagentMetaJson(run: SubagentRun): string {
+  const payload: Record<string, unknown> = {};
+  if (
+    run.model &&
+    typeof run.model.provider === 'string' &&
+    run.model.provider &&
+    typeof run.model.modelId === 'string' &&
+    run.model.modelId
+  ) {
+    payload.model = { provider: run.model.provider, modelId: run.model.modelId };
+  }
+  if (run.thinkingLevel) {
+    payload.thinkingLevel = run.thinkingLevel;
+  }
+  return JSON.stringify(payload);
+}
+
 /**
  * 写一次分身运行（`kind='subagent'`）。同一 id 第二次进来是 **UPDATE**。
  *
  * **永不覆盖**：`id` / `kind` / `owner_bot_id` / `executor_bot_id`（都是 `botId`）/ `origin_conversation_id`
- * （`parentConversationId`）/ `created_at` / `continue_of` / `round` / `title` / `spec`。前六个与今天
+ * （`parentConversationId`）/ `created_at` / `continue_of` / `round` / `title` / `spec` / `meta`。前六个与今天
  * `db.ts` 的 `upsertSubagent` 的 UPDATE 列表一致；`continue_of` / `round` 是 D149 的链：一次继续只抬一次
  * 轮次，让一个过期的 spread 把链重新指一遍就会出现两条互不承认的链（`subagentContinuedBy` 按
- * `continue_of` 找，重写后旧的那一轮再也找不到它的下一轮）。
+ * `continue_of` 找，重写后旧的那一轮再也找不到它的下一轮）。`meta` 在创建时记录分身模型与思考等级。
  *
  * `continue_of` / `round` 只在 INSERT 写，缺省值与 `db.ts` 同：`continueOf` 空 = 第一轮，`round` 空 = 1。
  */
@@ -204,9 +222,9 @@ export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, origin_conversation_id, session_conversation_id,
        runtime_task_id, status, continue_of, round, title, spec, progress, result, error, turns, cost,
-       created_at, updated_at, completed_at
+       created_at, updated_at, completed_at, meta
      ) VALUES (
-       ?, 'subagent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       ?, 'subagent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
      )
      ON CONFLICT(id) DO UPDATE SET
        session_conversation_id = excluded.session_conversation_id,
@@ -239,6 +257,7 @@ export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
     intOrNull(run.createdAt),
     intOrNull(run.updatedAt),
     intOrNull(run.completedAt),
+    subagentMetaJson(run),
   );
 }
 

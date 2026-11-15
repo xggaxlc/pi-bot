@@ -1,4 +1,10 @@
-import { BoardTask, BotConfig, SubagentRun } from '../../../types';
+import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
+import { modelKey, modelLabel } from '../../../lib/modelIdentity';
+
+export type HandoffTask = BoardTask & {
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+};
 
 /** 任务状态刷新间隔：只用来更新状态标签与执行条目。 */
 export const POLL_INTERVAL_MS = 1500;
@@ -13,7 +19,7 @@ export function isSubagentId(id: string | undefined): boolean {
 }
 
 /** The dialog reads a board task. A subagent row is mapped onto that shape so the same console opens. */
-export function subagentAsTask(run: SubagentRun): BoardTask {
+export function subagentAsTask(run: SubagentRun): HandoffTask {
   return {
     id: run.id,
     title: run.title,
@@ -35,7 +41,19 @@ export function subagentAsTask(run: SubagentRun): BoardTask {
     completedAt: run.completedAt,
     turns: run.turns,
     cost: run.cost,
+    ...(run.model ? { model: run.model } : {}),
+    ...(run.thinkingLevel ? { thinkingLevel: run.thinkingLevel } : {}),
   };
+}
+
+/** 从模型目录里解析分身模型的展示名，未命中目录时退回 `modelId`。 */
+export function resolveSubagentModelLabel(model: ModelRef | undefined, availableModels: readonly ModelInfo[]): string {
+  if (!model) return '';
+  const targetKey = modelKey({ provider: model.provider, id: model.modelId });
+  const matched =
+    availableModels.find((entry) => modelKey(entry) === targetKey) ??
+    availableModels.find((entry) => entry.id === model.modelId);
+  return matched ? modelLabel(matched) : model.modelId;
 }
 
 /** 格式化时间戳 */
