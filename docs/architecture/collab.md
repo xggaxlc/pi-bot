@@ -109,6 +109,8 @@
 
 **进展与决定卡（C1-d / D148）**：聚合键是 `entry.workId ?? entry.taskId`（`workId` 优先）。`report_to_user` 写的 `app.work-progress` 折进已有的卡（展开态里是一行阶段，折叠态是「最新一行」）；`kind: 'decision'` 不是阶段，而是挂在工作卡**下面**的决定卡（`components/DecisionCard.tsx` → `web/src/features/board/DecisionCard.tsx`），不进折叠 —— 未回答的必须一直看得见，回答之后自己变成一行留痕，不在时间线插气泡。`workId` 为 `dm:<会话 id>` 的决定卡是主会话里的提问，没有工作卡，自己一行。没折进卡的进展用 `data-work-progress` 那一行展示，不丢数据。
 
+**卡片什么时候不能再答（D238 之后）**：两种关闭原因**落库**（`work_decisions.closed_reason`）—— `superseded`（同一项工作又挂了一张新卡）与 `answered_by_text`（用户在**卡片所在会话**里直接发了一条消息：文字回复也是回答，界面不该再举着「待你选择」）；其余按工作行状态**现算**（`stopped` / `completed` / `failed` / `timeout`）。用户消息这个触发点**只有** `POST /api/bots/:id/messages` 一条：系统注入、审批恢复（`app.approval-resume`）、定时任务发的输入都不走那条路由，所以不会误关。关掉不等于伪造答案：`answered_at` 仍为空，点卡会 409 `closedReason: 'answered_by_text'`。
+
 三条防误合并的硬规则：
 
 - **`role: 'user'` 永远不折**（`message_task` 的「追加要求」也是 `role:user`+`taskId`，折进去等于吞了用户说的话）。

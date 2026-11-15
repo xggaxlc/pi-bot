@@ -47,7 +47,7 @@
 
 协作 v2 迁移（D131）：旧库里的自跑（`from = to`）一次性抄进 `subagent_runs` 再丢掉 worker 列。新库直接就有 `task_conversation_id` 和 `subagent_runs`。
 
-决定卡与进展限频（D148）两张表：`work_decisions`（主键是 `app.work-progress` 的 entry id，带 `work_id` / `parent_conversation_id` / `asker_conversation_id` / `closed_reason` / 答案三列，索引 `work_id`）、`work_progress_rate`（`bucket` 主键 = `<目标会话 id>:<工作键>`，`last_at`）。entry 自己不能改，所以答案存在行上、读时投影。
+决定卡与进展限频（D148）两张表：`work_decisions`（主键是 `app.work-progress` 的 entry id，带 `work_id` / `parent_conversation_id` / `asker_conversation_id` / `closed_reason` / 答案三列，索引 `work_id`）、`work_progress_rate`（`bucket` 主键 = `<目标会话 id>:<工作键>`，`last_at`）。entry 自己不能改，所以答案存在行上、读时投影。`closed_reason` 只有两种值会落库：`superseded`（同一项工作又挂了一张新卡）与 `answered_by_text`（用户在卡片所在会话里直接发了消息，D238）；其余关闭原因（`stopped` / `completed` / `failed` / `timeout`）按工作行状态现算，不写库。
 
 `subagent_runs.continue_of` / `round`（D149）：续用轮的行指向前一轮，`round` 从 1 起，所以一条分身会话的轮次是一条链（不是树，也不 fork）。只加列，`round INTEGER NOT NULL DEFAULT 1` —— 旧行读作 `round = 1` / `continue_of = NULL`，不回填；`upsertSubagent` 的 `ON CONFLICT DO UPDATE` **不改**这两列。回滚不 `DROP COLUMN`（旧代码不读它们）。
 

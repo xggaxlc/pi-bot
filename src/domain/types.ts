@@ -18,6 +18,7 @@ export {
   WORK_PROGRESS_KINDS,
   executionConversationId,
   type BoardTask,
+  type StoredWorkDecisionClosedReason,
   type SubagentRun,
   type TaskStatus,
   type WorkDecision,

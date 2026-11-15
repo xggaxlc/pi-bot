@@ -35,6 +35,7 @@ import type {
   SecretRequestStatus,
   ThreadEntry,
   WorkDecisionAnswer,
+  WorkDecisionClosedReason,
 } from '../types';
 import {
   patchBotStatus,
@@ -507,13 +508,20 @@ export function useAppEvents({
           conversationId: string;
           workId: string;
           progressId: string;
-          answer: WorkDecisionAnswer;
+          answer?: WorkDecisionAnswer;
+          closedReason?: WorkDecisionClosedReason;
         }>(e, 'decision_resolved');
-        if (!patch?.progressId || !patch.answer || patch.conversationId !== conversationId) return;
+        // 两种事件共用一个名字（D238）：点选回答带 `answer`，用户直接发文字消息只带 `closedReason`。
+        if (!patch?.progressId || patch.conversationId !== conversationId) return;
+        if (!patch.answer && !patch.closedReason) return;
         setEntries((prev) =>
           prev.map((entry) =>
             entry.id === patch.progressId && entry.role === 'work-progress' && entry.progressKind === 'decision'
-              ? { ...entry, answeredWith: patch.answer }
+              ? {
+                  ...entry,
+                  ...(patch.answer ? { answeredWith: patch.answer } : {}),
+                  ...(patch.closedReason ? { closedReason: patch.closedReason } : {}),
+                }
               : entry,
           ),
         );

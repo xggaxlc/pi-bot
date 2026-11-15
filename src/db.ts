@@ -45,7 +45,12 @@ import type { SecretRequestRecord } from './contracts/secrets.js';
 import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
 import { TERMINAL_APPROVALS, type ApprovalRequest, type ClaimApprovalResult } from './db/approvals.js';
 import { AUDIT_ROWS, type AuditEntry, type AuditInput, type SkillEventEntry, type SkillEventInput } from './db/audit.js';
-import type { AnswerWorkDecisionResult, InsertWorkDecisionInput, WorkDecisionAnswerInput } from './db/decisions.js';
+import type {
+  AnswerWorkDecisionResult,
+  ClosedByTextDecision,
+  InsertWorkDecisionInput,
+  WorkDecisionAnswerInput,
+} from './db/decisions.js';
 import {
   SCHEDULE_RUNS_PER_TASK,
   type ClaimScheduledRunSlotInput,
@@ -1012,6 +1017,9 @@ export class BotDb {
   }
   supersedeWorkDecisions(workId: string, keepProgressId: string): number {
     return decisionsRepo.supersedeWorkDecisions(this.db, workId, keepProgressId);
+  }
+  closeOpenDecisionsAnsweredByText(parentConversationId: string): ClosedByTextDecision[] {
+    return decisionsRepo.closeOpenDecisionsAnsweredByText(this.db, parentConversationId);
   }
   answerWorkDecision(progressId: string, answer: WorkDecisionAnswerInput): AnswerWorkDecisionResult | undefined {
     return decisionsRepo.answerWorkDecision(this.db, progressId, answer);

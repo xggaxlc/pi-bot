@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkDecision, WorkDecisionAnswer, WorkDecisionQuestionAnswer } from '../domain/types.js';
+import type {
+  StoredWorkDecisionClosedReason,
+  WorkDecision,
+  WorkDecisionAnswer,
+  WorkDecisionQuestionAnswer,
+} from '../domain/types.js';
 
 function decodeStoredOption(raw: unknown): {
   optionId?: string;
@@ -87,16 +92,25 @@ export function sameDecisionAnswer(
   return sameSingleAnswer(a, b) && sameQuestionAnswers(a.answers, b.answers);
 }
 
+/** The one column value behind `storedClosedReason`; anything else in there is treated as「没关」. */
+function storedClosedReasonOf(raw: unknown): StoredWorkDecisionClosedReason | undefined {
+  const value = String(raw ?? '');
+  if (value === 'superseded') return 'superseded';
+  if (value === 'answered_by_text') return 'answered_by_text';
+  return undefined;
+}
+
 export function toWorkDecision(row: Record<string, unknown>): WorkDecision {
   const answeredAt = row.answered_at === null || row.answered_at === undefined ? undefined : Number(row.answered_at);
   const optionChoice = decodeStoredOption(row.answer_option_id);
   const text = row.answer_text === null || row.answer_text === undefined ? '' : String(row.answer_text);
+  const storedClosedReason = storedClosedReasonOf(row.closed_reason);
   return {
     progressId: String(row.progress_id),
     workId: String(row.work_id),
     parentConversationId: String(row.parent_conversation_id),
     askerConversationId: String(row.asker_conversation_id),
-    superseded: String(row.closed_reason ?? '') === 'superseded',
+    ...(storedClosedReason ? { storedClosedReason } : {}),
     answer:
       answeredAt === undefined
         ? undefined
@@ -156,6 +170,32 @@ export function supersedeWorkDecisions(db: DatabaseSync, workId: string, keepPro
     )
     .run(workId, keepProgressId);
   return Number(result.changes ?? 0);
+}
+
+export interface ClosedByTextDecision {
+  progressId: string;
+  workId: string;
+}
+
+/**
+ * 用户在卡片所在会话里发了一条消息：这个会话里还 open 的卡一律算「已经用文字回复了」（D238）。
+ *
+ * 用户真实行为优先于卡片交互：卡片挂在那儿的时候，用户直接在对话框里把话说了，PM 也照着做了 —— 界面再留着
+ * 「待你选择」就是骗人。只认 `parent_conversation_id`（卡片画在哪个会话），所以别的会话的卡不受影响；
+ * 已经答过的卡不动（答案才是记录）。
+ *
+ * 返回被关掉的卡（`length` 就是条数）：调用方还要按 `progressId` / `workId` 广播 `decision_resolved`，
+ * 光给个 count 就得多查一次。
+ */
+export function closeOpenDecisionsAnsweredByText(db: DatabaseSync, parentConversationId: string): ClosedByTextDecision[] {
+  const rows = db
+    .prepare(
+      `UPDATE work_decisions SET closed_reason = 'answered_by_text'
+       WHERE parent_conversation_id = ? AND answered_at IS NULL AND closed_reason = ''
+       RETURNING progress_id, work_id`,
+    )
+    .all(parentConversationId) as unknown as Array<{ progress_id: unknown; work_id: unknown }>;
+  return rows.map((row) => ({ progressId: String(row.progress_id), workId: String(row.work_id) }));
 }
 
 /**

@@ -5,7 +5,7 @@
  * 「点两次只发一次请求」这种约束没法靠模拟点击验证 —— 所以判定抽成纯函数，组件用它、测试也用它。
  * React 里不做第二套判断。
  */
-import type { ThreadEntry, WorkDecisionQuestionAnswer } from '../types';
+import type { ThreadEntry, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../types';
 
 export interface WorkDecisionOptionView {
   id: string;
@@ -45,7 +45,8 @@ export interface WorkDecisionView {
     answers?: WorkDecisionQuestionAnswer[];
     at: number;
   };
-  closedReason?: 'stopped' | 'completed' | 'failed' | 'timeout' | 'superseded';
+  /** 关闭原因（D238 加了 `answered_by_text`：用户在对话框里直接用文字回复了）。 */
+  closedReason?: WorkDecisionClosedReason;
   at: number;
 }
 
@@ -56,6 +57,7 @@ export const CLOSED_TEXT: Record<NonNullable<WorkDecisionView['closedReason']>, 
   failed: '这项工作没完成',
   timeout: '这项工作超时了',
   superseded: '已被新的决定取代',
+  answered_by_text: '你已用文字回复',
 };
 
 /** 这条 entry 是不是一张决定卡（不是的话是普通进展）。 */
@@ -92,6 +94,9 @@ export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined
 
 /**
  * 还能不能点：已回答、已关闭都没有按钮。
+ *
+ * 关闭包含 `answered_by_text`（用户直接发了文字消息，D238）—— 最新一张开放的卡不命中，输入框上方的
+ * 「待你选择」条自然就消失了。
  *
  * 幂等的第一道闸在**后端**（`BEGIN IMMEDIATE` + 表主键）；这里只是别把同一个请求发两遍。
  */

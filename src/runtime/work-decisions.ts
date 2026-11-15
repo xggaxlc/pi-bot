@@ -1,6 +1,6 @@
 /**
  * 决定卡（`report_to_user` / D148）的状态投影与回答投递：`workStatusOf` / `decisionClosedReason` /
- * `decisionOf` / `answerWorkDecision`。
+ * `decisionOf` / `answerWorkDecision` / `closeAnsweredByText`。
  *
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`）。`Platform.decisionOf` /
  * `Platform.answerWorkDecision` 是同名转发。
@@ -10,6 +10,7 @@ import type { Context, JsonValue } from '@earendil-works/chord';
 import type { Conversation, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { sameDecisionAnswer } from '../db/decisions.js';
+import type { ClosedByTextDecision } from '../db/decisions.js';
 import type {
   TaskStatus,
   WorkDecision,
@@ -124,11 +125,12 @@ export class WorkDecisions {
   /**
    * Why a decision card can no longer be answered (`undefined` = still answerable).
    *
-   * `superseded` is stored; the other four are read off the work's status at call time, so a card does not need
-   * a write when its work ends. An answered card is never closed — the answer is the record (§4).
+   * Two reasons are **stored** (`superseded` / `answered_by_text`, both need a write to know about) and win over
+   * the computed ones; the rest are read off the work's status at call time, so a card does not need a write when
+   * its work ends. An answered card is never closed — the answer is the record (§4).
    */
   decisionClosedReason(row: WorkDecision): WorkDecisionClosedReason | undefined {
-    if (row.superseded) return 'superseded';
+    if (row.storedClosedReason) return row.storedClosedReason;
     if (row.workId.startsWith('dm:')) return undefined;
     const status = this.workStatusOf(row.workId);
     // The work row is gone and nobody answered: treat it as stopped (nothing can be delivered any more).
@@ -147,6 +149,40 @@ export class WorkDecisions {
     if (row.answer) return { answeredWith: row.answer };
     const closed = this.decisionClosedReason(row);
     return closed ? { closedReason: closed } : undefined;
+  }
+
+  /**
+   * `POST /api/bots/:id/messages`（用户自己发的那条消息，D238）：把这个**会话**里还 open 的决定卡一律标成
+   * 「已经用文字回复了」。
+   *
+   * 只由用户消息路径触发 —— 系统注入、审批恢复、定时任务、别的 Bot 发来的消息都不走那里。关掉之后逐张广播
+   * `decision_resolved`（不带 `answer`，带 `closedReason`），多端立刻收起底部「待你选择」条。回答还是靠点卡，
+   * 这里只改关闭原因，不伪造答案。
+   */
+  closeAnsweredByText(parentConversationId: string): number {
+    let closed: ClosedByTextDecision[];
+    try {
+      closed = this.deps.db.closeOpenDecisionsAnsweredByText(parentConversationId);
+    } catch (error) {
+      // 关不掉只是界面上多留一条「待你选择」；用户的消息已经写出去了，不能为这个把发送判成失败。
+      log.warn(`用户消息到达 ${parentConversationId} 后关闭决定卡失败`, error);
+      return 0;
+    }
+    for (const row of closed) {
+      this.deps.events.publish({
+        type: 'decision_resolved',
+        data: {
+          conversationId: parentConversationId,
+          workId: row.workId,
+          progressId: row.progressId,
+          closedReason: 'answered_by_text',
+        },
+      });
+    }
+    if (closed.length > 0) {
+      log.info(`关闭 ${closed.length} 张决定卡：用户直接发了文字消息`);
+    }
+    return closed.length;
   }
 
   /**

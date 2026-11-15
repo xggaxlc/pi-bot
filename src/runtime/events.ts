@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
-import type { BoardTask, GlobalChange, ScheduledTask, WorkDecisionAnswer } from '../domain/types.js';
+import type {
+  BoardTask,
+  GlobalChange,
+  ScheduledTask,
+  WorkDecisionAnswer,
+  WorkDecisionClosedReason,
+} from '../domain/types.js';
 
 /**
  * Sidebar unread for one bot: the newest entries a reader would actually see as a reply (newest first). This is
@@ -52,9 +58,21 @@ export type PlatformEvent =
       type: 'secret_request_resolved';
       data: { id: string; botId: string; conversationId: string; keyName: string; status: SecretRequestStatus; resolvedAt: number };
     }
+  /**
+   * 一张决定卡的关闭态变了，别的标签页 / 设备要跟着收起。
+   *
+   * 两种来源：点选回答（带 `answer`）与「用户在对话框里直接用文字回复了」（带 `closedReason: 'answered_by_text'`，
+   * 不带 `answer` —— 文字回答没有结构化答案，D238）。两者至少有一个。
+   */
   | {
       type: 'decision_resolved';
-      data: { conversationId: string; workId: string; progressId: string; answer: WorkDecisionAnswer };
+      data: {
+        conversationId: string;
+        workId: string;
+        progressId: string;
+        answer?: WorkDecisionAnswer;
+        closedReason?: WorkDecisionClosedReason;
+      };
     }
   | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }
   /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */

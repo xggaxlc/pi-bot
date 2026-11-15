@@ -4561,3 +4561,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 真样式截图（同一份 props 与各自分支的 Tailwind 产物，390px @2x）：收纳前 8 颗挤在 390px 里（未读压住头像、右侧裁切），收纳后 `未读 / ＋ / ⋯` 三颗 + 展开面板（轮次 1 / 400、上下文 8.2k / 100k、定时 1 运行中、全部停止 1、电脑桌面已收起、工作台面板已展开），浅色与深色各一张。
   - 门禁：`typecheck` / `check:web` / `lint` / `npm test` 全绿（数字见 PR）。
 - **回滚**：revert。新增文件只有 `web/src/features/chat/area/ChatHeaderMoreMenu.tsx` 与一条测试；`ChatHeaderBar.tsx` 的改动是「加两个外壳 + 挂上菜单」，revert 即回到 8 颗一行。
+### D238. 用户用文字回复了，决定卡也要收起（新增关闭原因 `answered_by_text`，只由「用户自己发消息」这条路由触发）
+
+- **日期**：2026-11-15
+- **状态**：已落地（PR #TBD）
+- **背景**：Bot 用 `report_to_user(decision)` 挂出选项卡片后，用户没点卡片，直接在对话框里用文字把话说完了（"做成全局设置、模型默认全局默认模型、思考等级默认中"），PM 读完文字照做。界面上却还留着「待你选择（共 2 题）」和输入框上方那条常驻的 `ActiveDecisionBar` —— 一个「未作答」的选择挂在那里，用户不知道它还会不会生效。根因：`work_decisions` 的状态机只由「卡片点选」与「工作结束（stopped/completed/failed/timeout）」驱动，`isDecisionOpen()` 只看 `answer` 与 `closedReason`，用户发普通消息完全不参与判断。
+- **决定**：
+  1. **「文字回复」也算回答**：用户真实行为优先于卡片交互。卡片挂在那儿的时候用户已经在说话了，说明这一问对他不构成阻塞；界面继续举着「待你选择」是在撒谎。判据不看语义（不判断消息内容是不是真的在回答那张卡）：只要用户在**卡片所在会话**里发了一条消息，这个会话里还没答的卡就算「已经用文字回复了」。
+  2. **单独一个关闭原因 `answered_by_text`，不复用 `superseded`**。`superseded` 的语义是「同一项工作又挂了一张新卡」，它回答的是「这张卡被谁顶掉了」；本次是「这张卡还算数，只是用户换了种回答方式」。两者的前端文案、排查口径、「要不要重新问一遍」都不一样，合并会让 `superseded` 变成一个大杂烩，以后想按原因筛（例如统计「用户到底点不点卡」）就再也筛不出来。
+  3. **落库而不是现算**：另外四个原因（`stopped` / `completed` / `failed` / `timeout`）能从工作行状态读出来，所以不写库；「用户发过消息」没有任何地方能事后算出来，必须写。`closed_reason` 这一列因此从「只存 `superseded`」变成「存 `superseded` 与 `answered_by_text`」（列名与 DDL 不变，没有迁移）。
+  4. **关的是会话，不是工作**：按 `parent_conversation_id` 一次关掉该会话里所有 `answered_at IS NULL AND closed_reason = ''` 的卡，用一条 `UPDATE … RETURNING progress_id, work_id` 取值（返回被关掉的卡，不再多查一次）。同一会话里挂着两项工作的两张卡一起收起 —— 用户已经在说话了，界面不该继续举着待办。
+  5. **触发点只有一条路由**：`POST /api/bots/:id/messages`（`src/routes/threads.ts`），**消息写成功之后**才关。系统注入、审批恢复（`app.approval-resume`）、定时任务产生的输入、别的 Bot 的 `send_message` 都不走这条路由，所以不会误关。只发附件不发文字也算（那条消息仍然是一条用户消息）。
+  6. **不伪造答案**：`answered_at` 仍是空，`answer_*` 三列不动 —— 文字回答没有结构化答案，伪造一个会让「按选项统计」「卡片留痕」都变成假的。关掉之后点卡片是 409 `closedReason: 'answered_by_text'`，前端显示「已经关闭（你已用文字回复）」。
+  7. **SSE 复用 `decision_resolved`**：这个事件原本只带 `answer`（点选），现在 `answer` 与 `closedReason` 二选一（至少一个）。前端按「有 answer 打 `answeredWith`，有 closedReason 打 `closedReason`」分别落到 entry 上，多端同时收起底部条。
+  8. **前端**：`CLOSED_TEXT` 加 `answered_by_text: '你已用文字回复'`，卡片画成「已关闭 · 你已用文字回复」（不画按钮）；`isDecisionOpen()` 本来就检查 `closedReason`，所以 `findLatestOpenDecision()` 自动不再命中，底部条消失。卡片本身留在消息流里，原问题还能回看。
+- **取舍 / 已知边界**：
+  - **不判断语义**：一次用户消息会关掉该会话里**所有**还 open 的卡。如果其中一张确实还要答案，模型可以再挂一张新卡（`report_to_user` 允许重复提问）。
+  - **只在卡片所在会话生效**：用户在别的会话（哪怕是同一项工作的执行会话）发消息不关这张卡。反过来说，主会话里两张来自不同工单的卡会被同一条消息一起收起——按「你已经在这里说话了」取舍。
+  - **顺序是「先写消息再关卡」**：两条写不在一个事务里（sqlite 与 pi-durable 本来就不在）。关卡失败只记 `warn` 并保持卡片开着：消息已经发出去了，不能为一个界面状态把发送判成 500。
+  - **没有 `parent_conversation_id` 索引**：`work_decisions` 一行就是一张卡，量级是「几十到几百行」，一条全表扫的 UPDATE 比多一个索引维护便宜；真要加索引，得单独一次迁移。
+  - **关掉之后答案不再收**：用户发完消息又回头想点卡片，会拿到 409。这是有意的：那张卡对应的提问已经被他那句话回答了（PM 也照做了），允许再答等于让同一件事有两个答案。
+- **验证**：
+  - `test/work-decisions-answered-by-text.test.ts`（6 条，真 HTTP 路由）：用户发消息后卡片变 `answered_by_text` 且 transcript 投影带出去、`answeredWith` 为空；同一会话两张卡一起关；别的会话的卡不动；点选写 `answer` 后再发消息不会把答案改成「文字回复」；`send_message`（别的 Bot）与 `app.approval-resume`（审批恢复）都不关；只发附件也关。
+  - `test/web-decision-answered-by-text.test.ts`（5 条，零 DOM）：文案；不开放 / 不能提交；`findLatestOpenDecision` 不命中且会跳过它去找更早还开着的那张；静态渲染不画按钮、显示「已关闭 · 你已用文字回复」、原问题还在；SSE 消费端不再要求必须带 `answer`。
+  - 回归：`test/work-decisions-dm.test.ts` / `test/work-progress.test.ts` / `test/web-decision-answer.test.ts` / `test/web-decision-ui.test.ts` / `test/web-render-progress.test.ts` / `test/entries-page.test.ts` / `test/mg-memory-service.test.ts`（公开面守卫加了 `closeDecisionsAnsweredByText` 一个名字）。
+  - 门禁：`typecheck` / `check:web` / `lint` / `npm test` 全绿（数字见 PR）。
+- **回滚**：revert。库里已经写下的 `answered_by_text` 旧代码读不懂 —— `toWorkDecision` 老实现只认 `superseded`，这些行读作「没关」，卡片退回按工作状态现算（dm 卡因此又会显示成可答）。不崩、不丢数据；真要收干净就把这些行改回 `''`（它们在旧代码下本来就是「开着」）。没有新列、没有迁移，回滚不需要动库结构。

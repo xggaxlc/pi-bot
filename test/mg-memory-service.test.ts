@@ -68,13 +68,15 @@ function publicMembers(relativePath: string): string[] {
  * 这是有意的刹车 —— 一次公开面变化必须在改的人眼前显形。
  *
  * R-17 段 2（D204）加了两个：`purgeBotConversations`（删 Bot 的级联）与 `applyTrashRetention`（回收站过期清理接库行）。
+ *
+ * D238 加了 `closeDecisionsAnsweredByText`：用户自己发消息后关闭该会话里还 open 的决定卡（只由发消息路由调）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
   'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
   'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
   'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
-  'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
+  'closeDecisionsAnsweredByText', 'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
   'createTaskWorkerConversation', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
   'editQueueItem', 'enqueueDmDistill', 'ensureDmThread', 'ensureHome',

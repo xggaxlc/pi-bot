@@ -1061,6 +1061,14 @@ export class Platform {
   }
 
   /**
+   * 用户在这个会话里自己发了消息（D238）：把它还 open 的决定卡标成「已经用文字回复了」，返回关掉的张数。
+   * 实现（含 SSE 广播）在 `work-decisions.ts`；**只**由 `POST /api/bots/:id/messages` 调用。
+   */
+  closeDecisionsAnsweredByText(conversationId: string): number {
+    return this.decisions.closeAnsweredByText(conversationId);
+  }
+
+  /**
    * Deliver one file into the conversation the tool is running in (`send_file`).
    *
    * C1-i 第一刀：实现搬到 `uploads-service.ts`（`UploadsService.sendFile`），这里只转发；签名、返回值与行为
