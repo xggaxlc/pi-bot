@@ -34,7 +34,10 @@ import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
+import { ActiveDecisionBar } from './area/ActiveDecisionBar';
 import { ChatAreaModals } from './area/ChatAreaModals';
+import { useDecisionAnswers } from './useDecisionAnswers';
+import { findLatestOpenDecision } from '../../lib/workDecision';
 
 export { describeBotMessageTitle } from './area/chatTitles';
 
@@ -233,6 +236,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
 
+  const decisionAnswers = useDecisionAnswers(entries);
+  const latestOpenDecision = useMemo(
+    () => findLatestOpenDecision(entries, decisionAnswers.patches),
+    [entries, decisionAnswers.patches],
+  );
+  const handleLocateDecisionCard = useCallback((progressId: string) => {
+    if (typeof document === 'undefined') return;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(progressId) : progressId;
+    const el = document.querySelector<HTMLElement>(`[data-decision-card="${escaped}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const surface = el.querySelector<HTMLElement>('[data-decision-surface]') ?? el;
+    surface.focus({ preventScroll: true });
+  }, []);
+
   return (
     <div
       style={
@@ -311,6 +329,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       onOpenCompaction={ctrl.handleOpenCompaction}
                       dismissedCompactionError={ctrl.dismissedCompactionError}
                       onDismissCompactionError={ctrl.handleDismissCompactionError}
+                      decisionAnswers={decisionAnswers}
                     />
                     <LiveBubble
                       running={Boolean(liveState?.running)}
@@ -365,6 +384,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onPreviewFullText={(queueItem) => ctrl.setPreviewQueueId(queueItem.id)}
                 />
               )}
+
+              {latestOpenDecision ? (
+                <ActiveDecisionBar
+                  decision={latestOpenDecision.decision}
+                  workId={latestOpenDecision.workId}
+                  pending={decisionAnswers.pending[latestOpenDecision.decision.progressId] ?? false}
+                  notice={decisionAnswers.notices[latestOpenDecision.decision.progressId]}
+                  onAnswer={decisionAnswers.answer}
+                  onLocateCard={handleLocateDecisionCard}
+                />
+              ) : null}
 
               <ChatInputBar
                 activeBot={activeBot}

@@ -20,7 +20,8 @@ const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/
 const { buildWorkCardLayout } = await importWeb<{
   buildWorkCardLayout: (entries: any[], tasks?: any[]) => any;
 }>('lib/workCard');
-const { shouldSubmitDecision, toDecisionView } = await importWeb<{
+const { answerText, shouldSubmitDecision, toDecisionView } = await importWeb<{
+  answerText: (decision: any) => string;
   shouldSubmitDecision: (decision: any, inFlight: boolean) => boolean;
   toDecisionView: (entry: any) => any;
 }>('lib/workDecision');
@@ -159,4 +160,41 @@ test('同一组只画一张卡：进展与决定卡都被折进去', async () =>
   const html = await renderUi(h(ChatMessageList, { entries, activeBot: BOT, allBots: [BOT], tasks: [], liveState: null, showTools: false, onSelectBot: () => {} }));
   assert.equal((html.match(/data-work-card/g) ?? []).length, 1);
   assert.equal((html.match(/data-decision-card/g) ?? []).length, 1);
+});
+
+test('选项 description、多选（multiSelect）、completed 关闭原因与问题上下文保留', async () => {
+  const richDecision = toDecisionView(
+    decisionEntry({
+      multiSelect: true,
+      options: [
+        { id: 'o1', label: '保留现有接口', description: '兼容所有老客户端，改动最小' },
+        { id: 'o2', label: '升级到 v2 协议', description: '支持流式进度回执', recommended: true },
+      ],
+    }),
+  );
+  const richHtml = await renderUi(h(DecisionCard, { decision: richDecision }));
+  assert.match(richHtml, /多选 · 需要你选择/);
+  assert.match(richHtml, /保留现有接口/);
+  assert.match(richHtml, /兼容所有老客户端，改动最小/);
+  assert.match(richHtml, /支持流式进度回执/);
+  assert.match(richHtml, /role="checkbox"/);
+  assert.match(richHtml, /data-decision-confirm/);
+  assert.match(richHtml, /确认选择/);
+
+  const multiAnswered = toDecisionView(
+    decisionEntry({
+      multiSelect: true,
+      answeredWith: { optionIds: ['o1', 'o2'], at: T0 + 60_000 },
+    }),
+  );
+  assert.equal(answerText(multiAnswered), '你选择了「按 #7：保留现有接口」、「按 #9：改成异步」');
+  const multiAnsweredHtml = await renderUi(h(DecisionCard, { decision: multiAnswered }));
+  assert.match(multiAnsweredHtml, /评论 #7 和 #9 的意见相反，按哪个改？/);
+  assert.match(multiAnsweredHtml, /你选择了「按 #7：保留现有接口」、「按 #9：改成异步」/);
+  assert.equal(multiAnsweredHtml.includes('data-decision-prompt'), true);
+
+  const completed = toDecisionView(decisionEntry({ closedReason: 'completed' }));
+  const completedHtml = await renderUi(h(DecisionCard, { decision: completed }));
+  assert.match(completedHtml, /评论 #7 和 #9 的意见相反，按哪个改？/);
+  assert.match(completedHtml, /已关闭 · 这项工作已结束/);
 });

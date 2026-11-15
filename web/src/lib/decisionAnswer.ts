@@ -15,9 +15,10 @@ import type { ThreadEntry } from '../types';
 import { answerText, CLOSED_TEXT } from './workDecision';
 import type { WorkDecisionView } from './workDecision';
 
-/** 一次回答：选项或自由输入，二选一（后端会再校验一遍，见 D148 §4）。 */
+/** 一次回答：单选、多选或自由输入，三选一（后端会再校验一遍，见 D148 §4）。 */
 export interface DecisionAnswerInput {
   optionId?: string;
+  optionIds?: string[];
   text?: string;
 }
 
@@ -92,7 +93,7 @@ function failureNotice(detail: string): string {
 
 /** 返回体的最小形状（服务端 D148 §4；`at` 用不上就不信它）。 */
 interface DecisionAnswerBody {
-  answer?: { optionId?: string; text?: string; at?: number };
+  answer?: { optionId?: string; optionIds?: string[]; text?: string; at?: number };
   closedReason?: WorkDecisionView['closedReason'];
   error?: string;
 }
@@ -100,8 +101,12 @@ interface DecisionAnswerBody {
 function answerOf(body: DecisionAnswerBody): NonNullable<WorkDecisionView['answer']> | undefined {
   const answer = body.answer;
   if (!answer || typeof answer.at !== 'number') return undefined;
+  const optionIds = Array.isArray(answer.optionIds)
+    ? answer.optionIds.map((id) => String(id)).filter(Boolean)
+    : undefined;
   return {
     ...(answer.optionId ? { optionId: String(answer.optionId) } : {}),
+    ...(optionIds && optionIds.length > 0 ? { optionIds } : {}),
     ...(answer.text ? { text: String(answer.text) } : {}),
     at: answer.at,
   };
@@ -132,7 +137,7 @@ export function answerOutcome(response: DecisionAnswerResponse, decision?: WorkD
       return {
         kind: 'conflict',
         status,
-        notice: `已经关闭（${CLOSED_TEXT[closedReason] ?? '这项工作已经结束'}）`,
+        notice: `已经关闭（${CLOSED_TEXT[closedReason] ?? '这项工作已结束'}）`,
         patch: { closedReason },
       };
     }

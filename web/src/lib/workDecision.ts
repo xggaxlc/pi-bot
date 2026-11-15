@@ -11,16 +11,18 @@ import type { ThreadEntry } from '../types';
 export interface WorkDecisionView {
   progressId: string;
   prompt: string;
-  options: Array<{ id: string; label: string; recommended?: boolean }>;
+  options: Array<{ id: string; label: string; description?: string; recommended?: boolean }>;
+  multiSelect: boolean;
   allowCustom: boolean;
-  answer?: { optionId?: string; text?: string; at: number };
-  closedReason?: 'stopped' | 'failed' | 'timeout' | 'superseded';
+  answer?: { optionId?: string; optionIds?: string[]; text?: string; at: number };
+  closedReason?: 'stopped' | 'completed' | 'failed' | 'timeout' | 'superseded';
   at: number;
 }
 
 /** 关闭原因的人话（交互稿 §3.3）。 */
 export const CLOSED_TEXT: Record<NonNullable<WorkDecisionView['closedReason']>, string> = {
   stopped: '这项工作已停止',
+  completed: '这项工作已结束',
   failed: '这项工作没完成',
   timeout: '这项工作超时了',
   superseded: '已被新的决定取代',
@@ -38,6 +40,7 @@ export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined
     progressId: entry.id,
     prompt: (entry.text ?? '').trim(),
     options: Array.isArray(entry.options) ? entry.options : [],
+    multiSelect: entry.multiSelect === true,
     // 平台恒加「其他…」（规格 §4）；旧数据没有这个字段也当能自由输入。
     allowCustom: entry.allowCustom !== false,
     answer: entry.answeredWith,
@@ -69,11 +72,162 @@ export function shouldSubmitDecision(decision: WorkDecisionView | undefined, inF
   return isDecisionOpen(decision);
 }
 
-/** 留痕那一行的正文：「你选择了「…」」/「你写了「…」」。 */
+/** 留痕那一行的正文：「你选择了「…」」/「你选择了「A」、「B」」/「你写了「…」」。 */
 export function answerText(decision: WorkDecisionView): string {
   const answer = decision.answer;
   if (!answer) return '';
   if (answer.text) return `你写了「${answer.text}」`;
+  if (Array.isArray(answer.optionIds) && answer.optionIds.length > 0) {
+    const labels = answer.optionIds.map(
+      (id) => decision.options.find((item) => item.id === id)?.label ?? id,
+    );
+    return `你选择了「${labels.join('」、「')}」`;
+  }
   const option = decision.options.find((item) => item.id === answer.optionId);
   return `你选择了「${option?.label ?? answer.optionId ?? ''}」`;
+}
+
+/** 多选切换：已选则取消，未选则追加（纯函数，不改原数组）。 */
+export function toggleDecisionOption(selected: readonly string[], optionId: string): string[] {
+  return selected.includes(optionId)
+    ? selected.filter((id) => id !== optionId)
+    : [...selected, optionId];
+}
+
+/**
+ * 在当前会话 entries 中找**最新**一张仍可回答的决定卡（倒序扫描，叠加本地补丁）。
+ *
+ * 用于输入区上方的悬浮待选择条（Docked Active Decision Bar）。
+ */
+export function findLatestOpenDecision(
+  entries: readonly ThreadEntry[],
+  patches?: Record<string, Partial<WorkDecisionView>>,
+): { decision: WorkDecisionView; workId: string } | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    const view = toDecisionView(entry);
+    if (!view) continue;
+    const patch = patches?.[view.progressId];
+    const patched: WorkDecisionView = patch
+      ? {
+          ...view,
+          ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+          ...(patch.options !== undefined ? { options: patch.options } : {}),
+          ...(patch.multiSelect !== undefined ? { multiSelect: patch.multiSelect } : {}),
+          ...(patch.allowCustom !== undefined ? { allowCustom: patch.allowCustom } : {}),
+          ...(patch.answer !== undefined ? { answer: patch.answer } : {}),
+          ...(patch.closedReason !== undefined ? { closedReason: patch.closedReason } : {}),
+        }
+      : view;
+    if (!isDecisionOpen(patched)) continue;
+    const workId = (entry.workId ?? '').trim() || (entry.taskId ?? '').trim() || `dm:${entry.conversationId}`;
+    return { decision: patched, workId };
+  }
+  return undefined;
+}
+
+export interface DecisionKeyInput {
+  key: string;
+  optionCount: number;
+  allowCustom: boolean;
+  multiSelect: boolean;
+  activeIndex: number;
+  customOpen: boolean;
+  inTextInput: boolean;
+  inCustomInput?: boolean;
+  isComposing?: boolean;
+  hasModifier?: boolean;
+  open?: boolean;
+}
+
+export type DecisionKeyAction =
+  | { type: 'none' }
+  | { type: 'focus'; index: number }
+  | { type: 'select-option'; index: number }
+  | { type: 'toggle-option'; index: number }
+  | { type: 'open-custom' }
+  | { type: 'close-custom' }
+  | { type: 'submit-multi' }
+  | { type: 'submit-custom' };
+
+/**
+ * 决定卡键盘交互（纯函数）：
+ * - `1–9` 快选对应选项（或打开「其他…」）
+ * - `ArrowUp` / `ArrowDown` 在选项与「其他…」之间循环聚焦
+ * - `Enter` 确认单选聚焦项 / 提交多选 / 提交自定义输入
+ * - `Escape` 收起自定义输入
+ * - 光标在其它文本输入控件内时全部忽略；在本卡自定义输入框内只放行 `Escape` 与 `Enter`。
+ */
+export function resolveDecisionKeyAction(input: DecisionKeyInput): DecisionKeyAction {
+  if (input.open === false || input.isComposing || input.hasModifier) {
+    return { type: 'none' };
+  }
+  const totalRows = input.optionCount + (input.allowCustom ? 1 : 0);
+  if (totalRows <= 0) return { type: 'none' };
+
+  if (input.inTextInput) {
+    if (input.inCustomInput && input.customOpen) {
+      if (input.key === 'Escape') return { type: 'close-custom' };
+      if (input.key === 'Enter') return { type: 'submit-custom' };
+    }
+    return { type: 'none' };
+  }
+
+  if (input.key === 'Escape') {
+    return input.customOpen ? { type: 'close-custom' } : { type: 'none' };
+  }
+
+  if (input.key === 'ArrowDown') {
+    const next =
+      input.activeIndex < 0 || input.activeIndex >= totalRows
+        ? 0
+        : (input.activeIndex + 1) % totalRows;
+    return { type: 'focus', index: next };
+  }
+
+  if (input.key === 'ArrowUp') {
+    const next =
+      input.activeIndex < 0 || input.activeIndex >= totalRows
+        ? totalRows - 1
+        : (input.activeIndex - 1 + totalRows) % totalRows;
+    return { type: 'focus', index: next };
+  }
+
+  if (/^[1-9]$/.test(input.key)) {
+    const idx = Number(input.key) - 1;
+    if (idx < input.optionCount) {
+      return input.multiSelect
+        ? { type: 'toggle-option', index: idx }
+        : { type: 'select-option', index: idx };
+    }
+    if (input.allowCustom && idx === input.optionCount) {
+      return { type: 'open-custom' };
+    }
+    return { type: 'none' };
+  }
+
+  if (input.key === ' ' && input.multiSelect) {
+    if (input.activeIndex >= 0 && input.activeIndex < input.optionCount) {
+      return { type: 'toggle-option', index: input.activeIndex };
+    }
+    if (input.allowCustom && input.activeIndex === input.optionCount) {
+      return { type: 'open-custom' };
+    }
+    return { type: 'none' };
+  }
+
+  if (input.key === 'Enter') {
+    if (input.allowCustom && input.activeIndex === input.optionCount) {
+      return { type: 'open-custom' };
+    }
+    if (input.multiSelect) {
+      return { type: 'submit-multi' };
+    }
+    if (input.activeIndex >= 0 && input.activeIndex < input.optionCount) {
+      return { type: 'select-option', index: input.activeIndex };
+    }
+    return { type: 'none' };
+  }
+
+  return { type: 'none' };
 }
