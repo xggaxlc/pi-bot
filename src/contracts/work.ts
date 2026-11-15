@@ -117,11 +117,29 @@ export interface WorkDecisionOption {
   recommended?: true;
 }
 
-/** 用户对某张决定卡的回答：单选 `optionId`、多选 `optionIds`，或自由输入 `text`（1–200 字）。 */
+/** 多题决定卡里的单个问题（1–4 题，每题 2–4 个选项）。 */
+export interface WorkDecisionQuestion {
+  id: string;
+  prompt: string;
+  options: WorkDecisionOption[];
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+}
+
+/** 多题决定卡里用户对单题的回答。 */
+export interface WorkDecisionQuestionAnswer {
+  questionId: string;
+  optionId?: string;
+  optionIds?: string[];
+  text?: string;
+}
+
+/** 用户对某张决定卡的回答：单选 `optionId`、多选 `optionIds`、自由输入 `text`（1–200 字），或多题 `answers`。 */
 export interface WorkDecisionAnswer {
   optionId?: string;
   optionIds?: string[];
   text?: string;
+  answers?: WorkDecisionQuestionAnswer[];
   at: number;
 }
 

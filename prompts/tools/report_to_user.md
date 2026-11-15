@@ -1,1 +1,1 @@
-推送进展或挂出决定卡（主对话直写聊天，任务/分身写上级工作卡，定时任务禁 decision）。需用户多方案择一时用 decision，字段见参数。
+推送进展或挂决定卡（任务/分身写上级卡，定时任务禁 decision）。主对话提问择一、多选或步进多题用 decision（questions/multiSelect）。

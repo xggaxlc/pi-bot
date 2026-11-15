@@ -112,6 +112,8 @@ export type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
   WorkDecisionOption,
+  WorkDecisionQuestion,
+  WorkDecisionQuestionAnswer,
   WorkProgressKind,
   WorkspaceConfig,
 } from '../../../src/contracts/index.js';

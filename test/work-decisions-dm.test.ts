@@ -390,3 +390,318 @@ test('投递失败时只清空答案列、保留决定卡行，重试可成功�
     unsub();
   }
 });
+
+test('多题决定卡（questions + answers）：校验、投影、顺序规范化、投递、幂等与 409 冲突', async () => {
+  const epsilon = platform.store.createBot({ name: 'EPSILON-MULTI-Q', model: noModel });
+  const epsilonDm = String((await platform.ensureDmThread(epsilon.id)).id);
+  const workId = `dm:${epsilonDm}`;
+
+  // Validation on creation
+  const nonDecisionQ = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '普通进展带 questions',
+      kind: 'progress',
+      questions: [{ prompt: 'Q1', options: [{ label: 'A' }, { label: 'B' }] }],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(nonDecisionQ.ok, false);
+  assert.equal(nonDecisionQ.code, 'bad_args');
+
+  const emptyQ = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '空问题',
+      kind: 'decision',
+      questions: [],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(emptyQ.ok, false);
+  assert.equal(emptyQ.code, 'bad_args');
+
+  const tooManyQ = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '太多问题',
+      kind: 'decision',
+      questions: [1, 2, 3, 4, 5].map((n) => ({
+        prompt: `问题 ${n}`,
+        options: [{ label: 'A' }, { label: 'B' }],
+      })),
+    },
+    { now: Date.now() },
+  );
+  assert.equal(tooManyQ.ok, false);
+  assert.equal(tooManyQ.code, 'bad_args');
+
+  const bothOptionsAndQ = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '冲突字段',
+      kind: 'decision',
+      options: [{ label: 'X' }, { label: 'Y' }],
+      questions: [{ prompt: 'Q1', options: [{ label: 'A' }, { label: 'B' }] }],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(bothOptionsAndQ.ok, false);
+  assert.equal(bothOptionsAndQ.code, 'bad_args');
+
+  const topMultiWithQ = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '顶层 multiSelect 冲突',
+      kind: 'decision',
+      multiSelect: true,
+      questions: [{ prompt: 'Q1', options: [{ label: 'A' }, { label: 'B' }] }],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(topMultiWithQ.ok, false);
+  assert.equal(topMultiWithQ.code, 'bad_args');
+
+  const dupQuestionId = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '重复 id',
+      kind: 'decision',
+      questions: [
+        { id: 'dup', prompt: 'Q1', options: [{ label: 'A' }, { label: 'B' }] },
+        { id: 'dup', prompt: 'Q2', options: [{ label: 'C' }, { label: 'D' }] },
+      ],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(dupQuestionId.ok, false);
+  assert.equal(dupQuestionId.code, 'bad_args');
+
+  // Create valid 3-question card (single-select, multi-select, custom-text target)
+  const created = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '确认初始化配置',
+      kind: 'decision',
+      questions: [
+        {
+          prompt: '选择数据库引擎',
+          options: [
+            { label: 'SQLite', description: '单文件零运维', recommended: true },
+            { label: 'PostgreSQL', description: '多实例高并发' },
+          ],
+        },
+        {
+          id: 'features',
+          prompt: '启用哪些附加模块？',
+          multiSelect: true,
+          options: [
+            { label: '审计日志' },
+            { label: '指标监控' },
+            { label: '自动备份' },
+          ],
+        },
+        {
+          prompt: '部署目标环境',
+          options: [
+            { label: 'Docker' },
+            { label: 'Systemd' },
+          ],
+        },
+      ],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(created.ok, true, created.message);
+  assert.match(created.message, /3 个问题/);
+
+  const card = (await progressOf(epsilonDm)).find((entry) => entry.id === created.progressId)!;
+  assert.equal(card.text, '确认初始化配置');
+  assert.deepEqual(card.questions, [
+    {
+      id: 'q1',
+      prompt: '选择数据库引擎',
+      allowCustom: true,
+      options: [
+        { id: 'o1', label: 'SQLite', description: '单文件零运维', recommended: true },
+        { id: 'o2', label: 'PostgreSQL', description: '多实例高并发' },
+      ],
+    },
+    {
+      id: 'features',
+      prompt: '启用哪些附加模块？',
+      multiSelect: true,
+      allowCustom: true,
+      options: [
+        { id: 'o1', label: '审计日志' },
+        { id: 'o2', label: '指标监控' },
+        { id: 'o3', label: '自动备份' },
+      ],
+    },
+    {
+      id: 'q3',
+      prompt: '部署目标环境',
+      allowCustom: true,
+      options: [
+        { id: 'o1', label: 'Docker' },
+        { id: 'o2', label: 'Systemd' },
+      ],
+    },
+  ]);
+
+  // Validation on answering multi-question card
+  assert.equal((await postDecision(workId, card.id, { optionId: 'o1' })).status, 400);
+  assert.equal((await postDecision(workId, card.id, { answers: [] })).status, 400);
+  // Missing q3
+  assert.equal(
+    (
+      await postDecision(workId, card.id, {
+        answers: [
+          { questionId: 'q1', optionId: 'o1' },
+          { questionId: 'features', optionIds: ['o1'] },
+        ],
+      })
+    ).status,
+    400,
+  );
+  // Unknown questionId
+  assert.equal(
+    (
+      await postDecision(workId, card.id, {
+        answers: [
+          { questionId: 'q1', optionId: 'o1' },
+          { questionId: 'features', optionIds: ['o1'] },
+          { questionId: 'nope', optionId: 'o1' },
+        ],
+      })
+    ).status,
+    400,
+  );
+  // Duplicate questionId
+  assert.equal(
+    (
+      await postDecision(workId, card.id, {
+        answers: [
+          { questionId: 'q1', optionId: 'o1' },
+          { questionId: 'q1', optionId: 'o2' },
+          { questionId: 'features', optionIds: ['o1'] },
+        ],
+      })
+    ).status,
+    400,
+  );
+
+  const events: PlatformEvent[] = [];
+  const unsub = platform.events.subscribe((event) => events.push(event));
+  try {
+    // Submit out-of-order answers (mix of single-select, multi-select, and custom text)
+    const submitted = await postDecision(workId, card.id, {
+      answers: [
+        { questionId: 'q3', text: 'Kubernetes 集群' },
+        { questionId: 'features', optionIds: ['o1', 'o3'] },
+        { questionId: 'q1', optionId: 'o1' },
+      ],
+    });
+    assert.equal(submitted.status, 200);
+    const body = (await submitted.json()) as {
+      answer: { answers?: Array<{ questionId: string; optionId?: string; optionIds?: string[]; text?: string }>; at: number };
+    };
+    const expectedCanonical = [
+      { questionId: 'q1', optionId: 'o1' },
+      { questionId: 'features', optionIds: ['o1', 'o3'] },
+      { questionId: 'q3', text: 'Kubernetes 集群' },
+    ];
+    assert.deepEqual(body.answer.answers, expectedCanonical);
+
+    // Stored in DB and projected in ThreadEntry
+    assert.deepEqual(platform.db.getWorkDecision(card.id)?.answer?.answers, expectedCanonical);
+    const projected = (await progressOf(epsilonDm)).find((entry) => entry.id === card.id)!;
+    assert.deepEqual(projected.answeredWith?.answers, expectedCanonical);
+
+    // Delivered entry has answers and formatted summary in questions order
+    const answerEntry = (await rawEntries(epsilonDm)).filter((entry) => entry.kind === 'app.work-answer').at(-1)!;
+    assert.deepEqual((answerEntry.data as { answers?: unknown }).answers, expectedCanonical);
+    const modelMsgs = answerEntry.model as Array<{ role?: string; content?: string }> | undefined;
+    assert.equal(
+      modelMsgs?.[0]?.content,
+      [
+        '用户完成了选择：',
+        '1. 选择数据库引擎：选择了「SQLite」',
+        '2. 启用哪些附加模块？：选择了「审计日志」、「自动备份」',
+        '3. 部署目标环境：写了「Kubernetes 集群」',
+        '按这些选择继续，不要再问一遍。',
+      ].join('\n'),
+    );
+
+    // Idempotent 200 replay (even in canonical order) emits no second event/delivery
+    const replay = await postDecision(workId, card.id, { answers: expectedCanonical });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), body);
+    assert.equal(
+      events.filter((event) => event.type === 'decision_resolved' && event.data.progressId === card.id).length,
+      1,
+    );
+    assert.equal(
+      (await rawEntries(epsilonDm)).filter((entry) => entry.kind === 'app.work-answer').length,
+      1,
+    );
+
+    // 409 conflict when any sub-answer changes
+    const conflict = await postDecision(workId, card.id, {
+      answers: [
+        { questionId: 'q1', optionId: 'o2' },
+        { questionId: 'features', optionIds: ['o1', 'o3'] },
+        { questionId: 'q3', text: 'Kubernetes 集群' },
+      ],
+    });
+    assert.equal(conflict.status, 409);
+    const conflictBody = (await conflict.json()) as { error: string; answer: { answers?: unknown } };
+    assert.equal(conflictBody.error, '已经回答过');
+    assert.deepEqual(conflictBody.answer.answers, expectedCanonical);
+  } finally {
+    unsub();
+  }
+
+  // Single-question card rejects answers
+  const singleCard = await platform.reportToUser(
+    {
+      fromBotId: epsilon.id,
+      conversationId: epsilonDm,
+      text: '单题卡',
+      kind: 'decision',
+      options: [{ label: '是' }, { label: '否' }],
+    },
+    { now: Date.now() },
+  );
+  assert.equal(singleCard.ok, true);
+  assert.equal(
+    (
+      await postDecision(workId, singleCard.progressId!, {
+        answers: [{ questionId: 'q1', optionId: 'o1' }],
+      })
+    ).status,
+    400,
+  );
+});
+
+test('决定卡提问指引只出现在主对话提示词中，不出现在 subagent 与 work-order 快照', () => {
+  const snapshotsDir = path.resolve('test/__snapshots__/prompts');
+  const dmText = fs.readFileSync(path.join(snapshotsDir, 'assistant-dm.txt'), 'utf-8');
+  const subagentText = fs.readFileSync(path.join(snapshotsDir, 'subagent.txt'), 'utf-8');
+  const workOrderText = fs.readFileSync(path.join(snapshotsDir, 'work-order.txt'), 'utf-8');
+
+  const marker = '挂出交互卡，不要在正文手写编号列表';
+  assert.equal(dmText.includes(marker), true);
+  assert.equal(subagentText.includes(marker), false);
+  assert.equal(workOrderText.includes(marker), false);
+  assert.equal(subagentText.includes('prompts/thread/dm.md'), false);
+  assert.equal(subagentText.includes('调 report_to_user（decision）'), false);
+  assert.equal(workOrderText.includes('调 report_to_user（decision）'), false);
+});

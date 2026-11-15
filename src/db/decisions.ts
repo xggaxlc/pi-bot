@@ -1,9 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkDecision, WorkDecisionAnswer } from '../domain/types.js';
+import type { WorkDecision, WorkDecisionAnswer, WorkDecisionQuestionAnswer } from '../domain/types.js';
 
-function decodeStoredOption(raw: unknown): { optionId?: string; optionIds?: string[] } {
+function decodeStoredOption(raw: unknown): {
+  optionId?: string;
+  optionIds?: string[];
+  answers?: WorkDecisionQuestionAnswer[];
+} {
   const value = raw === null || raw === undefined ? '' : String(raw);
   if (!value) return {};
+  if (value.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(value) as { answers?: unknown };
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.answers)) {
+        const answers = parsed.answers.filter(
+          (item): item is WorkDecisionQuestionAnswer =>
+            Boolean(item) && typeof item === 'object' && typeof (item as { questionId?: unknown }).questionId === 'string',
+        );
+        return answers.length > 0 ? { answers } : {};
+      }
+    } catch {
+      // Malformed JSON falls back to literal optionId.
+    }
+  }
   if (value.startsWith('[')) {
     try {
       const parsed = JSON.parse(value);
@@ -18,7 +36,14 @@ function decodeStoredOption(raw: unknown): { optionId?: string; optionIds?: stri
   return { optionId: value };
 }
 
-function encodeStoredOption(answer: { optionId?: string; optionIds?: string[] }): string {
+function encodeStoredOption(answer: {
+  optionId?: string;
+  optionIds?: string[];
+  answers?: WorkDecisionQuestionAnswer[];
+}): string {
+  if (answer.answers && answer.answers.length > 0) {
+    return JSON.stringify({ answers: answer.answers });
+  }
   if (answer.optionIds && answer.optionIds.length > 0) {
     return JSON.stringify(answer.optionIds);
   }
@@ -32,11 +57,34 @@ function sameOptionIds(a?: readonly string[], b?: readonly string[]): boolean {
   return left.every((id, index) => id === right[index]);
 }
 
-export function sameDecisionAnswer(
+function sameSingleAnswer(
   a: { optionId?: string; optionIds?: string[]; text?: string },
   b: { optionId?: string; optionIds?: string[]; text?: string },
 ): boolean {
   return (a.optionId ?? '') === (b.optionId ?? '') && (a.text ?? '') === (b.text ?? '') && sameOptionIds(a.optionIds, b.optionIds);
+}
+
+function sameQuestionAnswers(
+  a?: readonly WorkDecisionQuestionAnswer[],
+  b?: readonly WorkDecisionQuestionAnswer[],
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  if (left.length === 0) return true;
+  const byId = new Map(right.map((item) => [item.questionId, item]));
+  if (byId.size !== right.length) return false;
+  return left.every((item) => {
+    const other = byId.get(item.questionId);
+    return other ? sameSingleAnswer(item, other) : false;
+  });
+}
+
+export function sameDecisionAnswer(
+  a: { optionId?: string; optionIds?: string[]; text?: string; answers?: WorkDecisionQuestionAnswer[] },
+  b: { optionId?: string; optionIds?: string[]; text?: string; answers?: WorkDecisionQuestionAnswer[] },
+): boolean {
+  return sameSingleAnswer(a, b) && sameQuestionAnswers(a.answers, b.answers);
 }
 
 export function toWorkDecision(row: Record<string, unknown>): WorkDecision {
@@ -69,6 +117,7 @@ export interface WorkDecisionAnswerInput {
   optionId?: string;
   optionIds?: string[];
   text?: string;
+  answers?: WorkDecisionQuestionAnswer[];
   at: number;
 }
 

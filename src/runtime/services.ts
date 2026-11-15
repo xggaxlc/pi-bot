@@ -175,6 +175,12 @@ export interface PluginServices {
       kind?: WorkProgressKind;
       options?: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
       multiSelect?: boolean;
+      questions?: Array<{
+        id?: string;
+        prompt: string;
+        options: Array<{ id?: string; label: string; description?: string; recommended?: boolean }>;
+        multiSelect?: boolean;
+      }>;
     },
     options?: { now?: number },
   ): Promise<ReportToUserResult>;

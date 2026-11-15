@@ -7,10 +7,18 @@ import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 
+const answerWorkDecisionQuestionSchema = obj({
+  questionId: str(),
+  optionId: opt(str()),
+  optionIds: opt(arr(str())),
+  text: opt(str()),
+});
+
 const answerWorkDecisionSchema = obj({
   optionId: opt(str()),
   optionIds: opt(arr(str())),
   text: opt(str()),
+  answers: opt(arr(answerWorkDecisionQuestionSchema)),
 });
 
 export function registerWorkDecisions(app: Hono, platform: Platform): void {
@@ -22,6 +30,7 @@ export function registerWorkDecisions(app: Hono, platform: Platform): void {
       optionId: body.optionId,
       optionIds: body.optionIds,
       text: body.text,
+      answers: body.answers,
     });
     return c.json(result.body, result.status as 200);
   });

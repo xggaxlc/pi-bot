@@ -4,6 +4,7 @@ import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
   WorkDecisionOption,
+  WorkDecisionQuestion,
   WorkProgressKind,
 } from './work.js';
 
@@ -141,6 +142,8 @@ export interface ThreadEntry {
   allowCustom?: boolean;
   /** `work-progress` + `progressKind: 'decision'`: true when multiple options may be picked (`optionIds`). */
   multiSelect?: boolean;
+  /** `work-progress` + `progressKind: 'decision'`: 1–4 structured questions when asking multiple questions together. */
+  questions?: WorkDecisionQuestion[];
   /**
    * `work-progress` + `progressKind: 'decision'`: the answer, looked up from `work_decisions` at projection time.
    * It is **not** in the entry: an entry cannot be edited, so the card's own state lives in its own row (D148).
