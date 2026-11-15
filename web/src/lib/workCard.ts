@@ -152,8 +152,13 @@ function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: Thread
 }
 
 /**
- * 平台在回执 / 报告的第一行加了表头（`[任务 #t2 完成] 写周报`、`[分身 #sa1 完成] 改评审意见`，
- * 见 `src/runtime/assignment.ts` 与 `src/runtime/subagent.ts`）。卡片上已经有标题和状态，摘要里把这一行去掉。
+ * 平台在回执 / 报告的第一行加了表头（`[任务 #t2 完成] 写周报`、`[分身 #sa1 完成] 改评审意见`，由
+ * `prompts/events/*-header-*.md` 渲染）。卡片上已经有标题和状态，摘要里把这一行去掉。
+ *
+ * 两端都接受全角与半角是**防御性**的：生产表头两端都是半角（`xxd` 查过 `prompts/events/*-header-*.md`，
+ * 首字节 `0x5b`），能剥掉是既有能力，不是这次修的 bug。全角 `［` 只会出现在**正文**里 —— D233 的
+ * `neutralizeIdentityPrefixes()` 把别人写的伪造前缀降级成全角（`src/plugins/external-content.ts`）：
+ * 如果那段伪造文本恰好是一条回执正文的开头，摘要里就会看到一个全角表头。
  *
  * ⚠️ 只用于**显示**（标题兜底 + 摘要），不参与任何判定：判定一律看结构化字段。
  */
