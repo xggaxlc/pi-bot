@@ -92,26 +92,29 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
   );
 
   return (
-    <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0 pt-[env(safe-area-inset-top,0px)]">
-      {/* 第一行：标题、状态、画质与面板控制 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)]">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-6 h-6 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">
-            <Monitor className="w-3.5 h-3.5" />
+    <div
+      data-desktop-toolbar=""
+      className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0 pt-[env(safe-area-inset-top,0px)]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 py-1.5">
+        {/* 左侧：标识、状态、带宽与分辨率 */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="w-5 h-5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">
+            <Monitor className="w-3 h-3" />
           </div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)] leading-none whitespace-nowrap">
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)] leading-none whitespace-nowrap">
             电脑桌面
           </h3>
           <span
             className={cn(
-              'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap',
+              'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap',
               statusBadge.pill,
             )}
           >
             <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', statusBadge.dot)} />
             <span>{statusBadge.label}</span>
           </span>
-          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap">
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap">
             {wsState === 'connected' ? (
               <Wifi className="w-3 h-3 text-emerald-500" />
             ) : (
@@ -120,13 +123,58 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
             <span>{formatBandwidth(bandwidthBps)}</span>
           </span>
           {status?.installed && (
-            <span className="hidden sm:inline text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap">
+            <span className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap">
               {desktopSize.width}×{desktopSize.height}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        {/* 中部：快捷文字输入与系统快捷键 */}
+        <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[200px] justify-center">
+          <form
+            onSubmit={onSendQuickText}
+            className="flex items-center gap-1 flex-1 min-w-[130px] max-w-[260px]"
+          >
+            <input
+              type="text"
+              value={quickText}
+              onChange={(e) => onQuickTextChange(e.target.value)}
+              onCompositionStart={onCompositionStart}
+              onCompositionEnd={onCompositionEnd}
+              placeholder="发送文字到电脑…"
+              aria-label="发送文字到电脑"
+              className="flex-1 min-w-0 h-6 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="xs"
+              disabled={!quickText || wsState !== 'connected'}
+              aria-label="发送文字"
+              className="h-6 px-2"
+            >
+              <Send className="w-3 h-3" />
+              <span className="hidden sm:inline">发送</span>
+            </Button>
+          </form>
+
+          <div className="flex items-center gap-1 flex-wrap">
+            {DESKTOP_SHORTCUTS.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                disabled={wsState !== 'connected'}
+                onClick={() => onShortcut(sc.keys)}
+                className="h-6 px-1.5 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[10.5px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer"
+              >
+                {sc.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 右侧：画质、刷新与窗口控制 */}
+        <div className="flex items-center gap-1 shrink-0">
           <SegmentedControl
             size="xs"
             value={quality}
@@ -134,6 +182,18 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
             options={QUALITY_OPTIONS}
             aria-label="桌面画质切换"
           />
+
+          <Hint label="强制刷新整屏画面">
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={wsState !== 'connected'}
+              onClick={onRefreshScreen}
+              aria-label="刷新画面"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </Button>
+          </Hint>
 
           <Hint label={fullscreen ? '退出全屏' : '全屏显示'}>
             <Button
@@ -143,7 +203,7 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
               aria-label={fullscreen ? '退出全屏' : '全屏'}
             >
               {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{fullscreen ? '退出全屏' : '全屏'}</span>
+              <span className="hidden 2xl:inline">{fullscreen ? '退出全屏' : '全屏'}</span>
             </Button>
           </Hint>
 
@@ -157,7 +217,7 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
               aria-label="重启桌面"
             >
               <RotateCw className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">重启桌面</span>
+              <span className="hidden 2xl:inline">重启桌面</span>
             </Button>
           </Hint>
 
@@ -179,60 +239,8 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
           <Hint label="收起并省流断开">
             <Button variant="secondary" size="xs" onClick={onClose} aria-label="收起并省流断开">
               <X className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">收起并省流断开</span>
+              <span className="hidden xl:inline">收起</span>
             </Button>
-          </Hint>
-        </div>
-      </div>
-
-      {/* 第二行：中文/快捷文字输入与系统快捷键 */}
-      <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-[var(--bg-surface)]">
-        <form onSubmit={onSendQuickText} className="flex items-center gap-1.5 flex-1 min-w-[180px]">
-          <input
-            type="text"
-            value={quickText}
-            onChange={(e) => onQuickTextChange(e.target.value)}
-            onCompositionStart={onCompositionStart}
-            onCompositionEnd={onCompositionEnd}
-            placeholder="发送文字到电脑…"
-            aria-label="发送文字到电脑"
-            className="flex-1 min-w-0 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            size="xs"
-            disabled={!quickText || wsState !== 'connected'}
-            aria-label="发送文字"
-          >
-            <Send className="w-3 h-3" />
-            <span>发送</span>
-          </Button>
-        </form>
-
-        <div className="flex items-center gap-1 flex-wrap">
-          {DESKTOP_SHORTCUTS.map((sc) => (
-            <button
-              key={sc.id}
-              type="button"
-              disabled={wsState !== 'connected'}
-              onClick={() => onShortcut(sc.keys)}
-              className="h-6 px-2 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer"
-            >
-              {sc.label}
-            </button>
-          ))}
-
-          <Hint label="强制刷新整屏画面">
-            <button
-              type="button"
-              disabled={wsState !== 'connected'}
-              onClick={onRefreshScreen}
-              aria-label="刷新画面"
-              className="h-6 w-6 inline-flex items-center justify-center rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-            </button>
           </Hint>
         </div>
       </div>

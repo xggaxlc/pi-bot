@@ -769,3 +769,175 @@ test('alignSendFileEntries & ChatMessageList：send_file 与 bot-file(带说明�
   assert.equal(liveTurn.trailingProcessGroup, null);
   assert.equal(liveTurn.hideHeader, true);
 });
+
+test('alignSendFileEntries & ChatMessageList：report_to_user 并入决定卡上方的过程组，不再在卡片下方重画头像', async () => {
+  const decisionTurn = [
+    entry({ role: 'user', text: '看看桌面怎么黑了' }),
+    entry({ role: 'assistant', text: '', thinking: '先排查合成器状态。' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'xfwm4 exited', failed: false }),
+    entry({ role: 'assistant', text: '' }),
+    entry({
+      kind: 'app.work-progress',
+      role: 'work-progress',
+      workId: 'dm:conv-1',
+      progressKind: 'decision',
+      text: '要不要做点预防？',
+      options: [
+        { id: 'o1', label: '启用守护' },
+        { id: 'o2', label: '先观察' },
+      ],
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'report_to_user', text: '已在这条聊天挂出决定卡', failed: false }),
+  ];
+
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries: decisionTurn,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+
+  assert.equal(occurrences(html, 'data-process-group=""'), 1, 'report_to_user 与 bash 合并进同一个过程组');
+  assert.equal(occurrences(html, '>豆见<'), 1, '整轮只有顶部 1 个 Bot 头像，决定卡下方不再重画');
+  assert.match(html, /已完成思考与 2 次操作/);
+  assert.match(html, /向用户汇报/);
+  assert.ok(
+    html.indexOf('向用户汇报') < html.indexOf('data-decision-card='),
+    '向用户汇报在决定卡上方过程组里，不出现在卡片下方',
+  );
+
+  const liveTurn = resolveTrailingLiveTurn({
+    entries: decisionTurn,
+    tasks: [],
+    showThinking: true,
+    showTools: true,
+  });
+  assert.equal(liveTurn.hideHeader, true, '流式重入时识别到已有回合头，不重复画头像');
+
+  // 作用域隔离：主会话里的 report_to_user 不越过分身的 work-progress
+  const scoped = [
+    entry({ kind: 'app.work-progress', role: 'work-progress', workId: 'sa-1', progressKind: 'progress', text: '分身进展' }),
+    entry({ role: 'assistant', text: '' }),
+    entry({
+      kind: 'app.work-progress',
+      role: 'work-progress',
+      workId: 'dm:conv-1',
+      progressKind: 'decision',
+      text: '主会话决定',
+      options: [{ id: 'o1', label: '确认' }],
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'report_to_user', text: 'ok', failed: false }),
+  ];
+  const alignedScoped = alignSendFileEntries(scoped);
+  assert.deepEqual(
+    alignedScoped.map((e: any) => (e.role === 'tool' ? `tool:${e.toolName}` : `${e.role}:${e.workId ?? ''}`)),
+    ['work-progress:sa-1', 'assistant:', 'tool:report_to_user', 'work-progress:dm:conv-1'],
+  );
+
+  // 限频合并的 DM report_to_user（没产出新的 work-progress）也不得吸附到分身的 work-progress 前面
+  const rateLimitedAfterSubagent = [
+    entry({ kind: 'app.work-progress', role: 'work-progress', workId: 'sa-1', progressKind: 'progress', text: '分身进展' }),
+    entry({ role: 'assistant', text: '' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'report_to_user', text: '60 秒内已有一条进展', failed: false }),
+  ];
+  const alignedLimited = alignSendFileEntries(rateLimitedAfterSubagent);
+  assert.deepEqual(
+    alignedLimited.map((e: any) => (e.role === 'tool' ? `tool:${e.toolName}` : `${e.role}:${e.workId ?? ''}`)),
+    ['work-progress:sa-1', 'assistant:', 'tool:report_to_user'],
+  );
+});
+
+test('hasActiveTurnHeader 与多轮边界：WorkCard 后、showTools=false 首张卡后、以及已回答决定卡后的下一轮均显示 Bot 头像', async () => {
+  // 1) Repro A: WorkCard 以带 workId 但无 taskId 的 work-progress 结尾，下一轮 LiveBubble 必须保留 Bot 头像
+  const afterWorkCard = [
+    entry({ role: 'user', text: '派工单处理下' }),
+    entry({ kind: 'app.task-card', role: 'task-card', taskId: 't-1', text: '任务卡' }),
+    entry({ kind: 'app.work-progress', role: 'work-progress', workId: 't-1', progressKind: 'progress', text: '已完成' }),
+  ];
+  assert.equal(
+    resolveTrailingLiveTurn({
+      entries: afterWorkCard,
+      tasks: [],
+      showThinking: true,
+      showTools: true,
+    }).hideHeader,
+    false,
+    'WorkCard 结束后新起的流式回合不能误隐藏 Bot 头像',
+  );
+
+  // 2) Repro B: showTools=false 且无可见前置思考/正文时，工具先发出开放态决定卡 / 凭据卡，流式续写不得丢失头像
+  const startWithCardOnly = [
+    entry({ role: 'user', text: '帮我操作' }),
+    entry({
+      kind: 'app.work-progress',
+      role: 'work-progress',
+      workId: 'dm:conv-1',
+      progressKind: 'decision',
+      text: '确认继续？',
+      options: [{ id: 'o1', label: '继续' }],
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'report_to_user', text: '已挂出决定卡', failed: false }),
+  ];
+  assert.equal(
+    resolveTrailingLiveTurn({
+      entries: startWithCardOnly,
+      tasks: [],
+      showThinking: false,
+      showTools: false,
+    }).hideHeader,
+    false,
+    'showTools=false 且卡片上方没有助手消息或过程组时，流式正文必须显示 Bot 头像',
+  );
+
+  // 3) 已回答的决定卡代表交互回合结束，用户点选后 Bot 下一轮回复必须恢复独立头像，且流式期亦不隐藏
+  const answeredAndResumed = [
+    entry({ role: 'user', text: '看看桌面怎么黑了' }),
+    entry({ role: 'assistant', text: '我先确认下你要不要顺手加个预防。' }),
+    entry({
+      kind: 'app.work-progress',
+      role: 'work-progress',
+      workId: 'dm:conv-1',
+      progressKind: 'decision',
+      text: '要不要做点预防？',
+      options: [
+        { id: 'o1', label: '启用守护' },
+        { id: 'o2', label: '先观察' },
+      ],
+      answeredWith: { optionId: 'o2', at: T0 + 60_000 },
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'report_to_user', text: '已挂出决定卡', failed: false }),
+  ];
+  assert.equal(
+    resolveTrailingLiveTurn({
+      entries: answeredAndResumed,
+      tasks: [],
+      showThinking: true,
+      showTools: true,
+    }).hideHeader,
+    false,
+    '决定卡已回答后新起的流式回复必须画 Bot 头像',
+  );
+
+  const resumedHtml = await renderUi(
+    h(ChatMessageList, {
+      entries: [
+        ...answeredAndResumed,
+        entry({ role: 'assistant', text: '好的，先不动只观察，桌面合成器已经恢复。' }),
+      ],
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(occurrences(resumedHtml, '>豆见<'), 2, '已回答决定卡前后的两轮助手发言各有独立 Bot 头像');
+});

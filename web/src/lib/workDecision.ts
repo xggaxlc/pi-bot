@@ -60,6 +60,36 @@ export const CLOSED_TEXT: Record<NonNullable<WorkDecisionView['closedReason']>, 
   answered_by_text: '你已用文字回复',
 };
 
+const SELECT_MODE_HINT_RE = /[（(]\s*(?:可)?(?:多选|单选)\s*[)）]/;
+
+/**
+ * 问题本身已经带了 `（可多选）` / `（单选）` 时不再重复追加尾部提示。
+ */
+export function hasSelectModeHint(prompt: string): boolean {
+  return SELECT_MODE_HINT_RE.test(prompt);
+}
+
+/**
+ * 把标题/描述里的常见 Markdown 标记剥成单行纯文本，用于摘要条、tooltip 与无障碍标签。
+ */
+export function stripMarkdownInline(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`+([^`\r\n]+)`+/g, '$1')
+    .replace(/\*\*([^\r\n*]+)\*\*/g, '$1')
+    .replace(/__([^_\r\n]+)__/g, '$1')
+    .replace(/\*([^\r\n*]+)\*/g, '$1')
+    .replace(/~~([^~\r\n]+)~~/g, '$1')
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 /** 这条 entry 是不是一张决定卡（不是的话是普通进展）。 */
 export function isDecisionEntry(entry: ThreadEntry): boolean {
   return entry.role === 'work-progress' && entry.progressKind === 'decision';
@@ -124,6 +154,7 @@ export interface MultiQuestionAnswerItem {
   questionId: string;
   prompt: string;
   choiceText: string;
+  isCustom?: boolean;
 }
 
 function formatChoiceLabels(
@@ -154,6 +185,7 @@ export function multiQuestionAnswerItems(decision: WorkDecisionView): MultiQuest
       questionId: item.questionId,
       prompt: question?.prompt ?? '',
       choiceText: formatChoiceLabels(options, item),
+      isCustom: Boolean(item.text),
     };
   });
 }

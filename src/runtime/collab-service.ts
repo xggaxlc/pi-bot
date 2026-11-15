@@ -658,7 +658,7 @@ export class CollabService {
     const message =
       checked.kind === 'decision'
         ? where === 'dm'
-          ? `已在这条聊天挂出决定卡（${detail}）。请简短说明并结束本轮，等待用户选择。${suffix}`
+          ? `已在这条聊天挂出决定卡（${detail}）。卡片已直接向用户展示，不要再重复说明或补发消息，请直接结束本轮等待用户选择。${suffix}`
           : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : where === 'dm'
           ? '已写到这条聊天。'

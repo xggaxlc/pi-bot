@@ -271,11 +271,19 @@ test('DesktopPanel SSR: 运行态渲染 canvas 画布、快捷输入与快捷键
   assert.ok(runningHtml.includes('width="1440"'));
   assert.ok(runningHtml.includes('height="900"'));
   assert.ok(runningHtml.includes('aria-label="远程电脑桌面画面"'));
+  assert.ok(runningHtml.includes('cursor-default'), '桌面画布使用常规指针，不叠加 + 十字准星');
+  assert.equal(runningHtml.includes('cursor-crosshair'), false);
+  assert.ok(runningHtml.includes('data-desktop-toolbar=""'));
+  assert.equal((runningHtml.match(/border-b\b/g) ?? []).length, 1, '顶部只保留 1 个紧凑工具栏，不再拆两行带分隔线');
   assert.ok(runningHtml.includes('placeholder="发送文字到电脑…"'));
   assert.ok(runningHtml.includes('Ctrl+C'));
   assert.ok(runningHtml.includes('Alt+Tab'));
   assert.ok(runningHtml.includes('Super'));
   assert.ok(runningHtml.includes('aria-label="停止桌面"'));
+
+  const canvasSource = readWebSource('features/desktop/DesktopCanvasView.tsx');
+  assert.equal(canvasSource.includes('cursor-crosshair'), false);
+  assert.ok(canvasSource.includes('cursor-default'));
 
   const pausedHtml = await renderUi(
     h(DesktopPanel, {
