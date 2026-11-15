@@ -19,7 +19,7 @@
 import type { BoardTask, ThreadEntry } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
 import type { WorkDecisionView } from './workDecision';
-import { toDecisionView } from './workDecision';
+import { stripMarkdownInline, toDecisionView } from './workDecision';
 
 /** 卡片里的一个阶段 —— 一条 entry 折进来的一种形态。 */
 export type WorkStageKind = 'dispatch' | 'card' | 'reply' | 'progress' | 'round';
@@ -157,7 +157,7 @@ function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: Thread
  *
  * ⚠️ 只用于**显示**（标题兜底 + 摘要），不参与任何判定：判定一律看结构化字段。
  */
-const HEADER_PREFIX = /^\[(?:任务|分身) #[^\]]*\]\s*/;
+const HEADER_PREFIX = /^(?:\[|［)(?:任务|分身) #[^\]］]*[\]］]\s*/;
 
 /** 拆出表头尾巴（标题）与正文。没有表头时 `head` 为空、`body` 是全文。 */
 export function splitHeader(text: string): { head: string; body: string } {
@@ -252,12 +252,16 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
     const text = kind === 'card' ? (entry.summary ?? '').trim() : raw;
     const summary =
       kind === 'reply' || kind === 'round' || kind === 'progress'
-        ? clip(body || head || raw)
+        ? // 折叠态那一行是**纯文本一行**：回执 / 进展的正文是给渲染器看的 markdown（`## 结论`、`**基线**`、
+          // `` `merge-base` ``、`- 第一点`），原样塞进 `clip()` 只会把符号一起截进去（用户看到的现场）。
+          // 先按行剥符号再单行截断——`stripMarkdownInline` 的标题 / 列表规则是行锚的，所以必须在压成一行**之前**剥。
+          clip(stripMarkdownInline(body || head || raw))
         : // 派单工具结果是**给模型看的**输出（带“任务 #id 已派给…”这种术语），不当摘要；
           // 工单会话里那条 request（别人的派单）正文就是 spec，摘要能直接用。
           kind === 'dispatch' && entry.role === 'tool'
           ? ''
-          : clip(text);
+          : // 交付回执卡（`app.task-card`）的 `summary` 是回执正文的前 500 字，同样是 markdown。
+            clip(stripMarkdownInline(text));
     return {
       entryId: entry.id,
       at: entry.ts,

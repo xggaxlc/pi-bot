@@ -4616,3 +4616,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 回归：`test/work-decisions-dm.test.ts` / `test/work-progress.test.ts` / `test/web-decision-answer.test.ts` / `test/web-decision-ui.test.ts` / `test/web-render-progress.test.ts` / `test/entries-page.test.ts` / `test/mg-memory-service.test.ts`（公开面守卫加了 `closeDecisionsAnsweredByText` 一个名字）。
   - 门禁：`typecheck` / `check:web` / `lint` / `npm test` 全绿（数字见 PR）。
 - **回滚**：revert。库里已经写下的 `answered_by_text` 旧代码读不懂 —— `toWorkDecision` 老实现只认 `superseded`，这些行读作「没关」，卡片退回按工作状态现算（dm 卡因此又会显示成可答）。不崩、不丢数据；真要收干净就把这些行改回 `''`（它们在旧代码下本来就是「开着」）。没有新列、没有迁移，回滚不需要动库结构。
+
+### D240. 分身回执的排队副本：在「回执真正写进去之后」按 `taskId` 清场（挂点必须是刷桶器，不是终态投递）
+
+- **日期**：2026-11-15
+- **状态**：已落地（PR #360）
+- **背景**：用户现场「分身完成后还挂着一条（排队中）」。链路是：分身 `completed` → 回执 `subagent-report:<runId>` 投父会话 → 父会话正忙所以排队 → 用户点了停止，排队项被 `withdrawQueuedInputs()` 结算成 `unanswered` 并从 inbox 移出 → 「恢复队列」`requeueWithdrawn()` 把它当普通消息重投了一遍（这条路会丢掉 `requestId`，是 D118 的决定：回执不能让派单方漏掉任务结束）→ 巡检按账本用唯一的 `:re` 把回执重交成功。于是一份回执有了两条记录：真正送达的那条，和那条**匿名副本**；副本在账本里查不到，没人收它，界面上永远是一行「收到 X 的消息（排队中）」。
+- **决定**：
+  1. **不改 `requeueWithdrawn()`**：它把回执放回队列是 D118 的底线（那条链路上有 7 个用例钉着）。副本靠结构化字段在送达之后认出来清掉，不靠「源头不重投」。
+  2. **清理挂在 `WorkReceipts.submitWorkReceipt()`**（`src/runtime/work-receipts.ts`）里，`conversation.submit()` 之后。它是**刷桶器**与巡检 `:re` 重交共用的唯一提交口。第一版挂在 `deliverSubagent()`（`work-delivery.ts`）上，插桩证明 `completed` / `timeout` 的分身**一次都不走**那条路：这两种终态由 `receiptForMerge()` 写 `meta.receipt='required'`（`delivery-ledger.ts`），终态那一刻只走 `shape.hold`，父会话那条 input 是刷桶器交的。`deliverSubagent` 那处**保留**（失败 / 取消的终态仍然走它），同一个函数幂等，挂两次不会多清一条。
+  3. **判定只看结构化字段**：`entry.kind === 'app.bot-message'` + `entry.data.taskId === workId`，且 `submissionId !== keepSubmissionId`（刚交出去的那条）。不解析正文、不匹配文案。队列里别的分身 / 别的工单的回执各有自己的 `taskId`，一条不动；用户自己的排队消息（`app.chat`）也不动。
+  4. **结算语义复用 `unanswered` + 新增原因 `superseded`**：副本没送达任何东西（它的内容已经被真回执覆盖），不能记成 `aborted`（用户没中止它），也不能伪造 `done`。`superseded` 与决定卡那条 `superseded` 同义：同一件事有了新的那条，旧的作废。
+  5. **清场失败只记 `warn`**：回执已经交出去了，清副本是收尾，不能反过来把一次成功的交付判成失败（与 D239「先写消息再关卡」同一个取舍）。
+  6. **顺手修的授权 bug**：`workCard.ts` 的 `HEADER_PREFIX` 只认半角 `[`，而平台 `prompts/events/*-header-*.md` 的开头是**全角** `［`（结尾是半角 `]`）。所以工单 / 分身表头从来没被剥掉，折叠摘要里带一句 `［分身 #sa1 完成] 修 4 个 UX 问题`。改成正则两端都接受全角与半角。
+- **取舍 / 已知边界**：
+  - **只管队列**：已经放进转录的副本不清（那是历史，删了等于改用户看到过的东西）。用户现场的副本之所以永远在，是因为父会话一直忙；真放进来了就按普通消息处理。
+  - **一桶多行逐行清**：批形状的 input 上不一定带 `taskId`，`keepSubmissionId` 传进去最多是「没有一条命中」，不会误留；批里每一行的 `taskId` 各清一次。
+  - **不做「按 requestId 反查」**：副本恰恰是丢了 `requestId` 的那条，这条路走不通。
+- **验证**（这一版的重点：证明修在活路径上）：
+  - `test/receipt-queue-real-path.test.ts`（2 条，**真 Platform** + 真刷桶器 `platform.flushReceiptBatches()`，只把「让 dm 看起来在忙」做成幽灵 run）：分身 `completed` 行 `receipt='required'` → 刷桶一次 → 真回执进队列、同 `taskId` 的匿名副本从队列消失且结算成 `unanswered/superseded`、账本记下 `receipt_id`、别的分身的回执与用户消息一条不动；再跑一次巡检 `sweepReceiptsOnce()`，真回执仍在队列里。
+  - **负对照**：把 `submitWorkReceipt()` 里那一行调用注释掉，这两条用例双双红，报的正是用户看到的现象（「旧副本必须从队列里消失」）。第一版挂在 `deliverSubagent` 上时，同样是这两条用例红。
+  - `test/web-workcard-preview-text.test.ts` 补 3 条（全角 / 半角表头都剥、`app.task-card` 的 `summary` 同样剥 markdown）；`test/web-handoff-running-card.test.ts` 补「progress 只有空白不渲染」。
+  - 门禁：`typecheck` / `check:web` / `lint` / `prompt:snapshot` / `npm test` 全绿。
+- **回滚**：revert。库里可能已经写下 `reason='superseded'` 的提交记录（`runtime.db` 的 `submissions.record`），旧代码不认这个原因就按普通终态读（`unanswered` 本来就在），不崩、不丢数据；不需要迁移，也不需要动库结构。

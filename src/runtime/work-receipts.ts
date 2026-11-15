@@ -33,6 +33,7 @@ import {
   type BatchTextResult,
 } from './delivery-batch-flush.js';
 import { receiptCopyOf } from './work-delivery.js';
+import { supersedeQueuedReceiptCopies } from './receipt-queue.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import type { WorkDelivery } from './work-task.js';
 
@@ -144,7 +145,37 @@ export class WorkReceipts {
             requestId: request.requestId,
             now: request.now,
           });
-    await conversation.submit(input as unknown as SubmissionDraft, ctx);
+    const submission = await conversation.submit(input as unknown as SubmissionDraft, ctx);
+    // 回执真的写进去了（可能是排队，可能已经进转录）：队列里同一条回执的旧副本现在没有意义了。
+    // 挂在这里而不是 `deliverSubagent`：`completed` / `timeout` 的分身走的是 `meta.receipt='required'` →
+    // 刷桶器 → 本函数，`deliverTerminal` 那条路根本到不了（第一版就修死在那儿）。
+    await this.supersedeQueuedCopies(request, submission?.id === undefined ? undefined : Number(submission.id));
+  }
+
+  /**
+   * 清掉队列里同一条回执的其它副本（`receipt-queue.ts`）：每条 `workId` 只认自己的 `entry.data.taskId`。
+   *
+   * 一条批代表多行（≥2 的桶合成一个 input），所以按行逐个清；`keepSubmissionId` 是刚交出去的那一条，
+   * 批形状的 input 上不一定带 `taskId`，传进去最多是「没有一条命中」，不会误留。
+   *
+   * 失败只记 `warn`：回执已经交出去了，清副本是收尾，不能反过来把一次成功的交付判成失败。
+   */
+  private async supersedeQueuedCopies(
+    request: BatchSubmitRequest,
+    keepSubmissionId?: number,
+  ): Promise<void> {
+    for (const row of request.rows) {
+      try {
+        await supersedeQueuedReceiptCopies({
+          harness: this.deps.harness(),
+          conversationId: request.originConversationId,
+          workId: row.workId,
+          keepSubmissionId,
+        });
+      } catch (error) {
+        log.warn(`clearing queued duplicates of the receipt for ${row.workId} failed`, error);
+      }
+    }
   }
 
   /** 底座里一条回执记录（刷桶器提交之后的确认用它）。 */

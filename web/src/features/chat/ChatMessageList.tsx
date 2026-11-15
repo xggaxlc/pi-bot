@@ -57,6 +57,8 @@ export interface ChatMessageListProps {
   onSelectBot: (botId: string) => void;
   onSelectTask?: (task: BoardTask) => void;
   onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
+  /** 分身卡片的详情：runId → 真实 subagent run（与检查器「历史子 Agent」同一数据源）。 */
+  onOpenSubagent?: (runId: string, entry: ThreadEntry) => void;
   onOpenRunsDialog?: (scheduleId: string, runId?: string | null) => void;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
@@ -92,6 +94,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   onSelectBot,
   onSelectTask,
   onOpenHandoff,
+  onOpenSubagent,
   onOpenRunsDialog,
   onDecideApproval,
   onOpenLightbox,
@@ -371,6 +374,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           onSelectBot={onSelectBot}
           onSelectTask={onSelectTask}
           onOpenHandoff={onOpenHandoff}
+          onOpenSubagent={onOpenSubagent}
           onOpenRunsDialog={onOpenRunsDialog}
           onOpenLightbox={onOpenLightbox}
           onOpenBotMessage={onOpenBotMessage}

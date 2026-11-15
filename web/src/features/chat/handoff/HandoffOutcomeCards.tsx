@@ -23,27 +23,23 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   current,
   allBots,
   onOpenBot,
-}) => (
+}) => {
+  // 只有空格 / 换行的 progress 等于没有：画一个空 chip 比不画更让人以为卡住了。
+  const progress = (current.progress ?? '').trim();
+  return (
   <>
-    {current.status === 'running' && (
-      <div className="rounded-[var(--radius-lg)] border border-sky-500/25 bg-sky-500/10 p-3.5 flex items-start gap-3 shadow-xs min-w-0 break-words">
-        <Loader2 className="w-4 h-4 text-sky-600 dark:text-sky-400 animate-spin shrink-0 mt-0.5" />
-        <div className="min-w-0 flex-1 text-xs">
-          <div className="font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-2">
-            <span>正在执行中…</span>
-          </div>
-          {current.progress ? (
-            <div className="mt-1 font-mono text-[11px] text-sky-800 dark:text-sky-200 bg-sky-500/10 rounded-[var(--radius-sm)] px-2 py-1 leading-relaxed break-all">
-              {current.progress}
-            </div>
-          ) : (
-            <p className="mt-0.5 text-sky-800/80 dark:text-sky-300/80 leading-relaxed text-[11px]">
-              正在调用工具、分析代码或组织任务产出…
-            </p>
-          )}
-        </div>
+    {/*
+      「执行中」这件事弹窗顶部已经有一个徽标了，这里不再写一遍标题；只留一行真实的 `progress`
+      （「排队中」「第 3 轮」这种人话）。没有 progress 就整块不画——一块空的蓝卡比不画更让人以为卡住了。
+    */}
+    {current.status === 'running' && progress ? (
+      <div className="rounded-[var(--radius-md)] border border-sky-500/25 bg-sky-500/10 px-2.5 py-1.5 flex items-center gap-2 min-w-0 text-[11px] font-mono text-sky-800 dark:text-sky-200">
+        <Loader2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
+        <span className="min-w-0 flex-1 truncate" title={progress}>
+          {progress}
+        </span>
       </div>
-    )}
+    ) : null}
 
     {current.status === 'completed' && (
       <div className="rounded-[var(--radius-lg)] border border-emerald-500/35 bg-[var(--bg-elevated)] p-4 space-y-3 shadow-xs min-w-0 break-words">
@@ -127,4 +123,5 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
       </div>
     )}
   </>
-);
+  );
+};

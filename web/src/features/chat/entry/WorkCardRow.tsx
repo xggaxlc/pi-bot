@@ -23,6 +23,8 @@ export interface WorkCardRowProps {
   onSelectBot: (botId: string) => void;
   onSelectTask?: (task: BoardTask) => void;
   onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
+  /** 分身卡片的详情：runId → 真实 subagent run（`GET /api/subagents/:id`）。 */
+  onOpenSubagent?: (runId: string, entry: ThreadEntry) => void;
   onToggleWorkCard: (taskId: string) => void;
   onContinueWork: (taskId: string) => void;
   onStopWork?: (taskId: string) => void;
@@ -48,6 +50,7 @@ export const WorkCardRow: React.FC<WorkCardRowProps> = ({
   onSelectBot,
   onSelectTask,
   onOpenHandoff,
+  onOpenSubagent,
   onToggleWorkCard,
   onContinueWork,
   onStopWork,
@@ -63,6 +66,7 @@ export const WorkCardRow: React.FC<WorkCardRowProps> = ({
       allBots,
       onSelectTask,
       onOpenHandoff,
+      onOpenSubagent,
     });
 
   return (
