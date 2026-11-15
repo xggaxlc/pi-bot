@@ -2,20 +2,23 @@
  * 队列里的回执副本：同一条回执只留一份（用户反馈的「分身完成后还挂着一条（排队中）」）。
  *
  * 现场：分身完成 → 回执 `subagent-report:<runId>` 投进父会话，父会话正忙所以它排队；用户点了一次停止，
- * 排队项被 `withdrawQueuedInputs()` 结算成 `unanswered` 并从 inbox 移出，但「恢复队列」把它当成普通消息重投了
- * 一遍（`requeueWithdrawn`，那条路会丢掉 requestId）。之后巡检按账本用唯一的 `:re` 把回执重交成功——于是一份
- * 回执有了两条记录：真正送达的那条，和那条**匿名副本**。副本在账本里查不到，谁也不会去收它，界面上它就是一行
- * 「收到 X 的消息（排队中）」。
+ * 排队项被 `withdrawQueuedInputs()` 结算成 `unanswered` 并从 inbox 移出，但「恢复队列」又把它当成普通消息重投了
+ * 一遍（`requeueWithdrawn()`，那条路会丢掉 requestId —— 这是 D118 的决定，**不改**：回执必须让派单方知道任务
+ * 结束了）。之后账本按巡检用唯一的 `:re` 把回执重交成功——于是一份回执有了两条记录：真正送达的那条，和那条
+ * **匿名副本**。副本在账本里查不到（没有 requestId），谁也不会去收它，界面上它就是一行永远「收到 X 的消息
+ * （排队中）」。
  *
- * 两道口一起堵：
- *
- * 1. 源头：`requeueWithdrawn()` 不再重投回执（`isReceiptRequest()`，`work-ids.ts`）。
- * 2. 兜底：回执真正送达时（`deliverSubagent`，也可能已经是 `:re` 那一轮），把队列里**同一个 `taskId` 的其它
- *    input 副本**结算成 `unanswered` / `superseded` 并从 inbox 移出。判定只看结构化字段（`entry.kind` +
- *    `entry.data.taskId`），不解析正文。
+ * 所以这里不是「源头堵」，是**送达之后清场**：`WorkReceipts.submitWorkReceipt()`（刷桶器与巡检 `:re` 重交共用
+ * 的唯一提交口）交完回执之后调这个函数，把队列里**同一个 `taskId` 的其它 input 副本**结算成
+ * `unanswered` / `superseded` 并从 inbox 移出。`deliverSubagent()`（不可合并终态的那条老路）也挂了一处：
+ * 同一个幂等函数，挂两次不会多清一条。
  *
  * 为什么不是「见到就删所有 bot-message」：队列里可能同时排着别的分身、别的工单的回执，它们各有自己的
  * `taskId`。这里只动**这一项工作**的副本，而且留着调用方刚交出去的那一条（`keepSubmissionId`）。
+ *
+ * ⚠️ 挂点写错就等于没修：`completed` / `timeout` 的分身写的是 `meta.receipt='required'`，回执由**刷桶器**
+ * （`work-runtime.ts` 的 `hold` → `batchFlush` → `submitWorkReceipt`）交，`deliverTerminal` 那条路根本走不到。
+ * 改动这个文件时先看 `test/receipt-queue-real-path.test.ts`：它跑的是真 Platform + 真刷桶器。
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
