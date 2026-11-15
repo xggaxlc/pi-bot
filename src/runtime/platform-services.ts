@@ -18,6 +18,7 @@ import { conversationIdOf } from './ids.js';
 import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
+import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
 import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from './thread-index.js';
 import type { ThreadService } from './threads.js';
@@ -95,6 +96,7 @@ export interface BuildPluginServicesDeps {
   readonly collab: CollabService;
   readonly usagePost: UsagePost;
   readonly secretRequests: SecretRequests;
+  readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */
@@ -141,6 +143,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     sendFile: (input) => platform.sendFile(input),
     evaluateCall: (input) => platform.evaluateCall(input),
     requestApproval: (input) => platform.requestApproval(input),
+    deferApproval: (input) => deps.deferApproval(input),
     searchMemory: (input) => platform.searchMemory(input),
     memoryView: (input) => platform.memoryView(input),
     listSkills: (botId) => platform.listSkills(botId),

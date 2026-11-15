@@ -14,6 +14,7 @@ import type { EventBus } from './events.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
+import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {
@@ -200,11 +201,13 @@ export interface PluginServices {
   requestApproval(input: {
     conversationId: string;
     taskId: string;
+    callId?: string;
     tool: string;
     capability: string;
     args: Record<string, unknown>;
     reason: string;
   }): Promise<boolean>;
+  deferApproval?(input: ApprovalInput): Promise<DeferApprovalResult>;
 
   searchMemory(input: {
     conversationId: string;

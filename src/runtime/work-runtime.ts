@@ -295,6 +295,8 @@ export class WorkRuntime {
       liveFailure: async (conversationId) => (await this.deps.liveState(conversationId)).failure,
       runStartedAt: (runId) => this.deps.db.getScheduledTaskRun(runId)?.startedAt,
       session: this.deps.services(),
+      hasPendingApprovals: (conversationId) => this.deps.db.hasPendingApprovalsForConversation(conversationId),
+      releaseApprovals: (conversationId) => this.deps.releaseApprovals(conversationId),
       maxTurnsOf: async (conversationId) => (await this.deps.liveState(conversationId)).maxTurns,
       boardStarted: (workId) => {
         // D187：`queued→running` 不写事件（账本 §2.2），所以由这里把它推给已连接的窗口——否则工单卡片的徽标

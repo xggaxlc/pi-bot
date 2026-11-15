@@ -205,6 +205,10 @@ export interface WorkTaskDeps {
   runStartedAt?(runId: string): number | undefined;
   /** 工单 / 分身的会话读口。 */
   session?: WorkSessionProbe;
+  /** 会话是否仍有未处理的延迟审批（挂起期间不进入结算）。 */
+  hasPendingApprovals?(conversationId: string): boolean;
+  /** 超时等中止路径释放该会话上挂起的延迟审批。 */
+  releaseApprovals?(conversationId: string): void;
   /** 会话的 `pi.agent.maxTurns`：只有工单撞 `turn_limit` 时才问。 */
   maxTurnsOf?(conversationId: string): Promise<number | undefined>;
   /** 工单会话的 driver 注册（`message_task` 靠它把插话递进会话）。 */

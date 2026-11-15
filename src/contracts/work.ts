@@ -151,12 +151,16 @@ export interface ApprovalRequest {
   botId: string;
   conversationId: string;
   taskId: string | null;
+  callId?: string | null;
   tool: string;
   capability: string;
   args: Record<string, unknown>;
   reason: string;
   status: 'pending' | 'allowed' | 'denied' | 'expired';
+  remember?: boolean;
   createdAt: number;
   decidedAt?: number | null;
   decidedBy?: string | null;
+  resolvedAt?: number | null;
+  consumedAt?: number | null;
 }

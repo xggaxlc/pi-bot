@@ -48,7 +48,7 @@ import type { createDmDistillTask, createMemoryDistillTask } from '../memory/dis
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
-import { createApprovals } from './approvals.js';
+import { createApprovals, registerApprovalsController } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
 import type { BotPurgeResult } from './delete-cascade.js';
@@ -266,8 +266,10 @@ export class Platform {
       db: this.db,
       events: this.events,
       store: this.store,
+      harness: () => this.harness,
       whoIs: (conversationId) => this.whoIs(conversationId),
     });
+    registerApprovalsController(this, this.approvals);
     this.live = createLiveView({
       store: this.store,
       models: this.models,
@@ -695,6 +697,7 @@ export class Platform {
       collab: this.collab,
       usagePost: this.usagePost,
       secretRequests: this.secretRequests,
+      deferApproval: (input) => this.approvals.deferApproval(input),
       threads: () => this.threads,
       harness: () => this.harness,
     });
@@ -1083,8 +1086,8 @@ export class Platform {
     return this.approvals.requestApproval(input);
   }
 
-  decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
-    return this.approvals.decideApproval(id, decision);
+  async decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> {
+    return await this.approvals.decideApproval(id, decision);
   }
 
   listApprovals(status?: string): ApprovalRequest[] {
