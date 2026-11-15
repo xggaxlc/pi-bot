@@ -73,12 +73,20 @@ test('展开态的阶段正文保持原文（剥符号只发生在折叠态那�
   assert.match(card.stages[0].text, /\*\*粗\*\*/, '展开态交给 markdown 渲染器，别先吃掉符号');
 });
 
-test('工单表头与分身表头一样被剥掉（生产字符是全角 `［`，两种都试）', () => {
-  const fullWidth = onlyCard([subagentReply('［分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句')]);
-  assert.equal(fullWidth.latest, '分身回执：正文第一句', '全角表头（生产 prompts/events/*-header-*.md 的字符）');
+test('表头剥掉的两种开头：生产是半角 `[`，全角 `［` 只来自 D233 降级', () => {
+  // 夹具必须自己证明不是同一串：全角 `［` 与半角 `[` 在很多字体里几乎长得一样，肉眼复核靠不住。
+  const product = '[分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句';
+  const degraded = '［分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句';
+  assert.equal(product.charCodeAt(0), 0x5b, '生产夹具必须是半角 `[`（0x5b）——prompts/events/*-header-*.md 的首字节');
+  assert.equal(degraded.charCodeAt(0), 0xff3b, '全角夹具必须是 `［`（0xff3b）');
+  assert.notEqual(product, degraded, '两条夹具不能是同一串');
 
-  const halfWidth = onlyCard([subagentReply('[分身 #sa1 完成] 修 4 个 UX 问题\n\n正文第一句')]);
-  assert.equal(halfWidth.latest, '分身回执：正文第一句', '半角表头也认（老数据 / 手写夹具）');
+  assert.equal(onlyCard([subagentReply(product)]).latest, '分身回执：正文第一句', '生产形状（半角）');
+  assert.equal(
+    onlyCard([subagentReply(degraded)]).latest,
+    '分身回执：正文第一句',
+    'D233 降级过的正文（全角，防御性）',
+  );
 });
 
 test('工单交付回执卡（app.task-card）的摘要同样剥 markdown', () => {
