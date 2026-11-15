@@ -245,6 +245,14 @@ export interface CompactionFailureView {
   error: string;
 }
 
+export type TodoItemStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface TodoItemView {
+  id: string;
+  text: string;
+  status: TodoItemStatus;
+}
+
 export interface LiveStateView {
   conversationId: string;
   running: boolean;
@@ -274,6 +282,8 @@ export interface LiveStateView {
   compactions?: CompactionView[];
   /** The newest compaction failure, kept after the task ends so a UI can explain a retry. */
   compactionFailure?: CompactionFailureView | null;
+  /** Todo list of this conversation (`app.todos`), absent when empty. */
+  todos?: TodoItemView[];
 }
 
 /** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */
