@@ -1,4 +1,5 @@
 import React from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { SettingSpec } from '../../types';
 
 /** 千 token 显示：整数就写整数，非整数保留一位（402517 → 402.5）。 */
@@ -15,7 +16,10 @@ function formatGroupedK(tokens: number): string {
 /** 服务端值 → 输入框草稿（`unit: 'k'` 的字段换算成 k 显示）。 */
 export function displayValue(spec: SettingSpec, stored: unknown): string | boolean {
   if (spec.type === 'boolean') return stored === true;
-  if (spec.type === 'string') return typeof stored === 'string' ? stored : String(spec.default ?? '');
+  // `enum` 与 `string` 一样是文本：选项集合由 `spec.options` 给（`memory.dreamThinking` 是第一个 enum 项）。
+  if (spec.type === 'string' || spec.type === 'enum') {
+    return typeof stored === 'string' ? stored : String(spec.default ?? '');
+  }
   const value = typeof stored === 'number' ? stored : Number(spec.default);
   if (!Number.isFinite(value)) return '';
   return spec.unit === 'k' ? formatTokensAsK(value) : String(value);
@@ -27,6 +31,12 @@ export function displayValue(spec: SettingSpec, stored: unknown): string | boole
  */
 export function toStoredValue(spec: SettingSpec, draft: string | boolean): number | boolean | string {
   if (spec.type === 'boolean') return draft === true;
+  if (spec.type === 'enum') {
+    const value = String(draft ?? '').trim();
+    const allowed = (spec.options ?? []).map((option) => option.value);
+    if (!allowed.includes(value)) throw new Error(`${spec.label}只能取 ${allowed.join(' / ')}`);
+    return value;
+  }
   if (spec.type === 'string') return String(draft ?? '').trim();
   const raw = String(draft).trim();
   if (raw === '') throw new Error(`${spec.label}不能为空`);
@@ -71,6 +81,9 @@ export const SettingControl: React.FC<SettingControlProps> = ({
 }) => {
   const id = `setting-${spec.key.replace(/[^\w-]/g, '-')}`;
   const isText = spec.type === 'string';
+  // 只有真的带单位的才写后缀：`unit: 'count'` 是「计数」，渲染成字面量 count 是噪音（记忆整理周期以前在
+  // 「高级选项」里，挪成单独一块后一眼就能看到）。
+  const unitLabel = spec.unit === 'k' || spec.unit === 'min' ? spec.unit : '';
   const min = spec.min !== undefined ? (spec.unit === 'k' ? spec.min / 1000 : spec.min) : undefined;
   const max = spec.max !== undefined ? (spec.unit === 'k' ? spec.max / 1000 : spec.max) : undefined;
 
@@ -107,6 +120,23 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             }`}
           />
         </button>
+      ) : spec.type === 'enum' ? (
+        <div className="relative flex-shrink-0">
+          <select
+            id={id}
+            value={String(draft ?? '')}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.value)}
+            className="h-8 w-44 appearance-none px-2.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none cursor-pointer transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60"
+          >
+            {(spec.options ?? []).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        </div>
       ) : isText ? (
         <input
           id={id}
@@ -129,12 +159,12 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             disabled={disabled}
             onChange={(e) => onChange(e.target.value)}
             className={`h-8 w-28 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none text-right tabular-nums transition-colors focus:border-[var(--border-strong)] disabled:opacity-60 ${
-              spec.unit ? 'pr-8' : ''
+              unitLabel ? 'pr-8' : ''
             }`}
           />
-          {spec.unit && (
+          {unitLabel && (
             <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-[var(--text-muted)] pointer-events-none select-none">
-              {spec.unit}
+              {unitLabel}
             </span>
           )}
         </div>

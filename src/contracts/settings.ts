@@ -1,3 +1,5 @@
+import type { ModelRef } from './bot.js';
+
 /** Settings panel tabs. Every spec belongs to exactly one group. */
 export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
 
@@ -38,6 +40,7 @@ export interface CompactionPolicy {
 }
 
 /** `GET /api/settings` / `PUT /api/settings` 的响应。 */
+/** 全局默认模型：`model.default` 设置 → `PI_BOT_MODEL` → 自动挑选（见 `ModelManager.defaultModelRef`）。 */
 export interface SettingsPayload {
   schema: SettingSpec[];
   values: Record<string, SettingValue>;
@@ -45,6 +48,11 @@ export interface SettingsPayload {
   sources: Record<string, SettingSource>;
   /** 按模型覆盖的压缩阈值，key 是 `<provider>/<modelId>`，值是 token 数。 */
   modelCompaction: Record<string, number>;
+  /**
+   * 实际生效的全局默认模型，`null` = 一个可用模型都没有。只读的旁路信息：`memory.dreamModel` 留空时
+   * 记忆整理就用它，界面要显示真实生效的模型名而不是空占位（D238）。
+   */
+  defaultModel?: ModelRef | null;
 }
 
 /** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */

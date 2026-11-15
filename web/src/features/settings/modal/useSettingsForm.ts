@@ -3,6 +3,7 @@ import { api } from '../../../lib/api';
 import type {
   BackupStatusPayload,
   BotConfig,
+  ModelInfo,
   SecurityPayload,
   SecurityPolicy,
   SettingSpec,
@@ -11,7 +12,7 @@ import type {
   UploadsUsagePayload,
 } from '../../../types';
 import { displayValue, formatTokensAsK, toStoredValue } from '../SettingControl';
-import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
+import { DREAM_CONTEXT_KEYS, PINNED_CONTEXT_KEYS, type TabId } from './tabs';
 
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
   ref ? `${ref.provider}/${ref.modelId}` : '';
@@ -60,8 +61,11 @@ export function useSettingsForm({
   const [securityError, setSecurityError] = useState('');
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
-  /** `/api/models` 的原始列表：通用 tab 的默认模型下拉用它拼 `"<provider>/<id>"`。 */
-  const [models, setModels] = useState<Array<{ id: string; provider: string }>>([]);
+  /**
+   * `/api/models` 的原始列表：通用 tab 的默认模型下拉用它拼 `"<provider>/<id>"`，跨会话记忆整理还要读
+   * 每个模型的 `thinkingLevels`（D238：思考级别的可选项只能来自模型目录）。
+   */
+  const [models, setModels] = useState<ModelInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -188,7 +192,7 @@ export function useSettingsForm({
     void api<BotConfig[]>('/api/bots')
       .then(setBots)
       .catch(() => setBots(allBotsRef.current ?? []));
-    void api<Array<{ id: string; provider: string; contextWindow?: number }>>('/api/models')
+    void api<ModelInfo[]>('/api/models')
       .then((list) => {
         const windows: Record<string, number> = {};
         for (const model of list) {
@@ -197,7 +201,7 @@ export function useSettingsForm({
           }
         }
         setModelWindows(windows);
-        setModels(list.map((model) => ({ id: model.id, provider: model.provider })));
+        setModels(list);
       })
       .catch(() => {
         setModelWindows({});
@@ -206,7 +210,7 @@ export function useSettingsForm({
   }, [open, load, loadSecurity, loadUploadsUsage, loadMaintenance]);
 
   const reloadModels = useCallback(() => {
-    api<Array<{ id: string; provider: string }>>('/api/models')
+    api<ModelInfo[]>('/api/models')
       .then((list) => setModels(Array.isArray(list) ? list : []))
       .catch(() => {});
   }, []);
@@ -224,8 +228,19 @@ export function useSettingsForm({
   const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
   const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
   const dataSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'data'), [payload]);
+  /** 跨会话记忆整理的四项：单独一块（`DREAM_CONTEXT_KEYS`），顺序按 keys 数组，缺项自动跳过。 */
+  const dreamContextSpecs = useMemo(
+    () =>
+      DREAM_CONTEXT_KEYS.map((key) => contextSpecs.find((spec) => spec.key === key)).filter(
+        (spec): spec is SettingSpec => spec !== undefined,
+      ),
+    [contextSpecs],
+  );
   const advancedContextSpecs = useMemo(
-    () => contextSpecs.filter((spec) => !PINNED_CONTEXT_KEYS.includes(spec.key)),
+    () =>
+      contextSpecs.filter(
+        (spec) => !PINNED_CONTEXT_KEYS.includes(spec.key) && !DREAM_CONTEXT_KEYS.includes(spec.key),
+      ),
     [contextSpecs],
   );
 
@@ -379,6 +394,7 @@ export function useSettingsForm({
     limitSpecs,
     generalSpecs,
     dataSpecs,
+    dreamContextSpecs,
     advancedContextSpecs,
     overrideModels,
     activeWindow,
