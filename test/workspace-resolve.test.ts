@@ -27,6 +27,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { botHome } = await import('../src/config.js');
 const { resetWorkspaceRefWarnings } = await import('../src/domain/store.js');
+const { buildWorkspaceConfig } = await import('../src/domain/workspaces.js');
 
 after(async () => {
   await platform.stop();
@@ -157,4 +158,39 @@ test('e. 写入侧：非法值 400 不落库，路径存成 id，历史坏值原
   assert.equal(platform.store.requireBot(legacyId).workspace, nowhere, '原值不动（迁移的活）');
   // 但它确实是坏的：解析仍然退回 home（且这时 cwd 就是 home，不是那台不存在的目录）
   assert.equal(cwdOf(legacyId), botHome(legacyId));
+});
+
+test('f. buildWorkspaceConfig 路径护栏：拒绝根目录、数据目录及其父级和子级、软链指向数据目录', () => {
+  // 1. 拒绝根目录
+  assert.throws(
+    () => buildWorkspaceConfig({ name: 'Root', path: '/' }, []),
+    /工作目录不能为系统根目录/,
+  );
+
+  // 2. 拒绝数据目录本身
+  assert.throws(
+    () => buildWorkspaceConfig({ name: 'DataDir', path: data }, []),
+    /工作目录不能为数据目录/,
+  );
+
+  // 3. 拒绝数据目录内部
+  const insideData = path.join(data, 'bots');
+  assert.throws(
+    () => buildWorkspaceConfig({ name: 'InsideData', path: insideData }, []),
+    /工作目录不能位于数据目录内部/,
+  );
+
+  // 4. 软链指向数据目录被拦截
+  const symlinkPath = path.join(repos, `symlink-data-${Date.now()}`);
+  try {
+    fs.symlinkSync(data, symlinkPath, 'dir');
+    assert.throws(
+      () => buildWorkspaceConfig({ name: 'SymlinkData', path: symlinkPath }, []),
+      /工作目录不能为数据目录/,
+    );
+  } finally {
+    try {
+      fs.unlinkSync(symlinkPath);
+    } catch {}
+  }
 });

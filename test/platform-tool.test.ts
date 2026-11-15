@@ -365,6 +365,41 @@ test('platform tool: bots.list / bots.get / templates.list / workspaces.*', asyn
     const wsListRes = await (tool.execute as any)({ action: 'workspaces.list' });
     assert.ok(!wsListRes.isError);
     assert.ok(wsListRes.details.workspaces.some((w: any) => w.id === wsId));
+
+    // 路径护栏：拒绝根目录
+    const rootCreate = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'RootWs',
+      path: '/',
+    });
+    assert.equal(rootCreate.isError, true);
+    assert.ok(rootCreate.output[0].text.includes('根目录'));
+
+    // 路径护栏：拒绝数据目录本身
+    const dataCreate = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'DataWs',
+      path: PATHS.data,
+    });
+    assert.equal(dataCreate.isError, true);
+    assert.ok(dataCreate.output[0].text.includes('数据目录'));
+
+    // 路径护栏：软链指向数据目录被拦
+    const symlinkToData = path.join(os.tmpdir(), `symlink-to-data-${Date.now()}`);
+    try {
+      fs.symlinkSync(PATHS.data, symlinkToData, 'dir');
+      const symlinkCreate = await (tool.execute as any)({
+        action: 'workspaces.create',
+        name: 'SymlinkWs',
+        path: symlinkToData,
+      });
+      assert.equal(symlinkCreate.isError, true);
+      assert.ok(symlinkCreate.output[0].text.includes('数据目录'));
+    } finally {
+      try {
+        fs.unlinkSync(symlinkToData);
+      } catch {}
+    }
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
   }

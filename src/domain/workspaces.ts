@@ -160,6 +160,40 @@ export function buildWorkspaceConfig(
 ): WorkspaceConfig {
   const resolved = path.resolve(expandHomePath(input.path));
   if (!fs.existsSync(resolved)) throw new Error(`目录不存在: ${resolved}`);
+
+  let real: string;
+  try {
+    real = fs.realpathSync(resolved);
+  } catch {
+    real = resolved;
+  }
+
+  const rootDir = path.parse(real).root;
+  if (real === rootDir) {
+    throw new Error(`工作目录不能为系统根目录: ${resolved}`);
+  }
+
+  let realDataDir: string;
+  try {
+    realDataDir = fs.existsSync(PATHS.data) ? fs.realpathSync(PATHS.data) : path.resolve(PATHS.data);
+  } catch {
+    realDataDir = path.resolve(PATHS.data);
+  }
+
+  if (real === realDataDir) {
+    throw new Error(`工作目录不能为数据目录: ${resolved}`);
+  }
+
+  const relToData = path.relative(real, realDataDir);
+  if (!relToData.startsWith('..') && !path.isAbsolute(relToData) && relToData !== '') {
+    throw new Error(`工作目录不能为数据目录的父级目录: ${resolved}`);
+  }
+
+  const relFromData = path.relative(realDataDir, real);
+  if (!relFromData.startsWith('..') && !path.isAbsolute(relFromData) && relFromData !== '') {
+    throw new Error(`工作目录不能位于数据目录内部: ${resolved}`);
+  }
+
   const taken = new Set(existing.map((workspace) => workspace.id));
   return {
     id: uniqueId(slug(input.name), taken),
