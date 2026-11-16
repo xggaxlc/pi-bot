@@ -256,7 +256,21 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
   };
   const prompt = renderCapabilityPrompt([fakeExt]);
   assert.ok(prompt.includes('- 脚本编排：codemode（在沙箱内用 JS 批量编排工具与 MCP 调用（亦可调用 models 分类与出图），减少多轮往返）'));
-  assert.ok(prompt.includes('- 平台：platform（管理 Bot 与分组、查看模型目录）'));
+  assert.ok(prompt.includes('- 平台管理：platform（管理 Bot 与分组、查看模型目录）'));
+
+  // 单一来源动态分流：同一工具在 deferred: true <-> false 之间切换时，自动在常驻清单与延迟索引间迁移。
+  const toggled = renderCapabilityPrompt([
+    {
+      name: 'mix-resident',
+      tools: [
+        { name: 'tool_search', description: 'search' } as never,
+        { name: 'platform', description: 'platform', deferred: false } as never,
+      ],
+    },
+  ]);
+  assert.ok(toggled.includes('## 当前可用能力与工具\n- 平台管理：platform（管理 Bot 与分组、查看模型目录）'));
+  assert.ok(toggled.includes('- 工具发现：tool_search（'));
+  assert.equal(toggled.includes('## 需要先 `tool_search` 才可用的工具'), false);
 
   const mcpPrompt = renderMcpServersPrompt({
     mcpServers: {
@@ -270,4 +284,15 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
   const todoExt = createTodoPlugin();
   const todoWrite = todoExt.tools!.find((t) => t.name === 'todo_write')!;
   assert.ok(todoWrite.description?.includes(`最多 ${TODO_MAX_ITEMS} 条`), `todo_write 应同步 ${TODO_MAX_ITEMS}`);
+
+  const dmInstructions = String(
+    platform.threadService.agentChangeFor(platform.store.createBot({ name: 'XmlCapBot' }), {
+      kind: 'dm',
+      title: 'XmlCapBot',
+      depth: 0,
+    }).instructions,
+  );
+  for (const tag of ['<identity>', '</identity>', '<thread-role>', '</thread-role>', '<capabilities>', '</capabilities>', '<environment>', '</environment>', '<guidelines>', '</guidelines>']) {
+    assert.ok(dmInstructions.includes(tag), `instructions 应包含 ${tag}`);
+  }
 });
