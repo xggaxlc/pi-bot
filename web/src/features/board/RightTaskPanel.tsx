@@ -306,6 +306,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               tasks={tasks}
               allBots={allBots}
               activeBot={activeBot}
+              availableModels={availableModels}
               onSelectTask={onSelectTask}
               botBusy={Boolean(liveState?.running)}
             />

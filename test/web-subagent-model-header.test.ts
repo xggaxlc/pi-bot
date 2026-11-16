@@ -11,6 +11,8 @@ import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js
 installSsrDialogPortal();
 
 const { BotHandoffDialog } = await importWeb<{ BotHandoffDialog: any }>('features/chat/BotHandoffDialog');
+const { SubagentsSection } = await importWeb<{ SubagentsSection: any }>('features/inspector/SubagentsSection');
+const { setSubagentRuns } = await importWeb<{ setSubagentRuns: (botId: string, runs: any[]) => void }>('store/state');
 const { subagentAsTask, resolveSubagentModelLabel } = await importWeb<{
   subagentAsTask: (run: any) => any;
   resolveSubagentModelLabel: (model: any, availableModels: any[]) => string;
@@ -133,3 +135,47 @@ test('BotHandoffDialog：分身详情顶部展示当前模型与思考等级；�
   assert.equal(assignmentHtml.includes('data-testid="subagent-model-badge"'), false);
   assert.equal(assignmentHtml.includes('data-testid="subagent-thinking-badge"'), false);
 });
+
+test('SubagentsSection：分身卡片展示执行模型与思考等级，不再重复渲染「私有分身」与当前 Bot 名', async () => {
+  setSubagentRuns(BOT.id, [
+    baseSubagentRun({
+      id: 'sa_card_0001',
+      status: 'running',
+      progress: '正在检查构建输出',
+      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      thinkingLevel: 'high',
+    }),
+    baseSubagentRun({
+      id: 'sa_card_0002',
+      status: 'queued',
+      progress: '排队中',
+    }),
+  ]);
+
+  try {
+    const html = await renderUi(
+      h(SubagentsSection, {
+        tasks: [],
+        allBots: [BOT],
+        activeBot: BOT,
+        availableModels: CATALOG,
+        onSelectTask: () => {},
+      }),
+    );
+
+    assert.equal(html.includes('私有分身'), false, '卡片不应再渲染冗余的「私有分身」徽标');
+    // BOT.name 只允许在区块副标题（「pi-bot·Dev 的并行子任务」）出现一次，不能在卡片内重复出现
+    assert.equal((html.match(/pi-bot·Dev/g) ?? []).length, 1, '卡片内不应重复当前 Bot 名称');
+
+    assert.equal((html.match(/data-testid="subagent-card-model-badge"/g) ?? []).length, 1);
+    assert.match(html, /title="magpie\/cpa\/gpt-5\.4"/);
+    assert.match(html, /GPT-5\.4（cpa）/);
+    assert.equal((html.match(/data-testid="subagent-card-thinking-badge"/g) ?? []).length, 1);
+    assert.match(html, />High</);
+    assert.ok(html.includes('#0001'));
+    assert.ok(html.includes('#0002'));
+  } finally {
+    setSubagentRuns(BOT.id, []);
+  }
+});
+
