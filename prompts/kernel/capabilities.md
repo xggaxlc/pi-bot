@@ -17,6 +17,8 @@
 - list_dir：列出目录树
 ## 远程机器执行
 - remote_bash：在远程服务器执行 shell 命令
+## 脚本编排
+- codemode：在沙箱内用 JS 批量编排工具与 MCP 调用（亦可调用 models 分类与出图），减少多轮往返
 ## 记忆与知识
 - memory：读写当前 Bot 长期记忆事实
 - memory_files：读写主题记忆文件
@@ -44,5 +46,5 @@
 - 远程：env_list / remote_bash
 - 联网：web_search / web_fetch
 - 技能：skill_promote
-- 平台：platform
+- 平台：platform（管理 Bot 与分组、查看模型目录）
 接入的 MCP 工具亦在其中。

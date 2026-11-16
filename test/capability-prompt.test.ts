@@ -241,3 +241,33 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   assert.ok(routine.includes('get_task/list_tasks（'));
   assert.ok(routine.includes('巡检类') && routine.includes('执行类'));
 });
+
+test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代码上限常量同步', async () => {
+  const { renderMcpServersPrompt } = await import('../src/runtime/thread-instructions.js');
+  const { TODO_MAX_ITEMS } = await import('../src/plugins/todo.js');
+
+  const fakeExt: Extension = {
+    name: 'mix',
+    tools: [
+      { name: 'tool_search', description: 'search' } as never,
+      { name: 'codemode', description: 'Run JS' } as never,
+      { name: 'platform', description: 'platform', deferred: true } as never,
+    ],
+  };
+  const prompt = renderCapabilityPrompt([fakeExt]);
+  assert.ok(prompt.includes('- 脚本编排：codemode（在沙箱内用 JS 批量编排工具与 MCP 调用（亦可调用 models 分类与出图），减少多轮往返）'));
+  assert.ok(prompt.includes('- 平台：platform（管理 Bot 与分组、查看模型目录）'));
+
+  const mcpPrompt = renderMcpServersPrompt({
+    mcpServers: {
+      github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
+      playwright: { url: 'http://127.0.0.1:8931/mcp' },
+    },
+  });
+  assert.equal(mcpPrompt, '已配置 MCP 服务（会话快照，工具延迟载入，调用前先 tool_search）：github、playwright');
+  assert.equal(renderMcpServersPrompt({ mcpServers: {} }), '');
+
+  const todoExt = createTodoPlugin();
+  const todoWrite = todoExt.tools!.find((t) => t.name === 'todo_write')!;
+  assert.ok(todoWrite.description?.includes(`最多 ${TODO_MAX_ITEMS} 条`), `todo_write 应同步 ${TODO_MAX_ITEMS}`);
+});

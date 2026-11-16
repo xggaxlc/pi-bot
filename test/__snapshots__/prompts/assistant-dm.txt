@@ -45,15 +45,15 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（248 字符）===
+=== system · skills（276 字符）===
 <skills>
-可用技能（用 skill_read <name> 读取全文）：
+可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list）：
 完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。
 - snapshot-echo (agents): 把话原样说回去。用来验证技能索引在快照里出现。
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（2619 字符）===
+=== system · instructions（2647 字符）===
 <instructions>
 你是 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -83,9 +83,9 @@
 - 远程：env_list / remote_bash
 - 联网：web_search / web_fetch
 - 技能：skill_promote
-- 平台：platform
+- 平台：platform（管理 Bot 与分组、查看模型目录）
 接入的 MCP 工具亦在其中。
-平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
+平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（读源码或工作区规则的折叠章节优先用 read，少用 bash）；但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。
 - 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。
@@ -405,7 +405,7 @@
     "type": "function",
     "function": {
       "name": "todo_write",
-      "description": "整份替换本会话的待办清单：最多 10 条，同时只能有一条 in_progress。",
+      "description": "整份替换本会话的待办清单：最多 30 条，同时只能有一条 in_progress。",
       "parameters": {
         "type": "object",
         "properties": {

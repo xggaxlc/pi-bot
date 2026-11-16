@@ -21,6 +21,7 @@ import {
 } from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { loadEnvironments } from '../domain/environments.js';
+import { loadMcpConfig } from '../plugins/mcp.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
@@ -28,12 +29,13 @@ import { MODEL_ERROR_REASON } from './turn-limit.js';
 import {
   buildAgentChange,
   buildThreadInstructions,
+  renderMcpServersPrompt,
   renderRemoteEnvironmentsPrompt,
   type PromptFacts,
   type ThreadInstructionContext,
 } from './thread-instructions.js';
 
-export { renderRemoteEnvironmentsPrompt, type PromptFacts };
+export { renderMcpServersPrompt, renderRemoteEnvironmentsPrompt, type PromptFacts };
 
 const log = createLogger('threads');
 
@@ -234,6 +236,7 @@ export class ThreadService {
     return {
       peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
       remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
+      mcp: renderMcpServersPrompt(loadMcpConfig()),
     };
   }
 
@@ -309,6 +312,7 @@ export class ThreadService {
     doc.archived = false;
     doc.frozenPeers = facts.peers;
     doc.frozenRemote = facts.remote;
+    doc.frozenMcp = facts.mcp ?? '';
     doc.frozenAt = Date.now();
     if (init.model) doc.model = toThreadModelRef(init.model);
     if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
@@ -478,7 +482,7 @@ export class ThreadService {
       // live for that one time. Every later run reads the copy.
       const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
       const frozen: PromptFacts | undefined = doc?.frozenAt
-        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '' }
+        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '', mcp: doc.frozenMcp ?? '' }
         : undefined;
       const facts = frozen ?? this.liveFacts(bot);
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
@@ -546,6 +550,7 @@ export class ThreadService {
           const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
           threadDoc.frozenPeers = facts.peers;
           threadDoc.frozenRemote = facts.remote;
+          threadDoc.frozenMcp = facts.mcp ?? '';
           threadDoc.frozenAt = Date.now();
         }
         if (skillsMissing) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
@@ -842,6 +847,7 @@ export class ThreadService {
       const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
       threadDoc.frozenPeers = facts.peers;
       threadDoc.frozenRemote = facts.remote;
+      threadDoc.frozenMcp = facts.mcp ?? '';
       threadDoc.frozenAt = Date.now();
       // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so
       // this is where a skill added to the disk reaches the prompt (K-f). Nothing else re-renders it.

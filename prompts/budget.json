@@ -12,10 +12,11 @@
     "下调（提示词抽离收尾，2026-11，五个场景各 −393）：memory / memory_files 去掉 6 个 snake_case 别名参数，tools 段紧凑 JSON 10556 → 10163（实测 −393，五个场景相同）。按棘轮只往下的规则，每个场景减去同样的 393，余量与之前一致，不借机收紧别的项。工具描述搬进 prompts/tools/ 是逐字搬家，字符数不变。",
     "收紧（P1 / D228，2026-11）：现行规则 = 「实测 × 1.05 向上取整」，取代上面的「+10%」与「+10 字符」。P1 实测 assistant-dm 12988 / dev-dm 13231 / subagent 12865 / work-order 13211 / routine 13841 → 13638 / 13893 / 13509 / 13872 / 14534。5% 留给正常的措辞调整；新增常驻工具或整段规则时余量不够，就在 PR 里按同一规则重算并写明理由。快照里的 event 段不计入预算。",
     "上调（PR #333 feat/bot-secrets，2026-11）：新增常驻工具 `request_secret`（+schema/能力清单）与整段安全规则 `prompts/kernel/secrets.md`（+延迟工具 `list_secrets`，不进请求体）；按「实测 × 1.05 向上取整」重算：assistant-dm 13843 / dev-dm 14086 / subagent 13743 / work-order 14066 / routine 14657 → 14536 / 14791 / 14431 / 14770 / 15390。",
-    "上调（PR #351 feat/interactive-decision-ui，2026-11）：常驻工具 `report_to_user` 新增决定卡字段（`options` / `multiSelect` / `questions` 结构化 schema，+tools 字符），同时将决定卡提问指引从 `kernel/conversation.md` 收窄到 `thread/dm.md`（`subagent`/`work-order` system 段回落）；按「实测 × 1.05 向上取整」重算：assistant-dm 15166 / dev-dm 15409 / subagent 14961 / work-order 15284 / routine 15875 → 15925 / 16180 / 15710 / 16049 / 16669。"
+    "上调（PR #351 feat/interactive-decision-ui，2026-11）：常驻工具 `report_to_user` 新增决定卡字段（`options` / `multiSelect` / `questions` 结构化 schema，+tools 字符），同时将决定卡提问指引从 `kernel/conversation.md` 收窄到 `thread/dm.md`（`subagent`/`work-order` system 段回落）；按「实测 × 1.05 向上取整」重算：assistant-dm 15166 / dev-dm 15409 / subagent 14961 / work-order 15284 / routine 15875 → 15925 / 16180 / 15710 / 16049 / 16669。",
+    "上调（prompt-p0 skills-index，2026-11）：`prompts/kernel/skills-index.md` 明确「会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list」，31 技能只列名字 602 → 629 字符，按「只列名字 × 1.1 向上取整」规则重算：662 → 692。"
   ],
   "sections": {
-    "skills-index": 662
+    "skills-index": 692
   },
   "scenarios": {
     "assistant-dm": 15925,

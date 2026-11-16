@@ -225,9 +225,9 @@ test('热路径不读同伴 / 机器 / MCP：新建 Bot、完成工单、改环�
   assert.notEqual(after, before, '冻结点会重算');
   assert.ok(after.includes(latePeer.id), '新同伴在冻结点后出现');
   assert.ok(after.includes('stable-box'), '机器清单在冻结点后出现');
-  // P-d（D174）：MCP 那一块提示词已经删了 —— 服务器清单**永远不进**提示词（会过时），
-  // MCP 工具全部 `deferred`，模型靠 `tool_search` 现场发现。这条反向断言就是那件事的钉子。
-  assert.equal(after.includes('stable-mcp'), false, 'MCP server 不再进提示词');
+  // 冻结点只写入已配置的 MCP 服务名（具体工具 schema 仍全部 deferred，靠 tool_search 发现）。
+  assert.ok(after.includes('stable-mcp'), '已配置的 MCP 服务名在冻结点后出现');
+  assert.equal(after.includes('mcp_stable-mcp_'), false, '具体 MCP 工具不进提示词');
 });
 
 // ⑤ 改 workspace 只动 cwd 那一行
@@ -269,6 +269,7 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
     doc.frozenAt = 0;
     doc.frozenPeers = '';
     doc.frozenRemote = '';
+    doc.frozenMcp = '';
   }, ctx);
 
   assert.equal(await platform.threadService.ensureAgentChange(dm), true, '升级后第一次运行开始就重算');
@@ -291,18 +292,17 @@ test('源码闸门：ensureAgentChange 那段里不出现易变来源', () => {
   const end = source.indexOf('\n  }\n', start);
   assert.ok(end > start, '切得出方法体');
   const hotPath = source.slice(start, end);
-  for (const name of ['listBots', 'loadEnvironments', 'listMcpServersStatus', 'recentWorkDigest']) {
+  for (const name of ['listBots', 'loadEnvironments', 'loadMcpConfig', 'listMcpServersStatus', 'recentWorkDigest']) {
     assert.equal(hotPath.includes(name), false, `热路径不读 ${name}（D168）`);
   }
   // 唯一允许的例外：升级后第一次跑，旧会话没有冻结记录，读一次 live 值把记录补上，之后不再读。
   assert.equal(hotPath.split('this.liveFacts(').length - 1, 1, '热路径只允许一次 liveFacts（迁移）');
 
   const liveStart = source.indexOf('private liveFacts(');
-  assert.ok(liveStart > 0, 'liveFacts 是那两个来源的唯一入口');
+  assert.ok(liveStart > 0, 'liveFacts 是易变来源的唯一入口');
   const liveBody = source.slice(liveStart, source.indexOf('\n  }\n', liveStart));
-  // P-d（D174）：`renderMcpEnvironmentsPrompt` 连同 MCP 提示词块一起删了，所以这里只剩两个来源。
-  for (const call of ['listBots', 'loadEnvironments']) {
+  for (const call of ['listBots', 'loadEnvironments', 'loadMcpConfig']) {
     assert.ok(liveBody.includes(call), `${call} 在 liveFacts 里读`);
   }
-  assert.equal(source.includes('renderMcpEnvironmentsPrompt'), false, 'MCP 提示词函数已删（P-d）');
+  assert.ok(source.includes('renderMcpServersPrompt'), 'MCP 服务名摘要经冻结渲染入口接入');
 });

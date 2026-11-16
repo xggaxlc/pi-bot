@@ -14,13 +14,16 @@ function render(items: TodoItem[]): string {
   return items.map((item) => `${mark[item.status] ?? '[ ]'} ${item.text}`).join('\n');
 }
 
+/** 会话待办清单保留的最大条目数（与工具提示词共用同一常量）。 */
+export const TODO_MAX_ITEMS = 30;
+
 /**
  * Todo state lives in the conversation, so it survives a restart and is visible to the UI without
  * the model having to re-read a file.
  */
 const todoWrite = defineTool({
   name: 'todo_write',
-  description: renderPrompt('tools/todo_write'),
+  description: renderPrompt('tools/todo_write', { todo: { maxItems: TODO_MAX_ITEMS } }),
   parameters: obj({
     items: arr(
       obj({
@@ -35,7 +38,7 @@ const todoWrite = defineTool({
     const input = args.items ?? [];
     const items: TodoItem[] = input
       .filter((item) => (item.text ?? '').trim().length > 0)
-      .slice(0, 30)
+      .slice(0, TODO_MAX_ITEMS)
       .map((item, index) => {
         const status = item.status === 'completed' || item.status === 'in_progress' ? item.status : 'pending';
         return { id: `t${index + 1}`, text: String(item.text).trim(), status };

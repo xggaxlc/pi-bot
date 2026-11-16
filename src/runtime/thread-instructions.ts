@@ -1,5 +1,6 @@
 import type { AgentChange, Extension } from '@earendil-works/pi-durable';
 import { DEFAULTS, PATHS } from '../config.js';
+import type { McpConfigFile } from '../contracts/mcp.js';
 import type { RemoteEnvironmentConfig } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
@@ -7,14 +8,15 @@ import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_SESSION_CAPABILITY_VIEW, renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 
 /**
- * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list and the configured
- * remote machines. Frozen as the **rendered blocks**, so a re-render is a string copy.
+ * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, configured
+ * remote machines, and configured MCP server names. Frozen as rendered blocks, so a re-render is a string copy.
  *
- * MCP 只剩「用到了再查」（P-d / D174）：服务器列表不再进提示词，MCP 工具全部 `deferred`，靠 `tool_search` 发现。
+ * MCP 仍保持所有具体工具 `deferred: true`（靠 `tool_search` 按需发现），这里只提供已接入的服务名快照以免模型盲目猜测。
  */
 export interface PromptFacts {
   readonly peers: string;
   readonly remote: string;
+  readonly mcp?: string;
 }
 
 /** Thread identity metadata used to select per-thread prompt fragments. */
@@ -47,6 +49,18 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
     host: { platform: platformLabel() },
     env: { lines: machineLines.join('\n') },
   });
+}
+
+/**
+ * Render configured MCP server names for the frozen system prompt (`''` when none are configured).
+ * Only lists server names (stable across reconnects) while keeping individual MCP tool schemas deferred.
+ */
+export function renderMcpServersPrompt(config: McpConfigFile): string {
+  const names = Object.entries(config.mcpServers ?? {})
+    .filter(([, cfg]) => Boolean(cfg && typeof cfg === 'object'))
+    .map(([name]) => name);
+  if (names.length === 0) return '';
+  return `${renderPrompt('kernel/mcp')}${names.join('、')}`;
 }
 
 /**
@@ -130,7 +144,9 @@ export function buildThreadInstructions(params: {
     lines.push(facts.remote);
   }
 
-  // MCP 段已删（P-d / D174）：MCP 工具全部 `deferred`，用 `tool_search` 发现；那段冻结文本会过时。
+  if (facts.mcp) {
+    lines.push(facts.mcp);
+  }
 
   // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
   lines.push(renderPrompt('kernel/conversation'));

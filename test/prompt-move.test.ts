@@ -19,6 +19,7 @@ import { assertPrompts, renderPrompt, resetPromptCache } from '../src/prompts/re
 const NO_VARIABLE = [
   'kernel/capabilities-header',
   'kernel/conversation',
+  'kernel/mcp',
   'kernel/peers',
   'kernel/recent-work',
   'kernel/secrets',
@@ -63,14 +64,15 @@ test('memory/guide 不带 <memory-guide> 标签（标签仍由 section() 加）�
   assert.ok(text.startsWith('记忆有两个作用域'));
 });
 
-test('kernel/skills-index 只有一行：技能列表仍由 renderSkill 拼在后面', () => {
+test('kernel/skills-index 只有一行：提示快照语义与 skill_list/skill_read，技能列表仍由 renderSkill 拼在后面', () => {
   const text = renderPrompt('kernel/skills-index');
   assert.equal(text.split('\n').length, 1);
-  assert.equal(text, '可用技能（用 skill_read <name> 读取全文）：');
+  assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list）：');
 });
 
-test('kernel/peers 只有句头，名单仍由 TS 用 \\n 接在后面', () => {
+test('kernel/peers 与 kernel/mcp 只有句头，名单仍由 TS 接在后面', () => {
   assert.equal(renderPrompt('kernel/peers'), '其他 Bot：');
+  assert.equal(renderPrompt('kernel/mcp'), '已配置 MCP 服务（会话快照，工具延迟载入，调用前先 tool_search）：');
 });
 
 // -----------------------------------------------------------------------------
@@ -95,7 +97,7 @@ test('远程环境段：机器行由调用方拼好传入，desc 的尾随空格
     openwrt: { id: 'openwrt', name: 'openwrt', enabled: true, cwd: '/root' },
     off: { id: 'off', name: 'off', enabled: false, cwd: '/x' },
   } as never);
-  const expected = "<remote-environments>\n## 远程服务器环境（Remote Environments）\n当前系统已接入以下全局远程机器资产。要在指定远程机器上执行操作，必须使用对应的 `remote_*` 工具并传入明确的 `machine` 参数：\n- dev-vps (dev-vps): 开发机 Arc (默认工作目录: /home/ubuntu)\n- openwrt (openwrt): (默认工作目录: /root)\n\n指引准则：\n- 本地工具（bash, read, write, edit, list_dir 等）只在 pi-bot 服务所在的本机运行（当前平台：{{platform}}），不是远程机；要操作远程机器必须用 remote_* 工具；\n- 当且仅当用户明确指示在某台远程服务器执行操作，或上下文明确要求远端时，使用对应的 remote_* 工具；\n- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine=\"dev-vps\"）；\n- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。\n</remote-environments>";
+  const expected = "<remote-environments>\n## 远程服务器环境（Remote Environments）\n当前系统已接入以下全局远程机器资产。要在指定远程机器上执行操作，必须使用对应的 `remote_*` 工具并传入明确的 `machine` 参数：\n- dev-vps (dev-vps): 开发机 Arc (默认工作目录: /home/ubuntu)\n- openwrt (openwrt): (默认工作目录: /root)\n\n指引准则：\n- 基础工具（bash, read, write, edit, list_dir 等）运行在当前会话绑定的执行环境（未绑定时为本机，当前平台：{{platform}}）；要操作其它指定远程机器必须用 remote_* 工具；\n- 当且仅当用户明确指示在某台远程服务器执行操作，或上下文明确要求远端时，使用对应的 remote_* 工具；\n- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine=\"dev-vps\"）；\n- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。\n</remote-environments>";
   assert.equal(text, expected.replace('{{platform}}', PLATFORM));
 });
 
