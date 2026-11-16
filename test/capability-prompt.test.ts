@@ -255,8 +255,8 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
     ],
   };
   const prompt = renderCapabilityPrompt([fakeExt]);
-  assert.ok(prompt.includes('- 脚本编排：codemode（在沙箱内用 JS 批量编排工具与 MCP 调用，减少多轮往返）'));
-  assert.ok(prompt.includes('- 平台：platform（管理 Bot、分组与模型目录）'));
+  assert.ok(prompt.includes('- 脚本编排：codemode（在沙箱内用 JS 批量编排工具与 MCP 调用（亦可调用 models 分类与出图），减少多轮往返）'));
+  assert.ok(prompt.includes('- 平台：platform（管理 Bot 与分组、查看模型目录）'));
 
   const mcpPrompt = renderMcpServersPrompt({
     mcpServers: {
@@ -264,7 +264,7 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
       playwright: { url: 'http://127.0.0.1:8931/mcp' },
     },
   });
-  assert.equal(mcpPrompt, '已配置 MCP 服务（工具延迟载入，调用前先 tool_search）：github、playwright');
+  assert.equal(mcpPrompt, '已配置 MCP 服务（会话快照，工具延迟载入，调用前先 tool_search）：github、playwright');
   assert.equal(renderMcpServersPrompt({ mcpServers: {} }), '');
 
   const todoExt = createTodoPlugin();

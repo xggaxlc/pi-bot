@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（2615 字符）===
+=== system · instructions（2618 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -107,7 +107,7 @@
 - 远程：env_list / remote_bash
 - 联网：web_search / web_fetch
 - 技能：skill_promote
-- 平台：platform（管理 Bot、分组与模型目录）
+- 平台：platform（管理 Bot 与分组、查看模型目录）
 接入的 MCP 工具亦在其中。
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（读源码或工作区规则的折叠章节优先用 read，少用 bash）；但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件

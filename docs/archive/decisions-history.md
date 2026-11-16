@@ -4660,3 +4660,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run prompt:snapshot` 验证 5 个场景（assistant-dm / dev-dm / subagent / work-order / routine）全部在 `budget.json` 预算内，快照更新一致；
   - 测试：`test/prompt-resident-tools.test.ts`、`test/capability-prompt.test.ts`、`test/prompt-dedup.test.ts`、`test/prompt-terms.test.ts` 全绿。
 - **回滚**：revert 代码及快照。延迟索引仅影响提示词渲染，无数据库或接口破坏性变更。
+
+### D242. MCP 服务名与会话快照回归提示词（部分取代 D174）、todo 上限提示词对齐实现（30 条）与环境提示词事实对齐
+
+- **日期**：2026-11-16
+- **状态**：已落地
+- **背景**：
+  1. D174（P-d）在推行工具延迟载入时，将 `PromptFacts.mcp` 与 `frozenMcp` 快照完全移除，使模型对配置了哪些 MCP 服务完全失去感知，甚至误判为「未配置 MCP 服务」。
+  2. `prompts/tools/todo_write.md` 描述中写着待办清单「最多 10 条」，而底层实现 `src/plugins/todo.ts` 的实际限制为 `.slice(0, 30)`，提示词与代码实现产生事实漂移。
+  3. `prompts/kernel/remote-environments.md` 原文声称「本地工具只在 pi-bot 服务所在的本机运行」，与 D169（会话绑定远程机器环境后基础工具在绑定的远程机器上运行）存在事实冲突。
+- **决定**：
+  1. **MCP 服务名回归系统提示词（部分取代 D174）**：在系统提示词中新增 `prompts/kernel/mcp.md`，口径明确为「会话快照」，列出配置文件中的 MCP 服务名（仅用于模型心智与 `tool_search` 引导，不载入工具 schema，服务器连不上也按配置如实呈现），使模型感知可用生态。
+  2. **todo 上限以代码为准取 30**：修正 `prompts/tools/todo_write.md` 说明为最多 30 条，消除文档与实现的不一致；运行时保持既有 30 条截断上限。
+  3. **澄清基础工具与远程环境指引**：修改 `prompts/kernel/remote-environments.md` 指引，明确基础工具（bash/read/write/edit/list_dir）运行在当前会话绑定的执行环境（未绑定时为本机），操作其它指定远程机器才使用 `remote_bash`。
+  4. **补齐 codemode 与 platform 能力描述**：`capabilities.md` 中补充 codemode 支持调用 `models` 分类与出图的心智，将 platform 延迟索引描述对齐为只读查看模型目录（「管理 Bot 与分组、查看模型目录」）。
+- **验证**：
+  - `test/capability-prompt.test.ts`、`test/prompt-move.test.ts` 更新断言并通过；
+  - `npm run prompt:snapshot` 验证 5 个场景全部在既有 `budget.json` 预算内，未调高预算；
+  - 决策索引脚本 `node scripts/decisions-index.mjs --check` 校验通过。
+- **回滚**：revert 对应提交。
+
