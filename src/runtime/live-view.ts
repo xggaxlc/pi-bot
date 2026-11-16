@@ -156,7 +156,7 @@ export function createLiveView(deps: LiveViewDeps) {
       return tombstones.attachmentsFor(conversationId, entryId, raw);
     },
 
-    liveFrom(conversationView: ConversationView): LiveStateView {
+    liveFrom(conversationView: ConversationView, explicitTodosDoc?: TodosDoc): LiveStateView {
       const live = conversationView.docs['pi.live'] as
         | {
             run?: unknown;
@@ -206,7 +206,7 @@ export function createLiveView(deps: LiveViewDeps) {
           ? (agentThinkingRaw as ThinkingLevel)
           : undefined;
 
-      const todosDoc = conversationView.docs['app.todos'] as TodosDoc | undefined;
+      const todosDoc = (explicitTodosDoc ?? conversationView.docs['app.todos']) as TodosDoc | undefined;
       const todos: TodoItemView[] | undefined =
         Array.isArray(todosDoc?.items) && todosDoc.items.length > 0
           ? todosDoc.items.map((item, index) => {
