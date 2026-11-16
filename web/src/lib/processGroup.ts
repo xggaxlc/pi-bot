@@ -17,6 +17,8 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   write: '文件写入/编辑',
   edit: '文件写入/编辑',
   list_dir: '目录扫描',
+  grep: '代码搜索',
+  glob: '文件查找',
   // 联网
   web_search: '联网检索',
   web_fetch: '网页抓取',

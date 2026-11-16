@@ -61,7 +61,7 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
 
   assert.ok(prompt.startsWith('## 当前可用能力与工具'));
   // Code & engineering category
-  assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）'));
+  assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）、grep/glob（全文检索代码与按模式找文件）'));
   // P-d（D174）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
   assert.ok(!prompt.includes('web_search'), 'defers 的 web_search 不该出现在能力清单里');
   assert.ok(!prompt.includes('联网与检索'));
@@ -157,6 +157,7 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('bash（执行 shell 命令）'));
   assert.ok(instructions.includes('read/write/edit（文件读写与精确替换）'));
   assert.ok(instructions.includes('list_dir（列出目录树）'));
+  assert.ok(instructions.includes('grep/glob（全文检索代码与按模式找文件）'));
 
   assert.ok(instructions.includes('- 记忆与知识：'), 'includes memory & knowledge');
   assert.ok(instructions.includes('memory（读写当前 Bot 长期记忆事实）'));

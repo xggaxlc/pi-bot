@@ -101,6 +101,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/write',
   'tools/edit',
   'tools/list_dir',
+  'tools/grep',
+  'tools/glob',
   'tools/bash',
   'tools/env_list',
   'tools/remote_bash',

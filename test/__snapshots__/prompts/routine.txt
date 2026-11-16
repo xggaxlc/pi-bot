@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（3017 字符）===
+=== system · instructions（3042 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -97,7 +97,7 @@
 ## 当前可用能力与工具
 - 任务协作：get_task/list_tasks（查看任务状态与进度）
 - 定时任务：routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）、routine_complete（收尾这一次执行：说明要不要找主对话，附一句结论）
-- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
+- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）、grep/glob（全文检索代码与按模式找文件）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报或发起交互选项卡）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）、skill_save（保存可复用的多步流程为私有技能）
@@ -135,7 +135,7 @@
 </guidelines>
 </instructions>
 
-=== tools（27 个，紧凑 JSON 12586 字符；下面是格式化后的同一份）===
+=== tools（29 个，紧凑 JSON 13740 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -410,6 +410,78 @@
             "description": "递归层数 1–3，默认 1。"
           }
         },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "grep",
+      "description": "按正则或纯文本搜文件内容（自动跳过二进制与常见忽略目录），输出命中路径与行号。读整篇改用 read。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "要搜索的正则表达式或纯文本。"
+          },
+          "path": {
+            "type": "string",
+            "description": "要搜索的目录或文件路径，默认当前工作目录。"
+          },
+          "glob": {
+            "type": "string",
+            "description": "按通配模式过滤文件，如 \"*.ts\" 或 \"src/**/*.spec.ts\"。"
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "是否忽略大小写，默认 false。"
+          },
+          "literal": {
+            "type": "boolean",
+            "description": "是否将 pattern 视为纯文本字面量，默认 false。"
+          },
+          "context": {
+            "type": "number",
+            "description": "每个命中行前后额外显示的上下文行数，默认 0（上限 20）。"
+          },
+          "limit": {
+            "type": "number",
+            "description": "最多返回的命中条数，默认 100（上限 500）。"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "glob",
+      "description": "按通配模式批量找文件路径（默认忽略依赖和缓存目录）。看目录层级用 list_dir，搜内容用 grep。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "文件名或路径通配模式，如 \"*.ts\"、\"src/**/*.test.ts\"、\"*.{json,yaml}\"。"
+          },
+          "path": {
+            "type": "string",
+            "description": "要搜索的目录路径，默认当前工作目录。"
+          },
+          "limit": {
+            "type": "number",
+            "description": "最多返回的结果条数，默认 200（上限 2000）。"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
         "additionalProperties": false
       }
     }

@@ -429,9 +429,18 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
       { tool: 'read', path: danglingLink },
       { tool: 'write', path: danglingLink },
       { tool: 'list_dir', path: PATHS.secrets },
+      { tool: 'grep', path: PATHS.secrets },
+      { tool: 'grep', path: vaultFile },
+      { tool: 'grep', path: symlinkInWorkspace },
+      { tool: 'glob', path: PATHS.secrets },
+      { tool: 'glob', path: symlinkInWorkspace },
       // 大小写变体只在大小写不敏感的文件系统上是同一个目录（darwin / win32）；Linux 上是另一个（不存在的）目录。
       ...(process.platform === 'darwin' || process.platform === 'win32'
-        ? [{ tool: 'list_dir', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') }]
+        ? [
+            { tool: 'list_dir', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') },
+            { tool: 'grep', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') },
+            { tool: 'glob', path: path.join(path.dirname(PATHS.secrets), 'SECRETS') },
+          ]
         : []),
       { tool: 'write', path: vaultFile },
       { tool: 'write', path: `@${vaultFile}` },
@@ -472,7 +481,7 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
     assert.equal(strictCapDecision.capability, 'fs.write.outside');
     assert.equal(strictCapDecision.decision, 'deny');
 
-    // list_dir on PATHS.data omits `secrets/` so <botId>.json filenames cannot be enumerated
+    // list_dir / glob / grep on PATHS.data omit `secrets/` so <botId>.json filenames & secret values cannot be enumerated
     const listRes = await codingTools.listDir.execute(
       { path: data, depth: '2' },
       { env: new NodeExecutionEnv({ cwd }) } as never,
@@ -481,6 +490,24 @@ test('approvals and outbound-files block reading/writing/listing/sending PATHS.s
     const listText = JSON.stringify(listRes);
     assert.ok(!listText.includes('secrets/'));
     assert.ok(!listText.includes(`${bot.id}.json`));
+
+    const globDataRes = await codingTools.globTool.execute(
+      { pattern: '**/*.json', path: data },
+      { env: new NodeExecutionEnv({ cwd }) } as never,
+      { abortSignal: new AbortController().signal } as never,
+    );
+    const globDataText = JSON.stringify(globDataRes);
+    assert.ok(!globDataText.includes('secrets/'));
+    assert.ok(!globDataText.includes(`${bot.id}.json`));
+
+    const grepDataRes = await codingTools.grepTool.execute(
+      { pattern: 'Secret_Do_Not_Read', path: data },
+      { env: new NodeExecutionEnv({ cwd }) } as never,
+      { abortSignal: new AbortController().signal } as never,
+    );
+    const grepDataText = JSON.stringify(grepDataRes);
+    assert.ok(!grepDataText.includes('Secret_Do_Not_Read'));
+    assert.ok(!grepDataText.includes(`${bot.id}.json`));
 
     assert.throws(() => resolveOutboundSource(cwd, vaultFile), /隔离凭据目录|工作区内/);
   } finally {

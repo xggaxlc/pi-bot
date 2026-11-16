@@ -647,7 +647,7 @@ export async function decideApprovalForPlatform(
   return { status: 200, approval };
 }
 
-const FS_READ_TOOLS = new Set(['read', 'list_dir']);
+const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);

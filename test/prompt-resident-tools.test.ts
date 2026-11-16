@@ -148,6 +148,8 @@ test('延迟的那一档不在快照的请求体里（21 个），常驻的那�
     'spawn_subagent',
     'send_file',
     'bash',
+    'grep',
+    'glob',
   ];
   for (const scenario of SCENARIOS) {
     const { system, tools } = readSnapshot(scenario);

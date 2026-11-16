@@ -19,6 +19,7 @@
 - bash：执行 shell 命令
 - read/write/edit：文件读写与精确替换
 - list_dir：列出目录树
+- grep/glob：全文检索代码与按模式找文件
 ## 远程机器执行
 - env_list：列出已接入的远程服务器环境
 - remote_bash：在远程服务器执行 shell 命令
