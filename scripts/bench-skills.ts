@@ -31,6 +31,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-bench-skills-'));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-bench-skills-home-'));
 process.env.PI_BOT_DATA = data;
 process.env.HOME = home;
+process.env.PI_BOT_BUILTIN_SKILLS_DIR = path.join(home, 'empty-builtin-skills');
 
 // `config.ts` reads `PI_BOT_DATA` at import time, so the imports have to come after the env is set.
 const { SkillIndexCache } = await import('../src/domain/skills-cache.js');

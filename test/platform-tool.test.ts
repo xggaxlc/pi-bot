@@ -130,7 +130,9 @@ test('platform tool execution: models.list', async () => {
 
   const res = await (tool.execute as any)({ action: 'models.list' });
   assert.ok(!res.isError);
-  assert.ok(res.output[0].text.includes('可用模型目录'));
+  const text: string = res.output[0].text;
+  assert.ok(text.includes('可用模型目录'));
+  assert.match(text, /\[思考等级:\s*[^\]]+\]/, 'models.list 文本输出应包含每个模型支持的思考等级');
   assert.ok(Array.isArray(res.details.models));
   assert.ok(res.details.count > 0);
 });

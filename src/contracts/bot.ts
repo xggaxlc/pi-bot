@@ -140,8 +140,8 @@ export type BotTemplate = BotTemplateDetail;
 export interface SkillEntry {
   name: string;
   description: string;
-  /** D219：`bot` 私有 > `shared` 实例共享（{data-dir}/skills）> `agents`（~/.agents/skills，只读）。 */
-  source: 'bot' | 'shared' | 'agents';
+  /** `bot` 私有 > `shared` 实例共享（{data-dir}/skills）> `agents`（~/.agents/skills，只读）> `builtin`（项目内置，只读）。 */
+  source: 'bot' | 'shared' | 'agents' | 'builtin';
   hidden: boolean;
   /** 技能目录绝对路径（点击复制）。 */
   dir: string;
@@ -153,8 +153,8 @@ export interface SkillEntry {
   overridesShared?: boolean;
   /** 共享项：被哪个更高优先级的同名技能覆盖。 */
   overriddenBy?: string;
-  /** 与 `overriddenBy` 同时出现：盖住它的是本 Bot 的私有技能（`bot`），还是实例共享技能盖住了 ~/.agents 那份（`shared`）。 */
-  overriddenBySource?: 'bot' | 'shared';
+  /** 与 `overriddenBy` 同时出现：盖住它的是本 Bot 私有（`bot`）、实例共享（`shared`）还是 `~/.agents`（`agents`）。 */
+  overriddenBySource?: 'bot' | 'shared' | 'agents';
 }
 
 /** `GET /api/skills/:botId`：两个来源一次给全，两处 UI 各取一半。 */
@@ -163,6 +163,6 @@ export interface SkillCatalog {
   private: SkillEntry[];
   shared: SkillEntry[];
   counts: { private: number; shared: number; indexVisible: number };
-  /** 三个来源的根目录（D219），用于展示与复制（即使某个来源为空也能显示路径）。 */
-  roots: { private: string; shared: string; agents: string };
+  /** 四个来源的根目录，用于展示与复制（即使某个来源为空也能显示路径）。 */
+  roots: { private: string; shared: string; agents: string; builtin: string };
 }

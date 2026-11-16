@@ -8,8 +8,10 @@ import test, { after } from 'node:test';
 // before the server module is imported. Same in-process pattern as `topics.test.ts`: no listener.
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skills-api-'));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skills-api-home-'));
+const emptyBuiltinRoot = path.join(home, 'empty-builtin-skills');
 process.env.PI_BOT_DATA = data;
 process.env.HOME = home;
+process.env.PI_BOT_BUILTIN_SKILLS_DIR = emptyBuiltinRoot;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
@@ -35,19 +37,19 @@ writeSkill(sharedRoot, 'gamma', ['---', 'name: gamma', 'description: 普通的 g
 type SkillEntry = {
   name: string;
   description: string;
-  source: 'bot' | 'shared' | 'agents';
+  source: 'bot' | 'shared' | 'agents' | 'builtin';
   hidden: boolean;
   dir: string;
   overridesShared?: boolean;
   overriddenBy?: string;
-  overriddenBySource?: 'bot' | 'shared';
+  overriddenBySource?: 'bot' | 'shared' | 'agents';
 };
 type Payload = {
   botId: string;
   private: SkillEntry[];
   shared: SkillEntry[];
   counts: { private: number; shared: number; indexVisible: number };
-  roots: { private: string; shared: string; agents: string };
+  roots: { private: string; shared: string; agents: string; builtin: string };
   error?: string;
   code?: string;
 };
@@ -94,7 +96,7 @@ test('GET /api/skills/:botId splits the two roots and shows shadowing both ways'
 
   // indexVisible = private and non-hidden (alpha) + shared and non-hidden and not shadowed (gamma).
   assert.deepEqual(body.counts, { private: 1, shared: 3, indexVisible: 2 });
-  assert.deepEqual(body.roots, { private: privateRoot, shared: PATHS.skills, agents: sharedRoot });
+  assert.deepEqual(body.roots, { private: privateRoot, shared: PATHS.skills, agents: sharedRoot, builtin: emptyBuiltinRoot });
 });
 
 test('D219：实例共享根 {data-dir}/skills 是第三个来源，排在 agents 前面并盖住它的同名项', async () => {

@@ -1269,8 +1269,8 @@ export class Platform {
     return listSkillsImpl(botId);
   }
 
-  /** `listSkills` plus the shadowing between the three roots (D219), for the settings panel (`GET /api/skills/:botId`). */
-  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string } } {
+  /** `listSkills` plus the shadowing between the four roots (D219 + builtin), for the settings panel (`GET /api/skills/:botId`). */
+  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string; builtin: string } } {
     return skillCatalogImpl(botId);
   }
 

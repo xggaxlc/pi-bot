@@ -15,6 +15,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-promote-'));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-promote-home-'));
 process.env.PI_BOT_DATA = data;
 process.env.HOME = home;
+process.env.PI_BOT_BUILTIN_SKILLS_DIR = path.join(home, 'empty-builtin-skills');
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { createSkillsPlugin } = await import('../src/plugins/skills.js');

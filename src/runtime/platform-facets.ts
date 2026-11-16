@@ -119,7 +119,7 @@ export function listSkills(botId: string): Skill[] {
 
 export function skillCatalog(
   botId: string,
-): SkillCatalog & { roots: { private: string; shared: string; agents: string } } {
+): SkillCatalog & { roots: { private: string; shared: string; agents: string; builtin: string } } {
   return { ...skillIndexCache.catalogFor(botId), roots: skillRootPaths(botId) };
 }
 

@@ -768,8 +768,9 @@ async function handleModelsList(_args: PlatformToolArgs, ctx: ActionContext): Pr
     `可用模型目录（共 ${models.length} 个）：`,
     ...models.slice(0, 50).map((m) => {
       const reasoning = m.reasoning ? ' [思考/Reasoning]' : '';
+      const levels = m.thinkingLevels?.length ? ` [思考等级: ${m.thinkingLevels.join('/')}]` : '';
       const ctxWindow = m.contextWindow ? ` (窗口: ${Math.round(m.contextWindow / 1000)}k)` : '';
-      return `- \`${m.provider}/${m.id}\` — ${m.name}${reasoning}${ctxWindow}`;
+      return `- \`${m.provider}/${m.id}\` — ${m.name}${reasoning}${levels}${ctxWindow}`;
     }),
   ];
   if (models.length > 50) {
