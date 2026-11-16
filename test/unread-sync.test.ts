@@ -156,6 +156,45 @@ test('pendingReadSyncs selects only bots whose local mark is ahead of confirmed 
   ]);
 });
 
+test("marks 里有服务端不存在的 key 时，pendingReadSyncs 不产出任何目标", () => {
+  const rows = {};
+  const pending = pendingReadSyncs(
+    { "小主机": 12, "助理": 5, "ghost-bot": 99 },
+    {},
+    rows,
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("pendingReadSyncs 限制只对 validBotIds 中的合法 Bot 产生补推目标", () => {
+  const rows = {
+    "小主机": { botId: "小主机", conversationId: "legacy-1", latestSeq: 12, recentSeqs: [12] },
+    "bot-8rfn": { botId: "bot-8rfn", conversationId: "dm-1", latestSeq: 20, recentSeqs: [20], readSeq: 10 },
+  };
+  // 即使 rows 历史残留了"小主机"，但当前合法 Bot 列表只有 bot-8rfn
+  const pending = pendingReadSyncs(
+    { "小主机": 12, "bot-8rfn": 20 },
+    { "bot-8rfn": 10 },
+    rows,
+    ["bot-8rfn"],
+  );
+  assert.deepEqual(pending, [{ botId: "bot-8rfn", seq: 20 }]);
+});
+
+test("foldUnread 在 replaceAll 时清理已不在服务端 incoming 中的旧水线 key", () => {
+  const next = foldUnread({
+    rows: {},
+    marks: { "小主机": 12, "助理": 5, "bot-8rfn": 10 },
+    byBotId: {},
+    incoming: [
+      { botId: "bot-8rfn", conversationId: "dm-1", latestSeq: 15, recentSeqs: [15], readSeq: 10 },
+    ],
+    replaceAll: true,
+    activeBotId: null,
+  });
+  assert.deepEqual(next.marks, { "bot-8rfn": 10 });
+});
+
 // ------------------------------------------------------------------ 3. SSE read feed & store
 test('parseReadEvent validates payloads and attachUnreadFeed dispatches read events', () => {
   assert.deepEqual(parseReadEvent({ botId: 'a', readSeq: 7.9, updatedAt: 123 }), { botId: 'a', readSeq: 7 });

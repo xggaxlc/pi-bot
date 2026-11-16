@@ -7,6 +7,7 @@ import {
   getServerReadMarks,
   hydrateUnread,
   markActiveBotRead,
+  pruneUnreadBots,
   recordServerReadMark,
   store,
 } from '../store/state';
@@ -74,7 +75,15 @@ export function useUnreadAndTasks(params: {
         pendingTimersRef.current.set(botId, timer);
       }
     } catch (err) {
-      if (inFlightSeqRef.current.get(botId) === targetSeq) {
+      const isNotFound =
+        (err as { status?: number })?.status === 404 ||
+        (err instanceof Error && (err.message.includes("404") || err.message.includes("不存在")));
+      if (isNotFound) {
+        // 服务端确认 Bot 不存在：永久标记此 botId 避免无限重试刷屏，并清理本地缓存与 store
+        inFlightSeqRef.current.set(botId, Number.POSITIVE_INFINITY);
+        const validBots = store.get().session.bots.map((b) => b.id).filter((id) => id !== botId);
+        pruneUnreadBots(validBots);
+      } else if (inFlightSeqRef.current.get(botId) === targetSeq) {
         inFlightSeqRef.current.delete(botId);
       }
       console.warn('Failed to persist read watermark:', err);
@@ -98,7 +107,9 @@ export function useUnreadAndTasks(params: {
     if (!hydratedFromServerRef.current) return;
     const { marks, rows } = store.get().unread;
     const serverMarks = getServerReadMarks();
-    for (const target of pendingReadSyncs(marks, serverMarks, rows)) {
+    const currentBots = store.get().session.bots;
+    const validBotIds = currentBots.length > 0 ? currentBots.map((b) => b.id) : undefined;
+    for (const target of pendingReadSyncs(marks, serverMarks, rows, validBotIds)) {
       if (target.seq > (inFlightSeqRef.current.get(target.botId) ?? -1)) {
         scheduleBotRead(target.botId, target.seq);
       }
@@ -109,7 +120,10 @@ export function useUnreadAndTasks(params: {
   const refreshUnread = useCallback(async () => {
     try {
       const data = await api<{ bots: UnreadRow[] }>('/api/unread');
-      applyUnreadRows(data?.bots ?? [], { replaceAll: true });
+      const currentBots = store.get().session.bots;
+      const validBotIds = currentBots.length > 0 ? new Set(currentBots.map((b) => b.id)) : null;
+      const filteredBots = validBotIds ? (data?.bots ?? []).filter((r) => validBotIds.has(r.botId)) : (data?.bots ?? []);
+      applyUnreadRows(filteredBots, { replaceAll: true });
       hydratedFromServerRef.current = true;
       syncPendingMarks();
     } catch (err) {

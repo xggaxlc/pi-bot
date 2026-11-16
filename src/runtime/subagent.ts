@@ -159,6 +159,18 @@ export function createSubagentTask(services: PluginServices) {
             }
             throw new Error(`分身会话已经不在了: ${reused}`);
           }
+          const row = services.db.getSubagent(task.input.runId);
+          if (row) {
+            const specific = row.progress && row.progress !== "排队中";
+            services.db.upsertSubagent({
+              ...row,
+              subagentConversationId: reused,
+              runtimeTaskId: String(runtime.taskId),
+              status: "running",
+              progress: specific ? row.progress : "执行中",
+              updatedAt: Date.now(),
+            });
+          }
           await runtime.commit(
             () => ({
               status: 'running',
@@ -201,6 +213,7 @@ export function createSubagentTask(services: PluginServices) {
 
       run: async (task, runtime, ctx) => {
         const { subagentConversationId, startedAt } = task.state.checkpoint;
+        ensureSubagentRunning(services, task.input.runId, runtime.taskId, subagentConversationId);
         const handle = await runtime.conversation(conversationIdOf(subagentConversationId), ctx);
         if (!handle) throw new Error(`分身会话丢失: ${subagentConversationId}`);
         const submission = await handle.submit(
@@ -267,6 +280,7 @@ export function createSubagentTask(services: PluginServices) {
 
       drain: async (task, runtime, ctx) => {
         const { subagentConversationId, startedAt } = task.state.checkpoint;
+        ensureSubagentRunning(services, task.input.runId, runtime.taskId, subagentConversationId);
         // The clock starts at this round's `open`, not at the previous round's: a continuation gets its full
         // `runtime.taskTimeoutMin`, and an interjection neither resets nor stops it.
         const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
@@ -401,6 +415,31 @@ export function createSubagentTask(services: PluginServices) {
       log.info(`subagent ${task.input.runId} aborted`);
     },
   });
+}
+
+function ensureSubagentRunning(
+  services: PluginServices,
+  runId: string,
+  runtimeTaskId?: string | number,
+  subagentConversationId?: string,
+): void {
+  const row = services.db.getSubagent(runId);
+  if (!row) return;
+  if (row.status !== "queued" && row.status !== "running") return;
+  const needsStatus = row.status !== "running";
+  const needsProgress = !row.progress || row.progress === "排队中";
+  const needsCid = !row.subagentConversationId && Boolean(subagentConversationId);
+  const needsTaskId = !row.runtimeTaskId && Boolean(runtimeTaskId);
+  if (needsStatus || needsProgress || needsCid || needsTaskId) {
+    services.db.upsertSubagent({
+      ...row,
+      status: "running",
+      progress: needsProgress ? "执行中" : row.progress,
+      subagentConversationId: row.subagentConversationId || (subagentConversationId ?? null),
+      runtimeTaskId: row.runtimeTaskId || (runtimeTaskId ? String(runtimeTaskId) : null),
+      updatedAt: Date.now(),
+    });
+  }
 }
 
 function note(services: PluginServices, runId: string, progress: string): void {
