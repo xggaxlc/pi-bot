@@ -19,6 +19,7 @@ import { assertPrompts, renderPrompt, resetPromptCache } from '../src/prompts/re
 const NO_VARIABLE = [
   'kernel/capabilities-header',
   'kernel/conversation',
+  'kernel/mcp',
   'kernel/peers',
   'kernel/recent-work',
   'kernel/secrets',
@@ -63,14 +64,15 @@ test('memory/guide 不带 <memory-guide> 标签（标签仍由 section() 加）�
   assert.ok(text.startsWith('记忆有两个作用域'));
 });
 
-test('kernel/skills-index 只有一行：技能列表仍由 renderSkill 拼在后面', () => {
+test('kernel/skills-index 只有一行：提示快照语义与 skill_list/skill_read，技能列表仍由 renderSkill 拼在后面', () => {
   const text = renderPrompt('kernel/skills-index');
   assert.equal(text.split('\n').length, 1);
-  assert.equal(text, '可用技能（用 skill_read <name> 读取全文）：');
+  assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list）：');
 });
 
-test('kernel/peers 只有句头，名单仍由 TS 用 \\n 接在后面', () => {
+test('kernel/peers 与 kernel/mcp 只有句头，名单仍由 TS 接在后面', () => {
   assert.equal(renderPrompt('kernel/peers'), '其他 Bot：');
+  assert.equal(renderPrompt('kernel/mcp'), '已配置 MCP 服务（工具延迟载入，调用前先 tool_search）：');
 });
 
 // -----------------------------------------------------------------------------

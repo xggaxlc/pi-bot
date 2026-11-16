@@ -36,7 +36,8 @@ export type ThreadDoc = {
   frozenAt: number;
   frozenPeers: string;
   frozenRemote: string;
-  // `frozenMcp` 曾经在这里（P-c）：MCP 那一块提示词已经删（P-d / D174），旧文档里残留的键没人读，不需要迁移。
+  /** 冻结点记录的已配置 MCP 服务摘要（可选，旧版文档无此键视为空串）。 */
+  frozenMcp?: string;
   /**
    * Which machine this conversation's tools run on (R-d, D169): an id from `environments.yaml`, or `''` to follow
    * the bot's `defaultEnv` (and then `local`). Set from the UI (W-r2), read at the next tool call — there is no tool

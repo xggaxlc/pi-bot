@@ -22,6 +22,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { SKILL_SAVE_HINT } = await import('../src/domain/skills-index.js');
+const { TODO_MAX_ITEMS } = await import('../src/plugins/todo.js');
 
 // 搬迁前 `src/memory/distill.ts` 里的字面量，逐字抄来。改这里就是改行为（D228：「私聊」按术语表改成「主对话」）。
 const EXPECTED_DM_DISTILL = [
@@ -74,7 +75,12 @@ test('注册表里本仓库自己的工具，描述都来自 prompts/tools/<name
         continue;
       }
       assert.ok(PROMPT_NAMES.includes(promptName), `${tool.name} 的描述还内联在 TS 里：搬进 prompts/${promptName}.md`);
-      const expected = tool.name === 'skill_save' ? renderPrompt(promptName, { hint: SKILL_SAVE_HINT }) : renderPrompt(promptName);
+      const expected =
+        tool.name === 'skill_save'
+          ? renderPrompt(promptName, { hint: SKILL_SAVE_HINT })
+          : tool.name === 'todo_write'
+            ? renderPrompt(promptName, { todo: { maxItems: TODO_MAX_ITEMS } })
+            : renderPrompt(promptName);
       assert.equal(tool.description, expected, `${tool.name} 的描述与 md 不一致`);
     }
   }
