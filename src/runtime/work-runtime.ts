@@ -43,6 +43,7 @@ import { setWorkItemProgress } from './work-items-mutate.js';
 import { createWorkDeliveryPorts, type WorkDeliveryShapes } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { WorkReceipts } from './work-receipts.js';
+import { ensureSubagentRunning } from './work-subagent.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
@@ -315,6 +316,9 @@ export class WorkRuntime {
         // 一直停在派发那一刻的「排队中」，直到整页刷新（`/api/tasks` 早就已经是 running 了，只是没人问它）。
         const board = this.deps.db.getTask(workId);
         if (board) this.deps.events.publish({ type: 'task', data: board });
+      },
+      ensureSubagentRunning: (runId, runtimeTaskId, subagentConversationId) => {
+        ensureSubagentRunning(this.deps.db, runId, runtimeTaskId, subagentConversationId);
       },
       driver: (conversationId, workId, registered) => {
         // `message_task` 靠它把插话递进工单会话（分身不注册 driver，相位不会调到这里）。

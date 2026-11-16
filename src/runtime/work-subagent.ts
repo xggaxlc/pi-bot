@@ -13,6 +13,7 @@ import { conversationIdOf } from './ids.js';
 import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
+import type { BotDb } from '../db.js';
 import type { WorkDeps } from './work.js';
 import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
@@ -479,4 +480,39 @@ export async function cancelSubagentRun(
     completedAt: Date.now(),
   });
   return { ok: true, message: `分身 #${run.id} 已中止。` };
+}
+
+/**
+ * 确保分身运行行状态为 running 且 progress 为「执行中」（D243 / #365 / #370）。
+ *
+ * 路径：`app.work` 的 `run` 与 `drain` 相位入口。
+ * - 只在 status 为 queued 或 progress 为空 /「排队中」时校正；
+ * - 若 progress 已经由后续步骤写入了更具体的人话（如「第 2 轮」），保持原样不覆盖；
+ * - 幂等：重复进入（重启恢复、drain 后再进 run）零写入；
+ * - 若 status 仍停在 queued，拉回到 running；
+ * - 写入走既有的 `db.upsertSubagent`，不写裸 SQL。
+ */
+export function ensureSubagentRunning(
+  db: Pick<BotDb, 'getSubagent' | 'upsertSubagent'>,
+  runId: string,
+  runtimeTaskId?: string | number,
+  subagentConversationId?: string,
+): void {
+  const row = db.getSubagent(runId);
+  if (!row) return;
+  if (row.status !== 'queued' && row.status !== 'running') return;
+  const needsStatus = row.status !== 'running';
+  const needsProgress = !row.progress || row.progress === '排队中';
+  const needsCid = !row.subagentConversationId && Boolean(subagentConversationId);
+  const needsTaskId = !row.runtimeTaskId && Boolean(runtimeTaskId);
+  if (needsStatus || needsProgress || needsCid || needsTaskId) {
+    db.upsertSubagent({
+      ...row,
+      status: 'running',
+      progress: needsProgress ? '执行中' : row.progress,
+      subagentConversationId: row.subagentConversationId || (subagentConversationId ?? null),
+      runtimeTaskId: row.runtimeTaskId || (runtimeTaskId ? String(runtimeTaskId) : null),
+      updatedAt: Date.now(),
+    });
+  }
 }

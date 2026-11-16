@@ -228,6 +228,8 @@ export interface WorkTaskDeps {
   driver?(conversationId: string, workId: string, registered: boolean): void;
   /** 工单行刚翻成 `running` 后的看板推送通知。 */
   boardStarted?(workId: string): void;
+  /** 分身开始执行 / 重启恢复 / drain 时校正状态为 running 与进度为「执行中」（D243 / #365 / #370）。 */
+  ensureSubagentRunning?(runId: string, runtimeTaskId?: string | number, subagentConversationId?: string): void;
   /** 注入的墙钟。默认 `Date.now()`；测试给假时钟，不真等。 */
   now?(): number;
   delivery: WorkDeliveryPorts;
