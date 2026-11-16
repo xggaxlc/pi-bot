@@ -75,7 +75,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onToggleDesktop,
   onToggleRightPanel,
 }) => (
-  <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-md flex items-center justify-between gap-2 select-none z-10 shrink-0">
+  <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
     <div className="flex items-center gap-2 min-w-0">
       <Hint label="打开智能体列表">
         <button

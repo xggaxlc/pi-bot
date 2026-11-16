@@ -235,3 +235,30 @@ test('交互接线：点外部 / Esc / Tab 出去收起，动作先收起再执�
   // 收进菜单也要留信号：有可停项 / 定时在跑 / 有任务在跑时，触发按钮上有小圆点
   assert.ok(source.includes('const attention = stoppableCount > 0 || runningBotSchedulesCount > 0 || hasRunningTasks;'));
 });
+
+test('层叠上下文：顶栏（及其「更多」下拉）的 z-index 高于待办条与跨 Bot 审批横幅，且低于抽屉与弹窗', async () => {
+  const headerHtml = await renderUi(h(ChatHeaderBar, { ...FULL, moreMenuOpen: true }));
+  const headerZMatch = headerHtml.match(/<header[^>]*class="[^"]*\bz-(\d+)\b/);
+  assert.ok(headerZMatch, 'ChatHeaderBar 的 <header> 必须显式声明 z-index');
+  const headerZ = Number(headerZMatch[1]);
+
+  const chatAreaSource = readWebSource('features/chat/ChatArea.tsx');
+  const todoWrapperMatch = chatAreaSource.match(/className="([^"]*)"[^>]*>[\s\S]{0,200}<TodoPanel\b/);
+  assert.ok(todoWrapperMatch, 'ChatArea 中应能定位 TodoPanel 外壳样式');
+  const todoZMatch = todoWrapperMatch[1].match(/\bz-(\d+)\b/);
+  const todoZ = todoZMatch ? Number(todoZMatch[1]) : 0;
+
+  assert.ok(
+    headerZ > todoZ,
+    `顶栏 z-${headerZ} 必须高于 TodoPanel 外壳 z-${todoZ}，否则 <header> 的 backdrop-blur 形成低层级叠上下文会导致「更多」下拉被待办条盖住`,
+  );
+
+  const headerSource = readWebSource('features/chat/area/ChatHeaderBar.tsx');
+  const bannerZMatch = headerSource.match(/OtherApprovalsBanner[\s\S]*?className="([^"]*)"/);
+  assert.ok(bannerZMatch);
+  const bannerZ = Number(bannerZMatch[1].match(/\bz-(\d+)\b/)?.[1] ?? 0);
+  assert.ok(headerZ > bannerZ, `顶栏 z-${headerZ} 也必须高于 OtherApprovalsBanner z-${bannerZ}`);
+
+  assert.ok(headerZ < 40, `顶栏 z-${headerZ} 必须低于移动端抽屉遮罩（z-40）与弹窗（z-50）`);
+});
+
