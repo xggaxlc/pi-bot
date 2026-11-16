@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { CheckCircle2, ChevronDown, Circle, ListTodo, Loader2 } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import type { TodoItemStatus, TodoItemView } from '../../../types';
@@ -7,7 +7,6 @@ export interface TodoPanelProps {
   todos: TodoItemView[];
   className?: string;
   defaultExpanded?: boolean;
-  conversationId?: string | null;
 }
 
 const STATUS_LABELS: Record<TodoItemStatus, string> = {
@@ -20,13 +19,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
   todos,
   className,
   defaultExpanded = false,
-  conversationId,
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
-
-  useEffect(() => {
-    setExpanded(defaultExpanded);
-  }, [conversationId, defaultExpanded]);
 
   if (!todos || todos.length === 0) return null;
 
@@ -46,7 +40,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
     <div
       data-todo-panel=""
       className={cn(
-        'rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 backdrop-blur-xs px-3 py-2 shadow-xs transition-colors',
+        'rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] backdrop-blur-sm px-3 py-2 shadow-xs transition-colors',
         className,
       )}
     >

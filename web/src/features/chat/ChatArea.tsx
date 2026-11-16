@@ -62,7 +62,7 @@ const TodoPanelSkeleton: React.FC = () => (
   <div
     role="status"
     aria-label="正在加载待办…"
-    className="h-[38px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 px-3 py-2 shadow-xs flex items-center justify-between gap-2"
+    className="h-[38px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 shadow-xs flex items-center justify-between gap-2"
   >
     <div className="flex items-center gap-2 min-w-0 flex-1">
       <div className="w-16 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
@@ -341,7 +341,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full">
                   <Suspense fallback={<TodoPanelSkeleton />}>
-                    <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} conversationId={activeConversationId} />
+                    <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} />
                   </Suspense>
                 </div>
               </div>
