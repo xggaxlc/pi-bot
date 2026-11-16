@@ -12,6 +12,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/capabilities-header',
   // P1：能力清单的分类与说明表（原 capabilities.ts 的 CAPABILITY_CATEGORIES），sched: 会话里 routine_list 的只读说明
   'kernel/capabilities',
+  'kernel/capabilities-deferred',
   'kernel/capabilities-routine-list',
   'kernel/conversation',
   'kernel/mcp',

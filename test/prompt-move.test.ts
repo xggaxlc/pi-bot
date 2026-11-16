@@ -70,9 +70,13 @@ test('kernel/skills-index 只有一行：提示快照语义与 skill_list/skill_
   assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list）：');
 });
 
-test('kernel/peers 与 kernel/mcp 只有句头，名单仍由 TS 接在后面', () => {
+test('kernel/peers、kernel/mcp 与 kernel/capabilities-deferred 结构契约', () => {
   assert.equal(renderPrompt('kernel/peers'), '其他 Bot：');
   assert.equal(renderPrompt('kernel/mcp'), '已配置 MCP 服务（会话快照，工具延迟载入，调用前先 tool_search）：');
+  assert.equal(
+    renderPrompt('kernel/capabilities-deferred', { deferred: { lines: '- 平台管理：platform' } }),
+    '## 需要先 `tool_search` 才可用的工具\n- 平台管理：platform\n接入的 MCP 工具亦在其中。',
+  );
 });
 
 // -----------------------------------------------------------------------------

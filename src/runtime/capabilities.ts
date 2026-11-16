@@ -14,36 +14,17 @@ export interface CapabilityCategory {
 }
 
 /**
- * 将 `prompts/kernel/capabilities.md` 切分成常驻分类表与延迟工具索引（D241）。
- * 以 `## 需要先` 为界：前面为常驻能力分类表，后面为延迟工具索引块。
- */
-export function splitCapabilitiesDocument(text: string): { resident: string; deferred: string } {
-  const deferredIndex = text.search(/^## 需要先/m);
-  if (deferredIndex === -1) {
-    return { resident: text, deferred: '' };
-  }
-  return {
-    resident: text.slice(0, deferredIndex).trimEnd(),
-    deferred: text.slice(deferredIndex).trim(),
-  };
-}
-
-/**
- * 能力清单的分类与说明（P1：表本身在 `prompts/kernel/capabilities.md`，这里只解析）。
+ * 能力清单的单一来源表（P1：表在 `prompts/kernel/capabilities.md`，每个内置工具只写一次）。
  *
- * 格式只有两种行：`## 分类名`，以及 `- 工具名[/工具名…]：说明`（一组工具共用一句说明）。顺序就是清单顺序。
+ * 格式只有两种行：`## 分类名`，以及 `- 工具名[/工具名…]：说明`。顺序即渲染顺序。
  * 别的行一律报错 —— 写错的表不能悄悄少一类。
  *
- * 两条约束仍然有效（原先写在 TS 表里的注释）：
- * - S-g：9 个 `routine_*` 里只有 `routine_list` 常驻，表里只写它；延迟的名字写进提示词就是让模型去调一个当轮
- *   没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
- * - D220：`routine_complete` 只在 `sched:` 执行会话的请求体里，所以那一项只在那里出现。
- * - D241：延迟工具索引在文档末尾独立成节，不进分类解析表，由 `renderCapabilityPrompt` 单独按可用扩展过滤拼接。
+ * 运行时由 `renderCapabilityPrompt` 根据实际扩展注册的 `tool.deferred === true` 与 `CapabilityView.omit`
+ * 自动分流到「常驻能力清单」和「需要先 tool_search 才可用的工具」，切换延迟属性只需改工具定义本身。
  */
 export function parseCapabilityTable(text: string): CapabilityCategory[] {
-  const { resident } = splitCapabilitiesDocument(text);
   const categories: CapabilityCategory[] = [];
-  for (const raw of resident.split('\n')) {
+  for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
     const heading = /^## (.+)$/.exec(line);
@@ -60,24 +41,13 @@ export function parseCapabilityTable(text: string): CapabilityCategory[] {
 }
 
 let categoriesCache: CapabilityCategory[] | undefined;
-let deferredPromptCache: string | undefined;
 
 /** 解析后的能力分类（首次调用时读模板，之后复用）。 */
 export function capabilityCategories(): CapabilityCategory[] {
   if (!categoriesCache) {
-    const { resident } = splitCapabilitiesDocument(renderPrompt('kernel/capabilities'));
-    categoriesCache = parseCapabilityTable(resident);
+    categoriesCache = parseCapabilityTable(renderPrompt('kernel/capabilities'));
   }
   return categoriesCache;
-}
-
-/** 延迟工具索引说明模板（D241：列出 21 个内置延迟工具名与极简说明，告知模型须先 tool_search）。 */
-export function rawDeferredCapabilitiesPrompt(): string {
-  if (deferredPromptCache === undefined) {
-    const { deferred } = splitCapabilitiesDocument(renderPrompt('kernel/capabilities'));
-    deferredPromptCache = deferred;
-  }
-  return deferredPromptCache;
 }
 
 /**
@@ -123,12 +93,8 @@ export interface CapabilityView {
  *
  * - `spawn_subagent`：`work-subagent.ts` 的 `spawnSubagentRun` 对 `sched:` 直接拒；
  * - `stop_all_work`：`bot-comm.ts` 只在 Bot 的 DM 放行；
- * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）——
- *   它们本来就是 `deferred`、不进清单，列在这里是为了将来谁把其中一个改成常驻时也不会被点名。
- *
- * - `assign_task`：`work.ts` 的 `assignTask` 对 `sched:` 直接拒（D230，取代 D121 的「允许、回执改投 DM」）；
- * - `message_task`：`work.ts` 的 `messageTask` 对 `sched:` 直接拒（D231）——补话和「轮次上限后继续」都会让活跑出这次运行。
- *   它和 `routine_*` 一样是 `deferred`，现在本来就不进清单；列在这里同样是防将来改成常驻。
+ * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）；
+ * - `assign_task` / `message_task`：`work.ts` 对 `sched:` 直接拒（D230 / D231）。
  */
 export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
   omit: new Set([
@@ -150,103 +116,101 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
 
 /**
  * Generate structured capability prompt lines based on available extensions and tools.
- * Neutral, objective, and automatically updates as extensions/tools change.
- *
- * **`deferred` 的工具不进常驻分类清单（P-d）**：它们不在当轮请求里。
- * D241：当本会话具备 `tool_search` 能力时，在能力清单末尾拼接延迟工具索引节，告知模型有哪些延迟工具可搜。
- * 延迟工具行会随启用的插件动态过滤（未启用的插件对应的延迟工具不展示）。
+ * Neutral, objective, and automatically splits resident vs deferred tools from the single source table.
  */
 export function renderCapabilityPrompt(extensions: readonly Extension[], view: CapabilityView = {}): string {
   const omit = view.omit ?? new Set<string>();
-  const toolMap = new Map<string, ToolRegistration>();
-  const allToolNames = new Set<string>();
+  const residentMap = new Map<string, ToolRegistration>();
+  const deferredMap = new Map<string, ToolRegistration>();
   let hasToolSearch = false;
 
   for (const ext of extensions) {
     for (const tool of ext.tools ?? []) {
-      if (tool && tool.name) {
-        if (!omit.has(tool.name)) {
-          allToolNames.add(tool.name);
-        }
-        if (tool.name === 'tool_search') {
-          hasToolSearch = true;
-        }
-        if (tool.deferred !== true && !omit.has(tool.name)) {
-          toolMap.set(tool.name, tool as ToolRegistration);
-        }
+      if (!tool?.name) continue;
+      if (tool.name === 'tool_search') hasToolSearch = true;
+      if (omit.has(tool.name)) continue;
+      if (tool.deferred === true) {
+        deferredMap.set(tool.name, tool as ToolRegistration);
+      } else {
+        residentMap.set(tool.name, tool as ToolRegistration);
       }
     }
   }
 
-  if (toolMap.size === 0) return '';
+  if (residentMap.size === 0 && (!hasToolSearch || deferredMap.size === 0)) return '';
 
-  const coveredTools = new Set<string>();
-  const categoryLines: string[] = [];
+  const coveredResident = new Set<string>();
+  const coveredDeferred = new Set<string>();
+  const residentCategoryLines: string[] = [];
+  const deferredCategoryLines: string[] = [];
 
   for (const category of capabilityCategories()) {
-    const renderedItems: string[] = [];
+    const residentItems: string[] = [];
+    const deferredEntries: Array<{ names: string[]; summary: string }> = [];
+
     for (const item of category.items) {
-      const available = item.names.filter((name) => toolMap.has(name));
-      if (available.length > 0) {
-        for (const name of available) coveredTools.add(name);
-        const summary = (available.length === 1 ? view.summaries?.[available[0]] : undefined) ?? item.summary;
-        renderedItems.push(`${available.join('/')}（${summary}）`);
+      const residentNames = item.names.filter((name) => residentMap.has(name));
+      if (residentNames.length > 0) {
+        for (const name of residentNames) coveredResident.add(name);
+        const summary = (residentNames.length === 1 ? view.summaries?.[residentNames[0]] : undefined) ?? item.summary;
+        residentItems.push(`${residentNames.join('/')}（${summary}）`);
+      }
+
+      if (hasToolSearch) {
+        const deferredNames = item.names.filter((name) => deferredMap.has(name));
+        if (deferredNames.length > 0) {
+          for (const name of deferredNames) coveredDeferred.add(name);
+          const summary = (deferredNames.length === 1 ? view.summaries?.[deferredNames[0]] : undefined) ?? item.summary;
+          deferredEntries.push({ names: deferredNames, summary });
+        }
       }
     }
-    if (renderedItems.length > 0) {
-      categoryLines.push(`- ${category.label}：${renderedItems.join('、')}`);
+
+    if (residentItems.length > 0) {
+      residentCategoryLines.push(`- ${category.label}：${residentItems.join('、')}`);
+    }
+
+    if (hasToolSearch && deferredEntries.length > 0) {
+      // 整类没有任何常驻工具（例如 平台管理 / 远程机器执行 / 提醒与跟进 / 联网与检索）时保留简短说明，
+      // 以便模型知道该类别能力存在；已有常驻工具在上方铺垫的类别只列工具名以保持紧凑。
+      if (residentItems.length === 0) {
+        const text = deferredEntries.map((e) => `${e.names.join('/')}（${e.summary}）`).join('、');
+        deferredCategoryLines.push(`- ${category.label}：${text}`);
+      } else {
+        const names = deferredEntries.flatMap((e) => e.names);
+        deferredCategoryLines.push(`- ${category.label}：${names.join(' / ')}`);
+      }
     }
   }
 
-  // Fallback for tools from custom or newly added plugins not yet in preconfigured categories
-  const remainingTools = [...toolMap.entries()].filter(([name]) => !coveredTools.has(name));
-  if (remainingTools.length > 0) {
-    const extraItems = remainingTools.map(([name, tool]) => {
+  // Fallback for resident tools from custom or newly added plugins not yet in preconfigured categories
+  const remainingResident = [...residentMap.entries()].filter(([name]) => !coveredResident.has(name));
+  if (remainingResident.length > 0) {
+    const extraItems = remainingResident.map(([name, tool]) => {
       const summary = extractToolSummary(tool.description);
       return summary ? `${name}（${summary}）` : name;
     });
-    categoryLines.push(`- 扩展工具：${extraItems.join('、')}`);
+    residentCategoryLines.push(`- 扩展工具：${extraItems.join('、')}`);
   }
 
-  if (categoryLines.length === 0) return '';
-
-  const parts = [renderPrompt('kernel/capabilities-header'), ...categoryLines];
-
-  // D241：若具备 tool_search 能力，追加延迟工具索引
+  // Fallback for unknown non-MCP deferred tools (MCP servers are surfaced via facts.mcp + footer note)
   if (hasToolSearch) {
-    const rawDeferred = rawDeferredCapabilitiesPrompt();
-    if (rawDeferred) {
-      const deferredLines = rawDeferred.split('\n');
-      const filteredLines: string[] = [];
-      let headerLine = '';
-      let footerLine = '';
-
-      for (const line of deferredLines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        if (trimmed.startsWith('## ')) {
-          headerLine = trimmed;
-          continue;
-        }
-        if (trimmed.startsWith('- ')) {
-          // 提取该行点名的所有英文工具标识符
-          const toolMatches = trimmed.match(/[a-z0-9_]{3,}/g) ?? [];
-          const hasAny = toolMatches.some((name) => allToolNames.has(name));
-          if (hasAny) {
-            filteredLines.push(trimmed);
-          }
-          continue;
-        }
-        // 非列表行作为补充说明（如 MCP 提示）
-        footerLine = trimmed;
-      }
-
-      if (filteredLines.length > 0) {
-        const deferredBlock = [headerLine, ...filteredLines];
-        if (footerLine) deferredBlock.push(footerLine);
-        parts.push(deferredBlock.join('\n'));
-      }
+    const remainingDeferred = [...deferredMap.keys()].filter(
+      (name) => !coveredDeferred.has(name) && !name.startsWith('mcp_'),
+    );
+    if (remainingDeferred.length > 0) {
+      deferredCategoryLines.push(`- 扩展工具：${remainingDeferred.join(' / ')}`);
     }
+  }
+
+  if (residentCategoryLines.length === 0 && deferredCategoryLines.length === 0) return '';
+
+  const parts: string[] = [];
+  if (residentCategoryLines.length > 0) {
+    parts.push(renderPrompt('kernel/capabilities-header'), ...residentCategoryLines);
+  }
+  if (hasToolSearch && deferredCategoryLines.length > 0) {
+    parts.push(renderPrompt('kernel/capabilities-deferred', { deferred: { lines: deferredCategoryLines.join('\n') } }));
   }
 
   return parts.join('\n');

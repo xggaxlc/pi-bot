@@ -439,15 +439,8 @@ test('允许名单不是摆设：每条豁免都仍被检出、两边都还在�
     }
   }
 
-  // 机器生成那条豁免也得真在用，否则它是死代码（或者解析坏了）。
-  const derived = conflicts.filter((conflict) =>
-    derivedFromDescription(snapshots.find((snapshot) => snapshot.scenario === conflict.scenario)!, conflict),
-  );
-  assert.ok(
-    derived.length > 0,
-    '「能力清单的 summary 由 description 第一句生成」这条豁免一次都没命中：要么清单里已经没有中文 summary（好事，删掉这段判据），要么解析坏了',
-  );
-
+  // P1 已将所有内置工具（含 tool_search / skill_save / stop_all_work）收口进 `prompts/kernel/capabilities.md`
+  // 单一来源，不再走 `extractToolSummary` 兜底；`derivedFromDescription` 仅留给未入表的第三方自定义扩展。
   assert.deepEqual(problems, [], `允许名单里有失效条目：\n${problems.join('\n')}`);
 });
 

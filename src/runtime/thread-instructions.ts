@@ -88,6 +88,10 @@ export function maxTurnsForBot(bot: BotConfig): number {
   return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : DEFAULTS.maxTurns;
 }
 
+function wrapXml(tag: string, parts: readonly string[]): string {
+  return `<${tag}>\n${parts.join('\n')}\n</${tag}>`;
+}
+
 /**
  * Render the system instructions for a thread from its bot identity, frozen prompt facts, extensions, and cwd.
  */
@@ -99,58 +103,54 @@ export function buildThreadInstructions(params: {
   facts: PromptFacts;
 }): string {
   const { bot, thread, extensions, cwd, facts } = params;
-  const lines = [
-    renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } }),
-  ];
-  if (facts.peers) lines.push(facts.peers);
-  lines.push(renderPrompt('kernel/cwd', { paths: { cwd } }));
+  const blocks: string[] = [];
+
+  const identityParts = [renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } })];
+  if (facts.peers) identityParts.push(facts.peers);
+  blocks.push(wrapXml('identity', identityParts));
+
+  const roleParts: string[] = [];
   if (thread.kind === 'task') {
-    // 三种会话的固定句各一份 md（T-d §1.1 #11–#13）；分支留在这里，不搬进模板的 `{{#if}}`。
-    // `thread.taskId` 缺省仍在这里写成 `'?'` 再传入（md 里不靠缺变量变空）。
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
     if (thread.taskId?.startsWith('sched:')) {
-      // 汇报约定（D220 / D227）在 md 里：巡检类只汇报、执行类当轮做完，都用 `routine_complete` 结构化收尾。
-      lines.push(renderPrompt('thread/routine', threadVars));
+      roleParts.push(renderPrompt('thread/routine', threadVars));
     } else if (thread.taskId?.startsWith('sa')) {
-      lines.push(renderPrompt('thread/subagent', threadVars));
+      roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {
-      lines.push(renderPrompt('thread/task', threadVars));
+      roleParts.push(renderPrompt('thread/task', threadVars));
     }
   } else if (thread.kind === 'dm') {
-    // 固定句在 prompts/thread/dm.md（T-d）：改措辞只动 md，这里的结构是「哪些段会出现」。
-    // 近期工单摘要不再拼进这里（D134 / D168）：它随工单状态变，每轮重算就把整段 system 改写一遍，前缀缓存失效。
-    // 模型问「最近干了什么」时自己调 list_tasks / get_task —— dm.md 里那句就是这条按需路径的入口。
-    lines.push(renderPrompt('thread/dm'));
+    roleParts.push(renderPrompt('thread/dm'));
   }
-  // 定时执行会话：会被拒的工具不进清单，`routine_list` 换成只读口径（D227）。
+  if (roleParts.length > 0) blocks.push(wrapXml('thread-role', roleParts));
+
   const routineSession = thread.kind === 'task' && thread.taskId?.startsWith('sched:') === true;
   const capabilityPrompt = renderCapabilityPrompt(
     extensions,
     routineSession ? ROUTINE_SESSION_CAPABILITY_VIEW : undefined,
   );
-  if (capabilityPrompt) {
-    lines.push(capabilityPrompt);
-    lines.push(rigidBehaviorGuidelines(PATHS.data));
-  }
+  const capabilityParts: string[] = [];
+  if (capabilityPrompt) capabilityParts.push(capabilityPrompt);
   // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
   if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
-    lines.push(renderPrompt('kernel/send-file'));
+    capabilityParts.push(renderPrompt('kernel/send-file'));
   }
   if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'request_secret'))) {
-    lines.push(renderPrompt('kernel/secrets'));
+    capabilityParts.push(renderPrompt('kernel/secrets'));
   }
+  if (capabilityParts.length > 0) blocks.push(wrapXml('capabilities', capabilityParts));
 
-  if (facts.remote) {
-    lines.push(facts.remote);
-  }
+  const envParts = [renderPrompt('kernel/cwd', { paths: { cwd } })];
+  if (facts.remote) envParts.push(facts.remote);
+  if (facts.mcp) envParts.push(facts.mcp);
+  blocks.push(wrapXml('environment', envParts));
 
-  if (facts.mcp) {
-    lines.push(facts.mcp);
-  }
+  const guidelineParts: string[] = [];
+  if (capabilityPrompt) guidelineParts.push(rigidBehaviorGuidelines(PATHS.data));
+  guidelineParts.push(renderPrompt('kernel/conversation'));
+  blocks.push(wrapXml('guidelines', guidelineParts));
 
-  // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
-  lines.push(renderPrompt('kernel/conversation'));
-  return lines.join('\n');
+  return blocks.join('\n');
 }
 
 /**

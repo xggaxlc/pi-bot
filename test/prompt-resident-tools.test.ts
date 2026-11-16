@@ -82,7 +82,7 @@ function mentions(text: string, name: string): boolean {
 
 /** 剥除 D241 延迟工具索引块，只保留常规提示词文本，用于检查非索引区是否违规点名延迟工具。 */
 function stripDeferredToolsIndex(system: string): string {
-  return system.replace(/## 需要先 `tool_search` 才可用的工具[\s\S]*?(?=\n## |\n平台所有合法能力|\n===|$)/, '');
+  return system.replace(/## 需要先 `tool_search` 才可用的工具[\s\S]*?(?=\n<\/capabilities>|\n## |\n平台所有合法能力|\n===|$)/, '');
 }
 
 /** 真注册表里的全部工具名。 */
@@ -113,7 +113,8 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（21 个），常驻的那一档在，且延迟清单在索引中点名（D241）', () => {
+test('延迟的那一档不在快照的请求体里（21 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
+  const { ROUTINE_SESSION_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
   const deferred = [
     'routine_create',
     'routine_update',
@@ -152,10 +153,15 @@ test('延迟的那一档不在快照的请求体里（21 个），常驻的那�
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);
     const cleanSystem = stripDeferredToolsIndex(system);
+    const omitted = scenario === 'routine' ? ROUTINE_SESSION_CAPABILITY_VIEW.omit : undefined;
     for (const name of deferred) {
       assert.equal(offered.has(name), false, `${scenario}: ${name} 不该出现在请求体里`);
       assert.equal(mentions(cleanSystem, name), false, `${scenario}: ${name} 也不该在延迟索引之外被提示词点名`);
-      assert.ok(mentions(system, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
+      if (omitted?.has(name)) {
+        assert.equal(mentions(system, name), false, `${scenario}: 被当前会话禁用的 ${name} 不该进延迟索引（D227/D231）`);
+      } else {
+        assert.ok(mentions(system, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
+      }
     }
     for (const name of resident) {
       assert.ok(offered.has(name), `${scenario}: ${name} 必须常驻`);
