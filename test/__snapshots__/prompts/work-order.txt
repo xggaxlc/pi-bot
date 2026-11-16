@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（2050 字符）===
+=== system · instructions（2549 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -98,6 +98,16 @@
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
 - 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部任务与分身，含它们的下游）
+## 需要先 `tool_search` 才可用的工具
+- 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history（增删改查、启停、运行与历史）
+- 任务与分身：message_task / cancel_task / cancel_subagent —— 追加消息或中止
+- 凭据：list_secrets（查看隔离库凭据名）
+- 跟进提醒：followup_set / followup_cancel / followup_list（延时提醒）
+- 远程机器：env_list / remote_bash（远程主机与命令）
+- 联网：web_search / web_fetch（网页搜索与正文抓取）
+- 技能：skill_promote（将私有技能提升为共享）
+- 平台管理：platform（Bot 与平台配置）
+接入的 MCP 服务器提供的工具也在其中。
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。

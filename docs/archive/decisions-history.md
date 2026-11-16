@@ -4640,3 +4640,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/web-workcard-preview-text.test.ts` 补 3 条：生产形状（半角，断言夹首字节 `0x5b`）与 D233 降级形状（全角，断言 `0xff3b`）**各剥一次且用码位钉住不是同一串**；`app.task-card` 的 `summary` 同样剥 markdown。`test/web-handoff-running-card.test.ts` 补「progress 只有空白不渲染」。
   - 门禁：`typecheck` / `check:web` / `lint` / `prompt:snapshot` / `npm test` 全绿。
 - **回滚**：revert。库里可能已经写下 `reason='superseded'` 的提交记录（`runtime.db` 的 `submissions.record`），旧代码不认这个原因就按普通终态读（`unanswered` 本来就在），不崩、不丢数据；不需要迁移，也不需要动库结构。
+
+### D241. 能力清单末尾增加「需要先 `tool_search` 才可用的工具」索引节（补齐 21 个内置延迟工具名与极简说明）
+
+- **日期**：2026-11-16
+- **状态**：已落地
+- **背景**：P-d（D174）将低频工具设为延迟载入（`deferred: true`），不进当轮请求体以控制请求体积并保持前缀缓存稳定；同时建立门禁 `test/prompt-resident-tools.test.ts`，禁止提示词中出现延迟工具名字。但在实际使用中，提示词仅有 `tool_search.md` 的泛化描述和 `rigid.md` 的通用引导，模型只知道有个搜索工具，却完全不知道平台存在哪些延迟能力（如 `routine_history`、`followup_set`、`env_list`、`skill_promote` 等），导致低频工具几乎从不被主动搜索发现。
+- **决定**：
+  1. **在能力清单末尾增加紧凑索引节**：标题为「## 需要先 `tool_search` 才可用的工具」，集中列出当前 21 个内置延迟工具（定时任务 8 个、任务与分身 3 个、凭据 1 个、跟进提醒 3 个、远程机器 2 个、联网 2 个、技能 1 个、平台管理 1 个），末尾注明接入的 MCP 工具亦在其中。
+  2. **紧凑单行格式，只列名字与极短概括**：不搬运参数 schema（参数仍由 `tool_search` 按需拉取），整节增加约 500 字符，5 个场景均未超出 `prompts/budget.json` 的既有预算（无需调高预算）。
+  3. **动态按插件能力展示**：`renderCapabilityPrompt` 仅在当前会话具备 `tool_search` 能力时输出延迟索引节；若某些插件被显式移除（如测试中的 `RestrictedBot` 移除 `web` 插件），对应行的延迟工具自动隐去，避免给模型提供不可用能力的误导。
+  4. **门禁适配与安全防线保持**：
+     - `test/prompt-resident-tools.test.ts`：在延迟索引节之外，依然严格禁止点名任何延迟工具（防 unoffered 调用）；同时校验 21 个延迟工具均未被直接 offer，且均在索引节中正确列出。
+     - `test/capability-prompt.test.ts`：补充对动态延迟索引输出的断言，验证无 `tool_search` 或剥离插件时的干净回退。
+- **取舍 / 已知边界**：
+  - 提示词增加 ~500 字符紧凑索引，换取模型对 21 个内置延迟工具的主动发现能力；
+  - 索引不包含任何参数定义，请求体中的 tools 数组大小与前缀缓存命中率不受影响。
+- **验证**：
+  - 门禁：`npm run prompt:snapshot` 验证 5 个场景（assistant-dm / dev-dm / subagent / work-order / routine）全部在 `budget.json` 预算内，快照更新一致；
+  - 测试：`test/prompt-resident-tools.test.ts`、`test/capability-prompt.test.ts`、`test/prompt-dedup.test.ts`、`test/prompt-terms.test.ts` 全绿。
+- **回滚**：revert 代码及快照。延迟索引仅影响提示词渲染，无数据库或接口破坏性变更。

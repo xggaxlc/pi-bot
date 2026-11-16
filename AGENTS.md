@@ -86,7 +86,7 @@ npm run prompt:snapshot
 | 「全部停止」的「不停定时运行」用 stub 验 | 没有真 background task 就造不出「在跑」，误杀也照样绿。见 `test/stop-all-scheduled.test.ts` |
 | 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |
 | 「全部停止」的按钮数字 / 工具文案与事实不符 | 按钮数字只数**本 Bot 自己发起的**工单（别人派来的 inbound 不算，分身也不进数字），口径照搬 `listInitiated` 的任务一半（`web/src/lib/stoppableCount.ts`），别再写回 `toBotId === 本 Bot \|\| fromBotId === 本 Bot`（G-24）；「停没停对话回合」只读平台**动手前**的 `StopAllResult.turn`，不能用「一项都没停所以肯定停了这一轮」反推（G-25） |
-| 延迟工具（`deferred`）又被提示词点名 | 模型会去调一个当轮没有的工具。能力清单跳过滤掉的那一档，`prompts/kernel/*.md` 里不许写它们的名字；门禁 `test/prompt-resident-tools.test.ts`。见 D174 |
+| 延迟工具（`deferred`）又被提示词点名 | 模型会去调一个当轮没有的工具。能力清单常驻部分跳过滤掉的那一档；除末尾索引节（21 个内置延迟工具，清单在 `capabilities.md`，D241）外，提示词其余部分不许私自点名延迟工具；门禁 `test/prompt-resident-tools.test.ts`。见 D174 / D241 |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | `remote_bash` 漏 `machine` 参数 | `machine` 与 `command` 是**两个独立必填参数**；写长 heredoc / 多行脚本时最容易只给 `command`（一次任务里撞过 5 次校验失败）。多行内容先 `remote_write` 成文件再执行，或把 `machine=` 写在最前面 |
 | 给 `Platform` 加公开方法 | 公开面被 `test/mg-memory-service.test.ts` 逐个列死（M-g），加一个就全量红一条；新能力走私有字段 / `PluginServices` 的可选口。见 `pitfalls.md` |

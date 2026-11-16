@@ -35,3 +35,14 @@
 - web_fetch：抓取网页纯文本内容
 ## 待办管理
 - todo_write/todo_read：查看与更新会话待办事项
+
+## 需要先 `tool_search` 才可用的工具
+- 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history（增删改查、启停、运行与历史）
+- 任务与分身：message_task / cancel_task / cancel_subagent —— 追加消息或中止
+- 凭据：list_secrets（查看隔离库凭据名）
+- 跟进提醒：followup_set / followup_cancel / followup_list（延时提醒）
+- 远程机器：env_list / remote_bash（远程主机与命令）
+- 联网：web_search / web_fetch（网页搜索与正文抓取）
+- 技能：skill_promote（将私有技能提升为共享）
+- 平台管理：platform（Bot 与平台配置）
+接入的 MCP 服务器提供的工具也在其中。
