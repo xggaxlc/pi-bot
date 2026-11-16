@@ -358,6 +358,7 @@ async function commitSubagentRunning(
     }),
     workId,
   );
+  deps.ensureSubagentRunning?.(workId, runtime.taskId, sessionConversationId);
   const checkpoint: RunCheckpoint = { phase: 'run', sessionConversationId, startedAt };
   await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
 }
@@ -543,6 +544,7 @@ async function runSubagent(
   ctx: Context,
   now: () => number,
 ): Promise<void> {
+  deps.ensureSubagentRunning?.(input.workId, runtime.taskId, checkpoint.sessionConversationId);
   const session = sessionProbeOf(deps);
   const conversationId = checkpoint.sessionConversationId;
   const handle = await runtime.conversation(conversationIdOf(conversationId), ctx);
@@ -684,6 +686,7 @@ async function drainSubagent(
   ctx: Context,
   now: () => number,
 ): Promise<void> {
+  deps.ensureSubagentRunning?.(input.workId, runtime.taskId, checkpoint.sessionConversationId);
   const session = await drainWaitOrTimeout(deps, input, checkpoint, runtime, ctx, now, SUBAGENT_TIMEOUT_TEXT);
   if (!session) return;
 
