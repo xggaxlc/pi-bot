@@ -152,7 +152,7 @@ test('attachmentError returns friendly copy for unsupported, empty, and oversize
   assert.match(unsupported, /不支持「app\.exe」/);
   assert.match(unsupported, /HEIC/);
 
-  assert.equal(attachmentError(new File([], 'empty.txt'), 'text'), '「empty.txt」是空的。');
+  assert.equal(attachmentError(new File([], 'empty.txt'), 'text'), '「empty.txt」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。');
 
   const okDoc = sizedFile('archive.rar', '', MAX_DOCUMENT_BYTES);
   assert.equal(attachmentError(okDoc, 'file'), null);

@@ -152,7 +152,7 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
     if (!kind) {
       throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp、heic、bmp、tiff、avif）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`);
     }
-    if (file.bytes.length === 0) throw new AttachmentError(`「${file.name}」是空的。`);
+    if (file.bytes.length === 0) throw new AttachmentError(`「${file.name}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`);
 
     let finalBytes = file.bytes;
     let finalMime = kind.mime;
