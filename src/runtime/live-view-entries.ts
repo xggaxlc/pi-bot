@@ -43,7 +43,10 @@ export function cleanCompactionSummary(raw: string): string {
  */
 export function cleanUserMessageText(rawText: string): string {
   if (!rawText) return '';
-  let text = rawText.replace(/^\[来自系统真实用户本人\](?:（[^）\n]*）)?：\s*/, '');
+  let text = rawText
+    .replace(/^\[来自系统真实用户本人\](?:（[^）\n]*）)?：\s*/, '')
+    .replace(/^<event\b[^>]*kind="user_message"[^>]*>\r?\n?/, '')
+    .replace(/\r?\n?<\/event>\s*$/, '');
   const markIdx = text.indexOf(ATTACHMENT_NOTE_MARK);
   if (markIdx !== -1) {
     text = text.slice(0, markIdx);

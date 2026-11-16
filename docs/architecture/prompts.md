@@ -40,11 +40,13 @@
 
 | 会话 | 规则放在哪 | 事件（每轮送进来的那条消息）只带什么 |
 |---|---|---|
-| 任务会话 | `prompts/thread/task.md` | `events/task-spec.md`：来源标记 + 任务内容 |
-| 分身会话 | `prompts/thread/subagent.md` | `events/subagent-spec.md`：来源标记 + 说明 |
-| 定时任务执行会话 | `prompts/thread/routine.md`（巡检 / 执行两类、防叠、`routine_complete` 收尾） | `events/routine.md`：标题、触发方式、当前时间、任务内容 |
-| 主对话 | `prompts/thread/dm.md` | 回执 / 叫醒只带结果与一句「据此汇报或决定下一步」 |
+| 任务会话 | `prompts/thread/task.md` | `events/task-spec.md`：`<event kind="task_spec" id="…" from="…">` + 任务内容 |
+| 分身会话 | `prompts/thread/subagent.md` | `events/subagent-spec.md`：`<event kind="subagent_spec" id="…" title="…">` + 说明 |
+| 定时任务执行会话 | `prompts/thread/routine.md`（巡检 / 执行两类、防叠、`routine_complete` 收尾） | `events/routine.md`：`<event kind="routine_trigger" title="…" trigger="…" time="…" timezone="…">` + 任务内容 |
+| 主对话 | `prompts/thread/dm.md` | 回执 / 叫醒使用 `<event kind="work_receipt\|work_batch\|routine_wake\|followup_wake\|webhook_inbox">` 包裹，只带结果与 `<note>` 引导句 |
 
+- **模型边界与 UI 解耦（P2）**：进模型上下文的输入消息统一用 `<event kind="..." ...>` XML 信封标明来源；外部第三方数据（网页、搜索、MCP、远端命令、Webhook）统一用 `<untrusted_data source="..." ...>` + 英文安全声明包裹（`src/plugins/external-content.ts`），写入前用 `neutralizeProtocolTags` / `neutralizeIdentityPrefixes` 降级正文里手写的协议标签和历史 `[来自…]` 伪造前缀。UI 展示的 `entry.data.text` 保持可读标题（`[任务 #id 完成]`、`[本窗口 N 项回执]` 等），不受 XML 信封影响。
+- **能力清单单一来源（P1）**：内置工具分类与一句话介绍只在 `prompts/kernel/capabilities.md` 维护一份；`prompts/kernel/conversation.md` 说明 `<event>` 与 `<untrusted_data>` 语义并禁止向用户泄露工具名、XML 事件标签或内部 id。
 - 工具自己的用法写在工具描述里（例如「调用后说一句『已转到后台，完成后会回来』」只在 `spawn_subagent` 的描述里），`thread/*.md` 不复述。
 - 回执页脚只有一份：`events/receipt-footer.md`（任务、分身、批量回执共用）。
 - 数字门槛从代码常量代入，不在 md 里写死：记忆容量的「只许合并」阈值是 `{{memory.replaceOnlyPct}}`，取自 `CAPACITY_REPLACE_ONLY_RATIO`，口径是「达到」（`>=`）。

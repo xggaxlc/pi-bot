@@ -595,7 +595,8 @@ async function reportWorkOrder(
   // second receipt (the base deduplicates a known request id, spec §3.4).
   const round = existing?.resumeRound ?? 0;
   const parent = await runtime.conversation(conversationIdOf(input.fromConversationId), ctx);
-  const taskVars = { task: { id: input.taskId, title: input.title } };
+  const title = neutralizeIdentityPrefixes(input.title);
+  const taskVars = { task: { id: input.taskId, title } };
   const header =
     status === 'completed'
       ? renderPrompt('events/task-header-completed', taskVars)
@@ -603,7 +604,7 @@ async function reportWorkOrder(
         ? renderPrompt('events/task-header-timeout', taskVars)
         : failure?.header
           ? // 命名失败的标题是动态文本（turn_limit 的文案在 turn-limit.ts），不在 §1.3 的搬迁表里，留在 TS。
-            `[任务 #${input.taskId} ${failure.header}] ${input.title}`
+            `[任务 #${input.taskId} ${failure.header}] ${title}`
           : renderPrompt('events/task-header-failed', taskVars);
   // D233：交付正文是对方写的，伪造的来源标记降级。
   const text = neutralizeIdentityPrefixes(answer.trim());
@@ -615,11 +616,19 @@ async function reportWorkOrder(
         : failure.error
     : text || renderPrompt('events/task-empty');
   if (parent) {
+    const copy = `${header}\n\n${body}`;
     await parent.submit(
       {
         type: 'input',
-        // 拼接仍是 `${header}\n\n${body}\n\n${footer}`；页脚是「汇报」，不是分身的「汇总」。
-        content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
+        content: renderPrompt('events/work-receipt', {
+          receipt: {
+            kind: 'assignment',
+            id: input.taskId,
+            status,
+            copy,
+            footer: renderPrompt('events/receipt-footer'),
+          },
+        }),
         whenBusy: 'followUp',
         requestId: reportRequestId(input.taskId, round),
         entry: {
@@ -627,7 +636,7 @@ async function reportWorkOrder(
           data: {
             from: existing?.toBotId ?? '',
             to: input.fromBotId,
-            text: `${header}\n\n${body}`,
+            text: copy,
             direction: 'reply',
             taskId: input.taskId,
             at: Date.now(),

@@ -23,6 +23,18 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
+/** openai-completions 请求体里最后一条 user 消息的正文。 */
+function lastUserText(bodyText: string): string {
+  const body = JSON.parse(bodyText) as { messages?: { role: string; content: unknown }[] };
+  const last = [...(body.messages ?? [])].reverse().find((message) => message.role === 'user');
+  if (!last) return '';
+  if (typeof last.content === 'string') return last.content;
+  if (Array.isArray(last.content)) {
+    return last.content.map((part: { type?: string; text?: string }) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
+  }
+  return '';
+}
+
 let requestMode: 'normal' | 'fail' | 'silent' | 'hold-dm' = 'normal';
 const seenPrompts: string[] = [];
 /** `hold-dm` 挂住不回的响应：模拟「DM 正在长回合」（手工 `end()` 放行）。 */
@@ -34,7 +46,7 @@ const provider = http.createServer((req, res) => {
   req.on('end', () => {
     const bodyText = Buffer.concat(chunks).toString('utf8');
     seenPrompts.push(bodyText);
-    const isWake = /(?<!`)\[定时任务/.test(bodyText);
+    const isWake = lastUserText(bodyText).trimStart().startsWith('<event kind="routine_wake"');
 
     // 只挂住 DM 的那一轮（worker 的执行 prompt 里没有这个标记），模拟用户正在跟 Bot 长聊。
     if (requestMode === 'hold-dm' && bodyText.includes('DM-BUSY')) {
@@ -221,11 +233,15 @@ test('follow turns a delivered run into a wake-up exactly once, and refuses a si
   assert.equal(second.status, 200);
   assert.deepEqual(await second.json(), { followed: true });
 
+  const isFollowWake = (body: string) => {
+    const text = lastUserText(body);
+    return text.includes('<event kind="routine_wake"') && text.includes('status="已完成"') && text.includes('跟进演练');
+  };
   await waitFor(
-    () => seenPrompts.some((body) => body.includes('[定时任务已完成]') && body.includes('跟进演练')),
+    () => seenPrompts.some(isFollowWake),
     'the follow wake-up reaches the model',
   );
-  const wakePrompts = seenPrompts.filter((body) => body.includes('[定时任务已完成]') && body.includes('跟进演练'));
+  const wakePrompts = seenPrompts.filter(isFollowWake);
   assert.equal(wakePrompts.length, 1, 'exactly one wake-up round, even though follow was called twice');
   await waitFor(
     () => Boolean(platform.db.listScheduledTaskRuns({ scheduleId: schedule.id })[0]?.wokenAt),

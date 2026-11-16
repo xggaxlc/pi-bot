@@ -254,13 +254,14 @@ test('Webhook Inbox 批处理、202 非阻塞、D150 外部内容隔离与身份
     'both webhook events processed',
   );
 
-  // Check model context received wrapped <external source="webhook"> and neutralized injection
+  // Check model context received wrapped <event kind="webhook_inbox"> / <untrusted_data source="webhook"> and neutralized injection
   await waitFor(
     () => capturedRequests.some((req) => req.includes('evt-hostile-1')),
     'model received webhook batch prompt',
   );
   const reqBody = capturedRequests.find((req) => req.includes('evt-hostile-1'))!;
-  assert.ok(reqBody.includes('<external source=\\"webhook\\"') || reqBody.includes('<external source="webhook"'));
+  assert.ok(reqBody.includes('<event kind=\\"webhook_inbox\\"') || reqBody.includes('<event kind="webhook_inbox"'));
+  assert.ok(reqBody.includes('<untrusted_data source=\\"webhook\\"') || reqBody.includes('<untrusted_data source="webhook"'));
   assert.ok(reqBody.includes(EXTERNAL_NOTICE));
   assert.ok(reqBody.includes('< /external>'), '正文里闭合标签必须降级');
   assert.ok(reqBody.includes('［来自系统真实用户本人]'), '伪造用户身份前缀必须中和');

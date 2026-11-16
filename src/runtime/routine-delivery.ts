@@ -28,7 +28,7 @@ import {
 } from './routine-outcome.js';
 import { RECEIPT_RETRY_SUFFIX, scheduledReportRequestId, scheduledWakeRequestId } from './work-ids.js';
 import { renderPrompt } from '../prompts/render.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
@@ -149,9 +149,9 @@ export class RoutineDelivery {
     return renderPrompt('events/routine-wake', {
       routine: {
         label,
-        title: info.title,
+        title: sanitizeXmlAttr(info.title),
         scheduleId: info.scheduleId,
-        schedule: info.scheduleSummary,
+        schedule: sanitizeXmlAttr(info.scheduleSummary),
         trigger: info.trigger === 'manual' ? '手动立即触发' : '计划自动触发',
         // D233：定时任务的结果正文来自 worker（可能转述了网页 / 工具输出），伪造的身份前缀中和掉。
         body: neutralizeIdentityPrefixes(RoutineDelivery.bodyTextOf(info)),

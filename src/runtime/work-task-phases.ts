@@ -49,7 +49,7 @@ import type {
   WorkTaskInput,
   WorkTerminalStatus,
 } from './work-task-types.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
 export {
@@ -555,7 +555,9 @@ async function runSubagent(
   const submission = await handle.submit(
     {
       type: 'input',
-      content: renderPrompt('events/subagent-spec', { run: { id: input.workId, title: input.title, spec: neutralizeIdentityPrefixes(spec) } }),
+      content: renderPrompt('events/subagent-spec', {
+        run: { id: input.workId, title: sanitizeXmlAttr(input.title), spec: neutralizeIdentityPrefixes(spec) },
+      }),
       whenBusy: 'followUp',
       requestId: subagentSpecRequestId(input.workId),
       entry: {

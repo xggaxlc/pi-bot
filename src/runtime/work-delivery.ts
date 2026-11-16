@@ -92,8 +92,9 @@ export interface ReceiptCopyInput {
  * 与旧 `reportWorkOrder` / `subagent.report` 的拼法逐字相同——这是用户看得见的那几行，别顺手改。
  */
 export function receiptCopyOf(input: ReceiptCopyInput): string {
+  const title = neutralizeIdentityPrefixes(input.title);
   if (input.kind === 'subagent') {
-    const vars = { run: { id: input.workId, title: input.title } };
+    const vars = { run: { id: input.workId, title } };
     const header =
       input.status === 'completed'
         ? renderPrompt('events/subagent-header-completed', vars)
@@ -115,13 +116,13 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
       : undefined;
   const header =
     input.status === 'completed'
-      ? renderPrompt('events/task-header-completed', { task: { id: input.workId, title: input.title } })
+      ? renderPrompt('events/task-header-completed', { task: { id: input.workId, title } })
       : input.status === 'timeout'
-        ? renderPrompt('events/task-header-timeout', { task: { id: input.workId, title: input.title } })
+        ? renderPrompt('events/task-header-timeout', { task: { id: input.workId, title } })
         : failure?.header
           ? // 命名失败的标题是动态文本（turn_limit 的文案在 `turn-limit.ts`），留在 TS。
-            `[任务 #${input.workId} ${failure.header}] ${input.title}`
-          : renderPrompt('events/task-header-failed', { task: { id: input.workId, title: input.title } });
+            `[任务 #${input.workId} ${failure.header}] ${title}`
+          : renderPrompt('events/task-header-failed', { task: { id: input.workId, title } });
   const text = neutralizeIdentityPrefixes(input.result.trim());
   const body = failure
     ? text
@@ -216,14 +217,21 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
   const task = wiring.db.getTask(delivery.workId);
   const copy = receiptCopyOf(copyInputOf(delivery));
 
-  // 轮次让回执的 requestId 跟着走：续跑轮复用第一轮的 id 会被底座去重，派单方永远看不到第二条。
   const round = task?.resumeRound ?? 0;
   const parent = await parentOf(wiring, delivery.originConversationId);
   if (parent) {
     await parent.submit(
       {
         type: 'input',
-        content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
+        content: renderPrompt('events/work-receipt', {
+          receipt: {
+            kind: 'assignment',
+            id: delivery.workId,
+            status: delivery.status,
+            copy,
+            footer: renderPrompt('events/receipt-footer'),
+          },
+        }),
         whenBusy: 'followUp',
         requestId: reportRequestId(delivery.workId, round),
         entry: {
@@ -310,7 +318,15 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
       const submission = await parent.submit(
         {
           type: 'input',
-          content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
+          content: renderPrompt('events/work-receipt', {
+            receipt: {
+              kind: 'subagent',
+              id: delivery.workId,
+              status: delivery.status,
+              copy,
+              footer: renderPrompt('events/receipt-footer'),
+            },
+          }),
           whenBusy: 'followUp',
           requestId: subagentReportRequestId(delivery.workId),
           entry: {

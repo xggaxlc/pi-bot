@@ -440,9 +440,9 @@ const TIME_PATTERNS: { pattern: RegExp; placeholder: string }[] = [
 /** 第一条 user 消息就是平台事件的场景（DM 的第一条是用户正文，不收）。 */
 const EVENT_SCENARIOS: ReadonlySet<ScenarioName> = new Set(['subagent', 'work-order', 'routine']);
 
-/** 事件样本的额外归一化：定时任务触发里「当前时间：<TS>（时区）」的时区跟机器走。 */
+/** 事件样本的额外归一化：定时任务触发里的时区（含 XML `timezone="..."` 属性）跟机器走。 */
 function normalizeEvent(text: string): string {
-  return text.replace(/<TS>（[^）\n]+）/g, '<TS>（<TZ>）');
+  return text.replace(/<TS>（[^）\n]+）/g, '<TS>（<TZ>）').replace(/timezone="[^"]+"/g, 'timezone="<TZ>"');
 }
 
 function normalize(text: string, replacements: readonly Replacement[]): string {

@@ -51,9 +51,9 @@ const provider = http.createServer((req, res) => {
       res.end();
     };
 
-    // 叫醒主对话的那条输入以 `[定时任务…]` 开头。只看**最后一条 user 消息的开头**：系统提示（kernel/conversation.md）
+    // 叫醒主对话的那条输入以 `<event kind="routine_wake"` 开头。只看**最后一条 user 消息的开头**：系统提示（kernel/conversation.md）
     // 和更早的历史里也会出现这几个字，扫整个请求体会把它们误当成叫醒。
-    const isDmReport = lastUserText(bodyText).trimStart().startsWith('[定时任务');
+    const isDmReport = lastUserText(bodyText).trimStart().startsWith('<event kind="routine_wake"');
 
     if (requestMode === 'fail_worker' && !isDmReport) {
       res.writeHead(400, { 'content-type': 'application/json' });
@@ -324,11 +324,15 @@ test("deliver: 'wake' keeps the old behaviour: the same card, then a wake-up inp
 
   // D220 rewrote the wake-up instruction: fix things here (main DM) or in a background task, never back in the routine.
   // The Bot's round is a separate run, so wait for it to actually reach the model instead of racing the wake-up.
+  const isDoneWake = (body: string) => {
+    const text = lastUserText(body);
+    return text.trimStart().startsWith('<event kind="routine_wake"') && text.includes('status="已完成"');
+  };
   await waitFor(
-    () => seenPrompts.slice(promptsBefore).some((body) => body.includes('[定时任务已完成]')),
+    () => seenPrompts.slice(promptsBefore).some(isDoneWake),
     'the wake-up input reaches the model',
   );
-  const wakePrompt = seenPrompts.slice(promptsBefore).find((body) => body.includes('[定时任务已完成]'));
+  const wakePrompt = seenPrompts.slice(promptsBefore).find(isDoneWake);
   assert.ok(wakePrompt, 'the wake-up input reaches the model');
   assert.match(wakePrompt!, /巡检类只做了检查、没有修复/);
   assert.match(wakePrompt!, /耗时的开分身或派任务去做/);
@@ -629,11 +633,11 @@ test('empty result on success: the run is recorded but nothing is delivered to t
     'no new scheduled-report card at all',
   );
   // Only this run's *notification* counts. The worker execution prompt also carries the schedule id (the thread title
-  // is `sched:<id>`), so the discriminator is the notification header `[定时任务…]`; other schedules in this file
+  // is `sched:<id>`), so the discriminator is the `<event kind="routine_wake"` envelope; other schedules in this file
   // recover late and would pollute a global count.
   const newPrompts = seenPrompts
     .slice(promptsBefore)
-    .filter((body) => /(?<!`)\[定时任务/.test(body) && body.includes(schedule.id));
+    .filter((body) => lastUserText(body).trimStart().startsWith('<event kind="routine_wake"') && body.includes(schedule.id));
   assert.deepEqual(newPrompts, [], 'a silent run must not wake the bot (no dm notification prompt was built)');
 });
 
@@ -703,7 +707,7 @@ test('the run prompt teaches routine_complete instead of a text marker', async (
   );
 
   // D228：巡检 / 执行与 routine_complete 的规则在 system（thread/routine.md），事件只带任务内容；整份请求体都算。
-  const execPrompt = seenPrompts.find((body) => body.includes('定时任务触发'));
+  const execPrompt = seenPrompts.find((body) => lastUserText(body).includes('<event kind="routine_trigger"'));
   assert.ok(execPrompt, 'the run prompt reaches the provider');
   assert.match(execPrompt!, /routine_complete/, 'the model is told to end with routine_complete');
   assert.match(execPrompt!, /notify: false/);

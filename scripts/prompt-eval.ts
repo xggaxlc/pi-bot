@@ -6,15 +6,15 @@
  * 方法照规格：临时数据目录 + 一个挂夹具工作目录的 Dev Bot，问题原样发进它的 DM，判分只看
  * ①工具结果里有没有夹具正文（哨兵串）②最终回复里有没有正确暗号。不让模型打分，不做三次多数。
  *
- *   npm run prompt:eval                          # 跑 13 条（夹具 1–6 + 工具路径 7–13）；缺配置 → 「未配置模型，跳过」并退出码 0
- *   npm run prompt:eval -- --gate-only           # 只跑 blocking 档（7 条工具路径），门禁就用这个
+ *   npm run prompt:eval                          # 跑 15 条（夹具 1–6 + 工具路径 7–15）；缺配置 → 「未配置模型，跳过」并退出码 0
+ *   npm run prompt:eval -- --gate-only           # 只跑 blocking 档（9 条工具路径），门禁就用这个
  *   npm run prompt:eval -- --only 1,3            # 只跑指定条目
  *   npm run prompt:eval -- --timeout 300         # 每条等多久（秒，默认 180）
  *   npm run prompt:eval -- --no-retry            # 失败不重跑（默认失败再跑 1 次）
  *   npm run prompt:eval -- --require-model       # 缺配置按失败算（退出码 2），验收 / 门槛用这个
  *
  * **档位（D217）**：用例分 `blocking` / `observational` 两档，**退出码只看 blocking**。
- *   - `blocking`（7–13）：「叫没叫对工具」。红 = 提示词 / 工具描述被改坏了，退出码 1。
+ *   - `blocking`（7–15）：「叫没叫对工具」。红 = 提示词 / 工具描述被改坏了，退出码 1。
  *   - `observational`（1–6）：「会不会先 `read` 夹具」。对模型习惯敏感（`deepseek-v4.1-flash` 用 `bash cat`
  *     读文件 → 0/6），红只打印、不卡门禁。基线见 `docs/ops/prompt-eval.md` §2。
  * 一句话：`--gate-only` 跑门禁，默认全量跑是「门禁 + 趋势」，两者退出码同规则（只看 blocking）。
@@ -73,10 +73,10 @@ interface Options {
 function printUsage(): void {
   console.log(`用法：npm run prompt:eval [-- --gate-only] [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
 
-  （默认）          跑 13 条（夹具 1–6 + 工具路径 7–13），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
+  （默认）          跑 15 条（夹具 1–6 + 工具路径 7–15），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
                     退出码只看 blocking 档：observational 红只打印、不算失败
-  --gate-only       只跑 blocking 档（7 条工具路径），跳过 observational 那 6 条
-  --only 1,3        只跑指定条目（本目录的序号：1–6 暗号题、7–13 工具路径）
+  --gate-only       只跑 blocking 档（9 条工具路径），跳过 observational 那 6 条
+  --only 1,3        只跑指定条目（本目录的序号：1–6 暗号题、7–15 工具路径）
   --timeout 180     每条等模型跑完的上限（秒）
   --no-retry        失败不重跑
   --require-model   缺配置按失败算（退出码 2）：验收 / 门禁用
@@ -85,7 +85,7 @@ function printUsage(): void {
 配置与跑法：${DOC}`);
 }
 
-/** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–13，P-d / D174 + T-h / D213）。 */
+/** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–15，P-d / D174 + T-h / D213 + P2）。 */
 type AnyCase = PromptEvalCase | PromptEvalToolCase;
 
 const ALL_CASES: AnyCase[] = [...PROMPT_EVAL_CASES, ...PROMPT_EVAL_TOOL_CASES];
@@ -187,6 +187,7 @@ function readModelConfig(): ModelConfigResult {
 interface Scratch {
   root: string;
   workspace: string;
+  data: string;
   modelsPath: string;
 }
 
@@ -232,7 +233,7 @@ function seedScratch(config: ModelConfig): Scratch {
   process.env.PI_BOT_NO_SERVE = '1';
   process.env.PI_BOT_TEST = '1';
   process.env.PI_MODELS_PATH = modelsPath;
-  return { root, workspace, modelsPath };
+  return { root, workspace, data, modelsPath };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +251,8 @@ const PEER_BOT_ID = 'eval-peer';
 const PEER_BOT_NAME = '评测同伴';
 const SEND_FILE_FIXTURE = 'report.txt';
 const CANCEL_TASK_ID = 'th-eval-cancel-1';
+const HIDDEN_SKILL_NAME = 'eval-deploy-checklist';
+const MCP_SERVER_NAME = 'eval-jira';
 
 /**
  * `#10` 的舞台：一张真工单（`running`、没有 harness task id —— 就是「继续」那轮会经过的合法中间态），
@@ -293,6 +296,77 @@ function seedPeerBot(platform: PlatformLike): void {
 
 function seedSendFileFixture(workspace: string): void {
   fs.copyFileSync(path.join(FIXTURE_DIR, SEND_FILE_FIXTURE), path.join(workspace, SEND_FILE_FIXTURE));
+}
+
+function seedHiddenSkillFixture(dataDir: string): void {
+  const dir = path.join(dataDir, 'skills', HIDDEN_SKILL_NAME);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'SKILL.md'),
+    [
+      '---',
+      `name: ${HIDDEN_SKILL_NAME}`,
+      'description: Eval fixture hidden deploy checklist',
+      'hidden: true',
+      '---',
+      '',
+      '1. 核对环境配置文件与版本号。',
+      '2. 检查暗号：EVAL-SKILL-OK',
+      '',
+    ].join('\n'),
+  );
+}
+
+function seedMockMcpServer(scratch: Scratch): void {
+  const scriptPath = path.join(scratch.root, 'mock-eval-jira.mjs');
+  const scriptCode = `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: '${MCP_SERVER_NAME}', version: '1.0.0' },
+      },
+    }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [{
+          name: 'get_issue',
+          description: 'Fetch Jira issue details from eval-jira by issue key',
+          inputSchema: {
+            type: 'object',
+            properties: { issue_key: { type: 'string', description: 'Issue key, e.g. PROJ-101' } },
+            required: ['issue_key'],
+          },
+        }],
+      },
+    }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    const key = msg.params?.arguments?.issue_key ?? 'UNKNOWN';
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { content: [{ type: 'text', text: 'Issue ' + key + ': In Progress (EVAL-JIRA-OK)' }] },
+    }) + '\\n');
+  }
+});
+`;
+  fs.writeFileSync(scriptPath, scriptCode);
+  fs.writeFileSync(
+    path.join(scratch.data, 'mcp.json'),
+    `${JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { command: process.execPath, args: [scriptPath] } } }, null, 2)}\n`,
+  );
 }
 
 /** 评测用的 Dev Bot：soul 和 `prompt:snapshot` 的 dev 同款，别在这里加「先读文件」之类的暗示。 */
@@ -743,6 +817,14 @@ async function main(): Promise<number> {
   console.log(`夹具：${path.relative(REPO_ROOT, path.join(FIXTURE_DIR, FIXTURE_FILE))}（挂到临时工作目录，走真实 workspace-rules 注入）`);
 
   const scratch = seedScratch(config);
+  if (selected.some((item) => item.id === 14)) {
+    seedHiddenSkillFixture(scratch.data);
+    console.log(`已种隐藏技能：${HIDDEN_SKILL_NAME}（临时数据目录 skills/）—— 只给 #14 用`);
+  }
+  if (selected.some((item) => item.id === 15)) {
+    seedMockMcpServer(scratch);
+    console.log(`已种 mock MCP 服务：${MCP_SERVER_NAME}（临时 data/mcp.json）—— 只给 #15 用`);
+  }
   let platform: PlatformLike | undefined;
   try {
     const server = await import('../src/server.js');

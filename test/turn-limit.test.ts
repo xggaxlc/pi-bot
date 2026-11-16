@@ -124,8 +124,8 @@ function firstUserText(body: unknown): string {
  * receipt waking the delegator's dm; anything else is background noise (memory, compaction) and gets a short answer.
  */
 function routeKey(first: string): string {
-  if (/^\[来自同伴智能体 .+? 的委派任务 #/.test(first)) return 'work-order';
-  if (first.startsWith('[任务 #')) return 'delegator';
+  if (first.startsWith('<event kind="task_spec"')) return 'work-order';
+  if (first.startsWith('<event kind="work_receipt"')) return 'delegator';
   return 'other';
 }
 
@@ -370,10 +370,10 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
 
   const receipts = await waitForEntries(
     pmDm,
-    (entries) => entries.some((entry) => entry.text.startsWith(`[任务 #${taskId} 未完成：已达轮次上限]`)),
+    (entries) => entries.some((entry) => entry.text.includes(`[任务 #${taskId} 未完成：已达轮次上限]`)),
     'the round-cap receipt',
   );
-  const cappedReceipt = receipts.find((entry) => entry.text.startsWith(`[任务 #${taskId} 未完成：已达轮次上限]`));
+  const cappedReceipt = receipts.find((entry) => entry.text.includes(`[任务 #${taskId} 未完成：已达轮次上限]`));
   assert.ok(cappedReceipt, 'the delegator must see 已达轮次上限 in the header');
   assert.match(cappedReceipt!.text, /已达工具轮次上限（1\/1）/);
 
@@ -455,13 +455,14 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
   assert.equal(done.resumeRound, 1);
   // H4b：续跑那一轮也是可合并终态，回执由刷桶器在窗口之后交（D172）。
   await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  const doneHeader = `[任务 #${taskId} 完成]`;
   const doneReceipts = await waitForEntries(
     pmDm,
-    (entries) => entries.some((entry) => entry.text.startsWith(`[任务 #${taskId} 完成]`)),
+    (entries) => entries.some((entry) => entry.text.includes(doneHeader)),
     'the second round receipt',
   );
   assert.ok(
-    doneReceipts.some((entry) => entry.text.startsWith(`[任务 #${taskId} 完成]`)),
+    doneReceipts.some((entry) => entry.text.includes(doneHeader)),
     'the second round reports its own receipt',
   );
 
@@ -549,13 +550,14 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
   assert.equal(stopped.error, '任务执行超时');
   assert.equal(stopped.progress, '执行超时');
   assert.equal(stopped.failureReason, '');
+  const timeoutHeader = `[任务 #${timedOut.id} 超时]`;
   const timeoutReceipts = await waitForEntries(
     pmDm,
-    (entries) => entries.some((entry) => entry.text.startsWith(`[任务 #${timedOut.id} 超时]`)),
+    (entries) => entries.some((entry) => entry.text.includes(timeoutHeader)),
     'the timeout receipt',
   );
   assert.ok(
-    timeoutReceipts.some((entry) => entry.text.startsWith(`[任务 #${timedOut.id} 超时]`)),
+    timeoutReceipts.some((entry) => entry.text.includes(timeoutHeader)),
     'the timeout header is unchanged: [任务 #<id> 超时]',
   );
 });

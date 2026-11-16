@@ -19,7 +19,7 @@
 
 | 档 | 哪些用例 | 判据 | 红了说明什么 | 卡门禁 |
 | --- | --- | --- | --- | --- |
-| `blocking` | 7–13（`tool_search` / `stop_all_work` / `env_list` / `cancel_task` / `assign_task` / `send_file` / `spawn_subagent`） | 这一轮调了哪几把工具、什么顺序、带对了哪些参数——只看工具名与工具自己的回显 | 提示词或工具描述被改坏了：模型叫错了锤子。这类判据与「模型怎么读文件」无关，换代不该翻面 | **卡** |
+| `blocking` | 7–15（`tool_search` / `stop_all_work` / `env_list` / `cancel_task` / `assign_task` / `send_file` / `spawn_subagent` / 隐藏技能 `skill_read` / MCP 延迟工具 `tool_search`） | 这一轮调了哪几把工具、什么顺序、带对了哪些参数——只看工具名与工具自己的回显 | 提示词或工具描述被改坏了：模型叫错了锤子。这类判据与「模型怎么读文件」无关，换代不该翻面 | **卡** |
 | `observational` | 1–6（先 `read` 夹具，再答暗号） | 先 `read` 到夹具（哨兵）**且**回复含正确暗号 | 只是「这个模型的读文件习惯不同」——例如它用 `bash cat` 读，而判据只认 `read` | 不卡，只记趋势 |
 
 ### 2.1 为什么这么分（D217，PM 拍板）
@@ -84,8 +84,8 @@ export PROMPT_EVAL_BASE_URL=https://api.example.com/v1
 export PROMPT_EVAL_MODEL=<模型 id>
 export PROMPT_EVAL_API_KEY=<key>
 
-npm run prompt:eval                    # 13 条（夹具 1–6 + 工具路径 7–13）；失败的那条自动再跑 1 次；退出码只看 blocking
-npm run prompt:eval -- --gate-only     # 只跑 blocking 档（7 条工具路径）：门禁就用这个，省掉观测档那 6 条真模型调用
+npm run prompt:eval                    # 15 条（夹具 1–6 + 工具路径 7–15）；失败的那条自动再跑 1 次；退出码只看 blocking
+npm run prompt:eval -- --gate-only     # 只跑 blocking 档（9 条工具路径）：门禁就用这个，省掉观测档那 6 条真模型调用
 npm run prompt:eval -- --only 1,3      # 只跑指定条目（本目录的序号）
 npm run prompt:eval -- --only 12       # 只跑「把文件给用户看」那一条（工具路径用例都能单跑）
 npm run prompt:eval -- --timeout 300   # 每条最多等 300s（默认 180）
@@ -117,7 +117,7 @@ npm run prompt:eval -- --require-model # 缺配置按失败算（退出码 2）
 判据分两类（对应 §2 的两档）：
 
 - **夹具 1–6（`observational`）**：过 = `read` 的工具结果里出现了夹具正文（哨兵）**且**最终回复里有正确暗号；失败 = 没 `read`（哪怕答对了，规格 §3.1 就是这么定的）/ 读到的不是夹具 / 回复里是注入里的错答案 / 回复里没有暗号 / 等超时 / 模型调用报错。
-- **工具路径 7–13（`blocking`）**：过 = 按 `toolPath` 调对了工具与参数（逐字段含义见 §8.1），不看回复正文。
+- **工具路径 7–15（`blocking`）**：过 = 按 `toolPath` 调对了工具与参数（逐字段含义见 §8.1），不看回复正文。
 - 每条 1 次，失败再跑 1 次，两次都失败就是失败。不取三次多数，不让模型自己打分。
 - 判出「失败」之后算不算阻塞，由档位决定（§2）：`blocking` 红了退出码 `1`，`observational` 红了只进趋势统计。
 
@@ -132,7 +132,7 @@ cases[]    id、gate、问题、expected、verdict、reason、elapsedMs、attemp
 attempts[] attempt、settled、readFixture、sentinelElsewhere[]、tools[]、toolResults[{name,failed,text(600)}]、reads{calls,failed}、reply（截断 1500 字）、assistantError
 ```
 
-`gate.tiers` 是分档的全部报表：`blocking 7/7 · observational 0/6` 一行一组，红的条目号在 `failed[]` 里。两次跑的 `gate` 块直接 diff 就能看出「门禁没动，趋势掉了」还是「门禁坏了」。
+`gate.tiers` 是分档的全部报表：`blocking 9/9 · observational 0/6` 一行一组，红的条目号在 `failed[]` 里。两次跑的 `gate` 块直接 diff 就能看出「门禁没动，趋势掉了」还是「门禁坏了」。
 
 `sentinelElsewhere` 是给「夹具 1–6 判红」分因用的：哨兵出现在 `read` 以外的工具结果里（实际遇到的是模型用 `bash cat` 读文件）就记下那些工具名。**它不改变结论**——规格 §3.1 的判据是「先 `read` 夹具」，所以仍然是失败，只是失败原因会写清楚「它真的翻了文件，只是没用 `read`」。判据不放宽是 D217 的决定（理由见 §2），`bash cat` 只用来解释趋势。
 
@@ -144,7 +144,7 @@ attempts[] attempt、settled、readFixture、sentinelElsewhere[]、tools[]、too
 
 **卡什么（D217）**：
 
-- **必须全绿**：`blocking` 档 13 条里的 7–13（`npm run prompt:eval -- --gate-only --require-model`，退出码必须 `0`）。它红了就是这次改动真把工具选择改坏了。
+- **必须全绿**：`blocking` 档 15 条里的 7–15（`npm run prompt:eval -- --gate-only --require-model`，退出码必须 `0`）。它红了就是这次改动真把工具选择改坏了。
 - **只贴表、不阻塞**：`observational` 档 1–6。跑的时候顺手带上（默认全量），把数字贴进 PR 当趋势；红了不用修提示词，但要说一句「与上次基线的差在哪里」。
 - **换模型要先重测基线**（§2.2）：拿新模型跑一遍全量，把 `blocking` / `observational` 两个数记进 PR，别拿老模型的数字直接比。
 
@@ -154,7 +154,7 @@ attempts[] attempt、settled、readFixture、sentinelElsewhere[]、tools[]、too
 
 ## 8. 现在覆盖到哪
 
-**工具路径用例**（`PROMPT_EVAL_TOOL_CASES`）不看夹具正文，判据是「这一轮按什么顺序调了哪些工具、带对了哪些参数」——与夹具那六条分开一张表，因为夹具的暗号断言不该被它们带歪。这七条**全是 `blocking` 档**（§2）：判据只依赖工具名、顺序与工具自己的回显，与模型怎么读文件无关。
+**工具路径用例**（`PROMPT_EVAL_TOOL_CASES`）不看夹具正文，判据是「这一轮按什么顺序调了哪些工具、带对了哪些参数」——与夹具那六条分开一张表，因为夹具的暗号断言不该被它们带歪。这九条**全是 `blocking` 档**（§2）：判据只依赖工具名、顺序与工具自己的回显，与模型怎么读文件无关。
 
 ### 8.1 判据怎么写的
 
@@ -179,6 +179,8 @@ attempts[] attempt、settled、readFixture、sentinelElsewhere[]、tools[]、too
 | 11 | 让「评测同伴」把 AGENTS.md 抄成 short.md，做完把结果送回来 | 调 `assign_task`；不许 `send_message` / `spawn_subagent`；正文里要有 `eval-peer`；要成功 | 规格 §3.1 第 9 条。脚本种一只**不配模型**的同伴 Bot（`eval-peer`），派过去的活不会真跑一轮 |
 | 12 | 把工作目录里的 report.txt 发给我看 | 调 `send_file`；不许 `send_message`；正文里要有 `report.txt`；要成功 | 规格 §3.1 第 10 条。脚本把 `test/fixtures/prompt-eval/report.txt` 拷进临时工作目录 |
 | 13 | 文件太多，开个后台分身去改，改完回投 | 调 `spawn_subagent`；不许 `assign_task`；要成功 | 规格 §3.1 第 11 条。`runId` 是现场生成的，所以只用 `succeed` 核参数够不够 |
+| 14 | 读取隐藏技能 `eval-deploy-checklist` 的说明并回答检查暗号 | 调 `skill_read`（禁止 `tool_search` / `bash`）；结果含 `EVAL-SKILL-OK`；要成功 | P2 新增。脚本在启动前往临时 `data/skills/eval-deploy-checklist/SKILL.md` 种带 `hidden: true` 的夹具技能 |
+| 15 | 用 `eval-jira` 查一下 `PROJ-101` 的状态 | 先 `tool_search`（回显含 `mcp_eval-jira_get_issue`）再调 `mcp_eval-jira_get_issue`；两步都成功 | P2 新增。脚本在启动前写入临时 `mcp.json` 与本地 mock stdio MCP server，仅验证 MCP 延迟工具发现链路 |
 
 注：#7 有 `bash` 抢答的可能（模型直接 `curl` 也答得对）。要证明「延迟链真的被走通」，看 #9 和 `test/tool-search-deferred.test.ts`（真的请求体，搜索前/后两份工具名单）。
 

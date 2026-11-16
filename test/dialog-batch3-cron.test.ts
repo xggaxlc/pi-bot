@@ -115,12 +115,12 @@ function firstUserText(body: unknown): string {
  * down, and `BATCH3-SUB2` has to be checked first because it contains `BATCH3-SUB`.
  */
 function routeKey(first: string): string {
-  if (first.includes('【定时任务触发】')) return 'cron';
-  if (first.startsWith('[定时任务')) return 'notify';
+  if (first.includes('<event kind="routine_trigger"')) return 'cron';
+  if (first.startsWith('<event kind="routine_wake"')) return 'notify';
   if (first.includes('BATCH3-SUB2')) return 'grandchild';
-  // A hand-off names the board task it belongs to: `[来自同伴智能体 <bot> 的委派任务 #<id>]`. Keying on that id keeps
+  // A hand-off names the board task it belongs to: `<event kind="task_spec" id="<id>" ...>`. Keying on that id keeps
   // two rounds of the same executor apart, and a held response stays addressable while a second one is queued.
-  const handoff = /^\[来自同伴智能体 .+? 的委派任务 #([^\]]+)\]/.exec(first);
+  const handoff = /^<event kind="task_spec" id="([^"]+)"/.exec(first);
   if (handoff) return `child:${handoff[1]}`;
   if (first.includes('BATCH3-SUB')) return 'child';
   return 'other';
@@ -556,7 +556,7 @@ test('同一 schedule 连续两次触发：run / worker 会话各自独立，派
   assert.equal(platform.db.listTasks({ limit: 500 }).filter((row) => row.title === 'BATCH3 连续子任务').length, 0);
   for (const cid of [firstRun.workerConversationId!, secondRun.workerConversationId!]) {
     const texts = await textsOf(cid);
-    assert.equal(texts.filter((text) => text.includes('【定时任务触发】')).length, 1, 'its own execution prompt only');
+    assert.equal(texts.filter((text) => text.includes('<event kind="routine_trigger"')).length, 1, 'its own execution prompt only');
     assert.equal(texts.filter((text) => text.includes('定时任务的执行会话里不能派任务')).length, 1);
   }
 });

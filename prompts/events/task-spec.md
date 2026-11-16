@@ -1,2 +1,3 @@
-[来自同伴智能体 {{task.fromBotId}} 的委派任务 #{{task.id}}]：
+<event kind="task_spec" id="{{task.id}}" from="{{task.fromBotId}}">
 {{task.spec}}
+</event>

@@ -19,6 +19,7 @@ import { executionConversationId } from '../domain/types.js';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
 import { createLogger, runWithLogContext } from '../log.js';
+import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueuedInput } from './conversation-queue.js';
@@ -89,6 +90,16 @@ export interface ConversationServiceDeps {
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
+/**
+ * 构造用户消息的模型侧文本：外层包裹 XML 事件信封与时间戳前缀，正文中的协议标签一律中和。
+ */
+export function buildUserModelText(
+  text: string,
+  clock = formatPromptClock(Date.now(), resolveInstanceTimezone()),
+): string {
+  return `${renderPrompt('events/user-prefix', { message: clock })}\n${neutralizeProtocolTags(text)}\n</event>`;
+}
+
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
 
@@ -390,9 +401,7 @@ export class ConversationService {
     const saved = await storeAttachments(botId, files);
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
     // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
-    const modelText = text.startsWith('[来自系统真实用户本人]')
-      ? text
-      : `${renderPrompt('events/user-prefix', { message: formatPromptClock(Date.now(), resolveInstanceTimezone()) })}\n${text}`;
+    const modelText = buildUserModelText(text);
     const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,

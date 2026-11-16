@@ -17,14 +17,14 @@ import type { TieredVerdict } from '../scripts/prompt-eval-gate.js';
 import { PROMPT_EVAL_CASES, PROMPT_EVAL_TOOL_CASES } from './fixtures/prompt-eval/cases.js';
 
 const ALL_CASES = [...PROMPT_EVAL_CASES, ...PROMPT_EVAL_TOOL_CASES];
-const BLOCKING_IDS = [7, 8, 9, 10, 11, 12, 13];
+const BLOCKING_IDS = [7, 8, 9, 10, 11, 12, 13, 14, 15];
 const OBSERVATIONAL_IDS = [1, 2, 3, 4, 5, 6];
 
 /** 假结果：不跑模型，只造 verdict。 */
 const rows = (override: Record<number, 'pass' | 'fail'> = {}): TieredVerdict[] =>
   ALL_CASES.map((item) => ({ id: item.id, gate: item.gate, verdict: override[item.id] ?? 'pass' }));
 
-test('分档表：夹具 1–6 是 observational，工具路径 7–13 是 blocking', () => {
+test('分档表：夹具 1–6 是 observational，工具路径 7–15 是 blocking', () => {
   assert.deepEqual(
     ALL_CASES.filter((item) => item.gate === 'observational').map((item) => item.id),
     OBSERVATIONAL_IDS,
@@ -33,7 +33,7 @@ test('分档表：夹具 1–6 是 observational，工具路径 7–13 是 block
   assert.deepEqual(
     ALL_CASES.filter((item) => item.gate === 'blocking').map((item) => item.id),
     BLOCKING_IDS,
-    '门禁档应该是 7 条工具路径用例（判据只看工具名与工具自己的回显）',
+    '门禁档应该是 9 条工具路径用例（判据只看工具名与工具自己的回显）',
   );
   for (const item of ALL_CASES) {
     assert.ok(
@@ -48,7 +48,7 @@ test('observational 全红 + blocking 全绿：退出码 0，趋势计数照样�
   const allObservationalRed = rows({ 1: 'fail', 2: 'fail', 3: 'fail', 4: 'fail', 5: 'fail', 6: 'fail' });
   assert.equal(gateExitCode(allObservationalRed), 0, 'observational 红不能卡门禁（D217）');
   assert.deepEqual(tallyByTier(allObservationalRed), [
-    { gate: 'blocking', total: 7, passed: 7, failed: [] },
+    { gate: 'blocking', total: 9, passed: 9, failed: [] },
     { gate: 'observational', total: 6, passed: 0, failed: OBSERVATIONAL_IDS },
   ]);
 });
