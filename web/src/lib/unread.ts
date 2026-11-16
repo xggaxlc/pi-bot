@@ -143,7 +143,12 @@ export interface FoldUnreadInput extends UnreadState {
  */
 export function foldUnread({ rows, marks, incoming, replaceAll, activeBotId }: FoldUnreadInput): UnreadState {
   const nextRows: Record<string, UnreadRow> = replaceAll ? {} : { ...rows };
-  const nextMarks: Record<string, number> = { ...marks };
+  const incomingBotIds = new Set(incoming.map((r) => r.botId));
+  const nextMarks: Record<string, number> = replaceAll
+    ? Object.fromEntries(
+        Object.entries(marks).filter(([botId]) => incomingBotIds.has(botId) || botId === activeBotId),
+      )
+    : { ...marks };
   for (const row of incoming) {
     nextRows[row.botId] = row;
     if (typeof row.readSeq === 'number' && Number.isFinite(row.readSeq) && row.readSeq >= 0) {
@@ -196,9 +201,12 @@ export function pendingReadSyncs(
   marks: Record<string, number>,
   serverMarks: Record<string, number>,
   rows: Record<string, UnreadRow>,
+  validBotIds?: Iterable<string>,
 ): ReadSyncTarget[] {
+  const validSet = validBotIds ? (validBotIds instanceof Set ? validBotIds : new Set(validBotIds)) : null;
   const pending: ReadSyncTarget[] = [];
   for (const [botId, seq] of Object.entries(marks)) {
+    if (validSet && !validSet.has(botId)) continue;
     if (!(botId in rows)) continue;
     if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) continue;
     const normalized = Math.trunc(seq);
