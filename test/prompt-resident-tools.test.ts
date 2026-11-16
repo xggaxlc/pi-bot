@@ -1,18 +1,19 @@
 /**
- * P-d 门禁：**点过名的工具不许延迟**（`docs/archive/refactor/10-spec-phase3.md` §2 第 3 条）。
+ * P-d / D241 门禁：**点过名的工具不许延迟**（`docs/archive/refactor/10-spec-phase3.md` §2 第 3 条，D241 允许专用延迟索引节）。
  *
- * 判据直接从黄金快照里读**实际发给模型的请求体**：system 文本里出现的每个工具名，必须出现在同一份快照的 tools
- * 数组里。对不上就失败——那种状态是最坏的一种：提示词写着「用 `web_fetch`」，当轮却没有它，模型会去调一个它没有
- * 的工具（`unoffered`），用户看到的是「做不到 / 出错了」，而不是「先搜一下」。
+ * 判据直接从黄金快照里读**实际发给模型的请求体**：除「## 需要先 `tool_search` 才可用的工具」索引节外，
+ * system 文本里出现的每个工具名，必须出现在同一份快照的 tools 数组里。对不上就失败——那种状态是最坏的一种：
+ * 提示词写着「用 `web_fetch`」，当轮却没有它，模型会去调一个它没有的工具（`unoffered`），用户看到的是「做不到 / 出错了」，
+ * 而不是「先搜一下」。
+ *
+ * D241 补充：在能力清单末尾集中索引 21 个内置延迟工具名，明确告知模型须先 `tool_search`。
+ * 该节内部点名合法，但该节之外依然严禁私自点名延迟工具。
  *
  * 为什么用快照而不是现场拼一份 `instructionsFor`：快照就是请求体的归一化副本（假 provider 截的），并且五个场景
  * （DM / Dev DM / 分身 / 工单 / 定时）各跑了一遍；现场拼一份只能证明那一种配置。
  *
  * 名字表来自**真注册表**（`platform.extensions`），不是快照里出现的那些：延迟的工具本来就不在 tools 数组里，
  * 拿 tools 数组当全集等于自己检查自己。写死一份名单也不行——新加一个延迟工具时，这个门禁就该自动盯上它。
- *
- * 已知的边界（写在这里，免得以后有人当成 bug）：这条门禁只看**工具名**。句子里说「用远程工具」而不点名
- * （`prompts/kernel/remote-environments.md` 的 `remote_*` 通配）它管不到——那是有意的：模型该先 `tool_search`。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -79,6 +80,11 @@ function mentions(text: string, name: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text);
 }
 
+/** 剥除 D241 延迟工具索引块，只保留常规提示词文本，用于检查非索引区是否违规点名延迟工具。 */
+function stripDeferredToolsIndex(system: string): string {
+  return system.replace(/## 需要先 `tool_search` 才可用的工具[\s\S]*?(?=\n## |\n平台所有合法能力|\n===|$)/, '');
+}
+
 /** 真注册表里的全部工具名。 */
 function registeredToolNames(): string[] {
   const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
@@ -89,7 +95,7 @@ function registeredToolNames(): string[] {
   return [...names].sort();
 }
 
-test('system 里点过名的工具，必须在同一份快照的 tools 里（点过名的不许延迟）', () => {
+test('system 里点过名的工具，除「需要先 tool_search 才可用」索引外必须在同一份快照的 tools 里（D174 / D241）', () => {
   const registry = registeredToolNames();
   assert.ok(registry.length > 30, `注册表看起来没读到（只有 ${registry.length} 个工具）`);
 
@@ -97,19 +103,18 @@ test('system 里点过名的工具，必须在同一份快照的 tools 里（点
   for (const scenario of SCENARIOS) {
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);
+    const cleanSystem = stripDeferredToolsIndex(system);
     for (const name of registry) {
-      if (!mentions(system, name)) continue;
+      if (!mentions(cleanSystem, name)) continue;
       if (offered.has(name)) continue;
-      problems.push(`${scenario}: 提示词点了名但这一轮没提供 -> ${name}`);
+      problems.push(`${scenario}: 提示词（非延迟索引区）点了名但这一轮没提供 -> ${name}`);
     }
   }
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（15 个 + env_list + list_secrets），常驻的那一档在', () => {
+test('延迟的那一档不在快照的请求体里（21 个），常驻的那一档在，且延迟清单在索引中点名（D241）', () => {
   const deferred = [
-    'remote_bash',
-    // S-g：`schedule_task` 拆成 9 个 `routine_*`，只留 `routine_list` 常驻，其余 8 个延迟。
     'routine_create',
     'routine_update',
     'routine_pause',
@@ -118,14 +123,19 @@ test('延迟的那一档不在快照的请求体里（15 个 + env_list + list_s
     'routine_run_now',
     'routine_cancel_run',
     'routine_history',
-    'platform',
-    'web_search',
-    'web_fetch',
     'message_task',
     'cancel_task',
     'cancel_subagent',
-    'env_list',
     'list_secrets',
+    'followup_set',
+    'followup_cancel',
+    'followup_list',
+    'env_list',
+    'remote_bash',
+    'web_search',
+    'web_fetch',
+    'skill_promote',
+    'platform',
   ];
   const resident = [
     'tool_search',
@@ -141,9 +151,11 @@ test('延迟的那一档不在快照的请求体里（15 个 + env_list + list_s
   for (const scenario of SCENARIOS) {
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);
+    const cleanSystem = stripDeferredToolsIndex(system);
     for (const name of deferred) {
       assert.equal(offered.has(name), false, `${scenario}: ${name} 不该出现在请求体里`);
-      assert.equal(mentions(system, name), false, `${scenario}: ${name} 也不该被提示词点名`);
+      assert.equal(mentions(cleanSystem, name), false, `${scenario}: ${name} 也不该在延迟索引之外被提示词点名`);
+      assert.ok(mentions(system, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
     }
     for (const name of resident) {
       assert.ok(offered.has(name), `${scenario}: ${name} 必须常驻`);

@@ -14,6 +14,21 @@ export interface CapabilityCategory {
 }
 
 /**
+ * 将 `prompts/kernel/capabilities.md` 切分成常驻分类表与延迟工具索引（D241）。
+ * 以 `## 需要先` 为界：前面为常驻能力分类表，后面为延迟工具索引块。
+ */
+export function splitCapabilitiesDocument(text: string): { resident: string; deferred: string } {
+  const deferredIndex = text.search(/^## 需要先/m);
+  if (deferredIndex === -1) {
+    return { resident: text, deferred: '' };
+  }
+  return {
+    resident: text.slice(0, deferredIndex).trimEnd(),
+    deferred: text.slice(deferredIndex).trim(),
+  };
+}
+
+/**
  * 能力清单的分类与说明（P1：表本身在 `prompts/kernel/capabilities.md`，这里只解析）。
  *
  * 格式只有两种行：`## 分类名`，以及 `- 工具名[/工具名…]：说明`（一组工具共用一句说明）。顺序就是清单顺序。
@@ -23,10 +38,12 @@ export interface CapabilityCategory {
  * - S-g：9 个 `routine_*` 里只有 `routine_list` 常驻，表里只写它；延迟的名字写进提示词就是让模型去调一个当轮
  *   没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
  * - D220：`routine_complete` 只在 `sched:` 执行会话的请求体里，所以那一项只在那里出现。
+ * - D241：延迟工具索引在文档末尾独立成节，不进分类解析表，由 `renderCapabilityPrompt` 单独按可用扩展过滤拼接。
  */
 export function parseCapabilityTable(text: string): CapabilityCategory[] {
+  const { resident } = splitCapabilitiesDocument(text);
   const categories: CapabilityCategory[] = [];
-  for (const raw of text.split('\n')) {
+  for (const raw of resident.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
     const heading = /^## (.+)$/.exec(line);
@@ -43,11 +60,24 @@ export function parseCapabilityTable(text: string): CapabilityCategory[] {
 }
 
 let categoriesCache: CapabilityCategory[] | undefined;
+let deferredPromptCache: string | undefined;
 
 /** 解析后的能力分类（首次调用时读模板，之后复用）。 */
 export function capabilityCategories(): CapabilityCategory[] {
-  categoriesCache ??= parseCapabilityTable(renderPrompt('kernel/capabilities'));
+  if (!categoriesCache) {
+    const { resident } = splitCapabilitiesDocument(renderPrompt('kernel/capabilities'));
+    categoriesCache = parseCapabilityTable(resident);
+  }
   return categoriesCache;
+}
+
+/** 延迟工具索引说明模板（D241：列出 21 个内置延迟工具名与极简说明，告知模型须先 tool_search）。 */
+export function rawDeferredCapabilitiesPrompt(): string {
+  if (deferredPromptCache === undefined) {
+    const { deferred } = splitCapabilitiesDocument(renderPrompt('kernel/capabilities'));
+    deferredPromptCache = deferred;
+  }
+  return deferredPromptCache;
 }
 
 /**
@@ -122,16 +152,28 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
  * Generate structured capability prompt lines based on available extensions and tools.
  * Neutral, objective, and automatically updates as extensions/tools change.
  *
- * **`deferred` 的工具不进这份清单（P-d）**：它们不在当轮请求里，名字写在这里就是让模型去调一个它没有的工具。
- * 清单只列**当轮真的提供**的那一档；延迟的那一档由 `tool_search` 自己介绍（`prompts/kernel/rigid.md` 里那句）。
+ * **`deferred` 的工具不进常驻分类清单（P-d）**：它们不在当轮请求里。
+ * D241：当本会话具备 `tool_search` 能力时，在能力清单末尾拼接延迟工具索引节，告知模型有哪些延迟工具可搜。
+ * 延迟工具行会随启用的插件动态过滤（未启用的插件对应的延迟工具不展示）。
  */
 export function renderCapabilityPrompt(extensions: readonly Extension[], view: CapabilityView = {}): string {
   const omit = view.omit ?? new Set<string>();
   const toolMap = new Map<string, ToolRegistration>();
+  const allToolNames = new Set<string>();
+  let hasToolSearch = false;
+
   for (const ext of extensions) {
     for (const tool of ext.tools ?? []) {
-      if (tool && tool.name && tool.deferred !== true && !omit.has(tool.name)) {
-        toolMap.set(tool.name, tool as ToolRegistration);
+      if (tool && tool.name) {
+        if (!omit.has(tool.name)) {
+          allToolNames.add(tool.name);
+        }
+        if (tool.name === 'tool_search') {
+          hasToolSearch = true;
+        }
+        if (tool.deferred !== true && !omit.has(tool.name)) {
+          toolMap.set(tool.name, tool as ToolRegistration);
+        }
       }
     }
   }
@@ -168,5 +210,44 @@ export function renderCapabilityPrompt(extensions: readonly Extension[], view: C
 
   if (categoryLines.length === 0) return '';
 
-  return [renderPrompt('kernel/capabilities-header'), ...categoryLines].join('\n');
+  const parts = [renderPrompt('kernel/capabilities-header'), ...categoryLines];
+
+  // D241：若具备 tool_search 能力，追加延迟工具索引
+  if (hasToolSearch) {
+    const rawDeferred = rawDeferredCapabilitiesPrompt();
+    if (rawDeferred) {
+      const deferredLines = rawDeferred.split('\n');
+      const filteredLines: string[] = [];
+      let headerLine = '';
+      let footerLine = '';
+
+      for (const line of deferredLines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith('## ')) {
+          headerLine = trimmed;
+          continue;
+        }
+        if (trimmed.startsWith('- ')) {
+          // 提取该行点名的所有英文工具标识符
+          const toolMatches = trimmed.match(/[a-z0-9_]{3,}/g) ?? [];
+          const hasAny = toolMatches.some((name) => allToolNames.has(name));
+          if (hasAny) {
+            filteredLines.push(trimmed);
+          }
+          continue;
+        }
+        // 非列表行作为补充说明（如 MCP 提示）
+        footerLine = trimmed;
+      }
+
+      if (filteredLines.length > 0) {
+        const deferredBlock = [headerLine, ...filteredLines];
+        if (footerLine) deferredBlock.push(footerLine);
+        parts.push(deferredBlock.join('\n'));
+      }
+    }
+  }
+
+  return parts.join('\n');
 }
