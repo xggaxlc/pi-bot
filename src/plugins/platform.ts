@@ -582,7 +582,7 @@ async function handleBotsDelete(args: PlatformToolArgs, ctx: ActionContext): Pro
   if (!id) return toolError('删除 Bot 失败：参数 id 不能为空。');
 
   if (!ctx.callerBotId) {
-    return toolError('删除 Bot 失败：无法确认当前对话所属智能体，拒绝执行删除。');
+    return toolError('删除 Bot 失败：无法确认当前对话所属智能体，拒绝执行删除。可在界面中直接删除，或让其他智能体执行。');
   }
   if (ctx.callerBotId === id) {
     return toolError(`删除 Bot 失败：不能删除当前正在执行对话的智能体（\`${id}\`）。请让其他智能体或在界面中执行删除。`);
@@ -734,7 +734,7 @@ async function handleWorkspacesCreate(args: PlatformToolArgs, ctx: ActionContext
       path: dirPath,
       description: args.description,
     });
-    recordPlatformAudit(ctx, { action: 'workspaces.create', target: workspace.id, result: 'success', detail: `path=${workspace.path}` });
+    recordPlatformAudit(ctx, { action: 'workspaces.create', target: workspace.id, result: 'success', detail: `path=${workspace.path.slice(0, 160)}` });
     return toolOk(`已登记工作目录「${workspace.name}」（ID: \`${workspace.id}\`，路径: \`${workspace.path}\`）。`, {
       workspace,
     });
@@ -800,7 +800,7 @@ export function createPlatformPlugin(services: PluginServices) {
   const platformTool = defineTool({
     name: 'platform',
     deferred: true,
-    // 规格 §2.4 定的 57 字：动作清单挪进 `action` 的参数描述。
+    // 规格 §2.4 定的 76 字：动作清单挪进 `action` 的参数描述。
     description: renderPrompt('tools/platform'),
     parameters: obj({
       action: str({

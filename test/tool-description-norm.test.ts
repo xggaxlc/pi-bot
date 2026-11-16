@@ -244,7 +244,7 @@ test('上游的 read / write / edit / bash / tool_search：只换文字，schema
   }
 });
 
-test('规格 §2.4 点名的那两句：edit 46 字、platform 57 字，逐字如此', () => {
+test('规格 §2.4 点名的那两句：edit 46 字、platform 76 字，逐字如此', () => {
   assert.equal(
     findTool('edit').description,
     '用精确替换改一个文件。两处改动碰在一起时合成一次替换，不要交叠。路径和每处替换的约束见参数。',
@@ -252,7 +252,7 @@ test('规格 §2.4 点名的那两句：edit 46 字、platform 57 字，逐字�
   assert.equal(Array.from(findTool('edit').description ?? '').length, 46);
   assert.equal(
     findTool('platform').description,
-    '管理 Bot、分组，并查看模型目录。不要用它派任务或发消息。每个 action 做什么、必填哪些参数，见参数说明。',
+    '管理 Bot、分组，并查看模型目录。写操作属于不可逆破坏性变更，执行前须向用户说明并获确认；不要用它派任务或发消息。各 action 用法详见参数说明。',
   );
-  assert.equal(Array.from(findTool('platform').description ?? '').length, 57);
+  assert.equal(Array.from(findTool('platform').description ?? '').length, 76);
 });

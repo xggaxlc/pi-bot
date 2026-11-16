@@ -778,6 +778,7 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   );
   assert.equal(unresolvableDel.isError, true);
   assert.ok(unresolvableDel.output[0].text.includes('无法确认当前对话所属智能体'));
+  assert.ok(unresolvableDel.output[0].text.includes('可在界面中直接删除，或让其他智能体执行'));
   assert.ok(platform.store.getBot(victim.id), 'fail-closed 不得删除目标');
 
   // 5b. bots.delete 未传入 conversationId（例如定时任务/后台上下文）时同样 fail-closed

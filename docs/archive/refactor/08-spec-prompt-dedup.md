@@ -118,7 +118,7 @@ T-d 已经打算搬走的 11 个 description，T-f 直接改 `prompts/tools/<nam
 | `send_file` | 90 | 把工作目录里的一个文件投进当前会话，让用户看见图或下载。不要用它读文件，也不要用它往别的会话送。路径、类型和大小的限制在参数里。成功与否只看工具返回；没成功时怎么说以系统提示为准。 |
 | `spawn_subagent` | 121 | 开一个自己的私有分身并立刻返回，跑完把结果送回这个会话。用来把会卡住当前窗口的多步活挪走。分身会话和定时执行里不要调用，当场做完或改用 assign_task。spec 必须自包含。调用之后对用户说一句「已转到后台，完成后会回来」，然后停止。 |
 | `schedule_task` | 71 | 管理你自己的定时任务。不要用它创建别人的任务，也不要在定时执行会话里再套一个定时任务。有哪些动作、每个动作要哪些参数，看 action 参数。 |
-| `platform` | 57 | 管理 Bot、分组，并查看模型目录。不要用它派工单或发消息。每个 action 做什么、必填哪些参数，见参数说明。 |
+| `platform` | 76 | 管理 Bot、分组，并查看模型目录。写操作属于不可逆破坏性变更，执行前须向用户说明并获确认；不要用它派任务或发消息。各 action 用法详见参数说明。 |
 | `edit` | 46 | 用精确替换改一个文件。两处改动碰在一起时合成一次替换，不要交叠。路径和每处替换的约束见参数。 |
 
 spawn 那句「调用之后说……然后停止」是 §2.2 第 3 条的唯一例外：非 DM 的 system 没有它。不写 `continueId`。`report_to_user` 只改成中文的「推一条进展，不结束这一轮」，不写工作卡、不写 `kind: decision`。C1-d / C1-e 的实现 PR 再按本规范改这两句。
@@ -156,7 +156,7 @@ T-f 同时改 §1.4 的允许名单：去掉「上图」那 14 字，只留 spaw
 | 五场景合计 | 全部超过旧上限，§2.6 要求上调 `budget.json` | **各 −783 字符**，全部在旧上限内（余量 2,896） | 同上；**§2.6 的「超了就改预算」没有发生，`prompts/budget.json` 一个数没动** |
 | 描述字数上限 | §2.2 说 ≤ 300 | **≤ 90**（`spawn_subagent` 121 例外） | 工单口径收窄：描述只说「什么时候用 / 什么时候不用」，参数细节全进 schema |
 
-- **上游那五个没法直接改文本**：`read` / `write` / `edit` / `bash` 来自 `@earendil-works/pi-durable/tools`，`tool_search` 来自 `@earendil-works/pi-durable/tool-search`。做法是**包装**（spread 后只覆盖 `description` 与参数的 `description`），校验关键字逐字保留 —— 特别是 `open: true`（允许额外参数，编出来的 schema 里没有 `additionalProperties: false`）与 `required`。`test/tool-description-norm.test.ts` 有一例专门盯着这两条，改坏了会红。`edit` 的 46 字、`platform` 的 57 字逐字等于 §2.4。
+- **上游那五个没法直接改文本**：`read` / `write` / `edit` / `bash` 来自 `@earendil-works/pi-durable/tools`，`tool_search` 来自 `@earendil-works/pi-durable/tool-search`。做法是**包装**（spread 后只覆盖 `description` 与参数的 `description`），校验关键字逐字保留 —— 特别是 `open: true`（允许额外参数，编出来的 schema 里没有 `additionalProperties: false`）与 `required`。`test/tool-description-norm.test.ts` 有一例专门盯着这两条，改坏了会红。`edit` 的 46 字、`platform` 的 76 字逐字等于 §2.4。
 - **`send_file` 的大小 / 类型限制**（§2.4 挪走、段 1 只写了「见参数」）落在 `path` 的参数描述里：图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB、单轮 ≤8 个 / 合计 ≤40MB，以及软链 / 目录 / 空文件 / 密钥 / 可执行 / 脚本会被拒。判据是一条测试。
 - **T-e 门禁**（`test/prompt-dedup.test.ts`，判据与阈值 12/10 一个没动）：翻译后红过 1 处 —— `会话里执行并自动回执`（10 字）同时在我新写的 `assign_task` 描述与能力清单的 summary 行里（那是 `CAPABILITY_CATEGORIES` 手写的摘要，不是 `extractToolSummary()`，所以机器的「派生豁免」不管它）。**改的是文案**（「在它自己的窗口里跑完并自动回执」），没有加允许名单。
 - **`routine_create` 的 113 字**（S-g 写的，早于 90 字口径）收到 48 字：动作 / 必填清单在它 10 个参数描述里本来就有。

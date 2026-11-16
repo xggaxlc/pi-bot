@@ -586,7 +586,7 @@ export function createApprovals(deps: ApprovalsDeps) {
           };
         }
         if (action === 'workspaces.create') {
-          const targetPath = String((args as Record<string, unknown>).path ?? '').trim();
+          const targetPath = String((args as Record<string, unknown>).path ?? '').trim().slice(0, 160);
           const parts: string[] = [];
           if (targetName) parts.push(targetName);
           if (targetPath) parts.push(targetPath);
