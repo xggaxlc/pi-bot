@@ -21,7 +21,7 @@ import type { StaleRunningReport } from './stale-work.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
 import { assignRequestId } from './work-ids.js';
 import type { WorkService } from './work.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 const log = createLogger('collab');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -464,8 +464,12 @@ export class CollabService {
     // 标记里放显示名给模型转述，括号里的 id 是 send_message 回话要填的 `to`（与「其他 Bot」清单同一个写法）。
     const sender = this.deps.store.getBot(input.fromBotId);
     const content = renderPrompt('events/bot-message', {
-      // D233：同伴传话不包成 `<external>`（传话本来就是给你的），只把正文里伪造的来源标记降级。
-      message: { fromName: sender?.name || input.fromBotId, fromBotId: input.fromBotId, text: neutralizeIdentityPrefixes(input.text) },
+      // D233 / P2：同伴传话包入 <event kind="bot_message">，并把正文里伪造的来源标记和 XML 边界降级。
+      message: {
+        fromName: sanitizeXmlAttr(sender?.name || input.fromBotId),
+        fromBotId: input.fromBotId,
+        text: neutralizeIdentityPrefixes(input.text),
+      },
     });
     await conversation.submit(
       {

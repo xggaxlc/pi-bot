@@ -5,7 +5,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { FollowUpRecord, FollowUpStatus } from '../contracts/followup.js';
 import { createLogger } from '../log.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { errorMessage } from './errors.js';
@@ -371,7 +371,7 @@ export class FollowUpService {
         followup: {
           id: fresh.id,
           reason: neutralizeIdentityPrefixes(fresh.reason),
-          createdAtText: formatCreatedAt(fresh.createdAt),
+          createdAtText: sanitizeXmlAttr(formatCreatedAt(fresh.createdAt)),
         },
       });
 

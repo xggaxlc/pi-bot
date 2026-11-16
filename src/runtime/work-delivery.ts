@@ -216,14 +216,21 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
   const task = wiring.db.getTask(delivery.workId);
   const copy = receiptCopyOf(copyInputOf(delivery));
 
-  // 轮次让回执的 requestId 跟着走：续跑轮复用第一轮的 id 会被底座去重，派单方永远看不到第二条。
   const round = task?.resumeRound ?? 0;
   const parent = await parentOf(wiring, delivery.originConversationId);
   if (parent) {
     await parent.submit(
       {
         type: 'input',
-        content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
+        content: renderPrompt('events/work-receipt', {
+          receipt: {
+            kind: 'assignment',
+            id: delivery.workId,
+            status: delivery.status,
+            copy,
+            footer: renderPrompt('events/receipt-footer'),
+          },
+        }),
         whenBusy: 'followUp',
         requestId: reportRequestId(delivery.workId, round),
         entry: {
@@ -310,7 +317,15 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
       const submission = await parent.submit(
         {
           type: 'input',
-          content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
+          content: renderPrompt('events/work-receipt', {
+            receipt: {
+              kind: 'subagent',
+              id: delivery.workId,
+              status: delivery.status,
+              copy,
+              footer: renderPrompt('events/receipt-footer'),
+            },
+          }),
           whenBusy: 'followUp',
           requestId: subagentReportRequestId(delivery.workId),
           entry: {

@@ -34,7 +34,7 @@ installSsrDialogPortal();
 
 /** worker（请求体里有 `routine_complete`）这一轮怎么收尾。 */
 let workerPlan: { notify: boolean; summary: string } = { notify: false, summary: '一切正常' };
-/** 为 true 时，叫醒那一轮（最后一条 user 消息以 `[定时任务` 开头）挂起不答。 */
+/** 为 true 时，叫醒那一轮（最后一条 user 消息以 `<event kind="routine_wake"` 开头）挂起不答。 */
 let holdWake = false;
 /** 为 true 时，最后一条 user 消息带 `CHAT-HOLD` 的 DM 回合挂起不答。 */
 let holdChat = false;
@@ -88,7 +88,7 @@ const provider = http.createServer((req, res) => {
       );
     }
     const respond = () => send({ content: '收到，我来处理。' }, 'stop');
-    if ((holdWake && lastUser.startsWith('[定时任务')) || (holdChat && lastUser.includes('CHAT-HOLD'))) {
+    if ((holdWake && lastUser.startsWith('<event kind="routine_wake"')) || (holdChat && lastUser.includes('CHAT-HOLD'))) {
       held.push(respond);
       return;
     }
@@ -200,7 +200,7 @@ const receiptOf = (runId: string): unknown => {
 };
 
 const wakesFor = (scheduleId: string) =>
-  requests.filter((request) => request.lastUser.startsWith('[定时任务') && request.lastUser.includes(scheduleId));
+  requests.filter((request) => request.lastUser.startsWith('<event kind="routine_wake"') && request.lastUser.includes(scheduleId));
 
 // ------------------------------------------------------------------ 1. 纯函数
 

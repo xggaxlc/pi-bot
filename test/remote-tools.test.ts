@@ -259,10 +259,10 @@ test('mock remote execution: remote_bash 不需要真 SSH（R-e 之后这个插�
     ctx,
   );
   assert.equal(bashSuccess.isError, undefined);
-  // G-4：远端 stdout 是外部内容，包进 <external>（这是我们自己的句子以外的字节）。
-  assert.ok(bashSuccess.output[0].text.startsWith('<external source="remote_bash" machine="mock-box" command="echo hello">'));
+  // G-4：远端 stdout 是外部内容，包进 <untrusted_data>（这是我们自己的句子以外的字节）。
+  assert.ok(bashSuccess.output[0].text.startsWith('<untrusted_data source="remote_bash" machine="mock-box" command="echo hello">'));
   assert.ok(bashSuccess.output[0].text.includes('executed: echo hello'));
-  assert.ok(bashSuccess.output[0].text.endsWith('</external>'));
+  assert.ok(bashSuccess.output[0].text.endsWith('</untrusted_data>'));
 
   // 2. remote_bash 非零退出码
   const bashFail = await (tools.remoteBash as any).execute(

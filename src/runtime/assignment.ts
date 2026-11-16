@@ -615,11 +615,19 @@ async function reportWorkOrder(
         : failure.error
     : text || renderPrompt('events/task-empty');
   if (parent) {
+    const copy = `${header}\n\n${body}`;
     await parent.submit(
       {
         type: 'input',
-        // 拼接仍是 `${header}\n\n${body}\n\n${footer}`；页脚是「汇报」，不是分身的「汇总」。
-        content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
+        content: renderPrompt('events/work-receipt', {
+          receipt: {
+            kind: 'assignment',
+            id: input.taskId,
+            status,
+            copy,
+            footer: renderPrompt('events/receipt-footer'),
+          },
+        }),
         whenBusy: 'followUp',
         requestId: reportRequestId(input.taskId, round),
         entry: {
@@ -627,7 +635,7 @@ async function reportWorkOrder(
           data: {
             from: existing?.toBotId ?? '',
             to: input.fromBotId,
-            text: `${header}\n\n${body}`,
+            text: copy,
             direction: 'reply',
             taskId: input.taskId,
             at: Date.now(),

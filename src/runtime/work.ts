@@ -535,6 +535,7 @@ export class WorkService {
     token: string,
     mode: 'steer' | 'followUp',
     context: Context,
+    content?: string,
   ): Promise<FoldedChange> {
     const conversationId = conversationIdOf(execConversation);
     const previousToken = this.deps.db.pendingChange(input.taskId);
@@ -550,6 +551,7 @@ export class WorkService {
       submit: () =>
         this.admitTaskMessage(conversation, input, mode, context, {
           requestId: changeRequestId(input.taskId, token),
+          ...(content === undefined ? {} : { content }),
         }),
       abortPrevious: () =>
         previousId !== undefined
@@ -578,7 +580,7 @@ export class WorkService {
             data: {
               from: input.fromBotId,
               to: this.deps.db.getTask(input.taskId)?.toBotId ?? '',
-              text: content,
+              text: input.text,
               direction: 'request',
               taskId: input.taskId,
               at: Date.now(),

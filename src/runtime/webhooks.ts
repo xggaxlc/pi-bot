@@ -14,7 +14,7 @@ import type {
 } from '../contracts/webhooks.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
-import { neutralizeIdentityPrefixes, wrapExternal } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
 import { webhookBatchRequestId } from './work-ids.js';
@@ -508,7 +508,7 @@ export class WebhookInboxService {
     const content = renderPrompt('events/webhook-inbox', {
       webhook: {
         count: String(events.length),
-        sources: uniqueSources.join(', '),
+        sources: sanitizeXmlAttr(uniqueSources.join(', ')),
         items: items.join('\n\n'),
       },
     });

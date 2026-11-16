@@ -1,3 +1,3 @@
-[任务 #{{task.id}} 追加要求]：
-
+<event kind="task_append" id="{{task.id}}">
 {{text}}
+</event>

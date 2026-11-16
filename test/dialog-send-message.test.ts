@@ -146,9 +146,12 @@ test('目标 Bot 正在跑时 mode=followUp 排队：进 pi.inbox 等这一轮�
     const inbox = await platform.harnessInstance.snapshot(InboxDoc, conversationIdOf(targetDm), ctx);
     const item = inbox?.items.find((candidate) => Number(candidate.id) === Number(queued[0]!.id));
     assert.equal(item?.mode, 'followUp', 'it waits for the current turn instead of steering into it');
-    // What the target model reads: the sender's display name (with the id `send_message` needs to answer).
-    const content = JSON.stringify(item);
-    assert.ok(content.includes(`[来自 ${sender.name}（${sender.id}）的消息]`), `the tag names the sender: ${content.slice(0, 300)}`);
+    // What the target model reads: XML bot_message envelope carrying sender's display name and id.
+    const itemText = typeof (item as { content?: unknown })?.content === 'string' ? (item as { content: string }).content : JSON.stringify(item);
+    assert.ok(
+      itemText.includes(`<event kind="bot_message" from="${sender.name}" bot_id="${sender.id}">`),
+      `the tag names the sender: ${itemText.slice(0, 300)}`,
+    );
     assert.equal((await peerMessages(targetDm, text)).length, 0, 'and it is not in the transcript yet');
 
     // Nothing withdrew it while the conversation stayed busy.

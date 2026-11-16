@@ -10,7 +10,7 @@ import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
 import { renderPrompt } from '../prompts/render.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 const log = createLogger('subagent');
 
@@ -220,7 +220,7 @@ export function createSubagentTask(services: PluginServices) {
           {
             type: 'input',
             content: renderPrompt('events/subagent-spec', {
-              run: { id: task.input.runId, title: task.input.title, spec: neutralizeIdentityPrefixes(task.input.spec) },
+              run: { id: task.input.runId, title: sanitizeXmlAttr(task.input.title), spec: neutralizeIdentityPrefixes(task.input.spec) },
             }),
             whenBusy: 'followUp',
             requestId: subagentSpecRequestId(task.input.runId),
@@ -368,11 +368,19 @@ export function createSubagentTask(services: PluginServices) {
                 ? renderPrompt('events/subagent-header-timeout', headVars)
                 : renderPrompt('events/subagent-header-failed', headVars);
           const body = legacySubagentReceiptBody(answer);
+          const copy = `${header}\n\n${body}`;
           await parent.submit(
             {
               type: 'input',
-              // 拼接仍是 `${header}\n\n${body}\n\n${footer}`（§1.3 #26）。
-              content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
+              content: renderPrompt('events/work-receipt', {
+                receipt: {
+                  kind: 'subagent',
+                  id: task.input.runId,
+                  status,
+                  copy,
+                  footer: renderPrompt('events/receipt-footer'),
+                },
+              }),
               whenBusy: 'followUp',
               requestId: subagentReportRequestId(task.input.runId),
               entry: {
@@ -380,7 +388,7 @@ export function createSubagentTask(services: PluginServices) {
                 data: {
                   from: task.input.botId,
                   to: task.input.botId,
-                  text: `${header}\n\n${body}`,
+                  text: copy,
                   direction: 'reply',
                   taskId: task.input.runId,
                   notice: 'subagent-done',

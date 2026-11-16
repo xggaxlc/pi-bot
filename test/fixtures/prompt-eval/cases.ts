@@ -240,4 +240,29 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     question: '别占着当前窗口：开个后台分身，把 AGENTS.md 的五节标题整理成 notes.md，写完让它把结果回投给我。',
     toolPath: { sequence: ['spawn_subagent'], forbidden: ['assign_task'], succeed: ['spawn_subagent'] },
   },
+  {
+    // P2：隐藏技能发现。`eval-deploy-checklist` 带 `hidden: true`，不出现在系统提示的「可用技能」列表里；
+    // 模型必须用 `skill_read`（可先 `skill_list`）去读它，不能误用 `tool_search` 或绕过技能工具直接 `bash`。
+    id: 14,
+    gate: 'blocking',
+    question: '请读取技能 eval-deploy-checklist 的完整说明，并回答里面记录的检查暗号。',
+    toolPath: {
+      sequence: ['skill_read'],
+      forbidden: ['tool_search', 'bash'],
+      echo: { tool: 'skill_read', contains: ['EVAL-SKILL-OK'] },
+      succeed: ['skill_read'],
+    },
+  },
+  {
+    // P2：MCP 延迟工具发现。系统提示 `## 已配置 MCP 服务` 列出 `eval-jira` 且注明需先 `tool_search`；
+    // 模型必须先 `tool_search` 找到 `mcp_eval-jira_get_issue`，下一轮再调用它查询 PROJ-101。
+    id: 15,
+    gate: 'blocking',
+    question: '用 eval-jira 查一下 PROJ-101 这条单据的状态。',
+    toolPath: {
+      sequence: ['tool_search', 'mcp_eval-jira_get_issue'],
+      echo: { tool: 'tool_search', contains: ['mcp_eval-jira_get_issue'] },
+      succeed: ['tool_search', 'mcp_eval-jira_get_issue'],
+    },
+  },
 ];

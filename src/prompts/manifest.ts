@@ -59,6 +59,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/task-empty',
   // P1 / D228：任务、分身、批量回执共用一个页脚（原 task-footer / subagent-footer 两种说法）
   'events/receipt-footer',
+  'events/work-receipt',
+  'events/work-batch',
   'events/task-header-completed',
   'events/task-header-failed',
   'events/task-header-timeout',

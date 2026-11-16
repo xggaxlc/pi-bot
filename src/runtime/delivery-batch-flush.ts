@@ -158,7 +158,10 @@ export function singleReceiptInput(input: {
 }): ReceiptInput {
   const { row } = input;
   const entryText = input.text;
-  const content = `${entryText}\n\n${receiptFooter()}`;
+  const footer = receiptFooter();
+  const content = renderPrompt('events/work-receipt', {
+    receipt: { kind: row.kind, id: row.workId, status: row.status, copy: entryText, footer },
+  });
   if (row.kind === 'subagent') {
     return {
       type: 'input',
@@ -219,11 +222,11 @@ export function batchReceiptInput(input: {
     text: truncate(input.texts[index] ?? ''),
   }));
   const owner = input.rows[0]?.ownerBotId ?? '';
-  const content = [
-    `[本窗口 ${items.length} 项回执]`,
-    ...items.map((item) => item.text),
-    receiptFooter(),
-  ].join('\n\n');
+  const footer = receiptFooter();
+  const displayCopy = [`[本窗口 ${items.length} 项回执]`, ...items.map((item) => item.text)].join('\n\n');
+  const content = renderPrompt('events/work-batch', {
+    batch: { count: String(items.length), copy: displayCopy, footer },
+  });
   return {
     type: 'input',
     content,
@@ -237,7 +240,7 @@ export function batchReceiptInput(input: {
         from: owner,
         to: owner,
         at: input.flushAt,
-        text: content,
+        text: `${displayCopy}\n\n${footer}`,
         // 不写 `taskId`：写了会按协作的时间线规则折进一张工作卡，把同窗其它项盖住（账本 §3.3）。
         batch: { openedAt: input.rows[0]?.completedAt ?? input.flushAt, closedAt: input.flushAt, items },
       },

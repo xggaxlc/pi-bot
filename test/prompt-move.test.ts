@@ -109,37 +109,36 @@ test('远程环境段：没有启用的机器时整段不渲染', () => {
   assert.equal(renderRemoteEnvironmentsPrompt({ off: { id: 'off', name: 'off', enabled: false, cwd: '/x' } } as never), '');
 });
 
-test('用户正文前缀：标签开头 + 当前时间，剥前缀的正则认得带时间与不带时间两种', () => {
+test('用户正文前缀：XML event 标签开头 + 当前时间与时区，剥前缀兼容新旧两种格式', () => {
   const prefix = renderPrompt('events/user-prefix', {
     message: { now: '2026/1/5 09:30:00', weekday: '周一', timezone: 'Etc/GMT-8' },
   });
-  assert.equal(prefix, '[来自系统真实用户本人]（当前时间：2026/1/5 09:30:00 周一，Etc/GMT-8）：');
-  // `conversation-service.ts` 的 `startsWith` 只认标签本身，所以标签必须仍在最前面。
-  assert.ok(prefix.startsWith('[来自系统真实用户本人]'));
-  assert.equal(cleanUserMessageText(`${prefix}\n你好`), '你好');
-  // 旧记录（没有时间那一版）照样剥干净。
+  assert.equal(prefix, '<event kind="user_message" sender="human_user" time="2026/1/5 09:30:00 周一" timezone="Etc/GMT-8">');
+  // `conversation-service.ts` 只认标签本身，所以标签必须仍在最前面。
+  assert.ok(prefix.startsWith('<event kind="user_message"'));
+  assert.equal(cleanUserMessageText(`${prefix}\n你好\n</event>`), '你好');
+  // 旧记录（[来自系统真实用户本人]）照样剥干净。
   assert.equal(cleanUserMessageText('[来自系统真实用户本人]：\n你好'), '你好');
   // 缺变量直接抛，不会渲染出半截前缀。
   assert.throws(() => renderPrompt('events/user-prefix'), /missing \{\{message\.now\}\}/);
 });
 
 // -----------------------------------------------------------------------------
-// §1.3 事件文本：等式对账（期望值 = 搬迁前 TS 表达式的值，本 PR 内不许改）
+// §1.3 事件文本：P2 统一 XML <event kind="..."> 模型侧边界
 // -----------------------------------------------------------------------------
 
-test('Bot 之间的单向传话：标记带显示名与 id，引导句逐字搬自 collab-service', () => {
+test('Bot 之间的单向传话：XML bot_message 信封 + note 引导句', () => {
   assert.equal(
     renderPrompt('events/bot-message', { message: { fromName: '开发', fromBotId: 'pi-bot-dev', text: '看下 {{x}} 日志' } }),
-    '[来自 开发（pi-bot-dev）的消息]\n看下 {{x}} 日志\n\n这是一条单向传话，你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。',
+    '<event kind="bot_message" from="开发" bot_id="pi-bot-dev">\n看下 {{x}} 日志\n<note>单向传话：你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。</note>\n</event>',
   );
 });
 
-test('分身 spec / 回执：与搬迁前逐字相同', () => {
+test('分身 spec / 回执与批量回执：XML 信封 + UI 兼容标题', () => {
   const run = { id: 'sa-fix', title: '快照分身' };
   assert.equal(
     renderPrompt('events/subagent-spec', { run: { ...run, spec: '把 AGENTS.md 读一遍' } }),
-    // D228：规则只在 thread/subagent.md 说一次，事件只带 spec。
-    '[私有分身 #sa-fix] 快照分身\n\n把 AGENTS.md 读一遍',
+    '<event kind="subagent_spec" id="sa-fix" title="快照分身">\n把 AGENTS.md 读一遍\n</event>',
   );
   assert.equal(renderPrompt('events/subagent-header-completed', { run }), '[分身 #sa-fix 完成] 快照分身');
   assert.equal(renderPrompt('events/subagent-header-timeout', { run }), '[分身 #sa-fix 超时] 快照分身');
@@ -147,6 +146,28 @@ test('分身 spec / 回执：与搬迁前逐字相同', () => {
   assert.equal(renderPrompt('events/subagent-empty'), '（分身没有产出文本结果）');
   // D228：任务 / 分身 / 批量回执共用一句页脚。
   assert.equal(renderPrompt('events/receipt-footer'), '请据此向用户汇报，或决定下一步。');
+  assert.equal(
+    renderPrompt('events/work-receipt', {
+      receipt: {
+        kind: 'subagent',
+        id: 'sa-fix',
+        status: 'completed',
+        copy: '[分身 #sa-fix 完成] 快照分身\n\n结果正文',
+        footer: '请据此向用户汇报，或决定下一步。',
+      },
+    }),
+    '<event kind="work_receipt" work_type="subagent" id="sa-fix" status="completed">\n[分身 #sa-fix 完成] 快照分身\n\n结果正文\n<note>请据此向用户汇报，或决定下一步。</note>\n</event>',
+  );
+  assert.equal(
+    renderPrompt('events/work-batch', {
+      batch: {
+        count: '2',
+        copy: '[本窗口 2 项回执]\n\n1. 项一\n2. 项二',
+        footer: '请据此向用户汇报，或决定下一步。',
+      },
+    }),
+    '<event kind="work_batch" count="2">\n[本窗口 2 项回执]\n\n1. 项一\n2. 项二\n<note>请据此向用户汇报，或决定下一步。</note>\n</event>',
+  );
 });
 
 test('分身 spec 里的 {{ }} 不被二次扫描', () => {
@@ -156,12 +177,12 @@ test('分身 spec 里的 {{ }} 不被二次扫描', () => {
   assert.ok(text.includes('照 {{run.title}} 这个写法当字面量'));
 });
 
-test('工单 spec / 回执：spec 事件只带任务内容（D228），回执头与搬迁前逐字相同', () => {
+test('工单 spec / 回执：XML task_spec 信封 + UI 兼容回执头', () => {
   assert.equal(
     renderPrompt('events/task-spec', {
       task: { fromBotId: 'pi-bot-pm', id: 'tmwbflkas3iw', spec: '做完写回执' },
     }),
-    '[来自同伴智能体 pi-bot-pm 的委派任务 #tmwbflkas3iw]：\n做完写回执',
+    '<event kind="task_spec" id="tmwbflkas3iw" from="pi-bot-pm">\n做完写回执\n</event>',
   );
   const task = { id: 'tmwbf123', title: '把结论写进工单' };
   assert.equal(renderPrompt('events/task-header-completed', { task }), '[任务 #tmwbf123 完成] 把结论写进工单');
@@ -170,8 +191,11 @@ test('工单 spec / 回执：spec 事件只带任务内容（D228），回执头
   assert.equal(renderPrompt('events/task-empty'), '（执行方没有产出文本结果）');
 });
 
-test('追加要求 / 派单成功：与搬迁前逐字相同', () => {
-  assert.equal(renderPrompt('events/append', { task: { id: 't1' }, text: '继续' }), '[任务 #t1 追加要求]：\n\n继续');
+test('追加要求 / 派单成功：XML task_append 信封与派单事实文案', () => {
+  assert.equal(
+    renderPrompt('events/append', { task: { id: 't1' }, text: '继续' }),
+    '<event kind="task_append" id="t1">\n继续\n</event>',
+  );
   assert.equal(
     renderPrompt('events/assign-result', { task: { id: 't1', title: '干活' }, target: { id: 'dev' } }),
     '任务 #t1 已派给 dev（「干活」）。它在对方的任务会话里执行，完成或失败时会自动回到这个会话。',
@@ -190,20 +214,16 @@ test('开分身成功：返回值只说事实，不再下指令（T-f §2.5）',
   );
 });
 
-test('定时任务触发：触发方式两种字 + 事件只带任务内容（巡检 / 执行与 routine_complete 的规则在 thread/routine.md，D228）', () => {
+test('定时任务触发：XML routine_trigger 信封 + 两种触发方式（D228）', () => {
   assert.equal(renderPrompt('events/routine-trigger-manual'), '手动立即触发');
   assert.equal(
     renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: '每小时' } }),
     '计划自动触发（每小时）',
   );
   const expected = [
-    '【定时任务触发】',
-    '任务名称：巡检一遍这个仓库',
-    '触发方式：计划自动触发（每小时）',
-    '当前时间：2026/11/11 10:00:00（Asia/Shanghai）',
-    '',
-    '任务内容：',
+    '<event kind="routine_trigger" title="巡检一遍这个仓库" trigger="计划自动触发（每小时）" time="2026/11/11 10:00:00" timezone="Asia/Shanghai">',
     '看一遍 git status',
+    '</event>',
   ].join('\n');
   const rendered = renderPrompt('events/routine', {
     routine: {

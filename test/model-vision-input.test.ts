@@ -342,6 +342,20 @@ test('cleanUserMessageText strips system prefix and attachment note guide text',
     '旧记录的附件行不进行渲染',
   );
   assert.equal(cleanUserMessageText('图片：只有附件.png'), '', '纯附件消息洗成空串');
+
+  // 6. P2 `<event kind="user_message" ...>...</event>` 边界剥离（保留正文原样，兼容纯附件）
+  assert.equal(
+    cleanUserMessageText(
+      '<event kind="user_message" sender="human_user" time="2026/1/5 09:30:00 周一" timezone="Etc/GMT-8">\n你好，这是 P2 信封\n</event>',
+    ),
+    '你好，这是 P2 信封',
+  );
+  assert.equal(
+    cleanUserMessageText(
+      '<event kind="user_message" sender="human_user" time="2026/1/5 09:30:00 周一" timezone="Etc/GMT-8">\n\n这些文件已经在磁盘上。\n文本用 read 按路径读取需要的部分。图片可以直接看。\n</event>',
+    ),
+    '',
+  );
 });
 
 test('liveView.toThreadEntry cleans user prompt and produces empty text for pure images', () => {

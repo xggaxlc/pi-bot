@@ -281,11 +281,11 @@ test('mcpToolToDurableTool bridges tool calls, parses results and handles errors
   // Execute add_numbers
   const addResult = await durableAdd.execute({ a: 15, b: 27 }, {} as any, {} as any);
   assert.equal(addResult.isError, false);
-  // G-4：MCP 服务器返回的文本是第三方字节，包进 <external source="mcp">。
+  // G-4：MCP 服务器返回的文本是第三方字节，包进 <untrusted_data source="mcp">。
   assert.equal(addResult.output?.length, 1);
   assert.equal(addResult.output?.[0]?.type, 'text');
-  assert.ok(String(addResult.output?.[0]?.text).startsWith('<external source="mcp" server="calc" tool="add_numbers">'));
-  assert.ok(String(addResult.output?.[0]?.text).endsWith(`${EXTERNAL_NOTICE}\nSum is: 42\n</external>`));
+  assert.ok(String(addResult.output?.[0]?.text).startsWith('<untrusted_data source="mcp" server="calc" tool="add_numbers">'));
+  assert.ok(String(addResult.output?.[0]?.text).endsWith(`${EXTERNAL_NOTICE}\nSum is: 42\n</untrusted_data>`));
   assert.equal((addResult.details as any)?.server, 'calc');
 
   // 2. Test get_sample_image tool
@@ -306,7 +306,7 @@ test('mcpToolToDurableTool bridges tool calls, parses results and handles errors
   assert.equal(errResult.isError, true);
   assert.equal(errResult.output?.length, 1);
   assert.ok(String(errResult.output?.[0]?.text).includes('Calculation overflow failure'));
-  assert.ok(String(errResult.output?.[0]?.text).startsWith('<external source="mcp"'));
+  assert.ok(String(errResult.output?.[0]?.text).startsWith('<untrusted_data source="mcp"'));
 
   // 4. Test client call exception handling (simulate tool call throwing)
   const durableMissing = mcpToolToDurableTool(
@@ -570,8 +570,8 @@ rl.on("line", (line) => {
   // 包裹后长度 = 正文 + 标签与提示行；正文本身仍然是完整的 1MB。
   const largeText = String(largeRes.output[0].text);
   const largeHead = largeText.slice(0, largeText.indexOf('\n') + 1);
-  const largeInner = largeText.slice(largeHead.length + EXTERNAL_NOTICE.length + 1, -('</external>'.length + 1));
-  assert.ok(largeHead.startsWith('<external source="mcp"'));
+  const largeInner = largeText.slice(largeHead.length + EXTERNAL_NOTICE.length + 1, -('</untrusted_data>'.length + 1));
+  assert.ok(largeHead.startsWith('<untrusted_data source="mcp"'));
   assert.equal(largeInner.length, 1024 * 1024);
 
   // 4. Test intentional process crash mid-tool execution

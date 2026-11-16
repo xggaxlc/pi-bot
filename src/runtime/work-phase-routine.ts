@@ -5,7 +5,7 @@
  * 提示渲染、提交轮询与结算；工单 / 分身相位及共享终态写入留在 `work-task-phases.ts`；
  * 两边共用的小件在 [work-phase-common.ts](./work-phase-common.ts)，本文件不 import `work-task-phases.ts`。
  */
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../prompts/render.js';
@@ -78,10 +78,10 @@ export function renderRoutineExecutionPrompt(
   }
   return renderPrompt('events/routine', {
     routine: {
-      title: input.title,
-      trigger: triggerLabel,
+      title: sanitizeXmlAttr(input.title),
+      trigger: sanitizeXmlAttr(triggerLabel),
       now: formattedNow,
-      timezone: input.timezone,
+      timezone: sanitizeXmlAttr(input.timezone),
       // D233：定时任务的指令可能是 Bot 用 schedule 工具写的，伪造的身份前缀中和掉。
       prompt: neutralizeIdentityPrefixes(input.prompt),
     },
