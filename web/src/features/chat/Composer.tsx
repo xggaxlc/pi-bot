@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { SendMode } from '../../types';
 import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../../lib/attachments';
 import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
+import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
 import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Square, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 
@@ -289,6 +290,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const executeSlashCommand = (item: SlashCommandItem) => {
     writeDraft(draftKey, '');
     setText('');
+    textRef.current = '';
     setSlashDismissed(false);
     setSlashIndex(0);
     resetHeight();
@@ -297,6 +299,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
+    textRef.current = value;
     setText(value);
     setSlashDismissed(false);
     setSlashIndex(0);
@@ -312,19 +315,41 @@ export const Composer: React.FC<ComposerProps> = ({
     // 没配模型时不发请求：后端会回 400，但先拦住能省一次往返和一条错误气泡（G-14）。
     if (modelsAvailable === false) return;
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
-    // 记住这条消息属于哪个 Bot：发送期间用户可能已经切走。
+    // 记住这条消息属于哪个 Bot 与发送内容：发送期间用户可能已经切走或输入新文本。
     const submittedKey = draftKey;
+    const submittedText = trimmed;
+
+    // 乐观清空：按下发送后立即清空草稿与输入框，避免网络慢时文字一直残留让用户误以为没发出去。
+    const clearDecision = decideSubmitClear({
+      currentKey: currentKeyRef.current,
+      submittedKey,
+      currentText: textRef.current,
+    });
+    if (clearDecision.shouldClearDraft) {
+      writeDraft(submittedKey, '');
+    }
+    if (clearDecision.shouldClearInput) {
+      setText('');
+      textRef.current = '';
+      resetHeight();
+    }
+
     try {
       await onSend(trimmed, mode);
-      // 发出去了就把该 Bot 的草稿删掉，刷新后不会再冒出来。失败时文本留着，用户直接重试即可。
-      writeDraft(submittedKey, '');
-      // 已经切到别的 Bot 时输入框里是新 Bot 的文字/草稿，不能顺手清掉。
-      if (currentKeyRef.current === submittedKey) {
-        setText('');
-        resetHeight();
-      }
     } catch {
-      // 上层已把附件恢复回来，这里只需保住文本。
+      // 上层已把附件恢复回来，这里保住文本：仅在仍在同一个 Bot 且用户未输入新文本时回填。
+      const restoreDecision = decideRestore({
+        currentKey: currentKeyRef.current,
+        submittedKey,
+        currentText: textRef.current,
+        submittedText,
+      });
+      if (restoreDecision.shouldRestore && restoreDecision.textToRestore !== undefined) {
+        setText(restoreDecision.textToRestore);
+        textRef.current = restoreDecision.textToRestore;
+        writeDraft(submittedKey, restoreDecision.textToRestore);
+        adjustHeight();
+      }
     }
   };
 

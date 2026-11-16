@@ -213,3 +213,20 @@ test('guide text hints read and pdftoppm for scanned PDFs', async () => {
   assert.ok(ATTACHMENT_GUIDE_TEXT.includes('pdftoppm'));
 });
 
+
+test('empty attachment file is rejected with copy guiding user to copy to local first', async () => {
+  await assert.rejects(
+    () =>
+      storeAttachments('bot-doc-test', [
+        {
+          name: 'empty.docx',
+          mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          bytes: Buffer.alloc(0),
+        },
+      ]),
+    (err: unknown) =>
+      err instanceof AttachmentError &&
+      err.message ===
+        '「empty.docx」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。',
+  );
+});

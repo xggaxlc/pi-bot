@@ -176,7 +176,7 @@ export function attachmentError(file: File, kind: AttachmentKind | null): string
   if (!kind) {
     return `不支持「${file.name || '未命名文件'}」。可以添加图片（PNG、JPEG、GIF、WebP、HEIC、BMP、TIFF、AVIF 等）、纯文本/代码文件，以及常用文档和压缩包（PDF、Office、EPUB、ZIP 等）。`;
   }
-  if (file.size === 0) return `「${file.name}」是空的。`;
+  if (file.size === 0) return `「${file.name}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`;
   const limit =
     kind === 'image'
       ? isServerTranscodedImage(file)
