@@ -1,6 +1,6 @@
 # Bot 定时任务（Scheduled Tasks）调研与实现文档
 
-> 对应需求：`docs/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**（投递与并发见 **D151**）。
+> 对应需求：`docs/archive/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**（投递与并发见 **D151**）。
 > 核心目标：
 > 1. **每个 Bot 拥有独立隔离的定时任务**（支持自然语言让 Bot 自建/自管，也支持用户在界面直接创建与管理）；
 > 2. **每次执行完毕（成功 / 失败 / 超时）结果必须可靠送达所属 Bot 的主对话**——D220 起新计划默认「有问题才通知」（`deliver: 'if_needed'`：需要投递时卡片 + 叫醒，没事主对话零消息）；也可选只出卡片（`card`）或每次卡片 + 叫醒（`wake`），已有计划不迁移；

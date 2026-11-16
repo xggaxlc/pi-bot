@@ -1,11 +1,11 @@
 # ops/
 
-怎么干活、怎么发布的通用步骤。本部署的目录、端口、服务名、升级方式见仓库根 `AGENTS.local.md`，不在这里。
+怎么干活、怎么评测与发布的通用步骤。本部署的目录、端口、服务名、升级方式见仓库根 `AGENTS.local.md`，不在这里。
 
-- [dev-workflow.md](dev-workflow.md)：从写代码到发布的通用动作（worktree、门禁、PR、发版、生产升级流水线）。
-- 备份与回收站：[../backups.md](../backups.md)。
-
-发布专页（`release.md`）本轮不单拆，避免和 `dev-workflow.md` §4 / §5 两套口径。具体值只写在 `AGENTS.local.md`。
+- [`dev-workflow.md`](dev-workflow.md)：从写代码到发布的通用动作（worktree、门禁、PR、发版、生产升级与回滚检查）。
+- [`prompt-eval.md`](prompt-eval.md)：真模型提示词行为评测（`blocking` / `observational` 分档、配置与判据）。
+- 备份与回收站：[`../backups.md`](../backups.md)。
+- 历史大版本切换交接单：[`../release/README.md`](../release/README.md)（一次性复核快照 [`cleanup-audit-2026-11-12.md`](../archive/cleanup-audit-2026-11-12.md) 已归档）。
 
 ## 守护进程的建议（不提交 unit 文件）
 
