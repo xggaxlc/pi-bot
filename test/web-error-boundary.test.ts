@@ -85,7 +85,7 @@ test('D221 作用域：8 个懒加载挂载点都包了 ErrorBoundary，且边�
       findStaticImports(site.source).some(
         (statement) =>
           !statement.typeOnly &&
-          /components\/ErrorBoundary$/.test(statement.source) &&
+          statement.source.endsWith('components/ErrorBoundary') &&
           statement.names.includes('ErrorBoundary'),
       ),
       `${site.source} 要静态 import ErrorBoundary（否则它自己也成了懒加载）`,

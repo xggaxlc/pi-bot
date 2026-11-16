@@ -6,6 +6,7 @@ import test, { after } from 'node:test';
 
 // In-process server + throwaway data dir; no listener, no network (same harness as `topics.test.ts`).
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-global-events-'));
+const validWorkspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ge-ws-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
@@ -15,6 +16,7 @@ import type { PlatformEvent } from '../src/runtime/events.js';
 after(async () => {
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
+  fs.rmSync(validWorkspaceDir, { recursive: true, force: true });
 });
 
 /**
@@ -146,7 +148,11 @@ test('a global settings write announces `settings`', async () => {
     await call('PUT', '/api/security', security.policy);
     assert.equal(events.at(-1)?.what, 'settings', 'the security policy is a settings write');
 
-    const workspace = await call('POST', '/api/workspaces', { name: 'GlobalWS', path: data });
+    // 路径护栏：path 指向数据目录时阻断（400）
+    const blockedWorkspace = await call('POST', '/api/workspaces', { name: 'BlockedWS', path: data });
+    assert.equal(blockedWorkspace.status, 400, 'path in PI_BOT_DATA must be blocked with 400');
+
+    const workspace = await call('POST', '/api/workspaces', { name: 'GlobalWS', path: validWorkspaceDir });
     assert.equal(workspace.status, 200);
     assert.equal(events.at(-1)?.what, 'settings', 'a new workspace shows up in bootstrap');
   } finally {

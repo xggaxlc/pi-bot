@@ -279,6 +279,31 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
     assert.ok(deleteCap.reason.includes('victim-bot'));
     assert.ok(deleteCap.reason.includes('回收站'));
 
+    // bots.update 审批 reason 必须列出变更的字段名，且不泄露具体敏感值
+    const updateCap = platform.approvals.capabilityOf(
+      'platform',
+      { action: 'bots.update', id: 'target-bot', name: 'NewName', model: 'sensitive-model-name' },
+      data,
+      data,
+      [],
+    );
+    assert.equal(updateCap.capability, 'platform.write');
+    assert.ok(updateCap.reason.includes('target-bot'));
+    assert.ok(updateCap.reason.includes('修改 name、model'));
+    assert.equal(updateCap.reason.includes('sensitive-model-name'), false, '不得在 reason 中泄露具体模型名称');
+
+    // workspaces.create 审批 reason 必须带上 path
+    const wsCap = platform.approvals.capabilityOf(
+      'platform',
+      { action: 'workspaces.create', name: 'my-workspace', path: '/home/ubuntu/repo' },
+      data,
+      data,
+      [],
+    );
+    assert.equal(wsCap.capability, 'platform.write');
+    assert.ok(wsCap.reason.includes('my-workspace'));
+    assert.ok(wsCap.reason.includes('/home/ubuntu/repo'));
+
     saveSecurityPolicy({ preset: 'standard' });
     const caller = platform.store.createBot({ name: 'ApprovalCaller' });
     const dm = await platform.threads.ensureDmThread(caller.id);
@@ -340,6 +365,41 @@ test('platform tool: bots.list / bots.get / templates.list / workspaces.*', asyn
     const wsListRes = await (tool.execute as any)({ action: 'workspaces.list' });
     assert.ok(!wsListRes.isError);
     assert.ok(wsListRes.details.workspaces.some((w: any) => w.id === wsId));
+
+    // 路径护栏：拒绝根目录
+    const rootCreate = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'RootWs',
+      path: '/',
+    });
+    assert.equal(rootCreate.isError, true);
+    assert.ok(rootCreate.output[0].text.includes('根目录'));
+
+    // 路径护栏：拒绝数据目录本身
+    const dataCreate = await (tool.execute as any)({
+      action: 'workspaces.create',
+      name: 'DataWs',
+      path: PATHS.data,
+    });
+    assert.equal(dataCreate.isError, true);
+    assert.ok(dataCreate.output[0].text.includes('数据目录'));
+
+    // 路径护栏：软链指向数据目录被拦
+    const symlinkToData = path.join(os.tmpdir(), `symlink-to-data-${Date.now()}`);
+    try {
+      fs.symlinkSync(PATHS.data, symlinkToData, 'dir');
+      const symlinkCreate = await (tool.execute as any)({
+        action: 'workspaces.create',
+        name: 'SymlinkWs',
+        path: symlinkToData,
+      });
+      assert.equal(symlinkCreate.isError, true);
+      assert.ok(symlinkCreate.output[0].text.includes('数据目录'));
+    } finally {
+      try {
+        fs.unlinkSync(symlinkToData);
+      } catch {}
+    }
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
@@ -570,8 +630,12 @@ test('platform tool: bots.delete / bots.clone / groups.update / groups.delete', 
   assert.equal(trashEntries.length, 1, '被删 Bot 必须进回收站');
 
   // 5. Deleting missing bot errors
-  const delMissing = await (tool.execute as any)({ action: 'bots.delete', id: target.id });
+  const delMissing = await (tool.execute as any)(
+    { action: 'bots.delete', id: target.id },
+    { conversationId: actorDm.id },
+  );
   assert.equal(delMissing.isError, true);
+  assert.ok(delMissing.output[0].text.includes('未找到 ID 为'));
 
   // 6. Group update and delete
   const grpCreate = await (tool.execute as any)({ action: 'groups.create', name: 'OpsGroup' });
@@ -714,7 +778,14 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   );
   assert.equal(unresolvableDel.isError, true);
   assert.ok(unresolvableDel.output[0].text.includes('无法确认当前对话所属智能体'));
+  assert.ok(unresolvableDel.output[0].text.includes('可在界面中直接删除，或让其他智能体执行'));
   assert.ok(platform.store.getBot(victim.id), 'fail-closed 不得删除目标');
+
+  // 5b. bots.delete 未传入 conversationId（例如定时任务/后台上下文）时同样 fail-closed
+  const noConvDel = await (tool.execute as any)({ action: 'bots.delete', id: victim.id });
+  assert.equal(noConvDel.isError, true);
+  assert.ok(noConvDel.output[0].text.includes('无法确认当前对话所属智能体'));
+  assert.ok(platform.store.getBot(victim.id), '无 conversationId 上下文不得删除目标');
 
   // 6. bots.delete 从 target 自己的分身会话发起自删时也必须被拒绝
   const victimDm = await platform.threads.ensureDmThread(victim.id);
@@ -741,4 +812,50 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   assert.ok(platform.store.getBot(victim.id), '子会话自删必须被拦截');
 
   await platform.work.cancelSubagent({ runId: spawned.runId!, fromBotId: victim.id, reason: '测试结束' });
+});
+
+test('platform tool: bots.delete / bots.update 等破坏性操作执行成功后落 audit（不管审批是否跳过）', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const adminBot = platform.store.createBot({ name: 'AdminAuditCaller' });
+  const adminDm = await platform.threads.ensureDmThread(adminBot.id);
+
+  const victimBot = platform.store.createBot({ name: 'VictimForAudit' });
+
+  // 1. 测试 bots.update 成功后落 audit
+  const updateRes = await (tool.execute as any)(
+    { action: 'bots.update', id: victimBot.id, title: '新职位', soul: '更新的人设' },
+    { conversationId: adminDm.id },
+  );
+  assert.ok(!updateRes.isError, updateRes.output[0]?.text);
+
+  const auditsAfterUpdate = platform.db.listAudit(10);
+  const updateAudit = auditsAfterUpdate.find(
+    (a: any) => a.tool === 'platform' && a.detail.includes('action=bots.update') && a.detail.includes(`target=${victimBot.id}`),
+  );
+  assert.ok(updateAudit, 'bots.update 执行成功后必须落 audit');
+  assert.equal(updateAudit.botId, adminBot.id);
+  assert.equal(updateAudit.decision, 'allow');
+  assert.ok(updateAudit.detail.includes(`actor=${adminBot.id}`));
+  assert.ok(updateAudit.detail.includes('result=success'));
+  assert.ok(updateAudit.detail.includes('updatedFields=title,soul'));
+
+  // 2. 测试 bots.delete 成功后落 audit
+  const deleteRes = await (tool.execute as any)(
+    { action: 'bots.delete', id: victimBot.id },
+    { conversationId: adminDm.id },
+  );
+  assert.ok(!deleteRes.isError, deleteRes.output[0]?.text);
+
+  const auditsAfterDelete = platform.db.listAudit(10);
+  const deleteAudit = auditsAfterDelete.find(
+    (a: any) => a.tool === 'platform' && a.detail.includes('action=bots.delete') && a.detail.includes(`target=${victimBot.id}`),
+  );
+  assert.ok(deleteAudit, 'bots.delete 执行成功后必须落 audit');
+  assert.equal(deleteAudit.botId, adminBot.id);
+  assert.equal(deleteAudit.decision, 'allow');
+  assert.ok(deleteAudit.detail.includes(`actor=${adminBot.id}`));
+  assert.ok(deleteAudit.detail.includes('result=success'));
 });
