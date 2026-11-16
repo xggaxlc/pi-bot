@@ -3,6 +3,7 @@ import type { Context, JsonValue } from '@earendil-works/chord';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../db.js';
+import { readGlobalSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type {
   BoardTask,
@@ -486,13 +487,15 @@ export class CollabService {
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (input.fromBotId === target.id) return { ok: false, message: '不能给自己发消息。' };
 
+    const rawLimit = Number(readGlobalSettings()['runtime.maxBotMessageStreak']);
+    const maxStreak = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.floor(rawLimit) : BOT_MESSAGE_MAX_STREAK;
     const pairKey = CollabService.botPairKey(input.fromBotId, target.id);
     const prev = this.botMessageStreaks.get(pairKey);
     const activeCount = prev && now - prev.lastAt < BOT_MESSAGE_STREAK_WINDOW_MS ? prev.count : 0;
-    if (activeCount >= BOT_MESSAGE_MAX_STREAK) {
+    if (activeCount >= maxStreak) {
       return {
         ok: false,
-        message: `你与 ${target.id} 之间已连续传话 ${BOT_MESSAGE_MAX_STREAK} 次，为防止无限互发循环已暂停传话。请直接结束本轮，在当前主对话向用户说明情况。`,
+        message: `你与 ${target.id} 之间已连续传话 ${maxStreak} 次，为防止无限互发循环已暂停传话。请直接结束本轮，在当前主对话向用户说明情况。`,
       };
     }
     this.botMessageStreaks.set(pairKey, { count: activeCount + 1, lastAt: now });

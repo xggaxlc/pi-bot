@@ -11,6 +11,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { BOT_MESSAGE_MAX_STREAK, BOT_MESSAGE_STREAK_WINDOW_MS } = await import('../src/runtime/collab-service.js');
+const { SETTINGS, readGlobalSettings, writeGlobalSettings } = await import('../src/domain/settings.js');
 
 const noModel = { provider: 'nope', modelId: 'nope' };
 const botA = platform.store.createBot({ name: 'BotA' });
@@ -103,4 +104,40 @@ test('sendBotMessage streak resets after BOT_MESSAGE_STREAK_WINDOW_MS or when hu
     { now: baseNow + BOT_MESSAGE_STREAK_WINDOW_MS + 11_000 },
   );
   assert.equal(afterUserMsg.ok, true, afterUserMsg.message);
+});
+
+test('runtime.maxBotMessageStreak global setting dynamically controls the streak threshold', async () => {
+  const spec = SETTINGS.find((s) => s.key === 'runtime.maxBotMessageStreak');
+  assert.ok(spec, 'runtime.maxBotMessageStreak must be registered in SETTINGS');
+  assert.equal(spec.group, 'limits');
+  assert.equal(spec.overridable, false);
+  assert.equal(spec.default, BOT_MESSAGE_MAX_STREAK);
+  assert.equal(readGlobalSettings()['runtime.maxBotMessageStreak'], BOT_MESSAGE_MAX_STREAK);
+
+  writeGlobalSettings({ 'runtime.maxBotMessageStreak': 2 });
+  try {
+    assert.equal(readGlobalSettings()['runtime.maxBotMessageStreak'], 2);
+    const baseNow = 1_900_000_000_000;
+
+    const r1 = await platform.sendBotMessage(
+      { fromBotId: botB.id, toBotId: botC.id, text: 'custom-1', mode: 'followUp' },
+      { now: baseNow },
+    );
+    assert.equal(r1.ok, true);
+
+    const r2 = await platform.sendBotMessage(
+      { fromBotId: botC.id, toBotId: botB.id, text: 'custom-2', mode: 'followUp' },
+      { now: baseNow + 1_000 },
+    );
+    assert.equal(r2.ok, true);
+
+    const r3 = await platform.sendBotMessage(
+      { fromBotId: botB.id, toBotId: botC.id, text: 'custom-3', mode: 'followUp' },
+      { now: baseNow + 2_000 },
+    );
+    assert.equal(r3.ok, false);
+    assert.match(r3.message, /连续传话 2 次/);
+  } finally {
+    writeGlobalSettings({ 'runtime.maxBotMessageStreak': null });
+  }
 });
