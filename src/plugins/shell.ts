@@ -28,6 +28,41 @@ const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
 const SPILL_CHUNK_BYTES = 256 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 
+/**
+ * Argument names that only mean something on a tool that picks a machine (`remote_bash(machine=…)`, `env_list`,
+ * `read(host=…)`). `bash` is `open: true` so codemode can pass extra fields through, and the schema therefore lets
+ * these through too: a model that meant `remote_bash` but did not have it in the round's tool list (it is `deferred`)
+ * used to get its command run **locally**, exit 0, and read that as a remote success. Refused here instead — a
+ * delete/restart command aimed at another host must never land on this one by accident.
+ */
+const FOREIGN_ENV_ARGS = ['machine', 'env', 'host'] as const;
+
+function echoValue(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(value);
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * The execution-environment fields this call named, in `FOREIGN_ENV_ARGS` order. `undefined`, `null` and `''` mean
+ * "not given" — a caller that fills optional fields with nothing keeps working — while any other value means the call
+ * wanted another machine, which `bash` cannot honour.
+ */
+function foreignEnvArgs(args: Record<string, unknown>): Array<{ name: string; value: unknown }> {
+  const named: Array<{ name: string; value: unknown }> = [];
+  for (const name of FOREIGN_ENV_ARGS) {
+    if (!Object.hasOwn(args, name)) continue;
+    const value = args[name];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && value.trim() === '') continue;
+    named.push({ name, value });
+  }
+  return named;
+}
+
 function redactValue<T>(value: T, needles: readonly string[]): T {
   if (needles.length === 0) return value;
   if (typeof value === 'string') return redactWithNeedles(value, needles) as T;
@@ -213,6 +248,20 @@ export function createShellBashTool(
       api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
       context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
     ) {
+      // A call that names a machine was never meant for `bash`: say so instead of running it here (see
+      // `FOREIGN_ENV_ARGS`). Nothing below this line runs, so the command leaves no trace on this host.
+      const foreign = foreignEnvArgs(args);
+      if (foreign.length > 0) {
+        const received = foreign.map(({ name, value }) => `${name}=${echoValue(value)}`).join(', ');
+        const machine = foreign.find(({ name }) => name === 'machine')?.value ?? foreign[0].value;
+        const text = [
+          `检测到 ${received}：bash 只在本机执行，本条命令**未执行**（没有任何副作用）。`,
+          `remote_bash 是延迟载入工具，不在当轮工具列表里：先 tool_search("remote")，再调用 remote_bash(machine=${echoValue(machine)}, command=…)。`,
+          `如果本来就想在本机执行，去掉 ${foreign.map(({ name }) => name).join(' / ')} 重新调用即可。`,
+        ].join('\n');
+        return { output: [{ type: 'text' as const, text }], isError: true };
+      }
+
       // The model's own `timeout` always wins; the setting only fills a hole.
       const seconds = args.timeout ?? defaultBashTimeoutSec(services, conversationKey(api.conversationId));
       const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
