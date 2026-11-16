@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（2897 字符）===
+=== system · instructions（2900 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -105,7 +105,7 @@
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
 - 工具发现：tool_search（按关键词搜索延迟载入或 MCP 工具，下一轮即可调用）
 ## 需要先 `tool_search` 才可用的工具
-- 平台管理：platform（管理 Bot、分组与模型目录）
+- 平台管理：platform（管理 Bot 与分组、查看模型目录）
 - 任务协作：message_task / cancel_task
 - 私有分身：cancel_subagent
 - 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history

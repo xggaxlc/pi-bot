@@ -444,6 +444,61 @@ test('允许名单不是摆设：每条豁免都仍被检出、两边都还在�
   assert.deepEqual(problems, [], `允许名单里有失效条目：\n${problems.join('\n')}`);
 });
 
+test('机器生成豁免必须仍被命中：未入表扩展工具按 description 派生的 summary 获得豁免', () => {
+  // P1 将所有内置工具收口进 prompts/kernel/capabilities.md 单一来源表后，真实快照中已无机器派生摘要；
+  // 但未入表的第三方自定义扩展工具仍会走 extractToolSummary 并在清单输出「（summary）」，
+  // 此处使用合成快照验证 derivedFromDescription 豁免判定逻辑正常生效。
+  const summaryText = '这是用于测试派生摘要豁免机制的扩展工具第一句说明';
+  const snapshot: ParsedSnapshot = {
+    scenario: 'assistant-dm',
+    sections: [
+      {
+        name: 'instructions',
+        line: 10,
+        text: `## 当前可用能力与工具
+- 自定义扩展：synthetic_custom_tool（${summaryText}）`,
+      },
+    ],
+    descriptions: [
+      {
+        tool: 'synthetic_custom_tool',
+        line: 100,
+        text: `${summaryText}。后续详细参数说明与注意事项。`,
+      },
+    ],
+  };
+
+  const conflicts = findConflicts([snapshot]);
+  assert.ok(conflicts.length > 0, '未检出合成扩展工具与系统提示间的文本重叠');
+
+  // 必须全部被 derivedFromDescription 命中并豁免
+  const derivedHits = conflicts.filter((conflict) => derivedFromDescription(snapshot, conflict));
+  assert.equal(derivedHits.length, conflicts.length, '派生摘要应全被 derivedFromDescription 命中');
+
+  // 经过 isAllowed 放行后，disallowed 过滤结果为空
+  const unallowed = conflicts.filter((conflict) => !isAllowed(snapshot, conflict));
+  assert.deepEqual(unallowed, [], '合成派生冲突应全部通过 isAllowed 豁免');
+
+  // 负对照：若是手抄未加全角括号包裹 summary，derivedFromDescription 必须拒放
+  const handwrittenSnapshot: ParsedSnapshot = {
+    ...snapshot,
+    sections: [
+      {
+        name: 'instructions',
+        line: 10,
+        text: `## 当前可用能力与工具
+- 自定义扩展：synthetic_custom_tool: ${summaryText}`,
+      },
+    ],
+  };
+  const handwrittenConflicts = findConflicts([handwrittenSnapshot]);
+  assert.ok(handwrittenConflicts.length > 0);
+  assert.ok(
+    handwrittenConflicts.every((c) => !derivedFromDescription(handwrittenSnapshot, c)),
+    '手抄未被全角括号包裹的重复不应被 derivedFromDescription 豁免',
+  );
+});
+
 test('失败信息能指到源文件:行号（红了要能直接去删，不用再 grep）', () => {
   // 「上图 / 附件 / 截图见上」原本是这条用例的夹具（`prompts/kernel/send-file.md` 与 `send_file` 的
   // description 各一份）。T-f 段 1（D212）按规格 §2.4 / §2.6 把 description 那一份收掉了，重复随之消失 ——

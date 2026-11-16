@@ -4680,3 +4680,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 决策索引脚本 `node scripts/decisions-index.mjs --check` 校验通过。
 - **回滚**：revert 对应提交。
 
+### D243. 统一能力清单单一来源，按 `deferred` 属性动态分流生成延迟工具索引（取代 D241 静态索引）
+
+- **日期**：2026-11-16
+- **状态**：已落地
+- **背景**：D241 在 `prompts/kernel/capabilities.md` 末尾追加了静态的「需要先 `tool_search` 才可用的工具」索引节，使模型能够主动发现低频延迟工具。但静态文本与常驻能力清单各写一份，工具切换 `deferred: true/false` 时必须手动跨文件双向同步，且容易出现两处描述口径不一致（如 platform 说明事实漂移）。
+- **决定**：
+  1. **能力清单单一来源表（Single Source of Truth）**：`prompts/kernel/capabilities.md` 作为全平台内置工具能力分类与说明的唯一表，每个内置工具仅声明一次；取消表末尾的手写静态索引节。
+  2. **运行时按 `deferred` 动态分流渲染**：`src/runtime/capabilities.ts`（`renderCapabilityPrompt`）解析能力表，结合当前会话中插件注册的 `tool.deferred === true` 属性及 `CapabilityView.omit` 规则自动分流：常驻工具渲染进入可用能力清单，延迟工具渲染进入 `prompts/kernel/capabilities-deferred.md` 模板承接的延迟索引节；工具切换延迟属性只需修改注册定义本身。
+  3. **提示词结构引入 XML 分段与心智补全**：在 instructions 结构中引入 `<identity>`、`<thread-role>` 等显式分段标签，补充平台管理与审批心智，增强指令边界清晰度。
+  4. **全套门禁与测试覆盖**：
+     - `test/capability-prompt.test.ts`：覆盖单一来源解析、常驻与延迟双向动态迁移、剥离插件时的过滤；
+     - `test/prompt-dedup.test.ts`：补充合成扩展工具单测，确保第三方扩展工具派生摘要豁免（`derivedFromDescription`）逻辑与负对照持续生效。
+- **验证**：
+  - `npm run prompt:snapshot` 验证 5 个场景全部在既有 `budget.json` 预算内，快照更新一致；
+  - `test/prompt-resident-tools.test.ts`、`test/prompt-dedup.test.ts` 全绿；
+  - `node scripts/decisions-index.mjs --check` 校验通过。
+- **回滚**：revert 对应提交及快照。
+
