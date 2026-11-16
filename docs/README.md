@@ -28,7 +28,7 @@
 | [`decisions/`](decisions/README.md) | 决策索引与状态覆盖表 | 索引由脚本自动生成，禁止手改 |
 | [`specs/`](specs/README.md) | 专项复核与历史拆单依据（`G-4…G-6`、`R-01…R-18`） | 已结项留档，仅按需补状态说明 |
 | [`release/`](release/README.md) | 历史大版本停机/切换发版交接单（`v0.3` / `v0.4` / `v0.6`） | 只读留档，新发版流程见 [`ops/dev-workflow.md`](ops/dev-workflow.md) |
-| [`archive/`](archive/README.md) | 只读历史归档（早期架构稿、`TODO.md`、`refactor/` 方案原文、决策原文） | 除在 `decisions-history.md` 末尾追加外不改 |
+| [`archive/`](archive/README.md)（含 [`archive/refactor/`](archive/refactor/00-overview.md) 方案原文） | 只读历史归档（早期架构稿、`TODO.md`、`refactor/` 重构方案、决策原文） | 除在 `decisions-history.md` 末尾追加外不改 |
 
 ## 维护规则
 

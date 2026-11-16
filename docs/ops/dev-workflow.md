@@ -149,7 +149,7 @@ rm -rf <dev-data-dir>
 
 ## 3. 分支与 PR 规范
 
-1. **master 只接受 PR**（已开启分支保护：禁直推、禁强推、禁删除、要求线性历史、要求 CI 通过）。
+1. **master 只接受 PR**（禁直推、禁强推、要求线性历史，门禁全本地串行跑通）。
 2. 分支命名：`feat/<name>`、`fix/<name>`、`chore/<name>`、`docs/<name>`。
 3. 提交信息用 Conventional Commits：`feat(web): ...`、`fix(unread): ...`、`chore(ci): ...`、`docs: ...`，中英文均可，跟随现有风格。
 4. 流程：
@@ -160,11 +160,11 @@ git checkout -b feat/<name> origin/master
 npm run check          # check:deploy-facts + typecheck + check:web + lint + test
 git push -u origin feat/<name>
 gh pr create --base master --title "..." --body "..."
-gh pr checks <num> --watch     # 等 CI 绿，红的不合并
+# 本地门禁必须全绿（npm run check），CI 当前停用
 gh pr merge <num> --squash --delete-branch
 ```
 
-5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run check:deploy-facts` → `npm run typecheck` → `npm run lint` → `npm run check:web` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
+5. CI 当前停用（workflow `disabled_manually`），门禁全本地串行跑（`npm run check`）：`npm run check:deploy-facts` → `npm run typecheck` → `npm run lint` → `npm run check:web` → `npm test`。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。

@@ -14,15 +14,15 @@
 
 - **Bot 是一等公民**：每个 Bot 拥有独立的人设（`SOUL.md`）、记忆、技能、模型配置（含备用模型 `fallbackModel`）与主对话，可分组管理、置顶、未读推送提醒。
 - **任务委派与看板**：`assign_task` 把任务连同上下文派给另一个 Bot，主对话立刻返回、不阻塞；任务在看板上流转，可补话、打断、中止或单条停止。
-- **私有分身**：耗时工作用 `spawn_subagent` 转到当前 Bot 的私有分身（可单独指定模型与思考等级），跑完自动回投父会话。
+- **私有分身**：耗时工作用 `spawn_subagent` 转到当前 Bot 的私有分身（可单独指定模型与思考等级），跑完自动回投父会话；分身执行中状态与进度实时同步，进程重启后自动恢复。
 - **任务会话**：`assign_task` 在独立任务会话里执行，不占用对方主对话；补话与中止都打在这个会话上，可靠回执由平台自动送回。
 - **对话交互与待办**：支持 `report_to_user` 进展与交互决定卡、`request_secret` 凭据安全收集卡片，以及聊天区顶部常驻的 `TodoPanel`（`todo_write` / `todo_read`）。
 
 ### 持久化运行时与扩展工具
 
 - 基于 **pi-durable** 的持久化会话与提交模型：消息、轮次、工具调用、审批与定时任务全部落库，进程重启后可恢复。
-- SSE 实时推送执行状态、token 用量、`activity` 未读提醒与工具轨迹，前端按会话订阅。
-- **延迟工具与代码编排**：低频工具按需经 `tool_search` 发现（能力清单附带 21 个内置延迟工具索引）；支持按 Bot/全局开关 `codemode` QuickJS 沙箱编排。
+- SSE 实时推送执行状态、token 用量、`activity` 未读提醒与工具轨迹，前端按会话订阅；事件统一采用 XML 信封（`<event name="...">`）并对不可信数据隔离（`<untrusted_data>`），任务标题协议标签自动中和防注入。
+- **延迟工具与代码编排**：低频工具按需经 `tool_search` 发现（能力清单以 `capabilities.md` 为单一来源并按 `deferred` 动态分流生成延迟工具索引）；支持按 Bot/全局开关 `codemode` QuickJS 沙箱编排。
 
 ### 远程执行环境与桌面
 
@@ -47,7 +47,7 @@
 
 - CLI：`pi-bot start` / `status` / `logs` / `doctor` / `update` / `restart`。
 - **一键平滑升级**：类型门禁 → 前端构建 → 重启 → 探活（失败自动回滚）；前端产物内容 hash 寻址，无需手动清缓存。
-- GitHub Actions 在每个 PR 与 `master` push 上运行安全扫描、类型检查、lint、前端构建验证与全量测试。
+- 门禁全本地串行（CI 当前停用），在提交与合并前运行安全扫描、类型检查、lint、前端构建验证与全量测试。
 
 ---
 
@@ -56,13 +56,14 @@
 ```
 pi-bot/                               # 核心源码仓
 ├── bin/pi-bot.mjs                    # CLI 入口（start / stop / status / logs / doctor / update）
-├── prompts/                          # 提示词唯一数据源（kernel / thread / tools / events / memory + budget.json）
+├── prompts/                          # 提示词唯一数据源（kernel / thread / tools / events / security / memory + budget.json）
 ├── public/                           # Web 静态产物目录（由 npm run build:web 生成，不入库）
 ├── web/                              # 前端源码（React 18 + Vite/rolldown + Tailwind + Radix UI）
 │   └── src/
 │       ├── app/                      # 应用壳层、bootstrap、SSE 与操作 hooks
 │       ├── features/                 # auth / board / chat / desktop / dialogs / inspector / settings / sidebar
 │       ├── components/               # 通用与弹窗组件
+│       ├── copy/ / types/            # 静态文案映射与前端类型定义
 │       ├── lib/                      # API 客户端、渲染辅助、状态纯函数与模型映射
 │       ├── shell/ / store/ / ui/     # 命令面板、状态存储与基础 UI 原语
 ├── src/                              # 后端服务源码
@@ -141,7 +142,7 @@ npm run bot logs -f                   # 实时追踪运行日志
 Pi-Bot 支持平滑热重载更新，前端构建产物具备内容 Hash 寻址：`index.html` 返回 `Cache-Control: no-cache`（命中走 304），`/assets/*` 长期缓存，浏览器无需手动清缓存。
 
 ### 方式一：Web 网页端一键更新（推荐）
-1. 点击侧边栏左下角的**版本号（如 `v0.21.x`）**，或打开「平台设置 → **关于**」（有新版本时版本号旁显示琥珀色圆点）；
+1. 点击侧边栏左下角的**版本号（如 `v0.22.x`）**，或打开「平台设置 → **关于**」（有新版本时版本号旁显示琥珀色圆点）；
 2. 点击 **「检查更新」**，确认远端最新变更与升级须知；
 3. 点击 **「立即一键平滑升级」**，后台自动完成在途检查、拉取、构建、重启与探活。
 
