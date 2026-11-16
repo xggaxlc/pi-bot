@@ -67,6 +67,10 @@ export interface ReportToUserResult {
 
 /** 进展限频窗口（D148）：`progress` / `plan_change` 共用一个桶，刚好 60 秒允许写。 */
 export const PROGRESS_WINDOW_MS = 60_000;
+/** 同一对 Bot 连续调用 `send_message` 的统计时间窗（10 分钟无新传话则自动清零）。 */
+export const BOT_MESSAGE_STREAK_WINDOW_MS = 10 * 60_000;
+/** 同一对 Bot 在无真实用户新消息介入时允许连续传话的次数上限（例如 A→B→A→B 最多 4 次，第 5 次熔断拦截）。 */
+export const BOT_MESSAGE_MAX_STREAK = 4;
 const PROGRESS_TEXT_MAX = 500;
 const DECISION_LABEL_MAX = 40;
 const DECISION_DESC_MAX = 120;
@@ -454,11 +458,45 @@ export class CollabService {
     this.deps.work.updateTaskProgress(taskId, progress);
   }
 
-  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }): Promise<{ ok: boolean; message: string }> {
+  /** 同一对 Bot（无序键 `minId\0maxId`）连续调用 `send_message` 的计数与最近时间戳。 */
+  private readonly botMessageStreaks = new Map<string, { count: number; lastAt: number }>();
+
+  private static botPairKey(a: string, b: string): string {
+    return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+  }
+
+  /** 真实用户在某个 Bot 的主对话发言或重置会话后，清空该 Bot 相关的连续传话计数。 */
+  resetBotMessageStreak(botId: string): void {
+    if (!botId) return;
+    for (const key of this.botMessageStreaks.keys()) {
+      const [left, right] = key.split('\u0000');
+      if (left === botId || right === botId) {
+        this.botMessageStreaks.delete(key);
+      }
+    }
+  }
+
+  async sendBotMessage(
+    input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' },
+    options: { now?: number } = {},
+  ): Promise<{ ok: boolean; message: string }> {
+    const now = options.now ?? Date.now();
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (input.fromBotId === target.id) return { ok: false, message: '不能给自己发消息。' };
+
+    const pairKey = CollabService.botPairKey(input.fromBotId, target.id);
+    const prev = this.botMessageStreaks.get(pairKey);
+    const activeCount = prev && now - prev.lastAt < BOT_MESSAGE_STREAK_WINDOW_MS ? prev.count : 0;
+    if (activeCount >= BOT_MESSAGE_MAX_STREAK) {
+      return {
+        ok: false,
+        message: `你与 ${target.id} 之间已连续传话 ${BOT_MESSAGE_MAX_STREAK} 次，为防止无限互发循环已暂停传话。请直接结束本轮，在当前主对话向用户说明情况。`,
+      };
+    }
+    this.botMessageStreaks.set(pairKey, { count: activeCount + 1, lastAt: now });
+
     const conversation = await this.deps.threads.ensureDmThread(target.id);
     await this.refreshBeforeDispatch(String(conversation.id));
     // 标记里放显示名给模型转述，括号里的 id 是 send_message 回话要填的 `to`（与「其他 Bot」清单同一个写法）。
@@ -483,7 +521,7 @@ export class CollabService {
             to: target.id,
             text: input.text,
             direction: 'request',
-            at: Date.now(),
+            at: now,
           },
         },
       },
@@ -503,7 +541,7 @@ export class CollabService {
               to: target.id,
               text: input.text,
               direction: 'request',
-              at: Date.now(),
+              at: now,
             },
           },
         },
@@ -512,7 +550,10 @@ export class CollabService {
     } catch (error) {
       log.warn(`writing the sender copy of a message from ${input.fromBotId} to ${target.id} failed`, error);
     }
-    return { ok: true, message: `已发送给 ${target.id}。对方的回复不会自动回来；要一份交付请改用 assign_task。` };
+    return {
+      ok: true,
+      message: `已发送给 ${target.id}。对方会在它自己的主对话里处理并向用户说明，传话到此结束，请不要重复发送或改派任务。`,
+    };
   }
 
   /**
