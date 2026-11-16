@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, Circle, ListTodo, Loader2 } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import type { TodoItemStatus, TodoItemView } from '../../../types';
@@ -7,6 +7,7 @@ export interface TodoPanelProps {
   todos: TodoItemView[];
   className?: string;
   defaultExpanded?: boolean;
+  conversationId?: string | null;
 }
 
 const STATUS_LABELS: Record<TodoItemStatus, string> = {
@@ -19,8 +20,13 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
   todos,
   className,
   defaultExpanded = false,
+  conversationId,
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    setExpanded(defaultExpanded);
+  }, [conversationId, defaultExpanded]);
 
   if (!todos || todos.length === 0) return null;
 
@@ -68,7 +74,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
           </div>
 
           <div
-            className="hidden xs:block w-12 sm:w-16 h-1.5 bg-[var(--bg-surface-2)] rounded-full overflow-hidden shrink-0"
+            className="hidden sm:block w-16 h-1.5 bg-[var(--bg-surface-2)] rounded-full overflow-hidden shrink-0"
             role="progressbar"
             aria-valuenow={percent}
             aria-valuemin={0}
@@ -81,7 +87,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
             />
           </div>
 
-          <span className="text-[var(--border-strong)] shrink-0 text-xs hidden xs:inline">·</span>
+          <span className="text-[var(--border-strong)] shrink-0 text-xs hidden sm:inline">·</span>
 
           <div className="flex items-center gap-1 min-w-0 flex-1">
             {inProgressItem ? (
@@ -145,7 +151,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                   ) : isInProgress ? (
                     <Loader2 className="w-4 h-4 text-amber-500 animate-spin" />
                   ) : (
-                    <Circle className="w-4 h-4 text-[var(--text-tertiary)]" />
+                    <Circle className="w-4 h-4 text-[var(--text-muted)]" />
                   )}
                 </div>
 
@@ -153,7 +159,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                   className={cn(
                     'flex-1 min-w-0 break-words leading-snug',
                     isCompleted
-                      ? 'text-[var(--text-tertiary)] line-through'
+                      ? 'text-[var(--text-muted)] line-through'
                       : isInProgress
                         ? 'text-[var(--text-primary)] font-medium'
                         : 'text-[var(--text-secondary)]',
@@ -169,7 +175,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                       ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
                       : isInProgress
                         ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10 animate-pulse'
-                        : 'text-[var(--text-tertiary)] bg-[var(--bg-surface-2)]',
+                        : 'text-[var(--text-muted)] bg-[var(--bg-surface-2)]',
                   )}
                 >
                   {STATUS_LABELS[item.status]}

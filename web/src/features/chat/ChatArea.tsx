@@ -58,6 +58,21 @@ const TodoPanel = lazy(() =>
   import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
 );
 
+const TodoPanelSkeleton: React.FC = () => (
+  <div
+    role="status"
+    aria-label="正在加载待办…"
+    className="h-[38px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 px-3 py-2 shadow-xs flex items-center justify-between gap-2"
+  >
+    <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="w-16 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
+      <div className="hidden sm:block w-16 h-1.5 animate-pulse rounded-full bg-[var(--bg-surface-2)] shrink-0" />
+      <div className="w-24 h-3 animate-pulse rounded bg-[var(--bg-surface-2)]" />
+    </div>
+    <div className="w-10 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
+  </div>
+);
+
 export interface ChatAreaProps {
   activeBot: BotConfig | null;
   conversationId?: string | null;
@@ -325,8 +340,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {hasTodos ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full">
-                  <Suspense fallback={null}>
-                    <TodoPanel todos={liveState!.todos!} />
+                  <Suspense fallback={<TodoPanelSkeleton />}>
+                    <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} conversationId={activeConversationId} />
                   </Suspense>
                 </div>
               </div>
