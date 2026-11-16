@@ -54,6 +54,24 @@ const RightTaskPanel = lazy(() =>
 const DesktopPanel = lazy(() =>
   import('../desktop/DesktopPanel').then((m) => ({ default: m.DesktopPanel })),
 );
+const TodoPanel = lazy(() =>
+  import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
+);
+
+const TodoPanelSkeleton: React.FC = () => (
+  <div
+    role="status"
+    aria-label="正在加载待办…"
+    className="h-[38px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 shadow-xs flex items-center justify-between gap-2"
+  >
+    <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="w-16 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
+      <div className="hidden sm:block w-16 h-1.5 animate-pulse rounded-full bg-[var(--bg-surface-2)] shrink-0" />
+      <div className="w-24 h-3 animate-pulse rounded bg-[var(--bg-surface-2)]" />
+    </div>
+    <div className="w-10 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
+  </div>
+);
 
 export interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -235,6 +253,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   });
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
+  const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const latestOpenDecision = useMemo(
@@ -318,6 +337,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         <div className="flex-1 flex flex-col min-w-0 h-full">
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+            {hasTodos ? (
+              <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
+                <div className="max-w-[780px] mx-auto w-full">
+                  <Suspense fallback={<TodoPanelSkeleton />}>
+                    <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} />
+                  </Suspense>
+                </div>
+              </div>
+            ) : null}
+
             <div
               ref={scroll.scrollContainerRef}
               onScroll={scroll.handleScroll}

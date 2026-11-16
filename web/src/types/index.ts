@@ -101,6 +101,8 @@ export type {
   ThreadEntry,
   ThreadNestedCall,
   ThreadKind,
+  TodoItemStatus,
+  TodoItemView,
   Topic,
   TopicsPayload,
   TrashEntryPayload,

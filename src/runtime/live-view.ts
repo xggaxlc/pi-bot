@@ -8,7 +8,7 @@ import {
   type WorkDecisionClosedReason,
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import type { ThreadDoc } from './docs.js';
+import type { ThreadDoc, TodosDoc } from './docs.js';
 import { conversationKey } from './ids.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
@@ -21,6 +21,8 @@ import type {
   QueuedSubmission,
   ThreadAttachment,
   ThreadEntry,
+  TodoItemStatus,
+  TodoItemView,
 } from '../contracts/thread.js';
 import {
   cleanCompactionSummary,
@@ -154,7 +156,7 @@ export function createLiveView(deps: LiveViewDeps) {
       return tombstones.attachmentsFor(conversationId, entryId, raw);
     },
 
-    liveFrom(conversationView: ConversationView): LiveStateView {
+    liveFrom(conversationView: ConversationView, explicitTodosDoc?: TodosDoc): LiveStateView {
       const live = conversationView.docs['pi.live'] as
         | {
             run?: unknown;
@@ -202,6 +204,20 @@ export function createLiveView(deps: LiveViewDeps) {
       const agentThinkingLevel: ThinkingLevel | undefined =
         typeof agentThinkingRaw === 'string' && (THINKING_LEVELS as readonly string[]).includes(agentThinkingRaw)
           ? (agentThinkingRaw as ThinkingLevel)
+          : undefined;
+
+      const todosDoc = (explicitTodosDoc ?? conversationView.docs['app.todos']) as TodosDoc | undefined;
+      const todos: TodoItemView[] | undefined =
+        Array.isArray(todosDoc?.items) && todosDoc.items.length > 0
+          ? todosDoc.items.map((item, index) => {
+              const status: TodoItemStatus =
+                item.status === 'completed' || item.status === 'in_progress' ? item.status : 'pending';
+              return {
+                id: item.id ? String(item.id) : `t${index + 1}`,
+                text: String(item.text ?? '').trim(),
+                status,
+              };
+            })
           : undefined;
 
       const inbox = conversationView.docs['pi.inbox'] as {
@@ -320,6 +336,7 @@ export function createLiveView(deps: LiveViewDeps) {
         ...(agentThinkingLevel ? { thinkingLevel: agentThinkingLevel } : {}),
         contextTokens,
         contextWindow,
+        ...(todos && todos.length > 0 ? { todos } : {}),
       };
     },
 

@@ -22,8 +22,8 @@ import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueuedInput } from './conversation-queue.js';
-import { AppThread } from './docs.js';
-import type { ThreadDoc } from './docs.js';
+import { AppThread, AppTodos } from './docs.js';
+import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { countsAsUnread } from './live-view.js';
@@ -62,6 +62,7 @@ export interface ThreadSubscription {
   listeners: Set<ThreadListener>;
   seen: Set<string>;
   pinned: boolean;
+  onTodosChanged?: (todosDoc: TodosDoc | undefined) => void;
   stop: () => void;
 }
 
@@ -89,6 +90,37 @@ export interface ConversationServiceDeps {
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
 export class ConversationService {
+  private commitObserverDetach: (() => void) | undefined;
+
+  private ensureCommitObserver(): void {
+    if (this.commitObserverDetach) return;
+    try {
+      const handle = this.deps.harness().observeCommits({
+        advance: (publication) => {
+          for (const change of publication.changes) {
+            if (
+              change.type === 'document' &&
+              change.record?.kind === 'app.todos' &&
+              change.conversationId !== undefined
+            ) {
+              const cid = conversationKey(change.conversationId);
+              const sub = this.deps.subscriptions.get(cid);
+              if (sub?.onTodosChanged) {
+                const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
+                sub.onTodosChanged(todosDoc);
+              }
+            }
+          }
+        },
+        end: () => {
+          this.commitObserverDetach = undefined;
+        },
+      });
+      this.commitObserverDetach = handle.detach;
+    } catch (error) {
+      log.warn('failed to observe commits for app.todos', error);
+    }
+  }
   private readonly queue: ConversationQueue;
 
   constructor(private readonly deps: ConversationServiceDeps) {
@@ -548,16 +580,18 @@ export class ConversationService {
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const cid = conversationIdOf(conversationId);
+    const conversation = await this.deps.harness().conversation(cid, ctx);
     if (!conversation) {
       return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
     }
     // R-17 段 2（D204）：被「连同对话一起删」清掉的会话，本进程缓存里可能还有记录（见
     // `isUnknownConversation`），`watch` 会抛 `Unknown conversation` —— 那是「没有这条会话」，给空状态；
     // 别的错误照旧抛。
+    const todosDoc = await this.deps.harness().snapshot(AppTodos, cid, ctx).catch(() => undefined);
     try {
       const watch = await conversation.watch(ctx);
-      const state = this.liveFrom(watch.value);
+      const state = this.liveFrom(watch.value, todosDoc);
       await watch.stop();
       return state;
     } catch (error) {
@@ -576,6 +610,7 @@ export class ConversationService {
 
   /** Attach to a conversation's view: entry appends, live state, and the recall index. */
   subscribe(conversationId: string, listener?: ThreadListener): () => void {
+    this.ensureCommitObserver();
     const existing = this.deps.subscriptions.get(conversationId);
     if (existing) {
       if (listener) existing.listeners.add(listener);
@@ -603,10 +638,24 @@ export class ConversationService {
       this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running);
     };
 
+    let currentTodos: TodosDoc | undefined;
+    let lastWatchValue: ConversationView | undefined;
+
+    const pushLive = () => {
+      if (!lastWatchValue) return;
+      const live = this.liveFrom(lastWatchValue, currentTodos);
+      reportRunning(live.running, lastWatchValue);
+      for (const target of listeners) target.onLive(live);
+    };
+
     const subscription: ThreadSubscription = {
       listeners,
       seen,
       pinned: !listener,
+      onTodosChanged: (todosDoc) => {
+        currentTodos = todosDoc;
+        pushLive();
+      },
       stop: () => {
         if (stopped) return;
         stopped = true;
@@ -614,6 +663,10 @@ export class ConversationService {
         void watchHandle?.stop();
         if (this.deps.subscriptions.get(conversationId) === subscription) {
           this.deps.subscriptions.delete(conversationId);
+        }
+        if (this.deps.subscriptions.size === 0) {
+          this.commitObserverDetach?.();
+          this.commitObserverDetach = undefined;
         }
       },
     };
@@ -624,11 +677,15 @@ export class ConversationService {
     // `subscribe()` for that conversation returned a zombie. Fail loudly, clean up, and let the next call retry.
     void (async () => {
       try {
-        const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+        const [conversation, initialTodos] = await Promise.all([
+          this.deps.harness().conversation(conversationIdOf(conversationId), ctx),
+          this.deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx).catch(() => undefined),
+        ]);
         if (!conversation) {
           if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
           return;
         }
+        currentTodos = initialTodos;
         // Seed the seen set and the index with what is already there.
         const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
         for (const record of page.items) {
@@ -641,9 +698,8 @@ export class ConversationService {
           void watch.stop();
           return;
         }
-        const fresh = this.liveFrom(watch.value);
-        reportRunning(fresh.running, watch.value);
-        for (const target of listeners) target.onLive(fresh);
+        lastWatchValue = watch.value;
+        pushLive();
 
         watch.start(async (call) => {
           if (call.kind !== 'value') return;
@@ -663,9 +719,8 @@ export class ConversationService {
               // R-07（D198）：侧栏未读只跟「算未读」的那几条有关。哪只会话有侧栏行由平台判断（dm 才有）。
               if (appended.some((entry) => countsAsUnread(entry))) this.deps.onUnreadAppended(conversationId);
             }
-            const live = this.liveFrom(call.value);
-            reportRunning(live.running, call.value);
-            for (const target of listeners) target.onLive(live);
+            lastWatchValue = call.value;
+            pushLive();
           } catch (error) {
             log.warn(`thread subscription callback failed for ${conversationId}`, error);
           }
@@ -690,8 +745,8 @@ export class ConversationService {
     };
   }
 
-  private liveFrom(view: ConversationView): LiveStateView {
-    return this.deps.live.liveFrom(view);
+  private liveFrom(view: ConversationView, todosDoc?: TodosDoc): LiveStateView {
+    return this.deps.live.liveFrom(view, todosDoc);
   }
 
   private indexEntry(conversationId: string, record: EntryRecord): void {
