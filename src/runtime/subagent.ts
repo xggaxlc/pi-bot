@@ -360,7 +360,7 @@ export function createSubagentTask(services: PluginServices) {
           );
         }
         if (parent && row?.status !== 'cancelled' && !parentTerminal) {
-          const headVars = { run: { id: task.input.runId, title: task.input.title } };
+          const headVars = { run: { id: task.input.runId, title: neutralizeIdentityPrefixes(task.input.title) } };
           const header =
             status === 'completed'
               ? renderPrompt('events/subagent-header-completed', headVars)
