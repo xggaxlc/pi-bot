@@ -6,6 +6,29 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.22.1 — 2026-11-16
+
+### 用户可见
+
+- **本版为纯文档变更，无运行时代码改动，不影响运行**
+- 整理全仓文档体系：AGENTS.md 从 31KB 精简到 15KB 左右，细节移入 `docs/architecture/pitfalls.md`（该文件相应扩充）
+- README / ROADMAP 同步到 v0.22.0：能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离、分身执行状态实时同步
+- 补回三条此前丢失的约束：W-w 前端判据（工具名对照只在 `live-view.ts`，前端 `dispatchCollapse` 不许出现工具名字面量）、D150「不新增红线、不改 `SECURITY_PRESETS`」、ROADMAP「已知缺口」表（G-21 / G-22 / G-44 / G-45）
+- 修正过时内容：删掉早已不存在的 `remote_write` 与前端体积预算、`docs/TODO.md` 路径、D238→D239 编号错误；`docs/ops/dev-workflow.md` 补「CI 当前停用，门禁全本地串行」
+- 文件归档：`docs/TODO.md`、`cleanup-audit-2026-11-12.md` 移入 `docs/archive/`；`docs/refactor/README.md` 删除（内容为 1:1 同名映射表，无信息损失）
+
+### 升级须知
+
+- 本版为纯文档变更，无运行时代码改动，不升级不影响使用。
+- 有在途工作不能升级；超过 10 分钟的命令会被杀。
+- 无数据库迁移，无配置变更，直接升级即可。
+
+### 内部
+
+- 纯文档整理与归档，合并 PR #371
+- 死链检查：`node scripts/check-docs-links.mjs`（83 文件 706 相对链接全部有效，0 broken）
+- 门禁：`typecheck` / `lint`（0 error / 0 warning）/ `prompt:snapshot`（5 场景在预算内）/ `npm test` **2081** / `test:empty-home` **2081** 全绿。
+
 ## v0.22.0 — 2026-11-16
 
 ### 用户可见
