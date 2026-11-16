@@ -1,6 +1,8 @@
 # 剩余工作拆单清单（R-01…R-18）
 
-> 基线 `origin/master` @ **`3901608`**。本篇所有「已做 / 没做 / 在哪个文件」的结论都**核实于这个提交**，行号以这棵树为准；[09-gaps.md](../archive/refactor/09-gaps.md) 与 [09-spec-g7-g13.md](../archive/refactor/09-spec-g7-g13.md) 里的行号已经漂了，不要照抄。
+> **状态说明**：截至 `v0.21.2`，本清单中除 `R-04`（不做）与 `R-11`（`W-m` 技能页暂缓，见 D195）外其余项（含 `R-14` `fallbackModel` 设置页 UI）均已落地；现行路线图见 [`ROADMAP.md`](../ROADMAP.md)。
+>
+> 以下正文为历史核实与拆单依据（基线 `origin/master` @ **`3901608`**，行号以该提交为准；[09-gaps.md](../archive/refactor/09-gaps.md) 与 [09-spec-g7-g13.md](../archive/refactor/09-spec-g7-g13.md) 里的行号已经漂了，不要照抄）。
 > 本篇只出拆单，不改代码、不改 00 / 07 / 09 的原文口径。与旧规格冲突的地方，每张单里都写明了「为什么在 3901608 上要改」。
 > 上游：[09-gaps.md](../archive/refactor/09-gaps.md)、[09-spec-g7-g13.md](../archive/refactor/09-spec-g7-g13.md)、[07-spec-web-batch2.md](../archive/refactor/07-spec-web-batch2.md)、[02-spec-memory.md](../archive/refactor/02-spec-memory.md)、[10-spec-phase3.md](../archive/refactor/10-spec-phase3.md)、[ROADMAP.md](../ROADMAP.md)。
 > 验收判据一律写成**能机器判定**的形状：指名用例文件、指名哪个突变会让它变红，或指名哪条门禁。

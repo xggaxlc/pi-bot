@@ -47,13 +47,14 @@ npm run check                                      # = check:deploy-facts + type
 拆开跑：
 
 ```bash
-npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 web/）
-npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验 + 体积预算（约 5 秒）
+npm run check:deploy-facts                         # 部署事实防泄漏扫描
+npm run typecheck                                  # tsc --noEmit（只覆盖 src/ 与 test/，不含 web/）
+npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验（约 5 秒）
 npm run lint                                       # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**单 PR 门禁 = `typecheck` + `check:web` + `lint` + `npm test`**（D224）。
+**单 PR 门禁 = `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test`**（D224）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
@@ -114,7 +115,7 @@ HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts       
 **oxlint 替代不了这些，它们继续留着**：
 
 - `npm run check:deploy-facts`：真实主机名 / 部署路径 / 内网地址不许入库，是**仓库内容**的约定，跟 AST 无关。
-- `check-docs-links`（`npm test` 里的 docs 链接用例）：文档里的相对链接必须存在，oxlint 不看 markdown。
+- `node scripts/check-docs-links.mjs`：文档里的相对链接必须存在，oxlint 不看 markdown。
 - 源码正则类测试（`test/web-*.test.ts` 里大量 `readWebSource` + 正则）：它们钉的是**接线**（谁 import 谁、边界包没包、文案措辞），oxlint 的规则集里没有这些约定。
 
 **不允许**为了让 lint 数字好看而关整类规则。要保留一条 finding，就在那一行写 `// oxlint-disable-next-line <plugin>/<rule>` 并在上一行写清原因（现有 4 处：2 处 `no-this-alias`、1 处遍历中会删 key 的 `no-useless-spread`、3 处有意匹配控制字符的 `no-control-regex`）。
@@ -156,14 +157,14 @@ rm -rf <dev-data-dir>
 ```bash
 git checkout -b feat/<name> origin/master
 # ...改代码...
-npm run check          # typecheck + check:web + test
+npm run check          # check:deploy-facts + typecheck + check:web + lint + test
 git push -u origin feat/<name>
 gh pr create --base master --title "..." --body "..."
 gh pr checks <num> --watch     # 等 CI 绿，红的不合并
 gh pr merge <num> --squash --delete-branch
 ```
 
-5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run typecheck` → `npm run check:web` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
+5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run check:deploy-facts` → `npm run typecheck` → `npm run lint` → `npm run check:web` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。
@@ -252,6 +253,6 @@ npm run upgrade:rollback-check                 # 数据目录默认 PI_BOT_DATA�
 npm run upgrade:rollback-check -- --data DIR   # 多实例 / 演练副本显式给
 ```
 
-退出码 `0` 可以回滚；`1` 有在途工作（逐条列 id + 工单/分身/定时运行 + status + Bot + 标题，并给「取消还是等结束」）；`2` **无法确认**（`runtime.db` 缺失或读不出来）。第 2 种在升级方向会放行（D138：还有 `VACUUM INTO` 备份兜底），回滚没有保险，所以这里拒绝——`runtime.db` 读不到时不要回滚。顺序是**先停服务 → 再跑本命令 → 再回退代码 → 起旧版本**：停着不会有新工作进来，先查后停会把结论漏掉。别处用同一道判据的地方：`pi-bot update` / 网页升级（`runUpgrade()`）、`npm run migrate:work-items` 的步骤 1（`--cleanup` 前也过它）、以及本命令；`--verify-only` 故意不读 `runtime.db`，`pi-bot doctor` 还没接（要接就调同一个函数，别再列状态）。
+退出码 `0` 可以回滚；`1` 有在途工作（逐条列 id + 工单/分身/定时运行 + status + Bot + 标题，并给「取消还是等结束」）；`2` **无法确认**（`runtime.db` 缺失或读不出来）。第 2 种在升级方向会放行（D138：还有 `VACUUM INTO` 备份兜底），回滚没有保险，所以这里拒绝——`runtime.db` 读不到时不要回滚。顺序是**先停服务 → 再跑本命令 → 再回退代码 → 起旧版本**：停着不会有新工作进来，先查后停会把结论漏掉。别处用同一道判据的地方：`pi-bot update` / 网页升级（`runUpgrade()`）以及本命令；`pi-bot doctor` 还没接（要接就调同一个函数，别再列状态）。
 
 **Agent 不得执行本节的任何动作**，包括在开发机上代跑。`scripts/release.sh` 是 macOS/launchd 时代遗留，未在 `AGENTS.local.md` 写明适用时不要跑。
