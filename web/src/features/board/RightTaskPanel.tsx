@@ -1,8 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, CalendarClock, Cpu, PanelRightClose, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import { PanelRightClose, Sparkles } from 'lucide-react';
 import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { Hint } from '../../components/Tooltip';
-import { SegmentedControl, type SegmentedOption } from '../../ui/SegmentedControl';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
@@ -58,9 +57,9 @@ export interface RightTaskPanelProps {
   availableModels?: ModelInfo[];
   /** 当前激活会话 ID，用于拉取 Bot 记忆用量。 */
   conversationId?: string | null;
-  /** 开发者视图开关（`ui.showTools`）：关着时「本轮提示词」不渲染、也不拉。 */
+  /** 开发者视图开关（`ui.showTools`）：关着时「本轮提示词 / 系统提示词」不渲染、也不拉。 */
   developerMode?: boolean;
-  /** 递增时自动切到「定时」分页。 */
+  /** 递增时自动展开并定位到「定时任务」分组。 */
   focusSchedulesSeq?: number;
 }
 
@@ -86,63 +85,8 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   developerMode = false,
   focusSchedulesSeq = 0,
 }) => {
-  const [activeTab, setActiveTab] = useState<InspectorTab>('activity');
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
   const [resizing, setResizing] = useState(false);
-
-  const schedulesAnchorRef = useRef<HTMLDivElement | null>(null);
-  const nativeScrollIntoViewRef = useRef<((arg?: boolean | ScrollIntoViewOptions) => void) | null>(null);
-  const pendingScrollArgRef = useRef<boolean | ScrollIntoViewOptions | undefined | null>(null);
-  const activeTabRef = useRef<InspectorTab>(activeTab);
-  activeTabRef.current = activeTab;
-
-  // 外部传入 focusSchedulesSeq 时切到「定时」分页
-  useEffect(() => {
-    if (focusSchedulesSeq > 0) {
-      setActiveTab('schedules');
-    }
-  }, [focusSchedulesSeq]);
-
-  // 拦截 #inspector-scheduled-tasks.scrollIntoView，确保从任何分页跳转都能自动切换到「定时」并滚动到位
-  useEffect(() => {
-    if (!open) return;
-    const el = schedulesAnchorRef.current;
-    if (!el) return;
-
-    const nativeFn = HTMLElement.prototype.scrollIntoView;
-    nativeScrollIntoViewRef.current = nativeFn;
-
-    const wrappedScrollIntoView = (arg?: boolean | ScrollIntoViewOptions) => {
-      if (activeTabRef.current === 'schedules') {
-        nativeFn.call(el, arg);
-      } else {
-        pendingScrollArgRef.current = arg === undefined ? { behavior: 'smooth', block: 'nearest' } : arg;
-        setActiveTab('schedules');
-      }
-    };
-
-    el.scrollIntoView = wrappedScrollIntoView;
-    return () => {
-      if (el.scrollIntoView === wrappedScrollIntoView) {
-        delete (el as { scrollIntoView?: unknown }).scrollIntoView;
-      }
-    };
-  }, [open]);
-
-  // 切回「定时」分页后兑现待处理的 scrollIntoView
-  useEffect(() => {
-    if (activeTab !== 'schedules') return;
-    if (pendingScrollArgRef.current === null) return;
-    const arg = pendingScrollArgRef.current;
-    pendingScrollArgRef.current = null;
-    const el = schedulesAnchorRef.current;
-    const nativeFn = nativeScrollIntoViewRef.current;
-    if (!el || !nativeFn) return;
-    const raf = window.requestAnimationFrame(() => {
-      nativeFn.call(el, arg);
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [activeTab]);
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window === 'undefined') return;
@@ -172,59 +116,6 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
-
-  const botScheduleCount = useMemo(() => {
-    if (!activeBot) return schedules.length;
-    return schedules.filter((s) => s.botId === activeBot.id).length;
-  }, [schedules, activeBot]);
-
-  const activeCollabCount = useMemo(() => {
-    if (!activeBot) return 0;
-    return tasks.filter(
-      (t) =>
-        (t.fromBotId === activeBot.id || t.toBotId === activeBot.id) &&
-        (t.status === 'queued' || t.status === 'running'),
-    ).length;
-  }, [tasks, activeBot]);
-
-  const tabOptions = useMemo<SegmentedOption<InspectorTab>[]>(
-    () => [
-      {
-        value: 'activity',
-        icon: <Activity className="w-3.5 h-3.5" />,
-        label: (
-          <span className="inline-flex items-center gap-1">
-            <span>动态</span>
-            {activeCollabCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-                {activeCollabCount}
-              </span>
-            )}
-          </span>
-        ),
-      },
-      {
-        value: 'schedules',
-        icon: <CalendarClock className="w-3.5 h-3.5" />,
-        label: (
-          <span className="inline-flex items-center gap-1">
-            <span>定时</span>
-            {botScheduleCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
-                {botScheduleCount}
-              </span>
-            )}
-          </span>
-        ),
-      },
-      {
-        value: 'runtime',
-        icon: <Cpu className="w-3.5 h-3.5" />,
-        label: '运行与记忆',
-      },
-    ],
-    [activeCollabCount, botScheduleCount],
-  );
 
   if (!open) return null;
 
@@ -259,16 +150,16 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         </div>
 
         {/* 顶部标题与关闭按钮 */}
-        <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--accent-brand)] flex items-center justify-center text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)] shrink-0">
+        <div className="flex items-center justify-between px-3.5 py-2.5 pt-[calc(0.625rem_+_env(safe-area-inset-top,0px))] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-6 h-6 rounded-[var(--radius-md)] bg-[var(--accent-brand)] flex items-center justify-center text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)] shrink-0">
               <Sparkles className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-[13px] font-semibold text-[var(--text-primary)] leading-none truncate">
+              <h3 className="text-xs font-semibold text-[var(--text-primary)] leading-none truncate">
                 工作台
               </h3>
-              <span className="text-[10.5px] text-[var(--text-muted)] mt-1 block truncate">
+              <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block truncate">
                 后台任务 · 协作 · 定时 · 运行状态
               </span>
             </div>
@@ -279,55 +170,47 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               aria-label="折叠面板"
               type="button"
               onClick={onClose}
-              className="w-7 h-7 rounded-[var(--radius-md)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
+              className="w-6 h-6 rounded-[var(--radius-md)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
             >
-              <PanelRightClose className="w-4 h-4" />
+              <PanelRightClose className="w-3.5 h-3.5" />
             </button>
           </Hint>
         </div>
 
-        {/* 分段切换栏 */}
-        <div className="px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
-          <SegmentedControl
-            value={activeTab}
-            onChange={setActiveTab}
-            options={tabOptions}
-            size="sm"
-            fullWidth
-            aria-label="工作台视图切换"
+        {/* 单面板紧凑折叠模块栈（折叠时在各模块头部突出重点指标） */}
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 space-y-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))]">
+          {/* 1. 运行状态（上下文窗口 · 缓存命中率 · TPS · 模型 · 提示词预览） */}
+          <RuntimeSection
+            liveState={liveState}
+            activeBot={activeBot}
+            availableModels={availableModels}
+            developerMode={developerMode}
           />
-        </div>
 
-        {/* 垂直折叠模块容器（三组面板均保留挂载以维持锚点与轮询一致） */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
-          {/* Tab 1: 动态 (Subagents + Collaborations) */}
-          <div className={activeTab === 'activity' ? 'space-y-3' : 'hidden'}>
-            <SubagentsSection
-              tasks={tasks}
-              allBots={allBots}
-              activeBot={activeBot}
-              availableModels={availableModels}
-              onSelectTask={onSelectTask}
-              botBusy={Boolean(liveState?.running)}
-            />
+          {/* 2. 后台分身 */}
+          <SubagentsSection
+            tasks={tasks}
+            allBots={allBots}
+            activeBot={activeBot}
+            availableModels={availableModels}
+            onSelectTask={onSelectTask}
+            botBusy={Boolean(liveState?.running)}
+          />
 
-            <CollaborationsSection
-              tasks={tasks}
-              allBots={allBots}
-              activeBot={activeBot}
-              onSelectTask={onSelectTask}
-            />
-          </div>
+          {/* 3. 智能体协作 */}
+          <CollaborationsSection
+            tasks={tasks}
+            allBots={allBots}
+            activeBot={activeBot}
+            onSelectTask={onSelectTask}
+          />
 
-          {/* Tab 2: 定时 (ScheduledTasksSection，保留 id="inspector-scheduled-tasks" 锚点) */}
-          <div
-            id="inspector-scheduled-tasks"
-            ref={schedulesAnchorRef}
-            className={activeTab === 'schedules' ? 'space-y-3' : 'hidden'}
-          >
+          {/* 4. 定时任务（保留 id="inspector-scheduled-tasks" 锚点） */}
+          <div id="inspector-scheduled-tasks">
             <ScheduledTasksSection
               schedules={schedules}
               activeBot={activeBot}
+              focusSchedulesSeq={focusSchedulesSeq}
               onCreateClick={() => onCreateSchedule?.()}
               onEditClick={(s) => onEditSchedule?.(s)}
               onOpenRuns={(s) => onOpenScheduleRuns?.(s)}
@@ -346,27 +229,19 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           </div>
 
-          {/* Tab 3: 运行与记忆 (Runtime + Topics + Capabilities) */}
-          <div className={activeTab === 'runtime' ? 'space-y-3' : 'hidden'}>
-            <RuntimeSection
-              liveState={liveState}
-              activeBot={activeBot}
-              availableModels={availableModels}
-              developerMode={developerMode}
-            />
+          {/* 5. 记忆与能力 */}
+          <CapabilitiesSection
+            activeBot={activeBot}
+            conversationId={conversationId || liveState?.conversationId}
+          />
 
-            {topicsPanel && (
-              <TopicsSection
-                topicsPanel={topicsPanel}
-                onOpenTopic={topicsPanel.onOpenTopic}
-              />
-            )}
-
-            <CapabilitiesSection
-              activeBot={activeBot}
-              conversationId={conversationId || liveState?.conversationId}
+          {/* 6. 历史话题 */}
+          {topicsPanel && (
+            <TopicsSection
+              topicsPanel={topicsPanel}
+              onOpenTopic={topicsPanel.onOpenTopic}
             />
-          </div>
+          )}
         </div>
       </aside>
     </>

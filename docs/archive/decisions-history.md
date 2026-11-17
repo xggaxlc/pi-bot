@@ -4762,3 +4762,31 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/bot-message-anti-pingpong.test.ts` 覆盖：4 次达到上限后第 5 次拦截且目标 DM 不写入、反向共享计数、不影响无关 Bot 对、10 分钟窗口后恢复、人类用户发言后清零恢复、重置线程（`resetThread`）后清零恢复、以及通过 `runtime.maxBotMessageStreak` 全局设置动态调整阈值；
   - `node scripts/decisions-index.mjs` 重新生成 `docs/decisions/INDEX.md` 并校验无误。
 - **回滚**：revert 对应提交与设置项。 (fix(collab): align test assertions, shorten assign_task description, add resetThread coverage and record D246)
+### D247. 工作台单面板紧凑折叠栈布局、运行时真实指标采样投影与系统提示词预览边界
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #377）
+- **背景**：
+  1. 工作台此前采用三分页 Tab（任务/协作/运行时）切换布局，信息被隔离在不同标签页中，用户无法在一屏内通览执行状态、子任务与运行时指标，频繁切换体验割裂；且移动端与桌面端的展开收起状态缺乏明确视口策略。
+  2. 运行时指标（Prompt Context、Cache Hit Ratio 缓存命中率、Tokens/s TPS 等）此前在前端展示缺乏统一采样口径，前端自行推导容易失真，需确保反映底座模型的真实采样与开销。
+  3. 系统提示词预览包含大量上下文文本，在普通用户交互视角下容易造成视觉干扰与不必要的 DOM 渲染开销，需要明确仅面向开发调试场景开放。
+- **决定**：
+  1. **工作台单面板紧凑折叠栈布局**：
+     - 废除三分页 Tab 模式，彻底移除 `InspectorTab` 类型与 Tab 切换状态，重构为单面板纵向紧凑折叠栈，整合定时任务、协作、子代理、运行时以及提示词预览等区块；
+     - 引入支持直达对应区块的折叠锚点控制，各区块可独立折叠展开并保持状态；
+     - 视口自适应展开策略（`inspectorDefault.ts`）：PC 端桌面视口（宽度 ≥ 1024px，对应 Tailwind `lg` 断点）首次访问默认展开工作台面板，移动端与未知视口（SSR）默认收起；若用户手动切换过则以 `localStorage["pi-right-inspector-open"]` 记录为准。
+  2. **运行时真实指标采样投影**：
+     - 指标计算下沉并统一至服务端运行时采样：在 `src/runtime/live-view-entries.ts` 与 `src/runtime/live-view.ts` 中基于模型真实返回的 `Usage`（input、output、cacheRead、cacheWrite）与采样持续时间（`durationMs`）精确计算 `promptTokensOf`、`cacheReadTokensOf`、`cacheHitRatioOf`（`[0, 1]` 缓存命中率）及 `tokensPerSecondOf`（TPS，保留 1 位小数）；
+     - 前端仅作为无损视图渲染展示运行时投影数据，坚决不进行客户端二次估算或猜测。
+  3. **系统提示词预览边界受控于开发者模式**：
+     - 提示词预览组件（`PromptPreviewSection.tsx`）严格受 `developerMode`（`ui.showTools`）开关控制；
+     - 当处于非开发者视图（`developerMode` 为 false 或未开启）时，组件直接返回 `null`，普通视图 DOM 树中不产生任何相关节点，杜绝信息泄露与冗余渲染开销；开发者视图下显示所属轮次序号、生成时间戳与字符数元信息。
+- **后果 / 取舍**：
+  - 单面板模式下面板纵向内容增多，依赖用户折叠与紧凑排版，但彻底消除了跨 Tab 来回切换的认知负荷；
+  - 运行时指标强依赖模型提供商返回的真实 usage 字段（无 prompt tokens 汇报时缓存命中率为 undefined，无 output/duration 时 TPS 为 undefined），避免伪指标误导。
+- **验证**：
+  - `test/live-view-thinking.test.ts` 覆盖运行时指标采样投影计算（cacheRead、hit ratio、TPS 精度）；
+  - `test/prompt-preview.test.ts` 验证开发者模式边界（非开发者视图反控无 DOM 渲染、时间/轮次/字符数标签格式）；
+  - `test/web-lazy-markdown.test.ts` 验证前端各组件按需加载与折叠逻辑；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致且无编号 gap。
+- **回滚**：revert 对应提交即可，无数据迁移。

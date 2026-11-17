@@ -23,6 +23,10 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
   if (!topicsPanel) return null;
 
   const { topics, loading, error, onReload } = topicsPanel;
+  const currentTopic = topics.find((t) => t.isCurrent);
+  const collapsedSummaryText = currentTopic
+    ? `当前 #${currentTopic.index}${currentTopic.preview ? ` · ${currentTopic.preview}` : ''}`
+    : '按「新话题」分段归档';
 
   return (
     <InspectorSection
@@ -30,6 +34,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       icon={History}
       title="历史话题"
       subtitle="按「新话题」分段归档"
+      collapsedSummary={collapsedSummaryText}
       badge={
         <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap shrink-0">
           {topics.length}

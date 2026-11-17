@@ -282,12 +282,25 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     );
   };
 
+  const collapsedSummaryNode =
+    activeTasks.length > 0 ? (
+      <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+        正在执行：{activeTasks[0].title}
+        {activeTasks.length > 1 ? ` 等 ${activeTasks.length} 项` : ''}
+      </span>
+    ) : archivedTasks.length > 0 ? (
+      <span>空闲 · {archivedTasks.length} 条历史分身记录</span>
+    ) : (
+      <span>当前无进行中的分身</span>
+    );
+
   return (
     <InspectorSection
       id="subagents"
       icon={Cpu}
       title="后台分身"
       subtitle={`${activeBot ? activeBot.name + ' 的' : ''}并行子任务`}
+      collapsedSummary={collapsedSummaryNode}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0">
@@ -295,13 +308,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           </span>
         ) : (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-            0
+            {archivedTasks.length > 0 ? `0 / ${archivedTasks.length}` : '0'}
           </span>
         )
       }
       defaultOpen={true}
     >
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         {/* 只有展开时才会被渲染 —— 收起即停止轮询（见 `SubagentRunsPoller`）。 */}
         {activeBotId && <SubagentRunsPoller botId={activeBotId} active={busy} onRuns={handleRuns} />}
         {/* 活跃中的子 Agent 列表 */}
@@ -310,22 +323,19 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             {activeTasks.map((task) => renderSubagentCard(task, false))}
           </div>
         ) : (
-          <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)]">
-            <Sparkles className="w-5 h-5 text-[var(--text-muted)] opacity-60 mb-1" />
-            <p className="text-xs text-[var(--text-secondary)] font-medium">当前没有进行中的后台分身</p>
-            <p className="text-[10.5px] text-[var(--text-muted)] mt-0.5 max-w-[210px]">
-              让 Bot 把耗时或可并行的工作交给分身在后台做，分身会在这里追踪。
-            </p>
+          <div className="py-2 px-2.5 flex items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+            <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 shrink-0" />
+            <span className="truncate">当前没有进行中的后台分身</span>
           </div>
         )}
 
         {/* 历史归档折叠项 */}
         {archivedTasks.length > 0 && (
-          <div className="pt-2 border-t border-[var(--border-subtle)]">
+          <div className="pt-1.5 border-t border-[var(--border-subtle)]">
             <button
               type="button"
               onClick={() => setShowArchived((prev) => !prev)}
-              className="flex items-center justify-between w-full text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-1 transition-colors cursor-pointer select-none"
+              className="flex items-center justify-between w-full text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-0.5 transition-colors cursor-pointer select-none"
             >
               <span className="flex items-center gap-1 font-medium whitespace-nowrap shrink-0">
                 查看历史子 Agent

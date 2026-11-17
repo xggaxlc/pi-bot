@@ -90,19 +90,21 @@ test('聊天区闸门：库没到算加载态，到了一次性挂载并瞬时�
   assert.match(scrollSource, /activeBotId, markdownReady\]\);/, '贴底 effect 依赖库就绪');
 });
 
-test('检查器默认收起；用户开 / 关过就按记住的来（且首屏不挂载工作台本体）', async () => {
-  const { resolveInitialInspectorOpen } = await importWeb<any>('lib/inspectorDefault');
-  assert.equal(resolveInitialInspectorOpen(null), false);
-  assert.equal(resolveInitialInspectorOpen('true'), true);
-  assert.equal(resolveInitialInspectorOpen('false'), false);
+test('检查器：PC 端（≥1024px）默认展开、移动端与未知视口默认收起；用户手动开 / 关过按记住的来', async () => {
+  const { resolveInitialInspectorOpen, DESKTOP_INSPECTOR_MIN_WIDTH } = await importWeb<any>('lib/inspectorDefault');
+  assert.equal(DESKTOP_INSPECTOR_MIN_WIDTH, 1024);
+  assert.equal(resolveInitialInspectorOpen(null), false, 'SSR / 未知视口默认收起');
+  assert.equal(resolveInitialInspectorOpen(null, 390), false, '移动端视口默认收起');
+  assert.equal(resolveInitialInspectorOpen(null, 768), false, '窄屏默认收起');
+  assert.equal(resolveInitialInspectorOpen(null, 1024), true, 'PC 端（≥1024px）默认展开');
+  assert.equal(resolveInitialInspectorOpen(null, 1440), true, 'PC 大屏默认展开');
+  assert.equal(resolveInitialInspectorOpen('true', 390), true, '移动端手动打开后按记住的来');
+  assert.equal(resolveInitialInspectorOpen('false', 1440), false, 'PC 端手动关闭后按记住的来');
 
-  const areaSource = readWebSource('features/chat/ChatArea.tsx');
   const inspectorHook = readWebSource('features/chat/area/useInspectorPanel.ts');
-  assert.equal(/innerWidth\s*>=\s*1100/.test(areaSource), false, '不再按屏宽默认展开');
-  assert.equal(/innerWidth\s*>=\s*1100/.test(inspectorHook), false, '不再按屏宽默认展开');
-  assert.match(inspectorHook, /resolveInitialInspectorOpen\(localStorage\.getItem\('pi-right-inspector-open'\)\)/);
+  assert.match(inspectorHook, /resolveInitialInspectorOpen\(localStorage\.getItem\('pi-right-inspector-open'\),\s*viewportWidth\)/);
 
-  // 行为级 SSR 断言：默认收起时，ChatArea 首屏不渲染 RightTaskPanel 内容，且 InspectorSkeleton 可独立渲染。
+  // 行为级 SSR 断言：SSR 无 window 时默认收起，ChatArea 首屏不渲染 RightTaskPanel 内容，且 InspectorSkeleton 可独立渲染。
   const { InspectorSkeleton } = await importWeb<any>('ui/InspectorSkeleton');
   const skeletonHtml = await renderUi(h(InspectorSkeleton));
   assert.ok(skeletonHtml.includes('role="status"'));
@@ -135,5 +137,50 @@ test('检查器默认收起；用户开 / 关过就按记住的来（且首屏�
   } finally {
     console.error = originalError;
   }
-  assert.equal(chatHtml.includes('后台任务 · 协作 · 定时 · 运行状态'), false, '默认收起时首屏不挂载工作台面板');
+  assert.equal(chatHtml.includes('后台任务 · 协作 · 定时 · 运行状态'), false, 'SSR 默认收起时首屏不挂载工作台面板');
+});
+
+test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，展示缓存命中率与 TPS', async () => {
+  const panelSource = readWebSource('features/board/RightTaskPanel.tsx');
+  assert.doesNotMatch(panelSource, /SegmentedControl/, '工作台不再使用三分页 Tab 切换');
+
+  const { RightTaskPanel } = await importWeb<any>('features/board/RightTaskPanel');
+  const noop = () => {};
+  const bot = { id: 'bot-a', name: 'ALPHA', avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' }, createdAt: 1, updatedAt: 1 };
+  const html = await renderUi(
+    h(RightTaskPanel, {
+      open: true,
+      onClose: noop,
+      tasks: [],
+      schedules: [],
+      allBots: [bot],
+      activeBot: bot,
+      onSelectTask: noop,
+      liveState: {
+        conversationId: 'conv-1',
+        running: false,
+        partial: '',
+        tools: [],
+        turns: 2,
+        maxTurns: 200,
+        contextTokens: 40_000,
+        contextWindow: 200_000,
+        cacheReadTokens: 32_800,
+        cacheHitRatio: 0.82,
+        tokensPerSecond: 45.6,
+      },
+    }),
+  );
+
+  // 所有模块同屏在一个面板内按折叠块排列
+  for (const sectionTitle of ['运行状态', '后台分身', '智能体协作', '定时任务', '记忆与能力']) {
+    assert.ok(html.includes(sectionTitle), `单面板应同时挂载模块「${sectionTitle}」`);
+  }
+  // 缓存命中率与 TPS 显示
+  assert.ok(html.includes('缓存命中率'));
+  assert.ok(html.includes('82%'));
+  assert.ok(html.includes('32.8k'));
+  assert.ok(html.includes('输出速度'));
+  assert.ok(html.includes('45.6'));
+  assert.ok(html.includes('tok/s'));
 });

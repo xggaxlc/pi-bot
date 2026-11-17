@@ -21,6 +21,7 @@ import { InspectorSection } from './InspectorSection';
 interface ScheduledTasksSectionProps {
   schedules: ScheduledTask[];
   activeBot: BotConfig | null;
+  focusSchedulesSeq?: number;
   onCreateClick: () => void;
   onEditClick: (schedule: ScheduledTask) => void;
   onOpenRuns: (schedule: ScheduledTask) => void;
@@ -70,6 +71,7 @@ function formatRelativeCountdown(targetMs: number | null | undefined, nowMs: num
 export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   schedules,
   activeBot,
+  focusSchedulesSeq = 0,
   onCreateClick,
   onEditClick,
   onOpenRuns,
@@ -159,6 +161,21 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
     return <span className="text-sky-600 dark:text-sky-400 tabular-nums">{timeText} 执行中</span>;
   };
 
+  const collapsedSummaryNode =
+    runningCount > 0 ? (
+      <span className="text-sky-700 dark:text-sky-300 font-medium">
+        正在执行定时任务 · 共 {botSchedules.length} 项
+      </span>
+    ) : earliestNext ? (
+      <span className="tabular-nums text-[var(--text-secondary)]">
+        下次：{formatRelativeCountdown(earliestNext, nowMs)}（{formatShortTime(earliestNext)}）
+      </span>
+    ) : botSchedules.length > 0 ? (
+      <span>全部已暂停 · 共 {botSchedules.length} 项</span>
+    ) : (
+      <span>暂无定时计划 · 支持 Cron / 间隔 / 单次</span>
+    );
+
   return (
     <>
       <InspectorSection
@@ -166,11 +183,13 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         icon={CalendarClock}
         title="定时任务"
         defaultOpen={true}
+        openSignal={focusSchedulesSeq}
         subtitle={
           activeBot
             ? `${activeBot.name} 专属计划 · 完成自动通知主对话`
             : '每个 Bot 独立的周期与单次计划'
         }
+        collapsedSummary={collapsedSummaryNode}
         badge={
           runningCount > 0 ? (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 tabular-nums whitespace-nowrap shrink-0">
@@ -188,7 +207,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           )
         }
       >
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {/* 顶栏：最近触发提示 + 新建按钮 */}
           <div className="flex items-center justify-between gap-2">
             <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
@@ -202,7 +221,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
               <button
                 type="button"
                 onClick={onCreateClick}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity shrink-0 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] text-[10.5px] font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3 shrink-0" />
                 <span>新建</span>
@@ -211,12 +230,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           </div>
 
           {botSchedules.length === 0 ? (
-            <div className="py-4 px-3 flex flex-col items-center justify-center text-center rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)]">
-              <CalendarClock className="w-5 h-5 text-[var(--text-muted)] opacity-60 mb-1" />
-              <p className="text-xs text-[var(--text-secondary)] font-medium">暂无定时任务</p>
-              <p className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed max-w-[220px]">
-                可点右上角「新建」，或直接在聊天里告诉 {activeBot?.name || 'Bot'}「每天早上 9 点帮我巡检并汇报」。
-              </p>
+            <div className="py-2 px-2.5 flex items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+              <CalendarClock className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 shrink-0" />
+              <span className="truncate">暂无定时任务 · 点右上角「新建」或在对话中创建</span>
             </div>
           ) : (
             <div className="space-y-2">
