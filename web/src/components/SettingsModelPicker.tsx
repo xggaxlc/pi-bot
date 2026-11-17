@@ -3,11 +3,26 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { groupModelOptions } from '../lib/modelGroups';
 
+/**
+ * 选择器要的模型形状：`name` 可以缺省（目录里不是每个模型都有名字），组件内部用 id 兜底。
+ * 所有调用方（`GeneralTab` 等）都用这一个类型 —— 半宽半窄的重复声明迟早会漂。
+ */
+export interface SettingsModelOption {
+  id: string;
+  provider: string;
+  name?: string;
+}
+
+/** 「自动选择」那一行的 React key。必须非空：空 key 的兄弟选项会互相顶替（React 只拿 key 认身份）。 */
+export const AUTO_MODEL_OPTION_KEY = '__auto__';
+/** 选中「自动选择」写回设置的值：空串 = 跟随系统默认。key 与 value 是两件事，见 `option()` 的第四参。 */
+export const AUTO_MODEL_OPTION_VALUE = '';
+
 interface Props {
   id: string;
   label: string;
   value: string;
-  models: Array<{ id: string; provider: string; name?: string }>;
+  models: SettingsModelOption[];
   disabled?: boolean;
   onChange: (value: string) => void;
 }
@@ -24,14 +39,18 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
   const summary = !value ? '自动选择（推荐）' : selected
     ? `${selected.name} · ${selected.provider}` : `${value}（当前不可用）`;
   const select = (next: string) => { onChange(next); setOpen(false); };
-  const option = (key: string, title: string, detail?: string) => (
-    <label key={key} className="flex items-center gap-3 rounded-xl px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
-      <input type="radio" name={radioName} value={key} checked={value === key}
-        onChange={() => select(key)} className="shrink-0 accent-[var(--accent-brand)]" />
+  /**
+   * `optionKey` 是 React key（必须非空，`''` 会让相邻空 key 的选项打架），`optionValue` 才是写回设置的值。
+   * 「自动选择」正好是 key 与 value 不同的一行：key 是 `__auto__`，值必须是空串。
+   */
+  const option = (optionKey: string, title: string, detail?: string, optionValue: string = optionKey) => (
+    <label key={optionKey} className="flex items-center gap-3 rounded-xl px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
+      <input type="radio" name={radioName} value={optionValue} checked={value === optionValue}
+        onChange={() => select(optionValue)} className="shrink-0 accent-[var(--accent-brand)]" />
       <span className="min-w-0 flex-1"><span className="block text-xs font-medium break-words">{title}</span>
         {detail && <span className="block text-[11px] text-[var(--text-muted)] break-all mt-1">{detail}</span>}
       </span>
-      {value === key && <Check aria-hidden="true" className="w-4 h-4 shrink-0 text-[var(--accent-brand)]" />}
+      {value === optionValue && <Check aria-hidden="true" className="w-4 h-4 shrink-0 text-[var(--accent-brand)]" />}
     </label>
   );
   return <Dialog.Root open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(''); }}>
@@ -55,10 +74,10 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
             className="w-full h-10 pl-9 pr-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
         </div>
         <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
-          {option('', '自动选择（推荐）', '留空，由系统选择可用模型')}
+          {option(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE)}
           {value && !selected && option(value, value, '当前不可用；保留此值直到你主动更改')}
           {groups.map((group) => <fieldset key={group.provider} className="border-t border-[var(--border-subtle)] pt-2">
-            <legend className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>
+            <legend title={group.provider} className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>
             {group.models.map((model) => option(`${model.provider}/${model.id}`, model.name, `${model.provider} / ${model.id}`))}
           </fieldset>)}
           {groups.length === 0 && <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂无可用模型，请先配置厂商'}</p>}

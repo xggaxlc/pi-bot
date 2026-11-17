@@ -3,9 +3,9 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
-import { groupModelOptions } from '../lib/modelGroups';
+import { buildMenuGroups } from '../lib/modelMenu';
 import { useSlice } from '../store/useStore';
-import { modelVisibilityKey, parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../src/contracts/model-visibility';
+import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../src/contracts/model-visibility.js';
 import {
   clampToModel,
   formatThinkingLabel,
@@ -103,9 +103,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   // 可见性过滤（设置里的勾选）先于分组与搜索：隐藏的模型不进菜单，但目录、当前会话与模型解析不受影响。
+  // 唯一的例外是当前会话正在用的模型 —— 它永远在列表里（见 `buildMenuGroups`）。
   const allowed = parseVisibleModels(visibility);
-  const visibleModels = allowed ? availableModels.filter((model) => allowed.has(modelVisibilityKey(model))) : availableModels;
-  const modelGroups = groupModelOptions(visibleModels, searchQuery);
+  const modelGroups = buildMenuGroups(availableModels, searchQuery, allowed, currentModelKey);
   const matchCount = modelGroups.reduce((total, group) => total + group.models.length, 0);
 
   return (
@@ -184,7 +184,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
             {modelGroups.length === 0 ? (
               <div className="px-3 py-6 text-center text-[var(--text-muted)] text-xs">
-                {availableModels.length > 0 && visibleModels.length === 0 ? '暂无勾选显示的模型' : '未找到匹配的模型'}
+                {allowed !== null && allowed.size === 0 ? '暂无勾选显示的模型' : '未找到匹配的模型'}
               </div>
             ) : (
               modelGroups.map((group) => (
@@ -193,7 +193,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                   aria-label={group.label}
                   className="space-y-1 border-t border-[var(--border-subtle)] pt-2 first:border-t-0 first:pt-0"
                 >
-                  <DropdownMenu.Label className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {/* title 放原始 provider id：preset 外的厂商标题是加工过的（`Team Gateway`），排查时要能对上 id。 */}
+                  <DropdownMenu.Label
+                    title={group.provider}
+                    className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                  >
                     {group.label}
                   </DropdownMenu.Label>
                   {group.models.map((model) => {
