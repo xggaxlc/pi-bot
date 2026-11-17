@@ -182,7 +182,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         id="scheduled-tasks"
         icon={CalendarClock}
         title="定时任务"
-        defaultOpen={true}
+        defaultOpen={false}
         openSignal={focusSchedulesSeq}
         subtitle={
           activeBot

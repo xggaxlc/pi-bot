@@ -21,6 +21,7 @@ export interface CollaborationsSectionProps {
   allBots: BotConfig[];
   activeBot: BotConfig | null;
   onSelectTask: (task: BoardTask) => void;
+  defaultOpen?: boolean;
 }
 
 export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
@@ -28,6 +29,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   allBots,
   activeBot,
   onSelectTask,
+  defaultOpen = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
   const tasksError = useSlice((state) => state.board.tasksError);
@@ -213,7 +215,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
           </span>
         )
       }
-      defaultOpen={true}
+      defaultOpen={defaultOpen}
     >
       <div className="space-y-2">
         {tasksError && (

@@ -26,13 +26,14 @@ import {
 } from '../lib/notifications';
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { TEMP_ID_PREFIX, mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
-import { actions, applyUnreadRows, store } from '../store/state';
+import { actions, applyUnreadRows, store, syncSubagentRuns, upsertSubagent } from '../store/state';
 import type {
   ApprovalRequest,
   BoardTask,
   LiveStateView,
   ScheduledTask,
   SecretRequestStatus,
+  SubagentRun,
   ThreadEntry,
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
@@ -272,6 +273,20 @@ export function useAppEvents({
       }, delay);
     };
 
+    const refreshActiveSubagents = async () => {
+      const state = store.get();
+      const botId = state.session.activeBotId;
+      if (!botId || state.subagents.runsByBotId[botId] === undefined) return;
+      const startedAt = Date.now();
+      try {
+        const list = await api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(botId)}`);
+        if (disposed || store.get().session.activeBotId !== botId) return;
+        syncSubagentRuns(botId, Array.isArray(list) ? list : [], startedAt);
+      } catch {
+        // 瞬时重连同步失败时保留已有缓存 / SSE 状态
+      }
+    };
+
     const handleResume = (trigger: SseResumeTrigger, persisted?: boolean) => {
       if (disposed) return;
       const now = Date.now();
@@ -297,6 +312,7 @@ export function useAppEvents({
         void refreshTranscriptRef.current();
         void refreshUnread();
         void loadTasksAndApprovals();
+        void refreshActiveSubagents();
         return;
       }
       if (isPageVisible() && !getAuthState().required) {
@@ -454,6 +470,13 @@ export function useAppEvents({
         if (next?.id) writeTasks((prev) => upsertTask(prev, next));
       });
 
+      es.addEventListener('subagent', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const next = parseEventData<SubagentRun>(e, 'subagent');
+        if (next?.id && next.botId) upsertSubagent(next);
+      });
+
       es.addEventListener('approval', (e: MessageEvent) => {
         if (disposed || currentEs !== es) return;
         touchActivity();
@@ -583,10 +606,12 @@ export function useAppEvents({
         if (first && isReconnect) {
           void loadBootstrapRef.current();
           void loadTasksAndApprovals();
+          void refreshActiveSubagents();
         }
         if (first) return;
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
+        void refreshActiveSubagents();
         void refreshTranscriptRef.current();
       });
 

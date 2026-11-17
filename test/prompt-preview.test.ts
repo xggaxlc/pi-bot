@@ -263,6 +263,10 @@ test('同一次请求内对拍：接口返回的正文与系统提示词同 prov
   assert.ok(markup.includes('本轮提示词'), '开发者视图里要有本轮提示词');
   assert.ok(markup.includes('系统提示词'), '开发者视图里要有系统提示词');
   assert.ok(markup.includes(systemPromptPreviewLabel(second.body)), '系统提示词应显示字符数标签');
+  assert.match(markup, /<details[^>]*data-ui="system-prompt-preview"[^>]*>/, '系统提示词应使用 details 折叠');
+  assert.match(markup, /<details[^>]*data-ui="turn-prompt-preview"[^>]*>/, '本轮提示词应使用 details 折叠');
+  assert.doesNotMatch(markup, /<details[^>]*data-ui="system-prompt-preview"[^>]*\bopen(?:\s|>|=)/, '系统提示词默认折叠');
+  assert.doesNotMatch(markup, /<details[^>]*data-ui="turn-prompt-preview"[^>]*\bopen(?:\s|>|=)/, '本轮提示词默认折叠');
 
   // ---- 哪一轮：时间 + 序号（两者都在标签里，且标签与画出来的正文对应）
   const label = promptPreviewLabel(second.body);

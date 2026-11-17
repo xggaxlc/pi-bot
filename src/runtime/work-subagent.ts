@@ -153,7 +153,7 @@ function resolveSubagentModelAndThinking(params: {
  * `background: true`, next to the first round's task; the session's owner stays the (now terminal) first task.
  */
 async function startSubagentRun(
-  deps: Pick<WorkDeps, 'db'>,
+  deps: Pick<WorkDeps, 'db' | 'events'>,
   handlers: SubagentHandlers,
   input: {
     conversationId: string;
@@ -193,6 +193,7 @@ async function startSubagentRun(
     completedAt: null,
   };
   deps.db.upsertSubagent(row);
+  deps.events.publish({ type: 'subagent', data: row });
 
   const subagentInput: WorkTaskInput = {
     workId: input.runId,
@@ -299,7 +300,7 @@ export async function steerSubagentRun(input: {
  * order not terminal → tip of its chain → session still there.
  */
 export async function spawnSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models'>,
+  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models' | 'events'>,
   handlers: SubagentHandlers,
   input: {
     conversationId: string;
@@ -444,7 +445,7 @@ export async function spawnSubagentRun(
 
 /** Abort a live subagent run (including its session for continuation rounds) and mark the row cancelled. */
 export async function cancelSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness'>,
+  deps: Pick<WorkDeps, 'db' | 'harness'> & Partial<Pick<WorkDeps, 'events'>>,
   input: { runId: string; reason?: string; fromBotId?: string },
 ): Promise<{ ok: boolean; message: string }> {
   const run = deps.db.getSubagent(input.runId);
@@ -472,13 +473,14 @@ export async function cancelSubagentRun(
   }
   const fresh = deps.db.getSubagent(run.id) ?? run;
   const reason = (input.reason ?? '').trim();
-  deps.db.upsertSubagent({
+  const saved = deps.db.upsertSubagent({
     ...fresh,
     status: 'cancelled',
     progress: reason ? `已取消：${reason}` : '已取消（分身会话已中止）',
     updatedAt: Date.now(),
     completedAt: Date.now(),
   });
+  deps.events?.publish({ type: 'subagent', data: saved });
   return { ok: true, message: `分身 #${run.id} 已中止。` };
 }
 
@@ -497,10 +499,10 @@ export function ensureSubagentRunning(
   runId: string,
   runtimeTaskId?: string | number,
   subagentConversationId?: string,
-): void {
+): boolean {
   const row = db.getSubagent(runId);
-  if (!row) return;
-  if (row.status !== 'queued' && row.status !== 'running') return;
+  if (!row) return false;
+  if (row.status !== 'queued' && row.status !== 'running') return false;
   const needsStatus = row.status !== 'running';
   const needsProgress = !row.progress || row.progress === '排队中';
   const needsCid = !row.subagentConversationId && Boolean(subagentConversationId);
@@ -514,5 +516,7 @@ export function ensureSubagentRunning(
       runtimeTaskId: row.runtimeTaskId || (runtimeTaskId ? String(runtimeTaskId) : null),
       updatedAt: Date.now(),
     });
+    return true;
   }
+  return false;
 }

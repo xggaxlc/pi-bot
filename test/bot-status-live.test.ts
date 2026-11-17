@@ -201,7 +201,7 @@ test('DM 对话运行中会广播 bot_status 且切到其他 Bot 的 connected �
   }
 });
 
-test('分身生命周期 queued->running->completed 同样经 WorkRuntime apply 实时推送 bot_status', async () => {
+test('分身生命周期 queued->running->completed 同样经 WorkRuntime apply 实时推送 bot_status 与 subagent SSE 事件', async () => {
   const botC = platform.store.createBot({
     name: 'WorkerBot',
     model: { provider: 'scripted', modelId: 'scripted-1' },
@@ -209,11 +209,30 @@ test('分身生命周期 queued->running->completed 同样经 WorkRuntime apply 
   const dmC = await platform.ensureDmThread(botC.id);
 
   const statusEvents: Array<{ botId: string; status: 'idle' | 'busy' }> = [];
+  const subagentEvents: Array<{ id: string; botId: string; status: string; title: string }> = [];
   const off = platform.events.subscribe((event: PlatformEvent) => {
     if (event.type === 'bot_status') statusEvents.push(event.data);
+    if (event.type === 'subagent' && event.data.botId === botC.id) subagentEvents.push(event.data);
   });
 
+  // 同时挂一条真实 HTTP /api/events SSE 流，确认分身事件直推给未展开分身面板的前端
+  const sseServer = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+  await new Promise<void>((resolve) => sseServer.once('listening', resolve));
+  const ssePort = (sseServer.address() as import('node:net').AddressInfo).port;
+  let sseBuffer = '';
+  const sseReq = http.get(
+    `http://127.0.0.1:${ssePort}/api/events?conversationId=${encodeURIComponent(String(dmC.id))}`,
+    (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        sseBuffer += chunk;
+      });
+    },
+  );
+  sseReq.on('error', () => {});
+
   try {
+    await waitFor('SSE 连接就绪', () => sseBuffer.includes('event: connected'));
     assert.equal(platform.botStatuses()[botC.id], 'idle');
     const subagentEntered = armProviderHold();
     const spawned = await platform.work.spawnSubagent({
@@ -224,19 +243,29 @@ test('分身生命周期 queued->running->completed 同样经 WorkRuntime apply 
     assert.equal(spawned.ok, true, spawned.message);
     await subagentEntered;
 
-    await waitFor('分身进入 running 后 botC 变为 busy 且发出 bot_status: busy', () => {
+    await waitFor('分身进入 running 后 botC 变为 busy 且发出 bot_status: busy 与 running subagent 事件', () => {
       return (
         platform.botStatuses()[botC.id] === 'busy' &&
-        statusEvents.some((ev) => ev.botId === botC.id && ev.status === 'busy')
+        statusEvents.some((ev) => ev.botId === botC.id && ev.status === 'busy') &&
+        subagentEvents.some((ev) => ev.status === 'running' && ev.title === '分身状态测试') &&
+        sseBuffer.includes('event: subagent')
       );
     });
 
     releaseAnswer?.();
-    await waitFor('分身结束后 botC 回到 idle 且发出 bot_status: idle', () => {
+    await waitFor('分身结束后 botC 回到 idle 且发出 completed subagent 事件', () => {
       const lastForC = [...statusEvents].reverse().find((ev) => ev.botId === botC.id);
-      return platform.botStatuses()[botC.id] === 'idle' && lastForC?.status === 'idle';
+      const lastSub = [...subagentEvents].reverse()[0];
+      return platform.botStatuses()[botC.id] === 'idle' && lastForC?.status === 'idle' && lastSub?.status === 'completed';
     });
+
+    assert.ok(subagentEvents.some((ev) => ev.status === 'queued'), '派发时应发出 queued 事件');
+    assert.ok(subagentEvents.some((ev) => ev.status === 'running'), '开始执行应发出 running 事件');
+    assert.ok(subagentEvents.some((ev) => ev.status === 'completed'), '完成后应发出 completed 事件');
   } finally {
+    sseReq.destroy();
+    sseServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => sseServer.close(() => resolve()));
     off();
   }
 });

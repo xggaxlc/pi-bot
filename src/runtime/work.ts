@@ -682,7 +682,12 @@ export class WorkService {
       applyWorkStatus(this.deps.db.db, { ...base, from: 'running' });
     }
     const task = this.deps.db.getTask(taskId);
-    if (task) this.deps.events.publish({ type: 'task', data: task });
+    if (task) {
+      this.deps.events.publish({ type: 'task', data: task });
+      return;
+    }
+    const subagent = this.deps.db.getSubagent(taskId);
+    if (subagent) this.deps.events.publish({ type: 'subagent', data: subagent });
   }
 
   markInterrupted(taskId: string): BoardTask | undefined {

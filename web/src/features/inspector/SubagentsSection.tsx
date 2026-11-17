@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -13,11 +13,11 @@ import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { api } from '../../lib/api';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
-import { setSubagentRuns } from '../../store/state';
+import { syncSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { type HandoffTask, resolveSubagentModelLabel, subagentAsTask } from '../chat/handoff/handoffDescribe';
-import { InspectorSection } from './InspectorSection';
+import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 
 export interface SubagentsSectionProps {
   tasks: BoardTask[];
@@ -27,25 +27,25 @@ export interface SubagentsSectionProps {
   onSelectTask: (task: BoardTask) => void;
   /** 当前会话正在生成回复（`liveState.running`）：这段时间最可能刚派出分身，用快档轮询（W-d）。 */
   botBusy?: boolean;
+  defaultOpen?: boolean;
 }
 
 interface SubagentRunsPollerProps {
   botId: string;
   /** 有东西在动（分身运行/排队，或当前会话正在生成）→ 快档振铃；否则兜底档。 */
   active: boolean;
-  onRuns: (runs: SubagentRun[]) => void;
+  onSyncRuns: (botId: string, runs: SubagentRun[], requestStartedAt: number) => void;
 }
 
 /**
- * 只干一件事：轮询 `GET /api/subagents?botId=`，把结果交回父组件。不渲染任何东西。
+ * 展开态下的定时轮询兜底：`GET /api/subagents?botId=`，并把结果与 SSE 状态合并写回 store。
  *
- * **它必须挂在 `InspectorSection` 的展开分支里**：区间收起时它就不存在，自然不轮询。把 effect 留在
- * `SubagentsSection` 身上是不够的 —— 那个组件由 `RightTaskPanel` 无条件挂载，区间收起后照样活，07-web-perf §1.5
- * 说的“收起时 0 次”其实只在整块检查器关掉时成立（区间本身收起时老代码依旧 4 秒一次，W-d 实测）。
+ * **它必须挂在 `InspectorSection` 的展开分支里**：区间收起时它就不存在，自然不轮询；收起期间依靠
+ * 首次挂载的单次拉取 + `subagent` SSE 事件实时更新（见 `SubagentsSection` 内的单次同步 effect）。
  *
  * 轮询规则本身在 `lib/pollSchedule.ts`（纯函数 + 单测）：可见性守卫、只在展开时、闲置 60s / 忙时 15s。
  */
-const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, onRuns }) => {
+const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, onSyncRuns }) => {
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,12 +53,13 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
     function load() {
       // 页面在后台：一个请求都不发。切回前台由 `visibilitychange` 立刻补一次，不会留下空洞。
       if (!pageVisible(document.visibilityState)) return;
+      const startedAt = Date.now();
       void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(botId)}`)
         .then((list) => {
-          if (!cancelled) onRuns(Array.isArray(list) ? list : []);
+          if (!cancelled) onSyncRuns(botId, Array.isArray(list) ? list : [], startedAt);
         })
         .catch(() => {
-          if (!cancelled) onRuns([]);
+          // 瞬时请求失败时保留已有 SSE / 缓存状态，不把运行中的分身清空
         });
     }
 
@@ -93,7 +94,7 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
       if (timer) clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [botId, active, onRuns]);
+  }, [botId, active, onSyncRuns]);
 
   return null;
 };
@@ -106,25 +107,50 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   availableModels,
   onSelectTask,
   botBusy = false,
+  defaultOpen = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
+  const [sectionOpen, setSectionOpen] = useState<boolean>(() =>
+    readInspectorSectionOpen('subagents', defaultOpen),
+  );
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
 
   const activeBotId = activeBot?.id ?? null;
-  // 分身缓存已经抬进 store（W-f PR2，`07-spec-web-store.md` §2.1 `subagents.byBotId`）：按 Bot 分桶，
-  // 切 Bot 天然不会把上一个 Bot 的分身算到这个头上；收起分区后停在最后一次快照上（「最后已知」而不是实时值），
-  // 重新展开会立刻拉一次。
+  // 分身缓存按 Bot 分桶：收起时挂在标题栏仍能展示当前运行中的分身（首次挂载拉一次 + SSE `subagent` 事件实时推送）；
+  // 展开时才挂载 `SubagentRunsPoller` 做周期兜底轮询。
   const runs = useSlice(
     (state) => (activeBotId ? state.subagents.runsByBotId[activeBotId] : undefined) ?? EMPTY_RUNS,
   );
-  // 回写入口。引用必须稳定：`SubagentRunsPoller` 把 `onRuns` 放在 effect 依赖里，每次渲染换一个就会重新拉一次。
-  const handleRuns = useCallback(
-    (list: SubagentRun[]) => {
-      if (activeBotId) setSubagentRuns(activeBotId, list);
-    },
-    [activeBotId],
-  );
+  const fetchedBotIdsRef = useRef<Set<string>>(new Set());
+
+  const handleOpenChange = useCallback((next: boolean) => {
+    setSectionOpen(next);
+  }, []);
+
+  // 折叠状态下首次挂载或切换 Bot 时单次同步当前分身快照（不设定时器，0 轮询），之后由 SSE `subagent` 事件实时驱动。
+  useEffect(() => {
+    if (!activeBotId) return undefined;
+    if (sectionOpen) {
+      fetchedBotIdsRef.current.add(activeBotId);
+      return undefined;
+    }
+    if (fetchedBotIdsRef.current.has(activeBotId)) return undefined;
+    let cancelled = false;
+    const startedAt = Date.now();
+    void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(activeBotId)}`)
+      .then((list) => {
+        if (cancelled) return;
+        fetchedBotIdsRef.current.add(activeBotId);
+        syncSubagentRuns(activeBotId, Array.isArray(list) ? list : [], startedAt);
+      })
+      .catch(() => {
+        // 保持已有缓存/SSE 推送，允许后续切换或展开时重试
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBotId, sectionOpen]);
 
   // 有东西在动吗：分身运行/排队中，或当前会话正在生成。决定用 15 秒还是 60 秒那一档（见 `lib/pollSchedule`）。
   const busy = botBusy || runs.some((run) => run.status === 'running' || run.status === 'queued');
@@ -303,8 +329,9 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       collapsedSummary={collapsedSummaryNode}
       badge={
         activeTasks.length > 0 ? (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0">
-            {activeTasks.length} 进行中
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span>{activeTasks.length} 进行中</span>
           </span>
         ) : (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
@@ -312,11 +339,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           </span>
         )
       }
-      defaultOpen={true}
+      defaultOpen={defaultOpen}
+      open={sectionOpen}
+      onOpenChange={handleOpenChange}
     >
       <div className="space-y-2">
         {/* 只有展开时才会被渲染 —— 收起即停止轮询（见 `SubagentRunsPoller`）。 */}
-        {activeBotId && <SubagentRunsPoller botId={activeBotId} active={busy} onRuns={handleRuns} />}
+        {activeBotId && <SubagentRunsPoller botId={activeBotId} active={busy} onSyncRuns={syncSubagentRuns} />}
         {/* 活跃中的子 Agent 列表 */}
         {activeTasks.length > 0 ? (
           <div className="space-y-2">

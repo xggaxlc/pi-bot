@@ -110,11 +110,23 @@ test('CollaborationsSection: tasksError 存在时渲染读取失败提示，不�
   resetStore();
   writeTasksError('看板暂时不可用');
 
+  const collapsedHtml = await renderUi(
+    h(CollaborationsSection, {
+      tasks: [],
+      allBots: [BOT_A, BOT_B],
+      activeBot: BOT_A,
+      onSelectTask: () => {},
+    }),
+  );
+  assert.match(collapsedHtml, /aria-expanded="false"/, '智能体协作默认折叠');
+  assert.match(collapsedHtml, /读取失败：看板暂时不可用/, '折叠时摘要也要保留读取失败提示');
+
   const html = await renderUi(
     h(CollaborationsSection, {
       tasks: [],
       allBots: [BOT_A, BOT_B],
       activeBot: BOT_A,
+      defaultOpen: true,
       onSelectTask: () => {},
     }),
   );
@@ -134,6 +146,7 @@ test('CollaborationsSection: tasksError 为 null 且无任务时正常显示空�
       tasks: [],
       allBots: [BOT_A, BOT_B],
       activeBot: BOT_A,
+      defaultOpen: true,
       onSelectTask: () => {},
     }),
   );

@@ -126,18 +126,34 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
         </details>
       ) : null}
 
-      {/* 2. 本轮提示词 */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
-            <FileText className="w-3 h-3 text-[var(--text-muted)]" />
-            本轮提示词
-          </span>
-          <span className="flex items-center gap-1.5 min-w-0">
-            <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" data-ui="prompt-preview-meta">
-              {label || (loading ? '读取中…' : '')}
+      {/* 2. 本轮提示词（有正文时默认折叠，点击展开全文；报错/空态直接提示） */}
+      {error ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
+              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+              本轮提示词
             </span>
-            {text ? (
+          </div>
+          <div className="p-2 bg-rose-500/10 border border-rose-500/20 rounded-[var(--radius-md)] text-[10.5px] text-rose-700 dark:text-rose-300">
+            读取本轮提示词失败：{error}
+          </div>
+        </div>
+      ) : text ? (
+        <details
+          data-ui="turn-prompt-preview"
+          className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+        >
+          <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none hover:bg-[var(--bg-hover)] transition-colors">
+            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] transition-transform group-open:rotate-90" />
+              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+              <span>本轮提示词</span>
+            </span>
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" data-ui="prompt-preview-meta">
+                {label}
+              </span>
               <button
                 type="button"
                 aria-label="复制本轮提示词"
@@ -156,33 +172,39 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
                   </>
                 )}
               </button>
-            ) : null}
-          </span>
-        </div>
-
-        {error ? (
-          <div className="p-2 bg-rose-500/10 border border-rose-500/20 rounded-[var(--radius-md)] text-[10.5px] text-rose-700 dark:text-rose-300">
-            读取本轮提示词失败：{error}
-          </div>
-        ) : text ? (
+            </span>
+          </summary>
           <pre
             data-ui="prompt-preview-text"
-            className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)] font-mono"
+            className="max-h-48 overflow-auto whitespace-pre-wrap break-words border-t border-[var(--border-subtle)] p-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)] font-mono"
           >
             {text}
           </pre>
-        ) : loading ? (
-          <div className="text-[10.5px] text-[var(--text-muted)] px-0.5">读取中…</div>
-        ) : preview?.empty === 'unavailable' ? (
-          <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
-            读不到这一轮的提示词（会话不可读）。
+        </details>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
+              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+              本轮提示词
+            </span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" data-ui="prompt-preview-meta">
+              {loading ? '读取中…' : ''}
+            </span>
           </div>
-        ) : (
-          <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
-            这个会话还没有跑过任何一轮。
-          </div>
-        )}
-      </div>
+          {loading ? (
+            <div className="text-[10.5px] text-[var(--text-muted)] px-0.5">读取中…</div>
+          ) : preview?.empty === 'unavailable' ? (
+            <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
+              读不到这一轮的提示词（会话不可读）。
+            </div>
+          ) : (
+            <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
+              这个会话还没有跑过任何一轮。
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, Cpu, DatabaseZap, Flame, Gauge, RefreshCw, Zap } from 'lucide-react';
-import type { BotConfig, LiveStateView, ModelInfo, PromptPreviewView, ThinkingLevel } from '../../types';
+import { Activity, AlertTriangle, DatabaseZap, Flame, Gauge, RefreshCw, Zap } from 'lucide-react';
+import type { LiveStateView, PromptPreviewView } from '../../types';
 import { api } from '../../lib/api';
 import { formatTokens } from '../../components/ContextRing';
 import { InspectorSection } from './InspectorSection';
@@ -8,8 +8,6 @@ import { PromptPreviewSection } from './PromptPreviewSection';
 
 interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
-  activeBot?: BotConfig | null;
-  availableModels?: ModelInfo[];
   /**
    * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词 / 系统提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
    * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
@@ -17,20 +15,8 @@ interface RuntimeSectionProps {
   developerMode?: boolean;
 }
 
-const THINKING_LABELS: Record<ThinkingLevel, string> = {
-  off: '关闭',
-  minimal: '极简',
-  low: '浅度',
-  medium: '中等',
-  high: '深度',
-  xhigh: '高阶',
-  max: '最大',
-};
-
 export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   liveState,
-  activeBot,
-  availableModels = [],
   developerMode = false,
 }) => {
   const isRunning = Boolean(liveState?.running);
@@ -73,13 +59,6 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       ? liveState.tokensPerSecond
       : null;
 
-  // 当前模型与思考深度（优先取会话当前生效的 liveState.model）
-  const currentModelId =
-    liveState?.model?.modelId || activeBot?.model?.modelId || availableModels[0]?.id || '默认模型';
-  const currentProvider = liveState?.model?.provider || activeBot?.model?.provider;
-  const thinkingLevel: ThinkingLevel = liveState?.thinkingLevel || activeBot?.thinkingLevel || 'off';
-  const thinkingText = THINKING_LABELS[thinkingLevel] || thinkingLevel;
-
   // 压缩状态
   const activeCompactions = liveState?.compactions ?? [];
   const compactionFailure = liveState?.compactionFailure;
@@ -118,7 +97,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     };
   }, [developerMode, conversationId, isRunning]);
 
-  // 折叠时的单行高密度摘要：突出上下文比例、缓存命中率、TPS 与当前模型
+  // 折叠时的单行高密度摘要：突出上下文比例、缓存命中率与 TPS
   const collapsedParts: string[] = [];
   if (hasWindow) {
     collapsedParts.push(`上下文 ${percent}% (${formatTokens(tokens)})`);
@@ -132,9 +111,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     collapsedParts.push(`${tps} tok/s`);
   }
   if (collapsedParts.length === 0) {
-    collapsedParts.push(`${currentModelId} · 思考${thinkingText}`);
-  } else {
-    collapsedParts.push(currentModelId);
+    collapsedParts.push(isRunning ? '运行中' : '上下文 0 tokens · 就绪');
   }
   const collapsedSummaryText = collapsedParts.join(' · ');
 
@@ -143,7 +120,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       id="runtime"
       icon={Activity}
       title="运行状态"
-      subtitle="上下文 · 缓存 · TPS · 模型"
+      subtitle="上下文 · 缓存 · TPS"
       collapsedSummary={
         <span className="font-mono text-[10px] text-[var(--text-secondary)]">
           {collapsedSummaryText}
@@ -279,41 +256,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           </div>
         </div>
 
-        {/* 3. 当前模型与思考深度 */}
-        <div className="pt-1.5 border-t border-[var(--border-subtle)] space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
-              <Cpu className="w-3 h-3 text-[var(--text-muted)]" />
-              当前模型
-            </span>
-            {currentProvider && (
-              <span className="text-[10px] text-[var(--text-muted)] uppercase font-mono">
-                {currentProvider}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 px-2 py-1.5 bg-[var(--bg-surface)] rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
-            <span
-              className="text-xs font-medium text-[var(--text-primary)] truncate"
-              title={currentModelId}
-            >
-              {currentModelId}
-            </span>
-
-            <span
-              className={`text-[10px] px-1.5 py-0.5 rounded-[var(--radius-sm)] font-medium shrink-0 whitespace-nowrap ${
-                thinkingLevel !== 'off'
-                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/25'
-                  : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
-              }`}
-            >
-              思考: {thinkingText}
-            </span>
-          </div>
-        </div>
-
-        {/* 4. 系统提示词 & 本轮提示词（只在开发者视图里出现） */}
+        {/* 3. 系统提示词 & 本轮提示词（只在开发者视图里出现） */}
         <PromptPreviewSection
           developerMode={developerMode}
           preview={promptPreview}
@@ -321,7 +264,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           error={promptError}
         />
 
-        {/* 5. 上下文压缩监控状态 */}
+        {/* 4. 上下文压缩监控状态 */}
         <div className="pt-1.5 border-t border-[var(--border-subtle)]">
           {activeCompactions.length > 0 ? (
             <div className="p-2 bg-amber-500/10 border border-amber-500/25 rounded-[var(--radius-md)] text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">

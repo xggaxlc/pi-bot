@@ -318,7 +318,10 @@ export class WorkRuntime {
         if (board) this.deps.events.publish({ type: 'task', data: board });
       },
       ensureSubagentRunning: (runId, runtimeTaskId, subagentConversationId) => {
-        ensureSubagentRunning(this.deps.db, runId, runtimeTaskId, subagentConversationId);
+        if (ensureSubagentRunning(this.deps.db, runId, runtimeTaskId, subagentConversationId)) {
+          const subagent = this.deps.db.getSubagent(runId);
+          if (subagent) this.deps.events.publish({ type: 'subagent', data: subagent });
+        }
       },
       driver: (conversationId, workId, registered) => {
         // `message_task` 靠它把插话递进工单会话（分身不注册 driver，相位不会调到这里）。
@@ -397,7 +400,12 @@ export class WorkRuntime {
   private noteWorkProgress(workId: string, progress: string, now: number): void {
     if (!setWorkItemProgress(this.deps.db.db, workId, progress, now)) return;
     const task = this.deps.db.getTask(workId);
-    if (task) this.deps.events.publish({ type: 'task', data: task });
+    if (task) {
+      this.deps.events.publish({ type: 'task', data: task });
+      return;
+    }
+    const subagent = this.deps.db.getSubagent(workId);
+    if (subagent) this.deps.events.publish({ type: 'subagent', data: subagent });
   }
 
   /**
