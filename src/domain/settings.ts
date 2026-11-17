@@ -28,23 +28,10 @@ import path from 'node:path';
 import { PATHS, botDir } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
-import { THINKING_LEVELS } from '../contracts/bot.js';
 import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../contracts/model-visibility.js';
 import type { SettingSource, SettingSpec, SettingValue, SettingsGroup } from '../contracts/settings.js';
 
 export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
-
-/** `memory.dreamThinking` 的取值集合：`ThinkingLevel` 全集，标签只用于非图形界面消费方（界面用模型自己的列表）。 */
-const THINKING_LABELS: Record<string, string> = {
-  off: '关闭（不思考）',
-  minimal: '最小',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '超高',
-  max: '极致',
-};
-const THINKING_OPTIONS = THINKING_LEVELS.map((level) => ({ value: level, label: THINKING_LABELS[level] ?? level }));
 
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
 export const SETTINGS: SettingSpec[] = [
@@ -74,14 +61,6 @@ export const SETTINGS: SettingSpec[] = [
   // and a per-bot override would make "how much room do I have" depend on which bot you asked.
   { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 发送与用户上传的文件超过此天数后将自动清理，避免占用过多空间（1–365 天）。', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 2048, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
-  { key: 'memory.dreamEnabled', group: 'context', label: '定期跨会话记忆整理', hint: '定期回顾近期每日记录与核心记忆，合并重复条目、归档过时信息并沉淀长期规律。', type: 'boolean', default: true, overridable: true },
-  { key: 'memory.dreamIntervalHours', group: 'context', label: '记忆整理周期（小时）', hint: '每隔多少小时检查并整理一次各 Bot 的记忆，默认 24 小时（1–168 小时）。', type: 'int', unit: 'count', default: 24, overridable: false, min: 1, max: 168 },
-  // 记忆整理用哪个模型/思考级别（D238）：实例级运维设置，不看 `bot.model`，也不看 memory 插件的
-  // `reviewModel`。空字符串 = 跟随全局默认模型 —— 与 `model.default`、`modelCompaction` 同一个写法
-  // （`<provider>/<modelId>`），不新造序列化格式；`SettingValue` 也只有 string/number/boolean，没有 null。
-  { key: 'memory.dreamModel', group: 'context', label: '记忆整理用的模型', hint: '留空则跟随全局默认模型。整理是实例级的后台动作，不占各 Bot 自己的模型。', type: 'string', default: '', overridable: false },
-  // 只有默认值是常量：具体能选哪些级别由所选模型的 `thinkingLevels` 决定，界面按模型过滤（D238）。
-  { key: 'memory.dreamThinking', group: 'context', label: '记忆整理思考级别', hint: '整理时使用的思考级别；模型不支持该级别时自动降到最接近的可用级别。', type: 'enum', default: 'medium', overridable: false, options: THINKING_OPTIONS },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
 ];
 

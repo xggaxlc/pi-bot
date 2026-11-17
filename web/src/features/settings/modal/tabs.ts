@@ -51,14 +51,3 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
 export const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];
-
-/**
- * 跨会话记忆整理（`memory.dream*`）单独一块（D238）：模型与思考级别要挑模型、换模型还要重算选项，
- * 塞进「高级」折叠里既看不到也没法按要求过滤，所以这四个键不进「高级」。
- */
-export const DREAM_CONTEXT_KEYS = [
-  'memory.dreamEnabled',
-  'memory.dreamIntervalHours',
-  'memory.dreamModel',
-  'memory.dreamThinking',
-];

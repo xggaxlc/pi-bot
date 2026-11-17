@@ -35,7 +35,7 @@
 
 - **L1** 事实记忆（`memory`，区分用户级 `USER.md` 与 Bot 级 `MEMORY.md`）；
 - **L2** 会话历史全文检索（SQLite FTS5，配合 `session_read` 按条目展开）；
-- **L3** 专题记忆文件（`topics/*.md`）与只追加每日时间线（`journal/YYYY-MM-DD.md`），支持后台自动蒸馏与跨会话记忆整理（dream）。
+- **L3** 专题记忆文件（`topics/*.md`）与只追加每日时间线（`journal/YYYY-MM-DD.md`），支持后台自动蒸馏（任务后提炼、DM 压缩/重置蒸馏）与手动管理。
 
 ### 文件与备份
 

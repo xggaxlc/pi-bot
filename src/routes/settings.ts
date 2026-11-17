@@ -80,8 +80,6 @@ export function registerSettings(app: Hono, platform: Platform): void {
       values: resolved.values,
       defaults: resolved.defaults,
       sources: resolved.sources,
-      /** 记忆整理留空时跟随它：界面要显示真实生效的模型名（D238）。 */
-      defaultModel: platform.models.defaultModelRef() ?? null,
     };
   }
 
