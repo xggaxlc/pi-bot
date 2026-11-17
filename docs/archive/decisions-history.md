@@ -4743,4 +4743,4 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/skills-api.test.ts` 验证 `/api/skills/:botId` 接口返回四根结构与来源标记；
   - `npm run prompt:snapshot` 确保快照与预算一致；
   - `node scripts/decisions-index.mjs --check` 校验通过。
-- **回滚**：revert 对应提交及快照。 (docs(skills): record D245 decision, align codemode tool name and platform comments)
+- **回滚**：revert 对应提交及快照。
