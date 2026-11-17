@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from '../config.js';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Model } from '@earendil-works/pi-ai';
@@ -40,7 +42,8 @@ interface ModelsJsonCacheEntry extends ModelsJsonMeta {
 
 /**
  * Model catalog. `ModelRuntime` implements pi-ai's `Models`, so it plugs straight into the Harness,
- * and it reads the same `~/.pi/agent/models.json` the Pi CLI uses. No provider heuristics: a bot's
+ * and it reads the same `~/.pi/agent/models.json` the Pi CLI uses, but keeps credentials and catalog
+ * caches in this instance's data directory. No provider heuristics: a bot's
  * model comes from `bot.yaml`, and `defaultModelRef()` only picks a fallback when a bot has none.
  */
 export class ModelManager {
@@ -53,18 +56,26 @@ export class ModelManager {
     return this._catalogVersion;
   }
 
+  /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI. */
+  private createRuntime(modelsPath: string | null): Promise<ModelRuntime> {
+    return ModelRuntime.create({
+      modelsPath,
+      authPath: path.join(DATA_DIR, 'model-runtime', 'auth.json'),
+      modelsStorePath: path.join(DATA_DIR, 'model-runtime', 'models-store.json'),
+    });
+  }
+
   async init(): Promise<void> {
     if (this.initialized) return;
     const modelsPath = resolveModelsJsonPath();
     try {
-      this.runtime = await ModelRuntime.create({
-        modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
-      } as never);
+      this.runtime = await this.createRuntime(modelsPath);
       log.info(`loaded ${this.list().length} models`);
     } catch (error) {
       log.warn('models.json unavailable, falling back to built-in catalog', error);
       try {
-        this.runtime = await ModelRuntime.create({} as never);
+        // null explicitly disables config loading; undefined would re-read the CLI default.
+        this.runtime = await this.createRuntime(null);
       } catch (fallbackError) {
         log.error('no model catalog available', fallbackError);
       }
@@ -80,9 +91,7 @@ export class ModelManager {
   async reload(): Promise<void> {
     this.modelsJsonCache = null;
     const modelsPath = resolveModelsJsonPath();
-    const newRuntime = await ModelRuntime.create({
-      modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
-    } as never);
+    const newRuntime = await this.createRuntime(modelsPath);
     this.runtime = newRuntime;
     this._catalogVersion += 1;
     log.info(`hot-reloaded ${this.list().length} models`);

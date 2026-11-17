@@ -15,6 +15,7 @@
 | 定时任务（调度、通知、`routine_*` 工具） | [`scheduled-tasks.md`](scheduled-tasks.md) | 调度、通知、工具或侧边栏变化时 |
 | 每日备份与两级回收站 | [`backups.md`](backups.md) | 改保留期 / 备份内容 / 删 Bot 流程时 |
 | 运维与开发流程（worktree、门禁、发版） | [`ops/`](ops/README.md)、[`ops/dev-workflow.md`](ops/dev-workflow.md) | 流程或守护配置变化时 |
+| 模型运行时凭据/缓存隔离与迁移边界 | [`ops/model-runtime-isolation.md`](ops/model-runtime-isolation.md) | 改模型状态路径或授权可用性语义时 |
 | 提示词行为评测（真模型） | [`ops/prompt-eval.md`](ops/prompt-eval.md) | 改夹具 / 脚本 / 判据时 |
 | 路线图、阶段状态与待办收口 | [`ROADMAP.md`](ROADMAP.md) | 阶段或版本里程碑变化时 |
 | 决策索引 | [`decisions/INDEX.md`](decisions/INDEX.md)（原文 [`archive/decisions-history.md`](archive/decisions-history.md)） | 追加原文末尾后跑 `node scripts/decisions-index.mjs` |

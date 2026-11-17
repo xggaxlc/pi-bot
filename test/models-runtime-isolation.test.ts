@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'model-isolation-'));
+process.env.PI_BOT_DATA = path.join(root, 'data');
+process.env.PI_CODING_AGENT_DIR = path.join(root, 'cli');
+process.env.PI_MODELS_PATH = path.join(root, 'config', 'models.json');
+process.env.PI_OFFLINE = '1';
+const { ModelManager } = await import('../src/runtime/models.js');
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+const modelsPath = process.env.PI_MODELS_PATH;
+const cli = process.env.PI_CODING_AGENT_DIR;
+fs.mkdirSync(cli, { recursive: true });
+fs.mkdirSync(path.dirname(modelsPath), { recursive: true });
+const sentinel = JSON.stringify({ openai: { type: 'api_key', key: 'mock-cli-only' } });
+fs.writeFileSync(path.join(cli, 'auth.json'), sentinel);
+fs.writeFileSync(path.join(cli, 'models.json'), JSON.stringify({ providers: {
+  'cli-only': { api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'mock-cli-config', models: [{ id: 'cli-only' }] },
+} }));
+const writeConfig = (id: string) => fs.writeFileSync(modelsPath, JSON.stringify({ providers: {
+  local: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'mock-config-key', models: [{ id }] },
+} }));
+
+test('real runtime isolates credentials and cache while preserving configured API keys and reload', async () => {
+  writeConfig('first');
+  const manager = new ModelManager();
+  await manager.init();
+  assert.equal(await manager.models.checkAuth('openai'), undefined, 'must not inherit CLI auth');
+  assert.ok(await manager.models.checkAuth('local'), 'models.json API keys remain usable');
+  assert.deepEqual(manager.list().map(m => m.id), ['first']);
+  await manager.models.login('openai', 'api_key', { prompt: async () => 'mock-instance-only', notify: () => {} });
+  const authPath = path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'auth.json');
+  assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).openai.key, 'mock-instance-only');
+  assert.equal(fs.statSync(authPath).mode & 0o777, 0o600, 'instance auth.json must be 0600');
+  assert.equal(fs.statSync(path.dirname(authPath)).mode & 0o777, 0o700, 'instance auth dir must be 0700');
+  assert.ok(fs.existsSync(path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'models-store.json')));
+  assert.equal(fs.existsSync(path.join(path.dirname(modelsPath), 'models-store.json')), false);
+  assert.equal(fs.readFileSync(path.join(cli, 'auth.json'), 'utf8'), sentinel);
+  writeConfig('second');
+  await manager.reload();
+  assert.deepEqual(manager.list().map(m => m.id), ['second']);
+  assert.ok(await manager.models.checkAuth('openai'), 'reload reuses instance credentials');
+  assert.equal(manager.catalogVersion, 2);
+});
+
+test('missing config plus incidental environment credentials never lists the builtin catalog', async () => {
+  fs.rmSync(modelsPath, { force: true });
+  process.env.ANTHROPIC_API_KEY = 'mock-environment-only';
+  try {
+    const manager = new ModelManager();
+    await manager.init();
+    assert.deepEqual(manager.list(), []);
+    assert.equal(manager.defaultModelRef(), undefined);
+    assert.equal(manager.models.getModel('cli-only', 'cli-only'), undefined);
+  } finally { delete process.env.ANTHROPIC_API_KEY; }
+});
+
+test('custom no-key providers remain listed independently of authenticated availability', async () => {
+  fs.writeFileSync(modelsPath, JSON.stringify({ providers: {
+    local: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/v1', models: [{ id: 'no-key' }] },
+  } }));
+  const manager = new ModelManager();
+  await manager.init();
+  assert.equal(await manager.models.checkAuth('local'), undefined);
+  assert.deepEqual(manager.list().map(m => m.id), ['no-key']);
+  assert.deepEqual(await manager.models.getAvailable('local'), []);
+});
+
+test('initial recovery and failed reload never fall back to implicit CLI paths', async (t) => {
+  writeConfig('stable');
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  const calls: Parameters<typeof ModelRuntime.create>[0][] = [];
+  let fail = true;
+  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+    calls.push(options);
+    if (fail) { fail = false; throw new Error('mock creation failure'); }
+    return create(options);
+  });
+  const manager = new ModelManager();
+  await manager.init();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.modelsPath, null, 'recovery must explicitly disable config loading');
+  assert.equal(manager.models.getModel('cli-only', 'cli-only'), undefined);
+  await manager.reload();
+  const runtime = manager.models;
+  const version = manager.catalogVersion;
+  fail = true;
+  await assert.rejects(manager.reload(), /mock creation failure/);
+  assert.equal(manager.models, runtime);
+  assert.equal(manager.catalogVersion, version);
+  assert.deepEqual(manager.list().map(m => m.id), ['stable']);
+  for (const options of calls) {
+    assert.equal(options?.authPath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'auth.json'));
+    assert.equal(options?.modelsStorePath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'models-store.json'));
+    assert.notEqual(options?.modelsPath, undefined);
+  }
+});
