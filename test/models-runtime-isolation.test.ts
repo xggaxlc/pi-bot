@@ -35,6 +35,8 @@ test('real runtime isolates credentials and cache while preserving configured AP
   await manager.models.login('openai', 'api_key', { prompt: async () => 'mock-instance-only', notify: () => {} });
   const authPath = path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'auth.json');
   assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).openai.key, 'mock-instance-only');
+  assert.equal(fs.statSync(authPath).mode & 0o777, 0o600, 'instance auth.json must be 0600');
+  assert.equal(fs.statSync(path.dirname(authPath)).mode & 0o777, 0o700, 'instance auth dir must be 0700');
   assert.ok(fs.existsSync(path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'models-store.json')));
   assert.equal(fs.existsSync(path.join(path.dirname(modelsPath), 'models-store.json')), false);
   assert.equal(fs.readFileSync(path.join(cli, 'auth.json'), 'utf8'), sentinel);
