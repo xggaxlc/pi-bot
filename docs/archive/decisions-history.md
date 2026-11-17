@@ -4839,8 +4839,9 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
      - `WorkRuntime.startClocks()` 启动时以 `scanOnce({ force: true })` 立即无等待清仓升级前遗留的 `receipt = 'required' AND receipt_id IS NULL` 行（使用真实墙钟作 `delivered_at`）；
      - 保留 `Platform.flushReceiptBatches`（兼容公开方法列表与运维/测试钩子）、历史 `report-batch:` 重交分支及前端 `work-batch` 消息渲染（D222）。
 - **后果 / 取舍**：
-  - 分身与工单完成后父会话毫秒级收到回执与叫醒，与工作台实时状态对齐；代价是同窗口并发完成的多个分身将各自独立触发一次回执投递与父会话响应，不再合并成 `work-batch`；
-  - 可靠性不降级，继续复用 `delivery-ledger` + `ReceiptSweep` 的幂等与重交机制。
+  - 分身与工单完成后父会话毫秒级收到回执与叫醒，与工作台实时状态对齐；代价是并发 N 个分身 = N 条回执 = N 个父会话回合，同窗口并发完成的多个分身将各自独立触发一次回执投递与父会话响应，不再合并成 `work-batch`；
+  - 升级后首次启动会强制清仓补投历史 `required` 行（父会话可能瞬间收到一批回执）；
+  - 可靠性不降级，保留后台 60s 周期兜底时钟防丢，继续复用 `delivery-ledger` + `ReceiptSweep` 的幂等与重交机制。
 - **验证**：
   - `test/immediate-work-receipt.test.ts`（10 例）：账本直投 `receipt_id` 顺序与 `delivered_at`、`ticketOf` 返回空立即 `waived`、`ReceiptSweep` 缺失/死亡分别按原 id 与 `:re` 重交、真 Platform 单个与并发分身零合批直投、工单直投、父工单终态分身 `waived`、升级前遗留行无等待清仓、巡检重交分身遇终态父工单 `waived`、父 DM 忙碌时立即清理排队旧副本；
   - 既有 e2e（`work-wire` / `report-entry` / `subagent-continue` / `turn-limit` / `unread-activity` / `dialog-batch3-cron`）移除 `flushReceiptBatches` 人为推进并全绿；
