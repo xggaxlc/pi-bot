@@ -8,11 +8,19 @@ const {
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_TEXT_BYTES,
+  EMPTY_DROP_ERROR,
   attachmentError,
   canBrowserPreviewImage,
+  classifyAttachmentWithReadCheck,
   classifyFile,
   classifyFileWithSniff,
+  directoryDropError,
+  extractDroppedFiles,
+  hasFileDataTransfer,
   isServerTranscodedImage,
+  materializeReadableFile,
+  probeFileReadable,
+  unreadableFileError,
 } = await importWeb<typeof import('../web/src/lib/attachments.js')>('lib/attachments');
 
 const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
@@ -376,3 +384,142 @@ test('AttachmentList 单图使用固定宽高缩略图 + object-cover 防溢出�
   assert.match(multiImageHtml, /<img[^>]+src="\/uploads\/img1\.png"[^>]+class="[^"]*w-24 h-24[^"]*object-cover[^"]*"/);
   assert.match(multiImageHtml, /<img[^>]+src="\/uploads\/img2\.png"[^>]+class="[^"]*w-24 h-24[^"]*object-cover[^"]*"/);
 });
+
+// ------------------------------------------------------------------ readability, materialization & drop extraction
+
+test('materializeReadableFile snapshots readable files into memory and rejects unreadable container files', async () => {
+  const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const original = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'xxxx.docx', {
+    type: docxMime,
+    lastModified: 1700000000000,
+  });
+  const okRes = await materializeReadableFile(original);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.notEqual(okRes.file, original, 'returns an independent in-memory File snapshot');
+    assert.equal(okRes.file.name, 'xxxx.docx');
+    assert.equal(okRes.file.type, docxMime);
+    assert.equal(okRes.file.lastModified, 1700000000000);
+    assert.deepEqual(new Uint8Array(await okRes.file.arrayBuffer()), new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+  }
+
+  // Simulate macOS ~/Library/Containers/com.tencent.xinWeChat/... TCC / NotReadableError
+  const blockedFile = {
+    name: 'xxxx.docx',
+    type: docxMime,
+    size: 4096,
+    lastModified: 1700000000000,
+    async arrayBuffer() {
+      throw new DOMException('The requested file could not be read', 'NotReadableError');
+    },
+  } as unknown as File;
+  const blockedRes = await materializeReadableFile(blockedFile);
+  assert.equal(blockedRes.ok, false);
+  if (!blockedRes.ok) {
+    assert.equal(blockedRes.error, unreadableFileError('xxxx.docx'));
+    assert.match(blockedRes.error, /无法读取/);
+    assert.match(blockedRes.error, /桌面|下载目录/);
+    assert.match(blockedRes.error, /「\+」/);
+  }
+
+  // Metadata reports non-zero size, yet OS returns 0 bytes on read
+  const ghostFile = {
+    name: 'ghost.docx',
+    type: docxMime,
+    size: 2048,
+    lastModified: 1700000000000,
+    async arrayBuffer() {
+      return new ArrayBuffer(0);
+    },
+  } as unknown as File;
+  const ghostRes = await materializeReadableFile(ghostFile);
+  assert.equal(ghostRes.ok, false);
+  if (!ghostRes.ok) {
+    assert.equal(ghostRes.error, unreadableFileError('ghost.docx'));
+  }
+});
+
+test('probeFileReadable and classifyAttachmentWithReadCheck surface read failures instead of misreporting format', async () => {
+  const blockedUnknown = {
+    name: 'Dockerfile',
+    type: '',
+    size: 256,
+    lastModified: 1700000000000,
+    async arrayBuffer() {
+      throw new DOMException('Permission denied', 'NotReadableError');
+    },
+  } as unknown as File;
+  const classified = await classifyAttachmentWithReadCheck(blockedUnknown);
+  assert.equal(classified.kind, null);
+  assert.equal(classified.readError, unreadableFileError('Dockerfile'));
+
+  const blockedLargeImage = {
+    name: 'scan.png',
+    type: 'image/png',
+    size: MAX_DOCUMENT_BYTES + 1024,
+    slice() {
+      return {
+        async arrayBuffer() {
+          throw new DOMException('Permission denied', 'NotReadableError');
+        },
+      };
+    },
+  } as unknown as File;
+  assert.equal(await probeFileReadable(blockedLargeImage), unreadableFileError('scan.png'));
+
+  const readableText = new File(['FROM node:24\n'], 'Dockerfile', { type: '' });
+  const okClassified = await classifyAttachmentWithReadCheck(readableText);
+  assert.equal(okClassified.kind, 'text');
+  assert.equal(okClassified.readError, undefined);
+  assert.ok(okClassified.materialized instanceof File);
+});
+
+test('hasFileDataTransfer and extractDroppedFiles handle empty drops, directories, and regular files', () => {
+  assert.equal(hasFileDataTransfer(null), false);
+  assert.equal(hasFileDataTransfer({ types: ['text/plain'], files: [] }), false);
+  assert.equal(hasFileDataTransfer({ types: ['Files'], files: [] }), true);
+
+  // Empty file list even though types had Files (e.g. WeChat / sandboxed container promise)
+  const emptyRes = extractDroppedFiles({ types: ['Files'], files: [], items: [] });
+  assert.equal(emptyRes.hasFileTransfer, true);
+  assert.equal(emptyRes.files.length, 0);
+  assert.equal(emptyRes.directories.length, 0);
+  assert.match(EMPTY_DROP_ERROR, /没有读到拖入的文件/);
+
+  // Directory drop via webkitGetAsEntry
+  const dirRes = extractDroppedFiles({
+    types: ['Files'],
+    files: [new File([], '2026-11')],
+    items: [
+      {
+        kind: 'file',
+        webkitGetAsEntry: () => ({ isDirectory: true, name: '2026-11' }),
+        getAsFile: () => new File([], '2026-11'),
+      },
+    ],
+  });
+  assert.equal(dirRes.files.length, 0);
+  assert.deepEqual(dirRes.directories, ['2026-11']);
+  assert.match(directoryDropError('2026-11'), /不支持直接发送文件夹「2026-11」/);
+
+  // Regular file drop fallback to dataTransfer.files
+  const doc = new File(['abc'], 'xxxx.docx');
+  const fileRes = extractDroppedFiles({ types: ['Files'], files: [doc] });
+  assert.equal(fileRes.hasFileTransfer, true);
+  assert.equal(fileRes.files.length, 1);
+  assert.equal(fileRes.files[0], doc);
+});
+
+test('Composer and ChatInputBar integrate readability check and drop rejection handling', () => {
+  const composerSrc = readWebSource('features/chat/Composer.tsx');
+  assert.ok(composerSrc.includes('extractDroppedFiles'));
+  assert.ok(composerSrc.includes('hasFileDataTransfer'));
+  assert.ok(composerSrc.includes('onDropRejected'));
+
+  const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.ok(inputBarSrc.includes('classifyAttachmentWithReadCheck'));
+  assert.ok(inputBarSrc.includes('materializeReadableFile'));
+  assert.ok(inputBarSrc.includes('probeFileReadable'));
+  assert.ok(inputBarSrc.includes('onDropRejected'));
+});
+

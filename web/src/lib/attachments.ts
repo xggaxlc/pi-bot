@@ -153,23 +153,164 @@ export function classifyFile(file: File): AttachmentKind | null {
   return null;
 }
 
+export function unreadableFileError(name: string): string {
+  const label = name || '未命名文件';
+  return `「${label}」无法读取（常见于从微信等应用或 macOS 受保护容器目录直接拖入的文件）。请先复制到桌面或下载目录后再拖入，或点击左下角「+」按钮选择文件。`;
+}
+
+export const EMPTY_DROP_ERROR =
+  '没有读到拖入的文件。如果你是从微信、邮件等应用或受保护容器目录直接拖进来的，请先复制到桌面或下载目录后再拖入，或点击左下角「+」按钮选择文件。';
+
+export function directoryDropError(name?: string): string {
+  const label = name ? `「${name}」` : '';
+  return `不支持直接发送文件夹${label}，请压缩成 ZIP 后再发送，或选择里面的具体文件。`;
+}
+
+function cloneMemoryFile(file: File, buffer: ArrayBuffer): File {
+  return new File([buffer], file.name, {
+    type: file.type,
+    lastModified: Number.isFinite(file.lastModified) ? file.lastModified : Date.now(),
+  });
+}
+
+export interface AttachmentClassification {
+  kind: AttachmentKind | null;
+  /** 嗅探过程中读取字节失败时返回可操作的错误提示，避免误判为「不支持的文件类型」。 */
+  readError?: string;
+  /** 未知扩展名走 UTF-8 嗅探时已把内容读入内存，可直接复用，避免重复读取磁盘句柄。 */
+  materialized?: File;
+}
+
+/**
+ * 在分类的同时检查未知扩展名文件的可读性：
+ * 若底层文件位于 macOS 沙盒容器目录（如微信 `Library/Containers/...`）导致浏览器拒读，
+ * 区分「无权读取」与「不支持的二进制格式」。
+ */
+export async function classifyAttachmentWithReadCheck(file: File): Promise<AttachmentClassification> {
+  const syncKind = classifyFile(file);
+  if (syncKind) return { kind: syncKind };
+  if (file.size <= 0 || file.size > MAX_TEXT_BYTES) return { kind: null };
+  if (typeof file.arrayBuffer !== 'function') return { kind: null };
+
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch {
+    return { kind: null, readError: unreadableFileError(file.name) };
+  }
+  if (buffer.byteLength === 0) {
+    return { kind: null, readError: unreadableFileError(file.name) };
+  }
+
+  try {
+    const bytes = new Uint8Array(buffer);
+    if (bytes.includes(0)) return { kind: null };
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return { kind: 'text', materialized: cloneMemoryFile(file, buffer) };
+  } catch {
+    return { kind: null };
+  }
+}
+
 /**
  * Synchronous classification with an async UTF-8 content sniff fallback so
  * extensionless or uncommon text files (Dockerfile, Makefile, .conf, .proto)
  * are accepted just like the server does.
  */
 export async function classifyFileWithSniff(file: File): Promise<AttachmentKind | null> {
-  const syncKind = classifyFile(file);
-  if (syncKind) return syncKind;
-  if (file.size <= 0 || file.size > MAX_TEXT_BYTES) return null;
+  const { kind } = await classifyAttachmentWithReadCheck(file);
+  return kind;
+}
+
+/**
+ * 立刻把已通过大小校验的文件读入内存快照：
+ * 1. 若文件不可读（macOS TCC / 微信沙盒容器目录直接拖入时常见的 `NotReadableError`），在拖入当下立即报错并指明解决办法，
+ *    而不是放进待发列表、等到点发送时才以 `Failed to fetch` 失败；
+ * 2. 若此刻可读，转为内存 `File` 后不再依赖磁盘句柄，彻底避免发送时因文件被微信改动或沙盒授权失效导致的 `ERR_UPLOAD_FILE_CHANGED`。
+ */
+export async function materializeReadableFile(
+  file: File,
+): Promise<{ ok: true; file: File } | { ok: false; error: string }> {
+  if (typeof file.arrayBuffer !== 'function') return { ok: true, file };
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.includes(0)) return null;
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return 'text';
+    const buffer = await file.arrayBuffer();
+    if (file.size > 0 && buffer.byteLength === 0) {
+      return { ok: false, error: unreadableFileError(file.name) };
+    }
+    return { ok: true, file: cloneMemoryFile(file, buffer) };
   } catch {
-    return null;
+    return { ok: false, error: unreadableFileError(file.name) };
   }
+}
+
+/** 超大图（压缩前可能高于文档上限）先做极小切片探测，只验证可读性、避免提前分配大内存。 */
+export async function probeFileReadable(file: File): Promise<string | null> {
+  if (file.size <= 0 || typeof file.slice !== 'function') return null;
+  try {
+    const slice = file.slice(0, Math.min(file.size, 64));
+    if (typeof slice.arrayBuffer !== 'function') return null;
+    const buf = await slice.arrayBuffer();
+    if (buf.byteLength === 0) return unreadableFileError(file.name);
+    return null;
+  } catch {
+    return unreadableFileError(file.name);
+  }
+}
+
+export type MinimalDataTransfer = {
+  types?: Iterable<string> | ArrayLike<string> | null;
+  files?: ArrayLike<File> | null;
+  items?: ArrayLike<{
+    kind?: string;
+    getAsFile?: () => File | null;
+    webkitGetAsEntry?: () => { isDirectory?: boolean; name?: string } | null;
+  }> | null;
+};
+
+export function hasFileDataTransfer(dataTransfer: MinimalDataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false;
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true;
+  if (dataTransfer.types) {
+    for (const type of Array.from(dataTransfer.types)) {
+      if (type === 'Files') return true;
+    }
+  }
+  if (dataTransfer.items) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === 'file') return true;
+    }
+  }
+  return false;
+}
+
+export interface DropExtractionResult {
+  files: File[];
+  directories: string[];
+  hasFileTransfer: boolean;
+}
+
+export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | undefined): DropExtractionResult {
+  const hasTransfer = hasFileDataTransfer(dataTransfer);
+  if (!dataTransfer) return { files: [], directories: [], hasFileTransfer: false };
+  const files: File[] = [];
+  const directories: string[] = [];
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  if (items.length > 0) {
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+      if (entry?.isDirectory) {
+        directories.push(entry.name || '');
+        continue;
+      }
+      const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+      if (file) files.push(file);
+    }
+  }
+  if (files.length === 0 && directories.length === 0 && dataTransfer.files?.length) {
+    files.push(...Array.from(dataTransfer.files));
+  }
+  return { files, directories, hasFileTransfer: hasTransfer };
 }
 
 export function attachmentError(file: File, kind: AttachmentKind | null): string | null {

@@ -7,9 +7,13 @@ import { FileText, Image as ImageIcon, X } from 'lucide-react';
 import {
   attachmentError,
   canBrowserPreviewImage,
-  classifyFileWithSniff,
+  classifyAttachmentWithReadCheck,
+  directoryDropError,
+  materializeReadableFile,
   MAX_ATTACHMENTS,
+  MAX_DOCUMENT_BYTES,
   MAX_IMAGE_EDGE,
+  probeFileReadable,
   type AttachmentKind,
 } from '../../lib/attachments';
 import { sendErrorMessage } from '../../lib/sendError';
@@ -98,27 +102,55 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     bucketsRef.current.clear();
   }, []);
 
-  const addFiles = useCallback(async (list: File[]) => {
-    if (list.length === 0) return;
-    // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 压缩图片，期间用户可能已经切走，
+  const addFiles = useCallback(async (list: File[], directories: string[] = []) => {
+    if (list.length === 0 && directories.length === 0) return;
+    // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 读文件/压缩图片，期间用户可能已经切走，
     // 不能让别的 Bot 的输入框长出这批附件来。
     const botId = activeBot?.id;
     const isCurrent = () => currentBotIdRef.current === botId;
     setAttachError('');
-    const notices: string[] = [];
+    const notices: string[] = directories.map((name) => directoryDropError(name));
     const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
     // 图片压缩（解码 + canvas 重编码，`lib/imageShrink.ts` 约 7 KiB 源码）只在**真的选了图片**时用得上，
     // 所以从首屏闭包搬到异步 chunk（perf/web-headroom，`docs/archive/refactor/07-spec-web-batch2.md` §4.4）。
     // 下载完就缓存，一批里多张图只解析一次；`await` 期间界面照旧（附件列表本来就等压缩完才出现）。
     let shrink: typeof import('../../lib/imageShrink').shrinkImage | null = null;
     for (const original of list) {
-      const kind = await classifyFileWithSniff(original);
+      const classified = await classifyAttachmentWithReadCheck(original);
+      if (classified.readError) {
+        notices.push(classified.readError);
+        continue;
+      }
+      const kind = classified.kind;
+      if (!kind) {
+        notices.push(attachmentError(original, null) ?? `不支持「${original.name}」。`);
+        continue;
+      }
+      if (original.size === 0) {
+        notices.push(attachmentError(original, kind)!);
+        continue;
+      }
+
       let file = original;
       let shrunk = false;
       let note: string | undefined;
       if (kind === 'image') {
+        if (original.size <= MAX_DOCUMENT_BYTES) {
+          const mat = await materializeReadableFile(original);
+          if (!mat.ok) {
+            notices.push(mat.error);
+            continue;
+          }
+          file = mat.file;
+        } else {
+          const probeErr = await probeFileReadable(original);
+          if (probeErr) {
+            notices.push(probeErr);
+            continue;
+          }
+        }
         shrink ??= (await import('../../lib/imageShrink')).shrinkImage;
-        const result = await shrink(original);
+        const result = await shrink(file);
         file = result.file;
         shrunk = result.shrunk;
         note = result.note;
@@ -126,12 +158,34 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
           notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
           continue;
         }
+        const problem = attachmentError(file, kind);
+        if (problem) {
+          notices.push(note ? `${problem} ${note}`.trim() : problem);
+          continue;
+        }
+      } else {
+        const sizeProblem = attachmentError(original, kind);
+        if (sizeProblem) {
+          notices.push(sizeProblem);
+          continue;
+        }
+        if (classified.materialized) {
+          file = classified.materialized;
+        } else {
+          const mat = await materializeReadableFile(original);
+          if (!mat.ok) {
+            notices.push(mat.error);
+            continue;
+          }
+          file = mat.file;
+        }
+        const problem = attachmentError(file, kind);
+        if (problem) {
+          notices.push(problem);
+          continue;
+        }
       }
-      const problem = attachmentError(file, kind);
-      if (problem || !kind) {
-        notices.push(note ? `${problem ?? ''} ${note}`.trim() : problem ?? `不支持「${original.name}」。`);
-        continue;
-      }
+
       if (note) notices.push(`「${original.name}」${note}`);
       prepared.push({ file, kind, shrunk });
     }
@@ -293,7 +347,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         attachError={attachError}
         placeholder={placeholder}
         onSend={handleSendText}
-        onFiles={(files) => void addFiles(files)}
+        onFiles={(files, directories) => void addFiles(files, directories)}
+        onDropRejected={(message) => setAttachError(message)}
         attachments={attachmentsNode}
         modelsAvailable={availableModels.length > 0}
         onOpenProviders={onOpenProviders}
