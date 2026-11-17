@@ -3,7 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
-import { sortModelOptions } from '../lib/modelOrder';
+import { groupModelOptions } from '../lib/modelGroups';
 import {
   clampToModel,
   formatThinkingLabel,
@@ -97,12 +97,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     setExpandedModelKey((prev) => (prev === key ? null : key));
   };
 
-  // 搜索过滤模型
-  const query = searchQuery.trim().toLowerCase();
-  const filteredModels = availableModels.filter((model) => (
-    !query || model.name.toLowerCase().includes(query) ||
-    model.provider.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)
-  ));
+  const modelGroups = groupModelOptions(availableModels, searchQuery);
+  const matchCount = modelGroups.reduce((total, group) => total + group.models.length, 0);
 
   return (
     <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
@@ -163,7 +159,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               <span className="truncate">模型与思考深度</span>
               {searchQuery && (
                 <span className="font-normal lowercase text-[10px] text-[var(--text-muted)] shrink-0">
-                  ({filteredModels.length})
+                  ({matchCount})
                 </span>
               )}
             </div>
@@ -178,128 +174,139 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
           {/* 模型列表 */}
           <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
-            {filteredModels.length === 0 ? (
+            {modelGroups.length === 0 ? (
               <div className="px-3 py-6 text-center text-[var(--text-muted)] text-xs">
                 未找到匹配的模型
               </div>
             ) : (
-              sortModelOptions(filteredModels).map((model) => {
-                const key = modelKey(model);
-                const isSelected = key === currentModelKey;
-                const isExpanded = expandedModelKey === key;
-                const modelLevels = thinkingLevelsOf(model);
-                const hasThinking = modelLevels.length > 1;
-                const activeLevel = isSelected
-                  ? currentThinking
-                  : clampToModel(requestedThinking ?? middleLevel(modelLevels), modelLevels);
+              modelGroups.map((group) => (
+                <DropdownMenu.Group
+                  key={group.provider}
+                  aria-label={group.label}
+                  className="space-y-1 border-t border-[var(--border-subtle)] pt-2 first:border-t-0 first:pt-0"
+                >
+                  <DropdownMenu.Label className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {group.label}
+                  </DropdownMenu.Label>
+                  {group.models.map((model) => {
+                    const key = modelKey(model);
+                    const isSelected = key === currentModelKey;
+                    const isExpanded = expandedModelKey === key;
+                    const modelLevels = thinkingLevelsOf(model);
+                    const hasThinking = modelLevels.length > 1;
+                    const activeLevel = isSelected
+                      ? currentThinking
+                      : clampToModel(requestedThinking ?? middleLevel(modelLevels), modelLevels);
 
-                return (
-                  <div
-                    key={key}
-                    className={`rounded-xl border transition-all duration-150 overflow-hidden ${
-                      isSelected
-                        ? 'bg-[var(--bg-active)] border-[var(--border-strong)]'
-                        : isExpanded
-                        ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
-                        : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {/* 卡片头部行：模型名称与展开箭头 */}
-                    <div
-                      className="flex items-center justify-between w-full px-2.5 py-2 cursor-pointer select-none group"
-                      onClick={() => handleModelClick(model)}
-                    >
-                      <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
-                          <span
-                            className={`truncate text-xs ${
-                              isSelected ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
-                            }`}
-                            // Two providers may expose the same model name; the id's provider prefix is what tells
-                            // them apart (`Grok 4.7（cpa）` vs `Grok 4.7（grok）`). The `provider` field cannot do it:
-                            // it is `magpie-local` for both in the reported data (C2/D122).
-                            title={model.id}
-                          >
-                            {modelLabel(model)}
-                          </span>
-                        {isSelected && hasThinking && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium whitespace-nowrap shrink-0">
-                            {formatThinkingLabel(currentThinking)}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0 mr-0.5" />}
-                        {hasThinking && (
-                          <button
-                            type="button"
-                            onClick={(e) => handleToggleExpand(e, model)}
-                            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
-                            title={isExpanded ? '收起思考深度' : '展开思考深度'}
-                          >
-                            <ChevronDown
-                              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                                isExpanded ? 'rotate-180 text-[var(--text-primary)]' : ''
-                              }`}
-                            />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* 内联折叠展开区：思考深度选项 */}
-                    {hasThinking && isExpanded && (
-                      <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 duration-150">
-                        {/* 提示：若所请求的思考等级不被支持 */}
-                        {isSelected && thinkingUnsupported && requestedThinking && (
-                          <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
-                            当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
-                            <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
-                          </div>
-                        )}
-
-                        {/* 标题说明 */}
-                        <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 select-none">
-                          <div className="flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                            <span className="whitespace-nowrap shrink-0">思考深度</span>
-                          </div>
-                          {isSelected && (
-                            <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                              {THINKING_LABELS[currentThinking] ?? currentThinking}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* 胶囊药丸组 Pill Group */}
-                        <div className="flex flex-wrap gap-1.5">
-                          {modelLevels.map((level) => {
-                            const isLevelActive = isSelected && activeLevel === level;
-                            return (
-                              <button
-                                key={level}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSelectModelAndThinking(model, level);
-                                }}
-                                title={THINKING_LABELS[level] ?? level}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
-                                  isLevelActive
-                                    ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-xs font-semibold'
-                                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]'
+                    return (
+                      <div
+                        key={key}
+                        className={`rounded-xl border transition-all duration-150 overflow-hidden ${
+                          isSelected
+                            ? 'bg-[var(--bg-active)] border-[var(--border-strong)]'
+                            : isExpanded
+                            ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
+                            : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {/* 卡片头部行：模型名称与展开箭头 */}
+                        <div
+                          className="flex items-center justify-between w-full px-2.5 py-2 cursor-pointer select-none group"
+                          onClick={() => handleModelClick(model)}
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
+                              <span
+                                className={`truncate text-xs ${
+                                  isSelected ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                                 }`}
+                                // Two providers may expose the same model name; the id's provider prefix is what tells
+                                // them apart (`Grok 4.7（cpa）` vs `Grok 4.7（grok）`). The `provider` field cannot do it:
+                                // it is `magpie-local` for both in the reported data (C2/D122).
+                                title={model.id}
                               >
-                                {formatThinkingLabel(level)}
+                                {modelLabel(model)}
+                              </span>
+                            {isSelected && hasThinking && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium whitespace-nowrap shrink-0">
+                                {formatThinkingLabel(currentThinking)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                            {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0 mr-0.5" />}
+                            {hasThinking && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleToggleExpand(e, model)}
+                                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
+                                title={isExpanded ? '收起思考深度' : '展开思考深度'}
+                              >
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                                    isExpanded ? 'rotate-180 text-[var(--text-primary)]' : ''
+                                  }`}
+                                />
                               </button>
-                            );
-                          })}
+                            )}
+                          </div>
                         </div>
+
+                        {/* 内联折叠展开区：思考深度选项 */}
+                        {hasThinking && isExpanded && (
+                          <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 duration-150">
+                            {/* 提示：若所请求的思考等级不被支持 */}
+                            {isSelected && thinkingUnsupported && requestedThinking && (
+                              <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                                当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
+                                <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
+                              </div>
+                            )}
+
+                            {/* 标题说明 */}
+                            <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 select-none">
+                              <div className="flex items-center gap-1">
+                                <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                                <span className="whitespace-nowrap shrink-0">思考深度</span>
+                              </div>
+                              {isSelected && (
+                                <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                                  {THINKING_LABELS[currentThinking] ?? currentThinking}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* 胶囊药丸组 Pill Group */}
+                            <div className="flex flex-wrap gap-1.5">
+                              {modelLevels.map((level) => {
+                                const isLevelActive = isSelected && activeLevel === level;
+                                return (
+                                  <button
+                                    key={level}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSelectModelAndThinking(model, level);
+                                    }}
+                                    title={THINKING_LABELS[level] ?? level}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
+                                      isLevelActive
+                                        ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-xs font-semibold'
+                                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]'
+                                    }`}
+                                  >
+                                    {formatThinkingLabel(level)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                );
-              })
+                    );
+                  })}
+                </DropdownMenu.Group>
+              ))
             )}
           </div>
         </DropdownMenu.Content>

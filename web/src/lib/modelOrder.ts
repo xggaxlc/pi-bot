@@ -1,7 +1,9 @@
 import type { ModelIdentity } from './modelIdentity';
 
 function openAiModelVersion(model: ModelIdentity) {
-  if (model.provider !== 'openai' && model.provider !== 'openai-codex') return undefined;
+  if (model.provider !== 'openai' && model.provider !== 'openai-codex' && model.provider !== 'chatgpt-subscription') {
+    return undefined;
+  }
 
   const version = /^(gpt-|o)(\d+)(?:\.(\d+))?(?=$|[-a-z])/.exec(model.id);
   if (!version) return undefined;
