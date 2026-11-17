@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronDown, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
+import { SettingsModelPicker } from '../../../components/SettingsModelPicker';
 import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
@@ -9,7 +10,7 @@ interface GeneralTabProps {
   specs: SettingSpec[];
   drafts: Record<string, string | boolean>;
   sources?: SettingsPayload['sources'];
-  models: Array<{ id: string; provider: string }>;
+  models: Array<{ id: string; provider: string; name?: string }>;
   disabled: boolean;
   onDraftChange: (key: string, next: string | boolean) => void;
 }
@@ -86,30 +87,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   };
   const renderModelDefault = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
-    const known = models.some((model) => `${model.provider}/${model.id}` === value);
     return (
       <div key={spec.key} className="space-y-1.5">
         <label htmlFor="setting-model-default" className="text-xs font-medium text-[var(--text-primary)]">
           {spec.label}
         </label>
-        <div className="relative">
-          <select
-            id="setting-model-default"
-            value={value}
-            disabled={disabled}
-            onChange={(e) => onDraftChange(spec.key, e.target.value)}
-            className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors disabled:opacity-60"
-          >
-            <option value="">自动选择（推荐）</option>
-            {models.map((model) => (
-              <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
-                {model.id}（{model.provider}）
-              </option>
-            ))}
-            {value && !known && <option value={value}>{value}（当前不可用）</option>}
-          </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
+        <SettingsModelPicker id="setting-model-default" label={spec.label} value={value}
+          models={models} disabled={disabled} onChange={(next) => onDraftChange(spec.key, next)} />
         {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
         {sources?.[spec.key] === 'global' && (
           <p className="text-[10.5px] text-[var(--text-muted)]">当前：{value || '自动'}</p>
