@@ -3,6 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
+import { sortModelOptions } from '../lib/modelOrder';
 import {
   clampToModel,
   formatThinkingLabel,
@@ -97,15 +98,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   // 搜索过滤模型
-  const filteredModels = availableModels.filter((m) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      m.name.toLowerCase().includes(q) ||
-      m.provider.toLowerCase().includes(q) ||
-      m.id.toLowerCase().includes(q)
-    );
-  });
+  const query = searchQuery.trim().toLowerCase();
+  const filteredModels = availableModels.filter((model) => (
+    !query || model.name.toLowerCase().includes(query) ||
+    model.provider.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)
+  ));
 
   return (
     <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
@@ -186,7 +183,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                 未找到匹配的模型
               </div>
             ) : (
-              filteredModels.map((model) => {
+              sortModelOptions(filteredModels).map((model) => {
                 const key = modelKey(model);
                 const isSelected = key === currentModelKey;
                 const isExpanded = expandedModelKey === key;
