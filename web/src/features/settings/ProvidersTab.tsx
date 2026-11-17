@@ -17,6 +17,7 @@ import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
 import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
+import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
 
 interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
@@ -146,6 +147,8 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
           </button>
         </div>
       </div>
+
+      <ModelVisibilitySettings />
 
       {error && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs">

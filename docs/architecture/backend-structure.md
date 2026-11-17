@@ -141,6 +141,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ## 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
+- `ui.visibleModels` 由「模型厂商 → 聊天菜单显示模型」写入。空字符串显示完整目录，显式列表只显示勾选的 `<provider>/<modelId>`。聊天菜单读取此设置，模型目录、当前会话和模型解析沿用原逻辑。
 - 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（D22/D23）：设置分层只有这三层；记忆作用域只有 `user` / `bot`。
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。

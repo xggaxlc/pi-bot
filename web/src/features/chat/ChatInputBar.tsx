@@ -280,6 +280,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
             activeBot={activeBot}
             availableModels={availableModels}
             onUpdateBot={onUpdateBot}
+            onManageModels={onOpenProviders}
           />
         }
       />
