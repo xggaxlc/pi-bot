@@ -126,7 +126,7 @@ export function createSkillsPlugin(services: PluginServices) {
         };
       }
       // A plain case-insensitive substring match over the name and the description (K-g). Not a vector search, not
-      // the helper-file listing: the point is to fetch the description an index of more than 30 skills left out.
+      // the helper-file listing: the point is to fetch the description an index of more than 100 skills left out.
       const needle = query.toLowerCase();
       const hits = skills.filter(
         (skill) =>

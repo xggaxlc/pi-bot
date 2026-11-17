@@ -18,10 +18,10 @@ import type { Skill } from './skills.js';
 export const SKILL_INDEX_DESCRIPTION_LIMIT = 120;
 
 /**
- * 非 hidden 技能超过这个数时，冻结文本只列名字（K-g）。30 来自 `docs/archive/refactor/04-skills.md` §3.2，
+ * 非 hidden 技能超过这个数时，冻结文本只列名字（K-g）。
  * **写死在这里，不进 `settings.yaml`**：它是提示词形状的一部分，不是部署参数，也不该每台机器调出不同前缀。
  */
-export const SKILL_INDEX_NAME_ONLY_ABOVE = 30;
+export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
 
 /**
  * 索引里那句「提议保存技能」（K-d §4）。`skill_save` 的描述也用同一句，两处共用这个常量，避免说法漂移。
@@ -32,7 +32,7 @@ export const SKILL_SAVE_HINT = '完成了一个以后会重复的多步流程时
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
 
 /**
- * `- name (source[, hidden]): description` — `skill_list` 的每一行，也是索引不超过 30 个时的行。
+ * `- name (source[, hidden]): description` — `skill_list` 的每一行，也是索引不超过 100 个时的行。
  * `hidden` 解释了「用户知道有这个技能、却不在提示词索引里」，所以保留在工具输出里。
  */
 export function renderSkillLine(skill: Skill, limit?: number): string {
@@ -40,7 +40,7 @@ export function renderSkillLine(skill: Skill, limit?: number): string {
   return `- ${skill.name} (${skill.source}${skill.hidden ? ', hidden' : ''}): ${description}`;
 }
 
-/** 超过 30 个时的行：只有名字和来源，描述靠 `skill_list(query)` 现取（K-g）。 */
+/** 超过 100 个时的行：只有名字和来源，描述靠 `skill_list(query)` 现取（K-g）。 */
 export function renderSkillNameLine(skill: Skill): string {
   return `- ${skill.name} (${skill.source})`;
 }

@@ -154,7 +154,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
 - `memory`：`memory-guide` 段，正文在 `prompts/memory/guide.md`（T-d）：固定句不再埋在 `src/plugins/memory.ts`，标签仍由 `section()` 加（一层，不要手写第二层）。通用坑那一句（D227）只要求「在交付里写明，由用户决定是否写进共享文档或用户记忆」，不再点 AGENTS 节号、也不假设有 PM（这段会注入到每个部署的每个 Bot）。本仓库自己的坑表在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改正文会动提示词快照。
-- `skills`：技能索引。缓存见下一节，冻结与 30 个阈值见「技能索引冻结（K-f / K-g）」，写入见「技能读取与写入（K-d）」。
+- `skills`：技能索引。缓存见下一节，冻结与 100 个阈值见「技能索引冻结（K-f / K-g）」，写入见「技能读取与写入（K-d）」。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。
 
@@ -178,11 +178,12 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 `skills` 段**不再每轮扫盘**：索引在建会话 / reset / 压缩 / 改设置或人设 / 派活前渲染一次，写进 `app.skills.snapshot`（`src/runtime/docs.ts`，`version: 1`、`scope: 'conversation'`、`history: 'latest'`、`fork: 'current'`，初值 `text: ''`），段只读那份文本。写入口在 `ThreadService`：`applyThread`（建会话）与 `refreshMemory`（reset / 压缩 hook / 设置变化 / `refreshBeforeDispatch`）同一个 commit 里调 `freezeSkillIndex`；两处都只调一次 `renderSkillIndex`。渲染在 `src/domain/skills-index.ts`（domain 层，因为写快照的地方不是插件，两份文本不能各写一遍）。
 
 - **新技能要 reset 才进索引**（接受的行为）：磁盘上中途加的 `SKILL.md` 不改当前提示词；`skill_list` / `skill_read` 仍实时，模型要最新名单自己查。`skill_save` 的返回值也这么说。
-- **非 hidden 超过 30 个只列名字**（`04-skills.md` §3.2）：`> 30` 渲染 `- name (source)`，描述一个字符都不进提示词；`≤ 30` 仍是 `- name (source[, hidden]): 描述`（截断 120）。**名字清单与文本同一份快照**，所以两个形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 30` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**（它是提示词形状，不是部署参数）。
+- **非 hidden 超过 100 个只列名字**（`04-skills.md` §3.2 阈值由 30 放宽到 100）：`> 100` 渲染 `- name (source)`，描述一个字符都不进提示词；`≤ 100` 仍是 `- name (source[, hidden]): 描述`（截断 120）。**名字清单与文本同一份快照**，所以两个形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 100` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**（它是提示词形状，不是部署参数）。前端在可见技能数超过 `100` 时在设置技能页、Bot 编辑弹窗与右侧能力面板显示降级提示。
 - **目录读失败沿用上一份**：`renderSkillIndex` 先探一次根目录（每根一次 `readdir`，只在重画时发生）——`ENOENT` = 没有技能（正常）；`EACCES` / `ENOTDIR` / 链接成环 = 读失败，返回 `ok: false`，`freezeSkillIndex` 保留旧文本并 `log.warn`，**不写空段**（空段会让模型以为技能被卸掉）。读失败不推进 `takenAt`，目录修好之后下一次冻结点自愈。
 - **旧会话补冻一次**：`ensureAgentChange`（每次运行必经）看到 `takenAt === 0` 就在同一个 commit 里补冻。否则升级前建好的 DM 会一直渲染空段，看起来像技能全没了。补完之后 `takenAt > 0`，这段路径再也不扫盘。
 - **`skill_list(query?)`（K-g）**：不传时与之前逐字一致（全部技能、描述不截断、`hidden` 仍在 —— 索引不放 hidden，工具仍能读）。传了按名字与描述做大小写不敏感的子串匹配，空结果回 `(没有匹配「…」的技能)`。不是向量检索，也不碰 `skill_read` 的正文。
-- **T-l 预算**：`prompts/budget.json` 的 `sections.skills-index`（**不是** `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。量法是 `/tmp` 造 31 个技能、描述各 120 字，取只列名字那份 × 1.1 向上取整；实测全描述 4,383 / 只列名字 **601** → 预算 **662**。断言在 `test/skills-snapshot.test.ts`（改渲染要同时改这个数）。
+- **T-l 预算**：`prompts/budget.json` 的 `sections.skills-index`（**不是** `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。量法是 `/tmp` 造 101 个技能、描述各 120 字，取只列名字那份 × 1.1 向上取整；实测全描述 14,242 / 只列名字 **1,920** → 预算 **2,112**。断言在 `test/skills-snapshot.test.ts`（改渲染要同时改这个数）。
+- **≤100 的全描述形状不进这份预算**：`sections.skills-index` 只管「超过 100 只列名字」那份，所以阈值放宽后最坏情况是 100 个技能各带 120 字描述 —— 实测 **14,102** 字符（≈3.5k token，30 时代同一量法是 4,302）。这是把阈值从 30 放宽到 100 有意接受的代价：模型能看到的触发描述多了 3 倍多，代价是提示词可能多出约 1 万字符；要压缩就设 `hidden` / `disable-model-invocation`，UI 三处（设置技能页 / Bot 编辑弹窗 / 右侧能力面板）在超过 100 时会提示。
 - 另一个容易忽略的约束：`skill_list` 的参数 schema 让每个场景的 tools 段 **+25 字符**，所以它的 description 同时缩了 25（净 0）；五个场景上限一个都没动，新增的只有 `sections.skills-index` 这一项。
 
 ## 技能读取与写入（K-b / K-c / K-d）

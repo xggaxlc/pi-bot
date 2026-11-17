@@ -127,6 +127,7 @@ export function renderCapabilityPrompt(extensions: readonly Extension[], view: C
   for (const ext of extensions) {
     for (const tool of ext.tools ?? []) {
       if (!tool?.name) continue;
+      if (Array.isArray(tool.callers) && !tool.callers.includes('model')) continue;
       if (tool.name === 'tool_search') hasToolSearch = true;
       if (omit.has(tool.name)) continue;
       if (tool.deferred === true) {

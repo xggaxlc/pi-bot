@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Copy } from 'lucide-react';
 import type { SkillEntry } from '../../types';
 
+/** 与后端 `src/domain/skills-index.ts` 的 `SKILL_INDEX_NAME_ONLY_ABOVE` 保持一致：可见技能超过 100 个时只列名字。 */
+export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
+
 /**
  * A path shown as clickable monospace text: one click copies it, and the label flips to 已复制 for a moment.
  * The repo had no shared helper (`MessageRenderer`'s copy lives inside a code block), so this is the small one.

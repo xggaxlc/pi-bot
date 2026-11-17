@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, Brain, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, BookOpen, Bot, Brain, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
 import { memoryBodyLength } from '../lib/memoryMeta';
 import type {
@@ -15,7 +15,7 @@ import type {
 } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
-import { CopyPath, SkillRow } from '../features/settings/SkillRow';
+import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from '../features/settings/SkillRow';
 import { FallbackModelField } from './FallbackModelField';
 import { BotSecretsSection } from './BotSecretsSection';
 import { fallbackModelError, saveBotFromEditor } from '../lib/fallbackModel';
@@ -1041,9 +1041,28 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                         私有 {skills.counts.private}
                       </span>
                     )}
+                    {skills && skills.counts.indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        索引共 {skills.counts.indexVisible} 个（已超 {SKILL_INDEX_NAME_ONLY_ABOVE}）
+                      </span>
+                    )}
                   </div>
                   {skills && <CopyPath value={skills.roots.private} />}
                 </div>
+                {skills && skills.counts.indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      当前该 Bot 可见技能（私有 + 共享）共 <strong>{skills.counts.indexVisible}</strong> 个，已超过{' '}
+                      <strong>{SKILL_INDEX_NAME_ONLY_ABOVE}</strong> 个上限：系统提示词中的技能索引将只注入技能名称、不注入触发描述。建议清理低频技能或设置{' '}
+                      <code className="font-mono text-[10.5px]">disable-model-invocation: true</code>。
+                    </span>
+                  </div>
+                )}
 
                 {skillsLoading && !skills ? (
                   <div className="space-y-1.5">
