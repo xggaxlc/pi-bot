@@ -2,7 +2,7 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 [`decisions/INDEX.md`](decisions/INDEX.md) 核对；有疑问以代码与决策索引为准。
 
-当前主线已发布 **`v0.22.0`（决策收录至 D243）**：`v0.4.0`–`v0.8.0` 完成了 Phase 0–3 主体、`as any` 清零与 D232 `< 0.6.0` 旧三表清理；`v0.9.0`–`v0.22.0` 陆续落地了 `fallbackModel` 设置页 UI（R-14 全段收口）、可选单密码访问闸门（D236）、远程桌面、窄屏顶栏收纳（D237）、跨会话记忆整理 dream（D238）、文字回复关闭决定卡（D239）、分身可指定模型/思考等级与回执副本清场（D240）、`platform` Bot/分组/工作目录管理工具、`codemode` 沙箱（默认关闭）、`request_secret` 凭据卡片、聊天区常驻待办面板 `TodoPanel`、瞬时贴底滚动、能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离（P2 / D235）以及分身执行中状态实时同步（#372）。
+当前主线已发布 **`v0.22.0`（决策收录至 D243）**：`v0.4.0`–`v0.8.0` 完成了 Phase 0–3 主体、`as any` 清零与 D232 `< 0.6.0` 旧三表清理；`v0.9.0`–`v0.22.0` 陆续落地了 `fallbackModel` 设置页 UI（R-14 全段收口）、可选单密码访问闸门（D236）、远程桌面、窄屏顶栏收纳（D237）、跨会话记忆整理（D238，已于 D253 下线）、文字回复关闭决定卡（D239）、分身可指定模型/思考等级与回执副本清场（D240）、`platform` Bot/分组/工作目录管理工具、`codemode` 沙箱（默认关闭）、`request_secret` 凭据卡片、聊天区常驻待办面板 `TodoPanel`、瞬时贴底滚动、能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离（P2 / D235）以及分身执行中状态实时同步（#372）。
 
 只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)（保持归档只读）；R-01…R-18 的历史拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（由 `node scripts/decisions-index.mjs` 生成，不手改）。
 
@@ -50,7 +50,7 @@
 | G-4 外部内容标记 | 已落地。PR #136，D150；D184 复核维持现状 |
 | G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150 |
 | D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D243） |
-| M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；PR #291（D218）；后续补齐跨会话记忆整理 dream（D238） |
+| M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；PR #291（D218）；后续补齐的跨会话自动整理（D238）已于 D253 下线 |
 | S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；PR #299（D220）`routine_complete` + `if_needed`；PR #309 / #312 / #314（D227 / D230 / D231） |
 | G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154；D184 复核维持现状 |
 | T-d 提示词搬家 | 已落地。PR #160+，提示词集中于 `prompts/*.md` 与 `src/prompts/` |
@@ -107,7 +107,7 @@
 - **v0.9.0 – v0.22.0 新增交付**（详见 [`CHANGELOG.md`](../CHANGELOG.md)）：
   - **安全与访问**：可选局域网单密码闸门 `auth.password` / `PI_BOT_PASSWORD`（D236）；凭据安全收集 `request_secret`（与 `list_secrets`）；事件统一改用 XML 信封（`<event name="...">`）与不可信数据隔离（`<untrusted_data>`），任务标题中和协议标签（防伪造用户消息）；`platform` Bot/分组/工作目录管理工具与路径/权限加固。
   - **交互与能力**：`report_to_user` 交互决定卡与文字回复自动收起（D239）；聊天区常驻待办进度 `TodoPanel`（`todo_write` / `todo_read`）；可选 `codemode` JS 编排沙箱（默认关闭）；远程桌面实时交互视图；瞬时贴底滚动与窄屏顶栏收纳（D237）；能力清单改为单一来源（`prompts/kernel/capabilities.md`）并按 `deferred` 动态分流生成延迟工具索引（D243 取代 D241 静态索引）。
-  - **记忆与协作**：跨会话记忆整理 dream（D238）；分身独立指定模型与思考等级；分身回执副本清场（D240）；分身执行中状态实时同步（修复过去一直显示「排队中」）；MCP 服务名与会话快照对齐（D242）。
+  - **记忆与协作**：分身独立指定模型与思考等级；分身回执副本清场（D240）；分身执行中状态实时同步（修复过去一直显示「排队中」）；MCP 服务名与会话快照对齐（D242）。
 
 ## 已知缺口
 
