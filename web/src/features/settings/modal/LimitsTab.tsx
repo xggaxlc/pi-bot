@@ -1,4 +1,5 @@
 import React from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingControl, displayValue } from '../SettingControl';
 
@@ -59,17 +60,20 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
               允许 Bot 在轻量沙盒中编写脚本并发或顺序编排工具调用；关闭时也可在单个 Bot 的「模型与运行」设置里单独开启。
             </p>
           </div>
-          <select
-            id="settings-codemode-scope"
-            value={codemodeScope}
-            disabled={disabled || pluginsDisabled}
-            onChange={(e) => onCodemodeScopeChange(e.target.value as 'global' | 'selected' | 'off')}
-            className="sm:w-52 px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] disabled:opacity-50 cursor-pointer"
-          >
-            <option value="off">全局关闭（默认）</option>
-            <option value="global">全局开启</option>
-            {codemodeScope === 'selected' && <option value="selected">仅指定 Bot 开启</option>}
-          </select>
+          <div className="relative flex-shrink-0 sm:w-52">
+            <select
+              id="settings-codemode-scope"
+              value={codemodeScope}
+              disabled={disabled || pluginsDisabled}
+              onChange={(e) => onCodemodeScopeChange(e.target.value as 'global' | 'selected' | 'off')}
+              className="w-full h-8 appearance-none px-3 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <option value="off">全局关闭（默认）</option>
+              <option value="global">全局开启</option>
+              {codemodeScope === 'selected' && <option value="selected">仅指定 Bot 开启</option>}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
         </div>
       </div>
     )}
