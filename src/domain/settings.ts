@@ -29,6 +29,7 @@ import { PATHS, botDir } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
 import { THINKING_LEVELS } from '../contracts/bot.js';
+import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../contracts/model-visibility.js';
 import type { SettingSource, SettingSpec, SettingValue, SettingsGroup } from '../contracts/settings.js';
 
 export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
@@ -49,6 +50,7 @@ const THINKING_OPTIONS = THINKING_LEVELS.map((level) => ({ value: level, label: 
 export const SETTINGS: SettingSpec[] = [
   // Picked for a conversation with no model of its own; the chat window can still switch per session.
   { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新对话默认使用的模型；在聊天窗口里也可以随时临时切换。留空则自动选择可用模型。', type: 'string', default: '', overridable: false },
+  { key: VISIBLE_MODELS_SETTING, group: 'providers', label: '聊天菜单显示模型', type: 'string', format: 'model-list', default: '', overridable: false },
   // Instance timezone for the "current time" stamped on dm user messages (prompts/events/user-prefix.md).
   // Empty = follow the system timezone (`resolveDefaultTimezone()`); read through `resolveInstanceTimezone()`.
   { key: 'locale.timezone', group: 'general', label: '时区', hint: '例如 Asia/Shanghai、UTC、America/New_York。用于确定 Bot 感知的当前时间；留空则跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
@@ -168,6 +170,11 @@ function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
     }
     case 'string': {
       if (typeof raw !== 'string') throw new Error(`${spec.label}（${spec.key}）需要是字符串`);
+      if (spec.format === 'model-list' && raw !== '') {
+        const refs = parseVisibleModels(raw);
+        if (!refs) throw new Error(`${spec.label}需要是有效的模型列表`);
+        return JSON.stringify([...refs].sort());
+      }
       if (spec.format === 'timezone') {
         const trimmed = raw.trim();
         if (trimmed && !isValidTimezone(trimmed)) {

@@ -18,6 +18,7 @@ import {
 } from '../domain/providers.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+import { SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
 
 const saveProviderSchema = obj(
   {
@@ -73,6 +74,9 @@ export function registerProviders(app: Hono, platform: Platform): void {
       return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
     }
 
+    if (id === SUBSCRIPTION_PROVIDER) {
+      return c.json({ error: '请在 ChatGPT / Codex 订阅中管理此连接。' }, 409);
+    }
     const body = await parseJsonBody(c, saveProviderSchema);
 
     if (body.api && !KNOWN_APIS.has(body.api)) {
@@ -111,6 +115,9 @@ export function registerProviders(app: Hono, platform: Platform): void {
     const rawId = c.req.param('id');
     const id = decodeURIComponent(rawId || '').trim();
     if (!id) return c.json({ error: '厂商 ID 不能为空' }, 400);
+    if (id === SUBSCRIPTION_PROVIDER) {
+      return c.json({ error: '请在 ChatGPT / Codex 订阅中管理此连接。' }, 409);
+    }
 
     try {
       deleteProvider(id);

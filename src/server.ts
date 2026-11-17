@@ -1,6 +1,7 @@
 import child_process from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { url as inspectorUrl } from 'node:inspector';
 import os from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
@@ -9,7 +10,7 @@ import { HTTPException } from 'hono/http-exception';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
-import { DEFAULTS, PATHS } from './config.js';
+import { SUBSCRIPTION_ENABLED, DEFAULTS, PATHS } from './config.js';
 import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection } from './health.js';
 import { startAlarmAuditLoop } from './runtime/alarm-audit.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
@@ -29,6 +30,7 @@ import { registerMcp } from './routes/mcp.js';
 import { registerMemory } from './routes/memory.js';
 import { registerPlugins } from './routes/plugins.js';
 import { registerProviders } from './routes/providers.js';
+import { registerProviderAuth } from './routes/provider-auth.js';
 import { registerSchedules } from './routes/schedules.js';
 import { registerSecrets } from './routes/secrets.js';
 import { registerSettings } from './routes/settings.js';
@@ -56,6 +58,15 @@ import { DesktopService } from './runtime/desktop-service.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
+
+if (SUBSCRIPTION_ENABLED && process.env.PI_BOT_NO_SERVE !== '1' &&
+    (!process.execArgv.includes('--disable-sigusr1') || inspectorUrl())) {
+  throw new Error('启用 ChatGPT 订阅时，请通过 node --disable-sigusr1 启动服务并关闭 Node Inspector。');
+}
+
+if (SUBSCRIPTION_ENABLED && !process.env.PI_BOT_NO_SERVE && !process.env.PI_BOT_SUBSCRIPTION_SOCKET) {
+  throw new Error('启用 ChatGPT 订阅时，PI_BOT_SUBSCRIPTION_SOCKET 必须指向独立授权服务。');
+}
 
 const log = createLogger('server');
 const app = new Hono();
@@ -294,6 +305,7 @@ app.get('/api/system/backup', (c) => {
 
 // ---------------------------------------------------------------- providers
 registerProviders(app, platform);
+registerProviderAuth(app, platform.providerAuth);
 
 // ---------------------------------------------------------------- mcp
 registerMcp(app, platform);
@@ -464,7 +476,7 @@ let desktopWs: DesktopWebSocketHandle | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
-  const httpServer = serve({ fetch: app.fetch, port }, () => {
+  const httpServer = serve({ fetch: app.fetch, port, ...(SUBSCRIPTION_ENABLED ? { hostname: '127.0.0.1' } : {}) }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
   });
   desktopWs = attachDesktopWebSocket(httpServer, desktopService, {

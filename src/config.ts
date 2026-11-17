@@ -27,6 +27,7 @@ export function resolveDataDir(): string {
 }
 
 export const DATA_DIR = resolveDataDir();
+export const SUBSCRIPTION_ENABLED = process.env.PI_BOT_SUBSCRIPTION_ENABLED === '1';
 
 export const PATHS = {
   data: DATA_DIR,
