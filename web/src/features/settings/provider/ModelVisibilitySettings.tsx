@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { modelVisibilityKey, parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../../../src/contracts/model-visibility';
 import { setGlobalSettingsValues } from '../../../app/appStore';
 import { api } from '../../../lib/api';
-import { groupModelOptions } from '../../../lib/modelGroups';
+import { findPresetById } from '../presetProviders';
 import { modelLabel } from '../../../lib/modelIdentity';
 import { useSlice } from '../../../store/useStore';
 import type { SettingsPayload } from '../../../types';
@@ -21,7 +21,15 @@ export function ModelVisibilitySettings() {
   const selected = draft === undefined ? parseVisibleModels(saved) : draft;
   const modelKeys = models.map(modelVisibilityKey);
   const count = selected ? modelKeys.filter((key) => selected.has(key)).length : modelKeys.length;
-  const groups = groupModelOptions(models, query);
+  const search = query.trim().toLowerCase();
+  const groups = [...new Set(models.map((model) => model.provider))].map((provider) => {
+    const label = findPresetById(provider)?.name ?? provider;
+    return {
+      provider, label,
+      models: models.filter((model) => model.provider === provider &&
+        (!search || [model.id, model.name, provider, label].some((value) => value.toLowerCase().includes(search)))),
+    };
+  }).filter((group) => group.models.length > 0);
 
   function edit(next: Set<string> | null) {
     setDraft(next);
