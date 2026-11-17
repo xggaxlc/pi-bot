@@ -141,6 +141,9 @@ test('LimitsTab 与 EditBotModal 渲染 Codemode 开关，且插件覆盖辅助�
   );
   assert.ok(limitsHtml.includes('id="settings-codemode-scope"'));
   assert.ok(limitsHtml.includes('代码编排插件（Codemode）'));
+  assert.ok(limitsHtml.includes('appearance-none'));
+  assert.ok(limitsHtml.includes('pr-8'));
+  assert.ok(limitsHtml.includes('lucide-chevron-down'));
 
   const modalHtml = await renderUi(
     h(EditBotModal, {
