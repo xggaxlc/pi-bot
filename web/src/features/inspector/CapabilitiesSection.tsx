@@ -1,9 +1,10 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
+import { AlertTriangle, BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
 import type { BotConfig, SkillCatalog } from '../../types';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { SKILL_INDEX_NAME_ONLY_ABOVE } from '../settings/SkillRow';
 import { InspectorSection } from './InspectorSection';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
@@ -208,6 +209,18 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 </span>
               </div>
             </div>
+
+            {skills && skills.counts.indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE && (
+              <div
+                role="status"
+                className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-800 dark:text-amber-200"
+              >
+                <AlertTriangle className="size-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  可见技能共 {skills.counts.indexVisible} 个（已超 {SKILL_INDEX_NAME_ONLY_ABOVE} 个上限），提示词索引已降级为仅显示技能名、省略描述。
+                </span>
+              </div>
+            )}
 
             {skillsLoading && !skills ? (
               <div className="h-8 animate-pulse rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]" />

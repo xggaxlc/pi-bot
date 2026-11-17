@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { SkillCatalog } from '../../types';
-import { CopyPath, SkillRow } from './SkillRow';
+import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from './SkillRow';
 
 /**
  * Settings tab: the skills every bot shares, from `~/.agents/skills`. Read-only by design — skills are
@@ -78,6 +78,8 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   const shared = data?.shared ?? [];
   // 本 tab 只谈共享来源：N = 共享条目数，K = 其中会进提示词的（非 hidden）。私有那半在 Bot 编辑面板。
   const visible = shared.filter((skill) => !skill.hidden).length;
+  const indexVisible = data?.counts.indexVisible ?? visible;
+  const overLimit = indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE;
 
   return (
     <div className="space-y-4">
@@ -87,11 +89,28 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
           <span className="rounded-full bg-[var(--bg-surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
             共享 {data?.counts.shared ?? shared.length}
           </span>
-          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] text-emerald-700 dark:text-emerald-300">
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10.5px] ${
+              overLimit
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
             进提示词 {visible}
           </span>
         </div>
       </div>
+
+      {overLimit && (
+        <div className="flex items-start gap-2 rounded-[var(--radius-lg)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            当前 Bot 进提示词的可见技能共 <strong className="font-semibold">{indexVisible}</strong> 个（含私有与共享，已超过{' '}
+            {SKILL_INDEX_NAME_ONLY_ABOVE} 个上限），系统提示词已自动降级为「仅列名称、省略描述」模式。建议将低频技能的{' '}
+            <span className="font-mono">SKILL.md</span> 设为 <span className="font-mono">hidden: true</span>。
+          </span>
+        </div>
+      )}
 
       <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
         所有 Bot 共享的技能，按优先级依次为：实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>

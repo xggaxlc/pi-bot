@@ -167,43 +167,43 @@ test('K-f: 目录读失败沿用上一份快照，不写成空段', async () => 
   assert.match(warnings, /skills index for .* could not be rendered/, '读失败要 warn，不能静默成功');
 });
 
-test('K-g: 30 个仍然是名字 + 描述，第 31 个开始只列名字', async () => {
-  assert.equal(SKILL_INDEX_NAME_ONLY_ABOVE, 30, '阈值来自 04 §3.2，写死在代码里');
+test('K-g: 100 个仍然是名字 + 描述，第 101 个开始只列名字', async () => {
+  assert.equal(SKILL_INDEX_NAME_ONLY_ABOVE, 100, '阈值放宽到 100，写死在代码里');
   const { botId, conversationId } = await openConversation('Boundary');
   const root = rootOf(botId);
-  // Names are `skill-01`… so the T-l length assertion below is the same text the budget was measured on.
-  for (let index = 1; index <= 30; index += 1) {
-    writeSkill(root, `skill-${String(index).padStart(2, '0')}`, '描'.repeat(120));
+  // Names are `skill-001`… so the T-l length assertion below is the same text the budget was measured on.
+  for (let index = 1; index <= 100; index += 1) {
+    writeSkill(root, `skill-${String(index).padStart(3, '0')}`, '描'.repeat(120));
   }
   await resetThread(conversationId);
 
-  const at30 = await renderIndex(conversationId);
-  assert.equal((at30!.match(/^- skill-\d+ \(bot\): /gm) ?? []).length, 30, '30 个都带描述');
+  const at100 = await renderIndex(conversationId);
+  assert.equal((at100!.match(/^- skill-\d+ \(bot\): /gm) ?? []).length, 100, '100 个都带描述');
   // 描述刚好 120 字（截断上限），所以不出现省略号；超过 120 的截断由 `skills.test.ts` 里那条管。
-  assert.match(at30!, /^- skill-01 \(bot\): 描{120}$/m, '名字 + 描述，不截断到只有一个名字');
+  assert.match(at100!, /^- skill-001 \(bot\): 描{120}$/m, '名字 + 描述，不截断到只有一个名字');
   assert.equal((await frozen(conversationId)).namesOnly, false);
 
-  writeSkill(root, 'skill-31', '描'.repeat(120));
+  writeSkill(root, 'skill-101', '描'.repeat(120));
   await resetThread(conversationId);
 
-  const at31 = await renderIndex(conversationId);
-  assert.equal((at31!.match(/^- skill-\d+ \(bot\)$/gm) ?? []).length, 31, '31 个只列名字');
-  assert.doesNotMatch(at31!, /描/, '只列名字时一个字描述都不剩');
+  const at101 = await renderIndex(conversationId);
+  assert.equal((at101!.match(/^- skill-\d+ \(bot\)$/gm) ?? []).length, 101, '101 个只列名字');
+  assert.doesNotMatch(at101!, /描/, '只列名字时一个字描述都不剩');
   const doc = await frozen(conversationId);
   assert.equal(doc.namesOnly, true);
-  assert.equal(doc.count, 31);
+  assert.equal(doc.count, 101);
 });
 
 test('K-g: 只列名字的那份快照里带全部名字', async () => {
-  // Same bot as the boundary case above (it is the 31-skill state): the names ride in the same document.
+  // Same bot as the boundary case above (it is the 101-skill state): the names ride in the same document.
   const bots = platform.store.listBots();
   const boundary = bots.find((bot) => bot.name === 'Boundary');
   assert.ok(boundary, '边界用例的 Bot 还在');
   const conversation = await platform.ensureDmThread(boundary!.id);
   const doc = await frozen(conversation.id);
   assert.equal(doc.text.trim().length > 0, true, '快照不是空的');
-  for (let index = 1; index <= 31; index += 1) {
-    assert.match(doc.text, new RegExp(`^- skill-${String(index).padStart(2, '0')} \\(bot\\)$`, 'm'), `快照里要有 skill-${index}`);
+  for (let index = 1; index <= 101; index += 1) {
+    assert.match(doc.text, new RegExp(`^- skill-${String(index).padStart(3, '0')} \\(bot\\)$`, 'm'), `快照里要有 skill-${index}`);
   }
 });
 
@@ -234,16 +234,16 @@ test('K-g: skill_list 不带 query 与今天逐字一致（含 hidden），带 q
   assert.equal(none.details?.count, 0);
 });
 
-test('T-l: 31 个技能、描述各 120 字，只列名字的长度在 prompts/budget.json 的预算内', async () => {
+test('T-l: 101 个技能、描述各 120 字，只列名字的长度在 prompts/budget.json 的预算内', async () => {
   const bot = platform.store.createBot({ name: 'Budget' });
   const root = rootOf(bot.id);
-  for (let index = 1; index <= 31; index += 1) {
-    writeSkill(root, `skill-${String(index).padStart(2, '0')}`, '描'.repeat(120));
+  for (let index = 1; index <= 101; index += 1) {
+    writeSkill(root, `skill-${String(index).padStart(3, '0')}`, '描'.repeat(120));
   }
   // Only the bot's own root: the shared root belongs to other cases in this file (`skills.test.ts` 那套隔离是
-  // 一个文件一个 HOME，这里几个用例共用一个 HOME，所以把共享根排除掉，量到的就是这 31 个。
+  // 一个文件一个 HOME，这里几个用例共用一个 HOME，所以把共享根排除掉，量到的就是这 101 个。
   const skills = platform.listSkills(bot.id).filter((skill) => skill.source === 'bot');
-  assert.equal(skills.length, 31);
+  assert.equal(skills.length, 101);
   const full = renderSkillIndexText(skills, false).length;
   const namesOnly = renderSkillIndexText(skills, true).length;
 
@@ -255,7 +255,7 @@ test('T-l: 31 个技能、描述各 120 字，只列名字的长度在 prompts/b
 
   // 两个数都打出来，PR / 回执里引用的就是这一行（`npm test` 的 stdout 里能捞到）。
   console.log(
-    `T-l：31 个技能 · 全描述 ${full} 字符 · 只列名字 ${namesOnly} 字符 · 预算 ${limit}（= ceil(${namesOnly} × 1.1)）`,
+    `T-l：101 个技能 · 全描述 ${full} 字符 · 只列名字 ${namesOnly} 字符 · 预算 ${limit}（= ceil(${namesOnly} × 1.1)）`,
   );
   assert.equal(limit, Math.ceil(namesOnly * 1.1), '预算就是「只列名字 × 1.1 向上取整」，改了措辞要一起改这个数');
   assert.ok(namesOnly <= limit!, `只列名字 ${namesOnly} 字符超过预算 ${limit}`);

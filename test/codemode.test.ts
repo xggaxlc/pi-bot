@@ -307,6 +307,19 @@ test('默认关闭时不注入 codemode；按 Bot 开启后既暴露 codemode+�
   assert.ok(turn1Req.toolNames.includes('bash'));
   assert.ok(turn1Req.toolNames.includes('tool_search'));
   assert.ok(turn1Req.systemText.includes('<codemode>'));
+  assert.ok(
+    turn1Req.systemText.includes('已提供的常驻工具可直接用 `await tools.<name>(args)` 调用'),
+    '<codemode> 应折叠常驻工具声明，避免重复展开完整参数注释',
+  );
+  assert.ok(
+    turn1Req.systemText.includes('结构化返回值的常驻工具（解析为对象或联合类型而非纯字符串）：'),
+    '<codemode> 应保留 bash/read 在沙盒内的结构化返回类型说明',
+  );
+  assert.equal(
+    turn1Req.systemText.includes('pi.codemode.models.classify'),
+    false,
+    '<capabilities> 不应泄漏仅限沙盒内部调用的 pi.codemode.models.*',
+  );
   assert.ok(turn1Req.toolNames.includes('pi.codemode.models.classify') === false, 'callers:["tools"] 不应暴露给模型');
 
   // 验证 QuickJS 返回给了模型真实聚合结果与结构化 bash 输出

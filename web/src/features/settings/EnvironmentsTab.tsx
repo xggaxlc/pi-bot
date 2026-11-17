@@ -498,6 +498,13 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
+                {/* 机器用途说明（注入 <capabilities> 供模型选机参考） */}
+                {env.description && (
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    {env.description}
+                  </p>
+                )}
+
                 {/* 连接信息与工作目录 */}
                 <div className="flex items-center gap-4 flex-wrap text-[11px] text-[var(--text-muted)]">
                   <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">

@@ -1,9 +1,11 @@
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import { renderToolOutputType, toCodemodeIdentifier } from '@earendil-works/pi-codemode/declarations';
 import { createCodemodeExtension, type CodemodeNamespace } from '@earendil-works/pi-durable/codemode';
-import type { Extension } from '@earendil-works/pi-durable';
+import type { Extension, PromptInput, PromptSection } from '@earendil-works/pi-durable';
 
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_WORKERS = 2;
+const CODEMODE_INTERNAL_PREFIX = 'pi.codemode.';
 
 const activeSandboxes = new Set<CodemodeSandbox>();
 const extensionSandboxes = new WeakMap<Extension, CodemodeSandbox>();
@@ -32,17 +34,94 @@ function createWorkerLimiter(): () => () => void {
   };
 }
 
+function hasNamespace(name: string, namespaces: readonly CodemodeNamespace[]): boolean {
+  return namespaces.some((ns) => name.startsWith(ns.prefix));
+}
+
+function createCompactCodemodeSection(
+  baseSection: PromptSection | undefined,
+  namespaces: readonly CodemodeNamespace[],
+): PromptSection {
+  return {
+    key: 'codemode',
+    tag: baseSection?.tag,
+    render: async (input: PromptInput, context) => {
+      const callable = input.agent.callable.filter(
+        (tool) => !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) && tool.deferred !== true,
+      );
+      if (callable.length === 0) return undefined;
+
+      const offeredNames = new Set(input.agent.tools.map((tool) => tool.name));
+      const directTools = callable.filter(
+        (tool) => offeredNames.has(tool.name) && !hasNamespace(tool.name, namespaces),
+      );
+      const extraTools = callable.filter(
+        (tool) => !offeredNames.has(tool.name) || hasNamespace(tool.name, namespaces),
+      );
+
+      const blocks: string[] = [
+        [
+          '使用准则（何时用 `codemode` vs 直接调工具）：',
+          '- 单次工具调用或单条命令直接调用对应工具，不要为单个调用套一层 `codemode`；',
+          '- 需要并发/循环调用多个工具（`Promise.all`）、多步串联、在沙箱内过滤/聚合大输出后再返回，或组合调用 MCP / `models.*` 时，用 `codemode` 一轮完成。',
+        ].join('\n'),
+      ];
+
+      if (directTools.length > 0) {
+        const directLabels = directTools.map((tool) => {
+          const id = toCodemodeIdentifier(tool.name);
+          return id === tool.name ? `\`${id}\`` : `\`${id}\` (\`${tool.name}\`)`;
+        });
+        blocks.push(
+          `已提供的常驻工具可直接用 \`await tools.<name>(args)\` 调用（参数 \`args\` 与请求中的同名工具 schema 完全一致；除下方结构化返回外，均返回 \`Promise<string>\`）：\n${directLabels.join(', ')}`,
+        );
+
+        const structuredLines = directTools
+          .filter((tool) => tool.structuredOutputSchema !== undefined)
+          .map((tool) => {
+            const id = toCodemodeIdentifier(tool.name);
+            const returnType = renderToolOutputType(tool.structuredOutputSchema as never).replace(/\s*\n\s*/g, ' ');
+            return `- \`tools.${id}(args)\` -> \`Promise<${returnType}>\``;
+          });
+        if (structuredLines.length > 0) {
+          blocks.push(`结构化返回值的常驻工具（解析为对象或联合类型而非纯字符串）：\n${structuredLines.join('\n')}`);
+        }
+      }
+
+      blocks.push(
+        '延迟载入工具与 MCP 工具同样可在脚本内通过 `await tools.<jsName>(args)` 直接调用；不确定名称或参数时先在脚本内用 `await searchTools(query)` / `await describeTool(name)` 查询。',
+      );
+
+      if (extraTools.length > 0 && baseSection) {
+        const extraRendered = await baseSection.render(
+          { ...input, agent: { ...input.agent, callable: extraTools } },
+          context,
+        );
+        if (extraRendered) blocks.push(extraRendered);
+      }
+
+      return blocks.join('\n\n');
+    },
+  };
+}
+
 export function createCodemodePlugin(options?: { namespaces?: readonly CodemodeNamespace[] }): Extension {
   const sandbox = new CodemodeSandbox({
     memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
     acquireWorker: createWorkerLimiter(),
   });
   activeSandboxes.add(sandbox);
-  const extension = createCodemodeExtension({
+  const namespaces = options?.namespaces ?? [];
+  const baseExtension = createCodemodeExtension({
     sandbox,
-    namespaces: options?.namespaces,
+    namespaces,
     models: true,
   });
+  const baseSection = baseExtension.sections?.find((s) => s.key === 'codemode');
+  const extension: Extension = {
+    ...baseExtension,
+    sections: [createCompactCodemodeSection(baseSection, namespaces)],
+  };
   extensionSandboxes.set(extension, sandbox);
   return extension;
 }

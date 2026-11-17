@@ -95,7 +95,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 给 `Platform` 加公开方法（M-g） | 公开方法被 `test/mg-memory-service.test.ts` 锁死；新能力走私有字段 / `PluginServices` 可选口 | `pitfalls.md` |
 | Tool 创建 Bot 的 security（提权防护） | 工具创建的 Bot 默认不继承 security（`inheritSecurity: false`），与 API 创建不同 | `pitfalls.md` |
 | 没配模型时隐式回落内置目录（D154） | 无配置时 `ModelManager.list()` 为 `[]`；发送前抛 `NoModelConfiguredError`（400） | `pitfalls.md` |
-| 技能索引缓存 / 冻结 / 写入（K-a/d/f/g，D159 / D171） | 改索引须改 `rootSignature`；系统段按会话冻结不扫盘（>30 只列名字）；`skill_save` 最后写 `SKILL.md` | `pitfalls.md` / `backend-structure.md` |
+| 技能索引缓存 / 冻结 / 写入（K-a/d/f/g，D159 / D171） | 改索引须改 `rootSignature`；系统段按会话冻结不扫盘（>100 只列名字）；`skill_save` 最后写 `SKILL.md` | `pitfalls.md` / `backend-structure.md` |
 | `memory` 写入与蒸馏路径（D158） | 渲染与计长须经 `stripEntryMeta`；`pin` 不蒸馏、仅 UI 或明确指令可加；`journal` 只追加且检索限 90 天 | `pitfalls.md` / `memory-system.md` |
 | 外部内容隔离与 SSRF 防护（D150） | 第三方结果一律过 `wrapExternal`；`web_fetch` 走 `guardedFetch`（不新增红线、不改 `SECURITY_PRESETS`） | `pitfalls.md` / `backend-structure.md` |
 | 局域网域名 421 / 可选密码（D185 / D236） | 反代/MagicDNS 域名加 `PI_BOT_ALLOWED_HOSTS`（逗号分隔）；访问密码可由 `auth.password` 或环境变量启用 | `pitfalls.md` / `backend-structure.md` |

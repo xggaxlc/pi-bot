@@ -178,11 +178,11 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 `skills` 段**不再每轮扫盘**：索引在建会话 / reset / 压缩 / 改设置或人设 / 派活前渲染一次，写进 `app.skills.snapshot`（`src/runtime/docs.ts`，`version: 1`、`scope: 'conversation'`、`history: 'latest'`、`fork: 'current'`，初值 `text: ''`），段只读那份文本。写入口在 `ThreadService`：`applyThread`（建会话）与 `refreshMemory`（reset / 压缩 hook / 设置变化 / `refreshBeforeDispatch`）同一个 commit 里调 `freezeSkillIndex`；两处都只调一次 `renderSkillIndex`。渲染在 `src/domain/skills-index.ts`（domain 层，因为写快照的地方不是插件，两份文本不能各写一遍）。
 
 - **新技能要 reset 才进索引**（接受的行为）：磁盘上中途加的 `SKILL.md` 不改当前提示词；`skill_list` / `skill_read` 仍实时，模型要最新名单自己查。`skill_save` 的返回值也这么说。
-- **非 hidden 超过 30 个只列名字**（`04-skills.md` §3.2）：`> 30` 渲染 `- name (source)`，描述一个字符都不进提示词；`≤ 30` 仍是 `- name (source[, hidden]): 描述`（截断 120）。**名字清单与文本同一份快照**，所以两个形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 30` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**（它是提示词形状，不是部署参数）。
+- **非 hidden 超过 100 个只列名字**（`04-skills.md` §3.2 阈值由 30 放宽到 100）：`> 100` 渲染 `- name (source)`，描述一个字符都不进提示词；`≤ 100` 仍是 `- name (source[, hidden]): 描述`（截断 120）。**名字清单与文本同一份快照**，所以两个形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 100` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**（它是提示词形状，不是部署参数）。前端在可见技能数超过 `100` 时在设置技能页、Bot 编辑弹窗与右侧能力面板显示降级提示。
 - **目录读失败沿用上一份**：`renderSkillIndex` 先探一次根目录（每根一次 `readdir`，只在重画时发生）——`ENOENT` = 没有技能（正常）；`EACCES` / `ENOTDIR` / 链接成环 = 读失败，返回 `ok: false`，`freezeSkillIndex` 保留旧文本并 `log.warn`，**不写空段**（空段会让模型以为技能被卸掉）。读失败不推进 `takenAt`，目录修好之后下一次冻结点自愈。
 - **旧会话补冻一次**：`ensureAgentChange`（每次运行必经）看到 `takenAt === 0` 就在同一个 commit 里补冻。否则升级前建好的 DM 会一直渲染空段，看起来像技能全没了。补完之后 `takenAt > 0`，这段路径再也不扫盘。
 - **`skill_list(query?)`（K-g）**：不传时与之前逐字一致（全部技能、描述不截断、`hidden` 仍在 —— 索引不放 hidden，工具仍能读）。传了按名字与描述做大小写不敏感的子串匹配，空结果回 `(没有匹配「…」的技能)`。不是向量检索，也不碰 `skill_read` 的正文。
-- **T-l 预算**：`prompts/budget.json` 的 `sections.skills-index`（**不是** `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。量法是 `/tmp` 造 31 个技能、描述各 120 字，取只列名字那份 × 1.1 向上取整；实测全描述 4,383 / 只列名字 **601** → 预算 **662**。断言在 `test/skills-snapshot.test.ts`（改渲染要同时改这个数）。
+- **T-l 预算**：`prompts/budget.json` 的 `sections.skills-index`（**不是** `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。量法是 `/tmp` 造 101 个技能、描述各 120 字，取只列名字那份 × 1.1 向上取整；实测全描述 14,183 / 只列名字 **1,920** → 预算 **2,112**。断言在 `test/skills-snapshot.test.ts`（改渲染要同时改这个数）。
 - 另一个容易忽略的约束：`skill_list` 的参数 schema 让每个场景的 tools 段 **+25 字符**，所以它的 description 同时缩了 25（净 0）；五个场景上限一个都没动，新增的只有 `sections.skills-index` 这一项。
 
 ## 技能读取与写入（K-b / K-c / K-d）
