@@ -4,11 +4,9 @@ import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
 import { FileText, Image as ImageIcon, X } from 'lucide-react';
+import { prepareAttachments } from '../../lib/prepareAttachments';
 import {
-  attachmentError,
   canBrowserPreviewImage,
-  classifyFileWithSniff,
-  MAX_ATTACHMENTS,
   MAX_IMAGE_EDGE,
   type AttachmentKind,
 } from '../../lib/attachments';
@@ -98,65 +96,40 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     bucketsRef.current.clear();
   }, []);
 
-  const addFiles = useCallback(async (list: File[]) => {
-    if (list.length === 0) return;
-    // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 压缩图片，期间用户可能已经切走，
+  const addFiles = useCallback(async (list: File[], directories: string[] = []) => {
+    if (list.length === 0 && directories.length === 0) return;
+    // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 读文件/压缩图片，期间用户可能已经切走，
     // 不能让别的 Bot 的输入框长出这批附件来。
     const botId = activeBot?.id;
     const isCurrent = () => currentBotIdRef.current === botId;
     setAttachError('');
-    const notices: string[] = [];
-    const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
-    // 图片压缩（解码 + canvas 重编码，`lib/imageShrink.ts` 约 7 KiB 源码）只在**真的选了图片**时用得上，
-    // 所以从首屏闭包搬到异步 chunk（perf/web-headroom，`docs/archive/refactor/07-spec-web-batch2.md` §4.4）。
-    // 下载完就缓存，一批里多张图只解析一次；`await` 期间界面照旧（附件列表本来就等压缩完才出现）。
-    let shrink: typeof import('../../lib/imageShrink').shrinkImage | null = null;
-    for (const original of list) {
-      const kind = await classifyFileWithSniff(original);
-      let file = original;
-      let shrunk = false;
-      let note: string | undefined;
-      if (kind === 'image') {
-        shrink ??= (await import('../../lib/imageShrink')).shrinkImage;
-        const result = await shrink(original);
-        file = result.file;
-        shrunk = result.shrunk;
-        note = result.note;
-        if (result.blocked === true) {
-          notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
-          continue;
-        }
-      }
-      const problem = attachmentError(file, kind);
-      if (problem || !kind) {
-        notices.push(note ? `${problem ?? ''} ${note}`.trim() : problem ?? `不支持「${original.name}」。`);
-        continue;
-      }
-      if (note) notices.push(`「${original.name}」${note}`);
-      prepared.push({ file, kind, shrunk });
+
+    // 逐文件准备委托给 prepareAttachments 纯逻辑：
+    // 执行 classifyAttachmentWithReadCheck、materializeReadableFile、probeFileReadable、大文件切片探测及待发总量拦截
+    const existing = readAttachments(bucketsRef.current, botId);
+    const { prepared, errorMessage } = await prepareAttachments(list, {
+      existingFiles: existing.map((item) => item.file),
+      directories,
+    });
+
+    if (errorMessage && isCurrent()) {
+      setAttachError(errorMessage);
     }
-    if (prepared.length === 0) {
-      if (isCurrent()) setAttachError(notices.join(' '));
-      return;
-    }
-    // 上限按**该 Bot 自己的**列表算；两个 Bot 各带 8 个互不影响。
-    const next = [...readAttachments(bucketsRef.current, botId)];
-    for (const item of prepared) {
-      if (next.length >= MAX_ATTACHMENTS) {
-        if (isCurrent()) setAttachError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
-        break;
+
+    if (prepared.length > 0) {
+      const next = [...existing];
+      for (const item of prepared) {
+        next.push({
+          id: `${Date.now()}-${next.length}-${item.file.name}`,
+          file: item.file,
+          kind: item.kind,
+          shrunk: item.shrunk,
+          previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
+        });
       }
-      next.push({
-        id: `${Date.now()}-${next.length}-${item.file.name}`,
-        file: item.file,
-        kind: item.kind,
-        shrunk: item.shrunk,
-        previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
-      });
+      bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
+      if (isCurrent()) setPendingFiles(next);
     }
-    bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
-    if (isCurrent()) setPendingFiles(next);
-    if (notices.length > 0 && isCurrent()) setAttachError(notices.join(' '));
   }, [activeBot?.id]);
 
   const removePending = useCallback((id: string) => {
@@ -293,7 +266,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         attachError={attachError}
         placeholder={placeholder}
         onSend={handleSendText}
-        onFiles={(files) => void addFiles(files)}
+        onFiles={(files, directories) => void addFiles(files, directories)}
+        onDropRejected={(message) => setAttachError(message)}
         attachments={attachmentsNode}
         modelsAvailable={availableModels.length > 0}
         onOpenProviders={onOpenProviders}

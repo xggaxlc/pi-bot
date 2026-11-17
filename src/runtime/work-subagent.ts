@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { ConversationBusy } from '@earendil-works/pi-durable';
+import { ConversationBusy, ConversationIdle } from '@earendil-works/pi-durable';
 import type { Conversation } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import { resolveSettings } from '../domain/settings.js';
@@ -243,9 +243,12 @@ export async function steerSubagentRun(input: {
   conversation: Conversation;
   botId: string;
   text: string;
+  mode?: 'steer' | 'followUp';
+  source?: 'bot' | 'user';
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
   // One token for both attempts: the busy one was never admitted, so the retry must not look like a second message.
   const requestId = subagentSteerRequestId(input.runId, randomUUID());
+  const requestedMode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
   const send = (whenBusy: 'steer' | 'followUp') =>
     input.conversation.submit(
       {
@@ -253,6 +256,7 @@ export async function steerSubagentRun(input: {
         // D233：进模型上下文的那份把伪造的身份前缀中和掉；界面显示的 entry 原文不变。
         content: neutralizeIdentityPrefixes(input.text),
         whenBusy,
+        whenIdle: 'reject',
         requestId,
         entry: {
           kind: 'app.bot-message',
@@ -268,21 +272,98 @@ export async function steerSubagentRun(input: {
       },
       ctx,
     );
-  let used: 'steer' | 'followUp' = 'steer';
+  const idleRefusal = (): { ok: boolean; message: string } => ({
+    ok: false,
+    message:
+      input.source === 'user'
+        ? `分身 #${input.runId} 当前未在执行或已结束，这次没有追加。`
+        : `分身 #${input.runId} 正在收尾或已结束，这次没有插进这轮；请稍等回执后再用 continueId 接着做。`,
+  });
+  let used: 'steer' | 'followUp' = requestedMode;
   try {
-    await send('steer');
+    if (requestedMode === 'followUp') {
+      await send('followUp');
+    } else {
+      try {
+        await send('steer');
+      } catch (error) {
+        if (!(error instanceof ConversationBusy)) throw error;
+        used = 'followUp';
+        await send('followUp');
+      }
+    }
   } catch (error) {
-    if (!(error instanceof ConversationBusy)) throw error;
-    used = 'followUp';
-    await send('followUp');
+    if (error instanceof ConversationIdle) return idleRefusal();
+    throw error;
   }
   const when = used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
-  const queued = used === 'followUp' ? '分身正忙，已改为排队，不会插进当前工具轮。' : '';
+  const queued =
+    used === 'followUp' && requestedMode === 'steer' ? '分身正忙，已改为排队，不会插进当前工具轮。' : '';
+  if (input.source === 'user') {
+    return {
+      ok: true,
+      runId: input.runId,
+      message: `已向分身 #${input.runId} 追加指示（${used}）。${when}${queued}`,
+    };
+  }
   return {
     ok: true,
     runId: input.runId,
     message: `已插话到分身 #${input.runId}（${used}）。${when}${queued}${SUBAGENT_STOP}`,
   };
+}
+
+/**
+ * Append a follow-up/steer instruction directly into a live subagent session from the console UI (HTTP path).
+ *
+ * Unlike `spawnSubagentRun(continueId)`, this does not require calling from the parent session's model turn,
+ * and rejects queued/terminal runs rather than jumping ahead of the main spec or launching an orphan run.
+ */
+export async function messageSubagentRun(
+  deps: Pick<WorkDeps, 'db' | 'harness' | 'threads' | 'refreshBeforeDispatch'>,
+  input: { runId: string; text: string; mode?: 'steer' | 'followUp' },
+): Promise<{ ok: boolean; message: string; runId?: string }> {
+  const run = deps.db.getSubagent(input.runId);
+  if (!run) return { ok: false, message: `没有分身 ${input.runId}` };
+  const text = input.text.trim();
+  if (!text) return { ok: false, message: '内容不能为空' };
+  if (run.status === 'queued') {
+    return { ok: false, message: `分身 #${run.id} 还在排队等待启动，请等开始执行后再追加指示。` };
+  }
+  if (run.status !== 'running') {
+    return { ok: false, message: `分身 #${run.id} 已结束（${run.status}），不可再追加指示。` };
+  }
+  if (parentWorkOrderIsTerminal(deps, run.parentConversationId)) {
+    return { ok: false, message: '所属任务已经结束，不能再追加指示。' };
+  }
+  if (!run.subagentConversationId) {
+    return { ok: false, message: `分身 #${run.id} 的会话还没建好，稍后再试。` };
+  }
+  const conversation = await deps.harness().conversation(conversationIdOf(run.subagentConversationId), ctx);
+  if (!conversation) return { ok: false, message: '分身会话不存在' };
+  await deps.threads.ensureAgentChange(run.subagentConversationId);
+  await deps.refreshBeforeDispatch(run.subagentConversationId);
+
+  // Re-check status after async setup so a subagent that finished/cancelled in the meantime does not receive a stray steer.
+  const latest = deps.db.getSubagent(input.runId);
+  if (!latest) return { ok: false, message: `没有分身 ${input.runId}` };
+  if (latest.status === 'queued') {
+    return { ok: false, message: `分身 #${latest.id} 还在排队等待启动，请等开始执行后再追加指示。` };
+  }
+  if (latest.status !== 'running') {
+    return { ok: false, message: `分身 #${latest.id} 已结束（${latest.status}），不可再追加指示。` };
+  }
+  if (parentWorkOrderIsTerminal(deps, latest.parentConversationId)) {
+    return { ok: false, message: '所属任务已经结束，不能再追加指示。' };
+  }
+  return steerSubagentRun({
+    runId: latest.id,
+    conversation,
+    botId: latest.botId,
+    text,
+    mode: input.mode,
+    source: 'user',
+  });
 }
 
 /**
@@ -392,7 +473,10 @@ export async function spawnSubagentRun(
   if (child) {
     return { ok: false, message: `分身 #${prev.id} 不是最新一轮（最新是 #${child.id}）。请改用 #${child.id}。` };
   }
-  const live = prev.status === 'queued' || prev.status === 'running';
+  if (prev.status === 'queued') {
+    return { ok: false, message: `分身 #${prev.id} 还在排队等待启动，请等开始运行后再插话。` };
+  }
+  const live = prev.status === 'running';
   if (live && !prev.subagentConversationId) {
     return { ok: false, message: `分身 #${prev.id} 的会话还没建好，稍后再试。` };
   }

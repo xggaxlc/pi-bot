@@ -76,6 +76,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     subagentThinking,
     executionConvId,
     isActive,
+    canAppend,
     instructionText,
     setInstructionText,
     sending,
@@ -311,6 +312,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           <HandoffInstructionBar
             subagent={subagent}
             isActive={isActive}
+            canAppend={canAppend}
             sending={sending}
             cancelling={cancelling}
             instructionText={instructionText}

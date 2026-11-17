@@ -448,6 +448,14 @@ export class CollabService {
     return this.deps.work.cancelSubagent(input);
   }
 
+  async messageSubagent(input: {
+    runId: string;
+    text: string;
+    mode?: 'steer' | 'followUp';
+  }): Promise<{ ok: boolean; message: string; runId?: string }> {
+    return this.deps.work.messageSubagent(input);
+  }
+
   /**
    * Settle the unfinished tasks of a bot that is about to be deleted (D119). Called by `DELETE /api/bots/:id`
    * **before** the bot is removed: the notice names it, and the rows must stop holding the concurrency quota the

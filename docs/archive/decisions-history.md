@@ -4885,3 +4885,65 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/web-render-todo-panel.test.ts` 验证前端面板 SSR 渲染、收起展开与操作交互；
   - `node scripts/decisions-index.mjs --check` 校验索引一致且编号连续。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D251. 向运行中分身追加指示（messageSubagent 与控制台代打）
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #387）
+- **背景**：
+  1. 此前分身（subagent）启动后处于独立执行黑盒状态，直到全部执行完毕或超时投递回执前，父会话 Bot 与人类操作员均无法向其插入补充要求或调整目标方向；
+  2. 若分身中途偏航或出现上下文盲区，调用方此前只能选择被动等待其失败或直接调用 `cancel_subagent` 强制停掉后重开新分身，造成已消耗的上下文与执行进度全部浪费；
+  3. 控制台缺少向运行中分身追加指示的交互入口，需打通 UI 指令栏直连分身会话输入队列。
+- **决定**：
+  1. **新增分身追加指示接口与公开能力**：
+     - 新增 HTTP 路由 `POST /api/subagents/:id/message` 及底座公共方法 `Platform.messageSubagent`；
+     - Bot 侧复用既有能力，通过 `spawn_subagent(continueId=sa…, spec="...")` 追加指令，底层转调分身追加逻辑；
+     - 控制台前端在分身工作卡片/会话抽屉中提供指令输入栏，支持人类操作员直接代打追加。
+  2. **生效语义与调度队列**：
+     - 采用 `type:'input'` 提交到底座执行队列；
+     - 模式支持 `steer` 与 `followUp`：`steer` 在下一个工具边界（`postTools`）生效，`followUp` 在分身当前轮次全部结束后生效；
+     - 坚持无损追加：**不 abort、不打断正在执行中的工具**；`interrupt`（硬中断丢弃/撤单）不走此接口，维持既有取消语义。
+  3. **日志持久化与上下文保留**：
+     - 追加的指示作为 `app.bot-message` entry 持久化落入分身会话日志（`transcript`）；
+     - 服务重启与会话上下文压缩后仍完整保留，确保后续轮次不会遗失追述内容。
+  4. **归属校验与安全边界**：
+     - Bot 侧调用强校验归属：要求调用者 `botId` 与分身登记的 `botId` 完全相同，且调用会话 `parentConversationId` 匹配，杜绝跨 Bot 串话与越权劫持；
+     - 控制台接口走单密码 `authGuard` 验证（pi-bot 平台无 Bot 级权限划分，整体属于同一信任域，与既有分身 cancel 及工单追加接口安全边界保持一致）。
+- **后果 / 取舍（局限性）**：
+  - **局限 ①（来源标记）**：控制台「代打」时写入的 entry 中 `from` / `to` 记录的是分身自己的 bot，事后在日志与审计中看不出是人类操作员追加（后续可在 entry 中扩充 `source:'user'` 元数据标记）；
+  - **局限 ②（并发非原子）**：分身状态二次校验与底层队列 `submit` 之间非原子操作；若追加请求恰好落在分身 `abort` 撤回之后、`run` 句柄清空之前的极小竞态窗口，可能在会话队列残留一条无人消费的孤儿 input 项；由于分身终止后不会复活，亦不会唤起孤儿回合，实际风险低。
+- **验证**：
+  - `test/subagent-continue.test.ts` 覆盖 Bot 侧与控制台调用 `messageSubagent`、`steer` 边界生效、`followUp` 轮末生效、跨 Bot / 跨会话越权拦截、持久化 `app.bot-message` entry 验证；
+  - `test/handoff-queue-ui.test.ts` 覆盖前端追加指示栏交互与发送流转；
+  - `node scripts/decisions-index.mjs --check` 校验决策索引一致且无编号缺口。
+- **回滚**：revert 对应提交即可，无 schema 变更（`src/db.ts` 仅调整了 `SUBAGENT_BY_CONVERSATION_SQL` 的 `ORDER BY` 排序以按创建时间升序稳定排列）。
+
+### D252. 运行时指标 TPS 改按纯 decode 耗时采样、抖动抑制与兜底回退
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #390）
+- **背景**：
+  1. 现行 D247 规定运行时指标基于采样持续时间（`durationMs`）计算 `tokensPerSecondOf`；但实际运行中模型响应的总持续时间包含首字延迟 TTFT（网络建连、排队、网关重试退避及提示词 prefill / KV cache 填充耗时）；
+  2. 当 prompt 很大或模型处于长推理排队时，分母被严重稀释，导致展示的 TPS 远低于模型的真实生成速度；
+  3. 此外，短轮次（如仅回复几个字）或网络突发缓冲可能造成极小分母下的 TPS 剧烈抖动甚至失真飙高。
+- **决定**：
+  1. **口径变更：按纯 decode 耗时计算 TPS**：
+     - 在 `src/runtime/stream-timing.ts` 中通过 `observeDecodeStream` 代理监听流式事件，以单调时钟（`performance.now()`）测量「首个真实输出事件（`text_start` / `text_delta` / `thinking_start` / `toolcall_start` 等）→ `done`」的纯 decode 耗时；
+     - `start` 事件刻意排除在计时起点之外（因其在 HTTP 响应头阶段发出，排队、prefill 耗时不能计入生成分母）；
+     - 不再使用包含 TTFT 的总耗时作为首选分母；对于持久化恢复的 entry，通过内存级 `DecodeTimingStore`（WeakMap + LRU 指纹索引）在不污染数据层 `AssistantMessage` 字段的前提下无缝关联 decode 耗时。
+  2. **抖动抑制与缓冲回退**：
+     - 集中导出常量 `MIN_DECODE_DURATION_MS = 50`（毫秒）与 `MIN_BUFFERED_FALLBACK_TOKENS = 30`；
+     - 当 decode 耗时 < 50ms 时（极短轮次或网络缓冲全量突发），若输出 token 达到 30 则回退到总耗时（`durationMs`）口径，否则返回 `undefined` 抑制抖动；
+     - 当存在总耗时 `durationMs` 且小于 decode 测量值时，结果自动 clamp 取总耗时上界（`Math.min(rawDecodeMs, round(totalMs))`）。
+  3. **兜底与前端显示守卫**：
+     - 当 decode 耗时与 `durationMs` 均缺失或无效（<= 0）时，`tokensPerSecondOf` 返回 `undefined`；
+     - 前端仅在 TPS 为有限正数时展示，无有效采样时不展示，杜绝 0 或 Infinity。
+- **后果 / 取舍（已知局限）**：
+  - **局限 ①（非流式与延迟流不计 decode）**：`completeSimple`（用于压缩摘要等轻量调用）与 `streamDeferred`/`fetchDeferred`（延迟流）不走 decode 计时，仍按总耗时口径；
+  - **局限 ②（重启后进程内表丢失）**：`DecodeTimingStore` 是进程内内存表，服务重启后历史最近一轮无法命中指纹，回落至旧的总耗时口径且在 UI 上无特殊标记；
+  - **局限 ③（指标轮次可能非同一轮）**：工作台面板上的 TPS 向上回溯至最近一个具有有效 TPS 的助手消息轮次，可能来自上一轮，而缓存命中率来自最新轮次；
+  - **局限 ④（极快供应商误判风险）**：50ms 阈值仅有纯时长判据，未引入输出事件分包计数，若极快提供商以单包突发形式交付，可能被误判为「缓冲突发」而回退为总耗时。
+- **验证**：
+  - `test/stream-timing-tps.test.ts` 覆盖首字排除、加密推理 `thinking_start` 计时、指纹 LRU 驱逐、单包缓冲回退、极短轮次抖动抑制、零时长边界返回 `undefined`、clamp 取总耗时上界及 `lastEntryTokensPerSecond` 历史穿透；
+  - `node scripts/decisions-index.mjs --check` 校验决策索引一致且编号连续。
+- **回滚**：revert 对应提交即可，无数据迁移。
