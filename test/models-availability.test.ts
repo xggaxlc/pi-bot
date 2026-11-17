@@ -20,7 +20,7 @@ test('real runtime: explicit keyless catalog plus stored OAuth snapshot, refresh
   } } });
   fs.writeFileSync(process.env.PI_MODELS_PATH!, config);
   const create = ModelRuntime.create.bind(ModelRuntime);
-  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+  const createMock = t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
     const runtime = await create(options);
     runtime.registerNativeProvider(createProvider({
       id: 'mock-subscription',
@@ -72,12 +72,35 @@ test('real runtime: explicit keyless catalog plus stored OAuth snapshot, refresh
     await gate;
     return original(...args);
   });
+  // Park the queue instead of watching it finish: with the earlier refresh still blocked, reload must
+  // have done nothing yet. "It eventually finished" stays green when `updates.then(operation)` is dropped,
+  // a create count and a published runtime do not.
+  const drainQueue = async () => {
+    for (let i = 0; i < 25; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const createsBeforeReload = createMock.mock.callCount();
   const refresh = manager.refreshAvailability();
   const reload = manager.reload();
-  assert.equal(manager.models, runtime);
+  await drainQueue();
+  assert.equal(
+    createMock.mock.callCount(),
+    createsBeforeReload,
+    'reload must not build a runtime while an earlier refresh is still in flight',
+  );
+  assert.equal(
+    manager.models,
+    runtime,
+    'reload must not publish its runtime while an earlier refresh is still in flight',
+  );
+  assert.equal(manager.catalogVersion, version, 'a refresh parked on the queue publishes no catalog version');
   release();
   await Promise.all([refresh, reload]);
   blocked.mock.restore();
+  assert.equal(
+    createMock.mock.callCount(),
+    createsBeforeReload + 1,
+    'the queued reload builds exactly one runtime once the earlier refresh settles',
+  );
   assert.notEqual(manager.models, runtime);
   assert.equal(manager.catalogVersion, version + 2);
   assert.deepEqual(ids(), ['local-model', 'mock-chat']);
