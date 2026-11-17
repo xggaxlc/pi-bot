@@ -113,6 +113,33 @@ test('renderCapabilityPrompt captures unrecognized tools in extension category',
   );
 });
 
+test('renderCapabilityPrompt excludes internal sandbox-only tools with callers: ["tools"]', () => {
+  const mixedExt: Extension = {
+    name: 'codemode-like',
+    tools: [
+      {
+        name: 'codemode',
+        description: 'Execute JavaScript in a QuickJS sandbox',
+      } as never,
+      {
+        name: 'pi.codemode.models.classify',
+        description: 'Classify text inside codemode scripts',
+        callers: ['tools'],
+      } as never,
+      {
+        name: 'pi.codemode.models.generateImages',
+        description: 'Generate images inside codemode scripts',
+        callers: ['tools'],
+      } as never,
+    ],
+  };
+
+  const prompt = renderCapabilityPrompt([mixedExt]);
+  assert.ok(prompt.includes('codemode（'));
+  assert.equal(prompt.includes('pi.codemode.models.classify'), false);
+  assert.equal(prompt.includes('pi.codemode.models.generateImages'), false);
+});
+
 // -----------------------------------------------------------------------------
 // 2. Integration tests with platform, thread service & bot configs
 // -----------------------------------------------------------------------------
