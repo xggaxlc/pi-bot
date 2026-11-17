@@ -60,7 +60,8 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     typeof liveState?.cacheHitRatio === 'number' && Number.isFinite(liveState.cacheHitRatio)
       ? Math.min(1, Math.max(0, liveState.cacheHitRatio))
       : null;
-  const cacheHitPercent = cacheHitRatio !== null ? Math.round(cacheHitRatio * 100) : null;
+  const cacheHitPercent = cacheHitRatio !== null ? Math.round(cacheHitRatio * 1000) / 10 : null;
+  const cacheHitPercentText = cacheHitPercent !== null ? cacheHitPercent.toFixed(1) : null;
   const cacheReadTokens =
     typeof liveState?.cacheReadTokens === 'number' && Number.isFinite(liveState.cacheReadTokens) && liveState.cacheReadTokens >= 0
       ? liveState.cacheReadTokens
@@ -124,8 +125,8 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   } else if (tokens > 0) {
     collapsedParts.push(`上下文 ${formatTokens(tokens)}`);
   }
-  if (cacheHitPercent !== null) {
-    collapsedParts.push(`缓存 ${cacheHitPercent}%`);
+  if (cacheHitPercentText !== null) {
+    collapsedParts.push(`缓存 ${cacheHitPercentText}%`);
   }
   if (tps !== null) {
     collapsedParts.push(`${tps} tok/s`);
@@ -237,7 +238,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
               )}
             </div>
             <div className="font-mono text-xs font-semibold tabular-nums">
-              {cacheHitPercent !== null ? (
+              {cacheHitPercent !== null && cacheHitPercentText !== null ? (
                 <span
                   className={
                     cacheHitPercent >= 50
@@ -247,7 +248,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
                         : 'text-[var(--text-secondary)]'
                   }
                 >
-                  {cacheHitPercent}%
+                  {cacheHitPercentText}%
                 </span>
               ) : (
                 <span className="text-[var(--text-muted)] font-normal">—</span>
