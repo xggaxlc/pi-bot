@@ -51,6 +51,36 @@ export class ModelManager {
   private initialized = false;
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
   private _catalogVersion = 0;
+  private authenticatedModels: readonly Model<Api>[] = [];
+  private updates: Promise<unknown> = Promise.resolve();
+
+  // Serialize refresh/reload in invocation order. A failed operation must neither poison the
+  // queue nor publish half of a new runtime/catalog pair.
+  private update<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.updates.then(operation);
+    this.updates = result.catch(() => {});
+    return result;
+  }
+
+  private async authenticatedCatalog(runtime: ModelRuntime): Promise<readonly Model<Api>[]> {
+    // Only deliberate instance credentials extend the configured catalog. getAvailable() alone
+    // also admits ambient API keys, and rejects explicitly configured keyless local providers.
+    const credentials = await runtime.listCredentials();
+    const catalogs = await Promise.all(credentials.map(({ providerId }) => runtime.getAvailable(providerId)));
+    return catalogs.flat();
+  }
+
+  /** Call after successful login/logout (also after CredentialSynchronizationError recovery).
+   * Synchronous readers keep the previous snapshot until this operation succeeds.
+   */
+  refreshAvailability(): Promise<void> {
+    return this.update(async () => {
+      const runtime = this.models;
+      const models = await this.authenticatedCatalog(runtime);
+      this.authenticatedModels = models;
+      this._catalogVersion += 1;
+    });
+  }
 
   get catalogVersion(): number {
     return this._catalogVersion;
@@ -65,7 +95,11 @@ export class ModelManager {
     });
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.update(() => this.initialize());
+  }
+
+  private async initialize(): Promise<void> {
     if (this.initialized) return;
     const modelsPath = resolveModelsJsonPath();
     try {
@@ -80,6 +114,7 @@ export class ModelManager {
         log.error('no model catalog available', fallbackError);
       }
     }
+    if (this.runtime) this.authenticatedModels = await this.authenticatedCatalog(this.runtime);
     this._catalogVersion += 1;
     this.initialized = true;
   }
@@ -88,13 +123,17 @@ export class ModelManager {
    * Recreates the ModelRuntime instance from models.json and hot-reloads the catalog
    * without needing to restart the server.
    */
-  async reload(): Promise<void> {
-    this.modelsJsonCache = null;
-    const modelsPath = resolveModelsJsonPath();
-    const newRuntime = await this.createRuntime(modelsPath);
-    this.runtime = newRuntime;
-    this._catalogVersion += 1;
-    log.info(`hot-reloaded ${this.list().length} models`);
+  reload(): Promise<void> {
+    return this.update(async () => {
+      const modelsPath = resolveModelsJsonPath();
+      const newRuntime = await this.createRuntime(modelsPath);
+      const available = await this.authenticatedCatalog(newRuntime);
+      this.runtime = newRuntime;
+      this.authenticatedModels = available;
+      this.modelsJsonCache = null;
+      this._catalogVersion += 1;
+      log.info(`hot-reloaded ${this.list().length} models`);
+    });
   }
 
   get models(): ModelRuntime {
@@ -103,13 +142,15 @@ export class ModelManager {
   }
 
   /**
-   * Chat models the user actually configured in `models.json`.
+   * Explicitly configured chat models plus the last successfully refreshed instance-authenticated catalog.
    *
    * The built-in catalog (Claude, Gemini, GPT, …) stays available to `resolve()` only, never to the picker:
    * listing 1592 models a user never configured is what made a fresh install choose `amazon-bedrock` and answer
    * every message with an English provider error (G-14, D152). No `models.json`, or a `providers` object with no
-   * keys, means **nothing is configured**, so the list is empty and the UI shows the guide card instead of a
-   * picker. A file we cannot *read* is different: we fall back to the full catalog rather than pretend the user
+   * keys, means no explicit models; without stored instance credentials the list stays empty. Authenticated
+   * extras are a synchronous snapshot, refreshed via refreshAvailability() after login/logout. Explicit models
+   * are never auth-filtered: a manually configured local server may intentionally need no key.
+   * A file we cannot *read* is different: we fall back to the full catalog rather than pretend the user
    * configured nothing when the truth is that we could not tell.
    */
   list(): ModelInfo[] {
@@ -119,8 +160,12 @@ export class ModelManager {
     if (allowed === null) {
       return chat.map((model) => this.toInfo(model));
     }
-    if (allowed.size === 0) return [];
-    return chat.filter((model) => allowed.has(model.provider)).map((model) => this.toInfo(model));
+    const combined = new Map<string, Model<Api>>();
+    for (const model of [...chat.filter((model) => allowed.has(model.provider)), ...this.authenticatedModels]) {
+      const key = JSON.stringify([model.provider, model.id]);
+      if (!combined.has(key)) combined.set(key, model);
+    }
+    return [...combined.values()].map((model) => this.toInfo(model));
   }
 
   private toInfo(model: Model<Api>): ModelInfo {
@@ -375,7 +420,7 @@ export class ModelManager {
       const resolved = this.resolve({ provider, modelId: rest.join('/') });
       if (resolved) return resolved;
     }
-    // `list()` is configured models only, so this preference chain can never reach into the built-in catalog.
+    // `list()` admits explicit configuration and deliberate instance credentials, not ambient-only builtins.
     const all = this.list();
     const preferred =
       all.find((model) => model.provider === 'magpie' && /glm-5\.3/i.test(model.id)) ??

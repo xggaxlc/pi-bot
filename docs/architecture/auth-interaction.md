@@ -16,8 +16,16 @@
 
 1. 会话绑定、同源闸门、受保护路由、超时/断开取消及 UI；桥本身不能作为未鉴权 endpoint 暴露。
 2. ~~所有 ModelRuntime.create 路径明确使用 PI_BOT_DATA 下的 authPath / modelsStorePath~~ —— 已由 [#402](https://github.com/xggaxlc/pi-bot/pull/402) 落地：`ModelManager` 的初始化、热重载与异常恢复统一显式传 `<PI_BOT_DATA>/model-runtime/auth.json` 与 `model-runtime/models-store.json`；本 PR 的集成测试仍只用独立临时文件。
-3. ModelManager 的异步可用性刷新/同步菜单快照，以及断连 409、不回落 API Key 的发送契约。
+3. ~~ModelManager 的异步可用性刷新/同步菜单快照~~ —— 见下节；断连 409、不回落 API Key 的发送契约仍未接入。
 4. 独立订阅 provider 命名空间、账号目录、健康/降级和成本/上下文边界提示。
+
+## 模型可用性基础
+
+`ModelManager.list()` 保留显式 `models.json` provider 的现有目录语义（包括无 key 的 local provider），再按 provider/id 去重合并实例凭据所认证的额外聊天模型。额外目录仅由 `listCredentials()` 的 provider 经 `getAvailable(providerId)` 验证后生成；环境变量本身不扩展菜单。无配置且无实例凭据仍为 `[]`，不读 CLI 授权、不写/删除共享 models.json。
+
+初始化、`reload()` 和 `refreshAvailability()` 按调用顺序串行。登录/登出完成后调用方必须显式 `await manager.refreshAvailability()`；同步读取不执行异步鉴权。刷新失败保留上一额外目录和版本；热重载先准备完整候选 runtime/额外目录，成功后一起发布，失败不换 runtime。队列失败不影响后续恢复。`catalogVersion` 在成功发布时递增。显式配置的同步元数据读取/缓存失效行为不变，并非冻结整个 models.json。
+
+该方法不负责授权操作本身的串行化：后续授权服务必须统一管理 login/logout 与 reload 生命周期，不能跨 reload 长期缓存旧 `manager.models`。底座 `CredentialSynchronizationError` 表示凭据可能已写入，调用方应恢复刷新而非把错误当作登录从未发生；刷新失败不代表撤销凭据。该基础也不保证目录是账号动态目录，或表示发送不会选择 API Key。
 
 ## 隔离验证
 
