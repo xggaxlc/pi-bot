@@ -124,8 +124,14 @@ export function compactionReason(raw: unknown): 'manual' | 'threshold' | 'overfl
   return raw === 'threshold' || raw === 'overflow' ? raw : 'manual';
 }
 
-/** The prompt-side fields of pi-ai's `Usage`; anything else is irrelevant for a context reading. */
-export type UsageLike = { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+/** The prompt-side and output-side fields of pi-ai's `Usage` used by runtime views. */
+export type UsageLike = { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+
+export type AssistantMessageLike = {
+  role?: string;
+  usage?: UsageLike;
+  durationMs?: unknown;
+};
 
 /** Context actually sent = input + cacheRead + cacheWrite. Missing terms count as 0. */
 export function promptTokensOf(usage: UsageLike | undefined): number {
@@ -133,6 +139,47 @@ export function promptTokensOf(usage: UsageLike | undefined): number {
     (sum, value) => (typeof value === 'number' && Number.isFinite(value) ? sum + value : sum),
     0,
   );
+}
+
+/** Cache-read tokens from usage (`usage.cacheRead`), defaulting to 0 when absent or non-finite. */
+export function cacheReadTokensOf(usage: UsageLike | undefined): number {
+  const value = usage?.cacheRead;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/**
+ * Cache hit ratio `cacheRead / (input + cacheRead + cacheWrite)` in `[0, 1]`.
+ * Returns `undefined` when total prompt tokens <= 0 (no prompt usage reported yet).
+ */
+export function cacheHitRatioOf(usage: UsageLike | undefined): number | undefined {
+  const total = promptTokensOf(usage);
+  if (total <= 0) return undefined;
+  const cacheRead = cacheReadTokensOf(usage);
+  return Math.min(1, Math.max(0, cacheRead / total));
+}
+
+/**
+ * Output generation speed in tokens/s (`output / (durationMs / 1000)`), rounded to 1 decimal place.
+ * Returns `undefined` when either `usage.output` or `durationMs` is missing or <= 0.
+ */
+export function tokensPerSecondOf(
+  message: { usage?: UsageLike; durationMs?: unknown } | undefined,
+): number | undefined {
+  const output = message?.usage?.output;
+  const durationMs = message?.durationMs;
+  if (
+    typeof output !== 'number' ||
+    !Number.isFinite(output) ||
+    output <= 0 ||
+    typeof durationMs !== 'number' ||
+    !Number.isFinite(durationMs) ||
+    durationMs <= 0
+  ) {
+    return undefined;
+  }
+  const tps = (output * 1000) / durationMs;
+  if (!Number.isFinite(tps) || tps <= 0) return undefined;
+  return Math.round(tps * 10) / 10;
 }
 
 /**
@@ -143,9 +190,24 @@ export function lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | und
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const record = entries[i];
     if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
-    const message = record.model?.[0] as { role?: string; usage?: UsageLike } | undefined;
+    const message = record.model?.[0] as AssistantMessageLike | undefined;
     if (message?.role !== 'assistant' || !message.usage) continue;
     return message.usage;
+  }
+  return undefined;
+}
+
+/**
+ * Generation speed (tokens/s) of the newest timed assistant message among `entries` (oldest → newest).
+ */
+export function lastEntryTokensPerSecond(entries: readonly EntryRecord[]): number | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const record = entries[i];
+    if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
+    const message = record.model?.[0] as AssistantMessageLike | undefined;
+    if (message?.role !== 'assistant') continue;
+    const tps = tokensPerSecondOf(message);
+    if (tps !== undefined) return tps;
   }
   return undefined;
 }

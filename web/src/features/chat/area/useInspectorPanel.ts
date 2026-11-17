@@ -99,14 +99,15 @@ export function scrollToInspectorSection(options: ScrollToInspectorSectionOption
 
 /**
  * 右侧工作台面板开关与定时任务弹窗的目标状态管理。
- * 检查器默认收起（首屏不挂载与下载），用户手动开关过按 `localStorage` 记忆。
+ * PC 端默认展开、移动端默认收起，用户手动开关过按 `localStorage` 记忆。
  */
 export function useInspectorPanel(focusSchedulesSeq: number) {
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
+    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : undefined;
     try {
-      return resolveInitialInspectorOpen(localStorage.getItem('pi-right-inspector-open'));
+      return resolveInitialInspectorOpen(localStorage.getItem('pi-right-inspector-open'), viewportWidth);
     } catch {
-      return resolveInitialInspectorOpen(null);
+      return resolveInitialInspectorOpen(null, viewportWidth);
     }
   });
   const updateRightPanelOpen = useCallback((next: boolean) => {
@@ -134,6 +135,7 @@ export function useInspectorPanel(focusSchedulesSeq: number) {
   const openSchedulesInspector = useCallback(() => {
     try {
       localStorage.setItem('pi-inspector-section-scheduled-tasks', 'true');
+      localStorage.setItem('pi-inspector-section-v2-scheduled-tasks', 'true');
     } catch {
       // ignore
     }

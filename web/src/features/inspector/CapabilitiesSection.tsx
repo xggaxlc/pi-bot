@@ -112,6 +112,8 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   const sharedCount = skills?.counts.shared ?? 0;
   const totalSkills = privateCount + sharedCount;
 
+  const collapsedSummaryText = `核心记忆 ${memPercent}% (${memUsed}/${memLimit} 字符) · ${entriesCount} 条常用记忆`;
+
   return (
     <>
       <InspectorSection
@@ -119,9 +121,23 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         icon={Brain}
         title="记忆与能力"
         subtitle="记忆 · 技能"
+        collapsedSummary={
+          <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+            {collapsedSummaryText}
+          </span>
+        }
+        collapsedBarPercent={memPercent}
+        collapsedBarColor={memPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'}
         badge={
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] tabular-nums whitespace-nowrap shrink-0">
-            {totalSkills} 技能
+          <span
+            className={cn(
+              'px-1.5 py-0.5 rounded-full text-[9.5px] font-medium tabular-nums whitespace-nowrap shrink-0',
+              memPercent >= 80
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25'
+                : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]',
+            )}
+          >
+            {memPercent}% · {totalSkills} 技能
           </span>
         }
         defaultOpen={defaultOpen}

@@ -25,6 +25,8 @@ import type {
   TodoItemView,
 } from '../contracts/thread.js';
 import {
+  cacheHitRatioOf,
+  cacheReadTokensOf,
   cleanCompactionSummary,
   cleanUserMessageText,
   compactionReason,
@@ -34,6 +36,7 @@ import {
   extractText,
   extractThinking,
   formatThreadEntry,
+  lastEntryTokensPerSecond,
   lastEntryUsage,
   promptOriginOf,
   promptPreviewOf,
@@ -42,6 +45,7 @@ import {
   queuedAttachments,
   queuedText,
   storedNameOf,
+  tokensPerSecondOf,
   type UsageLike,
 } from './live-view-entries.js';
 
@@ -57,16 +61,20 @@ export type {
 };
 
 export {
+  cacheHitRatioOf,
+  cacheReadTokensOf,
   cleanCompactionSummary,
   cleanUserMessageText,
   contextTokensOfEntries,
   countsAsUnread,
+  lastEntryTokensPerSecond,
   lastEntryUsage,
   promptOriginOf,
   promptPreviewOf,
   QUEUED_FILE_LINE,
   queuedAttachments,
   storedNameOf,
+  tokensPerSecondOf,
 };
 
 const log = createLogger('platform');
@@ -126,6 +134,8 @@ export function createLiveView(deps: LiveViewDeps) {
      * dropping the value there would blank the indicator until the next reply.
      */
     lastContextTokens: new Map<string, number>(),
+    lastCacheMetrics: new Map<string, { cacheReadTokens: number; cacheHitRatio: number }>(),
+    lastTokensPerSecond: new Map<string, number>(),
 
     /**
      * `conversationId → entryId → removed attachment indices`, learned from the `app.bot-file-removed` tombstones
@@ -237,9 +247,15 @@ export function createLiveView(deps: LiveViewDeps) {
       // `live.generation.message` is a throttled partial that usually has no `usage` yet, and it is removed the
       // moment the run ends — so the durable source is the transcript: the newest assistant entry carries the
       // complete `AssistantMessage`. Order: in-flight partial, newest assistant entry, then the cache.
-      const contextTokens = this.rememberContextTokens(threadKey, [
+      const usageSources: ReadonlyArray<UsageLike | undefined> = [
         (live?.generation?.message as { usage?: UsageLike } | undefined)?.usage,
         this.lastEntryUsage(conversationView.entries),
+      ];
+      const contextTokens = this.rememberContextTokens(threadKey, usageSources);
+      const cacheMetrics = this.rememberCacheMetrics(threadKey, usageSources);
+      const tokensPerSecond = this.rememberTokensPerSecond(threadKey, [
+        tokensPerSecondOf(live?.generation?.message as { usage?: UsageLike; durationMs?: unknown } | undefined),
+        lastEntryTokensPerSecond(conversationView.entries),
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
       const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
@@ -336,6 +352,13 @@ export function createLiveView(deps: LiveViewDeps) {
         ...(agentThinkingLevel ? { thinkingLevel: agentThinkingLevel } : {}),
         contextTokens,
         contextWindow,
+        ...(cacheMetrics
+          ? {
+              cacheReadTokens: cacheMetrics.cacheReadTokens,
+              cacheHitRatio: cacheMetrics.cacheHitRatio,
+            }
+          : {}),
+        ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
         ...(todos && todos.length > 0 ? { todos } : {}),
       };
     },
@@ -362,6 +385,42 @@ export function createLiveView(deps: LiveViewDeps) {
         return total;
       }
       return this.lastContextTokens.get(conversationId);
+    },
+
+    rememberCacheMetrics(
+      conversationId: string,
+      sources: ReadonlyArray<UsageLike | undefined>,
+    ): { cacheReadTokens: number; cacheHitRatio: number } | undefined {
+      for (const usage of sources) {
+        const ratio = cacheHitRatioOf(usage);
+        if (ratio === undefined) continue;
+        const entry = { cacheReadTokens: cacheReadTokensOf(usage), cacheHitRatio: ratio };
+        this.lastCacheMetrics.delete(conversationId);
+        this.lastCacheMetrics.set(conversationId, entry);
+        if (this.lastCacheMetrics.size > CONTEXT_TOKEN_CACHE_MAX) {
+          const oldest = this.lastCacheMetrics.keys().next().value;
+          if (oldest !== undefined) this.lastCacheMetrics.delete(oldest);
+        }
+        return entry;
+      }
+      return this.lastCacheMetrics.get(conversationId);
+    },
+
+    rememberTokensPerSecond(
+      conversationId: string,
+      sources: ReadonlyArray<number | undefined>,
+    ): number | undefined {
+      for (const tps of sources) {
+        if (typeof tps !== 'number' || !Number.isFinite(tps) || tps <= 0) continue;
+        this.lastTokensPerSecond.delete(conversationId);
+        this.lastTokensPerSecond.set(conversationId, tps);
+        if (this.lastTokensPerSecond.size > CONTEXT_TOKEN_CACHE_MAX) {
+          const oldest = this.lastTokensPerSecond.keys().next().value;
+          if (oldest !== undefined) this.lastTokensPerSecond.delete(oldest);
+        }
+        return tps;
+      }
+      return this.lastTokensPerSecond.get(conversationId);
     },
 
     /** Usage of the newest assistant message in a context window (see `lastEntryUsage`). */
@@ -479,6 +538,8 @@ export function createLiveView(deps: LiveViewDeps) {
 
     clearContextTokens(): void {
       this.lastContextTokens.clear();
+      this.lastCacheMetrics.clear();
+      this.lastTokensPerSecond.clear();
     },
   };
 

@@ -200,6 +200,8 @@ export interface PromptPreviewView {
   empty?: 'no-round' | 'unavailable';
   /** 那一轮发给模型的正文（`model[0].content` 的文本部分），原样，不裁切。 */
   text?: string;
+  /** 当前会话发给模型的完整系统提示词（重放 `pi.system` 后的有效系统提示词），原样，不裁切。 */
+  systemPrompt?: string;
   /** 那一轮的时间（ms，与 `ThreadEntry.ts` 同一份 `data.at` 口径）；`0` = 记录里没有时间。 */
   at: number;
   /** 那一轮在会话里的 entry 序号（严格递增）—— 与 `at` 一起说明「这是哪一轮」。 */
@@ -274,6 +276,12 @@ export interface LiveStateView {
   contextTokens?: number;
   /** The conversation model's context window; absent when the catalog does not know it. */
   contextWindow?: number;
+  /** Cache-read tokens of the last model response (`usage.cacheRead`). */
+  cacheReadTokens?: number;
+  /** Cache hit ratio (`cacheRead / (input + cacheRead + cacheWrite)`) in `[0, 1]` of the last model response. */
+  cacheHitRatio?: number;
+  /** Output generation speed (`output / (durationMs / 1000)`) in tokens/s of the last timed model response. */
+  tokensPerSecond?: number;
   /** Stored `pi.agent.model` for this conversation, when configured on the agent doc. */
   model?: ModelRef;
   /** Stored `pi.agent.thinkingLevel` for this conversation, when configured on the agent doc. */

@@ -151,3 +151,23 @@ test('liveFrom reports no partialThinking when the generation is not reasoning',
   assert.equal(state.partial, '嗯');
   assert.equal(state.partialThinking, '');
 });
+
+test('liveFrom projects cacheReadTokens, cacheHitRatio, and tokensPerSecond from the newest assistant entry', () => {
+  const state = view.liveFrom({
+    conversation: { id: 99 },
+    entries: [
+      recordOf({
+        role: 'assistant',
+        content: [{ type: 'text', text: '完成' }],
+        usage: { input: 2000, output: 180, cacheRead: 8000, cacheWrite: 0 },
+        durationMs: 4000,
+      }),
+    ],
+    docs: {},
+  } as unknown as Parameters<typeof view.liveFrom>[0]);
+
+  assert.equal(state.contextTokens, 10_000);
+  assert.equal(state.cacheReadTokens, 8000);
+  assert.equal(state.cacheHitRatio, 0.8);
+  assert.equal(state.tokensPerSecond, 45);
+});

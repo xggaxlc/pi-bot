@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord';
+import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import type { Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { HostKeyChangedError } from '@earendil-works/pi-env';
 import type { BotDb } from '../db.js';
@@ -188,7 +189,15 @@ export async function promptPreview(harness: Harness, conversationId: string): P
       const chunk = await conversation.entries({ order: 'descending' }, PROMPT_PREVIEW_PAGE, cursor, ctx);
       for (const record of chunk.items) {
         const found = promptPreviewOf(record);
-        if (found) return { conversationId, ...found };
+        if (found) {
+          const contextView = await conversation.context(ctx);
+          const systemPrompt = getCurrentSystemPrompt(contextView.messages);
+          return {
+            conversationId,
+            ...found,
+            ...(systemPrompt ? { systemPrompt } : {}),
+          };
+        }
       }
       cursor = chunk.next;
       if (!cursor) break;

@@ -34,17 +34,28 @@ const USER_PREFIX = '<event kind="user_message"';
 let requestSeq = 0;
 /** 每次请求 provider 实际收到的最后一条 user 消息正文（= modelText 那一份）。 */
 const seenUserTexts: string[] = [];
+/** 每次请求 provider 实际收到的 system 消息正文（= systemPrompt 那一份）。 */
+const seenSystemTexts: string[] = [];
 
-const lastUserText = (body: unknown): string => {
-  const messages = (body as { messages?: { role?: string; content?: unknown }[] })?.messages ?? [];
-  const users = messages.filter((message) => message.role === 'user');
-  const last = users[users.length - 1];
-  const content = last?.content;
+const extractMessageContent = (content: unknown): string => {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content.map((part) => (typeof part === 'string' ? part : (part as { text?: string }).text ?? '')).join('\n');
   }
   return '';
+};
+
+const lastUserText = (body: unknown): string => {
+  const messages = (body as { messages?: { role?: string; content?: unknown }[] })?.messages ?? [];
+  const users = messages.filter((message) => message.role === 'user');
+  const last = users[users.length - 1];
+  return extractMessageContent(last?.content);
+};
+
+const systemTextOf = (body: unknown): string => {
+  const messages = (body as { messages?: { role?: string; content?: unknown }[] })?.messages ?? [];
+  const systems = messages.filter((message) => message.role === 'system' || message.role === 'developer');
+  return systems.map((message) => extractMessageContent(message.content)).filter(Boolean).join('\n\n');
 };
 
 const provider = http.createServer((req, res) => {
@@ -61,6 +72,7 @@ const provider = http.createServer((req, res) => {
       // 保持 {}：答案不依赖它
     }
     seenUserTexts.push(lastUserText(body));
+    seenSystemTexts.push(systemTextOf(body));
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     const chunk = (delta: unknown, finish: string | null) =>
       res.write(
@@ -119,6 +131,7 @@ type Preview = {
   conversationId: string;
   empty?: 'no-round' | 'unavailable';
   text?: string;
+  systemPrompt?: string;
   at: number;
   seq?: number;
   origin?: 'user' | 'bot' | 'system';
@@ -166,13 +179,16 @@ async function previewOf(conversationId: string): Promise<{ status: number; body
   return { status: res.status, body: (await res.json()) as Preview };
 }
 
-/** React 的文本转义（`renderToStaticMarkup` 的输出里正文是转义过的）。 */
+/** React 的文本转义（`renderToStaticMarkup` 的输出里正文是转义过的，含 `'` → `&#x27;`）。 */
 const escapeHtml = (text: string): string =>
-  text.replace(/[&<>"]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&quot;'));
+  text.replace(/[&<>"']/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#x27;',
+  );
 
-const { PromptPreviewSection, promptPreviewLabel } = await importWeb<{
+const { PromptPreviewSection, promptPreviewLabel, systemPromptPreviewLabel } = await importWeb<{
   PromptPreviewSection: any;
   promptPreviewLabel: (preview: Preview | null | undefined) => string;
+  systemPromptPreviewLabel: (preview: Preview | null | undefined) => string;
 }>('features/inspector/PromptPreviewSection');
 
 const render = (props: Record<string, unknown>): Promise<string> => renderUi(h(PromptPreviewSection, props));
@@ -181,7 +197,7 @@ const render = (props: Record<string, unknown>): Promise<string> => renderUi(h(P
 /** 用例 1/2 共用同一只 Bot 与同一只 DM（第二轮才有「最近一轮」可言）。 */
 const dmCase = { botId: '', dmId: '', firstSeq: 0 };
 
-test('同一次请求内对拍：接口返回的正文与 provider 收到的逐字相同，且是最近一轮', async () => {
+test('同一次请求内对拍：接口返回的正文与系统提示词同 provider 收到的逐字相同，且是最近一轮', async () => {
   const { botId, dmId } = await newBot('PREVIEW-DM');
   dmCase.botId = botId;
   dmCase.dmId = dmId;
@@ -192,11 +208,14 @@ test('同一次请求内对拍：接口返回的正文与 provider 收到的逐�
   await waitRound(botId, dmId, `第 ${firstExpected} 次响应`);
 
   const provider1 = seenUserTexts[seenUserTexts.length - 1]!;
+  const providerSystem1 = seenSystemTexts[seenSystemTexts.length - 1]!;
   assert.ok(provider1.includes(ROUND_1), `provider 应该收到第一轮正文：${JSON.stringify(provider1.slice(0, 80))}`);
+  assert.ok(providerSystem1.length > 0, 'provider 应该收到非空的系统提示词');
 
   const first = await previewOf(dmId);
   assert.equal(first.status, 200);
   assert.equal(first.body.text, provider1, '第一轮：接口正文与 provider 收到的必须逐字相同');
+  assert.equal(first.body.systemPrompt, providerSystem1, '第一轮：接口系统提示词与 provider 收到的必须逐字相同');
   assert.equal(first.body.origin, 'user');
   assert.ok((first.body.seq ?? 0) > 0, '要带 entry 序号（说明是哪一轮）');
   assert.ok(first.body.at > 0, '要带时间（说明是哪一轮）');
@@ -209,10 +228,12 @@ test('同一次请求内对拍：接口返回的正文与 provider 收到的逐�
 
   /** provider 侧看到的那一份（同一个请求里抄下来的，不是这里重新拼的）。 */
   const providerText = seenUserTexts[seenUserTexts.length - 1]!;
+  const providerSystem = seenSystemTexts[seenSystemTexts.length - 1]!;
 
   const second = await previewOf(dmId);
   assert.equal(second.status, 200);
   assert.equal(second.body.text, providerText, '接口正文与 provider 收到的必须逐字相同');
+  assert.equal(second.body.systemPrompt, providerSystem, '接口系统提示词与 provider 收到的必须逐字相同');
   assert.ok(providerText.includes(ROUND_2), 'provider 收到的应该是第二轮的正文');
   assert.equal(providerText.includes(ROUND_1), false, '第二轮不该还带着第一轮');
 
@@ -235,7 +256,13 @@ test('同一次请求内对拍：接口返回的正文与 provider 收到的逐�
     markup.includes(escapeHtml(providerText)),
     `开发者视图里的正文必须与 provider 收到的逐字相同：\n--- provider ---\n${providerText}\n--- DOM ---\n${markup}`,
   );
-  assert.ok(markup.includes('本轮提示词'), '开发者视图里要有这一段');
+  assert.ok(
+    markup.includes(escapeHtml(providerSystem)),
+    '开发者视图里的系统提示词必须与 provider 收到的逐字相同',
+  );
+  assert.ok(markup.includes('本轮提示词'), '开发者视图里要有本轮提示词');
+  assert.ok(markup.includes('系统提示词'), '开发者视图里要有系统提示词');
+  assert.ok(markup.includes(systemPromptPreviewLabel(second.body)), '系统提示词应显示字符数标签');
 
   // ---- 哪一轮：时间 + 序号（两者都在标签里，且标签与画出来的正文对应）
   const label = promptPreviewLabel(second.body);
@@ -250,10 +277,13 @@ test('同一次请求内对拍：接口返回的正文与 provider 收到的逐�
 test('反控：开发者视图关着时，这段内容不在渲染结果里', async () => {
   const { body } = await previewOf(dmCase.dmId);
   assert.ok(body.text, '前提：这一轮已经有正文');
+  assert.ok(body.systemPrompt, '前提：这一轮已经有系统提示词');
 
   const off = await render({ developerMode: false, preview: body });
   assert.equal(off.includes('本轮提示词'), false, '普通视图里不该有这一段');
+  assert.equal(off.includes('系统提示词'), false, '普通视图里不该有系统提示词');
   assert.equal(off.includes(escapeHtml(body.text!)), false, '普通视图里不该有提示词正文');
+  assert.equal(off.includes(escapeHtml(body.systemPrompt!)), false, '普通视图里不该有系统提示词正文');
   assert.equal(off.includes(ROUND_2), false);
   assert.equal(off.includes('prompt-preview'), false, '连容器都不该渲染');
 });
