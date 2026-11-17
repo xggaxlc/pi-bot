@@ -11,6 +11,10 @@ export const MAX_IMAGE_BYTES = Math.floor(Math.floor(4.5 * 1024 * 1024) / 4) * 3
 export const MAX_IMAGE_EDGE = 2000;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
+/** 小文件转内存快照的上限阈值（8MB），大于此阈值改走 64 字节切片探查，避免多附件常驻导致内存暴涨。 */
+export const MAX_MATERIALIZE_BYTES = 8 * 1024 * 1024;
+/** 待发附件总量上限（64MB），防止多份大文件叠加打爆 renderer 内存或服务端单批超限。 */
+export const MAX_TOTAL_ATTACHMENTS_BYTES = 64 * 1024 * 1024;
 
 /**
  * 浏览器不支持内联展示、需要服务端 sharp 转码的图片格式。
@@ -153,6 +157,17 @@ export function classifyFile(file: File): AttachmentKind | null {
   return null;
 }
 
+export function emptyFileError(name?: string): string {
+  const label = name || '未命名文件';
+  return `「${label}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`;
+}
+
+export function totalAttachmentBytesError(name: string, maxBytes = MAX_TOTAL_ATTACHMENTS_BYTES): string {
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
+  const label = name || '未命名文件';
+  return `「${label}」无法添加：全部待发文件总计不能超过 ${maxMb}MB，请分批发送。`;
+}
+
 export function unreadableFileError(name: string): string {
   const label = name || '未命名文件';
   return `「${label}」无法读取（常见于从微信等应用或 macOS 受保护容器目录直接拖入的文件）。请先复制到桌面或下载目录后再拖入，或点击左下角「+」按钮选择文件。`;
@@ -187,9 +202,12 @@ export interface AttachmentClassification {
  * 区分「无权读取」与「不支持的二进制格式」。
  */
 export async function classifyAttachmentWithReadCheck(file: File): Promise<AttachmentClassification> {
+  if (file.size <= 0) {
+    return { kind: null, readError: emptyFileError(file.name) };
+  }
   const syncKind = classifyFile(file);
   if (syncKind) return { kind: syncKind };
-  if (file.size <= 0 || file.size > MAX_TEXT_BYTES) return { kind: null };
+  if (file.size > MAX_TEXT_BYTES) return { kind: null };
   if (typeof file.arrayBuffer !== 'function') return { kind: null };
 
   let buffer: ArrayBuffer;
@@ -230,8 +248,19 @@ export async function classifyFileWithSniff(file: File): Promise<AttachmentKind 
  */
 export async function materializeReadableFile(
   file: File,
+  maxMaterializeBytes = MAX_MATERIALIZE_BYTES,
 ): Promise<{ ok: true; file: File } | { ok: false; error: string }> {
   if (typeof file.arrayBuffer !== 'function') return { ok: true, file };
+
+  // 超过快照阈值的文件不全量分配内存，改为只探查前 64 字节的可读性
+  if (file.size > maxMaterializeBytes) {
+    const probeError = await probeFileReadable(file);
+    if (probeError) {
+      return { ok: false, error: probeError };
+    }
+    return { ok: true, file };
+  }
+
   try {
     const buffer = await file.arrayBuffer();
     if (file.size > 0 && buffer.byteLength === 0) {
@@ -314,10 +343,10 @@ export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | u
 }
 
 export function attachmentError(file: File, kind: AttachmentKind | null): string | null {
+  if (file.size <= 0) return emptyFileError(file.name);
   if (!kind) {
     return `不支持「${file.name || '未命名文件'}」。可以添加图片（PNG、JPEG、GIF、WebP、HEIC、BMP、TIFF、AVIF 等）、纯文本/代码文件，以及常用文档和压缩包（PDF、Office、EPUB、ZIP 等）。`;
   }
-  if (file.size === 0) return `「${file.name}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`;
   const limit =
     kind === 'image'
       ? isServerTranscodedImage(file)

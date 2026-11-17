@@ -8,6 +8,8 @@ const {
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_TEXT_BYTES,
+  MAX_MATERIALIZE_BYTES,
+  MAX_TOTAL_ATTACHMENTS_BYTES,
   EMPTY_DROP_ERROR,
   attachmentError,
   canBrowserPreviewImage,
@@ -15,13 +17,19 @@ const {
   classifyFile,
   classifyFileWithSniff,
   directoryDropError,
+  emptyFileError,
   extractDroppedFiles,
   hasFileDataTransfer,
   isServerTranscodedImage,
   materializeReadableFile,
   probeFileReadable,
+  totalAttachmentBytesError,
   unreadableFileError,
 } = await importWeb<typeof import('../web/src/lib/attachments.js')>('lib/attachments');
+
+const { prepareAttachments } = await importWeb<typeof import('../web/src/lib/prepareAttachments.js')>(
+  'lib/prepareAttachments',
+);
 
 const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
 const { AttachmentList } = await importWeb<typeof import('../web/src/features/chat/AttachmentList.js')>(
@@ -510,6 +518,13 @@ test('hasFileDataTransfer and extractDroppedFiles handle empty drops, directorie
   assert.equal(fileRes.files[0], doc);
 });
 
+test('attachments exports correct constants and message builders', () => {
+  assert.equal(MAX_MATERIALIZE_BYTES, 8 * 1024 * 1024);
+  assert.equal(MAX_TOTAL_ATTACHMENTS_BYTES, 64 * 1024 * 1024);
+  assert.match(emptyFileError('foo.txt'), /没有读到内容/);
+  assert.match(totalAttachmentBytesError('foo.txt'), /不能超过 64MB/);
+});
+
 test('Composer and ChatInputBar integrate readability check and drop rejection handling', () => {
   const composerSrc = readWebSource('features/chat/Composer.tsx');
   assert.ok(composerSrc.includes('extractDroppedFiles'));
@@ -521,5 +536,197 @@ test('Composer and ChatInputBar integrate readability check and drop rejection h
   assert.ok(inputBarSrc.includes('materializeReadableFile'));
   assert.ok(inputBarSrc.includes('probeFileReadable'));
   assert.ok(inputBarSrc.includes('onDropRejected'));
+  assert.ok(inputBarSrc.includes('prepareAttachments'));
 });
+test('P1: 空壳且无扩展名的微信截图文件给出可操作提示，绝不误判为不支持格式', async () => {
+  const ghostWechatScreenshot = {
+    name: '截图 2026-11-17 下午2.15.30',
+    type: '',
+    size: 0,
+    lastModified: 1700000000000,
+    async arrayBuffer() {
+      throw new DOMException('The requested file could not be read', 'NotReadableError');
+    },
+  } as unknown as File;
+
+  // 1. classifyAttachmentWithReadCheck 阶段
+  const classified = await classifyAttachmentWithReadCheck(ghostWechatScreenshot);
+  assert.equal(classified.kind, null);
+  assert.ok(classified.readError, '空壳截图应直接返回 readError');
+  assert.match(classified.readError, /没有读到内容|复制到桌面/);
+  assert.doesNotMatch(classified.readError, /不支持/);
+
+  // 2. attachmentError 阶段
+  const directError = attachmentError(ghostWechatScreenshot, null);
+  assert.ok(directError);
+  assert.match(directError, /没有读到内容|复制到桌面/);
+  assert.doesNotMatch(directError, /不支持/);
+
+  // 3. prepareAttachments 阶段端到端校验
+  const prepRes = await prepareAttachments([ghostWechatScreenshot]);
+  assert.equal(prepRes.prepared.length, 0);
+  assert.match(prepRes.errorMessage, /没有读到内容|复制到桌面/);
+  assert.doesNotMatch(prepRes.errorMessage, /不支持/);
+});
+
+test('P2: prepareAttachments 纯逻辑覆盖被拒、跳过、入列与数量上限行为', async () => {
+  const ghostFile = {
+    name: '截图 2026-11-17 下午2.15.30',
+    type: '',
+    size: 0,
+    async arrayBuffer() {
+      throw new DOMException('Not readable', 'NotReadableError');
+    },
+  } as unknown as File;
+
+  const validTextFile = new File(['hello world'], 'notes.txt', { type: 'text/plain' });
+
+  const unsupportedBinary = new File([new Uint8Array([0x00, 0x01, 0x02])], 'unknown.xyz', {
+    type: 'application/octet-stream',
+  });
+
+  const oversizedDoc = {
+    name: 'big.pdf',
+    type: 'application/pdf',
+    size: 35 * 1024 * 1024,
+    slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
+    arrayBuffer: async () => new ArrayBuffer(35 * 1024 * 1024),
+  } as unknown as File;
+
+  const validMdFile = new File(['# Documentation'], 'doc.md', { type: 'text/markdown' });
+
+  // 微信沙盒中受权限保护的非空文件（size > 0，嗅探可读性时抛 NotReadableError）
+  const blockedContainerFile = {
+    name: 'secret.conf',
+    type: '',
+    size: 1024,
+    async arrayBuffer() {
+      throw new DOMException('The file could not be read', 'NotReadableError');
+    },
+  } as unknown as File;
+
+  const mixedRes = await prepareAttachments(
+    [ghostFile, validTextFile, unsupportedBinary, oversizedDoc, validMdFile, blockedContainerFile],
+    {
+      directories: ['some-dir'],
+    },
+  );
+
+  assert.equal(mixedRes.prepared.length, 2);
+  assert.equal(mixedRes.prepared[0].file.name, 'notes.txt');
+  assert.equal(mixedRes.prepared[1].file.name, 'doc.md');
+
+  assert.match(mixedRes.errorMessage, /不支持直接发送文件夹「some-dir」/);
+  assert.match(mixedRes.errorMessage, /「截图 2026-11-17 下午2.15.30」没有读到内容/);
+  assert.match(mixedRes.errorMessage, /不支持「unknown.xyz」/);
+  assert.match(mixedRes.errorMessage, /「big.pdf」超过 30MB/);
+  assert.match(mixedRes.errorMessage, /「secret\.conf」无法读取/);
+  assert.doesNotMatch(mixedRes.errorMessage, /不支持「secret\.conf」/);
+
+  // 数量上限截断测试（MAX_ATTACHMENTS = 8）
+  const existingFiles = Array.from({ length: 7 }, (_, i) => new File(['ok'], `exist-${i}.txt`, { type: 'text/plain' }));
+  const incomingFiles = [
+    new File(['1'], 'inc-1.txt', { type: 'text/plain' }),
+    new File(['2'], 'inc-2.txt', { type: 'text/plain' }),
+    new File(['3'], 'inc-3.txt', { type: 'text/plain' }),
+  ];
+  const capRes = await prepareAttachments(incomingFiles, { existingFiles });
+  assert.equal(capRes.prepared.length, 1, '7 + 3 只能成功入列 1 个，达到 8 个上限');
+  assert.match(capRes.errorMessage, /一次最多 8 个文件。/);
+
+  const fullFiles = Array.from({ length: 8 }, (_, i) => new File(['ok'], `exist-${i}.txt`, { type: 'text/plain' }));
+  const blockedCapRes = await prepareAttachments([new File(['1'], 'inc-1.txt', { type: 'text/plain' })], {
+    existingFiles: fullFiles,
+  });
+  assert.equal(blockedCapRes.prepared.length, 0);
+  assert.match(blockedCapRes.errorMessage, /一次最多 8 个文件。/);
+});
+
+test('P3: 大文件内存快照降级为切片探测，待发附件总量 64MB 上限精确控制', async () => {
+  let arrayBufferCalled = false;
+  let sliceCalled = false;
+  const largeFile = {
+    name: 'big-data.pdf',
+    type: 'application/pdf',
+    size: 10 * 1024 * 1024,
+    slice(start: number, end: number) {
+      sliceCalled = true;
+      return {
+        async arrayBuffer() {
+          return new Uint8Array(Math.max(0, end - start)).buffer;
+        },
+      };
+    },
+    async arrayBuffer() {
+      arrayBufferCalled = true;
+      return new ArrayBuffer(10 * 1024 * 1024);
+    },
+  } as unknown as File;
+
+  const matRes = await materializeReadableFile(largeFile);
+  assert.equal(matRes.ok, true);
+  assert.equal(sliceCalled, true, '应执行 slice(0, 64) 探查');
+  assert.equal(arrayBufferCalled, false, '大于 8MB 的大文件绝不能全量读取 arrayBuffer');
+
+  const unreadableLargeFile = {
+    name: 'blocked-big.pdf',
+    type: 'application/pdf',
+    size: 10 * 1024 * 1024,
+    slice() {
+      return {
+        async arrayBuffer() {
+          throw new DOMException('Permission denied', 'NotReadableError');
+        },
+      };
+    },
+    async arrayBuffer() {
+      throw new DOMException('Permission denied', 'NotReadableError');
+    },
+  } as unknown as File;
+  const unreadableMatRes = await materializeReadableFile(unreadableLargeFile);
+  assert.equal(unreadableMatRes.ok, false);
+  if (!unreadableMatRes.ok) {
+    assert.match(unreadableMatRes.error, /无法读取/);
+  }
+
+  // 构造已有 40MB（单文件不超过 30MB），新进 24MB，合计刚好 64MB = MAX_TOTAL_ATTACHMENTS_BYTES
+  const existing40MB = [
+    {
+      name: 'exist-1.pdf',
+      type: 'application/pdf',
+      size: 20 * 1024 * 1024,
+    } as unknown as File,
+    {
+      name: 'exist-2.pdf',
+      type: 'application/pdf',
+      size: 20 * 1024 * 1024,
+    } as unknown as File,
+  ];
+  const incoming24MB = {
+    name: 'incoming-24.pdf',
+    type: 'application/pdf',
+    size: 24 * 1024 * 1024,
+    slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
+    arrayBuffer: async () => new ArrayBuffer(24 * 1024 * 1024),
+  } as unknown as File;
+
+  const exactRes = await prepareAttachments([incoming24MB], { existingFiles: existing40MB });
+  assert.equal(exactRes.prepared.length, 1, '刚好等于 64MB 上限时应成功入列');
+  assert.equal(exactRes.notices.length, 0);
+
+  // 新进 25MB（40MB + 25MB = 65MB > 64MB），单文件未超 30MB 但总量超限
+  const incoming25MB = {
+    name: 'incoming-overflow.pdf',
+    type: 'application/pdf',
+    size: 25 * 1024 * 1024,
+    slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
+    arrayBuffer: async () => new ArrayBuffer(25 * 1024 * 1024),
+  } as unknown as File;
+
+  const overflowRes = await prepareAttachments([incoming25MB], { existingFiles: existing40MB });
+  assert.equal(overflowRes.prepared.length, 0, '超出总量上限的文件不能入列');
+  assert.match(overflowRes.errorMessage, /全部待发文件总计不能超过 64MB/);
+  assert.match(overflowRes.errorMessage, /incoming-overflow\.pdf/);
+});
+
 
