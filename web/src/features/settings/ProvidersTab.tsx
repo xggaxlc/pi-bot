@@ -18,6 +18,7 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
 import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
 import { SubscriptionAuthSection } from './provider/SubscriptionAuthSection';
+import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
 
 interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
@@ -148,6 +149,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         </div>
       </div>
 
+      <ModelVisibilitySettings />
       <SubscriptionAuthSection onModelsChanged={onProvidersChanged} />
 
       {error && (

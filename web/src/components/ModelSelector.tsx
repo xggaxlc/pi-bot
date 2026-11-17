@@ -4,6 +4,8 @@ import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
 import { groupModelOptions } from '../lib/modelGroups';
+import { useSlice } from '../store/useStore';
+import { modelVisibilityKey, parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../src/contracts/model-visibility';
 import {
   clampToModel,
   formatThinkingLabel,
@@ -16,16 +18,19 @@ interface ModelSelectorProps {
   activeBot: BotConfig | null;
   availableModels: ModelInfo[];
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  onManageModels?: () => void;
 }
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   activeBot,
   availableModels = [],
   onUpdateBot,
+  onManageModels,
 }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
+  const visibility = useSlice((state) => state.session.globalSettings[VISIBLE_MODELS_SETTING]);
 
   if (!activeBot) return null;
 
@@ -97,7 +102,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     setExpandedModelKey((prev) => (prev === key ? null : key));
   };
 
-  const modelGroups = groupModelOptions(availableModels, searchQuery);
+  const allowed = parseVisibleModels(visibility);
+  const visibleModels = allowed ? availableModels.filter((model) => allowed.has(modelVisibilityKey(model))) : availableModels;
+  const modelGroups = groupModelOptions(visibleModels, searchQuery);
   const matchCount = modelGroups.reduce((total, group) => total + group.models.length, 0);
 
   return (
@@ -176,7 +183,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
             {modelGroups.length === 0 ? (
               <div className="px-3 py-6 text-center text-[var(--text-muted)] text-xs">
-                未找到匹配的模型
+                {availableModels.length > 0 && visibleModels.length === 0 ? '暂无勾选显示的模型' : '未找到匹配的模型'}
               </div>
             ) : (
               modelGroups.map((group) => (
@@ -309,6 +316,14 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               ))
             )}
           </div>
+          {onManageModels && (
+            <DropdownMenu.Item
+              onSelect={() => { handleOpenChange(false); onManageModels(); }}
+              className="mt-1 shrink-0 cursor-pointer rounded-lg border-t border-[var(--border-subtle)] px-2.5 py-2 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+            >
+              管理显示模型
+            </DropdownMenu.Item>
+          )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
