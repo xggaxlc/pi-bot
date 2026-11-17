@@ -1,10 +1,10 @@
 /**
- * `app.work` 的运行时接线：任务定义的依赖表（`buildWorkTask()`）、H4 送达账本、回执巡检与 H4b 刷桶器的两只钟，
- * 以及终态交付的分叉口（可合并的回执进桶、其余走账本）。
+ * `app.work` 的运行时接线：任务定义的依赖表（`buildWorkTask()`）、H4 送达账本、回执巡检与启动清遗留回执的钟，
+ * 以及终态交付入口（全部直接走账本立即投递，不再延迟合批）。
  *
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`；回执的落点 / 正文 / 重交 /
  * 放弃在 `work-receipts.ts`）。`Platform` 只在 `start()` 里调一次 `buildWorkTask()`，在 `start()` / `stop()` 里
- * 起停两只钟，并保留 `flushReceiptBatches` / `sweepReceiptsOnce` 两个同名转发（测试与运维钩子）。
+ * 起停巡检钟，并保留 `flushReceiptBatches` / `sweepReceiptsOnce` 两个同名转发（测试与运维钩子）。
  *
  * 依赖全部以函数字段注入、调用时才取：`harness` / `services` 要等 `start()` 才有；其余指回 `Platform` 的同名
  * 方法，所以测试对 `Platform` 方法的替换在这里照样生效。
@@ -29,18 +29,16 @@ import {
   claimFirstDelivery,
   createDeliveryLedger,
   createReceiptRecordLookup,
-  readReceiptState,
   receiptForMerge,
   setNextReceiptCheck,
   stampDelivered,
   waiveReceipts,
   type DeliveryLedger,
 } from './delivery-ledger.js';
-import { isMergeable } from './delivery-batch.js';
 import { createBatchFlusher, type BatchFlusher } from './delivery-batch-flush.js';
 import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
-import { createWorkDeliveryPorts, type WorkDeliveryShapes } from './work-delivery.js';
+import { createWorkDeliveryPorts } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { WorkReceipts } from './work-receipts.js';
 import { ensureSubagentRunning } from './work-subagent.js';
@@ -101,7 +99,7 @@ export class WorkRuntime {
   private ledger!: DeliveryLedger;
   /** 回执巡检（H3 的 `createReceiptSweep`）：`Platform.start()` 起、`stop()` 停。 */
   private receiptSweep!: ReceiptSweep;
-  /** H4b 的刷桶器：可合并的工单 / 分身回执按「来源会话 + 窗口」合成一条（D172）。 */
+  /** 刷桶器：D249 起正常路径不再入桶延迟，仅用于启动清理升级前遗留的未抢 id 行与 legacy 兼容钩子。 */
   private batchFlush!: BatchFlusher;
 
   constructor(private readonly deps: WorkRuntimeDeps) {
@@ -117,12 +115,16 @@ export class WorkRuntime {
   }
 
   /**
-   * H4 回执巡检（30 秒首扫，其后 60 秒一次）+ H4b 刷桶器（同样 30 秒首扫）。两个 timer 各管各的：刷桶失败不得
-   * 停掉巡检，反过来也一样。与 `scheduler.start()` 同一段：都是「启动之后才有的钟」。
+   * H4 回执巡检（30 秒首扫，其后 60 秒一次）。与 `scheduler.start()` 同一段：都是「启动之后才有的钟」。
+   *
+   * 若升级前仍有未抢 id 的旧合批遗留行（`receipt='required' AND receipt_id IS NULL`），启动时立即无等待清一遍。
    */
   startClocks(): void {
     this.receiptSweep.start();
     this.batchFlush.start();
+    void this.batchFlush
+      .scanOnce({ force: true })
+      .catch((error) => log.warn('启动清理历史未投递回执失败', error));
   }
 
   stopClocks(): void {
@@ -158,8 +160,7 @@ export class WorkRuntime {
       db: this.deps.db.db,
       now: () => Date.now(),
       shape,
-      // 工单 / 分身的可合并终态与 `routine_run` 的 D122 规则在这里合流（H4b）：前者写 `required` 等刷桶器，
-      // 后者仍由终态那一刻发（定时卡片 / 叫醒，一个字不改）。
+      // 工单 / 分身与 `routine_run` 共用 H4 账本：先落 `required` 并立即交付，再由账本确认与巡检兜底。
       receiptOf: (change, kind) => receiptForMerge(change, kind, shouldDeliverRunResult),
       ticketOf: (delivery) => this.receipts.receiptTicketOf(delivery),
       record: ({ conversationId, requestId }) => this.receipts.submissionRecordOf(conversationId, requestId),
@@ -169,13 +170,11 @@ export class WorkRuntime {
       }),
       resubmit: ({ workId, requestId }) => this.receipts.resubmitReceipt(workId, requestId),
       exhaust: ({ workId, requestId }) => this.receipts.exhaustReceipt(workId, requestId),
+      log: (message, error) => log.warn(message, error),
     }));
-    // 交付三件套：形状不变（`work-delivery.ts`），外面包一层账本的确认（`delivery-ledger.ts`）。
-    //
-    // H4b：可合并的工单 / 分身走 `hold`——父会话那条 input 改由刷桶器交（D172 §2.2），DM 卡 / `progress` /
-    // 蒸馏 / journal 仍当场做；其余（`turn_limit` / 取消 / 定时）走今天的 `ledger.ports.terminal`。
+    // 交付三件套：完成即直投，不再等待合批窗口；外面包一层账本确认与巡检防丢。
     const delivery: WorkDeliveryPorts = {
-      terminal: (work) => this.deliverTerminalWork(work, ledger, shape),
+      terminal: (work) => this.deliverTerminalWork(work, ledger),
       // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
       cancel: async (work) => {
         await this.deps.usagePost(work.workerConversationId);
@@ -333,12 +332,12 @@ export class WorkRuntime {
   }
 
   /**
-   * 现在就把到点的合并桶刷掉（测试与「停机前把窗口结掉」用）。
+   * 清掉尚未抢 `receipt_id` 的历史合批遗留行（`receipt='required' AND receipt_id IS NULL`）。
    *
-   * `now` 只给测试：e2e 用例不能真等一个 60 秒窗口；`start()` 之后正常路径由 timer 自己刷，不需要调这里。
+   * D249 起正常路径完成即直投、不再等合批窗口，保留此钩子用于启动清理升级前遗留行与测试手动对账。
    */
   async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> {
-    await this.batchFlush.scanOnce(options);
+    await this.batchFlush.scanOnce(options?.now === undefined ? { force: true } : options);
   }
 
   /**
@@ -352,48 +351,13 @@ export class WorkRuntime {
   }
 
   /**
-   * `app.work` 的终态交付（H4b 的分叉口）。
-   *
-   * 可合并的工单 / 分身：只做旧形状里**父会话 input 以外**的那几步（`shape.hold`），那条 input 等刷桶器。其余
-   * （`turn_limit` / 取消 / 模型错误 / 定时）走今天的 `ledger.ports.terminal`（形状与确认一个字不改）。
+   * `app.work` 的终态交付：先补记用量，再统一走账本立即投递。
    */
-  private async deliverTerminalWork(
-    delivery: WorkDelivery,
-    ledger: DeliveryLedger,
-    shape: WorkDeliveryShapes,
-  ): Promise<void> {
+  private async deliverTerminalWork(delivery: WorkDelivery, ledger: DeliveryLedger): Promise<void> {
     // G-7 的工单 / 分身挂点：`afterRun` 只覆盖「正常答完」的一轮，失败 / 撞轮次上限 / 模型报错的那一轮靠这里补记
     // （否则会话不再跑，那段花费就永远不入账）。重放安全：游标是幂等键。
     await this.deps.usagePost(delivery.workerConversationId);
-    if (delivery.kind !== 'routine_run' && this.holdsReceipt(delivery)) {
-      const row = this.deps.db.db.prepare('SELECT completed_at FROM work_items WHERE id = ?').get(delivery.workId) as
-        | { completed_at?: unknown }
-        | undefined;
-      const completed = row?.completed_at;
-      log.info(
-        `hold work=${delivery.workId} origin=${delivery.originConversationId ?? delivery.parentConversationId ?? ''} ` +
-          `completedAt=${typeof completed === 'number' ? completed : 'unknown'}`,
-      );
-      await shape.hold(delivery);
-      return;
-    }
     await ledger.ports.terminal(delivery);
-  }
-
-  /**
-   * 这条终态回执进不进桶：行上有 `receipt` 键（H4b 起工单 / 分身的可合并终态也有），且这一条可合并。
-   *
-   * 判据**不看** `receipt_id` 有没有写：`report` 相位失败会再进一次交付（`work-task.ts`），重入时必须仍走 hold，
-   * 否则刷桶器交出批之后这里会再补一条单条 `report:`（方案 §2.2 / §4 的「禁止的双交」）。
-   */
-  private holdsReceipt(delivery: WorkDelivery): boolean {
-    const state = readReceiptState(this.deps.db.db, delivery.workId);
-    if (state?.receipt === undefined) return false;
-    return isMergeable({
-      kind: delivery.kind,
-      status: delivery.status,
-      ...(delivery.failureReason === undefined ? {} : { failureReason: delivery.failureReason }),
-    });
   }
 
   /** 只改 `progress` 的窄写（终态已经是 `apply` 写的，这里不能再 `upsertTask` 整行写一遍）。 */

@@ -46,24 +46,11 @@ export interface WorkDeliveryWiring {
   routine: (delivery: WorkDelivery) => Promise<void>;
 }
 
-/**
- * 三条交付口 + H4b 的 {@link holdTerminal}。
- *
- * `hold` 与 `terminal` 的差别只有一件：**不交父会话那条 input**。可合并的工单 / 分身在 `report` 相位改由刷桶器
- * 交（`delivery-batch-flush.ts`，D172 方案 §2.2），但 DM 卡 / `progress` / 蒸馏 / journal 仍要当场做——否则它们
- * 都要等一个窗口（最长 120 秒），重放时还会多一份迟到的单条 input。
- */
-export type WorkDeliveryShapes = WorkDeliveryPorts & {
-  /** 终态交付里「父会话 input 以外」的那几步（DM 卡、`progress`、蒸馏、journal）。 */
-  hold(delivery: WorkDelivery): Promise<void>;
-};
-
-export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryShapes {
+export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryPorts {
   return {
     terminal: (delivery) => deliverTerminal(wiring, delivery),
     cancel: (delivery) => deliverCancel(wiring, delivery),
     routine: (delivery) => wiring.routine(delivery),
-    hold: (delivery) => holdTerminal(wiring, delivery),
   };
 }
 
@@ -150,24 +137,6 @@ export function copyInputOf(delivery: WorkDelivery): ReceiptCopyInput {
   };
 }
 
-/**
- * hold：终态交付里**只做父会话 input 以外**的那几步（`delivery-batch-flush.ts` 会交那一条）。
- *
- * 定时运行没有 hold 分支：它的回执不进桶（`delivery.routine` 一个字不改）。
- */
-async function holdTerminal(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
-  switch (delivery.kind) {
-    case 'assignment':
-      await assignmentSides(wiring, delivery, receiptCopyOf(copyInputOf(delivery)));
-      return;
-    case 'subagent':
-      await subagentSides(wiring, delivery);
-      return;
-    default:
-      await wiring.routine(delivery);
-  }
-}
-
 /** 终态回执：工单 → 派单方会话 + 执行方 dm 卡；分身 → 父会话；定时 → 平台注入的 routine 口。 */
 async function deliverTerminal(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
   switch (delivery.kind) {
@@ -219,35 +188,49 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
 
   const round = task?.resumeRound ?? 0;
   const parent = await parentOf(wiring, delivery.originConversationId);
-  if (parent) {
-    await parent.submit(
-      {
-        type: 'input',
-        content: renderPrompt('events/work-receipt', {
-          receipt: {
-            kind: 'assignment',
-            id: delivery.workId,
-            status: delivery.status,
-            copy,
-            footer: renderPrompt('events/receipt-footer'),
-          },
-        }),
-        whenBusy: 'followUp',
-        requestId: reportRequestId(delivery.workId, round),
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: task?.toBotId ?? '',
-            to: delivery.fromBotId ?? '',
-            text: copy,
-            direction: 'reply',
-            taskId: delivery.workId,
-            at: Date.now(),
+  if (parent && delivery.originConversationId) {
+    try {
+      const submission = await parent.submit(
+        {
+          type: 'input',
+          content: renderPrompt('events/work-receipt', {
+            receipt: {
+              kind: 'assignment',
+              id: delivery.workId,
+              status: delivery.status,
+              copy,
+              footer: renderPrompt('events/receipt-footer'),
+            },
+          }),
+          whenBusy: 'followUp',
+          requestId: reportRequestId(delivery.workId, round),
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: task?.toBotId ?? '',
+              to: delivery.fromBotId ?? '',
+              text: copy,
+              direction: 'reply',
+              taskId: delivery.workId,
+              at: Date.now(),
+            },
           },
         },
-      },
-      ctx,
-    );
+        ctx,
+      );
+      try {
+        await supersedeQueuedReceiptCopies({
+          harness: wiring.harness(),
+          conversationId: delivery.originConversationId,
+          workId: delivery.workId,
+          keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
+        });
+      } catch (error) {
+        log.warn(`clearing queued duplicates of the assignment receipt ${delivery.workId} failed`, error);
+      }
+    } catch (error) {
+      log.warn(`submitting assignment receipt ${delivery.workId} to origin conversation failed`, error);
+    }
   }
   await assignmentSides(wiring, delivery, copy);
 }
@@ -315,47 +298,51 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
     // `parentOf` 已经挡掉了空 id，这里再 narrowing 一次是给队列清理用的（它要会话 id 直接读 inbox）。
     if (parent && parentCid) {
       const copy = receiptCopyOf(copyInputOf(delivery));
-      const submission = await parent.submit(
-        {
-          type: 'input',
-          content: renderPrompt('events/work-receipt', {
-            receipt: {
-              kind: 'subagent',
-              id: delivery.workId,
-              status: delivery.status,
-              copy,
-              footer: renderPrompt('events/receipt-footer'),
-            },
-          }),
-          whenBusy: 'followUp',
-          requestId: subagentReportRequestId(delivery.workId),
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: delivery.botId,
-              to: delivery.botId,
-              text: copy,
-              direction: 'reply',
-              taskId: delivery.workId,
-              notice: 'subagent-done',
-              roundStatus: delivery.status === 'completed' ? 'done' : 'unanswered',
-              at: Date.now(),
+      try {
+        const submission = await parent.submit(
+          {
+            type: 'input',
+            content: renderPrompt('events/work-receipt', {
+              receipt: {
+                kind: 'subagent',
+                id: delivery.workId,
+                status: delivery.status,
+                copy,
+                footer: renderPrompt('events/receipt-footer'),
+              },
+            }),
+            whenBusy: 'followUp',
+            requestId: subagentReportRequestId(delivery.workId),
+            entry: {
+              kind: 'app.bot-message',
+              data: {
+                from: delivery.botId,
+                to: delivery.botId,
+                text: copy,
+                direction: 'reply',
+                taskId: delivery.workId,
+                notice: 'subagent-done',
+                roundStatus: delivery.status === 'completed' ? 'done' : 'unanswered',
+                at: Date.now(),
+              },
             },
           },
-        },
-        ctx,
-      );
-      // 同一份回执可能还有别的排队副本（旧版本 `requeueWithdrawn` 重投出来的匿名那条）。这次已经交出去了，
-      // 副本再多交一遍就是第二条回执，排着不动就是一行永远「排队中」——结算成 superseded 并移出队列。
-      try {
-        await supersedeQueuedReceiptCopies({
-          harness: wiring.harness(),
-          conversationId: parentCid,
-          workId: delivery.workId,
-          keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
-        });
+          ctx,
+        );
+        // 同一份回执可能还有别的排队副本（旧版本 `requeueWithdrawn` 重投出来的匿名那条）。这次已经交出去了，
+        // 副本再多交一遍就是第二条回执，排着不动就是一行永远「排队中」——结算成 superseded 并移出队列。
+        try {
+          await supersedeQueuedReceiptCopies({
+            harness: wiring.harness(),
+            conversationId: parentCid,
+            workId: delivery.workId,
+            keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
+          });
+        } catch (error) {
+          log.warn(`clearing queued duplicates of the subagent receipt ${delivery.workId} failed`, error);
+        }
       } catch (error) {
-        log.warn(`clearing queued duplicates of the subagent receipt ${delivery.workId} failed`, error);
+        log.warn(`submitting subagent receipt ${delivery.workId} to parent conversation failed`, error);
       }
     }
   }

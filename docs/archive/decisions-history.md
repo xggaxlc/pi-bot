@@ -3122,6 +3122,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D172. H4b 按来源会话合并工单/分身回执；先写 receipt，刷桶器交第一条；不进 0.6.0
 
+> ⚠️ 已被 D249 取代：60 秒合批延迟已取消，工单与分身终态改为完成即直投（仅保留送达账本与巡检防丢，以及历史 `report-batch:` 兼容与启动清仓）。下面保留原文。
+
 - **日期**：2026-11-11
 - **状态**：已定方向（方案，代码未写。索引四档没有「已定方向」，生成结果会落在「未知」）
 - **背景**：H4（v0.5.0）只给 `routine_run` 写 `meta.receipt`。工单 / 分身仍在终态当时把父会话 input 交出去，靠确定性 requestId（D42）只交一次，巡检不捞。`delivery-batch.ts` 已能算桶和 `flushAt`，没有调用方。账本规格 §3.3 要求按来源会话合并，`report` 相位不得睡觉。0.6.0 是 v0.2.0 的停机窗口（D167、`docs/refactor/11-plan-060.md`），本项没有 DDL。编号：开工时 master 最大是 D169；写文档期间 PR #217 把 D170 给了 G-59、PR #219 把 D171 给了 K-f/K-g，本条顺延为 D172。
@@ -4815,3 +4817,33 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/subagent-sync-source.test.ts`（源码断言）校验 `useAppEvents` 监听 `subagent` 事件及调用 `upsertSubagent` 接线、`pollSchedule.ts` 契约措辞及重连重试；
   - `node scripts/decisions-index.mjs --check` 校验索引一致且编号连续无冲突。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D249. 取消工单/分身 60 秒回执合批延迟，改为完成即直投并保留送达账本与巡检防丢
+
+- **日期**：2026-11-17
+- **状态**：已落地
+- **背景**：
+  1. D248 把分身与工作台状态接成 SSE 实时推送后，用户在工作台已可立刻看到分身进入 `completed`，但父 Bot 对话仍要等 ~60 秒才收到回执；
+  2. 该 60 秒等待源自 D172（H4b）：`deliverTerminalWork` 将 `completed` / `timeout` 及部分 `failed` 的工单/分身回执交给 `shape.hold` 暂存，等待 `batchFlush`（`BATCH_WINDOW_MS = 60_000`，硬顶 `120_000`）按来源会话合批提交，而实际并行派出的分身大多不会同时完成，白白阻塞父会话 60 秒。
+- **决定**：
+  1. **完成即直投，取消合批窗口与后台轮询**：
+     - `WorkRuntime.startClocks()` 不再启动 `batchFlush` 的周期定时器；
+     - `WorkRuntime.deliverTerminalWork()` 去掉 `holdsReceipt` / `shape.hold` 分叉，所有工单（`assignment`）与分身（`subagent`）终态补记用量后直接走 `ledger.ports.terminal(delivery)`；
+     - `work-delivery.ts` 移除 `WorkDeliveryShapes` 与 `holdTerminal` 分叉，同时让 `deliverAssignment` 与 `deliverSubagent` 一样在提交父会话回执后调用 `supersedeQueuedReceiptCopies` 清掉同 `taskId` 的残留排队副本。
+  2. **保留送达账本（H4）与 `ReceiptSweep` 防丢**：
+     - `delivery-ledger.ts` 保持终态与 `meta.receipt = 'required'` 同一 savepoint 写入（不改动 `receiptForMerge` 与 `turn_limit` 语义）；
+     - `ledger.ports.terminal` 在调 `shape.terminal` **之前** 先通过 `receiptTicketOf` 计算确定性 `requestId`（`report:<id>[:round]` / `subagent-report:<id>`）并写入 `meta.receipt_id`；若来源会话不存在或分身的父工单已终态，当场标为 `waived`；
+     - `shape.terminal` 完成后立即经 `confirmAfterDelivery` 核对底座记录并盖 `delivered_at`；未立即入转录或提交中断时，仍由 `ReceiptSweep` 按既定退避观测、原 id / `:re` 重交或收口 `exhausted`；
+     - `WorkReceipts.resubmitReceipt` 增加单条分身巡检守卫：若重交时父工单已变为终态，直接标为 `waived`。
+  3. **向后兼容与平滑升级**：
+     - `WorkRuntime.startClocks()` 启动时以 `scanOnce({ force: true })` 立即无等待清仓升级前遗留的 `receipt = 'required' AND receipt_id IS NULL` 行（使用真实墙钟作 `delivered_at`）；
+     - 保留 `Platform.flushReceiptBatches`（兼容公开方法列表与运维/测试钩子）、历史 `report-batch:` 重交分支及前端 `work-batch` 消息渲染（D222）。
+- **后果 / 取舍**：
+  - 分身与工单完成后父会话毫秒级收到回执与叫醒，与工作台实时状态对齐；代价是并发 N 个分身 = N 条回执 = N 个父会话回合，同窗口并发完成的多个分身将各自独立触发一次回执投递与父会话响应，不再合并成 `work-batch`；
+  - 升级后首次启动会强制清仓补投历史 `required` 行（父会话可能瞬间收到一批回执）；
+  - 可靠性不降级，保留后台 60s 周期兜底时钟防丢，继续复用 `delivery-ledger` + `ReceiptSweep` 的幂等与重交机制。
+- **验证**：
+  - `test/immediate-work-receipt.test.ts`（10 例）：账本直投 `receipt_id` 顺序与 `delivered_at`、`ticketOf` 返回空立即 `waived`、`ReceiptSweep` 缺失/死亡分别按原 id 与 `:re` 重交、真 Platform 单个与并发分身零合批直投、工单直投、父工单终态分身 `waived`、升级前遗留行无等待清仓、巡检重交分身遇终态父工单 `waived`、父 DM 忙碌时立即清理排队旧副本；
+  - 既有 e2e（`work-wire` / `report-entry` / `subagent-continue` / `turn-limit` / `unread-activity` / `dialog-batch3-cron`）移除 `flushReceiptBatches` 人为推进并全绿；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致。
+- **回滚**：revert 对应提交即可，无 DDL 变更或数据迁移。

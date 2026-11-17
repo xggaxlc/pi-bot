@@ -96,6 +96,9 @@ export interface BatchFlushPorts {
   log?(message: string, error?: unknown): void;
   /** 一行一件事的观测记录（方案 §5）：哪条回执进了哪个批、批里几条、结果如何。不打正文。 */
   info?(message: string): void;
+  /** 可选：覆盖首扫延迟与常规扫描间隔（测试/快速兜底用）。 */
+  readonly firstDelayMs?: number;
+  readonly intervalMs?: number;
 }
 
 /** 一次扫描的结果。重叠被丢掉时 `scanned` 是 0，且这一次没读库。 */
@@ -116,8 +119,9 @@ export interface BatchFlusher {
    * 手动扫一次（测试与「启动后立刻对账」用）。重叠时就地返回 `{skipped: true}`。
    *
    * `options.now` 只给测试 / 运维用（「把这个窗口现在刷掉」，例如停机前）：缺省走注入的时钟，不读墙钟。
+   * `options.force` 跳过窗口等待立即全部投递，同时保持真实 `now` 作为 `delivered_at` 与 `entry.data.at`。
    */
-  scanOnce(options?: { readonly now?: number }): Promise<BatchFlushOutcome>;
+  scanOnce(options?: { readonly now?: number; readonly force?: boolean }): Promise<BatchFlushOutcome>;
 }
 
 /** 单条回执的 requestId：工单带轮次，分身不带（D42 的两个前缀函数，别在这里手写字符串）。 */
@@ -266,6 +270,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     bucket: ReceiptBatch,
     rows: readonly BatchFlushRow[],
     now: number,
+    force = false,
   ): Promise<number> => {
     const byId = new Map(rows.map((row) => [row.workId, row]));
     const texts = new Map<string, string>();
@@ -300,11 +305,11 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       if (remaining.length === 0) return 0;
       let flushed = 0;
       for (const next of bucketReceipts(remaining)) {
-        if (now < next.flushAt) {
+        if (!force && now < next.flushAt) {
           nextFlushAt = Math.min(nextFlushAt, next.flushAt);
           continue;
         }
-        flushed += await flushBucket(origin, next, rows, now);
+        flushed += await flushBucket(origin, next, rows, now, force);
       }
       return flushed;
     }
@@ -357,12 +362,13 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     return ordered.length;
   };
 
-  const scanOnce = async (options?: { readonly now?: number }): Promise<BatchFlushOutcome> => {
+  const scanOnce = async (options?: { readonly now?: number; readonly force?: boolean }): Promise<BatchFlushOutcome> => {
     // 旗标先看再置：同一 tick 里第二次调用（或上一扫还没 await 完）就地返回，连 `candidates()` 都不读。
     if (busy) return { skipped: true, scanned: 0, flushed: 0, pending: 0 };
     busy = true;
     try {
       const now = options?.now ?? ports.now();
+      const force = options?.force === true;
       const rows = await ports.candidates();
       nextFlushAt = Number.POSITIVE_INFINITY;
       const byOrigin = new Map<string, BatchFlushRow[]>();
@@ -394,12 +400,12 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
           completedAt: row.completedAt,
         }));
         for (const bucket of bucketReceipts(candidates)) {
-          if (now < bucket.flushAt) {
+          if (!force && now < bucket.flushAt) {
             pending += 1;
             nextFlushAt = Math.min(nextFlushAt, bucket.flushAt);
             continue;
           }
-          flushed += await flushBucket(origin, bucket, group, now);
+          flushed += await flushBucket(origin, bucket, group, now, force);
         }
       }
       if (pending > 0) ports.info?.(`pending origins=${pending} nextFlushAt=${nextFlushAt}`);
@@ -411,7 +417,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
 
   const tick = (): Promise<void> => {
     scheduled = false;
-    return scanOnce()
+    return scanOnce({ force: true })
       .catch((error) => {
         // 整次扫描失败（`candidates()` 自己抛）：记一笔，等下一刻。定时器不能因为一次失败就停。
         ports.log?.('刷桶：整次扫描失败', error);
@@ -421,11 +427,14 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       });
   };
 
-  /** 下一拍：最近的 `flushAt` 与 60 秒取小；没有在等的桶就常规节拍。 */
+  /** 下一拍：最近的 `flushAt` 与兜底周期取小；没有在等的桶就常规节拍。 */
   const delayOf = (): number => {
-    if (!Number.isFinite(nextFlushAt)) return SWEEP_INTERVAL_MS;
+    const interval =
+      ports.intervalMs ??
+      (process.env.PI_BATCH_FLUSH_INTERVAL_MS ? Number(process.env.PI_BATCH_FLUSH_INTERVAL_MS) : SWEEP_INTERVAL_MS);
+    if (!Number.isFinite(nextFlushAt)) return interval;
     const wait = nextFlushAt - ports.now();
-    return Math.min(SWEEP_INTERVAL_MS, Math.max(wait, 1_000));
+    return Math.min(interval, Math.max(wait, 1_000));
   };
 
   const schedule = (delayMs: number): void => {
@@ -437,8 +446,13 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     start(): void {
       if (!stopped) return;
       stopped = false;
+      const firstDelay =
+        ports.firstDelayMs ??
+        (process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS
+          ? Number(process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS)
+          : SWEEP_FIRST_DELAY_MS);
       // 与巡检同一个首扫延迟：让启动期的对账先跑完（账本 §3.2）。
-      if (!scheduled) schedule(SWEEP_FIRST_DELAY_MS);
+      if (!scheduled) schedule(firstDelay);
     },
     stop(): void {
       stopped = true;

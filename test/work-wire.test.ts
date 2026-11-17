@@ -286,9 +286,10 @@ test('工单：终态进 work_items（事件一条），旧 tasks 表一行不�
   assert.equal(dispatched.ok, true, dispatched.message);
   const taskId = dispatched.task!.id;
 
-  await waitFor(() => platform.db.getTask(taskId)?.status === 'completed', 'the work order completes');
-  // H4b：可合并终态的父会话回执由刷桶器在窗口之后交（D172）。测试不能真等 60 秒，把窗口拨过去。
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  await waitFor(
+    async () => (await platform.transcript(pm.dm)).some((entry) => entry.text.includes('WIRE-DONE')),
+    'the work order receipt reaches the delegator immediately',
+  );
 
   const row = platform.db.getTask(taskId)!;
   assert.equal(row.status, 'completed');
@@ -310,8 +311,10 @@ test('分身：终态进 work_items（事件一条），旧 subagent_runs 表一
   assert.equal(spawned.ok, true, spawned.message);
   const runId = spawned.runId!;
 
-  await waitFor(() => platform.db.getSubagent(runId)?.status === 'completed', 'the subagent completes');
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  await waitFor(
+    async () => (await platform.transcript(bot.dm)).some((entry) => entry.text.includes('WIRE-DONE')),
+    'the subagent receipt reaches the parent immediately',
+  );
 
   assert.equal(platform.db.getSubagent(runId)!.status, 'completed');
   assert.deepEqual(eventKeys(runId), ['terminal:completed']);

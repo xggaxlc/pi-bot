@@ -344,7 +344,6 @@ test('定时任务叫醒主对话后，主对话可以派任务：看板行挂�
   assert.equal(row.depth, 1);
 
   await waitFor('child task settled', () => platform.db.getTask(row.id)?.status === 'completed');
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
   await waitFor('receipt in the DM', async () =>
     (await textsOf(ownerDm)).some((text) => text.includes(`[任务 #${row.id} 完成]`)),
   );

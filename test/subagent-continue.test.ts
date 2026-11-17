@@ -171,9 +171,11 @@ const live = (status: string): boolean => status === 'queued' || status === 'run
 const runOf = (id: string) => platform.db.getSubagent(id)!;
 const sessionOf = (id: string) => String(runOf(id).subagentConversationId);
 const waitTerminal = async (id: string) => {
-  await waitFor(`分身 #${id} 结束`, () => !live(runOf(id).status));
-  // H4b：分身的可合并终态回执由刷桶器在窗口之后交（D172）；测试不能真等 60 秒，把窗口拨过去。
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  await waitFor(`分身 #${id} 结束`, () => {
+    const row = runOf(id);
+    if (live(row.status)) return false;
+    return row.status === 'cancelled' || (row.progress !== '排队中' && row.progress !== '执行中');
+  });
 };
 const waitStatus = (id: string, status: string) => waitFor(`分身 #${id} 变成 ${status}`, () => runOf(id).status === status);
 

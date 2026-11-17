@@ -578,9 +578,7 @@ export class Platform {
   }
 
   /**
-   * 现在就把到点的合并桶刷掉（测试与「停机前把窗口结掉」用）。实现在 `work-runtime.ts`。
-   *
-   * `now` 只给测试：e2e 用例不能真等一个 60 秒窗口；`start()` 之后正常路径由 timer 自己刷，不需要调这里。
+   * 清掉尚未抢 `receipt_id` 的历史合批遗留行（测试与「启动清理升级前遗留未投递回执」用）。实现在 `work-runtime.ts`。
    */
   async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> {
     await this.workRuntime.flushReceiptBatches(options);
@@ -683,7 +681,7 @@ export class Platform {
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();
-    // H4 回执巡检 + H4b 刷桶器：与 `scheduler.start()` 同一段，都是「启动之后才有的钟」。
+    // H4 回执巡检 + 启动清历史未投递回执：与 `scheduler.start()` 同一段，都是「启动之后才有的钟」。
     this.workRuntime.startClocks();
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
     // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.

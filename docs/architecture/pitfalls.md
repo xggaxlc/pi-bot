@@ -95,7 +95,7 @@
 - **同族但更窄的口子（未修，G-61 的接续）**：`settleWatchCheck()` 先 `releaseCheckSlot()` 再 `await launchRun()`，微窗口里等待中的第 4 只可以占掉刚放出的名额，随后主运行再拿 `running_run_id`，瞬时可能到 4。再次改这段时把「放名额」与「拿 `running_run_id`」放进同一个同步段，或先占后放。
 - **`watch` 的名额在同一个同步段里数**：判定（`inFlightOthersOf`）与占位（`setCheckRunId`）之间跨 `await` 会让 4 只同时到点的计划都过闸（G-61，已修）。改这段时别在两者之间插入 `await`。
 - **`continue` 的会话指针只认 routine 自己的线程文档**：从 `scheduled_task_runs`（每计划只留 50 行）找会被保留裁剪吃掉，然后静默退回 `fresh`——卡片照到、运行行照绿、列照写 `continue`，看不出坏了。`hideLegacyTaskThreads()` 判「有没有人指」只取最新 5000 条 `routine_run`，稀跑计划仍有理论风险（未修，见 D181）。
-- **回执合并桶**（D172 / PR #233）：一个窗口多条回执合成一条；取消 / 失败 / 轮次上限 / 定时直投**不进桶**，也不推别人的 `flushAt`。来源会话没了（被删/迁移遗留）不要只在巡检里抛错，应**收口成 `exhausted` + 一条 display-only note**（投到该回执主人的 DM），仅当行本身不存在（id 不属于工单/分身）才抛。
+- **回执立即直投与历史合批兼容**（D172 已被 D249 取代）：工单 / 分身终态取消 60 秒合批窗口，改为**完成即直投**（`deliverTerminal` 前先在账本记 `receipt_id` 或在缺来源 / 父工单已终态时标 `waived`，之后仍走 `ReceiptSweep` 巡检防丢与 `:re` 重交）；仅在启动时通过 `batchFlush` 立即清仓升级前遗留的 `receipt_id IS NULL` 行，并保留历史 `report-batch:` 重交与前端 `work-batch` 渲染兼容。来源会话没了（被删/迁移遗留）不要只在巡检里抛错，应**收口成 `exhausted` + 一条 display-only note**（投到该回执主人的 DM），仅当行本身不存在（id 不属于工单/分身）才抛。
 - **`runtime.db.tasks.kind`（和同一个坑里的 `request_id`）存的是 JSON 编码的字符串**：`"app.routine"` 带前后引号、length 13。直接跟 `'app.routine'` 等值比较**恒为假**，而且**夹具存裸值时完全看不出来**——夹具要照 durable 的写法 `JSON.stringify(kind)`（G-alarm：S-d 的「睡着的闹钟不算在途」在测试里绿、在真库上恒假，0.7.0 上只要有一只启用的计划就永久拒绝升级）。读这两列一律先过 `normalizeTaskKind()`，见 D186。
 
 ## 平台与智能体安全
