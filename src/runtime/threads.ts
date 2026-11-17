@@ -24,6 +24,7 @@ import { loadEnvironments } from '../domain/environments.js';
 import { loadMcpConfig } from '../plugins/mcp.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
+import { SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
 import { MODEL_ERROR_REASON } from './turn-limit.js';
 import {
@@ -124,7 +125,7 @@ export class ThreadService {
    */
   private fallbackRef(bot: BotConfig): ModelRef | undefined {
     const raw = bot.fallbackModel?.trim();
-    if (!raw) return undefined;
+    if (!raw || (bot.model ?? this.defaultModel())?.provider === SUBSCRIPTION_PROVIDER) return undefined;
     const ref = this.resolveModel(raw);
     if (ref) return ref;
     const key = `${bot.id}\u0000${raw}`;

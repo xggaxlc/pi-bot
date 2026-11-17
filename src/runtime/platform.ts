@@ -11,7 +11,7 @@ import type {
   Tx,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, ensureDir } from '../config.js';
+import { PATHS, SUBSCRIPTION_ENABLED, ensureDir } from '../config.js';
 import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
@@ -75,6 +75,7 @@ import type { StaleRunningReport } from './stale-work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
+import { ProviderAuth } from './provider-auth.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createUsagePost, type UsagePost } from './usage-post.js';
@@ -161,7 +162,8 @@ export class Platform {
   readonly memory: MemoryStore;
   readonly memoryDb: MemoryDb;
   readonly events = new EventBus();
-  readonly models = new ModelManager();
+  readonly providerAuth = new ProviderAuth(PATHS.data, { enabled: SUBSCRIPTION_ENABLED });
+  readonly models = new ModelManager(this.providerAuth);
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -705,6 +707,7 @@ export class Platform {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    await this.providerAuth.stop();
     this.eventsUnsub?.();
     this.eventsUnsub = undefined;
     this.runningConversations.clear();

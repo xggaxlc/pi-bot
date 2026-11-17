@@ -27,6 +27,9 @@ import type {
 } from '../types';
 import { continuePath } from './continue';
 import { markAuthRequired } from './auth';
+import {
+  PROVIDER_AUTH_HEADER, PROVIDER_AUTH_PATH, type ProviderAuthDisconnect, type ProviderAuthStatus,
+} from '../../../src/contracts/provider-auth';
 
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: any;
@@ -427,6 +430,34 @@ export function deleteProvider(id: string): Promise<{ ok: boolean; id: string }>
     method: 'DELETE',
   });
 }
+
+function subscriptionRequest<T>(path: string, options: ApiOptions): Promise<T> {
+  return api<T>(`${PROVIDER_AUTH_PATH}${path}`, {
+    ...options,
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: { [PROVIDER_AUTH_HEADER]: '1' },
+  });
+}
+
+export const subscriptionAuth = {
+  session: (signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>('/session', { method: 'POST', signal }),
+  status: (signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>('', { signal }),
+  start: (newAccount: boolean, signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>('/attempts', { method: 'POST', body: { newAccount }, signal }),
+  callback: (id: string, callbackUrl: string, signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>(`/attempts/${encodeURIComponent(id)}/callback`, {
+      method: 'POST', body: { callbackUrl }, signal,
+    }),
+  cancel: (id: string, signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>(`/attempts/${encodeURIComponent(id)}`, { method: 'DELETE', signal }),
+  refreshModels: (signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthStatus>('/models', { method: 'POST', signal }),
+  disconnect: (signal: AbortSignal) =>
+    subscriptionRequest<ProviderAuthDisconnect>('', { method: 'DELETE', signal }),
+};
 
 export function probeProvider(
   id: string,
