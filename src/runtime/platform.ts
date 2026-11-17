@@ -50,7 +50,6 @@ import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
-import { MemoryDreamer, type createMemoryDreamTask } from '../memory/distill-dream.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
@@ -100,7 +99,6 @@ import {
   createPluginRegistry,
   createTaskDefinitions,
   installFollowUpTask,
-  installMemoryDreamTask,
   installTaskDefinitions,
   openPlatformHarness,
   recoverFromStorageFailure,
@@ -193,8 +191,6 @@ export class Platform {
   private readonly usagePost: UsagePost;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
-  private memoryDreamTask!: ReturnType<typeof createMemoryDreamTask>;
-  private readonly memoryDreamer: MemoryDreamer;
   private readonly riskClassifier: RiskClassifier;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
@@ -295,14 +291,6 @@ export class Platform {
     registerApprovalsController(this, this.approvals);
     this.riskClassifier = new RiskClassifier({
       autoClassifier: createModelRiskClassifier(this.models, this.store),
-    });
-    this.memoryDreamer = new MemoryDreamer({
-      db: this.db,
-      store: this.store,
-      memory: this.memory,
-      memoryDb: this.memoryDb,
-      models: this.models,
-      harness: () => this.harness,
     });
     this.live = createLiveView({
       store: this.store,
@@ -630,7 +618,6 @@ export class Platform {
     this.subagentTask = tasks.subagentTask;
     this.memoryDistillTask = tasks.memoryDistillTask;
     this.dmDistillTask = tasks.dmDistillTask;
-    this.memoryDreamTask = tasks.memoryDreamTask;
     this.workTask = this.workRuntime.buildWorkTask();
     installTaskDefinitions(this.registry, [
       this.assignmentTask,
@@ -643,7 +630,6 @@ export class Platform {
       this.scheduler.routineTask,
     ]);
     installFollowUpTask(this.registry, this.followUps.followUpTask);
-    installMemoryDreamTask(this.registry, this.memoryDreamTask);
 
     this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
     this.harness = await openPlatformHarness(
@@ -695,7 +681,6 @@ export class Platform {
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
     // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
     this.startUploadsGc();
-    this.memoryDreamer.start();
 
     this.harness.closed.then((end) => {
       if (end.kind !== 'failed') return;
@@ -722,7 +707,6 @@ export class Platform {
     await this.webhooks.stop();
     this.workRuntime.stopClocks();
     this.uploads.stop();
-    this.memoryDreamer.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
