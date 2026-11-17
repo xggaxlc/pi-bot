@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { importWeb } from './helpers/web.js';
+import { importWeb, readWebSource } from './helpers/web.js';
 
 const { BUSY_POLL_MS, IDLE_POLL_MS, pageVisible, pollIntervalMs } = await importWeb<{
   BUSY_POLL_MS: number;
@@ -20,9 +20,17 @@ const { BUSY_POLL_MS, IDLE_POLL_MS, pageVisible, pollIntervalMs } = await import
   pollIntervalMs: (gate: { visible: boolean; open: boolean; active: boolean }) => number;
 }>('lib/pollSchedule');
 
-const { patchApprovalStatus, upsertApproval, upsertTask } = await importWeb<{
+const {
+  mergeSubagentRuns,
+  patchApprovalStatus,
+  upsertApproval,
+  upsertSubagentRun,
+  upsertTask,
+} = await importWeb<{
+  mergeSubagentRuns: (existing: any[] | undefined, fetched: any[], requestStartedAt?: number) => any[];
   patchApprovalStatus: (rows: any[], patch: { id: string; status: string }) => any[];
   upsertApproval: (rows: any[], next: any) => any[];
+  upsertSubagentRun: (rows: any[], next: any) => any[];
   upsertTask: (rows: any[], next: any) => any[];
 }>('lib/boardUpsert');
 
@@ -216,4 +224,77 @@ test('reduceScheduleEvent: 删除只摘掉那一行；没这行 / 没带 schedul
   );
   assert.equal(reduceScheduleEvent(rows, { deletedId: 's-ghost' }), rows);
   assert.equal(reduceScheduleEvent(rows, {}), rows);
+});
+
+// ------------------------------------------------------------------ 分身运行合并
+
+const subagentRow = (over: Record<string, unknown> = {}): any => ({
+  id: 'sa_1',
+  botId: 'bot-a',
+  parentConversationId: 'conv-a',
+  conversationId: 'conv-sa-1',
+  title: '检查构建状态',
+  spec: '检查一次构建',
+  status: 'queued',
+  progress: '',
+  createdAt: 1_700_000_000_000,
+  updatedAt: 1_700_000_000_000,
+  ...over,
+});
+
+test('upsertSubagentRun: 新分身插到最前，已有按 updatedAt 乱序保护并保持相同内容引用', () => {
+  const rows = [subagentRow({ id: 'sa_1', updatedAt: 10, status: 'running' })];
+  const added = upsertSubagentRun(rows, subagentRow({ id: 'sa_2', updatedAt: 20, status: 'queued' }));
+  assert.deepEqual(
+    added.map((row) => row.id),
+    ['sa_2', 'sa_1'],
+  );
+  // 更旧的 updatedAt 不覆盖已有状态
+  assert.equal(upsertSubagentRun(added, subagentRow({ id: 'sa_1', updatedAt: 5, status: 'queued' })), added);
+  // 内容完全相同返回原引用
+  assert.equal(upsertSubagentRun(added, subagentRow({ id: 'sa_1', updatedAt: 10, status: 'running' })), added);
+  // 更高 updatedAt 原位更新
+  const finished = upsertSubagentRun(added, subagentRow({ id: 'sa_1', updatedAt: 30, status: 'completed' }));
+  assert.deepEqual(
+    finished.map((row) => `${row.id}:${row.status}`),
+    ['sa_2:queued', 'sa_1:completed'],
+  );
+});
+
+test('mergeSubagentRuns: 全量拉取保留在途期间到达的更新 SSE 事件，内容不变复用原引用', () => {
+  const inMemory = [
+    subagentRow({ id: 'sa_new', updatedAt: 120, status: 'running' }),
+    subagentRow({ id: 'sa_1', updatedAt: 110, status: 'completed', progress: '已完成' }),
+  ];
+  const fetchedStale = [
+    subagentRow({ id: 'sa_1', updatedAt: 100, status: 'running', progress: '处理中' }),
+  ];
+  const merged = mergeSubagentRuns(inMemory, fetchedStale, 90);
+  assert.deepEqual(
+    merged.map((row) => `${row.id}:${row.status}`),
+    ['sa_new:running', 'sa_1:completed'],
+  );
+  // 完全等价时不换数组引用
+  assert.equal(mergeSubagentRuns(merged, fetchedStale, 90), merged);
+});
+
+test('pollSchedule: 文档措辞已同步为已有 subagent SSE，旧的“没有 SSE / 唯一数据来源”已消除', () => {
+  const source = readWebSource('lib/pollSchedule.ts');
+  assert.ok(!source.includes('分身状态本来就没有 SSE 事件'), '旧措辞“分身状态本来就没有 SSE 事件”不应存在');
+  assert.ok(!source.includes('轮询是**唯一**的数据来源'), '旧措辞“轮询是唯一的数据来源”不应存在');
+  assert.ok(
+    source.includes('已有 `subagent` SSE；轮询仅作展开态兜底（15s/60s），收起态只做首次拉取与断线重连单次刷新'),
+    '新措辞必须存在',
+  );
+});
+
+test('upsertSubagentRun: 同 updatedAt 时优先保留终态，避免同毫秒 running 回退已完成分身', () => {
+  const finished = [subagentRow({ id: 'sa_1', updatedAt: 50, status: 'completed' })];
+  // 同 updatedAt 的 running 事件不覆盖 completed
+  const kept = upsertSubagentRun(finished, subagentRow({ id: 'sa_1', updatedAt: 50, status: 'running' }));
+  assert.equal(kept[0].status, 'completed');
+  // 同 updatedAt 的 completed 允许覆盖 running
+  const running = [subagentRow({ id: 'sa_1', updatedAt: 50, status: 'running' })];
+  const promoted = upsertSubagentRun(running, subagentRow({ id: 'sa_1', updatedAt: 50, status: 'completed' }));
+  assert.equal(promoted[0].status, 'completed');
 });

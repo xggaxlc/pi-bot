@@ -13,10 +13,33 @@ interface InspectorSectionProps {
   collapsedBarColor?: string;
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** 可选受控开合（如 `SubagentsSection` 需区分收起初始拉取与展开轮询）。 */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /** 递增的正整数信号：外部触发定位（如点击「查看定时任务」）时自动展开该模块。 */
   openSignal?: number;
   children: React.ReactNode;
   className?: string;
+}
+
+export function readInspectorSectionOpen(id: string, defaultOpen: boolean): boolean {
+  if (typeof window === 'undefined') return defaultOpen;
+  try {
+    const saved = window.localStorage.getItem(`pi-inspector-section-v2-${id}`);
+    if (saved !== null) return saved === 'true';
+  } catch {
+    // 忽略隐私模式下的 localStorage 异常
+  }
+  return defaultOpen;
+}
+
+export function writeInspectorSectionOpen(id: string, open: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`pi-inspector-section-v2-${id}`, String(open));
+  } catch {
+    // ignore
+  }
 }
 
 export const InspectorSection: React.FC<InspectorSectionProps> = ({
@@ -29,47 +52,30 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   collapsedBarColor = 'bg-emerald-500',
   badge,
   defaultOpen = true,
+  open: controlledOpen,
+  onOpenChange,
   openSignal = 0,
   children,
   className = '',
 }) => {
-  const storageKey = `pi-inspector-section-v2-${id}`;
-  const [open, setOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return defaultOpen;
-    try {
-      const saved = window.localStorage.getItem(storageKey);
-      if (saved !== null) return saved === 'true';
-    } catch {
-      // 忽略隐私模式下的 localStorage 异常
-    }
-    return defaultOpen;
-  });
+  const [uncontrolledOpen, setUncontrolledOpen] = useState<boolean>(() =>
+    readInspectorSectionOpen(id, defaultOpen),
+  );
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
 
   useEffect(() => {
     if (openSignal > 0) {
-      setOpen(true);
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(storageKey, 'true');
-        } catch {
-          // ignore
-        }
-      }
+      if (controlledOpen === undefined) setUncontrolledOpen(true);
+      onOpenChange?.(true);
+      writeInspectorSectionOpen(id, true);
     }
-  }, [openSignal, storageKey]);
+  }, [openSignal, id, controlledOpen, onOpenChange]);
 
   const toggle = () => {
-    setOpen((prev) => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(storageKey, String(next));
-        } catch {
-          // ignore
-        }
-      }
-      return next;
-    });
+    const next = !open;
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+    writeInspectorSectionOpen(id, next);
   };
 
   const effectiveSubtitle = !open && collapsedSummary !== undefined ? collapsedSummary : subtitle;

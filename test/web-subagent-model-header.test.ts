@@ -159,6 +159,7 @@ test('SubagentsSection：分身卡片展示执行模型与思考等级，不再�
         allBots: [BOT],
         activeBot: BOT,
         availableModels: CATALOG,
+        defaultOpen: true,
         onSelectTask: () => {},
       }),
     );
@@ -174,6 +175,40 @@ test('SubagentsSection：分身卡片展示执行模型与思考等级，不再�
     assert.match(html, />High</);
     assert.ok(html.includes('#0001'));
     assert.ok(html.includes('#0002'));
+  } finally {
+    setSubagentRuns(BOT.id, []);
+  }
+});
+
+test('SubagentsSection：默认折叠但标题栏仍展示当前运行中的分身与进行中徽标', async () => {
+  setSubagentRuns(BOT.id, [
+    baseSubagentRun({
+      id: 'sa_collapsed_1',
+      title: '核对线上构建日志',
+      status: 'running',
+    }),
+    baseSubagentRun({
+      id: 'sa_collapsed_2',
+      title: '历史已完成任务',
+      status: 'completed',
+    }),
+  ]);
+
+  try {
+    const html = await renderUi(
+      h(SubagentsSection, {
+        tasks: [],
+        allBots: [BOT],
+        activeBot: BOT,
+        availableModels: CATALOG,
+        onSelectTask: () => {},
+      }),
+    );
+
+    assert.match(html, /data-inspector-section="subagents"[\s\S]*aria-expanded="false"/, '后台分身默认折叠');
+    assert.ok(html.includes('正在执行：核对线上构建日志'), '折叠态标题栏应显示运行中的分身标题');
+    assert.ok(html.includes('1 进行中'), '折叠态徽标应显示进行中数量');
+    assert.equal(html.includes('查看执行过程'), false, '折叠时不渲染展开态卡片正文');
   } finally {
     setSubagentRuns(BOT.id, []);
   }

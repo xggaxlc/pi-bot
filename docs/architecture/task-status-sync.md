@@ -25,7 +25,7 @@
 | 1 | 派发（`assign_task` / 手动派单） | `src/runtime/work.ts:376`（`upsertTask` 插行） | 插入即 `queued` | ✅ `work.ts:377` | 行生下来就是 `queued`，`progress='排队中'` |
 | 2 | 派发后补 `runtime_task_id` | `markStarted`（`src/runtime/work-status.ts:546`） | 无（只写该列 + `updated_at`） | ✅ `work.ts:410` 的 `noteProgress` | 故意不 upsert `status`：`queued→running` 是 `open` 的活 |
 | 3 | **`open` 开工（建执行会话）** | `src/runtime/work-task.ts:739`（`openAssignment` 的 `deps.apply`） | **`queued→running`** | **❌ → D187 补上**：`work-task.ts:759` 调 `deps.boardStarted`，接线在 `work-runtime.ts` 的 `buildWorkTask()` → SSE `type:'task'` | 不写 `work_item_events`（账本 §2.2） |
-| 4 | 分身 open | `work-task.ts:818 / 842` | `queued→running` | ❌ 不推 | `/api/tasks` 不含 `kind='subagent'`，没有读者（见 §6） |
+| 4 | 分身 open | `work-task.ts:818 / 842` | `queued→running` | ✅ SSE `type:'subagent'`（`src/runtime/platform.ts:1332` 发布） | 经 `Platform.handleWorkStatusChange` 广播分身状态流转（见 §4） |
 | 5 | 开工失败 | `work-task.ts:696`（`failOpen`）+ `work.ts:1025/1027`（派发没建起来） | `queued→failed` / `running→failed` | ✅ `work.ts:1044` 等 | 写 `open-failed` 事件 |
 | 6 | 进展（一句人话） | `setWorkItemProgress`（`work-items-mutate.ts:225`）→ `work.ts:1006` / `work-runtime.ts` 的 `noteWorkProgress` | 无（只写 `progress` + `updated_at`） | ✅ | 派发那句「已派发，正在开任务会话」走这里 |
 | 7 | 终态 | `delivery-ledger.ts:458` 的 `applyWithReceipt`（经 `deps.apply`） | `running→completed/failed/timeout/cancelled` | ✅ `work.ts:762 / 809` 等 | 回执记账与状态同一个事务 |
@@ -46,6 +46,9 @@
 | 3 | 卡片徽标（工作卡） | `web/src/lib/workCard.ts:268` 的 `status`：**有看板行就以行为准**，否则看时间线 | `WorkCard.tsx:119` 的 `StatusBadge` |
 | 4 | 卡片徽标（旧 task-card 行） | `web/src/features/chat/ChatEntryRow.tsx:588`：`task?.status ?? entry.status` | 没有 `taskId` 的历史数据走这条 |
 | 5 | 看板 / 检查器 | `web/src/features/board/*`、`inspector/*` | 同一份 `tasks` |
+| 6 | 分身增量与首拉 | SSE `type:'subagent'`（经 `useAppEvents` → `upsertSubagent`）与按需 `GET /api/subagents` | 一行 `SubagentRun`，前端按 `run.botId` 分桶、按 id + `updatedAt` 合并落库；折叠态工作台徽标实时响应 |
+
+**分身状态同步（PR #379 / D248）**：前端按 `run.botId` 分桶、经 `useAppEvents` → `upsertSubagent` 落库，折叠态工作台徽标不再依赖周期轮询，分身状态变更通过 `subagent` SSE 实时驱动刷新。
 
 **关键点**：3 和 4 的兜底都是「entry 里的 `status`」——那是**写卡那一刻的快照**，不是现状。派发时
 `work.ts:421` 写进卡里的是 `getTask(taskId)?.status ?? 'queued'`，之后没有任何东西再改这张卡。

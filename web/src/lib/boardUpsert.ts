@@ -1,4 +1,10 @@
-import type { ApprovalRequest, BoardTask } from '../types';
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'timeout']);
+
+function isTerminalStatus(status: string): boolean {
+  return TERMINAL_STATUSES.has(status);
+}
+
+import type { ApprovalRequest, BoardTask, SubagentRun } from '../types';
 
 /**
  * SSE 事件 → 本地看板状态（W-d，07-web §1.2 / 07-web-perf P6）。
@@ -36,6 +42,55 @@ export function upsertTask(rows: BoardTask[], next: BoardTask): BoardTask[] {
   const copy = rows.slice();
   copy[index] = next;
   return copy;
+}
+
+/**
+ * 把一条 `subagent` 事件合并进本地分身列表（与 `upsertTask` 同口径：新行插最前、已有行按 `updatedAt` 乱序保护并原位替换）。
+ */
+export function upsertSubagentRun(rows: SubagentRun[], next: SubagentRun): SubagentRun[] {
+  const index = rows.findIndex((row) => row.id === next.id);
+  if (index === -1) return [next, ...rows];
+  const current = rows[index];
+  if (current.updatedAt > next.updatedAt) return rows;
+  if (current.updatedAt === next.updatedAt && isTerminalStatus(current.status) && !isTerminalStatus(next.status)) {
+    // 同 updatedAt 时保留终态，避免同毫秒 running/completed 回退
+    return rows;
+  }
+  if (shallowEqual(current, next)) return rows;
+  const copy = rows.slice();
+  copy[index] = next;
+  return copy;
+}
+
+/**
+ * 将一次 `/api/subagents` 全量拉取结果与内存缓存对齐：
+ * - 若内存里某条已经被更晚到达的 SSE 事件推进到更高的 `updatedAt`，保留内存里更新的那一份；
+ * - 若请求在途期间 SSE 推送了服务端快照尚未包含的新分身（`updatedAt >= requestStartedAt`），保留在最前；
+ * - 内容完全相同时返回原数组引用，避免触发多余重渲染。
+ */
+export function mergeSubagentRuns(
+  existing: SubagentRun[] | undefined,
+  fetched: SubagentRun[],
+  requestStartedAt = 0,
+): SubagentRun[] {
+  if (!existing || existing.length === 0) return fetched;
+  const byId = new Map<string, SubagentRun>();
+  for (const row of existing) byId.set(row.id, row);
+  const fetchedIds = new Set<string>();
+  const mergedTail = fetched.map((row) => {
+    fetchedIds.add(row.id);
+    const current = byId.get(row.id);
+    if (current && (current.updatedAt > row.updatedAt || (current.updatedAt === row.updatedAt && isTerminalStatus(current.status) && !isTerminalStatus(row.status)))) return current;
+    return row;
+  });
+  const inFlightNew = existing.filter(
+    (row) => !fetchedIds.has(row.id) && row.updatedAt >= requestStartedAt,
+  );
+  const next = inFlightNew.length > 0 ? [...inFlightNew, ...mergedTail] : mergedTail;
+  if (next.length === existing.length && next.every((item, i) => shallowEqual(item, existing[i]))) {
+    return existing;
+  }
+  return next;
 }
 
 /**

@@ -1325,11 +1325,11 @@ export class Platform {
   }
 
   private handleWorkStatusChange(workId: string): void {
-    const botId =
-      this.db.getTask(workId)?.toBotId ??
-      this.db.getSubagent(workId)?.botId ??
-      this.db.getScheduledTaskRun(workId)?.botId;
+    const task = this.db.getTask(workId);
+    const subagent = task ? undefined : this.db.getSubagent(workId);
+    const botId = task?.toBotId ?? subagent?.botId ?? this.db.getScheduledTaskRun(workId)?.botId;
     if (botId) this.emitBotStatusIfChanged(botId);
+    if (subagent) this.events.publish({ type: 'subagent', data: subagent });
   }
 
   private emitBotStatusIfChanged(botId: string): void {

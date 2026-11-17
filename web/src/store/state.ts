@@ -15,6 +15,7 @@
  * **设置页内部的表单一律不进 store**（§2.3「永远不迁」）：它们不是服务端投影，进了只会让 store 变成杂物间。
  */
 
+import { mergeSubagentRuns, upsertSubagentRun } from '../lib/boardUpsert';
 import { INITIAL_TRANSCRIPT_STATE, type TranscriptState } from '../lib/transcriptLoad';
 import {
   applyReadMark,
@@ -191,6 +192,26 @@ export function setSubagentRuns(botId: string, runs: SubagentRun[]): void {
   patch('subagents', (slice) =>
     slice.runsByBotId[botId] === runs ? slice : { runsByBotId: { ...slice.runsByBotId, [botId]: runs } },
   );
+}
+
+/** 收到 SSE `subagent` 事件时原地合并单条分身记录（新行插最前、按 `updatedAt` 乱序保护）。 */
+export function upsertSubagent(run: SubagentRun): void {
+  patch('subagents', (slice) => {
+    const current = slice.runsByBotId[run.botId] ?? [];
+    const next = upsertSubagentRun(current, run);
+    if (next === slice.runsByBotId[run.botId]) return slice;
+    return { runsByBotId: { ...slice.runsByBotId, [run.botId]: next } };
+  });
+}
+
+/** 将 `/api/subagents` 响应与内存状态合并，保留在途期间到达的更新 SSE 事件。 */
+export function syncSubagentRuns(botId: string, fetched: SubagentRun[], requestStartedAt = 0): void {
+  patch('subagents', (slice) => {
+    const existing = slice.runsByBotId[botId];
+    const next = mergeSubagentRuns(existing, fetched, requestStartedAt);
+    if (existing !== undefined && next === existing) return slice;
+    return { runsByBotId: { ...slice.runsByBotId, [botId]: next } };
+  });
 }
 
 /** 看板行里按 id 找一张工单（刷新后 hash 只剩 id 时用）。 */

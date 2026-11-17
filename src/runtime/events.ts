@@ -5,6 +5,7 @@ import type {
   BoardTask,
   GlobalChange,
   ScheduledTask,
+  SubagentRun,
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
 } from '../domain/types.js';
@@ -51,6 +52,7 @@ export interface ActivityEvent {
  */
 export type PlatformEvent =
   | { type: 'task'; data: BoardTask }
+  | { type: 'subagent'; data: SubagentRun }
   | { type: 'schedule'; data: { botId: string; schedule?: ScheduledTask; deletedId?: string } }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }

@@ -156,6 +156,13 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
       allBots: [bot],
       activeBot: bot,
       onSelectTask: noop,
+      topicsPanel: {
+        topics: [],
+        loading: false,
+        error: '',
+        onReload: noop,
+        onOpenTopic: noop,
+      },
       liveState: {
         conversationId: 'conv-1',
         running: false,
@@ -168,12 +175,14 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
         cacheReadTokens: 32_960,
         cacheHitRatio: 0.824,
         tokensPerSecond: 45.6,
+        model: { provider: 'fake', modelId: 'fake-model-1' },
+        thinkingLevel: 'high',
       },
     }),
   );
 
   // 所有模块同屏在一个面板内按折叠块排列
-  for (const sectionTitle of ['运行状态', '后台分身', '智能体协作', '定时任务', '记忆与能力']) {
+  for (const sectionTitle of ['运行状态', '后台分身', '智能体协作', '定时任务', '记忆与能力', '历史话题']) {
     assert.ok(html.includes(sectionTitle), `单面板应同时挂载模块「${sectionTitle}」`);
   }
   // 缓存命中率（保留 1 位小数）与 TPS 显示
@@ -183,4 +192,18 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
   assert.ok(html.includes('输出速度'));
   assert.ok(html.includes('45.6'));
   assert.ok(html.includes('tok/s'));
+
+  // 工作台不再渲染当前模型卡片（聊天框底部已展示）
+  assert.equal(html.includes('当前模型'), false, '工作台运行状态不应再渲染当前模型块');
+  assert.equal(html.includes('fake-model-1'), false, '工作台运行状态及折叠摘要不应渲染模型 ID');
+
+  // 运行状态默认展开，其余五个分组全部默认折叠
+  assert.match(html, /data-inspector-section="runtime"[\s\S]*?aria-expanded="true"/, '运行状态默认展开');
+  for (const collapsedId of ['subagents', 'collaborations', 'scheduled-tasks', 'capabilities', 'topics']) {
+    assert.match(
+      html,
+      new RegExp(`data-inspector-section="${collapsedId}"[\\s\\S]*?aria-expanded="false"`),
+      `工作台分组 ${collapsedId} 应默认折叠`,
+    );
+  }
 });
