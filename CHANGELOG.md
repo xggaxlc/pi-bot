@@ -6,6 +6,27 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.27.1 — 2026-11-18
+
+### 用户可见
+
+- **隐藏了正在用的模型也找得到**：把当前会话正在用的模型从菜单里隐藏后，它不再凭空消失，而是单独成一组「当前使用」钉在菜单最上方；切换模型、会话解析都不受影响
+- **清空前先问一句**：点「清空勾选」会先弹确认框，说明清空后聊天菜单将不显示任何模型、可用「显示全部（含新模型）」恢复，避免误点把菜单清空
+- **分组名更好读**：厂商分组标题不再露出原始 provider id（`team-gateway` 显示为 Team Gateway），原始 id 放进悬停提示便于排查
+- **分组顺序不再乱跳**：已知厂商按预设顺序、其它按字母序排列，模型目录顺序变化不会让菜单分组跟着变
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 升级后请强制刷新一次网页（Ctrl/Cmd+Shift+R）：模型菜单、可见性面板与默认模型选择器都是新前端代码。
+- 无数据库迁移、无配置项变更、无提示词变化（`prompt:snapshot` 5 个场景与上一版一致）。
+
+### 内部
+
+- 合并 PR #398（模型菜单打磨）：新增 `web/src/lib/modelMenu.ts#buildMenuGroups()`（分组 + 当前模型钉顶）、`providerLabel()` 兜底标题、`SettingsModelOption` 统一 props 类型；两处跨目录 import 补 `.js`；删除未纳管的手测脚本 `scripts/test-settings-model-picker.mjs`
+- 每条修复都有负对照（回退修复即变红），新增 `test/model-menu-current.test.ts`、`test/model-visibility-clear.test.ts`
+- 门禁：`npm run check` 2150 tests / pass 2150 / fail 0（oxlint 0 warning 0 error）、`test:empty-home` 2150 tests / pass 2150 / fail 0、`prompt:snapshot` 5 个场景与快照一致且在预算内
+
 ## v0.27.0 — 2026-11-18
 
 ### 用户可见
