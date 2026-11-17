@@ -102,7 +102,10 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
       </div>
 
       {overLimit && (
-        <div className="flex items-start gap-2 rounded-[var(--radius-lg)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-[var(--radius-lg)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300"
+        >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
             当前 Bot 进提示词的可见技能共 <strong className="font-semibold">{indexVisible}</strong> 个（含私有与共享，已超过{' '}

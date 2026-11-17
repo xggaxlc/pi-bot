@@ -6,7 +6,7 @@
     "改法：npm run prompt:snapshot 会打印每个场景的现状字符数，取 ceil(现状 × 1.1)。",
     "例外（K-d / D159）：新增一个工具就要多带它自己的 schema，紧凑 JSON 实测 +674 字符，比原来 10% 的余量大得多，缩句子也追不回来。这里改成「实测值 + 10 字符」——再长的改动必须显式改这个文件，别指望余量吃掉。",
     "为什么不设 token 上限：仓库没有 tiktoken 依赖，不为预算引新依赖（见 PR 说明）。",
-    "sections（T-l / K-g）：技能段不是场景 —— 五个场景的夹具都没有技能，一个字符都不进快照，所以它单列一项。量法写死在 test/skills-snapshot.test.ts：/tmp 造 31 个技能、描述各 120 字，取**只列名字**那份 × 1.1 向上取整（K-g 之后超过 30 个就是这个形状，描述不再进提示词）。",
+    "sections（T-l / K-g）：技能段不是场景 —— 五个场景的夹具都没有技能，一个字符都不进快照，所以它单列一项。量法写死在 test/skills-snapshot.test.ts：/tmp 造 101 个技能、描述各 120 字，取**只列名字**那份 × 1.1 向上取整（K-g 之后超过 100 个就是这个形状，描述不再进提示词）。",
     "下调（P-d / D174，2026-11）：13 个工具改成延迟载入（`deferred`）+ 装常驻 `tool_search` + MCP 提示词块删除，tools 段 19093 → 13236 字符（35 → 24 个对象），五个场景按「新实测 + 10」整体下调。棘轮只会往下：以后谁要让这段变长，得先在这里显式改数并说明理由。",
     "上调（S-g / D183，2026-11，五个场景各 +270）：**唯一一次上调，因为常驻集合真的多了一个工具**。`schedule_task`（1009 字符，本来就已延迟，不进请求体）拆成 9 个 `routine_*`，其中 `routine_list` 按规格必须常驻：它的 schema 210 字符 + 能力清单那一行 49 字符 = 259，实测 260。P-d 也留了同一个口子（「真要长过上限，就在 PR 里改这个数字并说明理由」），这里按那条规则改成「新实测 + 10」。延迟的那 8 个不进请求体，tools 段仍是 25 个对象（24 + `routine_list`）。",
     "下调（提示词抽离收尾，2026-11，五个场景各 −393）：memory / memory_files 去掉 6 个 snake_case 别名参数，tools 段紧凑 JSON 10556 → 10163（实测 −393，五个场景相同）。按棘轮只往下的规则，每个场景减去同样的 393，余量与之前一致，不借机收紧别的项。工具描述搬进 prompts/tools/ 是逐字搬家，字符数不变。",
@@ -17,7 +17,7 @@
     "上调（prompt-p1，2026-11）：单一来源能力表生成全休眠延迟类别摘要、新增运行时与安全审批边界规则（`identity.md` / `rigid.md`）以及顶级 XML 分段容器（`<identity>`/`<thread-role>`/`<capabilities>`/`<environment>`/`<guidelines>`）；按「实测 × 1.05 向上取整」重算：assistant-dm 16142 / dev-dm 16385 / subagent 15913 / work-order 16236 / routine 16705 → 16950 / 17205 / 16709 / 17048 / 17541。",
     "上调（feat/coding-grep-glob，2026-11）：coding 插件新增常驻工具 `grep` 与 `glob`（schema 与工具描述进 tools 段 + 能力清单新增一行）；按「实测 × 1.05 向上取整」重算：assistant-dm 17553 / dev-dm 17796 / subagent 17340 / work-order 17647 / routine 18134 → 18431 / 18686 / 18207 / 18530 / 19041。",
     "上调（feat/todo-ux，2026-11）：todo 插件新增常驻增量更新工具 `todo_update`（schema 与工具描述进 tools 段，能力清单待办行补充 `todo_update`）；按「实测 × 1.05 向上取整」重算：assistant-dm 18584 / dev-dm 18827 / subagent 18277 / work-order 18584 / routine 19071 → 19514 / 19769 / 19191 / 19514 / 20025。",
-    "上调（feat/skills-codemode-prompt，2026-11）：`SKILL_INDEX_NAME_ONLY_ABOVE` 从 30 放宽到 100；101 技能只列名字 1920 字符，按「只列名字 × 1.1 向上取整」重算 `sections.skills-index`：692 → 2112。"
+    "上调（feat/skills-codemode-prompt，2026-11）：`SKILL_INDEX_NAME_ONLY_ABOVE` 从 30 放宽到 100；101 技能只列名字 1920 字符，按 `sections.skills-index` 自己的「只列名字 × 1.1 向上取整」规则（场景那套 × 1.05 不适用于这一项）重算：692 → 2112。"
   ],
   "sections": {
     "skills-index": 2112

@@ -5,6 +5,7 @@ import type { Extension, PromptInput, PromptSection } from '@earendil-works/pi-d
 
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_WORKERS = 2;
+/** pi-durable 保留的内部工具前缀（`CODEMODE_INTERNAL_PREFIX`）；该包没从 `@earendil-works/pi-durable/codemode` 入口导出，这里按同一字面量复用。 */
 const CODEMODE_INTERNAL_PREFIX = 'pi.codemode.';
 
 const activeSandboxes = new Set<CodemodeSandbox>();
@@ -120,7 +121,11 @@ export function createCodemodePlugin(options?: { namespaces?: readonly CodemodeN
   const baseSection = baseExtension.sections?.find((s) => s.key === 'codemode');
   const extension: Extension = {
     ...baseExtension,
-    sections: [createCompactCodemodeSection(baseSection, namespaces)],
+    // 只替换 `codemode` 这一段；底座以后给这个扩展加别的段时不能顺手丢掉（那是静默的信息损失）。
+    sections: [
+      ...(baseExtension.sections ?? []).filter((section) => section.key !== 'codemode'),
+      createCompactCodemodeSection(baseSection, namespaces),
+    ],
   };
   extensionSandboxes.set(extension, sandbox);
   return extension;
