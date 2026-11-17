@@ -276,7 +276,8 @@ export function useAppEvents({
     const refreshActiveSubagents = async () => {
       const state = store.get();
       const botId = state.session.activeBotId;
-      if (!botId || state.subagents.runsByBotId[botId] === undefined) return;
+      // 只要有活跃 Bot 即允许重连刷新；折叠态即使首拉失败（runsByBotId 尚为 undefined）也在此重试自愈，不再直接 return
+      if (!botId) return;
       const startedAt = Date.now();
       try {
         const list = await api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(botId)}`);

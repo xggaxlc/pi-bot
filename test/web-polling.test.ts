@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { importWeb } from './helpers/web.js';
+import { importWeb, readWebSource } from './helpers/web.js';
 
 const { BUSY_POLL_MS, IDLE_POLL_MS, pageVisible, pollIntervalMs } = await importWeb<{
   BUSY_POLL_MS: number;
@@ -276,4 +276,14 @@ test('mergeSubagentRuns: 全量拉取保留在途期间到达的更新 SSE 事�
   );
   // 完全等价时不换数组引用
   assert.equal(mergeSubagentRuns(merged, fetchedStale, 90), merged);
+});
+
+test('pollSchedule: 文档措辞已同步为已有 subagent SSE，旧的“没有 SSE / 唯一数据来源”已消除', () => {
+  const source = readWebSource('lib/pollSchedule.ts');
+  assert.ok(!source.includes('分身状态本来就没有 SSE 事件'), '旧措辞“分身状态本来就没有 SSE 事件”不应存在');
+  assert.ok(!source.includes('轮询是**唯一**的数据来源'), '旧措辞“轮询是唯一的数据来源”不应存在');
+  assert.ok(
+    source.includes('已有 `subagent` SSE；轮询仅作展开态兜底（15s/60s），收起态只做首次拉取与断线重连单次刷新'),
+    '新措辞必须存在',
+  );
 });
