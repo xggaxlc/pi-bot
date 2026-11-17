@@ -139,6 +139,8 @@ export function analyzeToolCallRisk(input: { tool: string; args: unknown; cwd?: 
   } else if (
     input.tool === 'read' ||
     input.tool === 'list_dir' ||
+    input.tool === 'grep' ||
+    input.tool === 'glob' ||
     input.tool === 'write' ||
     input.tool === 'edit' ||
     input.tool === 'send_file'

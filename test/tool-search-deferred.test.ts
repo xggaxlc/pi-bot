@@ -283,7 +283,7 @@ test('点过名要常驻的工具仍当轮提供，延迟的是那 13 个', asyn
   const deferred = new Set(agent.deferred.map((tool) => tool.name));
 
   // 「全部停掉」的评测要求：直接在当轮名单里，先搜索就多一轮。
-  for (const name of ['stop_all_work', 'tool_search', 'bash', 'read', 'write', 'edit', 'list_dir', 'assign_task', 'spawn_subagent', 'list_tasks', 'get_task', 'send_message', 'send_file', 'report_to_user', 'list_bots', 'session_read', 'skill_list', 'skill_read', 'todo_write', 'todo_read']) {
+  for (const name of ['stop_all_work', 'tool_search', 'bash', 'read', 'write', 'edit', 'list_dir', 'grep', 'glob', 'assign_task', 'spawn_subagent', 'list_tasks', 'get_task', 'send_message', 'send_file', 'report_to_user', 'list_bots', 'session_read', 'skill_list', 'skill_read', 'todo_write', 'todo_read']) {
     assert.ok(offered.has(name), `${name} 必须常驻`);
     assert.equal(deferred.has(name), false, `${name} 不许延迟`);
   }

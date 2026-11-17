@@ -14,16 +14,17 @@
     "上调（PR #333 feat/bot-secrets，2026-11）：新增常驻工具 `request_secret`（+schema/能力清单）与整段安全规则 `prompts/kernel/secrets.md`（+延迟工具 `list_secrets`，不进请求体）；按「实测 × 1.05 向上取整」重算：assistant-dm 13843 / dev-dm 14086 / subagent 13743 / work-order 14066 / routine 14657 → 14536 / 14791 / 14431 / 14770 / 15390。",
     "上调（PR #351 feat/interactive-decision-ui，2026-11）：常驻工具 `report_to_user` 新增决定卡字段（`options` / `multiSelect` / `questions` 结构化 schema，+tools 字符），同时将决定卡提问指引从 `kernel/conversation.md` 收窄到 `thread/dm.md`（`subagent`/`work-order` system 段回落）；按「实测 × 1.05 向上取整」重算：assistant-dm 15166 / dev-dm 15409 / subagent 14961 / work-order 15284 / routine 15875 → 15925 / 16180 / 15710 / 16049 / 16669。",
     "上调（prompt-p0 skills-index，2026-11）：`prompts/kernel/skills-index.md` 明确「会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list」，31 技能只列名字 602 → 629 字符，按「只列名字 × 1.1 向上取整」规则重算：662 → 692。",
-    "上调（prompt-p1，2026-11）：单一来源能力表生成全休眠延迟类别摘要、新增运行时与安全审批边界规则（`identity.md` / `rigid.md`）以及顶级 XML 分段容器（`<identity>`/`<thread-role>`/`<capabilities>`/`<environment>`/`<guidelines>`）；按「实测 × 1.05 向上取整」重算：assistant-dm 16142 / dev-dm 16385 / subagent 15913 / work-order 16236 / routine 16705 → 16950 / 17205 / 16709 / 17048 / 17541。"
+    "上调（prompt-p1，2026-11）：单一来源能力表生成全休眠延迟类别摘要、新增运行时与安全审批边界规则（`identity.md` / `rigid.md`）以及顶级 XML 分段容器（`<identity>`/`<thread-role>`/`<capabilities>`/`<environment>`/`<guidelines>`）；按「实测 × 1.05 向上取整」重算：assistant-dm 16142 / dev-dm 16385 / subagent 15913 / work-order 16236 / routine 16705 → 16950 / 17205 / 16709 / 17048 / 17541。",
+    "上调（feat/coding-grep-glob，2026-11）：coding 插件新增常驻工具 `grep` 与 `glob`（schema 与工具描述进 tools 段 + 能力清单新增一行）；按「实测 × 1.05 向上取整」重算：assistant-dm 17553 / dev-dm 17796 / subagent 17340 / work-order 17647 / routine 18134 → 18431 / 18686 / 18207 / 18530 / 19041。"
   ],
   "sections": {
     "skills-index": 692
   },
   "scenarios": {
-    "assistant-dm": 16950,
-    "dev-dm": 17205,
-    "subagent": 16709,
-    "work-order": 17048,
-    "routine": 17541
+    "assistant-dm": 18431,
+    "dev-dm": 18686,
+    "subagent": 18207,
+    "work-order": 18530,
+    "routine": 19041
   }
 }

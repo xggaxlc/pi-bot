@@ -12,6 +12,19 @@
 - **开发机上永远不要**：启动/重启生产服务、读写生产数据目录、跑生产发布。
 - 生产进程不是 watch 模式。Agent 不得自行升级或重启生产；升级方式以 `AGENTS.local.md` 为准。
 
+## 1.1 运维前置（ripgrep >= 14）
+
+平台将 `ripgrep`（`rg`）列为全平台部署前置依赖（最低版本要求 `>= 14`），用于提供高性能文件通配检索（`glob`）与内容搜索（`grep`），并提供完整的 `.gitignore` / `.ignore` 语义（见 D244）。
+
+- **安装命令**：
+  - Ubuntu / Debian: `sudo apt-get install ripgrep`（Debian 12+ / Ubuntu 22.04+ 发行版自带 ripgrep >= 14.x）。
+  - macOS: `brew install ripgrep`。
+- **门禁校验**：
+  - 提交前 `npm run check` 自动执行 `npm run check:rg`，缺失或低于 14 时非零退出并提示安装命令。
+- **缺失时的表现**：
+  - 若生产或测试环境未安装 `rg` 或低于 14，`check:rg` 与单测会直接可操作报错拦截；
+  - 若在未安装 `rg` 的远端执行环境调用 `glob` / `grep`，系统将退化为纯 JS 文件遍历降级模式（仅跳过默认忽略目录与敏感文件，**不解析 `.gitignore`**，返回结果集更大，性能受限）。
+
 ## 2. 标准命令
 
 首次准备（`<dev-workspace>` 换成 `AGENTS.local.md` 里的开发工作区）：
@@ -41,20 +54,21 @@ VITE_API_TARGET=http://localhost:<dev-port> npm run dev:web
 门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run check                                      # = check:deploy-facts + typecheck + check:web + lint + test
+npm run check                                      # = check:deploy-facts + check:rg + typecheck + check:web + lint + test
 ```
 
 拆开跑：
 
 ```bash
 npm run check:deploy-facts                         # 部署事实防泄漏扫描
+npm run check:rg                                   # 校验部署前置 ripgrep（>= 14）是否存在且可用
 npm run typecheck                                  # tsc --noEmit（只覆盖 src/ 与 test/，不含 web/）
 npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验（约 5 秒）
 npm run lint                                       # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**单 PR 门禁 = `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test`**（D224）。
+**单 PR 门禁 = `check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。

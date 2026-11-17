@@ -4698,3 +4698,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `node scripts/decisions-index.mjs --check` 校验通过。
 - **回滚**：revert 对应提交及快照。
 
+
+### D244. 原生代码检索工具（grep/glob）常驻、ripgrep 作为部署前置（>= 14）与纯 JS 降级兜底
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #374）
+- **背景**：
+  1. 编码类任务频繁需要全文检索代码与通配匹配文件路径。此前依赖外部命令或低频延迟加载，交互往返多且开销大。为此平台决定引入原生 `grep` 与 `glob` 工具。
+  2. 实现上，若采用纯 Node.js / ExecutionEnv 递归遍历与正则匹配，在复杂工程树或包含大规模 `.gitignore` 规则的环境下不仅性能慢，且需要额外复杂的 gitignore 解析层。而 `ripgrep`（`rg`）天然提供极致检索速度以及标准的 `.gitignore`、`.ignore`、二进制过滤支持。
+  3. 但 `ripgrep` 作为操作系统外部二进制依赖，未声明在 package.json 内，不同机器环境可能缺失或版本不一致；若裸环境直接失败而无指引，将破坏部署一致性。此外，将 2 个工具从延迟转为常驻导致系统提示词 tools 段增加了 1154 字符，触碰预算边界。
+- **决定**：
+  1. **新增 2 个常驻代码检索工具与 tools 预算取舍**：将 `grep` 与 `glob` 作为内置原生常驻工具（`src/plugins/coding.ts`），归入 `FS_READ_TOOLS` 权限组与只读安全策略，默认提供给开发、代码审阅等核心场景。tools 段因而增加约 1154 字符，团队评估代码检索为核心高频能力，此篇幅预算开销值得承担，预算相应留出合理安全余量。
+  2. **ripgrep 作为全平台部署前置依赖（最低 >= 14）**：明确将 `ripgrep`（`rg`，版本 `>= 14`）列为平台的强制部署前置。生产环境（本机 15.1.0）与开发环境（jp-arm 14.1.0）均已安装发行版包；文档（`README.md`、`docs/ops/dev-workflow.md`）明确声明此运维前置与安装命令（`sudo apt-get install ripgrep` / `brew install ripgrep`）。
+  3. **门禁与测试提供可操作前置校验**：
+     - 新增 `scripts/check-rg.mjs`（`npm run check:rg`），串联入 `npm run check` 门禁流水线。若环境缺失 `rg` 或版本低于 14，门禁立即中断并输出清晰的安装提示。
+     - `test/coding-search-tools.test.ts` 保留针对 `.gitignore` 的断言，并在测试执行前进行 `assertRipgrepPreflight()` 前置校验，环境不满足时直接打印可操作的失败信息，严禁静默跳过或放宽测试。
+  4. **纯 JS 回退明确为降级兜底模式**：保留基于 ExecutionEnv 的纯 JS 文件遍历与逐行搜索作为保底路径，但定位明确为「降级兜底」。工具描述（`prompts/tools/glob.md`、`prompts/tools/grep.md`）与代码注释明确标注「未装 rg 时进入降级模式，不解析 `.gitignore`，结果集更大」，不承诺与 rg 路径功能等价。
+  5. **敏感过滤参数语义修正**：修正 `buildRgSkipGlobs` 参数名为 `hideSecrets`，与真实排除 secrets / auth.password 的行为保持一致。
+- **验证**：
+  - `scripts/check-rg.mjs` 与 `npm run check:rg` 校验通过；
+  - `test/coding-search-tools.test.ts` 5/5 全绿；负对照模拟屏蔽 rg 时准确抛出可操作前置错误；
+  - `npm run prompt:snapshot` 验证提示词快照更新一致且在预算内；
+  - `node scripts/decisions-index.mjs` 重新生成索引并通过 `--check`。
+- **回滚**：revert PR #374 相关提交。

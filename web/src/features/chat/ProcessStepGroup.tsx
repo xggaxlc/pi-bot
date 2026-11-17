@@ -29,6 +29,8 @@ function ToolStepIcon({ toolName }: { toolName?: string }) {
     case 'write':
     case 'edit':
     case 'list_dir':
+    case 'grep':
+    case 'glob':
       return <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     case 'web_search':
     case 'web_fetch':
