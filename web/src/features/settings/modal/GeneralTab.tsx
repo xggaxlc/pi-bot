@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronDown, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
-import { SettingsModelPicker } from '../../../components/SettingsModelPicker';
+import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
@@ -10,7 +10,7 @@ interface GeneralTabProps {
   specs: SettingSpec[];
   drafts: Record<string, string | boolean>;
   sources?: SettingsPayload['sources'];
-  models: Array<{ id: string; provider: string; name?: string }>;
+  models: SettingsModelOption[];
   disabled: boolean;
   onDraftChange: (key: string, next: string | boolean) => void;
 }
