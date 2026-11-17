@@ -17,6 +17,7 @@ import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
 import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
+import { SubscriptionAuthSection } from './provider/SubscriptionAuthSection';
 import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
 
 interface ProvidersTabProps {
@@ -118,7 +119,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)] leading-snug">
-            管理当前生效的官方大模型凭据与私有推理端点，配置保存后系统会自动重载模型并在对话中生效。
+            管理订阅授权、API Key 和私有推理端点。
           </p>
         </div>
 
@@ -149,6 +150,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       </div>
 
       <ModelVisibilitySettings />
+      <SubscriptionAuthSection onModelsChanged={onProvidersChanged} />
 
       {error && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs">
@@ -168,7 +170,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
           <div className="w-12 h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] flex items-center justify-center mx-auto mb-3 text-[var(--text-muted)]">
             <Globe className="w-6 h-6 text-[var(--text-secondary)]" />
           </div>
-          <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未配置任何模型厂商</h4>
+          <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未配置 API 厂商</h4>
           <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md mx-auto leading-relaxed">
             默认仅展示已生效的模型服务。添加官方厂商（如 DeepSeek、Claude、OpenAI、Gemini）或接入私有端点（Ollama、vLLM）后即可直接体验。
           </p>
