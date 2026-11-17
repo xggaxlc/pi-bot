@@ -29,8 +29,8 @@ test('model picker keeps other providers and unversioned aliases in catalog orde
 test('model picker groups providers in catalog order and sorts versions within each group', () => {
   const apiOld = { id: 'gpt-4o', name: 'GPT 4o', provider: 'openai' };
   const apiNew = { id: 'gpt-6.1-sol', name: 'GPT 6.1 Sol', provider: 'openai' };
-  const subscriptionSameId = { ...apiNew, provider: 'chatgpt-subscription' };
-  const subscriptionOld = { id: 'gpt-5', name: 'GPT 5', provider: 'chatgpt-subscription' };
+  const subscriptionSameId = { ...apiNew, provider: 'openai-codex' };
+  const subscriptionOld = { id: 'gpt-5', name: 'GPT 5', provider: 'openai-codex' };
   const deepSeek = { id: 'deepseek-v4-flash', name: 'V4 Flash', provider: 'deepseek' };
   const proxy = { ...apiNew, provider: 'team-gateway' };
   const models = [apiOld, deepSeek, subscriptionOld, apiNew, subscriptionSameId, proxy];
@@ -38,7 +38,7 @@ test('model picker groups providers in catalog order and sorts versions within e
   assert.deepEqual(groupModelOptions(models, ''), [
     { provider: 'openai', label: 'OpenAI API', models: [apiNew, apiOld] },
     { provider: 'deepseek', label: 'DeepSeek', models: [deepSeek] },
-    { provider: 'chatgpt-subscription', label: 'ChatGPT / Codex 订阅', models: [subscriptionSameId, subscriptionOld] },
+    { provider: 'openai-codex', label: 'OpenAI Codex', models: [subscriptionSameId, subscriptionOld] },
     { provider: 'team-gateway', label: 'team-gateway', models: [proxy] },
   ]);
   assert.deepEqual(groupModelOptions(models, ' OpenAI API '), [
