@@ -187,8 +187,50 @@ test('BotHandoffDialog 对派单任务与分身会话都能渲染队列区块', 
       ),
     );
     assert.match(html, /role="dialog"/);
-    assert.match(html, id.startsWith('sa') ? /立即中止/ : /发送追加/);
+    assert.match(html, /发送追加/);
+    assert.match(html, /立即中止/);
+    assert.match(html, /<textarea/);
+    assert.match(html, /追加补充要求或纠偏指示/);
+    assert.equal(html.includes('私有分身不可追加指示'), false);
   }
+  const completedSubagentHtml = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(BotHandoffDialog, {
+        open: true,
+        onOpenChange: () => {},
+        task: { ...baseTask, id: 'sa-dialog-done', status: 'completed' },
+        fromBot: boss,
+        toBot: worker,
+        allBots: [boss, worker],
+        initialQueue: [],
+      }),
+    ),
+  );
+  assert.match(completedSubagentHtml, /分身已结束/);
+  assert.match(completedSubagentHtml, /当前分身已结束，不可再追加指示/);
+  assert.match(completedSubagentHtml, /<textarea[^>]*disabled/);
+
+  const queuedSubagentHtml = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(BotHandoffDialog, {
+        open: true,
+        onOpenChange: () => {},
+        task: { ...baseTask, id: 'sa-dialog-queued', status: 'queued' },
+        fromBot: boss,
+        toBot: worker,
+        allBots: [boss, worker],
+        initialQueue: [],
+      }),
+    ),
+  );
+  assert.match(queuedSubagentHtml, /立即中止/);
+  assert.match(queuedSubagentHtml, /分身排队启动中，开始执行后即可追加指示…/);
+  assert.match(queuedSubagentHtml, /<textarea[^>]*disabled/);
+
   const queuedTaskHtml = await renderUi(
     h(
       TooltipProvider,
@@ -314,3 +356,157 @@ test('任务发送 steer 后，关闭重开可通过 live.queue 读回，且支�
   assert.equal(busyInsideAbort, true, 'abort 窗口内必须报告会话忙，避免任务提前 settle');
   assert.equal(fakeQueue.isInterrupting(workerConvKey), false, '完成后清理占用计数');
 });
+
+test('分身控制台 POST /api/subagents/:id/message 参数校验、拒绝条件与 live.queue 操作', async () => {
+  const missingRes = await app.request('/api/subagents/sa-missing/message', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '补充条件' }),
+  });
+  assert.equal(missingRes.status, 404);
+  assert.deepEqual(await missingRes.json(), { error: '分身不存在' });
+
+  const now = Date.now();
+  const runId = `sa-hq-${++taskSeq}`;
+  platform.db.upsertSubagent({
+    id: runId,
+    botId: worker.id,
+    parentConversationId: String(bossDm.id),
+    subagentConversationId: null,
+    runtimeTaskId: null,
+    continueOf: null,
+    round: 1,
+    title: '分身排队校验',
+    spec: '原目标',
+    status: 'queued',
+    progress: '排队中',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+
+  const emptyRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '   ' }),
+  });
+  assert.equal(emptyRes.status, 400);
+  assert.deepEqual(await emptyRes.json(), { error: 'text 不能为空' });
+
+  const queuedRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '先查配置' }),
+  });
+  assert.equal(queuedRes.status, 400);
+  const queuedBody = (await queuedRes.json()) as { ok: boolean; error: string };
+  assert.equal(queuedBody.ok, false);
+  assert.match(queuedBody.error, /排队等待启动/);
+
+  platform.db.upsertSubagent({
+    ...platform.db.getSubagent(runId)!,
+    status: 'running',
+  });
+  const noSessionRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '先查配置' }),
+  });
+  assert.equal(noSessionRes.status, 400);
+  const noSessionBody = (await noSessionRes.json()) as { ok: boolean; error: string };
+  assert.equal(noSessionBody.ok, false);
+  assert.match(noSessionBody.error, /会话还没建好/);
+
+  platform.db.upsertSubagent({
+    ...platform.db.getSubagent(runId)!,
+    status: 'running',
+    subagentConversationId: workerConvKey,
+  });
+
+  // 会话当前空闲时（例如刚结束前的竞态窗口），whenIdle: 'reject' 必须拒绝而不拉起孤儿回合。
+  const idleRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '空闲窗口测试' }),
+  });
+  assert.equal(idleRes.status, 400);
+  const idleBody = (await idleRes.json()) as { ok: boolean; error: string };
+  assert.equal(idleBody.ok, false);
+  assert.match(idleBody.error, /未在执行或已结束/);
+
+  await fakeRunning();
+
+  const sendRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '用户补充：顺带核对日志', mode: 'steer' }),
+  });
+  assert.equal(sendRes.status, 200);
+  const sendBody = (await sendRes.json()) as { ok: boolean; runId: string; message: string };
+  assert.equal(sendBody.ok, true);
+  assert.equal(sendBody.runId, runId);
+  assert.match(sendBody.message, new RegExp(`已向分身 #${runId} 追加指示`));
+  assert.equal(sendBody.message.includes('已转到后台'), false);
+
+  const reopenRes = await app.request(`/api/threads/${workerConvKey}?taskId=${runId}`);
+  assert.equal(reopenRes.status, 200);
+  const reopenBody = (await reopenRes.json()) as {
+    live: { queue: Array<{ id: string; text: string; mode: string; origin: string }> };
+  };
+  assert.equal(reopenBody.live.queue.length, 1);
+  assert.equal(reopenBody.live.queue[0]!.mode, 'steer');
+  assert.equal(reopenBody.live.queue[0]!.origin, 'bot');
+  assert.match(reopenBody.live.queue[0]!.text, /用户补充：顺带核对日志/);
+
+  const delRes = await app.request(`/api/threads/${workerConvKey}/queue/${reopenBody.live.queue[0]!.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(delRes.status, 200);
+  assert.deepEqual(await delRes.json(), { ok: true });
+
+  const followRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '改成排队模式', mode: 'followUp' }),
+  });
+  assert.equal(followRes.status, 200);
+  const followQueue = ((await (await app.request(`/api/threads/${workerConvKey}?taskId=${runId}`)).json()) as {
+    live: { queue: Array<{ id: string; mode: string }> };
+  }).live.queue;
+  assert.equal(followQueue.length, 1);
+  assert.equal(followQueue[0]!.mode, 'followUp');
+
+  const steerSwitchRes = await app.request(`/api/threads/${workerConvKey}/queue/${followQueue[0]!.id}/steer`, {
+    method: 'POST',
+  });
+  assert.equal(steerSwitchRes.status, 200);
+  assert.deepEqual(await steerSwitchRes.json(), { ok: true });
+  const switchedQueue = ((await (await app.request(`/api/threads/${workerConvKey}?taskId=${runId}`)).json()) as {
+    live: { queue: Array<{ id: string; mode: string }> };
+  }).live.queue;
+  assert.equal(switchedQueue[0]!.mode, 'steer');
+
+  const interruptRes = await app.request(`/api/threads/${workerConvKey}/queue/${followQueue[0]!.id}/interrupt`, {
+    method: 'POST',
+  });
+  assert.equal(interruptRes.status, 200);
+  assert.deepEqual(await interruptRes.json(), { ok: true });
+
+  platform.db.upsertSubagent({
+    ...platform.db.getSubagent(runId)!,
+    status: 'completed',
+    completedAt: Date.now(),
+  });
+  const doneRes = await app.request(`/api/subagents/${runId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '已结束后再发' }),
+  });
+  assert.equal(doneRes.status, 400);
+  const doneBody = (await doneRes.json()) as { ok: boolean; error: string };
+  assert.equal(doneBody.ok, false);
+  assert.match(doneBody.error, /已结束/);
+});
+

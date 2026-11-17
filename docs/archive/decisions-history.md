@@ -4885,3 +4885,35 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/web-render-todo-panel.test.ts` 验证前端面板 SSR 渲染、收起展开与操作交互；
   - `node scripts/decisions-index.mjs --check` 校验索引一致且编号连续。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D251. 向运行中分身追加指示（messageSubagent 与控制台代打）
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #387）
+- **背景**：
+  1. 此前分身（subagent）启动后处于独立执行黑盒状态，直到全部执行完毕或超时投递回执前，父会话 Bot 与人类操作员均无法向其插入补充要求或调整目标方向；
+  2. 若分身中途偏航或出现上下文盲区，调用方此前只能选择被动等待其失败或直接调用 `cancel_subagent` 强制停掉后重开新分身，造成已消耗的上下文与执行进度全部浪费；
+  3. 控制台缺少向运行中分身追加指示的交互入口，需打通 UI 指令栏直连分身会话输入队列。
+- **决定**：
+  1. **新增分身追加指示接口与公开能力**：
+     - 新增 HTTP 路由 `POST /api/subagents/:id/message` 及底座公共方法 `Platform.messageSubagent`；
+     - Bot 侧复用既有能力，通过 `spawn_subagent(continueId=sa…, spec="...")` 追加指令，底层转调分身追加逻辑；
+     - 控制台前端在分身工作卡片/会话抽屉中提供指令输入栏，支持人类操作员直接代打追加。
+  2. **生效语义与调度队列**：
+     - 采用 `type:'input'` 提交到底座执行队列；
+     - 模式支持 `steer` 与 `followUp`：`steer` 在下一个工具边界（`postTools`）生效，`followUp` 在分身当前轮次全部结束后生效；
+     - 坚持无损追加：**不 abort、不打断正在执行中的工具**；`interrupt`（硬中断丢弃/撤单）不走此接口，维持既有取消语义。
+  3. **日志持久化与上下文保留**：
+     - 追加的指示作为 `app.bot-message` entry 持久化落入分身会话日志（`transcript`）；
+     - 服务重启与会话上下文压缩后仍完整保留，确保后续轮次不会遗失追述内容。
+  4. **归属校验与安全边界**：
+     - Bot 侧调用强校验归属：要求调用者 `botId` 与分身登记的 `botId` 完全相同，且调用会话 `parentConversationId` 匹配，杜绝跨 Bot 串话与越权劫持；
+     - 控制台接口走单密码 `authGuard` 验证（pi-bot 平台无 Bot 级权限划分，整体属于同一信任域，与既有分身 cancel 及工单追加接口安全边界保持一致）。
+- **后果 / 取舍（局限性）**：
+  - **局限 ①（来源标记）**：控制台「代打」时写入的 entry 中 `from` / `to` 记录的是分身自己的 bot，事后在日志与审计中看不出是人类操作员追加（后续可在 entry 中扩充 `source:'user'` 元数据标记）；
+  - **局限 ②（并发非原子）**：分身状态二次校验与底层队列 `submit` 之间非原子操作；若追加请求恰好落在分身 `abort` 撤回之后、`run` 句柄清空之前的极小竞态窗口，可能在会话队列残留一条无人消费的孤儿 input 项；由于分身终止后不会复活，亦不会唤起孤儿回合，实际风险低。
+- **验证**：
+  - `test/subagent-continue.test.ts` 覆盖 Bot 侧与控制台调用 `messageSubagent`、`steer` 边界生效、`followUp` 轮末生效、跨 Bot / 跨会话越权拦截、持久化 `app.bot-message` entry 验证；
+  - `test/handoff-queue-ui.test.ts` 覆盖前端追加指示栏交互与发送流转；
+  - `node scripts/decisions-index.mjs --check` 校验决策索引一致且无编号缺口。
+- **回滚**：revert 对应提交即可，无 schema 变更（`src/db.ts` 仅调整了 `SUBAGENT_BY_CONVERSATION_SQL` 的 `ORDER BY` 排序以按创建时间升序稳定排列）。
