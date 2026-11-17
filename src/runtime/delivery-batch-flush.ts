@@ -96,6 +96,9 @@ export interface BatchFlushPorts {
   log?(message: string, error?: unknown): void;
   /** 一行一件事的观测记录（方案 §5）：哪条回执进了哪个批、批里几条、结果如何。不打正文。 */
   info?(message: string): void;
+  /** 可选：覆盖首扫延迟与常规扫描间隔（测试/快速兜底用）。 */
+  readonly firstDelayMs?: number;
+  readonly intervalMs?: number;
 }
 
 /** 一次扫描的结果。重叠被丢掉时 `scanned` 是 0，且这一次没读库。 */
@@ -414,7 +417,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
 
   const tick = (): Promise<void> => {
     scheduled = false;
-    return scanOnce()
+    return scanOnce({ force: true })
       .catch((error) => {
         // 整次扫描失败（`candidates()` 自己抛）：记一笔，等下一刻。定时器不能因为一次失败就停。
         ports.log?.('刷桶：整次扫描失败', error);
@@ -424,11 +427,14 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       });
   };
 
-  /** 下一拍：最近的 `flushAt` 与 60 秒取小；没有在等的桶就常规节拍。 */
+  /** 下一拍：最近的 `flushAt` 与兜底周期取小；没有在等的桶就常规节拍。 */
   const delayOf = (): number => {
-    if (!Number.isFinite(nextFlushAt)) return SWEEP_INTERVAL_MS;
+    const interval =
+      ports.intervalMs ??
+      (process.env.PI_BATCH_FLUSH_INTERVAL_MS ? Number(process.env.PI_BATCH_FLUSH_INTERVAL_MS) : SWEEP_INTERVAL_MS);
+    if (!Number.isFinite(nextFlushAt)) return interval;
     const wait = nextFlushAt - ports.now();
-    return Math.min(SWEEP_INTERVAL_MS, Math.max(wait, 1_000));
+    return Math.min(interval, Math.max(wait, 1_000));
   };
 
   const schedule = (delayMs: number): void => {
@@ -440,8 +446,13 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     start(): void {
       if (!stopped) return;
       stopped = false;
+      const firstDelay =
+        ports.firstDelayMs ??
+        (process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS
+          ? Number(process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS)
+          : SWEEP_FIRST_DELAY_MS);
       // 与巡检同一个首扫延迟：让启动期的对账先跑完（账本 §3.2）。
-      if (!scheduled) schedule(SWEEP_FIRST_DELAY_MS);
+      if (!scheduled) schedule(firstDelay);
     },
     stop(): void {
       stopped = true;

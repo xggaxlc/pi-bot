@@ -121,6 +121,7 @@ export class WorkRuntime {
    */
   startClocks(): void {
     this.receiptSweep.start();
+    this.batchFlush.start();
     void this.batchFlush
       .scanOnce({ force: true })
       .catch((error) => log.warn('启动清理历史未投递回执失败', error));
@@ -169,6 +170,7 @@ export class WorkRuntime {
       }),
       resubmit: ({ workId, requestId }) => this.receipts.resubmitReceipt(workId, requestId),
       exhaust: ({ workId, requestId }) => this.receipts.exhaustReceipt(workId, requestId),
+      log: (message, error) => log.warn(message, error),
     }));
     // 交付三件套：完成即直投，不再等待合批窗口；外面包一层账本确认与巡检防丢。
     const delivery: WorkDeliveryPorts = {

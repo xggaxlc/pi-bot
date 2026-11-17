@@ -189,43 +189,47 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
   const round = task?.resumeRound ?? 0;
   const parent = await parentOf(wiring, delivery.originConversationId);
   if (parent && delivery.originConversationId) {
-    const submission = await parent.submit(
-      {
-        type: 'input',
-        content: renderPrompt('events/work-receipt', {
-          receipt: {
-            kind: 'assignment',
-            id: delivery.workId,
-            status: delivery.status,
-            copy,
-            footer: renderPrompt('events/receipt-footer'),
-          },
-        }),
-        whenBusy: 'followUp',
-        requestId: reportRequestId(delivery.workId, round),
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: task?.toBotId ?? '',
-            to: delivery.fromBotId ?? '',
-            text: copy,
-            direction: 'reply',
-            taskId: delivery.workId,
-            at: Date.now(),
+    try {
+      const submission = await parent.submit(
+        {
+          type: 'input',
+          content: renderPrompt('events/work-receipt', {
+            receipt: {
+              kind: 'assignment',
+              id: delivery.workId,
+              status: delivery.status,
+              copy,
+              footer: renderPrompt('events/receipt-footer'),
+            },
+          }),
+          whenBusy: 'followUp',
+          requestId: reportRequestId(delivery.workId, round),
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: task?.toBotId ?? '',
+              to: delivery.fromBotId ?? '',
+              text: copy,
+              direction: 'reply',
+              taskId: delivery.workId,
+              at: Date.now(),
+            },
           },
         },
-      },
-      ctx,
-    );
-    try {
-      await supersedeQueuedReceiptCopies({
-        harness: wiring.harness(),
-        conversationId: delivery.originConversationId,
-        workId: delivery.workId,
-        keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
-      });
+        ctx,
+      );
+      try {
+        await supersedeQueuedReceiptCopies({
+          harness: wiring.harness(),
+          conversationId: delivery.originConversationId,
+          workId: delivery.workId,
+          keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
+        });
+      } catch (error) {
+        log.warn(`clearing queued duplicates of the assignment receipt ${delivery.workId} failed`, error);
+      }
     } catch (error) {
-      log.warn(`clearing queued duplicates of the assignment receipt ${delivery.workId} failed`, error);
+      log.warn(`submitting assignment receipt ${delivery.workId} to origin conversation failed`, error);
     }
   }
   await assignmentSides(wiring, delivery, copy);
@@ -294,47 +298,51 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
     // `parentOf` 已经挡掉了空 id，这里再 narrowing 一次是给队列清理用的（它要会话 id 直接读 inbox）。
     if (parent && parentCid) {
       const copy = receiptCopyOf(copyInputOf(delivery));
-      const submission = await parent.submit(
-        {
-          type: 'input',
-          content: renderPrompt('events/work-receipt', {
-            receipt: {
-              kind: 'subagent',
-              id: delivery.workId,
-              status: delivery.status,
-              copy,
-              footer: renderPrompt('events/receipt-footer'),
-            },
-          }),
-          whenBusy: 'followUp',
-          requestId: subagentReportRequestId(delivery.workId),
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: delivery.botId,
-              to: delivery.botId,
-              text: copy,
-              direction: 'reply',
-              taskId: delivery.workId,
-              notice: 'subagent-done',
-              roundStatus: delivery.status === 'completed' ? 'done' : 'unanswered',
-              at: Date.now(),
+      try {
+        const submission = await parent.submit(
+          {
+            type: 'input',
+            content: renderPrompt('events/work-receipt', {
+              receipt: {
+                kind: 'subagent',
+                id: delivery.workId,
+                status: delivery.status,
+                copy,
+                footer: renderPrompt('events/receipt-footer'),
+              },
+            }),
+            whenBusy: 'followUp',
+            requestId: subagentReportRequestId(delivery.workId),
+            entry: {
+              kind: 'app.bot-message',
+              data: {
+                from: delivery.botId,
+                to: delivery.botId,
+                text: copy,
+                direction: 'reply',
+                taskId: delivery.workId,
+                notice: 'subagent-done',
+                roundStatus: delivery.status === 'completed' ? 'done' : 'unanswered',
+                at: Date.now(),
+              },
             },
           },
-        },
-        ctx,
-      );
-      // 同一份回执可能还有别的排队副本（旧版本 `requeueWithdrawn` 重投出来的匿名那条）。这次已经交出去了，
-      // 副本再多交一遍就是第二条回执，排着不动就是一行永远「排队中」——结算成 superseded 并移出队列。
-      try {
-        await supersedeQueuedReceiptCopies({
-          harness: wiring.harness(),
-          conversationId: parentCid,
-          workId: delivery.workId,
-          keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
-        });
+          ctx,
+        );
+        // 同一份回执可能还有别的排队副本（旧版本 `requeueWithdrawn` 重投出来的匿名那条）。这次已经交出去了，
+        // 副本再多交一遍就是第二条回执，排着不动就是一行永远「排队中」——结算成 superseded 并移出队列。
+        try {
+          await supersedeQueuedReceiptCopies({
+            harness: wiring.harness(),
+            conversationId: parentCid,
+            workId: delivery.workId,
+            keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
+          });
+        } catch (error) {
+          log.warn(`clearing queued duplicates of the subagent receipt ${delivery.workId} failed`, error);
+        }
       } catch (error) {
-        log.warn(`clearing queued duplicates of the subagent receipt ${delivery.workId} failed`, error);
+        log.warn(`submitting subagent receipt ${delivery.workId} to parent conversation failed`, error);
       }
     }
   }

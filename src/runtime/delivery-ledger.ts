@@ -539,6 +539,8 @@ export interface DeliveryLedgerWiring {
   readonly resubmit: (input: { readonly workId: string; readonly requestId: string }) => Promise<void>;
   /** 放弃时那条 display-only note（`report-exhausted:<id>`）。 */
   readonly exhaust: (input: { readonly workId: string; readonly requestId: string }) => Promise<void>;
+  /** 异常日志输出。 */
+  readonly log?: (message: string, error?: unknown) => void;
 }
 
 /** 接线方拿到的东西：`app.work` 的 `apply` + `delivery`，以及巡检端口。 */
@@ -565,16 +567,20 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
     delivery: WorkDelivery,
     ticket?: { readonly requestId: string; readonly conversationId?: string },
   ): Promise<void> => {
-    const state = readReceiptState(wiring.db, delivery.workId);
-    // 账本只管带 `receipt` 键的行：不带键的是「本单不记账」的 kind（文件头），连确认都不该有副作用。
-    if (state?.receipt !== 'required') return;
-    const resolved = ticket ?? (await wiring.ticketOf(delivery));
-    if (resolved?.conversationId === undefined) return;
-    // 第一次交付的 id 记下来：巡检重交要用，且「有了就不再换 id」。
-    setReceiptId(wiring.db, delivery.workId, resolved.requestId);
-    const record = await wiring.record({ conversationId: resolved.conversationId, requestId: resolved.requestId });
-    const verdict = confirmReceipt({ requestId: resolved.requestId, record, now: wiring.now() });
-    if (verdict.action === 'stamp') stampDelivered(wiring.db, delivery.workId, verdict.deliveredAt);
+    try {
+      const state = readReceiptState(wiring.db, delivery.workId);
+      // 账本只管带 `receipt` 键的行：不带键的是「本单不记账」的 kind（文件头），连确认都不该有副作用。
+      if (state?.receipt !== 'required') return;
+      const resolved = ticket ?? (await wiring.ticketOf(delivery));
+      if (resolved?.conversationId === undefined) return;
+      // 第一次交付的 id 记下来：巡检重交要用，且「有了就不再换 id」。
+      setReceiptId(wiring.db, delivery.workId, resolved.requestId);
+      const record = await wiring.record({ conversationId: resolved.conversationId, requestId: resolved.requestId });
+      const verdict = confirmReceipt({ requestId: resolved.requestId, record, now: wiring.now() });
+      if (verdict.action === 'stamp') stampDelivered(wiring.db, delivery.workId, verdict.deliveredAt);
+    } catch (error) {
+      wiring.log?.(`确认回执交付状态失败 work=${delivery.workId}`, error);
+    }
   };
 
   return {
