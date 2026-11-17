@@ -42,9 +42,11 @@ test('real runtime isolates credentials and cache while preserving configured AP
   assert.equal(fs.readFileSync(path.join(cli, 'auth.json'), 'utf8'), sentinel);
   writeConfig('second');
   await manager.reload();
-  assert.deepEqual(manager.list().map(m => m.id), ['second']);
+  assert.deepEqual(manager.list().filter(m => m.provider === 'local').map(m => m.id), ['second']);
+  assert.ok(manager.list().some(m => m.provider === 'openai'), 'stored instance login extends configured catalog');
   assert.ok(await manager.models.checkAuth('openai'), 'reload reuses instance credentials');
   assert.equal(manager.catalogVersion, 2);
+  await manager.models.logout('openai');
 });
 
 test('missing config plus incidental environment credentials never lists the builtin catalog', async () => {
