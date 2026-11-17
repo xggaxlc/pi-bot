@@ -11,7 +11,7 @@ const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws;
 try {
-  await fs.writeFile(`${dir}/index.html`, '<div id="root"></div><script type="module" src="./main.tsx"></script>');
+  await fs.writeFile(`${dir}/index.html`, '<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module" src="./main.tsx"></script>');
   await fs.writeFile(`${dir}/main.tsx`, `import React from 'react'; import {createRoot} from 'react-dom/client';
 import {SettingsModelPicker} from '../src/components/SettingsModelPicker'; import '../src/index.css';
 function App(){const [value,setValue]=React.useState('missing/old');return <><SettingsModelPicker id="picker" label="全局默认模型" value={value} onChange={setValue} models={[
