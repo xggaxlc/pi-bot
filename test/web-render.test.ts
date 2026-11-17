@@ -353,7 +353,7 @@ test('用户长消息默认折叠并带「展开」按钮，短消息不折叠',
   assert.match(longParaHtml, /aria-expanded="false"/, '超长单段消息也默认折叠');
 });
 
-test('纯图片消息（无文本 + 附件）渲染正常：不冒出 </event> 残留文本气泡，且图片气泡尺寸自洽无大块空白', async () => {
+test('纯图片消息（无文本 + 附件）渲染正常：不冒出 < /event> 残留文本气泡，单图采用固定宽高+object-cover且容器防溢出', async () => {
   const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 
   // 模拟真实存储格式（包含用户前缀信封与附件引导语）
@@ -377,16 +377,24 @@ test('纯图片消息（无文本 + 附件）渲染正常：不冒出 </event> �
     ]),
   );
 
-  // 1. 断言绝对不出现 </event> 文本残行或气泡
+  // 1. 断言绝对不出现 < /event> 文本残行或气泡
   assert.equal(html.includes('&lt; /event&gt;'), false, 'HTML 中不包含编码后的 < /event>');
   assert.equal(html.includes('&lt;/event&gt;'), false, 'HTML 中不包含编码后的 </event>');
-  assert.equal(html.includes('</event>'), false, 'HTML 中不包含 </event>');
   assert.equal(html.includes('< /event>'), false, 'HTML 中不包含 < /event>');
+  assert.equal(html.includes('</event>'), false, 'HTML 中不包含 </event>');
 
-  // 2. 断言图片缩略图存在，且单图气泡不出现导致大块空白与裁切的正方形固定尺寸 class
-  assert.match(html, /<img[^>]+src="\/api\/uploads\/Screenshot_2026\.webp"/, '图片缩略图正常渲染');
-  assert.equal(html.includes('w-36 h-36'), false, '单图缩略图不使用固定正方形 w-36 h-36 导致居中过度裁切与空白');
-  assert.equal(html.includes('sm:w-40 sm:h-40'), false, '单图缩略图不使用固定正方形 sm:w-40 sm:h-40');
-  assert.match(html, /max-h-64/, '单图采用比例自适应样式约束最大高度');
-  assert.match(html, /object-contain/, '单图采用 object-contain 保持自然比例不裁切');
+  // 2. 断言图片缩略图存在，且单图 <img> class 必须同时包含确定像素宽高与 object-cover，不含 max-w-[min(、object-contain、w-auto
+  const imgMatch = html.match(/<img[^>]+src="\/api\/uploads\/Screenshot_2026\.webp"[^>]+class="([^"]*)"/);
+  assert.ok(imgMatch, '找到单图 img 标签');
+  const imgClass = imgMatch[1];
+  assert.match(imgClass, /w-36 h-36\s+sm:w-40 sm:h-40\s+object-cover/, '单图 img 包含固定像素宽高与 object-cover');
+  assert.equal(imgClass.includes('max-w-[min('), false, '单图 img 不含 max-w-[min(');
+  assert.equal(imgClass.includes('object-contain'), false, '单图 img 不含 object-contain');
+  assert.equal(imgClass.includes('w-auto'), false, '单图 img 不含 w-auto');
+  assert.equal(imgClass.includes('h-auto'), false, '单图 img 不含 h-auto');
+  assert.equal(imgClass.includes('max-h-'), false, '单图 img 不含 max-h-*');
+
+  // 3. 消息行容器与附件容器带 min-w-0 max-w-full 防溢出约束
+  assert.match(html, /class="[^"]*group flex flex-col items-end gap-1\.5 min-w-0 max-w-full[^"]*"/, '用户消息行容器带 min-w-0 max-w-full');
+  assert.match(html, /class="[^"]*min-w-0 max-w-full max-w-\[min\(85%,600px\)\] min-w-0[^"]*"/, 'AttachmentList 外层容器带 min-w-0');
 });

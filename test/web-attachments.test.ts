@@ -340,14 +340,30 @@ test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without
   assert.match(oversizedPreview, /href="\/uploads\/huge\.html"[^>]+download="huge\.html"/);
 });
 
-test('AttachmentList 单图保持自然宽高比避免大块空白与过度裁切，多图使用固定正方形网格', async () => {
+test('AttachmentList 单图使用固定宽高缩略图 + object-cover 防溢出，多图使用九宫格固定正方形网格', async () => {
   const singleImageHtml = await renderUi(
     h(AttachmentList, {
       attachments: [{ name: 'single.png', kind: 'image', url: '/uploads/single.png' }],
     }),
   );
-  assert.match(singleImageHtml, /<img[^>]+src="\/uploads\/single\.png"[^>]+class="[^"]*max-h-64[^"]*object-contain[^"]*"/);
-  assert.equal(singleImageHtml.includes('w-36 h-36'), false, '单图不使用固定正方形 w-36 h-36');
+  const imgMatch = singleImageHtml.match(/<img[^>]+src="\/uploads\/single\.png"[^>]+class="([^"]*)"/);
+  assert.ok(imgMatch, '找到单图 img 标签');
+  const imgClass = imgMatch[1];
+  // 单图 <img> 的 class 必须同时包含确定像素宽高（w-36 / sm:w-40）与 object-cover
+  assert.match(
+    imgClass,
+    /w-36 h-36\s+sm:w-40 sm:h-40\s+object-cover/,
+    '单图包含固定像素宽高与 object-cover',
+  );
+  // 必须不包含 max-w-[min(、object-contain、w-auto
+  assert.equal(imgClass.includes('max-w-[min('), false, '单图 img 不含 max-w-[min(');
+  assert.equal(imgClass.includes('object-contain'), false, '单图 img 不含 object-contain');
+  assert.equal(imgClass.includes('w-auto'), false, '单图 img 不含 w-auto');
+  assert.equal(imgClass.includes('h-auto'), false, '单图 img 不含 h-auto');
+  assert.equal(imgClass.includes('max-h-'), false, '单图 img 不含 max-h-*');
+  // 容器防溢出
+  assert.match(singleImageHtml, /<div[^>]+class="[^"]*min-w-0\s+max-w-full[^"]*"/, '外层容器包含 min-w-0 max-w-full 防溢出');
+  assert.match(singleImageHtml, /<li[^>]+class="[^"]*min-w-0\s+max-w-full[^"]*"/, 'li 容器包含 min-w-0 max-w-full');
 
   const multiImageHtml = await renderUi(
     h(AttachmentList, {
