@@ -11,7 +11,7 @@ import type {
   Tx,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, ensureDir } from '../config.js';
+import { PATHS, SUBSCRIPTION_ENABLED, ensureDir } from '../config.js';
 import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
@@ -76,6 +76,8 @@ import type { StaleRunningReport } from './stale-work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
+import { ProviderAuth, type SubscriptionAuth } from './provider-auth.js';
+import { SubscriptionBrokerClient } from './subscription-broker.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createUsagePost, type UsagePost } from './usage-post.js';
@@ -162,7 +164,10 @@ export class Platform {
   readonly memory: MemoryStore;
   readonly memoryDb: MemoryDb;
   readonly events = new EventBus();
-  readonly models = new ModelManager();
+  readonly providerAuth: SubscriptionAuth = SUBSCRIPTION_ENABLED && process.env.PI_BOT_SUBSCRIPTION_SOCKET
+    ? new SubscriptionBrokerClient(process.env.PI_BOT_SUBSCRIPTION_SOCKET)
+    : new ProviderAuth(PATHS.data, { enabled: SUBSCRIPTION_ENABLED });
+  readonly models = new ModelManager(this.providerAuth);
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -598,6 +603,7 @@ export class Platform {
     // 放在 `listen` 正前方的话它们已经写过旧表了。失败抛 `WorkItemsBootError`，`server.ts` 按 exitCode 退出，
     // 不 listen（不是「尽量补上再起」）。
     bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
+    await this.providerAuth.initialize?.();
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
     this.services = this.buildServices();
@@ -697,6 +703,7 @@ export class Platform {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    await this.providerAuth.stop();
     this.eventsUnsub?.();
     this.eventsUnsub = undefined;
     this.runningConversations.clear();

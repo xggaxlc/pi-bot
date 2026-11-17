@@ -33,6 +33,8 @@ import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } fro
 import type { DmActivity } from './events.js';
 import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
+import { SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
+import { AgentDoc } from '@earendil-works/pi-durable';
 import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 import type { HistoryPage, ThreadQuery, TopicsResult } from './thread-query.js';
@@ -390,7 +392,8 @@ export class ConversationService {
       // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
       // no `models.json` keeps working exactly as before.
       const bot = this.deps.store.getBot(input.botId);
-      if (bot && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+      const botModel = bot?.model ?? this.deps.models.defaultModelRef();
+      if (bot && !botModel) throw new NoModelConfiguredError();
       const conversation = input.threadId
         ? await this.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
         : await this.deps.threads.ensureDmThread(input.botId);
@@ -400,6 +403,9 @@ export class ConversationService {
         this.subscribe(conversationId);
         // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
         if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
+        const agent = await this.deps.harness().snapshot(AgentDoc, conversation.id, ctx);
+        const selectedModel = agent?.model ?? botModel;
+        if (selectedModel?.provider === SUBSCRIPTION_PROVIDER) this.deps.models.requireSubscriptionModel(selectedModel);
         // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
         // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
         // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
