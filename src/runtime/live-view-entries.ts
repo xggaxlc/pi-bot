@@ -125,12 +125,20 @@ export function compactionReason(raw: unknown): 'manual' | 'threshold' | 'overfl
 }
 
 /** The prompt-side and output-side fields of pi-ai's `Usage` used by runtime views. */
-export type UsageLike = { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+export type UsageLike = {
+  input?: unknown;
+  output?: unknown;
+  reasoning?: unknown;
+  cacheRead?: unknown;
+  cacheWrite?: unknown;
+};
 
 export type AssistantMessageLike = {
   role?: string;
   usage?: UsageLike;
   durationMs?: unknown;
+  decodeDurationMs?: unknown;
+  stopReason?: unknown;
 };
 
 /** Context actually sent = input + cacheRead + cacheWrite. Missing terms count as 0. */
@@ -158,26 +166,77 @@ export function cacheHitRatioOf(usage: UsageLike | undefined): number | undefine
   return Math.min(1, Math.max(0, cacheRead / total));
 }
 
+export const MIN_DECODE_DURATION_MS = 50;
+export const MIN_BUFFERED_FALLBACK_TOKENS = 30;
+
+export type DecodeTimingResolver = (message: AssistantMessageLike) => number | undefined;
+
 /**
- * Output generation speed in tokens/s (`output / (durationMs / 1000)`), rounded to 1 decimal place.
- * Returns `undefined` when either `usage.output` or `durationMs` is missing or <= 0.
+ * Total output tokens reported for generation speed. Standard pi-ai adapters already include `usage.reasoning`
+ * inside `usage.output`; only when a non-compliant proxy reports `reasoning > output` (mathematically impossible
+ * for a subset) is `reasoning` added so reasoning tokens are not dropped.
+ */
+export function effectiveOutputTokens(usage: UsageLike | undefined): number {
+  const output =
+    typeof usage?.output === 'number' && Number.isFinite(usage.output) && usage.output > 0 ? usage.output : 0;
+  const reasoning =
+    typeof usage?.reasoning === 'number' && Number.isFinite(usage.reasoning) && usage.reasoning > 0
+      ? usage.reasoning
+      : 0;
+  if (reasoning > 0 && output < reasoning) {
+    return output + reasoning;
+  }
+  return output;
+}
+
+/**
+ * Output generation speed in tokens/s, rounded to 1 decimal place.
+ *
+ * Prefers decode duration (first output token/block -> `done`) when recorded and `>= 50ms`, so prompt prefill
+ * (TTFT), queue wait, and retry backoffs do not depress TPS on large contexts. Falls back to `message.durationMs`
+ * for legacy/untimed messages or large buffered single-chunk bursts (`>= 30` tokens in `< 50ms`), and returns
+ * `undefined` for tiny sub-50ms replies so they do not overwrite a valid measurement with jitter.
  */
 export function tokensPerSecondOf(
-  message: { usage?: UsageLike; durationMs?: unknown } | undefined,
+  message: AssistantMessageLike | undefined,
+  resolveDecodeTiming?: DecodeTimingResolver,
 ): number | undefined {
-  const output = message?.usage?.output;
-  const durationMs = message?.durationMs;
-  if (
-    typeof output !== 'number' ||
-    !Number.isFinite(output) ||
-    output <= 0 ||
-    typeof durationMs !== 'number' ||
-    !Number.isFinite(durationMs) ||
-    durationMs <= 0
-  ) {
-    return undefined;
+  if (!message) return undefined;
+  if (message.stopReason === 'error' || message.stopReason === 'aborted') return undefined;
+
+  const output = effectiveOutputTokens(message.usage);
+  if (output <= 0) return undefined;
+
+  const rawTotalDurationMs =
+    typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) && message.durationMs > 0
+      ? message.durationMs
+      : undefined;
+
+  const inlineDecode = message.decodeDurationMs;
+  const resolvedDecode =
+    typeof inlineDecode === 'number' && Number.isFinite(inlineDecode) && inlineDecode >= 0
+      ? inlineDecode
+      : resolveDecodeTiming?.(message);
+  const decodeDurationMs =
+    typeof resolvedDecode === 'number' && Number.isFinite(resolvedDecode) && resolvedDecode >= 0
+      ? resolvedDecode
+      : undefined;
+
+  let effectiveDurationMs: number | undefined;
+  if (decodeDurationMs !== undefined) {
+    if (decodeDurationMs >= MIN_DECODE_DURATION_MS) {
+      effectiveDurationMs = decodeDurationMs;
+    } else if (output >= MIN_BUFFERED_FALLBACK_TOKENS && rawTotalDurationMs !== undefined) {
+      effectiveDurationMs = rawTotalDurationMs;
+    } else {
+      return undefined;
+    }
+  } else {
+    effectiveDurationMs = rawTotalDurationMs;
   }
-  const tps = (output * 1000) / durationMs;
+
+  if (effectiveDurationMs === undefined || effectiveDurationMs <= 0) return undefined;
+  const tps = (output * 1000) / effectiveDurationMs;
   if (!Number.isFinite(tps) || tps <= 0) return undefined;
   return Math.round(tps * 10) / 10;
 }
@@ -198,15 +257,18 @@ export function lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | und
 }
 
 /**
- * Generation speed (tokens/s) of the newest timed assistant message among `entries` (oldest → newest).
+ * Generation speed (tokens/s) of the newest measurable timed assistant message among `entries` (oldest → newest).
  */
-export function lastEntryTokensPerSecond(entries: readonly EntryRecord[]): number | undefined {
+export function lastEntryTokensPerSecond(
+  entries: readonly EntryRecord[],
+  resolveDecodeTiming?: DecodeTimingResolver,
+): number | undefined {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const record = entries[i];
     if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
     const message = record.model?.[0] as AssistantMessageLike | undefined;
     if (message?.role !== 'assistant') continue;
-    const tps = tokensPerSecondOf(message);
+    const tps = tokensPerSecondOf(message, resolveDecodeTiming);
     if (tps !== undefined) return tps;
   }
   return undefined;

@@ -131,6 +131,7 @@ const ctx: Context = BACKGROUND_CONTEXT;
 
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
 import { createLiveView } from './live-view.js';
+import { DecodeTimingStore } from './stream-timing.js';
 
 
 export type {
@@ -199,6 +200,10 @@ export class Platform {
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
   private readonly subscriptions = new Map<string, ThreadSubscription>();
+  /**
+   * 进程内最近完成请求的纯 decode 耗时表（首 token -> done，剥除 TTFT 与重试等待），供 TPS 计算读取。
+   */
+  private readonly decodeTiming = new DecodeTimingStore();
   /**
    * The conversation view (entries, live state, recall index). Built in the constructor because it reads the
    * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
@@ -306,6 +311,7 @@ export class Platform {
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
       decisionOf: (progressId) => this.decisionOf(progressId),
       secretRequestOf: (requestId) => this.secretRequests.secretRequestOf(requestId),
+      decodeTiming: (message) => this.decodeTiming.get(message),
     });
     // `harness` only exists once `start()` has run, so the read models reach it through a getter.
     this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
@@ -650,6 +656,7 @@ export class Platform {
         environmentsPool: this.environmentsPool,
         threads: () => this.threads,
         compactionSettings: () => this.compaction.compactionSettings(),
+        decodeTiming: this.decodeTiming,
       },
       ctx,
     );

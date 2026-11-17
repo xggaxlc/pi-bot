@@ -31,6 +31,7 @@ import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestar
 import type { RuntimeLock } from './runtime-lock.js';
 import type { PluginServices } from './services.js';
 import { createSubagentTask } from './subagent.js';
+import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-timing.js';
 import { threadIndexBotId } from './thread-index.js';
 import { ThreadService } from './threads.js';
 
@@ -162,13 +163,16 @@ export async function openPlatformHarness(
     /** Not built yet while the harness opens; read at call time. */
     threads: () => ThreadService | undefined;
     compactionSettings: () => ReturnType<import('./compaction-gate.js').CompactionGate['compactionSettings']>;
+    decodeTiming?: DecodeTimingStore;
   },
   ctx: Context,
 ): Promise<Harness> {
   return await Harness.open(
     storage,
     {
-      models: () => deps.models.models,
+      models: deps.decodeTiming
+        ? () => wrapModelsWithDecodeTiming(deps.models.models, deps.decodeTiming!)
+        : () => deps.models.models,
       registry: deps.registry,
       env: async (target, context) => {
         // One document read answers both questions: whose conversation it is, and which machine it runs on (R-d).

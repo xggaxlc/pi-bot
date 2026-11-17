@@ -33,6 +33,7 @@ import {
   contextTokensOfEntries,
   countsAsUnread,
   createAttachmentTombstoneCache,
+  effectiveOutputTokens,
   extractText,
   extractThinking,
   formatThreadEntry,
@@ -46,6 +47,8 @@ import {
   queuedText,
   storedNameOf,
   tokensPerSecondOf,
+  type AssistantMessageLike,
+  type DecodeTimingResolver,
   type UsageLike,
 } from './live-view-entries.js';
 
@@ -67,6 +70,7 @@ export {
   cleanUserMessageText,
   contextTokensOfEntries,
   countsAsUnread,
+  effectiveOutputTokens,
   lastEntryTokensPerSecond,
   lastEntryUsage,
   promptOriginOf,
@@ -112,6 +116,8 @@ export interface LiveViewDeps {
    */
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
+  /** Resolves measured decode duration (ms) for completed assistant messages when tracked on this runtime. */
+  decodeTiming?: DecodeTimingResolver;
 }
 
 /**
@@ -244,8 +250,11 @@ export function createLiveView(deps: LiveViewDeps) {
       const contextTokens = this.rememberContextTokens(threadKey, usageSources);
       const cacheMetrics = this.rememberCacheMetrics(threadKey, usageSources);
       const tokensPerSecond = this.rememberTokensPerSecond(threadKey, [
-        tokensPerSecondOf(live?.generation?.message as { usage?: UsageLike; durationMs?: unknown } | undefined),
-        lastEntryTokensPerSecond(conversationView.entries),
+        tokensPerSecondOf(
+          live?.generation?.message as AssistantMessageLike | undefined,
+          deps.decodeTiming,
+        ),
+        lastEntryTokensPerSecond(conversationView.entries, deps.decodeTiming),
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
       const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
