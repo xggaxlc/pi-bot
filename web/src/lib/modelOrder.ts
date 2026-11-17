@@ -18,7 +18,13 @@ function openAiModelVersion(model: ModelIdentity) {
   };
 }
 
-/** Order numbered OpenAI models within their family. Keep other catalog entries in place. */
+/**
+ * Order numbered OpenAI models within their family. Keep other catalog entries in place.
+ *
+ * 适用范围只有**带数字代际**的 id（`gpt-5` / `o4-mini` / `gpt-4o`）；`chat-latest`、`codex-mini-latest`
+ * 这类别名没有可比的版本号，原位不动。规则硬编码在 web 层是因为目录目前没给排序约定；
+ * 后端目录一旦有了明确契约，这段应该跟着挪过去（本单只记录，不改行为）。
+ */
 export function sortModelOptions<T extends ModelIdentity>(models: readonly T[]): T[] {
   const ordered = [...models];
   const families = new Map<string, {

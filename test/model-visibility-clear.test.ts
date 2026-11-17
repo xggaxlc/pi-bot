@@ -1,0 +1,66 @@
+/**
+ * P0-2（v0.27.0 打磨）：「清空勾选」一点就把 `ui.visibleModels` 存成 `[]` —— 聊天菜单一个模型都不显示，且没有二次确认。
+ *
+ * 取证顺序（与 `web-render-bot-delete.test.ts` 同一套基座：`react-dom/server`，无 jsdom / RTL）：
+ * 1. **确认框长什么样**：`ClearVisibleModels` 是受控的（`pending` 从外面喂），所以「开着」这一态能直接渲染。
+ *    文案必须说清两件事：清空后菜单不显示任何模型、怎么恢复（「显示全部」）。
+ * 2. **点一下不清空**：面板源码里「清空勾选」接的是 `onRequestClear={requestClear}`（只开确认框），
+ *    确认才 `onConfirmClear={confirmClear}` → `edit(new Set())`。这条是源码断言 —— 组件点不动，
+ *    但“把按钮直接接回 `edit(new Set())`”这种回退恰好是这次要防的那一行，字符级判据足够。
+ *
+ * 负对照：把面板里 `onRequestClear={requestClear}` 换回 `onRequestClear={() => edit(new Set())}`
+ * （等于回到修复前的“一次点清空”），第 2 组断言当场变红。
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+
+/** `ConfirmDialog` 走 Radix `Dialog.Portal`，服务端渲染前必须换成直通组件（只对本文件生效）。 */
+installSsrDialogPortal();
+
+const visibility = await importWeb<{
+  ClearVisibleModels: any;
+  CLEAR_ALL_TITLE: string;
+  CLEAR_ALL_DESCRIPTION: string;
+  CLEAR_ALL_CONFIRM_TEXT: string;
+}>('features/settings/provider/ModelVisibilitySettings');
+
+const noop = () => {};
+
+test('清空勾选前弹确认：说清「菜单将不显示任何模型」和恢复方式', async () => {
+  const html = await renderUi(h(visibility.ClearVisibleModels, {
+    pending: true,
+    onRequestClear: noop,
+    onPendingChange: noop,
+    onConfirmClear: noop,
+  }));
+
+  assert.ok(html.includes(visibility.CLEAR_ALL_TITLE), '标题要说清是在清空');
+  assert.match(html, /聊天菜单将不显示任何模型/, '必须写清后果');
+  assert.match(html, /显示全部（含新模型）/, '必须写清怎么恢复');
+  assert.ok(html.includes(visibility.CLEAR_ALL_CONFIRM_TEXT), '确认按钮的文案要能看出这是最后一步');
+});
+
+test('确认框关着时只有「清空勾选」按钮，确认文案一个字都不出现', async () => {
+  const html = await renderUi(h(visibility.ClearVisibleModels, {
+    pending: false,
+    onRequestClear: noop,
+    onPendingChange: noop,
+    onConfirmClear: noop,
+  }));
+
+  assert.match(html, />清空勾选</);
+  assert.ok(!html.includes(visibility.CLEAR_ALL_DESCRIPTION), '没开确认框就不该出现确认文案');
+  assert.ok(!html.includes(visibility.CLEAR_ALL_CONFIRM_TEXT));
+});
+
+test('面板把「清空勾选」接到确认流程上，而不是直接清空草稿', () => {
+  const source = readWebSource('features/settings/provider/ModelVisibilitySettings.tsx');
+  assert.match(source, /onRequestClear=\{requestClear\}/, '按钮只开确认框');
+  assert.match(source, /onConfirmClear=\{confirmClear\}/, '确认后才清空');
+  assert.ok(
+    !/onClick=\{\(\) => edit\(new Set\(\)\)\}/.test(source),
+    '「清空勾选」不许直接写草稿（修复前就是这样：一次点击 = 存 []）',
+  );
+});
