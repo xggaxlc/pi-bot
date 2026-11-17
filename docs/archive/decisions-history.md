@@ -4917,3 +4917,33 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/handoff-queue-ui.test.ts` 覆盖前端追加指示栏交互与发送流转；
   - `node scripts/decisions-index.mjs --check` 校验决策索引一致且无编号缺口。
 - **回滚**：revert 对应提交即可，无 schema 变更（`src/db.ts` 仅调整了 `SUBAGENT_BY_CONVERSATION_SQL` 的 `ORDER BY` 排序以按创建时间升序稳定排列）。
+
+### D252. 运行时指标 TPS 改按纯 decode 耗时采样、抖动抑制与兜底回退
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #390）
+- **背景**：
+  1. 现行 D247 规定运行时指标基于采样持续时间（`durationMs`）计算 `tokensPerSecondOf`；但实际运行中模型响应的总持续时间包含首字延迟 TTFT（网络建连、排队、网关重试退避及提示词 prefill / KV cache 填充耗时）；
+  2. 当 prompt 很大或模型处于长推理排队时，分母被严重稀释，导致展示的 TPS 远低于模型的真实生成速度；
+  3. 此外，短轮次（如仅回复几个字）或网络突发缓冲可能造成极小分母下的 TPS 剧烈抖动甚至失真飙高。
+- **决定**：
+  1. **口径变更：按纯 decode 耗时计算 TPS**：
+     - 在 `src/runtime/stream-timing.ts` 中通过 `observeDecodeStream` 代理监听流式事件，以单调时钟（`performance.now()`）测量「首个真实输出事件（`text_start` / `text_delta` / `thinking_start` / `toolcall_start` 等）→ `done`」的纯 decode 耗时；
+     - `start` 事件刻意排除在计时起点之外（因其在 HTTP 响应头阶段发出，排队、prefill 耗时不能计入生成分母）；
+     - 不再使用包含 TTFT 的总耗时作为首选分母；对于持久化恢复的 entry，通过内存级 `DecodeTimingStore`（WeakMap + LRU 指纹索引）在不污染数据层 `AssistantMessage` 字段的前提下无缝关联 decode 耗时。
+  2. **抖动抑制与缓冲回退**：
+     - 集中导出常量 `MIN_DECODE_DURATION_MS = 50`（毫秒）与 `MIN_BUFFERED_FALLBACK_TOKENS = 30`；
+     - 当 decode 耗时 < 50ms 时（极短轮次或网络缓冲全量突发），若输出 token 达到 30 则回退到总耗时（`durationMs`）口径，否则返回 `undefined` 抑制抖动；
+     - 当存在总耗时 `durationMs` 且小于 decode 测量值时，结果自动 clamp 取总耗时上界（`Math.min(rawDecodeMs, round(totalMs))`）。
+  3. **兜底与前端显示守卫**：
+     - 当 decode 耗时与 `durationMs` 均缺失或无效（<= 0）时，`tokensPerSecondOf` 返回 `undefined`；
+     - 前端仅在 TPS 为有限正数时展示，无有效采样时不展示，杜绝 0 或 Infinity。
+- **后果 / 取舍（已知局限）**：
+  - **局限 ①（非流式与延迟流不计 decode）**：`completeSimple`（用于压缩摘要等轻量调用）与 `streamDeferred`/`fetchDeferred`（延迟流）不走 decode 计时，仍按总耗时口径；
+  - **局限 ②（重启后进程内表丢失）**：`DecodeTimingStore` 是进程内内存表，服务重启后历史最近一轮无法命中指纹，回落至旧的总耗时口径且在 UI 上无特殊标记；
+  - **局限 ③（指标轮次可能非同一轮）**：工作台面板上的 TPS 向上回溯至最近一个具有有效 TPS 的助手消息轮次，可能来自上一轮，而缓存命中率来自最新轮次；
+  - **局限 ④（极快供应商误判风险）**：50ms 阈值仅有纯时长判据，未引入输出事件分包计数，若极快提供商以单包突发形式交付，可能被误判为「缓冲突发」而回退为总耗时。
+- **验证**：
+  - `test/stream-timing-tps.test.ts` 覆盖首字排除、加密推理 `thinking_start` 计时、指纹 LRU 驱逐、单包缓冲回退、极短轮次抖动抑制、零时长边界返回 `undefined`、clamp 取总耗时上界及 `lastEntryTokensPerSecond` 历史穿透；
+  - `node scripts/decisions-index.mjs --check` 校验决策索引一致且编号连续。
+- **回滚**：revert 对应提交即可，无数据迁移。

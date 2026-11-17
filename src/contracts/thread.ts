@@ -280,7 +280,10 @@ export interface LiveStateView {
   cacheReadTokens?: number;
   /** Cache hit ratio (`cacheRead / (input + cacheRead + cacheWrite)`) in `[0, 1]` of the last model response. */
   cacheHitRatio?: number;
-  /** Output generation speed (`output / (durationMs / 1000)`) in tokens/s of the last timed model response. */
+  /**
+   * Output generation speed (tokens/s) of the last measurable model response, preferring decode duration
+   * (first output event -> done, excluding prefill/TTFT and retries) and falling back to total `durationMs`.
+   */
   tokensPerSecond?: number;
   /** Stored `pi.agent.model` for this conversation, when configured on the agent doc. */
   model?: ModelRef;
