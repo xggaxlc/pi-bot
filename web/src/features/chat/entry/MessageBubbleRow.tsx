@@ -57,7 +57,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     const collapsible = Boolean(displayText && isLongUserText(displayText));
     const isCollapsed = collapsible && !userExpanded;
     return (
-      <div className="group flex flex-col items-end gap-1.5">
+      <div className="group flex flex-col items-end gap-1.5 min-w-0 max-w-full">
         <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
           <span className="font-medium text-[var(--text-secondary)]">你</span>
           <span className="text-[10px]">·</span>
@@ -72,7 +72,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             conversationId={entry.conversationId}
             deletable={false}
             onOpenLightbox={onOpenLightbox}
-            className="max-w-[min(85%,600px)]"
+            className="max-w-[min(85%,600px)] min-w-0"
           />
         )}
 
@@ -122,7 +122,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   return (
-    <div className={hideHeader ? 'group flex items-start pl-11' : 'group flex items-start gap-3'}>
+    <div className={hideHeader ? 'group flex items-start pl-11 min-w-0 max-w-full' : 'group flex items-start gap-3 min-w-0 max-w-full'}>
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon

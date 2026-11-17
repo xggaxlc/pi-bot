@@ -136,9 +136,9 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   if (rows.length === 0 && !error) return null;
 
   return (
-    <div className={className}>
+    <div className={`min-w-0 max-w-full ${className}`.trim()}>
       <ul
-        className={`flex flex-wrap gap-2 ${align === 'end' ? 'justify-end' : 'justify-start'}`}
+        className={`flex flex-wrap gap-2 min-w-0 max-w-full ${align === 'end' ? 'justify-end' : 'justify-start'}`}
         data-attachment-list={rows.length}
       >
         {rows.map(({ att, index }) => {
@@ -147,10 +147,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             const imageIndex = imageRows.findIndex((row) => row.index === index);
             const thumbClasses =
               imageRows.length === 1
-                ? 'max-w-[min(100%,260px)] sm:max-w-[min(100%,320px)] max-h-64 sm:max-h-72 w-auto h-auto object-contain block'
+                ? 'w-36 h-36 sm:w-40 sm:h-40 object-cover block'
                 : 'w-24 h-24 sm:w-28 sm:h-28 object-cover block';
             return (
-              <li key={`${att.url}-${index}`} className="group relative shrink-0">
+              <li key={`${att.url}-${index}`} className="group relative shrink-0 min-w-0 max-w-full">
                 <Hint label="点击查看大图">
                   <button
                     type="button"
@@ -182,7 +182,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const canPreview = Boolean(att.url && previewKindFor(att.name) !== null);
           // 非图片：卡片 + 下载；可预览格式附带沙盒预览入口。`download` 让浏览器用原名保存。
           return (
-            <li key={`${att.url}-${index}`} className="group relative max-w-[300px]">
+            <li key={`${att.url}-${index}`} className="group relative max-w-[300px] min-w-0">
               <div className="flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs">
                 <a
                   href={att.url}
