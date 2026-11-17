@@ -16,7 +16,7 @@ function formatGroupedK(tokens: number): string {
 /** 服务端值 → 输入框草稿（`unit: 'k'` 的字段换算成 k 显示）。 */
 export function displayValue(spec: SettingSpec, stored: unknown): string | boolean {
   if (spec.type === 'boolean') return stored === true;
-  // `enum` 与 `string` 一样是文本：选项集合由 `spec.options` 给（`memory.dreamThinking` 是第一个 enum 项）。
+  // `enum` 与 `string` 一样是文本：选项集合由 `spec.options` 给。
   if (spec.type === 'string' || spec.type === 'enum') {
     return typeof stored === 'string' ? stored : String(spec.default ?? '');
   }

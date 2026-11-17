@@ -302,7 +302,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 - `injection`：`"frozen"`（默认，走 `AppMemory` 快照保缓存）| `"live"`（每轮直读磁盘）。
 - `autoReview`：`'review'` 或 `'both'`（默认）时启用任务后提炼（`app.memory.distill`）与 DM 压缩/重置自动蒸馏（`app.memory.distill-dm`）；设为 `'off'` 或 `'flush'` 时关闭这两项后台蒸馏。
 - `reviewModel`：`{ provider, modelId }` 指定统一的小模型跑后台提炼；为 `null`（默认）时复用执行方 Bot 自己的模型（缺省再回退全局默认模型）。
-- **跨会话记忆整理（`app.memory.dream`）不走 `reviewModel`**（D238）：它的模型与思考级别是两个全局设置 —— `memory.dreamModel`（留空 = 跟随全局默认模型，即 `model.default` → `PI_BOT_MODEL` → 自动挑选）与 `memory.dreamThinking`（默认 `medium`，界面按所选模型的 `thinkingLevels` 过滤）。**不看 `bot.model`**，也不看这里的 `reviewModel`。`reviewModel` 仍然管任务后提炼、DM 蒸馏与风险分类器。
+- **自动跨会话记忆整理已于 D253 下线**：后台定期整理任务、它的四项全局设置（周期 / 开关 / 模型 / 思考级别）与手动触发接口都已从代码里删除；`memory.db` 里既有的历史游标不清理、代码也不再读写。`reviewModel` 仍然管任务后提炼、DM 蒸馏与风险分类器；手动记忆管理（查看 / 编辑 / `undo` / `topics`）不受影响。后续是否引入按需触发的整理，见 D253 的待定项。
 
 ### 7.2 模型工具一览（`src/plugins/memory.ts`）
 

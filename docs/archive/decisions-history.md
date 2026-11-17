@@ -4947,3 +4947,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/stream-timing-tps.test.ts` 覆盖首字排除、加密推理 `thinking_start` 计时、指纹 LRU 驱逐、单包缓冲回退、极短轮次抖动抑制、零时长边界返回 `undefined`、clamp 取总耗时上界及 `lastEntryTokensPerSecond` 历史穿透；
   - `node scripts/decisions-index.mjs --check` 校验决策索引一致且编号连续。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D253. 下线自动记忆整理（dream）
+
+- **日期**：2026-11-18
+- **状态**：已落地
+- **背景**：
+  1. D238 落地的自动跨会话记忆整理（`app.memory.dream`）按全局周期（默认 24 小时）给每个 Bot 全量重跑一轮：把近期 journal 与 L1/L3 一起喂给整理模型，由模型决定合并 / 归档 / 删除。实测多数轮次产出 0 改动，模型调用成本与实际收益不成比例；
+  2. 触发时机与「记忆真正需要整理」的时刻无关：它只看挂钟，不看会话是否刚结束、也不看记忆是否接近容量上限；加上每轮结果缺少可读的产出摘要，用户和运维都很难判断这一轮到底做了什么；
+  3. 手动链路已经够用：任务后提炼（`app.memory.distill`）、DM 压缩 / 重置蒸馏（`app.memory.distill-dm`）、设置页的记忆查看 / 编辑 / `undo` / `topics` 都不依赖自动整理。
+- **决定**：
+  1. **删除整套自动整理实现**：`src/memory/distill-dream.ts`、`MemoryDreamer` 定时 sweep（`DEFAULT_DREAM_SWEEP_MS` / `DREAM_INITIAL_DELAY_MS` / `DREAM_LOOKBACK_DAYS` / `MAX_DREAM_OPS`、`dreamStateKey` / `dreamLastKey` 幂等游标）、`app.memory.dream` 任务定义与注册入口、两个提示词（`prompts/memory/distill-dream-system.md` / `distill-dream-user.md` 及其 `prompts/manifest.ts` 条目）、相关测试与设置弹窗的「记忆整理」分区。
+  2. **删除四项全局设置**：`memory.dreamEnabled` / `memory.dreamIntervalHours` / `memory.dreamModel` / `memory.dreamThinking`（含默认值、范围校验与「思考级别按所选模型钳制」那条分支）。只为该分区显示「跟随全局默认模型」而存在的旁路字段 `SettingsPayload.defaultModel` 一并删除。
+  3. **删除手动触发入口**：`POST /api/memory/dream`，删完该路径落到路由层 404；界面不再有任何记忆整理按钮。
+  4. **清理只服务它的注释与分支说明**：`src/runtime/distill-trace.ts` 里「dream 传入全局 thinking」那段；distill / distill-dm 的手动整理链路原样保留。
+  5. **不写数据迁移**：生产 `memory.db` 里既有的 `dream:last:<bot>` / `dream:<bot>:<day>` 游标原样保留，代码不再读写；`index_state` 表结构不动。
+  6. **保留**：手动记忆管理（查看 / 编辑 / `undo` / `topics`）、`distill`、`distill-dm`、`reviewModel`。
+- **后果 / 取舍**：
+  - 自动整理彻底退出：不再有「每 24 小时自动改写 `MEMORY.md` / `topics/*.md`」的后台动作，记忆只会由工具调用、任务后提炼、DM 蒸馏与 UI 编辑写入；
+  - 记忆接近容量上限时不再有自动合并兜底，只能靠 `MEMORY.md` 的容量提示与模型自己的 `memory` 工具调用处理；
+  - 遗留游标是死数据，不参与任何读取路径，也不增加迁移成本；
+  - **后续触发策略待定**：若要做「会话结束后 / 容量接近阈值时」的整理，按新决策重新设计（按需触发 + 可观测产出），不复用本次删除的挂钟 sweep。
+- **验证**：
+  - 全仓（排除 `node_modules` / `public` / `.git`）`grep -i dream` 在 `src/`、`web/src/`、`test/`、`prompts/`、`prompts/manifest.ts` 与现行文档中零命中；命中只剩本决策日志与 `CHANGELOG.md` 的历史记录；
+  - `npm run check` 全绿；`npm run test:empty-home` 真绿；`npm run prompt:snapshot -- --update` 只少掉这两条提示词；
+  - 起服务后 `POST /api/memory/dream` 返回 404、`/health` 正常；设置页「上下文」页签不再渲染记忆整理分区。
+- **回滚**：revert 对应提交即可；无 schema 变更、无数据迁移，回滚后旧游标继续可用。

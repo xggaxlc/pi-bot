@@ -565,8 +565,8 @@ function assistantResponseText(message: AssistantMessage): string {
 /**
  * Invoke the distillation review model once and normalize abort/error outcomes.
  *
- * `thinking` defaults to `'off'` (trace / dm / risk review never pay for reasoning). The periodic memory
- * dream passes the global `memory.dreamThinking` instead (D238); either way the request carries
+ * `thinking` defaults to `'off'` (trace / dm / risk review never pay for reasoning); a caller may pass an
+ * explicit level instead. Either way the request carries
  * `clampThinkingLevel(model, level)`, i.e. only a level this model really accepts. A model without
  * reasoning collapses to `'off'` here, and the substitution is logged so an operator can tell which
  * level actually ran.
