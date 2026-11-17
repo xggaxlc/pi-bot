@@ -251,6 +251,16 @@ test('tokensPerSecondOf handles buffered bursts, tiny replies, errors, aborts, a
     undefined,
   );
 
+  // Zero duration boundaries: durationMs: 0 and decodeDurationMs: 0 must return undefined (not 0 or Infinity).
+  assert.equal(
+    tokensPerSecondOf({ usage: { output: 50 }, durationMs: 0 }),
+    undefined,
+  );
+  assert.equal(
+    tokensPerSecondOf({ usage: { output: 50 }, decodeDurationMs: 0 }),
+    undefined,
+  );
+
   // Error and abort stopReasons never produce TPS.
   assert.equal(
     tokensPerSecondOf({ stopReason: 'error', usage: { output: 120 }, decodeDurationMs: 1000, durationMs: 2000 }),
@@ -334,4 +344,51 @@ test('DecodeTimingStore bounds fingerprint cache to 512 entries via LRU eviction
     JSON.stringify(makeAssistantMessage({ timestamp: 1_700_000_000_520, durationMs: 500 })),
   ) as AssistantMessage;
   assert.equal(store.get(recentClone), 620);
+});
+
+test("tokensPerSecondOf strictly rejects zero and negative duration boundaries", () => {
+  // durationMs <= 0 without decode duration returns undefined, never 0 or Infinity.
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, durationMs: 0 }), undefined);
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, durationMs: -1 }), undefined);
+
+  // decodeDurationMs <= 0 returns undefined, never 0 or Infinity.
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, decodeDurationMs: 0 }), undefined);
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, decodeDurationMs: -1 }), undefined);
+
+  // Both decodeDurationMs and durationMs <= 0 return undefined.
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, decodeDurationMs: 0, durationMs: 0 }), undefined);
+  assert.equal(tokensPerSecondOf({ usage: { output: 50 }, decodeDurationMs: 0, durationMs: -10 }), undefined);
+});
+
+test("observeDecodeStream clamps decode duration against total durationMs upper bound", async () => {
+  const store = new DecodeTimingStore();
+  const source = createAssistantMessageEventStream();
+  const observed = observeDecodeStream(source, store);
+
+  const partial = makeAssistantMessage({ content: [] });
+  // total durationMs is reported as 60ms, while measured stream decode wait is 140ms.
+  const final = makeAssistantMessage({
+    durationMs: 60,
+    usage: {
+      input: 1000,
+      output: 50,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 1050,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  });
+
+  source.push({ type: "start", partial });
+  source.push({ type: "text_start", contentIndex: 0, partial });
+  source.push({ type: "text_delta", contentIndex: 0, delta: "hello", partial });
+  await sleep(140);
+  source.push({ type: "done", reason: "stop", message: final });
+  source.end(final);
+
+  for await (const _ of observed) {
+    // drain stream
+  }
+  const decodeMs = store.get(final);
+  assert.equal(decodeMs, 60, "decode duration must be clamped by total durationMs upper bound");
 });

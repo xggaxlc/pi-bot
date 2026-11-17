@@ -166,6 +166,10 @@ export function cacheHitRatioOf(usage: UsageLike | undefined): number | undefine
   return Math.min(1, Math.max(0, cacheRead / total));
 }
 
+/**
+ * Minimum decode duration threshold (50ms). Gateway models typically decode at 50-100 tok/s;
+ * measurements below 50ms indicate buffered network bursts or tiny replies subject to timing jitter.
+ */
 export const MIN_DECODE_DURATION_MS = 50;
 export const MIN_BUFFERED_FALLBACK_TOKENS = 30;
 
