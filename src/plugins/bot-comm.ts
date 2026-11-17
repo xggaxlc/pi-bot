@@ -152,10 +152,12 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'spawn_subagent',
     description: renderPrompt('tools/spawn_subagent'),
     parameters: obj({
-      spec: str({ description: '自包含的任务说明：目标、现状、相关文件；分身看不到当前会话。' }),
+      spec: str({ description: '自包含的任务说明或追加要求：目标、现状、相关文件；分身看不到当前会话。' }),
       title: opt(str({ description: '一句话标题，显示在工作卡上。' })),
       done: opt(str({ description: '做完的判据，写给分身看。' })),
-      continueId: opt(str({ description: '要继续的分身 runId；在同一个分身会话里接着做就填它。' })),
+      continueId: opt(
+        str({ description: '向运行中分身追加说明（插话）或对已结束分身接着做下一轮，都填该分身的 runId（sa…），在原分身会话里处理。' }),
+      ),
       model: opt(str({ description: '可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。' })),
       thinkingLevel: opt(
         str({ description: '可选，思考等级：off / minimal / low / medium / high / xhigh / max；省略则继承当前 Bot 的思考等级。' }),

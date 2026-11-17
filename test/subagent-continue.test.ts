@@ -689,3 +689,224 @@ test('app.subagent_run 定义本身就是 v2，并且带 migrate', () => {
   assert.equal(definition.definition.version, 2);
   assert.equal(typeof definition.definition.migrate, 'function');
 });
+
+// ------------------------------------------------------------------ 12. messageSubagent & messageTask guidance
+test('message_task 收到分身 runId 或会话 id 时按归属引导：原会话引导 spawn_subagent(continueId)，其他会话/Bot 拒绝', async () => {
+  const alpha = bot('GUIDE-ALPHA');
+  const beta = bot('GUIDE-BETA');
+  const alphaDm = await dmOf(alpha.id);
+  const betaDm = await dmOf(beta.id);
+
+  const spawned = await spawn(alphaDm, 'GUIDE-R1 ANSWER:GUIDE-R1-ANSWER 一');
+  assert.equal(spawned.ok, true, spawned.message);
+  await waitTerminal(spawned.runId!);
+  const runId = spawned.runId!;
+  const subConvId = sessionOf(runId);
+
+  const byRunId = await platform.messageTask({
+    taskId: runId,
+    text: '补充条件',
+    mode: 'steer',
+    fromBotId: alpha.id,
+    fromConversationId: alphaDm,
+  });
+  assert.equal(byRunId.ok, false);
+  assert.match(byRunId.message, /私有分身/);
+  assert.match(byRunId.message, /spawn_subagent/);
+  assert.match(byRunId.message, new RegExp(`continueId="${runId}"`));
+
+  const byConvId = await platform.messageTask({
+    taskId: subConvId,
+    text: '补充条件',
+    mode: 'steer',
+    fromBotId: alpha.id,
+    fromConversationId: alphaDm,
+  });
+  assert.equal(byConvId.ok, false);
+  assert.match(byConvId.message, new RegExp(`continueId="${runId}"`));
+
+  // 其他 Bot 调用：不能引导它去调 continueId
+  const otherBot = await platform.messageTask({
+    taskId: runId,
+    text: '跨 Bot 追加',
+    mode: 'steer',
+    fromBotId: beta.id,
+    fromConversationId: betaDm,
+  });
+  assert.equal(otherBot.ok, false);
+  assert.match(otherBot.message, /属于其他 Bot 或其他会话的私有分身/);
+  assert.equal(otherBot.message.includes('continueId='), false);
+
+  // 同一 Bot 的其他会话调用（例如 alpha 执行一张入站工单）：同样不能引导
+  const inbound = await platform.assignTask({
+    fromConversationId: betaDm,
+    toBotId: alpha.id,
+    title: '给 alpha 的任务',
+    spec: 'GUIDE-IN',
+  });
+  assert.equal(inbound.ok, true, inbound.message);
+  await waitFor('入站任务记下会话', () => Boolean(platform.db.getTask(inbound.task!.id)?.taskConversationId));
+  const inboundSession = String(platform.db.getTask(inbound.task!.id)!.taskConversationId);
+  await waitTerminalTask(inbound.task!.id);
+  const sameBotOtherConv = await platform.messageTask({
+    taskId: runId,
+    text: '同 Bot 跨会话追加',
+    mode: 'steer',
+    fromBotId: alpha.id,
+    fromConversationId: inboundSession,
+  });
+  assert.equal(sameBotOtherConv.ok, false);
+  assert.match(sameBotOtherConv.message, /属于其他 Bot 或其他会话的私有分身/);
+  assert.equal(sameBotOtherConv.message.includes('continueId='), false);
+});
+
+test('platform.messageSubagent：直接对运行中分身追加指示（steer 与 followUp），drain 完成后把最新结论回投父会话', async () => {
+  const alpha = bot('UIMSG-ALPHA');
+  const alphaDm = await dmOf(alpha.id);
+
+  const first = await spawn(alphaDm, 'UIMSG-R1 HOLD:ui-steer');
+  assert.equal(first.ok, true, first.message);
+  const runId = first.runId!;
+  await waitFor('第一轮在跑', () => held.has('ui-steer'));
+  await waitFor('平台认为分身会话在忙', async () => platform.conversationBusy(sessionOf(runId)));
+  const rowsBefore = platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length;
+  const roundBefore = runOf(runId).round;
+
+  const appended = await platform.messageSubagent({
+    runId,
+    text: 'UI-STEER-TEXT 用户控制台追加条件 HOLD:ui-follow',
+    mode: 'steer',
+  });
+  assert.equal(appended.ok, true, appended.message);
+  assert.equal(appended.runId, runId);
+  assert.match(appended.message, new RegExp(`已向分身 #${runId} 追加指示（(steer|followUp)）`));
+  assert.equal(appended.message.includes('已转到后台'), false, '用户控制台文案不附带 bot 侧转后台提示');
+  assert.equal(platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length, rowsBefore, '追加指示不建新行');
+  assert.equal(runOf(runId).round, roundBefore, '追加指示不增加 round');
+
+  release('ui-steer', 'UIMSG-R1-ANSWER 首轮半截输出');
+  await waitFor('steer 追加指示被处理', () => held.has('ui-follow'));
+
+  const followed = await platform.messageSubagent({
+    runId,
+    text: 'UI-FOLLOW-TEXT 第二条排队追加 ANSWER:UI-FOLLOW-ANSWER 最终结论',
+    mode: 'followUp',
+  });
+  assert.equal(followed.ok, true, followed.message);
+  assert.match(followed.message, new RegExp(`已向分身 #${runId} 追加指示（followUp）`));
+
+  const interjections = submissions(`subagent-steer:${runId}:`);
+  assert.equal(interjections.length, 2);
+
+  release('ui-follow', 'UIMSG-STEER-ANSWER 插话阶段输出');
+  await waitFor('followUp 追加指示被处理', () => callLog.some((call) => call.text.includes('UI-FOLLOW-TEXT')));
+  await waitTerminal(runId);
+  assert.equal(runOf(runId).status, 'completed');
+
+  const mine = (await transcript(alphaDm)).filter(
+    (entry) => entry.notice === 'subagent-done' && entry.text.includes(`#${runId}`),
+  );
+  assert.equal(mine.length, 1);
+  assert.match(mine[0]!.text, /UI-FOLLOW-ANSWER 最终结论/);
+  assert.equal((await botMessages(sessionOf(runId), 'UI-STEER-TEXT')).length, 1);
+  assert.equal((await botMessages(sessionOf(runId), 'UI-FOLLOW-TEXT')).length, 1);
+});
+
+test('排队中（round 2）与会话已空闲窗口：messageSubagent 与 spawn_subagent(continueId) 均拒绝，不抢跑也不起孤儿回合', async () => {
+  const alpha = bot('RACE-ALPHA');
+  const alphaDm = await dmOf(alpha.id);
+
+  const r1 = await spawn(alphaDm, 'RACE-R1 ANSWER:RACE-R1-ANSWER 一');
+  assert.equal(r1.ok, true, r1.message);
+  await waitTerminal(r1.runId!);
+  const subConv = sessionOf(r1.runId!);
+
+  // 造一个 round=2 但尚在 queued 状态的续用行（已复用 subagentConversationId，会话此刻空闲）
+  const now = Date.now();
+  const queuedR2 = 'sa-queued-round2-guard';
+  platform.db.upsertSubagent({
+    id: queuedR2,
+    botId: alpha.id,
+    parentConversationId: alphaDm,
+    subagentConversationId: subConv,
+    runtimeTaskId: null,
+    continueOf: r1.runId!,
+    round: 2,
+    title: '排队中的第2轮',
+    spec: 'spec',
+    status: 'queued',
+    progress: '排队中',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+
+  const callsBefore = callLog.length;
+  const uiQueued = await platform.messageSubagent({ runId: queuedR2, text: 'QUEUE-SHOULD-NOT-RUN' });
+  assert.equal(uiQueued.ok, false);
+  assert.match(uiQueued.message, /排队等待启动/);
+
+  const botQueued = await continueRun(alphaDm, queuedR2, 'BOT-QUEUE-SHOULD-NOT-RUN');
+  assert.equal(botQueued.ok, false);
+  assert.match(botQueued.message, /排队等待启动/);
+  assert.equal((await botMessages(subConv, 'SHOULD-NOT-RUN')).length, 0, 'queued 时绝不能把追加指示写进空闲会话');
+
+  // 模拟 DB 仍为 running 但会话已进入空闲的竞态窗口：whenIdle: 'reject' 阻止拉起孤儿回合
+  platform.db.upsertSubagent({ ...runOf(queuedR2), status: 'running', progress: '执行中' });
+  const idleUi = await platform.messageSubagent({ runId: queuedR2, text: 'ORPHAN-UI-SHOULD-NOT-RUN' });
+  assert.equal(idleUi.ok, false);
+  assert.match(idleUi.message, /未在执行或已结束/);
+
+  const idleBot = await continueRun(alphaDm, queuedR2, 'ORPHAN-BOT-SHOULD-NOT-RUN');
+  assert.equal(idleBot.ok, false);
+  assert.match(idleBot.message, /正在收尾或已结束/);
+  assert.equal(callLog.length, callsBefore, '空闲拒绝后绝不能触发模型调用');
+
+  platform.db.upsertSubagent({ ...runOf(queuedR2), status: 'cancelled', completedAt: Date.now() });
+});
+
+test('platform.messageSubagent：所属工单已终态时拒绝追加指示', async () => {
+  const alpha = bot('UITERM-ALPHA');
+  const beta = bot('UITERM-BETA');
+  const alphaDm = await dmOf(alpha.id);
+
+  const assigned = await platform.assignTask({
+    fromConversationId: alphaDm,
+    toBotId: beta.id,
+    title: '父工单先结束',
+    spec: 'UITERM-WO',
+  });
+  assert.equal(assigned.ok, true, assigned.message);
+  const taskId = assigned.task!.id;
+  await waitFor('工单记下会话', () => Boolean(platform.db.getTask(taskId)?.taskConversationId));
+  const woSession = String(platform.db.getTask(taskId)!.taskConversationId);
+  await waitTerminalTask(taskId);
+
+  const now = Date.now();
+  const subRunId = 'sa-parent-terminal-check';
+  platform.db.upsertSubagent({
+    id: subRunId,
+    botId: beta.id,
+    parentConversationId: woSession,
+    subagentConversationId: woSession,
+    runtimeTaskId: null,
+    continueOf: null,
+    round: 1,
+    title: '终态父工单校验',
+    spec: 'spec',
+    status: 'running',
+    progress: '执行中',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+
+  const refused = await platform.messageSubagent({ runId: subRunId, text: '补充条件' });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /所属任务已经结束/);
+});
+

@@ -72,6 +72,8 @@ function publicMembers(relativePath: string): string[] {
  * D238 加了 `closeDecisionsAnsweredByText`：用户自己发消息后关闭该会话里还 open 的决定卡（只由发消息路由调）。
  *
  * todo UX 升级加了 `updateTodos`：给 `PATCH /api/threads/:conversationId/todos` 转调 `ConversationService.updateTodos`。
+ *
+ * `messageSubagent`：弹窗 / HTTP 路径向运行中的分身追加指示（`POST /api/subagents/:id/message`）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
@@ -87,7 +89,7 @@ const PLATFORM_PUBLIC = [
   'initThread', 'interruptQueueItem', 'isBotDm', 'lastUserMessage',
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
-  'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
+  'markTaskDriver', 'memoryView', 'messageSubagent', 'messageTask', 'pauseScheduledTask',
   'previewStopAll', 'probeEnvironment', 'promoteSkill', 'promptPreview', 'purgeBotConversations', 'readSkill', 'readSkillFile',
   'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',

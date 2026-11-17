@@ -33,6 +33,11 @@ const messageTaskSchema = obj({
   fromBotId: opt(str()),
 });
 
+const messageSubagentSchema = obj({
+  text: opt(str()),
+  mode: opt(oneOf(['steer', 'followUp'] as const)),
+});
+
 const cancelWorkSchema = obj({
   reason: opt(str()),
 });
@@ -109,6 +114,20 @@ export function registerTasks(app: Hono, platform: Platform): void {
     const run = platform.db.getSubagent(c.req.param('id'));
     if (!run) return c.json({ error: '分身不存在' }, 404);
     return c.json(run);
+  });
+
+  app.post('/api/subagents/:id/message', async (c) => {
+    const body = await parseJsonBody(c, messageSubagentSchema);
+    const run = platform.db.getSubagent(c.req.param('id'));
+    if (!run) return c.json({ error: '分身不存在' }, 404);
+    if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
+    const result = await platform.messageSubagent({
+      runId: run.id,
+      text: body.text,
+      mode: body.mode ?? 'steer',
+    });
+    // `error` mirrors `message` so `api()` surfaces the backend reason on 400.
+    return c.json(result.ok ? result : { ...result, error: result.message }, result.ok ? 200 : 400);
   });
 
   app.post('/api/subagents/:id/cancel', async (c) => {

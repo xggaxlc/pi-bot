@@ -208,7 +208,7 @@ export const TASK_BY_CONVERSATION_SQL =
 
 /** `subagentByConversation()` — the second half of the `whoIs()` fallback. */
 export const SUBAGENT_BY_CONVERSATION_SQL =
-  "SELECT * FROM work_items WHERE kind = 'subagent' AND session_conversation_id = ? ORDER BY created_at DESC LIMIT 1";
+  "SELECT * FROM work_items WHERE kind = 'subagent' AND session_conversation_id = ? ORDER BY created_at DESC, COALESCE(round, 1) DESC, rowid DESC LIMIT 1";
 
 /**
  * One board row that says `running` but might have no worker behind it any more (G-31).

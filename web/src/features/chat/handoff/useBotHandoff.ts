@@ -50,16 +50,22 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const subagent = isSubagentId(current?.id);
   const executionConvId = target.conversationId;
   const isActive = current?.status === 'running' || current?.status === 'queued';
+  // 私有分身在 queued 阶段主 spec 尚未提交，只允许在 running 且独立会话已就绪后追加，避免插话抢跑在主 spec 之前。
+  const canAppend = subagent ? current?.status === 'running' && target.source === 'task-session' : isActive;
   const targetKey = task ? `${task.id}:${executionConvId ?? ''}` : null;
   // 只有独立任务/分身会话才展示并允许操作队列；回退到执行方 DM 或父会话的条目绝不挂在工单窗里。
   const canReadTaskQueue = target.source === 'task-session';
   const activeTargetRef = useRef<string | null>(open ? targetKey : null);
   activeTargetRef.current = open ? targetKey : null;
+  const activeOpenTaskRef = useRef<string | null>(open && task ? task.id : null);
+  activeOpenTaskRef.current = open && task ? task.id : null;
 
   // 打开或关闭时重置状态
   useEffect(() => {
     if (!open) {
       setLoadedKey(null);
+      setSending(false);
+      setCancelling(false);
       initialScrolledKeyRef.current = null;
       return;
     }
@@ -69,6 +75,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setLiveTask(null);
     setSubagentRuntime(null);
     setInstructionText('');
+    setSending(false);
+    setCancelling(false);
     setActionError(null);
     setLoading(false);
     setLoadedKey(null);
@@ -101,6 +109,22 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       // 容错忽略
     }
   }, []);
+
+  const refreshTaskSnapshot = useCallback(async (taskId: string) => {
+    try {
+      const updated = isSubagentId(taskId)
+        ? subagentAsTask(await api<SubagentRun>(`/api/subagents/${encodeURIComponent(taskId)}`))
+        : await api<BoardTask>(`/api/tasks/${encodeURIComponent(taskId)}`);
+      if (activeOpenTaskRef.current !== taskId) return;
+      setLiveTask(updated);
+      const resolved = resolveExecutionTarget(updated);
+      if (resolved.conversationId) {
+        void fetchEntries(resolved.conversationId, taskId, resolved.source === 'task-session');
+      }
+    } catch {
+      // 容错忽略
+    }
+  }, [fetchEntries]);
 
   // 初始加载执行流数据与实时队列
   useEffect(() => {
@@ -220,26 +244,37 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     };
   }, [open, task?.id, status, fetchEntries]);
 
-  // 追加指示直接打进任务会话，并立即回拉 live.queue（关闭再打开也从同一份服务端队列读回）。
+  // 追加指示直接打进任务或分身会话，并立即回拉 live.queue（关闭再打开也从同一份服务端队列读回）。
   const handleSendInstruction = async () => {
     const text = instructionText.trim();
-    if (!text || sending || !isActive || !current || isSubagentId(current.id)) return;
+    if (!text || sending || !canAppend || !current) return;
+    const requestTaskId = current.id;
+    const requestConvId = executionConvId;
+    const requestAllowQueue = canReadTaskQueue;
     setSending(true);
     setActionError(null);
     try {
-      await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/message`, {
+      const endpoint = isSubagentId(requestTaskId)
+        ? `/api/subagents/${encodeURIComponent(requestTaskId)}/message`
+        : `/api/tasks/${encodeURIComponent(requestTaskId)}/message`;
+      await api<{ ok: boolean; message: string }>(endpoint, {
         method: 'POST',
         body: { text, mode: 'steer' },
       });
+      if (activeOpenTaskRef.current !== requestTaskId) return;
       setInstructionText('');
-      if (executionConvId) {
-        await fetchEntries(executionConvId, current.id, canReadTaskQueue);
+      if (requestConvId) {
+        await fetchEntries(requestConvId, requestTaskId, requestAllowQueue);
       }
     } catch (err: unknown) {
+      if (activeOpenTaskRef.current !== requestTaskId) return;
       const msg = err instanceof Error ? err.message : String(err);
       setActionError(msg || '追加指示发送失败');
+      void refreshTaskSnapshot(requestTaskId);
     } finally {
-      setSending(false);
+      if (activeOpenTaskRef.current === requestTaskId) {
+        setSending(false);
+      }
     }
   };
 
@@ -282,31 +317,39 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   // 立即中止任务
   const handleCancelTask = async () => {
     if (cancelling || !isActive || !current) return;
+    const requestTaskId = current.id;
+    const requestConvId = executionConvId;
+    const requestAllowQueue = canReadTaskQueue;
     setCancelling(true);
     setActionError(null);
     try {
-      const path = isSubagentId(current.id)
-        ? `/api/subagents/${encodeURIComponent(current.id)}/cancel`
-        : `/api/tasks/${encodeURIComponent(current.id)}/cancel`;
+      const path = isSubagentId(requestTaskId)
+        ? `/api/subagents/${encodeURIComponent(requestTaskId)}/cancel`
+        : `/api/tasks/${encodeURIComponent(requestTaskId)}/cancel`;
       await api<{ ok: boolean; message: string }>(path, {
         method: 'POST',
         body: { reason: '操作者手动中止' },
       });
-      setLiveTask((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
-      if (executionConvId) {
-        await fetchEntries(executionConvId, current.id, canReadTaskQueue);
+      if (activeOpenTaskRef.current !== requestTaskId) return;
+      setLiveTask((prev) => ({ ...(prev ?? current), status: 'cancelled' }));
+      if (requestConvId) {
+        await fetchEntries(requestConvId, requestTaskId, requestAllowQueue);
       }
     } catch (err: unknown) {
+      if (activeOpenTaskRef.current !== requestTaskId) return;
       const msg = err instanceof Error ? err.message : String(err);
       setActionError(msg || '中止任务失败');
     } finally {
-      setCancelling(false);
+      if (activeOpenTaskRef.current === requestTaskId) {
+        setCancelling(false);
+      }
     }
   };
 
   // 键盘快捷键响应：Enter 发送，Shift+Enter 换行
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       void handleSendInstruction();
     }
@@ -336,6 +379,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     subagentThinking,
     executionConvId,
     isActive,
+    canAppend,
     instructionText,
     setInstructionText,
     sending,

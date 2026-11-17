@@ -137,7 +137,7 @@
 </guidelines>
 </instructions>
 
-=== tools（30 个，紧凑 JSON 14511 字符；下面是格式化后的同一份）===
+=== tools（30 个，紧凑 JSON 14543 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -754,7 +754,7 @@
         "properties": {
           "spec": {
             "type": "string",
-            "description": "自包含的任务说明：目标、现状、相关文件；分身看不到当前会话。"
+            "description": "自包含的任务说明或追加要求：目标、现状、相关文件；分身看不到当前会话。"
           },
           "title": {
             "type": "string",
@@ -766,7 +766,7 @@
           },
           "continueId": {
             "type": "string",
-            "description": "要继续的分身 runId；在同一个分身会话里接着做就填它。"
+            "description": "向运行中分身追加说明（插话）或对已结束分身接着做下一轮，都填该分身的 runId（sa…），在原分身会话里处理。"
           },
           "model": {
             "type": "string",
