@@ -865,7 +865,9 @@ export class Platform {
 
   // 会话侧的其余转发（同 `conversation-service.ts`）：重建上下文、发消息、是不是本 Bot 的 dm。
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
-    return await this.conversations.resetThread(conversationId, handoff);
+    const botId = this.threads?.botIdOf(conversationId);
+    await this.conversations.resetThread(conversationId, handoff);
+    if (botId) this.collab.resetBotMessageStreak(botId);
   }
 
   async sendUserMessage(input: {
@@ -875,7 +877,9 @@ export class Platform {
     threadId?: string;
     files?: IncomingFile[];
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
-    return await this.conversations.sendUserMessage(input);
+    const res = await this.conversations.sendUserMessage(input);
+    this.collab.resetBotMessageStreak(input.botId);
+    return res;
   }
 
   async abortThread(conversationId: string): Promise<void> {
@@ -1044,8 +1048,8 @@ export class Platform {
     this.collab.updateTaskProgress(taskId, progress);
   }
 
-  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }): Promise<{ ok: boolean; message: string }> {
-    return await this.collab.sendBotMessage(input);
+  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }, options: { now?: number } = {}): Promise<{ ok: boolean; message: string }> {
+    return await this.collab.sendBotMessage(input, options);
   }
 
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {

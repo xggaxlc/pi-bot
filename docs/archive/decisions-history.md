@@ -4744,3 +4744,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `npm run prompt:snapshot` 确保快照与预算一致；
   - `node scripts/decisions-index.mjs --check` 校验通过。
 - **回滚**：revert 对应提交及快照。
+
+### D246. Bot 间单向传话防乒乓断路器（`runtime.maxBotMessageStreak`）
+
+- **日期**：2026-11-16
+- **状态**：已落地
+- **背景**：协作架构 V2（`docs/bot-collaboration-v2.md` 裁决 3）确立了 `send_message` 单向轻通知机制，虽在提示词中明确要求“不自动回传、禁止来回客套”，但在真实场景下，若两个 Bot 在接收到消息后均出于礼貌或过度协作继续调用 `send_message`，依然可能陷入 Bot 间的无限互发死循环（Ping-Pong Loop），迅速耗尽 API 额度与轮次。
+- **决定**：
+  1. **防乒乓断路器与阈值语义**：在 `CollabService` 引入双向配对的连续传话计数拦截器。以两只 Bot 的无序对 `[botA, botB].sort().join(':')` 为键记录连续传话次数。默认单对 Bot 连续互发达到上限（由全局配置 `runtime.maxBotMessageStreak` 控制，默认 4 条）且在 10 分钟静默窗（`BOT_MESSAGE_STREAK_WINDOW_MS = 600_000`）内时，直接拒绝后续 `send_message` 调用，返回明确可读的原因引导其在主对话向用户说明并停手。
+  2. **只拦 Bot↔Bot 主动传话，不拦正式派单与回执**：断路器仅作用于 `platform.sendBotMessage`（即 `send_message` 工具底座），完全不影响基于 `assign_task` 的正式跨 Bot 工单派发、工作卡流转与自动回执投递。
+  3. **状态为进程内存态与清零机制**：拦截计数保存在内存 Map 中（重启进程即自然清零；多进程/集群部署时此内存态设计需重新评估）。以下三种情况计数自动清零并恢复额度：
+     - ① 超出 10 分钟静默窗口期；
+     - ② 真实人类用户在该 Bot 主对话中发送消息（`sendUserMessage`）；
+     - ③ 重置该 Bot 的主会话线程（`resetThread`）。
+  4. **误伤边界与提示词防护**：在真实人类用户长时间不发言、但多 Bot 间确实需要多步连续同步时，第 5 条消息会被断路器拦截。因此配套更新 `prompts/events/bot-message.md` 与 `prompts/tools/send_message.md`，引导模型“一次把话说清、单向知会即止、避免追评客套”，若需多轮依赖产出则改用 `assign_task`。
+- **验证**：
+  - `test/bot-message-anti-pingpong.test.ts` 覆盖：4 次达到上限后第 5 次拦截且目标 DM 不写入、反向共享计数、不影响无关 Bot 对、10 分钟窗口后恢复、人类用户发言后清零恢复、重置线程（`resetThread`）后清零恢复、以及通过 `runtime.maxBotMessageStreak` 全局设置动态调整阈值；
+  - `node scripts/decisions-index.mjs` 重新生成 `docs/decisions/INDEX.md` 并校验无误。
+- **回滚**：revert 对应提交与设置项。 (fix(collab): align test assertions, shorten assign_task description, add resetThread coverage and record D246)

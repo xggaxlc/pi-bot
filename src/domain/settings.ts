@@ -58,6 +58,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单个任务最长运行时间', hint: '任务超过该时间后会自动停止，防止长时间卡死（默认 180 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
   { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
+  { key: 'runtime.maxBotMessageStreak', group: 'limits', label: 'Bot 连续传话最大次数', hint: '同一对 Bot 在 10 分钟窗口内、无真实用户新消息介入时最多连续传话的次数，防止来回客套陷入死循环（默认 4 次）。', type: 'int', default: 4, overridable: false, min: 1, max: 50 },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
   // busy-spinning script waited forever (docs/TODO.md P0#1). Overridable: a bot that runs long builds can ask
   // for more without changing the global value every other bot inherits.

@@ -137,7 +137,7 @@
 </guidelines>
 </instructions>
 
-=== tools（29 个，紧凑 JSON 13810 字符；下面是格式化后的同一份）===
+=== tools（29 个，紧凑 JSON 13845 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -793,7 +793,7 @@
     "type": "function",
     "function": {
       "name": "send_message",
-      "description": "给另一个 Bot 的主对话发一条单向消息，两边各留一份。对方不会自动回复；要它交付用 assign_task。",
+      "description": "给另一个 Bot 的主对话发一条单向消息，两边各留一份。用于知会情况、提问或移交归对方负责的事项；一次把话说清。收到同伴的答复或完成告知后，不要再调本工具客套或追评，避免来回互发。",
       "parameters": {
         "type": "object",
         "properties": {

@@ -92,7 +92,7 @@ test('投递落在双方主线程：目标是 input，发起方留一份只显�
   const result = await send({ to: target.id, text });
   assert.notEqual(result.isError, true, result.output[0]!.text);
   assert.match(result.output[0]!.text, new RegExp(`^已发送给 ${target.id}。`));
-  assert.match(result.output[0]!.text, /不会自动回来/);
+  assert.match(result.output[0]!.text, /对方会在它自己的主对话里处理.*传话到此结束/);
 
   const delivered = await platform.transcript(targetDm);
   assert.equal(delivered.length, beforeTarget + 1, 'exactly one entry was written to the target');
