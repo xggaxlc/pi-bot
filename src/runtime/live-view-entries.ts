@@ -45,8 +45,7 @@ export function cleanUserMessageText(rawText: string): string {
   if (!rawText) return '';
   let text = rawText
     .replace(/^\[来自系统真实用户本人\](?:（[^）\n]*）)?：\s*/, '')
-    .replace(/^<event\b[^>]*kind="user_message"[^>]*>\r?\n?/, '')
-    .replace(/\r?\n?<\/event>\s*$/, '');
+    .replace(/^<\s*event\b[^>]*kind="user_message"[^>]*>\r?\n?/, '');
   const markIdx = text.indexOf(ATTACHMENT_NOTE_MARK);
   if (markIdx !== -1) {
     text = text.slice(0, markIdx);
@@ -56,6 +55,7 @@ export function cleanUserMessageText(rawText: string): string {
       text = text.slice(0, rawGuideIdx);
     }
   }
+  text = text.replace(/\r?\n?<\s*\/\s*event>\s*$/, '');
   const lines = text.split(/\r?\n/);
   let last = lines.length - 1;
   while (last >= 0) {
@@ -602,7 +602,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     // User uploads live in the same directory and expire the same way, so they are filtered by the same rule
     // (the model side is untouched: `data.attachments` is what the UI reads, `model` is what the model saw).
     const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
-    const rawText = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
+    const rawText = typeof data.text === 'string' ? data.text : extractText(message.content);
     const text = cleanUserMessageText(rawText);
     return { ...base, role: 'user', text, attachments };
   }
@@ -693,7 +693,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
 
 export function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown } } }): string {
   const shown = item.entry?.data?.text;
-  if (typeof shown === 'string' && shown.trim()) return cleanUserMessageText(shown);
+  if (typeof shown === 'string') return cleanUserMessageText(shown);
   const full = extractText(item.content);
   return cleanUserMessageText(full);
 }

@@ -339,3 +339,24 @@ test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without
   assert.match(oversizedPreview, /超过 1 MB/);
   assert.match(oversizedPreview, /href="\/uploads\/huge\.html"[^>]+download="huge\.html"/);
 });
+
+test('AttachmentList 单图保持自然宽高比避免大块空白与过度裁切，多图使用固定正方形网格', async () => {
+  const singleImageHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [{ name: 'single.png', kind: 'image', url: '/uploads/single.png' }],
+    }),
+  );
+  assert.match(singleImageHtml, /<img[^>]+src="\/uploads\/single\.png"[^>]+class="[^"]*max-h-64[^"]*object-contain[^"]*"/);
+  assert.equal(singleImageHtml.includes('w-36 h-36'), false, '单图不使用固定正方形 w-36 h-36');
+
+  const multiImageHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [
+        { name: 'img1.png', kind: 'image', url: '/uploads/img1.png' },
+        { name: 'img2.png', kind: 'image', url: '/uploads/img2.png' },
+      ],
+    }),
+  );
+  assert.match(multiImageHtml, /<img[^>]+src="\/uploads\/img1\.png"[^>]+class="[^"]*w-24 h-24[^"]*object-cover[^"]*"/);
+  assert.match(multiImageHtml, /<img[^>]+src="\/uploads\/img2\.png"[^>]+class="[^"]*w-24 h-24[^"]*object-cover[^"]*"/);
+});

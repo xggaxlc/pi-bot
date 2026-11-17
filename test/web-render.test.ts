@@ -352,3 +352,41 @@ test('用户长消息默认折叠并带「展开」按钮，短消息不折叠',
   const longParaHtml = await renderUi(list([entry({ role: 'user', text: longSingleParagraph })]));
   assert.match(longParaHtml, /aria-expanded="false"/, '超长单段消息也默认折叠');
 });
+
+test('纯图片消息（无文本 + 附件）渲染正常：不冒出 </event> 残留文本气泡，且图片气泡尺寸自洽无大块空白', async () => {
+  const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
+
+  // 模拟真实存储格式（包含用户前缀信封与附件引导语）
+  const rawModelNote = `< event kind="user_message" sender="human_user" time="2026/11/17 12:27:00 周二" timezone="Asia/Shanghai">
+
+< /event>
+
+这些文件已经在磁盘上。文本和图片可用 read 按路径读取。
+- 图片 Screenshot_2026.webp（image/webp，64.2 KB）：/home/user/.pi-bot/uploads/Screenshot_2026.webp`;
+
+  const cleanedText = cleanUserMessageText(rawModelNote);
+  assert.equal(cleanedText, '', '清洗后文本为空串，不残留闭合标签');
+
+  const html = await renderUi(
+    list([
+      entry({
+        role: 'user',
+        text: cleanedText,
+        attachments: [{ name: 'Screenshot_2026.webp', kind: 'image', url: '/api/uploads/Screenshot_2026.webp' }],
+      }),
+    ]),
+  );
+
+  // 1. 断言绝对不出现 </event> 文本残行或气泡
+  assert.equal(html.includes('&lt; /event&gt;'), false, 'HTML 中不包含编码后的 < /event>');
+  assert.equal(html.includes('&lt;/event&gt;'), false, 'HTML 中不包含编码后的 </event>');
+  assert.equal(html.includes('</event>'), false, 'HTML 中不包含 </event>');
+  assert.equal(html.includes('< /event>'), false, 'HTML 中不包含 < /event>');
+
+  // 2. 断言图片缩略图存在，且单图气泡不出现导致大块空白与裁切的正方形固定尺寸 class
+  assert.match(html, /<img[^>]+src="\/api\/uploads\/Screenshot_2026\.webp"/, '图片缩略图正常渲染');
+  assert.equal(html.includes('w-36 h-36'), false, '单图缩略图不使用固定正方形 w-36 h-36 导致居中过度裁切与空白');
+  assert.equal(html.includes('sm:w-40 sm:h-40'), false, '单图缩略图不使用固定正方形 sm:w-40 sm:h-40');
+  assert.match(html, /max-h-64/, '单图采用比例自适应样式约束最大高度');
+  assert.match(html, /object-contain/, '单图采用 object-contain 保持自然比例不裁切');
+});

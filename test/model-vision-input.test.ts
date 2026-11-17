@@ -350,6 +350,14 @@ test('cleanUserMessageText strips system prefix and attachment note guide text',
     ),
     '你好，这是 P2 信封',
   );
+  // 7. 纯图片消息真实信封（闭合标签在附件引导语之前）完全剥离为空串
+  const pureImageEnvelope =
+    '< event kind="user_message" sender="human_user" time="2026/11/17 12:27:00 周二" timezone="Asia/Shanghai">\n\n< /event>\n\n这些文件已经在磁盘上。文本和图片可用 read 按路径读取。\n- 图片 test.webp（image/webp，64 KB）：/path/test.webp';
+  assert.equal(cleanUserMessageText(pureImageEnvelope), '', '纯图片信封与引导语完全剥离为空串');
+
+  const pureImageEnvelopeNoSpace =
+    '<event kind="user_message" sender="human_user" time="2026/11/17 12:27:00 周二" timezone="Asia/Shanghai">\n\n</event>\n\n这些文件已经在磁盘上。文本和图片可用 read 按路径读取。\n- 图片 test.webp（image/webp，64 KB）：/path/test.webp';
+  assert.equal(cleanUserMessageText(pureImageEnvelopeNoSpace), '', '无空格闭合标签同样完全剥离');
   assert.equal(
     cleanUserMessageText(
       '<event kind="user_message" sender="human_user" time="2026/1/5 09:30:00 周一" timezone="Etc/GMT-8">\n\n这些文件已经在磁盘上。\n文本用 read 按路径读取需要的部分。图片可以直接看。\n</event>',

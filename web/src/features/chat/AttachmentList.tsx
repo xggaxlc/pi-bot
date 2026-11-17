@@ -145,8 +145,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const isImage = att.kind === 'image' && Boolean(att.url);
           if (isImage) {
             const imageIndex = imageRows.findIndex((row) => row.index === index);
-            const thumbSize =
-              imageRows.length === 1 ? 'w-36 h-36 sm:w-40 sm:h-40' : 'w-24 h-24 sm:w-28 sm:h-28';
+            const thumbClasses =
+              imageRows.length === 1
+                ? 'max-w-[min(100%,260px)] sm:max-w-[min(100%,320px)] max-h-64 sm:max-h-72 w-auto h-auto object-contain block'
+                : 'w-24 h-24 sm:w-28 sm:h-28 object-cover block';
             return (
               <li key={`${att.url}-${index}`} className="group relative shrink-0">
                 <Hint label="点击查看大图">
@@ -163,7 +165,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                     <img
                       src={att.url!}
                       alt={att.name}
-                      className={`${thumbSize} block object-cover`}
+                      className={thumbClasses}
                       loading="lazy"
                     />
                   </button>
