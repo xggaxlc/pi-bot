@@ -226,7 +226,11 @@ test('参数不合法时不写 entry，文案说明这次没有写出', async ()
 
   for (const [input, expected] of [
     [{ text: '   ' }, /text 不能为空。/],
-    [{ text: 'x'.repeat(501) }, /text 最长 500 字。/],
+    [{ text: 'x'.repeat(501) }, /text 最长 500 字。这次没有写出。/],
+    [
+      { text: 'x'.repeat(501), kind: 'decision', options: [{ label: 'a' }, { label: 'b' }] },
+      /text 最长 500 字。长背景请先发在普通回复里，卡片只留简短概要。/,
+    ],
     [{ text: 'ok', kind: 'nope' }, /kind 只能是/],
     [{ text: 'ok', options: [{ label: 'a' }] }, /只有 kind 为 decision 时才能带 options。/],
     [{ text: 'q', kind: 'decision', options: [{ label: 'a' }] }, /决定卡需要 2 到 4 个选项。/],
