@@ -27,7 +27,7 @@ install -m 0644 "$repo/package.json" "$install_root/package.json"
 install -m 0644 "$repo/src/runtime/"{provider-auth,subscription-broker}.ts "$install_root/src/runtime/"
 install -m 0644 "$repo/src/contracts/provider-auth.ts" "$install_root/src/contracts/"
 install -m 0644 "$repo/scripts/subscription-broker.ts" "$install_root/scripts/"
-cp -R --no-preserve=ownership,mode "$repo/node_modules" "$install_root/node_modules"
+cp -R --preserve=mode --no-preserve=ownership "$repo/node_modules" "$install_root/node_modules"
 chmod -R go-w "$install_root"
 while IFS= read -r -d '' link; do
   target="$(realpath -m -- "$link")"
