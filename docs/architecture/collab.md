@@ -99,7 +99,7 @@
 
 ## 弹窗与深度
 
-**前端任务弹窗读工单会话**（D111 的展示口径，字段按 D131）：优先 `taskConversationId`；为空时读 `conversationId`。不读 `task.spec`。分身 id（`sa` 开头）不显示追加输入，取消走 `POST /api/subagents/:id/cancel`。
+**前端任务弹窗读工单会话**（D111 的展示口径，字段按 D131）：优先 `taskConversationId`；为空时读 `conversationId`。不读 `task.spec`。分身 id（`sa` 开头）仅运行中可通过 `POST /api/subagents/:id/message` 追加指示（排队中或已结束则禁用输入），取消走 `POST /api/subagents/:id/cancel`。
 
 协作深度（D36）走 `WorkService.dispatchDepth`：已登记且未终态的 driver，否则最新一条 `executionConversationId` 等于当前会话的 queued/running 工单，否则 1。不要再加 `driverTask()`。
 

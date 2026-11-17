@@ -1,6 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SendMode } from '../../types';
-import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../../lib/attachments';
+import {
+  directoryDropError,
+  EMPTY_DROP_ERROR,
+  extractDroppedFiles,
+  FILE_ACCEPT,
+  hasFileDataTransfer,
+  PASTE_FILE_CHARS,
+  pasteFileName,
+} from '../../lib/attachments';
 import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
 import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
 import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Square, Upload } from 'lucide-react';
@@ -88,7 +96,9 @@ interface ComposerProps {
   /** 取文本 → 交给上层发送；返回的 Promise reject 表示没发出去，文本留在输入框里。 */
   onSend: (text: string, mode?: SendMode) => Promise<void> | void;
   /** 拖拽 / 粘贴 / 选择框挑到的文件，交给上层的 addFiles 处理。 */
-  onFiles: (files: File[]) => void;
+  onFiles: (files: File[], directories?: string[]) => void;
+  /** 拖拽动作未能得到可用文件时（例如空拖放或仅拖入文件夹）提示用户。 */
+  onDropRejected?: (message: string) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
   /** 正在生成：决定是否显示停止生成按钮。 */
@@ -136,6 +146,7 @@ export const Composer: React.FC<ComposerProps> = ({
   placeholder,
   onSend,
   onFiles,
+  onDropRejected,
   attachError,
   running = false,
   onAbort,
@@ -500,8 +511,13 @@ export const Composer: React.FC<ComposerProps> = ({
             : 'border-[var(--border-subtle)] shadow-[var(--shadow-sm)] focus-within:border-[var(--border-strong)] focus-within:shadow-[var(--shadow-md)]'
         }`}
         onDragOver={(event) => {
-          if (!event.dataTransfer?.types.includes('Files')) return;
+          if (!hasFileDataTransfer(event.dataTransfer)) return;
           event.preventDefault();
+          try {
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+          } catch {
+            // ignore read-only dataTransfer in synthetic events
+          }
           setDragging(true);
         }}
         onDragLeave={(event) => {
@@ -509,10 +525,19 @@ export const Composer: React.FC<ComposerProps> = ({
           setDragging(false);
         }}
         onDrop={(event) => {
-          if (!event.dataTransfer?.files?.length) return;
+          const result = extractDroppedFiles(event.dataTransfer);
+          if (!dragging && !result.hasFileTransfer) return;
           event.preventDefault();
           setDragging(false);
-          onFiles(Array.from(event.dataTransfer.files));
+          if (result.files.length > 0) {
+            onFiles(result.files, result.directories);
+            return;
+          }
+          if (result.directories.length > 0) {
+            onDropRejected?.(directoryDropError(result.directories[0]));
+            return;
+          }
+          onDropRejected?.(EMPTY_DROP_ERROR);
         }}
       >
         {dragging && (

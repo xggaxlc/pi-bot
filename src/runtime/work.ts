@@ -50,7 +50,7 @@ import {
   type StopAllSubagent,
   type StopAllTask,
 } from './work-stop-all.js';
-import { cancelSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
+import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
 import type { WorkTask, WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
@@ -327,7 +327,26 @@ export class WorkService {
       }
     }
     const task = this.deps.db.getTask(input.taskId);
-    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    if (!task) {
+      const asSubagent =
+        this.deps.db.getSubagent(input.taskId) ?? this.deps.db.subagentByConversation(input.taskId);
+      if (asSubagent) {
+        const sameOwner =
+          asSubagent.botId === input.fromBotId &&
+          (!input.fromConversationId || asSubagent.parentConversationId === input.fromConversationId);
+        if (sameOwner) {
+          return {
+            ok: false,
+            message: `没有任务 ${input.taskId}。这是当前会话开出的私有分身（#${asSubagent.id}），向运行中分身追加说明或完成后接着做请改用 spawn_subagent 并传 continueId="${asSubagent.id}"，不要用 message_task。`,
+          };
+        }
+        return {
+          ok: false,
+          message: `没有任务 ${input.taskId}。这是属于其他 Bot 或其他会话的私有分身（#${asSubagent.id}），不能从当前会话追加或插话。`,
+        };
+      }
+      return { ok: false, message: `没有任务 ${input.taskId}` };
+    }
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (TERMINAL_TASK_STATUSES.includes(task.status)) {
       // The one terminal state that can be resumed in place (D146): stopped at the tool-round cap, context intact.
@@ -860,6 +879,14 @@ export class WorkService {
 
   async cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
     return cancelSubagentRun(this.deps, input);
+  }
+
+  async messageSubagent(input: {
+    runId: string;
+    text: string;
+    mode?: 'steer' | 'followUp';
+  }): Promise<{ ok: boolean; message: string; runId?: string }> {
+    return messageSubagentRun(this.deps, input);
   }
 
   async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
