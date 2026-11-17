@@ -100,30 +100,78 @@ function nextTodoId(items: readonly TodoItem[]): string {
   return `t${max + 1}`;
 }
 
-function findTodoIndex(items: readonly TodoItem[], id?: string, text?: string): number {
+type ResolveTodoIndexResult =
+  | { ok: true; index: number }
+  | { ok: false; error: string };
+
+function resolveTodoIndex(
+  items: readonly TodoItem[],
+  id?: string,
+  text?: string,
+): ResolveTodoIndexResult {
+  if (items.length === 0) {
+    return { ok: false, error: 'Error: 当前没有待办事项。' };
+  }
+
   const rawId = typeof id === 'string' ? id.trim() : '';
   if (rawId) {
     const lower = rawId.toLowerCase();
     const byExact = items.findIndex((item) => item.id.trim().toLowerCase() === lower);
-    if (byExact >= 0) return byExact;
+    if (byExact >= 0) return { ok: true, index: byExact };
     if (/^\d+$/.test(rawId)) {
       const prefixed = `t${rawId}`;
       const byPrefixed = items.findIndex((item) => item.id.trim().toLowerCase() === prefixed);
-      if (byPrefixed >= 0) return byPrefixed;
+      if (byPrefixed >= 0) return { ok: true, index: byPrefixed };
     }
-    return -1;
+    const available = items.map((item) => item.id).join(', ');
+    return { ok: false, error: `Error: 未找到匹配的待办条目（可用 id：${available}）。` };
   }
 
   const query = typeof text === 'string' ? text.trim() : '';
-  if (!query) return -1;
-  const exact = items.findIndex((item) => item.text.trim() === query);
-  if (exact >= 0) return exact;
+  if (!query) {
+    const available = items.map((item) => item.id).join(', ');
+    return { ok: false, error: `Error: 未找到匹配的待办条目（可用 id：${available}）。` };
+  }
+
+  const exactMatches: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i]!.text.trim() === query) {
+      exactMatches.push(i);
+    }
+  }
+
+  if (exactMatches.length === 1) {
+    return { ok: true, index: exactMatches[0]! };
+  }
+  if (exactMatches.length > 1) {
+    const candidateIds = exactMatches.map((i) => items[i]!.id).join(', ');
+    return {
+      ok: false,
+      error: `Error: 有多条同名待办，请用 id 指定（候选 id：${candidateIds}）。`,
+    };
+  }
+
   const lowerQuery = query.toLowerCase();
   const partialMatches: number[] = [];
   for (let i = 0; i < items.length; i += 1) {
-    if (items[i]!.text.toLowerCase().includes(lowerQuery)) partialMatches.push(i);
+    if (items[i]!.text.toLowerCase().includes(lowerQuery)) {
+      partialMatches.push(i);
+    }
   }
-  return partialMatches.length === 1 ? partialMatches[0]! : -1;
+
+  if (partialMatches.length === 1) {
+    return { ok: true, index: partialMatches[0]! };
+  }
+  if (partialMatches.length > 1) {
+    const candidateIds = partialMatches.map((i) => items[i]!.id).join(', ');
+    return {
+      ok: false,
+      error: `Error: 匹配到多条待办，存在歧义，请用 id 指定（候选 id：${candidateIds}）。`,
+    };
+  }
+
+  const available = items.map((item) => item.id).join(', ');
+  return { ok: false, error: `Error: 未找到匹配的待办条目（可用 id：${available}）。` };
 }
 
 export type TodoUpdateResult =
@@ -154,14 +202,11 @@ export function applyTodoUpdate(
     return { ok: true, items: next, changed: true };
   }
 
-  const index = findTodoIndex(existing, op.id, op.text);
-  if (index < 0) {
-    if (existing.length === 0) {
-      return { ok: false, error: 'Error: 当前没有待办事项。' };
-    }
-    const available = existing.map((item) => item.id).join(', ');
-    return { ok: false, error: `Error: 未找到匹配的待办条目（可用 id：${available}）。` };
+  const resolved = resolveTodoIndex(existing, op.id, op.text);
+  if (resolved.ok === false) {
+    return resolved;
   }
+  const index = resolved.index;
 
   if (op.action === 'remove') {
     const next = existing.filter((_, i) => i !== index).map((item) => ({ ...item }));

@@ -461,4 +461,53 @@ test('todo_update 与 todoReminderHook 边界分支：上限拦截、数字/大�
   assert.match(String(injectedEmptyStr!.messages[0]!.content), /^<current_todos>/);
 });
 
+test("todo_update 歧义匹配防护：同名待办必须拒绝并要求 id 指定，避免改错条目", async () => {
+  // 造两条同文本待办，状态一 pending 一 in_progress
+  await write(dm, [
+    { text: "修复登录", status: "pending" },
+    { text: "修复登录", status: "in_progress" },
+  ]);
+
+  // ① complete 不带 id → 必须报错且两条状态都不变
+  const ambiguousRes = await update(dm, { action: "complete", text: "修复登录" });
+  assert.equal(ambiguousRes.isError, true, "同名待办未传 id 必须报错拒绝");
+  assert.match(textOf(ambiguousRes), /有多条同名待办，请用 id 指定/);
+  assert.match(textOf(ambiguousRes), /t1/);
+  assert.match(textOf(ambiguousRes), /t2/);
+  assert.deepEqual(await persisted(dm), [
+    { id: "t1", text: "修复登录", status: "pending" },
+    { id: "t2", text: "修复登录", status: "in_progress" },
+  ]);
+
+  // ② 带正确 id → 只有目标那条变化
+  const targetedRes = await update(dm, { action: "complete", id: "t1", text: "修复登录" });
+  assert.equal(targetedRes.isError, undefined, "带正确 id 必须成功执行");
+  assert.deepEqual(await persisted(dm), [
+    { id: "t1", text: "修复登录", status: "completed" },
+    { id: "t2", text: "修复登录", status: "in_progress" },
+  ]);
+
+  // 纯数字简写 id 也应能准确指定目标条目（t2）
+  const numericRes = await update(dm, { action: "complete", id: "2" });
+  assert.equal(numericRes.isError, undefined);
+  assert.deepEqual(await persisted(dm), [
+    { id: "t1", text: "修复登录", status: "completed" },
+    { id: "t2", text: "修复登录", status: "completed" },
+  ]);
+
+  // ③ 部分匹配歧义 → 报错
+  await write(dm, [
+    { text: "重构前端导航栏" },
+    { text: "重构后端路由表" },
+  ]);
+  const partialAmbiguousRes = await update(dm, { action: "complete", text: "重构" });
+  assert.equal(partialAmbiguousRes.isError, true, "部分匹配有多条候选时必须拒绝");
+  assert.match(textOf(partialAmbiguousRes), /歧义/);
+  assert.match(textOf(partialAmbiguousRes), /t1/);
+  assert.match(textOf(partialAmbiguousRes), /t2/);
+  assert.deepEqual(await persisted(dm), [
+    { id: "t1", text: "重构前端导航栏", status: "pending" },
+    { id: "t2", text: "重构后端路由表", status: "pending" },
+  ]);
+});
 
