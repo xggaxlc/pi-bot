@@ -337,7 +337,7 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'report_to_user',
     description: renderPrompt('tools/report_to_user'),
     parameters: obj({
-      text: str({ description: '一条进展的正文，或向用户提问时的简明问题描述。' }),
+      text: str({ description: '一条进展的正文，或向用户提问时的简明概要，最多 500 字（长背景先发在普通回复里）。' }),
       kind: opt(str({ description: 'progress（默认）/ result / decision / blocked / plan_change。' })),
       options: opt(
         arr(

@@ -173,7 +173,15 @@ function checkDecisionOptions(
 function checkReport(input: ReportToUserInput): CheckedReport {
   const text = (input.text ?? '').trim();
   if (!text) return { ok: false, message: 'text 不能为空。这次没有写出。' };
-  if (codePoints(text) > PROGRESS_TEXT_MAX) return { ok: false, message: `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。` };
+  if (codePoints(text) > PROGRESS_TEXT_MAX) {
+    return {
+      ok: false,
+      message:
+        input.kind === 'decision'
+          ? `text 最长 ${PROGRESS_TEXT_MAX} 字。长背景请先发在普通回复里，卡片只留简短概要。这次没有写出。`
+          : `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。`,
+    };
+  }
   const kind = (input.kind ?? 'progress') as WorkProgressKind;
   if (!WORK_PROGRESS_KINDS.includes(kind)) {
     return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };

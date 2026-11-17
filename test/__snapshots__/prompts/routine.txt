@@ -137,7 +137,7 @@
 </guidelines>
 </instructions>
 
-=== tools（29 个，紧凑 JSON 13845 字符；下面是格式化后的同一份）===
+=== tools（29 个，紧凑 JSON 13865 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -852,7 +852,7 @@
         "properties": {
           "text": {
             "type": "string",
-            "description": "一条进展的正文，或向用户提问时的简明问题描述。"
+            "description": "一条进展的正文，或向用户提问时的简明概要，最多 500 字（长背景先发在普通回复里）。"
           },
           "kind": {
             "type": "string",

@@ -698,9 +698,13 @@ test('决定卡提问指引只出现在主对话提示词中，不出现在 suba
   const workOrderText = fs.readFileSync(path.join(snapshotsDir, 'work-order.txt'), 'utf-8');
 
   const marker = '挂出交互卡，不要在正文手写编号列表';
+  const longBgMarker = '长背景先发在普通回复正文里';
   assert.equal(dmText.includes(marker), true);
+  assert.equal(dmText.includes(longBgMarker), true);
   assert.equal(subagentText.includes(marker), false);
+  assert.equal(subagentText.includes(longBgMarker), false);
   assert.equal(workOrderText.includes(marker), false);
+  assert.equal(workOrderText.includes(longBgMarker), false);
   assert.equal(subagentText.includes('prompts/thread/dm.md'), false);
   assert.equal(subagentText.includes('调 report_to_user（decision）'), false);
   assert.equal(workOrderText.includes('调 report_to_user（decision）'), false);
