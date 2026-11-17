@@ -498,7 +498,7 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 机器用途说明（注入 <capabilities> 供模型选机参考） */}
+                {/* 机器用途说明：随 env_list 的输出给模型，供选机参考 */}
                 {env.description && (
                   <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                     {env.description}
