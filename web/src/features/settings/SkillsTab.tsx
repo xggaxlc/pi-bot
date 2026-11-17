@@ -94,9 +94,10 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-        所有 Bot 共享的技能，来自实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
-        （Bot 提升技能时经你批准写入，或你手工放入）和 <span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
-        （只读）；同名时实例共享优先。每个 Bot 自己的私有技能在它的编辑面板里。
+        所有 Bot 共享的技能，按优先级依次为：实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
+        （Bot 提升技能时经你批准写入，或你手工放入）、<span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
+        （只读），以及项目内置目录 <span className="font-mono">{data?.roots.builtin ?? 'skills/'}</span>
+        （随项目内置提供，只读）。每个 Bot 自己的私有技能在它的编辑面板里。
       </p>
 
       <section className="space-y-1.5">
@@ -109,6 +110,7 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
             <span className="flex flex-wrap items-center gap-1.5">
               <CopyPath value={data.roots.shared} />
               <CopyPath value={data.roots.agents} />
+              <CopyPath value={data.roots.builtin} />
             </span>
           )}
         </div>

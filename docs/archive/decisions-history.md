@@ -4698,7 +4698,6 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `node scripts/decisions-index.mjs --check` 校验通过。
 - **回滚**：revert 对应提交及快照。
 
-
 ### D244. 原生代码检索工具（grep/glob）常驻、ripgrep 作为部署前置（>= 14）与纯 JS 降级兜底
 
 - **日期**：2026-11-17
@@ -4721,3 +4720,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `npm run prompt:snapshot` 验证提示词快照更新一致且在预算内；
   - `node scripts/decisions-index.mjs` 重新生成索引并通过 `--check`。
 - **回滚**：revert PR #374 相关提交。
+
+### D245. 引入项目内置技能根与四根技能源优先级（部分取代 D219）
+
+- **日期**：2026-11-16
+- **状态**：已落地
+- **背景**：此前平台技能系统仅支持三根（D219：私有 `bots/<id>/skills`、实例共享 `{data-dir}/skills`、以及 `~/.agents/skills`）。为了让单兵快速编码与多分身协作工作流成为所有 Bot 开箱即用的统一能力，需要随代码仓库自带一套免配置、免提升的标准内置技能库（`skills/`）。
+- **决定**：
+  1. **四根技能源优先级（部分取代 D219）**：统一技能发现为四层优先级，高优先级同名胜出：
+     - ① Bot 私有根：`bots/<id>/skills/`（由 `skill_save` 写入）；
+     - ② 实例共享根：`{data-dir}/skills/`（由审批通过的 `skill_promote` 写入或管理员维护）；
+     - ③ 用户共享根：`~/.agents/skills/`（只读，跨平台共享）；
+     - ④ 项目内置根：`<repo>/skills/`（随代码仓库提供，只读兜底）。
+  2. **内置技能只读**：内置技能根随代码版本发布，运行时为只读；`skill_save` 仅写 Bot 私有根（同名时覆写私有副本并标注 `overridesShared: true`，不修改内置源），`skill_promote` 仅提升私有技能至实例共享根，均不能写回或篡改内置根。
+  3. **无条件注入提示词且无按 Bot 关闭开关**：内置技能作为平台通用工程与协作心智基建，对所有 Bot 默认可见并直接进 `section('skills')` 提示词索引，不设按 Bot 的独立关闭开关。
+  4. **快照从此依赖仓库 `skills/` 内容**：系统提示词快照（`test/__snapshots__/prompts/*.txt`）及各场景 budget 从此把仓库内置技能（如 `fast-coding`、`subagent-coding`）作为基线内容纳入版本管理。
+- **取舍 / 已知边界**：
+  - 内置技能无法按 Bot 粒度单独禁用；若个别 Bot 需要定制同名行为，可通过在私有或共享根创建同名技能进行覆盖；
+  - 提示词快照依赖 `skills/` 下的文件内容，增删内置技能或修改其 frontmatter description 会直接联动导致提示词快照变化并消耗预算。
+- **验证**：
+  - `test/builtin-skills.test.ts` 验证内置技能对所有 Bot 可见、四根覆盖优先级顺序、以及 `skill_save` 覆盖同名内置技能时的行为；
+  - `test/skills-api.test.ts` 验证 `/api/skills/:botId` 接口返回四根结构与来源标记；
+  - `npm run prompt:snapshot` 确保快照与预算一致；
+  - `node scripts/decisions-index.mjs --check` 校验通过。
+- **回滚**：revert 对应提交及快照。

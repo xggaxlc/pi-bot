@@ -1260,7 +1260,9 @@ export class Platform {
   }
 
   /**
-   * Skills this bot can see: its own directory, then the user-level `~/.agents/skills`. One resolver
+   * Skills this bot can see across four roots in priority order: bot-private (`bots/<id>/skills`),
+   * instance-shared (`{data-dir}/skills`), user-level (`~/.agents/skills`), and project-builtin (`skills/`).
+   * One resolver
    * (`domain/skills.ts`) feeds the tools and the prompt index, so they cannot disagree; the scans are
    * cached per root in `domain/skills-cache.ts` (K-a), keyed by mtime, so a prompt render costs
    * `readdir + stat` instead of a `readFile` + YAML parse per skill.
@@ -1269,8 +1271,8 @@ export class Platform {
     return listSkillsImpl(botId);
   }
 
-  /** `listSkills` plus the shadowing between the three roots (D219), for the settings panel (`GET /api/skills/:botId`). */
-  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string } } {
+  /** `listSkills` plus the shadowing between the four roots (D219 + builtin), for the settings panel (`GET /api/skills/:botId`). */
+  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string; builtin: string } } {
     return skillCatalogImpl(botId);
   }
 

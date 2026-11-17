@@ -213,9 +213,9 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 ))}
                 {skills?.shared.slice(0, 8).map((s) => (
                   <span
-                    key={`s-${s.name}`}
+                    key={`s-${s.source}-${s.name}`}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)]"
-                    title={`${s.name} (共享技能)`}
+                    title={`${s.name} (${s.source === 'builtin' ? '内置技能' : '共享技能'})`}
                   >
                     {s.name}
                   </span>

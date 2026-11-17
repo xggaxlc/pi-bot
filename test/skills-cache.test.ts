@@ -10,6 +10,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skills-cache-'));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skills-cache-home-'));
 process.env.PI_BOT_DATA = data;
 process.env.HOME = home;
+process.env.PI_BOT_BUILTIN_SKILLS_DIR = path.join(home, 'empty-builtin-skills');
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { SkillIndexCache } = await import('../src/domain/skills-cache.js');

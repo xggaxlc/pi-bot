@@ -9,13 +9,17 @@ import { botSkillsDir, PATHS } from '../config.js';
  * to read the bot's own directory with three slightly different regexes, which is why a standard
  * `description: >` block lost its text.
  *
- * Exactly three sources, fixed and not configurable, in priority order (an earlier root wins a name clash; D219,
- * which extends D33's two):
+ * Exactly four sources, fixed and not configurable, in priority order (an earlier root wins a name clash; D219
+ * extended with repo `builtin`):
  *   bot     `{data-dir}/bots/<botId>/skills` — this bot's own; only `skill_save` writes here
  *   shared  `{data-dir}/skills`              — instance-shared; only `skill_promote` (approved) or the user writes here
  *   agents  `~/.agents/skills`               — the standard user-level location; read-only, pi-bot never writes it
+ *   builtin `<repo>/skills`                  — repo-shipped shared skills visible to every bot; read-only
  */
-export type SkillSource = 'bot' | 'shared' | 'agents';
+export type SkillSource = 'bot' | 'shared' | 'agents' | 'builtin';
+
+/** Repository-shipped built-in skills directory. */
+export const REPO_BUILTIN_SKILLS_DIR = path.resolve(import.meta.dirname, '..', '..', 'skills');
 
 export interface SkillRoot {
   source: SkillSource;
@@ -43,14 +47,20 @@ export interface Skill {
   updated?: string;
 }
 
-/** The three roots as plain paths, for display. `skillRoots` may drop one of them when two point at the same place. */
-export function skillRootPaths(botId: string): { private: string; shared: string; agents: string } {
-  return { private: botSkillsDir(botId), shared: PATHS.skills, agents: agentsSkillsDir() };
+/** The four roots as plain paths, for display. `skillRoots` may drop one of them when two point at the same place. */
+export function skillRootPaths(botId: string): { private: string; shared: string; agents: string; builtin: string } {
+  return { private: botSkillsDir(botId), shared: PATHS.skills, agents: agentsSkillsDir(), builtin: builtinSkillsDir() };
 }
 
 /** `~/.agents/skills`, read at call time (tests point `HOME` at a temp dir). pi-bot only ever reads it. */
 export function agentsSkillsDir(): string {
   return path.join(os.homedir(), '.agents', 'skills');
+}
+
+/** Built-in skills shipped in repo `skills/` (overridable via `PI_BOT_BUILTIN_SKILLS_DIR` for isolated tests). */
+export function builtinSkillsDir(): string {
+  const raw = process.env.PI_BOT_BUILTIN_SKILLS_DIR?.trim();
+  return raw ? path.resolve(raw) : REPO_BUILTIN_SKILLS_DIR;
 }
 
 export function skillRoots(input: { botId: string }): SkillRoot[] {
@@ -59,6 +69,7 @@ export function skillRoots(input: { botId: string }): SkillRoot[] {
     { source: 'bot', dir: dirs.private },
     { source: 'shared', dir: dirs.shared },
     { source: 'agents', dir: dirs.agents },
+    { source: 'builtin', dir: dirs.builtin },
   ];
   // Two roots that resolve to the same directory (a symlinked bot root, or `{data-dir}/skills` linked to
   // ~/.agents/skills) would otherwise be scanned twice; the higher-priority source keeps it.
@@ -135,20 +146,20 @@ export interface SkillEntry {
   origin?: string;
   /** Last save date (`YYYY-MM-DD`), same rule as `origin`. */
   updated?: string;
-  /** Private entry only: a shared (`shared` or `agents`) skill of this name exists and is shadowed by this one. */
+  /** Private entry only: a shared (`shared`, `agents`, or `builtin`) skill of this name exists and is shadowed by this one. */
   overridesShared?: boolean;
   /** Shared entry only: the name of the higher-priority skill that shadows it. */
   overriddenBy?: string;
   /**
-   * Shared entry only, set together with `overriddenBy`: which source wins — `bot` (a private skill of this bot) or
-   * `shared` (an instance-shared skill hiding an `agents` one, D219).
+   * Shared entry only, set together with `overriddenBy`: which source wins — `bot` (a private skill of this bot),
+   * `shared` (an instance-shared skill hiding `agents`/`builtin`), or `agents` (`~/.agents` hiding `builtin`).
    */
-  overriddenBySource?: 'bot' | 'shared';
+  overriddenBySource?: 'bot' | 'shared' | 'agents';
 }
 
 export interface SkillCatalog {
   private: SkillEntry[];
-  /** Both shared sources, `shared` (instance) before `agents` for the same name; each entry carries its `source`. */
+  /** Shared sources in priority order (`shared` before `agents` before `builtin` for the same name); each entry carries its `source`. */
   shared: SkillEntry[];
   /** `private`/`shared` count every entry; `indexVisible` counts what the prompt index actually renders. */
   counts: { private: number; shared: number; indexVisible: number };
@@ -171,14 +182,17 @@ export function skillCatalogFrom(
   const own = groups.filter((group) => group.source === 'bot').flatMap((group) => group.skills).sort(byName);
   const instance = groups.filter((group) => group.source === 'shared').flatMap((group) => group.skills);
   const agents = groups.filter((group) => group.source === 'agents').flatMap((group) => group.skills);
-  // Stable sort: for one name the instance-shared entry stays ahead of the agents one, the order they resolve in.
-  const shared = [...instance, ...agents].sort(byName);
+  const builtin = groups.filter((group) => group.source === 'builtin').flatMap((group) => group.skills);
+  // Stable sort: for one name `shared` stays ahead of `agents`, and `agents` ahead of `builtin`, matching resolution order.
+  const shared = [...instance, ...agents, ...builtin].sort(byName);
   const ownNames = new Set(own.map((skill) => skill.name));
   const instanceNames = new Set(instance.map((skill) => skill.name));
+  const agentsNames = new Set(agents.map((skill) => skill.name));
   const sharedNames = new Set(shared.map((skill) => skill.name));
-  const shadowOf = (skill: Skill): 'bot' | 'shared' | undefined => {
+  const shadowOf = (skill: Skill): 'bot' | 'shared' | 'agents' | undefined => {
     if (ownNames.has(skill.name)) return 'bot';
-    if (skill.source === 'agents' && instanceNames.has(skill.name)) return 'shared';
+    if ((skill.source === 'agents' || skill.source === 'builtin') && instanceNames.has(skill.name)) return 'shared';
+    if (skill.source === 'builtin' && agentsNames.has(skill.name)) return 'agents';
     return undefined;
   };
 

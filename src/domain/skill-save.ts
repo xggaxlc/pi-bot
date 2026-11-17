@@ -105,9 +105,9 @@ export function savePrivateSkill(input: SkillSaveInput & { botId: string }): Ski
     return fail('exists', `技能 ${name} 已有私有 SKILL.md；要覆盖请传 overwrite: true（没点名的旧文件不会被删）。`);
   }
 
-  // Either shared source counts (D219): instance-shared `{data-dir}/skills` or the read-only `~/.agents/skills`.
+  // Any shared source counts (D219 + builtin): `{data-dir}/skills`, `~/.agents/skills`, or repo `skills/`.
   const roots = skillRootPaths(input.botId);
-  const overridesShared = [roots.shared, roots.agents].some((sharedRoot) => {
+  const overridesShared = [roots.shared, roots.agents, roots.builtin].some((sharedRoot) => {
     const sharedDir = path.join(sharedRoot, name);
     return fs.existsSync(path.join(sharedDir, 'SKILL.md')) && realpathOrUndefined(sharedDir) !== realpathOrUndefined(dir);
   });
