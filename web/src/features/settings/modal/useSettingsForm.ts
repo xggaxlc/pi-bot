@@ -13,7 +13,7 @@ import type {
   UploadsUsagePayload,
 } from '../../../types';
 import { displayValue, formatTokensAsK, toStoredValue } from '../SettingControl';
-import { DREAM_CONTEXT_KEYS, PINNED_CONTEXT_KEYS, type TabId } from './tabs';
+import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
 
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
   ref ? `${ref.provider}/${ref.modelId}` : '';
@@ -248,19 +248,8 @@ export function useSettingsForm({
   const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
   const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
   const dataSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'data'), [payload]);
-  /** 跨会话记忆整理的四项：单独一块（`DREAM_CONTEXT_KEYS`），顺序按 keys 数组，缺项自动跳过。 */
-  const dreamContextSpecs = useMemo(
-    () =>
-      DREAM_CONTEXT_KEYS.map((key) => contextSpecs.find((spec) => spec.key === key)).filter(
-        (spec): spec is SettingSpec => spec !== undefined,
-      ),
-    [contextSpecs],
-  );
   const advancedContextSpecs = useMemo(
-    () =>
-      contextSpecs.filter(
-        (spec) => !PINNED_CONTEXT_KEYS.includes(spec.key) && !DREAM_CONTEXT_KEYS.includes(spec.key),
-      ),
+    () => contextSpecs.filter((spec) => !PINNED_CONTEXT_KEYS.includes(spec.key)),
     [contextSpecs],
   );
 
@@ -432,7 +421,6 @@ export function useSettingsForm({
     limitSpecs,
     generalSpecs,
     dataSpecs,
-    dreamContextSpecs,
     advancedContextSpecs,
     overrideModels,
     activeWindow,
