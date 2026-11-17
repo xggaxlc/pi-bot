@@ -2,7 +2,7 @@ import React from 'react';
 import { AlertCircle, CheckCircle2, Clock, Loader2, StopCircle } from 'lucide-react';
 import { BoardTask, BotConfig } from '../../../types';
 import { MessageRenderer } from '../MessageRenderer';
-import { formatDuration, formatTime } from './handoffDescribe';
+import { formatDuration, formatTime, meaningfulProgress } from './handoffDescribe';
 
 /** 正在排队等待接单卡片 */
 export const HandoffQueuedCard: React.FC = () => (
@@ -24,8 +24,8 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   allBots,
   onOpenBot,
 }) => {
-  // 只有空格 / 换行的 progress 等于没有：画一个空 chip 比不画更让人以为卡住了。
-  const progress = (current.progress ?? '').trim();
+  // 只有空格 / 换行或通用占位词（「执行中」「后台执行中」）等于没有：顶部已有「进行中」徽标。
+  const progress = meaningfulProgress(current.progress);
   return (
   <>
     {/*

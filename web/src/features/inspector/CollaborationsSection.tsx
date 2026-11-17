@@ -14,6 +14,7 @@ import type { BoardTask, BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
+import { meaningfulProgress } from '../chat/handoff/handoffDescribe';
 import { InspectorSection } from './InspectorSection';
 
 export interface CollaborationsSectionProps {
@@ -65,12 +66,11 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   };
 
   const renderProgressContent = (task: BoardTask) => {
-    // 失败与超时：渲染浅红卡片，严禁渲染蓝色 Activity 或“后台执行中”
+    const progress = meaningfulProgress(task.progress);
+
+    // 失败与超时：渲染浅红卡片，严禁渲染蓝色 Activity 或通用运行态占位
     if (task.status === 'failed' || task.status === 'timeout') {
-      const errorMsg =
-        task.error ||
-        (task.progress && task.progress !== '后台执行中' ? task.progress : '') ||
-        '执行中断或失败';
+      const errorMsg = task.error || progress || '执行中断或失败';
       return (
         <div className="text-[11px] text-rose-700 dark:text-rose-300 line-clamp-2 bg-rose-500/10 p-1.5 rounded-[var(--radius-md)] border border-rose-500/20 font-mono flex items-start gap-1.5">
           <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
@@ -80,29 +80,23 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     }
 
     // 已完成：若展示进度，渲染浅绿卡片
-    if (task.status === 'completed' && task.progress && task.progress !== '后台执行中') {
+    if (task.status === 'completed' && progress) {
       return (
         <div className="text-[11px] text-emerald-700 dark:text-emerald-300 line-clamp-2 bg-emerald-500/10 p-1.5 rounded-[var(--radius-md)] border border-emerald-500/20 font-mono flex items-start gap-1.5">
           <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1 break-words">{task.progress}</span>
+          <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
     }
 
-    // 运行中：若有 progress，渲染带有蓝色 Activity 心跳的执行中步骤
+    // 运行中：顶部徽标已显示「进行中」，不再展示「执行中」「后台执行中」或兜底占位文案；
+    // 只有真正具体的 progress 才渲染进度行，让卡片保持简洁。
     if (task.status === 'running') {
-      if (task.progress) {
-        return (
-          <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
-            <Activity className="w-3 h-3 text-sky-500 shrink-0 mt-0.5 animate-pulse" />
-            <span className="min-w-0 flex-1 break-words">{task.progress}</span>
-          </div>
-        );
-      }
+      if (!progress) return null;
       return (
-        <div className="text-[10.5px] text-[var(--text-muted)] italic bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] flex items-center gap-1.5">
-          <Activity className="w-3 h-3 text-sky-500 shrink-0 animate-pulse" />
-          <span className="min-w-0 flex-1 break-words">正在协作处理中…</span>
+        <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
+          <Activity className="w-3 h-3 text-sky-500 shrink-0 mt-0.5 animate-pulse" />
+          <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
     }
@@ -118,10 +112,10 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     }
 
     // 已取消或其它非运行态
-    if (task.progress) {
+    if (progress) {
       return (
         <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
-          <span className="min-w-0 flex-1 break-words">{task.progress}</span>
+          <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
     }

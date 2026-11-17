@@ -179,3 +179,62 @@ test('executeDeleteBot: 删光最后一个 Bot 时清空 tasksError（G-16）', 
     restoreDelete();
   }
 });
+
+test('CollaborationsSection: 进行中卡片不重复展示「执行中」或兜底占位块，仅保留具体 progress', async () => {
+  resetStore();
+  writeTasksError(null);
+
+  const mkTask = (over: Record<string, unknown>): any => ({
+    id: 'task-run-1',
+    title: '协作排查日志',
+    spec: '',
+    priority: 'normal',
+    status: 'running',
+    fromBotId: BOT_A.id,
+    fromConversationId: '1',
+    toBotId: BOT_B.id,
+    conversationId: '2',
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '执行中',
+    result: '',
+    error: '',
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    completedAt: null,
+    ...over,
+  });
+
+  const genericHtml = await renderUi(
+    h(CollaborationsSection, {
+      tasks: [
+        mkTask({ id: 'task-g1', progress: '执行中' }),
+        mkTask({ id: 'task-g2', progress: '后台执行中' }),
+        mkTask({ id: 'task-g3', progress: '' }),
+      ],
+      allBots: [BOT_A, BOT_B],
+      activeBot: BOT_A,
+      defaultOpen: true,
+      onSelectTask: () => {},
+    }),
+  );
+
+  assert.match(genericHtml, /进行中/);
+  assert.equal(genericHtml.includes('执行中'), false);
+  assert.equal(genericHtml.includes('后台执行中'), false);
+  assert.equal(genericHtml.includes('正在协作处理中'), false);
+  assert.equal(genericHtml.includes('lucide-activity'), false);
+
+  const specificHtml = await renderUi(
+    h(CollaborationsSection, {
+      tasks: [mkTask({ id: 'task-s1', progress: '正在跑集成测试' })],
+      allBots: [BOT_A, BOT_B],
+      activeBot: BOT_A,
+      defaultOpen: true,
+      onSelectTask: () => {},
+    }),
+  );
+
+  assert.ok(specificHtml.includes('正在跑集成测试'));
+  assert.ok(specificHtml.includes('lucide-activity'));
+});

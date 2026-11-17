@@ -14,6 +14,18 @@ export const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 
 
 const trimmed = (value?: string | null) => (value ?? '').trim();
 
+const GENERIC_RUNNING_PROGRESS = new Set(['执行中', '后台执行中']);
+
+/**
+ * 过滤掉没有信息量的通用运行态占位文案（「执行中」「后台执行中」与空白）。
+ * 卡片与弹窗顶部已有「进行中」徽标，只有真正具体的进度文案才值得再占一行。
+ */
+export function meaningfulProgress(progress?: string | null): string {
+  const text = trimmed(progress);
+  if (!text || GENERIC_RUNNING_PROGRESS.has(text)) return '';
+  return text;
+}
+
 export function isSubagentId(id: string | undefined): boolean {
   return Boolean(id && id.startsWith('sa'));
 }

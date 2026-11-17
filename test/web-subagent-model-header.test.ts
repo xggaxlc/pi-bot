@@ -13,9 +13,10 @@ installSsrDialogPortal();
 const { BotHandoffDialog } = await importWeb<{ BotHandoffDialog: any }>('features/chat/BotHandoffDialog');
 const { SubagentsSection } = await importWeb<{ SubagentsSection: any }>('features/inspector/SubagentsSection');
 const { setSubagentRuns } = await importWeb<{ setSubagentRuns: (botId: string, runs: any[]) => void }>('store/state');
-const { subagentAsTask, resolveSubagentModelLabel } = await importWeb<{
+const { subagentAsTask, resolveSubagentModelLabel, meaningfulProgress } = await importWeb<{
   subagentAsTask: (run: any) => any;
   resolveSubagentModelLabel: (model: any, availableModels: any[]) => string;
+  meaningfulProgress: (progress?: string | null) => string;
 }>('features/chat/handoff/handoffDescribe');
 
 const T0 = 1_700_000_000_000;
@@ -213,4 +214,86 @@ test('SubagentsSection：默认折叠但标题栏仍展示当前运行中的分�
     setSubagentRuns(BOT.id, []);
   }
 });
+
+test('SubagentsSection：进行中卡片不重复展示「执行中」或兜底占位块，仅保留具体 progress', async () => {
+  setSubagentRuns(BOT.id, [
+    baseSubagentRun({
+      id: 'sa_generic_1',
+      title: 'Review 外部 PR #381',
+      status: 'running',
+      progress: '执行中',
+      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      thinkingLevel: 'max',
+    }),
+    baseSubagentRun({
+      id: 'sa_generic_2',
+      title: '旧占位词任务',
+      status: 'running',
+      progress: '后台执行中',
+    }),
+    baseSubagentRun({
+      id: 'sa_empty_3',
+      title: '空进度任务',
+      status: 'running',
+      progress: '',
+    }),
+  ]);
+
+  try {
+    const html = await renderUi(
+      h(SubagentsSection, {
+        tasks: [],
+        allBots: [BOT],
+        activeBot: BOT,
+        availableModels: CATALOG,
+        defaultOpen: true,
+        onSelectTask: () => {},
+      }),
+    );
+
+    assert.match(html, /进行中/, '卡片右上角与区块标题保留「进行中」状态');
+    assert.equal(html.includes('执行中'), false, '卡片内不应再出现冗余的「执行中」状态块');
+    assert.equal(html.includes('后台执行中'), false, '卡片内不应出现「后台执行中」');
+    assert.equal(html.includes('正在后台处理中'), false, '卡片内不应出现「正在后台处理中…」兜底块');
+    assert.equal(html.includes('lucide-activity'), false, '无具体进度时不渲染心跳进度行');
+  } finally {
+    setSubagentRuns(BOT.id, []);
+  }
+});
+
+test('SubagentsSection：进行中卡片有具体 progress 时仍展示；meaningfulProgress 过滤通用占位词', async () => {
+  assert.equal(meaningfulProgress('执行中'), '');
+  assert.equal(meaningfulProgress('后台执行中'), '');
+  assert.equal(meaningfulProgress('  \n '), '');
+  assert.equal(meaningfulProgress('正在检查构建输出'), '正在检查构建输出');
+
+  setSubagentRuns(BOT.id, [
+    baseSubagentRun({
+      id: 'sa_real_prog',
+      title: '构建验证',
+      status: 'running',
+      progress: '正在检查构建输出',
+    }),
+  ]);
+
+  try {
+    const html = await renderUi(
+      h(SubagentsSection, {
+        tasks: [],
+        allBots: [BOT],
+        activeBot: BOT,
+        availableModels: CATALOG,
+        defaultOpen: true,
+        onSelectTask: () => {},
+      }),
+    );
+
+    assert.ok(html.includes('正在检查构建输出'), '具体 progress 照旧可见');
+    assert.ok(html.includes('lucide-activity'), '有具体 progress 时保留心跳图标');
+    assert.equal(html.includes('执行中'), false);
+  } finally {
+    setSubagentRuns(BOT.id, []);
+  }
+});
+
 
