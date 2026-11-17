@@ -137,13 +137,19 @@ npm run bot logs -f                   # 实时追踪运行日志
 
 ### 使用 ChatGPT / Codex 订阅
 
-在个人实例的服务环境中设置 `PI_BOT_SUBSCRIPTION_ENABLED=1`，启动命令用 `node --disable-sigusr1 --import tsx src/server.ts`。服务会监听 `127.0.0.1`。如果 Bot 跑在自己的远端机器上，通过 SSH 本地端口转发访问。运行 Bot 和工具的系统账号应由你独占。
+在使用 systemd 的个人 Linux 实例中，安装依赖后，从运行 Bot 的系统账号执行一次：
+
+```bash
+sudo ./scripts/install-subscription-broker.sh "$(node -p 'process.execPath')"
+```
+
+在 Bot 服务环境中设置 `PI_BOT_SUBSCRIPTION_ENABLED=1` 和 `PI_BOT_SUBSCRIPTION_SOCKET=/run/pi-bot-subscription.sock`。启动命令用 `node --disable-sigusr1 --import tsx src/server.ts`。Bot 监听 `127.0.0.1`，远端浏览器可通过受保护的同源入口访问。
 
 1. 打开「平台与模型设置 → 模型厂商 → ChatGPT / Codex 订阅」，点「使用 ChatGPT 继续」，再点「打开 ChatGPT 登录页」。
 2. 在 OpenAI 页面选择账号并同意使用 ChatGPT 套餐。浏览器最后会跳转到一个 `127.0.0.1` 回调地址。通过 SSH 使用时，即使该页显示无法连接，也可以从地址栏复制完整地址。
 3. 将地址填入原设置页的「完整回调地址」，点「确认授权」。看到「已连接」后，在对话的模型菜单选择「ChatGPT / Codex 订阅」分组中的模型，开启新话题并试发一条消息。
 
-授权令牌保存在服务进程内存中，服务重启后需要重新授权。可用模型由授权账号的套餐决定。需要继续使用 API Key 时，在对话中切回「OpenAI API」分组即可。[OpenAI 订阅授权说明](https://developers.openai.com/siwc/token-sharing-open-source)
+授权由独立系统服务持久保存并自动续期，正常重启或更新后可继续使用。首次从内存授权版本升级时需要重新授权一次。可用模型由授权账号的套餐决定。需要继续使用 API Key 时，在对话中切回「OpenAI API」分组即可。[OpenAI 订阅授权说明](https://developers.openai.com/siwc/token-sharing-open-source)
 
 ---
 

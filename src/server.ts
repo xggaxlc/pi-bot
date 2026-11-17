@@ -64,6 +64,10 @@ if (SUBSCRIPTION_ENABLED && process.env.PI_BOT_NO_SERVE !== '1' &&
   throw new Error('启用 ChatGPT 订阅时，请通过 node --disable-sigusr1 启动服务并关闭 Node Inspector。');
 }
 
+if (SUBSCRIPTION_ENABLED && !process.env.PI_BOT_NO_SERVE && !process.env.PI_BOT_SUBSCRIPTION_SOCKET) {
+  throw new Error('启用 ChatGPT 订阅时，PI_BOT_SUBSCRIPTION_SOCKET 必须指向独立授权服务。');
+}
+
 const log = createLogger('server');
 const app = new Hono();
 

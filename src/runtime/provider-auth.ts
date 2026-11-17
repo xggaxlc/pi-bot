@@ -130,7 +130,7 @@ function parseCallback(attempt: Attempt, value: string): { code: string; clientI
   return { code, clientId };
 }
 
-/** Only a random host identifier is persisted. Registrations and tokens never leave process memory. */
+/** Persist the nonsecret host identifier separately from the account registration. */
 function getOrCreateHostId(dataDir: string): string {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'chatgpt-subscription-host-id');
@@ -203,8 +203,82 @@ function callbackServer(): Server {
   return server;
 }
 
+export interface SubscriptionAuth {
+  readonly enabled: boolean;
+  readonly connected: boolean;
+  readonly availableModels: SubscriptionModel[];
+  status(owner: string): ProviderAuthStatus | Promise<ProviderAuthStatus>;
+  start(owner: string, newAccount?: boolean): Promise<ProviderAuthStatus>;
+  cancel(owner: string, id: string): ProviderAuthStatus | Promise<ProviderAuthStatus>;
+  callback(owner: string, id: string, url: string): Promise<ProviderAuthStatus>;
+  refreshCatalog(owner: string): Promise<ProviderAuthStatus>;
+  disconnect(owner: string): Promise<ProviderAuthDisconnect>;
+  requestResponses(body: string, signal?: AbortSignal): Promise<Response>;
+  watchCatalog(callback: () => void): void;
+  initialize?(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+function isRegistration(value: unknown): value is Registration {
+  return isObject(value) && typeof value.clientId === 'string' && value.clientId.length > 0 &&
+    typeof value.subject === 'string' && typeof value.account === 'string';
+}
+
+function readConnection(dir: string): ConnectionState | undefined {
+  try {
+    const fd = fs.openSync(path.join(dir, 'connection.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const info = fs.fstatSync(fd);
+      if (!info.isFile() || info.size > 1024 * 1024 || (info.mode & 0o077) !== 0 ||
+          info.uid !== process.getuid?.()) throw new Error();
+      const data: unknown = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      if (!isObject(data) || data.version !== 1 || !isObject(data.connection)) throw new Error();
+      const { registration, credential, reauthorize, models } = data.connection;
+      if (!isRegistration(registration) || (reauthorize !== undefined && typeof reauthorize !== 'boolean')) throw new Error();
+      if (models !== undefined && (!Array.isArray(models) ||
+          models.some((model) => !isObject(model) || typeof model.id !== 'string' || typeof model.name !== 'string'))) throw new Error();
+      if (credential !== undefined) {
+        if (!isObject(credential) || credential.type !== 'oauth' ||
+            typeof credential.access !== 'string' || !credential.access || typeof credential.refresh !== 'string' || !credential.refresh ||
+            typeof credential.idToken !== 'string' || !Number.isSafeInteger(credential.expires) ||
+            !Array.isArray(credential.scopes) || !credential.scopes.includes(DIRECT_SCOPE) ||
+            !credential.scopes.includes('resource.invoke') || !isRegistration(credential.registration) ||
+            credential.registration.clientId !== registration.clientId || credential.registration.subject !== registration.subject) throw new Error();
+      }
+      return data.connection as ConnectionState;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new ProviderAuthError('service_unavailable');
+  }
+}
+
+function persistConnection(dir: string, connection: ConnectionState): void {
+  const target = path.join(dir, 'connection.json');
+  const pending = path.join(dir, `connection.${randomUUID()}.tmp`);
+  try {
+    const fd = fs.openSync(pending, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ version: 1, connection }));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(pending, target);
+    const directory = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  } catch {
+    try { fs.unlinkSync(pending); } catch { /* No pending file after a completed rename. */ }
+    throw new ProviderAuthError('service_unavailable');
+  }
+}
+
 export interface ProviderAuthOptions {
   enabled?: boolean;
+  /** Only the isolated broker enables durable storage. */
+  persistent?: boolean;
   /** Injected only by tests. Endpoints remain the official fixed URLs. */
   fetch?: typeof fetch;
   now?: () => number;
@@ -212,7 +286,7 @@ export interface ProviderAuthOptions {
   attemptMs?: number;
 }
 
-export class ProviderAuth {
+export class ProviderAuth implements SubscriptionAuth {
   private active: Attempt | undefined;
   private connection: ConnectionState | undefined;
   private writes: Promise<unknown> = Promise.resolve();
@@ -228,8 +302,16 @@ export class ProviderAuth {
   constructor(private readonly dir: string, private readonly options: ProviderAuthOptions = {}) {
     this.issuerFetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.now = options.now ?? Date.now;
+    if (options.persistent) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const info = fs.lstatSync(dir);
+      if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+        throw new ProviderAuthError('service_unavailable');
+      }
+      this.connection = readConnection(dir);
+    }
     // pi-ai owns refresh single-flight and refresh-after-rotation semantics. The platform
-    // supplies its own in-memory store and verified login.
+    // supplies the account store and verified login.
     const store: CredentialStore = {
       read: async () => {
         const state = this.connection;
@@ -274,6 +356,7 @@ export class ProviderAuth {
   }
 
   private update(state: ConnectionState | undefined): void {
+    if (state && this.options.persistent) persistConnection(this.dir, state);
     const previous = this.connection;
     this.connection = state;
     if (state?.models !== previous?.models || state?.reauthorize !== previous?.reauthorize ||
@@ -499,6 +582,21 @@ export class ProviderAuth {
     (init?.signal ?? (input instanceof Request ? input.signal : undefined))?.throwIfAborted();
     return this.issuerFetch(input, { ...init, redirect: 'error' });
   };
+
+  async requestResponses(body: string, signal?: AbortSignal): Promise<Response> {
+    let payload: unknown;
+    try { payload = JSON.parse(body); } catch { throw new ProviderAuthError('service_unavailable'); }
+    if (!isObject(payload) || payload.store !== false || payload.stream !== true || !Array.isArray(payload.input)) {
+      throw new ProviderAuthError('service_unavailable');
+    }
+    const token = await this.modelToken();
+    if (!this.availableModels.some(({ id }) => id === payload.model)) throw new ProviderAuthError('catalog_unavailable');
+    const response = await this.inferenceFetch(`${RESOURCE}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body, signal,
+    });
+    if (response.status === 401) await this.markInvalidToken(token);
+    return response;
+  }
 
   async refreshCatalog(owner: string): Promise<ProviderAuthStatus> {
     if (!this.catalogRequest) {

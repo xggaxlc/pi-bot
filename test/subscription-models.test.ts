@@ -48,7 +48,7 @@ function account(inferenceFetch: typeof fetch) {
     }
     return inferenceFetch(url, init);
   };
-  const connect = async (service: InstanceType<typeof ProviderAuth>) => {
+  const connect = async (service: Pick<InstanceType<typeof ProviderAuth>, 'start' | 'callback'>) => {
     const { attempt } = await service.start('browser');
     assert.ok(attempt?.authorizationUrl && attempt.callbackBase);
     const authorize = new URL(attempt.authorizationUrl);

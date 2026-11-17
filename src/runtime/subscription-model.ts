@@ -2,13 +2,13 @@ import type { ApiStreamOptions, Model, Provider, SimpleStreamOptions, Transcript
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { SUBSCRIPTION_NAME, SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
-import { ProviderAuthError, type ProviderAuth } from './provider-auth.js';
+import { ProviderAuthError, type SubscriptionAuth } from './provider-auth.js';
 
 const SUBSCRIPTION_URL = 'https://api.openai.com/v1';
 const subscriptionResponses = openaiProvider();
 const knownOpenAIModels = new Map(subscriptionResponses.getModels().map((model) => [model.id, model]));
 
-export function subscriptionModels(auth: ProviderAuth): Model<'openai-responses'>[] {
+export function subscriptionModels(auth: SubscriptionAuth): Model<'openai-responses'>[] {
   try {
     return auth.availableModels.map(({ id, name }) => {
       const known = knownOpenAIModels.get(id);
@@ -68,28 +68,30 @@ function subscriptionPayload(model: string, payload: SubscriptionResponsesPayloa
 }
 
 /** Use Pi's Responses encoding and stream parser with credentials dedicated to this instance. */
-export function subscriptionProvider(auth: ProviderAuth): Provider<'openai-responses'> {
+export function subscriptionProvider(auth: SubscriptionAuth): Provider<'openai-responses'> {
   const getModels = () => subscriptionModels(auth);
   const request = (model: Model<'openai-responses'>, context: TranscriptContext,
     options: SimpleStreamOptions | ApiStreamOptions<'openai-responses'> | undefined, simple: boolean) => {
     const stream = createAssistantMessageEventStream();
     void (async () => {
       let status: number | undefined;
-      let token: string | undefined;
       let completed = false;
       try {
         const selected = getModels().find((entry) => entry.id === model.id);
         if (!selected) throw new ProviderAuthError(auth.connected ? 'catalog_unavailable' : 'reauthorization_required');
-        token = await auth.modelToken();
         options?.signal?.throwIfAborted();
         const safeOptions = {
           signal: options?.signal,
           timeoutMs: options?.timeoutMs,
-          apiKey: token,
+          apiKey: SUBSCRIPTION_PROVIDER,
           maxRetries: 0,
           cacheRetention: 'none' as const,
           fetch: (async (input, init) => {
-            const response = await auth.inferenceFetch(input, init);
+            const request = new Request(input, init);
+            if (request.url !== `${SUBSCRIPTION_URL}/responses` || request.method !== 'POST') {
+              throw new ProviderAuthError('service_unavailable');
+            }
+            const response = await auth.requestResponses(await request.text(), request.signal);
             status = response.status;
             return response;
           }) satisfies typeof fetch,
@@ -104,7 +106,6 @@ export function subscriptionProvider(auth: ProviderAuth): Provider<'openai-respo
           : subscriptionResponses.stream(selected, context, { ...safeOptions, reasoningEffort: (options as ApiStreamOptions<'openai-responses'> | undefined)?.reasoningEffort });
         for await (const event of upstream) {
           if (event.type === 'error') {
-            if (status === 401) await auth.markInvalidToken(token).catch(() => undefined);
             stream.push({ ...event, error: { ...event.error, errorMessage: subscriptionError(event.error.errorMessage, status) } });
           } else if (event.type === 'done' && !completed) {
             stream.push({ type: 'error', reason: 'error', error: {

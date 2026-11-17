@@ -111,7 +111,7 @@ export function SubscriptionAuthSection({ onModelsChanged }: {
       )}
       {auth.notice && <p role="status" className="leading-relaxed text-[var(--text-secondary)]">{auth.notice}</p>}
       {status?.enabled && (
-        <p className="leading-relaxed text-[var(--text-secondary)]">连接保存在本次运行内，服务重启后需要重新登录。</p>
+        <p className="leading-relaxed text-[var(--text-secondary)]">授权由独立服务保存，GEM-Bot 重启或更新后可继续使用。</p>
       )}
 
       {status?.enabled === false && (

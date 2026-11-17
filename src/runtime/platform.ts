@@ -75,7 +75,8 @@ import type { StaleRunningReport } from './stale-work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
-import { ProviderAuth } from './provider-auth.js';
+import { ProviderAuth, type SubscriptionAuth } from './provider-auth.js';
+import { SubscriptionBrokerClient } from './subscription-broker.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createUsagePost, type UsagePost } from './usage-post.js';
@@ -162,7 +163,9 @@ export class Platform {
   readonly memory: MemoryStore;
   readonly memoryDb: MemoryDb;
   readonly events = new EventBus();
-  readonly providerAuth = new ProviderAuth(PATHS.data, { enabled: SUBSCRIPTION_ENABLED });
+  readonly providerAuth: SubscriptionAuth = SUBSCRIPTION_ENABLED && process.env.PI_BOT_SUBSCRIPTION_SOCKET
+    ? new SubscriptionBrokerClient(process.env.PI_BOT_SUBSCRIPTION_SOCKET)
+    : new ProviderAuth(PATHS.data, { enabled: SUBSCRIPTION_ENABLED });
   readonly models = new ModelManager(this.providerAuth);
 
   private harness!: Harness;
@@ -604,6 +607,7 @@ export class Platform {
     // 放在 `listen` 正前方的话它们已经写过旧表了。失败抛 `WorkItemsBootError`，`server.ts` 按 exitCode 退出，
     // 不 listen（不是「尽量补上再起」）。
     bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
+    await this.providerAuth.initialize?.();
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
     this.services = this.buildServices();

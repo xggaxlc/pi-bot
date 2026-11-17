@@ -5,6 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createSubscriptionBroker, SubscriptionBrokerClient } from '../src/runtime/subscription-broker.js';
 import { ProviderAuth, ProviderAuthError } from '../src/runtime/provider-auth.js';
 
 const issuer = 'https://auth.openai.com';
@@ -71,6 +73,12 @@ function fixture() {
       state.revoked = true;
       return new Response();
     }
+    if (url === 'https://api.openai.com/v1/responses') {
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer TEST_ROTATED_ACCESS');
+      return new Response('data: {"type":"response.completed"}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
     assert.equal(url, 'https://api.openai.com/v1/models');
     assert.match(new Headers(init?.headers).get('authorization') ?? '', /^Bearer TEST_(?:ROTATED_)?ACCESS$/);
     if (state.catalogFails) return Response.json({ error: 'TEST_ACCESS unsafe error body' }, { status: 502 });
@@ -86,7 +94,7 @@ function fixture() {
     services.push(created);
     return created;
   };
-  const start = async (auth: ProviderAuth, owner = 'browser', newAccount = false) => {
+  const start = async (auth: Pick<ProviderAuth, 'start' | 'callback'>, owner = 'browser', newAccount = false) => {
     const attempt = (await auth.start(owner, newAccount)).attempt!;
     const authorize = new URL(attempt.authorizationUrl!);
     const redirect = authorize.searchParams.get('redirect_uri')!;
@@ -267,4 +275,59 @@ test('an occupied callback port is reported and the occupying listener remains u
   await assert.rejects(auth.start('browser'), rejected('port_unavailable'));
   assert.equal((await fetch(`http://127.0.0.1:${port}`)).status, 200);
   assert.equal(auth.status('browser').attempt, null);
+});
+
+test('independent broker restores the grant and rotates it across service restarts', async (t) => {
+  const fixtureAuth = fixture();
+  t.after(fixtureAuth.stop);
+  fixtureAuth.state.expiresIn = 30;
+  const filename = path.join(fixtureAuth.dir, 'connection.json');
+  const socket = path.join(path.dirname(fixtureAuth.dir), 'broker.sock');
+
+  async function startBroker() {
+    const auth = fixtureAuth.service({ persistent: true });
+    const broker = createSubscriptionBroker(auth);
+    broker.listen(socket);
+    await once(broker, 'listening');
+    const client = new SubscriptionBrokerClient(socket);
+    t.after(() => client.stop());
+    t.after(() => { broker.close(); broker.closeAllConnections(); });
+    await client.initialize();
+    return { client, auth, close: async () => {
+      await client.stop();
+      broker.close();
+      broker.closeAllConnections();
+      await once(broker, 'close');
+      await auth.stop();
+    } };
+  }
+
+  const first = await startBroker();
+  const connected = await (await fixtureAuth.start(first.client)).complete();
+  assert.equal(connected.connection, 'connected');
+  assert.doesNotMatch(JSON.stringify(await first.client.status('browser')), /TEST_ACCESS|TEST_REFRESH/);
+  assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
+  await first.close();
+
+  const second = await startBroker();
+  assert.equal(second.client.connected, true);
+  assert.equal(second.client.availableModels[0]?.id, 'accessible-model');
+  const body = JSON.stringify({ model: 'accessible-model', input: [], store: false, stream: true });
+  const response = await second.client.requestResponses(body);
+  assert.match(await response.text(), /response.completed/);
+  assert.equal(fixtureAuth.state.requests, 1);
+  assert.equal(fixtureAuth.state.refreshes, 1);
+  assert.match(fs.readFileSync(filename, 'utf8'), /TEST_ROTATED_REFRESH/);
+  await second.close();
+
+  const third = await startBroker();
+  assert.equal(third.client.connected, true);
+  assert.match(await (await third.client.requestResponses(body)).text(), /response.completed/);
+  assert.equal(fixtureAuth.state.refreshes, 1);
+  assert.equal((await third.client.disconnect('browser')).status.connection, 'disconnected');
+  assert.doesNotMatch(fs.readFileSync(filename, 'utf8'), /TEST_ROTATED_REFRESH|TEST_ROTATED_ACCESS/);
+  await third.close();
+  const fourth = await startBroker();
+  assert.equal(fourth.client.connected, false);
+  await fourth.close();
 });

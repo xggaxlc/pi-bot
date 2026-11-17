@@ -7,7 +7,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   PROVIDER_AUTH_HEADER, PROVIDER_AUTH_PATH, type ProviderAuthErrorCode,
 } from '../contracts/provider-auth.js';
-import { ProviderAuthError, type ProviderAuth } from '../runtime/provider-auth.js';
+import { ProviderAuthError, type SubscriptionAuth } from '../runtime/provider-auth.js';
 
 const cookie = 'pi_bot_subscription_session';
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -33,7 +33,7 @@ async function jsonObject(c: Context, optional = false): Promise<Record<string, 
   return value as Record<string, unknown>;
 }
 
-export function registerProviderAuth(app: Hono, service: ProviderAuth): void {
+export function registerProviderAuth(app: Hono, service: SubscriptionAuth): void {
   const key = randomBytes(32);
   const sign = (id: string) => createHmac('sha256', key).update(id).digest('base64url');
   function session(c: Context): string | undefined {
@@ -75,7 +75,7 @@ export function registerProviderAuth(app: Hono, service: ProviderAuth): void {
     }
   };
 
-  app.post(`${PROVIDER_AUTH_PATH}/session`, handle((c) => {
+  app.post(`${PROVIDER_AUTH_PATH}/session`, handle(async (c) => {
     const existing = session(c);
     const id = existing ?? randomBytes(32).toString('base64url');
     if (!existing) {
@@ -84,9 +84,9 @@ export function registerProviderAuth(app: Hono, service: ProviderAuth): void {
         secure: new URL(c.req.url).protocol === 'https:',
       });
     }
-    return c.json(service.status(id));
+    return c.json(await service.status(id));
   }));
-  app.get(PROVIDER_AUTH_PATH, handle((c) => c.json(service.status(owner(c)))));
+  app.get(PROVIDER_AUTH_PATH, handle(async (c) => c.json(await service.status(owner(c)))));
   app.post(`${PROVIDER_AUTH_PATH}/attempts`, handle(async (c) => {
     const id = owner(c);
     const input = await jsonObject(c, true);
@@ -98,7 +98,7 @@ export function registerProviderAuth(app: Hono, service: ProviderAuth): void {
     if (typeof input.callbackUrl !== 'string') throw new ProviderAuthError('callback_invalid');
     return c.json(await service.callback(id, c.req.param('id')!, input.callbackUrl));
   }));
-  app.delete(`${PROVIDER_AUTH_PATH}/attempts/:id`, handle((c) => c.json(service.cancel(owner(c), c.req.param('id')!))));
+  app.delete(`${PROVIDER_AUTH_PATH}/attempts/:id`, handle(async (c) => c.json(await service.cancel(owner(c), c.req.param('id')!))));
   app.post(`${PROVIDER_AUTH_PATH}/models`, handle(async (c) => c.json(await service.refreshCatalog(owner(c)))));
   app.delete(PROVIDER_AUTH_PATH, handle(async (c) => c.json(await service.disconnect(owner(c)))));
 }

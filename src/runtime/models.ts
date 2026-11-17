@@ -9,7 +9,7 @@ import { readGlobalSettings } from '../domain/settings.js';
 import { resolveModelsJsonPath } from '../domain/providers.js';
 import { createLogger } from '../log.js';
 import { SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
-import { ProviderAuthError, type ProviderAuth } from './provider-auth.js';
+import { ProviderAuthError, type SubscriptionAuth } from './provider-auth.js';
 import { subscriptionModels, subscriptionProvider } from './subscription-model.js';
 
 const log = createLogger('models');
@@ -52,7 +52,7 @@ export class ModelManager {
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
   private _catalogVersion = 0;
 
-  constructor(private readonly subscription?: ProviderAuth) {
+  constructor(private readonly subscription?: SubscriptionAuth) {
     subscription?.watchCatalog(() => {
       this.registerSubscription();
       this._catalogVersion += 1;
