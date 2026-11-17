@@ -104,6 +104,36 @@ test('sendBotMessage streak resets after BOT_MESSAGE_STREAK_WINDOW_MS or when hu
     { now: baseNow + BOT_MESSAGE_STREAK_WINDOW_MS + 11_000 },
   );
   assert.equal(afterUserMsg.ok, true, afterUserMsg.message);
+
+  // 再次发满并触发熔断
+  for (let i = 1; i < BOT_MESSAGE_MAX_STREAK; i += 1) {
+    const res = await platform.sendBotMessage(
+      {
+        fromBotId: i % 2 === 0 ? botA.id : botB.id,
+        toBotId: i % 2 === 0 ? botB.id : botA.id,
+        text: `fill-to-limit-${i + 1}`,
+        mode: 'followUp',
+      },
+      { now: baseNow + BOT_MESSAGE_STREAK_WINDOW_MS + 11_000 + i * 1_000 },
+    );
+    assert.equal(res.ok, true, res.message);
+  }
+
+  const blockedBeforeReset = await platform.sendBotMessage(
+    { fromBotId: botA.id, toBotId: botB.id, text: 'should-be-blocked', mode: 'followUp' },
+    { now: baseNow + BOT_MESSAGE_STREAK_WINDOW_MS + 20_000 },
+  );
+  assert.equal(blockedBeforeReset.ok, false);
+
+  // 重置 BotA 的会话线程后，连续传话计数清零，额度恢复
+  const dmA = String((await platform.ensureDmThread(botA.id)).id);
+  await platform.resetThread(dmA);
+
+  const afterResetThread = await platform.sendBotMessage(
+    { fromBotId: botA.id, toBotId: botB.id, text: '线程重置后恢复', mode: 'followUp' },
+    { now: baseNow + BOT_MESSAGE_STREAK_WINDOW_MS + 21_000 },
+  );
+  assert.equal(afterResetThread.ok, true, afterResetThread.message);
 });
 
 test('runtime.maxBotMessageStreak global setting dynamically controls the streak threshold', async () => {

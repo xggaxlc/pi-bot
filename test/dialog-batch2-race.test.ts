@@ -136,7 +136,7 @@ test('顺手验：目标忙时 send_message 的真实行为（排队送达，不
   assert.equal(r.steer.ok, true, '目标忙时 steer 不抛错');
   assert.equal(r.followUp.ok, true, '目标忙时 followUp 不抛错');
   assert.match(String(r.steer.message), /^已发送给 b。/);
-  assert.match(String(r.steer.message), /不会自动回来/);
+  assert.match(String(r.steer.message), /对方会在它自己的主对话里处理.*传话到此结束/);
   // Both were admitted as queued inputs instead of being rejected or silently dropped.
   const queued = (r.queuedNow as { status: string }[]).filter((row) => row.status === 'queued');
   assert.equal(queued.length, 2, '两条消息都进了会话队列');

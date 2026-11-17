@@ -23,7 +23,7 @@
 
 **演进核心**：在不改变 `@earendil-works/pi-durable` 底座、不破坏「一个 Bot 一个主窗口（D1）」和「平级协作（D22）」的前提下，建立 **「传话（Message）· 协作工单（Task）· 私有分身（Subagent）三层正交隔离」** 模型：
 
-1. **轻量传话（`send_message`）**：进对方 DM，保持**单向轻通知 + 双方对称留痕**，绝不做自动回执（防乒乓死循环）；
+1. **轻量传话（`send_message`）**：进对方 DM，保持**单向轻通知 + 双方对称留痕**，绝不做自动回执（防乒乓死循环；运行时另有 `runtime.maxBotMessageStreak` 断路器（默认 4 条 / 10 分钟静默窗，进程内存态，重启清零））；
 2. **协作工单（`assign_task`）**：**100% 默认在归属该工单的专属会话（Task Session）中隔离执行**，接单方 DM 只写可展开的实时状态卡与交付摘要卡（主窗口 **0 阻塞**）；派单方 `message_task` 直达该 Task Session，`cancel_task` 级联秒停，**彻底废除 15 秒轮询 `awaiting` 相与手动 `finish_task`**；
 3. **私有分身（`spawn_subagent`）**：从跨 Bot 看板行中彻底剥离，回归纯粹的**单 Bot 内部并行/后台脱身工具**（一对多子会话，跑完自动回投父会话，外部不可见不可控）。
 
@@ -37,7 +37,7 @@
 
 | 路径 | 触发工具 | 底层载体 | 运行位置 | 结束与回执方式 |
 |---|---|---|---|---|
-| **① 普通传话** | `send_message` | 单次 `submit(input)`，无看板行 | 接收方 **DM** | **无自动回执**；B 在自己 DM 答完即止，需主动调 `send_message` 才能回话给 A |
+| **① 普通传话** | `send_message` | 单次 `submit(input)`，无看板行 | 接收方 **DM** | **无自动回执**；B 在自己 DM 答完即止，需主动调 `send_message` 才能回话给 A（运行时另有 `runtime.maxBotMessageStreak` 断路器（默认 4 条 / 10 分钟静默窗，进程内存态，重启清零）） |
 | **② 跨 Bot 任务（前台直跑）** | `assign_task`（B 未调转后台） | `BoardTask` + `app.assignment` | 接收方 **共享 DM** | B 当前回合结束即由 `answerFrom()` 提取回答，自动 `report` 投回 A 的 DM |
 | **③ 跨 Bot 任务（半途转后台）** | `assign_task` → B 调 `continue_in_background` | **同一行** `BoardTask` 写 `workerConversationId`；`app.assignment` 挂起轮询 | B 的 DM 接单 → 搬入独立 **Worker 会话** → 回到 B 的 DM 验收 | Worker 跑完一轮 → 15s 轮询发 `worker-done` 叫醒 B 的 DM → **B 必须手动调 `finish_task`** → 下一次 15s 轮询才发 `report` 给 A |
 | **④ 用户直聊自建后台** | 用户在 DM 交办 → B 调同一个 `continue_in_background` | 伪造 `from=to=B` 的 `BoardTask` + `app.self_run` | 新建独立 **Worker 会话** | Worker 跑完一轮 → **自动结单**并投回 B 的 DM（**不需要**也不能调 `finish_task`） |
@@ -90,7 +90,7 @@
 ### 裁决 3：`send_message` 保持「单向轻通知 + 双方对称留痕」，严禁自动回执
 
 - **决定**：`send_message` **不**自动将接收方的本轮输出回传给发送方；若需确保拿到交付结果，提示词引导模型使用 `assign_task`（新架构下极度轻量）。同时补齐发送方 DM 的对称只显示卡片（`write`），并在接收方输入中附带明确回复指引。
-- **理由**：若 `send_message` 自动将回复作为 `input` 投回发送方，一旦遇到礼貌性回复（如 A 说“已合入”，B 回“收到谢谢”，A 回“不客气”），两个 Bot 会陷入**无限乒乓唤醒死循环（Ping-Pong Loop）**耗尽配额。`send_message`（无状态单跳通知）与 `assign_task`（有始有终的一问一答契约）形成完美互补。
+- **理由**：若 `send_message` 自动将回复作为 `input` 投回发送方，一旦遇到礼貌性回复（如 A 说“已合入”，B 回“收到谢谢”，A 回“不客气”），两个 Bot 会陷入**无限乒乓唤醒死循环（Ping-Pong Loop）**耗尽配额。`send_message`（无状态单跳通知）与 `assign_task`（有始有终的一问一答契约）形成完美互补。运行时另有 `runtime.maxBotMessageStreak` 断路器（默认 4 条 / 10 分钟静默窗，进程内存态，重启清零）。
 
 ### 裁决 4：「过程隔离，摘要留痕」—— 解决主窗口与工单会话的记忆连贯性
 
