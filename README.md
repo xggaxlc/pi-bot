@@ -27,7 +27,7 @@
 ### 远程执行环境与桌面
 
 - 机器资产集中管理（`environments.yaml`），多 Bot 动态感知。
-- `remote_bash` 是远程机器的常驻命令入口（`env_list` 列出可用机器；会话绑了执行环境时，`read` / `write` / `edit` / `list_dir` / `bash` / `send_file` 直接在该机器上执行）。
+- `remote_bash` 是远程机器的常驻命令入口（`env_list` 列出可用机器；会话绑了执行环境时，`read` / `write` / `edit` / `list_dir` / `grep` / `glob` / `bash` / `send_file` 直接在该机器上执行）。
 - 一键解析本机 `~/.ssh/config` 导入主机，自动探测私钥；**首次连接必须人工核对 sha256 主机指纹**并确认后才写入隔离的 `known_hosts`。
 - 支持远程桌面（RFB）实时查看与快捷键交互。
 
