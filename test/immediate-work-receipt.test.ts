@@ -12,6 +12,9 @@
  * | 7 | 真 Platform：父工单已终态下的分身完成 | `meta.receipt = 'waived'`，不向已终态工单会话投递回执 |
  * | 8 | 真 Platform：升级前遗留 `receipt='required'` 且无 `receipt_id` 行 | `flushReceiptBatches()` 无需 60s 等待立即清仓补投 |
  * | 9 | 真 Platform：巡检重交分身时父工单已终态 | `sweepReceiptsOnce()` 将其置为 `waived` 并停止重投 |
+ * | 10 | 真 Platform：父 DM 忙碌时分身直投 | 真回执入队，同 taskId 匿名旧副本 settle 成 superseded |
+ * | 11 | 真 Platform：运行期孤儿行兜底 | 无需重启或手动 flush，由 60s 周期兜底时钟自动交付 |
+ * | 12 | 真 Platform：端到端只投一次计数 | 同一分身在多次重试/重入下严格只投递 1 次（计数 = 1） |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,6 +31,8 @@ const modelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-imm-receipt-mode
 process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
+process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS = '50';
+process.env.PI_BATCH_FLUSH_INTERVAL_MS = '50';
 
 const held = new Map<string, http.ServerResponse>();
 
@@ -618,4 +623,81 @@ test('10. 父 DM 忙碌时分身完成直投：真回执入队，同 taskId 匿�
       await platform.harnessInstance.abortSubmission(sub.id, ctx, dmId);
     }
   }
+});
+
+test('11. 运行期兜底：receipt=required 且无 receipt_id 的孤儿行在无需重启或手动 flush 下由周期兜底时钟自动交付', async () => {
+  const bot = await newBot();
+  const now = Date.now();
+  const orphanId = 'sa-runtime-orphan';
+  platform.db.db
+    .prepare(
+      `INSERT INTO work_items (
+         id, kind, owner_bot_id, executor_bot_id, origin_conversation_id,
+         status, title, result, error, turns, resume_round,
+         created_at, updated_at, completed_at, delivered_at, meta
+       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '孤儿分身', '运行期异常中断留下的孤儿回执', '', 1, 0, ?, ?, ?, NULL, ?)`,
+    )
+    .run(orphanId, bot.id, bot.id, bot.dm, now, now, now, JSON.stringify({ receipt: 'required' }));
+
+  // 不调用 platform.flushReceiptBatches()，也不重启进程，等待兜底周期自动投递（超时 2 秒）
+  await waitFor(
+    async () =>
+      (await platform.transcript(bot.dm)).some(
+        (entry) => entry.taskId === orphanId && entry.text.includes('运行期异常中断留下的孤儿回执'),
+      ),
+    'runtime orphan row delivered by background sweep clock without manual flush',
+    2_000,
+  );
+
+  const row = platform.db.db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get(orphanId) as {
+    delivered_at: number | null;
+    meta: string;
+  };
+  assert.equal(receiptStateOf(row.meta).receiptId, `subagent-report:${orphanId}`);
+  assert.ok(row.delivered_at !== null && row.delivered_at > 0);
+});
+
+test('12. 端到端计数：同一分身回执在多次投递/重试推进下严格只投一次（计数 = 1）', async () => {
+  const bot = await newBot();
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: bot.dm,
+    spec: 'TAG:EXACTLY_ONCE 只投一次验证',
+    title: '只投一次分身',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const runId = spawned.runId!;
+
+  await waitFor(
+    async () =>
+      (await platform.transcript(bot.dm)).some(
+        (entry) => entry.notice === 'subagent-done' && entry.taskId === runId,
+      ),
+    'receipt arrived in parent DM',
+  );
+
+  // 模拟同一任务再次触发终态直投交付（例如重试、重入或并发重复交付）
+  const delivery = {
+    workId: runId,
+    kind: 'subagent' as const,
+    botId: bot.id,
+    parentConversationId: bot.dm,
+    workerConversationId: bot.dm,
+    status: 'completed',
+    title: '只投一次分身',
+    result: 'TAG:EXACTLY_ONCE 重试交付',
+    error: '',
+  };
+  const workRuntime = (platform as unknown as { workRuntime: { deliverTerminalWork(d: unknown, l: unknown): Promise<void>; ledger: unknown } }).workRuntime;
+  await workRuntime.deliverTerminalWork(delivery, workRuntime.ledger);
+
+  // 校验去重键防御：父会话中绝不产生第二条排队副本，转录与队列中的回执总数严格为 1
+  const live = await platform.liveState(bot.dm);
+  const queuedDuplicates = live.queue.filter((item) => item.text.includes(runId));
+  assert.equal(queuedDuplicates.length, 0, `去重键生效：重复交付不得进入排队队列，实际排队 ${queuedDuplicates.length} 条`);
+
+  const entries = await platform.transcript(bot.dm);
+  const receiptEntries = entries.filter(
+    (entry) => entry.taskId === runId && (entry.notice === 'subagent-done' || entry.text.includes('IMM-DONE-EXACTLY_ONCE')),
+  );
+  assert.equal(receiptEntries.length, 1, `回执必须严格只投递 1 次，实际收到 ${receiptEntries.length} 条`);
 });
