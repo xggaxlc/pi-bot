@@ -45,6 +45,6 @@
 - web_search：联网搜索
 - web_fetch：抓取网页纯文本内容
 ## 待办管理
-- todo_write/todo_read：查看与更新会话待办事项
+- todo_write/todo_update/todo_read：规划与跟踪当前会话的多步待办
 ## 工具发现
 - tool_search：按关键词搜索延迟载入或 MCP 工具，下一轮即可调用

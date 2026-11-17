@@ -109,6 +109,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/web_search',
   'tools/web_fetch',
   'tools/todo_write',
+  'tools/todo_update',
   'tools/todo_read',
   'tools/skill_list',
   'tools/skill_read',

@@ -117,3 +117,31 @@ test('ChatArea 集成源码接线：在消息区顶部常驻渲染 TodoPanel，�
     'TodoPanel 外壳必须与聊天消息容器对齐居中（max-w-[780px]）',
   );
 });
+
+test('TodoPanel 传入 onUpdateTodos 时渲染清空、单条切换、删除与清除已完成操作', async () => {
+  const noop = async () => {};
+  const collapsedHtml = await renderUi(h(TodoPanel, { todos: SAMPLE_TODOS, onUpdateTodos: noop }));
+  assert.ok(collapsedHtml.includes('data-todo-clear'), '顶部必须渲染清空按钮');
+  assert.ok(collapsedHtml.includes('清空'), '清空按钮文案可见');
+  assert.equal(collapsedHtml.includes('role="button"'), false, '标题栏折叠应由单个 button[data-todo-toggle] 承担，不能有重复 role="button"');
+
+  const expandedHtml = await renderUi(
+    h(TodoPanel, { todos: SAMPLE_TODOS, defaultExpanded: true, onUpdateTodos: noop }),
+  );
+  assert.ok(expandedHtml.includes('data-todo-item-toggle="t1"'), 't1 必须有状态切换按钮');
+  assert.ok(expandedHtml.includes('data-todo-item-toggle="t2"'), 't2 必须有状态切换按钮');
+  assert.ok(expandedHtml.includes('data-todo-item-remove="t1"'), 't1 必须有删除按钮');
+  assert.ok(expandedHtml.includes('data-todo-item-remove="t3"'), 't3 必须有删除按钮');
+  assert.ok(expandedHtml.includes('data-todo-clear-completed'), '存在部分已完成条目时渲染清除已完成按钮');
+  assert.ok(expandedHtml.includes('清除已完成（1）'), '显示已完成数目');
+
+  const allCompletedHtml = await renderUi(
+    h(TodoPanel, {
+      todos: [{ id: 't1', text: '全部做完', status: 'completed' }],
+      defaultExpanded: true,
+      onUpdateTodos: noop,
+    }),
+  );
+  assert.equal(allCompletedHtml.includes('data-todo-clear-completed'), false, '全部完成时直接用顶部清空，不重复显示清除已完成');
+});
+

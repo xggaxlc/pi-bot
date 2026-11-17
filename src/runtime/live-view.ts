@@ -21,9 +21,9 @@ import type {
   QueuedSubmission,
   ThreadAttachment,
   ThreadEntry,
-  TodoItemStatus,
   TodoItemView,
 } from '../contracts/thread.js';
+import { normalizeTodoItems } from './todos.js';
 import {
   cacheHitRatioOf,
   cacheReadTokensOf,
@@ -217,18 +217,8 @@ export function createLiveView(deps: LiveViewDeps) {
           : undefined;
 
       const todosDoc = (explicitTodosDoc ?? conversationView.docs['app.todos']) as TodosDoc | undefined;
-      const todos: TodoItemView[] | undefined =
-        Array.isArray(todosDoc?.items) && todosDoc.items.length > 0
-          ? todosDoc.items.map((item, index) => {
-              const status: TodoItemStatus =
-                item.status === 'completed' || item.status === 'in_progress' ? item.status : 'pending';
-              return {
-                id: item.id ? String(item.id) : `t${index + 1}`,
-                text: String(item.text ?? '').trim(),
-                status,
-              };
-            })
-          : undefined;
+      const normalizedTodos = normalizeTodoItems(todosDoc?.items);
+      const todos: TodoItemView[] | undefined = normalizedTodos.length > 0 ? normalizedTodos : undefined;
 
       const inbox = conversationView.docs['pi.inbox'] as {
         items?: Array<{

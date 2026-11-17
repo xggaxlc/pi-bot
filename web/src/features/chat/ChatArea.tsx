@@ -9,7 +9,7 @@ import {
   SendMode,
   ThreadEntry,
 } from '../../types';
-import type { ScheduleDraftPayload } from '../../lib/api';
+import type { ScheduleDraftPayload, TodoMutationAction } from '../../lib/api';
 import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
@@ -114,6 +114,7 @@ export interface ChatAreaProps {
     options?: { keepImageUrls?: string[]; removeImageUrls?: string[]; removeImageNames?: string[] }
   ) => Promise<void>;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+  onUpdateTodos?: (action: TodoMutationAction, id?: string) => Promise<void>;
   /** 没配模型时打开设置的「模型厂商」页（G-14）。 */
   onOpenProviders?: () => void;
   /** 可选：打开全局设置弹窗。 */
@@ -160,6 +161,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onCancelQueue,
   onEditQueue,
   onDecideApproval,
+  onUpdateTodos,
   onOpenProviders,
   onOpenSettings,
   onOpenCommandPalette,
@@ -340,9 +342,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {hasTodos ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full">
-                  <Suspense fallback={<TodoPanelSkeleton />}>
-                    <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} />
-                  </Suspense>
+                  <ErrorBoundary title="待办面板加载异常">
+                    <Suspense fallback={<TodoPanelSkeleton />}>
+                      <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} onUpdateTodos={onUpdateTodos} />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               </div>
             ) : null}

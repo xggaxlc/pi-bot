@@ -66,7 +66,7 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   assert.ok(!prompt.includes('web_search'), 'defers 的 web_search 不该出现在能力清单里');
   assert.ok(!prompt.includes('联网与检索'));
   // Todo category
-  assert.ok(prompt.includes('- 待办管理：todo_write/todo_read（查看与更新会话待办事项）'));
+  assert.ok(prompt.includes('- 待办管理：todo_write/todo_update/todo_read（规划与跟踪当前会话的多步待办）'));
   // Other categories whose plugins are absent must not appear
   assert.ok(!prompt.includes('任务协作'));
   assert.ok(!prompt.includes('后台自主执行'));

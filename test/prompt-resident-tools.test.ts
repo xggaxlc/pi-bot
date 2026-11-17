@@ -150,6 +150,9 @@ test('延迟的那一档不在快照的请求体里（21 个），常驻的那�
     'bash',
     'grep',
     'glob',
+    'todo_write',
+    'todo_update',
+    'todo_read',
   ];
   for (const scenario of SCENARIOS) {
     const { system, tools } = readSnapshot(scenario);

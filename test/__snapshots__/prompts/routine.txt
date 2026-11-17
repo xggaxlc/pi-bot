@@ -80,7 +80,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。
 </skills>
 
-=== system · instructions（3042 字符）===
+=== system · instructions（3057 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -103,7 +103,7 @@
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报或发起交互选项卡）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）、skill_save（保存可复用的多步流程为私有技能）
-- 待办管理：todo_write/todo_read（查看与更新会话待办事项）
+- 待办管理：todo_write/todo_update/todo_read（规划与跟踪当前会话的多步待办）
 - 工具发现：tool_search（按关键词搜索延迟载入或 MCP 工具，下一轮即可调用）
 ## 需要先 `tool_search` 才可用的工具
 - 平台管理：platform（管理 Bot 与分组、查看模型目录）
@@ -137,7 +137,7 @@
 </guidelines>
 </instructions>
 
-=== tools（29 个，紧凑 JSON 13865 字符；下面是格式化后的同一份）===
+=== tools（30 个，紧凑 JSON 14511 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -515,7 +515,7 @@
     "type": "function",
     "function": {
       "name": "todo_write",
-      "description": "整份替换本会话的待办清单：最多 30 条，同时只能有一条 in_progress。",
+      "description": "整份创建或替换本会话待办：仅用于当前多步工作（≥3步），最多 30 条且仅一条 in_progress；勿记长期等回复事项。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -543,6 +543,42 @@
         },
         "required": [
           "items"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "todo_update",
+      "description": "增量改会话待办状态或清理条目：动手前设 start，完成即改，任务收尾或换话题清空。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "start",
+              "complete",
+              "pending",
+              "add",
+              "remove",
+              "clear_completed",
+              "clear"
+            ],
+            "description": "操作类型：start（设为进行中，其余进行中自动退回待办）/ complete（标为已完成）/ pending（退回待办）/ add（追加一条）/ remove（删除一条）/ clear_completed（删掉已完成）/ clear（清空整份）。"
+          },
+          "id": {
+            "type": "string",
+            "description": "目标条目编号（如 t1），用于 start/complete/pending/remove。"
+          },
+          "text": {
+            "type": "string",
+            "description": "add 时必填条目内容；start/complete/pending/remove 未传 id 时可按文本匹配。"
+          }
+        },
+        "required": [
+          "action"
         ],
         "additionalProperties": false
       }

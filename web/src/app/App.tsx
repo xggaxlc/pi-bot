@@ -372,6 +372,7 @@ export default function App() {
           onCancelQueue={threadActions.handleCancelQueue}
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}
+          onUpdateTodos={threadActions.handleUpdateTodos}
           onOpenProviders={() => setSettingsTab('providers')}
           onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}

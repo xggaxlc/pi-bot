@@ -4847,3 +4847,41 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 既有 e2e（`work-wire` / `report-entry` / `subagent-continue` / `turn-limit` / `unread-activity` / `dialog-batch3-cron`）移除 `flushReceiptBatches` 人为推进并全绿；
   - `node scripts/decisions-index.mjs --check` 校验索引一致。
 - **回滚**：revert 对应提交即可，无 DDL 变更或数据迁移。
+
+### D250. 待办增量工具 todo_update、每轮末条动态提醒与交互式待办面板
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #385）
+- **背景**：
+  1. 此前待办仅有整份替换工具 `todo_write`，在多步长任务或复杂协作中，模型每次更新单个待办状态必须全量重写整个清单，极易在重写过程中丢项、漏项或变更不相干字段；
+  2. 待办缺乏常驻可见的前端呈现，此前仅作为工具调用结果藏在折叠气泡中，用户难以随时感知当前任务进度与正在执行的条目；
+  3. 长对话与上下文压缩后，模型容易遗忘会话已有待办，导致多步任务失去持续追踪或在全部完成后未能及时收口清空；
+  4. 原 `findTodoIndex` 匹配逻辑在存在同名待办时直接贪婪取第一项，导致状态变更错打条目。
+- **决定**：
+  1. **新增常驻工具 `todo_update` 与增量语义**：
+     - 提供 `start` / `complete` / `pending` / `toggle` / `add` / `remove` / `clear_completed` / `clear` 增量操作；
+     - 自动维护单一 `in_progress` 约束：当某项被置为 `start` 时，其余已处于 `in_progress` 的条目自动退回 `pending`；
+     - 待办总数保留上限 30 条（`TODO_MAX_ITEMS`），超出上限时 `add` 严格拦截报错；
+     - 寻址匹配与歧义拒绝规则：支持精确 `id`（如 `t1`）、大小写不敏感 `id`（如 `T1`）、纯数字简写 `id`（如 `2` 映射 `t2`）；当未传 `id` 仅按文本匹配时，若精确文本命中 >1 条或部分文本模糊匹配命中 >1 条，坚决拒绝执行并报错列出候选 `id`，禁止随机取第一条。
+  2. **`todo_write` 兼容与去冗余**：
+     - 保留 `todo_write` 用于初始化批量创建清单（≥3 步工作），与 `todo_update`、`todo_read` 共同作为常驻工具（单一来源 `prompts/kernel/capabilities.md` 与 `src/prompts/manifest.ts`）；
+     - 统一共用 `enforceSingleInProgress` 与上限 30 规范化逻辑。
+  3. **每轮末条动态提醒的注入位置与频率**：
+     - 通过 `todoReminderHook`（`GenerationTask` 的 `beforeRequest` 钩子）实现；
+     - 仅在会话存在非空待办时，动态附加在发送给模型的末条 `user` 或 `toolResult` 消息末尾（`<current_todos>` 格式），空待办零注入；
+     - 注入仅作用于向模型发起请求时的单次临时消息副本，不写数据库、不修改历史消息与系统提示词，保住 KV 前缀缓存且不会跨轮次累积叠加造成 Token 膨胀。
+  4. **前端交互面板与并发策略**：
+     - 顶层消息区常驻渲染 `TodoPanel`，支持进度展示、当前进行中状态感知与折叠展开；
+     - 用户可在面板中直接点击切换状态（`toggle`）、删除（`remove`）、清空（`clear`）或清除已完成（`clear_completed`）；
+     - 服务端提供 `PATCH /api/threads/:conversationId/todos` 接口；
+     - 并发策略：服务端事务通过 Durable Storage 串行提交；用户前端操作采用后写覆盖（Last-Write-Wins），面板通过 `busy` 防重并发并在网络往返期间若捕获到更新的外部推送（`prev.todos !== beforeTodos`）则放弃覆盖本地旧快照。
+- **后果 / 取舍**：
+  - 常驻工具增加一个 `todo_update`，预算占用微增；
+  - 增量更新大幅降低了长多步任务中模型重写丢失条目的风险；
+  - 歧义严格拒绝要求模型或用户明确指定 `id`，避免静默改错。
+- **验证**：
+  - `test/todo-plugin.test.ts` 覆盖增量操作、单一进行中流转、上限截断、同名/模糊歧义报错拒绝（负对照验证）、REST 接口与 `todoReminderHook` 注入位置；
+  - `test/live-view-todos.test.ts` 验证 live 视图实时投影与规范化；
+  - `test/web-render-todo-panel.test.ts` 验证前端面板 SSR 渲染、收起展开与操作交互；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致且编号连续。
+- **回滚**：revert 对应提交即可，无数据迁移。

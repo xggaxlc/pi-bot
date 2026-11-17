@@ -19,6 +19,8 @@ import { BotDb } from '../db.js';
 import type { ApprovalRequest, TaskQuery } from '../db.js';
 import { bootWorkItems } from './work-items-boot.js';
 import type { WorkItemRetentionResult } from './retention-trash.js';
+import type { TodoItemView } from '../contracts/thread.js';
+import type { TodoUpdateAction } from './todos.js';
 import { DomainStore } from '../domain/store.js';
 import type { Skill, SkillCatalog, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
@@ -866,6 +868,13 @@ export class Platform {
     const botId = this.threads?.botIdOf(conversationId);
     await this.conversations.resetThread(conversationId, handoff);
     if (botId) this.collab.resetBotMessageStreak(botId);
+  }
+
+  async updateTodos(
+    conversationId: string,
+    input: { action: TodoUpdateAction; id?: string },
+  ): Promise<{ ok: true; todos: TodoItemView[] } | { ok: false; status: 404 | 400; code: string; message: string }> {
+    return await this.conversations.updateTodos(conversationId, input);
   }
 
   async sendUserMessage(input: {

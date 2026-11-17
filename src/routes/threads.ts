@@ -39,6 +39,11 @@ const markReadSchema = obj({
   seq: int({ minimum: 0 }),
 });
 
+const updateTodosSchema = obj({
+  action: oneOf(['toggle', 'start', 'complete', 'pending', 'remove', 'clear_completed', 'clear'] as const),
+  id: opt(str()),
+});
+
 export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads', async (c) => {
     const botId = c.req.query('botId');
@@ -298,6 +303,23 @@ export function registerThreads(app: Hono, platform: Platform): void {
   app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
     await platform.refreshMemory(c.req.param('conversationId'));
     return c.json({ ok: true });
+  });
+
+  app.patch('/api/threads/:conversationId/todos', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    if (!/^[1-9]\d*$/.test(conversationId) || !Number.isSafeInteger(Number(conversationId))) {
+      return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+    }
+    const body = await parseJsonBody(c, updateTodosSchema);
+    const needsId = body.action !== 'clear' && body.action !== 'clear_completed';
+    if (needsId && (!body.id || !body.id.trim())) {
+      return c.json({ error: '操作待办条目必须提供 id', code: 'missing_todo_id' }, 400);
+    }
+    const result = await platform.updateTodos(conversationId, { action: body.action, id: body.id });
+    if (result.ok === false) {
+      return c.json({ error: result.message, code: result.code }, result.status);
+    }
+    return c.json({ ok: true, todos: result.todos });
   });
 
   /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
