@@ -165,8 +165,8 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
         maxTurns: 200,
         contextTokens: 40_000,
         contextWindow: 200_000,
-        cacheReadTokens: 32_800,
-        cacheHitRatio: 0.82,
+        cacheReadTokens: 32_960,
+        cacheHitRatio: 0.824,
         tokensPerSecond: 45.6,
       },
     }),
@@ -176,10 +176,10 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
   for (const sectionTitle of ['运行状态', '后台分身', '智能体协作', '定时任务', '记忆与能力']) {
     assert.ok(html.includes(sectionTitle), `单面板应同时挂载模块「${sectionTitle}」`);
   }
-  // 缓存命中率与 TPS 显示
+  // 缓存命中率（保留 1 位小数）与 TPS 显示
   assert.ok(html.includes('缓存命中率'));
-  assert.ok(html.includes('82%'));
-  assert.ok(html.includes('32.8k'));
+  assert.ok(html.includes('82.4%'));
+  assert.ok(html.includes('33.0k'));
   assert.ok(html.includes('输出速度'));
   assert.ok(html.includes('45.6'));
   assert.ok(html.includes('tok/s'));
