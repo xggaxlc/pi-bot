@@ -79,6 +79,25 @@ test('liveFrom omits todos when app.todos doc is empty or absent', () => {
   assert.equal(malformedDocState.todos, undefined, 'malformed items should leave todos undefined');
 });
 
+test('liveFrom shares normalizeTodoItems rules: single in_progress, no synthetic ID collision, and max items cap', () => {
+  const dirtyItems = [
+    { id: '', text: '   ', status: 'pending' },
+    { id: '', text: '缺 id 在前面', status: 'in_progress' },
+    { id: 't1', text: '显式 t1 在后面', status: 'in_progress' },
+    ...Array.from({ length: 35 }, (_, idx) => ({
+      id: `item-${idx + 1}`,
+      text: `条目 ${idx + 1}`,
+      status: 'pending',
+    })),
+  ];
+  const state = view.liveFrom(conversationView({ 'app.todos': { items: dirtyItems } }));
+  assert.ok(state.todos, 'todos must be present');
+  assert.equal(state.todos.length, 30, 'liveFrom 同样受 TODO_MAX_ITEMS=30 上限约束');
+  assert.equal(state.todos[0]!.id, 't2', '缺 id 条目分配不与后续 t1 冲突的 id');
+  assert.equal(state.todos[0]!.status, 'in_progress');
+  assert.deepEqual(state.todos[1], { id: 't1', text: '显式 t1 在后面', status: 'pending' });
+});
+
 test('Platform liveState and subscribe project app.todos in real-time across commits', async () => {
   const bot = platform.store.createBot({ name: 'TodoIntegrationBot' });
   const conversation = await platform.ensureDmThread(bot.id);
@@ -123,5 +142,19 @@ test('Platform liveState and subscribe project app.todos in real-time across com
     { id: 't2', text: '第二项进行中', status: 'in_progress' },
   ]);
 
+  // 4. resetThread clears app.todos and broadcasts todos: undefined via commit observer
+  let clearedObserved = false;
+  const unsubReset = platform.subscribe(dm, {
+    onLive(l) {
+      if (l.todos === undefined) clearedObserved = true;
+    },
+  });
+  await platform.resetThread(dm);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const afterReset = await platform.liveState(dm);
+  assert.equal(afterReset.todos, undefined, 'resetThread 后 liveState.todos 必须清空');
+  assert.equal(clearedObserved, true, 'resetThread 后订阅端必须收到 todos=undefined');
+
+  unsubReset();
   unsub();
 });

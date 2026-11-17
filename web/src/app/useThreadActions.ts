@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { api, postMessage } from '../lib/api';
+import { api, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
 import { transcriptWatermark } from '../lib/transcriptSync';
@@ -203,7 +203,9 @@ export function useThreadActions(params: {
     );
     setTranscriptTruncated(false);
     setLiveState((prev) =>
-      prev && prev.conversationId === conversationId && !prev.running ? prev : null,
+      prev && prev.conversationId === conversationId && !prev.running
+        ? { ...prev, todos: undefined }
+        : null,
     );
     await loadTopics();
   };
@@ -236,6 +238,29 @@ export function useThreadActions(params: {
     }
   };
 
+  const handleUpdateTodos = useCallback(
+    async (action: TodoMutationAction, id?: string) => {
+      const targetCid =
+        conversationId || store.get().threads.conversationId || liveState?.conversationId;
+      if (!targetCid) return;
+      const beforeTodos = store.get().threads.live?.todos;
+      const res = await updateThreadTodos(targetCid, { action, id });
+      const activeCid = store.get().threads.conversationId;
+      if (activeCid !== null && activeCid !== targetCid) return;
+      if (activeCid === null && store.get().threads.live === null) return;
+      setLiveState((prev) => {
+        if (!prev) return prev;
+        if (prev.conversationId && prev.conversationId !== targetCid) return prev;
+        if (prev.todos !== beforeTodos) return prev;
+        return {
+          ...prev,
+          todos: res.todos.length > 0 ? res.todos : undefined,
+        };
+      });
+    },
+    [conversationId, liveState?.conversationId],
+  );
+
   return {
     handleSendMessage,
     handleSteerQueue,
@@ -246,5 +271,6 @@ export function useThreadActions(params: {
     handleResetThread,
     handleAbortThread,
     handleDecideApproval,
+    handleUpdateTodos,
   };
 }

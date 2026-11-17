@@ -37,6 +37,8 @@ import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 import type { HistoryPage, ThreadQuery, TopicsResult } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
+import type { TodoItemView } from '../contracts/thread.js';
+import { applyTodoUpdate, normalizeTodoItems, type TodoUpdateAction } from './todos.js';
 
 export type { QueuedInput };
 
@@ -323,9 +325,52 @@ export class ConversationService {
     // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
     await this.deps.enqueueDmDistill(conversationId, 'reset');
     await this.deps.threads.refreshMemory(conversationId);
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const cid = conversationIdOf(conversationId);
+    const conversation = await this.deps.harness().conversation(cid, ctx);
     if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
     await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
+    // 新话题开始时清空上一话题残留的待办清单，并让 commit observer 实时通知前端隐藏面板。
+    await this.deps.harness().commit(async (tx) => {
+      const doc = await tx.doc(AppTodos, cid);
+      if (Array.isArray(doc.items) && doc.items.length > 0) {
+        doc.items = [];
+      }
+    }, ctx);
+  }
+
+  /**
+   * 供前端待办面板直接切换、删除或清空当前会话待办。
+   */
+  async updateTodos(
+    conversationId: string,
+    input: { action: TodoUpdateAction; id?: string },
+  ): Promise<{ ok: true; todos: TodoItemView[] } | { ok: false; status: 404 | 400; code: string; message: string }> {
+    const cid = conversationIdOf(conversationId);
+    const conversation = await this.deps.harness().conversation(cid, ctx);
+    if (!conversation) {
+      return { ok: false, status: 404, code: 'conversation_not_found', message: `会话不存在: ${conversationId}` };
+    }
+    const result = await this.deps.harness().commit(async (tx) => {
+      const doc = await tx.doc(AppTodos, cid);
+      const current = normalizeTodoItems(doc.items);
+      const res = applyTodoUpdate(current, { action: input.action, id: input.id });
+      if (res.ok === false) return res;
+      if (res.changed) {
+        doc.items = res.items;
+      }
+      return res;
+    }, ctx);
+
+    if (result.ok === false) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_todo_update',
+        message: result.error.replace(/^Error:\s*/, ''),
+      };
+    }
+
+    return { ok: true, todos: result.items as TodoItemView[] };
   }
 
   // ---------------------------------------------------------------- inputs
@@ -648,6 +693,7 @@ export class ConversationService {
     };
 
     let currentTodos: TodosDoc | undefined;
+    let todosChangedByObserver = false;
     let lastWatchValue: ConversationView | undefined;
 
     const pushLive = () => {
@@ -662,6 +708,7 @@ export class ConversationService {
       seen,
       pinned: !listener,
       onTodosChanged: (todosDoc) => {
+        todosChangedByObserver = true;
         currentTodos = todosDoc;
         pushLive();
       },
@@ -694,7 +741,9 @@ export class ConversationService {
           if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
           return;
         }
-        currentTodos = initialTodos;
+        if (!todosChangedByObserver) {
+          currentTodos = initialTodos;
+        }
         // Seed the seen set and the index with what is already there.
         const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
         for (const record of page.items) {

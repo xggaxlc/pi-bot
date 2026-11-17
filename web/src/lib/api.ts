@@ -20,6 +20,7 @@ import type {
   StaleWorkReport,
   SystemVersionInfo,
   ThreadEntry,
+  TodoItemView,
   UpdateCheckResult,
   UpgradeResult,
   UpgradeStatusResponse,
@@ -674,6 +675,22 @@ export async function submitSecretRequest(
   }
   return { request: data?.request as SecretRequestView };
 }
+
+export type TodoMutationAction = 'toggle' | 'start' | 'complete' | 'pending' | 'remove' | 'clear_completed' | 'clear';
+
+export function updateThreadTodos(
+  conversationId: string,
+  input: { action: TodoMutationAction; id?: string },
+): Promise<{ ok: true; todos: TodoItemView[] }> {
+  return api<{ ok: true; todos: TodoItemView[] }>(
+    `/api/threads/${encodeURIComponent(conversationId)}/todos`,
+    {
+      method: 'PATCH',
+      body: input,
+    },
+  );
+}
+
 
 
 

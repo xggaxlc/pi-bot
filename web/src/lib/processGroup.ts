@@ -29,6 +29,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   session_read: '查看历史会话',
   // 待办与技能
   todo_write: '更新待办清单',
+  todo_update: '调整待办状态',
   todo_read: '查看待办清单',
   skill_list: '查看技能',
   skill_read: '读取技能',

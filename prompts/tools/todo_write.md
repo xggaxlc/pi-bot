@@ -1,1 +1,1 @@
-整份替换本会话的待办清单：最多 {{todo.maxItems}} 条，同时只能有一条 in_progress。
+整份创建或替换本会话待办：仅用于当前多步工作（≥3步），最多 {{todo.maxItems}} 条且仅一条 in_progress；勿记长期等回复事项。
