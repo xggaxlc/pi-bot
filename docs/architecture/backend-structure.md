@@ -25,7 +25,7 @@
 | `live-view.ts` / `live-view-entries.ts` | 实时视图状态聚合 / entry 投影格式化（`formatThreadEntry`）、排队条目解析、附件删除缓存与文本/usage 辅助 |
 | `routine-service.ts` / `routine-alarms.ts` / `routine-runs.ts` | 定时运行服务入口 / 闹钟登记与审计（`RoutineAlarms`）/ 运行启动与收口（`RoutineRuns`） |
 | `thread-instructions.ts` | 无状态拼装会话系统指令与 `AgentChange`（`thinking` / `maxTurns` / `renderRemoteEnvironmentsPrompt` / `buildThreadInstructions` / `buildAgentChange`），消费 `threads.ts` 冻结的 `PromptFacts` |
-| `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本、回执巡检与刷桶器、回执重交与放弃 |
+| `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本与立即直投、回执巡检与升级前遗留清仓、回执重交与放弃 |
 | `work-decisions.ts` | 决定卡（`report_to_user` / D148）的状态投影、回答投递与「用户用文字回复了」的关闭（`workStatusOf`、`decisionClosedReason`、`decisionOf`、`answerWorkDecision`、`closeAnsweredByText`） |
 | `platform-services.ts` | 把平台内部服务装配成插件层的 `PluginServices`（`buildPluginServices()`） |
 | `activity-feed.ts` | 侧栏未读推送（`noteEntryActivity`、`noteActivity`、`noteWorkActivity`、`publishActivity`） |

@@ -582,8 +582,19 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
       applyWithReceipt(wiring.db, change, wiring.receiptOf(change, workItemKindOf(wiring.db, change.workId))),
     ports: {
       terminal: async (delivery) => {
+        // 先记下 receipt_id（或不可送达时直接 waive），再交第一条：即使交付过程抛错或进程重启，巡检也能接手。
+        const state = readReceiptState(wiring.db, delivery.workId);
+        let ticket: { readonly requestId: string; readonly conversationId?: string } | undefined;
+        if (state?.receipt === 'required') {
+          ticket = await wiring.ticketOf(delivery);
+          if (ticket?.conversationId === undefined) {
+            waiveReceipts(wiring.db, [delivery.workId]);
+          } else {
+            setReceiptId(wiring.db, delivery.workId, ticket.requestId);
+          }
+        }
         await wiring.shape.terminal(delivery);
-        await confirmAfterDelivery(delivery);
+        await confirmAfterDelivery(delivery, ticket);
       },
       cancel: async (delivery) => {
         await wiring.shape.cancel(delivery);

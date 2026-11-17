@@ -16,13 +16,21 @@ import { createLogger } from '../log.js';
 import { conversationIdOf } from './ids.js';
 import type { PluginServices } from './services.js';
 import type { SchedulerService } from './scheduler.js';
-import { reportExhaustedRequestId, scheduledReportRequestId, SCHED_NOTIFY_PREFIX, SCHED_REPORT_PREFIX } from './work-ids.js';
+import {
+  reportExhaustedRequestId,
+  reportRequestId,
+  scheduledReportRequestId,
+  SCHED_NOTIFY_PREFIX,
+  SCHED_REPORT_PREFIX,
+  subagentReportRequestId,
+} from './work-ids.js';
 import {
   exhaustReceiptsByRequestId,
   flushRowsByReceiptId,
   markReceiptExhausted,
   retryBaseOf,
   toReceiptRecord,
+  waiveReceipts,
 } from './delivery-ledger.js';
 import { batchFlushAt } from './delivery-batch.js';
 import {
@@ -57,18 +65,39 @@ export class WorkReceipts {
   constructor(private readonly deps: WorkReceiptsDeps) {}
 
   /**
-   * 一条回执落在哪个会话、用哪个 id（H4）。只认 `routine_run`：工单 / 分身的行不带 `receipt` 键，从来走不到这里。
-   *
-   * 回执 id 是卡片那个（`sched-report:<runId>`）：它比叫醒先交，也是 `delivered_at` 记账的那一条。
+   * 一条回执落在哪个会话、用哪个 id：
+   * - `routine_run`：`sched-report:<runId>` → 主人 DM；
+   * - `assignment`：`report:<workId>[:round]` → `originConversationId`；
+   * - `subagent`：`subagent-report:<workId>` → `parentConversationId`（父工单已终态则返回 `undefined` 由调用方 waive）。
    */
   async receiptTicketOf(
     delivery: WorkDelivery,
   ): Promise<{ requestId: string; conversationId: string } | undefined> {
-    if (delivery.kind !== 'routine_run' || delivery.runId === undefined) return undefined;
-    const bot = this.deps.store.getBot(delivery.botId);
-    if (!bot) return undefined;
-    const dm = await this.deps.ensureDmThread(bot.id);
-    return { requestId: scheduledReportRequestId(delivery.runId), conversationId: String(dm.id) };
+    if (delivery.kind === 'routine_run') {
+      if (delivery.runId === undefined) return undefined;
+      const bot = this.deps.store.getBot(delivery.botId);
+      if (!bot) return undefined;
+      const dm = await this.deps.ensureDmThread(bot.id);
+      return { requestId: scheduledReportRequestId(delivery.runId), conversationId: String(dm.id) };
+    }
+    if (delivery.kind === 'assignment') {
+      const origin = delivery.originConversationId;
+      if (!origin) return undefined;
+      const parent = await this.deps.harness().conversation(conversationIdOf(origin), ctx);
+      if (!parent) return undefined;
+      const task = this.deps.db.getTask(delivery.workId);
+      const round = task?.resumeRound ?? 0;
+      return { requestId: reportRequestId(delivery.workId, round), conversationId: origin };
+    }
+    if (delivery.kind === 'subagent') {
+      const origin = delivery.parentConversationId;
+      if (!origin) return undefined;
+      const parent = await this.deps.harness().conversation(conversationIdOf(origin), ctx);
+      if (!parent) return undefined;
+      if (parentWorkOrderIsTerminal(this.deps.services(), origin)) return undefined;
+      return { requestId: subagentReportRequestId(delivery.workId), conversationId: origin };
+    }
+    return undefined;
   }
 
   /**
@@ -221,6 +250,10 @@ export class WorkReceipts {
       // 就地收口成 `exhausted` + 一条 display-only 的「没送到」，**不抛**：抛出去只会让巡检每分钟记一条同样的错，
       // 行还停在 `required`（既到不了 15 分钟那一档，也不留任何用户可见的痕迹，H4b 收尾）。
       await this.exhaustReceipt(workId, requestId, '送不出去（来源会话不在了）');
+      return;
+    }
+    if (rows.length === 1 && rows[0]!.kind === 'subagent' && parentWorkOrderIsTerminal(this.deps.services(), origin)) {
+      waiveReceipts(this.deps.db.db, [workId]);
       return;
     }
     // 形状按**整批**重算（不是按被捞起来的这一行）：底座里只有一条记录，交的形状必须和原来那个一样。

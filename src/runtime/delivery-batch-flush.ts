@@ -116,8 +116,9 @@ export interface BatchFlusher {
    * 手动扫一次（测试与「启动后立刻对账」用）。重叠时就地返回 `{skipped: true}`。
    *
    * `options.now` 只给测试 / 运维用（「把这个窗口现在刷掉」，例如停机前）：缺省走注入的时钟，不读墙钟。
+   * `options.force` 跳过窗口等待立即全部投递，同时保持真实 `now` 作为 `delivered_at` 与 `entry.data.at`。
    */
-  scanOnce(options?: { readonly now?: number }): Promise<BatchFlushOutcome>;
+  scanOnce(options?: { readonly now?: number; readonly force?: boolean }): Promise<BatchFlushOutcome>;
 }
 
 /** 单条回执的 requestId：工单带轮次，分身不带（D42 的两个前缀函数，别在这里手写字符串）。 */
@@ -266,6 +267,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     bucket: ReceiptBatch,
     rows: readonly BatchFlushRow[],
     now: number,
+    force = false,
   ): Promise<number> => {
     const byId = new Map(rows.map((row) => [row.workId, row]));
     const texts = new Map<string, string>();
@@ -300,11 +302,11 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       if (remaining.length === 0) return 0;
       let flushed = 0;
       for (const next of bucketReceipts(remaining)) {
-        if (now < next.flushAt) {
+        if (!force && now < next.flushAt) {
           nextFlushAt = Math.min(nextFlushAt, next.flushAt);
           continue;
         }
-        flushed += await flushBucket(origin, next, rows, now);
+        flushed += await flushBucket(origin, next, rows, now, force);
       }
       return flushed;
     }
@@ -357,12 +359,13 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     return ordered.length;
   };
 
-  const scanOnce = async (options?: { readonly now?: number }): Promise<BatchFlushOutcome> => {
+  const scanOnce = async (options?: { readonly now?: number; readonly force?: boolean }): Promise<BatchFlushOutcome> => {
     // 旗标先看再置：同一 tick 里第二次调用（或上一扫还没 await 完）就地返回，连 `candidates()` 都不读。
     if (busy) return { skipped: true, scanned: 0, flushed: 0, pending: 0 };
     busy = true;
     try {
       const now = options?.now ?? ports.now();
+      const force = options?.force === true;
       const rows = await ports.candidates();
       nextFlushAt = Number.POSITIVE_INFINITY;
       const byOrigin = new Map<string, BatchFlushRow[]>();
@@ -394,12 +397,12 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
           completedAt: row.completedAt,
         }));
         for (const bucket of bucketReceipts(candidates)) {
-          if (now < bucket.flushAt) {
+          if (!force && now < bucket.flushAt) {
             pending += 1;
             nextFlushAt = Math.min(nextFlushAt, bucket.flushAt);
             continue;
           }
-          flushed += await flushBucket(origin, bucket, group, now);
+          flushed += await flushBucket(origin, bucket, group, now, force);
         }
       }
       if (pending > 0) ports.info?.(`pending origins=${pending} nextFlushAt=${nextFlushAt}`);

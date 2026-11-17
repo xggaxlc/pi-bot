@@ -453,8 +453,7 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
   assert.equal(done.status, 'completed');
   assert.equal(done.failureReason, '', 'a finished round clears the reason');
   assert.equal(done.resumeRound, 1);
-  // H4b：续跑那一轮也是可合并终态，回执由刷桶器在窗口之后交（D172）。
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  // D249：终态回执完成即直投，不再等待合批窗口。
   const doneHeader = `[任务 #${taskId} 完成]`;
   const doneReceipts = await waitForEntries(
     pmDm,
@@ -656,10 +655,7 @@ test('供应商配额/限流：原文进 error，归类 provider_error，不可�
     assert.match(row.error, /已达到 5 小时的使用上限/, 'the original words are shown, not swallowed');
     assert.notEqual(row.error, '运行未产出结果', 'the fallback sentence must not cover a named provider error');
 
-    // H4b：`provider_error` 可合并，回执由刷桶器在窗口之后交（D172）。
-    await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
-    // H4b（D172）：同一来源会话里的可合并终态可能合成一条 `[本窗口 N 项回执]`，所以按「正文里含这一条」找，
-    // 不按「整条 entry 以它开头」找（单条桶仍是原形状，第一条用例已锁住）。
+    // D249：终态回执完成即直投，不再等待合批窗口。
     const receipts = await waitForEntries(
       pmDm,
       (entries) =>

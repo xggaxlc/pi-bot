@@ -37,9 +37,11 @@ async function runTask(title: string): Promise<{ id: string; conversationId: str
   const id = result.task!.id;
   for (let i = 0; i < 120; i += 1) {
     const row = platform.db.getTask(id)!;
-    if (['completed', 'failed', 'cancelled', 'timeout'].includes(row.status)) {
-      // H4b：可合并终态的回执由刷桶器在窗口之后交（D172）；e2e 不能真等 60 秒，把窗口拨过去。
-      await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+    if (
+      ['completed', 'failed', 'cancelled', 'timeout'].includes(row.status) &&
+      row.progress !== '排队中' &&
+      row.progress !== '执行中'
+    ) {
       return row;
     }
     await sleep(50);

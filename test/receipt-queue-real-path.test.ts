@@ -1,19 +1,13 @@
 /**
- * 分身回执送达之后，队列里那条同 `taskId` 的旧副本必须消失 —— **真路径**（第一版修死在哪，这里钉在哪）。
+ * 分身回执送达之后，队列里那条同 `taskId` 的旧副本必须消失 —— 真 Platform `submitWorkReceipt` / `:re` 巡检路径。
  *
- * 第一版把清理挂在 `deliverSubagent()` 上，review 插桩证明那条路对 `completed` / `timeout` 的分身一次都不走：
- * 这两种终态由 `receiptForMerge()` 写成 `meta.receipt = 'required'`（`delivery-ledger.ts`），终态那一刻只走
- * `shape.hold`（DM 卡 / progress / journal），**父会话那条 input 由刷桶器交**（`work-runtime.ts` 的
- * `batchFlush` → `WorkReceipts.submitWorkReceipt`，巡检 `:re` 重交也走同一个函数）。所以清理现在挂在
- * `submitWorkReceipt()` 里：回执真正写进去之后，按 `entry.data.taskId` 清掉同一条回执的其它排队副本。
- *
- * 这条用例跑的是**真 Platform**（`src/server.js`，与 `test/receipt-orphan.test.ts` 同一个造法）+ 真刷桶器
- * （`platform.flushReceiptBatches()`），只有「让 dm 看起来在忙」的那只幽灵 run 是夹具（`test/interrupt-handoff.test.ts`
- * 的做法：真跑一轮要模型）。
+ * D249 起正常路径在终态直接通过 `deliverSubagent` / `deliverAssignment` 立即交付并清理副本（见
+ * `test/immediate-work-receipt.test.ts` #10）；本用例继续锁定升级前遗留行清仓（`flushReceiptBatches()` →
+ * `WorkReceipts.submitWorkReceipt()`）与巡检 `:re` 重交路径上 `supersedeQueuedReceiptCopies` 的行为与幂等性。
  *
  * | # | 场景 | 期望 |
  * |---|---|---|
- * | 1 | 分身 completed 行 `receipt='required'` + 队列里已有同 taskId 的匿名副本 | 刷桶一次后：回执进队列、**副本消失**（settle 成 `unanswered/superseded`）、别的分身回执与用户消息一条不动 |
+ * | 1 | 分身 completed 行 `receipt='required'`（无 `receipt_id` 遗留行）+ 队列里已有同 taskId 的匿名副本 | 清仓一次后：回执进队列、**副本消失**（settle 成 `unanswered/superseded`）、别的分身回执与用户消息一条不动 |
  * | 2 | 同上，再扫一次巡检 | 回执那条不被误清（幂等） |
  */
 

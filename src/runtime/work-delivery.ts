@@ -46,24 +46,11 @@ export interface WorkDeliveryWiring {
   routine: (delivery: WorkDelivery) => Promise<void>;
 }
 
-/**
- * 三条交付口 + H4b 的 {@link holdTerminal}。
- *
- * `hold` 与 `terminal` 的差别只有一件：**不交父会话那条 input**。可合并的工单 / 分身在 `report` 相位改由刷桶器
- * 交（`delivery-batch-flush.ts`，D172 方案 §2.2），但 DM 卡 / `progress` / 蒸馏 / journal 仍要当场做——否则它们
- * 都要等一个窗口（最长 120 秒），重放时还会多一份迟到的单条 input。
- */
-export type WorkDeliveryShapes = WorkDeliveryPorts & {
-  /** 终态交付里「父会话 input 以外」的那几步（DM 卡、`progress`、蒸馏、journal）。 */
-  hold(delivery: WorkDelivery): Promise<void>;
-};
-
-export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryShapes {
+export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryPorts {
   return {
     terminal: (delivery) => deliverTerminal(wiring, delivery),
     cancel: (delivery) => deliverCancel(wiring, delivery),
     routine: (delivery) => wiring.routine(delivery),
-    hold: (delivery) => holdTerminal(wiring, delivery),
   };
 }
 
@@ -150,24 +137,6 @@ export function copyInputOf(delivery: WorkDelivery): ReceiptCopyInput {
   };
 }
 
-/**
- * hold：终态交付里**只做父会话 input 以外**的那几步（`delivery-batch-flush.ts` 会交那一条）。
- *
- * 定时运行没有 hold 分支：它的回执不进桶（`delivery.routine` 一个字不改）。
- */
-async function holdTerminal(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
-  switch (delivery.kind) {
-    case 'assignment':
-      await assignmentSides(wiring, delivery, receiptCopyOf(copyInputOf(delivery)));
-      return;
-    case 'subagent':
-      await subagentSides(wiring, delivery);
-      return;
-    default:
-      await wiring.routine(delivery);
-  }
-}
-
 /** 终态回执：工单 → 派单方会话 + 执行方 dm 卡；分身 → 父会话；定时 → 平台注入的 routine 口。 */
 async function deliverTerminal(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
   switch (delivery.kind) {
@@ -219,8 +188,8 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
 
   const round = task?.resumeRound ?? 0;
   const parent = await parentOf(wiring, delivery.originConversationId);
-  if (parent) {
-    await parent.submit(
+  if (parent && delivery.originConversationId) {
+    const submission = await parent.submit(
       {
         type: 'input',
         content: renderPrompt('events/work-receipt', {
@@ -248,6 +217,16 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
       },
       ctx,
     );
+    try {
+      await supersedeQueuedReceiptCopies({
+        harness: wiring.harness(),
+        conversationId: delivery.originConversationId,
+        workId: delivery.workId,
+        keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
+      });
+    } catch (error) {
+      log.warn(`clearing queued duplicates of the assignment receipt ${delivery.workId} failed`, error);
+    }
   }
   await assignmentSides(wiring, delivery, copy);
 }

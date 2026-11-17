@@ -335,13 +335,11 @@ test('工单 queued→running 与终态推 reason:task；回执入库推 reason:
     assert.deepEqual(botIds.sort(), [delegator.id, executor.id].sort());
     assert.equal(statusEvent.total, 2, 'total = 这次事件里带了几行');
 
-    // 挂点 3：终态。
+    // 挂点 3：终态（D249 完成即直投，随后即产生回执入库 activity）。
     await waitFor(async () => {
       const status = platform.db.getTask(task.id)?.status;
       return status === 'completed' || status === 'failed' || status === 'timeout' || status === 'cancelled';
     }, '工单终态');
-    // 可合并的终态回执在桶里等窗口（H4b）。e2e 不能真等 60 秒，把窗口拨过去。
-    await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
 
     // 挂点 4：回执入库 —— 父会话（派单方 dm）里的 app.bot-message。
     await waitFor(
