@@ -9,20 +9,21 @@ import {
   ExternalLink,
   Sparkles,
 } from 'lucide-react';
-import type { BoardTask, BotConfig, SubagentRun } from '../../types';
+import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { api } from '../../lib/api';
+import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
 import { setSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
-import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { StatusBadge } from '../../ui/StatusBadge';
-import { subagentAsTask } from '../chat/handoff/handoffDescribe';
+import { type HandoffTask, resolveSubagentModelLabel, subagentAsTask } from '../chat/handoff/handoffDescribe';
 import { InspectorSection } from './InspectorSection';
 
 export interface SubagentsSectionProps {
   tasks: BoardTask[];
   allBots: BotConfig[];
   activeBot: BotConfig | null;
+  availableModels?: ModelInfo[];
   onSelectTask: (task: BoardTask) => void;
   /** 当前会话正在生成回复（`liveState.running`）：这段时间最可能刚派出分身，用快档轮询（W-d）。 */
   botBusy?: boolean;
@@ -101,12 +102,14 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
 const EMPTY_RUNS: SubagentRun[] = [];
 
 export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
-  allBots,
   activeBot,
+  availableModels,
   onSelectTask,
   botBusy = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
+  const storeModels = useSlice((state) => state.session.models);
+  const catalogModels = availableModels ?? storeModels;
 
   const activeBotId = activeBot?.id ?? null;
   // 分身缓存已经抬进 store（W-f PR2，`07-spec-web-store.md` §2.1 `subagents.byBotId`）：按 Bot 分桶，
@@ -215,8 +218,8 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     return null;
   };
 
-  const renderSubagentCard = (task: BoardTask, isArchive = false) => {
-    const toBot = allBots.find((b) => b.id === task.toBotId);
+  const renderSubagentCard = (task: HandoffTask, isArchive = false) => {
+    const modelLabel = resolveSubagentModelLabel(task.model, catalogModels);
 
     return (
       <div
@@ -236,17 +239,29 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           <div className="shrink-0"><StatusBadge status={task.status} /></div>
         </div>
 
-        {/* 属性胶囊与宿主 Bot */}
-        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-          <span className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-            <Cpu className="w-2.5 h-2.5 shrink-0" />
-            私有分身
-          </span>
+        {/* 执行模型、思考等级与分身编号 */}
+        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
+          {modelLabel && task.model ? (
+            <span
+              data-testid="subagent-card-model-badge"
+              title={`${task.model.provider}/${task.model.modelId}`}
+              className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 min-w-0"
+            >
+              <Cpu className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+              <span className="truncate">{modelLabel}</span>
+            </span>
+          ) : null}
 
-          <div className="flex items-center gap-1 font-medium text-[var(--text-secondary)] truncate max-w-[110px]">
-            <BotAvatarIcon avatar={toBot?.avatar} name={toBot?.name || task.toBotId} size="xs" />
-            <span className="truncate">{toBot?.name || task.toBotId}</span>
-          </div>
+          {task.thinkingLevel ? (
+            <span
+              data-testid="subagent-card-thinking-badge"
+              title={`思考等级：${THINKING_LABELS[task.thinkingLevel] ?? task.thinkingLevel}`}
+              className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+              <span>{formatThinkingLabel(task.thinkingLevel)}</span>
+            </span>
+          ) : null}
 
           <span className="text-[var(--text-muted)] ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
         </div>
