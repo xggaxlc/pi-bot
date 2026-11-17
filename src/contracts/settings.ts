@@ -1,7 +1,7 @@
 import type { ModelRef } from './bot.js';
 
 /** Settings panel tabs. Every spec belongs to exactly one group. */
-export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
+export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about' | 'providers';
 
 export type SettingValue = number | boolean | string;
 
@@ -28,8 +28,8 @@ export interface SettingSpec {
    * What an int outside `min`/`max` means. Default `'clamp'`. `'reject'` makes the API answer 400 instead.
    */
   outOfRange?: 'clamp' | 'reject';
-  /** Extra check for `type: 'string'`. `'timezone'`: empty, or a valid IANA name (bad names answer 400). */
-  format?: 'timezone';
+  /** Validation for specialized string controls. */
+  format?: 'timezone' | 'model-list';
 }
 
 export interface CompactionPolicy {

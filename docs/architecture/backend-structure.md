@@ -79,6 +79,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **共享 HTTP 工具与请求体校验放 `src/routes/http.ts`**（`parseJsonBody`、`CodedHttpException`、`templateFailure`）：`parseJsonBody` 在保留无 schema 兼容重载（`parseJsonBody<T>(c, fallback?)`）的同时，支持传入 `@earendil-works/pi-schema` 的 `Schema` 或已编译 `Validator`（通过 `WeakMap` 缓存编译结果），维持 `Malformed JSON: ...` 400 / 空请求体 `fallback` / 404 先于 body 校验等原有契约；校验失败抛 `CodedHttpException(400, message, code)`，由 `src/server.ts` 的 `app.onError` 透传自定义 `.code`（默认 `bad_request`）。接受多余或遗留字段的接口显式使用 `{ open: true }`。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
 - **写请求闸门**（D132）：`src/routes/write-guard.ts` 在 `server.ts` 里于所有路由之前 `app.use`。写请求（POST/PUT/PATCH/DELETE）跨站 Origin → 403，带体但不是 `application/json` → 415。新增接受 multipart / 二进制体的接口，必须在 `MULTIPART_ROUTES` 登记；前端写请求一律走 `api()`（自带 JSON 头）。测试里的写请求带体时要带 `content-type: application/json`。额外允许的来源用环境变量 `PI_BOT_ALLOWED_ORIGINS`（逗号分隔的完整 origin，默认空）。
 - **可选单密码访问闸门**：`src/routes/auth.ts`（`authGuard` + `registerAuth`：`/api/auth/status`、`/api/auth/login`、`/api/auth/logout`）。默认未配置 `PI_BOT_PASSWORD`（且无 `<PI_BOT_DATA>/auth.password`）时完全透明放行；配置后拦截所有 `/api/*`（除 `/api/auth/*`），登录成功后下发 365 天 `HttpOnly; SameSite=Lax` HMAC 签名 Cookie（`pibot_session`，签名密钥由密码与 `${PATHS.secrets}/.auth-secret` 派生，满 24 小时访问自动滑动续期，跨重启与升级不掉线，改密码即刻失效），并支持 `Authorization: Bearer <password>` 供脚本调用。
+- **ChatGPT 套餐授权**由 `/api/provider-auth` 接收同源浏览器请求并绑定授权会话。启用 `PI_BOT_SUBSCRIPTION_ENABLED=1` 时，HTTP 服务绑定 IPv4 回环地址。`ProviderAuth` 在进程内存处理授权和刷新，`subscription-model.ts` 通过公开 Responses API 运行该账号模型。进程重启后需要重新授权。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、全局 `app.use` 闸门、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
 - 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop-service.ts` 与 `src/runtime/desktop-rfb.ts` 提供 `/api/desktop/*` 及 `/api/desktop/ws`）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
@@ -141,6 +142,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ## 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
+- `ui.visibleModels` 由「模型厂商 → 聊天菜单显示模型」写入。空字符串显示完整目录，显式列表只显示勾选的 `<provider>/<modelId>`。聊天菜单读取此设置，模型目录、当前会话和模型解析沿用原逻辑。
 - 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（D22/D23）：设置分层只有这三层；记忆作用域只有 `user` / `bot`。
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。

@@ -8,6 +8,9 @@ import type { ModelInfo, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { readGlobalSettings } from '../domain/settings.js';
 import { resolveModelsJsonPath } from '../domain/providers.js';
 import { createLogger } from '../log.js';
+import { SUBSCRIPTION_PROVIDER } from '../contracts/provider-auth.js';
+import { ProviderAuthError, type ProviderAuth } from './provider-auth.js';
+import { subscriptionModels, subscriptionProvider } from './subscription-model.js';
 
 const log = createLogger('models');
 
@@ -49,6 +52,27 @@ export class ModelManager {
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
   private _catalogVersion = 0;
 
+  constructor(private readonly subscription?: ProviderAuth) {
+    subscription?.watchCatalog(() => {
+      this.registerSubscription();
+      this._catalogVersion += 1;
+    });
+  }
+
+  private registerSubscription(): void {
+    if (this.subscription) this.runtime?.registerNativeProvider(subscriptionProvider(this.subscription));
+  }
+
+  private subscriptionModel(id: string): Model<'openai-responses'> | undefined {
+    return this.subscription && subscriptionModels(this.subscription).find((model) => model.id === id);
+  }
+
+  requireSubscriptionModel(ref: ModelRef | undefined): void {
+    if (ref?.provider !== SUBSCRIPTION_PROVIDER) return;
+    if (!this.subscription?.connected) throw new ProviderAuthError('reauthorization_required');
+    if (!this.subscriptionModel(ref.modelId)) throw new ProviderAuthError('catalog_unavailable');
+  }
+
   get catalogVersion(): number {
     return this._catalogVersion;
   }
@@ -60,11 +84,13 @@ export class ModelManager {
       this.runtime = await ModelRuntime.create({
         modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
       } as never);
+      this.registerSubscription();
       log.info(`loaded ${this.list().length} models`);
     } catch (error) {
       log.warn('models.json unavailable, falling back to built-in catalog', error);
       try {
-        this.runtime = await ModelRuntime.create({} as never);
+        this.runtime = await ModelRuntime.create();
+        this.registerSubscription();
       } catch (fallbackError) {
         log.error('no model catalog available', fallbackError);
       }
@@ -84,6 +110,7 @@ export class ModelManager {
       modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
     } as never);
     this.runtime = newRuntime;
+    this.registerSubscription();
     this._catalogVersion += 1;
     log.info(`hot-reloaded ${this.list().length} models`);
   }
@@ -106,12 +133,10 @@ export class ModelManager {
   list(): ModelInfo[] {
     if (!this.runtime) return [];
     const allowed = this.configuredProviderIds();
-    const chat = this.runtime.getModels();
-    if (allowed === null) {
-      return chat.map((model) => this.toInfo(model));
-    }
-    if (allowed.size === 0) return [];
-    return chat.filter((model) => allowed.has(model.provider)).map((model) => this.toInfo(model));
+    const configured = this.runtime.getModels().filter((model) =>
+      model.provider !== SUBSCRIPTION_PROVIDER && (allowed === null || allowed.has(model.provider)));
+    const subscribed = this.subscription ? subscriptionModels(this.subscription) : [];
+    return [...configured, ...subscribed].map((model) => this.toInfo(model));
   }
 
   private toInfo(model: Model<Api>): ModelInfo {
@@ -135,6 +160,7 @@ export class ModelManager {
    */
   contextWindow(ref: ModelRef | undefined): number | undefined {
     if (!this.runtime || !ref) return undefined;
+    if (ref.provider === SUBSCRIPTION_PROVIDER) return this.subscriptionModel(ref.modelId)?.contextWindow;
     const direct = this.runtime.getModel(ref.provider, ref.modelId);
     const directSize = direct && 'contextWindow' in direct ? Number(direct.contextWindow) : 0;
     if (directSize > 0) return directSize;
@@ -208,6 +234,7 @@ export class ModelManager {
         ...customLevels.filter((l) => l.toLowerCase() !== 'off'),
       ] as ThinkingLevel[];
     }
+    if (model.provider === SUBSCRIPTION_PROVIDER) return getSupportedThinkingLevels(model) as ThinkingLevel[];
     const thinkingLevels = this.configuredModelsThinkingLevels();
     const configured =
       thinkingLevels.get(`${model.provider}/${model.id}`) ??
@@ -294,12 +321,14 @@ export class ModelManager {
    */
   findModel(ref: ModelRef | string | undefined): Model<Api> | undefined {
     if (!this.runtime || !ref) return undefined;
-    const chat = this.runtime.getModels();
+    const chat = this.runtime.getModels().filter((model) => model.provider !== SUBSCRIPTION_PROVIDER);
     if (typeof ref === 'string') {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
+      if (trimmed.startsWith(`${SUBSCRIPTION_PROVIDER}/`)) return this.subscriptionModel(trimmed.slice(SUBSCRIPTION_PROVIDER.length + 1));
       return chat.find((model) => `${model.provider}/${model.id}` === trimmed || model.id === trimmed);
     }
+    if (ref.provider === SUBSCRIPTION_PROVIDER) return this.subscriptionModel(ref.modelId);
     return (
       this.runtime.getModel(ref.provider, ref.modelId) ??
       chat.find((model) => model.provider === ref.provider && model.id === ref.modelId) ??
@@ -329,10 +358,14 @@ export class ModelManager {
     if (typeof ref === 'string') {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
-      const all = this.runtime?.getAllModels() ?? [];
+      if (trimmed.startsWith(`${SUBSCRIPTION_PROVIDER}/`)) {
+        return this.resolve({ provider: SUBSCRIPTION_PROVIDER, modelId: trimmed.slice(SUBSCRIPTION_PROVIDER.length + 1) });
+      }
+      const all = this.runtime?.getAllModels().filter((model) => model.provider !== SUBSCRIPTION_PROVIDER) ?? [];
       const exact = all.find((m) => `${m.provider}/${m.id}` === trimmed || m.id === trimmed);
       return exact ? { provider: exact.provider, modelId: exact.id } : undefined;
     }
+    if (ref.provider === SUBSCRIPTION_PROVIDER) return this.subscriptionModel(ref.modelId) ? ref : undefined;
     const found = this.runtime?.getAllModels().find((model) => model.provider === ref.provider && model.id === ref.modelId);
     return found ? { provider: found.provider, modelId: found.id } : undefined;
   }
@@ -354,6 +387,9 @@ export class ModelManager {
     if (configured) {
       const fromSettings = this.resolve(configured);
       if (fromSettings) return fromSettings;
+      if (configured.startsWith(`${SUBSCRIPTION_PROVIDER}/`)) {
+        return { provider: SUBSCRIPTION_PROVIDER, modelId: configured.slice(SUBSCRIPTION_PROVIDER.length + 1) };
+      }
       // A model that is no longer in the catalog must not break startup or a thread create: warn once, fall through.
       if (this.warnedModelDefault !== configured) {
         this.warnedModelDefault = configured;
@@ -363,11 +399,13 @@ export class ModelManager {
     const fromEnv = process.env.PI_BOT_MODEL;
     if (fromEnv?.includes('/')) {
       const [provider, ...rest] = fromEnv.split('/');
-      const resolved = this.resolve({ provider, modelId: rest.join('/') });
+      const ref = { provider, modelId: rest.join('/') };
+      const resolved = this.resolve(ref);
       if (resolved) return resolved;
+      if (provider === SUBSCRIPTION_PROVIDER) return ref;
     }
     // `list()` is configured models only, so this preference chain can never reach into the built-in catalog.
-    const all = this.list();
+    const all = this.list().filter((model) => model.provider !== SUBSCRIPTION_PROVIDER);
     const preferred =
       all.find((model) => model.provider === 'magpie' && /glm-5\.3/i.test(model.id)) ??
       all.find((model) => model.provider === 'magpie' && /flash/i.test(model.id)) ??

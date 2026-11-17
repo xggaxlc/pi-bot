@@ -437,3 +437,16 @@ test('provider-probe resolves google v1beta and opencode-go protocol-specific UR
   });
   assert.equal(googleReq.url, 'https://generativelanguage.googleapis.com/v1beta/models');
 });
+
+
+test('订阅厂商必须经过授权，普通厂商接口不会写入 dummy Key', async () => {
+  const url = '/api/providers/chatgpt-subscription';
+  const put = await app.request(url, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ api: 'openai-responses', models: [{ id: 'subscription-must-not-write' }] }),
+  });
+  assert.equal(put.status, 409);
+  assert.equal((await app.request(url, { method: 'DELETE' })).status, 409);
+  assert.equal(readModelsJson().providers?.['chatgpt-subscription'], undefined);
+});
