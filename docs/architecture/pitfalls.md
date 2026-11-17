@@ -102,3 +102,13 @@
 
 - **工具创建的 Bot 默认不继承 security**：工具创建的 Bot 不继承 security（`inheritSecurity:false`），与 API 路径默认继承不同，属刻意的收紧（防提权）。
 
+
+## 前端与附件交互
+
+- **从微信聊天记录直接拖文件进浏览器，`File` 是空壳（`size=0`、名字残缺），必须在拖入时探测并给『复制到桌面』指引；不要等到发送时才读**：
+  - **现象**：从微信聊天记录或类似应用直接拖文件到浏览器输入框时，拿到的是空壳 `File`（`size === 0` 或 `arrayBuffer()` 读取时报 `NotReadableError`），且微信截图等文件常没有文件扩展名。若等到发送时才读，会以 `Failed to fetch` 或 `ERR_UPLOAD_FILE_CHANGED` 失败；若在前端仅按格式判断，又会误报「不支持该格式」。
+  - **原因**：受 macOS TCC 与沙盒容器隔离（如微信 `~/Library/Containers/com.tencent.xinWeChat/...`），直接跨进程拖入时浏览器无权读取容器内的虚拟或未落地文件，`dataTransfer.files` 往往只是一个无读权限的句柄；微信后续清理临时文件也会导致该句柄失效。
+  - **正确做法**：
+    1. 拖入提取时通过 `items`（`item.getAsFile()`）与 `webkitGetAsEntry` 兜底，防止直接读 `dataTransfer.files` 遗漏或误把文件夹当文件；
+    2. 拖入当下立即探测与校验可读性：`size <= 0` 直接拦截；小文件（<=8MB）通过 `materializeReadableFile` 转为内存 `File` 快照彻底脱离底层沙盒句柄，大文件（>8MB）通过 `probeFileReadable` 切片探查可读性并设置待发总量上限（64MB）；
+    3. 给出明确可操作指引：若不可读或为空壳，给出「请先复制到本机（比如桌面）再拖入，或点击左下角「+」按钮选择」文案，绝不能报误导性的「格式不支持」，更不能等到发送时才报错。

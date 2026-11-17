@@ -1,0 +1,169 @@
+import {
+  AttachmentKind,
+  MAX_ATTACHMENTS,
+  MAX_MATERIALIZE_BYTES,
+  MAX_TOTAL_ATTACHMENTS_BYTES,
+  attachmentError,
+  classifyAttachmentWithReadCheck,
+  directoryDropError,
+  emptyFileError,
+  materializeReadableFile,
+  probeFileReadable,
+  totalAttachmentBytesError,
+} from './attachments';
+
+export interface PreparedAttachmentItem {
+  file: File;
+  kind: AttachmentKind;
+  shrunk: boolean;
+}
+
+export interface PrepareAttachmentsOptions {
+  /** 现有待发文件列表（用于累计待发总量与数量上限） */
+  existingFiles?: readonly File[];
+  /** 拖拽传入的目录名列表（若有则产生目录不支持提示） */
+  directories?: readonly string[];
+  /** 最大允许附件数量，默认 MAX_ATTACHMENTS (8) */
+  maxAttachments?: number;
+  /** 待发附件总量上限（字节），默认 MAX_TOTAL_ATTACHMENTS_BYTES (64MB) */
+  maxTotalBytes?: number;
+  /** 快照全量读取上限阈值（字节），默认 MAX_MATERIALIZE_BYTES (8MB) */
+  maxMaterializeBytes?: number;
+  /** 图片压缩函数，可选注入，便于测试或解耦动态 import */
+  shrinkImage?: (file: File) => Promise<{ file: File; shrunk: boolean; note?: string; blocked?: boolean }>;
+}
+
+export interface PrepareAttachmentsResult {
+  prepared: PreparedAttachmentItem[];
+  notices: string[];
+  errorMessage: string;
+}
+
+/**
+ * 逐文件准备待发附件（纯逻辑）：
+ * 1. 过滤空壳文件 / 微信沙盒不可读文件，产出可操作报错并拦截；
+ * 2. 格式校验与大小限制校验，超限/不支持即刻跳过；
+ * 3. 内存快照优化：小文件全量读入脱离磁盘句柄，大文件走切片探测；
+ * 4. 待发总量限制（64MB）与数量限制（8个）阻断保护；
+ * 5. 产生可直接供 UI 使用的 prepared 入列列表与提示文案。
+ */
+export async function prepareAttachments(
+  files: readonly File[],
+  options: PrepareAttachmentsOptions = {},
+): Promise<PrepareAttachmentsResult> {
+  const {
+    existingFiles = [],
+    directories = [],
+    maxAttachments = MAX_ATTACHMENTS,
+    maxTotalBytes = MAX_TOTAL_ATTACHMENTS_BYTES,
+    maxMaterializeBytes = MAX_MATERIALIZE_BYTES,
+  } = options;
+
+  const notices: string[] = directories.map((name) => directoryDropError(name));
+  const prepared: PreparedAttachmentItem[] = [];
+
+  let currentTotalBytes = existingFiles.reduce((acc, f) => acc + (f?.size || 0), 0);
+  let totalCount = existingFiles.length;
+
+  let shrink = options.shrinkImage;
+
+  for (const original of files) {
+    // 数量上限检查：若待发列表已满，后续文件直接拒绝
+    if (totalCount >= maxAttachments) {
+      notices.push(`一次最多 ${maxAttachments} 个文件。`);
+      break;
+    }
+
+    // P1: 空壳文件（size <= 0）优先拦截并给出可操作报错
+    if (!original || original.size <= 0) {
+      notices.push(emptyFileError(original?.name));
+      continue;
+    }
+
+    const classified = await classifyAttachmentWithReadCheck(original);
+    if (classified.readError) {
+      notices.push(classified.readError);
+      continue;
+    }
+
+    const kind = classified.kind;
+    if (!kind) {
+      notices.push(attachmentError(original, null) ?? `不支持「${original.name}」。`);
+      continue;
+    }
+
+    let file = original;
+    let shrunk = false;
+    let note: string | undefined;
+
+    if (kind === 'image') {
+      if (original.size <= maxMaterializeBytes) {
+        const mat = await materializeReadableFile(original, maxMaterializeBytes);
+        if (!mat.ok) {
+          notices.push(mat.error);
+          continue;
+        }
+        file = mat.file;
+      } else {
+        const probeErr = await probeFileReadable(original);
+        if (probeErr) {
+          notices.push(probeErr);
+          continue;
+        }
+      }
+
+      if (!shrink) {
+        shrink = (await import('./imageShrink')).shrinkImage;
+      }
+      const result = await shrink(file);
+      file = result.file;
+      shrunk = result.shrunk;
+      note = result.note;
+      if (result.blocked === true) {
+        notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
+        continue;
+      }
+      const problem = attachmentError(file, kind);
+      if (problem) {
+        notices.push(note ? `${problem} ${note}`.trim() : problem);
+        continue;
+      }
+    } else {
+      const sizeProblem = attachmentError(original, kind);
+      if (sizeProblem) {
+        notices.push(sizeProblem);
+        continue;
+      }
+      if (classified.materialized) {
+        file = classified.materialized;
+      } else {
+        const mat = await materializeReadableFile(original, maxMaterializeBytes);
+        if (!mat.ok) {
+          notices.push(mat.error);
+          continue;
+        }
+        file = mat.file;
+      }
+      const problem = attachmentError(file, kind);
+      if (problem) {
+        notices.push(problem);
+        continue;
+      }
+    }
+
+    if (note) notices.push(`「${original.name}」${note}`);
+
+    // P3: 待发附件总量上限校验
+    if (currentTotalBytes + file.size > maxTotalBytes) {
+      notices.push(totalAttachmentBytesError(original.name, maxTotalBytes));
+      continue;
+    }
+
+    currentTotalBytes += file.size;
+    totalCount += 1;
+    prepared.push({ file, kind, shrunk });
+  }
+
+  const errorMessage = notices.join(' ');
+  return { prepared, notices, errorMessage };
+}
