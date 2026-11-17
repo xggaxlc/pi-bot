@@ -416,17 +416,19 @@ function createChildExecContext(ctx: Context): { execCtx: Context; cancel: () =>
   };
 }
 
-function buildRgSkipGlobs(envId: string, includeSecrets: boolean): string[] {
+function buildRgSkipGlobs(envId: string, hideSecrets: boolean): string[] {
   const args: string[] = [];
   for (const dir of DEFAULT_SKIP_DIRS) {
     args.push('--glob', `!${dir}`, '--glob', `!${dir}/**`);
   }
-  if (includeSecrets && envId === 'node:local') {
+  if (hideSecrets && envId === 'node:local') {
     args.push('--glob', '!secrets', '--glob', '!secrets/**', '--glob', '!auth.password');
   }
   return args;
 }
 
+// 降级兜底路径：未安装 ripgrep (rg) 时退化为纯 JS 文件遍历。
+// 注意此模式不解析 .gitignore，仅跳过 DEFAULT_SKIP_DIRS 与隐藏敏感文件，结果集比 rg 更大，仅作保底运行。
 async function walkFilesWithListDir(
   env: ExecutionEnv,
   target: string,
@@ -710,7 +712,7 @@ export const globTool = defineTool({
       }
     }
 
-    // 3. Pure ExecutionEnv.listDir fallback
+    // 3. 降级兜底：纯 ExecutionEnv.listDir 遍历（未装 rg 时不解析 .gitignore，结果集更大）
     if (results === undefined) {
       results = [];
       await walkFilesWithListDir(env, target, absTarget, secretsGuard, ctx, (relPosix) => {
@@ -1023,7 +1025,7 @@ export const grepTool = defineTool({
       }
     }
 
-    // 2. Pure ExecutionEnv JS fallback
+    // 2. 降级兜底：纯 ExecutionEnv JS 逐行检索（未装 rg 时不解析 .gitignore，结果集更大）
     if (!usedRg) {
       let regex: RegExp;
       try {

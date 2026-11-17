@@ -20,6 +20,31 @@ const { platform } = await import('../src/server.js');
 
 const ctx = { abortSignal: new AbortController().signal } as never;
 
+function assertRipgrepPreflight(): void {
+  try {
+    const stdout = execFileSync("rg", ["--version"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const match = stdout.match(/ripgrep\s+(\d+)\.(\d+)/);
+    if (!match || parseInt(match[1], 10) < 14) {
+      assert.fail(`ripgrep 是部署前置：sudo apt-get install ripgrep（>= 14）。当前版本过低: ${stdout.trim().split("\n")[0]}`);
+    }
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "ERR_ASSERTION") {
+      throw err;
+    }
+    assert.fail(
+      `ripgrep 是部署前置：sudo apt-get install ripgrep（>= 14）。未检测到可用的 ripgrep: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
+assertRipgrepPreflight();
+
+
 function textOf(res: { output: Array<{ type: string; text?: string }> }): string {
   return res.output.map((b) => b.text ?? '').join('\n');
 }
@@ -99,6 +124,7 @@ function wrapNoExecEnv(base: NodeExecutionEnv, options: { spawnError?: boolean; 
 }
 
 test('glob: matches basename, nested **, braces, dotfiles, skips node_modules/.gitignore, enforces limit & errors', async () => {
+  assertRipgrepPreflight();
   const repo = createFixtureRepo();
   tempDirs.push(repo);
   const env = new NodeExecutionEnv({ cwd: repo });
