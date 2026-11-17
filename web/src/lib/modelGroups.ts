@@ -20,7 +20,6 @@ export function groupModelOptions<T extends Pick<ModelInfo, 'id' | 'name' | 'pro
     let group = groups.get(provider);
     if (!group) {
       const label = provider === 'openai' ? 'OpenAI API'
-        : provider === 'chatgpt-subscription' ? 'ChatGPT / Codex 订阅'
         : findPresetById(provider)?.name ?? provider;
       group = { provider, label, models: [] };
       groups.set(provider, group);

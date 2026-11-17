@@ -1,7 +1,7 @@
 import type { ModelIdentity } from './modelIdentity';
 
 function openAiModelVersion(model: ModelIdentity) {
-  if (model.provider !== 'openai' && model.provider !== 'openai-codex' && model.provider !== 'chatgpt-subscription') {
+  if (model.provider !== 'openai' && model.provider !== 'openai-codex') {
     return undefined;
   }
 
