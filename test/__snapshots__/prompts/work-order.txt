@@ -136,11 +136,7 @@
 </guidelines>
 </instructions>
 
-<<<<<<< HEAD
-=== tools（28 个，紧凑 JSON 13415 字符；下面是格式化后的同一份）===
-=======
-=== tools（29 个，紧凑 JSON 14041 字符；下面是格式化后的同一份）===
->>>>>>> a6fd153 (feat(todo): add incremental todo_update, dynamic prompt reminder, and interactive TodoPanel)
+=== tools（29 个，紧凑 JSON 14061 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
