@@ -58,7 +58,7 @@ test('renderRemoteEnvironmentsPrompt: injects prompt section when environments c
   assert.ok(prompt.includes('## 远程服务器环境（Remote Environments）'));
   assert.ok(prompt.includes('- dev-vps (开发测试机): 日常开发与调试环境 (默认工作目录: /home/dev/app)'));
   assert.ok(prompt.includes('- prod-vps (生产备份机): (默认工作目录: /opt/prod)'));
-  assert.ok(prompt.includes('基础工具（bash, read, write, edit, list_dir 等）运行在当前会话绑定的执行环境'));
+  assert.ok(prompt.includes('基础工具（bash, read, write, edit, list_dir, grep, glob 等）运行在当前会话绑定的执行环境'));
   assert.ok(!prompt.includes('macOS 宿主'), 'the host OS must not be hard-coded');
   assert.ok(prompt.includes('调用 remote_* 工具必须提供明确的 machine 标识（例如 machine="dev-vps"）'));
 });

@@ -107,7 +107,7 @@
 </guidelines>
 </instructions>
 
-=== tools（28 个，紧凑 JSON 13290 字符；下面是格式化后的同一份）===
+=== tools（28 个，紧凑 JSON 13360 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -390,7 +390,7 @@
     "type": "function",
     "function": {
       "name": "grep",
-      "description": "按正则或纯文本搜文件内容（自动跳过二进制与常见忽略目录），输出命中路径与行号。读整篇改用 read。",
+      "description": "按正则或纯文本搜文件内容（自动跳过二进制与常见忽略目录；未装 rg 时进入降级模式，不解析 .gitignore，结果集更大），输出命中路径与行号。读整篇改用 read。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -434,7 +434,7 @@
     "type": "function",
     "function": {
       "name": "glob",
-      "description": "按通配模式批量找文件路径（默认忽略依赖和缓存目录）。看目录层级用 list_dir，搜内容用 grep。",
+      "description": "按通配模式批量找文件路径（默认忽略依赖和缓存目录；未装 rg 时进入降级模式，不解析 .gitignore，结果集更大）。看目录层级用 list_dir，搜内容用 grep。",
       "parameters": {
         "type": "object",
         "properties": {
