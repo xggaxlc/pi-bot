@@ -287,3 +287,14 @@ test('pollSchedule: 文档措辞已同步为已有 subagent SSE，旧的“没�
     '新措辞必须存在',
   );
 });
+
+test('upsertSubagentRun: 同 updatedAt 时优先保留终态，避免同毫秒 running 回退已完成分身', () => {
+  const finished = [subagentRow({ id: 'sa_1', updatedAt: 50, status: 'completed' })];
+  // 同 updatedAt 的 running 事件不覆盖 completed
+  const kept = upsertSubagentRun(finished, subagentRow({ id: 'sa_1', updatedAt: 50, status: 'running' }));
+  assert.equal(kept[0].status, 'completed');
+  // 同 updatedAt 的 completed 允许覆盖 running
+  const running = [subagentRow({ id: 'sa_1', updatedAt: 50, status: 'running' })];
+  const promoted = upsertSubagentRun(running, subagentRow({ id: 'sa_1', updatedAt: 50, status: 'completed' }));
+  assert.equal(promoted[0].status, 'completed');
+});

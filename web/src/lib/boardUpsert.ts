@@ -1,3 +1,9 @@
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'timeout']);
+
+function isTerminalStatus(status: string): boolean {
+  return TERMINAL_STATUSES.has(status);
+}
+
 import type { ApprovalRequest, BoardTask, SubagentRun } from '../types';
 
 /**
@@ -46,6 +52,10 @@ export function upsertSubagentRun(rows: SubagentRun[], next: SubagentRun): Subag
   if (index === -1) return [next, ...rows];
   const current = rows[index];
   if (current.updatedAt > next.updatedAt) return rows;
+  if (current.updatedAt === next.updatedAt && isTerminalStatus(current.status) && !isTerminalStatus(next.status)) {
+    // 同 updatedAt 时保留终态，避免同毫秒 running/completed 回退
+    return rows;
+  }
   if (shallowEqual(current, next)) return rows;
   const copy = rows.slice();
   copy[index] = next;
@@ -70,7 +80,7 @@ export function mergeSubagentRuns(
   const mergedTail = fetched.map((row) => {
     fetchedIds.add(row.id);
     const current = byId.get(row.id);
-    if (current && current.updatedAt > row.updatedAt) return current;
+    if (current && (current.updatedAt > row.updatedAt || (current.updatedAt === row.updatedAt && isTerminalStatus(current.status) && !isTerminalStatus(row.status)))) return current;
     return row;
   });
   const inFlightNew = existing.filter(
