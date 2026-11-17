@@ -4790,3 +4790,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/web-lazy-markdown.test.ts` 验证前端各组件按需加载与折叠逻辑；
   - `node scripts/decisions-index.mjs --check` 校验索引一致且无编号 gap。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D248. 分身状态事件驱动实时同步、折叠态按需拉取与单调终态守卫
+
+- **日期**：2026-11-17
+- **状态**：已落地（PR #379）
+- **背景**：
+  1. 工作台重构为单面板折叠栈（D247）后，分身（Subagent）状态此前缺乏服务端 SSE 事件推送，完全依赖前端轮询（未展开 15s / 展开 5s / 后台 60s）。在折叠态下，轮询带来无谓的网络开销，且在有新分身启动或状态变更时徽标与计数无法实时反映；
+  2. 服务端在分身状态流转（`queued→running` 以及完成结算）时仅在内部更新数据库，未向客户端广播分身专属事件；
+  3. 前端在并发或网络乱序场景下，若短时间内收到同毫秒时间戳的事件，可能因无严格单调判断导致已进入终态（completed/failed/cancelled/timeout）的运行记录被旧状态意外覆盖回退。
+- **决定**：
+  1. **新增平台级分身 SSE 事件类型**：在 `src/runtime/events.ts` 与 `src/runtime/platform.ts` 中新增 `{ type: 'subagent', data: SubagentRun }`。当分身生命周期发生变化（`handleWorkStatusChange` 触发）时，自动向客户端发布实时事件；
+  2. **分身状态由纯轮询演进为事件驱动**：
+     - 折叠态彻底取消周期性轮询，改为按需拉取（折叠态仅保留首次访问时的冷启动按需首拉与 SSE 断线重连单次刷新）；
+     - 展开态保留低频兜底轮询（15s，可见视口；不可见后台 60s），主要状态迁移全面由 SSE 实时通知驱动；
+  3. **客户端按 `run.botId` 分桶与响应式入库**：前端 `useAppEvents` 统一监听 `subagent` 事件，经由 `upsertSubagent` 入库，精准更新当前选定 Bot 的分身列表与工作台折叠徽标；
+  4. **`updatedAt` 单调守卫防终态回退**：在 `boardUpsert` / `upsertSubagent` 合并逻辑中严格执行 `updatedAt` 递增保护，并在时间戳相同时优先保留终态（terminal state），杜绝同毫秒 running 覆写已完成分身；
+  5. **首拉失败容错重试**：放宽重连与激活守卫，首拉未成功时不因空缓存阻塞重试，保障网络抖动恢复后折叠徽标与状态自愈。
+- **后果 / 取舍**：
+  - 显著降低了工作台常态折叠时的请求开销，同时大幅提升了分身执行状态展示的实时性；
+  - 依赖服务端 SSE 管道的健康度，故展开态仍保留长周期兜底轮询。
+- **验证**：
+  - `test/subagent-events.test.ts` 覆盖服务端 `subagent` 事件广播；
+  - `test/subagent-sync-source.test.ts`（源码断言）校验 `useAppEvents` 监听 `subagent` 事件及调用 `upsertSubagent` 接线、`pollSchedule.ts` 契约措辞及重连重试；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致且编号连续无冲突。
+- **回滚**：revert 对应提交即可，无数据迁移。

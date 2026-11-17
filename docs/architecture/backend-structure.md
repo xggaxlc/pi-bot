@@ -95,6 +95,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `live` | 该会话的运行态变了 | `LiveStateView` |
 | `ping` | 20 秒一次 keep-alive（`data: 1`；客户端断线靠它认出连接已死） | — |
 | `task` | 看板行变化：派发 / `queued→running`（D187）/ 进度 / 结算 | `BoardTask` |
+| `subagent` | 分身运行态变化：创建 / 状态流转 / 终态结算（PR #379 / D248） | `SubagentRun` |
 | `schedule` | 定时计划增删改 | `{ botId, schedule?, deletedId? }` |
 | `approval` | 出现一条待审批 | `ApprovalRequest` |
 | `approval_resolved` | 审批收尾 | `{ id, status }` |
