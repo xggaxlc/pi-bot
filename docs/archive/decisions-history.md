@@ -4973,3 +4973,57 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `npm run check` 全绿；`npm run test:empty-home` 真绿；`npm run prompt:snapshot -- --update` 只少掉这两条提示词；
   - 起服务后 `POST /api/memory/dream` 返回 404、`/health` 正常；设置页「上下文」页签不再渲染记忆整理分区。
 - **回滚**：revert 对应提交即可；无 schema 变更、无数据迁移，回滚后旧游标继续可用。
+
+### D254. 实例 runtime 凭据与目录缓存隔离（`authPath` / `modelsStorePath`）
+
+- **日期**：2026-11-18
+- **状态**：已落地（PR #402）
+- **背景**：
+  1. pi-ai 1.5.0 的 `ModelRuntime.create` 不传 `authPath` 时默认用 CLI 的 `~/.pi/agent/auth.json`（也认 `PI_CODING_AGENT_DIR`），不传 `modelsStorePath` 时把 `models-store.json` 写在 `models.json` 旁边；
+  2. pi-bot 此前只在配置层做了隔离（`bot.yaml` / `models.json`），runtime 层的**可变**状态没隔离：同一台机器上的 pi-bot 会隐式读到 Pi CLI 的登录凭据，写回时也会改写 CLI 的凭据与目录缓存文件；
+  3. 承接 #389 的订阅能力需要「凭据属于这个实例」这个前提，否则一次登录成功与否取决于外部 CLI 目录的状态。
+- **决定**：
+  1. 在 `src/runtime/models.ts` 收敛出唯一入口 `createRuntime(modelsPath: string | null)`，显式传 `authPath = <PI_BOT_DATA>/model-runtime/auth.json`、`modelsStorePath = <PI_BOT_DATA>/model-runtime/models-store.json`；
+  2. `init()`、`reload()`、`init()` 的初始化异常恢复三处全部走它，全仓 `ModelRuntime.create` 只剩这一处调用；
+  3. 异常恢复路径传 `modelsPath: null` **明确**禁用配置加载——底座在 `null` 下用内存 store，即使同时给了 `modelsStorePath` 也不写目录缓存；不能传 `undefined`，那会重新落回 CLI 默认的 `models.json`；
+  4. 不复制、不修改 CLI 的 `auth.json` 与旧 `models-store.json`；不做 CLI 凭据 fallback。需要迁移存量凭据时必须由用户选账号、先备份目标实例文件，再走经过审核的离线流程（本决策不实现迁移）。
+- **影响（升级须知）**：
+  - 只存在于 CLI `~/.pi/agent/auth.json` 的登录**不再被 pi-bot 隐式使用**；靠订阅凭据跑模型的部署，需要在 pi-bot 内重新授权一次，否则对应 provider 会变成未认证；
+  - `models.json` 里配置的 `apiKey` 不受影响，照旧可用；
+  - 旧目录缓存只是缓存，不必迁移。
+- **后果 / 取舍（局限）**：
+  - `models.json` 的配置路径仍与 CLI 共享（`PI_MODELS_PATH` 优先，默认 `~/.pi/agent/models.json`）。这是**有意保留**的既有配置接口，不是隔离漏洞：本决策隔离的是可变凭据与目录缓存，不声称隔离管理员显式配置的命令引用、环境变量引用、自定义 provider 与 headers；
+  - `list()` 的「已配置 provider」筛选语义、读取失败时的内置目录 fallback 都与改动前一致：这次不改可用性语义，「已配置目录」与「已认证可用」的接口分工（异步可用性刷新、登录后刷新菜单）另开一块。
+- **验证**：
+  - `test/models-runtime-isolation.test.ts`（4 例）用真 `ModelRuntime` 覆盖：CLI 侧 `auth.json` 不被继承、`models.json` 的 API key 仍可用、实例 `auth.json` 与目录缓存落在 `PI_BOT_DATA` 下且凭据文件 `0600` / 目录 `0700`、CLI 侧 `auth.json` 字节不变、热重载复用实例凭据且 `catalogVersion` 递增；缺失配置 + 环境里意外存在的 key 仍不列出内置目录；自定义无 key provider 仍列在目录里但与「已认证可用」解耦；初始化失败后的恢复调用显式 `modelsPath: null`，且所有 `create` 调用都带显式 `authPath` / `modelsStorePath`、`modelsPath` 不为 `undefined`；
+  - 负对照：去掉显式 `authPath` 后「must not inherit CLI auth」变红；把恢复路径的 `modelsPath: null` 改回 `undefined` 后对应用例变红；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致。
+- **回滚**：revert 对应提交即可；无 schema 变更、无数据迁移，回滚后旧行为（复用 CLI 凭据与缓存）自动恢复。
+
+### D255. 通用 AuthInteraction 交互桥（不开放端点、不接 UI）
+
+- **日期**：2026-11-18
+- **状态**：已落地（PR #401）
+- **背景**：
+  1. pi-ai 1.5.0 已把授权交互抽成 `AuthInteraction`：`notify` 事件（`auth_url` / `device_code` / `info` / `progress`）加四类 prompt（`manual_code` / `select` / `text` / `secret`）。订阅要做的事是把这个接口安全地转成可序列化、短生命周期的步骤；
+  2. 更早的实现（#389 / Draft #400）走的是**系统级 broker**：在 `/etc/systemd/system` 与 `/opt` 下铺一个冻结的 277MB 快照、绑 `127.0.0.1` 端口，且 broker 不可用时 Bot 起不来——把一件进程内的交互问题升级成系统级常驻服务、冻结产物与部署依赖；
+  3. 真实缺口在交互桥与隔离验证，不在自研 OAuth、也不在跨进程 broker。
+- **决定**：
+  1. **不自研 OAuth、不做 broker**，直接在底座的 `AuthInteraction` 上做桥：新增 `src/runtime/auth-interaction.ts` 的 `AuthInteractionBridge`，交给 `ModelRuntime.login(providerId, 'oauth', bridge, { agentName: 'pi-bot', getDeviceId })`；
+  2. **覆盖范围**：`notify` 的四类事件全接；`manual_code` / `select` / `text` / `secret` 四类 prompt 全部可答。`snapshot()` 只给最近 32 条通知加当前待答步骤，是深复制；
+  3. **取消语义分离**：单提示取消（`prompt.signal`）只终止该步骤（浏览器回调先完成就是这种），整条登录取消走 `close()`；两者互不牵连；
+  4. **单次消费**：prompt id 随机生成、一次性有效，重放与迟到答复返回 false；`select` 只接受选项 id；答案不进快照、不落历史；`close()` 清掉临时敏感 UI 数据；
+  5. **回调写成实例自有属性**（不是只挂原型）：1.5.0 的 `ModelRuntime.login()` 会展开 `{ ...interaction, signal }`，原型方法在那一步会丢；
+  6. **范围收口：不开放 HTTP 端点、不接 UI**。本决策只交付底座基础件，登录路由、会话绑定与同源闸门、超时与断连取消、前端渲染都不在本次范围；
+  7. **边界**：`ModelRuntime.login()` 的返回值与部分底座错误可能含凭据，不得进 Web / SSE / 会话条目 / 日志；auth URL 与 device code 是敏感临时数据，视为不可持久化；
+  8. **否决**：`#389` / Draft `#400` 的 sudo 系统级 broker 方案不采纳（`/etc/systemd/system` + `/opt` 冻结快照、绑 `127.0.0.1`、broker 不可用则 Bot 起不来）。`#400` 作为旧实现归档，不是本组件的依赖。
+- **后果 / 取舍（局限）**：
+  - 订阅功能仍然**不可用**：桥本身不能作为未鉴权 endpoint 暴露，也不能据此宣称「订阅已支持」；序列里的下一块按「会话绑定 → 受保护路由 → UI」继续拆小 PR；
+  - 桥不拥有定时器：过期、断连、重试都由调用方实现，`close()` 必须在 `finally` 里调，否则临时通知会留在内存里；
+  - 同 PR 带了一个测试隔离启动器 `scripts/with-test-isolation.mjs`：环境变量走允许列表，不继承 `PI_*` / `SSH_AUTH_SOCK` / API key，在仓库 `scratch/` 下新建 HOME、数据、agent、临时目录。它**不是**真实授权或网络的沙箱，测试仍须 mock 全部网络、SSH 与订阅流程；工作区路径过长仍可能超出 Unix socket 限制；
+  - 底座约束已核实并记录在 `docs/architecture/auth-interaction.md`：`providers/openai.js` 的 provider 固定 id、无账号动态目录；`auth/oauth/openai-chatgpt.js` 固定回调 1455 且先起监听再提示手动码。后续动要在上游先协调，不通过重造 OAuth 绕开。
+- **验证**：
+  - `test/auth-interaction.test.ts`（9 例）：四类 prompt 的单次消费与答案不落快照、select 拒非法选项、通知上限 32 与快照深复制、`close()` 清空且拒绝迟到 `notify`、单提示取消不取消整条登录、迟到答复喂不进下一个 prompt、pre-aborted 与重叠 prompt 被拒且不替换当前待答、真 `ModelRuntime` + mock provider（`registerNativeProvider`，无网络）走 login/logout 且凭据文件独立、权限 `0600`、快照不含答案；另有 1 例验证隔离启动器在导入产品模块前已丢弃继承的 socket / agent / key；
+  - 负对照：去掉 `pending.id !== id` 校验有 5 条变红；`answer()` 不清 `pending` 有 4 条变红；`close()` 不清通知有 1 条变红；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致。
+- **回滚**：revert 对应提交即可；本层还没有调用方（没有路由、没有 UI 接线），回滚不影响现有功能，无 schema 变更与数据迁移。
