@@ -15,7 +15,7 @@
 ## 尚未接入（不应据此宣称订阅可用）
 
 1. 会话绑定、同源闸门、受保护路由、超时/断开取消及 UI；桥本身不能作为未鉴权 endpoint 暴露。
-2. 所有 ModelRuntime.create 路径明确使用 PI_BOT_DATA 下的 authPath / modelsStorePath；本次只在集成测试里使用独立文件，不提前开启生产凭据读写。
+2. ~~所有 ModelRuntime.create 路径明确使用 PI_BOT_DATA 下的 authPath / modelsStorePath~~ —— 已由 [#402](https://github.com/xggaxlc/pi-bot/pull/402) 落地：`ModelManager` 的初始化、热重载与异常恢复统一显式传 `<PI_BOT_DATA>/model-runtime/auth.json` 与 `model-runtime/models-store.json`；本 PR 的集成测试仍只用独立临时文件。
 3. ModelManager 的异步可用性刷新/同步菜单快照，以及断连 409、不回落 API Key 的发送契约。
 4. 独立订阅 provider 命名空间、账号目录、健康/降级和成本/上下文边界提示。
 
