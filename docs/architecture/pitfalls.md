@@ -33,7 +33,7 @@
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 | **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见下方「不留兼容层」、D22–D24） |
 | **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |
-| **出站搜索不带浏览器 UA**（已被移除 `web_search` 取代） | DDG 直接回 202 空页，搜索看起来「没结果」 | 已移除内置 `web_search`（仅保留 `web_fetch`），联网搜索改由用户按需配置 MCP 服务 |
+| **出站搜索不带浏览器 UA**（随 `web_search` 一起退出历史） | DDG 直接回 202 空页，搜索看起来「没结果」，模型会把「被拦」讲成「不存在」 | 内置 `web_search` 已删除，UA / 重试救不回 DDG 的 202；要联网搜索按下面「内置联网工具（`web_search` 已移除）」一节配 MCP，别再往内置工具里加回 HTML 抓取 |
 | **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
 | **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
 | **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：开发机上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
@@ -98,6 +98,13 @@
 - **`continue` 的会话指针只认 routine 自己的线程文档**：从 `scheduled_task_runs`（每计划只留 50 行）找会被保留裁剪吃掉，然后静默退回 `fresh`——卡片照到、运行行照绿、列照写 `continue`，看不出坏了。`hideLegacyTaskThreads()` 判「有没有人指」只取最新 5000 条 `routine_run`，稀跑计划仍有理论风险（未修，见 D181）。
 - **回执立即直投与历史合批兼容**（D172 已被 D249 取代）：工单 / 分身终态取消 60 秒合批窗口，改为**完成即直投**（`deliverTerminal` 前先在账本记 `receipt_id` 或在缺来源 / 父工单已终态时标 `waived`，之后仍走 `ReceiptSweep` 巡检防丢与 `:re` 重交）；仅在启动时通过 `batchFlush` 立即清仓升级前遗留的 `receipt_id IS NULL` 行，并保留历史 `report-batch:` 重交与前端 `work-batch` 渲染兼容。来源会话没了（被删/迁移遗留）不要只在巡检里抛错，应**收口成 `exhausted` + 一条 display-only note**（投到该回执主人的 DM），仅当行本身不存在（id 不属于工单/分身）才抛。
 - **`runtime.db.tasks.kind`（和同一个坑里的 `request_id`）存的是 JSON 编码的字符串**：`"app.routine"` 带前后引号、length 13。直接跟 `'app.routine'` 等值比较**恒为假**，而且**夹具存裸值时完全看不出来**——夹具要照 durable 的写法 `JSON.stringify(kind)`（G-alarm：S-d 的「睡着的闹钟不算在途」在测试里绿、在真库上恒假，0.7.0 上只要有一只启用的计划就永久拒绝升级）。读这两列一律先过 `normalizeTaskKind()`，见 D186。
+
+## 内置联网工具（`web_search` 已移除）
+
+- **现象**：`tool_search` 里搜不到 `web_search`，只剩 `web_fetch`。不是插件没加载，是内置搜索整体删掉了（DuckDuckGo 反爬 202 频繁，护不住可用性）。
+- **用户侧迁移**：想继续联网检索，就在「设置 → MCP 服务」里接一个搜索类 MCP（Exa / Tavily / SearXNG 等，各自有官方或社区的 server）。它的搜索工具会跟其它 MCP 工具一起进上下文，`tool_search` 之后可用。内置侧只留 `web_fetch`：给一个 URL 抓正文，`net-guard` 挡内网地址。
+- **不要为了「补回来」重加 DDG HTML 抓取**：`html.duckduckgo.com` / `lite` 两个端点的 202 挑战页是常态，`looksLikeChallenge` 那套只能把「被拦」讲清楚，不能让它变可用（现场记录见 `docs/archive/decisions-history.md` D31）。
+- **旧会话照常可读**：历史转录里 `web_search` 的工具卡片仍显示地球图标与「联网检索」标签 —— `web/src/lib/processGroup.ts`、`web/src/features/chat/ToolExecutionCard.tsx`、`web/src/features/chat/ProcessStepGroup.tsx` 有意保留这个别名映射，`test/web-tool-labels.test.ts` 的 `ALIASES` 也把它当成「不在注册表里、但旧转录还会出现的名字」。删掉这段映射会让老会话的卡片掉成默认扳手图标。
 
 ## 平台与智能体安全
 
