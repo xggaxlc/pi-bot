@@ -25,19 +25,20 @@ export function withErrorCode(error: Error, body: unknown, status?: number): Err
 
 export async function postMessage(
   botId: string,
-  input: { text: string; mode?: string; threadId?: string; files?: File[] },
+  input: { text: string; mode?: string; threadId?: string; files?: File[]; replyToEntryId?: string },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
   const files = input.files ?? [];
   if (files.length === 0) {
     return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
       method: 'POST',
-      body: { text: input.text, mode: input.mode, threadId: input.threadId },
+      body: { text: input.text, mode: input.mode, threadId: input.threadId, replyToEntryId: input.replyToEntryId },
     });
   }
   const form = new FormData();
   form.set('text', input.text);
   if (input.mode) form.set('mode', input.mode);
   if (input.threadId) form.set('threadId', input.threadId);
+  if (input.replyToEntryId) form.set('replyToEntryId', input.replyToEntryId);
   for (const file of files) form.append('file', file, file.name);
   const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/messages`, { method: 'POST', body: form });
   if (!res.ok) {

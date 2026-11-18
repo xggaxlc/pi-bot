@@ -22,6 +22,7 @@ import { resolveInstanceTimezone } from '../domain/settings.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
+import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueuedInput } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
@@ -38,10 +39,16 @@ import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 import type { HistoryPage, ThreadQuery, TopicsResult } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
-import type { TodoItemView } from '../contracts/thread.js';
+import type { MessageReply, TodoItemView } from '../contracts/thread.js';
 import { applyTodoUpdate, normalizeTodoItems, type TodoUpdateAction } from './todos.js';
 
 export type { QueuedInput };
+
+export class InvalidMessageReplyError extends Error {
+  constructor() {
+    super('只能回复当前会话中已完成的 Bot 消息');
+  }
+}
 
 const log = createLogger('conversation');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -382,6 +389,7 @@ export class ConversationService {
     mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
     files?: IncomingFile[];
+    replyToEntryId?: string;
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
     // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
     // 作用域，拿到 conversationId 之后再套一层（内层与外层**合并**）。`threadId` 由调用方给时外层就已经两个都有。
@@ -392,12 +400,22 @@ export class ConversationService {
       // no `models.json` keeps working exactly as before.
       const bot = this.deps.store.getBot(input.botId);
       if (bot && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+      if (input.replyToEntryId !== undefined && (!input.threadId || (await this.thread(input.threadId))?.botId !== input.botId)) {
+        throw new InvalidMessageReplyError();
+      }
       const conversation = input.threadId
         ? await this.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
         : await this.deps.threads.ensureDmThread(input.botId);
       if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
       const conversationId = conversationKey(conversation.id);
       return await runWithLogContext({ conversationId }, async () => {
+        let reply: MessageReply | undefined;
+        if (input.replyToEntryId !== undefined) {
+          const history = await this.deps.threadQuery.historyPage(conversationId, { limit: 1, around: input.replyToEntryId });
+          const target = history.ok ? history.page.entries[0] : undefined;
+          if (!target?.replyable || target.id !== input.replyToEntryId) throw new InvalidMessageReplyError();
+          reply = { entryId: target.id, preview: target.text.trim().slice(0, 2000) };
+        }
         this.subscribe(conversationId);
         // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
         if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
@@ -411,7 +429,7 @@ export class ConversationService {
         // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
         // drops anything still queued, so those items are put back behind the new message.
         // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-        const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
+        const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? [], reply);
 
         if (input.mode === 'interrupt') {
           // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
@@ -445,11 +463,11 @@ export class ConversationService {
     });
   }
 
-  private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
+  private async prepareUserInput(botId: string, text: string, files: IncomingFile[], reply?: MessageReply): Promise<{ content: UserContent; entry: JsonValue }> {
     const saved = await storeAttachments(botId, files);
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
     // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
-    const modelText = buildUserModelText(text);
+    const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(text)}`;
     const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,
@@ -458,6 +476,7 @@ export class ConversationService {
     }));
     // `at` is the transcript's own clock: storage keeps no timestamp, so the writer has to record one.
     const entry: { [key: string]: JsonValue } = { author: 'user', text: displayMessage(text, saved), at: Date.now() };
+    if (reply) entry.reply = { ...reply };
     if (attachments.length > 0) {
       entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
     }

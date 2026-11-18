@@ -90,6 +90,8 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.onOpenLightbox === next.onOpenLightbox &&
     prev.onOpenBotMessage === next.onOpenBotMessage &&
     prev.onOpenCompaction === next.onOpenCompaction &&
+    prev.onReply === next.onReply &&
+    prev.onLocateReply === next.onLocateReply &&
     prev.onToggleReport === next.onToggleReport &&
     prev.onToggleWorkCard === next.onToggleWorkCard &&
     prev.onContinueWork === next.onContinueWork &&
@@ -134,6 +136,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onOpenLightbox,
   onOpenBotMessage,
   onOpenCompaction,
+  onReply,
+  onLocateReply,
   onToggleReport,
   onToggleWorkCard,
   onContinueWork,
@@ -313,6 +317,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       allBots={allBots}
       showThinking={showThinking && !thinkingFolded}
       hideHeader={hideBubbleHeader}
+      onReply={onReply}
+      onLocateReply={onLocateReply}
       onSelectBot={onSelectBot}
       onOpenLightbox={onOpenLightbox}
     />

@@ -27,6 +27,8 @@ interface TopicHistoryDialogProps {
   activeBot?: BotConfig | null;
   /** 打开哪一段。切换话题时换这个对象即可，组件内部会重新拉第一页。 */
   topic: Topic | null;
+  anchorEntryId?: string;
+  onHighlightEntry?: (el: HTMLElement) => void;
   /** 下一段的段首 id：读到它就说明已经跨出本段，停。`undefined` = 这是最新一段。 */
   nextTopicId?: string | null;
   allBots: BotConfig[];
@@ -57,12 +59,17 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   conversationId,
   activeBot = null,
   topic,
+  anchorEntryId,
+  onHighlightEntry,
   nextTopicId = null,
   allBots,
   showTools = false,
   showThinking = true,
   onSelectBot,
 }) => {
+  const [replyAnchor, setReplyAnchor] = useState<string>();
+  const anchor = replyAnchor ?? anchorEntryId;
+  const contentRef = useRef<HTMLDivElement>(null);
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [prevCursor, setPrevCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -87,7 +94,8 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   );
 
   const loadFirstPage = useCallback(async () => {
-    if (!open || !conversationId || !topic) return;
+    const start = anchor ?? topic?.id;
+    if (!open || !conversationId || !start) return;
     const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
@@ -97,20 +105,30 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     try {
       // `around`: 从段首 entry 起向**新**取一页（服务端语义），所以分页靠 `prevCursor`。
       const page = await api<HistoryPage>(
-        `/api/threads/${encodeURIComponent(conversationId)}/entries?around=${encodeURIComponent(topic.id)}&limit=${PAGE_SIZE}`,
+        `/api/threads/${encodeURIComponent(conversationId)}/entries?around=${encodeURIComponent(start)}&limit=${anchor ? 1 : PAGE_SIZE}`,
       );
       if (seq !== requestSeq.current) return;
-      const cut = cutAtNextTopic(page.entries);
+      const cut = anchor ? { entries: page.entries, stopped: true } : cutAtNextTopic(page.entries);
       setEntries(cut.entries);
       setPrevCursor(cut.stopped ? null : page.prevCursor);
-      setDone(cut.stopped || !page.prevCursor || cut.entries.length >= topic.entryCount);
+      setDone(Boolean(anchor) || cut.stopped || !page.prevCursor || cut.entries.length >= (topic?.entryCount ?? 0));
     } catch (err) {
       if (seq !== requestSeq.current) return;
       setError(err instanceof Error ? err.message : '读取话题失败');
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [open, conversationId, topic, cutAtNextTopic]);
+  }, [open, conversationId, topic, anchor, cutAtNextTopic]);
+
+  useEffect(() => {
+    setReplyAnchor(undefined);
+  }, [anchorEntryId, topic]);
+
+  useEffect(() => {
+    if (!anchor || loading || !entries.some((entry) => entry.id === anchor)) return;
+    const el = contentRef.current?.querySelector<HTMLElement>(`[data-chat-entry="${CSS.escape(anchor)}"]`);
+    if (el) onHighlightEntry?.(el);
+  }, [anchor, entries, loading, onHighlightEntry]);
 
   useEffect(() => {
     if (!open) {
@@ -121,7 +139,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   }, [open, loadFirstPage]);
 
   const loadMore = async () => {
-    if (!conversationId || !topic || !prevCursor || pagingRef.current) return;
+    if (anchor || !conversationId || !topic || !prevCursor || pagingRef.current) return;
     pagingRef.current = true;
     const seq = ++requestSeq.current;
     setLoadingMore(true);
@@ -196,11 +214,11 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
           <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-[var(--border-subtle)]">
             <div className="min-w-0">
               <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)] tracking-tight">
-                话题 {topic?.index ?? ''}
+                {anchor ? '引用的消息' : `话题 ${topic?.index ?? ''}`}
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
                 {startedAt && <span className="tabular-nums">{startedAt}</span>}
-                <span>{topic?.entryCount ?? 0} 条</span>
+                {!anchor && <span>{topic?.entryCount ?? 0} 条</span>}
                 <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-px text-[10px] text-[var(--text-secondary)]">
                   只读
                 </span>
@@ -217,7 +235,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             </Dialog.Close>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 sm:px-5 sm:py-4 space-y-3">
+          <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 sm:px-5 sm:py-4 space-y-3">
             {loading || (!done && entries.length === 0 && !error) ? (
               // 首帧 effect 还没跑：`loading` 尚未置 true，别在这一帧闪一下「没有内容」。
               <div className="space-y-3">
@@ -275,6 +293,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                         showThinking={showThinking && !processLayout.thinkingFolded.has(index)}
                         hideHeader={hideHeader}
                         onSelectBot={handleSelectBot}
+                        onLocateReply={setReplyAnchor}
                       />
                     );
                   }

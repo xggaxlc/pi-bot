@@ -125,6 +125,7 @@ interface ComposerProps {
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
    */
   draftKey?: string;
+  inputRef?: React.RefObject<HTMLTextAreaElement>;
 }
 
 interface SlashCommandItem {
@@ -159,6 +160,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSlashSchedule,
   onSlashSettings,
   draftKey,
+  inputRef,
 }) => {
   const [text, setText] = useState(() => readDraft(draftKey));
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -170,7 +172,8 @@ export const Composer: React.FC<ComposerProps> = ({
   // 切换草稿 / 首次挂载后要按内容重算一次高度（长草稿不能显示成单行，空草稿不能撑高）。
   const measureAfterSwapRef = useRef(true);
   const [dragging, setDragging] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const localTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = inputRef ?? localTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 一帧内只量一次 scrollHeight：按键同步读它等于每次都强制布局。
   const frameRef = useRef<number | null>(null);

@@ -63,6 +63,8 @@ export interface ChatMessageListProps {
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
   onOpenBotMessage?: (entry: ThreadEntry) => void;
+  onReply?: (entry: ThreadEntry) => void;
+  onLocateReply?: (entryId: string) => void;
   onOpenCompaction?: (entry: ThreadEntry) => void;
   dismissedCompactionError?: string | null;
   onDismissCompactionError?: (err: string) => void;
@@ -100,6 +102,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   onOpenLightbox,
   onOpenBotMessage,
   onOpenCompaction,
+  onReply,
+  onLocateReply,
   dismissedCompactionError,
   onDismissCompactionError,
   decisionAnswers: externalDecisionAnswers,
@@ -379,6 +383,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           onOpenLightbox={onOpenLightbox}
           onOpenBotMessage={onOpenBotMessage}
           onOpenCompaction={onOpenCompaction}
+          onReply={onReply}
+          onLocateReply={onLocateReply}
           onToggleReport={toggleReport}
           onToggleWorkCard={toggleWorkCard}
           onContinueWork={continueWork}

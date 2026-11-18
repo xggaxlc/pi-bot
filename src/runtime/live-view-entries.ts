@@ -4,7 +4,7 @@ import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../outbound-files.js
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
 import { conversationKey } from './ids.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type { PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
+import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
 import {
   formatSecretRequestEntry,
   formatToolResultEntry,
@@ -362,13 +362,13 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
   if (!message) return undefined;
   if (message.role === 'user') {
-    const data = (record.data ?? {}) as { text?: string; attachments?: unknown };
+    const data = (record.data ?? {}) as { text?: string; attachments?: unknown; reply?: MessageReply };
     // User uploads live in the same directory and expire the same way, so they are filtered by the same rule
     // (the model side is untouched: `data.attachments` is what the UI reads, `model` is what the model saw).
     const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
     const rawText = typeof data.text === 'string' ? data.text : extractText(message.content);
     const text = cleanUserMessageText(rawText);
-    return { ...base, role: 'user', text, attachments };
+    return { ...base, role: 'user', text, attachments, reply: record.kind === 'app.chat' ? data.reply : undefined };
   }
   if (message.role === 'assistant') {
     const text = extractText(message.content);
@@ -396,7 +396,8 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     if (!text.trim() && !thinking) return undefined;
     // D220：只有空白的正文按「没有正文」交出去（`''`）。否则前端判「有字」就画一个空气泡——定时叫醒之后
     // 主对话什么都没说（只想了一下）时，时间线上留下的就是那个空泡。思考照常带着，由开关决定画不画。
-    return { ...base, role: 'assistant', text: text.trim() ? text : '', thinking: thinking || undefined };
+    const replyable = record.kind === 'pi.assistant' && anyMsg.stopReason === 'stop' && Boolean(text.trim());
+    return { ...base, role: 'assistant', text: text.trim() ? text : '', thinking: thinking || undefined, replyable: replyable || undefined };
   }
   if (message.role === 'toolResult') {
     return formatToolResultEntry(base, message, deps.dispatchToolName, extractText);

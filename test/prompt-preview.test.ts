@@ -292,6 +292,45 @@ test('反控：开发者视图关着时，这段内容不在渲染结果里', as
   assert.equal(off.includes('prompt-preview'), false, '连容器都不该渲染');
 });
 
+test('消息回复：同会话已完成消息可引用，模型读到服务端解析的原文', async () => {
+  const { botId, dmId } = dmCase;
+  const entries = await platform.transcript(dmId, 200);
+  const original = entries.find((entry) => entry.replyable)!;
+  const user = entries.find((entry) => entry.role === 'user')!;
+  const foreign = await newBot('REPLY-FOREIGN');
+  const send = (id: string, threadId: string, replyToEntryId: string) =>
+    app.request(`http://localhost/api/bots/${id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '针对这条回复', threadId, replyToEntryId }),
+    });
+
+  assert.equal((await send(botId, dmId, user.id)).status, 400);
+  assert.equal((await send(foreign.botId, foreign.dmId, original.id)).status, 400);
+  assert.equal((await send(foreign.botId, dmId, original.id)).status, 400);
+
+  const form = new FormData();
+  form.set('text', '针对这条回复');
+  form.set('threadId', dmId);
+  form.set('replyToEntryId', original.id);
+  form.set('file', new File(['附件正文'], 'example.txt', { type: 'text/plain' }));
+  const expected = requestSeq + 1;
+  const response = await app.request(`http://localhost/api/bots/${botId}/messages`, { method: 'POST', body: form });
+  assert.equal(response.status, 200);
+  await waitRound(botId, dmId, `第 ${expected} 次响应`);
+  const body = (await previewOf(dmId)).body;
+  assert.equal(body.text, seenUserTexts.at(-1));
+  assert.ok(body.text?.includes(`#${original.id}`));
+  assert.ok(body.text?.includes(original.text));
+  const reply = (await platform.transcript(dmId, 200)).find((entry) => entry.reply);
+  assert.equal(reply?.text, '针对这条回复');
+  assert.deepEqual(reply?.reply, { entryId: original.id, preview: original.text });
+
+  const history = await app.request(`http://localhost/api/threads/${dmId}/entries?around=${original.id}&limit=1`);
+  assert.equal(history.status, 200);
+  assert.equal((await history.json()).entries[0].id, original.id);
+});
+
 // ------------------------------------------------------------------ 3. 空态
 test('空态：还没有任何一轮 → 200 + 明确空态；会话不可读 → 200，渲染不炸', async () => {
   const { dmId } = await newBot('PREVIEW-EMPTY');
