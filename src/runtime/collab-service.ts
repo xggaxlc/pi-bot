@@ -65,6 +65,8 @@ export interface ReportToUserResult {
   message: string;
   /** 写成功时是那个 `app.work-progress` entry 的 id（决定卡的幂等键就是它）。 */
   progressId?: string;
+  /** 主对话挂出决定卡时为 true，工具层据此设 `control.terminate` 直接结束本轮，免得模型再补一句。 */
+  terminate?: boolean;
 }
 
 /** 进展限频窗口（D148）：`progress` / `plan_change` 共用一个桶，刚好 60 秒允许写。 */
@@ -730,7 +732,13 @@ export class CollabService {
           : where === 'parent'
             ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
             : '已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。';
-    return { ok: true, code: 'written', message, progressId };
+    return {
+      ok: true,
+      code: 'written',
+      message,
+      progressId,
+      ...(checked.kind === 'decision' && where === 'dm' ? { terminate: true } : {}),
+    };
   }
 
   /**

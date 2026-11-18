@@ -133,7 +133,7 @@ export class SecretRequests {
     return {
       ok: true,
       id: requestId,
-      message: `已向用户展示凭据输入卡片（变量名：${keyCheck.name}，请求编号：${requestId}）。请立即暂停当前操作并结束本轮回复，等待用户通过卡片提交或拒绝；不要要求用户在聊天消息中发送明文密码或密钥。`,
+      message: `已向用户展示凭据输入卡片（变量名：${keyCheck.name}，请求编号：${requestId}）。卡片已直接向用户展示，不要再复述卡片内容或补充「已弹出卡片」之类的说明，请直接结束本轮等待用户通过卡片提交或拒绝；不要要求用户在聊天消息中发送明文密码或密钥。`,
     };
   }
 
