@@ -29,6 +29,7 @@ import {
   BotMessageEntryRow,
   CompactionDividerRow,
   LegacyTaskReportRow,
+  SystemNoteRow,
   TaskCardEntryRow,
   WorkProgressEntryRow,
 } from './entry/StructuredEntryRows';
@@ -251,10 +252,15 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     return null;
   }
 
-  const isDispatchTool = isDispatchToolEntry(entry);
-  if (entry.role === 'note' || isDispatchTool) {
+  if (entry.role === 'note') {
     if (collapsedIntoPrev) return null;
-    if (isDispatchTool && isDispatchFailure(entry, task)) {
+    return <SystemNoteRow entry={entry} />;
+  }
+
+  const isDispatchTool = isDispatchToolEntry(entry);
+  if (isDispatchTool) {
+    if (collapsedIntoPrev) return null;
+    if (isDispatchFailure(entry, task)) {
       return (
         <div className="pl-10 flex justify-start">
           <ToolExecutionCard toolName={entry.toolName} text={entry.text} status="error" />

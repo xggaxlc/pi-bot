@@ -247,7 +247,8 @@ test('没有 taskId 的老数据不被聚合，仍按旧方式渲染（C7-14）'
   assert.match(html, /AI对话采集/);
   assert.match(html, /\[任务 #t9\] 老报告/, '报告块标题还在');
   assert.equal(html.includes('正文第一段'), false, '报告块仍默认折叠（点开才渲染）');
-  assert.equal(html.includes('老的系统通知正文'), false, '没有 taskId 的 app.note 仍是横幅');
+  assert.match(html, /老的系统通知正文/, '没有 taskId 的 app.note 作为系统便签显示正文');
+  assert.equal(html.includes('协作任务'), false, '系统便签不伪装成「协作任务」横幅');
 });
 
 test('用户自己说的话不会被卡片吞掉（`message_task` 的追加要求也带 taskId）', async () => {
@@ -295,19 +296,22 @@ test('带 taskId 的 app.note 折进卡片：折叠态显示摘要，展开态�
   assert.match(expanded, /END-MARKER/, '展开后正文可见');
 });
 
-test('不带 taskId 的 app.note 保持现状：只出一条横幅，正文不渲染（W-c0 的现状，Phase 1 C1-d 再改）', async () => {
+test('不带 taskId 的 app.note 只渲染为系统便签，不建卡也不出「协作任务」横幅', async () => {
   const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '进度：已完成 3/5' })]));
   assert.equal(countCards(html), 0);
-  assert.match(html, /协作任务/, '没有目标 Bot 时横幅降级成中性文案');
-  assert.equal(html.includes('进度：已完成 3/5'), false, '正文不可见');
+  assert.equal(html.includes('协作任务'), false, '不显示伪装的「协作任务」横幅');
+  assert.equal(html.includes('<button'), false, '不渲染可点击按钮');
+  assert.match(html, /进度：已完成 3\/5/, '便签正文可见');
 });
 
-test('孤立的 app.note（没有对应的卡）不建卡，仍走旧横幅 —— 防止运行时任务 id 造出空卡', async () => {
+test('孤立的 app.note（没有对应的卡）不建卡，也不出「协作任务」横幅 —— 防止运行时任务 id 造出空卡', async () => {
   // DM 里跑一轮会留下 `byTaskId = 运行时任务 id`（形如 `37`）的 entry；如果 `app.note` 能自己建卡，
   // 一条孤立的系统通知就会凭空变成一张「未命名任务」的空卡。
   const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', taskId: '37', text: '进度：已完成 3/5' })]));
   assert.equal(countCards(html), 0);
-  assert.match(html, /协作任务/, '退回旧横幅');
+  assert.equal(html.includes('协作任务'), false, '不退回「协作任务」空横幅');
+  assert.equal(html.includes('<button'), false, '不渲染可点击按钮');
+  assert.match(html, /进度：已完成 3\/5/);
 });
 
 test('开发者视图才显示任务号（07-web §5：用户视图不出现内部 id）', async () => {

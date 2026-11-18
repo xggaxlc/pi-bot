@@ -201,16 +201,21 @@ test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在�
   assert.equal(html.includes('正文第一段'), false, '折叠态不渲染报告正文（点开才渲染 MessageRenderer）');
 });
 
-test('report_to_user 写的 app.note 没有 taskId 时仍只出一条横幅，正文不渲染', async () => {
-  const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '进度：已完成 3/5' })]));
+test('系统便签（app.note / app.followup-wake / app.webhook-event）渲染正文，不再伪装成可点击的「协作任务」横幅', async () => {
+  const noteHtml = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '主模型不可用，这个会话用 openai/gpt-5。' })]));
+  assert.match(noteHtml, /role="note"/);
+  assert.match(noteHtml, /主模型不可用，这个会话用 openai\/gpt-5。/);
+  assert.equal(noteHtml.includes('协作任务'), false, '不再显示伪装的「协作任务」横幅');
+  assert.equal(noteHtml.includes('<button'), false, '系统便签不可点击（不会弹出空白任务弹窗）');
 
-  assert.match(html, /协作任务/, '没有目标 Bot 时横幅降级成中性文案');
-  // W-h0 的边界（有意保留）：`report_to_user` 写进 **Bot 的 DM** 的那条 `app.note` 没有 `byTaskId`
-  // （DM 不是任何任务的执行会话），没有聚合键就折不进工作卡 → 正文仍然不可见。
-  // 带 `taskId` 的 app.note（写进工单会话的进展）已经进卡片、展开能看到正文
-  // （`test/web-render-workcard.test.ts` 的「e」）。把 DM 里这条也变成可见，要等 Phase 1 的 C1-d
-  // 把 `report_to_user` 改成结构化进展 entry（07-web §3 W-h）。
-  assert.equal(html.includes('进度：已完成 3/5'), false, 'app.note 的正文当前不渲染');
+  const wakeHtml = await renderUi(list([entry({ kind: 'app.followup-wake', role: 'note', text: '跟进提醒：检查分身进展' })]));
+  assert.match(wakeHtml, /跟进提醒：检查分身进展/);
+  assert.equal(wakeHtml.includes('协作任务'), false);
+  assert.equal(wakeHtml.includes('<button'), false);
+
+  const emptyHtml = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '   ' })]));
+  assert.equal(emptyHtml.includes('协作任务'), false);
+  assert.equal(emptyHtml.includes('role="note"'), false, '空白 note 不留空行');
 });
 
 // ─────────────────────────────────────────────── MessageRenderer（markdown / 高亮）

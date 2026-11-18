@@ -15,13 +15,31 @@ import {
   MessageSquareText,
   Send,
 } from 'lucide-react';
-import { isSystemNoticeKind } from '../../../lib/botMessageKind';
+import {
+  isSystemNoticeKind,
+} from '../../../lib/botMessageKind';
 import {
   asTaskStatus,
   describeBotMessage,
   findBot,
   PROGRESS_LABEL,
 } from './rowModel';
+
+/** 系统通知 / 跟进唤醒 / Webhook 等只读便签条目（不伪装成可点击的协作任务横幅）。 */
+export const SystemNoteRow: React.FC<{
+  entry: ThreadEntry;
+}> = ({ entry }) => {
+  const noteText = (entry.text ?? '').trim();
+  if (!noteText) return null;
+
+  return (
+    <div className="my-2 flex justify-center px-4" role="note" data-thread-note="">
+      <span className="inline-block max-w-xl rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 px-3.5 py-1 text-center text-[11.5px] text-[var(--text-muted)] whitespace-pre-wrap break-words">
+        {noteText}
+      </span>
+    </div>
+  );
+};
 
 /** 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。 */
 export const WorkProgressEntryRow: React.FC<{
