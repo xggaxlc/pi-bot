@@ -74,6 +74,7 @@ const SSR_COVERED_ELSEWHERE: Record<string, string> = {
   'features/chat/ChatArea.tsx#TodoPanel': 'test/web-render-todo-panel.test.ts',
   'features/settings/modal/DataTab.tsx#UsageSection': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
+  'features/settings/modal/SettingsTabContent.tsx#McpTab': 'test/web-render-mcp-tab.test.ts',
 };
 
 /**
@@ -85,7 +86,6 @@ const SSR_COVERED_ELSEWHERE: Record<string, string> = {
 const NO_RENDER_CASE_YET: Record<string, string> = {
   'features/settings/modal/SettingsTabContent.tsx#ProvidersTab': '模型厂商页：表单 + 列表，纯展示',
   'features/settings/modal/SettingsTabContent.tsx#EnvironmentsTab': '远程机器页：表单 + 列表',
-  'features/settings/modal/SettingsTabContent.tsx#McpTab': 'MCP 服务页：表单 + 列表',
   'features/settings/modal/SettingsTabContent.tsx#SecurityTab': '安全设置页：表单',
   'features/settings/modal/SettingsTabContent.tsx#SkillsTab': '技能页：列表',
   'features/settings/modal/SettingsTabContent.tsx#TemplatesPanel': '模板页：列表',
