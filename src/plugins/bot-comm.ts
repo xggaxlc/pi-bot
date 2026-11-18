@@ -400,7 +400,11 @@ export function createBotCommPlugin(services: PluginServices) {
         multiSelect: args.multiSelect,
         questions: Array.isArray(args.questions) ? args.questions : undefined,
       });
-      return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
+      return {
+        output: [{ type: 'text' as const, text: result.message }],
+        isError: !result.ok,
+        ...(result.ok && result.terminate ? { control: { terminate: true } } : {}),
+      };
     },
   });
 
@@ -412,7 +416,7 @@ export function createBotCommPlugin(services: PluginServices) {
         description: '注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。',
       }),
       label: str({ description: '卡片展示的凭据标题（例如「GitHub Personal Access Token」）。' }),
-      reason: str({ description: '向用户说明为什么需要该凭据及其用途。' }),
+      reason: str({ description: '向用户说清为什么需要该凭据、用途及落盘等必要影响（≤ 500 字，直接在卡片内展示）。' }),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { name?: string; label?: string; reason?: string };
@@ -435,7 +439,11 @@ export function createBotCommPlugin(services: PluginServices) {
       if (!result.ok) {
         return { output: [{ type: 'text' as const, text: result.error }], isError: true };
       }
-      return { output: [{ type: 'text' as const, text: result.message }] };
+      return {
+        output: [{ type: 'text' as const, text: result.message }],
+        // 弹卡即停在工具边界（与主对话 decision 卡 / 审批挂起相同）：免掉第二次请求，模型也不会在卡片下方多补一句。
+        control: { terminate: true },
+      };
     },
   });
 

@@ -80,7 +80,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。
 </skills>
 
-=== system · instructions（3057 字符）===
+=== system · instructions（3102 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -120,7 +120,7 @@
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。
 - 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。
 ## 凭据与密钥
-- 禁止让用户在聊天里发送密码、API Key 或 Token 明文；需要凭据时主动调用 request_secret 弹出安全输入卡片并暂停等待。
+- 禁止让用户在聊天里发送密码、API Key 或 Token 明文；需要凭据时调用 request_secret，把用途和落盘影响等说明直接填进卡片 reason（≤ 500 字），弹卡后就地收尾等待提交，不要在聊天正文复述或再补一句。
 - 查已有凭据名先 `tool_search`（关键词 `secret` 或 `凭据`）；已保存的凭据会在本地 `bash` 自动注入为 `$KEY_NAME` 环境变量，直接使用，切勿打印或查看明文。
 - 边界：request_secret 仅在主对话或群聊可用（分身、任务会话、定时任务中无法弹窗，缺少凭据时请在结果中写明所需变量名）；凭据仅注入本地 `bash`，不发往 `remote_*` 远程环境。
 </capabilities>
@@ -137,7 +137,7 @@
 </guidelines>
 </instructions>
 
-=== tools（30 个，紧凑 JSON 14543 字符；下面是格式化后的同一份）===
+=== tools（30 个，紧凑 JSON 14570 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -998,7 +998,7 @@
     "type": "function",
     "function": {
       "name": "request_secret",
-      "description": "弹出凭据输入卡片收集密码或密钥，存隔离库并在本地 bash 以 $<name> 注入。调用后暂停等待；用 tool_search 查 list_secrets。",
+      "description": "弹凭据卡收密码或密钥，存隔离库并在本地 bash 注入 $<name>。原因填 reason，弹卡后即止；用 tool_search 查 list_secrets。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1012,7 +1012,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "向用户说明为什么需要该凭据及其用途。"
+            "description": "向用户说清为什么需要该凭据、用途及落盘等必要影响（≤ 500 字，直接在卡片内展示）。"
           }
         },
         "required": [
