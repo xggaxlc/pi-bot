@@ -19,168 +19,184 @@ import {
 export function useThreadActions(params: {
   activeBotId: string | null;
   conversationId: string | null;
-  liveState: LiveStateView | null;
+  liveState?: LiveStateView | null;
   loadTopics: () => Promise<void>;
 }) {
-  const { activeBotId, conversationId, liveState, loadTopics } = params;
+  const { activeBotId, conversationId, loadTopics } = params;
 
-  const handleSendMessage = async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
-    if (!activeBotId) return;
+  const handleSendMessage = useCallback(
+    async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
+      if (!activeBotId) return;
 
-    const isRunning = Boolean(liveState && liveState.running);
-    const chosenMode: SendMode | undefined = mode || (isRunning ? 'followUp' : undefined);
-    const shown = displayMessage(
-      text,
-      (files ?? []).map((file) => ({
-        name: file.name,
-        kind: classifyFile(file) === 'image' ? ('image' as const) : ('text' as const),
-      })),
-    );
+      const currentLive = store.get().threads.live;
+      const isRunning = Boolean(currentLive && currentLive.running);
+      const chosenMode: SendMode | undefined = mode || (isRunning ? 'followUp' : undefined);
+      const shown = displayMessage(
+        text,
+        (files ?? []).map((file) => ({
+          name: file.name,
+          kind: classifyFile(file) === 'image' ? ('image' as const) : ('text' as const),
+        })),
+      );
 
-    if (isRunning && chosenMode !== 'interrupt') {
-      const tempQueueId = `temp-queue-${Date.now()}`;
+      if (isRunning && chosenMode !== 'interrupt') {
+        const tempQueueId = `temp-queue-${Date.now()}`;
+        setLiveState((prev) => {
+          if (!prev) return prev;
+          const currentQueue = prev.queue || [];
+          return {
+            ...prev,
+            queue: [...currentQueue, { id: tempQueueId, text: shown, mode: chosenMode === 'steer' ? 'steer' : 'followUp' }],
+          };
+        });
+      } else {
+        const tempUserEntry: ThreadEntry = {
+          id: `temp-${Date.now()}`,
+          conversationId: conversationId || '',
+          kind: 'text',
+          role: 'user',
+          text: shown,
+          reply,
+          ts: Date.now(),
+          seq: Number.MAX_SAFE_INTEGER,
+          attachments: (files ?? [])
+            .filter((file) => classifyFile(file) === 'image')
+            .map((file) => ({
+              name: file.name,
+              kind: 'image' as const,
+              url: URL.createObjectURL(file),
+            })),
+        };
+        setEntries((prev) => [...prev, tempUserEntry]);
+        if (chosenMode === 'interrupt') {
+          setLiveState((prev) => (prev ? { ...prev, running: false, partial: '', tools: [] } : prev));
+        }
+      }
+
+      try {
+        const res = await postMessage(activeBotId, {
+          text,
+          mode: chosenMode,
+          threadId: conversationId || undefined,
+          files,
+          replyToEntryId: reply?.entryId,
+        });
+
+        if (res?.conversationId && res.conversationId !== conversationId) {
+          setConversationId(res.conversationId);
+        }
+      } catch (err: unknown) {
+        setEntries((prev) =>
+          prev.filter((item) => {
+            const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
+            if (drop) releaseTempMedia(item);
+            return !drop;
+          }),
+        );
+        setLiveState((prev) => {
+          if (!prev?.queue) return prev;
+          return {
+            ...prev,
+            queue: prev.queue.filter(
+              (item) => !(item.id.startsWith('temp-queue-') && normalizeForCompare(item.text) === normalizeForCompare(shown)),
+            ),
+          };
+        });
+        throw err;
+      }
+    },
+    [activeBotId, conversationId],
+  );
+
+  const handleSteerQueue = useCallback(
+    async (submissionId: string) => {
+      if (!conversationId) return;
       setLiveState((prev) => {
-        if (!prev) return prev;
-        const currentQueue = prev.queue || [];
+        if (!prev || !prev.queue) return prev;
         return {
           ...prev,
-          queue: [...currentQueue, { id: tempQueueId, text: shown, mode: chosenMode === 'steer' ? 'steer' : 'followUp' }],
+          queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
         };
       });
-    } else {
-      const tempUserEntry: ThreadEntry = {
-        id: `temp-${Date.now()}`,
-        conversationId: conversationId || '',
-        kind: 'text',
-        role: 'user',
-        text: shown,
-        reply,
-        ts: Date.now(),
-        seq: Number.MAX_SAFE_INTEGER,
-        attachments: (files ?? [])
-          .filter((file) => classifyFile(file) === 'image')
-          .map((file) => ({
-            name: file.name,
-            kind: 'image' as const,
-            url: URL.createObjectURL(file),
-          })),
-      };
-      setEntries((prev) => [...prev, tempUserEntry]);
-      if (chosenMode === 'interrupt') {
-        setLiveState((prev) => (prev ? { ...prev, running: false, partial: '', tools: [] } : prev));
+      try {
+        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
+          method: 'POST',
+        });
+      } catch (err: unknown) {
+        console.error('Steer failed:', err);
       }
-    }
+    },
+    [conversationId],
+  );
 
-    try {
-      const res = await postMessage(activeBotId, {
-        text,
-        mode: chosenMode,
-        threadId: conversationId || undefined,
-        files,
-        replyToEntryId: reply?.entryId,
+  const handleCancelQueue = useCallback(
+    async (submissionId: string) => {
+      if (!conversationId) return;
+      setLiveState((prev) => {
+        if (!prev || !prev.queue) return prev;
+        return {
+          ...prev,
+          queue: prev.queue.filter((item) => item.id !== submissionId),
+        };
       });
-
-      if (res?.conversationId && res.conversationId !== conversationId) {
-        setConversationId(res.conversationId);
+      try {
+        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+          method: 'DELETE',
+        });
+      } catch (err: unknown) {
+        console.error('Cancel queue failed:', err);
       }
-    } catch (err: unknown) {
-      setEntries((prev) =>
-        prev.filter((item) => {
-          const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
-          if (drop) releaseTempMedia(item);
-          return !drop;
-        }),
-      );
+    },
+    [conversationId],
+  );
+
+  const handleEditQueue = useCallback(
+    async (
+      submissionId: string,
+      text: string,
+      options?: { keepImageUrls?: string[]; removeImageNames?: string[] },
+    ) => {
+      if (!conversationId) return;
+      const next = text.trim();
+      if (!next) return;
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
         return {
           ...prev,
-          queue: prev.queue.filter(
-            (item) => !(item.id.startsWith('temp-queue-') && normalizeForCompare(item.text) === normalizeForCompare(shown)),
-          ),
+          queue: prev.queue.map((item) => {
+            if (item.id !== submissionId) return item;
+            let attachments = item.attachments;
+            if (options?.keepImageUrls && attachments) {
+              attachments = attachments.filter((att) => options.keepImageUrls!.includes(att.url));
+            } else if (options?.removeImageNames && attachments) {
+              attachments = attachments.filter((att) => !options.removeImageNames!.includes(att.name));
+            }
+            return { ...item, text: next, attachments };
+          }),
         };
       });
-      throw err;
-    }
-  };
-
-  const handleSteerQueue = async (submissionId: string) => {
-    if (!conversationId) return;
-    setLiveState((prev) => {
-      if (!prev || !prev.queue) return prev;
-      return {
-        ...prev,
-        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
-      };
-    });
-    try {
-      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
-        method: 'POST',
-      });
-    } catch (err: unknown) {
-      console.error('Steer failed:', err);
-    }
-  };
-
-  const handleCancelQueue = async (submissionId: string) => {
-    if (!conversationId) return;
-    setLiveState((prev) => {
-      if (!prev || !prev.queue) return prev;
-      return {
-        ...prev,
-        queue: prev.queue.filter((item) => item.id !== submissionId),
-      };
-    });
-    try {
       await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-        method: 'DELETE',
+        method: 'PATCH',
+        body: {
+          text: next,
+          keepImageUrls: options?.keepImageUrls,
+          removeImageNames: options?.removeImageNames,
+        },
       });
-    } catch (err: unknown) {
-      console.error('Cancel queue failed:', err);
-    }
-  };
+    },
+    [conversationId],
+  );
 
-  const handleEditQueue = async (
-    submissionId: string,
-    text: string,
-    options?: { keepImageUrls?: string[]; removeImageNames?: string[] },
-  ) => {
-    if (!conversationId) return;
-    const next = text.trim();
-    if (!next) return;
-    setLiveState((prev) => {
-      if (!prev?.queue) return prev;
-      return {
-        ...prev,
-        queue: prev.queue.map((item) => {
-          if (item.id !== submissionId) return item;
-          let attachments = item.attachments;
-          if (options?.keepImageUrls && attachments) {
-            attachments = attachments.filter((att) => options.keepImageUrls!.includes(att.url));
-          } else if (options?.removeImageNames && attachments) {
-            attachments = attachments.filter((att) => !options.removeImageNames!.includes(att.name));
-          }
-          return { ...item, text: next, attachments };
-        }),
-      };
-    });
-    await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-      method: 'PATCH',
-      body: {
-        text: next,
-        keepImageUrls: options?.keepImageUrls,
-        removeImageNames: options?.removeImageNames,
-      },
-    });
-  };
-
-  const handleInterruptQueue = async (submissionId: string) => {
-    if (!conversationId) return;
-    await api(
-      `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
-      { method: 'POST' },
-    );
-  };
+  const handleInterruptQueue = useCallback(
+    async (submissionId: string) => {
+      if (!conversationId) return;
+      await api(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+        { method: 'POST' },
+      );
+    },
+    [conversationId],
+  );
 
   const handleSaveCompaction = useCallback(async (policy: CompactionPolicy) => {
     const saved = await api<{ compaction: CompactionPolicy }>('/api/settings', {
@@ -190,7 +206,7 @@ export function useThreadActions(params: {
     setCompaction(saved.compaction);
   }, []);
 
-  const handleResetThread = async () => {
+  const handleResetThread = useCallback(async () => {
     if (!conversationId) return;
     const preResetWatermark = transcriptWatermark(store.get().threads.entries);
     await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
@@ -210,9 +226,9 @@ export function useThreadActions(params: {
         : null,
     );
     await loadTopics();
-  };
+  }, [conversationId, loadTopics]);
 
-  const handleAbortThread = async () => {
+  const handleAbortThread = useCallback(async () => {
     if (!conversationId) return;
     try {
       await api(`/api/threads/${encodeURIComponent(conversationId)}/abort`, {
@@ -221,9 +237,9 @@ export function useThreadActions(params: {
     } catch (err: unknown) {
       console.error('Abort thread failed:', err);
     }
-  };
+  }, [conversationId]);
 
-  const handleDecideApproval = async (id: string, decision: 'allow' | 'deny' | 'always') => {
+  const handleDecideApproval = useCallback(async (id: string, decision: 'allow' | 'deny' | 'always') => {
     try {
       const updated = await api<ApprovalRequest>(`/api/approvals/${encodeURIComponent(id)}`, {
         method: 'POST',
@@ -238,14 +254,14 @@ export function useThreadActions(params: {
       }
       console.error(`审批操作失败:`, err);
     }
-  };
+  }, []);
 
   const handleUpdateTodos = useCallback(
     async (action: TodoMutationAction, id?: string) => {
-      const targetCid =
-        conversationId || store.get().threads.conversationId || liveState?.conversationId;
+      const threads = store.get().threads;
+      const targetCid = conversationId || threads.conversationId || threads.live?.conversationId;
       if (!targetCid) return;
-      const beforeTodos = store.get().threads.live?.todos;
+      const beforeTodos = threads.live?.todos;
       const res = await updateThreadTodos(targetCid, { action, id });
       const activeCid = store.get().threads.conversationId;
       if (activeCid !== null && activeCid !== targetCid) return;
@@ -260,7 +276,7 @@ export function useThreadActions(params: {
         };
       });
     },
-    [conversationId, liveState?.conversationId],
+    [conversationId],
   );
 
   return {

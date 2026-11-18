@@ -280,8 +280,11 @@ export function createLiveView(deps: LiveViewDeps) {
         lastEntryTokensPerSecond(conversationView.entries, deps.decodeTiming),
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
-      const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
-      const effectiveModel = agentModel ?? threadBot?.model ?? (threadBot ? this.models.defaultModelRef() : undefined);
+      let effectiveModel = agentModel;
+      if (!effectiveModel && threadBotId) {
+        const threadBot = this.store.getBot(threadBotId);
+        effectiveModel = threadBot?.model ?? (threadBot ? this.models.defaultModelRef() : undefined);
+      }
       const contextWindow = effectiveModel ? this.models.contextWindow(effectiveModel) : undefined;
       const queue: QueuedSubmission[] = (inbox?.items ?? [])
         .filter((item) => item && typeof item === 'object' && 'content' in item)

@@ -51,6 +51,8 @@ export interface AuthOptions {
   rateLimitMaxFailures?: number;
 }
 
+const passwordFileCache = new Map<string, { key: string; value: string | undefined }>();
+
 /** 读取当前配置的访问密码；未配置或为空白时返回 `undefined`（即不启用密码鉴权）。 */
 export function resolveConfiguredPassword(override?: string | (() => string | undefined)): string | undefined {
   if (typeof override === 'function') {
@@ -66,14 +68,22 @@ export function resolveConfiguredPassword(override?: string | (() => string | un
 
   const passwordFile = path.join(PATHS.data, 'auth.password');
   try {
-    if (fs.existsSync(passwordFile)) {
-      const stat = fs.lstatSync(passwordFile);
-      if (stat.isFile() && !stat.isSymbolicLink()) {
-        const line = fs.readFileSync(passwordFile, 'utf8').split(/\r?\n/)[0]?.trim();
-        if (line) return line;
-      }
+    const stat = fs.lstatSync(passwordFile);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      passwordFileCache.delete(passwordFile);
+      return undefined;
     }
+    const key = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+    const cached = passwordFileCache.get(passwordFile);
+    if (cached && cached.key === key) {
+      return cached.value;
+    }
+    const line = fs.readFileSync(passwordFile, 'utf8').split(/\r?\n/)[0]?.trim();
+    const value = line ? line : undefined;
+    passwordFileCache.set(passwordFile, { key, value });
+    return value;
   } catch {
+    passwordFileCache.delete(passwordFile);
     // Ignore file read errors and treat as unset
   }
   return undefined;

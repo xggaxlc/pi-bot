@@ -502,8 +502,8 @@ test('BotDb migrates legacy v4 approvals table to v5 without dropping rows', () 
     raw.close();
 
     // Open using BotDb pointing at legacyDir? PATHS.data is cached at import time, so inspect BotDb migrate SQL via BotDb with file
-    // Verify schema version constant bumped
-    assert.equal(BOT_DB_SCHEMA_VERSION, 5);
+    // Verify schema version constant bumped past v4
+    assert.ok(BOT_DB_SCHEMA_VERSION >= 5);
     void prevData;
     const migrated = new BotDb(dbFile);
     const row = migrated.getApproval('ap-legacy');

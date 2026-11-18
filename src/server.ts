@@ -219,27 +219,26 @@ app.get('/api/bootstrap', async (c) => {
 
 // ---------------------------------------------------------------- system
 const SERVER_STARTED_AT = Date.now();
+let cachedRepoCommit: string | undefined;
 
-app.get('/api/system/version', (c) => {
-  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-  const port = Number(process.env.PI_BOT_PORT ?? 3210);
-  const health = getHealthStatus();
+function resolveServerCommit(): string {
+  const fromEnv = process.env.PI_BOT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA;
+  if (fromEnv) return fromEnv;
+  if (cachedRepoCommit !== undefined) return cachedRepoCommit;
 
   const repoRoot = findRepoRoot();
-  let commit = process.env.PI_BOT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA || 'unknown';
-  if (commit === 'unknown') {
-    try {
-      const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 2000,
-      });
-      if (out.status === 0 && out.stdout.trim()) {
-        commit = out.stdout.trim();
-      }
-    } catch {
-      // ignore
+  let commit = 'unknown';
+  try {
+    const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    if (out.status === 0 && out.stdout.trim()) {
+      commit = out.stdout.trim();
     }
+  } catch {
+    // ignore
   }
   if (commit === 'unknown') {
     try {
@@ -252,6 +251,15 @@ app.get('/api/system/version', (c) => {
       // ignore
     }
   }
+  cachedRepoCommit = commit;
+  return commit;
+}
+
+app.get('/api/system/version', (c) => {
+  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
+  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const health = getHealthStatus();
+  const commit = resolveServerCommit();
 
   return c.json({
     version: health.version,
@@ -499,6 +507,7 @@ installCrashHandlers({
   stop: async () => {
     maintenance.stop();
     staleWork.stop();
+    alarmAudit.stop();
     await desktopWs?.close();
     await desktopService.stop();
     await platform.stop();
