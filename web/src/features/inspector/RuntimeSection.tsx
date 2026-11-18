@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, DatabaseZap, Flame, Gauge, RefreshCw, Zap } from 'lucide-react';
+import { Activity, AlertTriangle, DatabaseZap, Flame, Gauge, RefreshCw, Timer, Zap } from 'lucide-react';
 import type { LiveStateView, PromptPreviewView } from '../../types';
 import { api } from '../../lib/api';
+import { formatCacheHitRatio, formatTtft } from '../../lib/usage';
 import { formatTokens } from '../../components/ContextRing';
 import { InspectorSection } from './InspectorSection';
 import { PromptPreviewSection } from './PromptPreviewSection';
@@ -41,17 +42,18 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const maxTurns = liveState?.maxTurns ?? 200;
   const turnsRatio = Math.min(Math.max(turns / maxTurns, 0), 1);
 
-  // 缓存命中率与生成速度 (TPS)
+  // 缓存命中率、首字耗时 (TTFT) 与生成速度 (TPS)
   const cacheHitRatio =
     typeof liveState?.cacheHitRatio === 'number' && Number.isFinite(liveState.cacheHitRatio)
       ? Math.min(1, Math.max(0, liveState.cacheHitRatio))
       : null;
-  const cacheHitPercent = cacheHitRatio !== null ? Math.round(cacheHitRatio * 1000) / 10 : null;
-  const cacheHitPercentText = cacheHitPercent !== null ? cacheHitPercent.toFixed(1) : null;
+  const cacheHitPercent = cacheHitRatio !== null ? cacheHitRatio * 100 : null;
+  const cacheHitPercentText = cacheHitRatio !== null ? formatCacheHitRatio(cacheHitRatio) : null;
   const cacheReadTokens =
     typeof liveState?.cacheReadTokens === 'number' && Number.isFinite(liveState.cacheReadTokens) && liveState.cacheReadTokens >= 0
       ? liveState.cacheReadTokens
       : 0;
+  const ttftDisplay = formatTtft(liveState?.ttftMs);
   const tps =
     typeof liveState?.tokensPerSecond === 'number' &&
     Number.isFinite(liveState.tokensPerSecond) &&
@@ -97,7 +99,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     };
   }, [developerMode, conversationId, isRunning]);
 
-  // 折叠时的单行高密度摘要：突出上下文比例、缓存命中率与 TPS
+  // 折叠时的单行高密度摘要：突出上下文比例、缓存命中率、首字耗时与 TPS
   const collapsedParts: string[] = [];
   if (hasWindow) {
     collapsedParts.push(`上下文 ${percent}% (${formatTokens(tokens)})`);
@@ -105,7 +107,10 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     collapsedParts.push(`上下文 ${formatTokens(tokens)}`);
   }
   if (cacheHitPercentText !== null) {
-    collapsedParts.push(`缓存 ${cacheHitPercentText}%`);
+    collapsedParts.push(`缓存 ${cacheHitPercentText}`);
+  }
+  if (ttftDisplay !== null) {
+    collapsedParts.push(`首字 ${ttftDisplay.value}${ttftDisplay.unit}`);
   }
   if (tps !== null) {
     collapsedParts.push(`${tps} tok/s`);
@@ -120,7 +125,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       id="runtime"
       icon={Activity}
       title="运行状态"
-      subtitle="上下文 · 缓存 · TPS"
+      subtitle="上下文 · 缓存 · 首字 · TPS"
       collapsedSummary={
         <span className="font-mono text-[10px] text-[var(--text-secondary)]">
           {collapsedSummaryText}
@@ -197,15 +202,15 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           </div>
         </div>
 
-        {/* 2. 缓存命中率 & 生成速度 (TPS) 双栏指标卡 */}
-        <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
+        {/* 2. 缓存命中率 · 首字耗时 (TTFT) · 输出速度 (TPS) 三栏指标卡 */}
+        <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
           <div
             data-ui="runtime-cache-hit"
-            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 space-y-0.5"
+            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
           >
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1">
-                <DatabaseZap className="w-2.5 h-2.5" />
+            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <DatabaseZap className="w-2.5 h-2.5 shrink-0" />
                 <span>缓存命中率</span>
               </span>
               {cacheReadTokens > 0 && (
@@ -225,7 +230,30 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
                         : 'text-[var(--text-secondary)]'
                   }
                 >
-                  {cacheHitPercentText}%
+                  {cacheHitPercentText}
+                </span>
+              ) : (
+                <span className="text-[var(--text-muted)] font-normal">—</span>
+              )}
+            </div>
+          </div>
+
+          <div
+            data-ui="runtime-ttft"
+            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
+          >
+            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <Timer className="w-2.5 h-2.5 shrink-0" />
+                <span>首字耗时</span>
+              </span>
+              <span className="font-mono text-[9.5px] text-[var(--text-muted)]">TTFT</span>
+            </div>
+            <div className="font-mono text-xs font-semibold tabular-nums">
+              {ttftDisplay !== null ? (
+                <span className="text-[var(--text-primary)]">
+                  {ttftDisplay.value}{' '}
+                  <span className="text-[10px] font-normal text-[var(--text-muted)]">{ttftDisplay.unit}</span>
                 </span>
               ) : (
                 <span className="text-[var(--text-muted)] font-normal">—</span>
@@ -235,11 +263,11 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
 
           <div
             data-ui="runtime-tps"
-            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 space-y-0.5"
+            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
           >
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1">
-                <Flame className="w-2.5 h-2.5" />
+            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <Flame className="w-2.5 h-2.5 shrink-0" />
                 <span>输出速度</span>
               </span>
               <span className="font-mono text-[9.5px] text-[var(--text-muted)]">TPS</span>

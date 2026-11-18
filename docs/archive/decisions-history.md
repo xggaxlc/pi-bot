@@ -4918,10 +4918,10 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `node scripts/decisions-index.mjs --check` 校验决策索引一致且无编号缺口。
 - **回滚**：revert 对应提交即可，无 schema 变更（`src/db.ts` 仅调整了 `SUBAGENT_BY_CONVERSATION_SQL` 的 `ORDER BY` 排序以按创建时间升序稳定排列）。
 
-### D252. 运行时指标 TPS 改按纯 decode 耗时采样、抖动抑制与兜底回退
+### D252. 运行时指标 TPS 改按纯 decode 耗时采样、抖动抑制与兜底回退（部分口径已被 D256 取代）
 
 - **日期**：2026-11-17
-- **状态**：已落地（PR #390）
+- **状态**：已落地（PR #390；推理轮次扣除、突发流过滤与首字耗时 TTFT 口径已被 D256 取代）
 - **背景**：
   1. 现行 D247 规定运行时指标基于采样持续时间（`durationMs`）计算 `tokensPerSecondOf`；但实际运行中模型响应的总持续时间包含首字延迟 TTFT（网络建连、排队、网关重试退避及提示词 prefill / KV cache 填充耗时）；
   2. 当 prompt 很大或模型处于长推理排队时，分母被严重稀释，导致展示的 TPS 远低于模型的真实生成速度；
@@ -5027,3 +5027,36 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 负对照：去掉 `pending.id !== id` 校验有 5 条变红；`answer()` 不清 `pending` 有 4 条变红；`close()` 不清通知有 1 条变红；
   - `node scripts/decisions-index.mjs --check` 校验索引一致。
 - **回滚**：revert 对应提交即可；本层还没有调用方（没有路由、没有 UI 接线），回滚不影响现有功能，无 schema 变更与数据迁移。
+
+### D256. 对齐 magpie 的流式 TPS 解码口径（扣除隐式推理、过滤缓冲突发）、新增首字耗时 TTFT 与缓存命中率边界修正
+
+- **日期**：2026-11-18
+- **状态**：已落地
+- **背景**：
+  1. D252（PR #390）按「首个输出事件 → `done`」计算 TPS，但未区分推理阶段与正文回答阶段：`usage.output` 包含 `usage.reasoning`，而多数推理模型（OpenAI Responses / Codex 加密推理与末尾摘要、Gemini 思考摘要、或代理层缓冲推理）的推理 token 是在首字或首个正文增量之前生成的；将包含推理 token 的总输出除以末尾短短 1~2 秒的正文窗口，会导致 TPS 虚高至 `1,300+ tok/s`；
+  2. 部分供应商或网关（如 Gemini 整包返回 `functionCall`、Kimi Code / 聚合网关攒批缓冲突发）会在长等待后于数百毫秒内一次性倾泻全部内容；仅靠 50ms 阈值无法识别此类缓冲突发，同样会算出数千 tok/s 的失真速度；
+  3. 工作台「运行状态」缺少首字耗时（TTFT）指标，用户无法直观区分「首字等待慢」与「流式生成慢」；
+  4. 缓存命中率在流式进行中（`stopReason === 'pending'`）可能被仅含 `input_tokens` 的 `message_start` 半成品冲掉上一轮有效命中率，失败/中断轮次的零 token 占位也会遮蔽上一轮有效 `usage`，且 `0 < ratio < 1` 在保留 1 位小数时可能被四舍五入显示为 `0.0%` 或 `100.0%`。
+- **决定**：
+  1. **对齐 `yetone/magpie` 的 `DecodeOf` 与 `firstToken` 口径（取代 D252 的粗粒度起点与 50ms 阈值）**：
+     - `observeDecodeStream` 仅在实际产生内容的事件（`thinking_delta`、`text_delta`、`toolcall_start`、`toolcall_delta`）上记录首字时间 `ttftMs`，空的 `thinking_start` / `text_start` 容器事件不再提前触发计时；
+     - 独立记录首个正文回答时间 `firstTextMs`（若正文 preamble 后再次进入推理再调工具，`firstTextMs` 自动推进至推理后的首个非推理内容事件）与可见流式推理起点 `firstReasoningMs`（仅限非加密/非摘要协议且持续 `>= 100ms` 的流式推理）；
+     - 采样内容字节流的中段 80%（10% → 90%）耗时并按 `10 / 8` 折算为 `flowMs`；
+     - `decodeOf` 规则：
+       - 有推理且有正文（`reasoning > 0 && firstTextMs > 0`）：仅计算正文回答阶段（`tokens = output - reasoning`，窗口 `w = durationMs - firstTextMs`）；
+       - 有推理但无正文（如纯工具调用轮）：仅当具备可见流式推理证据（`firstReasoningMs >= ttftMs && flowMs > 0 && !reasoningHidden`）时从 `firstReasoningMs` 计时，否则不产出速度（返回 `undefined`）；
+       - 窗口与突发过滤：`MIN_DECODE_DURATION_MS = 100`、`MAX_DECODE_SPEED = 10_000`、`flowMs * 4 < w`（`HELD_SHARE = 4`，内容集中在不足 1/4 窗口内突发到达）、`w < 1000 && start > 4 * w`（`HELD_WINDOW_MS = 1000`，长等待后的短突发）、以及 `out * (firstTextMs - ttftMs) > 20 * reasoning * w`（`THINK_PACE = 20`）一律判为突发，TPS 返回 `undefined`（保留会话上一轮有效 TPS，不回退到稀释后的总耗时）。
+     - **与 `yetone/magpie` 的等价性**：`DecodeWindow` / `DecodeOf` 的判据与常量（`MinDecodeMs = 100`、`MaxDecodeSpeed = 10_000`、`HeldShare = 4`、`HeldWindowMs = 1000`、`ThinkPace = 20`、中段 80% 字节流折算 `10 / 8`）逐条对齐 `internal/usage/usage.go`。差异只有三处，且都是有意收紧：magpie 用 `(tokens = 0, w = 0)` 表示「无速度」，pi-bot 返回 `undefined`，以便回退到上一轮有效值；magpie 只在 `ReasoningHidden && FirstText <= 0` 时不报速度，pi-bot 额外在 `reasoningHidden && reasoning <= 0 && firstReasoning <= 0`（推理量未知、也没有 pacing 证据）时不报，避免把未知推理 token 当作正文分子；`firstTextMs` 按 `durationMs` 钳制上界。
+     - D252 的 `MIN_BUFFERED_FALLBACK_TOKENS = 30` 兜底保留，但只作用于显式给出 `decodeDurationMs` 的旧消息 / 测试路径：有完整流式计时（`ttftMs`）时不再回退到总耗时，突发一律返回 `undefined`。
+  2. **新增首字耗时（TTFT）指标**：
+     - `DecodeTimingStore` 在首个内容事件到达时即写入在途 `ttftMs`（并在 `done` 时随完整 `StreamTiming` 归档），突发或纯工具轮即使不产出 TPS 也照常保留 `ttftMs`；
+     - `LiveStateView` 新增 `ttftMs?: number`，由 `createLiveView` 的 `rememberTtftMs` / `lastEntryTtftMs` 投影；
+     - 工作台 `RuntimeSection` 升级为「缓存命中率 · 首字耗时 (TTFT) · 输出速度 (TPS)」三栏指标卡（`< 1000ms` 显示 `N ms`，`>= 1000ms` 显示 `X.X s`），折叠摘要同步展示 `首字 ...`。
+  3. **缓存命中率口径加固**：
+     - `lastEntryUsage` 跳过 `error` / `aborted` 及 `promptTokensOf(usage) <= 0` 的空占位条目；
+     - `liveFrom` 在 `live.generation.message.stopReason === 'pending'` 时不拿半成品 `usage` 覆盖上一轮已完成的缓存命中率；
+     - `formatCacheHitRatio` 在 `0 < ratio < 1` 时若 1 位小数会四舍五入为 `0.0%` 或 `100.0%`，自动升至 2 位小数并钳制在 `[0.01%, 99.99%]`。
+- **验证**：
+  - `test/stream-timing-tps.test.ts`、`test/web-lazy-markdown.test.ts`、`test/web-render-usage.test.ts`、`test/live-view-thinking.test.ts` 全绿；
+  - `node scripts/decisions-index.mjs --check` 校验索引一致。
+- **回滚**：revert 对应提交即可，无 schema 变更与数据迁移。

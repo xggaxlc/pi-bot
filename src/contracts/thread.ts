@@ -281,8 +281,13 @@ export interface LiveStateView {
   /** Cache hit ratio (`cacheRead / (input + cacheRead + cacheWrite)`) in `[0, 1]` of the last model response. */
   cacheHitRatio?: number;
   /**
-   * Output generation speed (tokens/s) of the last measurable model response, preferring decode duration
-   * (first output event -> done, excluding prefill/TTFT and retries) and falling back to total `durationMs`.
+   * Time to first token (ms) of the latest streamed assistant response in this conversation:
+   * monotonic elapsed time from stream start to the first content event (text, reasoning, or tool call).
+   */
+  ttftMs?: number;
+  /**
+   * Output generation speed (tokens/s) of the last measurable model response, timed over the decode window
+   * (`DecodeOf`: answer tokens from `firstTextMs` when reasoning is present, else from `ttftMs`, with burst/held filters).
    */
   tokensPerSecond?: number;
   /** Stored `pi.agent.model` for this conversation, when configured on the agent doc. */

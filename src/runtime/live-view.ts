@@ -33,11 +33,14 @@ import {
   contextTokensOfEntries,
   countsAsUnread,
   createAttachmentTombstoneCache,
+  decodeOf,
+  decodeWindowOf,
   effectiveOutputTokens,
   extractText,
   extractThinking,
   formatThreadEntry,
   lastEntryTokensPerSecond,
+  lastEntryTtftMs,
   lastEntryUsage,
   promptOriginOf,
   promptPreviewOf,
@@ -45,10 +48,13 @@ import {
   QUEUED_FILE_LINE,
   queuedAttachments,
   queuedText,
+  reasoningTokensOf,
   storedNameOf,
   tokensPerSecondOf,
+  ttftMsOf,
   type AssistantMessageLike,
   type DecodeTimingResolver,
+  type StreamTiming,
   type UsageLike,
 } from './live-view-entries.js';
 
@@ -59,6 +65,7 @@ export type {
   LiveStateView,
   PromptPreviewView,
   QueuedSubmission,
+  StreamTiming,
   ThreadAttachment,
   ThreadEntry,
 };
@@ -70,15 +77,20 @@ export {
   cleanUserMessageText,
   contextTokensOfEntries,
   countsAsUnread,
+  decodeOf,
+  decodeWindowOf,
   effectiveOutputTokens,
   lastEntryTokensPerSecond,
+  lastEntryTtftMs,
   lastEntryUsage,
   promptOriginOf,
   promptPreviewOf,
   QUEUED_FILE_LINE,
   queuedAttachments,
+  reasoningTokensOf,
   storedNameOf,
   tokensPerSecondOf,
+  ttftMsOf,
 };
 
 const log = createLogger('platform');
@@ -141,6 +153,7 @@ export function createLiveView(deps: LiveViewDeps) {
      */
     lastContextTokens: new Map<string, number>(),
     lastCacheMetrics: new Map<string, { cacheReadTokens: number; cacheHitRatio: number }>(),
+    lastTtftMs: new Map<string, number>(),
     lastTokensPerSecond: new Map<string, number>(),
 
     /**
@@ -240,20 +253,30 @@ export function createLiveView(deps: LiveViewDeps) {
       // leave `contextWindow` permanently unknown. Fall back to the thread index's cached `conversationId → botId`.
       const threadBotId =
         (typeof threadDoc?.botId === 'string' ? threadDoc.botId : '') || (this.threads.botIdOf(threadKey) ?? '');
-      // `live.generation.message` is a throttled partial that usually has no `usage` yet, and it is removed the
-      // moment the run ends — so the durable source is the transcript: the newest assistant entry carries the
-      // complete `AssistantMessage`. Order: in-flight partial, newest assistant entry, then the cache.
+      // `live.generation.message` is a throttled partial that usually has no `usage` yet (or on Anthropic proxies
+      // carries only `message_start` input tokens while `stopReason === 'pending'` before `message_delta` arrives),
+      // and it is removed the moment the run ends — so the durable source is the transcript: the newest assistant
+      // entry carries the complete `AssistantMessage`. Order: settled in-flight partial, newest assistant entry, cache.
+      const inFlightMessage = live?.generation?.message as AssistantMessageLike | undefined;
+      const inFlightSettledUsage =
+        inFlightMessage &&
+        inFlightMessage.stopReason !== 'pending' &&
+        inFlightMessage.stopReason !== 'error' &&
+        inFlightMessage.stopReason !== 'aborted'
+          ? inFlightMessage.usage
+          : undefined;
       const usageSources: ReadonlyArray<UsageLike | undefined> = [
-        (live?.generation?.message as { usage?: UsageLike } | undefined)?.usage,
+        inFlightSettledUsage,
         this.lastEntryUsage(conversationView.entries),
       ];
       const contextTokens = this.rememberContextTokens(threadKey, usageSources);
       const cacheMetrics = this.rememberCacheMetrics(threadKey, usageSources);
+      const ttftMs = this.rememberTtftMs(threadKey, [
+        ttftMsOf(inFlightMessage, deps.decodeTiming),
+        lastEntryTtftMs(conversationView.entries, deps.decodeTiming),
+      ]);
       const tokensPerSecond = this.rememberTokensPerSecond(threadKey, [
-        tokensPerSecondOf(
-          live?.generation?.message as AssistantMessageLike | undefined,
-          deps.decodeTiming,
-        ),
+        tokensPerSecondOf(inFlightMessage, deps.decodeTiming),
         lastEntryTokensPerSecond(conversationView.entries, deps.decodeTiming),
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
@@ -357,6 +380,7 @@ export function createLiveView(deps: LiveViewDeps) {
               cacheHitRatio: cacheMetrics.cacheHitRatio,
             }
           : {}),
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
         ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
         ...(todos && todos.length > 0 ? { todos } : {}),
       };
@@ -403,6 +427,23 @@ export function createLiveView(deps: LiveViewDeps) {
         return entry;
       }
       return this.lastCacheMetrics.get(conversationId);
+    },
+
+    rememberTtftMs(
+      conversationId: string,
+      sources: ReadonlyArray<number | undefined>,
+    ): number | undefined {
+      for (const ttft of sources) {
+        if (typeof ttft !== 'number' || !Number.isFinite(ttft) || ttft <= 0) continue;
+        this.lastTtftMs.delete(conversationId);
+        this.lastTtftMs.set(conversationId, ttft);
+        if (this.lastTtftMs.size > CONTEXT_TOKEN_CACHE_MAX) {
+          const oldest = this.lastTtftMs.keys().next().value;
+          if (oldest !== undefined) this.lastTtftMs.delete(oldest);
+        }
+        return ttft;
+      }
+      return this.lastTtftMs.get(conversationId);
     },
 
     rememberTokensPerSecond(
@@ -538,6 +579,7 @@ export function createLiveView(deps: LiveViewDeps) {
     clearContextTokens(): void {
       this.lastContextTokens.clear();
       this.lastCacheMetrics.clear();
+      this.lastTtftMs.clear();
       this.lastTokensPerSecond.clear();
     },
   };

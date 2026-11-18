@@ -70,11 +70,37 @@ export function usageErrorText(code?: string): string {
 
 /**
  * 缓存命中率：`null`（零分母 = 这段窗口没有调用）→ `—`。这是本文件最容易写错的一行 —— 见文件头第 1 条。
- * 分母大于 0 但一次没命中是真的 `0`，照实显示 `0.0%`；两者不是一回事，别合并成一个分支。
+ * 分母大于 0 但一次没命中是真的 `0`，照实显示 `0.0%`；全部命中显示 `100.0%`。
+ * 当 `0 < ratio < 1`（部分命中）且保留 1 位小数会四舍五入成 `0.0%` 或 `100.0%` 时，自动升到 2 位小数并钳制在
+ * `[0.01%, 99.99%]`（对齐 `yetone/magpie` 的 `HitPct`），避免有未命中 token 时误显示 `100.0%` 或有命中时误显示 `0.0%`。
  */
 export function formatCacheHitRatio(ratio: number | null | undefined): string {
   if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return '—';
-  return `${(ratio * 100).toFixed(1)}%`;
+  const clamped = Math.min(1, Math.max(0, ratio));
+  if (clamped <= 0) return '0.0%';
+  if (clamped >= 1) return '100.0%';
+  const oneDecimal = (clamped * 100).toFixed(1);
+  const parsedOne = Number(oneDecimal);
+  if (parsedOne > 0 && parsedOne < 100) {
+    return `${oneDecimal}%`;
+  }
+  const twoDecimal = (clamped * 100).toFixed(2);
+  const parsedTwo = Number(twoDecimal);
+  if (parsedTwo >= 100) return '99.99%';
+  if (parsedTwo <= 0) return '0.01%';
+  return `${twoDecimal}%`;
+}
+
+/**
+ * 首字耗时（TTFT）格式化：`< 1000ms` 显示整数 `ms`（如 `380 ms`），`>= 1000ms` 显示 1 位小数 `s`（如 `1.4 s`）。
+ */
+export function formatTtft(ttftMs: number | null | undefined): { value: string; unit: 'ms' | 's' } | null {
+  if (typeof ttftMs !== 'number' || !Number.isFinite(ttftMs) || ttftMs <= 0) return null;
+  const roundedMs = Math.round(ttftMs);
+  if (roundedMs < 1000) {
+    return { value: String(roundedMs), unit: 'ms' };
+  }
+  return { value: (roundedMs / 1000).toFixed(1), unit: 's' };
 }
 
 /** 千分位整数：表里的数字要对得齐、看得准，不做 `1.2M` 这类缩写。 */

@@ -299,7 +299,7 @@ export class Platform {
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
       decisionOf: (progressId) => this.decisionOf(progressId),
       secretRequestOf: (requestId) => this.secretRequests.secretRequestOf(requestId),
-      decodeTiming: (message) => this.decodeTiming.get(message),
+      decodeTiming: (message) => this.decodeTiming.getTiming(message),
     });
     // `harness` only exists once `start()` has run, so the read models reach it through a getter.
     this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
