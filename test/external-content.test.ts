@@ -5,14 +5,13 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 /**
- * G-4 外部内容隔离：四个来源（web_fetch / web_search / MCP / remote_bash；R-e 删掉那两个远程文件工具之后）
+ * G-4 外部内容隔离：三个来源（web_fetch / MCP / remote_bash；R-e 删掉那两个远程文件工具之后）
  * 的成功正文带标签、带一行提示、正文原样、标签只有一对。全部离线：抓取走注入的假 transport，
- * 搜索走 stub `fetch`，MCP 走假 client，远端走假 environmentsPool。
+ * MCP 走假 client，远端走假 environmentsPool。
  */
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-external-content-test-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
-delete process.env.BRAVE_API_KEY;
 
 const { EXTERNAL_NOTICE, externalNotice, wrapExternal, wrapLlmBlocks } = await import('../src/plugins/external-content.js');
 const { createWebPlugin } = await import('../src/plugins/web.js');
@@ -20,9 +19,7 @@ const { mcpToolToDurableTool } = await import('../src/plugins/mcp.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { createRemoteTools } = await import('../src/plugins/remote-tools.js');
 
-const realFetch = globalThis.fetch;
 after(() => {
-  globalThis.fetch = realFetch;
   fs.rmSync(data, { recursive: true, force: true });
 });
 
@@ -136,31 +133,6 @@ test('web_fetch: 纯文本正文原样进入标签；截断说明留在标签外
   assert.ok(text.includes('a'.repeat(500)));
   assert.ok(!text.includes('a'.repeat(501)), '超过 maxChars 的部分不应出现');
   assert.ok(text.includes('</untrusted_data>\n…(截断，原长 1200 字符)'), '截断说明是我们的句子，落在标签外');
-});
-
-// ------------------------------------------------------------------ web_search
-test('web_search: 结果列表被包裹（Brave 与 DuckDuckGo 两条路径）', async () => {
-  const fixture = fs.readFileSync(new URL('./fixtures/ddg-html-results.html', import.meta.url), 'utf8');
-  globalThis.fetch = (async () => new Response(fixture, { status: 200 })) as typeof fetch;
-  const search = createWebPlugin().tools?.find((tool) => tool.name === 'web_search') as unknown as {
-    execute: (args: { query: string }, api: unknown, ctx: unknown) => Promise<ToolResult>;
-  };
-  const text = textOf(await search.execute({ query: 'pi agent' }, undefined, undefined));
-  assert.ok(text.startsWith('<untrusted_data source="web_search" query="pi agent" provider="duckduckgo:html">'));
-  assert.ok(text.includes('GitHub - earendil-works/pi'), '标题照常出现');
-  assert.ok(text.includes('https://github.com/earendil-works/pi'), '链接照常出现');
-  assert.ok(text.endsWith('</untrusted_data>'));
-});
-
-test('web_search: 没找到结果时是我们自己的句子，不加标签', async () => {
-  const empty = fs.readFileSync(new URL('./fixtures/ddg-empty.html', import.meta.url), 'utf8');
-  globalThis.fetch = (async () => new Response(empty, { status: 200 })) as typeof fetch;
-  const search = createWebPlugin().tools?.find((tool) => tool.name === 'web_search') as unknown as {
-    execute: (args: { query: string }, api: unknown, ctx: unknown) => Promise<ToolResult>;
-  };
-  const text = textOf(await search.execute({ query: 'xyzzy' }, undefined, undefined));
-  assert.ok(text.includes('没有找到'));
-  assert.equal(countOf(text, OPEN_TAG), 0, '我们自己的报错句不能包进外部内容');
 });
 
 // ------------------------------------------------------------------ remote_*

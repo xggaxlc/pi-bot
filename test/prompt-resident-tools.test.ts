@@ -6,7 +6,7 @@
  * 提示词写着「用 `web_fetch`」，当轮却没有它，模型会去调一个它没有的工具（`unoffered`），用户看到的是「做不到 / 出错了」，
  * 而不是「先搜一下」。
  *
- * D241 补充：在能力清单末尾集中索引 21 个内置延迟工具名，明确告知模型须先 `tool_search`。
+ * D241 补充：在能力清单末尾集中索引 20 个内置延迟工具名，明确告知模型须先 `tool_search`。
  * 该节内部点名合法，但该节之外依然严禁私自点名延迟工具。
  *
  * 为什么用快照而不是现场拼一份 `instructionsFor`：快照就是请求体的归一化副本（假 provider 截的），并且五个场景
@@ -113,7 +113,7 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（21 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
+test('延迟的那一档不在快照的请求体里（20 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
   const { ROUTINE_SESSION_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
   const deferred = [
     'routine_create',
@@ -133,7 +133,6 @@ test('延迟的那一档不在快照的请求体里（21 个），常驻的那�
     'followup_list',
     'env_list',
     'remote_bash',
-    'web_search',
     'web_fetch',
     'skill_promote',
     'platform',

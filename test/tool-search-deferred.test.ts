@@ -201,7 +201,6 @@ const DEFERRED_TOOLS = [
   'routine_cancel_run',
   'routine_history',
   'platform',
-  'web_search',
   'web_fetch',
   'message_task',
   'cancel_task',

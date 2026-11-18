@@ -80,7 +80,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。
 </skills>
 
-=== system · instructions（3400 字符）===
+=== system · instructions（3383 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -115,7 +115,7 @@
 - 远程机器执行：env_list（列出已接入的远程服务器环境）、remote_bash（在远程服务器执行 shell 命令）
 - 沟通与投递：list_secrets
 - 技能扩展：skill_promote
-- 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）
+- 联网与检索：web_fetch（抓取网页纯文本内容）
 接入的 MCP 工具亦在其中。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。

@@ -29,8 +29,8 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-/** 不在注册表里、但别处还会出现的名字：`powershell`（Windows 上的终端，见 approvals.ts 的 SHELL_TOOLS）、`read_file`（旧转录）。 */
-const ALIASES = new Set(['powershell', 'read_file']);
+/** 不在注册表里、但别处还会出现的名字：`powershell`（Windows 上的终端，见 approvals.ts 的 SHELL_TOOLS）、`read_file` / `web_search`（旧转录）。 */
+const ALIASES = new Set(['powershell', 'read_file', 'web_search']);
 
 function registeredTools(): string[] {
   const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;

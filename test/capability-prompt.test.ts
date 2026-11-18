@@ -63,7 +63,7 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   // Code & engineering category
   assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）、grep/glob（全文检索代码与按模式找文件）'));
   // P-d（D174）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
-  assert.ok(!prompt.includes('web_search'), 'defers 的 web_search 不该出现在能力清单里');
+  assert.ok(!prompt.includes('web_fetch'), 'defers 的 web_fetch 不该出现在能力清单里');
   assert.ok(!prompt.includes('联网与检索'));
   // Todo category
   assert.ok(prompt.includes('- 待办管理：todo_write/todo_update/todo_read（规划与跟踪当前会话的多步待办）'));
@@ -237,9 +237,9 @@ test('bot with stripped plugins dynamically drops corresponding capabilities', (
   assert.ok(!instructions.includes('bash（执行 shell 命令）'));
   assert.ok(!instructions.includes('read/write/edit'));
 
-  // Web search must NOT appear
+  // Web fetch must NOT appear
   assert.ok(!instructions.includes('联网与检索'), 'web omitted when web plugin removed');
-  assert.ok(!instructions.includes('web_search'));
+  assert.ok(!instructions.includes('web_fetch'));
 
   // But bot-comm and memory should still be present
   assert.ok(instructions.includes('任务协作'));

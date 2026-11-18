@@ -648,7 +648,7 @@ export async function decideApprovalForPlatform(
 const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
-const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
+const NETWORK_TOOLS = new Set(['web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
