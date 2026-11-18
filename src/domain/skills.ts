@@ -451,7 +451,8 @@ export function expandSkillCommand(skills: readonly Skill[], text: string): stri
     ...helperLines,
     '</skill>',
   ].join('\n');
-  return parsed.args ? `${block}\n\n${parsed.args}` : block;
+  // `args` 是用户手打的内容，直接拼在块外会让 `<skill ...>` 在块外再开一个；与正文一样中和。
+  return parsed.args ? `${block}\n\n${neutralizeSkillTag(parsed.args)}` : block;
 }
 
 /**
