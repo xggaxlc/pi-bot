@@ -9,6 +9,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -176,123 +177,131 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
 }
 
 /**
- * OAuth 与订阅账号网格：统一展示 Claude Pro/Max、OpenAI Codex、GitHub Copilot、
- * Kimi Code、SuperGrok/xAI 等所有由 pi-ai 原生支持的订阅与 OAuth 登录方式。
- *
- * 独立导出以便无副作用单测渲染验证。
+ * 订阅与 OAuth 账号选择器 / 列表：仅在「连接订阅」选择器展开时列出所有可选厂商，
+ * 默认只展示已连接的账号，避免页面堆满未配置的大卡片。
  */
 export function SubscriptionAuthGrid({
   methods,
+  directAvailable = false,
+  directConnected = false,
   busy,
   onStart,
   onLogout,
 }: {
   methods: ProviderAuthMethod[];
+  directAvailable?: boolean;
+  directConnected?: boolean;
   busy: boolean;
   onStart(providerId: string, type: 'oauth' | 'api_key'): void;
   onLogout(providerId: string): void;
 }) {
   const oauthProviders = oauthAuthProviders(methods);
   const extraKeys = extraStoredKeyProviders(methods);
-  if (oauthProviders.length === 0 && extraKeys.length === 0) return null;
+  if (!directAvailable && oauthProviders.length === 0 && extraKeys.length === 0) return null;
 
   return (
     <div className="space-y-2.5">
-      {oauthProviders.length > 0 && (
-        <div
-          aria-label="其他订阅与 OAuth 账号"
-          className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
-        >
-          {oauthProviders.map((provider) => {
-            const info = subscriptionDisplay(provider);
-            if (!info) return null;
-            const connectedOAuth = provider.credentialType === 'oauth';
-            const connectedKey = provider.credentialType === 'api_key';
-            const isConnected = connectedOAuth || connectedKey;
-
-            return (
-              <div
-                key={provider.providerId}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col justify-between gap-2.5 shadow-[var(--shadow-xs)] min-w-0"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
-                        {info.title}
-                      </span>
-                      <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono shrink-0">
-                        {provider.providerId}
-                      </span>
-                    </div>
-
-                    {connectedOAuth ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>已连接</span>
-                      </span>
-                    ) : connectedKey ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200/60 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/60 whitespace-nowrap shrink-0">
-                        <KeyRound className="w-2.5 h-2.5" />
-                        <span>API Key</span>
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                        未连接
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-                    {info.subtitle}
-                    {typeof provider.modelCount === 'number' && provider.modelCount > 0 && (
-                      <span className="ml-1 text-[var(--text-secondary)]">· {provider.modelCount} 个模型</span>
-                    )}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
-                    <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                    <span>{info.isSubscription ? '订阅账号' : 'OAuth 凭据'}</span>
+      <div
+        aria-label="选择要连接的订阅或 OAuth 账号"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+      >
+        {directAvailable && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
+                  ChatGPT 订阅（浏览器）
+                </span>
+                {directConnected && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                    已连接
                   </span>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      className={connectedOAuth ? actionBtn : primaryBtn}
-                      disabled={busy}
-                      onClick={() => {
-                        if (
-                          !isConnected ||
-                          window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)
-                        ) {
-                          onStart(provider.providerId, 'oauth');
-                        }
-                      }}
-                    >
-                      <span>{info.actionLabel}</span>
-                    </button>
-
-                    {isConnected && (
-                      <button
-                        type="button"
-                        className={actionBtn}
-                        disabled={busy}
-                        onClick={() => onLogout(provider.providerId)}
-                        title={`断开 ${info.title}`}
-                      >
-                        <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
-                        <span>断开</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+                )}
               </div>
-            );
-          })}
-        </div>
-      )}
+              <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                官网浏览器授权直连（需 1455 端口）
+              </p>
+            </div>
+            <button
+              type="button"
+              className={directConnected ? actionBtn : primaryBtn}
+              disabled={busy}
+              onClick={() => onStart('chatgpt-subscription', 'oauth')}
+            >
+              {directConnected ? '重连' : '连接'}
+            </button>
+          </div>
+        )}
+
+        {oauthProviders.map((provider) => {
+          const info = subscriptionDisplay(provider);
+          if (!info) return null;
+          const connectedOAuth = provider.credentialType === 'oauth';
+          const connectedKey = provider.credentialType === 'api_key';
+          const isConnected = connectedOAuth || connectedKey;
+
+          return (
+            <div
+              key={provider.providerId}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
+                    {info.title}
+                  </span>
+                  <span className="px-1 py-0.2 rounded text-[9.5px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono shrink-0">
+                    {provider.providerId}
+                  </span>
+                  {connectedOAuth && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                      已连接
+                    </span>
+                  )}
+                  {connectedKey && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-sky-50 text-sky-700 border border-sky-200/60 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/60">
+                      API Key
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5" title={info.subtitle}>
+                  {info.subtitle}
+                  {typeof provider.modelCount === 'number' && provider.modelCount > 0 ? ` · ${provider.modelCount} 模型` : ''}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  className={connectedOAuth ? actionBtn : primaryBtn}
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      !isConnected ||
+                      window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)
+                    ) {
+                      onStart(provider.providerId, 'oauth');
+                    }
+                  }}
+                >
+                  {connectedOAuth ? '重连' : info.isSubscription ? '登录' : '授权'}
+                </button>
+                {isConnected && (
+                  <button
+                    type="button"
+                    className={actionBtn}
+                    disabled={busy}
+                    onClick={() => onLogout(provider.providerId)}
+                    title={`断开 ${info.title}`}
+                  >
+                    断开
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
       {extraKeys.length > 0 && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -327,6 +336,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
   const [direct, setDirect] = useState<{ connected: boolean; catalog: string; models: { id: string; name: string; selectable: boolean }[] }>();
   const [showAllDirectModels, setShowAllDirectModels] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
     if (!auth.enabled || auth.required) return;
@@ -428,6 +438,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     setError('');
     setStatusNotice('');
     setSnapshot(undefined);
+    setPickerOpen(false);
     setSelected(providerId);
     attempt.current?.dispose();
     const current = new ProviderAuthAttempt();
@@ -505,9 +516,10 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
 
   const canManageAuth = auth.enabled && !auth.required && !denied;
   const oauthList = oauthAuthProviders(methods);
-  const connectedCount =
-    (direct?.connected ? 1 : 0) +
-    oauthList.filter((m) => m.credentialType === 'oauth').length;
+  const connectedOAuthProviders = oauthList.filter((m) => m.credentialType === 'oauth');
+  const extraKeys = extraStoredKeyProviders(methods);
+  const directAvailable = methods.some((m) => m.providerId === 'chatgpt-subscription');
+  const connectedCount = (direct?.connected ? 1 : 0) + connectedOAuthProviders.length;
   const directModels = direct?.models ?? [];
   const visibleDirectModels = showAllDirectModels ? directModels : directModels.slice(0, 8);
   const selectedLabel = authProviderLabel(selected, methods);
@@ -516,11 +528,11 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     <section aria-label="订阅与账号授权" className="space-y-3 text-xs text-[var(--text-primary)] min-w-0">
       {/* Section Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>订阅与账号授权 (Subscriptions / OAuth)</span>
+              <span>订阅账号 (OAuth)</span>
             </h4>
             {canManageAuth && (
               <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
@@ -529,9 +541,30 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            直接登录 ChatGPT、Claude Pro/Max、Codex、GitHub Copilot 等账号；凭据保存在当前实例，不覆盖下方 API Key 厂商。
+            直接登录 ChatGPT、Claude Pro/Max、Codex、GitHub Copilot、Kimi Code 等订阅账号；凭据独立保存，不覆盖下方 API Key。
           </p>
         </div>
+
+        {canManageAuth && (
+          <button
+            type="button"
+            disabled={busy || running || methods.length === 0}
+            onClick={() => setPickerOpen((prev) => !prev)}
+            className={pickerOpen ? actionBtn : primaryBtn}
+          >
+            {pickerOpen ? (
+              <>
+                <X className="w-3.5 h-3.5 shrink-0" />
+                <span>收起列表</span>
+              </>
+            ) : (
+              <>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>连接订阅账号</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       {!canManageAuth ? (
@@ -619,137 +652,253 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             </div>
           )}
 
-          {/* Featured Card: ChatGPT 订阅（浏览器直连） */}
-          <div
-            aria-label="ChatGPT 订阅"
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] space-y-2.5"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-semibold text-xs sm:text-sm text-[var(--text-primary)]">
-                    ChatGPT 订阅（浏览器直连）
+          {/* Expandable Picker: shown only on user click */}
+          {pickerOpen && (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  选择要授权连接的订阅或 OAuth 账号：
+                </span>
+              </div>
+              <SubscriptionAuthGrid
+                methods={methods}
+                directAvailable={directAvailable}
+                directConnected={Boolean(direct?.connected)}
+                busy={busy || running}
+                onStart={(providerId, type) => void start(providerId, type)}
+                onLogout={(providerId) =>
+                  void logout(
+                    providerId,
+                    `断开 ${authProviderLabel(providerId, methods)} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`,
+                    '已断开连接并刷新模型目录。',
+                  )
+                }
+              />
+            </div>
+          )}
+
+          {/* Connected Accounts List (only connected items!) */}
+          {connectedCount === 0 && extraKeys.length === 0 ? (
+            !pickerOpen && (
+              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">尚未连接订阅账号</p>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    支持 ChatGPT、Claude Pro/Max、OpenAI Codex、GitHub Copilot、Kimi Code、xAI 等
+                  </p>
+                </div>
+                {methods.length === 0 && (
+                  <span role="status" className="text-[11px] text-[var(--text-muted)]">
+                    正在读取可用方式…
                   </span>
-                  <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono">
-                    chatgpt-subscription
-                  </span>
-                  <span
-                    role="status"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                      direct?.connected
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
-                        : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)] border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {direct?.connected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-                    <span>{direct?.connected ? '已连接 ChatGPT 账号' : '尚未连接'}</span>
-                  </span>
-                  {direct?.catalog === 'stale' && (
-                    <span role="alert" className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200/60 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
-                      目录陈旧，请刷新
-                    </span>
+                )}
+              </div>
+            )
+          ) : (
+            <div className="space-y-2">
+              {/* Connected ChatGPT Direct Card */}
+              {direct?.connected && (
+                <div
+                  aria-label="ChatGPT 订阅"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] space-y-2.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-xs sm:text-sm text-[var(--text-primary)]">
+                          ChatGPT 订阅（浏览器直连）
+                        </span>
+                        <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono">
+                          chatgpt-subscription
+                        </span>
+                        <span
+                          role="status"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span>已连接 ChatGPT 账号</span>
+                        </span>
+                        {direct.catalog === 'stale' && (
+                          <span role="alert" className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200/60 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                            目录陈旧，请刷新
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        直连 OpenAI Responses API（需服务器 1455 回调端口，远端可粘贴回调地址）。
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy || running}
+                        onClick={() => void start('chatgpt-subscription', 'oauth')}
+                      >
+                        重新登录
+                      </button>
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy || running}
+                        onClick={() => {
+                          if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) {
+                            void start('chatgpt-subscription', 'oauth');
+                          }
+                        }}
+                      >
+                        更换账号
+                      </button>
+                      <button type="button" className={actionBtn} disabled={busy || running} onClick={() => void refreshDirect()}>
+                        <RefreshCw className={`w-3 h-3 text-[var(--text-muted)] ${busy ? 'animate-spin' : ''}`} />
+                        <span>刷新模型</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy || running}
+                        onClick={() =>
+                          void logout(
+                            'chatgpt-subscription',
+                            '断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。',
+                            '已登出并刷新模型目录。',
+                          )
+                        }
+                      >
+                        <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
+                        <span>断开</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {directModels.length > 0 && (
+                    <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10.5px] text-[var(--text-muted)] mr-0.5">可用模型 ({directModels.length}):</span>
+                      {visibleDirectModels.map((model) => (
+                        <span
+                          key={model.id}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono break-all ${
+                            model.selectable
+                              ? 'bg-[var(--bg-surface-2)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                              : 'bg-amber-50/50 dark:bg-amber-950/30 border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
+                          }`}
+                          title={model.selectable ? model.id : '能力未知：需要权威元数据或显式运行配置，暂不可选择'}
+                        >
+                          {model.name}
+                          {!model.selectable && ' · 能力未知'}
+                        </span>
+                      ))}
+                      {directModels.length > 8 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllDirectModels((v) => !v)}
+                          className="text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer ml-1"
+                        >
+                          {showAllDirectModels ? '收起' : `查看全部 (${directModels.length})`}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  直连 OpenAI Responses API；登录需服务器 1455 回调端口可用（远端浏览器可粘贴完整回调地址）。
-                </p>
-              </div>
+              )}
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  className={direct?.connected ? actionBtn : primaryBtn}
-                  disabled={busy || running || !methods.some((m) => m.providerId === 'chatgpt-subscription')}
-                  onClick={() => void start('chatgpt-subscription', 'oauth')}
-                >
-                  <span>{direct?.connected ? '重新登录' : '连接 ChatGPT 账号'}</span>
-                </button>
-                {direct?.connected && (
-                  <>
-                    <button
-                      type="button"
-                      className={actionBtn}
-                      disabled={busy || running}
-                      onClick={() => {
-                        if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) {
-                          void start('chatgpt-subscription', 'oauth');
+              {/* Connected OAuth / Subscription Cards */}
+              {connectedOAuthProviders.map((provider) => {
+                const info = subscriptionDisplay(provider);
+                if (!info) return null;
+                return (
+                  <div
+                    key={provider.providerId}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-xs sm:text-sm text-[var(--text-primary)]">{info.title}</span>
+                        <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono">
+                          {provider.providerId}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span>{info.isSubscription ? '已连接（订阅）' : '已连接（OAuth）'}</span>
+                        </span>
+                        {typeof provider.modelCount === 'number' && provider.modelCount > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                            <Sparkles className="w-3 h-3 text-amber-500" />
+                            <span>{provider.modelCount} 个模型可用</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">{info.subtitle}</p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy || running}
+                        onClick={() => {
+                          if (window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)) {
+                            void start(provider.providerId, 'oauth');
+                          }
+                        }}
+                      >
+                        重新授权
+                      </button>
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy || running}
+                        onClick={() =>
+                          void logout(
+                            provider.providerId,
+                            `断开 ${info.title} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`,
+                            '已断开连接并刷新模型目录。',
+                          )
                         }
-                      }}
-                    >
-                      更换账号
-                    </button>
-                    <button type="button" className={actionBtn} disabled={busy || running} onClick={() => void refreshDirect()}>
-                      <RefreshCw className={`w-3 h-3 text-[var(--text-muted)] ${busy ? 'animate-spin' : ''}`} />
-                      <span>刷新模型</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={actionBtn}
-                      disabled={busy || running}
-                      onClick={() =>
-                        void logout(
-                          'chatgpt-subscription',
-                          '断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。',
-                          '已登出并刷新模型目录。',
-                        )
-                      }
-                    >
-                      <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
-                      <span>断开连接</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
+                      >
+                        <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
+                        <span>断开</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
 
-            {directModels.length > 0 && (
-              <div className="pt-1 flex flex-wrap items-center gap-1.5">
-                <span className="text-[10.5px] text-[var(--text-muted)] mr-0.5">可用模型 ({directModels.length}):</span>
-                {visibleDirectModels.map((model) => (
-                  <span
-                    key={model.id}
-                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono break-all ${
-                      model.selectable
-                        ? 'bg-[var(--bg-surface-2)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-                        : 'bg-amber-50/50 dark:bg-amber-950/30 border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
-                    }`}
-                    title={model.selectable ? model.id : '能力未知：需要权威元数据或显式运行配置，暂不可选择'}
-                  >
-                    {model.name}
-                    {!model.selectable && ' · 能力未知'}
+              {/* Legacy extra API key credentials stored in auth.json */}
+              {extraKeys.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                    <KeyRound className="w-3 h-3" />
+                    <span>实例 auth.json 中的其他凭据：</span>
                   </span>
-                ))}
-                {directModels.length > 8 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllDirectModels((v) => !v)}
-                    className="text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer ml-1"
-                  >
-                    {showAllDirectModels ? '收起' : `查看全部 (${directModels.length})`}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* All other Subscription & OAuth Providers */}
-          {methods.length === 0 ? (
-            <p role="status" className="text-[11px] text-[var(--text-muted)]">
-              正在读取可用授权方式…
-            </p>
-          ) : (
-            <SubscriptionAuthGrid
-              methods={methods}
-              busy={busy || running}
-              onStart={(providerId, type) => void start(providerId, type)}
-              onLogout={(providerId) =>
-                void logout(
-                  providerId,
-                  `断开 ${authProviderLabel(providerId, methods)} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`,
-                  '已断开连接并刷新模型目录。',
-                )
-              }
-            />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {extraKeys.map((provider) => (
+                      <span
+                        key={provider.providerId}
+                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                      >
+                        <span className="font-mono text-[var(--text-primary)]">{provider.providerId}</span>
+                        <button
+                          type="button"
+                          disabled={busy || running}
+                          onClick={() =>
+                            void logout(
+                              provider.providerId,
+                              `断开 ${provider.providerId} 的实例凭据？`,
+                              '已断开连接并刷新模型目录。',
+                            )
+                          }
+                          className="text-red-600 dark:text-red-400 hover:underline cursor-pointer disabled:opacity-40"
+                        >
+                          断开
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Concise collapsible details for edge-case policies */}
