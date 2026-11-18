@@ -1,17 +1,29 @@
 import { api } from './api';
 
+export interface ProviderAuthMethodOption {
+  type: 'oauth' | 'api_key';
+  name: string;
+  isSubscription?: boolean;
+  loginLabel?: string;
+}
+
 export interface ProviderAuthMethod {
   providerId: string;
+  name?: string;
+  modelCount?: number;
   credentialType?: 'oauth' | 'api_key';
-  methods: { type: 'oauth' | 'api_key'; name: string; isSubscription?: boolean }[];
+  methods: ProviderAuthMethodOption[];
 }
+
 export type AuthStep =
   | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
   | { type: 'select'; message: string; options: { id: string; label: string; description?: string }[] };
+
 export type AuthEvent =
   | { type: 'auth_url'; url: string; instructions?: string }
   | { type: 'device_code'; userCode: string; verificationUri: string }
   | { type: 'info' | 'progress'; message: string };
+
 export interface ProviderAuthSnapshot {
   id: string;
   state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
@@ -19,16 +31,108 @@ export interface ProviderAuthSnapshot {
   errorCode?: 'callback_port_unavailable' | 'authorization_failed';
   interaction: { closed: boolean; events: AuthEvent[]; prompt?: { id: string; step: AuthStep } };
 }
-/**
- * 已有专属入口的厂商：ChatGPT 订阅卡（`chatgpt-subscription`）与各厂商 API key 卡（`openai`）。
- * `openai-codex` 的设备登录在设置页不再单独展示，凭据与 `openai-codex/*` 模型照常可用。
- * 这些厂商绝不出现在「其他厂商授权」折叠区里，避免同一授权出现两个入口。
- */
-const CARD_MANAGED_PROVIDERS: readonly string[] = ['openai', 'openai-codex', 'chatgpt-subscription'];
 
-/** 通用授权列表：只保留没有专属卡片的厂商（`anthropic`、`github-copilot`、`openrouter` 等 OAuth/订阅登录靠它）。 */
-export function otherProviderMethods(methods: ProviderAuthMethod[]): ProviderAuthMethod[] {
-  return methods.filter((provider) => !CARD_MANAGED_PROVIDERS.includes(provider.providerId));
+/** ChatGPT Direct 卡独立管理，裸 `openai` 不走此 OAuth 入口，避免同一授权出现两个入口。 */
+const DIRECT_CARD_EXCLUDED = new Set(['openai', 'chatgpt-subscription']);
+
+const SUBSCRIPTION_META: Record<string, { title: string; subtitle: string; order: number }> = {
+  anthropic: {
+    title: 'Anthropic (Claude Pro/Max)',
+    subtitle: '使用 Claude Pro / Max 订阅额度（浏览器授权或复制授权码）',
+    order: 0,
+  },
+  'openai-codex': {
+    title: 'OpenAI Codex',
+    subtitle: 'ChatGPT Plus / Pro 设备验证码登录（无需 1455 端口）',
+    order: 1,
+  },
+  'github-copilot': {
+    title: 'GitHub Copilot',
+    subtitle: 'GitHub Copilot 订阅账号（设备验证码授权）',
+    order: 2,
+  },
+  'kimi-coding': {
+    title: 'Kimi Code',
+    subtitle: 'Kimi Code 编程订阅账号（设备验证码授权）',
+    order: 3,
+  },
+  xai: {
+    title: 'xAI (Grok)',
+    subtitle: 'SuperGrok / X Premium 订阅账号（设备验证码授权）',
+    order: 4,
+  },
+  meta: {
+    title: 'Meta AI',
+    subtitle: 'Meta Muse 订阅账号授权',
+    order: 5,
+  },
+  openrouter: {
+    title: 'OpenRouter OAuth',
+    subtitle: '通过 OpenRouter 官网授权一键生成实例凭据',
+    order: 6,
+  },
+  radius: {
+    title: 'Pi Radius',
+    subtitle: 'Pi Radius 托管网关账号授权',
+    order: 7,
+  },
+};
+
+export interface SubscriptionDisplayInfo {
+  title: string;
+  subtitle: string;
+  isSubscription: boolean;
+  actionLabel: string;
+  oauthMethod: ProviderAuthMethodOption;
+}
+
+export function subscriptionDisplay(provider: ProviderAuthMethod): SubscriptionDisplayInfo | undefined {
+  const oauthMethod = provider.methods.find((m) => m.type === 'oauth');
+  if (!oauthMethod) return undefined;
+  const meta = SUBSCRIPTION_META[provider.providerId];
+  const isSubscription = oauthMethod.isSubscription === true;
+  return {
+    title: meta?.title || provider.name || oauthMethod.name || provider.providerId,
+    subtitle: meta?.subtitle || oauthMethod.loginLabel || oauthMethod.name,
+    isSubscription,
+    actionLabel: provider.credentialType === 'oauth'
+      ? '重新授权'
+      : (isSubscription ? '登录订阅' : '账号登录'),
+    oauthMethod,
+  };
+}
+
+export function authProviderLabel(providerId: string, methods: readonly ProviderAuthMethod[]): string {
+  if (providerId === 'chatgpt-subscription') return 'ChatGPT 订阅';
+  const meta = SUBSCRIPTION_META[providerId];
+  if (meta) return meta.title;
+  const found = methods.find((m) => m.providerId === providerId);
+  return found?.name || providerId;
+}
+
+/** 仅保留非 ChatGPT-Direct 的 OAuth/订阅厂商（过滤掉纯 API Key 厂商与重复入口）。 */
+export function oauthAuthProviders(methods: readonly ProviderAuthMethod[]): ProviderAuthMethod[] {
+  return methods
+    .filter((provider) => (
+      !DIRECT_CARD_EXCLUDED.has(provider.providerId) &&
+      provider.methods.some((m) => m.type === 'oauth')
+    ))
+    .slice()
+    .sort((a, b) => {
+      const oa = SUBSCRIPTION_META[a.providerId]?.order ?? 99;
+      const ob = SUBSCRIPTION_META[b.providerId]?.order ?? 99;
+      if (oa !== ob) return oa - ob;
+      return a.providerId.localeCompare(b.providerId);
+    });
+}
+
+/** 实例 auth.json 中已保存但无 OAuth 入口的 API Key 凭据（用于可见与登出清理）。 */
+export function extraStoredKeyProviders(methods: readonly ProviderAuthMethod[]): ProviderAuthMethod[] {
+  return methods.filter((provider) => (
+    !DIRECT_CARD_EXCLUDED.has(provider.providerId) &&
+    !provider.methods.some((m) => m.type === 'oauth') &&
+    provider.credentialType === 'api_key'
+  ));
 }
 
 const path = (id: string) => `/api/provider-auth/${encodeURIComponent(id)}`;
@@ -94,6 +198,9 @@ export function authPollDelay(visible: boolean, running: boolean): number | unde
   return visible && running ? 1500 : undefined;
 }
 export const authStateText: Record<ProviderAuthSnapshot['state'], string> = {
-  running: '授权进行中', succeeded: '授权成功，模型目录已刷新', failed: '授权失败。请重试；凭据可能已写入，必要时登出后重新登录。',
-  cancelled: '已请求取消；取消不回滚已写入的凭据，可使用登出清除。', expired: '授权已过期，请重新开始。',
+  running: '授权进行中…',
+  succeeded: '授权成功，模型目录已刷新',
+  failed: '授权失败。请重试；凭据可能已写入，必要时断开后重新登录。',
+  cancelled: '已请求取消；取消不回滚已写入的凭据，可使用断开/登出清除。',
+  expired: '授权已过期，请重新开始。',
 };

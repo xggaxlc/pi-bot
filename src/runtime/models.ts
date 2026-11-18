@@ -199,10 +199,66 @@ export class ModelManager {
       catalog: c?.status ?? 'empty', models: c?.entries ?? [] };
   }
 
+  private get canUseRemoteCatalog(): boolean {
+    return process.env.PI_BOT_TEST !== '1' && process.env.PI_OFFLINE === undefined;
+  }
+
   refreshDirect(): Promise<void> {
     return this.update(async () => {
+      if (this.canUseRemoteCatalog && this.directConnection) {
+        await this.directConnection.runtime.refresh({
+          allowNetwork: true,
+          providers: ['openai'],
+          force: true,
+          signal: AbortSignal.timeout(5000),
+        }).catch(() => {});
+      }
       await this.directConnection?.refresh();
       await this.synchronizeAuth(this.models);
+    });
+  }
+
+  private scheduleBackgroundCatalogRefresh(runtime: ModelRuntime): void {
+    if (!this.canUseRemoteCatalog) {
+      if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
+      return;
+    }
+    void this.update(async () => {
+      if (this.runtime !== runtime) return;
+      await runtime.refresh({ allowNetwork: true, signal: AbortSignal.timeout(5000) });
+      await this.synchronizeAuth(runtime);
+    }).catch((error) => {
+      log.warn('background remote catalog refresh failed', error);
+    });
+  }
+
+  /**
+   * 同步在线模型目录（pi.dev 远程增量目录 + 已连接的 ChatGPT 订阅账号目录）。
+   * 测试或离线模式（`PI_BOT_TEST=1` / `PI_OFFLINE`）下只走本地同步，不发外网请求。
+   */
+  syncRemoteCatalogs(): Promise<{ modelCount: number }> {
+    return this.update(async () => {
+      const runtime = this.models;
+      const result = await runtime.refresh({
+        allowNetwork: this.canUseRemoteCatalog,
+        force: true,
+        signal: AbortSignal.timeout(8000),
+      });
+      await this.synchronizeAuth(runtime);
+      if (result.aborted) {
+        throw new Error('同步在线模型目录超时或已取消');
+      }
+      if (result.errors.size > 0) {
+        const summary = [...result.errors.entries()]
+          .map(([providerId, err]) => `${providerId}: ${err.message}`)
+          .slice(0, 3)
+          .join('；');
+        throw new Error(`部分模型目录同步失败：${summary}`);
+      }
+      if (this.canUseRemoteCatalog && this.directStatus.connected && this.directConnection?.status === 'stale') {
+        throw new Error('ChatGPT 订阅账号模型目录刷新失败，已保留原目录');
+      }
+      return { modelCount: this.list().length };
     });
   }
   private runtime: ModelRuntime | undefined;
@@ -401,7 +457,7 @@ export class ModelManager {
     if (this.runtime) this.authenticatedModels = await this.authenticatedCatalog(this.runtime);
     this._catalogVersion += 1;
     this.initialized = true;
-    if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
+    if (this.runtime) this.scheduleBackgroundCatalogRefresh(this.runtime);
   }
 
   /**
@@ -418,7 +474,7 @@ export class ModelManager {
       this.modelsJsonCache = null;
       this._catalogVersion += 1;
       log.info(`hot-reloaded ${this.list().length} models`);
-      if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
+      this.scheduleBackgroundCatalogRefresh(newRuntime);
     });
   }
 

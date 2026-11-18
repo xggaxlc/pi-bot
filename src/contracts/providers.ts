@@ -95,8 +95,17 @@ export interface FetchModelsResult {
 
 export interface BuiltinProviderPreset {
   id: string;
+  name?: string;
   apiProtocol: string;
   defaultBaseUrl?: string;
   envKeyHint?: string;
+  modelCount: number;
+  supportsApiKey?: boolean;
+  supportsOAuth?: boolean;
+  isSubscription?: boolean;
+}
+
+export interface SyncCatalogResult {
+  ok: boolean;
   modelCount: number;
 }

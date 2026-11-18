@@ -10,7 +10,7 @@
  * 方法，所以测试对 `Platform` 方法的替换在这里照样生效。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Harness, TaskId } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';

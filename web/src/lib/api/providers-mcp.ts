@@ -5,11 +5,16 @@ import type {
   ProviderInput,
   ProviderProbeResult,
   ProviderSummary,
+  SyncCatalogResult,
 } from '../../types';
 import { api } from './client';
 
 export function listProviders(): Promise<ProviderSummary[]> {
   return api<ProviderSummary[]>('/api/providers');
+}
+
+export function syncProviderCatalog(): Promise<SyncCatalogResult> {
+  return api<SyncCatalogResult>('/api/providers/sync-catalog', { method: 'POST', body: {} });
 }
 
 /** `POST /api/providers/:id/refresh-models`（#419）：只用服务端已保存的连接信息，响应只有计数。 */

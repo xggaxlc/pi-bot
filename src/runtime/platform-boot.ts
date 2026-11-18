@@ -7,7 +7,7 @@
  * 修复 → 对账 → 钟），放在一处读得到；这里每个函数只负责其中一段，彼此不互相调用。
  */
 import path from 'node:path';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { Harness, createRegistry } from '@earendil-works/pi-durable';
 import type { EnvTarget, Extension } from '@earendil-works/pi-durable';
 import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';

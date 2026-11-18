@@ -317,6 +317,9 @@ export function saveProvider(
       if (m.name === '' || m.name === null) {
         delete modelObj.name;
       }
+      if (m.catalogMetadata === null) {
+        delete modelObj.catalogMetadata;
+      }
 
       // 深度合并保留未显式传入的 input、cost 与 compat
       if (m.input !== undefined) {

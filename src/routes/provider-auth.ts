@@ -54,10 +54,19 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     // Static metadata only: never serialize provider objects, credentials or auth checks.
     return c.json(manager.models.getProviders().map((p) => ({
       providerId: p.id,
+      name: p.name,
+      modelCount: p.getModels().length,
       credentialType: credentials.find((entry) => entry.providerId === p.id)?.type,
       methods: [
         ...(p.auth.apiKey?.login ? [{ type: 'api_key', name: p.auth.apiKey.name }] : []),
-        ...(p.auth.oauth && p.id !== 'openai' ? [{ type: 'oauth', name: p.auth.oauth.name, isSubscription: p.auth.oauth.isSubscription === true }] : []),
+        ...(p.auth.oauth && p.id !== 'openai'
+          ? [{
+              type: 'oauth',
+              name: p.auth.oauth.name,
+              isSubscription: p.auth.oauth.isSubscription === true,
+              ...(p.auth.oauth.loginLabel ? { loginLabel: p.auth.oauth.loginLabel } : {}),
+            }]
+          : []),
       ],
     })).filter((p) => p.methods.length));
   });

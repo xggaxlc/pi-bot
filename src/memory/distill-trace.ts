@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { clampThinkingLevel } from '@earendil-works/pi-ai';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
 import { defineTask } from '@earendil-works/pi-durable';

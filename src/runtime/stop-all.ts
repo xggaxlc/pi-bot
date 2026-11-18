@@ -7,7 +7,7 @@
  * `Platform.previewStopAll` / `Platform.stopAllWork` 是同名转发，路由与插件的入口不变。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { BoardTask, SubagentRun } from '../domain/types.js';

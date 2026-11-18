@@ -10,18 +10,28 @@ export class DirectConnection {
   status: 'empty' | 'available' | 'stale' = 'empty';
   private generation = 0;
   private allowed: Model<Api>[] = [];
-  private readonly known: Map<string, Model<Api>>;
+  private readonly native: NonNullable<ReturnType<ModelRuntime['getProvider']>>;
   constructor(readonly runtime: ModelRuntime, private readonly fetchCatalog: typeof guardedFetch = guardedFetch) {
-    this.known = new Map(runtime.getModels('openai').filter(m => m.api === 'openai-responses').map(m => [m.id, m]));
     const native = runtime.getProvider('openai');
     if (!native) throw Error('OpenAI provider unavailable');
+    this.native = native;
     runtime.registerNativeProvider({ ...native, getModels: () => this.allowed, getAllModels: () => this.allowed });
+  }
+  private knownModels(): Map<string, Model<Api>> {
+    return new Map(
+      this.native.getModels()
+        .filter(m => m.api === 'openai-responses')
+        .map(m => [m.id, m]),
+    );
   }
   clear(): void { this.generation++; this.entries = []; this.allowed = []; this.status = 'empty'; }
   async refresh(): Promise<void> {
     const epoch = this.generation;
+    if (!this.runtime.isUsingSubscription('openai')) {
+      this.status = 'empty';
+      return;
+    }
     try {
-      if (!this.runtime.isUsingSubscription('openai')) throw Error();
       const auth = await this.runtime.getAuth('openai');
       if (!auth?.auth.apiKey) throw Error();
       const result = await this.fetchCatalog('https://api.openai.com/v1/models', {
@@ -30,6 +40,7 @@ export class DirectConnection {
       if (!result.ok) throw Error();
       const data: unknown = JSON.parse(result.body);
       if (!data || typeof data !== 'object' || !('models' in data) || !Array.isArray(data.models)) throw Error();
+      const known = this.knownModels();
       const entries: DirectCatalogEntry[] = [];
       const seen = new Set<string>();
       for (const item of data.models) {
@@ -37,11 +48,11 @@ export class DirectConnection {
         if (seen.has(item.slug)) continue;
         seen.add(item.slug);
         entries.push({ id: item.slug, name: typeof item.display_name === 'string' ? item.display_name.slice(0, 512) : item.slug,
-          selectable: this.known.has(item.slug) });
+          selectable: known.has(item.slug) });
       }
       if (epoch !== this.generation) return;
       this.entries = entries;
-      this.allowed = entries.flatMap(e => { const m = this.known.get(e.id); return m ? [m] : []; });
+      this.allowed = entries.flatMap(e => { const m = known.get(e.id); return m ? [m] : []; });
       this.status = 'available';
       await this.runtime.refresh({ allowNetwork: false });
     } catch { if (epoch === this.generation) this.status = 'stale'; }
@@ -89,8 +100,10 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
     if (prop === 'refresh') return async (options?: Parameters<ModelRuntime['refresh']>[0]) => {
       const a = await base.refresh(options && { ...options, providers: options.providers?.filter(p => p !== DIRECT) });
       if (!options?.providers || options.providers.includes(DIRECT)) {
-        if (options?.allowNetwork) await connection.refresh();
-        const b = await direct.refresh({ ...options, providers: ['openai'], allowNetwork: false });
+        const b = await direct.refresh({ ...options, providers: ['openai'], allowNetwork: options?.allowNetwork ?? false });
+        if (options?.allowNetwork && direct.isUsingSubscription('openai')) {
+          await connection.refresh();
+        }
         return { aborted: a.aborted || b.aborted, errors: new Map([...a.errors, ...[...b.errors].map(([id, e]) => [id === 'openai' ? DIRECT : id, e] as const)]) };
       }
       return a;

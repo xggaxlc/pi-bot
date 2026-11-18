@@ -104,6 +104,16 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                 <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
                   {formatCompactContext(model.contextWindow)}
                 </span>
+                {model.unknownMetadata && (
+                  <button
+                    type="button"
+                    onClick={() => onModelChange(idx, 'unknownMetadata', false)}
+                    className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                    title="点击标记为已核实"
+                  >
+                    能力待核实 · 点击确认
+                  </button>
+                )}
                 {model.vision && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                     视觉

@@ -29,6 +29,7 @@ export function fallbackProviderLabel(provider: string): string {
  */
 export function providerLabel(provider: string): string {
   if (provider === 'openai') return 'OpenAI API';
+  if (provider === 'chatgpt-subscription') return 'ChatGPT 订阅';
   return findPresetById(provider)?.name ?? fallbackProviderLabel(provider);
 }
 

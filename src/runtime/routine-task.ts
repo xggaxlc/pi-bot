@@ -12,7 +12,7 @@
  *
  * 日志分类仍是 `scheduler`：搬移不改日志口径。
  */
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineTask,

@@ -94,6 +94,7 @@ export type {
   StaleWorkKind,
   StaleWorkReport,
   SubagentRun,
+  SyncCatalogResult,
   SystemVersionInfo,
   TaskStatus,
   ThinkingLevel,

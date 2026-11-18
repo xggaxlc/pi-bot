@@ -4,7 +4,7 @@
  * 从 `platform.ts` 原样搬出（映射表一行不改，接收者从 `platform.*` 换成传入的依赖接口）。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { PluginMeta } from '../domain/plugins.js';

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Context, JsonValue } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { PATHS, botUploadsDir, ensureDir } from '../config.js';
 import { isInside } from '../domain/security.js';

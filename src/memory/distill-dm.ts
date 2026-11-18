@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';

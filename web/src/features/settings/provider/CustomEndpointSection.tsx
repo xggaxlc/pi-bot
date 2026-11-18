@@ -19,7 +19,14 @@ interface CustomEndpointSectionProps {
   showApiKey: boolean;
   onToggleShowApiKey: () => void;
   provider?: ProviderSummary | null;
+  onQuickTemplate?: (template: { id: string; name: string; api: string; baseUrl: string }) => void;
 }
+
+const QUICK_ENDPOINTS = [
+  { id: 'ollama', name: '本地 Ollama', api: 'openai-completions', baseUrl: 'http://127.0.0.1:11434/v1' },
+  { id: 'vllm', name: 'vLLM 本地服务', api: 'openai-completions', baseUrl: 'http://127.0.0.1:8000/v1' },
+  { id: 'oneapi', name: 'OneAPI / NewAPI 聚合', api: 'openai-completions', baseUrl: 'https://your-gateway.example/v1' },
+] as const;
 
 export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
   isCreate,
@@ -36,8 +43,24 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
   showApiKey,
   onToggleShowApiKey,
   provider,
+  onQuickTemplate,
 }) => (
   <>
+    {isCreate && onQuickTemplate && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] text-[var(--text-muted)]">快速模板：</span>
+        {QUICK_ENDPOINTS.map((tpl) => (
+          <button
+            key={tpl.id}
+            type="button"
+            onClick={() => onQuickTemplate(tpl)}
+            className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            {tpl.name}
+          </button>
+        ))}
+      </div>
+    )}
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
       <div>
         <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">

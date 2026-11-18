@@ -13,6 +13,7 @@ const {
   findPresetById,
   isPresetProvider,
   mergeBuiltinProviderPresets,
+  searchPresets,
 } = await importWeb('features/settings/presetProviders');
 
 test('COMMON_APIS includes openai-responses alongside openai-completions', () => {
@@ -89,6 +90,7 @@ test('mergeBuiltinProviderPresets exposes newly added pi-ai providers before cus
     },
     {
       id: 'future-pi-provider',
+      name: 'Future Pi Provider',
       apiProtocol: 'openai-responses',
       defaultBaseUrl: 'https://api.future.example/v1',
       envKeyHint: 'FUTURE_API_KEY',
@@ -99,7 +101,41 @@ test('mergeBuiltinProviderPresets exposes newly added pi-ai providers before cus
   assert.ok(merged.length >= PRESET_PROVIDERS.length + 1);
   assert.equal(merged[merged.length - 1].isCustom, true);
   assert.equal(isPresetProvider('future-pi-provider'), true);
+  assert.equal(findPresetById('future-pi-provider')?.name, 'Future Pi Provider');
   assert.equal(findPresetById('future-pi-provider')?.apiProtocol, 'openai-responses');
   assert.equal(findPresetById('opencode-go')?.id, 'opencode-go');
   assert.equal(findPresetById('openai')?.apiProtocol, 'openai-responses');
+
+  const apiKeyPresets = searchPresets('', { apiKeyOnly: true });
+  assert.equal(apiKeyPresets.some((p: { id: string }) => p.id === 'openai-codex'), false, 'OAuth-only openai-codex is excluded from API key presets');
+  assert.equal(apiKeyPresets.some((p: { id: string }) => p.id === 'openai'), true);
+});
+
+test('verifying an unknown-capability model clears catalogMetadata via null marker', () => {
+  const built = validateAndBuildProviderPayload({
+    id: 'openai',
+    name: 'OpenAI',
+    apiProtocol: 'openai-responses',
+    baseUrl: '',
+    apiKey: '',
+    mode: 'preset',
+    models: [
+      {
+        key: 'k1',
+        id: 'gpt-6.2-sol',
+        contextWindow: '272000',
+        reasoning: true,
+        vision: true,
+        wasUnknown: true,
+        unknownMetadata: false,
+      },
+    ],
+    provider: { id: 'openai', name: 'OpenAI', hasKey: true, models: [{ id: 'gpt-6.2-sol', name: 'gpt-6.2-sol', catalogMetadata: 'unknown' }] },
+    selectedPreset: findPresetById('openai') ?? null,
+  });
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    assert.equal(built.payload.models?.length, 1);
+    assert.equal(built.payload.models?.[0].catalogMetadata, null);
+  }
 });

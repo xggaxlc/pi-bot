@@ -20,6 +20,9 @@ export interface PresetProviderMeta {
   searchKeywords: string[];
   defaultModels?: PresetModelDefinition[];
   isCustom?: boolean;
+  supportsApiKey?: boolean;
+  supportsOAuth?: boolean;
+  isSubscription?: boolean;
 }
 
 export const PRESET_PROVIDERS: PresetProviderMeta[] = [
@@ -42,25 +45,34 @@ export const PRESET_PROVIDERS: PresetProviderMeta[] = [
     envKeyHint: 'ANTHROPIC_API_KEY',
     apiProtocol: 'anthropic-messages',
     searchKeywords: ['anthropic', 'claude', 'sonnet', 'haiku', 'opus', '克劳德', 'thinking'],
+    supportsApiKey: true,
+    supportsOAuth: true,
+    isSubscription: true,
   },
   {
     id: 'openai',
     name: 'OpenAI',
     tag: '通用标杆',
-    description: 'GPT-5 / GPT-4o / o 系列前沿全能与推理模型',
+    description: 'GPT-6 / GPT-5 / GPT-4o / o 系列前沿全能与推理模型',
     defaultBaseUrl: 'https://api.openai.com/v1',
     envKeyHint: 'OPENAI_API_KEY',
     apiProtocol: 'openai-responses',
-    searchKeywords: ['openai', 'chatgpt', 'gpt', 'gpt-4o', 'gpt-5', 'o1', 'o3', 'responses'],
+    searchKeywords: ['openai', 'chatgpt', 'gpt', 'gpt-4o', 'gpt-5', 'gpt-6', 'o1', 'o3', 'responses'],
+    supportsApiKey: true,
+    supportsOAuth: true,
+    isSubscription: true,
   },
   {
     id: 'openai-codex',
     name: 'OpenAI Codex',
-    tag: '代码智能体',
-    description: 'OpenAI Codex 专属订阅端点，面向代码与推理任务',
+    tag: '订阅专属',
+    description: 'OpenAI Codex 专属订阅端点（设备码登录，无需 API Key）',
     defaultBaseUrl: 'https://chatgpt.com/backend-api',
     apiProtocol: 'openai-codex-responses',
     searchKeywords: ['openai-codex', 'codex', 'chatgpt', 'openai'],
+    supportsApiKey: false,
+    supportsOAuth: true,
+    isSubscription: true,
   },
   {
     id: 'google',
@@ -366,7 +378,7 @@ export const PRESET_PROVIDERS: PresetProviderMeta[] = [
     tag: '通义套餐',
     description: '阿里云百炼北京节点 Token Plan，支持 Qwen、GLM、DeepSeek、Kimi',
     defaultBaseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-    envKeyHint: 'DASHSCOPE_API_KEY',
+    envKeyHint: 'QWEN_TOKEN_PLAN_CN_API_KEY',
     apiProtocol: 'openai-completions',
     searchKeywords: ['qwen', 'qwen-token-plan-cn', '通义千问', '百炼', '阿里', 'dashscope'],
   },
@@ -376,7 +388,7 @@ export const PRESET_PROVIDERS: PresetProviderMeta[] = [
     tag: '通义套餐',
     description: '阿里云百炼新加坡节点 Token Plan',
     defaultBaseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
-    envKeyHint: 'DASHSCOPE_API_KEY',
+    envKeyHint: 'QWEN_TOKEN_PLAN_API_KEY',
     apiProtocol: 'openai-completions',
     searchKeywords: ['qwen', 'qwen-token-plan', '通义千问', '百炼', '阿里'],
   },
@@ -386,7 +398,7 @@ export const PRESET_PROVIDERS: PresetProviderMeta[] = [
     tag: '通义套餐',
     description: '阿里云百炼个人版 Token Plan',
     defaultBaseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
-    envKeyHint: 'DASHSCOPE_API_KEY',
+    envKeyHint: 'QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY',
     apiProtocol: 'openai-completions',
     searchKeywords: ['qwen', 'qwen-token-plan-individual', '通义千问', '百炼'],
   },
@@ -523,7 +535,10 @@ export function mergeBuiltinProviderPresets(builtins: BuiltinProviderPreset[]): 
       ...preset,
       apiProtocol: preset.apiProtocol || live?.apiProtocol,
       defaultBaseUrl: preset.defaultBaseUrl || live?.defaultBaseUrl,
-      envKeyHint: preset.envKeyHint || live?.envKeyHint,
+      envKeyHint: live?.envKeyHint || preset.envKeyHint,
+      supportsApiKey: live?.supportsApiKey ?? preset.supportsApiKey,
+      supportsOAuth: live?.supportsOAuth ?? preset.supportsOAuth,
+      isSubscription: live?.isSubscription ?? preset.isSubscription,
     });
     seen.add(preset.id);
   }
@@ -532,13 +547,16 @@ export function mergeBuiltinProviderPresets(builtins: BuiltinProviderPreset[]): 
     if (seen.has(b.id)) continue;
     merged.push({
       id: b.id,
-      name: formatBuiltinProviderName(b.id),
+      name: b.name || formatBuiltinProviderName(b.id),
       tag: `${b.modelCount} 个内置模型`,
       description: `Pi 内置官方厂商（默认协议：${b.apiProtocol}）`,
       defaultBaseUrl: b.defaultBaseUrl,
       envKeyHint: b.envKeyHint,
       apiProtocol: b.apiProtocol,
       searchKeywords: [b.id, b.apiProtocol],
+      supportsApiKey: b.supportsApiKey,
+      supportsOAuth: b.supportsOAuth,
+      isSubscription: b.isSubscription,
     });
     seen.add(b.id);
   }
@@ -600,14 +618,19 @@ export function isPresetProvider(id: string): boolean {
   return activePresetMap.has(id);
 }
 
+export function getApiKeyPresetProviders(): PresetProviderMeta[] {
+  return activePresets.filter((item) => item.supportsApiKey !== false);
+}
+
 /** 模糊过滤预设厂商列表 */
-export function searchPresets(query: string): PresetProviderMeta[] {
+export function searchPresets(query: string, options?: { apiKeyOnly?: boolean }): PresetProviderMeta[] {
+  const pool = options?.apiKeyOnly ? getApiKeyPresetProviders() : activePresets;
   const q = query.trim().toLowerCase();
   if (!q) {
-    return activePresets;
+    return pool;
   }
 
-  return activePresets.filter((item) => {
+  return pool.filter((item) => {
     if (item.id.toLowerCase().includes(q)) return true;
     if (item.name.toLowerCase().includes(q)) return true;
     if (item.tag.toLowerCase().includes(q)) return true;

@@ -143,16 +143,15 @@ export function useProviderForm({
     setBaseUrl('');
     setApiKey('');
     setShowAdvancedUrl(false);
+    setModels([]);
     setProbeResult(null);
     setError(null);
   };
 
   const handleSwitchToPreset = () => {
     setMode('preset');
-    if (!selectedPreset) {
-      const def = findPresetById('deepseek') || PRESET_PROVIDERS[0];
-      handleSelectPreset(def);
-    }
+    const target = selectedPreset ?? findPresetById('deepseek') ?? PRESET_PROVIDERS[0];
+    handleSelectPreset(target);
   };
 
   const handleSwitchToCustom = (initialName?: string) => {
@@ -171,7 +170,19 @@ export function useProviderForm({
     setModels([createEmptyModelRow('default-1')]);
   };
 
-  const filteredPresets = useMemo(() => searchPresets(searchQuery), [searchQuery, presetsRev]);
+  const filteredPresets = useMemo(
+    () => searchPresets(searchQuery, { apiKeyOnly: true }),
+    [searchQuery, presetsRev],
+  );
+
+  const handleQuickTemplate = (tpl: { id: string; name: string; api: string; baseUrl: string }) => {
+    setId(tpl.id);
+    setName(tpl.name);
+    setApiProtocol(tpl.api);
+    setBaseUrl(tpl.baseUrl);
+    setProbeResult(null);
+    setError(null);
+  };
 
   const handleAddModel = () => {
     setModels((prev) => [...prev, createEmptyModelRow()]);
@@ -191,7 +202,11 @@ export function useProviderForm({
   ) => {
     setModels((prev) => {
       const copy = [...prev];
-      copy[index] = { ...copy[index], [field]: value };
+      const next = { ...copy[index], [field]: value };
+      if (field === 'contextWindow' || field === 'reasoning' || field === 'vision') {
+        next.unknownMetadata = false;
+      }
+      copy[index] = next;
       return copy;
     });
   };
@@ -337,6 +352,7 @@ export function useProviderForm({
     handleSelectPreset,
     handleSwitchToPreset,
     handleSwitchToCustom,
+    handleQuickTemplate,
     handleAddModel,
     handleRemoveModel,
     handleModelChange,

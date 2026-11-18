@@ -14,6 +14,8 @@ export interface ModelDraftRow {
   vision: boolean;
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
+  unknownMetadata?: boolean;
+  wasUnknown?: boolean;
 }
 
 export const COMMON_APIS = [
@@ -66,6 +68,8 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
     thinkingLevels: m.thinkingLevels,
     thinkingLevelMap: m.thinkingLevelMap,
+    unknownMetadata: m.catalogMetadata === 'unknown',
+    wasUnknown: m.catalogMetadata === 'unknown',
   }));
 }
 
@@ -106,12 +110,12 @@ export function validateAndBuildProviderPayload(params: {
     return { ok: false, error: '厂商 ID 只能包含英文字母、数字、下划线与连字符' };
   }
 
-  const isPreset =
-    params.mode === 'preset' ||
-    (isPresetProvider(trimmedId) && (!params.provider || !params.provider.models?.length));
+  const isPresetWithoutCustomModels =
+    (params.mode === 'preset' && params.models.length === 0) ||
+    (isPresetProvider(trimmedId) && (!params.provider || !params.provider.models?.length) && params.models.length === 0);
 
   let validModels: ProviderModelInput[] | undefined;
-  if (!isPreset) {
+  if (!isPresetWithoutCustomModels) {
     validModels = [];
     for (let i = 0; i < params.models.length; i++) {
       const m = params.models[i];
@@ -140,10 +144,11 @@ export function validateAndBuildProviderPayload(params: {
           m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length > 0
             ? m.thinkingLevelMap
             : undefined,
+        ...(m.wasUnknown && !m.unknownMetadata ? { catalogMetadata: null } : {}),
       });
     }
 
-    if (validModels.length === 0) {
+    if (params.mode === 'custom' && validModels.length === 0) {
       return { ok: false, error: '自定义厂商必须至少提供一个模型配置' };
     }
   } else if (params.selectedPreset?.defaultModels && params.selectedPreset.defaultModels.length > 0) {

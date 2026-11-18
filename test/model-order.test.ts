@@ -76,8 +76,9 @@ test('model picker labels unknown providers instead of printing the raw id', () 
 
   assert.equal(label('team-gateway'), 'Team Gateway');
   assert.equal(label('my_custom_endpoint'), 'My Custom Endpoint');
-  // preset 内的厂商仍用 preset 名；openai 单独写成「OpenAI API」，和订阅端点分得开。
+  // preset 内的厂商仍用 preset 名；openai 单独写成「OpenAI API」，chatgpt-subscription 写成「ChatGPT 订阅」。
   assert.equal(label('deepseek'), 'DeepSeek');
   assert.equal(label('openai'), 'OpenAI API');
   assert.equal(label('openai-codex'), 'OpenAI Codex');
+  assert.equal(label('chatgpt-subscription'), 'ChatGPT 订阅');
 });

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { defineTool } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';

@@ -1,5 +1,5 @@
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness, TaskId } from '@earendil-works/pi-durable';
 import { STALE_RUNNING_LIST_LIMIT } from '../db.js';

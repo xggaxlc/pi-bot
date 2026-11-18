@@ -22,7 +22,7 @@ export const ProviderModeTabs: React.FC<ProviderModeTabsProps> = ({
       }`}
     >
       <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-      <span>主流官方厂商</span>
+      <span>官方预设 (API Key)</span>
     </button>
     <button
       type="button"
@@ -42,6 +42,7 @@ interface PresetProviderSelectorProps {
   onSearchChange: (value: string) => void;
   filteredPresets: PresetProviderMeta[];
   selectedPreset: PresetProviderMeta | null;
+  configuredIds?: ReadonlySet<string>;
   onSelectPreset: (preset: PresetProviderMeta) => void;
   onSwitchToCustom: (initialName?: string) => void;
 }
@@ -51,6 +52,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
   onSearchChange,
   filteredPresets,
   selectedPreset,
+  configuredIds,
   onSelectPreset,
   onSwitchToCustom,
 }) => (
@@ -92,12 +94,21 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
             >
               <div className="flex items-center justify-between gap-1 w-full">
                 <span className="font-semibold text-[var(--text-primary)] text-xs truncate">{preset.name}</span>
-                <span className="px-1 py-0.2 rounded text-[9.5px] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono shrink-0 whitespace-nowrap">
-                  {preset.id}
-                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {configuredIds?.has(preset.id) && (
+                    <span className="px-1 py-0.2 rounded text-[9.5px] bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap">
+                      已配置
+                    </span>
+                  )}
+                  <span className="px-1 py-0.2 rounded text-[9.5px] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap">
+                    {preset.id}
+                  </span>
+                </div>
               </div>
               <div className="flex items-center justify-between gap-1 mt-1 w-full">
-                <span className="text-[10.5px] text-[var(--text-muted)] truncate whitespace-nowrap">{preset.tag}</span>
+                <span className="text-[10.5px] text-[var(--text-muted)] truncate whitespace-nowrap">
+                  {preset.tag}{preset.supportsOAuth ? ' · 另支持订阅' : ''}
+                </span>
                 {isSelected && (
                   <span className="w-3.5 h-3.5 rounded-full bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
                     <Check className="w-2.5 h-2.5" />
