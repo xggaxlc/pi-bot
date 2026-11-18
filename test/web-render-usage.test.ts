@@ -20,6 +20,7 @@ import { findLazyWirings, findMounts, findStaticImports } from './helpers/web-as
 const { UsageTableView } = await importWeb<{ UsageTableView: any }>('features/settings/UsageSection');
 const usageLib = await importWeb<{
   formatCacheHitRatio: (ratio: number | null | undefined) => string;
+  formatTtft: (ttftMs: number | null | undefined) => { value: string; unit: 'ms' | 's' } | null;
   formatUsageCost: (value: number) => string;
   formatUsageTokens: (value: number) => string;
   usageErrorText: (code?: string) => string;
@@ -159,11 +160,21 @@ test('零分母：`cacheHitRatio: null` 显示 `—`，页面上不许出现 `0%
   assert.ok(!html.includes('0%'), `零分母不是零命中，页面上不许出现 0%：${html}`);
 });
 
-test('命中率：`0` 是真的 0%（一次没命中），只有 `null` 才是 —', () => {
+test('命中率：`0` 是真的 0%（一次没命中），只有 `null` 才是 —；部分命中不四舍五入成 0.0% 或 100.0%', () => {
   assert.equal(usageLib.formatCacheHitRatio(null), '—');
   assert.equal(usageLib.formatCacheHitRatio(undefined), '—');
   assert.equal(usageLib.formatCacheHitRatio(0), '0.0%');
   assert.equal(usageLib.formatCacheHitRatio(0.8), '80.0%');
+  assert.equal(usageLib.formatCacheHitRatio(1), '100.0%');
+  assert.equal(usageLib.formatCacheHitRatio(0.9996), '99.96%');
+  assert.equal(usageLib.formatCacheHitRatio(0.99999), '99.99%');
+  assert.equal(usageLib.formatCacheHitRatio(0.0004), '0.04%');
+  assert.equal(usageLib.formatCacheHitRatio(0.00001), '0.01%');
+
+  assert.equal(usageLib.formatTtft(null), null);
+  assert.equal(usageLib.formatTtft(0), null);
+  assert.deepEqual(usageLib.formatTtft(380), { value: '380', unit: 'ms' });
+  assert.deepEqual(usageLib.formatTtft(1420), { value: '1.4', unit: 's' });
 });
 
 test('空态：没有数据给一句人话，不画空表', async () => {
