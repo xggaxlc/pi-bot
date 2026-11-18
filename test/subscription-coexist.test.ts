@@ -161,7 +161,11 @@ test('native SDK device HTTP login → concurrent Harness bots → refresh/logou
   const afterNetwork = requests.length;
   auth['openai-codex'].expires = 0; fs.writeFileSync(authFile, JSON.stringify(auth)); rejectRefresh = true;
   const rejected = await request(`/api/bots/${beta.id}/messages`, a, { text: 'must not accept expired subscription' });
-  assert.equal(rejected.status, 409); assert.equal((await rejected.json()).code, 'subscription_unavailable');
+  const rejectedBody = await rejected.json();
+  assert.equal(rejected.status, 409); assert.equal(rejectedBody.code, 'subscription_unavailable');
+  // 提示要指向当下可做的事：重新连接订阅 / 刷新模型目录，不再指向已不存在的 Codex 入口与迁移。
+  assert.match(rejectedBody.error, /重新连接 ChatGPT 订阅/); assert.match(rejectedBody.error, /刷新模型目录/);
+  assert.doesNotMatch(rejectedBody.error, /旧模型引用|Codex 登录/);
   assert.equal(requests.length, afterNetwork, 'failed refresh must not create inference/key fallback');
   const health = await request('/health'); assert.equal(health.status, 200); const healthText = await health.text(); assert.match(healthText, /unavailable/); assert.doesNotMatch(healthText, /PRIVATE_|fixture-account/);
   assert.equal((await request('/health?deep=1')).status, 503);

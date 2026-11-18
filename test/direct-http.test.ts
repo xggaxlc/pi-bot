@@ -69,6 +69,15 @@ test('direct browser HTTP auth: port conflict retry, cancel, two concurrent Harn
   assert.equal((await status(direct)).state, 'succeeded');
   const refreshed = await (await request('/api/provider-auth/direct/refresh', {})).json();
   assert.equal(refreshed.models.find((m: { id: string }) => m.id === 'new/slug exact').selectable, false);
+  // 已连接账号再点「重新登录」后取消：旧账号目录必须原样保留，不能变成「已连接但没有模型 chips」。
+  const relogin = await start('chatgpt-subscription', 'oauth');
+  await wait(async () => (await status(relogin)).interaction.prompt);
+  await request(`/api/provider-auth/${relogin}/cancel`, {});
+  await wait(async () => (await status(relogin)).settled);
+  const kept = await (await request('/api/provider-auth/direct')).json();
+  assert.equal(kept.connected, true);
+  assert.equal(kept.catalog, 'available');
+  assert.deepEqual(kept.models.map((m: { id: string }) => m.id), ['gpt-5.4', 'new/slug exact'], 'cancelled re-login keeps the current account catalog');
   const a = platform.store.createBot({ name: 'KEY', model: { provider: 'openai', modelId: 'gpt-5.4' } });
   const b = platform.store.createBot({ name: 'DIRECT', model: { provider: 'chatgpt-subscription', modelId: 'gpt-5.4' }, fallbackModel: 'openai/gpt-5.4' });
   const sent = await Promise.all([a,b].map(async bot => { const r = await request(`/api/bots/${bot.id}/messages`, { text: 'fixture' }); assert.equal(r.status, 200, await r.clone().text()); return r.json(); }));

@@ -108,7 +108,38 @@ test('passwordless SSR disables account controls without weakening chat', async 
   assert.match(html, /ChatGPT 订阅/);
   assert.match(html, /不覆盖下方厂商的 API key/);
   assert.doesNotMatch(html, /Codex订阅|设备验证码登录|登出 openai/);
+  // 通用授权折叠区只靠实例凭据管理账号，无密码或 Bearer 模式下不该出现半个死入口。
+  assert.doesNotMatch(html, /其他厂商授权/);
   assert.doesNotMatch(html, /二选一|1455 端口必须/);
+});
+
+test('generic authorization list restores every non-card provider without repeating card entries', async () => {
+  const fixture: { providerId: string; credentialType?: 'oauth' | 'api_key'; methods: { type: 'oauth' | 'api_key'; name: string }[] }[] = [
+    { providerId: 'chatgpt-subscription', methods: [{ type: 'oauth', name: 'ChatGPT' }] },
+    { providerId: 'openai', credentialType: 'api_key', methods: [{ type: 'api_key', name: 'OpenAI API key' }] },
+    { providerId: 'openai-codex', credentialType: 'oauth', methods: [{ type: 'oauth', name: 'Codex device login' }] },
+    { providerId: 'anthropic', methods: [{ type: 'oauth', name: 'Claude Pro/Max' }] },
+    { providerId: 'github-copilot', credentialType: 'oauth', methods: [{ type: 'oauth', name: 'GitHub Copilot' }] },
+    { providerId: 'openrouter', credentialType: 'api_key', methods: [{ type: 'api_key', name: 'OpenRouter key' }] },
+    { providerId: 'xai', methods: [{ type: 'oauth', name: 'xAI account' }] },
+  ];
+  assert.deepEqual(mod.otherProviderMethods(fixture).map((provider: { providerId: string }) => provider.providerId),
+    ['anthropic', 'github-copilot', 'openrouter', 'xai'], 'card-managed providers never repeat in the generic list');
+  const html = await renderUi(h(ui.OtherProviderAuth, { methods: fixture, busy: false, onStart() {}, onLogout() {} }));
+  assert.match(html, /aria-label="其他厂商授权"/);
+  assert.match(html, /<details>/);
+  for (const provider of ['anthropic', 'github-copilot', 'openrouter', 'xai']) assert.match(html, new RegExp(provider));
+  // 同一授权不能有两个入口：openai / openai-codex / chatgpt-subscription 一律不出现（大小写都不行）。
+  for (const hidden of ['openai', 'codex', 'chatgpt']) assert.doesNotMatch(html, new RegExp(hidden, 'i'));
+  assert.match(html, /已连接（账号授权）/); assert.match(html, /已连接（API key）/); assert.match(html, /未连接/);
+  assert.match(html, /账号登录/); assert.match(html, /登出/); assert.match(html, /凭据保存于当前实例/);
+  const busy = await renderUi(h(ui.OtherProviderAuth, { methods: fixture, busy: true, onStart() {}, onLogout() {} }));
+  const buttons = busy.match(/<button/g) ?? [];
+  assert.ok(buttons.length > 0);
+  assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, buttons.length, 'a running attempt disables every provider control');
+  const source = readWebSource('features/settings/provider/ProviderAccounts');
+  assert.match(source, /<OtherProviderAuth methods=\{methods\}/, 'the ChatGPT card renders the generic authorization section');
+  assert.match(source, /otherProviderMethods\(methods\)/, 'the generic section filters out card-managed providers');
 });
 
 test('polling is visible-only and section wired through existing provider settings', () => {

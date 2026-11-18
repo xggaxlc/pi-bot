@@ -1,32 +1,36 @@
-# Direct ChatGPT restoration candidate
+# Direct ChatGPT 订阅恢复（已合入 master）
 
-This candidate restores a **browser-based direct Sign in with ChatGPT** connection, not a Codex device-code substitute. It is a review candidate, not a production migration or claim that every account/model has been validated.
+本文件记录 direct ChatGPT 浏览器授权的恢复与其后续补齐。**已不是候选**：#421（`aa3be1a`）把 direct 授权、单卡账号目录与「设置页不再暴露 Codex 设备登录」一起合入 master，随后的补丁 PR 补回了它顺手删掉的「其他厂商授权」入口、过期的架构文档与 409 文案。
 
-## Implemented
+## 已实现
 
-- Independent native `openai` ModelRuntime for direct OAuth; existing API-key runtime/configuration is unchanged. SDK owns browser PKCE/state, callback verification, token exchange, locked refresh and credential storage. No OAuth copy, broker, dependency patch or private SDK import.
-- Stable application identity `chatgpt-subscription` is decoded before native SDK model lookup. Native provider remains `openai`; inference preserves the exact account model ID. The Models facade dispatches list/type/auth/stream/complete/deferred/image/classifier operations without a mutable global connection selector, and preserves ModelRuntime methods required by the application.
-- Direct account catalog uses the existing direct resource contract (`https://api.openai.com/v1/models`, `models[].slug`) with only SDK-resolved direct credentials. Uses existing DNS-pinned guard, zero redirects, bounded response and timeout. Failure retains the same connection's last catalog with stale status; login/logout clear account lists. Key-style `data[]` is not treated as this account contract.
-- Only IDs with exact Responses metadata in the native catalog are currently runnable. Other discovered IDs are shown as **unknown / not selectable**, not given guessed reasoning, window, output limits or cost. No approximate ID matching.
-- Single ChatGPT subscription card with status, account-model chips, reconnect/change account/real refresh/disconnect. API keys stay in existing provider cards and retain their provider-refresh action. Owner-only auth routes and existing logout/cancellation protections remain in force.
-- Direct disconnection blocks request dispatch even for an already-held model reference. It never falls back to an API key. Existing legacy credentials are not automatically revoked, read for migration or rewritten.
+- 独立的原生 `openai` ModelRuntime 承载 direct OAuth；既有的 API-key runtime/配置不变。SDK 负责浏览器 PKCE/state、回调校验、换 token、锁定刷新与凭据存储，不复制 OAuth、不引入 broker、不补丁依赖、不私有 import。
+- 稳定应用身份 `chatgpt-subscription` 在进入原生 SDK 查表前解码；原生 provider 仍是 `openai`，推理保留账号模型的精确 ID。Models 门面显式分发 list/type/auth/stream/complete/deferred/image/classifier 操作，没有可变全局连接选择器，并保留应用需要的 ModelRuntime 方法。凭据落在 `<data>/model-runtime/direct/auth.json`。
+- 账号目录用既有的 direct 资源契约（`https://api.openai.com/v1/models`，`models[].slug`），只带 SDK 解析出的 direct 凭据，走既有 DNS 钉扎 guard、零跳转、有界响应与超时。失败保留同一连接的上一份目录并标 stale；**登录成功后才替换目录**，登录中途取消或失败保留原账号目录（否则卡片会「已连接但没有模型 chips」）。登出清空账号目录。
+- 只有原生目录里具备精确 Responses 元数据的 ID 可运行；其余发现到的 ID 显示为**能力未知 / 暂不可选**，不猜思考档位、窗口、输出上限或成本，不做近似 ID 匹配。
+- 设置页是「ChatGPT 订阅」单卡（状态、账号模型 chips、重新登录/更换账号/真实刷新/断开连接）加一个「其他厂商授权」折叠区：只列没有专属入口的厂商（`anthropic`、`github-copilot`、`openrouter`、`xai`、`azure`、`amazon-bedrock` 等），每项显示 provider 名、`未连接` / `已连接（账号授权）` / `已连接（API key）` 与登录/登出按钮，复用同一套 `providerAuth` 状态机。`openai`、`openai-codex`、`chatgpt-subscription` 不出现在折叠区，避免同一授权两个入口。API key 仍在各自的厂商卡里配置，保留厂商级「刷新模型」。
+- Codex 设备登录在设置页不再显示独立入口；已写入的 `openai-codex` 凭据与 `openai-codex/*` 模型照常可用（HTTP 授权接口仍接受该 provider）。
+- 无密码局域网与 Bearer 模式不能管理账号：卡片只显示提示、折叠区整块不渲染，普通聊天行为不变。
+- 409 `subscription_unavailable` 的文案指向当下可执行的动作：重新连接 ChatGPT 订阅并刷新模型目录（不再提「检查 Codex 登录或旧模型引用迁移」）。
+- 断开后即使已持有模型引用也不再派发请求；绝不回退到 API key。旧的 legacy 凭据不会被自动撤销、读取迁移或改写。
 
-## Scope and remaining limitations
+## 范围与遗留限制
 
-1. Added HTTP -> two real Bot Harness concurrent direct/key tests, plus native browser authorization with mock callbacks, cancellation, port-conflict retry, refresh, 401 isolation and logout. Real Chrome UI at 390px exercised login/cancel/invalid-callback failure/success/refresh/disconnect and both themes. Tests are not a claim of real account acceptance.
-2. New unknown models (including any particular user-reported new model) are not claimed runnable. They remain visible with exact IDs and explicitly unknown capabilities. Existing SDK model configuration is retained; no additional generic capability editor was added, per the request to keep restoration simple. No default 32k/4096/free metadata is presented as vendor truth.
-3. Catalog remains in memory, but authenticated startup/reload now asynchronously refreshes it and updates the picker after synchronization. Failure is marked stale/unavailable, not a successful cached refresh. Account email is not extracted from tokens: SDK CredentialInfo has only provider/type, no trusted account email. The card truthfully says connected account, rather than decoding an unverified token to invent identity.
-4. SDK direct browser auth requires server callback port 1455 before issuing a link. Pasting a full callback is the SDK's existing race, not a no-listener option. A safe error-code projection now surfaces the occupied-port reason and retry guidance; HTTP integration covers port conflict followed by cancellation and successful retry.
-5. OpenAI website authorized-app naming/usage controls and real account compatibility have not been verified. `agentName: pi-bot` is an SDK-supported display hint, not authority to reuse an old application's private registration.
-6. The direct directory shape is from the previous direct application's contract and matching SDK resource/scope; a new real-account request has deliberately not been made. Maintainer acceptance of the application directory adapter is still requested in #415.
-7. Auth cancellation during the directory network stage remains bounded by the existing guard timeout, not an independently abortable fetch. SDK direct scope uses chat Responses; other native operations preserve explicit SDK unsupported-operation behavior. Provider-object chat streams now use the same guarded Models route; iterator failures emit a sanitized terminal error. A full arbitrary extension/virtual-provider compatibility matrix is not claimed.
+1. HTTP 侧有真实 Bot Harness 的 direct/key 并发测试，以及 mock 回调的原生浏览器授权：端口冲突重试、取消、刷新、401 隔离与登出；重新登录后取消保留旧目录也在 HTTP 集成里覆盖。
+2. 新出现的未知模型（包括任何用户提到的具体新模型）不宣称可用，只以精确 ID 展示并标注能力未知。既有 SDK 模型配置保留，未加通用能力编辑器；不把 32k/4096/免费 之类默认值当作厂商事实。
+3. 目录仍在内存，启动/重载会异步刷新并在同步后更新选择器；失败标 stale/unavailable，不当成成功缓存。账号邮箱不从 token 里解码（SDK `CredentialInfo` 只有 provider/type），卡片只说「已连接账号」。
+4. SDK 的 direct 浏览器授权需要服务器 1455 回调端口；粘贴完整回调只是 SDK 已有的竞态，不是免监听方案。端口占用的原因与重试指引通过安全 error-code 投影给出，HTTP 集成覆盖「端口冲突 → 取消 → 成功后重试」。
+5. OpenAI 官网的授权应用命名/额度控制与真实账号兼容性未验收。`agentName: pi-bot` 只是 SDK 支持的展示提示，不是复用旧应用私有注册的授权。
+6. direct 目录形状来自旧 direct 应用的契约与匹配的 SDK 资源/scope；没有发起真实账号请求。应用目录适配仍需维护者在 #415 语境下认可。
+7. 取消发生在目录网络阶段时仍由既有 guard 超时兜底，不是可独立 abort 的 fetch。SDK direct scope 使用 chat Responses；其它原生操作保持 SDK 明确的 unsupported 行为。不宣称任意扩展/虚拟 provider 的兼容矩阵。
 
-## Validation
+## 验证
 
-Node 26.13.0, allowlist isolation runner, independent HOME/data/agent/tmp, test/offline mode. All newly added account traffic is mocked; no production data, credentials, broker or real subscription requests.
+Node 26.13.0，allowlist 隔离 runner，独立 HOME/data/agent/tmp，test/offline 模式。新增账号流量全部 mock，不触碰生产数据、凭据、broker 或真实订阅请求。
 
-- `npm run check`: **2200 pass / 0 fail / 0 skip**; types, temporary web build/precompression, deploy-facts, rg, lint pass.
-- `npm run test:empty-home`: **2200 pass / 0 fail / 0 skip**. An initial run lacked rg in PATH; repeated with the declared toolchain PATH and passed.
-- `npm run prompt:snapshot`: **5/5**, unchanged and within budget.
-- Actual negative control: removing the no-fallback dispatch guard makes the new logout test fail (`Missing expected exception`); guard restored before final gates.
-- No deployment, restart, automatic logout, migration or production changes.
+- `npm run check`：**pass 2201 / fail 0 / skip 0**，oxlint 0 warning 0 error；类型、临时 web 构建/预压缩、deploy-facts、rg 全过（基线 2200，本 PR 新增一条前端用例）。
+- `npm run test:empty-home`：**pass 2201 / fail 0 / skip 0**。
+- `npm run prompt:snapshot`：**5/5**，与快照一致且全部在预算内。
+- 前端手验（隔离 Chrome，180 / 390 / 1280 三档宽度，浅色）：折叠区默认收起、可展开，6 条厂商/状态/按钮正确，三档横向溢出均为零；未写 `public/`。
+- 实际负对照（逐项临时移除后失败，均已还原）：去掉折叠区厂商过滤 → 前端用例红；去掉订阅卡里的折叠区渲染 → 接线断言红；把 direct `clear()` 放回登录开始 → 取消重新登录后目录 `empty`，HTTP 集成红；把 409 文案改回旧句 → 订阅用例红。
+- 未做部署、重启、自动登出、数据迁移或生产改动。

@@ -19,6 +19,18 @@ export interface ProviderAuthSnapshot {
   errorCode?: 'callback_port_unavailable' | 'authorization_failed';
   interaction: { closed: boolean; events: AuthEvent[]; prompt?: { id: string; step: AuthStep } };
 }
+/**
+ * 已有专属入口的厂商：ChatGPT 订阅卡（`chatgpt-subscription`）与各厂商 API key 卡（`openai`）。
+ * `openai-codex` 的设备登录在设置页不再单独展示，凭据与 `openai-codex/*` 模型照常可用。
+ * 这些厂商绝不出现在「其他厂商授权」折叠区里，避免同一授权出现两个入口。
+ */
+const CARD_MANAGED_PROVIDERS: readonly string[] = ['openai', 'openai-codex', 'chatgpt-subscription'];
+
+/** 通用授权列表：只保留没有专属卡片的厂商（`anthropic`、`github-copilot`、`openrouter` 等 OAuth/订阅登录靠它）。 */
+export function otherProviderMethods(methods: ProviderAuthMethod[]): ProviderAuthMethod[] {
+  return methods.filter((provider) => !CARD_MANAGED_PROVIDERS.includes(provider.providerId));
+}
+
 const path = (id: string) => `/api/provider-auth/${encodeURIComponent(id)}`;
 export const providerAuth = {
   methods: () => api<ProviderAuthMethod[]>('/api/provider-auth/methods'),
