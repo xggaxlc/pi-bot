@@ -95,6 +95,8 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 ```
 
+**这一条配置同时启用两个钩子**：`pre-commit`（提交前跑 `typecheck` + `lint` + 全量 `test`）与 `pre-push`（下面的 push 前检查）。
+
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
 - 确认无碍时可临时跳过：`git push --no-verify`。纯文档改动、工作区没装 web 依赖时可以用；回执里要写明原因。

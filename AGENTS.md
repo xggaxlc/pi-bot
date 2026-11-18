@@ -70,6 +70,12 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 
 一个任务一个 worktree、一个分支、一个 PR。不在 `master` 上改，不在共用工作区切分支或 `npm ci`。谁写谁不合并自己的 PR。生产升级只由运维者按 `AGENTS.local.md` 执行。撞 `turn_limit` 用 continue，不重派。步骤见 `docs/ops/dev-workflow.md`；颗粒度见 `docs/architecture/collab.md`。
 
+**提交门禁（`.githooks/pre-commit`）**：`core.hooksPath` 指向 `.githooks` 后，每次 `git commit` 自动跑 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟）。
+
+- 钩子跑过之后不要再手动重跑一遍全量。
+- review / 合并阶段不重复跑测试；合并不要求 rebase 到最新 `master`，只在 GitHub 报冲突时处理。
+- 发版就是一次 bump 提交，它会自动触发这次全量，所以不需要单独再跑；**发版时不要用 `--no-verify`**。
+
 ## 5. 坑表（速查索引）
 
 详细现象、原因与门禁断言见 `docs/architecture/pitfalls.md`（及对应主题文档）。下面是红线没覆盖、忽略会返工的索引：

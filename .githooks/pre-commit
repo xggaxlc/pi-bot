@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#
+# pre-commit：提交前跑全量门禁（typecheck + lint + 全量 test），约 4.5 分钟。
+# 通过 /tmp/pi-gate.lock 串行执行，防止多个 worktree 并发冲突。
+# 逃生口：git commit --no-verify
+#
+set -euo pipefail
+
+# git 会把 GIT_DIR / GIT_INDEX_FILE 等导出给钩子；测试里那些真跑 git 的夹具
+# （cli-update / upgrade-guard：git init + add + commit）会继承它们，把提交打进
+# 当前 worktree 的分支。必须先清掉这几个变量。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+flock /tmp/pi-gate.lock -c 'npm run typecheck && npm run lint && npm test'
