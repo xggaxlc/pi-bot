@@ -34,7 +34,7 @@ export class NoModelConfiguredError extends Error {
 export class SubscriptionUnavailableError extends Error {
   readonly code = 'subscription_unavailable';
   constructor() {
-    super('订阅不可用。请检查 Codex 登录或旧模型引用的迁移；不会自动改用 API key 或默认模型。');
+    super('订阅不可用。请在设置里重新连接 ChatGPT 订阅并刷新模型目录；不会自动改用 API key 或默认模型。');
     this.name = 'SubscriptionUnavailableError';
   }
 }
@@ -278,7 +278,6 @@ export class ModelManager {
           throw new Error('Unsupported Codex login interaction');
         },
       } : interaction;
-      if (providerId === DIRECT) this.directConnection?.clear();
       return this.commitCredential('login', providerId, runtime, () => runtime.login(providerId, type, loginInteraction, {
         ...options, agentName: 'pi-bot', getDeviceId: () => this.deviceId(),
       }));
@@ -330,7 +329,12 @@ export class ModelManager {
     }
     let synchronizationFailure: unknown;
     try {
-      if (providerId === DIRECT && operation === 'login' && failure === undefined) await this.directConnection?.refresh();
+      if (providerId === DIRECT && operation === 'login' && failure === undefined) {
+        // 只在登录真的成功后才换目录：以前在发起登录时就 `clear()`，用户中途取消会留下「已连接但没有任何
+        // 模型 chips」的空目录，直到下次刷新或重启。失败/取消时保持原账号目录（与 stale 保留策略一致）。
+        this.directConnection?.clear();
+        await this.directConnection?.refresh();
+      }
       await this.synchronizeAuth(runtime);
     } catch (error) {
       synchronizationFailure = error;

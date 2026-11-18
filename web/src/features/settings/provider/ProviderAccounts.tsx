@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import { useAuthState } from '../../../lib/auth';
-import { authPollDelay, authStateText, ProviderAuthAttempt, providerAuth, safeAuthorizationUrl } from '../../../lib/providerAuth';
+import { authPollDelay, authStateText, otherProviderMethods, ProviderAuthAttempt, providerAuth, safeAuthorizationUrl } from '../../../lib/providerAuth';
 import type { AuthEvent, AuthStep, ProviderAuthMethod, ProviderAuthSnapshot } from '../../../lib/providerAuth';
 
 const button = 'px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] disabled:opacity-40';
@@ -38,6 +38,39 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
   return <p className="break-words">{event.message}</p>;
 }
 
+/**
+ * 「其他厂商授权」折叠区：没有专属卡片的厂商（`anthropic`、`github-copilot`、`openrouter`、`xai` 等）的
+ * OAuth/订阅登录与实例凭据登出入口。ChatGPT 订阅卡与 OpenAI API key 卡已在上面，不在此重复。
+ *
+ * 独立成展示组件是为了能单独渲染断言：`ProviderAccounts` 自己取状态，SSR 下只有无密码分支可见。
+ */
+export function OtherProviderAuth({ methods, busy, onStart, onLogout }: {
+  methods: ProviderAuthMethod[];
+  busy: boolean;
+  onStart(providerId: string, type: 'oauth' | 'api_key'): void;
+  onLogout(providerId: string): void;
+}) {
+  const providers = otherProviderMethods(methods);
+  if (providers.length === 0) return null;
+  return <section aria-label="其他厂商授权" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
+    <details>
+      <summary className="cursor-pointer py-1 font-semibold text-sm">其他厂商授权</summary>
+      <p className="pt-1 text-[var(--text-muted)]">基于实例凭据的厂商授权入口，凭据保存于当前实例、所有 Bot 共用；已由上方专属卡管理的连接不在此重复。</p>
+      <div className="space-y-3 pt-2">
+        {providers.map((provider) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
+          <span className="break-all font-medium">{provider.providerId}</span>
+          <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已连接（账号授权）' : provider.credentialType === 'api_key' ? '已连接（API key）' : '未连接'}</span>
+          {provider.methods.map((method) => <button type="button" key={method.type} className={button} disabled={busy}
+            onClick={() => { if (window.confirm(`开始 ${provider.providerId} 的${method.type === 'oauth' ? '账号登录' : ' API key 登录'}？仅替换该厂商的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) onStart(provider.providerId, method.type); }}>
+            {method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}
+          </button>)}
+          <button type="button" className={button} disabled={busy} onClick={() => onLogout(provider.providerId)}>登出 {provider.providerId}</button>
+        </div>)}
+      </div>
+    </details>
+  </section>;
+}
+
 export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }) {
   const auth = useAuthState();
   const [metadataRevision, setMetadataRevision] = useState(0);
@@ -53,6 +86,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const [snapshot, setSnapshot] = useState<ProviderAuthSnapshot>();
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
   const attempt = useRef<ProviderAuthAttempt>();
   const changed = useRef(onChanged);
@@ -96,7 +130,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
 
   const start = async (providerId: string, type: 'oauth' | 'api_key') => {
     if (busy || running) return;
-    setBusy(true); setError(''); setSnapshot(undefined);
+    setBusy(true); setError(''); setSnapshot(undefined); setSelected(providerId);
     attempt.current?.dispose();
     const current = new ProviderAuthAttempt();
     attempt.current = current;
@@ -117,10 +151,10 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     catch { setError('取消未确认。请重试；即使关闭页面，服务端也可能到五分钟超时才终止。'); }
     finally { setBusy(false); }
   };
-  const logout = async (providerId: string) => {
-    if (!window.confirm('断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。')) return;
+  const logout = async (providerId: string, confirmText: string, doneText: string) => {
+    if (!window.confirm(confirmText)) return;
     setBusy(true); setSnapshot(undefined); setError('');
-    try { await providerAuth.logout(providerId); setRunning(false); setMetadataRevision((value) => value + 1); setError('已登出并刷新模型目录。'); await changed.current?.(); }
+    try { await providerAuth.logout(providerId); setRunning(false); setMetadataRevision((value) => value + 1); setError(doneText); await changed.current?.(); }
     catch { setError('登出未确认，请核查实例凭据和目录状态后重试。'); }
     finally { setBusy(false); }
   };
@@ -132,7 +166,8 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     finally { setBusy(false); }
   };
 
-  return <section aria-label="ChatGPT 订阅" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
+  return <>
+    <section aria-label="ChatGPT 订阅" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
     <h4 className="font-semibold text-sm">ChatGPT 订阅</h4>
     <p role="status">{direct?.connected ? '已连接 ChatGPT 账号' : '尚未连接'}</p>
     <p className="text-[var(--text-muted)]">通过官方浏览器授权连接 Pi-bot。凭据独立保存在当前 Pi-bot 实例，不覆盖下方厂商的 API key，订阅失效不会改用 key。</p>
@@ -148,18 +183,23 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           {direct?.connected && <>
             <button type="button" className={button} disabled={busy} onClick={() => { if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) void start('chatgpt-subscription', 'oauth'); }}>更换账号</button>
             <button type="button" className={button} disabled={busy} onClick={() => void refresh()}>刷新模型</button>
-            <button type="button" className={button} disabled={busy} onClick={() => void logout('chatgpt-subscription')}>断开连接</button>
+            <button type="button" className={button} disabled={busy}
+              onClick={() => void logout('chatgpt-subscription', '断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。', '已登出并刷新模型目录。')}>断开连接</button>
           </>}
         </div>
       </div>}
-      {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label="ChatGPT 授权交互">
-        <p role="status" aria-live="polite">ChatGPT · {authStateText.running}</p>
+      {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected === 'chatgpt-subscription' ? 'ChatGPT' : selected} 授权交互`}>
+        <p role="status" aria-live="polite">{selected === 'chatgpt-subscription' ? 'ChatGPT' : selected} · {authStateText.running}</p>
         {snapshot?.interaction.events.map((event, index) => <ProviderAuthEvent key={index} event={event} />)}
         {snapshot?.interaction.prompt && <ProviderAuthPrompt key={snapshot.interaction.prompt.id} step={snapshot.interaction.prompt.step} disabled={busy} onAnswer={(value) => void answer(value)} />}
         <button type="button" className={button} disabled={busy} onClick={() => void cancel()}>取消授权</button>
       </div>}
       {snapshot && snapshot.state !== 'running' && <p role="status" aria-live="polite">{snapshot.errorCode === 'callback_port_unavailable' ? '1455 回调端口被占用。请结束其他未完成登录后点击重新登录重试；粘贴回调不能绕过端口占用。' : authStateText[snapshot.state]}</p>}
     </>}
-    {error && <p role="alert" className="break-words">{error}</p>}
-  </section>;
+  </section>
+  {!auth.enabled || auth.required || denied ? null : <OtherProviderAuth methods={methods} busy={busy || running}
+    onStart={(providerId, type) => void start(providerId, type)}
+    onLogout={(providerId) => void logout(providerId, `登出 ${providerId} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`, '已登出并刷新模型目录。')} />}
+  {error && <p role="alert" className="break-words">{error}</p>}
+  </>;
 }
