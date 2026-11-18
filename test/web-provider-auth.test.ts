@@ -37,10 +37,10 @@ test('unmount cancels existing attempt and discards all late status', async () =
 
 test('failed cancellation preserves handle for explicit retry', async () => {
   let count = 0;
-  const { mock } = client({ cancel: async () => { if (++count === 1) throw new Error('offline'); } });
+  const { mock } = client({ cancel: async () => { if (++count === 1) throw new Error('offline'); }, status: async (id: string) => ({ id, state: 'cancelled', settled: true, interaction: { closed: true, events: [] } }) });
   const attempt = new mod.ProviderAuthAttempt(mock);
   await attempt.start('mock', 'oauth'); await assert.rejects(attempt.cancel()); await attempt.cancel();
-  assert.equal(count, 2); assert.equal(await attempt.status(), undefined);
+  assert.equal(count, 2); assert.equal((await attempt.status())?.state, 'cancelled'); assert.equal(await attempt.status(), undefined);
 });
 
 test('terminal states stop status access and old answers cannot be resubmitted', async () => {
@@ -74,9 +74,9 @@ test('prompt renders accessible secret input and options as real controls', asyn
   assert.match(select, /<legend>Choose/); assert.match(select, /<button/);
 });
 
-test('unresolved device-code policy does not leak code or pretend it is supported', async () => {
+test('device verification displays only user code and safe verification URL', async () => {
   const html = await renderUi(h(ui.ProviderAuthEvent, { event: { type: 'device_code', userCode: 'MOCK-USER', deviceAuthId: 'mock-secret-device', verificationUri: 'https://example.test' } }));
-  assert.match(html, /暂不可用/); assert.doesNotMatch(html, /MOCK-USER|mock-secret-device/);
+  assert.match(html, /MOCK-USER/); assert.doesNotMatch(html, /mock-secret-device/);
 });
 
 test('passwordless SSR disables account controls without weakening chat', async () => {

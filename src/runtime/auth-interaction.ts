@@ -33,7 +33,15 @@ export class AuthInteractionBridge implements AuthInteraction {
   notify = (event: AuthEvent): void => {
     if (this.closed) return;
     // Own the data: callers and snapshot consumers must not mutate live state.
-    this.events = [...this.events.slice(-31), structuredClone(event)];
+    // Whitelist runtime fields: TypeScript types do not strip extra device polling secrets.
+    let safe: AuthEvent;
+    switch (event.type) {
+      case 'device_code': safe = { type: event.type, userCode: event.userCode, verificationUri: event.verificationUri }; break;
+      case 'auth_url': safe = { type: event.type, url: event.url, instructions: event.instructions }; break;
+      case 'info': case 'progress': safe = { type: event.type, message: event.message }; break;
+      default: this.close(); return;
+    }
+    this.events = [...this.events.slice(-31), safe];
   }
 
   snapshot(): AuthInteractionSnapshot {

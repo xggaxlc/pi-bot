@@ -7,6 +7,7 @@ export type AuthSessionState = 'running' | 'succeeded' | 'failed' | 'cancelled' 
 export interface AuthSessionSnapshot {
   id: string;
   state: AuthSessionState;
+  settled: boolean;
   interaction: AuthInteractionSnapshot;
 }
 
@@ -66,7 +67,7 @@ export class AuthSessionService {
   snapshot(owner: AuthSessionOwner, id: string): AuthSessionSnapshot | undefined {
     const attempt = this.owned(owner, id);
     if (!attempt) return undefined;
-    return { id: attempt.id, state: attempt.state, interaction: attempt.bridge.snapshot() };
+    return { id: attempt.id, state: attempt.state, settled: attempt.settled, interaction: attempt.bridge.snapshot() };
   }
 
   answer(owner: AuthSessionOwner, id: string, stepId: string, value: string): boolean {

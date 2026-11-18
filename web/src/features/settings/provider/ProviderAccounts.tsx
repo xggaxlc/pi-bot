@@ -30,8 +30,10 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
     return <div className="space-y-1">{url ? <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="underline text-[var(--accent-brand)]">打开官方授权页面</a> : <p role="alert">授权链接不安全，请取消并核查厂商配置。</p>}
       {event.instructions && <p className="break-words">{event.instructions}</p>}</div>;
   }
-  // Pending maintainer contract: don't silently turn an unresolved device-code policy into UI support.
-  if (event.type === 'device_code') return <p role="alert">设备码展示规则尚待底座维护者确认。此方式暂不可用，请取消并选择其他方式。</p>;
+  if (event.type === 'device_code') {
+    const url = safeAuthorizationUrl(event.verificationUri);
+    return <div><p>用户验证码：<strong>{event.userCode}</strong></p>{url && <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="underline">打开官方设备验证页面</a>}</div>;
+  }
   return <p className="break-words">{event.message}</p>;
 }
 
@@ -68,13 +70,13 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
         if (!live) return;
         if (next) {
           setSnapshot(next);
-          if (next.state !== 'running') { setRunning(false); await changed.current?.(); return; }
+          if (next.state !== 'running' && next.settled !== false) { live = false; setRunning(false); await changed.current?.(); return; }
         }
       } catch {
         if (live) { setError('连接中断，授权状态未知。可重试取消；服务端最长五分钟后终止交互，已写入的凭据需显式登出。'); setSnapshot(undefined); }
       } finally {
         fetching = false;
-        const delay = authPollDelay(document.visibilityState === 'visible', live);
+        const delay = authPollDelay(document.visibilityState === 'visible', live && running);
         if (delay !== undefined) timer = setTimeout(() => void poll(), delay);
       }
     };
@@ -103,7 +105,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   };
   const cancel = async () => {
     setBusy(true); setSnapshot(undefined);
-    try { await attempt.current?.cancel(); setRunning(false); setError(authStateText.cancelled); await changed.current?.(); }
+    try { await attempt.current?.cancel(); setError('已请求取消，等待凭据与模型目录同步完成…'); }
     catch { setError('取消未确认。请重试；即使关闭页面，服务端也可能到五分钟超时才终止。'); }
     finally { setBusy(false); }
   };
@@ -117,14 +119,17 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
 
   return <section aria-label="订阅与账号授权" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
     <h4 className="font-semibold text-sm">订阅与账号授权</h4>
-    <p className="text-[var(--text-muted)]">订阅登录与 API key 计费不同。凭据保存于当前实例，供所有 Bot 共用，不写入 Pi CLI。每个厂商只保存一种凭据，切换方式会覆盖已有登录；API key 配置不保证被保留。</p>
+    <p className="text-[var(--text-muted)]">Codex订阅（SDK legacy）使用设备验证码登录，不监听回调端口，可与 OpenAI API key 同时存在。Bot 选择 openai-codex 模型使用订阅，选择 openai 模型使用 API key；订阅失效不会自动改用 key。direct ChatGPT 登录不在此提供。</p>
+    <p className="text-[var(--text-muted)]">凭据保存于当前实例，供所有 Bot 共用，不写入 Pi CLI。同一厂商重新登录会替换该厂商凭据；登出一个厂商不会登出另一个。已配置或环境中的 API key 可能在登出后重新生效。</p>
+    <p className="text-[var(--text-muted)]">模型来自 SDK 静态清单，不代表账号全部可用；未知窗口与成本不作承诺。SDK 标注 Codex 为 legacy，尚未真实账号验收。旧 chatgpt-subscription 引用不会自动迁移或静默替换，升级前需单独核对映射与账号可用性。</p>
     <p className="text-[var(--text-muted)]">关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请登出。</p>
     {!auth.enabled || auth.required || denied ? <p role="status">需要启用访问密码并用当前浏览器重新登录。无密码局域网与 Bearer 模式不能管理账号；普通聊天仍可用。</p> : <>
       {methods.length === 0 && <p role="status">正在读取可用授权方式…</p>}
       <div className="space-y-2">{methods.map((provider) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
-        <span className="break-all font-medium">{provider.providerId}</span>
+        <span className="break-all font-medium">{provider.providerId === 'openai-codex' ? 'Codex订阅（SDK legacy）' : provider.providerId === 'openai' ? 'OpenAI API key' : provider.providerId}</span>
+        <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已登录账号' : provider.credentialType === 'api_key' ? '已保存 API key' : '未保存实例凭据'}</span>
         {provider.methods.map((method) => <button type="button" className={button} key={method.type} disabled={busy || running}
-          onClick={() => { if (window.confirm(`开始 ${method.name}？同厂商已有凭据可能被覆盖。`)) void start(provider.providerId, method.type); }}>{method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}</button>)}
+          onClick={() => { if (window.confirm(`开始 ${method.name}？仅替换 ${provider.providerId} 的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) void start(provider.providerId, method.type); }}>{method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}</button>)}
         <button type="button" className={button} disabled={busy || running} onClick={() => void logout(provider.providerId)}>登出 {provider.providerId}</button>
       </div>)}</div>
       {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected} 授权交互`}>

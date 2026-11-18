@@ -42,13 +42,15 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     if (!liveOwner(c)) return denied(c);
     return next();
   });
-  app.get('/api/provider-auth/methods', (c) => {
+  app.get('/api/provider-auth/methods', async (c) => {
+    const credentials = await manager.models.listCredentials();
     // Static metadata only: never serialize provider objects, credentials or auth checks.
     return c.json(manager.models.getProviders().map((p) => ({
       providerId: p.id,
+      credentialType: credentials.find((entry) => entry.providerId === p.id)?.type,
       methods: [
         ...(p.auth.apiKey?.login ? [{ type: 'api_key', name: p.auth.apiKey.name }] : []),
-        ...(p.auth.oauth ? [{ type: 'oauth', name: p.auth.oauth.name }] : []),
+        ...(p.auth.oauth && p.id !== 'openai' ? [{ type: 'oauth', name: p.auth.oauth.name, isSubscription: p.auth.oauth.isSubscription === true }] : []),
       ],
     })).filter((p) => p.methods.length));
   });
@@ -57,7 +59,7 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     const owner = liveOwner(c); // Parsing is asynchronous: logout may have revoked the owner.
     if (!owner) return denied(c);
     const provider = manager.models.getProviders().find((p) => p.id === body.providerId);
-    if (!provider || !(body.type === 'oauth' ? provider.auth.oauth : body.type === 'api_key' && provider.auth.apiKey?.login)) {
+    if (!provider || !(body.type === 'oauth' ? provider.auth.oauth && provider.id !== 'openai' : body.type === 'api_key' && provider.auth.apiKey?.login)) {
       return c.json({ code: 'unsupported_auth_method', error: '不支持的授权方式' }, 400);
     }
     const capability = {};
@@ -92,7 +94,7 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     const attempt = owned(c);
     if (!attempt) return missing(c);
     const snapshot = service.snapshot(attempt.capability, attempt.id);
-    if (snapshot?.state !== 'running') attempt.cleanup();
+    if (snapshot?.settled) attempt.cleanup();
     return snapshot ? c.json(snapshot) : missing(c);
   });
   app.post('/api/provider-auth/:id/answer', async (c) => {

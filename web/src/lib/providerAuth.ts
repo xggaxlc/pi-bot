@@ -2,7 +2,8 @@ import { api } from './api';
 
 export interface ProviderAuthMethod {
   providerId: string;
-  methods: { type: 'oauth' | 'api_key'; name: string }[];
+  credentialType?: 'oauth' | 'api_key';
+  methods: { type: 'oauth' | 'api_key'; name: string; isSubscription?: boolean }[];
 }
 export type AuthStep =
   | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
@@ -14,6 +15,7 @@ export type AuthEvent =
 export interface ProviderAuthSnapshot {
   id: string;
   state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+  settled?: boolean;
   interaction: { closed: boolean; events: AuthEvent[]; prompt?: { id: string; step: AuthStep } };
 }
 const path = (id: string) => `/api/provider-auth/${encodeURIComponent(id)}`;
@@ -42,7 +44,7 @@ export class ProviderAuthAttempt {
     if (!this.id || this.disposed) return;
     const snapshot = await this.client.status(this.id);
     if (this.disposed) return;
-    if (snapshot.state !== 'running') this.id = undefined;
+    if (snapshot.state !== 'running' && snapshot.settled !== false) this.id = undefined;
     return snapshot;
   }
   async answer(stepId: string, value: string): Promise<void> {
@@ -53,7 +55,7 @@ export class ProviderAuthAttempt {
     if (!this.id) return;
     // Retain handle on network failure so the user can retry cancellation.
     await this.client.cancel(this.id);
-    this.id = undefined;
+    // Keep polling until the provider and catalog synchronization actually settle.
   }
   dispose(): void {
     this.disposed = true;

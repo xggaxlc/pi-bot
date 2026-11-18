@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../config.js';
 import { CredentialSynchronizationError, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
@@ -225,8 +226,34 @@ export class ModelManager {
     return this.update(() => {
       interaction.signal?.throwIfAborted();
       const runtime = this.models;
-      return this.commitCredential('login', providerId, runtime, () => runtime.login(providerId, type, interaction, options));
+      // The public legacy Codex provider offers browser + device flows. This product
+      // supports device flow only: no callback port/listener on a LAN server.
+      // Keep native provider/model identities and independent SDK credential keys.
+      const loginInteraction: AuthInteraction = providerId === 'openai-codex' && type === 'oauth' ? {
+        signal: interaction.signal,
+        notify: interaction.notify,
+        prompt: async (prompt) => {
+          if (prompt.type === 'select' && prompt.options.some((option) => option.id === 'device_code')) return 'device_code';
+          throw new Error('Unsupported Codex login interaction');
+        },
+      } : interaction;
+      return this.commitCredential('login', providerId, runtime, () => runtime.login(providerId, type, loginInteraction, {
+        ...options, agentName: 'pi-bot', getDeviceId: () => this.deviceId(),
+      }));
     });
+  }
+
+  /** Stable installation identity, never shared with the CLI or another instance. */
+  private deviceId(): string {
+    const file = path.join(DATA_DIR, 'model-runtime', 'device-id');
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    try { fs.writeFileSync(file, randomUUID(), { flag: 'wx', mode: 0o600 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const id = fs.readFileSync(file, 'utf8').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+      throw new Error('Invalid instance device identity');
+    }
+    return id;
   }
 
   logout(providerId: string, options?: AuthOperationOptions): Promise<void> {
