@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { api } from '../../../lib/api';
 import { useAuthState } from '../../../lib/auth';
 import { authPollDelay, authStateText, ProviderAuthAttempt, providerAuth, safeAuthorizationUrl } from '../../../lib/providerAuth';
 import type { AuthEvent, AuthStep, ProviderAuthMethod, ProviderAuthSnapshot } from '../../../lib/providerAuth';
@@ -39,9 +40,16 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
 
 export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }) {
   const auth = useAuthState();
-  const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
-  const [denied, setDenied] = useState(false);
   const [metadataRevision, setMetadataRevision] = useState(0);
+  const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
+  const [direct, setDirect] = useState<{ connected: boolean; catalog: string; models: { id: string; name: string; selectable: boolean }[] }>();
+  useEffect(() => {
+    if (!auth.enabled || auth.required) return;
+    let live = true;
+    void api<typeof direct>('/api/provider-auth/direct').then(value => { if (live) setDirect(value); }, () => {});
+    return () => { live = false; };
+  }, [auth.enabled, auth.required, metadataRevision]);
+  const [denied, setDenied] = useState(false);
   const [snapshot, setSnapshot] = useState<ProviderAuthSnapshot>();
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,32 +119,39 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     finally { setBusy(false); }
   };
   const logout = async (providerId: string) => {
-    if (!window.confirm(`登出 ${providerId} 的实例凭据？同一实例的所有 Bot 都会受影响。`)) return;
+    if (!window.confirm('断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。')) return;
     setBusy(true); setSnapshot(undefined); setError('');
     try { await providerAuth.logout(providerId); setRunning(false); setMetadataRevision((value) => value + 1); setError('已登出并刷新模型目录。'); await changed.current?.(); }
     catch { setError('登出未确认，请核查实例凭据和目录状态后重试。'); }
     finally { setBusy(false); }
   };
 
-  const renderProvider = (provider: ProviderAuthMethod) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
-    <span className="break-all font-medium">{provider.providerId === 'openai-codex' ? 'Codex订阅（SDK legacy）' : provider.providerId === 'openai' ? 'OpenAI API key' : provider.providerId}</span>
-    <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已登录账号' : provider.credentialType === 'api_key' ? '已保存 API key' : '未保存实例凭据'}</span>
-    {provider.methods.map((method) => <button type="button" className={button} key={method.type} disabled={busy || running}
-      onClick={() => { if (window.confirm(`开始 ${method.name}？仅替换 ${provider.providerId} 的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) void start(provider.providerId, method.type); }}>{method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}</button>)}
-    <button type="button" className={button} disabled={busy || running} onClick={() => void logout(provider.providerId)}>登出 {provider.providerId}</button>
-  </div>;
+  const refresh = async () => {
+    setBusy(true); setError('');
+    try { setDirect(await api<typeof direct>('/api/provider-auth/direct/refresh', { method: 'POST', body: '{}' })); await changed.current?.(); }
+    catch { setError('无法刷新账号模型，已保留原目录，请重试。'); }
+    finally { setBusy(false); }
+  };
 
-  return <section aria-label="订阅与账号授权" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
-    <h4 className="font-semibold text-sm">订阅与账号授权</h4>
-    <p className="text-[var(--text-muted)]">Codex订阅（SDK legacy）使用设备验证码登录，不监听回调端口，可与 OpenAI API key 同时存在。Bot 选择 openai-codex 模型使用订阅，选择 openai 模型使用 API key；订阅失效不会自动改用 key。direct ChatGPT 登录不在此提供。</p>
-    <p className="text-[var(--text-muted)]">凭据保存于当前实例，供所有 Bot 共用，不写入 Pi CLI。同一厂商重新登录会替换该厂商凭据；登出一个厂商不会登出另一个。已配置或环境中的 API key 可能在登出后重新生效。</p>
-    <p className="text-[var(--text-muted)]">模型来自 SDK 静态清单，不代表账号全部可用；未知窗口与成本不作承诺。SDK 标注 Codex 为 legacy，尚未真实账号验收。旧 chatgpt-subscription 引用不会自动迁移或静默替换，升级前需单独核对映射与账号可用性。</p>
+  return <section aria-label="ChatGPT 订阅" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
+    <h4 className="font-semibold text-sm">ChatGPT 订阅</h4>
+    <p role="status">{direct?.connected ? '已连接 ChatGPT 账号' : '尚未连接'}</p>
+    <p className="text-[var(--text-muted)]">通过官方浏览器授权连接 Pi-bot。凭据独立保存在当前 Pi-bot 实例，不覆盖下方厂商的 API key，订阅失效不会改用 key。</p>
+    <p className="text-[var(--text-muted)]">登录需要服务器 1455 回调端口可用；端口被占用时请结束其他登录后重试。远端浏览器可按步骤粘贴完整回调地址。官网应用名称与额度管理由 OpenAI 提供。</p>
+    {direct?.catalog === 'stale' && <p role="alert">账号模型目录已陈旧或暂不可用，请刷新或重新授权。</p>}
+    <div className="flex flex-wrap gap-2">{direct?.models.map(model => <span key={model.id} className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 break-all" title={model.selectable ? model.id : '能力未知：需要权威元数据或显式运行配置，暂不可选择'}>{model.name}{!model.selectable && ' · 能力未知（暂不可选）'}</span>)}</div>
     <p className="text-[var(--text-muted)]">关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请登出。</p>
     {!auth.enabled || auth.required || denied ? <p role="status">需要启用访问密码并用当前浏览器重新登录。无密码局域网与 Bearer 模式不能管理账号；普通聊天仍可用。</p> : <>
       {methods.length === 0 && <p role="status">正在读取可用授权方式…</p>}
       {!running && <div className="space-y-3">
-        <div className="space-y-3">{['openai-codex', 'openai'].flatMap((id) => methods.filter((provider) => provider.providerId === id)).map(renderProvider)}</div>
-        <details><summary className="cursor-pointer py-2">其他厂商授权</summary><div className="space-y-3 pt-2">{methods.filter((provider) => !['openai', 'openai-codex'].includes(provider.providerId)).map(renderProvider)}</div></details>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={button} disabled={busy || !methods.some(m => m.providerId === 'chatgpt-subscription')} onClick={() => void start('chatgpt-subscription', 'oauth')}>{direct?.connected ? '重新登录' : '连接 ChatGPT 账号'}</button>
+          {direct?.connected && <>
+            <button type="button" className={button} disabled={busy} onClick={() => { if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) void start('chatgpt-subscription', 'oauth'); }}>更换账号</button>
+            <button type="button" className={button} disabled={busy} onClick={() => void refresh()}>刷新模型</button>
+            <button type="button" className={button} disabled={busy} onClick={() => void logout('chatgpt-subscription')}>断开连接</button>
+          </>}
+        </div>
       </div>}
       {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected} 授权交互`}>
         <p role="status" aria-live="polite">{selected} · {authStateText.running}</p>

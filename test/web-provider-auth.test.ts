@@ -105,8 +105,9 @@ test('passwordless SSR disables account controls without weakening chat', async 
   const html = await renderUi(h(ui.ProviderAccounts, {}));
   assert.match(html, /无密码局域网与 Bearer/); assert.doesNotMatch(html, /<button/);
   assert.match(html, /取消不回滚凭据/);
-  assert.match(html, /Codex订阅（SDK legacy）/);
-  assert.match(html, /可与 OpenAI API key 同时存在/);
+  assert.match(html, /ChatGPT 订阅/);
+  assert.match(html, /不覆盖下方厂商的 API key/);
+  assert.doesNotMatch(html, /Codex订阅|设备验证码登录|登出 openai/);
   assert.doesNotMatch(html, /二选一|1455 端口必须/);
 });
 

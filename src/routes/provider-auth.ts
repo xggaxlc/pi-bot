@@ -42,6 +42,12 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     if (!liveOwner(c)) return denied(c);
     return next();
   });
+  app.get('/api/provider-auth/direct', (c) => c.json(manager.directStatus));
+  app.post('/api/provider-auth/direct/refresh', async (c) => {
+    await manager.refreshDirect();
+    if (!liveOwner(c)) return denied(c);
+    return c.json(manager.directStatus);
+  });
   app.get('/api/provider-auth/methods', async (c) => {
     const credentials = await manager.models.listCredentials();
     if (!liveOwner(c)) return denied(c);

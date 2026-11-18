@@ -98,8 +98,8 @@ test('real runtime: explicit keyless catalog plus stored OAuth snapshot, refresh
   blocked.mock.restore();
   assert.equal(
     createMock.mock.callCount(),
-    createsBeforeReload + 1,
-    'the queued reload builds exactly one runtime once the earlier refresh settles',
+    createsBeforeReload + 2,
+    'the queued reload builds the base and isolated direct runtimes only after earlier refresh settles',
   );
   assert.notEqual(manager.models, runtime);
   assert.equal(manager.catalogVersion, version + 2);
