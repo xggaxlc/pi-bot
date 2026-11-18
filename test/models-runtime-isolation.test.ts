@@ -84,7 +84,7 @@ test('initial recovery and failed reload never fall back to implicit CLI paths',
   });
   const manager = new ModelManager();
   await manager.init();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3, 'recovered base plus independent direct runtime');
   assert.equal(calls[1]?.modelsPath, null, 'recovery must explicitly disable config loading');
   assert.equal(manager.models.getModel('cli-only', 'cli-only'), undefined);
   await manager.reload();
@@ -96,8 +96,9 @@ test('initial recovery and failed reload never fall back to implicit CLI paths',
   assert.equal(manager.catalogVersion, version);
   assert.deepEqual(manager.list().map(m => m.id), ['stable']);
   for (const options of calls) {
-    assert.equal(options?.authPath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'auth.json'));
-    assert.equal(options?.modelsStorePath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', 'models-store.json'));
+    const scope = options?.authPath?.includes(`${path.sep}direct${path.sep}`) ? 'direct' : '';
+    assert.equal(options?.authPath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', scope, 'auth.json'));
+    assert.equal(options?.modelsStorePath, path.join(process.env.PI_BOT_DATA!, 'model-runtime', scope, 'models-store.json'));
     assert.notEqual(options?.modelsPath, undefined);
   }
 });

@@ -105,15 +105,18 @@ test('passwordless SSR disables account controls without weakening chat', async 
   const html = await renderUi(h(ui.ProviderAccounts, {}));
   assert.match(html, /无密码局域网与 Bearer/); assert.doesNotMatch(html, /<button/);
   assert.match(html, /取消不回滚凭据/);
-  assert.match(html, /Codex订阅（SDK legacy）/);
-  assert.match(html, /可与 OpenAI API key 同时存在/);
+  assert.match(html, /ChatGPT 订阅/);
+  assert.match(html, /不覆盖下方厂商的 API key/);
+  assert.doesNotMatch(html, /Codex订阅|设备验证码登录|登出 openai/);
   assert.doesNotMatch(html, /二选一|1455 端口必须/);
 });
 
 test('polling is visible-only and section wired through existing provider settings', () => {
   assert.equal(mod.authPollDelay(false, true), undefined); assert.equal(mod.authPollDelay(true, false), undefined);
   assert.equal(mod.authPollDelay(true, true), 1500);
-  assert.match(readWebSource('features/settings/ProvidersTab'), /<ProviderAccounts onChanged={handleProviderSaved}/);
+  const providersSource = readWebSource('features/settings/ProvidersTab');
+  assert.match(providersSource, /<ProviderAccounts onChanged={handleProviderSaved}/);
+  assert(providersSource.indexOf('<ModelVisibilitySettings') < providersSource.indexOf('<ProviderAccounts'), 'model-menu settings precede the single subscription card');
   assert.doesNotMatch(readWebSource('lib/providerAuth'), /localStorage|sessionStorage|console\./);
 });
 

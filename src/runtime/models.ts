@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../config.js';
 import { CredentialSynchronizationError, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { connectModels, DirectConnection, DIRECT } from './direct-models.js';
 import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Model } from '@earendil-works/pi-ai';
 import type { Api, AuthInteraction, AuthType, LoginOptions, AuthOperationOptions } from '@earendil-works/pi-ai';
@@ -190,6 +191,20 @@ interface ModelsJsonCacheEntry extends ModelsJsonMeta {
  * model comes from `bot.yaml`, and `defaultModelRef()` only picks a fallback when a bot has none.
  */
 export class ModelManager {
+  private directConnection: DirectConnection | undefined;
+
+  get directStatus() {
+    const c = this.directConnection;
+    return { connected: c?.runtime.isUsingSubscription('openai') ?? false,
+      catalog: c?.status ?? 'empty', models: c?.entries ?? [] };
+  }
+
+  refreshDirect(): Promise<void> {
+    return this.update(async () => {
+      await this.directConnection?.refresh();
+      await this.synchronizeAuth(this.models);
+    });
+  }
   private runtime: ModelRuntime | undefined;
   private initialized = false;
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
@@ -205,11 +220,7 @@ export class ModelManager {
 
   /** Fail closed before submitting user input. SDK still owns locked refresh/request auth. */
   async assertSubscriptionAvailable(ref: ModelRef | undefined): Promise<void> {
-    if (ref?.provider === 'chatgpt-subscription') {
-      this.subscriptionPreflight = 'unavailable';
-      throw new SubscriptionUnavailableError();
-    }
-    if (ref?.provider !== 'openai-codex') return;
+    if (ref?.provider !== DIRECT && ref?.provider !== 'openai-codex') return;
     try {
       if (!this.models.getModel(ref.provider, ref.modelId) || !(await this.models.getAuth(ref.provider))) throw new Error('Unavailable');
       this.subscriptionPreflight = 'ready';
@@ -267,6 +278,7 @@ export class ModelManager {
           throw new Error('Unsupported Codex login interaction');
         },
       } : interaction;
+      if (providerId === DIRECT) this.directConnection?.clear();
       return this.commitCredential('login', providerId, runtime, () => runtime.login(providerId, type, loginInteraction, {
         ...options, agentName: 'pi-bot', getDeviceId: () => this.deviceId(),
       }));
@@ -290,6 +302,7 @@ export class ModelManager {
     return this.update(() => {
       options?.signal?.throwIfAborted();
       const runtime = this.models;
+      if (providerId === DIRECT) this.directConnection?.clear();
       return this.commitCredential('logout', providerId, runtime, () => runtime.logout(providerId, options));
     });
   }
@@ -317,6 +330,7 @@ export class ModelManager {
     }
     let synchronizationFailure: unknown;
     try {
+      if (providerId === DIRECT && operation === 'login' && failure === undefined) await this.directConnection?.refresh();
       await this.synchronizeAuth(runtime);
     } catch (error) {
       synchronizationFailure = error;
@@ -344,12 +358,21 @@ export class ModelManager {
   }
 
   /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI. */
-  private createRuntime(modelsPath: string | null): Promise<ModelRuntime> {
-    return ModelRuntime.create({
+  private async createRuntime(modelsPath: string | null): Promise<ModelRuntime> {
+    const base = await ModelRuntime.create({
       modelsPath,
       authPath: path.join(DATA_DIR, 'model-runtime', 'auth.json'),
       modelsStorePath: path.join(DATA_DIR, 'model-runtime', 'models-store.json'),
     });
+    const dir = path.join(DATA_DIR, 'model-runtime', 'direct');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const config = path.join(dir, 'models.json');
+    try { fs.writeFileSync(config, '{}', { flag: 'wx', mode: 0o600 }); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+    const direct = await ModelRuntime.create({ modelsPath: config,
+      authPath: path.join(dir, 'auth.json'), modelsStorePath: path.join(dir, 'models-store.json') });
+    this.directConnection = new DirectConnection(direct);
+    return connectModels(base, this.directConnection);
   }
 
   init(): Promise<void> {
@@ -374,6 +397,7 @@ export class ModelManager {
     if (this.runtime) this.authenticatedModels = await this.authenticatedCatalog(this.runtime);
     this._catalogVersion += 1;
     this.initialized = true;
+    if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
   }
 
   /**
@@ -390,6 +414,7 @@ export class ModelManager {
       this.modelsJsonCache = null;
       this._catalogVersion += 1;
       log.info(`hot-reloaded ${this.list().length} models`);
+      if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
     });
   }
 

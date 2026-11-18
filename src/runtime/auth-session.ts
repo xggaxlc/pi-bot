@@ -8,6 +8,7 @@ export interface AuthSessionSnapshot {
   id: string;
   state: AuthSessionState;
   settled: boolean;
+  errorCode?: 'callback_port_unavailable' | 'authorization_failed';
   interaction: AuthInteractionSnapshot;
 }
 
@@ -28,6 +29,7 @@ export class AuthSessionService {
     state: AuthSessionState;
     bridge: AuthInteractionBridge;
     settled: boolean;
+    errorCode?: AuthSessionSnapshot['errorCode'];
     stop(): void;
   };
 
@@ -43,6 +45,7 @@ export class AuthSessionService {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const attempt = {
       owner, id: randomUUID(), state: 'running' as AuthSessionState, bridge, settled: false,
+      errorCode: undefined as AuthSessionSnapshot['errorCode'],
       stop: () => timeout.removeEventListener('abort', expire),
     };
     const expire = () => {
@@ -55,7 +58,11 @@ export class AuthSessionService {
     // ModelManager resolves runtime at execution time and owns login/reload ordering. Do not cache it.
     void this.manager.login(providerId, type, bridge, options).then(
       () => { if (attempt.state === 'running') attempt.state = 'succeeded'; },
-      () => { if (attempt.state === 'running') attempt.state = 'failed'; },
+      (error: unknown) => { if (attempt.state === 'running') {
+        attempt.state = 'failed';
+        attempt.errorCode = error instanceof Error && /Port 1455 is in use|EADDRINUSE/.test(error.message)
+          ? 'callback_port_unavailable' : 'authorization_failed';
+      } },
     ).finally(() => {
       attempt.settled = true;
       attempt.stop();
@@ -67,7 +74,7 @@ export class AuthSessionService {
   snapshot(owner: AuthSessionOwner, id: string): AuthSessionSnapshot | undefined {
     const attempt = this.owned(owner, id);
     if (!attempt) return undefined;
-    return { id: attempt.id, state: attempt.state, settled: attempt.settled, interaction: attempt.bridge.snapshot() };
+    return { id: attempt.id, state: attempt.state, settled: attempt.settled, ...(attempt.errorCode ? { errorCode: attempt.errorCode } : {}), interaction: attempt.bridge.snapshot() };
   }
 
   answer(owner: AuthSessionOwner, id: string, stepId: string, value: string): boolean {
