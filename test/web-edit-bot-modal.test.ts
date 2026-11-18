@@ -86,9 +86,9 @@ test('EditBotModal 记忆摘要卡：传入 onOpenMemory 时展示「打开记�
   assert.equal(htmlWithoutCallback.includes('打开记忆管理'), false, '无回调时不渲染空按钮');
   assert.ok(htmlWithoutCallback.includes('工作台 → 运行与记忆 → 核心记忆'), '无回调时应提示前往工作台管理');
 
-  const modalSource = readWebSource('components/EditBotModal.tsx');
-  assert.ok(modalSource.includes('memoryBodyLength'), '应使用 memoryBodyLength 与后端同口径计算正文长度');
-  const patchBlock = modalSource.match(/saveBotFromEditor\([\s\S]*?bot:\s*\{([\s\S]*?)\}/);
+  const formSource = readWebSource('features/bot-editor/useEditBotForm.ts');
+  assert.ok(formSource.includes('memoryBodyLength'), '应使用 memoryBodyLength 与后端同口径计算正文长度');
+  const patchBlock = formSource.match(/saveBotFromEditor\([\s\S]*?bot:\s*\{([\s\S]*?)\}/);
   assert.ok(patchBlock, '应找到 saveBotFromEditor 的 bot 参数块');
   assert.equal(/\bmemory\b/.test(patchBlock[1]), false, 'PATCH /api/bots/:id 提交体不应携带 memory 覆盖记忆');
 });

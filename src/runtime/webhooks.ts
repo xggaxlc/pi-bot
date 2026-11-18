@@ -540,12 +540,8 @@ export class WebhookInboxService {
   }
 }
 
-const webhookInboxRegistry = new WeakMap<object, WebhookInboxService>();
-
-export function attachWebhookInbox(host: object, service: WebhookInboxService): void {
-  webhookInboxRegistry.set(host, service);
-}
-
 export function webhookInboxOf(host: object): WebhookInboxService | undefined {
-  return webhookInboxRegistry.get(host);
+  return (host as { readonly webhooks?: WebhookInboxService }).webhooks;
 }
+
+export const getWebhookInbox = webhookInboxOf;

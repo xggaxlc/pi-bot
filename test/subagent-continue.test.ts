@@ -135,7 +135,6 @@ process.env.PI_MODELS_PATH = modelsPath;
 
 const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { createSubagentTask, migrateSubagentV1 } = await import('../src/runtime/subagent.js');
 const { AppThread } = await import('../src/runtime/docs.js');
 
 const ctx = BACKGROUND_CONTEXT;
@@ -633,64 +632,7 @@ test('取消续用轮：该行 cancelled、历史行不动、会话里的提交�
   assert.equal(sessionOf(r3.runId!), sessionOf(r1.runId!));
 });
 
-// ------------------------------------------------------------------ 11. migrate v1 → v2
-test('app.subagent_run v1 → v2 的 migrate：三条合法夹具，缺 startedAt 与 fromVersion=2 必须抛', () => {
-  const input = {
-    runId: 'sa-migrate',
-    title: '迁移',
-    spec: 'spec',
-    botId: 'bot-a',
-    parentConversationId: '1',
-    timeoutMin: 30,
-  } as never;
-
-  assert.deepEqual(migrateSubagentV1(input, { phase: 'open' } as never, 1), {
-    input: { runId: 'sa-migrate', title: '迁移', spec: 'spec', botId: 'bot-a', parentConversationId: '1', timeoutMin: 30 },
-    checkpoint: { phase: 'open' },
-  });
-
-  const run = migrateSubagentV1(input, { phase: 'run', subagentConversationId: '42', startedAt: 1700 } as never, 1);
-  assert.deepEqual(run.checkpoint, { phase: 'run', subagentConversationId: '42', startedAt: 1700 }, '留在 run，不改写成 drain');
-
-  const report = migrateSubagentV1(
-    input,
-    { phase: 'report', subagentConversationId: '42', answer: '结论', status: 'completed' } as never,
-    1,
-  );
-  assert.deepEqual(report.checkpoint, { phase: 'report', subagentConversationId: '42', answer: '结论', status: 'completed' });
-  // `answer` that is not a string falls back to ''.
-  const noAnswer = migrateSubagentV1(input, { phase: 'report', subagentConversationId: '42', answer: null, status: 'failed' } as never, 1);
-  assert.deepEqual((noAnswer.checkpoint as { answer: string }).answer, '');
-
-  // Extra input keys are dropped; `reusedConversationId` is never invented.
-  const extra = migrateSubagentV1({ ...(input as object), workerConversationId: '9', fresh: true } as never, { phase: 'open' } as never, 1);
-  assert.equal('reusedConversationId' in extra.input, false);
-  assert.equal('workerConversationId' in (extra.input as object), false);
-
-  assert.throws(() => migrateSubagentV1(input, { phase: 'run', subagentConversationId: '42' } as never, 1), /startedAt/);
-  assert.throws(
-    () => migrateSubagentV1(input, { phase: 'run', subagentConversationId: '42', startedAt: 1 } as never, 2),
-    /不支持从版本 2/,
-  );
-  assert.throws(() => migrateSubagentV1(input, { phase: 'drain', subagentConversationId: '42', startedAt: 1 } as never, 1), /不认识/);
-  assert.throws(
-    () => migrateSubagentV1(input, { phase: 'report', subagentConversationId: '42', answer: '', status: 'nope' } as never, 1),
-    /status/,
-  );
-  assert.throws(() => migrateSubagentV1({ runId: 'x' } as never, { phase: 'open' } as never, 1), /缺少/);
-  assert.throws(
-    () => migrateSubagentV1({ ...(input as object), timeoutMin: '30' } as never, { phase: 'open' } as never, 1),
-    /timeoutMin/,
-  );
-});
-
-test('app.subagent_run 定义本身就是 v2，并且带 migrate', () => {
-  const definition = createSubagentTask({} as never);
-  assert.equal(definition.definition.version, 2);
-  assert.equal(typeof definition.definition.migrate, 'function');
-});
-
-// ------------------------------------------------------------------ 12. messageSubagent & messageTask guidance
+// ------------------------------------------------------------------ 11. messageSubagent & messageTask guidance
 test('message_task 收到分身 runId 或会话 id 时按归属引导：原会话引导 spawn_subagent(continueId)，其他会话/Bot 拒绝', async () => {
   const alpha = bot('GUIDE-ALPHA');
   const beta = bot('GUIDE-BETA');

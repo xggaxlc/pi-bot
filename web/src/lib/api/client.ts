@@ -1,0 +1,184 @@
+import type { MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
+import { markAuthRequired } from '../auth';
+import { continuePath } from '../continue';
+
+export interface ApiOptions extends Omit<RequestInit, 'body'> {
+  body?: any;
+}
+
+/**
+ * 把服务端的结构化错误码挂到 `Error` 上（G-14，D152）。
+ *
+ * 文案仍用服务端那句（前端不重写后端能改的东西），但 `code` 让调用方能把「没配模型」和一次普通失败区分开：
+ * 前者该引导去设置，后者该重试。不改 `api()` 的返回/抛出形状，老调用方不受影响。
+ */
+export function withErrorCode(error: Error, body: unknown, status?: number): Error {
+  const code = (body as { code?: unknown } | null)?.code;
+  const enriched = error as Error & { code?: string; status?: number };
+  if (typeof code === 'string' && code) enriched.code = code;
+  if (typeof status === 'number') enriched.status = status;
+  if (status === 401 && code === 'unauthorized') {
+    markAuthRequired();
+  }
+  return error;
+}
+
+export async function postMessage(
+  botId: string,
+  input: { text: string; mode?: string; threadId?: string; files?: File[] },
+): Promise<{ conversationId?: string; submissionId?: string }> {
+  const files = input.files ?? [];
+  if (files.length === 0) {
+    return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
+      method: 'POST',
+      body: { text: input.text, mode: input.mode, threadId: input.threadId },
+    });
+  }
+  const form = new FormData();
+  form.set('text', input.text);
+  if (input.mode) form.set('mode', input.mode);
+  if (input.threadId) form.set('threadId', input.threadId);
+  for (const file of files) form.append('file', file, file.name);
+  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/messages`, { method: 'POST', body: form });
+  if (!res.ok) {
+    let errMessage = `HTTP ${res.status}`;
+    let errBody: unknown;
+    try {
+      const data = await res.json();
+      errBody = data;
+      if (data?.error) errMessage = data.error;
+    } catch {
+      // ignore
+    }
+    throw withErrorCode(new Error(errMessage), errBody, res.status);
+  }
+  return res.json();
+}
+
+/** Rename a group. Only `name` changes; the groupId and its bot membership stay untouched. */
+export async function renameGroup(
+  groupId: string,
+  name: string,
+): Promise<{ id: string; name: string; createdAt: number; updatedAt: number }> {
+  return api(`/api/groups/${encodeURIComponent(groupId)}`, {
+    method: 'PATCH',
+    body: { name },
+  });
+}
+
+export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T> {
+  const res = await fetch(endpoint, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...options?.headers,
+    },
+    body:
+      options?.body !== undefined
+        ? typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body)
+        : undefined,
+  });
+
+  if (!res.ok) {
+    let errMessage = `HTTP ${res.status}`;
+    let errBody: unknown;
+    try {
+      const data = await res.json();
+      errBody = data;
+      if (data?.error) errMessage = data.error;
+    } catch {
+      // ignore
+    }
+    throw withErrorCode(new Error(errMessage), errBody, res.status);
+  }
+
+  const text = await res.text();
+  if (!text || !text.trim()) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return text as unknown as T;
+  }
+}
+
+/** `POST /api/tasks/:id/continue` 的返回体（`src/runtime/work.ts` 的 `continueTask`）。 */
+export interface ContinueTaskResult {
+  ok: boolean;
+  message: string;
+  /** 这一行已经 `running`：这次点击没有开新的一轮（后端那条同步 `UPDATE` 占位没抢到）。 */
+  already?: boolean;
+  /** 续跑的是第几轮（`resume_round`），`already` 时告诉用户哪一轮已经在跑。 */
+  round?: number;
+}
+
+/**
+ * `POST /api/tasks/:id/continue`（D146）：让同一项工作从它停下的地方接着跑。
+ *
+ * 路由在 `src/routes/tasks.ts:86`，body 可空——它不收指令，只是续跑；幂等在后端那条同步 `UPDATE` 上，
+ * 连点两次第二次回 `already: true` 且不会开两轮，前端不用自己判重。
+ *
+ * 只有 `failed && failureReason === 'turn_limit'` 的行会被接，别的组合是 400（`api()` 会把 `message`
+ * 抛成 `Error` 的文案）。该不该显示这个按钮由 `lib/continue.ts` 判，路由字符串也从那里拿。
+ */
+export async function continueTask(taskId: string): Promise<ContinueTaskResult> {
+  return api<ContinueTaskResult>(continuePath(taskId), { method: 'POST' });
+}
+
+/**
+ * `POST /api/work/:id/decisions/:progressId`（D148 / G-27）。
+ *
+ * 不走 `api()`：它把非 2xx 折成一条 `Error`，而 409 的返回体里带着**已有的答案**（要显示「已经回答过（你选了…）」
+ * 并把卡片落到已回答），400 / 500 的 `error` 也要原样给用户看。所以这里把状态码与返回体一起交出去；
+ * 只有**网络失败**才抛（由 `lib/decisionAnswer` 的 `networkFailure` 翻译成人话）。
+ */
+export async function answerWorkDecision(
+  workId: string,
+  progressId: string,
+  answer: { optionId?: string; optionIds?: string[]; text?: string; answers?: WorkDecisionQuestionAnswer[] },
+): Promise<{ status: number; body: unknown }> {
+  const res = await fetch(
+    `/api/work/${encodeURIComponent(workId)}/decisions/${encodeURIComponent(progressId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(answer),
+    },
+  );
+  const text = await res.text();
+  let body: unknown = {};
+  if (text.trim()) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // 非 JSON 的错误页：把原文当 `error` 交出去，别把「HTTP 500」之外的信息丢掉。
+      body = { error: text.trim() };
+    }
+  }
+  return { status: res.status, body };
+}
+
+export function markBotRead(botId: string, seq: number): Promise<MarkBotReadResult> {
+  return api<MarkBotReadResult>(`/api/bots/${encodeURIComponent(botId)}/read`, {
+    method: 'POST',
+    body: { seq },
+  });
+}
+
+export type TodoMutationAction = 'toggle' | 'start' | 'complete' | 'pending' | 'remove' | 'clear_completed' | 'clear';
+
+export function updateThreadTodos(
+  conversationId: string,
+  input: { action: TodoMutationAction; id?: string },
+): Promise<{ ok: true; todos: TodoItemView[] }> {
+  return api<{ ok: true; todos: TodoItemView[] }>(
+    `/api/threads/${encodeURIComponent(conversationId)}/todos`,
+    {
+      method: 'PATCH',
+      body: input,
+    },
+  );
+}

@@ -18,7 +18,7 @@ after(() => fs.rmSync(data, { recursive: true, force: true }));
 
 const { steerSubagentRun } = await import('../src/runtime/work-subagent.js');
 const { RoutineDelivery } = await import('../src/runtime/routine-delivery.js');
-const { legacySubagentReceiptBody } = await import('../src/runtime/subagent.js');
+const { receiptCopyOf } = await import('../src/runtime/work-delivery.js');
 const { renderRoutineExecutionPrompt } = await import('../src/runtime/work-phase-routine.js');
 const { executorGoneNotice } = await import('../src/runtime/work-reconcile.js');
 
@@ -49,9 +49,14 @@ test('RoutineDelivery.wakePromptFor：定时任务结果正文中和（成功与
   assertNeutralized(wake({ ...base, status: 'failed', result: FORGED, error: '超时' }), 'routine wake failed');
 });
 
-test('旧版 app.subagent 回执正文中和；空回答给固定文案', () => {
-  assertNeutralized(legacySubagentReceiptBody(`  ${FORGED}  `), 'legacy subagent');
-  assert.ok(legacySubagentReceiptBody('   ').length > 0);
+test('app.work subagent 回执正文中和；空回答给固定文案', () => {
+  assertNeutralized(
+    receiptCopyOf({ kind: 'subagent', workId: 'sa1', status: 'completed', title: FORGED, result: `  ${FORGED}  ` }),
+    'subagent receipt',
+  );
+  assert.ok(
+    receiptCopyOf({ kind: 'subagent', workId: 'sa1', status: 'completed', title: '子任务', result: '   ' }).length > 0,
+  );
 });
 
 test('定时任务指令（可能是 Bot 用 schedule 工具写的）与执行方被删通知的标题也中和', () => {

@@ -131,7 +131,7 @@ test('突变对照：把 turn_limit 判定去掉（凡是 failed 都 continue）
 });
 
 test('api.ts 的 continueTask 复用同一份路由，不另写一套字符串', () => {
-  const source = readWebSource('lib/api');
+  const source = readWebSource('lib/api/client');
   assert.match(source, /continuePath\(/);
   // 路由字面量只许出现在 `lib/continue.ts`；api.ts 里再抄一遍就会命中这一条。
   assert.equal(source.includes('/api/tasks/${encodeURIComponent('), false);

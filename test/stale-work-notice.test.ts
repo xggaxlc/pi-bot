@@ -87,6 +87,6 @@ test('接线：关于页打开时查一次 /api/system/stale-work，并把这块
   const catchBlock = about.slice(about.indexOf('setStaleWork(await getStaleWork())'));
   assert.match(catchBlock.slice(0, 400), /setStaleWorkError\(/);
 
-  const api = readWebSource('lib/api.ts');
+  const api = readWebSource('lib/api/system-desktop.ts');
   assert.match(api, /\/api\/system\/stale-work/);
 });

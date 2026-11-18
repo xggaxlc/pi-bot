@@ -9,20 +9,21 @@
 - 数据目录：`PI_BOT_DATA`，默认 `~/.pi-bot`。三库分工见 [`data-model.md`](data-model.md)。
 - 端口：`PI_BOT_PORT`，默认 **3210**。开发实例不要用这个端口。
 
-插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向）；那是方案，不是已经拆完的现状。现状仍是 `Platform` 上的方法加 `src/routes/*`。
+插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向），v2 模块化重构目标结构见 [`../specs/refactor-v2-plan.md`](../specs/refactor-v2-plan.md)。
 
 ### `Platform` 的组成（`src/runtime/platform.ts`）
 
-`Platform` 是组合根：构造函数建各个服务并接线，`start()` / `stop()` 按固定顺序起停，其余公开方法基本是一行转发。
+`Platform` 是组合根：构造函数建各个服务并接线（含直挂 `readonly webhooks: WebhookInboxService` 与 `readonly approvals: ApprovalsController` 实例属性，不再使用 WeakMap 旁路），`start()` / `stop()` 按固定顺序起停，其余公开方法基本是一行转发。
 公开方法清单由 `test/mg-memory-service.test.ts` 锁住，加删名字要改那张表。编排的实现在这些模块里：
 
 | 模块 | 管什么 |
 | --- | --- |
 | `conversation-service.ts` / `conversation-queue.ts` | 会话归属、建会话、发消息、transcript、订阅 / 发送队列与排队状态 |
-| `collab-service.ts` / `work.ts` | 派单、插话、续跑、取消、分身、传话、报进展、启动对账（`work.ts` 保留编排入口） |
+| `collab-service.ts` / `work.ts` | `CollabService` 管跨 Bot 传话、报进展/决定卡与派单前刷新；`WorkService` 管派单、插话、续跑、取消、分身、驱动标记与启动对账（两者收口冗余透传） |
 | `work-stop-all.ts` / `work-subagent.ts` / `work-reconcile.ts` | 从 `work.ts` 拆出：「全部停止」预览与执行、分身的派生 / 插话 / 取消、启动对账与陈旧行巡检 |
-| `work-task-phases.ts` | `app.work` v1 的相位执行器（`open` / `await` / `run` / `drain` / `report` / `abort`），状态机入口与类型留在 `work-task.ts` |
-| `live-view.ts` / `live-view-entries.ts` | 实时视图状态聚合 / entry 投影格式化（`formatThreadEntry`）、排队条目解析、附件删除缓存与文本/usage 辅助 |
+| `work-task-phases.ts` | `app.work` 的相位执行器（`open` / `await` / `run` / `drain` / `report` / `abort`），状态机入口与类型留在 `work-task.ts` |
+| `live-view.ts` / `live-view-entries.ts` / `stream-timing.ts` / `live-view-tombstones.ts` | 实时视图状态聚合 / entry 投影格式化（`formatThreadEntry`）与文本/未读辅助 / 流式解码计时与 token 速率（`stream-timing.ts`）/ 附件删除墓碑缓存与排队附件解析（`live-view-tombstones.ts`） |
+| `desktop/`（及 `desktop-*.ts` barrel） | 远程桌面控制服务、环境适配与 RFB/DES 协议实现 |
 | `routine-service.ts` / `routine-alarms.ts` / `routine-runs.ts` | 定时运行服务入口 / 闹钟登记与审计（`RoutineAlarms`）/ 运行启动与收口（`RoutineRuns`） |
 | `thread-instructions.ts` | 无状态拼装会话系统指令与 `AgentChange`（`thinking` / `maxTurns` / `renderRemoteEnvironmentsPrompt` / `buildThreadInstructions` / `buildAgentChange`），消费 `threads.ts` 冻结的 `PromptFacts` |
 | `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本与立即直投、回执巡检与升级前遗留清仓、回执重交与放弃 |
@@ -32,26 +33,28 @@
 | `stop-all.ts` | 「全部停止」的预览与执行 |
 | `retention-service.ts` | 删 Bot 会话级联、回收站清库、终态工单回收站、启动保留 |
 | `compaction-gate.ts` | 交给 harness 的压缩策略与每个 Bot 的阈值闸 |
-| `platform-boot.ts` | `start()` 的各段：runtime 锁、注册表与任务定义、开 harness、线程目录、启动修复、存储坏掉后自重启 |
+| `platform-boot.ts` / `platform-wiring.ts` | `platform-boot.ts` 负责 `start()` 的各段（runtime 锁、注册表与任务定义 `app.work` / `app.routine`、开 harness、线程目录、启动修复、存储坏掉后自重启）；`platform-wiring.ts`（`createPlatformCollaborators`）负责 `Platform` 构造期协作服务实例化与依赖接线 |
 | `memory/service.ts`、`uploads-service.ts`、`scheduler.ts`、`thread-query.ts` | 记忆、附件、定时任务、只读线程视图 |
 
 新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
 `threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。
 
-### 拆分后的契约、仓储、提炼与前端模块
+### 拆分后的契约、仓储、提炼与前端模块（详见 [`../specs/refactor-v2-plan.md`](../specs/refactor-v2-plan.md)）
 
-- **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`desktop.ts`、`environments.ts`、`mcp.ts`、`memory.ts`、`providers.ts`、`schedule.ts`、`settings.ts`、`system.ts`、`thread.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 均从此单一数据源重导出。
-- **`src/domain/store.ts` 的拆分**：模板在 `src/domain/templates.ts`，工作目录在 `src/domain/workspaces.ts`，provider 模型端点请求构造与带超时 GET 执行在 `src/domain/provider-probe.ts`（`providers.ts` 保留已知 API / 供应商常量、配置读写与 `probeProvider` / `fetchProviderModels`）；`store.ts` 保留 Bot / 分组与 `BOT_FIELDS`。
+- **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`desktop.ts`、`environments.ts`、`followup.ts`、`mcp.ts`、`memory.ts`、`model-visibility.ts`、`providers.ts`、`schedule.ts`、`secrets.ts`、`settings.ts`、`system.ts`、`thread.ts`、`webhooks.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts`、`web/src/lib/api/` 均从此单一数据源消费与重导出。
+- **`src/domain/store.ts` 与 `src/domain/bot-schema.ts`**：模板在 `src/domain/templates.ts`，工作目录在 `src/domain/workspaces.ts`，provider 模型端点请求构造与带超时 GET 执行在 `src/domain/provider-probe.ts`（`providers.ts` 保留已知 API / 供应商常量、配置读写与 `probeProvider` / `fetchProviderModels`）；`src/domain/bot-schema.ts` 以编译期穷举表（`Record<keyof BotConfig, ...>`）集中定义 `BOT_FIELDS`、`normalizeBotConfig` 与 `serializeBotConfig`，替代 `store.ts` 的多处手工同步。
 - **厂商远端目录刷新**：厂商卡「刷新模型」调用 `POST /api/providers/:id/refresh-models`（JSON `{}`），`src/domain/provider-refresh.ts` 仅用服务端已保存连接信息，通过 DNS 固定的 `guardedFetch` 请求远端目录，禁止重定向以免转发凭据，响应仅含计数。此入口不使用订阅凭据，API key / 订阅的可见模型不可互推。私网遵循现有 `PI_BOT_ALLOW_PRIVATE_FETCH` 策略；不为刷新单独放宽。页面顶层「重载配置」只是重新读取本地配置。
   - 成功后按 ID 追加并原子保存、热重载。旧 ID 即使未出现在远端也不删除，已有自定义 metadata、其他厂商、会话与 `ui.visibleModels` 不变；隐式内置目录转换时保留能力而不覆盖已保存的 API / 代理路由。请求完成后重读配置，保留期间的编辑；连接已变或厂商已删除则放弃结果。
   - 新增模型标记 `catalogMetadata: 'unknown'`，厂商卡持久提示「能力待核实」。ID-only 结果不写入猜测的 reasoning / input / context / cost；显式远端上下文和标准 reasoning levels 可以记录，但不视作完整能力已知，运行时底座默认值也不是厂商声明。用户可用已有编辑入口核实配置。订阅旧适配器的未知能力问题见 Issue #416，未在此刷新中猜测修正。
-- **`src/db.ts` 与 `src/db/*`**：`BotDb` 保留 DDL（`BOT_DB_SCHEMA_VERSION = 2`）、`migrate()`、`probeHealth()` 与公开方法签名；按表拆分仓储到 `src/db/approvals.ts`（`approvals`）、`src/db/audit.ts`（`audit` / `skill_events`）、`src/db/decisions.ts`（`work_decisions` / 进展限频）、`src/db/schedules.ts`（`scheduled_tasks` / `routine_run`），并由 `src/db.ts` 委托与重导出。
+- **`src/db.ts` 与 `src/db/*`**：`src/db.ts` 作为薄 `BotDb` facade 保留公开方法签名与模块重导出；DDL 与迁移收拢至 `src/db/schema.ts`（`BOT_DB_SCHEMA_VERSION = 5`）、健康探活与在途计数在 `src/db/health-probe.ts`、读水位在 `src/db/watermarks.ts`、看板任务与分身仓储在 `src/db/work-board.ts`，其余按表拆分的仓储位于 `src/db/{approvals,audit,decisions,followups,schedules,secret-requests,webhooks}.ts`。
+- **`src/media/*`（媒体与附件子系统）**：将原根目录的 `image-process.ts`、`attachments.ts`（`inbound-attachments.ts`）、`outbound-files.ts`（`outbound-specs.ts` + `outbound-files.ts`）与 `uploads-gc.ts` 整合进 `src/media/`，并在原根路径保留单行 `export * from './media/...'` barrel。
+- **`src/plugins/coding/*` 与 `src/plugins/platform/*`**：`coding.ts` 拆出 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`platform.ts` 拆出 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts`，入口文件保持薄装配与公开重导出，不改任何工具名、schema、`deferred` 标记或 `renderPrompt('tools/...')` 调用。
 - **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
-- **`src/runtime/session-probe.ts`**：汇总会话探活、有界等待与助手回复提取（`waitSubmissionBounded`、`sessionBusy`、`readSessionAnswer`、`readSessionProviderError`、`readFirstAssistantAnswer`、`lastAssistantText`），供 `assignment.ts`、`subagent.ts`、`routine-task.ts`、`work-task.ts` / `work-task-phases.ts`、`scheduler.ts` 复用；旧任务定义各自的 `waitBounded` 时窗语义保持不变。
-- **前端壳层、弹窗与聊天区子模块**：
-  - 应用壳层：`web/src/app/App.tsx` 的 store 写入、bootstrap、SSE 订阅与操作 hooks 拆至 `web/src/app/{appStore,useAppBootstrap,useAppEvents,useBotActions,useHashRoute,useScheduleActions,useThreadActions,useUnreadAndTasks}.ts`。
-  - 设置与弹窗：`web/src/features/settings/SettingsModal.tsx` 保留弹窗壳与无障碍边界，表单状态、页签列表与轻量页签拆至 `web/src/features/settings/modal/{tabs,useSettingsForm,SettingsTabContent,SettingsFooter,TabSkeleton,GeneralTab,ContextTab,LimitsTab,DataTab}.tsx|ts`（`ProvidersTab`、`EnvironmentsTab`、`McpTab`、`SecurityTab`、`SkillsTab`、`TemplatesPanel`、`AboutTab`、`ScheduleTab`、`MemoryTab` 通过 `React.lazy` + `TabSkeleton` 懒加载）；`web/src/features/settings/EditProviderModal.tsx` 的表单 hook 与分区组件放在 `web/src/features/settings/provider/`，`web/src/features/dialogs/MemoryManagerModal.tsx` 的状态 hook 与面板组件放在 `web/src/features/dialogs/memory/`，顶层弹窗导出名与懒加载边界不变。
-  - 聊天区与时间线：`web/src/features/chat/ChatArea.tsx` 拆出 `web/src/features/chat/area/{ChatAreaModals,ChatHeaderBar,QueuedMessagesPanel,TranscriptStates,chatTitles,useChatAreaController,useChatScrollFollow,useInspectorPanel}.tsx|ts` 与 `web/src/ui/InspectorSkeleton.tsx`（`RightTaskPanel` 与 `StopAllDialog` 按需懒加载）；`web/src/features/chat/ChatEntryRow.tsx` 保留公开导出与 `React.memo` 比较边界，行模型与分支渲染拆至 `web/src/features/chat/entry/{rowModel,MessageBubbleRow,StructuredEntryRows,WorkCardRow}.tsx|ts`。
+- **`src/runtime/session-probe.ts`**：汇总会话探活、有界等待（含 `waitBounded`、`waitBoundedOfWorkOrder`、`waitBoundedOfSubagent`）与助手回复提取（`waitSubmissionBounded`、`sessionBusy`、`readSessionAnswer`、`readSessionProviderError`、`readFirstAssistantAnswer`、`lastAssistantText`），供 `work-task.ts` / `work-task-phases.ts`、`routine-task.ts`、`scheduler.ts` 复用；旧的 4 个 drain-only 任务定义（`assignment.ts`、`subagent.ts`、`scheduler.ts` 的 `defineRunTask`）已随 v2 M1 退役。
+- **前端壳层、弹窗、组件与 API 模块**：
+  - 应用壳层：`web/src/app/App.tsx` 的 store 写入、bootstrap、SSE 订阅与操作 hooks 拆至 `web/src/app/{appStore,useAppBootstrap,useAppEvents,useBotActions,useHashRoute,useScheduleActions,useThreadActions,useUnreadAndTasks}.ts`，其中 `useAppEvents.ts` 与 `web/src/lib/api/`（`client` / `schedules` / `memory` / `providers-mcp` / `environments-ssh` / `system-desktop` / `security-secrets` 等域模块，`web/src/lib/api.ts` 统一重导出）消费 `src/contracts/` DTO。
+  - 设置与弹窗：`web/src/features/settings/SettingsModal.tsx` 保留弹窗壳与无障碍边界，表单状态、页签列表与轻量页签拆至 `web/src/features/settings/modal/{tabs,useSettingsForm,SettingsTabContent,SettingsFooter,TabSkeleton,GeneralTab,ContextTab,LimitsTab,DataTab}.tsx|ts`（`ProvidersTab`、`EnvironmentsTab`、`McpTab`、`SecurityTab`、`SkillsTab`、`TemplatesPanel`、`AboutTab`、`ScheduleTab`、`MemoryTab` 通过 `React.lazy` + `TabSkeleton` 懒加载）；`AboutTab.tsx` 拆出 `web/src/features/settings/about/upgradePoll.ts` 与子视图组件；`EditBotModal.tsx` 拆出表单 hook 与页签子组件（保留 `EditBotModal`、`readBotCodemodeChoice`、`buildBotCodemodePluginsPatch` 导出）；`web/src/features/settings/EditProviderModal.tsx` 的表单 hook 与分区组件放在 `web/src/features/settings/provider/`，`web/src/features/dialogs/MemoryManagerModal.tsx` 的状态 hook 与面板组件放在 `web/src/features/dialogs/memory/`，顶层弹窗导出名与懒加载边界不变。
+  - 聊天区、决定卡与侧边栏：`web/src/features/chat/ChatArea.tsx` 拆出 `web/src/features/chat/area/{ChatAreaModals,ChatHeaderBar,QueuedMessagesPanel,TranscriptStates,chatTitles,useChatAreaController,useChatScrollFollow,useInspectorPanel}.tsx|ts` 与 `web/src/ui/InspectorSkeleton.tsx`（`RightTaskPanel` 与 `StopAllDialog` 按需懒加载）；`web/src/features/chat/ChatEntryRow.tsx` 保留公开导出与 `React.memo` 比较边界，行模型与分支渲染拆至 `web/src/features/chat/entry/{rowModel,MessageBubbleRow,StructuredEntryRows,WorkCardRow}.tsx|ts`；`DecisionCard.tsx` 拆出 `web/src/features/board/decision/` 子组件；`Sidebar.tsx` 拆出 `SidebarBotMenu.tsx` 与 `SidebarFooter.tsx`。
 
 ## 命令
 
@@ -87,7 +90,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
   - **升级影响**：v1 的秒级确定性 Cookie 不再接受，无兼容分支；现有浏览器升级后须重新输入一次访问密码。此后 v2 会话跨重启/升级继续有效；改密码使旧签名立即失效。无旧授权数据迁移、删除或凭据改写。丢失会话注册表只导致重新登录，不能从历史副本恢复旧注册表（可能复活已注销身份）；灾备应舍弃该注册表、重新登录。
   - 后续敏感授权 transport 只可使用 `browserSessionOwner(c)`，不可使用前端自报 id，也不可将普通 Bearer、密码未配置时的透明放行视为浏览器 owner。owner 不写登录/status JSON。当前尚未暴露 provider 授权 HTTP/UI；`AuthSessionService` 仍需 transport 将可信 owner 映射为进程内 capability，并接注销取消/到期边界。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、全局 `app.use` 闸门、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
-- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop-service.ts` 与 `src/runtime/desktop-rfb.ts` 提供 `/api/desktop/*` 及 `/api/desktop/ws`）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
+- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop/` 下的桌面服务与 RFB 模块，经 `desktop-*.ts` barrel 提供 `/api/desktop/*` 及 `/api/desktop/ws`）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
 ## SSE 事件清单（`GET /api/events`，D45 / R-07）
 
@@ -153,7 +156,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
-- `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。新增 Bot 字段同理：`BOT_FIELDS` 与 `getBot()` 两处都要加，漏一处就是「改个名字这个字段就没了」。`fallbackModel`（R-14，可选）：缺省 = 不启用备用模型，见 [`data-model.md`](data-model.md) 的「`bot.yaml` 的 `fallbackModel`」。
+- `src/domain/bot-schema.ts` 通过编译期穷举的描述符表（`satisfies Record<keyof BotConfig, ...>`）统一定义 `BOT_FIELDS`、`normalizeBotConfig` 与 `serializeBotConfig`，`src/domain/store.ts` 直接消费它（不再手工多处同步）：`overrides` 必须保留，避免保存 Bot 抹掉覆盖值；新增 `BotConfig` 字段未在 schema 登记时 `tsc` 直接报错。`fallbackModel`（R-14，可选）：缺省 = 不启用备用模型，见 [`data-model.md`](data-model.md) 的「`bot.yaml` 的 `fallbackModel`」。
 
 ## 插件边界
 

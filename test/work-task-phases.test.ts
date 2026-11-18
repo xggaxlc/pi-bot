@@ -9,7 +9,7 @@ process.env.PI_BOT_DATA = data;
 
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { BotDb } = await import('../src/db.js');
-const { waitBounded } = await import('../src/runtime/assignment.js');
+const { waitBounded } = await import('../src/runtime/session-probe.js');
 const { applyWorkStatus } = await import('../src/runtime/work-status.js');
 const { WorkService } = await import('../src/runtime/work.js');
 const { defineWorkTask } = await import('../src/runtime/work-task.js');
@@ -261,9 +261,6 @@ test('WorkService.continueTask：并发达上限时拒绝（不抢占、不提�
               },
             }),
         }) as never,
-      assignmentTask: () => ({}) as never,
-      assignmentResumeTask: () => ({}) as never,
-      subagentTask: () => ({}) as never,
       workTask: () => ({}) as never,
       whoIs: async () => ({}) as never,
       ensureDmThread: async () => ({}) as never,

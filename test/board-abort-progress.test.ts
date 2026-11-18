@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+const { defineWorkTask } = await import('../src/runtime/work-task.js');
 const { WorkService } = await import('../src/runtime/work.js');
 
 after(async () => {
@@ -50,7 +50,7 @@ async function runAbort(row: Row): Promise<Row> {
       return undefined;
     },
     harness: () => undefined,
-    assignmentTask: () => undefined,
+    workTask: () => undefined,
     whoIs: async () => {
       throw new Error('not used by the abort phase');
     },
@@ -60,18 +60,42 @@ async function runAbort(row: Row): Promise<Row> {
     refreshBeforeDispatch: async () => {},
     noteActivity() {},
   } as never);
-  const services = {
-    getTask: db.getTask,
-    db,
-    markTaskCancelled: (id: string) => work.markCancelled(id),
-  };
-  const { definition } = createAssignmentTask(services as never);
+  let abortCalled = false;
+  const { definition } = defineWorkTask({
+    apply: (change) => {
+      const target = rows.get(change.workId);
+      if (!target) return { applied: false };
+      if (change.to === 'cancelled') work.markCancelled(change.workId);
+      return { applied: true };
+    },
+    stampOpenColumns: () => undefined,
+    createWorker: async () => ({ conversationId: '1' }),
+    abortWorker: async () => {
+      abortCalled = true;
+    },
+    transcript: async () => [],
+    delivery: {
+      terminal: async () => undefined,
+      cancel: async () => undefined,
+      routine: async () => undefined,
+    },
+  });
   const task = {
-    input: { taskId: row.id, title: row.title, spec: row.spec, fromBotId: row.fromBotId, fromConversationId: '1', priority: 'normal' },
-    state: { phase: 'run' },
+    input: {
+      workId: row.id,
+      kind: 'assignment' as const,
+      title: row.title,
+      spec: row.spec,
+      fromBotId: row.fromBotId,
+      originConversationId: '1',
+      executorBotId: row.toBotId,
+      timeoutMin: 5,
+    },
+    state: { phase: 'run' as const, checkpoint: { phase: 'run' as const, sessionConversationId: '2', startedAt: Date.now() } },
   };
   const runtime = { conversation: async () => undefined, commit: async () => undefined };
   await definition.abort(task as never, runtime as never, BACKGROUND_CONTEXT);
+  assert.equal(abortCalled, true, 'abort phase aborts the worker conversation');
   return rows.get(row.id)!;
 }
 

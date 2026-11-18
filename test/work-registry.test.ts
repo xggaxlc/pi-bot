@@ -58,7 +58,7 @@ test('app.work 定义：name / version 1 / 没有 migrate()', () => {
   );
 });
 
-test('注册表：四个旧定义仍在 tasks 数组里，app.work 与 app.routine 是追加在尾部', () => {
+test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.work 与 app.routine', () => {
   const platform = source('src/runtime/platform.ts');
   // 装配块（`installTaskDefinitions`，实现在 `platform-boot.ts`）的入参数组仍写在 `start()` 里。
   const block = /installTaskDefinitions\(this\.registry, \[[\s\S]*?\]\);/.exec(platform);
@@ -74,53 +74,41 @@ test('注册表：四个旧定义仍在 tasks 数组里，app.work 与 app.routi
   assert.deepEqual(
     entries,
     [
-      'this.assignmentTask',
-      'this.assignmentResumeTask',
-      'this.subagentTask',
       'this.memoryDistillTask',
       'this.dmDistillTask',
-      'this.scheduler.runTask',
       'this.workTask',
-      // S-d：`app.routine`（每只启用计划一只的闹钟）也是追加，排在最后。
       'this.scheduler.routineTask',
     ],
-    '旧定义一个都不许拿掉（在途任务要收尾）；app.work 与 app.routine 只能是数组末尾的追加',
+    '4 个旧定义已退休，只保留蒸馏任务、app.work 与 app.routine',
   );
+  for (const retired of ['assignmentTask', 'assignmentResumeTask', 'subagentTask', 'defineRunTask', 'runTask']) {
+    assert.equal(platform.includes(retired), false, `platform.ts 不应再保留已退休的 ${retired}`);
+  }
 });
 
-test('G4b-wire 换的四处：work.ts 三处 + scheduler.ts 一处都指向 app.work', () => {
+test('G4b-wire 换的四处：work.ts 三处 + routine-service.ts 一处都指向 app.work，scheduler.ts 无 defineRunTask', () => {
   const work = source('src/runtime/work.ts');
   const scheduler = source('src/runtime/scheduler.ts');
-  // S-h 第二刀（规格 §4）：定时运行那处 `createTask` 在 `launchRun` 里，它整块搬去了 `routine-service.ts`。
-  // 锁的对象跟着文件走，断言本身不变。
   const routineService = source('src/runtime/routine-service.ts');
 
   assert.equal(
     (work.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
     3,
-    'work.ts 的三处 createTask（工单首轮 / 续跑 / 分身）都要换成 this.deps.workTask()',
+    'work.ts 的三处 createTask（工单首轮 / 续跑 / 分身）都要指向 this.deps.workTask()',
   );
-  for (const old of ['this.deps.assignmentTask()', 'this.deps.assignmentResumeTask()', 'this.deps.subagentTask()']) {
-    assert.equal(work.includes(`tx.createTask(${old}`), false, `${old} 还在被 createTask 用：换口没换完`);
+  for (const old of ['assignmentTask', 'assignmentResumeTask', 'subagentTask']) {
+    assert.equal(work.includes(old), false, `work.ts 不应再包含已退休的 ${old}`);
   }
   assert.equal(
     (routineService.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
     1,
-    'scheduler.ts 的定时运行要走 app.work',
+    'routine-service.ts 的定时运行要走 app.work',
   );
   assert.equal(
-    scheduler.includes('tx.createTask(this.runTask'),
+    scheduler.includes('defineRunTask'),
     false,
-    'app.scheduled_run 不再接新运行：旧定义只留在注册表里给在途任务',
+    'scheduler.ts 中的旧定义 defineRunTask 应已退休移除',
   );
-});
-
-test('defineRunTask 仍是旧定义（函数体里没有 app.work）', () => {
-  const scheduler = source('src/runtime/scheduler.ts');
-  const body = /private defineRunTask\(\): ScheduledRunTask \{[\s\S]*?\n  \}\n/.exec(scheduler);
-  assert.ok(body != null, '找不到 defineRunTask 的函数体');
-  assert.equal(body[0].includes('app.work'), false, 'defineRunTask 只调 finalizeRun，不许碰 app.work');
-  assert.equal(body[0].includes('workTask'), false, 'defineRunTask 里不该出现 workTask');
 });
 
 test('平台把每个口都接上（没有一处 leave-throwing 的占位）', () => {

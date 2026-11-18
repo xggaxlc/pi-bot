@@ -12,21 +12,16 @@
  * 恢复可点并显示原因。文案由 `lib/decisionAnswer` 拼，组件不自己造。
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, HelpCircle, PenLine, Sparkles } from 'lucide-react';
-import type { Components } from 'react-markdown';
+import { ChevronLeft, ChevronRight, HelpCircle } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { Kbd } from '../../ui/Kbd';
-import { readMarkdownRuntime } from '../../lib/markdownRuntime';
 import { cn } from '../../lib/utils';
 import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
 import type { WorkDecisionDraftMap, WorkDecisionOptionView, WorkDecisionView } from '../../lib/workDecision';
 import {
-  CLOSED_TEXT,
-  answerText,
   buildMultiQuestionAnswers,
   hasSelectModeHint,
   isQuestionDraftComplete,
-  multiQuestionAnswerItems,
   nextQuestionStepAfterAnswer,
   orderDecisionOptionIds,
   resolveCustomDecisionSubmit,
@@ -36,6 +31,9 @@ import {
   toggleDecisionOption,
   willCustomSubmitImmediately,
 } from '../../lib/workDecision';
+import { DecisionMarkdown } from './decision/DecisionMarkdown';
+import { AnsweredDecisionView, ClosedDecisionView } from './decision/ClosedDecisionView';
+import { DecisionOptionList } from './decision/DecisionOptionList';
 
 export interface DecisionCardProps {
   decision: WorkDecisionView;
@@ -47,84 +45,6 @@ export interface DecisionCardProps {
   notice?: string;
   /** 开发者视图：显示 entry id。 */
   showId?: boolean;
-}
-
-const INLINE_MARKDOWN_COMPONENTS: Components = {
-  p: ({ children }) => <>{children}</>,
-  a: ({ href, children, ...props }) => (
-    <a href={href} target="_blank" rel="noreferrer" {...props}>
-      {children}
-    </a>
-  ),
-};
-
-const OPTION_MARKDOWN_COMPONENTS: Components = {
-  p: ({ children }) => <>{children}</>,
-  // 选项外层本身是 <button>，里面不渲染嵌套 <a>
-  a: ({ children }) => <span className="underline">{children}</span>,
-};
-
-const BLOCK_MARKDOWN_COMPONENTS: Components = {
-  p: ({ children }) => <p className="mb-1.5 last:mb-0">{children}</p>,
-  ul: ({ children }) => <ul className="list-disc pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ul>,
-  ol: ({ children }) => <ol className="list-decimal pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ol>,
-  a: ({ href, children, ...props }) => (
-    <a href={href} target="_blank" rel="noreferrer" {...props}>
-      {children}
-    </a>
-  ),
-};
-
-const DecisionMarkdown: React.FC<{
-  content: string;
-  inline?: boolean;
-  bare?: boolean;
-  inButton?: boolean;
-  className?: string;
-  dataPrompt?: boolean;
-}> = ({ content, inline = false, bare = false, inButton = false, className, dataPrompt = false }) => {
-  if (!content) return null;
-  const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
-  if (inline) {
-    const md = (
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        components={inButton ? OPTION_MARKDOWN_COMPONENTS : INLINE_MARKDOWN_COMPONENTS}
-      >
-        {content}
-      </ReactMarkdown>
-    );
-    if (bare) return md;
-    return (
-      <span
-        className={cn('prose min-w-0 [overflow-wrap:anywhere]', className)}
-        style={{ color: 'inherit', lineHeight: 'inherit' }}
-      >
-        {md}
-      </span>
-    );
-  }
-  return (
-    <div
-      {...(dataPrompt ? { 'data-decision-prompt': '' } : {})}
-      className={cn('min-w-0 [overflow-wrap:anywhere]', className)}
-    >
-      <div
-        className="prose min-w-0 [overflow-wrap:anywhere]"
-        style={{ color: 'inherit', lineHeight: 'inherit' }}
-      >
-        <ReactMarkdown remarkPlugins={remarkPlugins} components={BLOCK_MARKDOWN_COMPONENTS}>
-          {content}
-        </ReactMarkdown>
-      </div>
-    </div>
-  );
-};
-
-function clock(at: number): string {
-  if (!at || at <= 0) return '';
-  const date = new Date(at);
-  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
 }
 
 export const DecisionCard: React.FC<DecisionCardProps> = ({
@@ -189,100 +109,18 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   };
 
   if (answered) {
-    const time = clock(decision.answer?.at ?? 0);
-    const multiItems = isMultiQuestion ? multiQuestionAnswerItems(decision) : [];
     return (
-      <div
-        className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
-        data-decision-card={decision.progressId}
-        data-decision-closed=""
-      >
-        <div className="min-w-0 max-w-xl">
-          {decision.prompt ? (
-            <DecisionMarkdown
-              dataPrompt
-              content={decision.prompt}
-              className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-1.5"
-            />
-          ) : null}
-          {multiItems.length > 0 ? (
-            <div className="space-y-0.5">
-              <ul className="space-y-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                {multiItems.map((item) => (
-                  <li key={item.questionId} className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span
-                      className="prose break-words [overflow-wrap:anywhere]"
-                      style={{ color: 'inherit', lineHeight: 'inherit' }}
-                    >
-                      {item.index + 1}.{' '}
-                      {item.prompt ? (
-                        <>
-                          <DecisionMarkdown inline bare content={item.prompt} />
-                          {' → '}
-                        </>
-                      ) : null}
-                      {item.isCustom ? item.choiceText : <DecisionMarkdown inline bare content={item.choiceText} />}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              {time || showId ? (
-                <p className="pl-5 text-[10.5px] text-[var(--text-muted)]">
-                  {time}
-                  {time && showId ? ' · ' : ''}
-                  {showId ? <span className="font-mono">#{decision.progressId}</span> : null}
-                </p>
-              ) : null}
-            </div>
-          ) : (
-            <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="prose break-words [overflow-wrap:anywhere]" style={{ color: 'inherit', lineHeight: 'inherit' }}>
-                {decision.answer?.text ? answerText(decision) : <DecisionMarkdown inline bare content={answerText(decision)} />}
-                {time ? ` · ${time}` : ''}
-              </span>
-              {showId ? <span className="text-[var(--text-muted)] font-mono">#{decision.progressId}</span> : null}
-            </p>
-          )}
-          {notice ? (
-            <p data-decision-notice="" className="mt-0.5 text-[11px] text-[var(--text-muted)] break-words">
-              {notice}
-            </p>
-          ) : null}
-        </div>
-      </div>
+      <AnsweredDecisionView
+        decision={decision}
+        isMultiQuestion={isMultiQuestion}
+        notice={notice}
+        showId={showId}
+      />
     );
   }
 
   if (closed) {
-    return (
-      <div
-        className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
-        data-decision-card={decision.progressId}
-        data-decision-closed=""
-      >
-        <div className="min-w-0 max-w-xl">
-          {decision.prompt ? (
-            <DecisionMarkdown
-              dataPrompt
-              content={decision.prompt}
-              className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-1.5"
-            />
-          ) : null}
-          <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-            <HelpCircle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span>已关闭 · {CLOSED_TEXT[decision.closedReason!] ?? '这项工作已结束'}</span>
-            {showId ? <span className="text-[var(--text-muted)] font-mono">#{decision.progressId}</span> : null}
-          </p>
-          {notice ? (
-            <p data-decision-notice="" className="mt-0.5 text-[11px] text-[var(--text-muted)] break-words">
-              {notice}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    );
+    return <ClosedDecisionView decision={decision} notice={notice} showId={showId} />;
   }
 
   const goToStep = (nextStep: number) => {
@@ -500,23 +338,23 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                         disabled={!open}
                         onClick={() => goToStep(idx)}
                         title={stripMarkdownInline(q.prompt)}
-                      aria-current={isCurrent ? 'step' : undefined}
-                      data-decision-step-pill={String(idx + 1)}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default',
-                        isCurrent
-                          ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
-                          : isDone
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
-                      )}
-                    >
-                      <span>{idx + 1}</span>
-                      {isDone ? <span aria-hidden="true">✓</span> : null}
-                    </button>
-                  );
-                })}
-              </div>
+                        aria-current={isCurrent ? 'step' : undefined}
+                        data-decision-step-pill={String(idx + 1)}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default',
+                          isCurrent
+                            ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
+                            : isDone
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                        )}
+                      >
+                        <span>{idx + 1}</span>
+                        {isDone ? <span aria-hidden="true">✓</span> : null}
+                      </button>
+                    );
+                  })}
+                </div>
               ) : null}
               <div
                 data-decision-question-prompt=""
@@ -537,122 +375,30 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             />
           )}
 
-          <div
-            role={activeMultiSelect ? 'group' : 'radiogroup'}
-            aria-label={stripMarkdownInline(activeQuestion ? activeQuestion.prompt : decision.prompt)}
-            className="space-y-1.5"
-          >
-            {options.map((option, idx) => {
-              const selected = activeQuestion
-                ? activeMultiSelect
-                  ? Boolean(activeDraft?.optionIds?.includes(option.id))
-                  : activeDraft?.optionId === option.id
-                : decision.multiSelect && selectedIds.includes(option.id);
-              const focused = activeIndex === idx;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role={activeMultiSelect ? 'checkbox' : 'radio'}
-                  aria-checked={selected}
-                  disabled={!open}
-                  onClick={() => {
-                    setActiveIndex(idx);
-                    if (activeMultiSelect) {
-                      toggleMultiOption(option.id);
-                    } else {
-                      selectSingleOption(option.id);
-                    }
-                  }}
-                  data-decision-option={option.id}
-                  className={cn(
-                    'group w-full flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition-all cursor-pointer disabled:opacity-50 disabled:cursor-default',
-                    selected
-                      ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] shadow-2xs'
-                      : focused
-                        ? 'border-[var(--border-strong)] bg-[var(--bg-hover)] ring-1 ring-[var(--accent-brand)]/25'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]',
-                  )}
-                >
-                  <Kbd className="mt-0.5 shrink-0">{idx + 1}</Kbd>
-                  {activeMultiSelect ? (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors',
-                        selected
-                          ? 'border-[var(--accent-brand)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)]'
-                          : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] group-hover:border-[var(--accent-brand)]/70',
-                      )}
-                    >
-                      {selected ? <Check className="w-2.5 h-2.5 stroke-[2.75]" /> : null}
-                    </span>
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
-                        selected || focused || option.recommended
-                          ? 'border-[var(--accent-brand)]'
-                          : 'border-[var(--border-strong)] group-hover:border-[var(--accent-brand)]/70',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'h-2 w-2 rounded-full bg-[var(--accent-brand)] transition-transform',
-                          selected || focused ? 'scale-100' : 'scale-0 group-hover:scale-75',
-                        )}
-                      />
-                    </span>
-                  )}
-                  <span className="flex-1 min-w-0">
-                    <span className="flex items-center flex-wrap gap-1.5">
-                      <span className="text-[13px] font-medium text-[var(--text-primary)] leading-snug break-words">
-                        <DecisionMarkdown inline inButton content={option.label} />
-                      </span>
-                      {option.recommended ? (
-                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-brand)] shrink-0">
-                          <Sparkles className="w-2.5 h-2.5" />
-                          <span>推荐</span>
-                        </span>
-                      ) : null}
-                    </span>
-                    {option.description ? (
-                      <span className="block mt-0.5 text-[12px] leading-snug text-[var(--text-secondary)] break-words">
-                        <DecisionMarkdown inline inButton content={option.description} />
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-
-            {activeAllowCustom ? (
-              <button
-                type="button"
-                disabled={!open}
-                onClick={() => {
-                  setActiveIndex(options.length);
-                  setCustomOpenForActive(!activeCustomOpen);
-                }}
-                data-decision-custom=""
-                aria-expanded={activeCustomOpen}
-                className={cn(
-                  'w-full flex items-center gap-2.5 rounded-xl border border-dashed px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default',
-                  (activeQuestion && Boolean(activeDraft?.text))
-                    ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
-                    : activeCustomOpen || activeIndex === options.length
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-hover)]'
-                      : 'border-[var(--border-strong)] bg-transparent hover:bg-[var(--bg-hover)]',
-                )}
-              >
-                <Kbd className="shrink-0">{options.length + 1}</Kbd>
-                <PenLine className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">其他…</span>
-                <span className="text-[11.5px] text-[var(--text-muted)]">自定义输入</span>
-              </button>
-            ) : null}
-          </div>
+          <DecisionOptionList
+            ariaLabel={stripMarkdownInline(activeQuestion ? activeQuestion.prompt : decision.prompt)}
+            options={options}
+            multiSelect={activeMultiSelect}
+            allowCustom={activeAllowCustom}
+            open={open}
+            activeIndex={activeIndex}
+            activeCustomOpen={activeCustomOpen}
+            hasQuestionContext={Boolean(activeQuestion)}
+            activeDraft={activeDraft}
+            selectedIds={selectedIds}
+            onOptionClick={(idx, optionId) => {
+              setActiveIndex(idx);
+              if (activeMultiSelect) {
+                toggleMultiOption(optionId);
+              } else {
+                selectSingleOption(optionId);
+              }
+            }}
+            onCustomToggle={() => {
+              setActiveIndex(options.length);
+              setCustomOpenForActive(!activeCustomOpen);
+            }}
+          />
 
           {activeCustomOpen && activeAllowCustom ? (
             <div className="mt-2.5 flex items-center gap-1.5">

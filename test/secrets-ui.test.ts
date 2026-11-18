@@ -121,7 +121,8 @@ test('BotSecretsSection renders safe vault form without nested <form> tag', asyn
 });
 
 test('EditBotModal, ChatEntryRow, and useAppEvents are wired to secrets components and SSE', () => {
-  const modalSource = readWebSource('components/EditBotModal.tsx');
+  const modalSource = readWebSource('components/EditBotModal.tsx') + '\n' + readWebSource('features/bot-editor/SecuritySkillsTab.tsx');
+  assert.match(modalSource, /SecuritySkillsTab/);
   assert.match(modalSource, /BotSecretsSection/);
 
   const rowSource = readWebSource('features/chat/ChatEntryRow.tsx');

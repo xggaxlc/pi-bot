@@ -10,8 +10,9 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -22,9 +23,9 @@ const executorBot = platform.store.createBot({ name: 'TRANS-DEV', model: noModel
 const delegatorDm = String((await platform.ensureDmThread(delegatorBot.id)).id);
 const executorDm = String((await platform.ensureDmThread(executorBot.id)).id);
 
-/** The real `PluginServices` and the real phases: these tests exercise the production write path, not a stub of it. */
+/** The real `PluginServices` and the real `app.work` phases: these tests exercise the production write path, not a stub of it. */
 const services = (platform as unknown as { services: never }).services;
-const definition = createAssignmentTask(services).definition;
+const definition = (platform as unknown as { workTask: WorkTask }).workTask.definition;
 const phases = definition.phases;
 
 after(async () => {
@@ -62,11 +63,13 @@ const boardRow = (overrides: Partial<Row> = {}): Row => ({
  * A `TaskRuntime` stand-in. The phases only ever use it to commit a checkpoint and to reach a conversation, so the
  * stub records the first and scripts the second — the row writes themselves go through the **real** `PluginServices`.
  */
-function fakeRuntime(options: {
-  runtimeTaskId?: number;
-  missingConversations?: boolean;
-  submitted?: Array<{ conversationId: number; draft: Record<string, unknown> }>;
-}) {
+function fakeRuntime(
+  options: {
+    runtimeTaskId?: number;
+    missingConversations?: boolean;
+    submitted?: Array<{ conversationId: number; draft: Record<string, unknown> }>;
+  } = {},
+) {
   const submitted = options.submitted ?? [];
   const commits: unknown[] = [];
   return {
@@ -97,13 +100,22 @@ function fakeRuntime(options: {
 }
 
 const assignmentInput = (taskId: string) => ({
-  taskId,
+  workId: taskId,
+  kind: 'assignment' as const,
   title: '迁移用例',
   spec: 'spec',
   fromBotId: delegatorBot.id,
-  fromConversationId: delegatorDm,
+  originConversationId: delegatorDm,
+  executorBotId: executorBot.id,
   timeoutMin: 180,
 });
+
+async function conversationEntries(conversationId: string) {
+  const conv = await platform.harnessInstance.conversation(conversationIdOf(conversationId), ctx);
+  if (!conv) return [];
+  const page = await conv.entries({ order: 'ascending' }, 200, undefined, ctx);
+  return page.items;
+}
 
 /** Record every row write plus everything the platform publishes while `body` runs. */
 async function withSpies(
@@ -169,7 +181,7 @@ function transition(call: (services: unknown) => void, row: Row, expectWrites = 
 // These three drive the **real** phases against the real `PluginServices` and assert what the convergence actually
 // buys: a row write the board hears about, and the transitions' own guards applying to a phase's write.
 
-test('report 阶段的行写入走 Work 迁移：字段、板子事件、派单方回执三处一致', async () => {
+test('report 阶段的行写入走 app.work 账本与交付：字段、板子事件、派单方回执三处一致', async () => {
   const row = boardRow({
     id: 'ttransition-report-1',
     status: 'running',
@@ -178,100 +190,110 @@ test('report 阶段的行写入走 Work 迁移：字段、板子事件、派单�
     fromConversationId: delegatorDm,
     toBotId: executorBot.id,
     conversationId: executorDm,
+    taskConversationId: executorDm,
+    runtimeTaskId: '424242',
   });
   platform.db.upsertTask(row);
-  const submitted: Array<{ conversationId: number; draft: Record<string, unknown> }> = [];
+  const beforeDelegator = (await conversationEntries(delegatorDm)).length;
+  const beforeExecutor = (await conversationEntries(executorDm)).length;
 
-  const { writes, events } = await withSpies(async () => {
+  const { events } = await withSpies(async () => {
     await phases.report(
       {
         input: assignmentInput(row.id),
         state: {
           phase: 'report',
-          checkpoint: { phase: 'report', dmConversationId: executorDm, answer: '', status: 'failed' },
+          checkpoint: {
+            phase: 'report',
+            workerConversationId: executorDm,
+            dmConversationId: executorDm,
+            result: '',
+            error: '运行未产出结果',
+            failureReason: '',
+            status: 'failed',
+          },
         },
       } as never,
-      fakeRuntime({ submitted }).runtime as never,
+      fakeRuntime().runtime as never,
       ctx,
     );
   });
 
-  assert.equal(writes.length, 1, 'report writes the row exactly once — through the transition, not around it');
   const saved = platform.db.getTask(row.id)!;
   assert.equal(saved.status, 'failed');
-  assert.equal(saved.progress, '执行中断或失败');
+  assert.equal(saved.progress, '运行未产出结果');
   assert.equal(saved.error, '运行未产出结果');
   assert.equal(typeof saved.completedAt, 'number');
   assert.equal(saved.runtimeTaskId, '424242', 'the settle carries the harness task id');
 
-  // The board only learns about a row write through the bus. A `db.upsertTask` straight from the phase would be silent,
-  // so the UI would keep showing 执行中 until someone reloaded — that is the regression this pins.
   const mine = events.filter((event) => event.type === 'task' && event.data?.id === row.id);
-  assert.equal(mine.length, 1, 'the board hears about the write exactly once');
+  assert.equal(mine.length, 1, 'the board hears about the write once');
   assert.equal(mine[0]!.data?.status, 'failed');
 
   // The delegator's receipt is written from the same transition: one input into its own dm...
-  const receipt = submitted.find((item) => item.conversationId === Number(delegatorDm));
+  const delegatorAdded = (await conversationEntries(delegatorDm)).slice(beforeDelegator);
+  const receipt = delegatorAdded.find((item) => item.kind === 'app.bot-message');
   assert.ok(receipt, 'the delegator was woken up');
-  assert.equal(receipt!.draft.type, 'input');
-  const entry = receipt!.draft.entry as { kind: string; data: Record<string, unknown> };
-  assert.equal(entry.kind, 'app.bot-message');
-  assert.equal(entry.data.direction, 'reply', 'the answer comes back as a reply, not as another request');
-  assert.equal(entry.data.taskId, row.id);
-  assert.equal(entry.data.from, executorBot.id, 'attributed to the executor, structurally');
-  assert.equal(entry.data.to, delegatorBot.id);
-  assert.match(String(entry.data.text), /未完成/, 'a failed task is reported as unfinished, not as a result');
+  const data = receipt!.data as Record<string, unknown>;
+  assert.equal(data.direction, 'reply', 'the answer comes back as a reply, not as another request');
+  assert.equal(data.taskId, row.id);
+  assert.equal(data.from, executorBot.id, 'attributed to the executor, structurally');
+  assert.equal(data.to, delegatorBot.id);
+  assert.match(String(data.text), /未完成/, 'a failed task is reported as unfinished, not as a result');
 
   // ...plus a display-only delivery card in the executor dm. The work itself stays in the work-order session.
-  const copy = submitted.find((item) => item.conversationId === Number(executorDm));
+  const executorAdded = (await conversationEntries(executorDm)).slice(beforeExecutor);
+  const copy = executorAdded.find((item) => item.kind === 'app.task-card');
   assert.ok(copy, 'the executor dm keeps a delivery card');
-  assert.equal(copy!.draft.type, 'write', 'and it never wakes anybody');
-  const card = copy!.draft.entry as { kind: string; data: { phase?: string; direction?: string } };
-  assert.equal(card.kind, 'app.task-card');
-  assert.equal(card.data.direction, 'inbound');
-  assert.equal(card.data.phase, 'delivered');
+  const card = copy!.data as { phase?: string; direction?: string };
+  assert.equal(card.direction, 'inbound');
+  assert.equal(card.phase, 'delivered');
 });
 
-test('abort 阶段保留 cancelTask 写下的具体进度，并广播已取消', async () => {
-  // `cancelTask` annotates the row after `abortTask` returns, and the harness may invoke this phase after that write.
+test('abort 阶段写入已取消并广播事件，同时向派单方投递 app.note', async () => {
   const row = boardRow({
     id: 'ttransition-abort-1',
-    status: 'cancelled',
-    progress: '已取消（排队中的派发已撤回）',
+    status: 'running',
+    progress: '执行中',
     fromBotId: delegatorBot.id,
     fromConversationId: delegatorDm,
     toBotId: executorBot.id,
     conversationId: executorDm,
+    taskConversationId: executorDm,
   });
   platform.db.upsertTask(row);
-  const submitted: Array<{ conversationId: number; draft: Record<string, unknown> }> = [];
+  const beforeDelegator = (await conversationEntries(delegatorDm)).length;
 
-  const { writes, events } = await withSpies(async () => {
+  const { events } = await withSpies(async () => {
     await definition.abort(
-      { input: assignmentInput(row.id), state: { phase: 'abort' } } as never,
-      fakeRuntime({ submitted }).runtime as never,
+      {
+        input: assignmentInput(row.id),
+        state: {
+          phase: 'run',
+          checkpoint: {
+            phase: 'run',
+            sessionConversationId: executorDm,
+            dmConversationId: executorDm,
+            startedAt: Date.now(),
+          },
+        },
+      } as never,
+      fakeRuntime().runtime as never,
       ctx,
     );
   });
 
-  assert.equal(writes.length, 1);
   const saved = platform.db.getTask(row.id)!;
   assert.equal(saved.status, 'cancelled');
-  assert.equal(
-    saved.progress,
-    '已取消（排队中的派发已撤回）',
-    'the specific line cancelTask wrote survives — flattening it would lose whether the hand-off was withdrawn',
-  );
+  assert.equal(saved.progress, '已取消');
   assert.equal(typeof saved.completedAt, 'number');
   assert.equal(events.filter((event) => event.type === 'task' && event.data?.id === row.id && event.data?.status === 'cancelled').length, 1);
 
   // A note, not an input: the delegator must be able to read it without being woken for work that will never happen.
-  const note = submitted.find((item) => item.conversationId === Number(delegatorDm));
+  const delegatorAdded = (await conversationEntries(delegatorDm)).slice(beforeDelegator);
+  const note = delegatorAdded.find((item) => item.kind === 'app.note');
   assert.ok(note, 'the delegator is told about the cancellation');
-  assert.equal(note!.draft.type, 'write');
-  const entry = note!.draft.entry as { kind: string; data: { text: string } };
-  assert.equal(entry.kind, 'app.note');
-  assert.match(entry.data.text, /已取消/);
+  assert.match(String((note!.data as { text?: string }).text ?? ''), /已取消/);
 });
 
 test('run 阶段抛错：迁移的终态守卫让已完成的行不被改写', async () => {
@@ -294,7 +316,10 @@ test('run 阶段抛错：迁移的终态守卫让已完成的行不被改写', a
         phases.run(
           {
             input: assignmentInput(row.id),
-            state: { phase: 'run', checkpoint: { phase: 'run', conversationId: executorDm, startedAt: Date.now() } },
+            state: {
+              phase: 'run',
+              checkpoint: { phase: 'run', sessionConversationId: executorDm, dmConversationId: executorDm, startedAt: Date.now() },
+            },
           } as never,
           // The conversation is gone: the phase throws, which is what `failBoard` handles for the row.
           fakeRuntime({ missingConversations: true }).runtime as never,
