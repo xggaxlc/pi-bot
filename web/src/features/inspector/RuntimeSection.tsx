@@ -7,6 +7,43 @@ import { formatTokens } from '../../components/ContextRing';
 import { InspectorSection } from './InspectorSection';
 import { PromptPreviewSection } from './PromptPreviewSection';
 
+interface RuntimeMetricCardProps {
+  uiKey: string;
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  meta?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+/** 单个运行指标卡：标签与副标均允许收缩省略，保证窄容器中不越界裁剪。 */
+const RuntimeMetricCard: React.FC<RuntimeMetricCardProps> = ({
+  uiKey,
+  icon: Icon,
+  label,
+  meta,
+  children,
+}) => (
+  <div
+    data-ui={uiKey}
+    className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
+  >
+    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)] min-w-0">
+      <span className="inline-flex items-center gap-1 min-w-0">
+        <Icon className="w-2.5 h-2.5 shrink-0" />
+        <span className="truncate">{label}</span>
+      </span>
+      {meta && (
+        <span className="font-mono text-[9.5px] text-[var(--text-muted)] shrink-0">
+          {meta}
+        </span>
+      )}
+    </div>
+    <div className="font-mono text-xs font-semibold tabular-nums truncate">
+      {children}
+    </div>
+  </div>
+);
+
 interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
   /**
@@ -202,24 +239,15 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           </div>
         </div>
 
-        {/* 2. 缓存命中率 · 首字耗时 (TTFT) · 输出速度 (TPS) 三栏指标卡 */}
-        <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
-          <div
-            data-ui="runtime-cache-hit"
-            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
-          >
-            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <DatabaseZap className="w-2.5 h-2.5 shrink-0" />
-                <span>缓存命中率</span>
-              </span>
-              {cacheReadTokens > 0 && (
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)] truncate">
-                  {formatTokens(cacheReadTokens)}
-                </span>
-              )}
-            </div>
-            <div className="font-mono text-xs font-semibold tabular-nums">
+        {/* 2. 缓存命中率 · 首字耗时 (TTFT) · 输出速度 (TPS) 响应式指标卡 */}
+        <div className="runtime-metrics-container pt-1.5 border-t border-[var(--border-subtle)]">
+          <div className="runtime-metrics-grid gap-1.5">
+            <RuntimeMetricCard
+              uiKey="runtime-cache-hit"
+              icon={DatabaseZap}
+              label="缓存命中率"
+              meta={cacheReadTokens > 0 ? formatTokens(cacheReadTokens) : undefined}
+            >
               {cacheHitPercent !== null && cacheHitPercentText !== null ? (
                 <span
                   className={
@@ -235,21 +263,9 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
               ) : (
                 <span className="text-[var(--text-muted)] font-normal">—</span>
               )}
-            </div>
-          </div>
+            </RuntimeMetricCard>
 
-          <div
-            data-ui="runtime-ttft"
-            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
-          >
-            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <Timer className="w-2.5 h-2.5 shrink-0" />
-                <span>首字耗时</span>
-              </span>
-              <span className="font-mono text-[9.5px] text-[var(--text-muted)]">TTFT</span>
-            </div>
-            <div className="font-mono text-xs font-semibold tabular-nums">
+            <RuntimeMetricCard uiKey="runtime-ttft" icon={Timer} label="首字耗时" meta="TTFT">
               {ttftDisplay !== null ? (
                 <span className="text-[var(--text-primary)]">
                   {ttftDisplay.value}{' '}
@@ -258,21 +274,9 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
               ) : (
                 <span className="text-[var(--text-muted)] font-normal">—</span>
               )}
-            </div>
-          </div>
+            </RuntimeMetricCard>
 
-          <div
-            data-ui="runtime-tps"
-            className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
-          >
-            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <Flame className="w-2.5 h-2.5 shrink-0" />
-                <span>输出速度</span>
-              </span>
-              <span className="font-mono text-[9.5px] text-[var(--text-muted)]">TPS</span>
-            </div>
-            <div className="font-mono text-xs font-semibold tabular-nums">
+            <RuntimeMetricCard uiKey="runtime-tps" icon={Flame} label="输出速度" meta="TPS">
               {tps !== null ? (
                 <span className="text-[var(--text-primary)]">
                   {tps} <span className="text-[10px] font-normal text-[var(--text-muted)]">tok/s</span>
@@ -280,7 +284,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
               ) : (
                 <span className="text-[var(--text-muted)] font-normal">—</span>
               )}
-            </div>
+            </RuntimeMetricCard>
           </div>
         </div>
 

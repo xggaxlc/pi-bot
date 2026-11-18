@@ -210,4 +210,13 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
       `工作台分组 ${collapsedId} 应默认折叠`,
     );
   }
+
+  // 运行状态三栏指标卡改用容器查询自适应网格，禁止写死 grid-cols-3 导致移动端溢出裁剪
+  assert.ok(html.includes('runtime-metrics-container'), '指标卡外层应挂容器查询包装');
+  assert.ok(html.includes('runtime-metrics-grid'), '指标卡应使用响应式网格类');
+  const runtimeSource = readWebSource('features/inspector/RuntimeSection.tsx');
+  assert.doesNotMatch(runtimeSource, /grid-cols-3/, '不得写死三列导致窄屏移动端显示不下');
+  const indexCss = readWebSource('index.css');
+  assert.match(indexCss, /@container runtime-metrics \(min-width:/, '宽容器时恢复三列');
+  assert.match(indexCss, /\.runtime-metrics-grid > \[data-ui="runtime-tps"\]/, '两列布局时 TPS 占满整行');
 });

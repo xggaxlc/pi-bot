@@ -393,3 +393,63 @@ textarea::placeholder {
 .pr-safe {
   padding-right: env(safe-area-inset-right, 0px);
 }
+
+/*
+ * 运行状态指标卡（缓存命中率 / 首字耗时 / 输出速度）：
+ * 移动端抽屉（max-w-[85vw]）与窄版工作台下 3 列会挤压裁剪标签或数值；
+ * 按容器自身宽度自适应：极窄单列 → 常规手机/窄面板 2+1（TPS 占满第二行）→ 宽面板 3 列。
+ */
+.runtime-metrics-container {
+  container: runtime-metrics / inline-size;
+}
+
+.runtime-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.runtime-metrics-grid > [data-ui="runtime-tps"] {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 768px) {
+  .runtime-metrics-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .runtime-metrics-grid > [data-ui="runtime-tps"] {
+    grid-column: auto;
+  }
+}
+
+@supports (container-type: inline-size) {
+  @media (min-width: 768px) {
+    .runtime-metrics-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .runtime-metrics-grid > [data-ui="runtime-tps"] {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @container runtime-metrics (max-width: 199px) {
+    .runtime-metrics-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .runtime-metrics-grid > [data-ui="runtime-tps"] {
+      grid-column: auto;
+    }
+  }
+
+  @container runtime-metrics (min-width: 308px) {
+    .runtime-metrics-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .runtime-metrics-grid > [data-ui="runtime-tps"] {
+      grid-column: auto;
+    }
+  }
+}
