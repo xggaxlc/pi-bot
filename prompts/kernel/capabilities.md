@@ -42,7 +42,6 @@
 - skill_save：保存可复用的多步流程为私有技能
 - skill_promote：将私有技能提升为全平台共享技能
 ## 联网与检索
-- web_search：联网搜索
 - web_fetch：抓取网页纯文本内容
 ## 待办管理
 - todo_write/todo_update/todo_read：规划与跟踪当前会话的多步待办

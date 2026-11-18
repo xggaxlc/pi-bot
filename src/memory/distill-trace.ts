@@ -264,7 +264,7 @@ function formatStepArgs(name: string, args: Record<string, unknown>): string {
   if ((name === 'read' || name === 'write' || name === 'edit') && typeof pathArg === 'string') {
     return `path=${JSON.stringify(collapseOneLine(pathArg, 140))}`;
   }
-  if ((name === 'grep' || name === 'find' || name === 'web_search' || name === 'memory_search') && Object.keys(args).length > 0) {
+  if ((name === 'grep' || name === 'find' || name === 'memory_search') && Object.keys(args).length > 0) {
     return collapseOneLine(JSON.stringify(args), 160);
   }
   if (Object.keys(args).length === 0) return '';
