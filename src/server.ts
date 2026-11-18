@@ -176,6 +176,7 @@ const healthProbes: HealthProbes = {
   },
   migrations: () => migrationStatus(lastDbProbe.schemaVersion),
   scheduler: () => (platform.scheduler.isRunning() ? 'up' : 'down'),
+  subscription: () => platform.models.subscriptionHealth,
   staleWork: () => staleWorkSection(staleWork.current()),
   // S-d 收尾：有启用的计划却没闹钟。与卡住的行一样是**内存快照**（每 30s 由 scheduler 自己刷）。
   schedules: () => schedulesSection(platform.scheduler.alarmHealth()),

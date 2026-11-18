@@ -18,6 +18,7 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
 import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
 import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
+import { ProviderAccounts } from './provider/ProviderAccounts';
 
 interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
@@ -148,6 +149,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         </div>
       </div>
 
+      <ProviderAccounts onChanged={handleProviderSaved} />
       <ModelVisibilitySettings />
 
       {error && (

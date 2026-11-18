@@ -186,6 +186,12 @@ export class ThreadService {
     conversationId: string,
     storedModel: ModelRef | undefined,
   ): Promise<{ model: ModelRef | undefined; useFallback: boolean; switched: boolean }> {
+    // A subscription connection is an explicit billing/auth choice. Never silently
+    // switch its conversations to API-key/default credentials, even for network errors.
+    const primary = bot.model ?? this.defaultModel();
+    if (primary?.provider === 'openai-codex' || primary?.provider === 'chatgpt-subscription') {
+      return { model: undefined, useFallback: false, switched: false };
+    }
     const fallback = this.fallbackRef(bot);
     if (!fallback) return { model: undefined, useFallback: false, switched: false };
     if (sameModel(storedModel, fallback)) return { model: fallback, useFallback: true, switched: false };

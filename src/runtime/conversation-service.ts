@@ -400,6 +400,8 @@ export class ConversationService {
         this.subscribe(conversationId);
         // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
         if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
+        // Check the effective thread model, not a mutable global selection or only bot.model.
+        await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
         // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
         // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
         // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway

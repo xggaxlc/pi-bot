@@ -124,10 +124,14 @@ test('authorization service drives real runtime, owns lifecycle and fails closed
   assert.deepEqual(manager.list(), []);
   assert.equal(expiring.answer(owner, expired, 'late', 'NEVER_PUBLIC_ANSWER'), false);
 
-  login = async () => { throw new Error('NEVER_PUBLIC_ACCESS raw provider error'); };
+  login = async (interaction) => {
+    interaction.notify({ type: 'device_code', userCode: 'EPHEMERAL_CODE', verificationUri: 'https://example.invalid' });
+    throw new Error('NEVER_PUBLIC_ACCESS raw provider error');
+  };
   const failed = service.start(owner, 'mock-auth', 'oauth');
   await until(() => service.snapshot(owner, failed)?.state === 'failed');
-  assert.doesNotMatch(JSON.stringify(service.snapshot(owner, failed)), /NEVER_PUBLIC/);
+  assert.doesNotMatch(JSON.stringify(service.snapshot(owner, failed)), /NEVER_PUBLIC|EPHEMERAL_CODE/);
+  assert.deepEqual(service.snapshot(owner, failed)!.interaction, { closed: true, events: [] });
   await manager.reload(); // rejected login did not poison the queue
 
   // Resolve runtime only when login gets its queue turn, not at start/constructor time.
