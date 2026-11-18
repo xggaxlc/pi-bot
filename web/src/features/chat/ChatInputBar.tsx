@@ -1,9 +1,11 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { BotConfig, MessageReply, ModelInfo, SendMode, ThreadAttachment } from '../../types';
+import { BotConfig, MessageReply, ModelInfo, SendMode, SkillCatalog, SkillEntry, ThreadAttachment } from '../../types';
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
 import { FileText, Image as ImageIcon, X } from 'lucide-react';
+import { api } from '../../lib/api';
+import { activeSkillsFromCatalog } from '../../lib/slashCommands';
 import { prepareAttachments } from '../../lib/prepareAttachments';
 import {
   canBrowserPreviewImage,
@@ -19,6 +21,8 @@ import {
   writeAttachments,
   type AttachmentBuckets,
 } from '../../lib/pendingAttachments';
+
+const EMPTY_SKILLS: SkillEntry[] = [];
 
 interface PendingAttachment {
   id: string;
@@ -78,6 +82,92 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const [attachError, setAttachError] = useState('');
   const [sending, setSending] = useState(false);
   const [brokenPreviews, setBrokenPreviews] = useState<Record<string, true>>({});
+  const [skillsState, setSkillsState] = useState<{
+    botId: string | undefined;
+    skills: SkillEntry[];
+    loading: boolean;
+  }>({ botId: activeBot?.id, skills: EMPTY_SKILLS, loading: false });
+  const skillsCacheRef = useRef<Map<string, SkillEntry[]>>(new Map());
+  const lastSkillsFetchRef = useRef<Map<string, number>>(new Map());
+  const requestSeqRef = useRef<Map<string, number>>(new Map());
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const activeBotIdRef = useRef(activeBot?.id);
+  activeBotIdRef.current = activeBot?.id;
+
+  const loadBotSkills = useCallback(async (botId: string, showLoading: boolean) => {
+    if (inFlightRef.current.has(botId)) return;
+    inFlightRef.current.add(botId);
+    lastSkillsFetchRef.current.set(botId, Date.now());
+    const seq = (requestSeqRef.current.get(botId) ?? 0) + 1;
+    requestSeqRef.current.set(botId, seq);
+
+    if (showLoading) {
+      setSkillsState((prev) => ({
+        botId,
+        skills: prev.botId === botId ? prev.skills : EMPTY_SKILLS,
+        loading: true,
+      }));
+    }
+    try {
+      const catalog = await api<SkillCatalog>(`/api/skills/${encodeURIComponent(botId)}`);
+      if (requestSeqRef.current.get(botId) !== seq) return;
+      const next = activeSkillsFromCatalog(catalog);
+      skillsCacheRef.current.set(botId, next);
+      if (activeBotIdRef.current === botId) {
+        setSkillsState({ botId, skills: next, loading: false });
+      }
+    } catch {
+      lastSkillsFetchRef.current.delete(botId);
+      if (requestSeqRef.current.get(botId) !== seq) return;
+      if (activeBotIdRef.current === botId) {
+        setSkillsState((prev) => ({
+          botId,
+          skills: prev.botId === botId ? prev.skills : EMPTY_SKILLS,
+          loading: false,
+        }));
+      }
+    } finally {
+      if (requestSeqRef.current.get(botId) === seq) {
+        inFlightRef.current.delete(botId);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const botId = activeBot?.id;
+    if (!botId) {
+      setSkillsState({ botId: undefined, skills: EMPTY_SKILLS, loading: false });
+      return;
+    }
+    const cached = skillsCacheRef.current.get(botId);
+    if (cached) {
+      setSkillsState({ botId, skills: cached, loading: false });
+      void loadBotSkills(botId, false);
+    } else {
+      void loadBotSkills(botId, true);
+    }
+  }, [activeBot?.id, loadBotSkills]);
+
+  const refreshSlashSkills = useCallback(() => {
+    const botId = activeBotIdRef.current;
+    if (!botId || inFlightRef.current.has(botId)) return;
+    const lastAt = lastSkillsFetchRef.current.get(botId) ?? 0;
+    if (Date.now() - lastAt < 2000) return;
+    void loadBotSkills(botId, false);
+  }, [loadBotSkills]);
+
+  const currentBotId = activeBot?.id;
+  const cachedForCurrent = currentBotId ? skillsCacheRef.current.get(currentBotId) : undefined;
+  const visibleSkills = !currentBotId
+    ? EMPTY_SKILLS
+    : skillsState.botId === currentBotId
+      ? skillsState.skills
+      : (cachedForCurrent ?? EMPTY_SKILLS);
+  const visibleSkillsLoading = !currentBotId
+    ? false
+    : skillsState.botId === currentBotId
+      ? skillsState.loading
+      : cachedForCurrent === undefined;
 
   // 换了 Bot：当前那份列表在每次改动时就已经写回它自己的 key 了，这里只负责载入新 Bot 的列表。
   // layout effect 在绘制前跑，界面上不会先闪一下上一个 Bot 的附件（与 Composer 的草稿换手一致）。
@@ -280,6 +370,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         onSlashStopAll={onSlashStopAll}
         onSlashSchedule={onSlashSchedule}
         onSlashSettings={onSlashSettings}
+        slashSkills={visibleSkills}
+        slashSkillsLoading={visibleSkillsLoading}
+        onSlashMenuOpen={refreshSlashSkills}
         modelSelector={
           <ModelSelector
             activeBot={activeBot}

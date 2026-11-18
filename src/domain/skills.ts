@@ -390,6 +390,71 @@ export function isPlainName(name: string): boolean {
   return true;
 }
 
+const FRONTMATTER_BLOCK = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+/**
+ * Strip YAML frontmatter from `SKILL.md` when expanding `/skill:<name>` into a prompt block.
+ */
+export function stripFrontmatter(text: string): string {
+  const match = FRONTMATTER_BLOCK.exec(text);
+  return match ? text.slice(match[0].length) : text;
+}
+
+const SKILL_COMMAND_PATTERN = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/i;
+
+/**
+ * Parse an explicit `/skill:<name> [args]` user message. Returns `null` when the message is not a `/skill:` command.
+ */
+export function parseSkillCommand(text: string): { name: string; args: string } | null {
+  const trimmed = text.trim();
+  const match = SKILL_COMMAND_PATTERN.exec(trimmed);
+  if (!match) return null;
+  return { name: match[1], args: (match[2] ?? '').trim() };
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/["'<>\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function neutralizeSkillTag(text: string): string {
+  return text.replace(/<(\/?)\s*skill\b/gi, (_match, slash: string) => `< ${slash}skill`);
+}
+
+/**
+ * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption.
+ * Unknown or invalid skill names pass through unchanged so ordinary text is never dropped or errored.
+ */
+export function expandSkillCommand(skills: readonly Skill[], text: string): string {
+  const parsed = parseSkillCommand(text);
+  if (!parsed) return text;
+  const result = readSkill(skills, parsed.name);
+  if (result.ok === false) return text;
+
+  const body = neutralizeSkillTag(stripFrontmatter(result.text).trim());
+  const listing = skillFileListing(result.skill);
+  const helperLines =
+    listing.total > 0
+      ? [
+          '',
+          '## 同目录文件',
+          ...listing.files.map((file) => `- ${file.path} (${file.bytes} 字节)`),
+          ...(listing.total > listing.files.length ? [`- 还有 ${listing.total - listing.files.length} 个未列出`] : []),
+        ]
+      : [];
+  const safeName = escapeXmlAttr(result.skill.name);
+  const safeLocation = escapeXmlAttr(result.skill.file);
+  const safeDir = result.skill.dir.replace(/[<>]/g, ' ').replace(/[\r\n]/g, ' ');
+  const block = [
+    `<skill name="${safeName}" source="${result.skill.source}" location="${safeLocation}">`,
+    `References are relative to ${safeDir}.`,
+    ...(body ? ['', body] : []),
+    ...helperLines,
+    '</skill>',
+  ].join('\n');
+  // `args` 是用户手打的内容，直接拼在块外会让 `<skill ...>` 在块外再开一个；与正文一样中和。
+  return parsed.args ? `${block}\n\n${neutralizeSkillTag(parsed.args)}` : block;
+}
+
 /**
  * YAML frontmatter between `---` fences. `description: >` / `|` are folded by the YAML parser, so the
  * value arrives as one string; whitespace is collapsed afterwards because a prompt line must stay a line.
@@ -397,11 +462,11 @@ export function isPlainName(name: string): boolean {
  *
  * Two spellings switch a skill out of the index (K-c): our own `hidden`, and the upstream
  * `disable-model-invocation` that pi-coding-agent skills already carry. Both mean the same thing here; a
- * skill disabled that way stays in `skill_list` and readable through `skill_read`, which is the explicit
- * invocation on a platform without the `/skill:` command.
+ * skill disabled that way stays out of the system-prompt index while remaining readable via `skill_list` /
+ * `skill_read` and explicitly invocable via `/skill:<name>`.
  */
 export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean; origin?: string; updated?: string } {
-  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const match = FRONTMATTER_BLOCK.exec(text);
   if (!match) return {};
   let data: unknown;
   try {
