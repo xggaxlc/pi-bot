@@ -19,6 +19,8 @@ import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/ty
 import { executionConversationId } from '../domain/types.js';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
+import { expandSkillCommand } from '../domain/skills.js';
+import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -465,9 +467,11 @@ export class ConversationService {
 
   private async prepareUserInput(botId: string, text: string, files: IncomingFile[], reply?: MessageReply): Promise<{ content: UserContent; entry: JsonValue }> {
     const saved = await storeAttachments(botId, files);
+    // `/skill:<name> ...` 在发给模型前展开为技能全文；聊天记录里仍保留用户原始输入。
+    const expandedText = expandSkillCommand(skillIndexCache.indexFor(botId), text);
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
     // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
-    const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(text)}`;
+    const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText)}`;
     const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,

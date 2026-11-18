@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { SendMode } from '../../types';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
   EMPTY_DROP_ERROR,
@@ -11,7 +11,15 @@ import {
 } from '../../lib/attachments';
 import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
 import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
-import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Square, Upload } from 'lucide-react';
+import {
+  extractSlashQuery,
+  filterSlashMenuItems,
+  isSkillSlashQuery,
+  skillSourceLabel,
+  type SlashActionSpec,
+  type SlashMenuItem,
+} from '../../lib/slashCommands';
+import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Sparkles, Square, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 
 // 与旧实现一致：单行 38px，最多长到 180px。
@@ -120,6 +128,11 @@ interface ComposerProps {
   onSlashStopAll?: () => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
+  /** 当前 Bot 可用的技能列表（用于 `/skill:<name>` 自动补全）。 */
+  slashSkills?: readonly SkillEntry[];
+  slashSkillsLoading?: boolean;
+  /** 斜杠菜单打开时触发一次刷新，及时拾取会话中新保存的技能。 */
+  onSlashMenuOpen?: () => void;
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
@@ -128,10 +141,7 @@ interface ComposerProps {
   inputRef?: React.RefObject<HTMLTextAreaElement>;
 }
 
-interface SlashCommandItem {
-  command: string;
-  label: string;
-  description: string;
+interface SlashActionItem extends SlashActionSpec {
   icon: React.ReactNode;
   run: () => void;
 }
@@ -159,6 +169,9 @@ export const Composer: React.FC<ComposerProps> = ({
   onSlashStopAll,
   onSlashSchedule,
   onSlashSettings,
+  slashSkills = [],
+  slashSkillsLoading = false,
+  onSlashMenuOpen,
   draftKey,
   inputRef,
 }) => {
@@ -216,6 +229,8 @@ export const Composer: React.FC<ComposerProps> = ({
     // 无 activeBot 时打的字没有 key 可存：切到有 Bot 的输入框时别把它吞掉（新 Bot 无草稿才沿用）。
     const previousHadStorage = draftStorageKey(previous) !== null;
     measureAfterSwapRef.current = true;
+    setSlashDismissed(false);
+    setSlashIndex(0);
     setText(!previousHadStorage && restored === '' ? pending : restored);
   }, [draftKey]);
 
@@ -238,8 +253,8 @@ export const Composer: React.FC<ComposerProps> = ({
     });
   };
 
-  const slashCommands = useMemo<SlashCommandItem[]>(() => {
-    const items: SlashCommandItem[] = [];
+  const slashActionItems = useMemo<SlashActionItem[]>(() => {
+    const items: SlashActionItem[] = [];
     if (onSlashNewTopic) {
       items.push({
         command: '/new',
@@ -279,36 +294,70 @@ export const Composer: React.FC<ComposerProps> = ({
     return items;
   }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings]);
 
-  const slashQuery = useMemo(() => {
-    if (!text.startsWith('/') || text.includes('\n') || text.includes(' ')) return null;
-    if (text.indexOf('/', 1) !== -1) return null;
-    return text.toLowerCase();
-  }, [text]);
+  const slashQuery = useMemo(() => extractSlashQuery(text), [text]);
 
-  const filteredSlashCommands = useMemo(() => {
-    if (slashQuery === null || slashCommands.length === 0) return [];
-    if (slashQuery === '/') return slashCommands;
-    return slashCommands.filter(
-      (item) =>
-        item.command.startsWith(slashQuery) ||
-        item.label.toLowerCase().includes(slashQuery.slice(1)),
-    );
-  }, [slashCommands, slashQuery]);
+  const filteredSlashItems = useMemo(
+    () =>
+      filterSlashMenuItems({
+        query: slashQuery,
+        actions: slashActionItems,
+        skills: slashSkills,
+        skillsLoading: slashSkillsLoading,
+      }),
+    [slashQuery, slashActionItems, slashSkills, slashSkillsLoading],
+  );
 
-  const slashOpen = !slashDismissed && filteredSlashCommands.length > 0;
+  const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
+  const slashSkillEmpty = !slashDismissed && isSkillSlashQuery(slashQuery) && filteredSlashItems.length === 0;
+  const slashMenuVisible = slashOpen || slashSkillEmpty;
   const activeSlashIndex =
-    filteredSlashCommands.length > 0
-      ? Math.min(slashIndex, filteredSlashCommands.length - 1)
+    filteredSlashItems.length > 0
+      ? Math.min(slashIndex, filteredSlashItems.length - 1)
       : 0;
+  const hasSkillOptions = filteredSlashItems.some((item) => item.kind === 'skill');
 
-  const executeSlashCommand = (item: SlashCommandItem) => {
+  const slashListboxId = useId();
+  const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  slashOptionRefs.current.length = filteredSlashItems.length;
+  const wasSlashVisibleRef = useRef(false);
+
+  useEffect(() => {
+    if (slashMenuVisible && !wasSlashVisibleRef.current) {
+      onSlashMenuOpen?.();
+    }
+    wasSlashVisibleRef.current = slashMenuVisible;
+  }, [slashMenuVisible, onSlashMenuOpen]);
+
+  useEffect(() => {
+    if (!slashOpen) return;
+    slashOptionRefs.current[activeSlashIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [slashOpen, activeSlashIndex]);
+
+  const insertSlashText = (nextValue: string) => {
+    textRef.current = nextValue;
+    setText(nextValue);
+    setSlashDismissed(false);
+    setSlashIndex(0);
+    writeDraft(draftKey, nextValue);
+    adjustHeight();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+      });
+    }
+  };
+
+  const executeSlashAction = (action: SlashActionItem) => {
     writeDraft(draftKey, '');
     setText('');
     textRef.current = '';
     setSlashDismissed(false);
     setSlashIndex(0);
     resetHeight();
-    item.run();
+    action.run();
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -324,8 +373,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const hasContent = text.trim().length > 0 || pendingCount > 0;
 
-  const submit = async (mode?: SendMode) => {
-    const trimmed = text.trim();
+  const submit = async (mode?: SendMode, overrideText?: string) => {
+    const trimmed = (overrideText ?? text).trim();
     // 没配模型时不发请求：后端会回 400，但先拦住能省一次往返和一条错误气泡（G-14）。
     if (modelsAvailable === false) return;
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
@@ -367,28 +416,48 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const pickSlashItem = (item: SlashMenuItem<SlashActionItem>, trigger: 'enter' | 'tab' | 'click') => {
+    if (item.kind === 'action') {
+      executeSlashAction(item.action);
+      return;
+    }
+    if (item.kind === 'skill-prefix') {
+      insertSlashText('/skill:');
+      return;
+    }
+    if (trigger === 'enter') {
+      setSlashDismissed(false);
+      setSlashIndex(0);
+      void submit(running ? 'followUp' : undefined, item.command);
+      return;
+    }
+    insertSlashText(`${item.command} `);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slashOpen && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIndex((prev) => (prev + 1) % filteredSlashCommands.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashIndex((prev) => (prev - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
-        return;
-      }
+    if ((slashOpen || slashSkillEmpty) && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       if (e.key === 'Escape') {
         e.preventDefault();
         setSlashDismissed(true);
         return;
       }
+    }
+    if (slashOpen && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev + 1) % filteredSlashItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev - 1 + filteredSlashItems.length) % filteredSlashItems.length);
+        return;
+      }
       if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
-        const picked = filteredSlashCommands[activeSlashIndex];
+        const picked = filteredSlashItems[activeSlashIndex];
         if (picked) {
           e.preventDefault();
-          executeSlashCommand(picked);
+          pickSlashItem(picked, e.key === 'Tab' ? 'tab' : 'enter');
           return;
         }
       }
@@ -460,50 +529,93 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {slashOpen && (
+      {(slashOpen || slashSkillEmpty) && (
         <div
-          role="listbox"
+          id={slashOpen ? slashListboxId : undefined}
+          role={slashOpen ? 'listbox' : undefined}
           aria-label="快捷指令"
           data-testid="slash-command-menu"
-          className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5"
+          className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto"
         >
           <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-            快捷指令 · ↑↓ 选择，Enter 执行
+            {hasSkillOptions
+              ? '技能指令 · ↑↓ 选择 · Enter 发送 · Tab / 点击填入'
+              : '快捷指令 · ↑↓ 选择，Enter 执行'}
           </div>
-          {filteredSlashCommands.map((item, idx) => {
-            const active = idx === activeSlashIndex;
-            return (
-              <button
-                key={item.command}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onMouseEnter={() => setSlashIndex(idx)}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                }}
-                onClick={() => executeSlashCommand(item)}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
-                  {item.icon}
-                </span>
-                <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">
-                  {item.command}
-                </span>
-                <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
-                  {item.label}
-                </span>
-                <span className="text-[11px] text-[var(--text-muted)] truncate">
-                  {item.description}
-                </span>
-              </button>
-            );
-          })}
+          {slashSkillEmpty ? (
+            <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
+              {slashSkillsLoading
+                ? '正在加载可用技能…'
+                : slashSkills.length === 0
+                  ? '当前 Bot 没有可用技能'
+                  : '没有匹配的技能'}
+            </div>
+          ) : (
+            filteredSlashItems.map((item, idx) => {
+              const active = idx === activeSlashIndex;
+              const icon =
+                item.kind === 'action' ? item.action.icon : <Sparkles className="w-3.5 h-3.5" />;
+              return (
+                <button
+                  key={item.key}
+                  id={`${slashListboxId}-opt-${idx}`}
+                  ref={(el) => {
+                    slashOptionRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => pickSlashItem(item, 'click')}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
+                    {icon}
+                  </span>
+                  <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">
+                    {item.command}
+                  </span>
+                  {item.kind === 'skill' ? (
+                    <>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          item.skill.source === 'bot'
+                            ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)]'
+                            : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {skillSourceLabel(item.skill.source)}
+                      </span>
+                      {item.skill.hidden && (
+                        <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                          仅手动
+                        </span>
+                      )}
+                      <span className="text-[11px] text-[var(--text-muted)] truncate">
+                        {item.skill.description || '（无描述）'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
+                        {item.label}
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)] truncate">
+                        {item.description}
+                      </span>
+                    </>
+                  )}
+                </button>
+              );
+            })
+          )}
         </div>
       )}
 
@@ -565,6 +677,10 @@ export const Composer: React.FC<ComposerProps> = ({
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
+            aria-autocomplete="list"
+            aria-expanded={slashOpen}
+            aria-controls={slashOpen ? slashListboxId : undefined}
+            aria-activedescendant={slashOpen ? `${slashListboxId}-opt-${activeSlashIndex}` : undefined}
             className="w-full bg-transparent border-0 outline-none text-[15px] sm:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] px-3 py-2 resize-none min-h-[38px] max-h-[180px] leading-relaxed"
           />
         </div>
