@@ -42,7 +42,7 @@ Codex legacy 目录只取 SDK provider 的权威静态清单：`gpt-5.6-luna`、
 - **订阅账号（`ProviderAccounts` + `SubscriptionAuthGrid`）**：
   - 默认只展示**已连接**的订阅账号卡片（无连接时仅显示一行引导与「连接订阅账号」按钮，不铺开 9 张空卡片）；
   - 点击「连接订阅账号」展开选择器，列出全部 `pi-ai` 原生支持的 OAuth / 订阅登录方式：`chatgpt-subscription`（浏览器直连）、`anthropic`（Claude Pro/Max）、`openai-codex`（设备码登录，无需 1455 端口）、`github-copilot`、`kimi-coding`、`xai`、`meta`、`openrouter`、`radius`，复用同一套 `providerAuth` 状态机，不再混入 30+ 个纯 API Key 厂商；`openai` 不在该网格重复出现。
-- **API Key 厂商与自定义端点（`ProvidersTab` + `EditProviderModal`）**：官方预设（过滤掉纯 OAuth 的 `openai-codex`）与自定义兼容端点（Ollama / vLLM / OneAPI 等），保留厂商级「刷新模型」、连通测试、以及未知能力模型的核实编辑；页顶提供统一「刷新目录」动作（同步 `pi.dev` 最新在线模型目录并重读本地配置）。
+- **API Key 厂商与自定义端点（`ProvidersTab` + `EditProviderModal`）**：官方预设（过滤掉纯 OAuth 的 `openai-codex`）与自定义兼容端点（Ollama / vLLM / OneAPI 等），保留厂商级「刷新模型」、连通测试、以及未知能力模型的核实编辑；页顶提供统一「同步最新模型」动作（强制同步 `pi.dev` 最新在线模型并重读本地配置）。
 - **聊天菜单显示模型（`ModelVisibilitySettings`）**：收拢于底部，过滤聊天模型选择器展示项。
 
 无密码局域网与 Bearer 模式不能管理账号：卡片只显示提示、折叠区整块不渲染，普通聊天行为不变。
