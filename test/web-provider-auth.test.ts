@@ -104,14 +104,14 @@ test('device verification displays only user code and safe verification URL', as
 test('passwordless SSR disables account controls without weakening chat', async () => {
   const html = await renderUi(h(ui.ProviderAccounts, {}));
   assert.match(html, /无密码局域网与 Bearer/); assert.doesNotMatch(html, /<button/);
-  assert.match(html, /订阅与账号授权/);
-  assert.match(html, /不覆盖下方 API Key 厂商/);
-  // 无密码或 Bearer 模式下整块订阅网格与 ChatGPT 操作均不渲染，不出现半个死入口。
-  assert.doesNotMatch(html, /其他订阅与 OAuth 账号/);
-  assert.doesNotMatch(html, /连接 ChatGPT 账号|登录订阅/);
+  assert.match(html, /订阅账号/);
+  assert.match(html, /不覆盖下方 API Key/);
+  // 无密码或 Bearer 模式下整块订阅选择器与按钮均不渲染，不出现半个死入口。
+  assert.doesNotMatch(html, /选择要连接的订阅或 OAuth 账号/);
+  assert.doesNotMatch(html, /连接订阅账号/);
 });
 
-test('unified subscription grid displays all OAuth/subscription providers without duplicating ChatGPT Direct or OpenAI API key', async () => {
+test('unified subscription picker displays all OAuth/subscription providers without duplicating OpenAI API key', async () => {
   const fixture: { providerId: string; name?: string; modelCount?: number; credentialType?: 'oauth' | 'api_key'; methods: { type: 'oauth' | 'api_key'; name: string; isSubscription?: boolean }[] }[] = [
     { providerId: 'chatgpt-subscription', methods: [{ type: 'oauth', name: 'ChatGPT', isSubscription: true }] },
     { providerId: 'openai', name: 'OpenAI', methods: [{ type: 'api_key', name: 'OpenAI API key' }] },
@@ -129,16 +129,17 @@ test('unified subscription grid displays all OAuth/subscription providers withou
     'only non-Direct OAuth/subscription providers appear in subscription grid; pure API-key providers stay out',
   );
 
-  const html = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, busy: false, onStart() {}, onLogout() {} }));
-  assert.match(html, /aria-label="其他订阅与 OAuth 账号"/);
+  const html = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, directAvailable: true, directConnected: false, busy: false, onStart() {}, onLogout() {} }));
+  assert.match(html, /aria-label="选择要连接的订阅或 OAuth 账号"/);
+  assert.match(html, /ChatGPT 订阅（浏览器）/);
   for (const provider of ['anthropic', 'openai-codex', 'github-copilot', 'openrouter', 'xai']) {
     assert.match(html, new RegExp(provider));
   }
-  assert.doesNotMatch(html, /deepseek|chatgpt-subscription/, 'API-key-only and Direct providers do not appear in OAuth grid');
-  assert.match(html, /已连接/); assert.match(html, /API Key/); assert.match(html, /未连接/);
-  assert.match(html, /重新授权/); assert.match(html, /登录订阅/); assert.match(html, /账号登录/); assert.match(html, /断开/);
+  assert.doesNotMatch(html, /deepseek/, 'API-key-only providers do not appear in OAuth picker');
+  assert.match(html, /已连接/); assert.match(html, /API Key/);
+  assert.match(html, /重连/); assert.match(html, /登录/); assert.match(html, /授权/); assert.match(html, /断开/);
 
-  const busy = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, busy: true, onStart() {}, onLogout() {} }));
+  const busy = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, directAvailable: true, directConnected: true, busy: true, onStart() {}, onLogout() {} }));
   const buttons = busy.match(/<button/g) ?? [];
   assert.ok(buttons.length > 0);
   assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, buttons.length, 'a running attempt disables every provider control');

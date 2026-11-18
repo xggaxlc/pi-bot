@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  CloudDownload,
   Cpu,
   Globe,
   KeyRound,
@@ -99,8 +98,8 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
     }
   };
 
-  const handleSyncOnlineCatalog = async () => {
-    if (syncingCatalog) return;
+  const handleRefreshAll = async () => {
+    if (syncingCatalog || refreshing) return;
     setSyncingCatalog(true);
     setSyncNotice(null);
     try {
@@ -109,12 +108,13 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       await onProvidersChanged?.();
       setSyncNotice({
         ok: true,
-        message: `已同步最新在线模型目录（当前共 ${result.modelCount} 个可用模型，含最新官方发布模型）。`,
+        message: `已刷新模型目录（当前共 ${result.modelCount} 个可用模型，含官方最新在线目录）。`,
       });
     } catch (err) {
+      await loadAllProviders(true);
       setSyncNotice({
         ok: false,
-        message: err instanceof Error ? err.message : '同步在线模型目录失败',
+        message: err instanceof Error ? err.message : '刷新在线模型目录失败，已重读本地配置',
       });
     } finally {
       setSyncingCatalog(false);
@@ -212,24 +212,13 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
           <button
             type="button"
-            onClick={() => void handleSyncOnlineCatalog()}
-            disabled={syncingCatalog}
+            onClick={() => void handleRefreshAll()}
+            disabled={loading || refreshing || syncingCatalog}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="从 pi.dev 同步最新内置模型目录（如新发布的 GPT / Claude 模型）"
+            title="从官方目录同步最新发布的模型（如新版 GPT / Claude）并重新加载配置"
           >
-            <CloudDownload className={`w-3.5 h-3.5 shrink-0 ${syncingCatalog ? 'animate-pulse' : ''}`} />
-            <span>{syncingCatalog ? '同步中…' : '同步内置目录'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => loadAllProviders(true)}
-            disabled={loading || refreshing}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="重新读取已保存的厂商配置（不请求远端模型目录）"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>重载配置</span>
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing || syncingCatalog ? 'animate-spin' : ''}`} />
+            <span>{syncingCatalog ? '刷新中…' : '刷新目录'}</span>
           </button>
 
           <button
