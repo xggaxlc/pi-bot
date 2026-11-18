@@ -146,13 +146,38 @@ export function execGit(
   }
 }
 
-/**
- * Check for updates against remote master.
- */
+/** Use an explicit target, otherwise the configured upstream; untracked/detached installs keep master. */
+export function resolveUpdateTarget(
+  dir: string,
+  options: Pick<CheckUpdateOptions, 'remote' | 'branch'> = {},
+  git = execGit,
+): { remote: string; branch: string } {
+  if (options.remote || options.branch) {
+    return { remote: options.remote || 'origin', branch: options.branch || 'master' };
+  }
+  const current = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: dir });
+  if (current.code === 0 && current.stdout) {
+    const remote = git(['config', '--get', `branch.${current.stdout}.remote`], { cwd: dir });
+    const merge = git(['config', '--get', `branch.${current.stdout}.merge`], { cwd: dir });
+    if (remote.code === 0 && remote.stdout && merge.code === 0 && merge.stdout.startsWith('refs/heads/')) {
+      return { remote: remote.stdout, branch: merge.stdout.slice('refs/heads/'.length) };
+    }
+  }
+  return { remote: 'origin', branch: 'master' };
+}
+
+function updateAncestryError(dir: string, remote: string, branch: string, git = execGit): string | undefined {
+  const result = git(['merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD'], { cwd: dir });
+  if (result.code === 0) return undefined;
+  return `无法安全快进更新到 ${remote}/${branch}：当前 HEAD 含目标未包含的提交，或无法确认提交祖先关系。` +
+    '已保留当前代码，未执行合并或重启。请维护者核对部署分支及其 upstream，确认包含现有定制的已审核目标；' +
+    'detached HEAD 或无 upstream 时默认检查 origin/master。不要在生产直接 merge、rebase 或 reset。';
+}
+
+/** Check for updates against the same target used by runUpgrade. */
 export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<UpdateCheckResult> {
   const targetDir = findRepoRoot(options.targetDir);
-  const remote = options.remote || 'origin';
-  const branch = options.branch || 'master';
+  const { remote, branch } = resolveUpdateTarget(targetDir, options);
   const timeoutMs = options.timeoutMs ?? 10000;
 
   // 1. Current version from local package.json
@@ -210,7 +235,8 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
   }
 
   // 4. Remote commit hash and log
-  const remoteTarget = `${remote}/${branch}`;
+  // FETCH_HEAD is the exact ref just fetched, even with a narrow/custom fetch refspec.
+  const remoteTarget = 'FETCH_HEAD';
   const remoteRev = execGit(['rev-parse', '--short', remoteTarget], { cwd: targetDir });
   const latestCommit = remoteRev.code === 0 && remoteRev.stdout ? remoteRev.stdout : currentCommit;
   const remoteLog = execGit(['log', '-1', '--format=%s', remoteTarget], { cwd: targetDir });
@@ -241,7 +267,8 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     }
   }
 
-  const hasUpdate = commitsBehind > 0 || (latestCommit !== currentCommit && latestCommit !== 'unknown');
+  const error = updateAncestryError(targetDir, remote, branch);
+  const hasUpdate = !error && commitsBehind > 0;
 
   return {
     currentVersion,
@@ -251,6 +278,7 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     latestCommit,
     latestCommitMessage,
     hasUpdate,
+    error,
     commitsBehind,
     changelog,
     isGitRepo: true,
@@ -465,6 +493,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       const logFd = fs.openSync(logFile, 'a');
       const binScript = path.join(targetDir, 'bin/pi-bot.mjs');
 
+      // Pin the selected target across the detached CLI handoff (do not silently fall back to master).
+      const updateTarget = resolveUpdateTarget(targetDir, options, git);
+      const targetArgs = ['--remote', updateTarget.remote, '--branch', updateTarget.branch];
       let child: child_process.ChildProcess | undefined;
       let usedSystemdScope = false;
       const spawnDetached = (command: string, args: string[]) =>
@@ -493,6 +524,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
             binScript,
             'upgrade',
             '--foreground',
+            ...targetArgs,
           ]);
           usedSystemdScope = true;
         } catch {
@@ -501,7 +533,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       }
 
       if (!child) {
-        child = spawnDetached(process.execPath, [binScript, 'upgrade', '--foreground']);
+        child = spawnDetached(process.execPath, [binScript, 'upgrade', '--foreground', ...targetArgs]);
       }
 
       child.unref();
@@ -668,13 +700,19 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       return finish(false, '步骤 pull 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull');
     }
 
-    const remote = options.remote || 'origin';
-    const branch = options.branch || 'master';
+    const { remote, branch } = resolveUpdateTarget(targetDir, options, git);
+    const dirty = git(['status', '--porcelain'], { cwd: targetDir });
+    if (dirty.code !== 0 || dirty.stdout) {
+      return finish(false, '拒绝升级：无法确认工作树干净或存在未提交文件；请先由维护者检查并保存改动，代码未合并、服务未重启。');
+    }
 
     const fetchRes = git(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
       return finish(false, `步骤 pull 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${fetchRes.stderr || fetchRes.stdout}`);
     }
+
+    const ancestryError = updateAncestryError(targetDir, remote, branch, git);
+    if (ancestryError) return finish(false, ancestryError);
 
     const mergeRes = git(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
     if (mergeRes.code !== 0) {

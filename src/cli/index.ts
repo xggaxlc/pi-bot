@@ -32,6 +32,7 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
   update [options]     检查远程代码更新与提交日志
                        选项:
                          --check          仅检查是否有新版本
+                         --remote <name> --branch <name>  显式更新目标（upgrade 同样适用）
   upgrade [options]    执行原生全自动平滑升级流水线
                        选项:
                          --detach         脱钩在后台执行升级（不阻塞当前进程）
@@ -63,6 +64,16 @@ export async function main(
 
   const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
   const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const updateTarget: { remote?: string; branch?: string } = {};
+  if (cmd === 'update' || cmd === 'upgrade') {
+    for (const key of ['remote', 'branch'] as const) {
+      const index = args.indexOf(`--${key}`);
+      if (index < 0) continue;
+      const value = args[index + 1];
+      if (!value || value.startsWith('-')) throw new Error(`--${key} requires a value`);
+      updateTarget[key] = value;
+    }
+  }
 
   switch (cmd) {
     case 'status': {
@@ -210,7 +221,7 @@ export async function main(
 
     case 'update': {
       console.log('--- pi-bot 检查更新 ---');
-      const update = await checkUpdate();
+      const update = await checkUpdate(updateTarget);
       console.log(`当前版本: v${update.currentVersion} (${update.currentCommit})`);
       if (update.error) {
         console.warn(`⚠️  ${update.error}`);
@@ -235,7 +246,7 @@ export async function main(
 
       if (isDetach && !isForeground) {
         console.log('--- pi-bot 脱钩平滑升级 ---');
-        const res = await execUpgrade({ detach: true });
+        const res = await execUpgrade({ detach: true, ...updateTarget });
         if (res.inFlight?.error) {
           console.warn(`⚠️  在途检查未能读取 runtime.db（${res.inFlight.error}），已按无在途工作继续并依赖备份兜底`);
         }
@@ -251,6 +262,7 @@ export async function main(
       console.log('--- pi-bot 原生全自动平滑升级 ---');
       const res = await execUpgrade({
         detach: false,
+        ...updateTarget,
         onProgress: (step, total, msg) => {
           console.log(`[${step}/${total}] ${msg}`);
         },
