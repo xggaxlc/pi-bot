@@ -90,6 +90,18 @@ export function useChatScrollFollow(params: {
     scrollToBottom();
   }, [entries, liveState?.partial, liveState?.running, liveState?.tools, scrollToBottom, activeBotId, markdownReady]);
 
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!liveState?.running || !container) return;
+
+    // 输入框换行会缩小消息视口，即使这帧没有流式更新也要保持贴底。
+    const observer = new ResizeObserver(() => {
+      if (followingRef.current) scrollToBottom();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [liveState?.running, scrollToBottom]);
+
   return {
     messagesEndRef,
     scrollContainerRef,
