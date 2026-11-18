@@ -4,6 +4,7 @@ import {
   BoardTask,
   BotConfig,
   LiveStateView,
+  MessageReply,
   ModelInfo,
   ScheduledTask,
   SendMode,
@@ -27,7 +28,7 @@ import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, X } from 'lucide-react';
 import { TranscriptErrorState, TranscriptLoadingState } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useInspectorPanel } from './area/useInspectorPanel';
@@ -95,7 +96,7 @@ export interface ChatAreaProps {
   toggleDesktopSeq?: number;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
+  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
   onSelectBot: (botId: string) => void;
@@ -255,6 +256,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   });
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const [replyTarget, setReplyTarget] = useState<ThreadEntry | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; entryId: string } | null>(null);
+  const reply = replyTarget && replyTarget.conversationId === activeConversationId
+    ? { entryId: replyTarget.id, preview: replyTarget.text.trim().slice(0, 2000) }
+    : undefined;
+  useEffect(() => {
+    setReplyTarget(null);
+    setHistoryTarget(null);
+  }, [activeConversationId]);
+  const handleReply = useCallback((entry: ThreadEntry) => {
+    setReplyTarget(entry);
+    composerInputRef.current?.focus({ preventScroll: true });
+  }, []);
+  const handleSendReply = useCallback(async (text: string, mode?: SendMode, files?: File[], submittedReply?: MessageReply) => {
+    await ctrl.handleSendMessage(text, mode, files, submittedReply);
+    if (submittedReply) {
+      setReplyTarget((current) => current?.id === submittedReply.entryId ? null : current);
+    }
+  }, [ctrl.handleSendMessage]);
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
@@ -272,14 +293,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     },
     [],
   );
-  const handleLocateDecisionCard = useCallback((progressId: string) => {
-    if (typeof document === 'undefined') return;
-    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(progressId) : progressId;
-    const el = document.querySelector<HTMLElement>(`[data-decision-card="${escaped}"]`);
-    if (!el) return;
+  const highlightLocated = useCallback((el: HTMLElement, surface = el) => {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    const surface = el.querySelector<HTMLElement>('[data-decision-surface]') ?? el;
-    surface.focus({ preventScroll: true });
     if (locateHighlightRef.current) {
       window.clearTimeout(locateHighlightRef.current.timer);
       delete locateHighlightRef.current.el.dataset.located;
@@ -293,6 +308,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }, 900);
     locateHighlightRef.current = { el: surface, timer };
   }, []);
+  const handleLocateDecisionCard = useCallback((progressId: string) => {
+    if (typeof document === 'undefined') return;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(progressId) : progressId;
+    const el = document.querySelector<HTMLElement>(`[data-decision-card="${escaped}"]`);
+    if (!el) return;
+    const surface = el.querySelector<HTMLElement>('[data-decision-surface]') ?? el;
+    highlightLocated(el, surface);
+    surface.focus({ preventScroll: true });
+  }, [highlightLocated]);
+  const handleLocateReply = useCallback((entryId: string) => {
+    const el = scroll.scrollContainerRef.current?.querySelector<HTMLElement>(`[data-chat-entry="${CSS.escape(entryId)}"]`);
+    if (el) highlightLocated(el);
+    else if (activeConversationId) setHistoryTarget({ conversationId: activeConversationId, entryId });
+  }, [activeConversationId, highlightLocated, scroll.scrollContainerRef]);
+  const closeHistoryTarget = useCallback(() => setHistoryTarget(null), []);
 
   return (
     <div
@@ -386,6 +416,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       dismissedCompactionError={ctrl.dismissedCompactionError}
                       onDismissCompactionError={ctrl.handleDismissCompactionError}
                       decisionAnswers={decisionAnswers}
+                      onReply={handleReply}
+                      onLocateReply={handleLocateReply}
                     />
                     <LiveBubble
                       running={Boolean(liveState?.running)}
@@ -453,11 +485,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 />
               ) : null}
 
+              {reply && (
+                <div className="mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-2 text-xs text-[var(--text-secondary)]">
+                  <button type="button" onClick={() => handleLocateReply(reply.entryId)}
+                    className="min-w-0 flex-1 truncate py-1.5 text-left cursor-pointer hover:text-[var(--text-primary)]">
+                    回复：{reply.preview}
+                  </button>
+                  <button type="button" aria-label="取消回复" onClick={() => setReplyTarget(null)}
+                    className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <ChatInputBar
                 activeBot={activeBot}
                 availableModels={availableModels}
                 onUpdateBot={onUpdateBot}
-                onSendMessage={ctrl.handleSendMessage}
+                onSendMessage={handleSendReply}
+                inputRef={composerInputRef}
+                reply={reply}
                 running={Boolean(liveState?.running)}
                 onAbort={ctrl.handleAbort}
                 onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
@@ -535,6 +581,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         defaultTimezone={defaultTimezone}
         currentHandoffTask={currentHandoffTask}
         openTopic={ctrl.openTopic}
+        historyEntryId={historyTarget?.conversationId === activeConversationId ? historyTarget?.entryId : undefined}
+        onCloseHistoryEntry={closeHistoryTarget}
+        onHighlightHistoryEntry={highlightLocated}
         openTopicNextId={ctrl.openTopicNextId}
         onCloseTopic={() => ctrl.setOpenTopic(null)}
         previewQueueItem={ctrl.previewQueueItem}

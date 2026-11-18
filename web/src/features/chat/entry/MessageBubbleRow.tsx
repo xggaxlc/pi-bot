@@ -4,7 +4,8 @@ import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
-import { AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronUp, Reply } from 'lucide-react';
+import { Hint } from '../../../components/Tooltip';
 import { formatEntryTimestamp } from './rowModel';
 
 const USER_COLLAPSE_MAX_LINES = 6;
@@ -29,6 +30,8 @@ export interface MessageBubbleRowProps {
   allBots: BotConfig[];
   showThinking: boolean;
   hideHeader?: boolean;
+  onReply?: (entry: ThreadEntry) => void;
+  onLocateReply?: (entryId: string) => void;
   onSelectBot: (botId: string) => void;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
 }
@@ -41,6 +44,8 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   allBots,
   showThinking,
   hideHeader = false,
+  onReply,
+  onLocateReply,
   onSelectBot,
   onOpenLightbox,
 }) => {
@@ -63,6 +68,13 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
           <span className="text-[10px]">·</span>
           <span className="tabular-nums">{formattedTs}</span>
         </div>
+
+        {entry.reply && (
+          <button type="button" disabled={!onLocateReply} onClick={() => onLocateReply?.(entry.reply!.entryId)}
+            className="max-w-[min(85%,600px)] truncate border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] rounded px-2 py-1 text-xs text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)]">
+            回复：{entry.reply.preview}
+          </button>
+        )}
 
         {entry.attachments && entry.attachments.length > 0 && (
           <AttachmentList
@@ -122,7 +134,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   return (
-    <div className={hideHeader ? 'group flex items-start pl-11 min-w-0 max-w-full' : 'group flex items-start gap-3 min-w-0 max-w-full'}>
+    <div data-chat-entry={entry.id} className={`group flex items-start min-w-0 max-w-full rounded-md data-[located=true]:ring-2 data-[located=true]:ring-[var(--accent-brand)]/45 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon
@@ -187,6 +199,14 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             {displayText && (
               <div className="flex items-center pt-1.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">
                 <MessageCopyButton text={displayText} isBot={true} />
+                {entry.replyable && onReply && (
+                  <Hint label="回复消息">
+                    <button type="button" aria-label="回复消息" onClick={() => onReply(entry)}
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 cursor-pointer">
+                      <Reply className="w-3.5 h-3.5" />
+                    </button>
+                  </Hint>
+                )}
               </div>
             )}
           </div>

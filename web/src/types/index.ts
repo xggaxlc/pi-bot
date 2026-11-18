@@ -47,6 +47,7 @@ export type {
   McpStdioServerConfig,
   McpToolDetails,
   MemoryEntryMeta,
+  MessageReply,
   ModelInfo,
   ModelRef,
   ModelsJsonFile,

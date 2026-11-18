@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { BotConfig, ModelInfo, SendMode, ThreadAttachment } from '../../types';
+import { BotConfig, MessageReply, ModelInfo, SendMode, ThreadAttachment } from '../../types';
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
@@ -32,7 +32,9 @@ export interface ChatInputBarProps {
   activeBot: BotConfig | null;
   availableModels: ModelInfo[];
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
+  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
+  inputRef?: React.RefObject<HTMLTextAreaElement>;
+  reply?: MessageReply;
   running?: boolean;
   onAbort?: () => Promise<void> | void;
   onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
@@ -51,6 +53,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   availableModels,
   onUpdateBot,
   onSendMessage,
+  inputRef,
+  reply,
   running = false,
   onAbort,
   onOpenLightbox,
@@ -159,7 +163,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
     setSending(true);
     try {
-      await onSendMessage(text, forcedMode, files);
+      await onSendMessage(text, forcedMode, files, reply);
       for (const item of snapshot) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
@@ -174,7 +178,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     } finally {
       setSending(false);
     }
-  }, [pendingFiles, sending, activeBot, onBeforeSend, onSendMessage]);
+  }, [pendingFiles, sending, activeBot, onBeforeSend, onSendMessage, reply]);
 
   const imagePendingFiles = useMemo(
     () => pendingFiles.filter((f) => f.kind === 'image' && f.previewUrl && !brokenPreviews[f.id]),
@@ -259,6 +263,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       <Composer
         disabled={!activeBot}
         draftKey={activeBot?.id}
+        inputRef={inputRef}
         sending={sending}
         pendingCount={pendingFiles.length}
         running={running}

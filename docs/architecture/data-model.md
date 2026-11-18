@@ -149,7 +149,7 @@
 
 | kind | role | 用途 |
 |---|---|---|
-| `app.chat` | `user` | 用户消息（含附件） |
+| `app.chat` | `user` | 用户消息（含附件；回复时 `data.reply` 保存同会话 Bot 消息的 `entryId` 与服务端生成的预览 `preview`） |
 | `app.note` | `note` | 系统通知 / 历史遗留的派活记录。**`report_to_user` 不再写它**（D148） |
 | `app.work-progress` | `work-progress` | `report_to_user` 的结构化进展（只显示，`type:'write'`、无 `model`）：`{ workId?, kind: 'progress'\|'result'\|'decision'\|'blocked'\|'plan_change', text, at, sourceConversationId, options?, allowCustom?, multiSelect?, questions? }`（`options` 项含 `{ id, label, description?, recommended? }`；多题 `questions` 项含 `{ id, prompt, options, multiSelect?, allowCustom? }`）。`workId` 为空 = 主会话里的普通进展；`dm:<会话 id>` = 主会话里的决定卡（D148） |
 | `app.work-answer` | （不投影） | 用户对决定卡的回答，作为一条 input 写进**提问的会话**：`{ progressId, workId, optionId?, optionIds?, text?, answers?, at }`（多题时 `answers` 项含 `{ questionId, optionId?, optionIds?, text? }`）。`toThreadEntry` 返回 `undefined`：回答只改卡片投影，不在父时间线插气泡（D140 / D148） |

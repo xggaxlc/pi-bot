@@ -14,6 +14,8 @@ import type { BoardTask } from '../domain/types.js';
 import { conversationIdOf } from './ids.js';
 import { QUEUED_FILE_LINE } from './live-view.js';
 import type { LiveStateView, ThreadAttachment } from './live-view.js';
+import { replyContext } from './message-reply.js';
+import type { MessageReply } from '../contracts/thread.js';
 import { isHandoffRequest } from './work-ids.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -314,7 +316,7 @@ export class ConversationQueue {
         };
 
         const data = (item.entry?.data ?? undefined) as
-          | { text?: string; attachments?: ThreadAttachment[] }
+          | { text?: string; attachments?: ThreadAttachment[]; reply?: MessageReply }
           | undefined;
 
         if (Array.isArray(item.content)) {
@@ -410,6 +412,11 @@ export class ConversationQueue {
           if (data && typeof data === 'object') data.text = next;
         } else {
           return false;
+        }
+        if (data?.reply) {
+          const quote = replyContext(data.reply);
+          if (typeof item.content === 'string') item.content = quote + item.content;
+          else if (item.content[0]?.type === 'text') item.content[0].text = quote + item.content[0].text;
         }
         return true;
       }, ctx)) ?? false

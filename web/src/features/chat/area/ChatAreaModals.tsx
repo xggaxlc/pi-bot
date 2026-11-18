@@ -57,6 +57,9 @@ export interface ChatAreaModalsProps {
   defaultTimezone?: string;
   currentHandoffTask: BoardTask | null;
   openTopic: Topic | null;
+  historyEntryId?: string;
+  onCloseHistoryEntry?: () => void;
+  onHighlightHistoryEntry?: (el: HTMLElement) => void;
   openTopicNextId: string | null;
   onCloseTopic: () => void;
   previewQueueItem: QueuedSubmission | null;
@@ -99,6 +102,9 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   defaultTimezone,
   currentHandoffTask,
   openTopic,
+  historyEntryId,
+  onCloseHistoryEntry,
+  onHighlightHistoryEntry,
   openTopicNextId,
   onCloseTopic,
   previewQueueItem,
@@ -160,17 +166,22 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 历史话题详情查看器 */}
-      {openTopic ? (
+      {openTopic || historyEntryId ? (
         <Suspense fallback={<ModalSkeleton label="正在加载话题…" />}>
           <TopicHistoryDialog
-            open={Boolean(openTopic)}
+            open
             onOpenChange={(next) => {
-              if (!next) onCloseTopic();
+              if (!next) {
+                if (historyEntryId) onCloseHistoryEntry?.();
+                else onCloseTopic();
+              }
             }}
             conversationId={conversationId}
             activeBot={activeBot}
-            topic={openTopic}
-            nextTopicId={openTopicNextId}
+            topic={historyEntryId ? null : openTopic}
+            anchorEntryId={historyEntryId}
+            onHighlightEntry={onHighlightHistoryEntry}
+            nextTopicId={historyEntryId ? undefined : openTopicNextId}
             allBots={allBots}
             showTools={showTools}
             showThinking={showThinking}

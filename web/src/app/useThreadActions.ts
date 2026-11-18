@@ -5,7 +5,7 @@ import { upsertApproval } from '../lib/boardUpsert';
 import { transcriptWatermark } from '../lib/transcriptSync';
 import { normalizeForCompare } from '../store/reducers';
 import { store } from '../store/state';
-import type { ApprovalRequest, CompactionPolicy, LiveStateView, SendMode, ThreadEntry } from '../types';
+import type { ApprovalRequest, CompactionPolicy, LiveStateView, MessageReply, SendMode, ThreadEntry } from '../types';
 import {
   releaseTempMedia,
   setCompaction,
@@ -24,7 +24,7 @@ export function useThreadActions(params: {
 }) {
   const { activeBotId, conversationId, liveState, loadTopics } = params;
 
-  const handleSendMessage = async (text: string, mode?: SendMode, files?: File[]) => {
+  const handleSendMessage = async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
     if (!activeBotId) return;
 
     const isRunning = Boolean(liveState && liveState.running);
@@ -54,6 +54,7 @@ export function useThreadActions(params: {
         kind: 'text',
         role: 'user',
         text: shown,
+        reply,
         ts: Date.now(),
         seq: Number.MAX_SAFE_INTEGER,
         attachments: (files ?? [])
@@ -76,6 +77,7 @@ export function useThreadActions(params: {
         mode: chosenMode,
         threadId: conversationId || undefined,
         files,
+        replyToEntryId: reply?.entryId,
       });
 
       if (res?.conversationId && res.conversationId !== conversationId) {

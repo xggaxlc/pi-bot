@@ -3,6 +3,7 @@ import type {
   BoardTask,
   BotConfig,
   LiveStateView,
+  MessageReply,
   ScheduledTask,
   SendMode,
   SubagentRun,
@@ -24,7 +25,7 @@ export interface UseChatAreaControllerParams {
   tasks: BoardTask[];
   schedules: ScheduledTask[];
   topicsPanel?: TopicsPanelData;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
+  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
   snapToBottomForSend: () => void;
@@ -102,9 +103,9 @@ export function useChatAreaController({
     return pick(fromQueue?.attachments);
   }, [lightbox, entries, liveState?.queue]);
 
-  const handleSendMessage = useCallback(async (text: string, mode?: SendMode, files?: File[]) => {
+  const handleSendMessage = useCallback(async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
     snapToBottomForSend();
-    await onSendMessage(text, mode, files);
+    await onSendMessage(text, mode, files, reply);
   }, [onSendMessage, snapToBottomForSend]);
 
   const handleAbort = useCallback(async () => {

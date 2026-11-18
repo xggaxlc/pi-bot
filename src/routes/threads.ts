@@ -12,7 +12,8 @@ import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform } from '../runtime/platform.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
-import { parseJsonBody } from './http.js';
+import { InvalidMessageReplyError } from '../runtime/conversation-service.js';
+import { CodedHttpException, parseJsonBody } from './http.js';
 
 const editQueueItemSchema = obj({
   text: opt(str()),
@@ -33,6 +34,7 @@ const sendMessageSchema = obj({
   text: opt(str()),
   mode: opt(oneOf(['steer', 'followUp', 'interrupt'] as const)),
   threadId: opt(str()),
+  replyToEntryId: opt(str()),
 });
 
 const markReadSchema = obj({
@@ -369,6 +371,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
         mode: body.mode,
         threadId: body.threadId,
         files: body.files,
+        replyToEntryId: body.replyToEntryId,
       });
       // D238：用户自己发了消息（只发附件也算）—— 这个会话里还挂着的决定卡一律算「已经用文字回复了」。
       // 系统注入 / 审批恢复 / 定时任务的输入不走这条路由，所以不会误关。失败已在里面只记 warn，不影响发送结果。
@@ -378,6 +381,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       if (error instanceof HTTPException) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // G-14（D152）：没配模型是一个能照做的状态，不是内部错误——400 + 错误码，前端按码引导去设置。
+      if (error instanceof InvalidMessageReplyError) return c.json({ error: message, code: 'invalid_reply' }, 400);
       if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
       if (error instanceof SubscriptionUnavailableError) return c.json({ error: message, code: error.code }, 409);
       return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
@@ -388,6 +392,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     text: string;
     mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
+    replyToEntryId?: string;
     files: IncomingFile[];
   }> {
     const type = c.req.header('content-type') ?? '';
@@ -396,6 +401,10 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const text = typeof body.text === 'string' ? body.text : '';
       const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
       const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
+      const replyToEntryId = body.replyToEntryId;
+      if (replyToEntryId !== undefined && typeof replyToEntryId !== 'string') {
+        throw new CodedHttpException(400, '引用条目 id 格式无效', 'invalid_reply');
+      }
       const raw = body.file;
       const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
       const files: IncomingFile[] = [];
@@ -407,10 +416,10 @@ export function registerThreads(app: Hono, platform: Platform): void {
           bytes: Buffer.from(await item.arrayBuffer()),
         });
       }
-      return { text, mode, threadId, files };
+      return { text, mode, threadId, replyToEntryId, files };
     }
     const body = await parseJsonBody(c, sendMessageSchema);
     const mode = body.mode;
-    return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
+    return { text: body.text ?? '', mode, threadId: body.threadId, replyToEntryId: body.replyToEntryId, files: [] };
   }
 }

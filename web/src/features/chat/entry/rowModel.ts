@@ -113,6 +113,8 @@ export interface ChatEntryRowProps {
   onOpenRunsDialog?: (scheduleId: string, runId?: string | null) => void;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
   onOpenBotMessage?: (entry: ThreadEntry) => void;
+  onReply?: (entry: ThreadEntry) => void;
+  onLocateReply?: (entryId: string) => void;
   onOpenCompaction?: (entry: ThreadEntry) => void;
   onToggleReport: (rowKey: string) => void;
   onToggleWorkCard: (taskId: string) => void;

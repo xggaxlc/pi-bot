@@ -42,7 +42,14 @@ export interface LiveNestedToolProgress {
   error?: string;
 }
 
+export interface MessageReply {
+  entryId: string;
+  preview: string;
+}
+
 export interface ThreadEntry {
+  reply?: MessageReply;
+  replyable?: true;
   id: string;
   conversationId: string;
   /** 原始 entry kind：`app.chat` / `app.bot-message` / `pi.reset` …；压缩摘要折行记为 `app.compaction`。 */
