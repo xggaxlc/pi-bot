@@ -38,5 +38,5 @@ test('card action is wired to discovery; result, error and unknown survive expli
   assert.match(source, /catalogResults\[p.id\].ok \? 'status' : 'alert'/);
   assert.match(source, /新增模型能力未经完整核实/);
   assert.match(source, /catalogMetadata === 'unknown'/);
-  assert.match(source, /刷新目录/);
+  assert.match(source, /同步最新模型/);
 });

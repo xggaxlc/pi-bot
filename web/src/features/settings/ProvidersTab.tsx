@@ -108,13 +108,13 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       await onProvidersChanged?.();
       setSyncNotice({
         ok: true,
-        message: `已刷新模型目录（当前共 ${result.modelCount} 个可用模型，含官方最新在线目录）。`,
+        message: `已同步最新模型（当前共 ${result.modelCount} 个可用模型，含官方最新在线目录）。`,
       });
     } catch (err) {
       await loadAllProviders(true);
       setSyncNotice({
         ok: false,
-        message: err instanceof Error ? err.message : '刷新在线模型目录失败，已重读本地配置',
+        message: err instanceof Error ? err.message : '同步最新模型失败，已重读本地配置',
       });
     } finally {
       setSyncingCatalog(false);
@@ -215,10 +215,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
             onClick={() => void handleRefreshAll()}
             disabled={loading || refreshing || syncingCatalog}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="从官方目录同步最新发布的模型（如新版 GPT / Claude）并重新加载配置"
+            title="强制从官方同步最新发布的模型（跳过 4 小时缓存）并刷新列表"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing || syncingCatalog ? 'animate-spin' : ''}`} />
-            <span>{syncingCatalog ? '刷新中…' : '刷新目录'}</span>
+            <span>{syncingCatalog ? '同步中…' : '同步最新模型'}</span>
           </button>
 
           <button
