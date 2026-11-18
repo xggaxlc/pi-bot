@@ -37,7 +37,7 @@
 
 ### HTTP 契约
 
-`routes/provider-auth.ts` 由 server 在现有 auth/writeGuard 后注册。所有 `/api/provider-auth/*` 要求 `browserSessionOwner(c)` 且注册表仍有效，响应 `Cache-Control: no-store`；不接受 body/header/IP 自报 owner。严格 JSON schema 拒绝额外字段，异步解析请求体后再次核验 owner。跨浏览器句柄统一 404；未登录 401、无密码/Bearer 403、忙或步骤重放 409。跨站 Origin 403、非 JSON 写体 415 沿用全局闸门。
+`routes/provider-auth.ts` 由 server 在现有 auth/writeGuard 后注册。所有 `/api/provider-auth/*` 要求 `browserSessionOwner(c)` 且注册表仍有效，响应 `Cache-Control: no-store`；不接受 body/header/IP 自报 owner；任何 `Authorization: Bearer`（哪怕没有 token）都判为非浏览器身份，不回退到 Cookie 的 owner。严格 JSON schema 拒绝额外字段，异步解析请求体后再次核验 owner。跨浏览器句柄统一 404；未登录 401、无密码/Bearer 403、忙或步骤重放 409。跨站 Origin 403、非 JSON 写体 415 沿用全局闸门。
 
 - `GET /api/provider-auth/methods`：仅投影当前 runtime 的静态 provider auth 元数据（providerId、交互方式 type/name），不序列化 provider 对象或凭据。
 - `POST /api/provider-auth/start`：`{providerId,type}`，仅允许静态声明的交互方式，返回 202 `{id}`。owner hash 只在进程内映射到对象 capability，不传给服务或客户端。
@@ -46,7 +46,7 @@
 - `POST /api/provider-auth/:id/cancel`：幂等取消当前尝试；无法取消其他 owner 的尝试。
 - `POST /api/provider-auth/logout`：`{providerId}`，显式移除实例 provider 凭据并刷新可用目录。另一个 owner 正在授权时返回 409；先取消交互，再在 ModelManager 同一队列中 logout，防迟到写入与 reload 竞态。失败只发通用提示，不序列化 SDK 异常。
 
-浏览器 `/api/auth/logout` 的注册表撤销会同步通知传输层取消；过期定时器复查持久注册表，因此滑动续期不会误删有效会话。授权总超时仍独立限制为五分钟。取消不是已落盘凭据的回滚；显式 provider logout 才删除凭据。没有新 OAuth/listener/broker，没有旧 runtime 缓存。
+浏览器 `/api/auth/logout` 的注册表撤销会同步通知传输层取消；过期定时器复查持久注册表，因此滑动续期不会误删有效会话（有可控时钟回归用例：续期后定时器按新 expires 重排、授权保持 running；续期撞上 logout 或注册表写失败按会话失效返回 401 并清 Cookie，写失败仍留 error 日志）。授权总超时仍独立限制为五分钟。取消不是已落盘凭据的回滚；显式 provider logout 才删除凭据。没有新 OAuth/listener/broker，没有旧 runtime 缓存。
 
 底座三个最小补丁（显式无本地监听回调模式、完整 provider alias 命名空间、OpenAI 账号 refreshModels）已向有 fork 能力的维护者发出[具体请求与验收标准](https://github.com/xggaxlc/pi-bot/pull/401#issuecomment-6965131511)。等待其确认包版本/commit 或上游批准，不以旧 broker 绕过。
 

@@ -410,6 +410,11 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
 
     if (result.shouldRenewCookie && c.req.path !== '/api/events') {
       const refreshed = renewBrowserCookie(result, { password, secret, nowMs, maxAgeSec }, options.sessions);
+      if (!refreshed) {
+        // 会话在续期途中失效：对客户端就是「未登录」，与任何其他未认证请求同形，并清掉无用的 Cookie。
+        c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
+        return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
+      }
       c.header(
         'Set-Cookie',
         formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
@@ -427,13 +432,29 @@ export function browserSessionOwner(c: Context): string | undefined {
   return c.get('browserSessionOwner');
 }
 
+/**
+ * 滑动续期：返回新 Cookie；会话已在续期途中失效（并发 logout）或注册表写入失败时返回 `undefined`。
+ *
+ * 续期撞上撤销是**正常**的客户端状态（会话已失效），不能当成服务端错误抛 500；但注册表写入失败是真正的
+ * 基础设施故障，必须留下 error 级日志，不能静默吞掉。
+ */
 function renewBrowserCookie(
   result: AuthenticateHeadersResult,
   params: { password: string; secret: string; nowMs: number; maxAgeSec: number },
   store = defaultBrowserSessions(),
-): string {
-  if (!result.sessionId || !store.renew(result.sessionId, Math.floor(params.nowMs / 1000) + params.maxAgeSec, Math.floor(params.nowMs / 1000))) {
-    throw new Error('Browser session revoked during renewal');
+): string | undefined {
+  if (!result.sessionId) return undefined;
+  const nowSec = Math.floor(params.nowMs / 1000);
+  let renewed: boolean;
+  try {
+    renewed = store.renew(result.sessionId, nowSec + params.maxAgeSec, nowSec);
+  } catch (error) {
+    log.error('浏览器会话续期写入注册表失败，按会话失效处理', error);
+    return undefined;
+  }
+  if (!renewed) {
+    log.warn('浏览器会话在续期过程中已被撤销（并发登出）');
+    return undefined;
   }
   return createSessionToken({ ...params, sessionId: result.sessionId });
 }
@@ -467,6 +488,11 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
     if (result.authenticated && result.shouldRenewCookie) {
       const refreshed = renewBrowserCookie(result, { password, secret, nowMs, maxAgeSec }, options.sessions);
+      if (!refreshed) {
+        // 与慢速续期失败保持一致：状态接口自身的未认证形状（200 + authenticated: false）+ 清 Cookie。
+        c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
+        return c.json({ enabled: true, authenticated: false });
+      }
       c.header(
         'Set-Cookie',
         formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),

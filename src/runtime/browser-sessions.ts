@@ -19,9 +19,20 @@ export class BrowserSessions {
     return () => this.changes.removeEventListener('change', listener);
   }
 
-  constructor(file: string) {
+  constructor(private readonly file: string) {
     this.db = openDb(file);
     this.db.exec('CREATE TABLE IF NOT EXISTS browser_sessions (owner TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
+    this.hardenSidecars();
+  }
+
+  /** SQLite 以进程 umask 创建 `-wal` / `-shm`（通常 0644），而它们同样装载 owner 哈希。
+   * 目录 0700 已经挡住外部用户，这里只是让主库的 0600 在这两个文件上也成立；
+   * 文件可能尚未创建（首次写入前会被 checkpoint 删除），因此 chmod 失败一律忽略，绝不影响启动或写入。
+   */
+  private hardenSidecars(): void {
+    for (const suffix of ['-wal', '-shm']) {
+      try { fs.chmodSync(`${this.file}${suffix}`, 0o600); } catch { /* 尚未创建，或无 POSIX 权限语义 */ }
+    }
   }
 
   owner(sessionId: string): string {
@@ -31,6 +42,7 @@ export class BrowserSessions {
   register(sessionId: string, expiresAtSec: number, nowSec: number): void {
     this.db.prepare('DELETE FROM browser_sessions WHERE expires <= ?').run(nowSec);
     this.db.prepare('INSERT INTO browser_sessions (owner, expires) VALUES (?, ?)').run(this.owner(sessionId), expiresAtSec);
+    this.hardenSidecars();
   }
 
   active(sessionId: string, nowSec: number): boolean {
@@ -40,12 +52,15 @@ export class BrowserSessions {
 
   /** UPDATE only: a renewal racing with logout must never resurrect a revoked owner. */
   renew(sessionId: string, expiresAtSec: number, nowSec: number): boolean {
-    return this.db.prepare('UPDATE browser_sessions SET expires = MAX(expires, ?) WHERE owner = ? AND expires > ?')
+    const renewed = this.db.prepare('UPDATE browser_sessions SET expires = MAX(expires, ?) WHERE owner = ? AND expires > ?')
       .run(expiresAtSec, this.owner(sessionId), nowSec).changes === 1;
+    this.hardenSidecars();
+    return renewed;
   }
 
   revoke(sessionId: string): void {
     this.db.prepare('DELETE FROM browser_sessions WHERE owner = ?').run(this.owner(sessionId));
+    this.hardenSidecars();
     this.changes.dispatchEvent(new Event('change'));
   }
 

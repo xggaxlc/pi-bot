@@ -8,6 +8,7 @@ import { normalizeVncPassword } from '../runtime/desktop-env.js';
 import { RfbBridgeSession } from '../runtime/desktop-rfb.js';
 import type { DesktopService } from '../runtime/desktop-service.js';
 import { authenticateHeaders, resolveConfiguredPassword, resolveInstanceSecret } from './auth.js';
+import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
 import { defaultAllowedHosts, toAllowedHostSet, verifyHostHeader } from './host-guard.js';
 import { isOriginAllowed, toAllowedOriginSet } from './write-guard.js';
 
@@ -20,6 +21,8 @@ export interface DesktopWebSocketOptions {
   password?: string | (() => string | undefined);
   secret?: string | (() => string);
   now?: () => number;
+  /** Server-side browser session registry; defaults to the process store, never implicitly skipped. */
+  sessions?: BrowserSessions;
   rfbPassword?: string;
   connectRfb?: (host: string, port: number) => Duplex;
 }
@@ -79,6 +82,10 @@ export function verifyDesktopUpgradeRequest(
       password,
       secret,
       nowMs: options.now?.(),
+      // A Cookie is only a live browser session while its owner is still in the server-side registry
+      // (the HTTP guard already requires this); pass it explicitly so the desktop socket cannot
+      // silently authenticate against a store-less path.
+      sessions: options.sessions ?? defaultBrowserSessions(),
     });
     if (!authResult.authenticated) {
       return {
