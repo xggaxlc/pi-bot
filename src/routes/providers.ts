@@ -18,6 +18,7 @@ import {
 } from '../domain/providers.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+import { refreshProviderCatalog } from '../domain/provider-refresh.js';
 
 const saveProviderSchema = obj(
   {
@@ -104,6 +105,24 @@ export function registerProviders(app: Hono, platform: Platform): void {
       return c.json(summary);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.post('/api/providers/:id/refresh-models', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) return c.json({ error: '无效的厂商 ID' }, 400);
+    // JSON body intentionally empty: only server-owned saved credentials are used.
+    await parseJsonBody(c, obj({}));
+    if (!readModelsJson().providers?.[id]) return c.json({ error: '厂商不存在' }, 404);
+    try {
+      const counts = await refreshProviderCatalog(id);
+      await platform.reloadModels();
+      // Return counts only. Provider summaries may include user-defined auth headers;
+      // discovery must never echo saved credentials back to the browser.
+      return c.json(counts);
+    } catch {
+      // Do not return upstream bodies, config, bearer headers, or reload exceptions.
+      return c.json({ error: '刷新模型失败，原有模型不会因远端缺失而删除；请检查连接后重试' }, 502);
     }
   });
 

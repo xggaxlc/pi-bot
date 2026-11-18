@@ -186,6 +186,7 @@ export function toProviderSummary(
       .filter((m) => m && typeof m === 'object' && typeof m.id === 'string')
       .map((m: any) => ({
         id: m.id,
+        catalogMetadata: m.catalogMetadata === 'unknown' ? 'unknown' as const : undefined,
         name: m.name ?? m.id,
         contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
         reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,

@@ -29,6 +29,7 @@ export interface ProviderInput {
 }
 
 export interface ProviderSummaryModel {
+  catalogMetadata?: 'unknown';
   id: string;
   name: string;
   contextWindow?: number;

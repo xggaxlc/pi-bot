@@ -1,0 +1,66 @@
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+import { guardedFetch } from '../plugins/net-guard.js';
+import { resolveProviderModelsRequest } from './provider-probe.js';
+import { buildThinkingLevelMap, extractModelsFromResponse, readModelsJson, STANDARD_THINKING_LEVELS, writeModelsJson } from './providers.js';
+
+// Network requests may overlap; merge against the latest file only AFTER discovery.
+// No await between the final read and atomic write: edits/deletes cannot be resurrected.
+export async function refreshProviderCatalog(id: string, customPath?: string): Promise<{
+  added: number; discovered: number; unknown: number;
+}> {
+  const before = readModelsJson(customPath).providers?.[id];
+  if (!before) throw new Error('厂商不存在');
+  const target = resolveProviderModelsRequest({ providerId: id, saved: before });
+  if (!target) throw new Error('未配置可用的模型目录端点');
+  // Reuse the DNS-pinned SSRF guard. Never forward credentials across redirects.
+  const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0 });
+  // Do not expose remote bodies, URLs or transport errors (may contain credentials).
+  if (!result.ok) throw new Error('远端模型目录请求失败，请检查端点、凭据及出站访问限制');
+  let raw: unknown;
+  try { raw = JSON.parse(result.body); } catch { throw new Error('远端模型目录不是有效 JSON'); }
+  const envelope = raw as { data?: unknown; models?: unknown } | null;
+  if (!Array.isArray(raw) && !Array.isArray(envelope?.data) && !Array.isArray(envelope?.models)) {
+    throw new Error('远端模型目录格式无效');
+  }
+  const discovered = extractModelsFromResponse(raw);
+  if (!discovered.length) throw new Error('远端未返回有效模型，已保留原目录');
+  const data = readModelsJson(customPath);
+  const current = data.providers?.[id];
+  if (!current) throw new Error('厂商已删除，未保存刷新结果');
+  const currentTarget = resolveProviderModelsRequest({ providerId: id, saved: current });
+  if (JSON.stringify(currentTarget) !== JSON.stringify(target)) {
+    throw new Error('刷新期间连接配置已修改，请重新刷新');
+  }
+  const models: Record<string, unknown>[] = Array.isArray(current.models)
+    ? current.models.filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+    : (builtinProviders().find((p) => p.id === id)?.getModels() ?? [])
+        // Preserve capabilities, not built-in routing: saved provider API/baseUrl
+        // must continue to win (including a user's compatible proxy endpoint).
+        .map(({ baseUrl: _baseUrl, api: _api, provider: _provider, ...m }) => ({ ...m }));
+  const ids = new Set(models.map((m) => m.id));
+  let added = 0;
+  let unknown = 0;
+  for (const model of discovered) {
+    // Existing user metadata wins in its entirety; missing remote IDs stay available.
+    if (ids.has(model.id)) continue;
+    // ID-only discovery is not evidence of reasoning/image support. Do not persist
+    // extractor fallback values or runtime default context/cost as vendor facts.
+    const entry: Record<string, unknown> = { id: model.id, name: model.name };
+    if (model.contextWindow !== undefined) entry.contextWindow = model.contextWindow;
+    const levels = [...new Set((model.thinkingLevels ?? []).map((l) => l.trim().toLowerCase()))]
+      .filter((l) => (STANDARD_THINKING_LEVELS as readonly string[]).includes(l));
+    if (levels.length) {
+      entry.reasoning = true;
+      entry.thinkingLevels = levels;
+      entry.thinkingLevelMap = buildThinkingLevelMap(levels);
+    }
+    entry.catalogMetadata = 'unknown';
+    models.push(entry);
+    ids.add(model.id);
+    added++;
+    unknown++;
+  }
+  current.models = models;
+  writeModelsJson(data, customPath);
+  return { added, discovered: discovered.length, unknown };
+}
