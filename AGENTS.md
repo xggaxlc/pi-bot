@@ -108,3 +108,4 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 子会话进度 `report_to_user` / 分身续用（D148 / D149） | 子会话写 `app.work-progress` 到上一级；分身续用复用原会话、`whenBusy:followUp`，会话缺失拒绝 | `pitfalls.md` / `collab.md` |
 | `runtime.db.tasks.kind` & `scheduled_tasks`（D151 / D186） | `kind` 列存 JSON 编码字符串须过 `normalizeTaskKind()`；定时直投卡不进上下文，`wake` 不进正文；禁止 `setTimeout` | `pitfalls.md` |
 | `data.at` 缺失 & team 已删除（D22–D24） | 缺 `at` 取 `ts = 0`，按 `seq` 排序；严禁重新引入 `TeamConfig` / `teamId` | `pitfalls.md` / `data-model.md` |
+| 过期语义的用例读真实时钟 | 负载下跨秒 → 偶发 `401 != 202` 假红；判定一律注入 `now` / 注入定时器，等待只留可 `abort` 的看门狗 | `pitfalls.md` |
