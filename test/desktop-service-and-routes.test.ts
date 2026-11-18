@@ -41,7 +41,7 @@ const {
   vncDesEncrypt,
 } = await import('../src/runtime/desktop-rfb.js');
 const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
-const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, resolveInstanceSecret } = await import(
+const { AUTH_COOKIE_NAME, authenticateHeaders, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'
 );
 const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
@@ -1210,9 +1210,15 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
 
   const serverPassword = 'ws-guard-password';
   const serverSecret = resolveInstanceSecret();
-  const validCookie = `${AUTH_COOKIE_NAME}=${encodeURIComponent(
-    createSessionToken({ password: serverPassword, secret: serverSecret }),
-  )}`;
+  // A signed token alone is no longer sufficient: use the actual login contract to register it.
+  const authApp = new Hono();
+  registerAuth(authApp, { password: serverPassword, secret: serverSecret });
+  const login = await authApp.request('http://localhost/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: serverPassword }),
+  });
+  assert.equal(login.status, 200);
+  const validCookie = login.headers.get('set-cookie')!.split(';')[0];
 
   // 1) verifyDesktopUpgradeRequest 守卫单测
   const badHost = verifyDesktopUpgradeRequest(
@@ -1346,6 +1352,11 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
       client.once('close', () => resolve());
       client.close();
     });
+    const logout = await authApp.request('http://localhost/api/auth/logout', {
+      method: 'POST', headers: { cookie: validCookie, 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(logout.status, 200);
+    assert.equal(await expectRejectedStatus({ host: `127.0.0.1:${port}`, origin: 'https://allowed.example.com', cookie: validCookie }), 401);
   } finally {
     await wsHandle.close();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
@@ -1975,7 +1986,7 @@ test('DesktopService: PI_BOT_DESKTOP_PASSWORD 规范化与 ensureManagedVncAuth 
   }
 });
 
-test('Phase 2 兼容导出与纯守卫辅助函数校验', () => {
+test('Phase 2 兼容导出与纯守卫辅助函数校验', async () => {
   assert.equal(buildIsolatedDesktopEnv, desktopEnvMod.buildIsolatedDesktopEnv);
   assert.equal(buildXstartupScript, desktopEnvMod.buildXstartupScript);
   assert.equal(defaultDetectPrimaryXorgDisplay, desktopEnvMod.defaultDetectPrimaryXorgDisplay);
@@ -1992,9 +2003,16 @@ test('Phase 2 兼容导出与纯守卫辅助函数校验', () => {
   assert.equal(isOriginAllowed({ origin: 'https://evil.example', host: 'localhost:3210', allowedOrigins: origins }), false);
 
   const secret = resolveInstanceSecret();
-  const token = createSessionToken({ password: 'p1', secret });
+  const authApp = new Hono();
+  registerAuth(authApp, { password: 'p1', secret });
+  const login = await authApp.request('http://localhost/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'p1' }),
+  });
+  assert.equal(login.status, 200);
+  const cookieHeader = login.headers.get('set-cookie')!.split(';')[0];
+  assert.ok(cookieHeader.startsWith(`${AUTH_COOKIE_NAME}=`));
   assert.equal(
-    authenticateHeaders({ cookieHeader: `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`, password: 'p1', secret })
+    authenticateHeaders({ cookieHeader, password: 'p1', secret })
       .authenticated,
     true,
   );
