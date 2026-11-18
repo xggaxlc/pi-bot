@@ -5,6 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import {
+  BACKGROUND_CONTEXT,
+  createContextKey,
+  withAbortSignal,
+  withContextValue,
+} from '@earendil-works/chord/context';
 import { ExecutionError } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 
@@ -13,12 +19,13 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { codingTools } = await import('../src/plugins/coding.js');
+const { createChildExecContext } = await import('../src/plugins/coding/glob-tool.js');
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { analyzeToolCallRisk } = await import('../src/runtime/risk-classifier.js');
 const { platform } = await import('../src/server.js');
 
-const ctx = { abortSignal: new AbortController().signal } as never;
+const ctx = withAbortSignal(new AbortController().signal, BACKGROUND_CONTEXT);
 
 function assertRipgrepPreflight(): void {
   try {
@@ -400,4 +407,49 @@ test('approvals & risk-classifier: classify grep/glob as fs.read.* and allow rea
   } finally {
     saveSecurityPolicy(prevPolicy);
   }
+});
+
+test('createChildExecContext: derives child signal from real BaseContext without mutating getter-only abortSignal', () => {
+  const customKey = createContextKey<string>('test.custom');
+  const parentController = new AbortController();
+  const realCtx = withAbortSignal(
+    parentController.signal,
+    withContextValue(customKey, 'preserved-value', BACKGROUND_CONTEXT),
+  );
+
+  // Local cancel does not abort parent and preserves parent context values
+  const child1 = createChildExecContext(realCtx);
+  assert.equal(child1.execCtx.value(customKey), 'preserved-value');
+  assert.equal(child1.execCtx.abortSignal?.aborted, false);
+  child1.cancel();
+  assert.equal(child1.execCtx.abortSignal?.aborted, true);
+  assert.equal(parentController.signal.aborted, false);
+  child1.cleanup();
+
+  // cleanup() detaches listener before parent aborts
+  const child2 = createChildExecContext(realCtx);
+  child2.cleanup();
+
+  // Parent abort propagates with reason to active child
+  const child3 = createChildExecContext(realCtx);
+  const reason = new Error('parent cancelled');
+  parentController.abort(reason);
+  assert.equal(child3.execCtx.abortSignal?.aborted, true);
+  assert.equal(child3.execCtx.abortSignal?.reason, reason);
+  assert.equal(child2.execCtx.abortSignal?.aborted, false);
+  child3.cleanup();
+
+  // Already-aborted parent aborts child immediately
+  const child4 = createChildExecContext(realCtx);
+  assert.equal(child4.execCtx.abortSignal?.aborted, true);
+  assert.equal(child4.execCtx.abortSignal?.reason, reason);
+  child4.cleanup();
+
+  // Plain mock object without .value() still works safely
+  const mockParent = new AbortController();
+  const mockChild = createChildExecContext({ abortSignal: mockParent.signal } as never);
+  mockParent.abort('mock-abort');
+  assert.equal(mockChild.execCtx.abortSignal?.aborted, true);
+  assert.equal(mockChild.execCtx.abortSignal?.reason, 'mock-abort');
+  mockChild.cleanup();
 });

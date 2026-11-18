@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { Context } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withoutAbortSignal } from '@earendil-works/chord/context';
 import { defineTool } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
@@ -162,6 +162,11 @@ export function compileGlobMatcher(rawPattern: string): (relPosixPath: string) =
   return (relPosixPath: string) => re.test(path.posix.basename(toPosixRelPath(relPosixPath)));
 }
 
+/**
+ * Derive a child execution Context whose abortSignal cancels on either parent abort or explicit cancel().
+ * Uses chord's immutable Context derivation rather than object cloning because BaseContext exposes abortSignal
+ * as a getter-only accessor on the prototype.
+ */
 export function createChildExecContext(ctx: Context): {
   execCtx: Context;
   cancel: () => void;
@@ -169,15 +174,13 @@ export function createChildExecContext(ctx: Context): {
 } {
   const controller = new AbortController();
   const parent = ctx?.abortSignal;
-  const onParentAbort = () => controller.abort();
+  const onParentAbort = () => controller.abort(parent?.reason);
   if (parent) {
-    if (parent.aborted) controller.abort();
+    if (parent.aborted) controller.abort(parent.reason);
     else parent.addEventListener('abort', onParentAbort, { once: true });
   }
-  const proto = ctx ? Object.getPrototypeOf(ctx) : Object.prototype;
-  const execCtx = Object.assign(Object.create(proto ?? Object.prototype), ctx, {
-    abortSignal: controller.signal,
-  }) as Context;
+  const baseCtx = typeof ctx?.value === 'function' ? withoutAbortSignal(ctx) : BACKGROUND_CONTEXT;
+  const execCtx = withAbortSignal(controller.signal, baseCtx);
   return {
     execCtx,
     cancel: () => controller.abort(),
