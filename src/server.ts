@@ -16,8 +16,8 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
-import { Platform } from './runtime/platform.js';
-import type { ThreadEntry } from './runtime/platform.js';
+import { HISTORY_PAGE_MAX, Platform } from './runtime/platform.js';
+import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -373,9 +373,31 @@ registerDesktop(app, desktopService);
 app.get('/api/events', async (c) => {
   const conversationId = c.req.query('conversationId');
   const botId = c.req.query('botId');
+  const rawSinceSeq = c.req.query('sinceSeq');
+  const parsedSinceSeq = rawSinceSeq !== undefined ? Number(rawSinceSeq) : NaN;
+  const sinceSeq = Number.isSafeInteger(parsedSinceSeq) && parsedSinceSeq > 0 ? parsedSinceSeq : 0;
 
   return streamSSE(c, async (stream) => {
+    // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
+    // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。
+    let closed = false;
+    let stopWait: (() => void) | undefined;
+    let unsubscribeThread: (() => void) | undefined;
+    let unsubscribeEvents: (() => void) | undefined;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      stopWait?.();
+      unsubscribeThread?.();
+      unsubscribeThread = undefined;
+      unsubscribeEvents?.();
+      unsubscribeEvents = undefined;
+    };
+    stream.onAbort(cleanup);
+
     const send = async (type: string, data: unknown) => {
+      if (closed) return;
       try {
         await stream.writeSSE({ event: type, data: JSON.stringify(data) });
       } catch {
@@ -383,44 +405,125 @@ app.get('/api/events', async (c) => {
       }
     };
 
+    // W-q: Subscribe BEFORE awaiting initial transcript/live reads and buffer events during init so nothing
+    // committed during the async read window is lost between snapshot/delta and live streaming.
+    let initializing = true;
+    const pendingEntries: ThreadEntry[] = [];
+    let pendingLive: LiveStateView | undefined;
+
     if (conversationId) {
-      const [transcript, live] = await Promise.all([
-        platform.transcriptWindow(conversationId),
-        platform.liveState(conversationId),
-      ]);
-      await send('snapshot', { conversationId, entries: transcript.entries, truncated: transcript.truncated, live });
+      unsubscribeThread = platform.subscribe(conversationId, {
+        onEntries: (entries: ThreadEntry[]) => {
+          if (initializing) {
+            pendingEntries.push(...entries);
+            return;
+          }
+          void send('entries', { conversationId, entries });
+        },
+        onLive: (live) => {
+          if (initializing) {
+            pendingLive = live;
+            return;
+          }
+          void send('live', live);
+        },
+      });
     }
 
-    const unsubscribeThread = conversationId
-      ? platform.subscribe(conversationId, {
-          onEntries: (entries: ThreadEntry[]) => void send('entries', { conversationId, entries }),
-          onLive: (live) => void send('live', live),
-        })
-      : undefined;
+    let maxSentSeq = sinceSeq;
+    if (conversationId && !closed) {
+      if (sinceSeq > 0) {
+        const [delta, live] = await Promise.all([
+          platform.historyPage(conversationId, {
+            limit: HISTORY_PAGE_MAX,
+            cursor: { after: sinceSeq, order: 'ascending' },
+          }),
+          platform.liveState(conversationId),
+        ]);
+        if (!closed) {
+          const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
+          if (delta.ok && !delta.page.prevCursor && !hasReset) {
+            const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
+            for (const entry of fresh) {
+              if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+            }
+            if (fresh.length > 0) {
+              await send('entries', { conversationId, entries: fresh });
+            }
+            await send('live', pendingLive ?? live);
+            pendingLive = undefined;
+          } else {
+            const transcript = await platform.transcriptWindow(conversationId);
+            if (!closed) {
+              for (const entry of transcript.entries) {
+                if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+              }
+              await send('snapshot', {
+                conversationId,
+                entries: transcript.entries,
+                truncated: transcript.truncated,
+                live: pendingLive ?? live,
+              });
+              pendingLive = undefined;
+            }
+          }
+        }
+      } else {
+        const [transcript, live] = await Promise.all([
+          platform.transcriptWindow(conversationId),
+          platform.liveState(conversationId),
+        ]);
+        if (!closed) {
+          for (const entry of transcript.entries) {
+            if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+          }
+          await send('snapshot', {
+            conversationId,
+            entries: transcript.entries,
+            truncated: transcript.truncated,
+            live: pendingLive ?? live,
+          });
+          pendingLive = undefined;
+        }
+      }
+    }
 
-    const unsubscribeEvents = platform.events.subscribe((event) => {
-      // Global events go to every subscriber: one connection per tab carries this conversation *and* the
-      // rest-of-app facts, so a page never needs a second EventSource (D45).
-      if (botId && 'botId' in event.data && event.data.botId !== botId) return;
-      void send(event.type, event.data);
-    });
+    initializing = false;
+    if (!closed && conversationId) {
+      if (pendingEntries.length > 0) {
+        const seenIds = new Set<string>();
+        const buffered: ThreadEntry[] = [];
+        for (const entry of pendingEntries) {
+          if (entry.seq <= maxSentSeq || seenIds.has(entry.id)) continue;
+          seenIds.add(entry.id);
+          buffered.push(entry);
+        }
+        pendingEntries.length = 0;
+        if (buffered.length > 0) {
+          await send('entries', { conversationId, entries: buffered });
+        }
+      }
+      if (pendingLive) {
+        const latestLive = pendingLive;
+        pendingLive = undefined;
+        await send('live', latestLive);
+      }
+    }
 
-    await send('connected', {
-      at: Date.now(),
-      conversationId: conversationId ?? null,
-      statuses: platform.botStatuses(),
-    });
+    if (!closed) {
+      unsubscribeEvents = platform.events.subscribe((event) => {
+        // Global events go to every subscriber: one connection per tab carries this conversation *and* the
+        // rest-of-app facts, so a page never needs a second EventSource (D45).
+        if (botId && 'botId' in event.data && event.data.botId !== botId) return;
+        void send(event.type, event.data);
+      });
 
-    // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
-    // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。
-    let closed = false;
-    let stopWait: (() => void) | undefined;
-    stream.onAbort(() => {
-      closed = true;
-      stopWait?.();
-      unsubscribeThread?.();
-      unsubscribeEvents();
-    });
+      await send('connected', {
+        at: Date.now(),
+        conversationId: conversationId ?? null,
+        statuses: platform.botStatuses(),
+      });
+    }
 
     // 20 秒一次的 keep-alive（浏览器 / 反代靠它认出连接还活着）。等待本身可被 abort 打断，且定时器会清掉：
     // 留一个 20 秒的 timer 在那儿，进程就不会及时退出。
@@ -442,6 +545,7 @@ app.get('/api/events', async (c) => {
         break;
       }
     }
+    cleanup();
   });
 });
 

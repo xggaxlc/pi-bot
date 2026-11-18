@@ -1,0 +1,203 @@
+/**
+ * Batch 3 regression tests:
+ * 1. P-b on-demand subscriptions: boot / ensureDmThread never pin dormant conversation watches,
+ *    yet commits still index recall chunks and emit unread activity via global `observeCommits`.
+ * 2. W-q SSE `?sinceSeq=`: incremental reconnect delivers only entries with `seq > sinceSeq`
+ *    plus `live` + `connected` (skipping redundant full `snapshot`), falls back to `snapshot` on
+ *    topic reset, and cleans up the SSE watch on disconnect.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { serve } from '@hono/node-server';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sse-inc-'));
+const data = path.join(root, 'data');
+fs.mkdirSync(data, { recursive: true });
+
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { app, platform } = await import('../src/server.js');
+
+const listener = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+await new Promise<void>((resolve, reject) => {
+  listener.once('listening', () => resolve());
+  listener.once('error', reject);
+});
+const port = (listener.address() as AddressInfo).port;
+
+after(async () => {
+  listener.closeAllConnections?.();
+  await new Promise<void>((resolve) => listener.close(() => resolve()));
+  await platform.stop();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const subscriptions = () => (platform as unknown as { subscriptions: Map<string, unknown> }).subscriptions;
+
+async function appendEntry(conversationId: string, kind: 'app.chat' | 'pi.assistant', text: string): Promise<number> {
+  return platform.harnessInstance.commit(async (tx) => {
+    const record =
+      kind === 'app.chat'
+        ? await tx.appendEntry(Number(conversationId) as never, {
+            kind: 'app.chat',
+            model: [{ role: 'user', content: text }],
+            data: { author: 'user', text, at: Date.now() },
+          } as never)
+        : await tx.appendEntry(Number(conversationId) as never, {
+            kind: 'pi.assistant',
+            model: [{ role: 'assistant', content: [{ type: 'text', text }] }],
+            data: { text, at: Date.now() },
+          } as never);
+    return Number(record.id);
+  }, BACKGROUND_CONTEXT);
+}
+
+interface SseEvent {
+  event: string;
+  data: unknown;
+}
+
+async function readSseUntilConnected(urlPath: string): Promise<SseEvent[]> {
+  const raw = await new Promise<string>((resolve, reject) => {
+    const req = http.get(`http://127.0.0.1:${port}${urlPath}`, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        buf += chunk;
+        const idx = buf.indexOf('event: connected');
+        if (idx >= 0 && /\ndata: \{[^\n]+\}\n\n/.test(buf.slice(idx))) {
+          req.destroy();
+          res.destroy();
+          resolve(buf);
+        }
+      });
+      res.on('error', () => {
+        if (buf.includes('event: connected')) resolve(buf);
+      });
+    });
+    req.on('error', (err) => {
+      if (!req.destroyed) reject(err);
+    });
+  });
+
+  const events: SseEvent[] = [];
+  for (const frame of raw.split(/\r?\n\r?\n/)) {
+    const lines = frame.split(/\r?\n/).filter(Boolean);
+    let event = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length === 0) continue;
+    const joined = dataLines.join('\n');
+    try {
+      events.push({ event, data: JSON.parse(joined) });
+    } catch {
+      events.push({ event, data: joined });
+    }
+  }
+  return events;
+}
+
+async function waitFor(label: string, check: () => boolean, ms = 5000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > ms) assert.fail(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+test('P-b: ensureDmThread does not pin a watch, yet commits still index recall & emit unread activity', async () => {
+  const bot = platform.store.createBot({ name: 'OnDemandBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  assert.equal(subscriptions().has(cid), false, 'ensureDmThread must not pin a permanent conversation watch');
+
+  const activityEvents: Array<{ botId: string; latestSeq: number }> = [];
+  const off = platform.events.subscribe((ev) => {
+    if (ev.type === 'activity') {
+      for (const row of ev.data.bots) {
+        if (row.botId === bot.id) activityEvents.push({ botId: row.botId, latestSeq: row.latestSeq });
+      }
+    }
+  });
+
+  try {
+    const assistantSeq = await appendEntry(cid, 'pi.assistant', '无需常驻 watch 也能索引和推未读');
+    await waitFor('recall index + activity event via global commit observer', () => {
+      return (
+        platform.memoryDb.indexedEntries(cid).has(String(assistantSeq)) &&
+        activityEvents.some((ev) => ev.latestSeq >= assistantSeq)
+      );
+    });
+    assert.equal(subscriptions().has(cid), false, 'still zero pinned watches after commit');
+  } finally {
+    off();
+  }
+});
+
+test('W-q: /api/events?sinceSeq= sends incremental entries + live without full snapshot and cleans up on disconnect', async () => {
+  const bot = platform.store.createBot({ name: 'SseIncBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  const seq1 = await appendEntry(cid, 'app.chat', '第一条消息');
+  const seq2 = await appendEntry(cid, 'pi.assistant', '第二条回复');
+
+  // 1. Without sinceSeq: full snapshot
+  const fullEvents = await readSseUntilConnected(`/api/events?conversationId=${encodeURIComponent(cid)}`);
+  assert.ok(fullEvents.some((e) => e.event === 'snapshot'), 'initial connect without sinceSeq receives snapshot');
+  const snap = fullEvents.find((e) => e.event === 'snapshot')!.data as { entries: Array<{ seq: number }> };
+  assert.deepEqual(
+    snap.entries.map((e) => e.seq),
+    [seq1, seq2],
+  );
+
+  // 2. With sinceSeq=seq1: only seq2 via entries + live, NO full snapshot
+  const deltaEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq1}`,
+  );
+  assert.equal(
+    deltaEvents.some((e) => e.event === 'snapshot'),
+    false,
+    'incremental reconnect with sinceSeq must skip full snapshot when delta fits',
+  );
+  const deltaEntries = deltaEvents.find((e) => e.event === 'entries')?.data as
+    | { conversationId: string; entries: Array<{ seq: number; text: string }> }
+    | undefined;
+  assert.ok(deltaEntries, 'delta reconnect must emit entries event for seq > sinceSeq');
+  assert.deepEqual(
+    deltaEntries.entries.map((e) => e.seq),
+    [seq2],
+  );
+  assert.ok(deltaEvents.some((e) => e.event === 'live'), 'delta reconnect must emit live state');
+  assert.ok(deltaEvents.some((e) => e.event === 'connected'), 'delta reconnect must emit connected');
+
+  // 3. With sinceSeq=seq2 (up to date): no snapshot and no entries, just live + connected
+  const caughtUpEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
+  );
+  assert.equal(caughtUpEvents.some((e) => e.event === 'snapshot'), false);
+  assert.equal(caughtUpEvents.some((e) => e.event === 'entries'), false);
+  assert.ok(caughtUpEvents.some((e) => e.event === 'live'));
+  assert.ok(caughtUpEvents.some((e) => e.event === 'connected'));
+
+  // 4. After reset: falls back to snapshot even with sinceSeq
+  await platform.resetThread(cid);
+  const resetEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
+  );
+  assert.ok(resetEvents.some((e) => e.event === 'snapshot'), 'sinceSeq reconnect must fall back to snapshot across pi.reset');
+
+  // 5. After disconnect, SSE-only subscription is torn down automatically
+  await waitFor('SSE watch teardown on disconnect', () => !subscriptions().has(cid));
+});

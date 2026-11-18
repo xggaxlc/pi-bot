@@ -36,6 +36,7 @@ import {
   collectActivityNotifications,
   collectEntriesNotifications,
   entriesEquivalent,
+  ingestTranscriptEntries,
   mergeLiveState,
   parseEventData,
 } from './appEventHelpers';
@@ -249,8 +250,14 @@ export function useAppEvents({
       if (action === 'sync') {
         hiddenAt = null;
         armHeartbeatWatchdog(SSE_HEARTBEAT_STALE_MS - (now - lastActivityAt));
-        void catchUpTranscriptRef.current(conversationId);
-        void refreshTranscriptRef.current();
+        const hasLocalWindow =
+          store.get().threads.conversationId === conversationId &&
+          transcriptWatermark(store.get().threads.entries) > 0;
+        if (hasLocalWindow) {
+          void catchUpTranscriptRef.current(conversationId);
+        } else {
+          void refreshTranscriptRef.current();
+        }
         void refreshUnread();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
@@ -279,7 +286,12 @@ export function useAppEvents({
       lastActivityAt = now;
       hiddenAt = typeof document !== 'undefined' && document.visibilityState === 'hidden' ? now : null;
 
-      const es = new EventSource(url);
+      const watermark =
+        isReconnect && store.get().threads.conversationId === conversationId
+          ? transcriptWatermark(store.get().threads.entries)
+          : 0;
+      const connectUrl = watermark > 0 ? `${url}&sinceSeq=${watermark}` : url;
+      const es = new EventSource(connectUrl);
       currentEs = es;
       eventSourceRef.current = es;
       armHeartbeatWatchdog(SSE_HEARTBEAT_STALE_MS);
@@ -321,6 +333,7 @@ export function useAppEvents({
             const incoming: ThreadEntry[] = data.entries || [];
             if (incoming.length === 0) return;
             sseLiveRef.current = conversationId;
+            ingestTranscriptEntries(incoming);
             for (const payload of collectEntriesNotifications(incoming, conversationId)) {
               void dispatchNotification(payload);
             }
