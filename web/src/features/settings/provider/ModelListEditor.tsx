@@ -151,6 +151,10 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
             <div>
               <input
                 type="text"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={model.id}
                 onChange={(e) => onModelChange(idx, 'id', e.target.value)}
                 placeholder="模型 ID (如 opencode-go/deepseek-v4.1-flash)"

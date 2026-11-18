@@ -64,8 +64,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             </Dialog.Close>
           </div>
 
-          {/* Form */}
-          <form onSubmit={form.handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
+          {/* Body + Form */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
             {form.error && (
               <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs leading-relaxed animate-in fade-in">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
@@ -97,6 +97,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 onSwitchToCustom={form.handleSwitchToCustom}
               />
             )}
+
+            <form onSubmit={form.handleSubmit} autoComplete="off" className="space-y-3.5">
 
             {(form.mode === 'preset' || (!isCreate && isPresetProvider(form.id))) && (
               <>
@@ -191,7 +193,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               onProbe={form.handleProbe}
               onCancel={() => onOpenChange(false)}
             />
-          </form>
+            </form>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

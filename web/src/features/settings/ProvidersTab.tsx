@@ -26,6 +26,7 @@ import { EditProviderModal } from './EditProviderModal';
 import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
 import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
 import { ProviderAccounts } from './provider/ProviderAccounts';
+import { sortModelOptions } from '../../lib/modelOrder';
 
 interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
@@ -368,7 +369,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                         <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
                           模型 ({modelsCount}):
                         </span>
-                        {p.models.slice(0, 4).map((m) => (
+                        {sortModelOptions((p.models ?? []).map((m) => ({ ...m, provider: p.id })))
+                          .slice(0, 4)
+                          .map((m) => (
                           <span
                             key={m.id}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)] text-[10px] font-mono max-w-full min-w-0"

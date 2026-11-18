@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { modelVisibilityKey, parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../../../src/contracts/model-visibility.js';
 import { setGlobalSettingsValues } from '../../../app/appStore';
 import { api } from '../../../lib/api';
-import { providerLabel } from '../../../lib/modelGroups';
+import { groupModelOptions } from '../../../lib/modelGroups';
 import { modelLabel } from '../../../lib/modelIdentity';
 import { useSlice } from '../../../store/useStore';
 import type { SettingsPayload } from '../../../types';
@@ -66,15 +66,7 @@ export function ModelVisibilitySettings() {
   const selected = draft === undefined ? parseVisibleModels(saved) : draft;
   const modelKeys = models.map(modelVisibilityKey);
   const count = selected ? modelKeys.filter((key) => selected.has(key)).length : modelKeys.length;
-  const search = query.trim().toLowerCase();
-  const groups = [...new Set(models.map((model) => model.provider))].map((provider) => {
-    const label = providerLabel(provider);
-    return {
-      provider, label,
-      models: models.filter((model) => model.provider === provider &&
-        (!search || [model.id, model.name, provider, label].some((value) => value.toLowerCase().includes(search)))),
-    };
-  }).filter((group) => group.models.length > 0);
+  const groups = groupModelOptions(models, query);
 
   function edit(next: Set<string> | null) {
     setDraft(next);
@@ -126,14 +118,22 @@ export function ModelVisibilitySettings() {
       </summary>
       <div className="mt-3 space-y-3 border-t border-[var(--border-subtle)] pt-3">
         <p className="text-[var(--text-secondary)]">勾选要在聊天菜单中显示的模型。隐藏模型后，正在使用它的对话仍可继续，菜单里也会保留当前在用的那一个。</p>
-        <input
-          type="search"
-          aria-label="搜索显示设置中的模型"
-          placeholder="搜索模型或厂商"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[var(--text-primary)]"
-        />
+        <search>
+          <input
+            type="search"
+            name="visible-models-search"
+            aria-label="搜索显示设置中的模型"
+            placeholder="搜索模型或厂商"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[var(--text-primary)]"
+          />
+        </search>
         <div className="flex flex-wrap gap-2">
           <ClearVisibleModels
             disabled={saving}

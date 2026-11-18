@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../../lib/api';
 import { useAuthState } from '../../../lib/auth';
+import { sortModelOptions } from '../../../lib/modelOrder';
 import {
   authPollDelay,
   authProviderLabel,
@@ -520,7 +521,9 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const extraKeys = extraStoredKeyProviders(methods);
   const directAvailable = methods.some((m) => m.providerId === 'chatgpt-subscription');
   const connectedCount = (direct?.connected ? 1 : 0) + connectedOAuthProviders.length;
-  const directModels = direct?.models ?? [];
+  const directModels = sortModelOptions(
+    (direct?.models ?? []).map((model) => ({ ...model, provider: 'chatgpt-subscription' })),
+  );
   const visibleDirectModels = showAllDirectModels ? directModels : directModels.slice(0, 8);
   const selectedLabel = authProviderLabel(selected, methods);
 
