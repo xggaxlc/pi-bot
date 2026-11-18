@@ -1,5 +1,5 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { readRemoteOutboundSource } from '../outbound-files.js';
 import type { OutboundSourceBytes } from '../outbound-files.js';

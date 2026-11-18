@@ -74,3 +74,41 @@ test('direct account discovery, native routing, unknown capabilities, stale rete
     assert.equal((await models.getAuth('openai'))?.auth.apiKey, 'fixture-key');
   } finally { globalThis.fetch = previous; fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('DirectConnection picks up dynamically refreshed native models without restart', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-dyn-'));
+  try {
+    fs.writeFileSync(path.join(root, 'models.json'), '{}');
+    fs.writeFileSync(path.join(root, 'auth.json'), JSON.stringify({
+      openai: { type: 'oauth', access: 'fixture-direct', refresh: 'fixture-refresh', expires: Date.now() + 3600000, scopes: ['chatgpt.tokens.use.direct'], clientId: 'fixture-client' },
+    }));
+    const direct = await ModelRuntime.create({ modelsPath: path.join(root, 'models.json'), authPath: path.join(root, 'auth.json'), modelsStorePath: path.join(root, 'store.json') });
+    const sample = direct.getModels('openai').find(m => m.api === 'openai-responses')!;
+    const connection = new DirectConnection(direct, (async () => ({
+      ok: true,
+      body: JSON.stringify({ models: [{ slug: sample.id, display_name: sample.name }, { slug: 'gpt-6.2-dynamic-test', display_name: 'GPT-6.2 Dynamic' }] }),
+    })) as typeof guardedFetch);
+    await connection.refresh();
+    assert.equal(connection.entries.find(e => e.id === 'gpt-6.2-dynamic-test')?.selectable, false);
+    const native = (connection as unknown as { native: { getModels: () => (typeof sample)[] } }).native;
+    const orig = native.getModels.bind(native);
+    native.getModels = () => [...orig(), { ...sample, id: 'gpt-6.2-dynamic-test', name: 'GPT-6.2 Dynamic' }];
+    await connection.refresh();
+    assert.equal(connection.entries.find(e => e.id === 'gpt-6.2-dynamic-test')?.selectable, true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('connectModels.refresh does not mark unconnected DirectConnection as stale', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-unconn-'));
+  try {
+    fs.writeFileSync(path.join(root, 'models.json'), '{}');
+    const base = await ModelRuntime.create({ modelsPath: path.join(root, 'models.json'), authPath: path.join(root, 'base-auth.json'), modelsStorePath: path.join(root, 'base-store.json') });
+    const direct = await ModelRuntime.create({ modelsPath: path.join(root, 'models.json'), authPath: path.join(root, 'direct-auth.json'), modelsStorePath: path.join(root, 'direct-store.json') });
+    const connection = new DirectConnection(direct, (async () => { throw new Error('must not call network when unconnected'); }) as typeof guardedFetch);
+    const models = connectModels(base, connection);
+    await models.refresh({ allowNetwork: true, providers: [DIRECT] });
+    assert.equal(connection.status, 'empty');
+    await connection.refresh();
+    assert.equal(connection.status, 'empty');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context, JsonValue } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../db.js';

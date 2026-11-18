@@ -67,6 +67,16 @@ export function registerProviders(app: Hono, platform: Platform): void {
     return c.json(listBuiltinProviderPresets());
   });
 
+  app.post('/api/providers/sync-catalog', async (c) => {
+    await parseJsonBody(c, obj({}), { fallback: {} });
+    try {
+      const result = await platform.models.syncRemoteCatalogs();
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
+    }
+  });
+
   app.put('/api/providers/:id', async (c) => {
     const rawId = c.req.param('id');
     const id = decodeURIComponent(rawId || '').trim();

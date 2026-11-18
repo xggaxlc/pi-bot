@@ -1,74 +1,324 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { api } from '../../../lib/api';
 import { useAuthState } from '../../../lib/auth';
-import { authPollDelay, authStateText, otherProviderMethods, ProviderAuthAttempt, providerAuth, safeAuthorizationUrl } from '../../../lib/providerAuth';
+import {
+  authPollDelay,
+  authProviderLabel,
+  authStateText,
+  extraStoredKeyProviders,
+  oauthAuthProviders,
+  ProviderAuthAttempt,
+  providerAuth,
+  safeAuthorizationUrl,
+  subscriptionDisplay,
+} from '../../../lib/providerAuth';
 import type { AuthEvent, AuthStep, ProviderAuthMethod, ProviderAuthSnapshot } from '../../../lib/providerAuth';
 
-const button = 'px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] disabled:opacity-40';
+const actionBtn =
+  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
+
+const primaryBtn =
+  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
 
 /** Kept separate so each server-issued step remounts and clears all previous answers. */
 export function ProviderAuthPrompt({ step, disabled, onAnswer }: { step: AuthStep; disabled: boolean; onAnswer(value: string): void }) {
   const [value, setValue] = useState('');
   const id = React.useId();
-  if (step.type === 'select') return <fieldset disabled={disabled} className="space-y-2">
-    <legend>{step.message}</legend>
-    {step.options.map((option) => <button className={`${button} block w-full text-left`} key={option.id} type="button" onClick={() => onAnswer(option.id)}>
-      {option.label}{option.description && <span className="block text-[var(--text-muted)]">{option.description}</span>}
-    </button>)}
-  </fieldset>;
-  return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); const answer = value; setValue(''); onAnswer(answer); }}>
-    <label htmlFor={id} className="block break-words">{step.message}</label>
-    <input id={id} type="password" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={16384}
-      placeholder={step.placeholder} value={value} disabled={disabled} onChange={(event) => setValue(event.target.value)}
-      className="w-full min-w-0 rounded-lg p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]" />
-    <button type="submit" className={button} disabled={disabled || !value}>提交此步骤</button>
-  </form>;
+  if (step.type === 'select') {
+    return (
+      <fieldset disabled={disabled} className="space-y-2">
+        <legend className="text-xs font-medium text-[var(--text-primary)] mb-1">{step.message}</legend>
+        <div className="space-y-1.5">
+          {step.options.map((option) => (
+            <button
+              className={`${actionBtn} w-full justify-between text-left py-2`}
+              key={option.id}
+              type="button"
+              onClick={() => onAnswer(option.id)}
+            >
+              <span className="min-w-0">
+                <span className="block font-medium">{option.label}</span>
+                {option.description && (
+                  <span className="block text-[11px] font-normal text-[var(--text-muted)] mt-0.5">{option.description}</span>
+                )}
+              </span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+    );
+  }
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const answer = value;
+        setValue('');
+        onAnswer(answer);
+      }}
+    >
+      <label htmlFor={id} className="block text-xs font-medium text-[var(--text-primary)] break-words">
+        {step.message}
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          type="password"
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          maxLength={16384}
+          placeholder={step.placeholder}
+          value={value}
+          disabled={disabled}
+          onChange={(event) => setValue(event.target.value)}
+          className="flex-1 min-w-0 h-8 rounded-lg px-2.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+        />
+        <button type="submit" className={primaryBtn} disabled={disabled || !value}>
+          提交
+        </button>
+      </div>
+    </form>
+  );
 }
 
 export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
+  const [copied, setCopied] = useState(false);
+
   if (event.type === 'auth_url') {
     const url = safeAuthorizationUrl(event.url);
-    return <div className="space-y-1">{url ? <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="underline text-[var(--accent-brand)]">打开官方授权页面</a> : <p role="alert">授权链接不安全，请取消并核查厂商配置。</p>}
-      {event.instructions && <p className="break-words">{event.instructions}</p>}</div>;
+    return (
+      <div className="space-y-1.5">
+        {url ? (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity"
+          >
+            <span>打开官方授权页面</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        ) : (
+          <p role="alert" className="text-red-600 dark:text-red-400">
+            授权链接不安全，请取消并核查厂商配置。
+          </p>
+        )}
+        {event.instructions && <p className="text-[11px] text-[var(--text-secondary)] break-words">{event.instructions}</p>}
+      </div>
+    );
   }
+
   if (event.type === 'device_code') {
     const url = safeAuthorizationUrl(event.verificationUri);
-    return <div><p>用户验证码：<strong>{event.userCode}</strong></p>{url && <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="underline">打开官方设备验证页面</a>}</div>;
+    const copyCode = () => {
+      try {
+        void navigator.clipboard?.writeText(event.userCode);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      } catch {
+        // ignore clipboard failure
+      }
+    };
+    return (
+      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[var(--text-muted)]">用户验证码：</span>
+            <strong className="px-2 py-0.5 rounded bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] font-mono text-sm tracking-wider text-[var(--text-primary)]">
+              {event.userCode}
+            </strong>
+            <button
+              type="button"
+              onClick={copyCode}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="复制验证码"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </button>
+          </div>
+          {url && (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-brand)] underline"
+            >
+              <span>打开官方设备验证页面</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      </div>
+    );
   }
-  return <p className="break-words">{event.message}</p>;
+
+  return <p className="text-[11px] text-[var(--text-secondary)] break-words">{event.message}</p>;
 }
 
 /**
- * 「其他厂商授权」折叠区：没有专属卡片的厂商（`anthropic`、`github-copilot`、`openrouter`、`xai` 等）的
- * OAuth/订阅登录与实例凭据登出入口。ChatGPT 订阅卡与 OpenAI API key 卡已在上面，不在此重复。
+ * OAuth 与订阅账号网格：统一展示 Claude Pro/Max、OpenAI Codex、GitHub Copilot、
+ * Kimi Code、SuperGrok/xAI 等所有由 pi-ai 原生支持的订阅与 OAuth 登录方式。
  *
- * 独立成展示组件是为了能单独渲染断言：`ProviderAccounts` 自己取状态，SSR 下只有无密码分支可见。
+ * 独立导出以便无副作用单测渲染验证。
  */
-export function OtherProviderAuth({ methods, busy, onStart, onLogout }: {
+export function SubscriptionAuthGrid({
+  methods,
+  busy,
+  onStart,
+  onLogout,
+}: {
   methods: ProviderAuthMethod[];
   busy: boolean;
   onStart(providerId: string, type: 'oauth' | 'api_key'): void;
   onLogout(providerId: string): void;
 }) {
-  const providers = otherProviderMethods(methods);
-  if (providers.length === 0) return null;
-  return <section aria-label="其他厂商授权" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
-    <details>
-      <summary className="cursor-pointer py-1 font-semibold text-sm">其他厂商授权</summary>
-      <p className="pt-1 text-[var(--text-muted)]">基于实例凭据的厂商授权入口，凭据保存于当前实例、所有 Bot 共用；已由上方专属卡管理的连接不在此重复。</p>
-      <div className="space-y-3 pt-2">
-        {providers.map((provider) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
-          <span className="break-all font-medium">{provider.providerId}</span>
-          <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已连接（账号授权）' : provider.credentialType === 'api_key' ? '已连接（API key）' : '未连接'}</span>
-          {provider.methods.map((method) => <button type="button" key={method.type} className={button} disabled={busy}
-            onClick={() => { if (window.confirm(`开始 ${provider.providerId} 的${method.type === 'oauth' ? '账号登录' : ' API key 登录'}？仅替换该厂商的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) onStart(provider.providerId, method.type); }}>
-            {method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}
-          </button>)}
-          <button type="button" className={button} disabled={busy} onClick={() => onLogout(provider.providerId)}>登出 {provider.providerId}</button>
-        </div>)}
-      </div>
-    </details>
-  </section>;
+  const oauthProviders = oauthAuthProviders(methods);
+  const extraKeys = extraStoredKeyProviders(methods);
+  if (oauthProviders.length === 0 && extraKeys.length === 0) return null;
+
+  return (
+    <div className="space-y-2.5">
+      {oauthProviders.length > 0 && (
+        <div
+          aria-label="其他订阅与 OAuth 账号"
+          className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
+        >
+          {oauthProviders.map((provider) => {
+            const info = subscriptionDisplay(provider);
+            if (!info) return null;
+            const connectedOAuth = provider.credentialType === 'oauth';
+            const connectedKey = provider.credentialType === 'api_key';
+            const isConnected = connectedOAuth || connectedKey;
+
+            return (
+              <div
+                key={provider.providerId}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col justify-between gap-2.5 shadow-[var(--shadow-xs)] min-w-0"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
+                        {info.title}
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono shrink-0">
+                        {provider.providerId}
+                      </span>
+                    </div>
+
+                    {connectedOAuth ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        <span>已连接</span>
+                      </span>
+                    ) : connectedKey ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200/60 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/60 whitespace-nowrap shrink-0">
+                        <KeyRound className="w-2.5 h-2.5" />
+                        <span>API Key</span>
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                        未连接
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                    {info.subtitle}
+                    {typeof provider.modelCount === 'number' && provider.modelCount > 0 && (
+                      <span className="ml-1 text-[var(--text-secondary)]">· {provider.modelCount} 个模型</span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                    <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                    <span>{info.isSubscription ? '订阅账号' : 'OAuth 凭据'}</span>
+                  </span>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      className={connectedOAuth ? actionBtn : primaryBtn}
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          !isConnected ||
+                          window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)
+                        ) {
+                          onStart(provider.providerId, 'oauth');
+                        }
+                      }}
+                    >
+                      <span>{info.actionLabel}</span>
+                    </button>
+
+                    {isConnected && (
+                      <button
+                        type="button"
+                        className={actionBtn}
+                        disabled={busy}
+                        onClick={() => onLogout(provider.providerId)}
+                        title={`断开 ${info.title}`}
+                      >
+                        <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
+                        <span>断开</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {extraKeys.length > 0 && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="text-[var(--text-muted)]">其他实例授权凭据：</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {extraKeys.map((provider) => (
+              <span
+                key={provider.providerId}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+              >
+                <span className="font-mono text-[var(--text-primary)]">{provider.providerId}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onLogout(provider.providerId)}
+                  className="text-red-600 dark:text-red-400 hover:underline cursor-pointer disabled:opacity-40"
+                >
+                  断开
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }) {
@@ -76,18 +326,29 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const [metadataRevision, setMetadataRevision] = useState(0);
   const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
   const [direct, setDirect] = useState<{ connected: boolean; catalog: string; models: { id: string; name: string; selectable: boolean }[] }>();
+  const [showAllDirectModels, setShowAllDirectModels] = useState(false);
+
   useEffect(() => {
     if (!auth.enabled || auth.required) return;
     let live = true;
-    void api<typeof direct>('/api/provider-auth/direct').then(value => { if (live) setDirect(value); }, () => {});
-    return () => { live = false; };
+    void api<typeof direct>('/api/provider-auth/direct').then(
+      (value) => {
+        if (live) setDirect(value);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
   }, [auth.enabled, auth.required, metadataRevision]);
+
   const [denied, setDenied] = useState(false);
   const [snapshot, setSnapshot] = useState<ProviderAuthSnapshot>();
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
+  const [statusNotice, setStatusNotice] = useState('');
   const attempt = useRef<ProviderAuthAttempt>();
   const changed = useRef(onChanged);
   changed.current = onChanged;
@@ -95,10 +356,26 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   useEffect(() => {
     if (!auth.enabled || auth.required) return;
     let live = true;
-    void providerAuth.methods().then((data) => { if (live) { setMethods(data); setDenied(false); } }, () => { if (live) setDenied(true); });
-    return () => { live = false; };
+    void providerAuth.methods().then(
+      (data) => {
+        if (live) {
+          setMethods(data);
+          setDenied(false);
+        }
+      },
+      () => {
+        if (live) setDenied(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [auth.enabled, auth.required, metadataRevision]);
-  useEffect(() => () => { attempt.current?.dispose(); }, []);
+
+  useEffect(() => () => {
+    attempt.current?.dispose();
+  }, []);
+
   useEffect(() => {
     if (!running) return;
     let live = true;
@@ -111,95 +388,382 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
         const next = await attempt.current?.status();
         if (!live) return;
         if (next) {
-          setSnapshot(next); setError('');
-          if (next.state !== 'running' && next.settled !== false) { live = false; setRunning(false); setMetadataRevision((value) => value + 1); await changed.current?.(); return; }
+          setSnapshot(next);
+          setError('');
+          if (next.state !== 'running' && next.settled !== false) {
+            live = false;
+            setRunning(false);
+            setMetadataRevision((value) => value + 1);
+            await changed.current?.();
+            return;
+          }
         }
       } catch {
-        if (live) { setError('连接中断，授权状态未知。可重试取消；服务端最长五分钟后终止交互，已写入的凭据需显式登出。'); setSnapshot(undefined); }
+        if (live) {
+          setError('连接中断，授权状态未知。可重试取消；服务端最长五分钟后终止交互，已写入的凭据需显式断开。');
+          setSnapshot(undefined);
+        }
       } finally {
         fetching = false;
         const delay = authPollDelay(document.visibilityState === 'visible', live && running);
         if (delay !== undefined) timer = setTimeout(() => void poll(), delay);
       }
     };
-    const visibility = () => { if (timer) clearTimeout(timer); void poll(); };
+    const visibility = () => {
+      if (timer) clearTimeout(timer);
+      void poll();
+    };
     document.addEventListener('visibilitychange', visibility);
     void poll();
-    return () => { live = false; if (timer) clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visibility);
+    };
   }, [running]);
 
   const start = async (providerId: string, type: 'oauth' | 'api_key') => {
     if (busy || running) return;
-    setBusy(true); setError(''); setSnapshot(undefined); setSelected(providerId);
+    setBusy(true);
+    setError('');
+    setStatusNotice('');
+    setSnapshot(undefined);
+    setSelected(providerId);
     attempt.current?.dispose();
     const current = new ProviderAuthAttempt();
     attempt.current = current;
-    try { await current.start(providerId, type); setRunning(true); }
-    catch { setError('无法开始授权。可能已有其他浏览器在操作，或会话已失效。'); }
-    finally { setBusy(false); }
+    try {
+      await current.start(providerId, type);
+      setRunning(true);
+    } catch {
+      setError('无法开始授权。可能已有其他浏览器在操作，或当前会话已失效。');
+    } finally {
+      setBusy(false);
+    }
   };
+
   const answer = async (value: string) => {
     if (!snapshot?.interaction.prompt || busy) return;
-    setBusy(true); setError('');
-    try { await attempt.current?.answer(snapshot.interaction.prompt.id, value); setSnapshot(undefined); }
-    catch { setSnapshot(undefined); setError('提交失败或步骤已过期；正在重新读取状态，请勿重复提交旧答案。'); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setError('');
+    try {
+      await attempt.current?.answer(snapshot.interaction.prompt.id, value);
+      setSnapshot(undefined);
+    } catch {
+      setSnapshot(undefined);
+      setError('提交失败或步骤已过期；正在重新读取状态，请勿重复提交旧答案。');
+    } finally {
+      setBusy(false);
+    }
   };
+
   const cancel = async () => {
-    setBusy(true); setSnapshot(undefined);
-    try { await attempt.current?.cancel(); setError('已请求取消，等待凭据与模型目录同步完成…'); }
-    catch { setError('取消未确认。请重试；即使关闭页面，服务端也可能到五分钟超时才终止。'); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setSnapshot(undefined);
+    try {
+      await attempt.current?.cancel();
+      setError('已请求取消，等待凭据与模型目录同步完成…');
+    } catch {
+      setError('取消未确认。请重试；即使关闭页面，服务端也可能到五分钟超时才终止。');
+    } finally {
+      setBusy(false);
+    }
   };
+
   const logout = async (providerId: string, confirmText: string, doneText: string) => {
     if (!window.confirm(confirmText)) return;
-    setBusy(true); setSnapshot(undefined); setError('');
-    try { await providerAuth.logout(providerId); setRunning(false); setMetadataRevision((value) => value + 1); setError(doneText); await changed.current?.(); }
-    catch { setError('登出未确认，请核查实例凭据和目录状态后重试。'); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setSnapshot(undefined);
+    setError('');
+    setStatusNotice('');
+    try {
+      await providerAuth.logout(providerId);
+      setRunning(false);
+      setMetadataRevision((value) => value + 1);
+      setStatusNotice(doneText);
+      await changed.current?.();
+    } catch {
+      setError('断开未确认，请核查实例凭据和目录状态后重试。');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const refresh = async () => {
-    setBusy(true); setError('');
-    try { setDirect(await api<typeof direct>('/api/provider-auth/direct/refresh', { method: 'POST', body: '{}' })); await changed.current?.(); }
-    catch { setError('无法刷新账号模型，已保留原目录，请重试。'); }
-    finally { setBusy(false); }
+  const refreshDirect = async () => {
+    setBusy(true);
+    setError('');
+    setStatusNotice('');
+    try {
+      setDirect(await api<typeof direct>('/api/provider-auth/direct/refresh', { method: 'POST', body: '{}' }));
+      await changed.current?.();
+    } catch {
+      setError('无法刷新账号模型，已保留原目录，请重试。');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  return <>
-    <section aria-label="ChatGPT 订阅" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
-    <h4 className="font-semibold text-sm">ChatGPT 订阅</h4>
-    <p role="status">{direct?.connected ? '已连接 ChatGPT 账号' : '尚未连接'}</p>
-    <p className="text-[var(--text-muted)]">通过官方浏览器授权连接 Pi-bot。凭据独立保存在当前 Pi-bot 实例，不覆盖下方厂商的 API key，订阅失效不会改用 key。</p>
-    <p className="text-[var(--text-muted)]">登录需要服务器 1455 回调端口可用；端口被占用时请结束其他登录后重试。远端浏览器可按步骤粘贴完整回调地址。官网应用名称与额度管理由 OpenAI 提供。</p>
-    {direct?.catalog === 'stale' && <p role="alert">账号模型目录已陈旧或暂不可用，请刷新或重新授权。</p>}
-    <div className="flex flex-wrap gap-2">{direct?.models.map(model => <span key={model.id} className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 break-all" title={model.selectable ? model.id : '能力未知：需要权威元数据或显式运行配置，暂不可选择'}>{model.name}{!model.selectable && ' · 能力未知（暂不可选）'}</span>)}</div>
-    <p className="text-[var(--text-muted)]">关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请登出。</p>
-    {!auth.enabled || auth.required || denied ? <p role="status">需要启用访问密码并用当前浏览器重新登录。无密码局域网与 Bearer 模式不能管理账号；普通聊天仍可用。</p> : <>
-      {methods.length === 0 && <p role="status">正在读取可用授权方式…</p>}
-      {!running && <div className="space-y-3">
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={button} disabled={busy || !methods.some(m => m.providerId === 'chatgpt-subscription')} onClick={() => void start('chatgpt-subscription', 'oauth')}>{direct?.connected ? '重新登录' : '连接 ChatGPT 账号'}</button>
-          {direct?.connected && <>
-            <button type="button" className={button} disabled={busy} onClick={() => { if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) void start('chatgpt-subscription', 'oauth'); }}>更换账号</button>
-            <button type="button" className={button} disabled={busy} onClick={() => void refresh()}>刷新模型</button>
-            <button type="button" className={button} disabled={busy}
-              onClick={() => void logout('chatgpt-subscription', '断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。', '已登出并刷新模型目录。')}>断开连接</button>
-          </>}
+  const canManageAuth = auth.enabled && !auth.required && !denied;
+  const oauthList = oauthAuthProviders(methods);
+  const connectedCount =
+    (direct?.connected ? 1 : 0) +
+    oauthList.filter((m) => m.credentialType === 'oauth').length;
+  const directModels = direct?.models ?? [];
+  const visibleDirectModels = showAllDirectModels ? directModels : directModels.slice(0, 8);
+  const selectedLabel = authProviderLabel(selected, methods);
+
+  return (
+    <section aria-label="订阅与账号授权" className="space-y-3 text-xs text-[var(--text-primary)] min-w-0">
+      {/* Section Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>订阅与账号授权 (Subscriptions / OAuth)</span>
+            </h4>
+            {canManageAuth && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
+                {connectedCount} 个已连接
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            直接登录 ChatGPT、Claude Pro/Max、Codex、GitHub Copilot 等账号；凭据保存在当前实例，不覆盖下方 API Key 厂商。
+          </p>
         </div>
-      </div>}
-      {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected === 'chatgpt-subscription' ? 'ChatGPT' : selected} 授权交互`}>
-        <p role="status" aria-live="polite">{selected === 'chatgpt-subscription' ? 'ChatGPT' : selected} · {authStateText.running}</p>
-        {snapshot?.interaction.events.map((event, index) => <ProviderAuthEvent key={index} event={event} />)}
-        {snapshot?.interaction.prompt && <ProviderAuthPrompt key={snapshot.interaction.prompt.id} step={snapshot.interaction.prompt.step} disabled={busy} onAnswer={(value) => void answer(value)} />}
-        <button type="button" className={button} disabled={busy} onClick={() => void cancel()}>取消授权</button>
-      </div>}
-      {snapshot && snapshot.state !== 'running' && <p role="status" aria-live="polite">{snapshot.errorCode === 'callback_port_unavailable' ? '1455 回调端口被占用。请结束其他未完成登录后点击重新登录重试；粘贴回调不能绕过端口占用。' : authStateText[snapshot.state]}</p>}
-    </>}
-  </section>
-  {!auth.enabled || auth.required || denied ? null : <OtherProviderAuth methods={methods} busy={busy || running}
-    onStart={(providerId, type) => void start(providerId, type)}
-    onLogout={(providerId) => void logout(providerId, `登出 ${providerId} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`, '已登出并刷新模型目录。')} />}
-  {error && <p role="alert" className="break-words">{error}</p>}
-  </>;
+      </div>
+
+      {!canManageAuth ? (
+        <div
+          role="status"
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 text-[11.5px] text-[var(--text-secondary)]"
+        >
+          需要启用访问密码并用当前浏览器登录后才可管理订阅与 OAuth 账号；无密码局域网与 Bearer 模式不能管理账号（普通聊天仍可用）。
+        </div>
+      ) : (
+        <>
+          {/* Active / Recent Interactive Authorization Panel */}
+          {(running || (snapshot && snapshot.state !== 'running')) && (
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 ${
+                running
+                  ? 'border-[var(--accent-brand)]/50 bg-[var(--bg-surface-2)]'
+                  : snapshot?.state === 'succeeded'
+                  ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30'
+                  : 'border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30'
+              }`}
+              aria-label={running ? `${selectedLabel} 授权交互` : '授权结果'}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {running ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-brand)] shrink-0" />
+                  ) : snapshot?.state === 'succeeded' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  )}
+                  <p role="status" aria-live="polite" className="font-medium text-xs truncate">
+                    {running
+                      ? `${selectedLabel} · ${authStateText.running}`
+                      : snapshot?.errorCode === 'callback_port_unavailable'
+                      ? '1455 回调端口被占用。请结束其他未完成登录后重试；粘贴回调不能绕过端口占用。'
+                      : `${selectedLabel} · ${authStateText[snapshot!.state]}`}
+                  </p>
+                </div>
+
+                {running ? (
+                  <button type="button" className={actionBtn} disabled={busy} onClick={() => void cancel()}>
+                    取消授权
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSnapshot(undefined)}
+                    className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    aria-label="关闭授权提示"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {running && (
+                <div className="space-y-2 pt-1">
+                  {snapshot?.interaction.events.map((event, index) => (
+                    <ProviderAuthEvent key={index} event={event} />
+                  ))}
+                  {snapshot?.interaction.prompt && (
+                    <ProviderAuthPrompt
+                      key={snapshot.interaction.prompt.id}
+                      step={snapshot.interaction.prompt.step}
+                      disabled={busy}
+                      onAnswer={(value) => void answer(value)}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {statusNotice && (
+            <div role="status" className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-[11.5px] text-emerald-700 dark:text-emerald-300 break-words">
+              {statusNotice}
+            </div>
+          )}
+
+          {error && (
+            <div role="alert" className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-[11.5px] text-red-700 dark:text-red-300 break-words">
+              {error}
+            </div>
+          )}
+
+          {/* Featured Card: ChatGPT 订阅（浏览器直连） */}
+          <div
+            aria-label="ChatGPT 订阅"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] space-y-2.5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold text-xs sm:text-sm text-[var(--text-primary)]">
+                    ChatGPT 订阅（浏览器直连）
+                  </span>
+                  <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--bg-surface-2)] text-[var(--text-muted)] font-mono">
+                    chatgpt-subscription
+                  </span>
+                  <span
+                    role="status"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                      direct?.connected
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
+                        : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {direct?.connected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+                    <span>{direct?.connected ? '已连接 ChatGPT 账号' : '尚未连接'}</span>
+                  </span>
+                  {direct?.catalog === 'stale' && (
+                    <span role="alert" className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200/60 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                      目录陈旧，请刷新
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  直连 OpenAI Responses API；登录需服务器 1455 回调端口可用（远端浏览器可粘贴完整回调地址）。
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  className={direct?.connected ? actionBtn : primaryBtn}
+                  disabled={busy || running || !methods.some((m) => m.providerId === 'chatgpt-subscription')}
+                  onClick={() => void start('chatgpt-subscription', 'oauth')}
+                >
+                  <span>{direct?.connected ? '重新登录' : '连接 ChatGPT 账号'}</span>
+                </button>
+                {direct?.connected && (
+                  <>
+                    <button
+                      type="button"
+                      className={actionBtn}
+                      disabled={busy || running}
+                      onClick={() => {
+                        if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) {
+                          void start('chatgpt-subscription', 'oauth');
+                        }
+                      }}
+                    >
+                      更换账号
+                    </button>
+                    <button type="button" className={actionBtn} disabled={busy || running} onClick={() => void refreshDirect()}>
+                      <RefreshCw className={`w-3 h-3 text-[var(--text-muted)] ${busy ? 'animate-spin' : ''}`} />
+                      <span>刷新模型</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={actionBtn}
+                      disabled={busy || running}
+                      onClick={() =>
+                        void logout(
+                          'chatgpt-subscription',
+                          '断开 ChatGPT 订阅连接？所有使用此订阅的 Bot 都会受影响，API key 不受影响。',
+                          '已登出并刷新模型目录。',
+                        )
+                      }
+                    >
+                      <LogOut className="w-3 h-3 text-[var(--text-muted)]" />
+                      <span>断开连接</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {directModels.length > 0 && (
+              <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                <span className="text-[10.5px] text-[var(--text-muted)] mr-0.5">可用模型 ({directModels.length}):</span>
+                {visibleDirectModels.map((model) => (
+                  <span
+                    key={model.id}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono break-all ${
+                      model.selectable
+                        ? 'bg-[var(--bg-surface-2)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                        : 'bg-amber-50/50 dark:bg-amber-950/30 border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
+                    }`}
+                    title={model.selectable ? model.id : '能力未知：需要权威元数据或显式运行配置，暂不可选择'}
+                  >
+                    {model.name}
+                    {!model.selectable && ' · 能力未知'}
+                  </span>
+                ))}
+                {directModels.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllDirectModels((v) => !v)}
+                    className="text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer ml-1"
+                  >
+                    {showAllDirectModels ? '收起' : `查看全部 (${directModels.length})`}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* All other Subscription & OAuth Providers */}
+          {methods.length === 0 ? (
+            <p role="status" className="text-[11px] text-[var(--text-muted)]">
+              正在读取可用授权方式…
+            </p>
+          ) : (
+            <SubscriptionAuthGrid
+              methods={methods}
+              busy={busy || running}
+              onStart={(providerId, type) => void start(providerId, type)}
+              onLogout={(providerId) =>
+                void logout(
+                  providerId,
+                  `断开 ${authProviderLabel(providerId, methods)} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`,
+                  '已断开连接并刷新模型目录。',
+                )
+              }
+            />
+          )}
+
+          {/* Concise collapsible details for edge-case policies */}
+          <details className="text-[11px] text-[var(--text-muted)]">
+            <summary className="cursor-pointer inline-flex items-center gap-1 hover:text-[var(--text-secondary)] select-none">
+              <span>授权行为与安全说明</span>
+              <ChevronDown className="w-3 h-3" />
+            </summary>
+            <p className="mt-1.5 pl-2 border-l-2 border-[var(--border-subtle)] leading-relaxed">
+              关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请点击「断开」。订阅失效时不会自动回退到 API Key 或其他收费模型。
+            </p>
+          </details>
+        </>
+      )}
+    </section>
+  );
 }

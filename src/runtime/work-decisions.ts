@@ -6,7 +6,8 @@
  * `Platform.answerWorkDecision` 是同名转发。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context, JsonValue } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { sameDecisionAnswer } from '../db/decisions.js';

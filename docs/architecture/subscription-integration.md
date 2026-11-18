@@ -4,9 +4,9 @@
 
 | 连接 | 应用身份 → 原生 provider | 凭据位置 | 入口 |
 | --- | --- | --- | --- |
-| ChatGPT 订阅（direct） | `chatgpt-subscription` → 原生 `openai`（独立 runtime） | `<data>/model-runtime/direct/auth.json` | 设置页「ChatGPT 订阅」卡，官方浏览器授权 |
-| Codex订阅（SDK legacy） | `openai-codex`（`@earendil-works/pi-ai@1.5.0` 原生） | `<data>/model-runtime/auth.json` | 设置页不再提供独立入口；已有凭据与 `openai-codex/*` 模型照常可用 |
-| OpenAI API key | `openai` | `<data>/model-runtime/auth.json` | 厂商卡里填 key，或 API key 登录 |
+| ChatGPT 订阅（direct） | `chatgpt-subscription` → 原生 `openai`（独立 runtime） | `<data>/model-runtime/direct/auth.json` | 设置页「订阅与账号授权 → ChatGPT 订阅（浏览器直连）」 |
+| OpenAI Codex（设备登录） | `openai-codex`（`@earendil-works/pi-ai` 原生） | `<data>/model-runtime/auth.json` | 设置页「订阅与账号授权 → OpenAI Codex」设备验证码登录 |
+| OpenAI API key | `openai` | `<data>/model-runtime/auth.json` / `models.json` | 下方「API Key 厂商与自定义端点」厂商卡 |
 
 direct 授权自 #421 起在产品里可用；它不再是「隐藏且拒绝启动」的状态，也不是旧自定义订阅部署的自动迁移或生产切换许可。真实账号的套餐、额度与账单仍由 OpenAI 决定，本仓库不作承诺。
 
@@ -37,11 +37,13 @@ Codex legacy 目录只取 SDK provider 的权威静态清单：`gpt-5.6-luna`、
 
 ## 登录与退出
 
-设置页的授权区有两个入口，职责不重叠：
+设置页「模型厂商与配置」分为三个清晰分区，职责不重叠：
 
-- **「ChatGPT 订阅」卡**：状态、账号模型 chips、连接/重新登录、更换账号、刷新模型、断开连接。卡里同时说明 1455 端口要求与「关闭设置只尽力取消」。
-- **「其他厂商授权」折叠区**（在 ChatGPT 卡之后）：列出除 `openai`、`openai-codex`、`chatgpt-subscription` 之外所有有授权方式的厂商（`anthropic`、`github-copilot`、`openrouter`、`xai`、`azure`、`amazon-bedrock` 等），每项显示 provider 名、当前状态（`未连接` / `已连接（账号授权）` / `已连接（API key）`）与登录/登出按钮。它复用同一套 `providerAuth` 状态机，不另造一套。没有专属卡的厂商 OAuth（Claude Pro/Max、GitHub Copilot 等）只能从这里进。
-- 同名厂商的 API key 仍在各自的厂商卡里配置；`openai` 与 `chatgpt-subscription` 不在折叠区重复出现，避免同一授权两个入口。
+- **订阅与账号授权（`ProviderAccounts`）**：
+  - **「ChatGPT 订阅（浏览器直连）」卡**：状态、账号模型 chips（可展开全部）、连接/重新登录、更换账号、刷新模型、断开连接；注明 1455 回调端口要求。
+  - **其他订阅与 OAuth 账号网格（`SubscriptionAuthGrid`）**：统一展示 `anthropic`（Claude Pro/Max）、`openai-codex`（设备码登录，无需 1455 端口）、`github-copilot`、`kimi-coding`、`xai`、`meta`、`openrouter`、`radius` 等所有由 `pi-ai` 原生支持 OAuth/订阅登录的厂商，显示友好名称、模型数量、连接状态与登录/断开按钮；复用同一套 `providerAuth` 状态机，不再把 30+ 个纯 API Key 厂商混入授权列表。`openai` 与 `chatgpt-subscription` 不在该网格重复出现。
+- **API Key 厂商与自定义端点（`ProvidersTab` + `EditProviderModal`）**：官方预设（过滤掉纯 OAuth 的 `openai-codex`）与自定义兼容端点（Ollama / vLLM / OneAPI 等），保留厂商级「刷新模型」、连通测试、以及未知能力模型的核实编辑；页顶提供「同步内置目录」从 `pi.dev` 拉取最新官方模型目录（如新发布的 GPT-6.2 等）。
+- **聊天菜单显示模型（`ModelVisibilitySettings`）**：收拢于底部，过滤聊天模型选择器展示项。
 
 无密码局域网与 Bearer 模式不能管理账号：卡片只显示提示、折叠区整块不渲染，普通聊天行为不变。
 

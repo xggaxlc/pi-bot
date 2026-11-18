@@ -93,7 +93,7 @@ test('prompt renders accessible secret input and options as real controls', asyn
   const html = await renderUi(h(ui.ProviderAuthPrompt, { step: { type: 'manual_code', message: 'Paste mock callback' }, disabled: false, onAnswer() {} }));
   assert.match(html, /type="password"/); assert.match(html, /autoComplete="off"/); assert.match(html, /<label[^>]+for=/);
   const select = await renderUi(h(ui.ProviderAuthPrompt, { step: { type: 'select', message: 'Choose', options: [{ id: 'browser', label: 'Browser' }] }, disabled: false, onAnswer() {} }));
-  assert.match(select, /<legend>Choose/); assert.match(select, /<button/);
+  assert.match(select, /<legend[^>]*>Choose/); assert.match(select, /<button/);
 });
 
 test('device verification displays only user code and safe verification URL', async () => {
@@ -104,50 +104,61 @@ test('device verification displays only user code and safe verification URL', as
 test('passwordless SSR disables account controls without weakening chat', async () => {
   const html = await renderUi(h(ui.ProviderAccounts, {}));
   assert.match(html, /无密码局域网与 Bearer/); assert.doesNotMatch(html, /<button/);
-  assert.match(html, /取消不回滚凭据/);
-  assert.match(html, /ChatGPT 订阅/);
-  assert.match(html, /不覆盖下方厂商的 API key/);
-  assert.doesNotMatch(html, /Codex订阅|设备验证码登录|登出 openai/);
-  // 通用授权折叠区只靠实例凭据管理账号，无密码或 Bearer 模式下不该出现半个死入口。
-  assert.doesNotMatch(html, /其他厂商授权/);
-  assert.doesNotMatch(html, /二选一|1455 端口必须/);
+  assert.match(html, /订阅与账号授权/);
+  assert.match(html, /不覆盖下方 API Key 厂商/);
+  // 无密码或 Bearer 模式下整块订阅网格与 ChatGPT 操作均不渲染，不出现半个死入口。
+  assert.doesNotMatch(html, /其他订阅与 OAuth 账号/);
+  assert.doesNotMatch(html, /连接 ChatGPT 账号|登录订阅/);
 });
 
-test('generic authorization list restores every non-card provider without repeating card entries', async () => {
-  const fixture: { providerId: string; credentialType?: 'oauth' | 'api_key'; methods: { type: 'oauth' | 'api_key'; name: string }[] }[] = [
-    { providerId: 'chatgpt-subscription', methods: [{ type: 'oauth', name: 'ChatGPT' }] },
-    { providerId: 'openai', credentialType: 'api_key', methods: [{ type: 'api_key', name: 'OpenAI API key' }] },
-    { providerId: 'openai-codex', credentialType: 'oauth', methods: [{ type: 'oauth', name: 'Codex device login' }] },
-    { providerId: 'anthropic', methods: [{ type: 'oauth', name: 'Claude Pro/Max' }] },
-    { providerId: 'github-copilot', credentialType: 'oauth', methods: [{ type: 'oauth', name: 'GitHub Copilot' }] },
-    { providerId: 'openrouter', credentialType: 'api_key', methods: [{ type: 'api_key', name: 'OpenRouter key' }] },
-    { providerId: 'xai', methods: [{ type: 'oauth', name: 'xAI account' }] },
+test('unified subscription grid displays all OAuth/subscription providers without duplicating ChatGPT Direct or OpenAI API key', async () => {
+  const fixture: { providerId: string; name?: string; modelCount?: number; credentialType?: 'oauth' | 'api_key'; methods: { type: 'oauth' | 'api_key'; name: string; isSubscription?: boolean }[] }[] = [
+    { providerId: 'chatgpt-subscription', methods: [{ type: 'oauth', name: 'ChatGPT', isSubscription: true }] },
+    { providerId: 'openai', name: 'OpenAI', methods: [{ type: 'api_key', name: 'OpenAI API key' }] },
+    { providerId: 'deepseek', name: 'DeepSeek', methods: [{ type: 'api_key', name: 'DeepSeek API key' }] },
+    { providerId: 'anthropic', name: 'Anthropic', modelCount: 18, methods: [{ type: 'api_key', name: 'Anthropic API key' }, { type: 'oauth', name: 'Anthropic (Claude Pro/Max)', isSubscription: true }] },
+    { providerId: 'openai-codex', name: 'OpenAI Codex', modelCount: 8, credentialType: 'oauth', methods: [{ type: 'oauth', name: 'OpenAI (ChatGPT Plus/Pro)', isSubscription: true }] },
+    { providerId: 'github-copilot', name: 'GitHub Copilot', modelCount: 27, credentialType: 'oauth', methods: [{ type: 'oauth', name: 'GitHub Copilot', isSubscription: true }] },
+    { providerId: 'openrouter', name: 'OpenRouter', modelCount: 403, credentialType: 'api_key', methods: [{ type: 'api_key', name: 'OpenRouter key' }, { type: 'oauth', name: 'OpenRouter OAuth', isSubscription: false }] },
+    { providerId: 'xai', name: 'xAI', modelCount: 4, methods: [{ type: 'oauth', name: 'xAI (Grok/X subscription)', isSubscription: true }] },
   ];
-  assert.deepEqual(mod.otherProviderMethods(fixture).map((provider: { providerId: string }) => provider.providerId),
-    ['anthropic', 'github-copilot', 'openrouter', 'xai'], 'card-managed providers never repeat in the generic list');
-  const html = await renderUi(h(ui.OtherProviderAuth, { methods: fixture, busy: false, onStart() {}, onLogout() {} }));
-  assert.match(html, /aria-label="其他厂商授权"/);
-  assert.match(html, /<details>/);
-  for (const provider of ['anthropic', 'github-copilot', 'openrouter', 'xai']) assert.match(html, new RegExp(provider));
-  // 同一授权不能有两个入口：openai / openai-codex / chatgpt-subscription 一律不出现（大小写都不行）。
-  for (const hidden of ['openai', 'codex', 'chatgpt']) assert.doesNotMatch(html, new RegExp(hidden, 'i'));
-  assert.match(html, /已连接（账号授权）/); assert.match(html, /已连接（API key）/); assert.match(html, /未连接/);
-  assert.match(html, /账号登录/); assert.match(html, /登出/); assert.match(html, /凭据保存于当前实例/);
-  const busy = await renderUi(h(ui.OtherProviderAuth, { methods: fixture, busy: true, onStart() {}, onLogout() {} }));
+
+  assert.deepEqual(
+    mod.oauthAuthProviders(fixture).map((provider: { providerId: string }) => provider.providerId),
+    ['anthropic', 'openai-codex', 'github-copilot', 'xai', 'openrouter'],
+    'only non-Direct OAuth/subscription providers appear in subscription grid; pure API-key providers stay out',
+  );
+
+  const html = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, busy: false, onStart() {}, onLogout() {} }));
+  assert.match(html, /aria-label="其他订阅与 OAuth 账号"/);
+  for (const provider of ['anthropic', 'openai-codex', 'github-copilot', 'openrouter', 'xai']) {
+    assert.match(html, new RegExp(provider));
+  }
+  assert.doesNotMatch(html, /deepseek|chatgpt-subscription/, 'API-key-only and Direct providers do not appear in OAuth grid');
+  assert.match(html, /已连接/); assert.match(html, /API Key/); assert.match(html, /未连接/);
+  assert.match(html, /重新授权/); assert.match(html, /登录订阅/); assert.match(html, /账号登录/); assert.match(html, /断开/);
+
+  const busy = await renderUi(h(ui.SubscriptionAuthGrid, { methods: fixture, busy: true, onStart() {}, onLogout() {} }));
   const buttons = busy.match(/<button/g) ?? [];
   assert.ok(buttons.length > 0);
   assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, buttons.length, 'a running attempt disables every provider control');
+
   const source = readWebSource('features/settings/provider/ProviderAccounts');
-  assert.match(source, /<OtherProviderAuth methods=\{methods\}/, 'the ChatGPT card renders the generic authorization section');
-  assert.match(source, /otherProviderMethods\(methods\)/, 'the generic section filters out card-managed providers');
+  assert.match(source, /<SubscriptionAuthGrid/);
+  assert.match(source, /oauthAuthProviders\(methods\)/);
+  assert.match(source, /取消不回滚凭据/);
 });
 
-test('polling is visible-only and section wired through existing provider settings', () => {
+test('polling is visible-only and ProvidersTab orders subscriptions -> API key/custom -> visibility', () => {
   assert.equal(mod.authPollDelay(false, true), undefined); assert.equal(mod.authPollDelay(true, false), undefined);
   assert.equal(mod.authPollDelay(true, true), 1500);
   const providersSource = readWebSource('features/settings/ProvidersTab');
   assert.match(providersSource, /<ProviderAccounts onChanged={handleProviderSaved}/);
-  assert(providersSource.indexOf('<ModelVisibilitySettings') < providersSource.indexOf('<ProviderAccounts'), 'model-menu settings precede the single subscription card');
+  assert.match(providersSource, /syncProviderCatalog/);
+  assert(
+    providersSource.indexOf('<ProviderAccounts') < providersSource.indexOf('<ModelVisibilitySettings'),
+    'subscriptions and providers appear before chat model menu visibility settings',
+  );
   assert.doesNotMatch(readWebSource('lib/providerAuth'), /localStorage|sessionStorage|console\./);
 });
 

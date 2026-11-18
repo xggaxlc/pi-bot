@@ -65,9 +65,10 @@ const PROVIDER_ENV_KEY_HINTS: Record<string, string> = {
   'xiaomi-token-plan-ams': 'XIAOMI_TOKEN_PLAN_AMS_API_KEY',
   'xiaomi-token-plan-sgp': 'XIAOMI_TOKEN_PLAN_SGP_API_KEY',
   qwen: 'DASHSCOPE_API_KEY',
-  'qwen-token-plan': 'DASHSCOPE_API_KEY',
-  'qwen-token-plan-cn': 'DASHSCOPE_API_KEY',
-  'qwen-token-plan-individual': 'DASHSCOPE_API_KEY',
+  'qwen-token-plan': 'QWEN_TOKEN_PLAN_API_KEY',
+  'qwen-token-plan-cn': 'QWEN_TOKEN_PLAN_CN_API_KEY',
+  'qwen-token-plan-individual': 'QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY',
+  'qwen-token-plan-individual-cn': 'QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY',
   perplexity: 'PERPLEXITY_API_KEY',
   cohere: 'COHERE_API_KEY',
   radius: 'RADIUS_API_KEY',
@@ -120,10 +121,14 @@ function ensureBuiltinCache(): Map<string, BuiltinProviderCacheEntry> {
 
     const preset: BuiltinProviderPreset = {
       id: provider.id,
+      name: provider.name,
       apiProtocol,
       defaultBaseUrl: baseUrlByApi.get(apiProtocol) ?? firstNonTemplateUrl,
       envKeyHint: PROVIDER_ENV_KEY_HINTS[provider.id],
       modelCount: models.length,
+      supportsApiKey: Boolean(provider.auth.apiKey),
+      supportsOAuth: Boolean(provider.auth.oauth),
+      isSubscription: provider.auth.oauth?.isSubscription === true,
     };
 
     cachedBuiltinInfo.set(provider.id, { preset, baseUrlByApi });

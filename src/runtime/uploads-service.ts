@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { resolveUpload } from '../attachments.js';

@@ -378,6 +378,11 @@ test('GET /api/providers/presets exposes all pi-ai built-in providers and suppor
 
   const byId = new Map(presets.map((p) => [p.id, p]));
   assert.equal(byId.get('openai')?.apiProtocol, 'openai-responses');
+  assert.equal(byId.get('openai')?.supportsApiKey, true);
+  assert.equal(byId.get('openai')?.supportsOAuth, true);
+  assert.equal(byId.get('openai-codex')?.supportsApiKey, false);
+  assert.equal(byId.get('openai-codex')?.supportsOAuth, true);
+  assert.equal(byId.get('openai-codex')?.isSubscription, true);
   assert.equal(byId.get('xai')?.apiProtocol, 'openai-responses');
   assert.ok(byId.has('opencode-go'));
   assert.ok(byId.has('kimi-coding'));
@@ -436,4 +441,16 @@ test('provider-probe resolves google v1beta and opencode-go protocol-specific UR
     saved: { apiKey: 'gem-key' },
   });
   assert.equal(googleReq.url, 'https://generativelanguage.googleapis.com/v1beta/models');
+});
+
+test('POST /api/providers/sync-catalog returns model count safely without network in test mode', async () => {
+  const res = await app.request('/api/providers/sync-catalog', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as { ok: boolean; modelCount: number };
+  assert.equal(data.ok, true);
+  assert.equal(typeof data.modelCount, 'number');
 });

@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import type { Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { HostKeyChangedError } from '@earendil-works/pi-env';

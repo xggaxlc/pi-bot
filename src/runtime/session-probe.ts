@@ -1,4 +1,4 @@
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Cursor, EntryId, EntryRecord, SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import type { PluginServices } from './services.js';

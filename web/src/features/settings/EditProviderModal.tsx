@@ -14,6 +14,7 @@ export interface EditProviderModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   provider?: ProviderSummary | null;
+  configuredIds?: ReadonlySet<string>;
   onSaved: (savedProvider: ProviderSummary) => void | Promise<void>;
 }
 
@@ -21,6 +22,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   open,
   onOpenChange,
   provider,
+  configuredIds,
   onSaved,
 }) => {
   const form = useProviderForm({ open, onOpenChange, provider, onSaved });
@@ -72,11 +74,16 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             )}
 
             {isCreate && (
-              <ProviderModeTabs
-                mode={form.mode}
-                onSelectPresetMode={form.handleSwitchToPreset}
-                onSelectCustomMode={() => form.handleSwitchToCustom()}
-              />
+              <>
+                <ProviderModeTabs
+                  mode={form.mode}
+                  onSelectPresetMode={form.handleSwitchToPreset}
+                  onSelectCustomMode={() => form.handleSwitchToCustom()}
+                />
+                <p className="text-[11px] text-[var(--text-muted)] px-0.5">
+                  需要使用 ChatGPT、Claude Pro/Max、Codex 等订阅账号？关闭弹窗后可在「订阅与账号授权」直接登录。
+                </p>
+              </>
             )}
 
             {isCreate && form.mode === 'preset' && (
@@ -85,25 +92,53 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 onSearchChange={form.setSearchQuery}
                 filteredPresets={form.filteredPresets}
                 selectedPreset={form.selectedPreset}
+                configuredIds={configuredIds}
                 onSelectPreset={form.handleSelectPreset}
                 onSwitchToCustom={form.handleSwitchToCustom}
               />
             )}
 
             {(form.mode === 'preset' || (!isCreate && isPresetProvider(form.id))) && (
-              <PresetCredentialsSection
-                id={form.id}
-                provider={provider}
-                selectedPreset={form.selectedPreset}
-                apiKey={form.apiKey}
-                onApiKeyChange={form.setApiKey}
-                showApiKey={form.showApiKey}
-                onToggleShowApiKey={() => form.setShowApiKey(!form.showApiKey)}
-                baseUrl={form.baseUrl}
-                onBaseUrlChange={form.setBaseUrl}
-                showAdvancedUrl={form.showAdvancedUrl}
-                onShowAdvancedUrlChange={form.setShowAdvancedUrl}
-              />
+              <>
+                <PresetCredentialsSection
+                  id={form.id}
+                  provider={provider}
+                  selectedPreset={form.selectedPreset}
+                  apiKey={form.apiKey}
+                  onApiKeyChange={form.setApiKey}
+                  showApiKey={form.showApiKey}
+                  onToggleShowApiKey={() => form.setShowApiKey(!form.showApiKey)}
+                  baseUrl={form.baseUrl}
+                  onBaseUrlChange={form.setBaseUrl}
+                  showAdvancedUrl={form.showAdvancedUrl}
+                  onShowAdvancedUrlChange={form.setShowAdvancedUrl}
+                />
+                {!isCreate && form.models.length > 0 && (
+                  <details
+                    open={form.models.some((m) => m.unknownMetadata)}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/50 p-2.5"
+                  >
+                    <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none">
+                      已保存的模型定义 ({form.models.length})
+                      {form.models.some((m) => m.unknownMetadata) && (
+                        <span className="ml-2 text-amber-600 dark:text-amber-400">· 含待核实模型</span>
+                      )}
+                    </summary>
+                    <div className="mt-2">
+                      <ModelListEditor
+                        models={form.models}
+                        fetchingModels={form.fetchingModels}
+                        fetchSuccess={form.fetchSuccess}
+                        fetchError={form.fetchError}
+                        onFetchModels={form.handleFetchModelsFromApi}
+                        onAddModel={form.handleAddModel}
+                        onRemoveModel={form.handleRemoveModel}
+                        onModelChange={form.handleModelChange}
+                      />
+                    </div>
+                  </details>
+                )}
+              </>
             )}
 
             {form.mode === 'custom' && (!provider || !isPresetProvider(provider.id)) && (
@@ -123,6 +158,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                   showApiKey={form.showApiKey}
                   onToggleShowApiKey={() => form.setShowApiKey(!form.showApiKey)}
                   provider={provider}
+                  onQuickTemplate={form.handleQuickTemplate}
                 />
                 <ModelListEditor
                   models={form.models}

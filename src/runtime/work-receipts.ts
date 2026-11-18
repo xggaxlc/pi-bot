@@ -7,7 +7,7 @@
  * 回执 id 的三种前缀与幂等口径见 `work-ids.ts` 与 `delivery-ledger.ts` 的头注；本文件不定义新的 id。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';

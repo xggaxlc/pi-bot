@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { PATHS, botDir, botMemoryDir, botSkillsDir } from '../config.js';
