@@ -5044,8 +5044,10 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
      - 采样内容字节流的中段 80%（10% → 90%）耗时并按 `10 / 8` 折算为 `flowMs`；
      - `decodeOf` 规则：
        - 有推理且有正文（`reasoning > 0 && firstTextMs > 0`）：仅计算正文回答阶段（`tokens = output - reasoning`，窗口 `w = durationMs - firstTextMs`）；
-       - 有推理但无正文（如纯工具调用轮）：仅当具备可见流式推理证据（`firstReasoningMs >= ttftMs && flowMs > 0 && !reasoningHidden`）时从 `firstReasoningMs` 计时，否则不产出し速（返回 `undefined`）；
+       - 有推理但无正文（如纯工具调用轮）：仅当具备可见流式推理证据（`firstReasoningMs >= ttftMs && flowMs > 0 && !reasoningHidden`）时从 `firstReasoningMs` 计时，否则不产出速度（返回 `undefined`）；
        - 窗口与突发过滤：`MIN_DECODE_DURATION_MS = 100`、`MAX_DECODE_SPEED = 10_000`、`flowMs * 4 < w`（`HELD_SHARE = 4`，内容集中在不足 1/4 窗口内突发到达）、`w < 1000 && start > 4 * w`（`HELD_WINDOW_MS = 1000`，长等待后的短突发）、以及 `out * (firstTextMs - ttftMs) > 20 * reasoning * w`（`THINK_PACE = 20`）一律判为突发，TPS 返回 `undefined`（保留会话上一轮有效 TPS，不回退到稀释后的总耗时）。
+     - **与 `yetone/magpie` 的等价性**：`DecodeWindow` / `DecodeOf` 的判据与常量（`MinDecodeMs = 100`、`MaxDecodeSpeed = 10_000`、`HeldShare = 4`、`HeldWindowMs = 1000`、`ThinkPace = 20`、中段 80% 字节流折算 `10 / 8`）逐条对齐 `internal/usage/usage.go`。差异只有三处，且都是有意收紧：magpie 用 `(tokens = 0, w = 0)` 表示「无速度」，pi-bot 返回 `undefined`，以便回退到上一轮有效值；magpie 只在 `ReasoningHidden && FirstText <= 0` 时不报速度，pi-bot 额外在 `reasoningHidden && reasoning <= 0 && firstReasoning <= 0`（推理量未知、也没有 pacing 证据）时不报，避免把未知推理 token 当作正文分子；`firstTextMs` 按 `durationMs` 钳制上界。
+     - D252 的 `MIN_BUFFERED_FALLBACK_TOKENS = 30` 兜底保留，但只作用于显式给出 `decodeDurationMs` 的旧消息 / 测试路径：有完整流式计时（`ttftMs`）时不再回退到总耗时，突发一律返回 `undefined`。
   2. **新增首字耗时（TTFT）指标**：
      - `DecodeTimingStore` 在首个内容事件到达时即写入在途 `ttftMs`（并在 `done` 时随完整 `StreamTiming` 归档），突发或纯工具轮即使不产出 TPS 也照常保留 `ttftMs`；
      - `LiveStateView` 新增 `ttftMs?: number`，由 `createLiveView` 的 `rememberTtftMs` / `lastEntryTtftMs` 投影；

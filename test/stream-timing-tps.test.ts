@@ -98,7 +98,14 @@ test('observeDecodeStream records TTFT and decode duration, excludes prefill wai
   // 2. First output block starts -> stream deltas across ~130ms -> finish.
   source.push({ type: 'text_start', contentIndex: 0, partial });
   source.push({ type: 'text_delta', contentIndex: 0, delta: 'hello ', partial });
-  await sleep(65);
+  // In-flight TTFT must be published while the stream is still open: checked here, before `done` is pushed,
+  // so a passing assertion cannot come from the completed message's timing (fingerprint would collide).
+  await sleep(20);
+  const inFlightCloned = JSON.parse(JSON.stringify(partial)) as AssistantMessage;
+  const inFlightTtft = ttftMsOf(inFlightCloned, (msg) => store.getTiming(msg));
+  assert.ok(inFlightTtft !== undefined && inFlightTtft >= 100, `expected in-flight ttft >= 100ms, got ${inFlightTtft}`);
+  assert.equal(store.getTiming(inFlightCloned)?.decodeDurationMs, undefined, 'in-flight timing carries TTFT only');
+  await sleep(45);
   source.push({ type: 'text_delta', contentIndex: 0, delta: 'world!', partial });
   await sleep(65);
   source.push({ type: 'done', reason: 'stop', message: final });
@@ -107,12 +114,6 @@ test('observeDecodeStream records TTFT and decode duration, excludes prefill wai
   const seenTypes: string[] = [];
   for await (const event of observed) {
     seenTypes.push(event.type);
-    if (event.type === 'text_delta') {
-      // In-flight TTFT is available on the partial as soon as the first delta arrives.
-      const inFlightCloned = JSON.parse(JSON.stringify(partial)) as AssistantMessage;
-      const inFlightTtft = ttftMsOf(inFlightCloned, (msg) => store.getTiming(msg));
-      assert.ok(inFlightTtft !== undefined && inFlightTtft >= 100, `expected in-flight ttft >= 100ms, got ${inFlightTtft}`);
-    }
   }
   const result = await observed.result();
 
