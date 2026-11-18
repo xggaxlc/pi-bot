@@ -486,7 +486,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               ) : null}
 
               {reply && (
-                <div className="mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-2 text-xs text-[var(--text-secondary)]">
+                <div className="mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] py-0.5 pl-3 pr-2.5 text-xs text-[var(--text-secondary)]">
                   <button type="button" onClick={() => handleLocateReply(reply.entryId)}
                     className="min-w-0 flex-1 truncate py-1.5 text-left cursor-pointer hover:text-[var(--text-primary)]">
                     回复：{reply.preview}

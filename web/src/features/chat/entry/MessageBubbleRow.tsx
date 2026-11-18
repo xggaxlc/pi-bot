@@ -134,7 +134,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   return (
-    <div data-chat-entry={entry.id} className={`group flex items-start min-w-0 max-w-full rounded-md data-[located=true]:ring-2 data-[located=true]:ring-[var(--accent-brand)]/45 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
+    <div data-chat-entry={entry.id} className={`group -mx-2 flex items-start min-w-0 rounded-md p-2 data-[located=true]:ring-2 data-[located=true]:ring-[var(--accent-brand)]/45 ${hideHeader ? 'pl-[3.25rem]' : 'gap-3'}`}>
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon
