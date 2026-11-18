@@ -1,0 +1,255 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { McpRefreshLockBusyError, type McpOAuthServerStore, type McpOAuthState } from '@earendil-works/pi-mcp/oauth';
+import { PATHS } from '../config.js';
+import { createLogger } from '../log.js';
+import { ensureSecretsDir } from './secrets.js';
+
+const log = createLogger('mcp-oauth-store');
+
+const SAFE_MCP_SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
+const LOCK_STALE_MS = 60_000;
+const LOCK_POLL_MS = 50;
+
+export function isValidMcpServerId(serverName: string): boolean {
+  return typeof serverName === 'string' && SAFE_MCP_SERVER_ID_RE.test(serverName);
+}
+
+function assertSafeServerId(serverName: string): string {
+  if (!isValidMcpServerId(serverName)) {
+    throw new Error(`Invalid MCP server name for OAuth store: ${String(serverName)}`);
+  }
+  return serverName;
+}
+
+function oauthDir(): string {
+  return ensureSecretsDir('_mcp-oauth');
+}
+
+export function mcpOAuthStatePath(serverName: string): string {
+  const safeId = assertSafeServerId(serverName);
+  const root = path.resolve(oauthDir());
+  const target = path.resolve(root, `${safeId}.json`);
+  if (path.dirname(target) !== root) {
+    throw new Error('MCP OAuth state path escapes secrets directory');
+  }
+  return target;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function tryBreakStaleLock(lockPath: string): void {
+  try {
+    const stat = fs.lstatSync(lockPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return;
+    if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+      fs.rmSync(lockPath, { force: true });
+      return;
+    }
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+    if (typeof parsed.pid === 'number' && !isPidAlive(parsed.pid)) {
+      fs.rmSync(lockPath, { force: true });
+    }
+  } catch {
+    // lock may already be gone or unreadable
+  }
+}
+
+/**
+ * Durable per-server OAuth credential & state store under `${PATHS.secrets}/_mcp-oauth/<server>.json`
+ * (`0o700` directory, `0o600` file, excluded from all Bot file tools).
+ */
+export class FileMcpOAuthStore implements McpOAuthServerStore {
+  private static readonly inProcessQueues = new Map<string, Promise<void>>();
+  private readonly serverName: string;
+  private readonly lockTimeoutMs: number;
+
+  constructor(serverName: string, lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS) {
+    this.serverName = assertSafeServerId(serverName);
+    this.lockTimeoutMs = lockTimeoutMs;
+  }
+
+  async load(): Promise<McpOAuthState | undefined> {
+    const file = mcpOAuthStatePath(this.serverName);
+    if (!fs.existsSync(file)) return undefined;
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`Refusing non-regular MCP OAuth state file for "${this.serverName}"`);
+    }
+    if ((stat.mode & 0o777) !== 0o600) {
+      fs.chmodSync(file, 0o600);
+    }
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as McpOAuthState;
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.serverUrl !== 'string') {
+        return undefined;
+      }
+      return parsed;
+    } catch (error) {
+      log.warn(`corrupt MCP OAuth state file for "${this.serverName}":`, error);
+      return undefined;
+    }
+  }
+
+  async save(state: McpOAuthState): Promise<void> {
+    const file = mcpOAuthStatePath(this.serverName);
+    if (fs.existsSync(file)) {
+      const stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error(`Refusing to overwrite non-regular MCP OAuth state file for "${this.serverName}"`);
+      }
+    }
+    const dir = path.dirname(file);
+    const tmp = path.join(dir, `.${this.serverName}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.chmodSync(tmp, 0o600);
+      fs.renameSync(tmp, file);
+      fs.chmodSync(file, 0o600);
+    } catch (error) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+      throw error;
+    }
+  }
+
+  async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = FileMcpOAuthStore.inProcessQueues.get(this.serverName) ?? Promise.resolve();
+    let releaseQueue!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    const chained = prev.then(() => gate, () => gate);
+    FileMcpOAuthStore.inProcessQueues.set(this.serverName, chained);
+
+    await prev.catch(() => {});
+    try {
+      return await this.withFileLock(fn);
+    } finally {
+      releaseQueue();
+      if (FileMcpOAuthStore.inProcessQueues.get(this.serverName) === chained) {
+        FileMcpOAuthStore.inProcessQueues.delete(this.serverName);
+      }
+    }
+  }
+
+  private async withFileLock<T>(fn: () => Promise<T>): Promise<T> {
+    const stateFile = mcpOAuthStatePath(this.serverName);
+    const lockPath = `${stateFile}.lock`;
+    const token = crypto.randomBytes(8).toString('hex');
+    const deadline = Date.now() + this.lockTimeoutMs;
+    let acquired = false;
+
+    while (!acquired) {
+      try {
+        const fd = fs.openSync(lockPath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), 'utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== 'EEXIST') throw error;
+        tryBreakStaleLock(lockPath);
+        if (Date.now() >= deadline) {
+          throw new McpRefreshLockBusyError();
+        }
+        await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+      }
+    }
+
+    try {
+      return await fn();
+    } finally {
+      try {
+        const raw = fs.readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(raw) as { token?: string };
+        if (parsed.token === token) {
+          fs.rmSync(lockPath, { force: true });
+        }
+      } catch {
+        // lock already removed or overwritten
+      }
+    }
+  }
+}
+
+export function getMcpOAuthStore(serverName: string): FileMcpOAuthStore {
+  return new FileMcpOAuthStore(serverName);
+}
+
+export function readMcpOAuthStatusSync(
+  serverName: string,
+  serverUrl?: string,
+): {
+  authorized: boolean;
+  expiresAt?: number;
+  hasRefreshToken: boolean;
+  scope?: string;
+} {
+  if (!SAFE_MCP_SERVER_ID_RE.test(serverName)) {
+    return { authorized: false, hasRefreshToken: false };
+  }
+  try {
+    const root = path.resolve(PATHS.secrets, '_mcp-oauth');
+    const file = path.resolve(root, `${serverName}.json`);
+    if (path.dirname(file) !== root || !fs.existsSync(file)) {
+      return { authorized: false, hasRefreshToken: false };
+    }
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return { authorized: false, hasRefreshToken: false };
+    }
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (!raw) return { authorized: false, hasRefreshToken: false };
+    const state = JSON.parse(raw) as McpOAuthState;
+    if (!state || typeof state !== 'object') {
+      return { authorized: false, hasRefreshToken: false };
+    }
+    if (serverUrl && state.serverUrl !== serverUrl) {
+      return { authorized: false, hasRefreshToken: false };
+    }
+    return {
+      authorized: Boolean(state.tokens?.access_token),
+      ...(typeof state.tokensExpireAt === 'number' ? { expiresAt: state.tokensExpireAt } : {}),
+      hasRefreshToken: Boolean(state.tokens?.refresh_token),
+      ...(typeof state.tokens?.scope === 'string' && state.tokens.scope ? { scope: state.tokens.scope } : {}),
+    };
+  } catch {
+    return { authorized: false, hasRefreshToken: false };
+  }
+}
+
+export function clearMcpOAuthState(serverName: string): boolean {
+  if (!SAFE_MCP_SERVER_ID_RE.test(serverName)) return false;
+  const root = path.resolve(PATHS.secrets, '_mcp-oauth');
+  const file = path.resolve(root, `${serverName}.json`);
+  const lock = `${file}.lock`;
+  const existed = fs.existsSync(file);
+  try {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(lock, { force: true });
+  } catch (error) {
+    log.warn(`failed to clear OAuth state for "${serverName}":`, error);
+  }
+  return existed;
+}

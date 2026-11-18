@@ -309,6 +309,12 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
     ((await mcpMissingEndpoint.json()) as { error: string }).error,
     'MCP 服务配置必须提供有效的 command 命令行或 url 端点',
   );
+  const mcpBadSecretName = await jsonReq('/api/mcp/secrets/bad_lower', 'PUT', { value: 'secret-1234' });
+  assert.equal(mcpBadSecretName.status, 400);
+  const mcpBadSecretBody = await jsonReq('/api/mcp/secrets/GOOD_KEY', 'PUT', { value: 123 });
+  assert.equal(mcpBadSecretBody.status, 400);
+  const mcpBadOAuthComplete = await jsonReq('/api/mcp/demo-mcp/oauth/complete', 'POST', { attemptId: 'a1' });
+  assert.equal(mcpBadOAuthComplete.status, 400);
 
   // providers.ts
   const provBadModelsType = await jsonReq('/api/providers/custom-p', 'PUT', { models: 'not-array' });

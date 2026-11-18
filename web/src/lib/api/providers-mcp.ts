@@ -1,10 +1,13 @@
 import type {
   BuiltinProviderPreset,
+  McpOAuthAttemptView,
+  McpOAuthStartResult,
   McpServerInput,
   McpServerStatus,
   ProviderInput,
   ProviderProbeResult,
   ProviderSummary,
+  SecretMeta,
   SyncCatalogResult,
 } from '../../types';
 import { api } from './client';
@@ -105,5 +108,62 @@ export function deleteMcpServer(id: string): Promise<{ ok: boolean; id: string }
 export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpServerStatus; error?: string }> {
   return api<{ ok: boolean; status?: McpServerStatus; error?: string }>(`/api/mcp/${encodeURIComponent(id)}/test`, {
     method: 'POST',
+  });
+}
+
+export function listMcpSecrets(): Promise<{ secrets: SecretMeta[] }> {
+  return api<{ secrets: SecretMeta[] }>('/api/mcp/secrets');
+}
+
+export function upsertMcpSecret(
+  name: string,
+  input: { value: string; label?: string },
+): Promise<{ secret: SecretMeta }> {
+  return api<{ secret: SecretMeta }>(`/api/mcp/secrets/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteMcpSecret(name: string): Promise<{ ok: boolean; deleted: boolean }> {
+  return api<{ ok: boolean; deleted: boolean }>(`/api/mcp/secrets/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function startMcpOAuth(id: string): Promise<McpOAuthStartResult> {
+  return api<McpOAuthStartResult>(`/api/mcp/${encodeURIComponent(id)}/oauth/start`, {
+    method: 'POST',
+    body: {},
+  });
+}
+
+export function getMcpOAuthAttempt(id: string, attemptId: string): Promise<McpOAuthAttemptView> {
+  return api<McpOAuthAttemptView>(
+    `/api/mcp/${encodeURIComponent(id)}/oauth/attempt/${encodeURIComponent(attemptId)}`,
+  );
+}
+
+export function completeMcpOAuth(
+  id: string,
+  input: { attemptId: string; redirectUrl: string },
+): Promise<McpOAuthAttemptView> {
+  return api<McpOAuthAttemptView>(`/api/mcp/${encodeURIComponent(id)}/oauth/complete`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function cancelMcpOAuth(id: string, attemptId?: string): Promise<{ ok: boolean; cancelled: boolean }> {
+  return api<{ ok: boolean; cancelled: boolean }>(`/api/mcp/${encodeURIComponent(id)}/oauth/cancel`, {
+    method: 'POST',
+    body: attemptId ? { attemptId } : {},
+  });
+}
+
+export function logoutMcpOAuth(id: string): Promise<{ ok: boolean; status: McpServerStatus }> {
+  return api<{ ok: boolean; status: McpServerStatus }>(`/api/mcp/${encodeURIComponent(id)}/oauth/logout`, {
+    method: 'POST',
+    body: {},
   });
 }
