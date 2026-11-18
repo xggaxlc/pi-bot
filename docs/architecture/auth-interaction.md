@@ -9,7 +9,7 @@
 - 用 `answer(promptId, value)` 单次消费步骤；错误、已取消或已消费的 id 返回 false。select 只接受选项 id；答案不放入快照或历史。
 - 全流程取消调用 `close()`；单步骤的 `prompt.signal` 只取消该步骤（例如浏览器回调先完成）。无论登录成功还是失败，调用方都必须在 finally 中 `close()` 清除临时通知。桥不拥有定时器，过期与断开策略由调用方实现。
 - 回调是实例自有属性，而非仅定义在原型上：1.5.0 的 `ModelRuntime.login()` 会展开 `{ ...interaction, signal }`。原型方法会在此处丢失。实际 runtime + mock provider 测试覆盖这个边界。
-- `ModelRuntime.login()` 返回凭据，某些底座错误也可能包含凭据。**不要**把其返回值或原始错误传给 Web、SSE、会话条目或日志。只有桥的快照是此组件的传输格式。
+- `ModelRuntime.login()` 返回凭据，某些底座错误也可能包含凭据。**不要**把其返回值或原始错误传给 Web、SSE、会话条目或日志。只有桥的快照是此组件的传输格式。`ModelManager.login()/logout()`（下面「模型可用性基础」的 `AuthOperationError`）已经替调用方做掉这一层：不返回凭据、不透出底座原始错误；直接拿 `ModelRuntime` 的调用方仍要自己脱敏。
 - auth URL、device code 和手动回调内容同样是敏感临时数据：快照不是公开状态，不得持久化。桥不负责 URL 导航安全或渲染；前端应按不可信第三方输入处理。
 
 ## 尚未接入（不应据此宣称订阅可用）
@@ -23,11 +23,13 @@
 
 `ModelManager.list()` 保留显式 `models.json` provider 的现有目录语义（包括无 key 的 local provider），再按 provider/id 去重合并实例凭据所认证的额外聊天模型。额外目录仅由 `listCredentials()` 的 provider 经 `getAvailable(providerId)` 验证后生成；环境变量本身不扩展菜单。无配置且无实例凭据仍为 `[]`，不读 CLI 授权、不写/删除共享 models.json。
 
-初始化、`reload()`、`refreshAvailability()`、`login()`、`logout()` 按调用顺序使用同一个队列。授权时在队列执行阶段读取 runtime，不缓存旧实例。登录/登出无论成功失败（包括 `CredentialSynchronizationError`）都在队列内同步认证目录，且不返回凭据。授权后的同步失败清空认证额外项并递增版本、向 caller 报失败；不能把可能已写入的凭据假定为未发生或已撤销。显式 `refreshAvailability()` 的失败仍保留上次目录/版本；热重载先准备完整候选后发布，失败不换实例。同步读取不执行异步鉴权，显式配置的 keyless 模型不受影响。该基础不保证账号动态目录或发送不会选择 API Key。
+初始化、`reload()`、`refreshAvailability()`、`login()`、`logout()` 按调用顺序使用同一个队列。授权时在队列执行阶段读取 runtime，不缓存旧实例。登录/登出无论成功失败（包括 `CredentialSynchronizationError`）都在队列内同步认证目录，且不返回凭据。授权后的同步失败清空认证额外项并递增版本、向 caller 报失败；不能把可能已写入的凭据假定为未发生或已撤销。失败统一从 `ModelManager` 边界抛出 `AuthOperationError`：原始失败保留为主（消息以原始错误开头、`cause` 是它的脱敏副本），同步失败单独挂在 `synchronizationError`；副作用用 `credentialCommitted` / `credentialWriteFailed` / `catalogSyncFailed` 三个标记表达，登录路径的消息固定带「凭据可能已写入，需要人工核对实例 auth.json」。**底座错误带出的凭据不出边界**：`CredentialSynchronizationError.credential`（OAuth access/refresh 或 API key）不会出现在我们抛出的错误里，`cause` 与 `AggregateError.errors` 链同样是脱敏副本（只留标量字段和 `name`/`message`/`stack`，`credential`、`apiKey`、`access`、`refresh`、`token`、`secret`、`password`、`authorization` 一律丢弃）。脱敏只在这一侧做，不改 pi-ai / pi-coding-agent 的错误形状（其它 SDK 消费者可能依赖它）；将来日志、SSE 或 HTTP 层即使序列化这个 error，也拿不到凭据。显式 `refreshAvailability()` 的失败仍保留上次目录/版本；热重载先准备完整候选后发布，失败不换实例。同步读取不执行异步鉴权，显式配置的 keyless 模型不受影响。该基础不保证账号动态目录或发送不会选择 API Key。
 
 ## 临时授权服务与传输边界
 
 `AuthSessionService` 只保留一个尝试。`start(owner, providerId, type, options)` 返回随机句柄，`snapshot/answer/cancel` 同时校验句柄和 owner 对象身份。owner 是可信传输层保留的内存 capability，不是客户端提交的会话 id，也不是会话条目 id。跨 owner 查询不返回任何状态。服务不存答案、凭据或原始异常；只有 running/succeeded/failed/cancelled/expired 状态。桥快照仍含敏感 URL/code，仅能送给 owner，不可写日志、SSE 广播或历史。
+
+**多租户前提**：`AuthSessionService` 是**进程单例且只有一个尝试槽**（`this.attempt`）。槽被占用时 `start()` 直接抛 `Authorization already in progress`，`snapshot/answer/cancel` 也只对同一个 owner 生效。当前只有一个本地运维者，所以够用；未来接入多用户传输层时必须**按 owner 分实例**（owner → service 的映射随 owner 会话建立与销毁），否则第一个用户发起登录后，其他所有人的 `start()` 会一直 busy，永远轮不到自己授权。
 
 默认五分钟过期；完成/失败/取消/过期都会清除步骤和通知。断连/退出应由未来传输适配器显式 cancel；没有安装 HTTP/SSE 适配器，不声称已覆盖真实浏览器断连。取消立即关闭交互、使迟到答复失败，但**不释放 ModelManager 队列直到底座 promise 真正结束**，避免未结束的凭据变更与 reload 交叉。实际 pi-ai 会把 provider promise 与取消竞争，并阻止迟到返回值写入凭据；这一点也有真实 runtime 回归。若 runtime promise 本身仍未结束，新尝试会保持 busy、reload 会等待；不报告授权成功、不启动旁路 runtime。取消不是凭据回滚：已落盘的凭据只能由明确 logout 移除。
 
