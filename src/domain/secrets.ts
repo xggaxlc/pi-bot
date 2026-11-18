@@ -94,7 +94,7 @@ export const MAX_SECRET_LABEL_LEN = 120;
 
 export const REDACTED_MARKER = '[REDACTED]';
 
-interface StoredSecretRecord {
+export interface StoredSecretRecord {
   value: string;
   label?: string;
   createdAt: number;
@@ -102,7 +102,7 @@ interface StoredSecretRecord {
   lastUsedAt?: number;
 }
 
-interface BotSecretsFile {
+export interface SecretsVaultFile {
   version: 1;
   secrets: Record<string, StoredSecretRecord>;
 }
@@ -153,7 +153,7 @@ export function botSecretsPath(botId: string): string {
   return target;
 }
 
-function ensureSecretsDir(): void {
+export function ensureSecretsDir(subDir?: string): string {
   if (fs.existsSync(PATHS.secrets)) {
     const stat = fs.lstatSync(PATHS.secrets);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -162,20 +162,34 @@ function ensureSecretsDir(): void {
     if ((stat.mode & 0o777) !== 0o700) {
       fs.chmodSync(PATHS.secrets, 0o700);
     }
-    return;
+  } else {
+    fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
+    fs.chmodSync(PATHS.secrets, 0o700);
   }
-  fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
-  fs.chmodSync(PATHS.secrets, 0o700);
+  if (!subDir) return PATHS.secrets;
+  const target = path.join(PATHS.secrets, subDir);
+  if (fs.existsSync(target)) {
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Secrets subdirectory ${subDir} is not a regular directory`);
+    }
+    if ((stat.mode & 0o777) !== 0o700) {
+      fs.chmodSync(target, 0o700);
+    }
+    return target;
+  }
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  fs.chmodSync(target, 0o700);
+  return target;
 }
 
-function readBotVault(botId: string): BotSecretsFile {
-  const file = botSecretsPath(botId);
+export function readVaultFile(file: string, ownerLabel: string): SecretsVaultFile {
   if (!fs.existsSync(file)) {
     return { version: 1, secrets: {} };
   }
   const stat = fs.lstatSync(file);
   if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error(`Refusing non-regular secrets file for bot ${botId}`);
+    throw new Error(`Refusing non-regular secrets file for ${ownerLabel}`);
   }
   // Repair file permissions if they ever drifted beyond owner-only read/write.
   if ((stat.mode & 0o777) !== 0o600) {
@@ -183,9 +197,9 @@ function readBotVault(botId: string): BotSecretsFile {
   }
   const raw = fs.readFileSync(file, 'utf8');
   if (!raw.trim()) return { version: 1, secrets: {} };
-  const parsed = JSON.parse(raw) as Partial<BotSecretsFile>;
+  const parsed = JSON.parse(raw) as Partial<SecretsVaultFile>;
   if (!parsed || typeof parsed !== 'object' || typeof parsed.secrets !== 'object' || parsed.secrets === null) {
-    throw new Error(`Corrupt secrets file for bot ${botId}`);
+    throw new Error(`Corrupt secrets file for ${ownerLabel}`);
   }
   const normalized: Record<string, StoredSecretRecord> = {};
   for (const [key, entry] of Object.entries(parsed.secrets)) {
@@ -201,17 +215,21 @@ function readBotVault(botId: string): BotSecretsFile {
   return { version: 1, secrets: normalized };
 }
 
-function writeBotVaultAtomic(botId: string, vault: BotSecretsFile): void {
+export function writeVaultFileAtomic(
+  file: string,
+  vault: SecretsVaultFile,
+  ownerLabel: string,
+  tmpPrefix: string,
+): void {
   ensureSecretsDir();
-  const file = botSecretsPath(botId);
   if (fs.existsSync(file)) {
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new Error(`Refusing to overwrite non-regular secrets file for bot ${botId}`);
+      throw new Error(`Refusing to overwrite non-regular secrets file for ${ownerLabel}`);
     }
   }
   const dir = path.dirname(file);
-  const tmp = path.join(dir, `.${botId}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const tmp = path.join(dir, `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(vault, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.chmodSync(tmp, 0o600);
@@ -227,8 +245,8 @@ function writeBotVaultAtomic(botId: string, vault: BotSecretsFile): void {
   }
 }
 
-export function listBotSecrets(botId: string): SecretMeta[] {
-  const vault = readBotVault(botId);
+export function listVaultSecrets(file: string, ownerLabel: string): SecretMeta[] {
+  const vault = readVaultFile(file, ownerLabel);
   return Object.entries(vault.secrets)
     .map(([name, rec]) => ({
       name,
@@ -238,6 +256,10 @@ export function listBotSecrets(botId: string): SecretMeta[] {
       ...(rec.lastUsedAt !== undefined ? { lastUsedAt: rec.lastUsedAt } : {}),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function listBotSecrets(botId: string): SecretMeta[] {
+  return listVaultSecrets(botSecretsPath(botId), `bot ${botId}`);
 }
 
 export function validateSecretValue(value: string): string {
@@ -253,8 +275,10 @@ export function validateSecretValue(value: string): string {
   return value;
 }
 
-export function setBotSecretWithUndo(input: {
-  botId: string;
+export function setVaultSecretWithUndo(input: {
+  file: string;
+  ownerLabel: string;
+  tmpPrefix: string;
   name: string;
   value: string;
   label?: string;
@@ -267,7 +291,7 @@ export function setBotSecretWithUndo(input: {
     throw new SecretValidationError(`凭据说明最长 ${MAX_SECRET_LABEL_LEN} 个字符`);
   }
   const now = input.now ?? Date.now();
-  const vault = readBotVault(input.botId);
+  const vault = readVaultFile(input.file, input.ownerLabel);
   const existing = vault.secrets[key];
   const previous = existing ? { ...existing } : undefined;
   const label = rawLabel || existing?.label;
@@ -279,7 +303,7 @@ export function setBotSecretWithUndo(input: {
     ...(existing?.lastUsedAt !== undefined ? { lastUsedAt: existing.lastUsedAt } : {}),
   };
   vault.secrets[key] = record;
-  writeBotVaultAtomic(input.botId, vault);
+  writeVaultFileAtomic(input.file, vault, input.ownerLabel, input.tmpPrefix);
   const meta: SecretMeta = {
     name: key,
     ...(record.label ? { label: record.label } : {}),
@@ -288,20 +312,39 @@ export function setBotSecretWithUndo(input: {
     ...(record.lastUsedAt !== undefined ? { lastUsedAt: record.lastUsedAt } : {}),
   };
   const undo = () => {
-    const latestVault = readBotVault(input.botId);
+    const latestVault = readVaultFile(input.file, input.ownerLabel);
     if (previous) {
       latestVault.secrets[key] = previous;
-      writeBotVaultAtomic(input.botId, latestVault);
+      writeVaultFileAtomic(input.file, latestVault, input.ownerLabel, input.tmpPrefix);
       return;
     }
     delete latestVault.secrets[key];
     if (Object.keys(latestVault.secrets).length === 0) {
-      fs.rmSync(botSecretsPath(input.botId), { force: true });
+      fs.rmSync(input.file, { force: true });
       return;
     }
-    writeBotVaultAtomic(input.botId, latestVault);
+    writeVaultFileAtomic(input.file, latestVault, input.ownerLabel, input.tmpPrefix);
   };
   return { meta, undo };
+}
+
+export function setBotSecretWithUndo(input: {
+  botId: string;
+  name: string;
+  value: string;
+  label?: string;
+  now?: number;
+}): { meta: SecretMeta; undo: () => void } {
+  const file = botSecretsPath(input.botId);
+  return setVaultSecretWithUndo({
+    file,
+    ownerLabel: `bot ${input.botId}`,
+    tmpPrefix: input.botId,
+    name: input.name,
+    value: input.value,
+    label: input.label,
+    now: input.now,
+  });
 }
 
 export function setBotSecret(input: {
@@ -314,18 +357,21 @@ export function setBotSecret(input: {
   return setBotSecretWithUndo(input).meta;
 }
 
-export function deleteBotSecret(botId: string, name: string): boolean {
+export function deleteVaultSecret(file: string, ownerLabel: string, tmpPrefix: string, name: string): boolean {
   const key = assertValidSecretName(name);
-  const vault = readBotVault(botId);
+  const vault = readVaultFile(file, ownerLabel);
   if (!(key in vault.secrets)) return false;
   delete vault.secrets[key];
   if (Object.keys(vault.secrets).length === 0) {
-    const file = botSecretsPath(botId);
     fs.rmSync(file, { force: true });
     return true;
   }
-  writeBotVaultAtomic(botId, vault);
+  writeVaultFileAtomic(file, vault, ownerLabel, tmpPrefix);
   return true;
+}
+
+export function deleteBotSecret(botId: string, name: string): boolean {
+  return deleteVaultSecret(botSecretsPath(botId), `bot ${botId}`, botId, name);
 }
 
 export function deleteBotSecrets(botId: string): void {
@@ -345,9 +391,10 @@ export function resolveBotSecretsForExecution(
   botId: string,
   now = Date.now(),
 ): { env: Record<string, string>; values: string[] } {
-  let vault: BotSecretsFile;
+  const file = botSecretsPath(botId);
+  let vault: SecretsVaultFile;
   try {
-    vault = readBotVault(botId);
+    vault = readVaultFile(file, `bot ${botId}`);
   } catch (error) {
     log.warn(`failed to read secrets for bot ${botId}`, error);
     return { env: {}, values: [] };
@@ -365,7 +412,7 @@ export function resolveBotSecretsForExecution(
   }
   if (touched) {
     try {
-      writeBotVaultAtomic(botId, vault);
+      writeVaultFileAtomic(file, vault, `bot ${botId}`, botId);
     } catch (error) {
       log.warn(`failed to update lastUsedAt for bot ${botId}`, error);
     }
@@ -374,8 +421,9 @@ export function resolveBotSecretsForExecution(
 }
 
 /**
- * Collect all secret values stored across vaults for redaction defense-in-depth (strictly read-only;
- * never injects other bots' values into env, only prevents leakage through tool output if touched on disk).
+ * Collect all secret values stored across vaults (bot vaults, MCP secrets vault, and MCP OAuth token files)
+ * for redaction defense-in-depth (strictly read-only; never injects other bots' values into env, only prevents
+ * leakage through tool output if touched on disk).
  */
 export function collectAllSecretValuesForRedaction(): string[] {
   if (!fs.existsSync(PATHS.secrets)) return [];
@@ -388,15 +436,46 @@ export function collectAllSecretValuesForRedaction(): string[] {
   const values: string[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
-    const botId = entry.name.slice(0, -'.json'.length);
-    if (!SAFE_BOT_ID_RE.test(botId)) continue;
+    const stem = entry.name.slice(0, -'.json'.length);
+    if (stem !== '_mcp' && !SAFE_BOT_ID_RE.test(stem)) continue;
     try {
-      const vault = readBotVault(botId);
+      const vault = readVaultFile(path.join(PATHS.secrets, entry.name), stem);
       for (const rec of Object.values(vault.secrets)) {
         if (rec.value) values.push(rec.value);
       }
     } catch {
       // ignore unreadable/corrupt file during defensive redaction scan
+    }
+  }
+  const oauthDir = path.join(PATHS.secrets, '_mcp-oauth');
+  if (fs.existsSync(oauthDir)) {
+    try {
+      for (const entry of fs.readdirSync(oauthDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+        try {
+          const raw = fs.readFileSync(path.join(oauthDir, entry.name), 'utf8');
+          const parsed = JSON.parse(raw) as {
+            tokens?: { access_token?: unknown; refresh_token?: unknown; id_token?: unknown };
+            clientInformation?: { client_secret?: unknown };
+          };
+          if (typeof parsed?.tokens?.access_token === 'string' && parsed.tokens.access_token) {
+            values.push(parsed.tokens.access_token);
+          }
+          if (typeof parsed?.tokens?.refresh_token === 'string' && parsed.tokens.refresh_token) {
+            values.push(parsed.tokens.refresh_token);
+          }
+          if (typeof parsed?.tokens?.id_token === 'string' && parsed.tokens.id_token) {
+            values.push(parsed.tokens.id_token);
+          }
+          if (typeof parsed?.clientInformation?.client_secret === 'string' && parsed.clientInformation.client_secret) {
+            values.push(parsed.clientInformation.client_secret);
+          }
+        } catch {
+          // ignore unreadable/corrupt file
+        }
+      }
+    } catch {
+      // ignore directory scan error
     }
   }
   return values;

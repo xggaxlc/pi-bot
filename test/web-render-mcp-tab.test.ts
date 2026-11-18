@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
 import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
+installSsrDialogPortal();
+
 const { McpTab, McpTabView } = await importWeb<{ McpTab: any; McpTabView: any }>('features/settings/McpTab');
+const { EditMcpModal, hasPlaintextSecretWarning } = await importWeb<{
+  EditMcpModal: any;
+  hasPlaintextSecretWarning: (input: {
+    type: 'stdio' | 'sse';
+    envStr: string;
+    headersStr: string;
+    oauthEnabled: boolean;
+    oauthClientSecret: string;
+  }) => boolean;
+}>('features/settings/EditMcpModal');
+const { McpOAuthModal } = await importWeb<{ McpOAuthModal: any }>('features/settings/McpOAuthModal');
 
 const noop = () => {};
 
@@ -110,4 +123,138 @@ test('McpTabView 空态渲染', async () => {
   );
   assert.ok(html.includes('暂未配置 MCP 服务'));
   assert.ok(html.includes('立即添加'));
+  assert.ok(html.includes('MCP 凭据变量（隔离存储）'));
+});
+
+test('McpTabView 渲染 OAuth 状态徽标、登录/注销按钮与隔离凭据变量列表（不含明文）', async () => {
+  const oauthServer = {
+    name: 'colab',
+    type: 'sse' as const,
+    url: 'https://colab.example.com/mcp',
+    oauth: { clientId: 'cid', clientSecret: '${COLAB_SECRET}' },
+    oauthStatus: { enabled: true, authorized: true, hasRefreshToken: true },
+    connected: true,
+    tools: [],
+  };
+  const needsAuthServer = {
+    name: 'notion',
+    type: 'sse' as const,
+    url: 'https://mcp.notion.com/mcp',
+    oauthStatus: { enabled: true, authorized: false, needsSignIn: true },
+    connected: false,
+    tools: [],
+  };
+
+  const html = await renderUi(
+    h(McpTabView, {
+      servers: [oauthServer, needsAuthServer],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingName: null,
+      testResultMsg: {},
+      expandedTools: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleTools: noop,
+      onOAuthLogin: noop,
+      onOAuthLogout: noop,
+      secrets: [{ name: 'COLAB_SECRET', label: 'Colab', createdAt: 1, updatedAt: 1 }],
+    }),
+  );
+
+  assert.ok(html.includes('OAuth 已授权'));
+  assert.ok(html.includes('需要 OAuth 授权'));
+  assert.ok(html.includes('重新授权'));
+  assert.ok(html.includes('注销'));
+  assert.ok(html.includes('OAuth 登录'));
+  assert.ok(html.includes('${COLAB_SECRET}'));
+});
+
+test('hasPlaintextSecretWarning 检测明文密钥并放行 ${VAR} 变量占位', () => {
+  assert.equal(
+    hasPlaintextSecretWarning({
+      type: 'sse',
+      envStr: '',
+      headersStr: 'x-api-key: sk-live-123456',
+      oauthEnabled: false,
+      oauthClientSecret: '',
+    }),
+    true,
+  );
+  assert.equal(
+    hasPlaintextSecretWarning({
+      type: 'sse',
+      envStr: '',
+      headersStr: 'x-api-key: ${EXA_API_KEY}',
+      oauthEnabled: true,
+      oauthClientSecret: '${GOOGLE_CLIENT_SECRET}',
+    }),
+    false,
+  );
+  assert.equal(
+    hasPlaintextSecretWarning({
+      type: 'sse',
+      envStr: '',
+      headersStr: '',
+      oauthEnabled: true,
+      oauthClientSecret: 'raw-client-secret',
+    }),
+    true,
+  );
+  assert.equal(
+    hasPlaintextSecretWarning({
+      type: 'stdio',
+      envStr: 'GITHUB_TOKEN=ghp_plain',
+      headersStr: '',
+      oauthEnabled: false,
+      oauthClientSecret: '',
+    }),
+    true,
+  );
+  assert.equal(
+    hasPlaintextSecretWarning({
+      type: 'stdio',
+      envStr: 'GITHUB_TOKEN=${GITHUB_TOKEN}',
+      headersStr: '',
+      oauthEnabled: false,
+      oauthClientSecret: '',
+    }),
+    false,
+  );
+});
+
+test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async () => {
+  const editHtml = await renderUi(
+    h(EditMcpModal, {
+      open: true,
+      onOpenChange: noop,
+      server: {
+        name: 'colab',
+        type: 'sse',
+        url: 'https://colab.example.com/mcp',
+        oauth: { clientId: 'cid', clientSecret: '${COLAB_SECRET}' },
+        connected: false,
+        tools: [],
+      },
+      onSaved: noop,
+    }),
+  );
+  assert.ok(editHtml.includes('编辑 MCP 服务 · colab'));
+  assert.ok(editHtml.includes('OAuth 2.0 认证'));
+  assert.ok(editHtml.includes('工作目录') || editHtml.includes('通信协议'));
+
+  const oauthHtml = await renderUi(
+    h(McpOAuthModal, {
+      open: true,
+      onOpenChange: noop,
+      server: SSE_SERVER,
+      onAuthorized: noop,
+    }),
+  );
+  assert.ok(oauthHtml.includes('MCP OAuth 授权 · exa'));
+  assert.ok(oauthHtml.includes('正在准备 OAuth 授权链接'));
 });

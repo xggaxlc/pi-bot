@@ -1,3 +1,25 @@
+export type McpOAuthClientRegistration = 'auto' | 'dcr' | 'cimd';
+
+export interface McpOAuthConfig {
+  clientId?: string;
+  clientSecret?: string;
+  callbackPort?: number;
+  callbackUrl?: string;
+  scope?: string;
+  clientName?: string;
+  clientRegistration?: McpOAuthClientRegistration;
+  authServerMetadataUrl?: string;
+}
+
+export interface McpOAuthStatus {
+  enabled: boolean;
+  authorized: boolean;
+  expiresAt?: number;
+  hasRefreshToken?: boolean;
+  scope?: string;
+  needsSignIn?: boolean;
+}
+
 export interface McpStdioServerConfig {
   command: string;
   args?: string[];
@@ -8,6 +30,7 @@ export interface McpStdioServerConfig {
 export interface McpHttpServerConfig {
   url: string;
   headers?: Record<string, string>;
+  oauth?: McpOAuthConfig;
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -23,8 +46,11 @@ export interface McpServerStatus {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  oauth?: McpOAuthConfig;
+  oauthStatus?: McpOAuthStatus;
   connected: boolean;
   error?: string;
   tools: Array<{ name: string; description?: string }>;
@@ -34,8 +60,30 @@ export interface McpServerInput {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  oauth?: McpOAuthConfig;
+}
+
+export type McpOAuthStartResult =
+  | { status: 'authorized'; serverStatus: McpServerStatus }
+  | {
+      status: 'pending';
+      attemptId: string;
+      authorizationUrl: string;
+      redirectUrl: string;
+      expiresAt: number;
+    };
+
+export interface McpOAuthAttemptView {
+  attemptId: string;
+  serverName: string;
+  status: 'pending' | 'authorized' | 'error' | 'cancelled';
+  authorizationUrl?: string;
+  redirectUrl?: string;
+  error?: string;
+  serverStatus?: McpServerStatus;
 }
 
 export interface McpToolDetails {

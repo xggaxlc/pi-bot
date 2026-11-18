@@ -10,12 +10,33 @@ import {
   toLlmContent,
 } from '@earendil-works/pi-mcp';
 import type { Tool as McpTool } from '@earendil-works/pi-mcp';
+import {
+  McpOAuthAuthorizationRequiredError,
+  createMcpAuthProvider,
+  type McpAuthProvider,
+  type McpOAuthSettings,
+  type OAuthChallenge,
+} from '@earendil-works/pi-mcp/oauth';
 import { PATHS } from '../config.js';
+import {
+  clearMcpOAuthState,
+  getMcpOAuthStore,
+  isValidMcpServerId,
+  readMcpOAuthStatusSync,
+} from '../domain/mcp-oauth-store.js';
+import {
+  extractMcpReferencedVars,
+  redactMcpSecretText,
+  resolveMcpServerConfig,
+  resolveMcpUrlOnly,
+} from '../domain/mcp-secrets.js';
 import { createLogger } from '../log.js';
 import { wrapLlmBlocks } from './external-content.js';
 import type {
   McpConfigFile,
   McpHttpServerConfig,
+  McpOAuthConfig,
+  McpOAuthStatus,
   McpServerConfig,
   McpServerStatus,
   McpStdioServerConfig,
@@ -25,11 +46,76 @@ import type {
 export type {
   McpConfigFile,
   McpHttpServerConfig,
+  McpOAuthConfig,
+  McpOAuthStatus,
   McpServerConfig,
   McpServerStatus,
   McpStdioServerConfig,
   McpToolDetails,
 };
+
+export const OAUTH_REQUIRED_MESSAGE =
+  '需要 OAuth 授权登录，请在「设置 → MCP 服务」中点击「OAuth 登录」完成授权';
+
+function hasStaticAuthorizationHeader(headers?: Record<string, string>): boolean {
+  if (!headers) return false;
+  return Object.keys(headers).some((key) => key.toLowerCase() === 'authorization');
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+export function toMcpOAuthSettings(oauth?: McpOAuthConfig): McpOAuthSettings {
+  if (!oauth) return {};
+  let authServerMetadataUrl: URL | undefined;
+  if (oauth.authServerMetadataUrl?.trim()) {
+    const parsed = new URL(oauth.authServerMetadataUrl.trim());
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname))) {
+      throw new Error('authServerMetadataUrl 必须使用 https（或本机回环地址 http）');
+    }
+    authServerMetadataUrl = parsed;
+  }
+  return {
+    ...(oauth.clientId?.trim() ? { clientId: oauth.clientId.trim() } : {}),
+    ...(oauth.clientSecret?.trim() ? { clientSecret: oauth.clientSecret.trim() } : {}),
+    ...(typeof oauth.callbackPort === 'number' && Number.isFinite(oauth.callbackPort)
+      ? { callbackPort: oauth.callbackPort }
+      : {}),
+    ...(oauth.callbackUrl?.trim() ? { callbackUrl: oauth.callbackUrl.trim() } : {}),
+    ...(oauth.scope?.trim() ? { scope: oauth.scope.trim() } : {}),
+    ...(oauth.clientName?.trim() ? { clientName: oauth.clientName.trim() } : {}),
+    ...(oauth.clientRegistration ? { clientRegistration: oauth.clientRegistration } : {}),
+    ...(authServerMetadataUrl ? { authServerMetadataUrl } : {}),
+  };
+}
+
+export function formatMcpErrorMessage(
+  error: unknown,
+  extraSecrets: readonly string[] = [],
+): string {
+  if (error instanceof McpOAuthAuthorizationRequiredError) {
+    return OAUTH_REQUIRED_MESSAGE;
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  return redactMcpSecretText(raw, extraSecrets);
+}
+
+const removeCleanupHooks = new Set<(serverName: string) => void>();
+const closeAllCleanupHooks = new Set<() => void>();
+
+export function registerMcpOAuthCleanupHooks(hooks: {
+  onRemoveServer?: (serverName: string) => void;
+  onCloseAll?: () => void;
+}): () => void {
+  if (hooks.onRemoveServer) removeCleanupHooks.add(hooks.onRemoveServer);
+  if (hooks.onCloseAll) closeAllCleanupHooks.add(hooks.onCloseAll);
+  return () => {
+    if (hooks.onRemoveServer) removeCleanupHooks.delete(hooks.onRemoveServer);
+    if (hooks.onCloseAll) closeAllCleanupHooks.delete(hooks.onCloseAll);
+  };
+}
 
 const log = createLogger('mcp');
 
@@ -137,8 +223,11 @@ export function mcpToolToDurableTool(
           },
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        log.warn(`MCP tool execution error for ${name}:`, error);
+        if (error instanceof McpOAuthAuthorizationRequiredError) {
+          manager?.markNeedsSignIn(serverName, true);
+        }
+        const message = formatMcpErrorMessage(error, manager?.getServerResolvedSecrets(serverName));
+        log.warn(`MCP tool execution error for ${name}:`, message);
         return {
           output: [{ type: 'text', text: `MCP tool error: ${message}` }],
           isError: true,
@@ -160,6 +249,10 @@ export function mcpToolToDurableTool(
 export class McpClientManager {
   private readonly clients = new Map<string, McpClient>();
   private readonly pendingClients = new Map<string, McpClient>();
+  private readonly authProviders = new Map<string, McpAuthProvider>();
+  private readonly lastChallenges = new Map<string, OAuthChallenge>();
+  private readonly needsSignInServers = new Set<string>();
+  private readonly serverResolvedSecrets = new Map<string, string[]>();
   private readonly serverInfo = new Map<
     string,
     { tools: Array<{ name: string; description?: string }>; error?: string }
@@ -185,6 +278,27 @@ export class McpClientManager {
     return this.serverInfo.get(serverName)?.error;
   }
 
+  getServerResolvedSecrets(serverName: string): string[] {
+    return this.serverResolvedSecrets.get(serverName) ?? [];
+  }
+
+  getLastChallenge(serverName: string): OAuthChallenge | undefined {
+    return this.lastChallenges.get(serverName);
+  }
+
+  clearChallenge(serverName: string): void {
+    this.lastChallenges.delete(serverName);
+  }
+
+  needsSignIn(serverName: string): boolean {
+    return this.needsSignInServers.has(serverName);
+  }
+
+  markNeedsSignIn(serverName: string, needs: boolean): void {
+    if (needs) this.needsSignInServers.add(serverName);
+    else this.needsSignInServers.delete(serverName);
+  }
+
   setServerInfo(
     serverName: string,
     info: { tools: Array<{ name: string; description?: string }>; error?: string },
@@ -193,25 +307,28 @@ export class McpClientManager {
   }
 
   async disconnectServer(serverName: string): Promise<void> {
+    const provider = this.authProviders.get(serverName);
+    this.authProviders.delete(serverName);
     const pending = this.pendingClients.get(serverName);
-    if (pending) {
-      this.pendingClients.delete(serverName);
-      try {
-        await pending.close();
-      } catch (err) {
-        log.warn(`Error closing pending client for "${serverName}":`, err);
-      }
-    }
+    if (pending) this.pendingClients.delete(serverName);
     const client = this.clients.get(serverName);
-    if (client) {
-      try {
-        await client.close();
-      } catch (err) {
-        log.warn(`Error disconnecting client for "${serverName}":`, err);
-      }
-      this.clients.delete(serverName);
-    }
+    if (client) this.clients.delete(serverName);
     this.serverInfo.delete(serverName);
+    this.serverResolvedSecrets.delete(serverName);
+
+    await Promise.allSettled([
+      provider ? provider.settled() : Promise.resolve(),
+      pending
+        ? pending.close().catch((err) => {
+            log.warn(`Error closing pending client for "${serverName}":`, err);
+          })
+        : Promise.resolve(),
+      client
+        ? client.close().catch((err) => {
+            log.warn(`Error disconnecting client for "${serverName}":`, err);
+          })
+        : Promise.resolve(),
+    ]);
   }
 
   async connectServer(serverName: string, config: McpServerConfig): Promise<McpClient> {
@@ -229,18 +346,66 @@ export class McpClientManager {
       this.clients.delete(serverName);
     }
 
+    let resolved: McpServerConfig;
+    let usedSecretValues: string[] = [];
+    try {
+      const result = resolveMcpServerConfig(serverName, config);
+      resolved = result.config;
+      usedSecretValues = result.usedSecretValues;
+      this.serverResolvedSecrets.set(serverName, usedSecretValues);
+    } catch (err) {
+      const message = formatMcpErrorMessage(err);
+      this.serverInfo.set(serverName, { tools: [], error: message });
+      throw new Error(message);
+    }
+
     let transport;
-    if ('command' in config && typeof config.command === 'string' && config.command.trim()) {
+    let authProvider: McpAuthProvider | undefined;
+    if ('command' in resolved && typeof resolved.command === 'string' && resolved.command.trim()) {
+      this.lastChallenges.delete(serverName);
       transport = new StdioTransport({
-        command: config.command,
-        args: config.args,
-        env: config.env,
-        cwd: config.cwd,
+        command: resolved.command,
+        args: resolved.args,
+        env: resolved.env,
+        cwd: resolved.cwd,
       });
-    } else if ('url' in config && typeof config.url === 'string' && config.url.trim()) {
+    } else if ('url' in resolved && typeof resolved.url === 'string' && resolved.url.trim()) {
+      const httpRaw = config as McpHttpServerConfig;
+      const validOAuthId = isValidMcpServerId(serverName);
+      if (resolved.oauth !== undefined && !validOAuthId) {
+        const err = new Error('启用 OAuth 的 MCP 服务 ID 只允许英文字母、数字、下划线与连字符（最多 64 位）');
+        this.serverInfo.set(serverName, { tools: [], error: err.message });
+        throw err;
+      }
+
+      const shouldAttachOAuth =
+        validOAuthId &&
+        (resolved.oauth !== undefined ||
+          !hasStaticAuthorizationHeader(resolved.headers) ||
+          readMcpOAuthStatusSync(serverName, resolved.url).authorized);
+
+      if (shouldAttachOAuth) {
+        const store = getMcpOAuthStore(serverName);
+        authProvider = createMcpAuthProvider({
+          serverUrl: resolved.url,
+          store,
+          clientName: 'pi-bot',
+          redirectUrl: resolved.oauth?.callbackUrl,
+          settings: () => {
+            const latest = resolveMcpServerConfig(serverName, httpRaw).config as McpHttpServerConfig;
+            return toMcpOAuthSettings(latest.oauth);
+          },
+          onChallenge: (challenge) => {
+            this.lastChallenges.set(serverName, challenge);
+          },
+        });
+        this.authProviders.set(serverName, authProvider);
+      }
+
       transport = new StreamableHttpTransport({
-        url: config.url,
-        headers: config.headers,
+        url: resolved.url,
+        headers: resolved.headers,
+        authProvider,
       });
     } else {
       const err = new Error(`MCP server "${serverName}" configuration must include "command" or "url"`);
@@ -261,11 +426,26 @@ export class McpClientManager {
         throw new Error(`MCP server "${serverName}" connection aborted`);
       }
       this.clients.set(serverName, client);
+      this.needsSignInServers.delete(serverName);
+      this.lastChallenges.delete(serverName);
       return client;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      await client.close().catch(() => {});
+      if (authProvider) {
+        await authProvider.settled().catch(() => {});
+        if (this.authProviders.get(serverName) === authProvider) {
+          this.authProviders.delete(serverName);
+        }
+      }
+      if (err instanceof McpOAuthAuthorizationRequiredError) {
+        this.needsSignInServers.add(serverName);
+      }
+      const message = formatMcpErrorMessage(err, usedSecretValues);
       this.serverInfo.set(serverName, { tools: [], error: message });
-      throw err;
+      if (err instanceof McpOAuthAuthorizationRequiredError) {
+        throw err;
+      }
+      throw new Error(message);
     } finally {
       if (this.pendingClients.get(serverName) === client) {
         this.pendingClients.delete(serverName);
@@ -274,12 +454,18 @@ export class McpClientManager {
   }
 
   async closeAll(): Promise<void> {
+    const providers = Array.from(this.authProviders.values());
     const entries = Array.from(this.clients.entries());
     const pendingEntries = Array.from(this.pendingClients.entries());
+    this.authProviders.clear();
     this.clients.clear();
     this.pendingClients.clear();
     this.serverInfo.clear();
+    this.serverResolvedSecrets.clear();
+    this.lastChallenges.clear();
+    this.needsSignInServers.clear();
     await Promise.allSettled([
+      ...providers.map((provider) => provider.settled()),
       ...entries.map(async ([name, client]) => {
         try {
           await client.close();
@@ -303,6 +489,13 @@ export const globalMcpManager = new McpClientManager();
 
 /** Helper to close all active global MCP clients */
 export async function closeAllMcpClients(): Promise<void> {
+  for (const hook of closeAllCleanupHooks) {
+    try {
+      hook();
+    } catch {
+      // ignore
+    }
+  }
   await globalMcpManager.closeAll();
   syncCodemodeMcpNamespaces();
 }
@@ -337,7 +530,7 @@ export const mcpTools: ToolRegistration[] = [];
 /** Shared dynamic MCP namespaces for codemode tool discovery (`describeNamespace` / `codemode` section). */
 export const codemodeMcpNamespaces: CodemodeNamespace[] = [];
 
-function syncCodemodeMcpNamespaces(): void {
+export function syncCodemodeMcpNamespaces(): void {
   codemodeMcpNamespaces.length = 0;
   const seen = new Set<string>();
   for (const { name } of globalMcpManager.listClients()) {
@@ -359,6 +552,30 @@ export function removeToolsForServer(serverName: string): void {
       mcpTools.splice(i, 1);
     }
   }
+}
+
+function resolveUrlSafely(name: string, serverConfig: McpHttpServerConfig): string | undefined {
+  return resolveMcpUrlOnly(name, serverConfig.url);
+}
+
+function buildOAuthStatusForServer(
+  name: string,
+  sse: McpHttpServerConfig | undefined,
+): McpOAuthStatus | undefined {
+  if (!sse) return undefined;
+  const resolvedUrl = resolveUrlSafely(name, sse);
+  const stored = readMcpOAuthStatusSync(name, resolvedUrl);
+  const needsSignIn = globalMcpManager.needsSignIn(name);
+  const hasChallenge = Boolean(globalMcpManager.getLastChallenge(name));
+  const enabled = Boolean(sse.oauth || stored.authorized || needsSignIn || hasChallenge);
+  return {
+    enabled,
+    authorized: stored.authorized,
+    ...(stored.expiresAt !== undefined ? { expiresAt: stored.expiresAt } : {}),
+    ...(stored.hasRefreshToken ? { hasRefreshToken: true } : {}),
+    ...(stored.scope ? { scope: stored.scope } : {}),
+    ...(needsSignIn ? { needsSignIn: true } : {}),
+  };
 }
 
 /**
@@ -384,8 +601,11 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       command: stdio?.command,
       args: stdio?.args,
       env: stdio?.env,
+      ...(stdio?.cwd ? { cwd: stdio.cwd } : {}),
       url: sse?.url,
       headers: sse?.headers,
+      ...(sse?.oauth ? { oauth: sse.oauth } : {}),
+      ...(sse ? { oauthStatus: buildOAuthStatusForServer(name, sse) } : {}),
       connected,
       error: globalMcpManager.getServerError(name),
       tools: globalMcpManager.getServerTools(name),
@@ -393,6 +613,33 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
   }
 
   return result;
+}
+
+async function connectAndMountServer(
+  name: string,
+  serverConfig: McpServerConfig,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  await globalMcpManager.disconnectServer(name);
+  removeToolsForServer(name);
+
+  try {
+    const client = await globalMcpManager.connectServer(name, serverConfig);
+    const serverTools = await client.listTools();
+    globalMcpManager.setServerInfo(name, {
+      tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
+      error: undefined,
+    });
+    for (const tool of serverTools) {
+      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
+    }
+    syncCodemodeMcpNamespaces();
+    return { ok: true };
+  } catch (error) {
+    syncCodemodeMcpNamespaces();
+    const message = formatMcpErrorMessage(error, globalMcpManager.getServerResolvedSecrets(name));
+    globalMcpManager.setServerInfo(name, { tools: [], error: message });
+    return { ok: false, error: message };
+  }
 }
 
 /**
@@ -411,28 +658,14 @@ export async function upsertMcpServer(
   config.mcpServers[name] = serverConfig;
   saveMcpConfig(config, customPath);
 
-  // Disconnect existing client and drop existing tools
-  await globalMcpManager.disconnectServer(name);
-  removeToolsForServer(name);
-
-  // Connect and discover tools
-  try {
-    const client = await globalMcpManager.connectServer(name, serverConfig);
-    const serverTools = await client.listTools();
-    globalMcpManager.setServerInfo(name, {
-      tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
-      error: undefined,
-    });
-    for (const tool of serverTools) {
-      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
-    }
-    log.info(`MCP server "${name}" upserted and connected with ${serverTools.length} tool(s)`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    log.warn(`MCP server "${name}" upserted but connection failed:`, error);
-    globalMcpManager.setServerInfo(name, { tools: [], error: message });
+  globalMcpManager.clearChallenge(name);
+  globalMcpManager.markNeedsSignIn(name, false);
+  const outcome = await connectAndMountServer(name, serverConfig);
+  if (outcome.ok) {
+    log.info(`MCP server "${name}" upserted and connected`);
+  } else {
+    log.warn(`MCP server "${name}" upserted but connection failed: ${outcome.error}`);
   }
-  syncCodemodeMcpNamespaces();
 
   const all = listMcpServersStatus(customPath);
   const found = all.find((s) => s.name === name);
@@ -458,7 +691,17 @@ export async function removeMcpServer(name: string, customPath?: string): Promis
   delete config.mcpServers[name];
   saveMcpConfig(config, customPath);
 
+  for (const hook of removeCleanupHooks) {
+    try {
+      hook(name);
+    } catch {
+      // ignore
+    }
+  }
   await globalMcpManager.disconnectServer(name);
+  globalMcpManager.markNeedsSignIn(name, false);
+  globalMcpManager.clearChallenge(name);
+  clearMcpOAuthState(name);
   removeToolsForServer(name);
   syncCodemodeMcpNamespaces();
   log.info(`MCP server "${name}" removed`);
@@ -485,30 +728,28 @@ export async function testMcpServer(
     return { ok: false, status: notFoundStatus, error: `MCP server "${name}" 未在配置中找到` };
   }
 
-  await globalMcpManager.disconnectServer(name);
-  removeToolsForServer(name);
-
-  try {
-    const client = await globalMcpManager.connectServer(name, serverConfig);
-    const serverTools = await client.listTools();
-    globalMcpManager.setServerInfo(name, {
-      tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
-      error: undefined,
-    });
-    for (const tool of serverTools) {
-      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
-    }
-    syncCodemodeMcpNamespaces();
-    const all = listMcpServersStatus(customPath);
-    const status = all.find((s) => s.name === name)!;
+  const outcome = await connectAndMountServer(name, serverConfig);
+  const all = listMcpServersStatus(customPath);
+  const status = all.find((s) => s.name === name)!;
+  if (outcome.ok) {
     return { ok: true, status };
-  } catch (error) {
-    syncCodemodeMcpNamespaces();
-    const message = error instanceof Error ? error.message : String(error);
-    globalMcpManager.setServerInfo(name, { tools: [], error: message });
-    const all = listMcpServersStatus(customPath);
-    const status = all.find((s) => s.name === name)!;
-    return { ok: false, status, error: message };
+  }
+  return { ok: false, status, error: outcome.error };
+}
+
+/**
+ * Reconnects any configured MCP servers referencing `${varName}` after a secret variable is added/rotated.
+ */
+export async function reconnectMcpServersReferencingVar(
+  varName: string,
+  customPath?: string,
+): Promise<void> {
+  const config = loadMcpConfig(customPath);
+  const servers = config.mcpServers ?? {};
+  for (const [name, serverConfig] of Object.entries(servers)) {
+    if (!serverConfig || typeof serverConfig !== 'object') continue;
+    if (!extractMcpReferencedVars(serverConfig).includes(varName)) continue;
+    await connectAndMountServer(name, serverConfig).catch(() => {});
   }
 }
 
@@ -583,9 +824,13 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
       log.info(`MCP server "${serverName}" connected with ${serverTools.length} tool(s)`);
     } else {
       const error = outcome.reason;
-      const message = error instanceof Error ? error.message : String(error);
+      const extraSecrets =
+        typeof (manager as { getServerResolvedSecrets?: (s: string) => string[] }).getServerResolvedSecrets === 'function'
+          ? manager.getServerResolvedSecrets(serverName)
+          : undefined;
+      const message = formatMcpErrorMessage(error, extraSecrets);
       manager.setServerInfo(serverName, { tools: [], error: message });
-      log.warn(`Failed to initialize MCP server "${serverName}":`, error);
+      log.warn(`Failed to initialize MCP server "${serverName}": ${message}`);
     }
   }
 
