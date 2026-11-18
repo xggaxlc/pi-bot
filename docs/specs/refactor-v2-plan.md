@@ -162,4 +162,5 @@
 ### 5.2 回滚策略
 
 - M1–M4 为纯代码结构重构与历史遗留任务清理，不涉及数据库 schema 变更（`BOT_DB_SCHEMA_VERSION` 保持 `5`）或磁盘配置格式变更。
-- 任意里程碑出现回归时可直接按对应 PR `git revert`，无需数据回迁脚本；执行前确认生产无依赖于已删除的 4 个极早期旧任务定义的在途记录即可。
+- 任意里程碑出现回归时可直接按对应 PR `git revert`，无需数据回迁脚本。
+- **已删除的 4 个旧任务定义**（`app.assignment` / `app.assignment_resume` / `app.subagent_run` / `app.scheduled_run`）：升级后它们不再有定义，历史残留的**非终态**记录只会停在 `blocked`（`missing_task`），既不执行也不恢复，更不会抛「未注册 kind」；指向它们的板行 / 分身行由启动对账收成失败并归还并发名额（`test/legacy-task-kinds.test.ts` 钉住）。所以升级不需要任何清理动作，但**在途的旧任务不会续跑**——有在途时升级闸门会先拦住（`checkInFlightWork` 把所有非终态 harness 任务算在途）。
