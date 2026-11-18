@@ -86,13 +86,13 @@ node scripts/with-test-isolation.mjs node node_modules/tsx/dist/cli.mjs --test \
 - `test/direct-http.test.ts`：1455 端口冲突重试、取消、两 Bot 并发 Harness（direct 与 key 共用实例不串流）、刷新、401 隔离、登出不碰 key；已连接账号再点「重新登录」后取消，旧目录原样保留。
 - `test/direct-models.test.ts`：账号目录发现、原生路由、未知能力不可选、stale 保留、登出隔离。
 - `test/subscription-coexist.test.ts`：真实访问密码登录、原生 SDK key/设备登录 HTTP、目录、两 Bot 并发 Harness/SSE、独立 Authorization/account header、一次并发刷新、双向退出、订阅 401、断网不切备用 key、失败刷新 409（含新文案断言）、health 与旧引用拒绝。
-- `test/web-provider-auth.test.ts`：「其他厂商授权」折叠区存在、只列非专属卡厂商（不含 `openai` / `openai-codex` / `chatgpt-subscription`）、状态与按钮、运行中全禁用；无密码模式下不渲染该区且无按钮。
+- `test/web-provider-auth.test.ts`：统一订阅选择器（`SubscriptionAuthGrid`）只列 OAuth/订阅厂商（`openai` / `chatgpt-subscription` 不进选择器，纯 API Key 厂商也不进）、状态与按钮、运行中全禁用；无密码与 Bearer 模式下整块订阅区不渲染且无按钮；`oauthAuthProviders()` 的过滤与排序另有独立断言。（#423 之前这一条断言的是「其他厂商授权」折叠区。）
 
-#421 的隔离 Chrome/mock 服务器手验覆盖：访问密码登录、键盘输入 key、direct 成功/失败、元数据与目录刷新、离线取消失败后恢复网络重试、设置卸载取消后可再登录。授权区在本轮补丁里用隔离 Chrome 在 180 / 390 / 1280 三档宽度复验：订阅卡 + 「其他厂商授权」折叠区（默认收起、可展开、6 条厂商状态与按钮正确），三档 DOM 横向溢出均为零。均为桌面 Chrome 的窄屏等效布局，不声称真实 iOS Safari 验收。
+#421 的隔离 Chrome/mock 服务器手验覆盖：访问密码登录、键盘输入 key、direct 成功/失败、元数据与目录刷新、离线取消失败后恢复网络重试、设置卸载取消后可再登录。授权区在 #422 那轮补丁里用隔离 Chrome 在 180 / 390 / 1280 三档宽度复验：订阅卡 + 「其他厂商授权」折叠区（默认收起、可展开、6 条厂商状态与按钮正确），三档 DOM 横向溢出均为零。均为桌面 Chrome 的窄屏等效布局，不声称真实 iOS Safari 验收。
 
 实际负对照（逐项临时移除后失败，均恢复）：
 
-1. 去掉「其他厂商授权」的厂商过滤：`openai` / `openai-codex` / `chatgpt-subscription` 重新出现在折叠区，前端用例红。
-2. 从订阅卡里去掉折叠区渲染：面板里再无通用授权入口，前端用例的接线断言红。
+1. 把 `oauthAuthProviders()` 的 OAuth 过滤放宽成不过滤：纯 API Key 厂商（夹具里的 `deepseek`）混进订阅选择器，`web-provider-auth` 红。
+2. 从 `ProviderAccounts` 里去掉 `<SubscriptionAuthGrid` 渲染：面板里再无通用授权入口，前端用例的接线断言红。
 3. 把 direct `clear()` 放回登录开始时：取消重新登录后目录变 `empty`、chips 丢失，`direct-http` 红。
 4. 把 409 文案改回「检查 Codex 登录或旧模型引用的迁移」：`subscription-coexist` 红。
