@@ -279,3 +279,94 @@ test('a run that times out clears its registration, so the dm can still dispatch
   assert.equal(dispatched.task?.depth, 1, 'and it starts a new chain at depth 1');
   await settle(dispatched.task?.id);
 });
+
+test('a run that times out leaves 任务执行超时 on the board (read back through the real projection)', async () => {
+  // 这一条钉的是「超时之后**看板上读到的那句文案**」，不是 checkpoint 里的字符串（那是上一条用例的事）：
+  // 用平台自己的 `app.work` 定义（真 `apply` 账本写 + 真交付）跑 run → report，然后按看板的读路径
+  // （`platform.db.getTask` → `readAssignment` 投影）读回那一行。夹具把那一步 `open` 的结果摆好
+  // （`status: 'running'` + 执行会话）：真 `open` 需要一个已经存在的 harness 任务 id，这里只走 run 之后的两相。
+  const late = platform.store.createBot({ name: 'DepthBoard', model: noModel });
+  platform.store.saveBot({ ...late, model: noModel });
+  const lateDm = String((await platform.ensureDmThread(late.id)).id);
+  const row = boardRow({
+    id: 'depth-board-timeout',
+    status: 'running',
+    progress: '已派发，等待接单',
+    fromBotId: boss.id,
+    fromConversationId: bossDm,
+    toBotId: late.id,
+    conversationId: lateDm,
+    taskConversationId: lateDm,
+  });
+  platform.db.upsertTask(row);
+
+  const definition = (platform as unknown as { workTask: { definition: { phases: Record<string, (...args: never[]) => Promise<void>> } } })
+    .workTask.definition;
+  const commits: Array<{ checkpoint?: { phase?: string; status?: string; error?: string } }> = [];
+  const aborted: string[] = [];
+  const runtime = {
+    taskId: 9_090,
+    now: () => Date.now(),
+    signal: new AbortController().signal,
+    commit: async (change: (tx: unknown) => unknown) => {
+      commits.push((await change({ submissionByRequest: async () => undefined })) as never);
+    },
+    sleepUntil: async () => undefined,
+    setTimer: (callback: () => void) => {
+      queueMicrotask(callback);
+      return () => undefined;
+    },
+    conversation: async () => ({
+      // 执行会话永不结算：结束这一轮的是墙钟（`setTimer` 立刻到点），也就是超时分支。
+      submit: async () => ({
+        wait: () => new Promise(() => undefined),
+        abort: async () => {
+          aborted.push(lateDm);
+          return 'aborted';
+        },
+      }),
+    }),
+  };
+  const input = {
+    workId: row.id,
+    kind: 'assignment' as const,
+    title: row.title,
+    spec: row.spec,
+    fromBotId: boss.id,
+    originConversationId: bossDm,
+    executorBotId: late.id,
+    timeoutMin: 1,
+  };
+
+  await definition.phases.run!(
+    {
+      input,
+      state: {
+        phase: 'run',
+        checkpoint: {
+          phase: 'run',
+          sessionConversationId: lateDm,
+          dmConversationId: lateDm,
+          startedAt: Date.now() - 10 * 60_000,
+        },
+      },
+    } as never,
+    runtime as never,
+    BACKGROUND_CONTEXT,
+  );
+  const report = commits.map((commit) => commit.checkpoint).filter((checkpoint) => checkpoint?.phase === 'report').at(-1);
+  assert.equal(report?.status, 'timeout', 'run 的超时分支真的跑到了');
+  assert.deepEqual(aborted, [lateDm], '超时那一轮中止了执行会话');
+
+  await definition.phases.report!(
+    { input, state: { phase: 'report', checkpoint: report } } as never,
+    runtime as never,
+    BACKGROUND_CONTEXT,
+  );
+
+  const board = platform.db.getTask(row.id)!;
+  assert.equal(board.status, 'timeout');
+  assert.equal(board.progress, '任务执行超时', '板面文案（行上的 progress，派单对话框读它）就是这句');
+  assert.equal(board.error, '任务执行超时', '原因列也是这句');
+  assert.equal(typeof board.completedAt, 'number');
+});
