@@ -40,7 +40,8 @@ import {
 import { DEFAULT_SECURITY } from './security.js';
 import { deleteBotSecrets } from './secrets.js';
 import { moveBotToTrash } from './trash.js';
-import type { BotConfig, BotGroup, BotShape, GlobalChange, PluginOverride, ThinkingLevel, WorkspaceConfig } from './types.js';
+import { normalizeBotConfig, prepareSaveBotConfig, serializeBotConfig } from './bot-schema.js';
+import type { BotConfig, BotGroup, GlobalChange, PluginOverride, ThinkingLevel, WorkspaceConfig } from './types.js';
 
 export {
   REPO_TEMPLATES_DIR,
@@ -86,8 +87,6 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
     throw new BotIdExistsError(id);
   }
 }
-
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'fallbackModel', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 /**
  * Single source of truth for the domain model, stored as readable files:
@@ -159,33 +158,7 @@ export class DomainStore {
     const file = path.join(botDir(botId), 'bot.yaml');
     if (!fs.existsSync(file)) return undefined;
     const raw = readYaml<Partial<BotConfig>>(file, {});
-    return {
-      id: botId,
-      name: raw.name ?? botId,
-      title: raw.title ?? '',
-      avatar: raw.avatar ?? { icon: 'bot', color: '#10b981', shape: 'squircle' as BotShape },
-      model: raw.model,
-      // R-14 / G-8：备用模型可选。没配、空串、或不是字符串（手写坏的 yaml）都算「没配」—— 不造默认值，
-      // 也不在读取时修文件，与 `defaultEnv` 同一口径。
-      fallbackModel:
-        typeof raw.fallbackModel === 'string' && raw.fallbackModel.trim() ? raw.fallbackModel.trim() : undefined,
-      thinkingLevel: raw.thinkingLevel,
-      group: raw.group ?? null,
-      workspace: raw.workspace ?? null,
-      plugins: raw.plugins,
-      // Bot-level security override and approval mode. Note that when the global security policy
-      // is set to 'open' (YOLO mode), the global policy takes absolute precedence and completely overrides these.
-      security: raw.security,
-      approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
-      overrides: raw.overrides,
-      // R-d：缺省（老 bot.yaml 没有这个键）读作 `undefined`，与今天的 `local` 完全一致。空串也当缺省，
-      // 与 `app.thread.env` 同一口径（trim 之后为空即没有选择）。
-      defaultEnv: typeof raw.defaultEnv === 'string' && raw.defaultEnv.trim() ? raw.defaultEnv.trim() : undefined,
-      maxDepth: raw.maxDepth,
-      pinned: raw.pinned === true ? true : undefined,
-      createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,
-      updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
-    };
+    return normalizeBotConfig(botId, file, raw);
   }
 
   requireBot(botId: string): BotConfig {
@@ -200,24 +173,9 @@ export class DomainStore {
     ensureDir(botSkillsDir(bot.id));
     ensureDir(botHome(bot.id));
     ensureFile(path.join(botMemoryDir(bot.id), 'MEMORY.md'), '');
-    const next: BotConfig = {
-      ...bot,
-      pinned: bot.pinned === true ? true : undefined,
-      // 写口收口一次（同 `pinned`）：路由把请求体直接摊进 `BotConfig`，非字符串的脏值不许落到 `bot.yaml`。
-      fallbackModel:
-        typeof bot.fallbackModel === 'string' && bot.fallbackModel.trim() ? bot.fallbackModel.trim() : undefined,
-      updatedAt: Date.now(),
-    };
-    const persisted: Record<string, unknown> = {};
-    for (const field of BOT_FIELDS) {
-      // SAFETY: BOT_FIELDS is a hand-maintained list of BotConfig keys, so every read yields a field of `next`.
-      const value = (next as unknown as Record<string, unknown>)[field];
-      if (value !== undefined && value !== null) persisted[field] = value;
-    }
-    // Explicit nulls must survive the round trip: they detach the bot from a group or a workspace.
-    persisted.group = next.group ?? null;
-    persisted.workspace = next.workspace ?? null;
-    writeYaml(path.join(botDir(bot.id), 'bot.yaml'), persisted);
+    const now = Date.now();
+    const next = prepareSaveBotConfig(bot, now);
+    writeYaml(path.join(botDir(bot.id), 'bot.yaml'), serializeBotConfig(next, now));
     // Every bot write lands here — create, clone, template, rename, model change, security rules — so one hook
     // covers them all (D45).
     this.notify('bots');

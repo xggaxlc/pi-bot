@@ -20,7 +20,6 @@ import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { PLUGIN_META } from '../plugins/index.js';
-import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread } from './docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
@@ -28,8 +27,6 @@ import type { EventBus } from './events.js';
 import type { ModelManager } from './models.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
-import type { PluginServices } from './services.js';
-import { createSubagentTask } from './subagent.js';
 import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-timing.js';
 import { threadIndexBotId } from './thread-index.js';
 import { ThreadService } from './threads.js';
@@ -70,9 +67,8 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
   return registry;
 }
 
-/** The task definitions `Platform` owns besides `app.work` and the scheduler's two (assignments, subagents, distill). */
+/** The task definitions `Platform` owns besides `app.work` and `app.routine` (distill tasks). */
 export function createTaskDefinitions(deps: {
-  services: PluginServices;
   db: BotDb;
   store: DomainStore;
   memory: MemoryStore;
@@ -89,17 +85,13 @@ export function createTaskDefinitions(deps: {
     harness: deps.harness,
   };
   return {
-    assignmentTask: createAssignmentTask(deps.services),
-    assignmentResumeTask: createAssignmentResumeTask(deps.services),
-    subagentTask: createSubagentTask(deps.services),
     memoryDistillTask: createMemoryDistillTask({ ...distillDeps }),
     dmDistillTask: createDmDistillTask({ ...distillDeps }),
   };
 }
 
 /**
- * Install every task definition as one extension. The four legacy definitions stay registered (same versions, no
- * `migrate()`) only so in-flight old tasks can finish; every new `createTask` points at `app.work` (G4b-wire).
+ * Install every active task definition (`app.work`, `app.routine`, and distill tasks) as one extension.
  * `app.routine` (S-d) must be registered too: one per enabled schedule, long `sleeping`; without a definition a
  * `createTask` lands in `blocked`.
  */

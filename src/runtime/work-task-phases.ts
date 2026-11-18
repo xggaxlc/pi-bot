@@ -5,17 +5,21 @@
  *
  * 约定与不变量：
  * - 等待定时运行只用调用方注入的 `sleepSlice`（5 秒 `sleepUntil` 切片）；工单 / 分身等待只走
- *   `assignment.ts` / `subagent.ts` 的 `waitBounded`。本文件绝不出现定时赛跑调用。
+ *   `session-probe.ts` 的 `waitBoundedOfWorkOrder` / `waitBoundedOfSubagent`。本文件绝不出现定时赛跑调用。
  * - 终态只有 `deps.apply` 一条写口；回执只走 `deps.delivery.*`。
  */
 import type { Context } from '@earendil-works/chord/context';
 import type { SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
-import { waitBounded as waitBoundedOfWorkOrder } from './assignment.js';
 import { conversationIdOf } from './ids.js';
-import { readSessionAnswer, readSessionProviderError, sessionBusy } from './session-probe.js';
-import { waitBounded as waitBoundedOfSubagent } from './subagent.js';
+import {
+  readSessionAnswer,
+  readSessionProviderError,
+  sessionBusy,
+  waitBoundedOfSubagent,
+  waitBoundedOfWorkOrder,
+} from './session-probe.js';
 import {
   MODEL_ERROR_REASON,
   PROVIDER_ERROR_REASON,

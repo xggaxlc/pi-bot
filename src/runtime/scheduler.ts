@@ -4,32 +4,23 @@
  * 开跑 / 启动对账）、`routine-delivery.ts`（卡片 / 叫醒 / 静默判定 / 运行行收尾）。
  *
  * 这里只留：构造、`now` / `timeoutMinFor` / `publish`（三个文件都要用时钟和事件，集中放才不会各写一份）、
- * 公开方法的一行转发、投递那三个薄口、以及**旧定义** `app.scheduled_run`（`defineRunTask`，只给在途任务收尾）。
+ * 公开方法的一行转发、以及投递那三个薄口。
  *
  * 网关的公开面在这些刀里没有变：`platform.ts` 里那组定时任务转发与既有测试的 import 都不用改。
  */
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { JsonValue } from '@earendil-works/chord';
 import {
-  defineTask,
   type Conversation,
-  type EntryRecord,
   type Harness,
-  type SettledSubmissionRecord,
-  type Task,
   type TaskId,
 } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import { renderPrompt } from '../prompts/render.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
-import { lastAssistantText } from './session-probe.js';
 import { RoutineDelivery } from './routine-delivery.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
 import { shouldDeliverRunResult } from './routine-delivery.js';
@@ -72,53 +63,10 @@ export type { RoutineCheckpoint, RoutineInput, RoutineTask, RoutineTaskDeps } fr
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
 
-export interface ScheduledRunInput {
-  scheduleId: string;
-  runId: string;
-  botId: string;
-  title: string;
-  prompt: string;
-  scheduleSummary: string;
-  timezone: string;
-  trigger: 'scheduled' | 'manual';
-  timeoutMin: number;
-  [key: string]: JsonValue;
-}
-
-type ScheduledRunCheckpoint =
-  | { phase: 'open' }
-  | {
-      phase: 'run';
-      workerConversationId: string;
-      /**
-       * 这一次开始等待的时刻（S-c 落盘）。重启后按它算剩余，不再从 0 数。
-       * **旧的 checkpoint 没有这两个字段**：发布前就开着的运行由 `scheduledRunClock()` 补写一次，之后不再加时。
-       */
-      startedAt?: number;
-      /** `startedAt + timeoutMin * 60_000`。算剩余仍以 `startedAt` 为准，这一份只是让 checkpoint 自解释。 */
-      deadlineAt?: number;
-    }
-  | {
-      phase: 'report';
-      workerConversationId: string;
-      status: ScheduledRunStatus;
-      result: string;
-      error: string;
-      turns?: number;
-      cost?: number;
-    };
-
-/** `timeoutMin` 的毫秒版，下限 1 分钟——`run` 相位一直用这个式子。 */
+/** `timeoutMin` 的毫秒版，下限 1 分钟。 */
 export function runTimeoutMs(timeoutMin: number): number {
   return Math.max(1, timeoutMin) * 60_000;
 }
-
-export type ScheduledRunTask = Task<
-  ScheduledRunInput,
-  ScheduledRunCheckpoint,
-  { status: ScheduledRunStatus },
-  object
->;
 
 export interface SchedulerDeps {
   db: BotDb;
@@ -142,60 +90,18 @@ export interface SchedulerDeps {
   abortConversation: (conversationId: string) => Promise<void>;
   /**
    * `app.work`（G4b-wire 起定时运行跑在它上面）。每次 `createTask` 现取：定义由 `Platform.start()` 建出来，
-   * 构造 `SchedulerService` 时还不存在。旧定义 `runTask` 仍注册着，只服务在途的 `app.scheduled_run`。
+   * 构造 `SchedulerService` 时还不存在。
    */
   workTask: () => WorkTask;
   now?: () => number;
   minEveryMs?: number;
 }
 
-async function extractRunStatsAndAnswer(
-  settled: SettledSubmissionRecord | undefined,
-  readExact: ((entryId: EntryRecord['id']) => Promise<readonly EntryRecord[]>) | undefined,
-  listAll: (() => Promise<readonly EntryRecord[]>) | undefined,
-): Promise<{ answer: string; turns?: number; cost?: number }> {
-  let answer = '';
-  if (settled?.status === 'done' && settled.answer !== undefined && readExact) {
-    const exactItems = await readExact(settled.answer);
-    answer = lastAssistantText(exactItems[0]?.model ?? []);
-  }
-
-  let turns = 0;
-  let cost = 0;
-  let hasCost = false;
-  if (listAll) {
-    const records = await listAll();
-    for (const record of records) {
-      for (const msg of record.model ?? []) {
-        if (msg.role !== 'assistant') continue;
-        turns += 1;
-        const usage = (msg as { usage?: { cost?: { total?: unknown } } }).usage;
-        const total = usage?.cost?.total;
-        if (typeof total === 'number' && Number.isFinite(total)) {
-          cost += total;
-          hasCost = true;
-        }
-      }
-      if (!answer.trim()) {
-        const candidate = lastAssistantText(record.model ?? []);
-        if (candidate.trim()) answer = candidate;
-      }
-    }
-  }
-
-  return {
-    answer: answer.trim(),
-    turns: turns > 0 ? turns : undefined,
-    cost: hasCost ? cost : undefined,
-  };
-}
-
 export class SchedulerService {
 
   private running = false;
-  /** 投递半边（卡片 / 叫醒 / 运行行收尾 / 静默判定）。构造在前，`runTask` 的相位会用到它。 */
+  /** 投递半边（卡片 / 叫醒 / 运行行收尾 / 静默判定）。 */
   private readonly delivery: RoutineDelivery;
-  readonly runTask: ScheduledRunTask;
   /** S-d：每只启用计划一只的闹钟（长期 `sleeping`）。 */
   readonly routineTask: RoutineTask;
   /** 到点判定 / 计划与闹钟那一半（`routine-service.ts`）。 */
@@ -268,7 +174,6 @@ export class SchedulerService {
       deliverRunResult: (info, ctx) => gateway.delivery.deliverRunResult(info, ctx),
       renderRoutineExecutionPrompt,
     }).task;
-    this.runTask = this.defineRunTask();
   }
 
   private now(): number {
@@ -468,291 +373,5 @@ export class SchedulerService {
    */
   async deliverRunResult(info: ScheduledRunDelivery, ctx: Context = bgCtx): Promise<void> {
     await this.delivery.deliverRunResult(info, ctx);
-  }
-
-  private defineRunTask(): ScheduledRunTask {
-    return defineTask<ScheduledRunInput, ScheduledRunCheckpoint, { status: ScheduledRunStatus }, object>({
-      name: 'app.scheduled_run',
-      version: 1,
-      initial: () => ({ phase: 'open' }),
-      phases: {
-        open: async (task, runtime, ctx) => {
-          const bot = this.deps.store.getBot(task.input.botId);
-          if (!bot) {
-            await this.delivery.finalizeRun(
-              {
-                scheduleId: task.input.scheduleId,
-                runId: task.input.runId,
-                botId: task.input.botId,
-                title: task.input.title,
-                scheduleSummary: task.input.scheduleSummary,
-                trigger: task.input.trigger,
-                workerConversationId: '',
-                status: 'failed',
-                result: '',
-                error: `所属 Bot「${task.input.botId}」不存在`,
-              },
-              ctx,
-            );
-            await runtime.commit(
-              () => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'failed' as ScheduledRunStatus } } }),
-              ctx,
-            );
-            return;
-          }
-
-          this.deps.ensureHome(bot.id);
-          const { conversationId } = await this.deps.createTaskWorkerConversation({
-            botId: bot.id,
-            boardTaskId: `sched:${task.input.scheduleId}`,
-            title: `[定时] ${task.input.title}`,
-            depth: 1,
-            runtimeTaskId: runtime.taskId,
-          });
-          this.deps.subscribe(conversationId);
-
-          const existingRun = this.deps.db.getScheduledTaskRun(task.input.runId);
-          if (existingRun) {
-            this.deps.db.upsertScheduledTaskRun({
-              ...existingRun,
-              workerConversationId: conversationId,
-              runtimeTaskId: String(runtime.taskId),
-            });
-          }
-          const sched = this.deps.db.getScheduledTask(task.input.scheduleId);
-          if (sched) this.publish(sched.botId, sched);
-
-          await runtime.commit(
-            () => ({
-              status: 'running',
-              checkpoint: { phase: 'run', workerConversationId: conversationId },
-            }),
-            ctx,
-          );
-        },
-
-        run: async (task, runtime, ctx) => {
-          const workerCid = task.state.checkpoint.workerConversationId;
-          const worker = await runtime.conversation(conversationIdOf(workerCid), ctx);
-          if (!worker) {
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'report',
-                  workerConversationId: workerCid,
-                  status: 'failed',
-                  result: '',
-                  error: `定时任务工作会话 ${workerCid} 不存在`,
-                },
-              }),
-              ctx,
-            );
-            return;
-          }
-
-          // S-c：起始时刻与 deadline 落盘。重启后这里读回的是**真实起始时刻**，不是这次进程启动的时刻。
-          // 旧 checkpoint 没有时间戳：拿 run 行（`launchRun` 写的 `startedAt`）当兜底起点，再退到 `now`。
-          const timeoutMs = runTimeoutMs(task.input.timeoutMin);
-          const runRow = this.deps.db.getScheduledTaskRun(task.input.runId);
-          const clock = scheduledRunClock(task.state.checkpoint, timeoutMs, this.now(), runRow?.startedAt);
-          /** 到点超时的收尾：abort 执行会话，checkpoint 进 `report` 并带 `status=timeout`。S-c 前后逐字一致。 */
-          const timeoutRun = async (): Promise<void> => {
-            await this.deps.abortConversation(workerCid);
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'report',
-                  workerConversationId: workerCid,
-                  status: 'timeout' as ScheduledRunStatus,
-                  result: '',
-                  error: `超过单任务墙钟上限（${task.input.timeoutMin} 分钟）`,
-                },
-              }),
-              ctx,
-            );
-          };
-
-          // 停摆（或上一轮重启）已经跨过 deadline：不补跑、不重新 submit，直接按超时收尾。
-          // 这里不补写起点：checkpoint 马上就要换成 `report`，多写一次没有意义。
-          if (clock.remainingMs <= 0) {
-            await timeoutRun();
-            return;
-          }
-
-          if (clock.stamped) {
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'run',
-                  workerConversationId: workerCid,
-                  startedAt: clock.startedAt,
-                  deadlineAt: clock.deadlineAt,
-                },
-              }),
-              ctx,
-            );
-          }
-
-          const triggerLabel =
-            task.input.trigger === 'manual'
-              ? renderPrompt('events/routine-trigger-manual')
-              : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: task.input.scheduleSummary } });
-          let formattedNow = new Date(this.now()).toISOString();
-          try {
-            formattedNow = new Date(this.now()).toLocaleString('zh-CN', {
-              timeZone: task.input.timezone,
-              hour12: false,
-            });
-          } catch {
-            // keep ISO fallback
-          }
-
-          // 整段执行提示在 md 里（§1.3 #31）：任务正文是 `{{routine.prompt}}`，渲染器不二次扫描。
-          const executionPrompt = renderPrompt('events/routine', {
-            routine: {
-              title: sanitizeXmlAttr(task.input.title),
-              trigger: sanitizeXmlAttr(triggerLabel),
-              now: formattedNow,
-              timezone: sanitizeXmlAttr(task.input.timezone),
-              // D233：同 `renderRoutineExecutionPrompt`。
-              prompt: neutralizeIdentityPrefixes(task.input.prompt),
-            },
-          });
-
-          const submission = await worker.submit(
-            {
-              type: 'input',
-              content: executionPrompt,
-              whenBusy: 'followUp',
-              requestId: `sched-exec:${task.input.runId}`,
-              entry: {
-                kind: 'app.chat',
-                data: {
-                  author: 'system',
-                  text: executionPrompt,
-                  at: this.now(),
-                },
-              },
-            },
-            ctx,
-          );
-
-          let settled: SettledSubmissionRecord | undefined;
-          const timedOut = await new Promise<boolean>((resolve) => {
-            const disarm = runtime.setTimer(() => resolve(true), clock.remainingMs);
-            submission
-              .wait(ctx)
-              .then((record) => {
-                settled = record;
-                disarm();
-                resolve(false);
-              })
-              .catch(() => {
-                disarm();
-                resolve(false);
-              });
-          });
-
-          if (timedOut) {
-            await timeoutRun();
-            return;
-          }
-
-          const workerConversation = await this.deps.harness().conversation(conversationIdOf(workerCid), ctx);
-          const extracted = await extractRunStatsAndAnswer(
-            settled,
-            workerConversation
-              ? async (entryId) => (await workerConversation.entries({ minEntryId: entryId, maxEntryId: entryId }, 1, undefined, ctx)).items
-              : undefined,
-            workerConversation
-              ? async () => (await workerConversation.entries({ order: 'ascending' }, 200, undefined, ctx)).items
-              : undefined,
-          );
-          const failure = await this.deps.liveFailure(workerCid);
-
-          const ok = settled?.status === 'done' && !failure;
-          const status: ScheduledRunStatus = ok ? 'completed' : 'failed';
-          const error = ok
-            ? ''
-            : settled && 'reason' in settled && settled.reason
-              ? `运行未完成：${String(settled.reason)}${failure ? `（${failure}）` : ''}`
-              : failure || '定时任务执行失败';
-
-          await runtime.commit(
-            () => ({
-              status: 'running',
-              checkpoint: {
-                phase: 'report',
-                workerConversationId: workerCid,
-                status,
-                result: extracted.answer,
-                error,
-                turns: extracted.turns,
-                cost: extracted.cost,
-              },
-            }),
-            ctx,
-          );
-        },
-
-        report: async (task, runtime, ctx) => {
-          const cp = task.state.checkpoint;
-          await this.delivery.finalizeRun(
-            {
-              scheduleId: task.input.scheduleId,
-              runId: task.input.runId,
-              botId: task.input.botId,
-              title: task.input.title,
-              scheduleSummary: task.input.scheduleSummary,
-              trigger: task.input.trigger,
-              workerConversationId: cp.workerConversationId,
-              status: cp.status,
-              result: cp.result,
-              error: cp.error,
-              turns: cp.turns,
-              cost: cp.cost,
-            },
-            ctx,
-          );
-          await runtime.commit(
-            () => ({
-              status: 'terminal',
-              outcome: { status: 'completed', result: { status: cp.status } },
-            }),
-            ctx,
-          );
-        },
-      },
-
-      abort: async (task, runtime, ctx) => {
-        const now = this.now();
-        const existingRun = this.deps.db.getScheduledTaskRun(task.input.runId);
-        if (existingRun && existingRun.status === 'running') {
-          this.deps.db.upsertScheduledTaskRun({
-            ...existingRun,
-            status: 'cancelled',
-            error: existingRun.error || '定时任务已中止',
-            completedAt: now,
-          });
-        }
-        const sched = this.deps.db.getScheduledTask(task.input.scheduleId);
-        if (sched && sched.runningRunId === task.input.runId) {
-          const updated = this.deps.db.upsertScheduledTask({
-            ...sched,
-            runningRunId: null,
-            runtimeTaskId: null,
-            lastRunAt: now,
-            lastStatus: 'cancelled',
-            lastError: '定时任务已中止',
-            updatedAt: now,
-          });
-          this.publish(updated.botId, updated);
-        }
-        await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
-      },
-    });
   }
 }

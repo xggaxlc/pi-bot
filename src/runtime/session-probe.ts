@@ -58,6 +58,53 @@ export async function waitSubmissionBounded(
 }
 
 /**
+ * 等工单这一提交结算；传了 `startedAt` 就按墙钟剩余算（下限 1ms），没传则等整窗。
+ */
+export async function waitBoundedOfWorkOrder(
+  submission: WaitableSubmission,
+  runtime: { setTimer: (fn: () => void, ms: number) => () => void; now?: () => number },
+  ctx: Context,
+  timeoutMs: number,
+  startedAt?: number,
+  /**
+   * 算剩余墙钟用的时钟：必须与写 `startedAt` 的是同一个（`app.work` 传 `deps.now`）。
+   * 不传才退到 `runtime.now()` / `Date.now()`。
+   */
+  now?: () => number,
+): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
+  const nowMs = now
+    ? now()
+    : typeof runtime.now === 'function'
+      ? runtime.now()
+      : Date.now();
+  const remaining =
+    typeof startedAt === 'number' && Number.isFinite(startedAt)
+      ? Math.max(1, timeoutMs - (nowMs - startedAt))
+      : timeoutMs;
+  return waitSubmissionBounded(submission, runtime, ctx, remaining);
+}
+
+/** Default work-order alias kept for callers/tests importing `waitBounded` from `session-probe.js`. */
+export const waitBounded = waitBoundedOfWorkOrder;
+
+/**
+ * 等分身这一提交结算，墙钟从 `startedAt` 算（下限 1ms）。
+ */
+export async function waitBoundedOfSubagent(
+  submission: WaitableSubmission,
+  runtime: { setTimer: (fn: () => void, ms: number) => () => void; now?: () => number },
+  ctx: Context,
+  startedAt: number,
+  timeoutMs: number,
+  /** 与写 `startedAt` 同一个时钟（`app.work` 传 `deps.now`）；不传才退到 `runtime.now()` / `Date.now()`。 */
+  now?: () => number,
+): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
+  const nowMs = now ? now() : (runtime.now?.() ?? Date.now());
+  const remaining = Math.max(1, timeoutMs - (nowMs - startedAt));
+  return waitSubmissionBounded(submission, runtime, ctx, remaining);
+}
+
+/**
  * Whether a conversation still has a live run or queued steer/followUp (D131).
  * A missing probe or lookup error is treated as idle so draining cannot wedge indefinitely.
  */

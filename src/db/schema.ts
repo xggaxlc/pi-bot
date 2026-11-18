@@ -1,0 +1,293 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { createLogger } from '../log.js';
+import { createWorkItemTrashSchema } from '../runtime/retention-trash.js';
+import { createThreadIndexSchema } from '../runtime/thread-index.js';
+import { createUsageSchema } from '../runtime/usage-ledger.js';
+
+const log = createLogger('db');
+
+/**
+ * `PRAGMA user_version` this build writes into `bot.db` after `migrate()`.
+ *
+ * **Bump it with every structural change to `bot.db`** — a table, column or index added, dropped or changed,
+ * whether it lands in `migrate()` or in `bootWorkItems()` (which owns `work_items` / `work_ledger_meta` /
+ * `work_item_events`). `test/db-schema-version.test.ts` fingerprints the schema of a freshly booted data dir and
+ * fails when the fingerprint moves without a bump; `npm run db:schema-snapshot -- --update` records the new one.
+ * It is what `/health`'s `migrations.version` reports (G-6): a file stamped *older* than the code is the one state
+ * worth alerting on.
+ *
+ * History (append a line per bump):
+ * - 1: everything up to v0.7.1 (the number never moved while tables and columns were added).
+ * - 2: fresh installs no longer create `tasks` / `subagent_runs` / `scheduled_task_runs`; the ledger starts at
+ *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
+ * - 3: add `bot_read_watermarks` for cross-device unread sync.
+ * - 4: add `secret_requests` metadata table (no secret plaintext ever stored).
+ * - 5: add `follow_ups`, `webhook_endpoints`, and `webhook_events` tables; add durable deferred
+ *   approval columns and grant lookup indexes on `approvals`.
+ */
+export const BOT_DB_SCHEMA_VERSION = 5;
+
+/**
+ * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
+ *
+ * 和 `migrateTurnLimitColumns()` 一样：先 `PRAGMA table_info`，缺列才 `ALTER TABLE … ADD COLUMN`，所以旧
+ * `bot.db` 在进程不停的情况下原地升级；新库的 `CREATE TABLE` 已经带着同名列，跑一遍是 no-op。两处定义必须一致。
+ *
+ * - `scheduled_tasks.deliver` 默认 `'wake'`：列不存在时写下的每一行都是旧行为（先卡片、再叫醒），所以旧计划
+ *   升级后语义不变，不需要回填；`create()` 显式写 `'card'`。
+ * - 定时运行的槽位列与唯一索引已统一在 `work_items` 中维护（D232 已移除旧三表迁移）。
+ */
+function migrateScheduledDelivery(db: DatabaseSync): void {
+  const taskColumns = new Set(
+    (db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!taskColumns.has('deliver')) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN deliver TEXT NOT NULL DEFAULT 'wake'");
+    log.info("added scheduled_tasks.deliver (default 'wake')");
+  }
+  // S-d：`app.routine`（长期睡着的闹钟）的缓存列。**可空、不默认**：列不存在时写下的每一行都没有闹钟，
+  // 启动对账（`SchedulerService.ensureRoutines`）按 `inspect()` 认领，不靠这一列做真值。
+  if (!taskColumns.has('routine_task_id')) {
+    db.exec('ALTER TABLE scheduled_tasks ADD COLUMN routine_task_id TEXT');
+    log.info('added scheduled_tasks.routine_task_id');
+  }
+  // S-e（D181）：运行上下文。旧行读成 `fresh` 就是它们一直以来的行为（每次一个新会话），所以只补列、不回填。
+  // 回滚口径：revert 代码，**列留着不 DROP**（旧代码不读它，留着零影响）。
+  if (!taskColumns.has('context')) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN context TEXT NOT NULL DEFAULT 'fresh'");
+    log.info("added scheduled_tasks.context (default 'fresh')");
+  }
+  // S-f / D182：`NULL` = 没有检查在飞，与列不存在时的行为一致（旧代码不读这一列，回滚时留着无害）。
+  if (!taskColumns.has('check_run_id')) {
+    db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
+    log.info('added scheduled_tasks.check_run_id');
+  }
+}
+
+function migrateDeferredApprovals(db: DatabaseSync): void {
+  const approvalColumns = new Set(
+    (db.prepare('PRAGMA table_info(approvals)').all() as { name: string }[]).map((column) => column.name),
+  );
+  const additions: Array<[string, string]> = [
+    ['call_id', 'TEXT'],
+    ['args_hash', "TEXT NOT NULL DEFAULT ''"],
+    ['remember', 'INTEGER NOT NULL DEFAULT 0'],
+    ['resolved_at', 'INTEGER'],
+    ['consumed_at', 'INTEGER'],
+    ['notified_at', 'INTEGER'],
+  ];
+  for (const [column, definition] of additions) {
+    if (!approvalColumns.has(column)) {
+      db.exec(`ALTER TABLE approvals ADD COLUMN ${column} ${definition}`);
+      log.info(`added approvals.${column}`);
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS approvals_conv_status ON approvals(conversation_id, status);
+    CREATE INDEX IF NOT EXISTS approvals_grant_lookup ON approvals(bot_id, conversation_id, tool, capability, args_hash, status, consumed_at);
+  `);
+}
+
+export function migrateBotDb(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      task_id TEXT,
+      call_id TEXT,
+      tool TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      args TEXT NOT NULL,
+      args_hash TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      remember INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      decided_at INTEGER,
+      decided_by TEXT,
+      resolved_at INTEGER,
+      consumed_at INTEGER,
+      notified_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status);
+
+    CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      bot_id TEXT NOT NULL,
+      conversation_id TEXT,
+      task_id TEXT,
+      tool TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+
+    -- 技能保存审计（K-d / D159）：只记动作与摘要，不存正文。旧代码不读这张表，回滚时留着即可。
+    CREATE TABLE IF NOT EXISTS skill_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      bot_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      op TEXT NOT NULL,
+      overwrite INTEGER NOT NULL DEFAULT 0,
+      conversation_id TEXT,
+      summary TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS skill_events_bot ON skill_events(bot_id, ts);
+
+    CREATE TABLE IF NOT EXISTS scheduled_tasks (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      schedule_kind TEXT NOT NULL,
+      cron_expr TEXT NOT NULL DEFAULT '',
+      every_ms INTEGER,
+      at_ms INTEGER,
+      timezone TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      delete_after_run INTEGER NOT NULL DEFAULT 0,
+      -- 结果投递方式（S-a / D151）：'card' | 'wake'。默认 wake：列新增之前的旧行全都读成 wake。
+      deliver TEXT NOT NULL DEFAULT 'wake',
+      -- 运行上下文（S-e / D181）：'fresh' 每次新开一个 routine 会话，'continue' 复用同一只。
+      -- 列新增之前写下的每一行都是「每次新会话」，所以默认值就是旧行为。
+      context TEXT NOT NULL DEFAULT 'fresh',
+      running_run_id TEXT,
+      runtime_task_id TEXT,
+      routine_task_id TEXT,
+      -- 正在跑的那一次检查（S-f / D182）。列新增之前写下的行全是 NULL = 从来不跑检查。
+      check_run_id TEXT,
+      next_run_at INTEGER,
+      last_run_at INTEGER,
+      last_status TEXT,
+      last_result TEXT NOT NULL DEFAULT '',
+      last_error TEXT NOT NULL DEFAULT '',
+      run_count INTEGER NOT NULL DEFAULT 0,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'user',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS scheduled_tasks_bot ON scheduled_tasks(bot_id);
+    CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
+  `);
+
+  db.exec(`
+    -- 决定卡（C1-d / D148）：report_to_user 的 kind: 'decision' 写成功时插一行。
+    -- 主键是 entry id（不带前缀）；幂等键 decision:<progressId> 只用在提问会话的 requestId 上。
+    CREATE TABLE IF NOT EXISTS work_decisions (
+      progress_id TEXT PRIMARY KEY,
+      work_id TEXT NOT NULL,
+      parent_conversation_id TEXT NOT NULL,
+      asker_conversation_id TEXT NOT NULL,
+      closed_reason TEXT NOT NULL DEFAULT '',
+      answer_option_id TEXT NOT NULL DEFAULT '',
+      answer_text TEXT NOT NULL DEFAULT '',
+      answered_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_decisions_work ON work_decisions(work_id);
+
+    -- 进展限频（C1-d）：一个桶 = <目标会话 id>:<工作键>，只记真正写出的 progress / plan_change。
+    CREATE TABLE IF NOT EXISTS work_progress_rate (bucket TEXT PRIMARY KEY, last_at INTEGER NOT NULL);
+
+    -- 跨端已读水线：每个 Bot 在服务端保存最新的已读 entry seq，只增不减。
+    CREATE TABLE IF NOT EXISTS bot_read_watermarks (
+      bot_id TEXT PRIMARY KEY,
+      read_seq INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    -- 凭据请求元数据（仅存请求状态与键名/用途，绝不存凭据明文）。
+    CREATE TABLE IF NOT EXISTS secret_requests (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      key_name TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_secret_requests_bot ON secret_requests(bot_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_secret_requests_conv ON secret_requests(conversation_id, created_at);
+
+    -- 轻量一次性会话跟进提醒（不进用户的定时任务列表）。
+    CREATE TABLE IF NOT EXISTS follow_ups (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      fire_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      runtime_task_id TEXT,
+      created_at INTEGER NOT NULL,
+      fired_at INTEGER,
+      cancelled_at INTEGER,
+      error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_follow_ups_status_fire ON follow_ups(status, fire_at);
+    CREATE INDEX IF NOT EXISTS idx_follow_ups_conv ON follow_ups(conversation_id, status, fire_at);
+    CREATE INDEX IF NOT EXISTS idx_follow_ups_bot ON follow_ups(bot_id, created_at);
+
+    -- 外部 Webhook 端点配置（密钥哈希与元数据）。
+    CREATE TABLE IF NOT EXISTS webhook_endpoints (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'generic',
+      secret_hash TEXT NOT NULL,
+      secret_prefix TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_event_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_bot ON webhook_endpoints(bot_id, created_at);
+
+    -- 外部 Webhook 事件收件箱（202 快速入库 + 幂等去重 + 后台串行批处理）。
+    CREATE TABLE IF NOT EXISTS webhook_events (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      endpoint_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      external_event_id TEXT,
+      event_type TEXT NOT NULL DEFAULT '',
+      headers_json TEXT NOT NULL DEFAULT '{}',
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      batch_id TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      processed_at INTEGER,
+      error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_dedup
+      ON webhook_events(bot_id, source, external_event_id)
+      WHERE external_event_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
+      ON webhook_events(bot_id, status, created_at);
+
+  `);
+
+  migrateScheduledDelivery(db);
+  migrateDeferredApprovals(db);
+  // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
+  //
+  // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
+  createWorkItemTrashSchema(db);
+  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到 `runtime/thread-index.ts` 的 `thread_index` 表。
+  //
+  // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
+  // （`ThreadService.reconcileThreadIndex()`，启动时一次）。
+  createThreadIndexSchema(db);
+  // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
+  // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
+  createUsageSchema(db);
+  // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
+  db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
+}

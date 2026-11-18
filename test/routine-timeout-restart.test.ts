@@ -9,8 +9,8 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-routine-timeout-'));
 process.env.PI_BOT_DATA = data;
 
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
-const { SchedulerService, runTimeoutMs, scheduledRunClock } = await import('../src/runtime/scheduler.js');
-type SchedulerDeps = import('../src/runtime/scheduler.js').SchedulerDeps;
+const { runTimeoutMs, scheduledRunClock } = await import('../src/runtime/scheduler.js');
+const { defineWorkTask } = await import('../src/runtime/work-task.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -19,8 +19,8 @@ after(() => {
 /**
  * S-c：定时执行的墙钟按**落盘的起始时刻**算。
  *
- * 这里直接跑 `app.scheduled_run` 的 `run` 相位（真定义、假 runtime、注入时钟），不等真时间：假 `setTimer`
- * 把「要等多久」记下来就立刻当作到点。到点之后走的仍是生产那段收尾，所以「超时怎么收尾」这句也一起钉住了。
+ * 迁移到 `app.work`（`routine_run` 的 `await` 相位）后直接跑真定义 + 假 runtime + 注入时钟，不等真时间：
+ * 检查 `startedAt` / `deadlineAt` 只落盘一次、重启按真实起始时刻算剩余窗口、过点不重新提交直接超时收尾。
  */
 
 const ctx = BACKGROUND_CONTEXT;
@@ -32,60 +32,67 @@ const WORKER_CID = '424242';
 
 type Commit = { status?: string; checkpoint?: Record<string, unknown>; outcome?: unknown };
 
-/**
- * 一个只有 `run` 相位用得上的 `SchedulerDeps`：`db.getScheduledTaskRun`（旧 checkpoint 的兜底起点）、
- * `abortConversation`（超时收尾）、`now`（比真实时间好断言）。其它方法这个相位走不到。
- */
-function harness(options: { runRowStartedAt?: number } = {}) {
+function harness(options: { runRowStartedAt?: number; submissionStatus?: 'queued' | 'placed' } = {}) {
   const clock = { now: T0 };
   const commits: Commit[] = [];
-  /** 每次 `setTimer` 被要求等多久。就是「墙钟还剩多少」的可观测形式。 */
-  const waits: number[] = [];
+  const sleeps: number[] = [];
   const aborted: string[] = [];
   const submitted: Array<{ requestId?: string }> = [];
-  const runRow = options.runRowStartedAt === undefined ? undefined : { id: 'rt1', startedAt: options.runRowStartedAt };
+  const applied: unknown[] = [];
 
-  const deps = {
+  const task = defineWorkTask({
     now: () => clock.now,
-    db: { getScheduledTaskRun: () => runRow },
-    abortConversation: async (conversationId: string) => {
+    apply: (change) => {
+      applied.push(change);
+      return { applied: true };
+    },
+    stampOpenColumns: () => undefined,
+    createWorker: async () => ({ conversationId: WORKER_CID }),
+    abortWorker: async (conversationId) => {
       aborted.push(conversationId);
     },
-    harness: () => ({ conversation: async () => undefined }),
+    transcript: async () => [],
+    runStartedAt: () => options.runRowStartedAt,
     liveFailure: async () => undefined,
-  } as unknown as SchedulerDeps;
-  const scheduler = new SchedulerService(deps);
+    delivery: {
+      routine: async () => undefined,
+      terminal: async () => undefined,
+      cancel: async () => undefined,
+    },
+  });
 
   const runtime = {
     taskId: 7001,
     now: () => clock.now,
     signal: new AbortController().signal,
-    commit: async (change: () => unknown) => {
-      commits.push((await change()) as Commit);
+    commit: async (change: (tx: unknown) => unknown) => {
+      const res = await change({
+        submissionByRequest: async () =>
+          options.submissionStatus ? { status: options.submissionStatus } : undefined,
+      });
+      if (res !== undefined) commits.push(res as Commit);
     },
-    // 真等会跑满 15 分钟；这里记下时长，然后立刻当作「到点」。
-    setTimer: (fire: () => void, ms: number) => {
-      waits.push(ms);
-      const handle = setImmediate(fire);
-      return () => clearImmediate(handle);
+    sleepUntil: async (until: number, checkpoint: unknown) => {
+      sleeps.push(until - clock.now);
+      commits.push({ status: 'sleeping', checkpoint: checkpoint as Record<string, unknown> });
     },
-    sleepUntil: async () => undefined,
     conversation: async () => ({
       submit: async (draft: { requestId?: string }) => {
         submitted.push(draft);
-        // 模型永远不说结束：这个用例只关心墙钟那一侧。
         return { id: 'sub-1', wait: () => new Promise<never>(() => undefined) };
       },
     }),
   };
 
-  const run = async (checkpoint: Record<string, unknown>): Promise<void> => {
-    await scheduler.runTask.definition.phases.run(
+  const runAwait = async (checkpoint: Record<string, unknown>): Promise<void> => {
+    await task.definition.phases.await(
       {
         input: {
+          workId: 'rt1',
+          kind: 'routine_run',
+          botId: 'pi-bot-2',
           scheduleId: 'sc1',
           runId: 'rt1',
-          botId: 'pi-bot-2',
           title: '早报',
           prompt: '写三条',
           scheduleSummary: '每天 09:00',
@@ -93,7 +100,7 @@ function harness(options: { runRowStartedAt?: number } = {}) {
           trigger: 'scheduled' as const,
           timeoutMin: TIMEOUT_MIN,
         },
-        state: { phase: 'run', checkpoint },
+        state: { phase: 'await', checkpoint },
       } as never,
       runtime as never,
       ctx,
@@ -102,16 +109,17 @@ function harness(options: { runRowStartedAt?: number } = {}) {
 
   const reportOf = (commit: Commit | undefined): unknown => commit?.checkpoint;
 
-  return { clock, commits, waits, aborted, submitted, scheduler, run, reportOf };
+  return { clock, commits, sleeps, aborted, submitted, applied, task, runAwait, reportOf };
 }
 
-const runningCheckpoint = (extra: Record<string, unknown> = {}) => ({
-  phase: 'run',
+const awaitCheckpoint = (extra: Record<string, unknown> = {}) => ({
+  phase: 'await',
   workerConversationId: WORKER_CID,
+  submitted: false,
   ...extra,
 });
 
-/** 超时收尾的 checkpoint：S-c 之前逐字就是这个形状。 */
+/** 超时收尾的 checkpoint：S-c 前后逐字就是这个形状。 */
 const timeoutReport = () => ({
   phase: 'report',
   workerConversationId: WORKER_CID,
@@ -123,94 +131,104 @@ const timeoutReport = () => ({
 test('不重启：等满 timeoutMin，起始时刻与 deadline 先落盘', async () => {
   const h = harness({ runRowStartedAt: T0 });
 
-  await h.run(runningCheckpoint());
+  await h.runAwait(awaitCheckpoint());
 
-  assert.deepEqual(h.waits, [TIMEOUT_MS], '没有任何时间戳时等满一整个窗口');
   assert.deepEqual(
     h.commits[0],
     {
       status: 'running',
-      checkpoint: { phase: 'run', workerConversationId: WORKER_CID, startedAt: T0, deadlineAt: T0 + TIMEOUT_MS },
+      checkpoint: {
+        phase: 'await',
+        workerConversationId: WORKER_CID,
+        submitted: false,
+        startedAt: T0,
+        deadlineAt: T0 + TIMEOUT_MS,
+      },
     },
-    '进等待之前先把起点写进 checkpoint',
+    '进等待之前先把起点与 deadline 写进 checkpoint',
   );
-  assert.deepEqual(
-    h.reportOf(h.commits[1]),
-    timeoutReport(),
-    '到点之后的收尾与 S-c 之前完全一样：abort 执行会话、status=timeout、原样的错误文案',
-  );
-  assert.deepEqual(h.aborted, [WORKER_CID]);
+  assert.equal(h.submitted.length, 1);
+  assert.equal(h.sleeps.length, 1);
+  assert.ok(h.sleeps[0]! > 0 && h.sleeps[0]! <= TIMEOUT_MS);
 });
 
 test('重启：10 分钟前开始的运行只剩 5 分钟，不是又给 15', async () => {
   const startedAt = T0 - 10 * 60_000;
   const h = harness({ runRowStartedAt: startedAt });
 
-  await h.run(runningCheckpoint());
+  await h.runAwait(awaitCheckpoint());
 
-  assert.deepEqual(h.waits, [5 * 60_000], '剩余 = 真实起始 + 15 分钟 - 现在');
   assert.deepEqual(h.commits[0]?.checkpoint, {
-    phase: 'run',
+    phase: 'await',
     workerConversationId: WORKER_CID,
+    submitted: false,
     startedAt,
     deadlineAt: startedAt + TIMEOUT_MS,
   });
+  const clock = scheduledRunClock(h.commits[0]!.checkpoint!, TIMEOUT_MS, h.clock.now);
+  assert.equal(clock.remainingMs, 5 * 60_000, '剩余 = 真实起始 + 15 分钟 - 现在');
 });
 
 test('再重启一次也不续期：12 分钟时只剩 3 分钟，起点没有被重写', async () => {
   const startedAt = T0 - 10 * 60_000;
-  const h = harness({ runRowStartedAt: startedAt });
+  const h = harness({ runRowStartedAt: startedAt, submissionStatus: 'placed' });
 
-  await h.run(runningCheckpoint());
-  const stamped = h.commits[0]!.checkpoint!;
+  await h.runAwait(awaitCheckpoint());
+  // 拿到落盘后的 checkpoint（`submitted: true`）
+  const stamped = h.commits.find((c) => c.checkpoint?.submitted === true)!.checkpoint!;
 
-  // 两分钟后又崩了一次：这一轮的 checkpoint 已经是落盘过的那份（带 startedAt）。
+  // 两分钟后又崩了一次：这一轮的 checkpoint 已经是落盘过的那份（带 startedAt / deadlineAt）。
   h.clock.now += 2 * 60_000;
-  await h.run(stamped);
+  const before = h.commits.length;
+  await h.runAwait(stamped);
 
-  assert.deepEqual(h.waits, [5 * 60_000, 3 * 60_000], '第二次重启读回的是真实起始时刻');
-  assert.equal(
-    h.commits.filter((commit) => commit.checkpoint?.status === undefined).length,
-    1,
-    '起始时刻只写这一次：再补写就等于又续了一轮',
-  );
+  const clock = scheduledRunClock(stamped, TIMEOUT_MS, h.clock.now);
+  assert.equal(clock.remainingMs, 3 * 60_000, '第二次重启读回的是真实起始时刻');
+  // 第二次不会再补写一次 startedAt/deadlineAt（只进入 sleepUntil）
+  const newlyStamped = h.commits
+    .slice(before)
+    .filter((c) => c.status === 'running' && c.checkpoint?.phase === 'await');
+  assert.equal(newlyStamped.length, 0, '起始时刻只写这一次：再补写就等于又续了一轮');
 });
 
 test('停摆跨过 deadline：不补跑、不重新 submit，直接按超时收尾', async () => {
   const h = harness({ runRowStartedAt: T0 - 20 * 60_000 });
 
-  await h.run(runningCheckpoint());
+  await h.runAwait(awaitCheckpoint());
 
   assert.deepEqual(h.submitted, [], '过点了就不再往执行会话里塞提示');
-  assert.deepEqual(h.waits, [], '也不进入等待');
+  assert.deepEqual(h.sleeps, [], '也不进入等待');
   assert.deepEqual(h.commits, [{ status: 'running', checkpoint: timeoutReport() }]);
   assert.deepEqual(h.aborted, [WORKER_CID]);
 });
 
 test('旧 checkpoint 且 run 行也没了：按现在补一个满窗，第二次不翻倍', async () => {
-  const h = harness();
+  const h = harness({ submissionStatus: 'placed' });
 
-  await h.run(runningCheckpoint());
-  assert.deepEqual(h.waits, [TIMEOUT_MS], '拿不到任何旧起点时只能从此刻起算');
+  await h.runAwait(awaitCheckpoint());
   assert.deepEqual(h.commits[0]?.checkpoint, {
-    phase: 'run',
+    phase: 'await',
     workerConversationId: WORKER_CID,
+    submitted: false,
     startedAt: T0,
     deadlineAt: T0 + TIMEOUT_MS,
   });
 
+  const stamped = h.commits.find((c) => c.checkpoint?.submitted === true)!.checkpoint!;
   h.clock.now += 60_000;
-  await h.run(h.commits[0]!.checkpoint!);
-  assert.deepEqual(h.waits, [TIMEOUT_MS, TIMEOUT_MS - 60_000], '补写的那一次就是起点，之后按它算');
+  await h.runAwait(stamped);
+  const clock = scheduledRunClock(stamped, TIMEOUT_MS, h.clock.now);
+  assert.equal(clock.remainingMs, TIMEOUT_MS - 60_000, '补写的那一次就是起点，之后按它算');
 });
 
 test('时钟回拨：startedAt 落在未来也只等一个窗口', async () => {
   const future = T0 + 2 * 60 * 60_000;
   const h = harness({ runRowStartedAt: future });
 
-  await h.run(runningCheckpoint());
+  await h.runAwait(awaitCheckpoint());
 
-  assert.deepEqual(h.waits, [TIMEOUT_MS], '时钟倒退被算成「已用 0」，不是「还欠 2 小时」');
+  const clock = scheduledRunClock(h.commits[0]!.checkpoint!, TIMEOUT_MS, h.clock.now);
+  assert.equal(clock.remainingMs, TIMEOUT_MS, '时钟倒退被算成「已用 0」，不是「还欠 2 小时」');
 });
 
 test('scheduledRunClock：deadlineAt 比 startedAt + timeoutMs 还远时按上限算', () => {
@@ -221,9 +239,9 @@ test('scheduledRunClock：deadlineAt 比 startedAt + timeoutMs 还远时按上�
   assert.equal(clock.stamped, false, '两个字段都在，不需要再写一次');
 });
 
-test('版本仍是 v1：不为本项升版、不写 migrate', () => {
+test('app.work 版本仍是 v1，没有 migrate', () => {
   const h = harness();
 
-  assert.equal(h.scheduler.runTask.definition.version, 1);
-  assert.equal(h.scheduler.runTask.definition.name, 'app.scheduled_run');
+  assert.equal(h.task.definition.version, 1);
+  assert.equal(h.task.definition.name, 'app.work');
 });

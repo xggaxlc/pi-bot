@@ -1,0 +1,91 @@
+import type {
+  EnvironmentHostKeyRecord,
+  EnvironmentProbeResult,
+  EnvironmentScanResult,
+  RemoteEnvironment,
+  RemoteEnvironmentInput,
+  SshConfigResponse,
+} from '../../types';
+import { api } from './client';
+
+export function listEnvironments(): Promise<RemoteEnvironment[]> {
+  return api<RemoteEnvironment[]>('/api/environments');
+}
+
+export function getSshConfig(): Promise<SshConfigResponse> {
+  return api<SshConfigResponse>('/api/environments/ssh-config');
+}
+
+export function upsertEnvironment(id: string, input: RemoteEnvironmentInput): Promise<RemoteEnvironment> {
+  return api<RemoteEnvironment>(`/api/environments/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteEnvironment(id: string): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/api/environments/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function scanEnvironment(id: string): Promise<EnvironmentScanResult> {
+  const res = await fetch(`/api/environments/${encodeURIComponent(id)}/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `扫描失败 (HTTP ${res.status})`) as Error & { code?: string };
+    err.code = data.code;
+    throw err;
+  }
+  return data as EnvironmentScanResult;
+}
+
+export async function acceptEnvironment(
+  id: string,
+  lines: string[],
+): Promise<{ ok: boolean; hostKey?: EnvironmentHostKeyRecord }> {
+  return api<{ ok: boolean; hostKey?: EnvironmentHostKeyRecord }>(
+    `/api/environments/${encodeURIComponent(id)}/accept`,
+    {
+      method: 'POST',
+      body: { lines },
+    },
+  );
+}
+
+export async function forgetEnvironment(id: string): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/api/environments/${encodeURIComponent(id)}/forget`, {
+    method: 'POST',
+  });
+}
+
+export async function probeEnvironment(
+  id: string,
+  options?: { signal?: AbortSignal },
+): Promise<EnvironmentProbeResult> {
+  // 不带 autoAccept：未知主机必须人工核对指纹后走 acceptEnvironment（D139 / D231）。
+  const signal = options?.signal;
+  const res = await fetch(`/api/environments/${encodeURIComponent(id)}/probe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+    signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: data.error || `探测失败 (HTTP ${res.status})`,
+      code: data.code,
+      // 未知主机：指纹与待接受的行要带出去给确认 UI（D138），否则用户无法核对
+      ...(data.hostKey ? { hostKey: data.hostKey } : {}),
+    };
+  }
+  return {
+    ok: true,
+    ...data,
+  };
+}

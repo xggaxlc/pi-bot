@@ -1,98 +1,43 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord';
 import { Harness, createRegistry } from '@earendil-works/pi-durable';
-import type {
-  Conversation,
-  ConversationId,
-  Cursor,
-  EntryRecord,
-  Extension,
-  TaskId,
-  Tx,
-} from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, Cursor, EntryRecord, Extension, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
-import type { IncomingFile } from '../attachments.js';
-import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
-import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
-import { BotDb } from '../db.js';
-import type { ApprovalRequest, TaskQuery } from '../db.js';
-import { bootWorkItems } from './work-items-boot.js';
-import type { WorkItemRetentionResult } from './retention-trash.js';
-import type { TodoItemView } from '../contracts/thread.js';
-import type { TodoUpdateAction } from './todos.js';
+import type { BotDb, TaskQuery } from '../db.js';
+import { BotDb as BotDbImpl } from '../db.js';
+import { saveCompactionSettings, type CompactionPolicy } from '../domain/compaction.js';
+import { savePluginsFile, type PluginsFile } from '../domain/plugins.js';
+import { saveSecurityPolicy, type SecurityPolicy } from '../domain/security.js';
+import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
+import type { SkillSaveInput } from '../domain/skill-save.js';
+import type { SkillPromoteInput } from '../domain/skill-promote.js';
 import { DomainStore } from '../domain/store.js';
-import type { Skill, SkillCatalog, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
-import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
-import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
-import { saveCompactionSettings } from '../domain/compaction.js';
-import type { CompactionPolicy } from '../domain/compaction.js';
-import { resolveSettings, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
-import { savePluginsFile } from '../domain/plugins.js';
-import type { PluginsFile } from '../domain/plugins.js';
-import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy } from '../domain/security.js';
-import type { SecurityPolicy } from '../domain/security.js';
-import type { EnvironmentHostKeyRecord } from '../domain/environments.js';
-import type {
-  BotConfig,
-  BoardTask,
-  GlobalChange,
-  ModelRef,
-  ScheduledTask,
-  ScheduledTaskRun,
-  ThinkingLevel,
-} from '../domain/types.js';
-import type { WorkDecisionAnswer, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../domain/types.js';
-import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
-import { closeCodemodeSandbox } from '../plugins/codemode.js';
-import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
-import { MemoryService } from '../memory/service.js';
+import type { TrashEntry } from '../domain/trash.js';
+import type { BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import { createLogger } from '../log.js';
+import { MemoryDb } from '../memory/db.js';
+import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
-import { MemoryDb } from '../memory/db.js';
-import type { MemoryScope } from '../memory/store.js';
-import { createLogger } from '../log.js';
-import { createApprovals, registerApprovalsController } from './approvals.js';
-import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
-import { RiskClassifier, createModelRiskClassifier } from './risk-classifier.js';
-import { createMigrations } from './migrations.js';
-import type { BotPurgeResult } from './delete-cascade.js';
-import type { TrashEntry } from '../domain/trash.js';
-import type { ThreadDoc } from './docs.js';
+import { closeCodemodeSandbox } from '../plugins/codemode.js';
+import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
+import type { ActivityFeed } from './activity-feed.js';
+import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
+import type { CollabService, ReportToUserInput } from './collab-service.js';
+import type { CompactionGate } from './compaction-gate.js';
+import type { ConversationService, ThreadSubscription } from './conversation-service.js';
+import type { EnvironmentsPool } from './environments-pool.js';
+import { EnvironmentsPool as EnvironmentsPoolImpl } from './environments-pool.js';
 import { EventBus, type DmActivity } from './events.js';
-import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
-import { EnvironmentsPool } from './environments-pool.js';
-import { ConversationService } from './conversation-service.js';
-import type { ThreadSubscription } from './conversation-service.js';
-import { UploadsService } from './uploads-service.js';
-import type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
-export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
-import { CollabService } from './collab-service.js';
-import type { ReportToUserInput, ReportToUserResult } from './collab-service.js';
-import { WorkService } from './work.js';
-import type { StopAllPreview, StopAllResult } from './work.js';
-import type { StaleRunningReport } from './stale-work.js';
-import { createSubagentTask } from './subagent.js';
-import { conversationIdOf, entryIdOf } from './ids.js';
+import type { FollowUpService } from './followups.js';
+import { entryIdOf } from './ids.js';
+import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
+import type { createLiveView } from './live-view.js';
+import type { createMigrations } from './migrations.js';
 import { ModelManager } from './models.js';
-import type { PluginServices } from './services.js';
-import { ThreadService } from './threads.js';
-import { createUsagePost, type UsagePost } from './usage-post.js';
-import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
-import type { SweepOutcome } from './delivery-sweep.js';
-import type { WorkTask } from './work-task.js';
-import type { RuntimeLock } from './runtime-lock.js';
-import { WorkRuntime } from './work-runtime.js';
-import { StopAll } from './stop-all.js';
-import { CompactionGate } from './compaction-gate.js';
-import { RetentionService } from './retention-service.js';
-import { ActivityFeed } from './activity-feed.js';
-import { SecretRequests } from './secret-requests.js';
-import { FollowUpService } from './followups.js';
-import { attachWebhookInbox, WebhookInboxService } from './webhooks.js';
-import { WorkDecisions } from './work-decisions.js';
-import { buildPluginServices } from './platform-services.js';
 import {
   acquirePlatformLock,
   createPlatformThreads,
@@ -104,12 +49,12 @@ import {
   recoverFromStorageFailure,
   runBootRepairs,
 } from './platform-boot.js';
-
 import {
   acceptEnvironmentHostKey as acceptEnvironmentHostKeyImpl,
   appendJournal as appendJournalImpl,
   closeEnvironmentConnection as closeEnvironmentConnectionImpl,
   enqueueDmDistill as enqueueDmDistillImpl,
+  evaluatePlatformCall as evaluatePlatformCallImpl,
   forgetEnvironmentHostKey as forgetEnvironmentHostKeyImpl,
   lastUserMessage as lastUserMessageImpl,
   listSkillFiles as listSkillFilesImpl,
@@ -117,21 +62,35 @@ import {
   probeEnvironment as probeEnvironmentImpl,
   promoteSkill as promoteSkillImpl,
   promptPreview as promptPreviewImpl,
-  readSkillFile as readSkillFileImpl,
   readSkill as readSkillImpl,
+  readSkillFile as readSkillFileImpl,
   saveSkill as saveSkillImpl,
   scanEnvironmentHostKey as scanEnvironmentHostKeyImpl,
   skillCatalog as skillCatalogImpl,
 } from './platform-facets.js';
-
-const log = createLogger('platform');
-const ctx: Context = BACKGROUND_CONTEXT;
-
-import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
-import { createLiveView } from './live-view.js';
+import { buildPluginServices } from './platform-services.js';
+import { createPlatformCollaborators } from './platform-wiring.js';
+import type { RetentionService } from './retention-service.js';
+import type { RiskClassifier } from './risk-classifier.js';
+import type { RuntimeLock } from './runtime-lock.js';
+import type { CreateScheduledTaskInput, SchedulerService, UpdateScheduledTaskPatch } from './scheduler.js';
+import type { SecretRequests } from './secret-requests.js';
+import type { PluginServices } from './services.js';
+import type { StopAll } from './stop-all.js';
 import { DecodeTimingStore } from './stream-timing.js';
+import type { ThreadQuery } from './thread-query.js';
+import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
+import type { ThreadService } from './threads.js';
+import type { UploadsRetentionResult, UploadsService } from './uploads-service.js';
+import type { UsagePost } from './usage-post.js';
+import type { WebhookInboxService } from './webhooks.js';
+import type { WorkService } from './work.js';
+import type { WorkDecisions } from './work-decisions.js';
+import { bootWorkItems } from './work-items-boot.js';
+import type { WorkRuntime } from './work-runtime.js';
+import type { WorkTask } from './work-task.js';
 
-
+export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type {
   CompactionFailureView,
   CompactionView,
@@ -142,20 +101,15 @@ export type {
   ThreadEntry,
   ThreadListener,
 } from './live-view.js';
-
-import { ThreadQuery, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
-import type { HistoryPage, TopicsResult } from './thread-query.js';
 export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 export type { HistoryPage, Topic, TopicsResult } from './thread-query.js';
-// `report_to_user` / 决定卡的契约（含校验器）随实现搬进 `collab-service.ts`（C1-i 第三刀），这里保持原来的导出面。
 export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';
 
+const log = createLogger('platform');
+const ctx: Context = BACKGROUND_CONTEXT;
 
-/**
- * Everything the app needs on top of the Harness: the domain model, the task board, approvals,
- * memory, and the event stream the UI subscribes to.
- */
+/** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
   readonly store: DomainStore;
   readonly db: BotDb;
@@ -163,440 +117,148 @@ export class Platform {
   readonly memoryDb: MemoryDb;
   readonly events = new EventBus();
   readonly models = new ModelManager();
+  readonly environmentsPool: EnvironmentsPool = new EnvironmentsPoolImpl(PATHS.data);
+  readonly scheduler: SchedulerService;
+  readonly approvals: ApprovalsController;
+  readonly webhooks: WebhookInboxService;
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
   private extensions!: Map<string, Extension>;
   private threads!: ThreadService;
-  private assignmentTask!: ReturnType<typeof createAssignmentTask>;
-  /** The v1 continuation of a round-capped assignment (D146). */
-  private assignmentResumeTask!: ReturnType<typeof createAssignmentResumeTask>;
-  private subagentTask!: ReturnType<typeof createSubagentTask>;
-  /** `app.work` v1：工单首轮 / 续跑 / 分身 / 定时运行的唯一任务定义（G4b-wire）。`start()` 里由 `workRuntime` 建。 */
   private workTask!: WorkTask;
-  /** `app.work` 的接线、送达账本、回执巡检与刷桶器：实现在 `work-runtime.ts`，`Platform` 只在启停时碰它。 */
   private readonly workRuntime: WorkRuntime;
-  /**
-   * `app.work` 的墙钟（定时任务执行的超时判定用它），生产里永远是 `Date.now()`。不进公开面：只有测试会换掉它
-   * （`test/dialog-batch3-cron.test.ts` 把钟拨过 1 分钟下限，不真等），调用时才取，所以换了立刻生效。
-   */
+  /** Test-only wall clock override for `app.work` timeout checks; defaults to `Date.now()`. */
   private workClock: () => number = () => Date.now();
-  /** 「全部停止」的预览与执行：实现在 `stop-all.ts`。 */
   private readonly stopAll: StopAll;
-  /** 压缩策略与阈值闸：实现在 `compaction-gate.ts`。 */
   private readonly compaction: CompactionGate;
-  /** 删 Bot 级联 / 回收站 / 启动保留：实现在 `retention-service.ts`。 */
   private readonly retention: RetentionService;
-  /** G-7 用量采集（R-01 段 2）：按会话串行的「读 `pi.usage` 差量 → 写 `usage_daily`」，`usage-post.ts` 建一次。 */
   private readonly usagePost: UsagePost;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private readonly riskClassifier: RiskClassifier;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
-  /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
   private readonly subscriptions = new Map<string, ThreadSubscription>();
-  /**
-   * 进程内最近完成请求的纯 decode 耗时表（首 token -> done，剥除 TTFT 与重试等待），供 TPS 计算读取。
-   */
   private readonly decodeTiming = new DecodeTimingStore();
-  /**
-   * The conversation view (entries, live state, recall index). Built in the constructor because it reads the
-   * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
-   */
   private readonly live: ReturnType<typeof createLiveView>;
-  /** Read-only thread views: current-topic window, history paging, topics (`thread-query.ts`, D127). */
   private readonly threadQuery: ThreadQuery;
-  /** Board + harness-task domain (D48, step 1): the logic lives in `work.ts`, `Platform` only delegates. */
   private readonly work: WorkService;
-  /** Per-bot scheduled tasks & durable worker runner (`scheduler.ts`). */
-  readonly scheduler: SchedulerService;
-  readonly environmentsPool = new EnvironmentsPool(PATHS.data);
   private readonly migrations: ReturnType<typeof createMigrations>;
-  private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
-  /** `send_file` / 删附件 / 上传目录 GC：实现全在 `uploads-service.ts`（C1-i 第一刀），`Platform` 只转发。 */
   private readonly uploads: UploadsService;
-  /** 会话侧的一切（归属 / 建会话 / 发消息 / 队列 / transcript / 订阅）：实现在 `conversation-service.ts`（C1-i 第二刀），`Platform` 只转发。 */
   private readonly conversations: ConversationService;
-  /** 协作侧的一切（派单 / 插话 / 续跑 / 取消 / 分身 / 发消息 / 报进展 / 对账）：实现在 `collab-service.ts`（C1-i 第三刀），`Platform` 只转发。 */
   private readonly collab: CollabService;
-  /** 记忆的写路径 / 检索 / 展开：实现在 `memory/service.ts`（M-g），`Platform` 只转发。 */
   private readonly memoryService: MemoryService;
-  /** 侧栏未读推送（R-07 / D198）：实现在 `activity-feed.ts`。 */
   private readonly activityFeed: ActivityFeed;
-  /** 决定卡状态投影与回答投递（D148）：实现在 `work-decisions.ts`。 */
   private readonly decisions: WorkDecisions;
-  /** 隔离凭据请求状态投影与提交通知：实现在 `secret-requests.ts`（不增 `Platform` 公开方法）。 */
   private readonly secretRequests: SecretRequests;
-  /** 轻量一次性会话跟进提醒：实现在 `followups.ts`（不增 `Platform` 公开方法）。 */
   private readonly followUps: FollowUpService;
-  /** 外部 Webhook 事件收件箱：实现在 `webhooks.ts`（不增 `Platform` 公开方法）。 */
-  private readonly webhooks: WebhookInboxService;
-  /** 当前处于 `live.running === true` 的会话 → 所属 Bot ID（用于 `botStatuses()` 覆盖 DM/分身等实时运行态）。 */
   private readonly runningConversations = new Map<string, string>();
-  /** 上次向 SSE 广播的 Bot 状态（`idle` / `busy`），仅在状态翻转时发 `bot_status`。 */
   private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy'>();
   private stopping = false;
   private eventsUnsub?: () => void;
-
-  async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
-    return await scanEnvironmentHostKeyImpl(this.environmentsPool, envId);
-  }
-
-  async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<EnvironmentHostKeyRecord | undefined> {
-    return await acceptEnvironmentHostKeyImpl(this.environmentsPool, envId, lines);
-  }
-
-  async forgetEnvironmentHostKey(envId: string): Promise<void> {
-    await forgetEnvironmentHostKeyImpl(this.environmentsPool, envId);
-  }
-
-  async probeEnvironment(envId: string): Promise<{
-    platform: string;
-    arch: string;
-    home: string;
-    warnings: string[];
-    daemonInfo?: {
-      version: string;
-      pid: number;
-      cwd: string;
-    };
-  }> {
-    return await probeEnvironmentImpl(this.environmentsPool, envId);
-  }
-
-  closeEnvironmentConnection(envId: string): void {
-    closeEnvironmentConnectionImpl(this.environmentsPool, envId);
-  }
+  private globalRevision = 0;
 
   constructor() {
     this.store = new DomainStore();
-    // Injected here rather than called from the routes: the store is the one place every writer goes through
-    // (routes, `Approvals.rememberAllow`, `deleteGroup`'s member rewrite), so nothing can silently skip it (D45).
     this.store.setChangeListener((what) => this.markGlobal(what));
-    this.db = new BotDb();
-    // G-7 用量采集（R-01 段 2）：`harness` 要等 `start()`，所以走取值函数；`bot.db` 在构造函数里就有了。
-    this.usagePost = createUsagePost({ db: this.db, harness: () => this.harness });
+    this.db = new BotDbImpl();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
-    this.migrations = createMigrations({ store: this.store });
-    this.approvals = createApprovals({
-      db: this.db,
-      events: this.events,
+
+    const c = createPlatformCollaborators({
       store: this.store,
-      harness: () => this.harness,
-      whoIs: (conversationId) => this.whoIs(conversationId),
-    });
-    registerApprovalsController(this, this.approvals);
-    this.riskClassifier = new RiskClassifier({
-      autoClassifier: createModelRiskClassifier(this.models, this.store),
-    });
-    this.live = createLiveView({
-      store: this.store,
-      models: this.models,
-      memoryDb: this.memoryDb,
-      threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
-      decisionOf: (progressId) => this.decisionOf(progressId),
-      secretRequestOf: (requestId) => this.secretRequests.secretRequestOf(requestId),
-      decodeTiming: (message) => this.decodeTiming.getTiming(message),
-    });
-    // `harness` only exists once `start()` has run, so the read models reach it through a getter.
-    this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
-    // 下面这些回调要晚绑定到「现在这个 platform」而不是某个快照；`this` 在箭头函数里指向外层，
-    // 所以先存一份。oxlint 的 no-this-alias 是防滥用，这里是有意为之（同 scheduler.ts）。
-    // oxlint-disable-next-line typescript/no-this-alias
-    const self = this;
-    this.work = new WorkService({
       db: this.db,
-      store: this.store,
-      events: this.events,
-      models: this.models,
-      // `threads`, the harness and the assignment task only exist once `start()` has run, so both are reached
-      // through getters rather than captured here.
-      get threads() {
-        return self.threads;
-      },
-      harness: () => this.harness,
-      assignmentTask: () => this.assignmentTask,
-      assignmentResumeTask: () => this.assignmentResumeTask,
-      subagentTask: () => this.subagentTask,
-      workTask: () => this.workTask,
-      whoIs: (conversationId) => this.whoIs(conversationId),
-      ensureDmThread: (botId) => this.ensureDmThread(botId),
-      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
-      noteActivity: (botIds) => this.activityFeed.noteActivity(botIds, 'task'),
-    });
-    this.uploads = new UploadsService({
-      db: this.db,
-      store: this.store,
-      harness: () => this.harness,
-      // `threads` is only assigned by `start()`, so it is reached through a getter (same shape as `WorkService`).
-      get threads() {
-        return self.threads;
-      },
-      live: this.live,
-      // `entryOf` is shared with `answerWorkDecision` (decision cards), so the single implementation stays on
-      // `Platform` and is injected here.
-      entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
-    });
-    this.conversations = new ConversationService({
-      db: this.db,
-      store: this.store,
-      models: this.models,
-      harness: () => this.harness,
-      // `threads` is only assigned by `start()`, so it is reached through a getter (same shape as `WorkService`).
-      get threads() {
-        return self.threads;
-      },
-      live: this.live,
-      threadQuery: this.threadQuery,
-      // 订阅表仍归 `Platform`：`stop()` 按原顺序扫一遍把它关掉，`test/subscribe.test.ts` 也直接摸它，本服务只往里写
-      // （同一个 Map 实例）。
-      subscriptions: this.subscriptions,
-      // 记忆蒸馏那半边：`resetThread` 只是它的一个调用方。
-      enqueueDmDistill: (conversationId, reason) => this.enqueueDmDistill(conversationId, reason),
-      // 审批留在 `Platform`（规格 §5）：`abort` 时要把等审批的提示拒掉。
-      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
-      // 协作那半边（第三刀）：`abort` 前后要认出「只是排队中的派发」（D42 / D118）。
-      queuedHandoffs: (conversationId) => this.collab.queuedHandoffs(conversationId),
-      markInterruptedHandoffs: (pending) => this.collab.markInterruptedHandoffs(pending),
-      onUnreadAppended: (conversationId) => this.activityFeed.noteEntryActivity(conversationId),
-      onLiveRunningChange: (conversationId, botId, running) =>
-        this.handleLiveRunningChange(conversationId, botId, running),
-    });
-    this.activityFeed = new ActivityFeed({
-      db: this.db,
-      events: this.events,
-      conversations: this.conversations,
-      threads: () => this.threads,
-    });
-    this.decisions = new WorkDecisions({
-      db: this.db,
-      events: this.events,
-      harness: () => this.harness,
-      entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
-    });
-    this.secretRequests = new SecretRequests({
-      db: this.db,
-      store: this.store,
-      events: this.events,
-      harness: () => this.harness,
-    });
-    this.followUps = new FollowUpService({
-      db: this.db,
-      store: this.store,
-      harness: () => this.harness,
-      conversationById: async (conversationId) => await this.harness.conversation(conversationIdOf(conversationId), ctx),
-      subscribe: (conversationId) => this.subscribe(conversationId),
-      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
-    });
-    this.webhooks = new WebhookInboxService({
-      db: this.db,
-      store: this.store,
-      ensureDmThread: (botId) => this.ensureDmThread(botId),
-      subscribe: (conversationId) => this.subscribe(conversationId),
-      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
-    });
-    attachWebhookInbox(this, this.webhooks);
-    this.collab = new CollabService({
-      db: this.db,
-      store: this.store,
-      // `work` 在构造函数里已经建好（上面）；`harness` / `threads` 要等 `start()`，走取值函数。
-      work: this.work,
-      harness: () => this.harness,
-      get threads() {
-        return self.threads;
-      },
-      // 会话侧的两个读法：规格 §5 禁止本服务 import `ConversationService`，所以以函数字段注入。
-      whoIs: (conversationId) => this.conversations.whoIs(conversationId),
-      listThreads: (botId) => this.conversations.listThreads(botId),
-      // 审批留在 `Platform`（规格 §5）。
-      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
-      isInterruptingQueue: (conversationId) => this.conversations.isInterruptingQueue(conversationId),
-    });
-    this.memoryService = new MemoryService({
-      store: this.store,
       memory: this.memory,
       memoryDb: this.memoryDb,
-      db: this.db,
-      // `harness` / `threads` / 蒸馏任务定义都由 `start()` 装上，走取值函数（同 `WorkService`）。
+      events: this.events,
+      models: this.models,
+      environmentsPool: this.environmentsPool,
+      subscriptions: this.subscriptions,
+      decodeTiming: this.decodeTiming,
       harness: () => this.harness,
+      threads: () => this.threads,
+      workTask: () => this.workTask,
+      services: () => this.services,
       memoryDistillTask: () => this.memoryDistillTask,
-      // 会话侧的两个读法（规格 §3：本文件不 import 会话服务）：`whoIs` 判归属，`listThreads` 扫 DM。
-      whoIs: (conversationId) => this.conversations.whoIs(conversationId),
-      listThreads: (botId) => this.conversations.listThreads(botId),
-      thread: (conversationId) => self.threads.thread(conversationId),
+      workClock: () => this.workClock(),
+      whoIs: (conversationId) => this.whoIs(conversationId),
+      decisionOf: (progressId) => this.decisionOf(progressId),
+      entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
+      ensureDmThread: (botId) => this.ensureDmThread(botId),
+      enqueueDmDistill: (conversationId, reason) => this.enqueueDmDistill(conversationId, reason),
+      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
+      handleLiveRunningChange: (conversationId, botId, running) =>
+        this.handleLiveRunningChange(conversationId, botId, running),
       refreshMemory: (conversationId) => this.refreshMemory(conversationId),
       toThreadEntry: (record) => this.toThreadEntry(record),
-    });
-    this.scheduler = new SchedulerService({
-      db: this.db,
-      store: this.store,
-      events: this.events,
-      harness: () => this.harness,
-      ensureDmThread: (botId) => this.ensureDmThread(botId),
-      ensureHome: (botId) => this.ensureHome(botId),
       subscribe: (conversationId) => this.subscribe(conversationId),
       unsubscribe: (conversationId) => this.unsubscribe(conversationId),
       archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
-      refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
-      liveFailure: async (conversationId) => (await this.liveState(conversationId)).failure,
-      createTaskWorkerConversation: (input) => this.createTaskWorkerConversation(input),
-      workTask: () => this.workTask,
-      abortConversation: async (conversationId) => {
-        const conv = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-        if (conv) {
-          this.releaseApprovals(conversationId);
-          await conv.abort(ctx, { background: true });
-        }
-      },
-    });
-    // 下面四个都是「从 Platform 原样搬出去的编排」：依赖指回 Platform 的同名方法，调用时才取（`harness` /
-    // `services` / `threads` 要等 `start()`）。
-    this.workRuntime = new WorkRuntime({
-      db: this.db,
-      store: this.store,
-      events: this.events,
-      scheduler: this.scheduler,
-      work: this.work,
-      usagePost: this.usagePost,
-      harness: () => this.harness,
-      services: () => this.services,
-      ensureDmThread: (botId) => this.ensureDmThread(botId),
-      subscribe: (conversationId) => this.subscribe(conversationId),
-      createTaskWorkerConversation: (input) => this.createTaskWorkerConversation(input),
-      archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
-      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
       liveState: (conversationId) => this.liveState(conversationId),
-      reconfigureWorker: ({ conversationId, model, thinkingLevel }) =>
-        this.threads.setThreadAgentOverrides(conversationId, { model, thinkingLevel }),
+      createTaskWorkerConversation: (input) => this.createTaskWorkerConversation(input),
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.appendJournal(input),
-      noteWorkActivity: (workId) => this.activityFeed.noteWorkActivity(workId),
-      onWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
-      now: () => this.workClock(),
-    });
-    this.stopAll = new StopAll({
-      db: this.db,
-      work: this.work,
-      conversations: this.conversations,
-      harness: () => this.harness,
-      liveState: (conversationId) => this.liveState(conversationId),
-      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
-      cancelFollowUpsForConversation: (conversationId) => this.followUps.cancelForConversation(conversationId),
-    });
-    this.compaction = new CompactionGate({
-      store: this.store,
-      models: this.models,
-      harness: () => this.harness,
-      whoIs: (conversationId) => this.whoIs(conversationId),
-    });
-    this.retention = new RetentionService({
-      db: this.db,
-      memoryDb: this.memoryDb,
-      harness: () => this.harness,
-      threads: () => this.threads,
-      unsubscribe: (conversationId) => this.conversations.unsubscribe(conversationId),
+      handleWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
-      deleteWebhookSecretsForBot: (botId) => this.webhooks.deleteSecretsForBot(botId),
+      ensureHome: (botId) => this.ensureHome(botId),
     });
+
+    this.usagePost = c.usagePost;
+    this.migrations = c.migrations;
+    this.approvals = c.approvals;
+    this.riskClassifier = c.riskClassifier;
+    this.live = c.live;
+    this.threadQuery = c.threadQuery;
+    this.work = c.work;
+    this.uploads = c.uploads;
+    this.conversations = c.conversations;
+    this.activityFeed = c.activityFeed;
+    this.decisions = c.decisions;
+    this.secretRequests = c.secretRequests;
+    this.followUps = c.followUps;
+    this.webhooks = c.webhooks;
+    this.collab = c.collab;
+    this.memoryService = c.memoryService;
+    this.scheduler = c.scheduler;
+    this.workRuntime = c.workRuntime;
+    this.stopAll = c.stopAll;
+    this.compaction = c.compaction;
+    this.retention = c.retention;
+
     this.eventsUnsub = this.events.subscribe((event) => {
-      if (event.type === 'task') {
-        this.emitBotStatusIfChanged(event.data.toBotId);
-      } else if (event.type === 'schedule') {
-        this.emitBotStatusIfChanged(event.data.botId);
-      }
+      if (event.type === 'task') this.emitBotStatusIfChanged(event.data.toBotId);
+      else if (event.type === 'schedule') this.emitBotStatusIfChanged(event.data.botId);
     });
   }
 
-  // -------------------------------------------------------------- global events
-  /**
-   * Monotonic counter for `global` events (D45). It only exists so a client can tell two identical-looking
-   * refreshes apart; nothing on the server compares revisions.
-   */
-  private globalRevision = 0;
+  // -------------------------------------------------------------- environments
+  async scanEnvironmentHostKey(envId: string) { return await scanEnvironmentHostKeyImpl(this.environmentsPool, envId); }
+  async acceptEnvironmentHostKey(envId: string, lines: readonly string[]) { return await acceptEnvironmentHostKeyImpl(this.environmentsPool, envId, lines); }
+  async forgetEnvironmentHostKey(envId: string): Promise<void> { await forgetEnvironmentHostKeyImpl(this.environmentsPool, envId); }
+  async probeEnvironment(envId: string) { return await probeEnvironmentImpl(this.environmentsPool, envId); }
+  closeEnvironmentConnection(envId: string): void { closeEnvironmentConnectionImpl(this.environmentsPool, envId); }
 
-  /**
-   * Tell every connected window that something **app-wide** changed. The payload is deliberately coarse: the
-   * client just refetches `/api/bootstrap`, so a fine-grained diff would only add a schema to maintain.
-   *
-   * Per-conversation facts do not come through here — see the note in `events.ts`.
-   */
+  // -------------------------------------------------------------- global events & settings
   markGlobal(what: GlobalChange): void {
     this.globalRevision += 1;
     this.events.publish({ type: 'global', data: { what, revision: this.globalRevision } });
   }
-
-  /**
-   * Global settings live in yaml files written by free functions, so — unlike bots and groups — the store
-   * cannot announce them. These wrappers are the write path the API uses, which keeps the notification at the
-   * boundary instead of sprinkling `markGlobal` over the routes (D45).
-   */
-  saveGlobalSettings(values: Record<string, unknown>): void {
-    writeGlobalSettings(values);
-    this.markGlobal('settings');
-  }
-
-  saveCompactionSettings(policy: CompactionPolicy): CompactionPolicy {
-    const saved = saveCompactionSettings(policy);
-    this.markGlobal('settings');
-    return saved;
-  }
-
-  saveModelCompaction(patch: Record<string, number | null>): Record<string, number> {
-    const saved = writeModelCompaction(patch);
-    this.markGlobal('settings');
-    return saved;
-  }
-
-  savePlugins(file: PluginsFile): PluginsFile {
-    savePluginsFile(file);
-    this.markGlobal('settings');
-    return file;
-  }
-
-  saveSecurity(policy: SecurityPolicy): void {
-    saveSecurityPolicy(policy);
-    this.markGlobal('settings');
-  }
-
-  async saveUserProfile(text: string): Promise<void> {
-    // 实现搬进 `memory/service.ts`（M-g）：写 profile，再对每个 Bot 的 DM 重冻一次。
-    return await this.memoryService.saveUserProfile(text);
-  }
-
-  saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> {
-    const saved = writeBotOverrides(botId, patch);
-    // Overrides ride on the bot, so other windows see them as a bot change.
-    this.markGlobal('bots');
-    return saved;
-  }
-
-  /**
-   * 清掉尚未抢 `receipt_id` 的历史合批遗留行（测试与「启动清理升级前遗留未投递回执」用）。实现在 `work-runtime.ts`。
-   */
-  async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> {
-    await this.workRuntime.flushReceiptBatches(options);
-  }
-
-  /** 现在就把回执巡检跑一次（与 `flushReceiptBatches` 对称）。实现在 `work-runtime.ts`。 */
-  async sweepReceiptsOnce(): Promise<SweepOutcome> {
-    return this.workRuntime.sweepReceiptsOnce();
-  }
+  saveGlobalSettings(values: Record<string, unknown>): void { writeGlobalSettings(values); this.markGlobal('settings'); }
+  saveCompactionSettings(policy: CompactionPolicy): CompactionPolicy { const s = saveCompactionSettings(policy); this.markGlobal('settings'); return s; }
+  saveModelCompaction(patch: Record<string, number | null>): Record<string, number> { const s = writeModelCompaction(patch); this.markGlobal('settings'); return s; }
+  savePlugins(file: PluginsFile): PluginsFile { savePluginsFile(file); this.markGlobal('settings'); return file; }
+  saveSecurity(policy: SecurityPolicy): void { saveSecurityPolicy(policy); this.markGlobal('settings'); }
+  async saveUserProfile(text: string): Promise<void> { return await this.memoryService.saveUserProfile(text); }
+  saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> { const s = writeBotOverrides(botId, patch); this.markGlobal('bots'); return s; }
+  async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> { await this.workRuntime.flushReceiptBatches(options); }
+  async sweepReceiptsOnce() { return this.workRuntime.sweepReceiptsOnce(); }
 
   // ------------------------------------------------------------------ boot
-
-  /**
-   * Boot order is a hard constraint, so it stays readable here; each step's body lives in `platform-boot.ts`.
-   */
+  /** Boot order is a hard constraint; step bodies live in `platform-boot.ts`. */
   async start(): Promise<void> {
     this.runtimeLock = await acquirePlatformLock();
-    // C1-f2 工单 D：启动闸门。位置是硬要求（`docs/archive/refactor/c1f2-plan.md` §1.2）：**runtime 锁之后**
-    // （两个进程不能同时迁移），**`models.init()` 之前**（它要读 Bot 配置，迁移失败就不该继续）。
-    // 更要紧的是比 `reconcileBoardTasks` / `scheduler.start()` 早——那两段会写看板与运行行，
-    // 放在 `listen` 正前方的话它们已经写过旧表了。失败抛 `WorkItemsBootError`，`server.ts` 按 exitCode 退出，
-    // 不 listen（不是「尽量补上再起」）。
     bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
@@ -605,7 +267,6 @@ export class Platform {
 
     this.registry = createPluginRegistry(this.extensions);
     const tasks = createTaskDefinitions({
-      services: this.services,
       db: this.db,
       store: this.store,
       memory: this.memory,
@@ -613,19 +274,12 @@ export class Platform {
       models: this.models,
       harness: () => this.harness,
     });
-    this.assignmentTask = tasks.assignmentTask;
-    this.assignmentResumeTask = tasks.assignmentResumeTask;
-    this.subagentTask = tasks.subagentTask;
     this.memoryDistillTask = tasks.memoryDistillTask;
     this.dmDistillTask = tasks.dmDistillTask;
     this.workTask = this.workRuntime.buildWorkTask();
     installTaskDefinitions(this.registry, [
-      this.assignmentTask,
-      this.assignmentResumeTask,
-      this.subagentTask,
       this.memoryDistillTask,
       this.dmDistillTask,
-      this.scheduler.runTask,
       this.workTask,
       this.scheduler.routineTask,
     ]);
@@ -665,21 +319,14 @@ export class Platform {
       migrateLegacyTeamsDir: () => this.migrations.migrateLegacyTeamsDir(),
       reindexThreads: () => this.reindexThreads(),
     });
-    // A board row must never outlive the harness task behind it: two stale `running` rows already fill
-    // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
     await this.collab.reconcileBoardTasks();
     await this.collab.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
     await this.followUps.reconcileFollowUps();
-    // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
-    // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();
-    // H4 回执巡检 + 启动清历史未投递回执：与 `scheduler.start()` 同一段，都是「启动之后才有的钟」。
     this.workRuntime.startClocks();
-    // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
-    // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
     this.startUploadsGc();
 
     this.harness.closed.then((end) => {
@@ -690,10 +337,7 @@ export class Platform {
     log.info('platform ready');
   }
 
-  /** Reloads the model catalog from models.json in-memory without service restart. */
-  async reloadModels(): Promise<void> {
-    await this.models.reload();
-  }
+  async reloadModels(): Promise<void> { await this.models.reload(); }
 
   async stop(): Promise<void> {
     this.stopping = true;
@@ -710,19 +354,8 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
-    // Write the pending index batch while the memory database is still open. A throwing flush must not skip
-    // the closes below, or the connections leak on a shutdown that is already failing.
-    try {
-      this.live.flushIndexNow();
-    } catch (error) {
-      log.warn('flush index on stop failed', error);
-    }
-    try {
-      await this.harness?.close(ctx);
-      await this.storage?.close(ctx);
-    } catch (error) {
-      log.warn('shutdown error', error);
-    }
+    try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
+    try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
     this.db.close();
     this.memoryDb.close();
     await closeAllMcpClients();
@@ -730,9 +363,7 @@ export class Platform {
     this.runtimeLock?.release();
   }
 
-  get threadService(): ThreadService {
-    return this.threads;
-  }
+  get threadService(): ThreadService { return this.threads; }
 
   private buildServices(): PluginServices {
     return buildPluginServices({
@@ -755,213 +386,62 @@ export class Platform {
     });
   }
 
-  /**
-   * Enqueue background post-task memory distillation (`app.memory.distill`) owned by the executor's DM (D61).
-   * Non-blocking (`background: true`) and never marks the DM `running: true`; skipped immediately when already
-   * distilled or when the board row did not settle as `completed`.
-   */
-  async scheduleTaskMemoryDistill(taskId: string): Promise<void> {
-    return await this.memoryService.scheduleTaskMemoryDistill(taskId);
-  }
-
-  // --------------------------------------------------------------- threads
-  /**
-   * One line in a Bot's journal (M-d). `onceKey` rides on `index_state` (the same table distillation de-duplicates
-   * with): a replay finds the key and writes nothing. Journal failures are logged by the writer and never thrown.
-   */
-  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean {
-    return appendJournalImpl(this.memoryDb, input);
-  }
-
-  /**
-   * Enqueue DM distillation (`app.memory.distill-dm`) for a dm that is about to be compacted or reset (M-e).
-   *
-   * Enqueued **before** the re-freeze; the task is `background: true`, so its writes may land just after this snapshot —
-   * that is the same timing the work-order distillation has, and it is why the task never calls `refreshMemory`.
-   * Only the Bot's own dm, only when the memory plugin and its `autoReview` allow it, and only once per head entry.
-   * A failure here is logged and never blocks the compaction or reset that asked for it.
-   */
+  async scheduleTaskMemoryDistill(taskId: string): Promise<void> { return await this.memoryService.scheduleTaskMemoryDistill(taskId); }
+  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean { return appendJournalImpl(this.memoryDb, input); }
   async enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void> {
     await enqueueDmDistillImpl(
-      {
-        harness: this.harness,
-        store: this.store,
-        memoryDb: this.memoryDb,
-        dmDistillTask: this.dmDistillTask,
-        knownPlugins: PLUGIN_META,
-      },
+      { harness: this.harness, store: this.store, memoryDb: this.memoryDb, dmDistillTask: this.dmDistillTask, knownPlugins: PLUGIN_META },
       conversationId,
       reason,
     );
   }
 
-  // -------------------------------------- 会话（C1-i 第二刀）：实现全在 `conversation-service.ts`
-  // 名字 / 参数 / 返回值一字不变，这里只转发；原来的长篇说明随实现搬过去了。
-  async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
-    return await this.conversations.whoIs(conversationId);
-  }
-
-  async initThread(tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
-    return await this.conversations.initThread(tx, conversationId, init);
-  }
-
+  // -------------------------------------- conversations (`conversation-service.ts`)
+  async whoIs(...args: Parameters<ConversationService['whoIs']>) { return await this.conversations.whoIs(...args); }
+  async initThread(tx: Tx, conversationId: ConversationId, init: Parameters<ConversationService['initThread']>[2]): Promise<void> { return await this.conversations.initThread(tx, conversationId, init); }
   async ensureDmThread(botId: string): Promise<Conversation> {
     const dm = await this.conversations.ensureDmThread(botId);
-    // R-07（D198）：一个**从没被打开过**的 dm 也必须被观察，否则它的第一条回复 / 第一条回执不会推 `activity`。
-    // 幂等：已经订阅过就是加一个空监听。与 `reindexThreads()` 对老会话做的事、以及下面两处 `exhaust*` 的写法一致。
+    // Ensure newly created DMs are observed so first activity events reach the sidebar.
     this.subscribe(String(dm.id));
     return dm;
   }
-
-  async createTaskWorkerConversation(input: {
-    botId: string;
-    boardTaskId: string;
-    title: string;
-    depth: number;
-    runtimeTaskId: TaskId;
-    /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
-    fresh?: boolean;
-    model?: ModelRef;
-    thinkingLevel?: ThinkingLevel;
-  }): Promise<{ conversationId: string; created: boolean }> {
-    return await this.conversations.createTaskWorkerConversation(input);
-  }
-
-  async listThreads(botId?: string) {
-    return await this.conversations.listThreads(botId);
-  }
-
-  async thread(conversationId: string) {
-    return await this.conversations.thread(conversationId);
-  }
-
+  async createTaskWorkerConversation(input: Parameters<ConversationService['createTaskWorkerConversation']>[0]) { return await this.conversations.createTaskWorkerConversation(input); }
+  async listThreads(botId?: string) { return await this.conversations.listThreads(botId); }
+  async thread(conversationId: string) { return await this.conversations.thread(conversationId); }
   async dmActivities(limit = 30): Promise<DmActivity[]> {
-    const [rows, marks] = await Promise.all([
-      this.conversations.dmActivities(limit),
-      Promise.resolve(this.db.listReadWatermarks()),
-    ]);
-    return rows.map((row) => {
-      const readSeq = marks[row.botId];
-      return readSeq === undefined ? row : { ...row, readSeq };
-    });
+    const [rows, marks] = await Promise.all([this.conversations.dmActivities(limit), Promise.resolve(this.db.listReadWatermarks())]);
+    return rows.map((row) => { const readSeq = marks[row.botId]; return readSeq === undefined ? row : { ...row, readSeq }; });
   }
-
-  async archiveThread(conversationId: string, archived: boolean): Promise<void> {
-    return await this.conversations.archiveThread(conversationId, archived);
-  }
-
-  async refreshMemory(conversationId: string): Promise<void> {
-    await this.threads.refreshMemory(conversationId);
-  }
-
-  // 会话侧的其余转发（同 `conversation-service.ts`）：重建上下文、发消息、是不是本 Bot 的 dm。
+  async archiveThread(conversationId: string, archived: boolean): Promise<void> { return await this.conversations.archiveThread(conversationId, archived); }
+  async refreshMemory(conversationId: string): Promise<void> { await this.threads.refreshMemory(conversationId); }
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
     const botId = this.threads?.botIdOf(conversationId);
     await this.conversations.resetThread(conversationId, handoff);
     if (botId) this.collab.resetBotMessageStreak(botId);
   }
-
-  async updateTodos(
-    conversationId: string,
-    input: { action: TodoUpdateAction; id?: string },
-  ): Promise<{ ok: true; todos: TodoItemView[] } | { ok: false; status: 404 | 400; code: string; message: string }> {
-    return await this.conversations.updateTodos(conversationId, input);
-  }
-
-  async sendUserMessage(input: {
-    botId: string;
-    text: string;
-    mode?: 'steer' | 'followUp' | 'interrupt';
-    threadId?: string;
-    files?: IncomingFile[];
-  }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
+  async updateTodos(conversationId: string, input: Parameters<ConversationService['updateTodos']>[1]) { return await this.conversations.updateTodos(conversationId, input); }
+  async sendUserMessage(input: Parameters<ConversationService['sendUserMessage']>[0]) {
     const res = await this.conversations.sendUserMessage(input);
     this.collab.resetBotMessageStreak(input.botId);
     return res;
   }
-
-  async abortThread(conversationId: string): Promise<void> {
-    return await this.conversations.abortThread(conversationId);
-  }
-
-  async isBotDm(botId: string, conversationId: string): Promise<boolean> {
-    return await this.conversations.isBotDm(botId, conversationId);
-  }
-
-  /** What 「全部停止」 would stop, without touching anything. Implementation: `stop-all.ts`. */
-  async previewStopAll(botId: string, conversationId: string): Promise<StopAllPreview> {
-    return await this.stopAll.previewStopAll(botId, conversationId);
-  }
-
-  /** 「全部停止」(C1-c). Implementation and the full contract (G-60 `fromOwnRun` included): `stop-all.ts`. */
-  async stopAllWork(botId: string, options: Parameters<StopAll['stopAllWork']>[1]): Promise<StopAllResult> {
-    return await this.stopAll.stopAllWork(botId, options);
-  }
-
-  // 队列四操作、transcript / 历史分页 / 主题、live 状态与订阅（同 `conversation-service.ts`）。
-  async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return await this.conversations.steerQueueItem(conversationId, submissionId);
-  }
-
-  async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return await this.conversations.interruptQueueItem(conversationId, submissionId);
-  }
-
-  async editQueueItem(
-    conversationId: string,
-    submissionId: string,
-    text: string,
-    options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
-  ): Promise<boolean> {
-    return await this.conversations.editQueueItem(conversationId, submissionId, text, options);
-  }
-
-  async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return await this.conversations.cancelQueueItem(conversationId, submissionId);
-  }
-
-  async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-    return await this.conversations.transcript(conversationId, limit);
-  }
-
-  async transcriptWindow(
-    conversationId: string,
-    limit = TRANSCRIPT_LIMIT,
-  ): Promise<{ entries: ThreadEntry[]; truncated: boolean }> {
-    return await this.conversations.transcriptWindow(conversationId, limit);
-  }
-
-  async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
-    return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit);
-  }
-
-  async historyPage(
-    conversationId: string,
-    options: { limit: number; cursor?: Cursor; around?: string },
-  ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-    return await this.conversations.historyPage(conversationId, options);
-  }
-
-  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
-    return await this.conversations.topics(conversationId, maxRecords);
-  }
-
-  async liveState(conversationId: string): Promise<LiveStateView> {
-    return await this.conversations.liveState(conversationId);
-  }
-
-  unsubscribe(conversationId: string): void {
-    this.conversations.unsubscribe(conversationId);
-  }
-
-  subscribe(conversationId: string, listener?: ThreadListener): () => void {
-    return this.conversations.subscribe(conversationId, listener);
-  }
-
-  private toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
-    return this.live.toThreadEntry(record);
-  }
-
+  async abortThread(conversationId: string): Promise<void> { return await this.conversations.abortThread(conversationId); }
+  async isBotDm(botId: string, conversationId: string): Promise<boolean> { return await this.conversations.isBotDm(botId, conversationId); }
+  async previewStopAll(botId: string, conversationId: string) { return await this.stopAll.previewStopAll(botId, conversationId); }
+  async stopAllWork(botId: string, options: Parameters<StopAll['stopAllWork']>[1]) { return await this.stopAll.stopAllWork(botId, options); }
+  async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.steerQueueItem(conversationId, submissionId); }
+  async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.interruptQueueItem(conversationId, submissionId); }
+  async editQueueItem(conversationId: string, submissionId: string, text: string, options?: Parameters<ConversationService['editQueueItem']>[3]): Promise<boolean> { return await this.conversations.editQueueItem(conversationId, submissionId, text, options); }
+  async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.cancelQueueItem(conversationId, submissionId); }
+  async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> { return await this.conversations.transcript(conversationId, limit); }
+  async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT) { return await this.conversations.transcriptWindow(conversationId, limit); }
+  async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> { return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit); }
+  async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string }) { return await this.conversations.historyPage(conversationId, options); }
+  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS) { return await this.conversations.topics(conversationId, maxRecords); }
+  async liveState(conversationId: string): Promise<LiveStateView> { return await this.conversations.liveState(conversationId); }
+  unsubscribe(conversationId: string): void { this.conversations.unsubscribe(conversationId); }
+  subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }
+  private toThreadEntry(record: EntryRecord): ThreadEntry | undefined { return this.live.toThreadEntry(record); }
 
   private async reindexThreads(): Promise<void> {
     const threads = await this.threads.threads();
@@ -972,158 +452,33 @@ export class Platform {
     log.info(`observing ${threads.length} thread(s)`);
   }
 
-  // ------------------------- 协作（C1-i 第三刀）：实现全在 `collab-service.ts`
-  // 派单 / 插话 / 续跑 / 取消 / 分身 / `send_bot_message` / `report_to_user` / 对账：名字、参数、返回值一字不变，
-  // 这里只转发；原来的长篇说明随实现搬过去了。
-  markTaskDriver(conversationId: string, taskId: string): void {
-    this.collab.markTaskDriver(conversationId, taskId);
-  }
-
-  clearTaskDriver(conversationId: string, taskId: string): void {
-    this.collab.clearTaskDriver(conversationId, taskId);
-  }
-
-  dispatchDepth(fromConversationId: string): number {
-    return this.collab.dispatchDepth(fromConversationId);
-  }
-
-  async assignTask(input: {
-    fromConversationId: string;
-    toBotId: string;
-    title: string;
-    spec: string;
-    priority?: BoardTask['priority'];
-  }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-    return await this.collab.assignTask(input);
-  }
-
-  async messageTask(input: {
-    taskId: string;
-    text: string;
-    mode: 'steer' | 'followUp' | 'interrupt';
-    fromBotId: string;
-    fromConversationId?: string;
-  }): Promise<{ ok: boolean; message: string }> {
-    return await this.collab.messageTask(input);
-  }
-
-  /** Resume a work order stopped at its tool-round cap, in the same session (D146). */
-  async continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    already?: boolean;
-    round?: number;
-  }> {
-    return await this.collab.continueTask(input);
-  }
-
-  /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */
-  async conversationBusy(conversationId: string): Promise<boolean> {
-    return await this.collab.conversationBusy(conversationId);
-  }
-
-  async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
-    return await this.collab.cancelTask(input);
-  }
-
-  async cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
+  // ------------------------- collaboration (`work.ts` & `collab-service.ts`)
+  markTaskDriver(conversationId: string, taskId: string): void { this.work.markTaskDriver(conversationId, taskId); }
+  clearTaskDriver(conversationId: string, taskId: string): void { this.work.clearTaskDriver(conversationId, taskId); }
+  dispatchDepth(fromConversationId: string): number { return this.work.dispatchDepth(fromConversationId); }
+  async assignTask(input: Parameters<WorkService['assignTask']>[0]) { return await this.work.assignTask(input); }
+  async messageTask(input: Parameters<WorkService['messageTask']>[0]) { return await this.work.messageTask(input); }
+  async continueTask(input: Parameters<WorkService['continueTask']>[0]) { return await this.work.continueTask(input); }
+  async conversationBusy(conversationId: string): Promise<boolean> { return await this.collab.conversationBusy(conversationId); }
+  async cancelTask(input: Parameters<WorkService['cancelTask']>[0]) { return await this.work.cancelTask(input); }
+  async cancelSubagent(input: Parameters<CollabService['cancelSubagent']>[0]) {
     const res = await this.collab.cancelSubagent(input);
     const run = this.db.getSubagent(input.runId);
     if (run) this.emitBotStatusIfChanged(run.botId);
     return res;
   }
+  async messageSubagent(input: Parameters<CollabService['messageSubagent']>[0]) { return await this.collab.messageSubagent(input); }
+  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> { return await this.collab.settleTasksOfDeletedBot(input); }
+  updateTaskProgress(taskId: string, progress: string): void { this.work.updateTaskProgress(taskId, progress); }
+  async sendBotMessage(...args: Parameters<CollabService['sendBotMessage']>) { return await this.collab.sendBotMessage(...args); }
+  async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
+  decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
+  async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
+  closeDecisionsAnsweredByText(conversationId: string): number { return this.decisions.closeAnsweredByText(conversationId); }
 
-  async messageSubagent(input: {
-    runId: string;
-    text: string;
-    mode?: 'steer' | 'followUp';
-  }): Promise<{ ok: boolean; message: string; runId?: string }> {
-    return await this.collab.messageSubagent(input);
-  }
-
-  /**
-   * Settle the unfinished tasks of a bot that is about to be deleted (D119). Called by `DELETE /api/bots/:id`
-   * **before** the bot is removed: the notice names it, and the rows must stop holding the concurrency quota the
-   * moment the executor no longer exists.
-   */
-  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
-    return await this.collab.settleTasksOfDeletedBot(input);
-  }
-
-  updateTaskProgress(taskId: string, progress: string): void {
-    this.collab.updateTaskProgress(taskId, progress);
-  }
-
-  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }, options: { now?: number } = {}): Promise<{ ok: boolean; message: string }> {
-    return await this.collab.sendBotMessage(input, options);
-  }
-
-  async reportToUser(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {
-    return await this.collab.reportToUser(input, options);
-  }
-
-  /** Projection for `toThreadEntry` (`LiveViewDeps.decisionOf`): implementation in `work-decisions.ts`. */
-  decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined {
-    return this.decisions.decisionOf(progressId);
-  }
-
-  /** `POST /api/work/:id/decisions/:progressId` (D148): implementation in `work-decisions.ts`. */
-  async answerWorkDecision(input: {
-    workId: string;
-    progressId: string;
-    optionId?: string;
-    optionIds?: string[];
-    text?: string;
-    answers?: WorkDecisionQuestionAnswer[];
-    now?: number;
-  }): Promise<{ status: number; body: Record<string, unknown> }> {
-    return await this.decisions.answerWorkDecision(input);
-  }
-
-  /**
-   * 用户在这个会话里自己发了消息（D238）：把它还 open 的决定卡标成「已经用文字回复了」，返回关掉的张数。
-   * 实现（含 SSE 广播）在 `work-decisions.ts`；**只**由 `POST /api/bots/:id/messages` 调用。
-   */
-  closeDecisionsAnsweredByText(conversationId: string): number {
-    return this.decisions.closeAnsweredByText(conversationId);
-  }
-
-  /**
-   * Deliver one file into the conversation the tool is running in (`send_file`).
-   *
-   * C1-i 第一刀：实现搬到 `uploads-service.ts`（`UploadsService.sendFile`），这里只转发；签名、返回值与行为
-   * 一字不变，原来的长篇说明见那边。
-   */
-  async sendFile(input: {
-    botId: string;
-    conversationId: string;
-    rawPath: string;
-    caption?: string;
-    /**
-     * Bytes already read **from the conversation's machine** (R-f). Present only when the conversation runs on a
-     * remote environment: `send_file` then never resolves the path here, so a file of the same name on this server
-     * cannot be delivered by mistake. What follows (type / magic / quota / copy) is the same code either way.
-     */
-    source?: OutboundSourceBytes;
-  }): Promise<{ ok: boolean; code: OutboundCode; message: string }> {
-    return await this.uploads.sendFile(input);
-  }
-
-  /**
-   * Delete one attachment of one `send_file` delivery (D115).
-   *
-   * C1-i 第一刀：实现搬到 `uploads-service.ts`（`UploadsService.deleteAttachment`），这里只转发。校验顺序、
-   * 墓碑写入与引用扫描都在那边，见那边的文档注释。
-   */
-  async deleteAttachment(input: {
-    conversationId: string;
-    entryId: string;
-    index: number;
-  }): Promise<DeleteAttachmentResult> {
-    return await this.uploads.deleteAttachment(input);
-  }
-
-  /** One entry of one conversation, or `undefined` when that id is not an entry of it. */
+  // -------------------------------------- uploads (`uploads-service.ts`)
+  async sendFile(input: Parameters<UploadsService['sendFile']>[0]) { return await this.uploads.sendFile(input); }
+  async deleteAttachment(input: Parameters<UploadsService['deleteAttachment']>[0]) { return await this.uploads.deleteAttachment(input); }
   private async entryOf(conversation: Conversation, entryId: string): Promise<EntryRecord | undefined> {
     const numeric = Number(entryId);
     if (!Number.isSafeInteger(numeric) || numeric <= 0) return undefined;
@@ -1131,203 +486,44 @@ export class Platform {
     const first = page.items[0];
     return first && String(first.id) === String(entryId) ? first : undefined;
   }
+  uploadsUsage() { return this.uploads.uploadsUsage(); }
+  startUploadsGc(firstDelayMs?: number, intervalMs?: number): void { this.uploads.startUploadsGc(firstDelayMs, intervalMs); }
+  runUploadsGcNow() { return this.uploads.runUploadsGcNow(); }
+  async applyUploadsRetention(options: Parameters<UploadsService['applyRetention']>[0] = {}): Promise<UploadsRetentionResult> { return this.uploads.applyRetention(options); }
 
-  /** Read-only view of `bots/<id>/uploads` for the settings screen (D116). 实现见 `uploads-service.ts`。 */
-  uploadsUsage(): UploadsUsage {
-    return this.uploads.uploadsUsage();
-  }
-
-  /** Start the uploads sweep: first run after a short delay, then once a day (`uploads-gc.ts`). */
-  startUploadsGc(firstDelayMs?: number, intervalMs?: number): void {
-    this.uploads.startUploadsGc(firstDelayMs, intervalMs);
-  }
-
-  /** Run one sweep now (the scheduled one, or a test driving it directly). Never throws. */
-  runUploadsGcNow(): UploadsGcResult {
-    return this.uploads.runUploadsGcNow();
-  }
-
-  /**
-   * P-e 后半（D180）：uploads 的保留策略一轮——先把过期 / 超配额的文件移进回收站，再物理删满 7 天的。
-   *
-   * 启动剪枝（`applyRetention`）只搬不删（`purge: false`）；物理删在 `MaintenanceService.runOnce` 里、
-   * 当轮备份**成功之后**才跑（备份失败就跳过物理删，与 `work_items_trash` 同一条口径）。不另起定时器。
-   */
-  async applyUploadsRetention(
-    options: { now?: number; purge?: boolean; backup?: () => Promise<void> | void } = {},
-  ): Promise<UploadsRetentionResult> {
-    return this.uploads.applyRetention(options);
-  }
-
-
-  // -------------------------------------------------------------- security
+  // -------------------------------------------------------------- security & compaction
   async evaluateCall(input: EvaluationInput): Promise<Decision> {
-    const base = await this.approvals.evaluateCall(input);
-    const { bot } = await this.whoIs(input.conversationId);
-    const policy = loadSecurityPolicy();
-    const { preset } = effectiveRules(policy, bot.security);
-    const settings = resolveSettings(bot.id).values;
-    const classified = await this.riskClassifier.classify({
-      botId: bot.id,
-      preset,
-      autoMode: settings['security.autoMode'] === true,
-      approvalMode: bot.approvalMode,
-      tool: input.tool,
-      args: input.args,
-      cwd: this.store.resolveCwd(bot),
-      base,
-    });
-    if (classified.source !== 'base') {
-      this.db.audit({
-        botId: bot.id,
-        conversationId: input.conversationId,
-        tool: input.tool,
-        capability: classified.decision.capability,
-        decision: classified.decision.decision,
-        detail: classified.decision.reason,
-      });
-    }
-    return classified.decision;
+    return await evaluatePlatformCallImpl(
+      { approvals: this.approvals, riskClassifier: this.riskClassifier, store: this.store, db: this.db, whoIs: (cid) => this.whoIs(cid) },
+      input,
+    );
   }
+  async requestApproval(input: ApprovalInput): Promise<boolean> { return this.approvals.requestApproval(input); }
+  async decideApproval(id: string, decision: 'allow' | 'deny' | 'always') { return await this.approvals.decideApproval(id, decision); }
+  listApprovals(status?: string) { return this.approvals.listApprovals(status); }
+  private releaseApprovals(conversationId: string): void { this.approvals.releaseApprovals(conversationId); }
+  async allowThresholdCompaction(conversationId: string): Promise<boolean> { return await this.compaction.allowThresholdCompaction(conversationId); }
 
-  async requestApproval(input: ApprovalInput): Promise<boolean> {
-    return this.approvals.requestApproval(input);
-  }
-
-  async decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> {
-    return await this.approvals.decideApproval(id, decision);
-  }
-
-  listApprovals(status?: string): ApprovalRequest[] {
-    return this.approvals.listApprovals(status);
-  }
-
-  /** Decline prompts that are holding a run open, so abort can reach idle. */
-  private releaseApprovals(conversationId: string): void {
-    this.approvals.releaseApprovals(conversationId);
-  }
-
-  /** Gate a threshold compaction for this bot. Implementation: `compaction-gate.ts`. */
-  async allowThresholdCompaction(conversationId: string): Promise<boolean> {
-    return await this.compaction.allowThresholdCompaction(conversationId);
-  }
-
-  // ---------------------------------------------------------------- memory
-  async memoryView(input: { conversationId: string; scope: MemoryScope }) {
-    return await this.memoryService.memoryView(input);
-  }
-
-  async searchMemory(input: {
-    conversationId: string;
-    query: string;
-    scope: 'all' | 'memory' | 'conversations';
-    limit?: number;
-    /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
-    since?: number;
-    /**
-     * Who asked: the `memory_search` tool or the UI's `/api/memory-search`. Recorded in the audit row, because
-     * "did the bot check memory before dispatching" is only answerable if a bot's own search is distinguishable
-     * from a user poking the search box (D47). Required — a default would mislabel one of the two callers.
-     */
-    via: 'tool' | 'http';
-  }): Promise<string> {
-    return await this.memoryService.searchMemory(input);
-  }
-
-  /**
-   * Expand a search hit: a window of another conversation's transcript around one entry (M-b).
-   *
-   * 实现搬进 `memory/service.ts`（M-g）；按 entry 范围读的做法一字未改。
-   */
-  async sessionRead(input: {
-    conversationId: string;
-    targetConversationId: string;
-    aroundEntryId?: string;
-    window: number;
-  }): Promise<string> {
-    return await this.memoryService.sessionRead(input);
-  }
-
-  /**
-   * The newest user message of a conversation, read through the same `toThreadEntry` mapping the transcript uses so
-   * "user" means exactly what the UI shows. A read failure is logged and treated as "no user words": the only cost of
-   * an empty answer is a missing `pin`, never a failed write (M-c).
-   */
-  /**
-   * 开发者视图的「本轮提示词」（T-i / R-18）：最近一条发给模型的用户消息正文，逐字取自转录
-   * （`promptPreviewOf`，读的是 `model[0].content` —— provider 收到的那一份）。
-   *
-   * 三条约束：**只读**（不拼、不存、不进日志，正文本来就在转录里，每轮都要重放给模型）；拿不到就是明确空态
-   * （`empty`），绝不 500；翻页有上限 —— 一条长长的工具输出后面可能压着几十条 entry，这里翻到底也只是
-   * 「没有」而不是把整个会话读完。
-   */
-  async promptPreview(conversationId: string): Promise<PromptPreviewView> {
-    return await promptPreviewImpl(this.harness, conversationId);
-  }
-
-  async lastUserMessage(conversationId: string): Promise<string> {
-    return await lastUserMessageImpl(this.harness, (record) => this.toThreadEntry(record), conversationId);
-  }
-
-  /**
-   * Skills this bot can see across four roots in priority order: bot-private (`bots/<id>/skills`),
-   * instance-shared (`{data-dir}/skills`), user-level (`~/.agents/skills`), and project-builtin (`skills/`).
-   * One resolver
-   * (`domain/skills.ts`) feeds the tools and the prompt index, so they cannot disagree; the scans are
-   * cached per root in `domain/skills-cache.ts` (K-a), keyed by mtime, so a prompt render costs
-   * `readdir + stat` instead of a `readFile` + YAML parse per skill.
-   */
-  listSkills(botId: string): Skill[] {
-    return listSkillsImpl(botId);
-  }
-
-  /** `listSkills` plus the shadowing between the four roots (D219 + builtin), for the settings panel (`GET /api/skills/:botId`). */
-  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string; builtin: string } } {
-    return skillCatalogImpl(botId);
-  }
-
-  readSkill(botId: string, name: string): SkillReadResult {
-    return readSkillImpl(botId, name);
-  }
-
-  /** Files next to a `SKILL.md` (K-b). Resolved from the cached index, listed from disk on every call. */
-  listSkillFiles(botId: string, name: string): SkillFileListing {
-    return listSkillFilesImpl(botId, name);
-  }
-
-  /** One helper file of a skill (K-b): same path rules as `skill_save`'s `files`, resolved before any read. */
-  readSkillFile(botId: string, name: string, file: string): SkillFileReadResult {
-    return readSkillFileImpl(botId, name, file);
-  }
-
-  /**
-   * `skill_save` (K-d): write into this bot's private root only, then one `skill_events` row. Every check and
-   * the disk write live in `domain/skill-save.ts`; the audit row is here because the DB is the platform's.
-   * No cache call afterwards: the new `SKILL.md` moves its own mtime/size, so the index key self-heals.
-   */
-  saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult {
-    return saveSkillImpl(this.db, input);
-  }
-
-  /**
-   * `skill_promote` (D219): copy a private skill into the instance-shared root, then one `skill_events` row
-   * (op `promote`). Symmetric to `saveSkill`: every check, the backup and the write live in
-   * `domain/skill-promote.ts`; only the audit row is here. Runs after the `skill.promote` approval.
-   */
-  promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }): SkillPromoteResult {
-    return promoteSkillImpl(this.db, input);
-  }
+  // ---------------------------------------------------------------- memory & skills
+  async memoryView(input: Parameters<MemoryService['memoryView']>[0]) { return await this.memoryService.memoryView(input); }
+  async searchMemory(input: Parameters<MemoryService['searchMemory']>[0]): Promise<string> { return await this.memoryService.searchMemory(input); }
+  async sessionRead(input: Parameters<MemoryService['sessionRead']>[0]): Promise<string> { return await this.memoryService.sessionRead(input); }
+  async promptPreview(conversationId: string): Promise<PromptPreviewView> { return await promptPreviewImpl(this.harness, conversationId); }
+  async lastUserMessage(conversationId: string): Promise<string> { return await lastUserMessageImpl(this.harness, (record) => this.toThreadEntry(record), conversationId); }
+  listSkills(botId: string) { return listSkillsImpl(botId); }
+  skillCatalog(botId: string) { return skillCatalogImpl(botId); }
+  readSkill(botId: string, name: string) { return readSkillImpl(botId, name); }
+  listSkillFiles(botId: string, name: string) { return listSkillFilesImpl(botId, name); }
+  readSkillFile(botId: string, name: string, file: string) { return readSkillFileImpl(botId, name, file); }
+  saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }) { return saveSkillImpl(this.db, input); }
+  promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }) { return promoteSkillImpl(this.db, input); }
 
   // ---------------------------------------------------------------- status
   private isBotBusy(botId: string): boolean {
     for (const ownerBotId of this.runningConversations.values()) {
       if (ownerBotId === botId) return true;
     }
-    return (
-      this.db.countRunning(botId) > 0 ||
-      this.db.countRunningSubagents(botId) > 0 ||
-      this.db.countRunningSchedules(botId) > 0
-    );
+    return this.db.countRunning(botId) > 0 || this.db.countRunningSubagents(botId) > 0 || this.db.countRunningSchedules(botId) > 0;
   }
 
   private handleWorkStatusChange(workId: string): void {
@@ -1365,140 +561,34 @@ export class Platform {
 
   botStatuses(): Record<string, 'idle' | 'busy'> {
     const statuses: Record<string, 'idle' | 'busy'> = {};
-    for (const bot of this.store.listBots()) {
-      statuses[bot.id] = this.isBotBusy(bot.id) ? 'busy' : 'idle';
-    }
+    for (const bot of this.store.listBots()) statuses[bot.id] = this.isBotBusy(bot.id) ? 'busy' : 'idle';
     return statuses;
   }
 
   // --------------------------------------------------------- scheduled tasks
-  listScheduledTasks(botId?: string): ScheduledTask[] {
-    return this.scheduler.list(botId);
-  }
+  listScheduledTasks(botId?: string): ScheduledTask[] { return this.scheduler.list(botId); }
+  getScheduledTask(id: string): ScheduledTask | undefined { return this.scheduler.get(id); }
+  listScheduledTaskRuns(scheduleId: string, limit = 30): ScheduledTaskRun[] { return this.scheduler.listRuns(scheduleId, limit); }
+  getScheduledTaskRun(runId: string): ScheduledTaskRun | undefined { return this.scheduler.getRun(runId); }
+  async createScheduledTask(input: CreateScheduledTaskInput) { return this.scheduler.create(input); }
+  async updateScheduledTask(id: string, patch: UpdateScheduledTaskPatch, actorBotId?: string) { return this.scheduler.update(id, patch, actorBotId); }
+  pauseScheduledTask(id: string, actorBotId?: string) { return this.scheduler.pause(id, actorBotId); }
+  resumeScheduledTask(id: string, actorBotId?: string) { return this.scheduler.resume(id, actorBotId); }
+  triggerScheduledTaskNow(id: string, actorBotId?: string) { return this.scheduler.triggerNow(id, actorBotId); }
+  cancelScheduledTaskRun(id: string, actorBotId?: string) { return this.scheduler.cancelCurrentRun(id, actorBotId); }
+  followScheduledRun(scheduleId: string, runId: string) { return this.scheduler.followScheduledRun(scheduleId, runId); }
+  deleteScheduledTask(id: string, actorBotId?: string) { return this.scheduler.delete(id, actorBotId); }
+  deleteScheduledTasksForBot(botId: string): Promise<number> { return this.scheduler.deleteForBot(botId); }
+  get harnessInstance(): Harness { return this.harness; }
 
-  getScheduledTask(id: string): ScheduledTask | undefined {
-    return this.scheduler.get(id);
-  }
-
-  listScheduledTaskRuns(scheduleId: string, limit = 30): ScheduledTaskRun[] {
-    return this.scheduler.listRuns(scheduleId, limit);
-  }
-
-  getScheduledTaskRun(runId: string): ScheduledTaskRun | undefined {
-    return this.scheduler.getRun(runId);
-  }
-
-  async createScheduledTask(
-    input: CreateScheduledTaskInput,
-  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
-    return this.scheduler.create(input);
-  }
-
-  async updateScheduledTask(
-    id: string,
-    patch: UpdateScheduledTaskPatch,
-    actorBotId?: string,
-  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
-    return this.scheduler.update(id, patch, actorBotId);
-  }
-
-  pauseScheduledTask(
-    id: string,
-    actorBotId?: string,
-  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
-    return this.scheduler.pause(id, actorBotId);
-  }
-
-  resumeScheduledTask(
-    id: string,
-    actorBotId?: string,
-  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
-    return this.scheduler.resume(id, actorBotId);
-  }
-
-  triggerScheduledTaskNow(
-    id: string,
-    actorBotId?: string,
-  ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
-    return this.scheduler.triggerNow(id, actorBotId);
-  }
-
-  cancelScheduledTaskRun(
-    id: string,
-    actorBotId?: string,
-  ): Promise<{ ok: true; schedule: ScheduledTask; message: string } | { ok: false; message: string }> {
-    return this.scheduler.cancelCurrentRun(id, actorBotId);
-  }
-
-  /**
-   * 「让它跟进」（S-a / D151）：把一条已经直投的运行变成一次叫醒。幂等靠 `sched-notify:<runId>` 这个 requestId。
-   * 卡片没写上（`notified_at` 为 null）的返回 409：没东西可跟进。
-   */
-  followScheduledRun(
-    scheduleId: string,
-    runId: string,
-  ): Promise<{ ok: true } | { ok: false; status: 404 | 409 | 500; message: string }> {
-    return this.scheduler.followScheduledRun(scheduleId, runId);
-  }
-
-  deleteScheduledTask(
-    id: string,
-    actorBotId?: string,
-  ): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
-    return this.scheduler.delete(id, actorBotId);
-  }
-
-  deleteScheduledTasksForBot(botId: string): Promise<number> {
-    return this.scheduler.deleteForBot(botId);
-  }
-
-  get harnessInstance(): Harness {
-    return this.harness;
-  }
-
-  // 保留与清理（删 Bot 级联 / 回收站清库 / 工单回收站 / 启动保留）：实现在 `retention-service.ts`。
-  async purgeBotConversations(
-    botId: string,
-    options: { at?: number; createdBefore?: number } = {},
-  ): Promise<BotPurgeResult> {
-    return await this.retention.purgeBotConversations(botId, options);
-  }
-
-  async applyTrashRetention(entries: readonly TrashEntry[]): Promise<Awaited<ReturnType<RetentionService['applyTrashRetention']>>> {
-    return await this.retention.applyTrashRetention(entries);
-  }
-
-  async applyWorkItemRetention(
-    options: Parameters<RetentionService['applyWorkItemRetention']>[0] = {},
-  ): Promise<WorkItemRetentionResult> {
-    return await this.retention.applyWorkItemRetention(options);
-  }
-
-  async applyRetention(): Promise<Awaited<ReturnType<RetentionService['applyRetention']>>> {
-    return await this.retention.applyRetention();
-  }
-
-  // 对账与看板读取（实现同 `collab-service.ts`）。
-  async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
-    return await this.collab.reconcileBoardTasks();
-  }
-
-  async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
-    return await this.collab.reconcileSubagentRuns();
-  }
-
-  async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
-    return await this.collab.staleRunningWork(options);
-  }
-
-  async tasks(filter?: TaskQuery): Promise<BoardTask[]> {
-    return await this.collab.tasks(filter);
-  }
-
-
-  ensureHome(botId: string): string {
-    const dir = this.store.resolveCwd(this.store.requireBot(botId));
-    ensureDir(dir);
-    return dir;
-  }
+  // --------------------------------------------------------- retention & reconcile
+  async purgeBotConversations(...args: Parameters<RetentionService['purgeBotConversations']>) { return await this.retention.purgeBotConversations(...args); }
+  async applyTrashRetention(entries: readonly TrashEntry[]) { return await this.retention.applyTrashRetention(entries); }
+  async applyWorkItemRetention(options: Parameters<RetentionService['applyWorkItemRetention']>[0] = {}) { return await this.retention.applyWorkItemRetention(options); }
+  async applyRetention() { return await this.retention.applyRetention(); }
+  async reconcileBoardTasks() { return await this.work.reconcileBoardTasks(); }
+  async reconcileSubagentRuns() { return await this.work.reconcileSubagentRuns(); }
+  async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}) { return await this.work.staleRunningWork(options); }
+  async tasks(filter?: TaskQuery): Promise<BoardTask[]> { return await this.work.tasks(filter); }
+  ensureHome(botId: string): string { const dir = this.store.resolveCwd(this.store.requireBot(botId)); ensureDir(dir); return dir; }
 }

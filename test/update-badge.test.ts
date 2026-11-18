@@ -142,7 +142,7 @@ test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次�
   const about = readSource('features/settings/AboutTab.tsx');
   assert.equal(about.split('getUpdateStatus({ force: true })').length - 1, 1, '只有按钮那一处 force');
   assert.equal(about.split('getUpdateStatus()').length - 1, 1, '首次加载（loadData）不该 force');
-  const api = readSource('lib/api.ts');
+  const api = readSource('lib/api/system-desktop.ts');
   assert.match(api, /const query = options\.force \? '\?force=1' : '';/);
 });
 

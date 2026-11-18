@@ -17,7 +17,6 @@ import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
-import type { createSubagentTask } from './subagent.js';
 import type { ThreadService } from './threads.js';
 import { TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
@@ -105,14 +104,8 @@ export interface WorkDeps {
   threads: ThreadService;
   /** Late-bound: the harness only exists after `Platform.start()`. */
   harness(): Harness;
-  /** Same reason: the assignment task is created in `start()`. */
-  assignmentTask(): ReturnType<typeof import('./assignment.js').createAssignmentTask>;
-  /** The v1 continuation of an assignment stopped at its tool-round cap (D146). */
-  assignmentResumeTask(): ReturnType<typeof import('./assignment.js').createAssignmentResumeTask>;
-  subagentTask(): ReturnType<typeof createSubagentTask>;
   /**
-   * `app.work`（G4b-wire 起工单首轮 / 续跑 / 分身都跑在它上面）。同样是 `start()` 里建出来的，晚绑定；
-   * 四个旧定义仍在注册表里，只服务在途旧任务。
+   * `app.work`（G4b-wire 起工单首轮 / 续跑 / 分身都跑在它上面）。同样是 `start()` 里建出来的，晚绑定。
    */
   workTask(): WorkTask;
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;

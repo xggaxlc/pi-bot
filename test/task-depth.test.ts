@@ -11,7 +11,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+const { defineWorkTask } = await import('../src/runtime/work-task.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -220,39 +220,40 @@ test('a run that times out clears its registration, so the dm can still dispatch
   const row = boardRow({ depth: 1, status: 'running', conversationId: 'conv-elsewhere' });
   platform.db.upsertTask(row);
 
-  const rows = new Map<string, ReturnType<typeof boardRow>>([[row.id, row]]);
-  const services = {
-    getTask: (id: string) => rows.get(id),
-    db: {
-      upsertTask: (next: ReturnType<typeof boardRow>) => {
-        rows.set(next.id, next);
-      },
+  const commits: Array<{ checkpoint?: { status?: string; error?: string } }> = [];
+  const { definition } = defineWorkTask({
+    apply: () => ({ applied: true }),
+    stampOpenColumns: () => undefined,
+    createWorker: async () => ({ conversationId: lateDm }),
+    abortWorker: async () => undefined,
+    transcript: async () => [],
+    session: {
+      conversationBusy: async () => false,
+      conversationById: async () => undefined,
     },
-    updateTaskProgress: (id: string, progress: string) => {
-      const current = rows.get(id);
-      if (current) rows.set(id, { ...current, progress });
+    driver: (conversationId: string, taskId: string, registered: boolean) => {
+      if (registered) platform.markTaskDriver(conversationId, taskId);
+      else platform.clearTaskDriver(conversationId, taskId);
     },
-    ensureDmThread: async () => {
-      throw new Error('the timeout path never reads the answer');
+    delivery: {
+      terminal: async () => undefined,
+      cancel: async () => undefined,
+      routine: async () => undefined,
     },
-    // The real registration map: this test is about *when* the clear happens, not about a stub of it.
-    markTaskDriver: (conversationId: string, taskId: string) => platform.markTaskDriver(conversationId, taskId),
-    clearTaskDriver: (conversationId: string, taskId: string) => platform.clearTaskDriver(conversationId, taskId),
-  };
-  const { definition } = createAssignmentTask(services as never);
+  });
 
   const task = {
     input: {
-      taskId: row.id,
+      workId: row.id,
+      kind: 'assignment' as const,
       title: row.title,
       spec: row.spec,
       fromBotId: boss.id,
-      fromConversationId: bossDm,
-      toBotId: late.id,
+      originConversationId: bossDm,
+      executorBotId: late.id,
       timeoutMin: 1,
-      priority: 'normal',
     },
-    state: { phase: 'run', checkpoint: { phase: 'run', taskConversationId: lateDm, startedAt: Date.now() } },
+    state: { phase: 'run', checkpoint: { phase: 'run', sessionConversationId: lateDm, startedAt: Date.now() } },
   };
   const runtime = {
     conversation: async () => ({
@@ -263,16 +264,14 @@ test('a run that times out clears its registration, so the dm can still dispatch
       queueMicrotask(callback);
       return () => undefined;
     },
-    commit: async () => undefined,
+    commit: async (change: () => unknown) => {
+      commits.push((await change()) as { checkpoint?: { status?: string; error?: string } });
+    },
   };
 
-  const runPhase = definition.phases.run as unknown as (
-    task: unknown,
-    runtime: unknown,
-    ctx: unknown,
-  ) => Promise<void>;
-  await runPhase(task, runtime, BACKGROUND_CONTEXT);
-  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，任务会话已中止）', 'the timeout branch really ran');
+  await definition.phases.run(task as never, runtime as never, BACKGROUND_CONTEXT);
+  assert.equal(commits[0]?.checkpoint?.status, 'timeout', 'the timeout branch really ran');
+  assert.equal(commits[0]?.checkpoint?.error, '任务执行超时');
 
   assert.equal(platform.dispatchDepth(lateDm), 1, 'the registration is cleared on the timeout path too');
   const dispatched = await assign(lateDm, boss.id);

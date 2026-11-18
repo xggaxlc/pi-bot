@@ -4,7 +4,7 @@
 
 当前主线已发布 **`v0.22.0`（决策收录至 D243）**：`v0.4.0`–`v0.8.0` 完成了 Phase 0–3 主体、`as any` 清零与 D232 `< 0.6.0` 旧三表清理；`v0.9.0`–`v0.22.0` 陆续落地了 `fallbackModel` 设置页 UI（R-14 全段收口）、可选单密码访问闸门（D236）、远程桌面、窄屏顶栏收纳（D237）、跨会话记忆整理（D238，已于 D253 下线）、文字回复关闭决定卡（D239）、分身可指定模型/思考等级与回执副本清场（D240）、`platform` Bot/分组/工作目录管理工具、`codemode` 沙箱（默认关闭）、`request_secret` 凭据卡片、聊天区常驻待办面板 `TodoPanel`、瞬时贴底滚动、能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离（P2 / D235）以及分身执行中状态实时同步（#372）。
 
-只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)（保持归档只读）；R-01…R-18 的历史拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（由 `node scripts/decisions-index.mjs` 生成，不手改）。
+只记**状态**和**下一步**。早期方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)（保持归档只读）；现行 v2 架构模块化重构方案（M1–M4）见 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)；R-01…R-18 的历史拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（由 `node scripts/decisions-index.mjs` 生成，不手改）。
 
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
@@ -80,7 +80,7 @@
 | 项 | 状态 |
 |---|---|
 | C1-f / C1-f2 `work_items` 迁移、停机切换与清理 | **已落地**。`v0.8.0` 完成过渡后，D232 整块移除 `< 0.6.0` 旧三表回填/对账/迁移 CLI（`BOT_DB_SCHEMA_VERSION = 2`）。历史交接单见 [`release/rc-040.md`](release/rc-040.md) / [`release/rc-060.md`](release/rc-060.md) |
-| C1-g 通用 `app.work` | **已落地**。5 处 `createTask` 全部指向 `app.work`（[`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)）。注册表保留 4 个旧定义服务极早期在途任务收尾 |
+| C1-g 通用 `app.work` | **已落地**。5 处 `createTask` 全部指向 `app.work`（[`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)）；4 个遗留 drain-only 旧定义在 v2 M1（[`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)）中整体退役 |
 | C1-i 拆 `platform.ts` 与运行时/仓储/前端模块化 | **已落地**。PR #234–#305、D232 拆出 `platform-boot.ts` / `work-runtime.ts` / `work-phase-*.ts` / `src/contracts/*` / `src/db/*` 及前端壳层与聊天/设置子模块 |
 | S-c / S-d / M-g / S-h | **已落地**。`app.routine`（D175）、`routine_complete`（D220）、`MemoryService`、调度器拆分 |
 | P-b 线程索引改 SQL | **SQL 半边已落地**：`bot.db.thread_index` 投影表（D178）。按需订阅那半边仍未做 |
@@ -119,8 +119,19 @@
 | G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | 体验优先；随前端拆包继续按需降载 |
 | G-44 / G-45 日志统计 / 文案分散 | P3 | 不影响运行正确性 |
 
+## v2 架构模块化重构（M1–M4）
+
+围绕去历史包袱与单一职责模块化拆分，见详细规格 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)：
+
+| 里程碑 | 范围 | 核心内容 |
+| --- | --- | --- |
+| **M1** | 运行时清理与域子模块 | 退役 `assignment.ts` / `subagent.ts` / `scheduler.ts` `defineRunTask` 等 4 个旧任务定义；`waitBounded` 迁入 `session-probe.ts`；`live-view-entries.ts` 拆出 `stream-timing.ts` 与 `live-view-tombstones.ts`；桌面模块收拢至 `src/runtime/desktop/`；收口 `CollabService` → `WorkService` 冗余透传；移除 `Platform` 上 `webhooks` / `approvals` WeakMap 旁路 |
+| **M2** | 域模型、数据库与媒体整合 | 新增编译期穷举 `src/domain/bot-schema.ts`（`Record<keyof BotConfig, ...>`）取代 `store.ts` 人工同步；`src/db.ts` 拆出 `src/db/{schema,health-probe,watermarks,work-board}.ts`；根级媒体模块整合入 `src/media/` 并保留 barrel |
+| **M3** | 插件模块化 | `src/plugins/coding.ts` 拆为 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`src/plugins/platform.ts` 拆为 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts` |
+| **M4** | 前端组件与 API 模块化 | 拆解 `EditBotModal.tsx`、`AboutTab.tsx`、`DecisionCard.tsx`、`Sidebar.tsx`；`useAppEvents.ts` 与 `web/src/lib/api/` 按域模块化并与 `src/contracts/` 共享 DTO 对齐 |
+
 ## 下一步
 
-1. **清理窗口到期后的遗留移除**：确认生产无在途旧任务后，按 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md) 移除注册表里保留的 4 个旧任务定义（`assignmentTask` / `assignmentResumeTask` / `subagentTask` / `scheduler.runTask`）。
+1. **推进 v2 架构模块化重构（M1–M4）**：按 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md) 完成运行时旧任务退役与前后端大文件模块拆解，确保 `npm run check`、`prompt:snapshot` 与 `check-docs-links.mjs` 全绿。
 2. **暂缓 / 不再排期**：`T-g`、`R-04` 日预算（D195）、`W-m` 技能页（D195）、`G-1b / G-1c`（按需）。
 3. **后续按需排期**：`C1-b`（截止时间落盘）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`、以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。

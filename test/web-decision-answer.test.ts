@@ -301,7 +301,7 @@ test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删�
   assert.match(card, /notice\?: string/, '卡片有地方显示结果话');
   assert.match(card, /data-decision-notice/, '提示节点可被断言');
 
-  const apiSource = readWebSource('lib/api.ts');
+  const apiSource = readWebSource('lib/api/client.ts');
   assert.match(apiSource, /answers\?: WorkDecisionQuestionAnswer\[\]/, 'API 支持提交多题 answers');
 });
 

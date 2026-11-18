@@ -178,9 +178,9 @@ const { platform } = await import('../src/server.js');
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { createAssignmentTask } = await import('../src/runtime/assignment.js');
 const { taskContinueRequestId } = await import('../src/runtime/work-ids.js');
 const { turnLimitCopy } = await import('../src/runtime/turn-limit.js');
+type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
@@ -191,9 +191,8 @@ const pm = platform.store.createBot({ name: 'TL-PM', model: fakeModel });
 const dev = platform.store.createBot({ name: 'TL-DEV', model: fakeModel });
 const pmDm = String((await platform.ensureDmThread(pm.id)).id);
 
-/** The real phases and the real `PluginServices`: these cases exercise the production write path. */
-const services = (platform as unknown as { services: never }).services;
-const phases = createAssignmentTask(services).definition.phases;
+/** The real `app.work` phases and the real `PluginServices`: these cases exercise the production write path. */
+const phases = (platform as unknown as { workTask: WorkTask }).workTask.definition.phases;
 
 type Row = Parameters<typeof platform.db.upsertTask>[0];
 
@@ -279,11 +278,13 @@ async function delegatorInputs(conversationId: string): Promise<{ text: string; 
 }
 
 const assignmentInput = (taskId: string) => ({
-  taskId,
+  workId: taskId,
+  kind: 'assignment' as const,
   title: '轮次上限用例',
   spec: '把这一轮做完',
   fromBotId: pm.id,
-  fromConversationId: pmDm,
+  originConversationId: pmDm,
+  executorBotId: dev.id,
   timeoutMin: 5,
 });
 
@@ -387,7 +388,7 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
         checkpoint: {
           phase: 'drain',
           dmConversationId: platform.db.getTask(taskId)!.conversationId ?? '',
-          taskConversationId: capped.taskConversationId!,
+          sessionConversationId: capped.taskConversationId!,
           startedAt: Date.now(),
           failureReason: 'turn_limit',
           turns: 1,
@@ -507,8 +508,9 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
         checkpoint: {
           phase: 'report',
           dmConversationId: pmDm,
-          taskConversationId: pmDm,
-          answer: '',
+          workerConversationId: pmDm,
+          result: '',
+          error: '运行未产出结果',
           status: 'failed',
           failureReason: '',
         },
@@ -520,7 +522,7 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
   const failed = platform.db.getTask(plain.id)!;
   assert.equal(failed.status, 'failed');
   assert.equal(failed.error, '运行未产出结果', 'the unnamed failure keeps the old sentence');
-  assert.equal(failed.progress, '执行中断或失败');
+  assert.equal(failed.progress, '运行未产出结果');
   assert.equal(failed.failureReason, 'unknown', 'a failed row without a name is classified as unknown');
 
   const timedOut = boardRow({ id: 'tturn-timeout' });
@@ -534,8 +536,9 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
         checkpoint: {
           phase: 'report',
           dmConversationId: pmDm,
-          taskConversationId: pmDm,
-          answer: '',
+          workerConversationId: pmDm,
+          result: '',
+          error: '任务执行超时',
           status: 'timeout',
           failureReason: '',
         },
@@ -547,7 +550,7 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
   const stopped = platform.db.getTask(timedOut.id)!;
   assert.equal(stopped.status, 'timeout');
   assert.equal(stopped.error, '任务执行超时');
-  assert.equal(stopped.progress, '执行超时');
+  assert.equal(stopped.progress, '任务执行超时');
   assert.equal(stopped.failureReason, '');
   const timeoutHeader = `[任务 #${timedOut.id} 超时]`;
   const timeoutReceipts = await waitForEntries(

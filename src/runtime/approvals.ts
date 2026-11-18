@@ -614,17 +614,15 @@ export function createApprovals(deps: ApprovalsDeps) {
 
 export type ApprovalsController = ReturnType<typeof createApprovals>;
 
-const approvalsControllers = new WeakMap<object, ApprovalsController>();
-
-export function registerApprovalsController(owner: object, controller: ApprovalsController): void {
-  approvalsControllers.set(owner, controller);
+export function getApprovalsController(owner: object): ApprovalsController | undefined {
+  return (owner as { readonly approvals?: ApprovalsController }).approvals;
 }
 
 export async function deferApprovalForPlatform(
   owner: { requestApproval(input: ApprovalInput): Promise<boolean> },
   input: ApprovalInput,
 ): Promise<DeferApprovalResult> {
-  const controller = approvalsControllers.get(owner);
+  const controller = getApprovalsController(owner);
   if (controller) {
     return await controller.deferApproval(input);
   }
@@ -638,7 +636,7 @@ export async function decideApprovalForPlatform(
   id: string,
   decision: 'allow' | 'deny' | 'always',
 ): Promise<DecideApprovalOutcome> {
-  const controller = approvalsControllers.get(owner);
+  const controller = getApprovalsController(owner);
   if (controller) {
     return await controller.decideApprovalWithStatus(id, decision);
   }

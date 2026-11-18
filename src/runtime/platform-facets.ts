@@ -6,6 +6,8 @@ import { HostKeyChangedError } from '@earendil-works/pi-env';
 import type { BotDb } from '../db.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
 import { resolvePluginIds, type PluginMeta } from '../domain/plugins.js';
+import { effectiveRules, loadSecurityPolicy } from '../domain/security.js';
+import { resolveSettings } from '../domain/settings.js';
 import { promoteAuditSummary, promotePrivateSkill } from '../domain/skill-promote.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import { savePrivateSkill } from '../domain/skill-save.js';
@@ -37,6 +39,9 @@ import { EnvironmentsPool, HostKeyMismatchError } from './environments-pool.js';
 import { conversationIdOf } from './ids.js';
 import { promptPreviewOf } from './live-view.js';
 import type { PromptPreviewView, ThreadEntry } from './live-view.js';
+import type { ApprovalsController, Decision, EvaluationInput } from './approvals.js';
+import type { RiskClassifier } from './risk-classifier.js';
+import type { BotConfig } from '../domain/types.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -276,4 +281,42 @@ export async function enqueueDmDistill(
   } catch (error) {
     log.warn(`enqueueing dm distillation for ${conversationId} failed`, error);
   }
+}
+
+export async function evaluatePlatformCall(
+  deps: {
+    approvals: ApprovalsController;
+    riskClassifier: RiskClassifier;
+    store: DomainStore;
+    db: BotDb;
+    whoIs: (conversationId: string) => Promise<{ bot: BotConfig }>;
+  },
+  input: EvaluationInput,
+): Promise<Decision> {
+  const base = await deps.approvals.evaluateCall(input);
+  const { bot } = await deps.whoIs(input.conversationId);
+  const policy = loadSecurityPolicy();
+  const { preset } = effectiveRules(policy, bot.security);
+  const settings = resolveSettings(bot.id).values;
+  const classified = await deps.riskClassifier.classify({
+    botId: bot.id,
+    preset,
+    autoMode: settings['security.autoMode'] === true,
+    approvalMode: bot.approvalMode,
+    tool: input.tool,
+    args: input.args,
+    cwd: deps.store.resolveCwd(bot),
+    base,
+  });
+  if (classified.source !== 'base') {
+    deps.db.audit({
+      botId: bot.id,
+      conversationId: input.conversationId,
+      tool: input.tool,
+      capability: classified.decision.capability,
+      decision: classified.decision.decision,
+      detail: classified.decision.reason,
+    });
+  }
+  return classified.decision;
 }
