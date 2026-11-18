@@ -1,50 +1,81 @@
-# 订阅授权集成：收口契约（尚未达到部署验收）
+# Codex订阅（SDK legacy）与 API key 共存
 
-当前分支是完整功能的准备树，不是可用订阅的交付声明，也不能据此将仍依赖订阅的部署切到 master。HTTP 基线是已合入的 #412；后续保持一个 base=master 的完整 PR，不继续 stack。
+**可用范围：** 复用锁定的 `@earendil-works/pi-ai@1.5.0` 原生 `openai-codex` provider，设备登录、模型选择、推理、刷新、取消与退出形成完整链路；与 `openai` API key 共存。不是 direct ChatGPT 登录，也不是旧自定义订阅部署的自动迁移或生产切换许可。真实账号尚未验收。
 
-## 已有前端接线
+## 纠正此前准备树的结论
 
-模型厂商设置中区分账号登录与 API key，通过现有 `api()` 调用 `/api/provider-auth/*`。交互只留组件内存，不进入会话、localStorage、sessionStorage、URL、日志或快照。输入使用不自动补全的隐蔽输入；每个 stepId 重挂载清空答案。外部授权链接仅 HTTPS、无 URL 凭据，用户显式点击，新窗口禁 opener/referrer。状态轮询仅在设置展开且页面可见时运行。
+本文件旧版“必须等待 SDK fork/别名才能共存、设备码暂不展示”的结论**已被取代**。`openaiProvider()` 确实只存一份凭据，但公开的 `@earendil-works/pi-ai/providers/openai-codex` 已提供独立的原生 provider，`providers/all` 默认注册它。不是改写 `model.provider`，也不需要双 runtime、复制 OAuth、私有依赖补丁或旧 broker。
 
-无访问密码模式不显示操作按钮；服务器拒绝的 Bearer/无独立浏览器会话显示禁用解释，不影响普通聊天。当前实例的账号凭据供所有 Bot 共用，不是浏览器私有账号，也不是多租户隔离。每个 provider 只有一种凭据，覆盖风险必须确认；这不是解决订阅/API key 独立命名空间的替代方案。
+此前的 UI 准备提交安全保留；失败开发轮留下的 device event 白名单、同步完成标志等改动已接续。未采纳未经用户同意的 OpenAI 订阅/API key 二选一方案；direct `openai` OAuth 在此 HTTP 产品入口隐藏且拒绝启动，不会默认替代已有两条连接。当前 SDK 未提供的 direct 无监听回调与动态账号目录是另一范围，不阻塞这条明确标注 legacy 的原生 Codex 路径。
 
-设置卸载会尽力发送 keepalive cancel，start 在卸载后才返回也必须取消新句柄。断网、浏览器强退不能保证取消到达；服务端五分钟超时只终止交互，不回滚已落盘凭据。取消失败保留句柄，允许显式重试。成功、失败、取消、过期后清掉旧输入/交互；后续必须核查目录同步已结束，不能用 UI 提前刷新代替服务端串行落盘屏障。
+协调与独立证据背景：
+https://github.com/xggaxlc/pi-bot/pull/412#issuecomment-6967741778
 
-`device_code` 事件在 SDK 类型中只有可展示的 `userCode` 与 verificationUri，不包含服务器轮询秘密。维护侧“device code 不进响应体”的语义尚未确认，因此本准备树不展示任何设备码，明确提示取消。不能将这种受限行为当成设备登录已经支持。
+## 身份、目录与费用
 
-## 实际底座缺口与最小变更契约
+| 连接 | SDK provider / credential key | API | 入口 |
+| --- | --- | --- | --- |
+| OpenAI API key | `openai` | SDK 原生 OpenAI API | 手动输入 key |
+| Codex订阅（SDK legacy） | `openai-codex` | `openai-codex-responses` | SDK 原生设备登录 |
 
-锁定并安装 `@earendil-works/pi-ai@1.5.0`；在独立 worktree `npm ci` 后直接检查发布的 d.ts 和实现。另外 `npm view @earendil-works/pi-ai version` 返回 **1.5.2**，已 `npm pack @earendil-works/pi-ai@1.5.2` 并解包复核：LoginOptions、openaiProvider 签名及必起 1455/无 fetchModels 的行为均未改变；不盲等也不为无关版本更新 lock。
+Codex 使用 `https://chatgpt.com/backend-api/codex/responses`，不是 direct ChatGPT grant/endpoint。一个实例的 `ModelRuntime` 与 `auth.json` 同时保存两份原生凭据；Bot/线程按完整 `(provider, modelId)` 选择，不使用可变全局 runtime，不修改 SDK 的模型身份。所有 Bot 共享实例凭据，不是浏览器私有账号或多租户隔离。
 
-| 必要能力 | 当前实际接口/实现 | 最小接受契约及验收 |
-| --- | --- | --- |
-| 无监听的 LAN manual callback | `auth/types.d.ts` 的 LoginOptions 只有 getDeviceId/agentName；`auth/oauth/openai-chatgpt.js` 在发 URL 前调用 startCallbackServer；占用 1455 就失败 | SDK LoginOptions 增明确 manual 模式，绝不调用 listen；仍由 SDK 生成 PKCE、校验完整 origin/path/state/client_id、交换和刷新 token。mock listen 一旦被调用即失败；busy-port 用例不访问真实 1455 |
-| API key 与订阅独立命名空间 | `providers/openai.d.ts` 的 openaiProvider() 无参数；CredentialStore 注释及实现都是每 provider 一个 type-tagged credential | 官方 factory/alias 同时改变 provider id、所有模型归属、凭据、ModelsStore 和请求路由；两个别名并存，登出订阅不触碰 API key；不允许仅改 model.provider，不允许缺订阅时悄悄退 API key |
-| 当前账号目录 | 通用 `Provider.refreshModels`/createProvider.fetchModels 已存在，但内置 openai factory 只有静态 OPENAI_MODELS/filterAllModels，没有账号 fetch | fork 指明受支持账号 list 来源、visibility=list、unknown context/cost 的表示；SDK 发布目录，Bot 不猜模型窗口/成本、不造 OAuth 协议/目录缓存；失败取消/登出后目录无陈旧认证项 |
+目录只取 SDK provider 的权威静态清单；不从旧账号目录搬运全部 slug、不自行猜窗口或成本。1.5.0 的原生 `openai-codex` 清单为：
 
-协调请求（只发一次，不重复上游现有 Issue）：
-https://github.com/xggaxlc/pi-bot/pull/412#issuecomment-6967233173
+- `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`
+- `gpt-6-astra`, `gpt-6-luna`, `gpt-6-sol`
+- `gpt-6.1-sol`, `gpt-6.1-terra`
 
-请求明确 fork 维护者负责发布版本/commit，或批准在其 fork 上提出同一补丁并给仓库与范围；否则确认当前不能替换保留订阅的部署。没有批准不发布依赖包，也不绕过底座 CONTRIBUTING 对提 PR 的批准要求。
+可复核来源：`pi-ai/dist/providers/openai-codex.models.js` 与 `openaiCodexProvider().getModels()`。窗口、token 上限与费用元数据沿用该清单，不新增应用侧数值表；这些是 SDK 元数据/估算，**不代表账号权限、套餐上限、实际收费或免费承诺**。未知数据不补猜值。登录成功后 authenticated catalog 增加该 provider，退出后清除；显式配置的其他模型照常保留。
 
-## 本准备树验证（不是完整订阅验收）
+## 登录与退出
 
-全部命令经 `scripts/with-test-isolation.mjs` 允许列表隔离 HOME/data/agent/tmp，Node 26.13.0、PI_BOT_TEST=1/PI_OFFLINE=1，不继承生产 PI/socket/SSH/API key，网络 OAuth 全 mock。
+模型厂商设置中优先显示 Codex 和 OpenAI API key，其他通用厂商折叠。显示是否保存实例 OAuth/key 凭据（不代表远端账号验证）。同厂商重新登录需确认覆盖影响，退出需确认；不同厂商互不退出。
 
-- `npm run check`：2189/2189，前后端类型、web 构建、部署事实、rg、lint 全绿，lint 0 warnings/errors。
-- `npm run test:empty-home`：2189/2189。
-- `npm run prompt:snapshot`：5 个场景一致，无更新。
-- 11 个新增前端测试，包含真实 SSR 控件/密码禁用/链接过滤和 mock API 状态机；加已有真实 runtime+mock provider HTTP 测试的聚焦运行合计 12/12。
-- 实际负对照：临时去掉卸载后 start 取消保护，用例 FAIL（缺少 cancel）；临时去掉链接 scheme/凭据保护，用例 FAIL（javascript URL 非 undefined）。均恢复后完整门禁通过。
-- 另在 scratch 解包的 **1.5.2** 上准备四处最小 manual callback 变更，未改安装依赖、未发布。SDK 原有 PKCE/state/origin/path/client_id/token exchange 复用；禁止 Server.listen 的 mock 证明成功交换、错误回调拒绝、默认 busy listener 行为不变，3/3。实际移除 manual 分支后 3/3 变红，再恢复为 3/3。此 proof 不等于别名/账号目录已解决。
-- 尚无浏览器 E2E、深浅主题/iOS 截图、真实账号、发送 409/health 负对照验收；不得把 SSR/mock 测试当作这些已完成。
+`ModelManager.login()` 仅对原生 `openai-codex` 的 SDK `select` 提示选择 `device_code`；其余未知交互直接失败，不回落 browser/callback 方式。SDK 负责生成/轮询/换 token/刷新。设备登录不创建 callback listener，无 1455 端口要求。
 
-## 完整 PR 合入前尚须完成的门槛
+交互仅存服务端临时 capability 与前端组件内存；不进入会话、localStorage、sessionStorage、URL、SSE、日志或持久快照。`device_code` 事件经运行时字段白名单投影，只保留 `type`、`userCode` 和 `verificationUri`，后两者只在 owner 校验的 `no-store` 响应中展示；额外注入的 `deviceAuthId`、`device_code`、轮询/换 token 秘密全部丢弃。验证码是用户展示码，不是服务器轮询秘密。官方链接必须 HTTPS、无 URL 凭据，用户显式点击，禁 opener/referrer。
 
-- 将 fork 支持版本锁入依赖，在同一分支完成别名、manual 模式、账号目录的真实 SDK mock 联调；不能仅凭通用 UI 测试称订阅可用。
-- 发送阶段订阅失联返回 409，不回落其他 credential；health 降级但普通 API、LAN 可用。
-- 登录成功/失败/取消直到凭据队列和目录同步全部结束；真正网络离线与页面卸载的取消仅尽力，文案一致。
-- owner 跨浏览器 status/answer/cancel 均 404，访问密码真实注册登录，不手写 Cookie。凭据、答案、秘密 device code 在 HTTP/日志/快照负向扫描为零；device user_code 规则需维护者确认。
-- mock 浏览器完整操作、深浅色、窄屏/iOS 等效布局、键盘操作和无数据截图；本准备树尚无浏览器验收截图。
-- 登录/登出、owner、安全投影、失联 fail-closed 的实际移除保护负对照，最终树 check、empty-home、prompt:snapshot 全量数字。
-- 真实账号仅安全交接验收，不在聊天收集 token，也不读取现有部署凭据。已登录实例切换可能需要重新登录，备份与部署由运维者在明确授权后执行。
+敏感入口仅允许启用访问密码后的独立浏览器会话；无密码 LAN 与 Bearer 均拒绝账号管理，普通聊天行为不变。status/answer/cancel 的跨浏览器访问均 404；浏览器会话撤销/过期终止交互。
+
+取消/过期立即清交互、abort 原生登录，但保持运行时串行队列直到凭据操作与目录同步真正 settle；HTTP `settled` 将此屏障显式传给 UI。卸载发送 keepalive cancel；start 在卸载后才返回也会取消新句柄。断网关闭页面只能尽力取消，服务端最长五分钟结束交互；取消不会回滚已写入凭据，需显式退出。网络失败保留取消句柄供重试，已撤销/替换的句柄在前端过期，不无限轮询。结束与退出后重新读取凭据元数据/模型目录，不保留旧设备码或答案。
+
+## 失效与健康状态
+
+发送前按 **有效线程 agent.model** 检查订阅凭据，由 SDK 执行锁定刷新；缺登录、刷新失败、未知 Codex 模型和旧 `chatgpt-subscription` 引用返回 409 `subscription_unavailable`，不提交用户消息，不静默改为 key/default 模型。请求中途的 401/网络错误由真实 SDK/Harness 作为模型失败结算，不伪装成同步 409。
+
+订阅 Bot 的自动备用模型切换禁用，即使配置了 API-key fallback 且遇到网络错误也不得偷偷改变计费连接；手动选择另一模型仍是显式用户行为。刷新并发锁和独立 credential namespace 由原生 SDK 负责。
+
+`/health.subscription.preflight` 仅是内存中的最近一次发送前凭据检查：`unchecked` / `ready` / `unavailable`，**不是远端账号或推理连通探测**。health 不触发 OAuth、不读出凭据/账号 id；unavailable 时 `status=degraded`，普通 `/health` 仍 200，deep 才 503，其他 API/LAN 服务不受影响。登录/退出后重置为 unchecked。请求中途的 401 仍应从失败轮次查看，不把先前 preflight ready 当作请求成功。
+
+## 旧部署迁移：刻意不自动执行
+
+旧 `chatgpt-subscription/<slug>` 的 Bot、默认模型引用均保留身份并 fail closed；不会因 SDK 目录缺项而回退到付费/default 模型。没有自动改写、删除旧凭据、复制生产数据或删除旧分支。
+
+真实迁移仍需用户另行授权与账号验收：先按运维流程备份（数据库用 `VACUUM INTO`），重新设备登录；逐项核对旧 slug 到 SDK 模型的明确映射，不支持的项列出而非换个近似模型；两只 Bot 分别使用 key/订阅发送并验证刷新/退出；确认范围后再由独立运维者升级。当前 PR **不能宣称旧生产可直接迁移**。
+
+## 可复核验收
+
+所有门禁使用 `scripts/with-test-isolation.mjs` 允许列表隔离 HOME/data/agent/tmp，Node 26.13.0、`PI_BOT_TEST=1`、`PI_OFFLINE=1`，不继承生产 PI/socket/SSH/API keys。仅隔离夹具中的假密码/假凭据；真实 SDK，OAuth/推理网络全部 mock allowlist，不访问旧 broker。
+
+```bash
+node scripts/with-test-isolation.mjs npm run check
+node scripts/with-test-isolation.mjs npm run test:empty-home
+node scripts/with-test-isolation.mjs npm run prompt:snapshot
+node scripts/with-test-isolation.mjs node node_modules/tsx/dist/cli.mjs --test \
+  test/subscription-coexist.test.ts test/provider-auth-http.test.ts \
+  test/auth-session.test.ts test/auth-interaction.test.ts test/web-provider-auth.test.ts
+```
+
+`test/subscription-coexist.test.ts` 走真实访问密码登录、原生 SDK key/设备登录 HTTP、目录、两 Bot 并发 Harness/SSE、独立 Authorization/account header、一次并发刷新、双向退出、订阅 401、断网不切备用 key、失败刷新 409、health 与旧引用拒绝。测试将 callback createServer 设为抛错，阻止真实 WebSocket 并验证 SDK SSE fallback；拒绝所有未列入的 fetch 端点。HTTP/历史/health 扫描无假秘密、账号 id 或用户设备码外泄（用户设备码仅 owner 交互可见）。
+
+真实隔离 Chrome/mock 服务器手验：访问密码登录、键盘输入 key、Codex 成功/失败、元数据与目录刷新、离线取消失败后恢复网络重试、设置卸载取消后可再登录；1280px 桌面与 390×844 深浅色截图，390px DOM 横向溢出为零。仅桌面 Chrome 的窄屏等效布局，不声称真实 iOS Safari 验收。截图/日志留在任务 worktree 的 `scratch/coexist-*`、`scratch/codex-*`，不含真实用户数据，不提交运行数据。
+
+实际负对照（逐项临时移除后失败，均恢复）：
+
+1. 去掉 HTTP owner 匹配：跨浏览器返回 200 而非 404，测试红。
+2. 去掉设备事件字段白名单：HTTP 捕获注入的假轮询秘密，测试红。
+3. 仅跳过失败分支清理：失败快照残留设备码，测试红。
+4. 去掉订阅不切备用的 guard：真实 Harness 下一轮调用 API-key provider，被凭据/计费隔离断言捕获，测试红。
+
+最终门禁数字与提交/PR 见 PR 的验收章节；不得把 mock/浏览器夹具结果当成真实账号、套餐或生产迁移验收。
