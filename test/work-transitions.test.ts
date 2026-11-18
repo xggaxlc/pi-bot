@@ -151,6 +151,94 @@ function normalize(row: Row): Record<string, unknown> {
   return out;
 }
 
+// ---------------------------------------------------------------- 真实的行写入计数
+
+/** 一条真的被送到 SQLite 的 `work_items` 写语句（`SET` 子句拆成列名）。 */
+type RowWrite = { kind: 'update' | 'insert'; columns: string[]; sql: string };
+
+/** 行身份列：轮内被写一次就说明有人把整行写回去了（重建一行 / 整行 upsert）。 */
+const IDENTITY_COLUMNS = new Set([
+  'id',
+  'kind',
+  'title',
+  'spec',
+  'created_at',
+  'owner_bot_id',
+  'executor_bot_id',
+  'origin_conversation_id',
+  'priority',
+]);
+
+/**
+ * 数一条相位到底写了几次看板行 —— 在**驱动层**数，不在 API 层数。
+ *
+ * 重构后相位不再走 `db.upsertTask`：终态是 `applyWorkStatus` 的一条 CAS UPDATE，板面文案是
+ * `setWorkItemProgress` 的一条单列 UPDATE，回执记账又是几条 `meta` / `delivered_at`。只盯 `upsertTask`
+ * 这个函数会读到 0（旧断言就是这么静默失效的），所以把真的送到 SQLite 的 `work_items` 写语句截下来分类。
+ */
+async function captureRowWrites(sink: RowWrite[], body: () => Promise<void>): Promise<void> {
+  const raw = (platform.db as unknown as { db: { prepare: (sql: string) => unknown } }).db;
+  const original = raw.prepare.bind(raw);
+  raw.prepare = ((sql: string) => {
+    const write = rowWriteOf(sql);
+    if (write) sink.push(write);
+    return original(sql);
+  }) as typeof raw.prepare;
+  try {
+    await body();
+  } finally {
+    raw.prepare = original as typeof raw.prepare;
+  }
+}
+
+/** `UPDATE work_items SET …` / `INSERT INTO work_items …` 才算是行写入；其它语句（读、事件表）返回 `undefined`。 */
+function rowWriteOf(sql: string): RowWrite | undefined {
+  const update = /^\s*UPDATE\s+work_items\s+SET\s+([\s\S]*?)\s+WHERE\s/i.exec(sql);
+  if (update) {
+    const columns = splitTopLevel(update[1]!).map(assignedColumnOf).filter((column) => column !== '');
+    return { kind: 'update', columns, sql };
+  }
+  if (/^\s*INSERT\s+(?:OR\s+(?:IGNORE|REPLACE)\s+)?INTO\s+work_items\b/i.test(sql)) {
+    return { kind: 'insert', columns: ['*'], sql };
+  }
+  return undefined;
+}
+
+function assignedColumnOf(assignment: string): string {
+  const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(assignment);
+  return match ? match[1]!.toLowerCase() : '';
+}
+
+/** 按顶层逗号切 `SET` 子句：`json_set(COALESCE(meta, '{}'), '$.receipt', ?)` 里的逗号不算。 */
+function splitTopLevel(clause: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: string | undefined;
+  for (const char of clause) {
+    if (quote !== undefined) {
+      current += char;
+      if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === '(') depth += 1;
+    else if (char === ')') depth -= 1;
+    if (char === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts;
+}
+
 /** Run one transition and return the row it left behind (and how many times it wrote). */
 function transition(call: (services: unknown) => void, row: Row, expectWrites = 1): Row {
   platform.db.upsertTask(row);
@@ -197,27 +285,56 @@ test('report 阶段的行写入走 app.work 账本与交付：字段、板子事
   const beforeDelegator = (await conversationEntries(delegatorDm)).length;
   const beforeExecutor = (await conversationEntries(executorDm)).length;
 
+  const rowWrites: RowWrite[] = [];
   const { events } = await withSpies(async () => {
-    await phases.report(
-      {
-        input: assignmentInput(row.id),
-        state: {
-          phase: 'report',
-          checkpoint: {
+    await captureRowWrites(rowWrites, async () => {
+      await phases.report(
+        {
+          input: assignmentInput(row.id),
+          state: {
             phase: 'report',
-            workerConversationId: executorDm,
-            dmConversationId: executorDm,
-            result: '',
-            error: '运行未产出结果',
-            failureReason: '',
-            status: 'failed',
+            checkpoint: {
+              phase: 'report',
+              workerConversationId: executorDm,
+              dmConversationId: executorDm,
+              result: '',
+              error: '运行未产出结果',
+              failureReason: '',
+              status: 'failed',
+            },
           },
-        },
-      } as never,
-      fakeRuntime().runtime as never,
-      ctx,
-    );
+        } as never,
+        fakeRuntime().runtime as never,
+        ctx,
+      );
+    });
   });
+
+  // 「一轮只写一次行」的等价断言（原断言 `writes.length === 1` 数的是 `db.upsertTask` 的调用，重构后相位不走
+  // 它，读到永远是 0）。一条轮次在账本架构里真的会写几条语句，但**板面状态只能由那条 CAS 迁移进来一次**，
+  // 其余只能是单列 progress 与回执记账 —— 这就是「through the transition, not around it」现在的可测形式。
+  const statusWrites = rowWrites.filter((write) => write.columns.includes('status'));
+  assert.equal(statusWrites.length, 1, '一轮只有一条语句写 status：终态只从 CAS 迁移进来一次');
+  assert.match(
+    statusWrites[0]!.sql,
+    /WHERE[\s\S]*\bstatus\s*=\s*\?/i,
+    '写 status 的那条就是 CAS 迁移（from 在 WHERE 里），不是整行覆盖',
+  );
+  assert.equal(
+    rowWrites.filter((write) => write.kind === 'insert').length,
+    0,
+    '相位不新建行，也不整行 upsert 回看板',
+  );
+  assert.deepEqual(
+    rowWrites.filter((write) => write.columns.some((column) => IDENTITY_COLUMNS.has(column))),
+    [],
+    '行身份列（id / kind / title / …）在轮内一个字不改',
+  );
+  assert.equal(
+    rowWrites.filter((write) => write.columns.includes('progress')).length,
+    1,
+    '板面文案是一条单列 progress UPDATE，不跟着 status 一起写回去',
+  );
 
   const saved = platform.db.getTask(row.id)!;
   assert.equal(saved.status, 'failed');

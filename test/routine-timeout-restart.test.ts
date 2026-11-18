@@ -10,7 +10,7 @@ process.env.PI_BOT_DATA = data;
 
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { runTimeoutMs, scheduledRunClock } = await import('../src/runtime/scheduler.js');
-const { defineWorkTask } = await import('../src/runtime/work-task.js');
+const { ROUTINE_AWAIT_SLICE_MS, defineWorkTask } = await import('../src/runtime/work-task.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -128,8 +128,9 @@ const timeoutReport = () => ({
   error: `超过单任务墙钟上限（${TIMEOUT_MIN} 分钟）`,
 });
 
-test('不重启：等满 timeoutMin，起始时刻与 deadline 先落盘', async () => {
-  const h = harness({ runRowStartedAt: T0 });
+test('不重启：等满 timeoutMin，起始时刻与 deadline 先落盘，切片总等待量等于整个窗口', async () => {
+  // `submissionStatus: 'placed'`：执行提示提交后这一轮还在跑，所以每重新进一次相位都继续睡一片（真 harness 的形状）。
+  const h = harness({ runRowStartedAt: T0, submissionStatus: 'placed' });
 
   await h.runAwait(awaitCheckpoint());
 
@@ -147,9 +148,41 @@ test('不重启：等满 timeoutMin，起始时刻与 deadline 先落盘', async
     },
     '进等待之前先把起点与 deadline 写进 checkpoint',
   );
-  assert.equal(h.submitted.length, 1);
-  assert.equal(h.sleeps.length, 1);
-  assert.ok(h.sleeps[0]! > 0 && h.sleeps[0]! <= TIMEOUT_MS);
+  assert.equal(h.submitted.length, 1, '执行提示只提交一次');
+  assert.equal(h.sleeps.length, 1, '一次进相位只睡一片');
+
+  // 墙钟**不是一次睡满**：`await` 相位每轮只睡一片（`min(now + ROUTINE_AWAIT_SLICE_MS, deadlineAt)`，见
+  // `work-task.ts` 的 `sleepSlice`），落盘后由 harness 重新进相位。所以「等满一个窗口」这个语义只能把每一片
+  // 加起来看：把时钟推过每一片、拿最新 checkpoint 再进一次，直到到点。
+  // 旧断言只钉第一片落在 (0, TIMEOUT_MS] —— 一片睡 1 毫秒也照样通过，等于没钉住窗口。
+  const slices = [...h.sleeps];
+  let checkpoint = h.commits.filter((commit) => commit.checkpoint?.submitted === true).at(-1)!.checkpoint!;
+  for (let guard = 0; h.clock.now < T0 + TIMEOUT_MS; guard += 1) {
+    assert.ok(guard < 1_000, '切片没有收敛到 TIMEOUT_MS');
+    h.clock.now += slices.at(-1)!;
+    if (h.clock.now >= T0 + TIMEOUT_MS) break;
+    const before = h.sleeps.length;
+    await h.runAwait(checkpoint);
+    assert.ok(h.sleeps.length > before, '这一轮又睡了一片：窗口内的相位不会提前收手（不收手才谈得上「等到满」）');
+    slices.push(...h.sleeps.slice(before));
+    checkpoint = h.commits.filter((commit) => commit.status === 'sleeping').at(-1)!.checkpoint!;
+  }
+  assert.equal(slices.reduce((sum, ms) => sum + ms, 0), TIMEOUT_MS, '所有切片之和就是这个窗口：不多等也不少等');
+  assert.equal(
+    slices.length,
+    Math.ceil(TIMEOUT_MS / ROUTINE_AWAIT_SLICE_MS),
+    '片数 = 窗口 / 5 秒切片常数（最后一片补齐余数，不会少算）',
+  );
+  for (const ms of slices) {
+    assert.ok(ms > 0 && ms <= ROUTINE_AWAIT_SLICE_MS, `每片都在 (0, ${ROUTINE_AWAIT_SLICE_MS}] 里：${ms}`);
+  }
+
+  // 到点之后的那一轮不再睡：直接中止执行会话、按超时收尾。
+  const sleptEnough = h.sleeps.length;
+  await h.runAwait(checkpoint);
+  assert.equal(h.sleeps.length, sleptEnough, '等满窗口之后不再睡');
+  assert.deepEqual(h.aborted, [WORKER_CID], '过点那一轮中止执行会话');
+  assert.deepEqual(h.reportOf(h.commits.at(-1)), timeoutReport(), '收尾仍是那句「超过单任务墙钟上限」');
 });
 
 test('重启：10 分钟前开始的运行只剩 5 分钟，不是又给 15', async () => {
