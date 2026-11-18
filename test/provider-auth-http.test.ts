@@ -70,8 +70,10 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return JSON.parse(text);
   };
+  // Watchdog only: the mock lifecycle settles in milliseconds, so a generous bound never masks a bug
+  // but also never turns a loaded machine into a red build.
   const until = async (fn: () => Promise<boolean>) => {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 10_000;
     while (!(await fn())) { assert.ok(Date.now() < deadline, 'mock lifecycle timeout'); await delay(2); }
   };
   assert.equal((await request('/api/provider-auth/methods', a)).status, 200);
@@ -121,22 +123,48 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
   const c = await login();
   assert.equal((await request(`/api/provider-auth/${revoked}`, c)).status, 404);
   // Registry expiry cancels without requiring another HTTP request (before the service timeout).
+  // Clock and timers are injected. With a one-second cookie lifetime the real clock used to be read on
+  // both sides of the login -> start pair, so a loaded machine crossing the second boundary between
+  // them saw `401 != 202` for no product reason.
+  let shortNow = 1_700_000_000_000; // exactly on a second boundary: no rounding slack on either side
+  const shortTimers: Array<{ ms: number; controller: AbortController }> = [];
   const shortApp = new Hono();
   shortApp.use('*', writeGuard());
-  shortApp.use('*', authGuard(options));
-  registerAuth(shortApp, { ...options, maxAgeSec: 1 });
-  registerProviderAuth(shortApp, manager, { sessions, timeoutMs: 3000 });
+  shortApp.use('*', authGuard({ ...options, now: () => shortNow }));
+  registerAuth(shortApp, { ...options, now: () => shortNow, maxAgeSec: 1 });
+  registerProviderAuth(shortApp, manager, {
+    // The service lifetime is far longer than the watchdog below, so a green run can only mean the
+    // registry expiry cancelled the attempt (never the service timeout rescuing it).
+    sessions, timeoutMs: 60_000, now: () => shortNow,
+    timeoutSignal: (ms: number) => {
+      const controller = new AbortController();
+      shortTimers.push({ ms, controller });
+      return controller.signal;
+    },
+  });
   const loginResponse = await shortApp.request('http://localhost/api/auth/login', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }),
   });
+  assert.equal(loginResponse.status, 200);
   const shortCookie = loginResponse.headers.get('set-cookie')!.split(';')[0];
   assert.equal((await shortApp.request('http://localhost/api/provider-auth/start', {
     method: 'POST', headers: { cookie: shortCookie, 'content-type': 'application/json' },
     body: JSON.stringify({ providerId: 'mock-http', type: 'oauth' }),
   })).status, 202);
-  await delay(1100);
+  assert.deepEqual(shortTimers.map((timer) => timer.ms), [1000], 'armed for the full one-second session lifetime');
+  // Advance the injected clock, not the wall clock: the cookie is dead exactly at its second.
+  shortNow += 1000;
+  assert.equal((await shortApp.request('http://localhost/api/provider-auth/start', {
+    method: 'POST', headers: { cookie: shortCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ providerId: 'mock-http', type: 'oauth' }),
+  })).status, 401, 'an expired cookie is rejected on the injected clock');
+  shortTimers[0]!.controller.abort(); // the very timer the service armed, fired without any further request
+  // The watchdog is cancelled once the reload settles: a pending timer must not keep the runner alive.
+  const watchdog = new AbortController();
   const expiryReload = manager.reload().then(() => true);
-  assert.equal(await Promise.race([expiryReload, delay(700).then(() => false)]), true, 'owner expiry must unblock runtime queue');
+  const expiryTimeout = delay(5000, false, { signal: watchdog.signal }).catch(() => false);
+  assert.equal(await Promise.race([expiryReload, expiryTimeout]), true, 'owner expiry must unblock runtime queue');
+  watchdog.abort();
   assert.deepEqual(manager.list(), []);
   // A browser session that renews mid-authorization (same id, later expiry) is still the same live
   // owner: the expiry timer must re-arm instead of cancelling. Clock and timers are injected, so the
