@@ -30,6 +30,14 @@ export class NoModelConfiguredError extends Error {
   }
 }
 
+export class SubscriptionUnavailableError extends Error {
+  readonly code = 'subscription_unavailable';
+  constructor() {
+    super('订阅不可用。请检查 Codex 登录或旧模型引用的迁移；不会自动改用 API key 或默认模型。');
+    this.name = 'SubscriptionUnavailableError';
+  }
+}
+
 export type AuthOperation = 'login' | 'logout';
 
 /**
@@ -188,6 +196,28 @@ export class ModelManager {
   private _catalogVersion = 0;
   private authenticatedModels: readonly Model<Api>[] = [];
   private updates: Promise<unknown> = Promise.resolve();
+  private subscriptionPreflight: 'unchecked' | 'ready' | 'unavailable' = 'unchecked';
+
+  /** Memory-only, no credentials or account identifiers. Health never initiates OAuth/network. */
+  get subscriptionHealth(): { preflight: 'unchecked' | 'ready' | 'unavailable' } {
+    return { preflight: this.subscriptionPreflight };
+  }
+
+  /** Fail closed before submitting user input. SDK still owns locked refresh/request auth. */
+  async assertSubscriptionAvailable(ref: ModelRef | undefined): Promise<void> {
+    if (ref?.provider === 'chatgpt-subscription') {
+      this.subscriptionPreflight = 'unavailable';
+      throw new SubscriptionUnavailableError();
+    }
+    if (ref?.provider !== 'openai-codex') return;
+    try {
+      if (!this.models.getModel(ref.provider, ref.modelId) || !(await this.models.getAuth(ref.provider))) throw new Error('Unavailable');
+      this.subscriptionPreflight = 'ready';
+    } catch {
+      this.subscriptionPreflight = 'unavailable';
+      throw new SubscriptionUnavailableError();
+    }
+  }
 
   // Serialize refresh/reload in invocation order. A failed operation must neither poison the
   // queue nor publish half of a new runtime/catalog pair.
@@ -291,6 +321,7 @@ export class ModelManager {
     } catch (error) {
       synchronizationFailure = error;
     }
+    if (providerId === 'openai-codex') this.subscriptionPreflight = 'unchecked';
     if (failure === undefined && synchronizationFailure === undefined) return;
     throw credentialAttemptError({ operation, providerId, failure, synchronizationFailure });
   }
@@ -634,6 +665,12 @@ export class ModelManager {
     if (configured) {
       const fromSettings = this.resolve(configured);
       if (fromSettings) return fromSettings;
+      // Old subscription references need an explicit reviewed mapping, never a
+      // silent paid/default fallback when switching from a customized deployment.
+      if (/^(?:chatgpt-subscription|openai-codex)\//.test(configured)) {
+        const [provider, ...id] = configured.split('/');
+        return { provider, modelId: id.join('/') };
+      }
       // A model that is no longer in the catalog must not break startup or a thread create: warn once, fall through.
       if (this.warnedModelDefault !== configured) {
         this.warnedModelDefault = configured;
@@ -645,6 +682,7 @@ export class ModelManager {
       const [provider, ...rest] = fromEnv.split('/');
       const resolved = this.resolve({ provider, modelId: rest.join('/') });
       if (resolved) return resolved;
+      if (provider === 'chatgpt-subscription' || provider === 'openai-codex') return { provider, modelId: rest.join('/') };
     }
     // `list()` admits explicit configuration and deliberate instance credentials, not ambient-only builtins.
     const all = this.list();

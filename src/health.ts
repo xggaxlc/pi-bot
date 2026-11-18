@@ -126,6 +126,8 @@ export const HEALTH_SCHEDULES_ITEMS = 5;
  * Structured payload returned by the health check endpoints.
  */
 export interface HealthStatus {
+  /** Last Codex send-time credential preflight, not an account/network probe. No secrets. */
+  subscription?: { preflight: 'unchecked' | 'ready' | 'unavailable' };
   /** `degraded` when a deep check failed; the plain endpoint still answers 200 (see the router). */
   status: 'ok' | 'degraded';
   /** Service uptime in seconds (process.uptime()). */
@@ -149,6 +151,7 @@ export interface HealthStatus {
 
 /** Where the numbers come from. Every hook is optional: a bare `getHealthStatus()` still answers. */
 export interface HealthProbes {
+  subscription?: () => NonNullable<HealthStatus['subscription']>;
   inFlight?: () => number;
   backup?: () => HealthBackupState | null;
   migrations?: () => HealthMigrationState;
@@ -222,12 +225,14 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
   const inFlight = Math.max(0, probes.inFlight?.() ?? 0);
   const staleWork = probes.staleWork?.() ?? UNPROBED_STALE_WORK;
   const schedules = probes.schedules?.() ?? UNPROBED_SCHEDULES;
+  const subscription = probes.subscription?.();
   // A deep check that failed is a degraded service; the plain endpoint only reports it (see the router).
   //
   // 卡住的行也算 degraded（G-31）：它永久占着 `runtime.concurrency`，永远不会有进展，只是**曾经**没人看得见。
   // 注意这不会影响发布：`pi-bot update` 的 `waitForHealth()` 只读 HTTP 状态码，而 `/health` 默认永远 200
   // （见 `createHealthRouter` 的注释）；`?deep=1` 才会 503，那是给人 / 监控看的。
   const degraded =
+    subscription?.preflight === 'unavailable' ||
     !db.ok ||
     scheduler === 'down' ||
     !migrations.ok ||
@@ -237,6 +242,7 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
     schedules.withoutAlarm > 0;
   return {
     status: degraded ? 'degraded' : 'ok',
+    ...(subscription ? { subscription } : {}),
     uptime: Math.round(process.uptime() * 1000) / 1000,
     timestamp: new Date(now()).toISOString(),
     version: options.version ?? getPackageVersion(),

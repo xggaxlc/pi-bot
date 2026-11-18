@@ -29,6 +29,7 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
       api: { stream() { throw new Error('No network'); }, streamSimple() { throw new Error('No network'); } },
       auth: { oauth: { name: 'Mock OAuth', async login(i) {
+        i.notify({ type: 'device_code', userCode: 'PUBLIC_USER_CODE', verificationUri: 'https://example.invalid/device', deviceAuthId: 'PRIVATE_DEVICE_ID', device_code: 'PRIVATE_DEVICE_CODE' } as unknown as Parameters<typeof i.notify>[0]);
         assert.equal(await i.prompt({ type: 'secret', message: 'Secret' }), 'PRIVATE_ANSWER');
         return { type: 'oauth', access: 'PRIVATE_ACCESS', refresh: 'PRIVATE_REFRESH', expires: Date.now() + 3600000 };
       }, async refresh() { throw new Error('No network'); }, async toAuth(c) { return { apiKey: c.access }; } } },
@@ -89,6 +90,7 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
   assert.equal((await request('/api/provider-auth/start', b, { providerId: 'mock-http', type: 'oauth', owner: a })).status, 400);
   const id = await start();
   await until(async () => !!(await status(id)).interaction.prompt);
+  assert.ok((await status(id)).interaction.events.some((event: any) => event.type === 'device_code' && event.userCode === 'PUBLIC_USER_CODE'));
   const step = (await status(id)).interaction.prompt.id;
   for (const suffix of ['', '/answer', '/cancel']) {
     const response = await request(`/api/provider-auth/${id}${suffix}`, b, suffix ? { stepId: step, value: 'PRIVATE_ANSWER' } : undefined);

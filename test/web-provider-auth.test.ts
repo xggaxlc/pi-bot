@@ -53,6 +53,28 @@ test('terminal states stop status access and old answers cannot be resubmitted',
   }
 });
 
+test('cancelled UI keeps handle until credential/catalog queue settles', async () => {
+  let settled = false;
+  const { mock } = client({ status: async () => ({ id: 'owner-handle', state: 'cancelled', settled, interaction: { closed: true, events: [] } }) });
+  const attempt = new mod.ProviderAuthAttempt(mock);
+  await attempt.start('openai-codex', 'oauth'); await attempt.cancel();
+  assert.equal((await attempt.status()).settled, false);
+  settled = true; assert.equal((await attempt.status()).settled, true);
+  assert.equal(await attempt.status(), undefined);
+});
+
+test('revoked/replaced handle expires locally, network interruption remains retryable', async () => {
+  for (const status of [401, 403, 404]) {
+    const { mock } = client({ status: async () => { throw Object.assign(new Error('revoked'), { status }); } });
+    const attempt = new mod.ProviderAuthAttempt(mock); await attempt.start('mock', 'oauth');
+    assert.equal((await attempt.status()).state, 'expired');
+    assert.equal(await attempt.status(), undefined);
+  }
+  const { mock } = client({ status: async () => { throw new Error('offline'); } });
+  const attempt = new mod.ProviderAuthAttempt(mock); await attempt.start('mock', 'oauth');
+  await assert.rejects(attempt.status(), /offline/); await assert.rejects(attempt.status(), /offline/);
+});
+
 test('answer is forwarded once and controller retains no answer field', async () => {
   const { mock, calls } = client(); const attempt = new mod.ProviderAuthAttempt(mock);
   await attempt.start('mock', 'api_key'); await attempt.answer('step', 'mock-secret');
@@ -83,6 +105,9 @@ test('passwordless SSR disables account controls without weakening chat', async 
   const html = await renderUi(h(ui.ProviderAccounts, {}));
   assert.match(html, /无密码局域网与 Bearer/); assert.doesNotMatch(html, /<button/);
   assert.match(html, /取消不回滚凭据/);
+  assert.match(html, /Codex订阅（SDK legacy）/);
+  assert.match(html, /可与 OpenAI API key 同时存在/);
+  assert.doesNotMatch(html, /二选一|1455 端口必须/);
 });
 
 test('polling is visible-only and section wired through existing provider settings', () => {

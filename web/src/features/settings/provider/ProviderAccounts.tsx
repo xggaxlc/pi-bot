@@ -41,6 +41,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const auth = useAuthState();
   const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
   const [denied, setDenied] = useState(false);
+  const [metadataRevision, setMetadataRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<ProviderAuthSnapshot>();
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,7 +56,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     let live = true;
     void providerAuth.methods().then((data) => { if (live) { setMethods(data); setDenied(false); } }, () => { if (live) setDenied(true); });
     return () => { live = false; };
-  }, [auth.enabled, auth.required]);
+  }, [auth.enabled, auth.required, metadataRevision]);
   useEffect(() => () => { attempt.current?.dispose(); }, []);
   useEffect(() => {
     if (!running) return;
@@ -69,8 +70,8 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
         const next = await attempt.current?.status();
         if (!live) return;
         if (next) {
-          setSnapshot(next);
-          if (next.state !== 'running' && next.settled !== false) { live = false; setRunning(false); await changed.current?.(); return; }
+          setSnapshot(next); setError('');
+          if (next.state !== 'running' && next.settled !== false) { live = false; setRunning(false); setMetadataRevision((value) => value + 1); await changed.current?.(); return; }
         }
       } catch {
         if (live) { setError('连接中断，授权状态未知。可重试取消；服务端最长五分钟后终止交互，已写入的凭据需显式登出。'); setSnapshot(undefined); }
@@ -112,10 +113,18 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const logout = async (providerId: string) => {
     if (!window.confirm(`登出 ${providerId} 的实例凭据？同一实例的所有 Bot 都会受影响。`)) return;
     setBusy(true); setSnapshot(undefined); setError('');
-    try { await providerAuth.logout(providerId); setRunning(false); setError('已登出并刷新模型目录。'); await changed.current?.(); }
+    try { await providerAuth.logout(providerId); setRunning(false); setMetadataRevision((value) => value + 1); setError('已登出并刷新模型目录。'); await changed.current?.(); }
     catch { setError('登出未确认，请核查实例凭据和目录状态后重试。'); }
     finally { setBusy(false); }
   };
+
+  const renderProvider = (provider: ProviderAuthMethod) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
+    <span className="break-all font-medium">{provider.providerId === 'openai-codex' ? 'Codex订阅（SDK legacy）' : provider.providerId === 'openai' ? 'OpenAI API key' : provider.providerId}</span>
+    <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已登录账号' : provider.credentialType === 'api_key' ? '已保存 API key' : '未保存实例凭据'}</span>
+    {provider.methods.map((method) => <button type="button" className={button} key={method.type} disabled={busy || running}
+      onClick={() => { if (window.confirm(`开始 ${method.name}？仅替换 ${provider.providerId} 的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) void start(provider.providerId, method.type); }}>{method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}</button>)}
+    <button type="button" className={button} disabled={busy || running} onClick={() => void logout(provider.providerId)}>登出 {provider.providerId}</button>
+  </div>;
 
   return <section aria-label="订阅与账号授权" className="rounded-xl border border-[var(--border-subtle)] p-3 space-y-3 text-xs text-[var(--text-primary)] min-w-0">
     <h4 className="font-semibold text-sm">订阅与账号授权</h4>
@@ -125,13 +134,10 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     <p className="text-[var(--text-muted)]">关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请登出。</p>
     {!auth.enabled || auth.required || denied ? <p role="status">需要启用访问密码并用当前浏览器重新登录。无密码局域网与 Bearer 模式不能管理账号；普通聊天仍可用。</p> : <>
       {methods.length === 0 && <p role="status">正在读取可用授权方式…</p>}
-      <div className="space-y-2">{methods.map((provider) => <div key={provider.providerId} className="flex flex-wrap items-center gap-2">
-        <span className="break-all font-medium">{provider.providerId === 'openai-codex' ? 'Codex订阅（SDK legacy）' : provider.providerId === 'openai' ? 'OpenAI API key' : provider.providerId}</span>
-        <span className="text-[var(--text-muted)]">{provider.credentialType === 'oauth' ? '已登录账号' : provider.credentialType === 'api_key' ? '已保存 API key' : '未保存实例凭据'}</span>
-        {provider.methods.map((method) => <button type="button" className={button} key={method.type} disabled={busy || running}
-          onClick={() => { if (window.confirm(`开始 ${method.name}？仅替换 ${provider.providerId} 的实例凭据，所有使用该厂商的 Bot 都会受影响。`)) void start(provider.providerId, method.type); }}>{method.type === 'oauth' ? '账号登录' : 'API key'} · {method.name}</button>)}
-        <button type="button" className={button} disabled={busy || running} onClick={() => void logout(provider.providerId)}>登出 {provider.providerId}</button>
-      </div>)}</div>
+      {!running && <div className="space-y-3">
+        <div className="space-y-3">{['openai-codex', 'openai'].flatMap((id) => methods.filter((provider) => provider.providerId === id)).map(renderProvider)}</div>
+        <details><summary className="cursor-pointer py-2">其他厂商授权</summary><div className="space-y-3 pt-2">{methods.filter((provider) => !['openai', 'openai-codex'].includes(provider.providerId)).map(renderProvider)}</div></details>
+      </div>}
       {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected} 授权交互`}>
         <p role="status" aria-live="polite">{selected} · {authStateText.running}</p>
         {snapshot?.interaction.events.map((event, index) => <ProviderAuthEvent key={index} event={event} />)}

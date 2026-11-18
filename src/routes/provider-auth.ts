@@ -44,6 +44,7 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
   });
   app.get('/api/provider-auth/methods', async (c) => {
     const credentials = await manager.models.listCredentials();
+    if (!liveOwner(c)) return denied(c);
     // Static metadata only: never serialize provider objects, credentials or auth checks.
     return c.json(manager.models.getProviders().map((p) => ({
       providerId: p.id,

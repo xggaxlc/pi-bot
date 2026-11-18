@@ -42,7 +42,13 @@ export class ProviderAuthAttempt {
   }
   async status(): Promise<ProviderAuthSnapshot | undefined> {
     if (!this.id || this.disposed) return;
-    const snapshot = await this.client.status(this.id);
+    let snapshot: ProviderAuthSnapshot;
+    try { snapshot = await this.client.status(this.id); }
+    catch (error) {
+      if (![401, 403, 404].includes((error as { status?: number }).status ?? 0)) throw error;
+      // Revoked/replaced handles cannot be polled or answered again. No stale interaction.
+      snapshot = { id: this.id, state: 'expired', settled: true, interaction: { closed: true, events: [] } };
+    }
     if (this.disposed) return;
     if (snapshot.state !== 'running' && snapshot.settled !== false) this.id = undefined;
     return snapshot;
