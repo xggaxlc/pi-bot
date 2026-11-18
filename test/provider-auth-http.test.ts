@@ -77,6 +77,9 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
   assert.equal((await request('/api/provider-auth/methods', a)).status, 200);
   assert.equal((await request('/api/provider-auth/methods', '', undefined, { authorization: 'Bearer test-password' })).status, 403);
   assert.equal((await request('/api/provider-auth/methods', a, undefined, { authorization: 'Bearer test-password' })).status, 403);
+  // A bare `Authorization: Bearer` (no token at all) must not fall back to the Cookie owner.
+  assert.equal((await request('/api/provider-auth/methods', a, undefined, { authorization: 'Bearer' })).status, 403);
+  assert.equal((await request('/api/provider-auth/start', a, { providerId: 'mock-http', type: 'oauth' }, { authorization: 'Bearer' })).status, 403);
   assert.equal((await request('/api/chat-test', '', undefined, { authorization: 'Bearer test-password' })).status, 200);
   assert.equal((await request('/api/provider-auth/start', a, { providerId: 'missing', type: 'oauth' })).status, 400);
   assert.equal((await request('/api/provider-auth/start', a, { providerId: 'mock-http', type: 'oauth' }, { origin: 'https://evil.invalid' })).status, 403);
@@ -135,6 +138,45 @@ test('HTTP authorization: real runtime + mocked provider, isolated browser owner
   const expiryReload = manager.reload().then(() => true);
   assert.equal(await Promise.race([expiryReload, delay(700).then(() => false)]), true, 'owner expiry must unblock runtime queue');
   assert.deepEqual(manager.list(), []);
+  // A browser session that renews mid-authorization (same id, later expiry) is still the same live
+  // owner: the expiry timer must re-arm instead of cancelling. Clock and timers are injected, so the
+  // assertion is exact and never depends on wall-clock scheduling.
+  const clock = 1_700_000_000_000;
+  const armed: Array<{ ms: number; controller: AbortController }> = [];
+  const clockApp = new Hono();
+  clockApp.use('*', writeGuard());
+  clockApp.use('*', authGuard({ ...options, now: () => clock }));
+  registerAuth(clockApp, { ...options, now: () => clock });
+  registerProviderAuth(clockApp, manager, {
+    sessions, timeoutMs: 600_000, now: () => clock,
+    timeoutSignal: (ms: number) => {
+      const controller = new AbortController();
+      armed.push({ ms, controller });
+      return controller.signal;
+    },
+  });
+  const clockLogin = await clockApp.request('http://localhost/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }),
+  });
+  assert.equal(clockLogin.status, 200);
+  const clockCookie = clockLogin.headers.get('set-cookie')!.split(';')[0];
+  const clockSessionId = clockCookie.slice(clockCookie.indexOf('=') + 1).split('.')[3]!;
+  const clockSec = clock / 1000;
+  sessions.revoke(clockSessionId);
+  sessions.register(clockSessionId, clockSec + 1, clockSec); // registry owner expires in one second
+  const clockStart = await clockApp.request('http://localhost/api/provider-auth/start', {
+    method: 'POST', headers: { cookie: clockCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ providerId: 'mock-http', type: 'oauth' }),
+  });
+  assert.equal(clockStart.status, 202);
+  const clockId = (await clockStart.json()).id as string;
+  assert.deepEqual(armed.map((timer) => timer.ms), [1000], 'armed for the registry expiry');
+  sessions.renew(clockSessionId, clockSec + 1000, clockSec); // the browser session renews its owner
+  armed[0]!.controller.abort(); // the timer armed for the ORIGINAL expiry fires anyway
+  assert.deepEqual(armed.map((timer) => timer.ms), [1000, 1_000_000], 'renewal re-arms instead of cancelling');
+  const clockStatus = await clockApp.request(`http://localhost/api/provider-auth/${clockId}`, { headers: { cookie: clockCookie } });
+  assert.equal(clockStatus.status, 200);
+  assert.equal((await clockStatus.json()).state, 'running', 'renewal must not cancel a live authorization');
   password = undefined;
   assert.equal((await request('/api/chat-test')).status, 200, 'passwordless LAN ordinary access remains');
   assert.equal((await request('/api/provider-auth/methods')).status, 403);

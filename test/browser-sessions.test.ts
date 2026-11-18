@@ -116,3 +116,48 @@ test('Origin and JSON guards protect login/logout before mutation, Cookie transp
     }
   } finally { f.close(); }
 });
+
+test('renewal racing a logout or a failing registry write answers 401 like any other unauthenticated request', async (t) => {
+  const f = fixture();
+  try {
+    const a = await f.login();
+    f.setNow(11_000); // Cookie issued 11s ago: this request is the one that renews it.
+    const anonymous = await f.request('/api/owner');
+    assert.equal(anonymous.status, 401);
+    const unauthenticated = await anonymous.json();
+    const expectUnauthenticated = async (response: Response) => {
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), unauthenticated);
+      assert.match(response.headers.get('set-cookie')!, /Max-Age=0/);
+    };
+    // The owner vanishes between verification and renewal (concurrent logout): not a 500.
+    const revoked = t.mock.method(f.sessions(), 'renew', () => false);
+    await expectUnauthenticated(await f.request('/api/owner', a));
+    assert.equal(revoked.mock.callCount(), 1);
+    // The status endpoint keeps its own established unauthenticated shape and drops the dead cookie.
+    const status = await f.request('/api/auth/status', a);
+    assert.equal(status.status, 200);
+    assert.deepEqual(await status.json(), { enabled: true, authenticated: false });
+    assert.match(status.headers.get('set-cookie')!, /Max-Age=0/);
+    revoked.mock.restore();
+    // A real registry write failure is still a 401 for the client, and must log at error level.
+    t.mock.method(f.sessions(), 'renew', () => { throw new Error('disk I/O error'); });
+    await expectUnauthenticated(await f.request('/api/owner', a));
+  } finally { f.close(); }
+});
+
+test('owner-hash SQLite sidecars are tightened to 0600, exactly like the session database', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-sessions-mode-'));
+  const file = path.join(dir, 'sessions.db');
+  const sessions = new BrowserSessions(file);
+  try {
+    sessions.register('sidecar-probe', 1_700_000_100, 1_700_000_000);
+    for (const suffix of ['-wal', '-shm']) {
+      assert.ok(fs.existsSync(`${file}${suffix}`), `${suffix} must exist after a write`);
+      assert.equal(fs.statSync(`${file}${suffix}`).mode & 0o777, 0o600, `${suffix} must not be group/world readable`);
+    }
+  } finally {
+    sessions.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

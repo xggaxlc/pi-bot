@@ -41,9 +41,10 @@ const {
   vncDesEncrypt,
 } = await import('../src/runtime/desktop-rfb.js');
 const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
-const { AUTH_COOKIE_NAME, authenticateHeaders, registerAuth, resolveInstanceSecret } = await import(
+const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'
 );
+const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
 const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
 const { isOriginAllowed, toAllowedOriginSet } = await import('../src/routes/write-guard.js');
 const { buildEnablePrimaryDesktopCommand, runDesktopCli } = await import('../src/cli/desktop.js');
@@ -2018,4 +2019,34 @@ test('Phase 2 兼容导出与纯守卫辅助函数校验', async () => {
   );
   assert.equal(authenticateHeaders({ authorizationHeader: 'Bearer p1', password: 'p1', secret }).authenticated, true);
   assert.equal(authenticateHeaders({ authorizationHeader: 'Bearer wrong', password: 'p1', secret }).authenticated, false);
+});
+
+test('桌面 WebSocket 升级与 HTTP 同源：Cookie 必须仍在服务器端浏览器会话注册表里', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-desktop-sessions-'));
+  const sessions = new BrowserSessions(path.join(dir, 'sessions.db'));
+  try {
+    const secret = resolveInstanceSecret();
+    const password = 'desktop-registry-password';
+    const nowMs = 1_700_000_000_000;
+    const options = { defaultHosts: ['localhost'], password, secret, now: () => nowMs, sessions };
+    const sessionId = (await import('node:crypto')).randomBytes(32).toString('base64url');
+    const signed = `${AUTH_COOKIE_NAME}=${encodeURIComponent(createSessionToken({ password, secret, nowMs, sessionId }))}`;
+    const upgrade = () => verifyDesktopUpgradeRequest(
+      { headers: { host: 'localhost:3210', cookie: signed } } as unknown as http.IncomingMessage,
+      options,
+    );
+    // A valid signature alone is not a browser session: it must be registered server-side.
+    const unregistered = upgrade();
+    assert.equal(unregistered.ok, false);
+    if (!unregistered.ok) assert.equal(unregistered.status, 401);
+    sessions.register(sessionId, nowMs / 1000 + 3600, nowMs / 1000);
+    assert.deepEqual(upgrade(), { ok: true });
+    sessions.revoke(sessionId);
+    const revoked = upgrade();
+    assert.equal(revoked.ok, false);
+    if (!revoked.ok) assert.equal(revoked.status, 401);
+  } finally {
+    sessions.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

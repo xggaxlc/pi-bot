@@ -15,14 +15,21 @@ const answerBody = obj({ stepId: str(), value: str() });
 export function registerProviderAuth(app: Hono, manager: ModelManager, options: {
   sessions?: BrowserSessions;
   timeoutMs?: number;
+  /** 可控时钟与定时器（仅测试注入）：生产走真实时间，注入后仍保留同一套「续期→重算剩余寿命」逻辑。 */
+  now?: () => number;
+  timeoutSignal?: (ms: number) => AbortSignal;
 } = {}): void {
   const service = new AuthSessionService(manager, options.timeoutMs);
+  const now = options.now ?? Date.now;
+  const timeoutSignal = options.timeoutSignal ?? ((ms: number) => AbortSignal.timeout(ms));
   let current: { owner: string; capability: object; id: string; cleanup(): void } | undefined;
   const store = () => options.sessions ?? defaultBrowserSessions();
   const liveOwner = (c: Context) => {
-    if (/^bearer\s+/i.test(c.req.header('authorization') ?? '')) return undefined;
+    // Any `Authorization: bearer` header, even a bare one without a token, means the caller is not
+    // a browser session: never let it fall back to the Cookie owner.
+    if (/^\s*bearer\b/i.test(c.req.header('authorization') ?? '')) return undefined;
     const owner = browserSessionOwner(c);
-    return owner && (store().expires(owner) ?? 0) * 1000 > Date.now() ? owner : undefined;
+    return owner && (store().expires(owner) ?? 0) * 1000 > now() ? owner : undefined;
   };
   const denied = (c: Context) => c.json({ code: 'browser_session_required', error: '需要已登录的独立浏览器会话' }, 403);
   const missing = (c: Context) => c.json({ code: 'authorization_not_found', error: '授权不存在或已结束' }, 404);
@@ -60,11 +67,13 @@ export function registerProviderAuth(app: Hono, manager: ModelManager, options: 
     current?.cleanup();
     let timer: AbortSignal | undefined;
     const cancel = () => { service.cancel(capability, id); cleanup(); };
+    // Re-read the registry on every wakeup: a browser-session renewal extends the owner's expiry and
+    // must re-arm the timer instead of cancelling a perfectly live authorization.
     const check = () => {
       timer?.removeEventListener('abort', check);
-      const remaining = (store().expires(owner) ?? 0) * 1000 - Date.now();
+      const remaining = (store().expires(owner) ?? 0) * 1000 - now();
       if (remaining <= 0) return cancel();
-      timer = AbortSignal.timeout(Math.min(remaining, 2_147_483_647));
+      timer = timeoutSignal(Math.min(remaining, 2_147_483_647));
       timer.addEventListener('abort', check, { once: true });
     };
     const unsubscribe = store().onChange(check);
