@@ -1,7 +1,7 @@
 import child_process from 'node:child_process';
 import os from 'node:os';
 import type { DesktopMode } from '../contracts/desktop.js';
-import { DesktopService } from '../runtime/desktop-service.js';
+import { DesktopService } from '../runtime/desktop/service.js';
 
 export interface DesktopCliDeps {
   service?: DesktopService;

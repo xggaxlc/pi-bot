@@ -1,8 +1,8 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { readRemoteOutboundSource } from '../outbound-files.js';
-import type { OutboundSourceBytes } from '../outbound-files.js';
+import { readRemoteOutboundSource } from '../media/outbound-files.js';
+import type { OutboundSourceBytes } from '../media/outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';

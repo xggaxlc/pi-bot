@@ -24,7 +24,6 @@
     "migrate:workspace-refs": "tsx scripts/migrate-workspace-refs.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
-    "poc": "scratch/phase0-poc.ts",
     "upgrade:rollback-check": "tsx scripts/rollback-check.ts",
     "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts"
   },

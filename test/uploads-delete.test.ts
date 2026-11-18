@@ -13,7 +13,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { botUploadsDir } = await import('../src/config.js');
-const { parseUploadUrl, invalidateUploadsIndex } = await import('../src/uploads-gc.js');
+const { parseUploadUrl, invalidateUploadsIndex } = await import('../src/media/uploads-gc.js');
 
 after(async () => {
   await platform.stop();

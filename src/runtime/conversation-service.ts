@@ -11,8 +11,8 @@ import type {
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
-import { displayMessage, modelContent, storeAttachments } from '../attachments.js';
-import type { IncomingFile, UserContent } from '../attachments.js';
+import { displayMessage, modelContent, storeAttachments } from '../media/inbound-attachments.js';
+import type { IncomingFile, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';

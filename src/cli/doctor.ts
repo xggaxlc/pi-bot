@@ -3,7 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { DesktopPlatformKind } from '../contracts/desktop.js';
-import { DesktopService } from '../runtime/desktop-service.js';
+import { DesktopService } from '../runtime/desktop/service.js';
 
 export interface DoctorResult {
   allOk: boolean;

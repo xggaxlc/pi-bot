@@ -31,7 +31,7 @@ const {
   validateSecretName,
 } = await import('../src/domain/secrets.js');
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
-const { resolveOutboundSource } = await import('../src/outbound-files.js');
+const { resolveOutboundSource } = await import('../src/media/outbound-files.js');
 const { codingTools } = await import('../src/plugins/coding.js');
 const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');

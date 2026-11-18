@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import * as desModule from '../src/runtime/desktop-des.js';
-import * as rfbModule from '../src/runtime/desktop-rfb.js';
-import * as wireModule from '../src/runtime/desktop-rfb-wire.js';
+import * as desModule from '../src/runtime/desktop/des.js';
+import * as rfbModule from '../src/runtime/desktop/rfb.js';
+import * as wireModule from '../src/runtime/desktop/rfb-wire.js';
 
 const {
   DIRTY_RECT_FORMAT_WEBP,

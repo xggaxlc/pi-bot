@@ -26,7 +26,7 @@ const {
   resolveOutboundSource,
   roundUsage,
   validateOutboundContent,
-} = await import('../src/outbound-files.js');
+} = await import('../src/media/outbound-files.js');
 const { countsAsUnread } = await import('../src/runtime/live-view.js');
 
 /** A workspace-shaped root: everything is created under it, and one file sits just outside it. */

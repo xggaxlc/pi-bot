@@ -1,11 +1,11 @@
 import path from 'node:path';
 import type { EntryRecord } from '@earendil-works/pi-durable';
-import { ATTACHMENT_NOTE_MARK } from '../attachments.js';
+import { ATTACHMENT_NOTE_MARK } from '../media/inbound-attachments.js';
 import type { ThreadAttachment } from '../contracts/thread.js';
-import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../outbound-files.js';
-import { isAttachmentPresent, visibleAttachments } from '../uploads-gc.js';
+import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
+import { isAttachmentPresent, visibleAttachments } from '../media/uploads-gc.js';
 import { conversationKey } from './ids.js';
-import { cleanUserMessageText, extractText } from './live-view-entries.js';
+import { cleanUserMessageText, extractText } from './live-view-text.js';
 
 /** Cap for the per-conversation "attachment was deleted" map: this is a cache, not state. */
 const HIDDEN_CACHE_MAX = 512;

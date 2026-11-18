@@ -11,7 +11,7 @@ import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/upl
 import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { readUsageDaily, resolveUsageWindow } from '../runtime/usage-ledger.js';
-import { listAllUploads } from '../uploads-gc.js';
+import { listAllUploads } from '../media/uploads-gc.js';
 import { parseJsonBody } from './http.js';
 
 const log = createLogger('usage');

@@ -53,13 +53,21 @@ function tryBreakStaleLock(lockPath: string): void {
   try {
     const stat = fs.lstatSync(lockPath);
     if (stat.isSymbolicLink() || !stat.isFile()) return;
-    if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
-      fs.rmSync(lockPath, { force: true });
+    let parsed: { pid?: unknown; createdAt?: unknown } | undefined;
+    try {
+      const raw = fs.readFileSync(lockPath, 'utf8');
+      parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+    } catch {
+      // Corrupt or partially written lock file: only break after LOCK_STALE_MS
+    }
+    if (typeof parsed?.pid === 'number') {
+      if (!isPidAlive(parsed.pid)) {
+        fs.rmSync(lockPath, { force: true });
+      }
+      // Owner PID is still alive: do not break its active refresh lock solely by mtime.
       return;
     }
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
-    if (typeof parsed.pid === 'number' && !isPidAlive(parsed.pid)) {
+    if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
       fs.rmSync(lockPath, { force: true });
     }
   } catch {
@@ -247,7 +255,7 @@ export function clearMcpOAuthState(serverName: string): boolean {
   const existed = fs.existsSync(file);
   try {
     fs.rmSync(file, { force: true });
-    fs.rmSync(lock, { force: true });
+    tryBreakStaleLock(lock);
   } catch (error) {
     log.warn(`failed to clear OAuth state for "${serverName}":`, error);
   }

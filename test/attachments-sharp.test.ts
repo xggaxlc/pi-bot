@@ -10,7 +10,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-attachments-sharp-'))
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { AttachmentError, storeAttachments } = await import('../src/attachments.js');
+const { AttachmentError, storeAttachments } = await import('../src/media/inbound-attachments.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });

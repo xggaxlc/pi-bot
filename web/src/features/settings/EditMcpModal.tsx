@@ -671,7 +671,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                             <div className="space-y-1">
                               <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
                               <input
-                                type="text"
+                                type={oauthClientSecret && !VAR_PLACEHOLDER_RE.test(oauthClientSecret) ? 'password' : 'text'}
                                 value={oauthClientSecret}
                                 onChange={(e) => setOauthClientSecret(e.target.value)}
                                 placeholder="${OAUTH_CLIENT_SECRET}"

@@ -14,7 +14,7 @@ const { app, platform } = await import('../src/server.js');
 const { botDir, botUploadsDir } = await import('../src/config.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { UploadsGc, invalidateUploadsIndex, isStoredUploadPresent, parseUploadUrl, planUploadsCleanup } =
-  await import('../src/uploads-gc.js');
+  await import('../src/media/uploads-gc.js');
 
 /**
  * All module-level setup happens **before** the first `test()`: registering a test, then awaiting something, then

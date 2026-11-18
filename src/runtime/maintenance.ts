@@ -9,7 +9,7 @@ import { createLogger } from '../log.js';
 import { fsStamp, readJson, writeTextAtomic } from '../util/files.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
 import type { BackupFile } from '../cli/upgrade-guard.js';
-import { uploadsGcPolicy, uploadsUsage } from '../uploads-gc.js';
+import { uploadsGcPolicy, uploadsUsage } from '../media/uploads-gc.js';
 
 const log = createLogger('maintenance');
 

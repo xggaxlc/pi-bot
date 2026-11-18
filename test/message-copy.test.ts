@@ -9,7 +9,7 @@ import { importWeb } from './helpers/web.js';
 
 const { cleanMessageText } = await importWeb('lib/messageText');
 const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
-const { displayMessage: serverDisplayMessage } = await import('../src/attachments.js');
+const { displayMessage: serverDisplayMessage } = await import('../src/media/inbound-attachments.js');
 const { displayMessage: webDisplayMessage } = await importWeb('lib/attachments');
 
 test('cleanMessageText preserves raw text for user messages', () => {
