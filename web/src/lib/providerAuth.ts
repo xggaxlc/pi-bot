@@ -1,0 +1,78 @@
+import { api } from './api';
+
+export interface ProviderAuthMethod {
+  providerId: string;
+  methods: { type: 'oauth' | 'api_key'; name: string }[];
+}
+export type AuthStep =
+  | { type: 'text' | 'secret' | 'manual_code'; message: string; placeholder?: string }
+  | { type: 'select'; message: string; options: { id: string; label: string; description?: string }[] };
+export type AuthEvent =
+  | { type: 'auth_url'; url: string; instructions?: string }
+  | { type: 'device_code'; userCode: string; verificationUri: string }
+  | { type: 'info' | 'progress'; message: string };
+export interface ProviderAuthSnapshot {
+  id: string;
+  state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+  interaction: { closed: boolean; events: AuthEvent[]; prompt?: { id: string; step: AuthStep } };
+}
+const path = (id: string) => `/api/provider-auth/${encodeURIComponent(id)}`;
+export const providerAuth = {
+  methods: () => api<ProviderAuthMethod[]>('/api/provider-auth/methods'),
+  start: (providerId: string, type: 'oauth' | 'api_key') => api<{ id: string }>('/api/provider-auth/start', { method: 'POST', body: { providerId, type } }),
+  status: (id: string) => api<ProviderAuthSnapshot>(path(id)),
+  answer: (id: string, stepId: string, value: string) => api(`${path(id)}/answer`, { method: 'POST', body: { stepId, value } }),
+  cancel: (id: string) => api(`${path(id)}/cancel`, { method: 'POST', body: {}, keepalive: true }),
+  logout: (providerId: string) => api('/api/provider-auth/logout', { method: 'POST', body: { providerId } }),
+};
+export type ProviderAuthClient = typeof providerAuth;
+
+/** Do not persist this controller, its snapshots or user input. One mounted settings section owns it. */
+export class ProviderAuthAttempt {
+  private id?: string;
+  private disposed = false;
+  constructor(private readonly client: ProviderAuthClient = providerAuth) {}
+  async start(providerId: string, type: 'oauth' | 'api_key'): Promise<void> {
+    const { id } = await this.client.start(providerId, type);
+    // Closing while start was in flight must still cancel the server-side handle.
+    if (this.disposed) { await this.client.cancel(id); return; }
+    this.id = id;
+  }
+  async status(): Promise<ProviderAuthSnapshot | undefined> {
+    if (!this.id || this.disposed) return;
+    const snapshot = await this.client.status(this.id);
+    if (this.disposed) return;
+    if (snapshot.state !== 'running') this.id = undefined;
+    return snapshot;
+  }
+  async answer(stepId: string, value: string): Promise<void> {
+    if (!this.id || this.disposed) throw new Error('授权已结束');
+    await this.client.answer(this.id, stepId, value);
+  }
+  async cancel(): Promise<void> {
+    if (!this.id) return;
+    // Retain handle on network failure so the user can retry cancellation.
+    await this.client.cancel(this.id);
+    this.id = undefined;
+  }
+  dispose(): void {
+    this.disposed = true;
+    if (this.id) void this.client.cancel(this.id).catch(() => {});
+    this.id = undefined;
+  }
+}
+
+/** Never render javascript:, data:, URL credentials or plain HTTP external authorization links. */
+export function safeAuthorizationUrl(input: string): string | undefined {
+  try {
+    const url = new URL(input);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}
+export function authPollDelay(visible: boolean, running: boolean): number | undefined {
+  return visible && running ? 1500 : undefined;
+}
+export const authStateText: Record<ProviderAuthSnapshot['state'], string> = {
+  running: '授权进行中', succeeded: '授权成功，模型目录已刷新', failed: '授权失败。请重试；凭据可能已写入，必要时登出后重新登录。',
+  cancelled: '已请求取消；取消不回滚已写入的凭据，可使用登出清除。', expired: '授权已过期，请重新开始。',
+};
