@@ -412,6 +412,12 @@ export function listProviders(): Promise<ProviderSummary[]> {
   return api<ProviderSummary[]>('/api/providers');
 }
 
+export function refreshProviderModels(id: string): Promise<{
+  added: number; discovered: number; unknown: number;
+}> {
+  return api(`/api/providers/${encodeURIComponent(id)}/refresh-models`, { method: 'POST', body: {} });
+}
+
 export function listProviderPresets(): Promise<BuiltinProviderPreset[]> {
   return api<BuiltinProviderPreset[]>('/api/providers/presets');
 }

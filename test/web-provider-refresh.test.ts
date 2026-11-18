@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { h, importWeb, renderUi, readWebSource } from './helpers/web.js';
+
+const { RefreshModelsButton } = await importWeb('features/settings/ProvidersTab');
+const { refreshProviderModels } = await importWeb('lib/api');
+
+test('remote refresh action renders enabled and per-provider loading states', async () => {
+  const idle = await renderUi(h(RefreshModelsButton, { busy: false, onRefresh: () => {} }));
+  assert.match(idle, /刷新模型/);
+  assert.doesNotMatch(idle, /disabled=""/);
+  const loading = await renderUi(h(RefreshModelsButton, { busy: true, onRefresh: () => {} }));
+  assert.match(loading, /刷新中…/);
+  assert.match(loading, /disabled=""/);
+  assert.match(loading, /animate-spin/);
+});
+
+test('UI API sends a real vendor-specific POST with no credentials or metadata', async () => {
+  const oldFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url, init) => {
+      assert.equal(url, '/api/providers/example/refresh-models');
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.body, '{}');
+      return Response.json({ added: 2, discovered: 3, unknown: 2 });
+    }) as typeof fetch;
+    assert.deepEqual(await refreshProviderModels('example'), { added: 2, discovered: 3, unknown: 2 });
+    globalThis.fetch = (async () => Response.json({ error: 'Refresh failed safely' }, { status: 502 })) as typeof fetch;
+    await assert.rejects(refreshProviderModels('example'), /Refresh failed safely/);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('card action is wired to discovery; result, error and unknown survive explicit UI paths', () => {
+  const source = readWebSource('features/settings/ProvidersTab.tsx');
+  assert.match(source, /onRefresh=\{\(\) => handleCatalogRefresh\(p\)\}/);
+  assert.match(source, /await refreshProviderModels\(provider.id\)/);
+  assert.match(source, /await onProvidersChanged\?\.\(\)/);
+  assert.match(source, /catalogResults\[p.id\].ok \? 'status' : 'alert'/);
+  assert.match(source, /新增模型能力未经完整核实/);
+  assert.match(source, /catalogMetadata === 'unknown'/);
+  assert.match(source, /重载配置/);
+});
