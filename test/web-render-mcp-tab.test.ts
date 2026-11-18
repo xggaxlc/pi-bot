@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { h, importWeb, renderUi } from './helpers/web.js';
+import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
+
+const { McpTab, McpTabView } = await importWeb<{ McpTab: any; McpTabView: any }>('features/settings/McpTab');
+
+const noop = () => {};
+
+const STDIO_SERVER = {
+  name: 'context7',
+  type: 'stdio' as const,
+  command: 'npx',
+  args: ['-y', '@upstash/context7-mcp'],
+  connected: true,
+  tools: [
+    { name: 'resolve-library-id', description: 'Resolve library ID' },
+    { name: 'query-docs', description: 'Query docs' },
+  ],
+};
+
+const SSE_SERVER = {
+  name: 'exa',
+  type: 'sse' as const,
+  url: 'https://mcp.exa.ai/mcp',
+  connected: false,
+  error: 'ECONNREFUSED 127.0.0.1:9999',
+  tools: [],
+};
+
+test('MCP 服务页签接线：懒加载 + 路由 + 骨架', () => {
+  assertSettingsTabWiring({
+    tabId: 'mcp',
+    tag: 'McpTab',
+    module: 'features/settings/McpTab',
+    why: 'MCP 服务列表与配置弹窗跟着设置页签按需加载',
+  });
+});
+
+test('McpTab 本体静态渲染不报错（初始加载态）', async () => {
+  const html = await renderUi(h(McpTab));
+  assert.ok(html.includes('模型上下文协议 (MCP) 服务'));
+  assert.ok(html.includes('添加 MCP 服务'));
+  assert.ok(html.includes('加载 MCP 服务中'));
+});
+
+test('McpTabView 紧凑列表渲染 stdio / sse、状态、工具折叠与展开、测试结果与错误提示', async () => {
+  const baseProps = {
+    servers: [STDIO_SERVER, SSE_SERVER],
+    loading: false,
+    refreshing: false,
+    error: null,
+    testingName: null,
+    testResultMsg: {
+      context7: { ok: true, msg: '连接正常，已同步 2 个工具' },
+    },
+    expandedTools: { context7: false },
+    onRefresh: noop,
+    onAdd: noop,
+    onEdit: noop,
+    onDelete: noop,
+    onTest: noop,
+    onToggleTools: noop,
+  };
+
+  const collapsedHtml = await renderUi(h(McpTabView, baseProps));
+  assert.ok(collapsedHtml.includes('context7'));
+  assert.ok(collapsedHtml.includes('stdio'));
+  assert.ok(collapsedHtml.includes('已连接'));
+  assert.ok(collapsedHtml.includes('2 个工具'));
+  assert.ok(collapsedHtml.includes('npx -y @upstash/context7-mcp'));
+  assert.ok(collapsedHtml.includes('exa'));
+  assert.ok(collapsedHtml.includes('sse'));
+  assert.ok(collapsedHtml.includes('未连接'));
+  assert.ok(collapsedHtml.includes('https://mcp.exa.ai/mcp'));
+  assert.ok(collapsedHtml.includes('ECONNREFUSED 127.0.0.1:9999'));
+  assert.ok(collapsedHtml.includes('连接正常，已同步 2 个工具'));
+  assert.ok(collapsedHtml.includes('aria-expanded="false"'));
+  assert.ok(!collapsedHtml.includes('resolve-library-id'), '未展开时不渲染工具明细');
+
+  const expandedHtml = await renderUi(
+    h(McpTabView, {
+      ...baseProps,
+      expandedTools: { context7: true },
+    }),
+  );
+  assert.ok(expandedHtml.includes('aria-expanded="true"'));
+  assert.ok(expandedHtml.includes('resolve-library-id'));
+  assert.ok(expandedHtml.includes('query-docs'));
+});
+
+test('McpTabView 空态渲染', async () => {
+  const html = await renderUi(
+    h(McpTabView, {
+      servers: [],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingName: null,
+      testResultMsg: {},
+      expandedTools: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleTools: noop,
+    }),
+  );
+  assert.ok(html.includes('暂未配置 MCP 服务'));
+  assert.ok(html.includes('立即添加'));
+});
