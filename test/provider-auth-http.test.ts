@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Hono } from 'hono';
+import { createProvider } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-http-'));
+process.env.PI_BOT_DATA = path.join(root, 'data');
+process.env.PI_MODELS_PATH = path.join(root, 'models.json');
+fs.writeFileSync(process.env.PI_MODELS_PATH, '{"providers":{}}');
+const { ModelManager } = await import('../src/runtime/models.js');
+const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { authGuard, registerAuth } = await import('../src/routes/auth.js');
+const { registerProviderAuth } = await import('../src/routes/provider-auth.js');
+const { writeGuard } = await import('../src/routes/write-guard.js');
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('HTTP authorization: real runtime + mocked provider, isolated browser ownership and lifecycle', async (t) => {
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+    const runtime = await create(options);
+    runtime.registerNativeProvider(createProvider({
+      id: 'mock-http', models: [{ id: 'chat', api: 'openai-completions', provider: 'mock-http', reasoning: false,
+        input: ['text'], contextWindow: 4096, maxTokens: 1024,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+      api: { stream() { throw new Error('No network'); }, streamSimple() { throw new Error('No network'); } },
+      auth: { oauth: { name: 'Mock OAuth', async login(i) {
+        assert.equal(await i.prompt({ type: 'secret', message: 'Secret' }), 'PRIVATE_ANSWER');
+        return { type: 'oauth', access: 'PRIVATE_ACCESS', refresh: 'PRIVATE_REFRESH', expires: Date.now() + 3600000 };
+      }, async refresh() { throw new Error('No network'); }, async toAuth(c) { return { apiKey: c.access }; } } },
+    }));
+    return runtime;
+  });
+  const manager = new ModelManager();
+  await manager.init();
+  const sessions = new BrowserSessions(path.join(root, 'sessions.db'));
+  let password: string | undefined = 'test-password';
+  const options = { password: () => password, secret: 'isolated-test-secret', sessions };
+  const app = new Hono();
+  app.use('*', writeGuard());
+  app.use('*', authGuard(options));
+  registerAuth(app, options);
+  registerProviderAuth(app, manager, { sessions, timeoutMs: 250 });
+  app.get('/api/chat-test', c => c.json({ ok: true }));
+  const request = (url: string, cookie = '', body?: unknown, headers: Record<string, string> = {}) => app.request(`http://localhost${url}`, {
+    method: body === undefined ? 'GET' : 'POST', headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const login = async () => {
+    const response = await request('/api/auth/login', '', { password: 'test-password' });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie')!.split(';')[0];
+  };
+  const a = await login(), b = await login();
+  assert.notEqual(a, b);
+  const start = async (cookie = a) => {
+    const response = await request('/api/provider-auth/start', cookie, { providerId: 'mock-http', type: 'oauth' });
+    assert.equal(response.status, 202, await response.clone().text());
+    return (await response.json()).id as string;
+  };
+  const status = async (id: string, cookie = a) => {
+    const response = await request(`/api/provider-auth/${id}`, cookie);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.doesNotMatch(text, /PRIVATE_|access_token|refresh_token/);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return JSON.parse(text);
+  };
+  const until = async (fn: () => Promise<boolean>) => {
+    const deadline = Date.now() + 3000;
+    while (!(await fn())) { assert.ok(Date.now() < deadline, 'mock lifecycle timeout'); await delay(2); }
+  };
+  assert.equal((await request('/api/provider-auth/methods', a)).status, 200);
+  assert.equal((await request('/api/provider-auth/methods', '', undefined, { authorization: 'Bearer test-password' })).status, 403);
+  assert.equal((await request('/api/provider-auth/methods', a, undefined, { authorization: 'Bearer test-password' })).status, 403);
+  assert.equal((await request('/api/chat-test', '', undefined, { authorization: 'Bearer test-password' })).status, 200);
+  assert.equal((await request('/api/provider-auth/start', a, { providerId: 'missing', type: 'oauth' })).status, 400);
+  assert.equal((await request('/api/provider-auth/start', a, { providerId: 'mock-http', type: 'oauth' }, { origin: 'https://evil.invalid' })).status, 403);
+  assert.equal((await request('/api/provider-auth/start', a, {}, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await request('/api/provider-auth/start', b, { providerId: 'mock-http', type: 'oauth', owner: a })).status, 400);
+  const id = await start();
+  await until(async () => !!(await status(id)).interaction.prompt);
+  const step = (await status(id)).interaction.prompt.id;
+  for (const suffix of ['', '/answer', '/cancel']) {
+    const response = await request(`/api/provider-auth/${id}${suffix}`, b, suffix ? { stepId: step, value: 'PRIVATE_ANSWER' } : undefined);
+    assert.equal(response.status, 404);
+  }
+  assert.equal((await request('/api/provider-auth/start', b, { providerId: 'mock-http', type: 'oauth' })).status, 409);
+  assert.equal((await request('/api/provider-auth/logout', b, { providerId: 'mock-http' })).status, 409);
+  assert.equal((await request(`/api/provider-auth/${id}/answer`, a, { stepId: step, value: 'PRIVATE_ANSWER' })).status, 200);
+  assert.equal((await request(`/api/provider-auth/${id}/answer`, a, { stepId: step, value: 'PRIVATE_ANSWER' })).status, 409);
+  await until(async () => (await status(id)).state === 'succeeded');
+  assert.deepEqual(manager.list().map(m => m.id), ['chat']);
+  assert.equal((await request('/api/provider-auth/logout', a, { providerId: 'mock-http' })).status, 200);
+  assert.deepEqual(manager.list(), []);
+  const cancelled = await start();
+  await Promise.all([request(`/api/provider-auth/${cancelled}/cancel`, a, {}), request(`/api/provider-auth/${cancelled}/cancel`, a, {})]);
+  await manager.reload();
+  assert.equal((await status(cancelled)).state, 'cancelled');
+  assert.deepEqual(manager.list(), []);
+  const old = manager.models;
+  const reload = manager.reload();
+  const expired = await start();
+  await reload;
+  assert.notEqual(manager.models, old);
+  await until(async () => (await status(expired)).state === 'expired');
+  await manager.reload();
+  assert.deepEqual(manager.list(), []);
+  const revoked = await start();
+  await request('/api/auth/logout', a, {});
+  await manager.reload();
+  assert.deepEqual(manager.list(), []);
+  assert.equal((await request(`/api/provider-auth/${revoked}`, a)).status, 401);
+  const c = await login();
+  assert.equal((await request(`/api/provider-auth/${revoked}`, c)).status, 404);
+  // Registry expiry cancels without requiring another HTTP request (before the service timeout).
+  const shortApp = new Hono();
+  shortApp.use('*', writeGuard());
+  shortApp.use('*', authGuard(options));
+  registerAuth(shortApp, { ...options, maxAgeSec: 1 });
+  registerProviderAuth(shortApp, manager, { sessions, timeoutMs: 3000 });
+  const loginResponse = await shortApp.request('http://localhost/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }),
+  });
+  const shortCookie = loginResponse.headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await shortApp.request('http://localhost/api/provider-auth/start', {
+    method: 'POST', headers: { cookie: shortCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ providerId: 'mock-http', type: 'oauth' }),
+  })).status, 202);
+  await delay(1100);
+  const expiryReload = manager.reload().then(() => true);
+  assert.equal(await Promise.race([expiryReload, delay(700).then(() => false)]), true, 'owner expiry must unblock runtime queue');
+  assert.deepEqual(manager.list(), []);
+  password = undefined;
+  assert.equal((await request('/api/chat-test')).status, 200, 'passwordless LAN ordinary access remains');
+  assert.equal((await request('/api/provider-auth/methods')).status, 403);
+  sessions.close();
+});

@@ -29,6 +29,7 @@ import { registerMcp } from './routes/mcp.js';
 import { registerMemory } from './routes/memory.js';
 import { registerPlugins } from './routes/plugins.js';
 import { registerProviders } from './routes/providers.js';
+import { registerProviderAuth } from './routes/provider-auth.js';
 import { registerSchedules } from './routes/schedules.js';
 import { registerSecrets } from './routes/secrets.js';
 import { registerSettings } from './routes/settings.js';
@@ -186,6 +187,7 @@ const healthProbes: HealthProbes = {
 
 // ---------------------------------------------------------------- bootstrap
 registerAuth(app);
+registerProviderAuth(app, platform.models);
 
 app.get('/api/bootstrap', async (c) => {
   const bots = platform.store.listBots();
