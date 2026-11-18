@@ -6,6 +6,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import { parseJsonBody } from './http.js';
+import { BrowserSessions, defaultBrowserSessions } from '../runtime/browser-sessions.js';
 
 const log = createLogger('auth');
 
@@ -32,6 +33,8 @@ const LOGIN_BODY_SCHEMA = obj(
 );
 
 export interface AuthOptions {
+  /** Persistent server-side browser session registry (injectable for isolated tests). */
+  sessions?: BrowserSessions;
   /** 显式注入密码（或读取函数）；不传则默认读 `process.env.PI_BOT_PASSWORD` 或 `<PI_BOT_DATA>/auth.password`。 */
   password?: string | (() => string | undefined);
   /** 显式注入实例签名密钥；不传则持久化在 `${PATHS.secrets}/.auth-secret`（0600）。 */
@@ -164,11 +167,14 @@ export function createSessionToken(params: {
   secret: string;
   nowMs?: number;
   maxAgeSec?: number;
+  /** Only authenticated server-side renewal may reuse an id. */
+  sessionId?: string;
 }): string {
   const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
   const maxAgeSec = params.maxAgeSec ?? AUTH_MAX_AGE_SEC;
   const expiresAtSec = nowSec + maxAgeSec;
-  const payload = `v1.${nowSec}.${expiresAtSec}`;
+  const sessionId = params.sessionId ?? crypto.randomBytes(32).toString('base64url');
+  const payload = `v2.${nowSec}.${expiresAtSec}.${sessionId}`;
   const key = deriveSigningKey(params.password, params.secret);
   const sig = crypto.createHmac('sha256', key).update(payload, 'utf8').digest('base64url');
   return `${payload}.${sig}`;
@@ -176,11 +182,13 @@ export function createSessionToken(params: {
 
 export interface VerifiedSessionToken {
   valid: boolean;
+  sessionId?: string;
   issuedAtSec?: number;
   expiresAtSec?: number;
   shouldRenew?: boolean;
 }
 
+/** Cryptographic validation only; authenticateHeaders additionally requires the live server registry. */
 export function verifySessionToken(
   token: string | undefined,
   params: {
@@ -192,9 +200,10 @@ export function verifySessionToken(
 ): VerifiedSessionToken {
   if (!token || typeof token !== 'string') return { valid: false };
   const parts = token.split('.');
-  if (parts.length !== 4 || parts[0] !== 'v1') return { valid: false };
-  const [, issuedRaw, expiresRaw, sigRaw] = parts;
-  if (!/^\d+$/.test(issuedRaw) || !/^\d+$/.test(expiresRaw) || !sigRaw) {
+  if (parts.length !== 5 || parts[0] !== 'v2') return { valid: false };
+  const [, issuedRaw, expiresRaw, sessionId, sigRaw] = parts;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(sessionId) || !/^[A-Za-z0-9_-]{43}$/.test(sigRaw)) return { valid: false };
+  if (!/^(0|[1-9]\d*)$/.test(issuedRaw) || !/^(0|[1-9]\d*)$/.test(expiresRaw)) {
     return { valid: false };
   }
   const issuedAtSec = Number(issuedRaw);
@@ -207,7 +216,7 @@ export function verifySessionToken(
     return { valid: false };
   }
 
-  const payload = `v1.${issuedAtSec}.${expiresAtSec}`;
+  const payload = `v2.${issuedAtSec}.${expiresAtSec}.${sessionId}`;
   const key = deriveSigningKey(params.password, params.secret);
   const expectedSig = crypto.createHmac('sha256', key).update(payload, 'utf8').digest();
   let actualSig: Buffer;
@@ -216,7 +225,7 @@ export function verifySessionToken(
   } catch {
     return { valid: false };
   }
-  if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+  if (actualSig.toString('base64url') !== sigRaw || actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
     return { valid: false };
   }
 
@@ -224,6 +233,7 @@ export function verifySessionToken(
   const shouldRenew = nowSec - issuedAtSec >= renewAfterSec;
   return {
     valid: true,
+    sessionId,
     issuedAtSec,
     expiresAtSec,
     shouldRenew,
@@ -287,6 +297,7 @@ function isProtectedApiPath(pathname: string): boolean {
 }
 
 export interface AuthenticateHeadersParams {
+  sessions?: BrowserSessions;
   cookieHeader?: string;
   authorizationHeader?: string;
   password: string;
@@ -296,6 +307,9 @@ export interface AuthenticateHeadersParams {
 }
 
 export interface AuthenticateHeadersResult {
+  /** Only registered cookies have an owner; Bearer authentication never does. */
+  browserOwner?: string;
+  sessionId?: string;
   authenticated: boolean;
   shouldRenewCookie: boolean;
   hadInvalidCookie: boolean;
@@ -310,8 +324,11 @@ export function authenticateHeaders(params: AuthenticateHeadersParams): Authenti
       nowMs: params.nowMs,
       renewAfterSec: params.renewAfterSec,
     });
-    if (verified.valid) {
+    const sessions = verified.valid ? (params.sessions ?? defaultBrowserSessions()) : undefined;
+    if (verified.valid && verified.sessionId && sessions?.active(verified.sessionId, Math.floor((params.nowMs ?? Date.now()) / 1000))) {
       return {
+        browserOwner: sessions.owner(verified.sessionId),
+        sessionId: verified.sessionId,
         authenticated: true,
         shouldRenewCookie: Boolean(verified.shouldRenew),
         hadInvalidCookie: false,
@@ -345,6 +362,7 @@ function authenticateRequest(
     secret: string;
     nowMs: number;
     renewAfterSec: number;
+    sessions?: BrowserSessions;
   },
 ): AuthenticateHeadersResult {
   return authenticateHeaders({
@@ -381,7 +399,7 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
 
     const secret = resolveInstanceSecret(options.secret);
     const nowMs = nowFn();
-    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec });
+    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
 
     if (!result.authenticated) {
       if (result.hadInvalidCookie) {
@@ -391,7 +409,7 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
     }
 
     if (result.shouldRenewCookie && c.req.path !== '/api/events') {
-      const refreshed = createSessionToken({ password, secret, nowMs, maxAgeSec });
+      const refreshed = renewBrowserCookie(result, { password, secret, nowMs, maxAgeSec }, options.sessions);
       c.header(
         'Set-Cookie',
         formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
@@ -399,8 +417,25 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
       );
     }
 
+    if (result.browserOwner) c.set('browserSessionOwner', result.browserOwner);
     return next();
   };
+}
+
+/** Never available to passwordless LAN or password Bearer requests. */
+export function browserSessionOwner(c: Context): string | undefined {
+  return c.get('browserSessionOwner');
+}
+
+function renewBrowserCookie(
+  result: AuthenticateHeadersResult,
+  params: { password: string; secret: string; nowMs: number; maxAgeSec: number },
+  store = defaultBrowserSessions(),
+): string {
+  if (!result.sessionId || !store.renew(result.sessionId, Math.floor(params.nowMs / 1000) + params.maxAgeSec, Math.floor(params.nowMs / 1000))) {
+    throw new Error('Browser session revoked during renewal');
+  }
+  return createSessionToken({ ...params, sessionId: result.sessionId });
 }
 
 export function registerAuth(app: Hono, options: AuthOptions = {}): void {
@@ -429,9 +464,9 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     }
     const secret = resolveInstanceSecret(options.secret);
     const nowMs = nowFn();
-    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec });
+    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
     if (result.authenticated && result.shouldRenewCookie) {
-      const refreshed = createSessionToken({ password, secret, nowMs, maxAgeSec });
+      const refreshed = renewBrowserCookie(result, { password, secret, nowMs, maxAgeSec }, options.sessions);
       c.header(
         'Set-Cookie',
         formatSessionCookie(refreshed, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
@@ -471,6 +506,8 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     failureBuckets.delete(ipKey);
     const secret = resolveInstanceSecret(options.secret);
     const token = createSessionToken({ password, secret, nowMs, maxAgeSec });
+    const verified = verifySessionToken(token, { password, secret, nowMs });
+    (options.sessions ?? defaultBrowserSessions()).register(verified.sessionId!, verified.expiresAtSec!, Math.floor(nowMs / 1000));
     c.header(
       'Set-Cookie',
       formatSessionCookie(token, { maxAgeSec, nowMs, secure: isSecureRequest(c) }),
@@ -480,6 +517,13 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
   });
 
   app.post('/api/auth/logout', (c) => {
+    const password = resolveConfiguredPassword(options.password);
+    if (password) {
+      const verified = verifySessionToken(parseCookieValue(c.req.header('cookie')), {
+        password, secret: resolveInstanceSecret(options.secret), nowMs: nowFn(),
+      });
+      if (verified.valid && verified.sessionId) (options.sessions ?? defaultBrowserSessions()).revoke(verified.sessionId);
+    }
     c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
     return c.json({ ok: true });
   });

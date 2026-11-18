@@ -270,6 +270,8 @@ test('实例签名密钥与 <PI_BOT_DATA>/auth.password 文件配置权限及加
   if (process.platform !== 'win32') {
     const secretStat = fs.statSync(path.join(data, 'secrets', '.auth-secret'));
     assert.equal(secretStat.mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(data, 'secrets', '.browser-sessions.db')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(data, 'secrets')).mode & 0o777, 0o700);
   }
 
   const pwFile = path.join(data, 'auth.password');

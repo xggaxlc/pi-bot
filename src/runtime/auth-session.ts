@@ -12,7 +12,8 @@ export interface AuthSessionSnapshot {
 
 /** In-process capability, NOT a browser session id. Only a trusted transport may mint and retain
  * owners after authenticating its caller. Never deserialize an owner from a client-supplied id.
- * No HTTP adapter is installed: current password cookies are deterministic per second and optional.
+ * No HTTP adapter is installed: a future transport must map a verified browserSessionOwner into
+ * a stable capability, reject passwordless/Bearer callers and cancel on logout/expiry.
  */
 export type AuthSessionOwner = object;
 
