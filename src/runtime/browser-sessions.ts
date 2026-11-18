@@ -7,6 +7,17 @@ import { openDb } from '../util/db.js';
 /** Persist only opaque owner hashes and expiry, never cookies, passwords or provider credentials. */
 export class BrowserSessions {
   private readonly db;
+  private readonly changes = new EventTarget();
+
+  /** Trusted transports use registry liveness, not client-provided identities. */
+  expires(owner: string): number | undefined {
+    return (this.db.prepare('SELECT expires FROM browser_sessions WHERE owner = ?').get(owner) as { expires: number } | undefined)?.expires;
+  }
+
+  onChange(listener: () => void): () => void {
+    this.changes.addEventListener('change', listener);
+    return () => this.changes.removeEventListener('change', listener);
+  }
 
   constructor(file: string) {
     this.db = openDb(file);
@@ -35,6 +46,7 @@ export class BrowserSessions {
 
   revoke(sessionId: string): void {
     this.db.prepare('DELETE FROM browser_sessions WHERE owner = ?').run(this.owner(sessionId));
+    this.changes.dispatchEvent(new Event('change'));
   }
 
   close(): void { this.db.close(); }
