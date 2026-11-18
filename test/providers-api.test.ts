@@ -454,3 +454,25 @@ test('POST /api/providers/sync-catalog returns model count safely without networ
   assert.equal(data.ok, true);
   assert.equal(typeof data.modelCount, 'number');
 });
+
+test('PUT /api/providers/:id clears the unknown-capability marker only when catalogMetadata is sent as null', async () => {
+  const readModels = () =>
+    JSON.parse(fs.readFileSync(modelsJsonPath, 'utf8')).providers['meta-probe'].models as Record<string, unknown>[];
+  const save = (models: unknown[]) => app.request('/api/providers/meta-probe', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Meta Probe', api: 'openai-completions', baseUrl: 'https://example.invalid/v1', models }),
+  });
+
+  // 1) 未核实的型号：持久化成 catalogMetadata: 'unknown'（此时在 UI 里不可选）
+  assert.equal((await save([{ id: 'gpt-6-astra', catalogMetadata: 'unknown' }])).status, 200);
+  assert.equal(readModels()[0].catalogMetadata, 'unknown');
+
+  // 2) 不带这个字段 = 不改状态：保存别的字段不能顺手把「待核实」洗成可选
+  assert.equal((await save([{ id: 'gpt-6-astra' }])).status, 200);
+  assert.equal(readModels()[0].catalogMetadata, 'unknown');
+
+  // 3) 显式 null = 用户已在编辑弹窗里核实过，删掉标记后模型才可选
+  assert.equal((await save([{ id: 'gpt-6-astra', catalogMetadata: null }])).status, 200);
+  assert.equal('catalogMetadata' in readModels()[0], false);
+});
