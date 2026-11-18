@@ -12,7 +12,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { deleteProvider, listProviders, probeProvider } from '../../lib/api';
+import { deleteProvider, listProviders, probeProvider, refreshProviderModels } from '../../lib/api';
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
@@ -24,11 +24,28 @@ interface ProvidersTabProps {
   onProvidersChanged?: () => void | Promise<void>;
 }
 
+export function RefreshModelsButton({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onRefresh}
+      disabled={busy}
+      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs disabled:opacity-40 cursor-pointer"
+      title="用已保存的凭据请求此厂商远端模型目录；不删除旧模型或覆盖自定义能力"
+    >
+      <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+      <span>{busy ? '刷新中…' : '刷新模型'}</span>
+    </button>
+  );
+}
+
 export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }) => {
   useBuiltinPresetsLoaded();
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set());
+  const [catalogResults, setCatalogResults] = useState<Record<string, { ok: boolean; message: string }>>({});
   const [error, setError] = useState<string | null>(null);
 
   // Edit / Add modal
@@ -88,6 +105,26 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
     }
   };
 
+  const handleCatalogRefresh = async (provider: ProviderSummary) => {
+    setRefreshingIds((prev) => new Set(prev).add(provider.id));
+    setCatalogResults((prev) => { const next = { ...prev }; delete next[provider.id]; return next; });
+    try {
+      const result = await refreshProviderModels(provider.id);
+      await loadAllProviders(true);
+      setCatalogResults((prev) => ({ ...prev, [provider.id]: {
+        ok: true,
+        message: `远端返回 ${result.discovered} 个模型，新增 ${result.added} 个。原有模型与自定义能力已保留。新增模型能力未经完整核实，请在编辑中配置；订阅可见不代表 API key 可用。`,
+      } }));
+      await onProvidersChanged?.();
+    } catch (err) {
+      setCatalogResults((prev) => ({ ...prev, [provider.id]: {
+        ok: false, message: err instanceof Error ? err.message : '刷新远端模型失败',
+      } }));
+    } finally {
+      setRefreshingIds((prev) => { const next = new Set(prev); next.delete(provider.id); return next; });
+    }
+  };
+
   const handleProbeRow = async (provider: ProviderSummary) => {
     setProbingId(provider.id);
     try {
@@ -129,10 +166,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
             onClick={() => loadAllProviders(true)}
             disabled={loading || refreshing}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="刷新厂商列表"
+            title="重新读取已保存的厂商配置（不请求远端模型目录）"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>重载配置</span>
           </button>
 
           <button
@@ -254,9 +291,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                         <span
                           key={m.id}
                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)] text-[10px] font-mono whitespace-nowrap shrink-0"
-                          title={`上下文: ${m.contextWindow || '默认'}, 思考: ${m.reasoning ? '支持' : '不支持'}`}
+                          title={m.catalogMetadata === 'unknown' ? '新发现模型：能力信息未知，请在编辑中核实配置；运行默认值不是厂商能力声明' : `上下文: ${m.contextWindow || '默认'}, 思考: ${m.reasoning ? '支持' : '不支持'}`}
                         >
                           <span>{m.id}</span>
+                          {m.catalogMetadata === 'unknown' && <span>能力待核实</span>}
                           {m.reasoning && (
                             <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
                           )}
@@ -267,6 +305,15 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                           +{modelsCount - 4} 个模型
                         </span>
                       )}
+                    </div>
+                  )}
+
+                  {p.models.some((m) => m.catalogMetadata === 'unknown') && (
+                    <p className="mt-2 text-[11px] text-amber-600">含能力待核实的新模型；远端 ID 不代表推理档位、上下文或价格已知。请编辑核实后使用。</p>
+                  )}
+                  {catalogResults[p.id] && (
+                    <div role={catalogResults[p.id].ok ? 'status' : 'alert'} className={`mt-2 text-[11px] ${catalogResults[p.id].ok ? 'text-emerald-600' : 'text-red-600'}`}>
+                      {catalogResults[p.id].message}
                     </div>
                   )}
 
@@ -289,7 +336,8 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                 </div>
 
                 {/* 行操作按钮 */}
-                <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+                  <RefreshModelsButton busy={refreshingIds.has(p.id)} onRefresh={() => handleCatalogRefresh(p)} />
                   <button
                     type="button"
                     onClick={() => handleProbeRow(p)}
