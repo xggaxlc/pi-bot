@@ -30,7 +30,9 @@ export const PresetCredentialsSection: React.FC<PresetCredentialsSectionProps> =
   onBaseUrlChange,
   showAdvancedUrl,
   onShowAdvancedUrlChange,
-}) => (
+}) => {
+  const baseUrlInputId = React.useId();
+  return (
   <div className="space-y-3 pt-1">
     <ApiKeyField
       label={
@@ -63,7 +65,7 @@ export const PresetCredentialsSection: React.FC<PresetCredentialsSectionProps> =
       ) : (
         <div className="space-y-1 animate-in fade-in">
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Base URL 端点 (可选):</span>
+            <label htmlFor={baseUrlInputId}>Base URL 端点 (可选):</label>
             <button
               type="button"
               onClick={() => {
@@ -76,7 +78,13 @@ export const PresetCredentialsSection: React.FC<PresetCredentialsSectionProps> =
             </button>
           </div>
           <input
+            id={baseUrlInputId}
+            name="provider-base-url"
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={baseUrl}
             onChange={(e) => onBaseUrlChange(e.target.value)}
             placeholder={selectedPreset?.defaultBaseUrl || 'https://...'}
@@ -86,4 +94,5 @@ export const PresetCredentialsSection: React.FC<PresetCredentialsSectionProps> =
       )}
     </div>
   </div>
-);
+  );
+};

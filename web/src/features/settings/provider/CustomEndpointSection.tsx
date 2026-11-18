@@ -44,7 +44,12 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
   onToggleShowApiKey,
   provider,
   onQuickTemplate,
-}) => (
+}) => {
+  const idInputId = React.useId();
+  const nameInputId = React.useId();
+  const apiSelectId = React.useId();
+  const baseUrlInputId = React.useId();
+  return (
   <>
     {isCreate && onQuickTemplate && (
       <div className="flex flex-wrap items-center gap-1.5">
@@ -63,11 +68,17 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
     )}
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
       <div>
-        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+        <label htmlFor={idInputId} className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
           厂商 ID <span className="text-red-500">*</span>
         </label>
         <input
+          id={idInputId}
+          name="provider-id"
           type="text"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           value={id}
           disabled={!isCreate}
           onChange={(e) => onIdChange(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
@@ -78,9 +89,15 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
       </div>
 
       <div>
-        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">显示名称</label>
+        <label htmlFor={nameInputId} className="block text-xs font-medium text-[var(--text-secondary)] mb-1">显示名称</label>
         <input
+          id={nameInputId}
+          name="provider-display-name"
           type="text"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           value={name}
           onChange={(e) => onNameChange(e.target.value)}
           placeholder="例如：本地 Ollama 服务"
@@ -92,11 +109,13 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
 
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
       <div>
-        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+        <label htmlFor={apiSelectId} className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
           API 协议 <span className="text-red-500">*</span>
         </label>
         <div className="relative">
           <select
+            id={apiSelectId}
+            name="provider-api-protocol"
             value={apiProtocol}
             onChange={(e) => onApiProtocolChange(e.target.value)}
             className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
@@ -112,9 +131,15 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
       </div>
 
       <div>
-        <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Base URL 端点</label>
+        <label htmlFor={baseUrlInputId} className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Base URL 端点</label>
         <input
+          id={baseUrlInputId}
+          name="provider-base-url"
           type="text"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           value={baseUrl}
           onChange={(e) => onBaseUrlChange(e.target.value)}
           placeholder="例如：http://localhost:11434/v1"
@@ -138,4 +163,5 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
       badgeClassName="text-[10px]"
     />
   </>
-);
+  );
+};

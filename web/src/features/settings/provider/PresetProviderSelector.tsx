@@ -57,25 +57,33 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
   onSwitchToCustom,
 }) => (
   <div className="space-y-2.5">
-    <div className="relative">
+    <search className="relative block">
       <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
       <input
-        type="text"
+        type="search"
+        name="provider-search"
+        aria-label="即时搜索厂商"
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        enterKeyHint="search"
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder="即时搜索厂商（如 DeepSeek, Claude, Gemini, 通义千问, Groq）..."
-        className="w-full h-8 pl-8 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+        className="w-full h-8 pl-8 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all [&::-webkit-search-cancel-button]:appearance-none"
       />
       {searchQuery && (
         <button
           type="button"
           onClick={() => onSearchChange('')}
+          aria-label="清除搜索"
           className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       )}
-    </div>
+    </search>
 
     {filteredPresets.length > 0 ? (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[var(--border-subtle)] rounded-xl bg-[var(--bg-surface-2)]">
