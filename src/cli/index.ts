@@ -4,7 +4,7 @@ import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
-import { checkUpdate, runUpgrade } from './update.js';
+import { checkUpdate, runUpgrade, validateUpdateRef } from './update.js';
 import { runBotCli } from './bot.js';
 import { runDesktopCli } from './desktop.js';
 
@@ -71,6 +71,10 @@ export async function main(
       if (index < 0) continue;
       const value = args[index + 1];
       if (!value || value.startsWith('-')) throw new Error(`--${key} requires a value`);
+      // 非法 ref 名（`..`、`//`、`@{`、结尾 `/`、`.lock` 等）在这里就拒掉：
+      // 否则它会一路走到 git fetch，只换来一句难懂的 `invalid refspec`。
+      const invalid = validateUpdateRef(key, value);
+      if (invalid) throw new Error(invalid);
       updateTarget[key] = value;
     }
   }
