@@ -4,7 +4,7 @@
 
 ## 使用契约
 
-- 每次登录创建一个 `AuthInteractionBridge`，传给 `ModelRuntime.login(providerId, 'oauth', bridge, { agentName: 'pi-bot', getDeviceId })`。`getDeviceId` 必须同步且跨重启稳定。
+- 生产调用方使用 `AuthSessionService(manager)`，以可信传输层持有的 owner 对象启动一次授权；它创建桥并调用 `manager.login(providerId, type, bridge, options)`，不直接持有 runtime。`getDeviceId` 必须同步且跨重启稳定，应用名使用 pi-bot；此服务不生成或持久化设备身份。
 - `snapshot()` 仅包含最近 32 个通知和当前待答步骤；覆盖所有 `AuthEvent` 以及 `manual_code` / `select` / `text` / `secret`。快照是深复制，外部不可修改内部状态。
 - 用 `answer(promptId, value)` 单次消费步骤；错误、已取消或已消费的 id 返回 false。select 只接受选项 id；答案不放入快照或历史。
 - 全流程取消调用 `close()`；单步骤的 `prompt.signal` 只取消该步骤（例如浏览器回调先完成）。无论登录成功还是失败，调用方都必须在 finally 中 `close()` 清除临时通知。桥不拥有定时器，过期与断开策略由调用方实现。
@@ -14,7 +14,7 @@
 
 ## 尚未接入（不应据此宣称订阅可用）
 
-1. 会话绑定、同源闸门、受保护路由、超时/断开取消及 UI；桥本身不能作为未鉴权 endpoint 暴露。
+1. 真正的浏览器会话绑定、同源闸门、受保护路由及 UI 仍未接入。服务层已有 owner 对象身份绑定、单次步骤、超时和显式取消；桥和服务都不能作为未鉴权 endpoint 暴露。
 2. ~~所有 ModelRuntime.create 路径明确使用 PI_BOT_DATA 下的 authPath / modelsStorePath~~ —— 已由 [#402](https://github.com/xggaxlc/pi-bot/pull/402) 落地：`ModelManager` 的初始化、热重载与异常恢复统一显式传 `<PI_BOT_DATA>/model-runtime/auth.json` 与 `model-runtime/models-store.json`；本 PR 的集成测试仍只用独立临时文件。
 3. ~~ModelManager 的异步可用性刷新/同步菜单快照~~ —— 见下节；断连 409、不回落 API Key 的发送契约仍未接入。
 4. 独立订阅 provider 命名空间、账号目录、健康/降级和成本/上下文边界提示。
@@ -23,9 +23,17 @@
 
 `ModelManager.list()` 保留显式 `models.json` provider 的现有目录语义（包括无 key 的 local provider），再按 provider/id 去重合并实例凭据所认证的额外聊天模型。额外目录仅由 `listCredentials()` 的 provider 经 `getAvailable(providerId)` 验证后生成；环境变量本身不扩展菜单。无配置且无实例凭据仍为 `[]`，不读 CLI 授权、不写/删除共享 models.json。
 
-初始化、`reload()` 和 `refreshAvailability()` 按调用顺序串行。登录/登出完成后调用方必须显式 `await manager.refreshAvailability()`；同步读取不执行异步鉴权。刷新失败保留上一额外目录和版本；热重载先准备完整候选 runtime/额外目录，成功后一起发布，失败不换 runtime。队列失败不影响后续恢复。`catalogVersion` 在成功发布时递增。显式配置的同步元数据读取/缓存失效行为不变，并非冻结整个 models.json。
+初始化、`reload()`、`refreshAvailability()`、`login()`、`logout()` 按调用顺序使用同一个队列。授权时在队列执行阶段读取 runtime，不缓存旧实例。登录/登出无论成功失败（包括 `CredentialSynchronizationError`）都在队列内同步认证目录，且不返回凭据。授权后的同步失败清空认证额外项并递增版本、向 caller 报失败；不能把可能已写入的凭据假定为未发生或已撤销。显式 `refreshAvailability()` 的失败仍保留上次目录/版本；热重载先准备完整候选后发布，失败不换实例。同步读取不执行异步鉴权，显式配置的 keyless 模型不受影响。该基础不保证账号动态目录或发送不会选择 API Key。
 
-该方法不负责授权操作本身的串行化：后续授权服务必须统一管理 login/logout 与 reload 生命周期，不能跨 reload 长期缓存旧 `manager.models`。底座 `CredentialSynchronizationError` 表示凭据可能已写入，调用方应恢复刷新而非把错误当作登录从未发生；刷新失败不代表撤销凭据。该基础也不保证目录是账号动态目录，或表示发送不会选择 API Key。
+## 临时授权服务与传输边界
+
+`AuthSessionService` 只保留一个尝试。`start(owner, providerId, type, options)` 返回随机句柄，`snapshot/answer/cancel` 同时校验句柄和 owner 对象身份。owner 是可信传输层保留的内存 capability，不是客户端提交的会话 id，也不是会话条目 id。跨 owner 查询不返回任何状态。服务不存答案、凭据或原始异常；只有 running/succeeded/failed/cancelled/expired 状态。桥快照仍含敏感 URL/code，仅能送给 owner，不可写日志、SSE 广播或历史。
+
+默认五分钟过期；完成/失败/取消/过期都会清除步骤和通知。断连/退出应由未来传输适配器显式 cancel；没有安装 HTTP/SSE 适配器，不声称已覆盖真实浏览器断连。取消立即关闭交互、使迟到答复失败，但**不释放 ModelManager 队列直到底座 promise 真正结束**，避免未结束的凭据变更与 reload 交叉。实际 pi-ai 会把 provider promise 与取消竞争，并阻止迟到返回值写入凭据；这一点也有真实 runtime 回归。若 runtime promise 本身仍未结束，新尝试会保持 busy、reload 会等待；不报告授权成功、不启动旁路 runtime。取消不是凭据回滚：已落盘的凭据只能由明确 logout 移除。
+
+当前 `routes/auth.ts` 的 cookie 是 `v1.issuedSec.expiresSec.HMAC`，同秒签发的不同浏览器可得到同值，且普通访问密码可选。因此不能把当前 cookie、IP、客户端传入的 id 作为授权 owner，**本轮不开放登录端点/UI**。下一步须在可信鉴权边界建立随机 nonce 的浏览器会话及其撤销/续期绑定，再接现有 Origin+JSON 写闸门；不得为了 OAuth 改掉普通局域网访问或无密码使用模式。
+
+底座三个最小补丁（显式无本地监听回调模式、完整 provider alias 命名空间、OpenAI 账号 refreshModels）已向有 fork 能力的维护者发出[具体请求与验收标准](https://github.com/xggaxlc/pi-bot/pull/401#issuecomment-6965131511)。等待其确认包版本/commit 或上游批准，不以旧 broker 绕过。
 
 ## 隔离验证
 

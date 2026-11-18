@@ -4,7 +4,7 @@ import { DATA_DIR } from '../config.js';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { Model } from '@earendil-works/pi-ai';
-import type { Api } from '@earendil-works/pi-ai';
+import type { Api, AuthInteraction, AuthType, LoginOptions, AuthOperationOptions } from '@earendil-works/pi-ai';
 import { THINKING_LEVELS } from '../domain/types.js';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { readGlobalSettings } from '../domain/settings.js';
@@ -80,6 +80,46 @@ export class ModelManager {
       this.authenticatedModels = models;
       this._catalogVersion += 1;
     });
+  }
+
+  /** Own the entire credential lifecycle on the same queue as reload. Never return credentials.
+   * Cancellation does not release this queue until the provider settles: a late write must not race reload.
+   */
+  login(providerId: string, type: AuthType, interaction: AuthInteraction, options?: LoginOptions): Promise<void> {
+    return this.update(async () => {
+      interaction.signal?.throwIfAborted();
+      const runtime = this.models;
+      try {
+        await runtime.login(providerId, type, interaction, options);
+      } finally {
+        await this.synchronizeAuth(runtime);
+      }
+    });
+  }
+
+  logout(providerId: string, options?: AuthOperationOptions): Promise<void> {
+    return this.update(async () => {
+      options?.signal?.throwIfAborted();
+      const runtime = this.models;
+      try {
+        await runtime.logout(providerId, options);
+      } finally {
+        await this.synchronizeAuth(runtime);
+      }
+    });
+  }
+
+  private async synchronizeAuth(runtime: ModelRuntime): Promise<void> {
+    try {
+      this.authenticatedModels = await this.authenticatedCatalog(runtime);
+    } catch (error) {
+      // A credential may already have changed (CredentialSynchronizationError). Do not keep stale
+      // authenticated picker entries on failure. Explicit keyless models remain unaffected.
+      this.authenticatedModels = [];
+      throw error;
+    } finally {
+      this._catalogVersion += 1;
+    }
   }
 
   get catalogVersion(): number {
