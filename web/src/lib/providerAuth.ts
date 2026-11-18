@@ -16,6 +16,7 @@ export interface ProviderAuthSnapshot {
   id: string;
   state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
   settled?: boolean;
+  errorCode?: 'callback_port_unavailable' | 'authorization_failed';
   interaction: { closed: boolean; events: AuthEvent[]; prompt?: { id: string; step: AuthStep } };
 }
 const path = (id: string) => `/api/provider-auth/${encodeURIComponent(id)}`;

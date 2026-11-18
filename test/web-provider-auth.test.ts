@@ -114,7 +114,9 @@ test('passwordless SSR disables account controls without weakening chat', async 
 test('polling is visible-only and section wired through existing provider settings', () => {
   assert.equal(mod.authPollDelay(false, true), undefined); assert.equal(mod.authPollDelay(true, false), undefined);
   assert.equal(mod.authPollDelay(true, true), 1500);
-  assert.match(readWebSource('features/settings/ProvidersTab'), /<ProviderAccounts onChanged={handleProviderSaved}/);
+  const providersSource = readWebSource('features/settings/ProvidersTab');
+  assert.match(providersSource, /<ProviderAccounts onChanged={handleProviderSaved}/);
+  assert(providersSource.indexOf('<ModelVisibilitySettings') < providersSource.indexOf('<ProviderAccounts'), 'model-menu settings precede the single subscription card');
   assert.doesNotMatch(readWebSource('lib/providerAuth'), /localStorage|sessionStorage|console\./);
 });
 

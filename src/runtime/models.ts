@@ -397,6 +397,7 @@ export class ModelManager {
     if (this.runtime) this.authenticatedModels = await this.authenticatedCatalog(this.runtime);
     this._catalogVersion += 1;
     this.initialized = true;
+    if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
   }
 
   /**
@@ -413,6 +414,7 @@ export class ModelManager {
       this.modelsJsonCache = null;
       this._catalogVersion += 1;
       log.info(`hot-reloaded ${this.list().length} models`);
+      if (this.directStatus.connected) void this.refreshDirect().catch(() => {});
     });
   }
 

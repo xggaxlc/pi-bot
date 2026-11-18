@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import test, { after } from 'node:test';
+import { DirectConnection } from '../src/runtime/direct-models.js';
+import type { guardedFetch } from '../src/plugins/net-guard.js';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-http-'));
+process.env.PI_BOT_DATA = root; process.env.PI_BOT_NO_SERVE = '1';
+process.env.PI_BOT_PASSWORD = 'fixture-password'; process.env.PI_MODELS_PATH = path.join(root, 'models.json');
+fs.writeFileSync(process.env.PI_MODELS_PATH, '{}');
+const oldServer = http.createServer, oldFetch = globalThis.fetch;
+let portBusy = true, rejectInference = false;
+const requests: string[] = [];
+http.createServer = (() => Object.assign(new EventEmitter(), {
+  listen(_port: number, _host: string, cb: () => void) { queueMicrotask(() => portBusy ? this.emit('error', Object.assign(Error('occupied'), { code: 'EADDRINUSE' })) : cb()); return this; },
+  close() {}, closeAllConnections() {},
+})) as typeof http.createServer;
+syncBuiltinESMExports();
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url === 'https://auth.openai.com/api/accounts/oauth/token') return Response.json({ access_token: 'PRIVATE_DIRECT', refresh_token: 'PRIVATE_REFRESH', id_token: 'PRIVATE_ID', expires_in: 3600, scope: 'openid chatgpt.tokens.use.direct' });
+  assert.equal(url, 'https://api.openai.com/v1/responses');
+  const auth = new Headers(init.headers).get('authorization')!; requests.push(auth);
+  const body = JSON.parse(String(init.body)); assert.equal(body.model, 'gpt-5.4');
+  if (auth === 'Bearer PRIVATE_DIRECT' && rejectInference) return Response.json({ error: { message: 'unauthorized' } }, { status: 401 });
+  const text = auth === 'Bearer PRIVATE_DIRECT' ? 'direct fixture answer' : 'key fixture answer';
+  const item = { id: 'msg', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
+  const response = { id: 'resp', status: 'completed', model: body.model, output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
+  return new Response([{ type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_text.delta', output_index: 0, delta: text }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+};
+const { app, platform, maintenance, desktopService } = await import('../src/server.js');
+after(async () => { maintenance.stop(); await desktopService.stop(); await platform.stop(); globalThis.fetch = oldFetch; http.createServer = oldServer; syncBuiltinESMExports(); fs.rmSync(root, { recursive: true, force: true }); });
+const wait = async <T>(fn: () => Promise<T | false | undefined>): Promise<T> => { const end = Date.now() + 15000; for (;;) { const r = await fn(); if (r) return r; assert(Date.now() < end, 'fixture timeout'); await delay(5); } };
+test('direct browser HTTP auth: port conflict retry, cancel, two concurrent Harness bots, refresh, 401 and logout isolate key', async t => {
+  const original = DirectConnection.prototype.refresh;
+  let catalogFailure = false;
+  t.mock.method(DirectConnection.prototype, 'refresh', async function(this: DirectConnection) {
+    (this as unknown as { fetchCatalog: typeof guardedFetch }).fetchCatalog = (async () => {
+      if (catalogFailure) return { ok: false, error: 'fixture-private-error' };
+      return { ok: true, body: JSON.stringify({ models: [{ slug: 'gpt-5.4', display_name: 'GPT fixture' }, { slug: 'new/slug exact', display_name: 'Future' }] }) };
+    }) as typeof guardedFetch;
+    return original.call(this);
+  });
+  const login = await app.request('http://localhost/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'fixture-password' }) });
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const request = (url: string, body?: unknown) => app.request(`http://localhost${url}`, { method: body === undefined ? 'GET' : 'POST', headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const status = async (id: string) => { const r = await request(`/api/provider-auth/${id}`); const text = await r.text(); assert.doesNotMatch(text, /PRIVATE_/); return JSON.parse(text); };
+  const start = async (providerId: string, type: string) => { const r = await request('/api/provider-auth/start', { providerId, type }); assert.equal(r.status, 202); return (await r.json()).id as string; };
+  const busy = await start('chatgpt-subscription', 'oauth');
+  const failed = await wait(async () => { const s = await status(busy); return s.settled && s; }); assert.equal(failed.errorCode, 'callback_port_unavailable');
+  portBusy = false;
+  const cancelled = await start('chatgpt-subscription', 'oauth');
+  await wait(async () => (await status(cancelled)).interaction.prompt);
+  await request(`/api/provider-auth/${cancelled}/cancel`, {});
+  await wait(async () => (await status(cancelled)).settled);
+  const key = await start('openai', 'api_key'); const kp = await wait(async () => (await status(key)).interaction.prompt);
+  await request(`/api/provider-auth/${key}/answer`, { stepId: kp.id, value: 'PRIVATE_KEY' }); await wait(async () => (await status(key)).settled);
+  const direct = await start('chatgpt-subscription', 'oauth');
+  const step = await wait(async () => { const s = await status(direct); return s.interaction.prompt && s; });
+  const url = new URL(step.interaction.events.find((e: { type: string }) => e.type === 'auth_url').url);
+  assert(url.searchParams.get('scope')!.includes('chatgpt.tokens.use.direct'));
+  await request(`/api/provider-auth/${direct}/answer`, { stepId: step.interaction.prompt.id, value: `http://127.0.0.1:1455/auth/callback?code=fixture&state=${url.searchParams.get('state')}&client_id=fixture-client` });
+  await wait(async () => (await status(direct)).settled);
+  assert.equal((await status(direct)).state, 'succeeded');
+  const refreshed = await (await request('/api/provider-auth/direct/refresh', {})).json();
+  assert.equal(refreshed.models.find((m: { id: string }) => m.id === 'new/slug exact').selectable, false);
+  const a = platform.store.createBot({ name: 'KEY', model: { provider: 'openai', modelId: 'gpt-5.4' } });
+  const b = platform.store.createBot({ name: 'DIRECT', model: { provider: 'chatgpt-subscription', modelId: 'gpt-5.4' }, fallbackModel: 'openai/gpt-5.4' });
+  const sent = await Promise.all([a,b].map(async bot => { const r = await request(`/api/bots/${bot.id}/messages`, { text: 'fixture' }); assert.equal(r.status, 200, await r.clone().text()); return r.json(); }));
+  for (const [i, message] of sent.entries()) await wait(async () => { const raw = await (await request(`/api/threads/${message.conversationId}/entries`)).text(); assert.doesNotMatch(raw, /PRIVATE_/); return raw.includes(i === 0 ? 'key fixture answer' : 'direct fixture answer'); });
+  assert(requests.includes('Bearer PRIVATE_KEY')); assert(requests.includes('Bearer PRIVATE_DIRECT'));
+  await platform.models.reload();
+  await wait(async () => platform.models.directStatus.catalog === 'available' && platform.models.list().some(m => m.provider === 'chatgpt-subscription'));
+  assert(platform.models.list().some(m => m.provider === 'chatgpt-subscription'), 'startup/reload refresh restores authenticated directory');
+  catalogFailure = true; assert.equal((await (await request('/api/provider-auth/direct/refresh', {})).json()).catalog, 'stale');
+  rejectInference = true; const before = requests.length;
+  const result = await platform.models.models.completeSimple(platform.models.models.getModel('chatgpt-subscription','gpt-5.4')!, { messages: [{ role: 'user', content: 'fixture', timestamp: 0 }] }, { transport: 'sse', maxRetries: 0 });
+  assert.equal(result.stopReason, 'error'); assert.deepEqual(requests.slice(before), ['Bearer PRIVATE_DIRECT']);
+  await request('/api/provider-auth/logout', { providerId: 'chatgpt-subscription' });
+  assert.equal((await request(`/api/bots/${b.id}/messages`, { text: 'must reject' })).status, 409);
+  assert.equal((await platform.models.models.getAuth('openai'))?.auth.apiKey, 'PRIVATE_KEY');
+});

@@ -76,13 +76,16 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
   };
   const mapped = (value: unknown): unknown => value instanceof Promise ? value.then(outward) : outward(value);
   const facade = Object.create(base) as ModelRuntime;
-  return new Proxy(facade, { get(target, prop) {
+  const connected: ModelRuntime = new Proxy(facade, { get(target, prop) {
     if (Object.hasOwn(target, prop)) return Reflect.get(target, prop);
     if (typeof prop !== 'string') return Reflect.get(base, prop);
-    if (prop === 'getProviders') return () => [...base.getProviders(), { ...direct.getProvider('openai')!, id: DIRECT, name: 'ChatGPT 订阅', auth: { oauth: direct.getProvider('openai')!.auth.oauth }, getModels: () => outward(direct.getModels('openai')) }];
-    if (prop === 'getProvider') return (id: string) => id === DIRECT
-      ? { ...direct.getProvider('openai')!, id: DIRECT, name: 'ChatGPT 订阅', auth: { oauth: direct.getProvider('openai')!.auth.oauth } }
-      : base.getProvider(id);
+    const publicProvider = () => ({ ...direct.getProvider('openai')!, id: DIRECT, name: 'ChatGPT 订阅',
+      auth: { oauth: direct.getProvider('openai')!.auth.oauth },
+      getModels: () => connected.getModels(DIRECT), getAllModels: () => connected.getAllModels(DIRECT),
+      stream: connected.stream.bind(connected), streamSimple: connected.streamSimple.bind(connected),
+    });
+    if (prop === 'getProviders') return () => [...base.getProviders(), publicProvider()];
+    if (prop === 'getProvider') return (id: string) => id === DIRECT ? publicProvider() : base.getProvider(id);
     if (prop === 'refresh') return async (options?: Parameters<ModelRuntime['refresh']>[0]) => {
       const a = await base.refresh(options && { ...options, providers: options.providers?.filter(p => p !== DIRECT) });
       if (!options?.providers || options.providers.includes(DIRECT)) {
@@ -95,7 +98,7 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
     if (lists.has(prop) || typedLists.has(prop)) return (...args: unknown[]) => {
       const index = typedLists.has(prop) ? 1 : 0;
       const provider = args[index];
-      if (provider === DIRECT) return mapped(invoke(direct, prop, args.map(native)));
+      if (provider === DIRECT) { const routed = [...args]; routed[index] = 'openai'; return mapped(invoke(direct, prop, routed)); }
       if (provider !== undefined) return invoke(base, prop, args);
       const left = invoke(base, prop, args);
       const rightArgs = [...args];
@@ -113,12 +116,21 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
         if (prop === 'getAuth') return Promise.resolve(undefined);
         throw new Error('ChatGPT 订阅未连接，请重新授权；不会改用 API key。');
       }
-      const result = invoke(direct, prop, args.map(native));
+      const routedArgs = [...args]; routedArgs[providerIndex] = native(first);
+      const result = invoke(direct, prop, routedArgs);
       if (streamMethods.has(prop)) {
         const stream = createAssistantMessageEventStream();
         void (async () => {
           try { for await (const event of result as AsyncIterable<AssistantMessageEvent>) stream.push(outward(event) as AssistantMessageEvent); }
-          catch { /* Native SDK normally emits structured error events; fail closed on iterator failure. */ }
+          catch {
+            const model = args[0] as Model<Api>;
+            stream.push({ type: 'error', reason: 'error', error: {
+              role: 'assistant', content: [], api: model.api, provider: DIRECT, model: model.id,
+              stopReason: 'error', errorMessage: 'ChatGPT 订阅响应中断，请重试。', timestamp: Date.now(),
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            } });
+          }
           finally { stream.end(); }
         })();
         return stream;
@@ -128,4 +140,5 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
     const value: unknown = Reflect.get(base, prop);
     return typeof value === 'function' ? value.bind(base) : value;
   } });
+  return connected;
 }

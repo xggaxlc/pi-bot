@@ -54,7 +54,6 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState('');
   const attempt = useRef<ProviderAuthAttempt>();
   const changed = useRef(onChanged);
   changed.current = onChanged;
@@ -97,7 +96,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
 
   const start = async (providerId: string, type: 'oauth' | 'api_key') => {
     if (busy || running) return;
-    setBusy(true); setError(''); setSnapshot(undefined); setSelected(providerId);
+    setBusy(true); setError(''); setSnapshot(undefined);
     attempt.current?.dispose();
     const current = new ProviderAuthAttempt();
     attempt.current = current;
@@ -153,13 +152,13 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           </>}
         </div>
       </div>}
-      {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label={`${selected} 授权交互`}>
-        <p role="status" aria-live="polite">{selected} · {authStateText.running}</p>
+      {running && <div className="space-y-3 rounded-lg bg-[var(--bg-surface-2)] p-3" aria-label="ChatGPT 授权交互">
+        <p role="status" aria-live="polite">ChatGPT · {authStateText.running}</p>
         {snapshot?.interaction.events.map((event, index) => <ProviderAuthEvent key={index} event={event} />)}
         {snapshot?.interaction.prompt && <ProviderAuthPrompt key={snapshot.interaction.prompt.id} step={snapshot.interaction.prompt.step} disabled={busy} onAnswer={(value) => void answer(value)} />}
         <button type="button" className={button} disabled={busy} onClick={() => void cancel()}>取消授权</button>
       </div>}
-      {snapshot && snapshot.state !== 'running' && <p role="status" aria-live="polite">{authStateText[snapshot.state]}</p>}
+      {snapshot && snapshot.state !== 'running' && <p role="status" aria-live="polite">{snapshot.errorCode === 'callback_port_unavailable' ? '1455 回调端口被占用。请结束其他未完成登录后点击重新登录重试；粘贴回调不能绕过端口占用。' : authStateText[snapshot.state]}</p>}
     </>}
     {error && <p role="alert" className="break-words">{error}</p>}
   </section>;

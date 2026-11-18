@@ -39,6 +39,10 @@ test('direct account discovery, native routing, unknown capabilities, stale rete
     assert.equal(models.getModel(DIRECT, 'future/id exact'), undefined);
     const routed = models.getModel(DIRECT, model.id)!;
     assert.equal(routed.provider, DIRECT);
+    assert.equal(models.getModelOfType('chat', DIRECT, model.id)?.provider, DIRECT);
+    assert(models.getModelsOfType('chat', DIRECT).every(m => m.provider === DIRECT));
+    assert(models.getProvider(DIRECT)!.getModels().every(m => m.provider === DIRECT));
+    assert(models.getProvider(DIRECT)!.getAllModels!().every(m => m.provider === DIRECT));
     assert.equal(direct.getModel('openai', model.id)?.provider, 'openai');
     assert.equal((await models.getAuth(DIRECT))?.auth.apiKey, 'fixture-direct');
     assert.equal((await models.getAuth('openai'))?.auth.apiKey, 'fixture-key');
@@ -58,6 +62,9 @@ test('direct account discovery, native routing, unknown capabilities, stale rete
     ]);
     assert.equal(a.provider, DIRECT); assert.equal(b.provider, 'openai');
     assert.deepEqual(requests.sort(), ['Bearer fixture-direct', 'Bearer fixture-key']);
+    const providerStream = models.getProvider(DIRECT)!.streamSimple(routed, context, { transport: 'sse', maxRetries: 0 });
+    for await (const event of providerStream) if (event.type === 'done') assert.equal(event.message.provider, DIRECT);
+    assert.equal(requests.at(-1), 'Bearer fixture-direct');
     fail = true; await connection.refresh();
     assert.equal(connection.status, 'stale'); assert.equal(connection.entries.length, 2);
     connection.clear(); await models.logout(DIRECT);
