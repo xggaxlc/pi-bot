@@ -85,6 +85,9 @@ export interface PlatformWiringHost {
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   handleWorkStatusChange(workId: string): void;
   applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
+  extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
+  onConversationReset?: (conversationId: string) => void;
+  clearExtensionConversation?: (conversationId: string) => void;
 }
 
 export interface PlatformCollaborators {
@@ -121,6 +124,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     store: host.store,
     harness: host.harness,
     whoIs: host.whoIs,
+    extensionToolRisk: host.extensionToolRisk,
   });
   const riskClassifier = new RiskClassifier({
     autoClassifier: createModelRiskClassifier(host.models, host.store),
@@ -181,6 +185,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: host.handleLiveRunningChange,
+    onConversationReset: host.onConversationReset,
   });
   activityFeed = new ActivityFeed({
     db: host.db,
@@ -309,6 +314,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
+    clearExtensionConversation: host.clearExtensionConversation,
   });
 
   return {

@@ -93,6 +93,11 @@ export class ThreadService {
      * `bot.db` 的连接：`thread_index` 表在这里（P-b / D178）。读路径全部走它，写路径在文档提交之后同步。
      */
     private readonly db: DatabaseSync,
+    /** Optional Feature Extensions provider for per-Bot runtime extensions and frozen prompt summary. */
+    private readonly userExtensions?: {
+      runtimeExtensionsForBot(botId: string): Extension[];
+      renderFrozenPromptForBot(botId: string): string;
+    },
   ) {}
 
   /**
@@ -208,12 +213,14 @@ export class ThreadService {
     return { model: undefined, useFallback: false, switched: false };
   }
 
-  /** Plugins for this bot, resolved through global → bot. */
+  /** Plugins for this bot, resolved through global → bot, plus enabled user feature extensions. */
   extensionsFor(bot: BotConfig): Extension[] {
     const ids = resolvePluginIds({ bot, known: this.known });
-    return ids
+    const builtIn = ids
       .map((id) => this.extensions.get(id))
       .filter((extension): extension is Extension => extension !== undefined);
+    const userExts = this.userExtensions?.runtimeExtensionsForBot(bot.id) ?? [];
+    return userExts.length > 0 ? [...builtIn, ...userExts] : builtIn;
   }
 
   /**
@@ -243,6 +250,7 @@ export class ThreadService {
       peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
       remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
       mcp: renderMcpServersPrompt(loadMcpConfig()),
+      extensions: this.userExtensions?.renderFrozenPromptForBot(bot.id) ?? '',
     };
   }
 
@@ -319,6 +327,7 @@ export class ThreadService {
     doc.frozenPeers = facts.peers;
     doc.frozenRemote = facts.remote;
     doc.frozenMcp = facts.mcp ?? '';
+    doc.frozenExtensions = facts.extensions ?? '';
     doc.frozenAt = Date.now();
     if (init.model) doc.model = toThreadModelRef(init.model);
     if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
@@ -488,7 +497,12 @@ export class ThreadService {
       // live for that one time. Every later run reads the copy.
       const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
       const frozen: PromptFacts | undefined = doc?.frozenAt
-        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '', mcp: doc.frozenMcp ?? '' }
+        ? {
+            peers: doc.frozenPeers ?? '',
+            remote: doc.frozenRemote ?? '',
+            mcp: doc.frozenMcp ?? '',
+            extensions: doc.frozenExtensions ?? '',
+          }
         : undefined;
       const facts = frozen ?? this.liveFacts(bot);
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
@@ -557,6 +571,7 @@ export class ThreadService {
           threadDoc.frozenPeers = facts.peers;
           threadDoc.frozenRemote = facts.remote;
           threadDoc.frozenMcp = facts.mcp ?? '';
+          threadDoc.frozenExtensions = facts.extensions ?? '';
           threadDoc.frozenAt = Date.now();
         }
         if (skillsMissing) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
@@ -854,6 +869,7 @@ export class ThreadService {
       threadDoc.frozenPeers = facts.peers;
       threadDoc.frozenRemote = facts.remote;
       threadDoc.frozenMcp = facts.mcp ?? '';
+      threadDoc.frozenExtensions = facts.extensions ?? '';
       threadDoc.frozenAt = Date.now();
       // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so
       // this is where a skill added to the disk reaches the prompt (K-f). Nothing else re-renders it.

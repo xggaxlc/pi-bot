@@ -197,7 +197,7 @@ export function renderCapabilityPrompt(extensions: readonly Extension[], view: C
   // Fallback for unknown non-MCP deferred tools (MCP servers are surfaced via facts.mcp + footer note)
   if (hasToolSearch) {
     const remainingDeferred = [...deferredMap.keys()].filter(
-      (name) => !coveredDeferred.has(name) && !name.startsWith('mcp_'),
+      (name) => !coveredDeferred.has(name) && !name.startsWith('mcp_') && !name.startsWith('ext__'),
     );
     if (remainingDeferred.length > 0) {
       deferredCategoryLines.push(`- 扩展工具：${remainingDeferred.join(' / ')}`);

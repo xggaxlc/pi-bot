@@ -32,6 +32,7 @@ import type { ConversationService, ThreadSubscription } from './conversation-ser
 import type { EnvironmentsPool } from './environments-pool.js';
 import { EnvironmentsPool as EnvironmentsPoolImpl } from './environments-pool.js';
 import { EventBus, type DmActivity } from './events.js';
+import { ExtensionHostService } from './extension-host.js';
 import type { FollowUpService } from './followups.js';
 import { entryIdOf } from './ids.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
@@ -121,6 +122,7 @@ export class Platform {
   readonly scheduler: SchedulerService;
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
+  readonly extensionHost: ExtensionHostService;
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -166,6 +168,10 @@ export class Platform {
     this.db = new BotDbImpl();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
+    this.extensionHost = new ExtensionHostService({
+      events: this.events,
+      onGlobalChange: () => this.markGlobal('extensions'),
+    });
 
     const c = createPlatformCollaborators({
       store: this.store,
@@ -203,6 +209,9 @@ export class Platform {
       handleWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
       ensureHome: (botId) => this.ensureHome(botId),
+      extensionToolRisk: (tool) => this.extensionHost.toolRiskOf(tool),
+      onConversationReset: (conversationId) => this.extensionHost.clearConversation(conversationId),
+      clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),
     });
 
     this.usagePost = c.usagePost;
@@ -307,9 +316,16 @@ export class Platform {
       extensions: this.extensions,
       models: this.models,
       db: this.db,
+      userExtensions: this.extensionHost,
     });
     // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
     await this.threads.threads();
+    await this.extensionHost.start({
+      registry: this.registry,
+      harness: () => this.harness,
+      botIdOf: (conversationId) => this.threads.botIdOf(conversationId),
+      whoIs: (conversationId) => this.whoIs(conversationId),
+    });
     this.conversations.startCommitObserver();
     this.harness.resume();
     await runBootRepairs({
@@ -358,6 +374,7 @@ export class Platform {
     this.subscriptions.clear();
     this.live.clearContextTokens();
     try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
+    try { await this.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
     try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
     this.db.close();
     this.memoryDb.close();

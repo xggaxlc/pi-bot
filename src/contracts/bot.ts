@@ -94,7 +94,7 @@ export interface BotConfig {
 }
 
 /** What may have changed for **other** windows (D45). Coarse on purpose: the client just refetches bootstrap. */
-export type GlobalChange = 'bots' | 'groups' | 'settings';
+export type GlobalChange = 'bots' | 'groups' | 'settings' | 'extensions';
 
 /** A named folder in the bot list. Membership lives on the bot (`BotConfig.group`). */
 export interface BotGroup {

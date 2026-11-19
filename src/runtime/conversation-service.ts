@@ -100,6 +100,8 @@ export interface ConversationServiceDeps {
   onUnreadAppended: (conversationId: string) => void;
   /** 会话 `live.running` 发生切换或订阅关闭时通知平台，用于实时同步非当前活跃 Bot 的运行状态。 */
   onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean) => void;
+  /** Called after `pi.reset` to clear per-conversation extension reminders & conversation-scoped state. */
+  onConversationReset?: (conversationId: string) => void;
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
@@ -434,6 +436,7 @@ export class ConversationService {
         doc.items = [];
       }
     }, ctx);
+    this.deps.onConversationReset?.(conversationId);
   }
 
   /**
