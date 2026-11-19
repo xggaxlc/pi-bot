@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Download, Eye, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
+import { attachmentDownloadHref } from '../../lib/attachments';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
 import { FilePreviewDialog, formatAttachmentSize, previewKindFor } from './FilePreviewDialog';
@@ -185,7 +186,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             <li key={`${att.url}-${index}`} className="group relative max-w-[300px] min-w-0">
               <div className="flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs">
                 <a
-                  href={att.url}
+                  href={attachmentDownloadHref(att.url, att.name)}
                   download={att.name}
                   data-attachment-file={att.name}
                   className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"

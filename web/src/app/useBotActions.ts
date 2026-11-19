@@ -110,6 +110,18 @@ export function useBotActions(params: {
     [loadBootstrap],
   );
 
+  const handleToggleBotFavorite = useCallback(async (botId: string, favorite: boolean) => {
+    try {
+      const updated = await api<BotConfig>(`/api/bots/${encodeURIComponent(botId)}`, {
+        method: 'PATCH',
+        body: { favorite },
+      });
+      setBots((prev) => prev.map((bot) => (bot.id === botId ? { ...bot, favorite: updated.favorite } : bot)));
+    } catch (err: unknown) {
+      console.error('切换智能体喜爱失败:', err);
+    }
+  }, []);
+
   const handleMoveBot = useCallback(
     async (botId: string, targetGroupId: string | null) => {
       try {
@@ -210,6 +222,7 @@ export function useBotActions(params: {
     handleDeleteGroup,
     handleMoveBot,
     handleToggleBotPin,
+    handleToggleBotFavorite,
     handleToggleGroupPin,
     handleCloneBot,
     handleDeleteBot,

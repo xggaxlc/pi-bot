@@ -110,10 +110,10 @@ function NestedToolsList({ nestedTools }: { nestedTools?: readonly ProcessNested
 
 function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
-  const canToggleDetail =
-    Boolean(item.text) ||
-    Boolean(item.nestedTools?.length) ||
-    (item.status !== 'running' && item.status !== 'pending');
+  // 只有**真有内容可看**时才给「详情」入口。以前这里把「已完成」也算成可展开的理由，
+  // 于是没有输出（被中断 / 超时的 bash 之类）的完成项也能点开，展开后只剩一个带 padding 的空黑块。
+  const hasDetail = Boolean(item.text?.trim()) || Boolean(item.nestedTools?.length);
+  const canToggleDetail = hasDetail;
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -157,7 +157,7 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
 
       <NestedToolsList nestedTools={item.nestedTools} />
 
-      {detailOpen && canToggleDetail && (
+      {detailOpen && hasDetail && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
           {item.text || (item.nestedTools?.length ? '已记录以上子步骤调用' : '')}
         </div>
@@ -438,9 +438,11 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                 <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
                   {singleItem.text}
                 </div>
-              ) : !singleItem.nestedTools?.length ? (
+              ) : !singleItem.nestedTools?.length &&
+                (singleItem.status === 'running' || singleItem.status === 'pending') ? (
+                // 已完成又没有输出：没有可展示的内容，渲染层不留空容器。
                 <div className="py-1 text-xs text-[var(--text-muted)]">
-                  {singleItem.status === 'running' ? '正在执行…' : singleItem.status === 'pending' ? '等待执行…' : ''}
+                  {singleItem.status === 'running' ? '正在执行…' : '等待执行…'}
                 </div>
               ) : null}
             </div>

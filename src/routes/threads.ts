@@ -6,7 +6,12 @@ import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import type { Cursor } from '@earendil-works/pi-durable';
-import { AttachmentError, resolveUpload, uploadContentType } from '../media/inbound-attachments.js';
+import {
+  AttachmentError,
+  buildUploadContentDisposition,
+  resolveUpload,
+  uploadContentType,
+} from '../media/inbound-attachments.js';
 import type { IncomingFile } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
@@ -329,6 +334,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const botId = c.req.param('id');
     if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
     const name = c.req.param('name');
+    const requestedFilename = c.req.query('filename');
     const file = resolveUpload(botId, name);
     if (!file) return c.json({ error: '文件不存在' }, 404);
     try {
@@ -340,9 +346,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const isImage = contentType.startsWith('image/');
       const headers: Record<string, string> = {
         'Content-Type': contentType,
-        'Content-Disposition': isImage
-          ? `inline; filename="${encodeURIComponent(name)}"`
-          : `attachment; filename="${encodeURIComponent(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'Content-Disposition': buildUploadContentDisposition(name, { isImage, requestedFilename }),
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'private, max-age=3600',
       };

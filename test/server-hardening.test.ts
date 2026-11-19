@@ -104,6 +104,63 @@ test('GET /api/bots/:id/uploads/:name serves .html and .svg as sandboxed attachm
   assert.equal(imgRes.headers.get('content-security-policy'), null);
 });
 
+test('GET /api/bots/:id/uploads/:name honours validated ?filename= in Content-Disposition and blocks spoofing', async () => {
+  const bot = platform.store.createBot({ name: 'DownloadFilenameBot' });
+  const uploadsDir = path.join(PATHS.bots, bot.id, 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const storedDocx = '13cf1e903d889c3223ab5808a1a4d113.docx';
+  const storedPng = 'aabbccdd11223344.png';
+  fs.writeFileSync(path.join(uploadsDir, storedDocx), Buffer.from('PK\x03\x04dummy-docx'));
+  fs.writeFileSync(path.join(uploadsDir, storedPng), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  // 1. Non-ASCII (Chinese) original filename: RFC 5987 filename* carries UTF-8 name, ASCII fallback stays safe.
+  const cjkName = '扫码采集方案.docx';
+  const cjkRes = await app.request(
+    `/api/bots/${bot.id}/uploads/${storedDocx}?filename=${encodeURIComponent(cjkName)}`,
+  );
+  assert.equal(cjkRes.status, 200);
+  assert.equal(
+    cjkRes.headers.get('content-disposition'),
+    `attachment; filename="${storedDocx}"; filename*=UTF-8''${encodeURIComponent(cjkName)}`,
+  );
+
+  // 2. ASCII filename with spaces and parentheses: RFC 5987 encodes parentheses, fallback keeps readable ASCII.
+  const asciiName = 'Q1 Report (final).docx';
+  const asciiRes = await app.request(
+    `/api/bots/${bot.id}/uploads/${storedDocx}?filename=${encodeURIComponent(asciiName)}`,
+  );
+  assert.equal(asciiRes.status, 200);
+  assert.equal(
+    asciiRes.headers.get('content-disposition'),
+    `attachment; filename="${asciiName}"; filename*=UTF-8''Q1%20Report%20%28final%29.docx`,
+  );
+
+  // 3. Images stay inline while still advertising original filename for Save-As.
+  const imgName = '设计稿.png';
+  const imgRes = await app.request(
+    `/api/bots/${bot.id}/uploads/${storedPng}?filename=${encodeURIComponent(imgName)}`,
+  );
+  assert.equal(imgRes.status, 200);
+  assert.equal(
+    imgRes.headers.get('content-disposition'),
+    `inline; filename="${storedPng}"; filename*=UTF-8''${encodeURIComponent(imgName)}`,
+  );
+
+  // 4. Extension spoofing, path traversal, and control chars fall back to storedName.
+  for (const bad of ['malware.exe', '../../etc/passwd', 'a\\b.docx', 'evil\r\nX-Injected: 1.docx', '..', '   ']) {
+    const badRes = await app.request(
+      `/api/bots/${bot.id}/uploads/${storedDocx}?filename=${encodeURIComponent(bad)}`,
+    );
+    assert.equal(badRes.status, 200);
+    assert.equal(
+      badRes.headers.get('content-disposition'),
+      `attachment; filename="${storedDocx}"; filename*=UTF-8''${storedDocx}`,
+      `rejected filename ${JSON.stringify(bad)} must fall back to storedName`,
+    );
+  }
+});
+
 test('GET /api/bootstrap strips obsolete and unconsumed fields', async () => {
   const res = await app.request('/api/bootstrap');
   assert.equal(res.status, 200);

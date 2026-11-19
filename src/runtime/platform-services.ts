@@ -8,7 +8,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { PluginMeta } from '../domain/plugins.js';
-import type { DomainStore } from '../domain/store.js';
+import { BotDeletionConflictError, type DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -192,10 +192,17 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     deleteBot: async (botId) => {
       const existing = deps.store.getBot(botId);
       if (!existing) return { ok: false, message: `未找到 ID 为「${botId}」的智能体。` };
-      const { settled } = await platform.settleTasksOfDeletedBot({ botId, botName: existing.name });
-      const deletedSchedules = await platform.deleteScheduledTasksForBot(botId);
-      deps.store.deleteBot(botId);
-      return { ok: true, settledTasks: settled, deletedSchedules };
+      try {
+        return await deps.store.withBotDeletion(existing, async () => {
+          const { settled } = await platform.settleTasksOfDeletedBot({ botId, botName: existing.name });
+          const deletedSchedules = await platform.deleteScheduledTasksForBot(botId);
+          deps.store.deleteBot(botId);
+          return { ok: true as const, settledTasks: settled, deletedSchedules };
+        });
+      } catch (error) {
+        if (error instanceof BotDeletionConflictError) return { ok: false, message: error.message };
+        throw error;
+      }
     },
     requestSecret: (input) => deps.secretRequests.requestSecret(input),
     scheduleFollowUp: (input) => deps.followUps.scheduleFollowUp(input),
