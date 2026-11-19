@@ -7,12 +7,35 @@ import type {
 
 export const ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 export const SECRET_KEY_RE = /(?:api[-_]?key|authorization|token|secret|password|credential)/i;
-export const VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
-export const MCP_MASKED_SECRET = '••••••••';
+export const VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/g;
+/** `Bearer` / `Basic` / `Token` / `Digest` 前缀及其后的分隔符。 */
+const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic|token|digest)(?=\s|:|$)[\s:]*/i;
+/**
+ * 掩码哨兵：必须与后端 `src/domain/mcp-secrets.ts` 的 `MCP_MASKED_SECRET` **逐字一致**
+ * （前端是独立 tsc 工程，无法直接 import 后端常量；`test/mcp-secret-mask.test.ts` 断言两者相等）。
+ * P9：换成用户不可能合法输入的形式，避免与真实字面值冲突。
+ */
+export const MCP_MASKED_SECRET = '__MCP_MASKED_SECRET__';
 
+/** 去掉全部 `${VAR}` 占位符与 auth scheme 前缀，剩下的才是真实字面内容。 */
+function stripPlaceholdersAndScheme(value: string): string {
+  let rest = value.replace(VAR_PLACEHOLDER_RE, '');
+  for (let i = 0; i < 3; i += 1) {
+    const next = rest.replace(AUTH_SCHEME_PREFIX_RE, '');
+    if (next === rest) break;
+    rest = next;
+  }
+  // 只剩分隔符（如 `${USER}:${PASS}` -> ':'）不算明文内容
+  return rest.replace(/^[\s:]+/, '').replace(/[\s:]+$/, '');
+}
+
+/**
+ * P3：整串都是引用才算“安全”（`Bearer ${TOKEN}`、`${VAR}`）；`Bearer ${TOKEN}-plain` 属于混合值，按明文处理。
+ */
 function isPlaintextValue(value: string): boolean {
   const trimmed = value.trim();
-  return Boolean(trimmed) && trimmed !== MCP_MASKED_SECRET && !VAR_PLACEHOLDER_RE.test(trimmed);
+  if (!trimmed || trimmed === MCP_MASKED_SECRET) return false;
+  return stripPlaceholdersAndScheme(trimmed).length > 0;
 }
 
 export function parseEnvString(str: string): Record<string, string> {
@@ -94,6 +117,11 @@ export interface McpFormFields {
   oauthClientId: string;
   oauthClientSecret: string;
   hasSavedClientSecret?: boolean;
+  /**
+   * P4：用户是否动过 Client Secret 输入框。已保存（`hasSavedClientSecret`）时，
+   * 「未改动」提交哨兵让后端还原，「改成空」提交空串让后端删除。
+   */
+  oauthClientSecretDirty?: boolean;
   oauthScope: string;
   oauthCallbackUrl: string;
   oauthCallbackPort: string;
@@ -133,6 +161,9 @@ export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
     if (fields.oauthClientId.trim()) oauthCfg.clientId = fields.oauthClientId.trim();
     if (fields.oauthClientSecret.trim()) {
       oauthCfg.clientSecret = fields.oauthClientSecret.trim();
+    } else if (fields.oauthClientSecretDirty) {
+      // 用户主动清空：提交空串，由后端删除已保存的 secret（P4）
+      oauthCfg.clientSecret = '';
     } else if (fields.hasSavedClientSecret) {
       oauthCfg.clientSecret = MCP_MASKED_SECRET;
     }

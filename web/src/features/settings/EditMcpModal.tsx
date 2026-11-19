@@ -76,6 +76,9 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     initialHasMaskedSecret ? '' : (server?.oauth?.clientSecret ?? ''),
   );
   const [hasSavedClientSecret, setHasSavedClientSecret] = useState(initialHasMaskedSecret);
+  // P4: 用户动过 Client Secret 输入框（含清空）才算 dirty —— 未 dirty 提交哨兵由后端还原旧值，
+  // dirty 且为空则提交空串，让后端删除已保存的 secret。
+  const [oauthClientSecretDirty, setOauthClientSecretDirty] = useState(false);
   const [oauthScope, setOauthScope] = useState(server?.oauth?.scope ?? '');
   const [oauthCallbackUrl, setOauthCallbackUrl] = useState(server?.oauth?.callbackUrl ?? '');
   const [oauthCallbackPort, setOauthCallbackPort] = useState(
@@ -102,6 +105,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       setOauthClientId('');
       setOauthClientSecret('');
       setHasSavedClientSecret(false);
+      setOauthClientSecretDirty(false);
       setOauthScope('');
       setOauthCallbackUrl('');
       setOauthCallbackPort('');
@@ -114,11 +118,17 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     setOauthClientId(oauth.clientId || '');
     setOauthClientSecret(isMasked ? '' : (oauth.clientSecret || ''));
     setHasSavedClientSecret(isMasked);
+    setOauthClientSecretDirty(false);
     setOauthScope(oauth.scope || '');
     setOauthCallbackUrl(oauth.callbackUrl || '');
     setOauthCallbackPort(oauth.callbackPort !== undefined ? String(oauth.callbackPort) : '');
     setOauthClientRegistration(oauth.clientRegistration || 'auto');
     setOauthAuthServerMetadataUrl(oauth.authServerMetadataUrl || '');
+  };
+
+  const handleOAuthClientSecretChange = (value: string) => {
+    setOauthClientSecret(value);
+    setOauthClientSecretDirty(true);
   };
 
   const buildPayloadFromForm = () =>
@@ -134,6 +144,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       oauthClientId,
       oauthClientSecret,
       hasSavedClientSecret,
+      oauthClientSecretDirty,
       oauthScope,
       oauthCallbackUrl,
       oauthCallbackPort,
@@ -511,8 +522,9 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                       oauthClientId={oauthClientId}
                       onOAuthClientIdChange={setOauthClientId}
                       oauthClientSecret={oauthClientSecret}
-                      onOAuthClientSecretChange={setOauthClientSecret}
+                      onOAuthClientSecretChange={handleOAuthClientSecretChange}
                       hasSavedClientSecret={hasSavedClientSecret}
+                      clientSecretDirty={oauthClientSecretDirty}
                       oauthScope={oauthScope}
                       onOAuthScopeChange={setOauthScope}
                       oauthCallbackUrl={oauthCallbackUrl}
