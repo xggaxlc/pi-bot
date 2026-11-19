@@ -10,7 +10,14 @@ import {
   SendMode,
   ThreadEntry,
 } from '../../types';
-import type { ScheduleDraftPayload, TodoMutationAction } from '../../lib/api';
+import { runExtensionCommand, type ScheduleDraftPayload, type TodoMutationAction } from '../../lib/api';
+import {
+  focusComposerAfterCommand,
+  renderCommandPrompt,
+  resolveExtensionCommands,
+  shouldFocusComposerAfterCommand,
+  type ResolvedExtensionCommand,
+} from '../../lib/extensionCommands';
 import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
@@ -21,6 +28,7 @@ import { pickCompactionHint } from '../../lib/compactionHint';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
 import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/markdownRuntime';
 import { openWork } from '../../store/state';
+import { patchExtCardInEntries, patchExtState } from '../../app/appStore';
 import { totalUnread } from '../../lib/unread';
 import { useSlice } from '../../store/useStore';
 import { ChatInputBar } from './ChatInputBar';
@@ -94,6 +102,7 @@ export interface ChatAreaProps {
   openResetSeq?: number;
   openStopAllSeq?: number;
   toggleDesktopSeq?: number;
+  extCommandRequest?: { seq: number; command: ResolvedExtensionCommand } | null;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
@@ -145,6 +154,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   openResetSeq = 0,
   openStopAllSeq = 0,
   toggleDesktopSeq = 0,
+  extCommandRequest = null,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
@@ -200,6 +210,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const currentHandoffTask = useSlice((state) => state.ui.work);
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
+  const extensions = useSlice((state) => state.session.extensions);
 
   const markdownRuntime = useMarkdownRuntimeState();
   const scroll = useChatScrollFollow({
@@ -278,6 +289,66 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       setReplyTarget((current) => current?.id === submittedReply.entryId ? null : current);
     }
   }, [ctrl.handleSendMessage]);
+
+  const extensionCommands = useMemo(
+    () => resolveExtensionCommands(extensions, activeBot?.id),
+    [extensions, activeBot?.id],
+  );
+  const [composerPrefill, setComposerPrefill] = useState<{ seq: number; text: string } | null>(null);
+  const prefillSeqRef = useRef(0);
+  const [extCommandError, setExtCommandError] = useState<string | null>(null);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  useEffect(() => {
+    setExtCommandError(null);
+  }, [activeConversationId]);
+
+  const handleRunExtensionCommand = useCallback(
+    async (command: ResolvedExtensionCommand, args: string) => {
+      setExtCommandError(null);
+      if (command.promptTemplate) {
+        if (availableModels.length === 0) {
+          throw new Error('还没有可用的模型，请先在设置中配置模型厂商');
+        }
+        const prompt = renderCommandPrompt(command.promptTemplate, args);
+        if (!prompt) return;
+        await handleSendReply(prompt, liveState?.running ? 'followUp' : undefined);
+        return;
+      }
+      if (!command.actionId) return;
+      if (!activeConversationId) {
+        throw new Error('当前对话尚未就绪，无法执行扩展命令');
+      }
+      const res = await runExtensionCommand(command.extId, activeConversationId, command.name, args);
+      if (!res.ok) {
+        throw new Error(res.error || '扩展命令执行失败');
+      }
+    },
+    [activeConversationId, availableModels.length, handleSendReply, liveState?.running],
+  );
+
+  const lastExtCommandSeqRef = useRef(0);
+  useEffect(() => {
+    if (!extCommandRequest || extCommandRequest.seq === lastExtCommandSeqRef.current) return;
+    lastExtCommandSeqRef.current = extCommandRequest.seq;
+    const { command } = extCommandRequest;
+    const originCid = activeConversationIdRef.current;
+    setExtCommandError(null);
+    if (command.takesArgs) {
+      setComposerPrefill({ seq: ++prefillSeqRef.current, text: `${command.slashCommand} ` });
+      return;
+    }
+    // Argument-less commands run right away and nothing else restores focus after the palette closes.
+    if (shouldFocusComposerAfterCommand(command.takesArgs)) {
+      focusComposerAfterCommand(composerInputRef);
+    }
+    void handleRunExtensionCommand(command, '').catch((err) => {
+      if (activeConversationIdRef.current === originCid) {
+        setExtCommandError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  }, [extCommandRequest, handleRunExtensionCommand]);
+
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
@@ -418,6 +489,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       dismissedCompactionError={ctrl.dismissedCompactionError}
                       onDismissCompactionError={ctrl.handleDismissCompactionError}
                       decisionAnswers={decisionAnswers}
+                      extensions={extensions}
+                      onExtCardUpdated={patchExtCardInEntries}
                       onReply={handleReply}
                       onLocateReply={handleLocateReply}
                     />
@@ -499,6 +572,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </button>
                 </div>
               )}
+              {extCommandError && (
+                <div
+                  role="alert"
+                  className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300"
+                >
+                  <span className="min-w-0 truncate">{extCommandError}</span>
+                  <button
+                    type="button"
+                    aria-label="关闭错误提示"
+                    onClick={() => setExtCommandError(null)}
+                    className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <ChatInputBar
                 activeBot={activeBot}
                 availableModels={availableModels}
@@ -515,6 +604,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? () => ctrl.setStopAllOpen(true) : undefined}
                 onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
                 onSlashSettings={onOpenSettings ? () => onOpenSettings('general') : onOpenProviders}
+                extensionCommands={extensionCommands}
+                onRunExtensionCommand={handleRunExtensionCommand}
+                prefillRequest={composerPrefill}
               />
             </div>
           </div>
@@ -546,6 +638,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 availableModels={availableModels}
                 developerMode={showTools}
                 conversationId={activeConversationId}
+                extensions={extensions}
+                onPatchExtState={patchExtState}
                 onSelectTask={(task) => {
                   openWork(task);
                 }}

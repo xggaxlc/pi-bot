@@ -6,6 +6,7 @@ import { Hint } from '../../components/Tooltip';
 import { FileText, Image as ImageIcon, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import { activeSkillsFromCatalog } from '../../lib/slashCommands';
+import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
 import { prepareAttachments } from '../../lib/prepareAttachments';
 import {
   canBrowserPreviewImage,
@@ -23,6 +24,7 @@ import {
 } from '../../lib/pendingAttachments';
 
 const EMPTY_SKILLS: SkillEntry[] = [];
+const EMPTY_EXT_COMMANDS: readonly ResolvedExtensionCommand[] = [];
 
 interface PendingAttachment {
   id: string;
@@ -50,6 +52,10 @@ export interface ChatInputBarProps {
   onSlashStopAll?: () => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
+  /** 当前智能体已启用扩展声明的斜杠命令 */
+  extensionCommands?: readonly ResolvedExtensionCommand[];
+  onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
+  prefillRequest?: { seq: number; text: string } | null;
 }
 
 export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
@@ -68,6 +74,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onSlashStopAll,
   onSlashSchedule,
   onSlashSettings,
+  extensionCommands = EMPTY_EXT_COMMANDS,
+  onRunExtensionCommand,
+  prefillRequest = null,
 }) => {
   /**
    * 待发附件按 Bot 分开存（`Map<botId, 附件[]>`），见 `lib/pendingAttachments.ts`。
@@ -344,6 +353,26 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     );
   }, [pendingFiles, brokenPreviews, imagePendingFiles, onOpenLightbox, removePending]);
 
+  const handleRunExtensionCommand = useCallback(
+    async (command: ResolvedExtensionCommand, args: string) => {
+      const botId = activeBot?.id;
+      if (!onRunExtensionCommand || sending || !botId) return;
+      setAttachError('');
+      setSending(true);
+      try {
+        await onRunExtensionCommand(command, args);
+      } catch (err) {
+        if (currentBotIdRef.current === botId) {
+          setAttachError(err instanceof Error ? err.message : '执行扩展命令失败');
+        }
+        throw err;
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeBot?.id, onRunExtensionCommand, sending],
+  );
+
   const placeholder = running
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
     : `给 ${activeBot?.name || '智能体'} 发消息...`;
@@ -373,6 +402,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         slashSkills={visibleSkills}
         slashSkillsLoading={visibleSkillsLoading}
         onSlashMenuOpen={refreshSlashSkills}
+        extensionCommands={extensionCommands}
+        onRunExtensionCommand={onRunExtensionCommand ? handleRunExtensionCommand : undefined}
+        prefillRequest={prefillRequest}
         modelSelector={
           <ModelSelector
             activeBot={activeBot}

@@ -19,6 +19,7 @@ import { codemodeMcpNamespaces, createMcpPlugin } from './mcp.js';
 import { createCodemodePlugin } from './codemode.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
 import { createFollowUpPlugin } from './followup.js';
+import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /**
@@ -56,6 +57,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'bot-comm' },
   { id: 'schedule', alwaysOn: true },
   { id: 'followup', alwaysOn: true },
+  { id: 'extensions-mgmt', alwaysOn: true },
   { id: 'mcp', alwaysOn: true },
   { id: 'codemode' },
 ];
@@ -95,6 +97,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createBotCommPlugin(services));
   add(createSchedulePlugin(services));
   add(createFollowUpPlugin(services));
+  add(createExtensionsMgmtPlugin(services));
   add(createMcpPlugin());
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。

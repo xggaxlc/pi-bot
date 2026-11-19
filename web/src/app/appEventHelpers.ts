@@ -59,7 +59,13 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       !optionIdsEqual(left.answeredWith?.optionIds, right.answeredWith?.optionIds) ||
       left.answeredWith?.text !== right.answeredWith?.text ||
       left.closedReason !== right.closedReason ||
-      left.secretRequest?.status !== right.secretRequest?.status
+      left.secretRequest?.status !== right.secretRequest?.status ||
+      left.extCard?.cardId !== right.extCard?.cardId ||
+      left.extCard?.status !== right.extCard?.status ||
+      left.extCard?.updatedAt !== right.extCard?.updatedAt ||
+      left.extCard?.title !== right.extCard?.title ||
+      left.extCard?.resolvedText !== right.extCard?.resolvedText ||
+      left.extCard?.closedReason !== right.extCard?.closedReason
     ) {
       return false;
     }

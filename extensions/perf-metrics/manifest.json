@@ -1,0 +1,117 @@
+{
+  "id": "perf-metrics",
+  "name": "运行性能指标",
+  "version": "1.0.0",
+  "description": "在工作台运行状态中展示缓存命中率、首字耗时 (TTFT) 与输出速度 (TPS) 指标卡，并可选在助手回复底栏展示单条性能标签。",
+  "runtime": "none",
+  "ui": {
+    "runtimeMetrics": {
+      "when": "coalesce(config.showRuntimeCards, true)",
+      "items": [
+        {
+          "id": "runtime-cache-hit",
+          "icon": "cache",
+          "label": "缓存命中率",
+          "when": "coalesce(config.showCacheHit, true)",
+          "metaTemplate": "{{ live.cacheReadTokens > 0 ? tok(live.cacheReadTokens) : '' }}",
+          "valueTemplate": "{{ live.cacheHitRatio != null ? pct(live.cacheHitRatio, 1) : '' }}",
+          "toneExpr": "live.cacheHitRatio >= 0.5 ? 'success' : live.cacheHitRatio > 0 ? 'info' : 'neutral'",
+          "summaryTemplate": "{{ live.cacheHitRatio != null ? '缓存 ' + pct(live.cacheHitRatio, 1) : '' }}"
+        },
+        {
+          "id": "runtime-ttft",
+          "icon": "timer",
+          "label": "首字耗时",
+          "when": "coalesce(config.showTtft, true)",
+          "metaTemplate": "TTFT",
+          "valueTemplate": "{{ live.ttftMs > 0 ? ms(live.ttftMs, 1) : '' }}",
+          "summaryTemplate": "{{ live.ttftMs > 0 ? '首字 ' + ms(live.ttftMs, 1) : '' }}"
+        },
+        {
+          "id": "runtime-tps",
+          "icon": "flame",
+          "label": "输出速度",
+          "when": "coalesce(config.showTps, true)",
+          "metaTemplate": "TPS",
+          "valueTemplate": "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) : '' }}",
+          "unit": "tok/s",
+          "spanFullOnTwoCol": true,
+          "summaryTemplate": "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) + ' tok/s' : '' }}"
+        }
+      ]
+    },
+    "messageFooter": {
+      "when": "coalesce(config.showMessageFooter, false)",
+      "items": [
+        {
+          "label": "缓存",
+          "when": "coalesce(config.showCacheHit, true) && telemetry.cacheHitRatio > 0",
+          "template": "{{ pct(telemetry.cacheHitRatio, 1) }}",
+          "tooltip": "缓存读取 {{ tok(telemetry.cacheReadTokens) }} tokens",
+          "tone": "success"
+        },
+        {
+          "label": "首字",
+          "when": "coalesce(config.showTtft, true) && telemetry.ttftMs > 0",
+          "template": "{{ ms(telemetry.ttftMs, 1) }}",
+          "tooltip": "首字耗时（TTFT）",
+          "tone": "info"
+        },
+        {
+          "label": "速度",
+          "when": "coalesce(config.showTps, true) && telemetry.tokensPerSecond > 0",
+          "template": "{{ fixed(telemetry.tokensPerSecond, 1) }} tok/s",
+          "tooltip": "生成速度（TPS）",
+          "tone": "neutral"
+        },
+        {
+          "label": "工具",
+          "when": "coalesce(config.showToolCalls, false) && telemetry.toolCallCount > 0",
+          "template": "{{ telemetry.toolCallCount }} 次",
+          "tooltip": "本轮工具调用次数",
+          "tone": "neutral"
+        }
+      ]
+    }
+  },
+  "configSchema": [
+    {
+      "key": "showRuntimeCards",
+      "label": "工作台运行指标卡",
+      "type": "boolean",
+      "default": true,
+      "description": "在右侧工作台「运行状态」中显示缓存命中率、首字耗时与输出速度指标卡"
+    },
+    {
+      "key": "showCacheHit",
+      "label": "显示缓存命中率",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "showTtft",
+      "label": "显示首字耗时 (TTFT)",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "showTps",
+      "label": "显示输出速度 (TPS)",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "showMessageFooter",
+      "label": "消息底栏性能标签",
+      "type": "boolean",
+      "default": false,
+      "description": "在每条助手回复下方展示本轮缓存、首字与输出速度标签"
+    },
+    {
+      "key": "showToolCalls",
+      "label": "消息底栏显示工具调用次数",
+      "type": "boolean",
+      "default": false
+    }
+  ]
+}

@@ -10,8 +10,8 @@ const log = createLogger('upgrade-guard');
 /** Backup sets kept in the data directory's `backups/` folder; older ones are deleted, newest kept. */
 export const BACKUP_KEEP = 5;
 
-/** The two databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
-export const BACKUP_TARGETS = ['bot.db', 'runtime.db'] as const;
+/** The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
+export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'extensions.db'] as const;
 
 export interface BackupFile {
   target: string;

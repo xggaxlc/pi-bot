@@ -11,6 +11,7 @@ import { createLogger } from '../log.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { conversationKey } from './ids.js';
 import type { ModelManager } from './models.js';
+import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type {
   CompactionFailureView,
@@ -128,6 +129,18 @@ export interface LiveViewDeps {
    */
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
+  extCardOf?(cardId: string): ExtCardView | undefined;
+  entryTelemetryOf?(
+    entryId: string,
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
+  recordEntryTelemetry?(input: {
+    entryId: string;
+    conversationId: string;
+    ttftMs?: number;
+    tokensPerSecond?: number;
+    durationMs?: number;
+    toolCallCount?: number;
+  }): void;
   /** Resolves measured decode duration (ms) for completed assistant messages when tracked on this runtime. */
   decodeTiming?: DecodeTimingResolver;
 }
@@ -478,13 +491,38 @@ export function createLiveView(deps: LiveViewDeps) {
           this.markAttachmentHidden(conversationId, entryId, index),
         decisionOf: deps.decisionOf,
         secretRequestOf: deps.secretRequestOf,
+        extCardOf: deps.extCardOf,
+        entryTelemetryOf: deps.entryTelemetryOf,
+        decodeTiming: deps.decodeTiming,
         dispatchToolName: DISPATCH_TOOL_NAME,
       });
     },
 
     indexEntry(conversationId: string, record: EntryRecord): void {
       const entry = this.toThreadEntry(record);
-      if (!entry || entry.role === 'secret-request') return;
+      if (entry?.role === 'assistant' && entry.telemetry && deps.recordEntryTelemetry) {
+        const { ttftMs, tokensPerSecond, durationMs, toolCallCount } = entry.telemetry;
+        if (
+          ttftMs !== undefined ||
+          tokensPerSecond !== undefined ||
+          durationMs !== undefined ||
+          toolCallCount !== undefined
+        ) {
+          try {
+            deps.recordEntryTelemetry({
+              entryId: String(record.id),
+              conversationId,
+              ttftMs,
+              tokensPerSecond,
+              durationMs,
+              toolCallCount,
+            });
+          } catch (error) {
+            log.warn('record entry telemetry failed', error);
+          }
+        }
+      }
+      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return;
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;

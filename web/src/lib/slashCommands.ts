@@ -1,4 +1,5 @@
 import type { SkillCatalog, SkillEntry } from '../types';
+import type { ResolvedExtensionCommand } from './extensionCommands';
 
 export interface SlashActionSpec {
   command: string;
@@ -14,6 +15,15 @@ export type SlashMenuItem<A extends SlashActionSpec = SlashActionSpec> =
       label: string;
       description: string;
       action: A;
+    }
+  | {
+      kind: 'ext-command';
+      key: string;
+      command: string;
+      label: string;
+      description: string;
+      extName: string;
+      extCommand: ResolvedExtensionCommand;
     }
   | {
       kind: 'skill-prefix';
@@ -92,6 +102,18 @@ function makeSkillItem<A extends SlashActionSpec>(skill: SkillEntry): SlashMenuI
   };
 }
 
+function makeExtCommandItem<A extends SlashActionSpec>(extCommand: ResolvedExtensionCommand): SlashMenuItem<A> {
+  return {
+    kind: 'ext-command',
+    key: `ext-cmd:${extCommand.key}`,
+    command: extCommand.slashCommand,
+    label: extCommand.title,
+    description: extCommand.description || `由扩展「${extCommand.extName}」提供`,
+    extName: extCommand.extName,
+    extCommand,
+  };
+}
+
 function rankSkillMatches(skills: readonly SkillEntry[], needle: string, includeDescription: boolean): SkillEntry[] {
   if (!needle) return [...skills];
   const prefix: SkillEntry[] = [];
@@ -115,8 +137,9 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   actions: readonly A[];
   skills: readonly SkillEntry[];
   skillsLoading?: boolean;
+  extensionCommands?: readonly ResolvedExtensionCommand[];
 }): SlashMenuItem<A>[] {
-  const { query, actions, skills, skillsLoading = false } = params;
+  const { query, actions, skills, skillsLoading = false, extensionCommands = [] } = params;
   if (query === null) return [];
 
   const toActionItem = (action: A): SlashMenuItem<A> => ({
@@ -129,7 +152,10 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   });
 
   if (query === '/') {
-    const out = actions.map(toActionItem);
+    const out: SlashMenuItem<A>[] = [
+      ...actions.map(toActionItem),
+      ...extensionCommands.map((cmd) => makeExtCommandItem<A>(cmd)),
+    ];
     if (skills.length > 0 || skillsLoading) {
       out.push(makePrefixItem(skills.length, skillsLoading));
     }
@@ -141,7 +167,21 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
       query === '/skills' ||
       (query.length <= '/skill:'.length && '/skill:'.startsWith(query))
     ) {
-      return skills.map((skill) => makeSkillItem<A>(skill));
+      const skillItems = skills.map((skill) => makeSkillItem<A>(skill));
+      if (query.endsWith(':')) {
+        return skillItems;
+      }
+      const q = query.slice(1);
+      const matchingExt = extensionCommands
+        .filter(
+          (cmd) =>
+            cmd.slashCommand.toLowerCase().startsWith(query) ||
+            cmd.name.toLowerCase().includes(q) ||
+            cmd.title.toLowerCase().includes(q) ||
+            cmd.extName.toLowerCase().includes(q),
+        )
+        .map((cmd) => makeExtCommandItem<A>(cmd));
+      return matchingExt.length > 0 ? [...matchingExt, ...skillItems] : skillItems;
     }
     const sub = query.startsWith('/skill:')
       ? query.slice('/skill:'.length)
@@ -154,11 +194,22 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
     .filter((action) => action.command.startsWith(query) || action.label.toLowerCase().includes(q))
     .map(toActionItem);
 
+  for (const cmd of extensionCommands) {
+    if (
+      cmd.slashCommand.toLowerCase().startsWith(query) ||
+      cmd.name.toLowerCase().includes(q) ||
+      cmd.title.toLowerCase().includes(q) ||
+      cmd.extName.toLowerCase().includes(q)
+    ) {
+      out.push(makeExtCommandItem<A>(cmd));
+    }
+  }
+
   if ((skills.length > 0 || skillsLoading) && '/skill:'.startsWith(query)) {
     out.push(makePrefixItem(skills.length, skillsLoading));
   }
 
-  // 直接输入 `/<技能名片段>`（例如 `/code-review`）且未命中内建命令时，按技能名补全 `/skill:<name>`
+  // 直接输入 `/<技能名片段>`（例如 `/code-review`）且未命中内建/扩展命令时，按技能名补全 `/skill:<name>`
   if (out.length === 0 && q.length >= 2) {
     return rankSkillMatches(skills, q, false).map((skill) => makeSkillItem<A>(skill));
   }

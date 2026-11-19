@@ -41,6 +41,8 @@
 - skill_list/skill_read：查看与加载特定技能说明
 - skill_save：保存可复用的多步流程为私有技能
 - skill_promote：将私有技能提升为全平台共享技能
+## 功能扩展
+- ext_inspect/ext_save/ext_test/ext_apply/ext_manage：查看、编写草稿、隔离测试、发布回滚与管理功能扩展
 ## 联网与检索
 - web_fetch：抓取网页纯文本内容
 ## 待办管理

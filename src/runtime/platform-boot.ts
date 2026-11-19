@@ -200,6 +200,10 @@ export function createPlatformThreads(deps: {
   extensions: Map<string, Extension>;
   models: ModelManager;
   db: BotDb;
+  userExtensions?: {
+    runtimeExtensionsForBot(botId: string): Extension[];
+    renderFrozenPromptForBot(botId: string): string;
+  };
 }): ThreadService {
   return new ThreadService(
     deps.harness,
@@ -220,6 +224,7 @@ export function createPlatformThreads(deps: {
     () => deps.db.referencedConversationIds(),
     // P-b（D178）：`thread_index` 表就在 `bot.db`，线程索引的读路径全部走它。
     deps.db.db,
+    deps.userExtensions,
   );
 }
 

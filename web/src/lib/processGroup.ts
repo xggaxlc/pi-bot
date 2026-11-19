@@ -70,16 +70,25 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   followup_set: '设置跟进提醒',
   followup_cancel: '取消跟进提醒',
   followup_list: '查看跟进提醒',
+  // 功能扩展
+  ext_inspect: '查看功能扩展',
+  ext_save: '保存扩展草稿',
+  ext_test: '测试功能扩展',
+  ext_apply: '启用功能扩展',
+  ext_manage: '管理功能扩展',
 };
 
 /** MCP 工具的注册名是 `mcp_<服务>_<工具>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`），统一叫外部工具。 */
 const MCP_PREFIX = 'mcp_';
+/** 功能扩展动态工具的注册名是 `ext__<id>__<tool>`（`src/domain/extensions-manifest.ts`），统一叫扩展工具。 */
+const EXT_PREFIX = 'ext__';
 
 /** 将内部工具名映射为面向用户的简短中文标签；不认识的工具统一叫「工具调用」，不露原名。 */
 export function getToolLabel(toolName?: string): string {
   if (!toolName) return '工具调用';
   if (Object.prototype.hasOwnProperty.call(TOOL_LABELS, toolName)) return TOOL_LABELS[toolName]!;
   if (toolName.startsWith(MCP_PREFIX)) return '外部工具调用';
+  if (toolName.startsWith(EXT_PREFIX)) return '扩展工具调用';
   return '工具调用';
 }
 

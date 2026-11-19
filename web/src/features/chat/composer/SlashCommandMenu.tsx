@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles } from 'lucide-react';
+import { Puzzle, Sparkles } from 'lucide-react';
 import type { SkillEntry } from '../../../types';
 import {
   skillSourceLabel,
@@ -66,7 +66,13 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
         filteredSlashItems.map((item, idx) => {
           const active = idx === activeSlashIndex;
           const icon =
-            item.kind === 'action' ? item.action.icon : <Sparkles className="w-3.5 h-3.5" />;
+            item.kind === 'action' ? (
+              item.action.icon
+            ) : item.kind === 'ext-command' ? (
+              <Puzzle className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            );
           return (
             <button
               key={item.key}
@@ -112,6 +118,18 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                   )}
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
                     {item.skill.description || '（无描述）'}
+                  </span>
+                </>
+              ) : item.kind === 'ext-command' ? (
+                <>
+                  <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
+                    {item.label}
+                  </span>
+                  <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                    {item.extName}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.description}
                   </span>
                 </>
               ) : (

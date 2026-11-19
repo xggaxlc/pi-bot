@@ -380,6 +380,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // D238：用户自己发了消息（只发附件也算）—— 这个会话里还挂着的决定卡一律算「已经用文字回复了」。
       // 系统注入 / 审批恢复 / 定时任务的输入不走这条路由，所以不会误关。失败已在里面只记 warn，不影响发送结果。
       platform.closeDecisionsAnsweredByText(result.conversationId);
+      platform.extensionHost.closeCardsOnUserMessage(result.conversationId);
       return c.json(result);
     } catch (error) {
       if (error instanceof HTTPException) throw error;

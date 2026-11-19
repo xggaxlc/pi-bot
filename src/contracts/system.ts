@@ -1,4 +1,5 @@
 import type { BotConfig, BotGroup, BotTemplateSummary, ModelInfo } from './bot.js';
+import type { ExtensionView } from './extensions.js';
 import type { ScheduledTask } from './schedule.js';
 import type { CompactionPolicy, SettingValue } from './settings.js';
 
@@ -143,5 +144,6 @@ export interface BootstrapData {
   };
   statuses: Record<string, string>;
   schedules?: ScheduledTask[];
+  extensions?: ExtensionView[];
   defaultTimezone?: string;
 }

@@ -17,6 +17,11 @@ import {
   isSkillSlashQuery,
   type SlashMenuItem,
 } from '../../lib/slashCommands';
+import {
+  matchExtensionSlashInput,
+  renderCommandPrompt,
+  type ResolvedExtensionCommand,
+} from '../../lib/extensionCommands';
 import { Clock, OctagonX, Plus, RotateCcw, Settings2, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
@@ -133,6 +138,11 @@ interface ComposerProps {
   slashSkillsLoading?: boolean;
   /** 斜杠菜单打开时触发一次刷新，及时拾取会话中新保存的技能。 */
   onSlashMenuOpen?: () => void;
+  /** 当前智能体启用扩展声明的斜杠命令。 */
+  extensionCommands?: readonly ResolvedExtensionCommand[];
+  onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
+  /** 外部（例如 CommandPalette）请求预填到输入框并聚焦的文本。 */
+  prefillRequest?: { seq: number; text: string } | null;
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
@@ -167,6 +177,9 @@ export const Composer: React.FC<ComposerProps> = ({
   slashSkills = [],
   slashSkillsLoading = false,
   onSlashMenuOpen,
+  extensionCommands = [],
+  onRunExtensionCommand,
+  prefillRequest = null,
   draftKey,
   inputRef,
 }) => {
@@ -296,10 +309,11 @@ export const Composer: React.FC<ComposerProps> = ({
       filterSlashMenuItems({
         query: slashQuery,
         actions: slashActionItems,
+        extensionCommands,
         skills: slashSkills,
         skillsLoading: slashSkillsLoading,
       }),
-    [slashQuery, slashActionItems, slashSkills, slashSkillsLoading],
+    [slashQuery, slashActionItems, extensionCommands, slashSkills, slashSkillsLoading],
   );
 
   const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
@@ -328,10 +342,10 @@ export const Composer: React.FC<ComposerProps> = ({
     slashOptionRefs.current[activeSlashIndex]?.scrollIntoView?.({ block: 'nearest' });
   }, [slashOpen, activeSlashIndex]);
 
-  const insertSlashText = (nextValue: string) => {
+  const insertSlashText = (nextValue: string, dismissMenu = false) => {
     textRef.current = nextValue;
     setText(nextValue);
-    setSlashDismissed(false);
+    setSlashDismissed(dismissMenu);
     setSlashIndex(0);
     writeDraft(draftKey, nextValue);
     adjustHeight();
@@ -344,6 +358,37 @@ export const Composer: React.FC<ComposerProps> = ({
       });
     }
   };
+
+  const lastPrefillSeqRef = useRef(0);
+  const prefillFrameRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prefillRequest || prefillRequest.seq === lastPrefillSeqRef.current) return;
+    lastPrefillSeqRef.current = prefillRequest.seq;
+    const nextValue = prefillRequest.text;
+    textRef.current = nextValue;
+    setText(nextValue);
+    setSlashDismissed(true);
+    setSlashIndex(0);
+    writeDraft(currentKeyRef.current, nextValue);
+    if (typeof requestAnimationFrame === 'function') {
+      if (prefillFrameRef.current !== null) cancelAnimationFrame(prefillFrameRef.current);
+      prefillFrameRef.current = requestAnimationFrame(() => {
+        prefillFrameRef.current = null;
+        const el = textareaRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
+        el.focus();
+        el.setSelectionRange(nextValue.length, nextValue.length);
+      });
+    }
+    return () => {
+      if (prefillFrameRef.current !== null) {
+        cancelAnimationFrame(prefillFrameRef.current);
+        prefillFrameRef.current = null;
+      }
+    };
+  }, [prefillRequest]);
 
   const executeSlashAction = (action: SlashActionItem) => {
     writeDraft(draftKey, '');
@@ -370,9 +415,53 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const submit = async (mode?: SendMode, overrideText?: string) => {
     const trimmed = (overrideText ?? text).trim();
+    const extMatch = matchExtensionSlashInput(trimmed, extensionCommands);
+
+    // 纯后端动作型扩展命令（仅声明 actionId，无 promptTemplate）：不经过模型发送管线，直接调用扩展动作接口（保留待发附件不动）。
+    if (extMatch && extMatch.command.actionId && !extMatch.command.promptTemplate) {
+      if (sending || disabled || !onRunExtensionCommand) return;
+      const submittedKey = draftKey;
+      const submittedText = trimmed;
+      const clearDecision = decideSubmitClear({
+        currentKey: currentKeyRef.current,
+        submittedKey,
+        currentText: textRef.current,
+      });
+      if (clearDecision.shouldClearDraft) {
+        writeDraft(submittedKey, '');
+      }
+      if (clearDecision.shouldClearInput) {
+        setText('');
+        textRef.current = '';
+        resetHeight();
+      }
+      try {
+        await onRunExtensionCommand(extMatch.command, extMatch.args);
+      } catch {
+        const restoreDecision = decideRestore({
+          currentKey: currentKeyRef.current,
+          submittedKey,
+          currentText: textRef.current,
+          submittedText,
+        });
+        if (restoreDecision.shouldRestore && restoreDecision.textToRestore !== undefined) {
+          setText(restoreDecision.textToRestore);
+          textRef.current = restoreDecision.textToRestore;
+          writeDraft(submittedKey, restoreDecision.textToRestore);
+          adjustHeight();
+        }
+      }
+      return;
+    }
+
     // 没配模型时不发请求：后端会回 400，但先拦住能省一次往返和一条错误气泡（G-14）。
     if (modelsAvailable === false) return;
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
+    const outboundText =
+      extMatch && extMatch.command.promptTemplate
+        ? renderCommandPrompt(extMatch.command.promptTemplate, extMatch.args)
+        : trimmed;
+    if (!outboundText && pendingCount === 0) return;
     // 记住这条消息属于哪个 Bot 与发送内容：发送期间用户可能已经切走或输入新文本。
     const submittedKey = draftKey;
     const submittedText = trimmed;
@@ -393,7 +482,7 @@ export const Composer: React.FC<ComposerProps> = ({
     }
 
     try {
-      await onSend(trimmed, mode);
+      await onSend(outboundText, mode);
     } catch {
       // 上层已把附件恢复回来，这里保住文本：仅在仍在同一个 Bot 且用户未输入新文本时回填。
       const restoreDecision = decideRestore({
@@ -418,6 +507,20 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     if (item.kind === 'skill-prefix') {
       insertSlashText('/skill:');
+      return;
+    }
+    if (item.kind === 'ext-command') {
+      if (trigger === 'tab' || item.extCommand.takesArgs) {
+        insertSlashText(`${item.command} `, true);
+        return;
+      }
+      if (trigger === 'enter' || (item.extCommand.actionId && !item.extCommand.promptTemplate)) {
+        setSlashDismissed(false);
+        setSlashIndex(0);
+        void submit(running ? 'followUp' : undefined, item.command);
+        return;
+      }
+      insertSlashText(`${item.command} `, true);
       return;
     }
     if (trigger === 'enter') {

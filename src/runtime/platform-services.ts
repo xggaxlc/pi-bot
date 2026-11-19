@@ -21,6 +21,7 @@ import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
 import type { FollowUpService } from './followups.js';
 import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
+import type { ExtensionAuthoringService } from './extension-authoring.js';
 import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from './thread-index.js';
 import type { ThreadService } from './threads.js';
@@ -103,6 +104,7 @@ export interface BuildPluginServicesDeps {
   readonly followUps: FollowUpService;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   readonly knownPlugins?: readonly PluginMeta[];
+  readonly extensionAuthoring?: ExtensionAuthoringService;
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */
@@ -117,6 +119,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     memory: deps.memory,
     events: deps.events,
     environmentsPool: deps.environmentsPool,
+    ...(deps.extensionAuthoring ? { extensionAuthoring: deps.extensionAuthoring } : {}),
     whoIs: (conversationId) => platform.whoIs(conversationId),
     botIdOf: (conversationId) => deps.threads().botIdOf(conversationId),
     // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。

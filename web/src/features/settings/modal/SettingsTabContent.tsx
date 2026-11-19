@@ -11,6 +11,7 @@ import type { useSettingsForm } from './useSettingsForm';
 const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
 const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
 const McpTab = lazy(() => import('../McpTab').then((m) => ({ default: m.McpTab })));
+const ExtensionsTab = lazy(() => import('../ExtensionsTab').then((m) => ({ default: m.ExtensionsTab })));
 const SecurityTab = lazy(() => import('../SecurityTab').then((m) => ({ default: m.SecurityTab })));
 const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.SkillsTab })));
 const TemplatesPanel = lazy(() => import('../TemplatesPanel').then((m) => ({ default: m.TemplatesPanel })));
@@ -59,6 +60,13 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label="正在加载 MCP 服务…" />}>
         <McpTab />
+      </Suspense>
+    );
+  }
+  if (tab === 'extensions') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载功能扩展…" />}>
+        <ExtensionsTab bots={form.bots} />
       </Suspense>
     );
   }

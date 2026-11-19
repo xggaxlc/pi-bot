@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryRecord, Harness, TaskId } from '@earendil-works/pi-durable';
+import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
@@ -85,6 +86,22 @@ export interface PlatformWiringHost {
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   handleWorkStatusChange(workId: string): void;
   applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
+  extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
+  onConversationReset?: (conversationId: string) => void;
+  clearExtensionConversation?: (conversationId: string) => void;
+  purgeExtensionBot?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
+  extCardOf?: (cardId: string) => ExtCardView | undefined;
+  entryTelemetryOf?: (
+    entryId: string,
+  ) => Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
+  recordEntryTelemetry?: (input: {
+    entryId: string;
+    conversationId: string;
+    ttftMs?: number;
+    tokensPerSecond?: number;
+    durationMs?: number;
+    toolCallCount?: number;
+  }) => void;
 }
 
 export interface PlatformCollaborators {
@@ -121,6 +138,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     store: host.store,
     harness: host.harness,
     whoIs: host.whoIs,
+    extensionToolRisk: host.extensionToolRisk,
   });
   const riskClassifier = new RiskClassifier({
     autoClassifier: createModelRiskClassifier(host.models, host.store),
@@ -133,6 +151,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     threads: { botIdOf: (conversationId) => host.threads().botIdOf(conversationId) },
     decisionOf: host.decisionOf,
     secretRequestOf: (requestId) => secretRequests.secretRequestOf(requestId),
+    extCardOf: host.extCardOf,
+    entryTelemetryOf: host.entryTelemetryOf,
+    recordEntryTelemetry: host.recordEntryTelemetry,
     decodeTiming: (message) => host.decodeTiming.getTiming(message),
   });
   const threadQuery = new ThreadQuery({ harness: host.harness, live });
@@ -181,6 +202,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: host.handleLiveRunningChange,
+    onConversationReset: host.onConversationReset,
   });
   activityFeed = new ActivityFeed({
     db: host.db,
@@ -309,6 +331,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
+    clearExtensionConversation: host.clearExtensionConversation,
+    purgeExtensionBot: host.purgeExtensionBot,
   });
 
   return {

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
+import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
 import type {
   BoardTask,
@@ -84,7 +85,11 @@ export type PlatformEvent =
   /** 跨端已读水线推进：别的标签页/设备读到最新 seq，通知其余客户端实时清零徽标。 */
   | { type: 'read'; data: ReadWatermarkEvent }
   /** 某个 Bot 在全局视角下进入/离开工作态（覆盖 DM 对话、工单、分身与定时运行），用于切换 Bot 后保持侧栏状态同步。 */
-  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } };
+  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } }
+  /** Feature extension controlled state update pushed to clients. */
+  | { type: 'ext_state'; data: ExtensionStateEventPayload }
+  /** Feature extension interactive card projection update pushed to clients. */
+  | { type: 'ext_card'; data: ExtensionCardEventPayload };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

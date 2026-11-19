@@ -117,3 +117,197 @@ export function createZip(entries: readonly ZipEntry[], options: { now?: Date } 
 
   return Buffer.concat([...locals, ...centrals, end]);
 }
+
+export interface ReadZipOptions {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+}
+
+export interface ExtractedZipEntry {
+  path: string;
+  data: Buffer;
+}
+
+const DEFAULT_MAX_ENTRIES = 128;
+const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+
+function normalizeZipPath(rawName: string): string | null {
+  if (!rawName || rawName.includes('\0')) {
+    throw new Error('zip: 非法的文件路径');
+  }
+  const normalized = rawName.replace(/\\/g, '/');
+  if (normalized.endsWith('/')) return null; // directory entry
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new Error(`zip: 禁止绝对路径：${rawName}`);
+  }
+  const segments = normalized.split('/');
+  const clean: string[] = [];
+  for (const seg of segments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      throw new Error(`zip: 禁止路径穿越：${rawName}`);
+    }
+    clean.push(seg);
+  }
+  if (clean.length === 0) return null;
+  // Ignore macOS Finder metadata entries automatically added when compressing folders
+  if (clean[0] === '__MACOSX' || clean[clean.length - 1] === '.DS_Store') return null;
+  return clean.join('/');
+}
+
+/**
+ * 最小安全 ZIP 读取器（store / deflate），不引依赖。
+ * 校验 EOCD、Central Directory、Local Header、CRC32，并拦截路径穿越、符号链接、加密包与 zip bomb。
+ */
+export function readZip(buffer: Buffer, options: ReadZipOptions = {}): ExtractedZipEntry[] {
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+  const maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
+  const maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
+
+  if (buffer.length < 22) {
+    throw new Error('zip: 文件过短或不是有效的 ZIP 压缩包');
+  }
+
+  // Locate End of Central Directory (EOCD) record from the tail (comment max 65535 bytes)
+  const minOffset = Math.max(0, buffer.length - 22 - 65535);
+  let eocdOffset = -1;
+  for (let offset = buffer.length - 22; offset >= minOffset; offset -= 1) {
+    if (buffer.readUInt32LE(offset) === 0x06054b50) {
+      const commentLen = buffer.readUInt16LE(offset + 20);
+      if (offset + 22 + commentLen === buffer.length) {
+        eocdOffset = offset;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('zip: 未找到有效的 ZIP 结束记录（EOCD）');
+  }
+
+  const diskNumber = buffer.readUInt16LE(eocdOffset + 4);
+  const cdDisk = buffer.readUInt16LE(eocdOffset + 6);
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+
+  if (diskNumber !== 0 || cdDisk !== 0) {
+    throw new Error('zip: 不支持分卷 ZIP 压缩包');
+  }
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('zip: 不支持 ZIP64 格式');
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new Error('zip: Central Directory 范围越界');
+  }
+
+  const entries: ExtractedZipEntry[] = [];
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  let cursor = cdOffset;
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (cursor + 46 > cdOffset + cdSize) {
+      throw new Error('zip: Central Directory 条目损坏');
+    }
+    if (buffer.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error('zip: 无效的 Central Directory 签名');
+    }
+    const versionMadeBy = buffer.readUInt16LE(cursor + 4);
+    const flags = buffer.readUInt16LE(cursor + 8);
+    const method = buffer.readUInt16LE(cursor + 10);
+    const expectedCrc = buffer.readUInt32LE(cursor + 16);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const externalAttrs = buffer.readUInt32LE(cursor + 38);
+    const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + nameLen;
+    const nextCursor = nameEnd + extraLen + commentLen;
+    if (nextCursor > cdOffset + cdSize) {
+      throw new Error('zip: 条目头超出 Central Directory 边界');
+    }
+    const rawName = buffer.subarray(nameStart, nameEnd).toString('utf8');
+    cursor = nextCursor;
+
+    // Reject Unix symlinks (host OS 3 = Unix, mode 0120000 = S_IFLNK)
+    const hostOs = versionMadeBy >>> 8;
+    const unixMode = (externalAttrs >>> 16) & 0o170000;
+    if (hostOs === 3 && unixMode === 0o120000) {
+      throw new Error(`zip: 禁止符号链接条目：${rawName}`);
+    }
+
+    const entryPath = normalizeZipPath(rawName);
+    if (!entryPath) continue;
+
+    if (entries.length >= maxEntries) {
+      throw new Error(`zip: 文件数量超过上限（最多 ${maxEntries} 个）`);
+    }
+    if (seen.has(entryPath)) {
+      throw new Error(`zip: 重复的文件路径：${entryPath}`);
+    }
+    seen.add(entryPath);
+
+    if ((flags & 0x0001) !== 0) {
+      throw new Error(`zip: 不支持加密压缩包：${entryPath}`);
+    }
+    if (method !== 0 && method !== 8) {
+      throw new Error(`zip: 不支持的压缩算法 (${method})：${entryPath}`);
+    }
+    if (uncompressedSize > maxEntryBytes) {
+      throw new Error(`zip: 单文件超过大小上限（${entryPath}）`);
+    }
+    if (totalBytes + uncompressedSize > maxTotalBytes) {
+      throw new Error('zip: 解压总大小超过上限');
+    }
+
+    if (localHeaderOffset + 30 > buffer.length || buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`zip: Local Header 损坏：${entryPath}`);
+    }
+    const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buffer.length) {
+      throw new Error(`zip: 条目数据越界：${entryPath}`);
+    }
+
+    const compressed = buffer.subarray(dataStart, dataEnd);
+    let raw: Buffer;
+    if (method === 0) {
+      if (compressed.length > maxEntryBytes) {
+        throw new Error(`zip: 单文件超过大小上限（${entryPath}）`);
+      }
+      raw = Buffer.from(compressed);
+    } else {
+      try {
+        raw = zlib.inflateRawSync(compressed, { maxOutputLength: maxEntryBytes });
+      } catch (err) {
+        throw new Error(
+          `zip: 解压失败（${entryPath}）：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (raw.length > maxEntryBytes) {
+      throw new Error(`zip: 单文件超过大小上限（${entryPath}）`);
+    }
+    totalBytes += raw.length;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error('zip: 解压总大小超过上限');
+    }
+    if (crc32(raw) !== expectedCrc) {
+      throw new Error(`zip: CRC32 校验失败：${entryPath}`);
+    }
+
+    entries.push({ path: entryPath, data: raw });
+  }
+
+  return entries;
+}
+

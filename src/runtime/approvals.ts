@@ -109,6 +109,11 @@ export interface ApprovalsDeps {
    * can name it and judge paths against *that* root instead of this server's.
    */
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string } | undefined }>;
+  /**
+   * Risk level declared by a user extension tool (`ext__<extId>__<tool>`).
+   * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
+   */
+  extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
 }
 
 /** A conversation's non-local machine, resolved for the approval prompt. `cwd` is unknown when the id names nothing. */
@@ -603,6 +608,23 @@ export function createApprovals(deps: ApprovalsDeps) {
         };
       }
       return { capability: undefined, reason: '' };
+    }
+
+    if (tool === 'ext_test' || tool === 'ext_apply' || tool === 'ext_manage') {
+      const targetId = String(args.id ?? args.extId ?? '').trim();
+      return {
+        capability: 'extension.manage',
+        reason: targetId ? `扩展管理操作：${tool}（${targetId}）` : `扩展管理操作：${tool}`,
+      };
+    }
+
+    if (tool.startsWith('ext__')) {
+      const risk = deps.extensionToolRisk?.(tool);
+      // Fail-closed: any unknown or undeclared `ext__*` tool defaults to `extension.tool.write`.
+      if (risk === 'read') {
+        return { capability: 'extension.tool.read', reason: `扩展只读工具：${tool}` };
+      }
+      return { capability: 'extension.tool.write', reason: `扩展写操作工具：${tool}` };
     }
 
     return { capability: undefined, reason: '' };

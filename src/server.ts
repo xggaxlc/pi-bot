@@ -26,6 +26,7 @@ import { registerAudit } from './routes/audit.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEnvironments } from './routes/environments.js';
+import { registerExtensions } from './routes/extensions.js';
 import { registerGroups } from './routes/groups.js';
 import { registerMcp } from './routes/mcp.js';
 import { registerMemory } from './routes/memory.js';
@@ -215,6 +216,7 @@ app.get('/api/bootstrap', async (c) => {
     },
     statuses: platform.botStatuses(),
     schedules: platform.listScheduledTasks(),
+    extensions: platform.extensionHost.listExtensions(),
     defaultTimezone: resolveDefaultTimezone(),
   });
 });
@@ -365,6 +367,9 @@ registerMemory(app, platform);
 // ------------------------------------------------------------------ plugins
 registerPlugins(app, platform);
 
+// --------------------------------------------------------------- extensions
+registerExtensions(app, platform);
+
 // ------------------------------------------------------------------ desktop
 const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
@@ -390,12 +395,14 @@ app.get('/api/events', async (c) => {
     let initializing = true;
     const pendingEntries: ThreadEntry[] = [];
     let pendingLive: LiveStateView | undefined;
+    const pendingEvents: Array<{ type: string; data: unknown }> = [];
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
       initializing = false;
       pendingEntries.length = 0;
+      pendingEvents.length = 0;
       pendingLive = undefined;
       stopWait?.();
       unsubscribeThread?.();
@@ -437,6 +444,22 @@ app.get('/api/events', async (c) => {
           },
         });
       }
+
+      // Subscribe to EventBus BEFORE initial reads so ext_card / ext_state updates during the async read window
+      // are buffered and replayed right after snapshot/delta (never dropped in the gap).
+      unsubscribeEvents = platform.events.subscribe((event) => {
+        if (closed) return;
+        // Global events go to every subscriber: one connection per tab carries this conversation *and* the
+        // rest-of-app facts, so a page never needs a second EventSource (D45).
+        if (botId && 'botId' in event.data && event.data.botId !== botId) return;
+        if (initializing) {
+          if (event.type === 'ext_card' || event.type === 'ext_state') {
+            pendingEvents.push({ type: event.type, data: event.data });
+          }
+          return;
+        }
+        void send(event.type, event.data);
+      });
 
     let maxSentSeq = sinceSeq;
     if (conversationId && !closed) {
@@ -494,6 +517,13 @@ app.get('/api/events', async (c) => {
               pendingLive = undefined;
               await send('live', initLive);
             }
+            if (!closed) {
+              const cards = platform.extensionHost.db.listRecentCardsForConversation(conversationId);
+              for (const card of cards) {
+                if (closed) break;
+                await send('ext_card', { card });
+              }
+            }
           } else {
             const transcript = await platform.transcriptWindow(conversationId);
             if (!closed) {
@@ -537,8 +567,11 @@ app.get('/api/events', async (c) => {
 
     // Drain buffered events while `initializing` stays true so new arrivals cannot race ahead out of order.
     const seenBufferedIds = new Set<string>();
-    while (!closed && conversationId && (pendingEntries.length > 0 || pendingLive !== undefined)) {
-      if (pendingEntries.length > 0) {
+    while (
+      !closed &&
+      ((conversationId && (pendingEntries.length > 0 || pendingLive !== undefined)) || pendingEvents.length > 0)
+    ) {
+      if (conversationId && pendingEntries.length > 0) {
         const batch = pendingEntries.splice(0, pendingEntries.length);
         const buffered: ThreadEntry[] = [];
         for (const entry of batch) {
@@ -551,22 +584,22 @@ app.get('/api/events', async (c) => {
           await send('entries', { conversationId, entries: buffered });
         }
       }
-      if (!closed && pendingLive !== undefined) {
+      if (!closed && conversationId && pendingLive !== undefined) {
         const latestLive = pendingLive;
         pendingLive = undefined;
         await send('live', latestLive);
+      }
+      if (!closed && pendingEvents.length > 0) {
+        const eventBatch = pendingEvents.splice(0, pendingEvents.length);
+        for (const ev of eventBatch) {
+          if (closed) break;
+          await send(ev.type, ev.data);
+        }
       }
     }
     initializing = false;
 
     if (!closed) {
-      unsubscribeEvents = platform.events.subscribe((event) => {
-        // Global events go to every subscriber: one connection per tab carries this conversation *and* the
-        // rest-of-app facts, so a page never needs a second EventSource (D45).
-        if (botId && 'botId' in event.data && event.data.botId !== botId) return;
-        void send(event.type, event.data);
-      });
-
       await send('connected', {
         at: Date.now(),
         conversationId: conversationId ?? null,

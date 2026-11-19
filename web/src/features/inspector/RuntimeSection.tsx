@@ -1,51 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, DatabaseZap, Flame, Gauge, RefreshCw, Timer, Zap } from 'lucide-react';
-import type { LiveStateView, PromptPreviewView } from '../../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Activity, AlertTriangle, Gauge, RefreshCw, Zap } from 'lucide-react';
+import type { ExtensionView, LiveStateView, PromptPreviewView } from '../../types';
 import { api } from '../../lib/api';
-import { formatCacheHitRatio, formatTtft } from '../../lib/usage';
+import { evaluateRuntimeMetricCards } from '../../lib/extExpr';
 import { formatTokens } from '../../components/ContextRing';
+import { RuntimeMetricsSlot } from '../extensions/RuntimeMetricsSlot';
 import { InspectorSection } from './InspectorSection';
 import { PromptPreviewSection } from './PromptPreviewSection';
 
-interface RuntimeMetricCardProps {
-  uiKey: string;
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  meta?: React.ReactNode;
-  children: React.ReactNode;
-}
-
-/** 单个运行指标卡：标签与副标均允许收缩省略，保证窄容器中不越界裁剪。 */
-const RuntimeMetricCard: React.FC<RuntimeMetricCardProps> = ({
-  uiKey,
-  icon: Icon,
-  label,
-  meta,
-  children,
-}) => (
-  <div
-    data-ui={uiKey}
-    className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
-  >
-    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)] min-w-0">
-      <span className="inline-flex items-center gap-1 min-w-0">
-        <Icon className="w-2.5 h-2.5 shrink-0" />
-        <span className="truncate">{label}</span>
-      </span>
-      {meta && (
-        <span className="font-mono text-[9.5px] text-[var(--text-muted)] shrink-0">
-          {meta}
-        </span>
-      )}
-    </div>
-    <div className="font-mono text-xs font-semibold tabular-nums truncate">
-      {children}
-    </div>
-  </div>
-);
-
 interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
+  extensions?: readonly ExtensionView[];
+  botId?: string | null;
   /**
    * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词 / 系统提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
    * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
@@ -55,6 +21,8 @@ interface RuntimeSectionProps {
 
 export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   liveState,
+  extensions,
+  botId,
   developerMode = false,
 }) => {
   const isRunning = Boolean(liveState?.running);
@@ -79,24 +47,11 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const maxTurns = liveState?.maxTurns ?? 200;
   const turnsRatio = Math.min(Math.max(turns / maxTurns, 0), 1);
 
-  // 缓存命中率、首字耗时 (TTFT) 与生成速度 (TPS)
-  const cacheHitRatio =
-    typeof liveState?.cacheHitRatio === 'number' && Number.isFinite(liveState.cacheHitRatio)
-      ? Math.min(1, Math.max(0, liveState.cacheHitRatio))
-      : null;
-  const cacheHitPercent = cacheHitRatio !== null ? cacheHitRatio * 100 : null;
-  const cacheHitPercentText = cacheHitRatio !== null ? formatCacheHitRatio(cacheHitRatio) : null;
-  const cacheReadTokens =
-    typeof liveState?.cacheReadTokens === 'number' && Number.isFinite(liveState.cacheReadTokens) && liveState.cacheReadTokens >= 0
-      ? liveState.cacheReadTokens
-      : 0;
-  const ttftDisplay = formatTtft(liveState?.ttftMs);
-  const tps =
-    typeof liveState?.tokensPerSecond === 'number' &&
-    Number.isFinite(liveState.tokensPerSecond) &&
-    liveState.tokensPerSecond > 0
-      ? liveState.tokensPerSecond
-      : null;
+  // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（例如内置 perf-metrics 扩展）
+  const { cards: metricCards, summaryParts: metricSummaryParts } = useMemo(
+    () => evaluateRuntimeMetricCards(extensions, botId, liveState),
+    [extensions, botId, liveState],
+  );
 
   // 压缩状态
   const activeCompactions = liveState?.compactions ?? [];
@@ -136,21 +91,15 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     };
   }, [developerMode, conversationId, isRunning]);
 
-  // 折叠时的单行高密度摘要：突出上下文比例、缓存命中率、首字耗时与 TPS
+  // 折叠时的单行高密度摘要：上下文比例 + 各扩展贡献的运行指标摘要
   const collapsedParts: string[] = [];
   if (hasWindow) {
     collapsedParts.push(`上下文 ${percent}% (${formatTokens(tokens)})`);
   } else if (tokens > 0) {
     collapsedParts.push(`上下文 ${formatTokens(tokens)}`);
   }
-  if (cacheHitPercentText !== null) {
-    collapsedParts.push(`缓存 ${cacheHitPercentText}`);
-  }
-  if (ttftDisplay !== null) {
-    collapsedParts.push(`首字 ${ttftDisplay.value}${ttftDisplay.unit}`);
-  }
-  if (tps !== null) {
-    collapsedParts.push(`${tps} tok/s`);
+  for (const part of metricSummaryParts) {
+    collapsedParts.push(part);
   }
   if (collapsedParts.length === 0) {
     collapsedParts.push(isRunning ? '运行中' : '上下文 0 tokens · 就绪');
@@ -162,7 +111,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       id="runtime"
       icon={Activity}
       title="运行状态"
-      subtitle="上下文 · 缓存 · 首字 · TPS"
+      subtitle={metricCards.length > 0 ? '上下文 · 轮次 · 性能指标' : '上下文 · 轮次 · 压缩'}
       collapsedSummary={
         <span className="font-mono text-[10px] text-[var(--text-secondary)]">
           {collapsedSummaryText}
@@ -239,54 +188,8 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           </div>
         </div>
 
-        {/* 2. 缓存命中率 · 首字耗时 (TTFT) · 输出速度 (TPS) 响应式指标卡 */}
-        <div className="runtime-metrics-container pt-1.5 border-t border-[var(--border-subtle)]">
-          <div className="runtime-metrics-grid gap-1.5">
-            <RuntimeMetricCard
-              uiKey="runtime-cache-hit"
-              icon={DatabaseZap}
-              label="缓存命中率"
-              meta={cacheReadTokens > 0 ? formatTokens(cacheReadTokens) : undefined}
-            >
-              {cacheHitPercent !== null && cacheHitPercentText !== null ? (
-                <span
-                  className={
-                    cacheHitPercent >= 50
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : cacheHitPercent > 0
-                        ? 'text-sky-600 dark:text-sky-400'
-                        : 'text-[var(--text-secondary)]'
-                  }
-                >
-                  {cacheHitPercentText}
-                </span>
-              ) : (
-                <span className="text-[var(--text-muted)] font-normal">—</span>
-              )}
-            </RuntimeMetricCard>
-
-            <RuntimeMetricCard uiKey="runtime-ttft" icon={Timer} label="首字耗时" meta="TTFT">
-              {ttftDisplay !== null ? (
-                <span className="text-[var(--text-primary)]">
-                  {ttftDisplay.value}{' '}
-                  <span className="text-[10px] font-normal text-[var(--text-muted)]">{ttftDisplay.unit}</span>
-                </span>
-              ) : (
-                <span className="text-[var(--text-muted)] font-normal">—</span>
-              )}
-            </RuntimeMetricCard>
-
-            <RuntimeMetricCard uiKey="runtime-tps" icon={Flame} label="输出速度" meta="TPS">
-              {tps !== null ? (
-                <span className="text-[var(--text-primary)]">
-                  {tps} <span className="text-[10px] font-normal text-[var(--text-muted)]">tok/s</span>
-                </span>
-              ) : (
-                <span className="text-[var(--text-muted)] font-normal">—</span>
-              )}
-            </RuntimeMetricCard>
-          </div>
-        </div>
+        {/* 2. 扩展声明的运行指标卡（ui.runtimeMetrics） */}
+        <RuntimeMetricsSlot cards={metricCards} />
 
         {/* 3. 系统提示词 & 本轮提示词（只在开发者视图里出现） */}
         <PromptPreviewSection

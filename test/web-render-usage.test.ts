@@ -228,12 +228,14 @@ test('加载态：一句话，不占版式', async () => {
 
 const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
 
-test('页签数守卫：`TABS` 12 项（已移除全局设置里的 `memory` 页签），用量仍挂在 `data` 页签里', () => {
-  // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 曾是 R-10 的「记忆」，现已从全局设置移除。
+test('页签数守卫：`TABS` 13 项（12 → 13 新增 `extensions`「功能扩展」页签），用量仍挂在 `data` 页签里', () => {
+  // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 曾是 R-10 的「记忆」（后移除回到 12）；
+  // 12 → 13 现为 Feature Extensions 的「功能扩展」（extensions）。
   // 新增页签必须先改这条断言并在 PR 里写明从几到几。
-  assert.equal(TABS.length, 12, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
+  assert.equal(TABS.length, 13, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
+  assert.ok(ids.includes('extensions'), 'extensions 页签在位');
   assert.ok(!ids.includes('usage'), '没有新增 usage 页签');
 
   // D226：用量区块挂在 data 页签的 DataTab 里（不是 SettingsTabContent 的早退分支里）。

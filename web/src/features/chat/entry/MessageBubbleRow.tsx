@@ -1,11 +1,12 @@
 import React from 'react';
-import type { BotConfig, ThreadAttachment, ThreadEntry } from '../../../types';
+import type { BotConfig, ExtensionView, ThreadAttachment, ThreadEntry } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
 import { AlertCircle, ChevronDown, ChevronUp, Reply } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
+import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
 import { formatEntryTimestamp } from './rowModel';
 
 const USER_COLLAPSE_MAX_LINES = 6;
@@ -30,6 +31,7 @@ export interface MessageBubbleRowProps {
   allBots: BotConfig[];
   showThinking: boolean;
   hideHeader?: boolean;
+  extensions?: readonly ExtensionView[];
   onReply?: (entry: ThreadEntry) => void;
   onLocateReply?: (entryId: string) => void;
   onSelectBot: (botId: string) => void;
@@ -44,6 +46,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   allBots,
   showThinking,
   hideHeader = false,
+  extensions,
   onReply,
   onLocateReply,
   onSelectBot,
@@ -196,6 +199,12 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                 showThinking={showThinking}
               />
             </div>
+
+            <MessageFooterSlot
+              extensions={extensions}
+              botId={activeBot?.id}
+              telemetry={entry.telemetry}
+            />
 
             {displayText && (
               <div className="flex items-center pt-1.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">

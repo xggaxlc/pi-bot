@@ -17,6 +17,7 @@ export interface PromptFacts {
   readonly peers: string;
   readonly remote: string;
   readonly mcp?: string;
+  readonly extensions?: string;
 }
 
 /** Thread identity metadata used to select per-thread prompt fragments. */
@@ -143,6 +144,7 @@ export function buildThreadInstructions(params: {
   const envParts = [renderPrompt('kernel/cwd', { paths: { cwd } })];
   if (facts.remote) envParts.push(facts.remote);
   if (facts.mcp) envParts.push(facts.mcp);
+  if (facts.extensions) envParts.push(facts.extensions);
   blocks.push(wrapXml('environment', envParts));
 
   const guidelineParts: string[] = [];

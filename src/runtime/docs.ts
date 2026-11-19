@@ -38,6 +38,8 @@ export type ThreadDoc = {
   frozenRemote: string;
   /** 冻结点记录的已配置 MCP 服务摘要（可选，旧版文档无此键视为空串）。 */
   frozenMcp?: string;
+  /** 冻结点记录的已启用功能扩展摘要（可选，旧版文档无此键视为空串）。 */
+  frozenExtensions?: string;
   /**
    * Which machine this conversation's tools run on (R-d, D169): an id from `environments.yaml`, or `''` to follow
    * the bot's `defaultEnv` (and then `local`). Set from the UI (W-r2), read at the next tool call — there is no tool

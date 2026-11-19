@@ -23,6 +23,8 @@ import { actions, applyUnreadRows, store, syncSubagentRuns, upsertSubagent } fro
 import type {
   ApprovalRequest,
   BoardTask,
+  ExtensionCardEventPayload,
+  ExtensionStateEventPayload,
   LiveStateView,
   ScheduledTask,
   SecretRequestStatus,
@@ -42,7 +44,10 @@ import {
   parseEventData,
 } from './appEventHelpers';
 import {
+  bumpSseReconnectSeq,
   patchBotStatus,
+  patchExtCardInEntries,
+  patchExtState,
   releaseTempMedia,
   setActiveBotId,
   setBotStatuses,
@@ -262,6 +267,7 @@ export function useAppEvents({
         void refreshUnread();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
+        bumpSseReconnectSeq();
         return;
       }
       if (isPageVisible() && !getAuthState().required) {
@@ -455,6 +461,29 @@ export function useAppEvents({
         );
       });
 
+      es.addEventListener('ext_card', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const payload = parseEventData<ExtensionCardEventPayload>(e, 'ext_card');
+        if (!payload?.card?.cardId || payload.card.conversationId !== conversationId) return;
+        patchExtCardInEntries(payload.card);
+      });
+
+      es.addEventListener('ext_state', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const payload = parseEventData<ExtensionStateEventPayload>(e, 'ext_state');
+        if (!payload?.extId || !payload.scopeType || !payload.scopeId || !payload.key) return;
+        patchExtState(
+          payload.extId,
+          payload.scopeType,
+          payload.scopeId,
+          payload.key,
+          payload.value,
+          payload.updatedAt,
+        );
+      });
+
       es.addEventListener('schedule', (e: MessageEvent) => {
         if (disposed || currentEs !== es) return;
         touchActivity();
@@ -505,11 +534,13 @@ export function useAppEvents({
           }
         }
         if (first && isReconnect) {
+          bumpSseReconnectSeq();
           void loadBootstrapRef.current();
           void loadTasksAndApprovals();
           void refreshActiveSubagents();
         }
         if (first) return;
+        bumpSseReconnectSeq();
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();

@@ -64,6 +64,7 @@
     "README.md",
     "bin",
     "docs",
+    "extensions",
     "prompts",
     "scripts",
     "skills",

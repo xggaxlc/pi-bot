@@ -2,13 +2,17 @@ import type { EntryRecord } from '@earendil-works/pi-durable';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
 import { conversationKey } from './ids.js';
+import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
 import {
+  extractEntryTelemetry,
+  formatExtCardEntry,
   formatSecretRequestEntry,
   formatToolResultEntry,
   formatWorkProgressEntry,
 } from './live-view-entry-helpers.js';
+import type { AssistantMessageLike, DecodeTimingResolver } from './stream-timing.js';
 import { cleanCompactionSummary, cleanUserMessageText, extractText, extractThinking } from './live-view-text.js';
 
 export { cleanCompactionSummary, cleanUserMessageText, extractText, extractThinking } from './live-view-text.js';
@@ -64,7 +68,8 @@ export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
     entry.role === 'bot-message' ||
     entry.role === 'scheduled-report' ||
     entry.role === 'bot-file' ||
-    entry.role === 'secret-request'
+    entry.role === 'secret-request' ||
+    entry.role === 'ext-card'
   );
 }
 
@@ -118,6 +123,11 @@ export interface FormatThreadEntryDeps {
   markAttachmentHidden(conversationId: string, entryId: string, index: number): void;
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
+  extCardOf?(cardId: string): ExtCardView | undefined;
+  entryTelemetryOf?(
+    entryId: string,
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
+  decodeTiming?: DecodeTimingResolver;
   dispatchToolName: string;
 }
 
@@ -164,14 +174,18 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   if (
     record.kind === 'app.work-answer' ||
     record.kind === 'app.secret-answer' ||
-    record.kind === 'app.approval-resume'
+    record.kind === 'app.approval-resume' ||
+    record.kind === 'app.ext-action-reply'
   ) {
-    // Internal resume inputs (decision cards / secret requests / deferred approvals) are recorded in the
-    // transcript for the model, not rendered as user chat bubbles.
+    // Internal resume inputs (decision cards / secret requests / deferred approvals / extension card replies)
+    // are recorded in the transcript for the model, not rendered as user chat bubbles.
     return undefined;
   }
   if (record.kind === 'app.secret-request') {
     return formatSecretRequestEntry(base, record.data, deps.secretRequestOf);
+  }
+  if (record.kind === 'app.ext-card') {
+    return formatExtCardEntry(base, record.data, deps.extCardOf);
   }
   // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
   // these fields instead of guessing the peer from the text (see toThreadEntry in web).
@@ -346,7 +360,19 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     // D220：只有空白的正文按「没有正文」交出去（`''`）。否则前端判「有字」就画一个空气泡——定时叫醒之后
     // 主对话什么都没说（只想了一下）时，时间线上留下的就是那个空泡。思考照常带着，由开关决定画不画。
     const replyable = record.kind === 'pi.assistant' && anyMsg.stopReason === 'stop' && Boolean(text.trim());
-    return { ...base, role: 'assistant', text: text.trim() ? text : '', thinking: thinking || undefined, replyable: replyable || undefined };
+    const telemetry = extractEntryTelemetry(
+      message as AssistantMessageLike & { content?: unknown; model?: unknown; provider?: unknown },
+      deps.entryTelemetryOf?.(id),
+      deps.decodeTiming,
+    );
+    return {
+      ...base,
+      role: 'assistant',
+      text: text.trim() ? text : '',
+      thinking: thinking || undefined,
+      replyable: replyable || undefined,
+      ...(telemetry ? { telemetry } : {}),
+    };
   }
   if (message.role === 'toolResult') {
     return formatToolResultEntry(base, message, deps.dispatchToolName, extractText);

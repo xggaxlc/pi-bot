@@ -1,6 +1,8 @@
 import type {
   BoardTask,
   BotConfig,
+  ExtCardView,
+  ExtensionView,
   ScheduledTask,
   ThreadAttachment,
   ThreadEntry,
@@ -122,6 +124,8 @@ export interface ChatEntryRowProps {
   /** 工作卡上的「停止这一条」（R-12）：只停这一项。不给就不画按钮。 */
   onStopWork?: (taskId: string) => void;
   onAnswerDecision: (workId: string, progressId: string, answer: DecisionAnswerInput) => void;
+  extensions?: readonly ExtensionView[];
+  onExtCardUpdated?: (card: ExtCardView) => void;
 }
 
 /** 行身份：`entry.id` + `entry.seq`（`types/index.ts` 的 `seq` 是排序键；两者一起才是「同一行」）。 */
@@ -234,7 +238,7 @@ export function buildChatEntryRows(params: {
       continue;
     }
     if (role === 'tool') continue;
-    if (role === 'work-progress' || role === 'secret-request') {
+    if (role === 'work-progress' || role === 'secret-request' || role === 'ext-card') {
       // 未决卡片 / 进展不拆断当前助手轮次；已回答或已关闭代表用户已交互、进入新回合，恢复独立头像。
       if (isResolvedInteractionCard(row.entry)) {
         inAssistantTurn = false;
@@ -331,6 +335,9 @@ function isResolvedInteractionCard(entry: ThreadEntry): boolean {
   if (entry.role === 'secret-request') {
     return Boolean(entry.secretRequest && entry.secretRequest.status !== 'pending');
   }
+  if (entry.role === 'ext-card') {
+    return Boolean(entry.extCard && entry.extCard.status !== 'active');
+  }
   return false;
 }
 
@@ -355,7 +362,7 @@ export function hasActiveTurnHeader(
       continue;
     }
     if (role === 'bot-file') return true;
-    if (role === 'work-progress' || role === 'secret-request') {
+    if (role === 'work-progress' || role === 'secret-request' || role === 'ext-card') {
       if (isResolvedInteractionCard(e)) return false;
       continue;
     }

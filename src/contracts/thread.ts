@@ -1,4 +1,5 @@
 import type { ModelRef, ThinkingLevel } from './bot.js';
+import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
 import type {
@@ -71,7 +72,8 @@ export interface ThreadEntry {
     | 'divider'
     | 'bot-file'
     | 'work-progress'
-    | 'secret-request';
+    | 'secret-request'
+    | 'ext-card';
   text: string;
   toolName?: string;
   /**
@@ -184,6 +186,10 @@ export interface ThreadEntry {
   closedReason?: WorkDecisionClosedReason;
   /** `secret-request` only: projected non-plaintext metadata + resolution status from `secret_requests`. */
   secretRequest?: SecretRequestView;
+  /** `ext-card` only: projected interactive card state from `extensions.db` (`ext_cards`). */
+  extCard?: ExtCardView;
+  /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
+  telemetry?: EntryTelemetry;
   /**
    * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
    * (pi-ai `ThinkingContent`) in the order the model produced them. Never mixed into `text`, never indexed

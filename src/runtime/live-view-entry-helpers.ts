@@ -6,8 +6,19 @@ import type {
   WorkProgressKind,
 } from '../domain/types.js';
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';
+import type { EntryTelemetry, ExtCardView, UiBlock } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type { ThreadEntry, ThreadNestedCall } from '../contracts/thread.js';
+import {
+  cacheHitRatioOf,
+  cacheReadTokensOf,
+  effectiveOutputTokens,
+  promptTokensOf,
+  tokensPerSecondOf,
+  ttftMsOf,
+  type AssistantMessageLike,
+  type DecodeTimingResolver,
+} from './stream-timing.js';
 
 export interface EntryBase {
   id: string;
@@ -16,6 +27,109 @@ export interface EntryBase {
   ts: number;
   seq: number;
   taskId: string | undefined;
+}
+
+export function formatExtCardEntry(
+  base: EntryBase,
+  rawData: unknown,
+  extCardOf?: (cardId: string) => ExtCardView | undefined,
+): ThreadEntry | undefined {
+  const data = (rawData ?? {}) as {
+    cardId?: unknown;
+    extId?: unknown;
+    title?: unknown;
+    blocks?: unknown;
+    closeOnUserMessage?: unknown;
+    at?: unknown;
+  };
+  const cardId = typeof data.cardId === 'string' && data.cardId.trim() ? data.cardId.trim() : base.id;
+  const projected = extCardOf?.(cardId);
+  if (projected) {
+    return {
+      ...base,
+      role: 'ext-card',
+      text: projected.title || projected.resolvedText || '',
+      extCard: projected,
+    };
+  }
+  const extId = typeof data.extId === 'string' ? data.extId : '';
+  const blocks = Array.isArray(data.blocks) ? (data.blocks as UiBlock[]) : [];
+  if (!extId && blocks.length === 0) return undefined;
+  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined;
+  const fallback: ExtCardView = {
+    cardId,
+    extId,
+    conversationId: base.conversationId,
+    ...(title ? { title } : {}),
+    status: 'closed',
+    blocks,
+    ...(data.closeOnUserMessage === true ? { closeOnUserMessage: true } : {}),
+    closedReason: 'extension_unavailable',
+    updatedAt: typeof data.at === 'number' ? data.at : base.ts,
+  };
+  return {
+    ...base,
+    role: 'ext-card',
+    text: title || '',
+    extCard: fallback,
+  };
+}
+
+export function extractEntryTelemetry(
+  message: AssistantMessageLike & { content?: unknown; model?: unknown; provider?: unknown },
+  persisted?: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'>,
+  decodeTiming?: DecodeTimingResolver,
+): EntryTelemetry | undefined {
+  const out: EntryTelemetry = {};
+  const usage = message.usage;
+  if (usage) {
+    const inputTokens = promptTokensOf(usage);
+    if (inputTokens > 0) out.inputTokens = inputTokens;
+    const outputTokens = effectiveOutputTokens(usage);
+    if (outputTokens > 0) out.outputTokens = outputTokens;
+    const cacheReadTokens = cacheReadTokensOf(usage);
+    if (cacheReadTokens > 0) out.cacheReadTokens = cacheReadTokens;
+    const cacheHitRatio = cacheHitRatioOf(usage);
+    if (cacheHitRatio !== undefined) out.cacheHitRatio = cacheHitRatio;
+  }
+
+  const ttftMs = ttftMsOf(message, decodeTiming) ?? persisted?.ttftMs;
+  if (typeof ttftMs === 'number' && Number.isFinite(ttftMs) && ttftMs > 0) {
+    out.ttftMs = Math.round(ttftMs);
+  }
+  const tokensPerSecond = tokensPerSecondOf(message, decodeTiming) ?? persisted?.tokensPerSecond;
+  if (typeof tokensPerSecond === 'number' && Number.isFinite(tokensPerSecond) && tokensPerSecond > 0) {
+    out.tokensPerSecond = Math.round(tokensPerSecond * 10) / 10;
+  }
+  const resolvedTiming = decodeTiming?.(message);
+  const timingDurationMs =
+    resolvedTiming && typeof resolvedTiming === 'object' && typeof resolvedTiming.durationMs === 'number'
+      ? resolvedTiming.durationMs
+      : undefined;
+  const durationMs =
+    typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) && message.durationMs > 0
+      ? message.durationMs
+      : typeof timingDurationMs === 'number' && Number.isFinite(timingDurationMs) && timingDurationMs > 0
+        ? timingDurationMs
+        : persisted?.durationMs;
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+    out.durationMs = Math.round(durationMs);
+  }
+  if (typeof message.model === 'string' && message.model.trim()) {
+    out.model = message.model.trim();
+  }
+  if (typeof message.provider === 'string' && message.provider.trim()) {
+    out.provider = message.provider.trim();
+  }
+  if (Array.isArray(message.content)) {
+    const count = (message.content as Array<{ type?: unknown }>).filter((b) => b?.type === 'toolCall').length;
+    if (count > 0) out.toolCallCount = count;
+  }
+  if (out.toolCallCount === undefined && typeof persisted?.toolCallCount === 'number' && persisted.toolCallCount > 0) {
+    out.toolCallCount = persisted.toolCallCount;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function projectDecisionOptions(raw: unknown): WorkDecisionOption[] | undefined {
