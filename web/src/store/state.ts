@@ -65,6 +65,7 @@ export interface SessionSlice {
   activeBotId: string | null;
   extensions: ExtensionView[];
   extStates: Record<string, { value: unknown; updatedAt: number }>;
+  sseReconnectSeq: number;
 }
 
 export interface ThreadsSlice {
@@ -139,6 +140,7 @@ export const INITIAL_STATE: AppState = {
     activeBotId: null,
     extensions: [],
     extStates: {},
+    sseReconnectSeq: 0,
   },
   threads: {
     conversationId: null,

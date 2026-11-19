@@ -17,6 +17,7 @@ import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import { SecretRequestCard } from './SecretRequestCard';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ExtCardRow } from '../extensions/ExtCardRow';
 import {
   botsContentKey,
@@ -59,6 +60,7 @@ export {
 export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryRowProps): boolean {
   if (prev.entry.id !== next.entry.id || prev.entry.seq !== next.entry.seq) return false;
   if (prev.entry !== next.entry) return false;
+  const needsExtensions = next.entry.role === 'assistant' && Boolean(next.entry.telemetry);
   return (
     prev.rowKey === next.rowKey &&
     prev.workCard === next.workCard &&
@@ -84,7 +86,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.stopError === next.stopError &&
     prev.decisionPending === next.decisionPending &&
     prev.decisionNotices === next.decisionNotices &&
-    prev.extensions === next.extensions &&
+    (!needsExtensions || prev.extensions === next.extensions) &&
     prev.onExtCardUpdated === next.onExtCardUpdated &&
     prev.onSelectBot === next.onSelectBot &&
     prev.onSelectTask === next.onSelectTask &&
@@ -215,11 +217,19 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
 
   if (entry.role === 'ext-card' && entry.extCard) {
     return (
-      <ExtCardRow
-        card={entry.extCard}
-        showId={showTools}
-        onCardUpdated={onExtCardUpdated}
-      />
+      <ErrorBoundary
+        fallback={
+          <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
+            扩展交互卡片渲染失败，已自动隔离
+          </div>
+        }
+      >
+        <ExtCardRow
+          card={entry.extCard}
+          showId={showTools}
+          onCardUpdated={onExtCardUpdated}
+        />
+      </ErrorBoundary>
     );
   }
 

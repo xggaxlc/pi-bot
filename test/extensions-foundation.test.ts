@@ -257,3 +257,83 @@ test('extension security capabilities align with strict/standard/open and fail c
   });
   assert.equal(classified.decision.decision, 'ask');
 });
+
+test('review regressions: expr hasOwn/null/leaf guards, configSchema prototype keys, durationMs, bounded card replay, purgeBotData', () => {
+  // 1) Object.hasOwn blocks inherited Object.prototype properties; == null / != null work
+  assert.equal(evalSafeExpr('telemetry.toString', { telemetry: {} }).value, undefined);
+  assert.equal(evalSafeExpr('telemetry.valueOf', { telemetry: {} }).value, undefined);
+  assert.equal(evalSafeExpr('telemetry.ttftMs == null', { telemetry: {} }).value, true);
+  assert.equal(evalSafeExpr('telemetry.ttftMs != null', { telemetry: {} }).value, false);
+  assert.equal(evalSafeExpr('telemetry.ttftMs != null', { telemetry: { ttftMs: 120 } }).value, true);
+  // Object/function leaves are rejected in template interpolation
+  assert.equal(renderSafeTemplate('{{ telemetry }}', { telemetry: { ttftMs: 120 } }), null);
+  assert.equal(renderSafeTemplate('{{ fn }}', { fn: () => 'x' }), null);
+
+  // 2) configSchema rejects prototype-pollution keys
+  for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+    const res = validateExtensionManifest({
+      id: 'bad-cfg',
+      name: 'Bad Config',
+      version: '1.0.0',
+      description: 'desc',
+      runtime: 'none',
+      configSchema: [{ key: badKey, type: 'string', label: 'Bad' }],
+    });
+    assert.equal(res.ok, false, `expected ${badKey} to be rejected in configSchema`);
+  }
+
+  // 3) ExtensionsDb durationMs, bounded recent cards, and purgeBotData
+  const dbPath = path.join(ROOT, 'ext-regressions', 'extensions.db');
+  const db = new ExtensionsDb(dbPath);
+  try {
+    db.recordEntryTelemetry({
+      entryId: 'e-dur',
+      conversationId: 'conv-purge',
+      ttftMs: 250,
+      tokensPerSecond: 45.5,
+      durationMs: 1820,
+      toolCallCount: 1,
+    });
+    assert.deepEqual(db.getEntryTelemetry('e-dur'), {
+      ttftMs: 250,
+      tokensPerSecond: 45.5,
+      durationMs: 1820,
+      toolCallCount: 1,
+    });
+
+    // Bounded terminal cards + all active cards
+    db.upsertCard({
+      cardId: 'active-1',
+      extId: 'demo',
+      conversationId: 'conv-bound',
+      blocks: [],
+    });
+    for (let i = 0; i < 6; i += 1) {
+      db.upsertCard({
+        cardId: `term-${i}`,
+        extId: 'demo',
+        conversationId: 'conv-bound',
+        status: 'resolved',
+        blocks: [],
+      });
+    }
+    const recent = db.listRecentCardsForConversation('conv-bound', { terminalLimit: 3 });
+    assert.equal(recent.filter((c) => c.status === 'active').length, 1);
+    assert.equal(recent.filter((c) => c.status !== 'active').length, 3);
+
+    // purgeBotData wipes bot-scoped state, conversation state, reminders, cards, and telemetry
+    db.setState('demo', 'bot', 'bot-del', 'cfg', { a: 1 });
+    db.setState('demo', 'conversation', 'conv-purge', 'todos', [1, 2]);
+    db.setReminder('demo', 'conv-purge', 'keep going');
+    db.upsertCard({ cardId: 'card-purge', extId: 'demo', conversationId: 'conv-purge', blocks: [] });
+
+    db.purgeBotData('bot-del', ['conv-purge'], { purgeBotScope: true });
+    assert.equal(db.getState('demo', 'bot', 'bot-del', 'cfg'), undefined);
+    assert.equal(db.getState('demo', 'conversation', 'conv-purge', 'todos'), undefined);
+    assert.equal(db.getCachedReminders('conv-purge'), undefined);
+    assert.equal(db.getCard('card-purge'), undefined);
+    assert.equal(db.getEntryTelemetry('e-dur'), undefined);
+  } finally {
+    db.close();
+  }
+});

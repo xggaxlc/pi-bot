@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Ban, Check, Clock, Puzzle } from 'lucide-react';
 import { submitExtCardAction } from '../../lib/api';
 import type { ExtCardView, ExtensionActionPayload } from '../../types';
@@ -22,11 +22,14 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
   onCardUpdated,
 }) => {
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
   const [error, setError] = useState('');
   const [localCard, setLocalCard] = useState<ExtCardView | null>(null);
 
   const effective =
-    localCard && localCard.updatedAt >= card.updatedAt ? localCard : card;
+    localCard && localCard.cardId === card.cardId && localCard.updatedAt > card.updatedAt
+      ? localCard
+      : card;
 
   if (effective.status === 'resolved') {
     const time = formatClock(effective.updatedAt);
@@ -38,8 +41,8 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
         data-ext-card-status="resolved"
       >
         <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <p className="inline-flex items-start gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+            <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
               {effective.resolvedText || effective.title || '已完成交互'}
               {time ? ` · ${time}` : ''}
@@ -71,17 +74,22 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
         data-ext-card-status={effective.status}
       >
         <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+          <p className="inline-flex items-start gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
             {effective.status === 'expired' ? (
-              <Clock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <Clock className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
             ) : (
-              <Ban className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <Ban className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
             )}
             <span>
               {effective.title ? `${effective.title} · ` : ''}
               {reasonText}
               {time ? ` · ${time}` : ''}
             </span>
+            {showId ? (
+              <span className="text-[var(--text-muted)] font-mono">
+                {effective.extId}#{effective.cardId}
+              </span>
+            ) : null}
           </p>
         </div>
       </div>
@@ -89,7 +97,8 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
   }
 
   const handleAction = async (payload: ExtensionActionPayload) => {
-    if (pending) return;
+    if (pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
     setError('');
     try {
@@ -102,8 +111,14 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
         setError(res.error);
       }
     } catch (err) {
+      const conflictCard = (err as { card?: ExtCardView } | null)?.card;
+      if (conflictCard && conflictCard.cardId === effective.cardId) {
+        setLocalCard(conflictCard);
+        onCardUpdated?.(conflictCard);
+      }
       setError(err instanceof Error ? err.message : '操作失败，请重试');
     } finally {
+      pendingRef.current = false;
       setPending(false);
     }
   };

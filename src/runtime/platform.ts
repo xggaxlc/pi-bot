@@ -210,8 +210,10 @@ export class Platform {
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
       ensureHome: (botId) => this.ensureHome(botId),
       extensionToolRisk: (tool) => this.extensionHost.toolRiskOf(tool),
-      onConversationReset: (conversationId) => this.extensionHost.clearConversation(conversationId),
+      onConversationReset: (conversationId) => this.extensionHost.onConversationReset(conversationId),
       clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),
+      purgeExtensionBot: (botId, conversationIds, options) =>
+        this.extensionHost.purgeBotData(botId, conversationIds, options),
       extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
       entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
       recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),

@@ -89,13 +89,17 @@ export interface PlatformWiringHost {
   extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
   onConversationReset?: (conversationId: string) => void;
   clearExtensionConversation?: (conversationId: string) => void;
+  purgeExtensionBot?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
   extCardOf?: (cardId: string) => ExtCardView | undefined;
-  entryTelemetryOf?: (entryId: string) => Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'toolCallCount'> | undefined;
+  entryTelemetryOf?: (
+    entryId: string,
+  ) => Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
   recordEntryTelemetry?: (input: {
     entryId: string;
     conversationId: string;
     ttftMs?: number;
     tokensPerSecond?: number;
+    durationMs?: number;
     toolCallCount?: number;
   }) => void;
 }
@@ -328,6 +332,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
     clearExtensionConversation: host.clearExtensionConversation,
+    purgeExtensionBot: host.purgeExtensionBot,
   });
 
   return {

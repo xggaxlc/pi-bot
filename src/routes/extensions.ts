@@ -139,16 +139,16 @@ export function registerExtensions(app: Hono, hostProvider: { readonly extension
     if (!body.actionId.trim()) {
       return c.json({ ok: false, error: 'actionId 不能为空' }, 400);
     }
-    const result = await host.invokeCardAction(extId, cardId, {
+    const { statusCode, ...payload } = await host.invokeCardAction(extId, cardId, {
       actionId: body.actionId.trim(),
       values: body.values as Record<string, unknown> | undefined,
       selectedIds: body.selectedIds,
       customText: body.customText,
     });
-    if (!result.ok) {
-      return c.json(result, 400);
+    if (!payload.ok) {
+      return c.json(payload, (statusCode ?? 400) as 400 | 403 | 404 | 409 | 500);
     }
-    return c.json(result);
+    return c.json(payload);
   });
 
   app.post('/api/ext/:extId/panel/action', async (c) => {
@@ -157,15 +157,15 @@ export function registerExtensions(app: Hono, hostProvider: { readonly extension
     if (!body.conversationId.trim() || !body.actionId.trim()) {
       return c.json({ ok: false, error: 'conversationId 和 actionId 不能为空' }, 400);
     }
-    const result = await host.invokePanelAction(extId, body.conversationId.trim(), {
+    const { statusCode, ...payload } = await host.invokePanelAction(extId, body.conversationId.trim(), {
       actionId: body.actionId.trim(),
       values: body.values as Record<string, unknown> | undefined,
       selectedIds: body.selectedIds,
       customText: body.customText,
     });
-    if (!result.ok) {
-      return c.json(result, 400);
+    if (!payload.ok) {
+      return c.json(payload, (statusCode ?? 400) as 400 | 403 | 404 | 409 | 500);
     }
-    return c.json(result);
+    return c.json(payload);
   });
 }

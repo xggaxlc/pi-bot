@@ -44,6 +44,7 @@ import {
   parseEventData,
 } from './appEventHelpers';
 import {
+  bumpSseReconnectSeq,
   patchBotStatus,
   patchExtCardInEntries,
   patchExtState,
@@ -266,6 +267,7 @@ export function useAppEvents({
         void refreshUnread();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
+        bumpSseReconnectSeq();
         return;
       }
       if (isPageVisible() && !getAuthState().required) {
@@ -532,11 +534,13 @@ export function useAppEvents({
           }
         }
         if (first && isReconnect) {
+          bumpSseReconnectSeq();
           void loadBootstrapRef.current();
           void loadTasksAndApprovals();
           void refreshActiveSubagents();
         }
         if (first) return;
+        bumpSseReconnectSeq();
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();

@@ -45,6 +45,7 @@ export interface RetentionDeps {
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
   deleteWebhookSecretsForBot?(botId: string): void;
   clearExtensionConversation?(conversationId: string): void;
+  purgeExtensionBot?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
 }
 
 export class RetentionService {
@@ -90,8 +91,13 @@ export class RetentionService {
     // never leaves live transcript entries without their recall index.
     for (const conversationId of runtime.conversationIds) {
       this.deps.memoryDb.forgetConversation(conversationId);
-      this.deps.clearExtensionConversation?.(conversationId);
+      if (!this.deps.purgeExtensionBot) {
+        this.deps.clearExtensionConversation?.(conversationId);
+      }
     }
+    this.deps.purgeExtensionBot?.(botId, runtime.conversationIds, {
+      purgeBotScope: options.createdBefore === undefined,
+    });
     this.deps.db.deleteSecretRequestsForBot(botId, options.createdBefore);
     this.deps.db.deleteFollowUpsForBot(botId, options.createdBefore);
     if (options.createdBefore === undefined) {

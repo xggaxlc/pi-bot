@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -25,6 +25,8 @@ export interface UiBlockRendererProps {
   blocks: readonly UiBlock[];
   disabled?: boolean;
   compact?: boolean;
+  /** Whether `form` fields of `type: 'secret'` are allowed (true in chat cards, false in inspector panels). */
+  allowSecretFields?: boolean;
   onAction?: (payload: ExtensionActionPayload) => Promise<void> | void;
 }
 
@@ -153,13 +155,29 @@ const SafeMarkdownBlock: React.FC<{ content: string }> = ({ content }) => {
 
 const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['items'] }> = ({ items }) => {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleCopy = (value: string, idx: number) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(value).then(() => {
-        setCopiedIdx(idx);
-        setTimeout(() => setCopiedIdx((cur) => (cur === idx ? null : cur)), 1500);
-      });
+      void navigator.clipboard
+        .writeText(value)
+        .then(() => {
+          setCopiedIdx(idx);
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            setCopiedIdx((cur) => (cur === idx ? null : cur));
+          }, 1500);
+        })
+        .catch(() => {
+          // Clipboard permission may be denied in insecure contexts; fail quietly.
+        });
     }
   };
 
@@ -189,21 +207,37 @@ const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['items'] }
   );
 };
 
+function asArray<T>(value: readonly T[] | undefined | null): readonly T[] {
+  return Array.isArray(value) ? value : [];
+}
+
 const ChoiceBlockView: React.FC<{
   block: Extract<UiBlock, { type: 'choice' }>;
   disabled?: boolean;
   onAction?: (payload: ExtensionActionPayload) => Promise<void> | void;
 }> = ({ block, disabled = false, onAction }) => {
+  const options = asArray(block.options);
+  const effectiveDisabled = disabled || !onAction;
   const [selected, setSelected] = useState<string[]>([]);
   const [customText, setCustomText] = useState('');
 
+  useEffect(() => {
+    const validIds = new Set(options.map((opt) => opt.id));
+    setSelected((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [options]);
+
   const toggleOption = (optId: string) => {
-    if (disabled) return;
+    if (effectiveDisabled) return;
     if (!block.multiSelect) {
-      setSelected([optId]);
-      if (!block.allowCustom && onAction) {
-        void onAction({ actionId: block.id, selectedIds: [optId] });
+      if (block.allowCustom) {
+        setSelected((prev) => (prev[0] === optId ? [] : [optId]));
+        return;
       }
+      setSelected([optId]);
+      void onAction({ actionId: block.id, selectedIds: [optId] });
       return;
     }
     setSelected((prev) => (prev.includes(optId) ? prev.filter((id) => id !== optId) : [...prev, optId]));
@@ -214,7 +248,7 @@ const ChoiceBlockView: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (disabled || !canSubmit || !onAction) return;
+    if (effectiveDisabled || !canSubmit) return;
     void onAction({
       actionId: block.id,
       selectedIds: selected,
@@ -228,13 +262,13 @@ const ChoiceBlockView: React.FC<{
         <div className="text-xs font-medium text-[var(--text-primary)] leading-snug">{block.prompt}</div>
       ) : null}
       <div className="space-y-1.5">
-        {block.options.map((opt) => {
+        {options.map((opt) => {
           const isSelected = selected.includes(opt.id);
           return (
             <button
               key={opt.id}
               type="button"
-              disabled={disabled}
+              disabled={effectiveDisabled}
               aria-pressed={isSelected}
               onClick={() => toggleOption(opt.id)}
               className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
@@ -259,10 +293,10 @@ const ChoiceBlockView: React.FC<{
         <input
           type="text"
           value={customText}
-          disabled={disabled}
+          disabled={effectiveDisabled}
           onChange={(e) => setCustomText(e.target.value)}
           placeholder={block.customPlaceholder || '或输入其他选项…'}
-          className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+          className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
         />
       ) : null}
 
@@ -270,8 +304,8 @@ const ChoiceBlockView: React.FC<{
         <div className="flex justify-end pt-0.5">
           <button
             type="submit"
-            disabled={disabled || !canSubmit}
-            className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            disabled={effectiveDisabled || !canSubmit}
+            className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
           >
             确认选择
           </button>
@@ -281,20 +315,18 @@ const ChoiceBlockView: React.FC<{
   );
 };
 
+function defaultFieldValue(field: UiFormField): string | number | boolean {
+  if (field.type === 'secret') return '';
+  if (field.defaultValue !== undefined) return field.defaultValue;
+  if (field.type === 'toggle') return false;
+  if (field.type === 'select') return field.options?.[0]?.value ?? '';
+  return '';
+}
+
 function initialFormValues(fields: readonly UiFormField[]): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {};
   for (const field of fields) {
-    if (field.type === 'secret') {
-      out[field.name] = '';
-    } else if (field.defaultValue !== undefined) {
-      out[field.name] = field.defaultValue;
-    } else if (field.type === 'toggle') {
-      out[field.name] = false;
-    } else if (field.type === 'select') {
-      out[field.name] = field.options?.[0]?.value ?? '';
-    } else {
-      out[field.name] = '';
-    }
+    out[field.name] = defaultFieldValue(field);
   }
   return out;
 }
@@ -302,20 +334,46 @@ function initialFormValues(fields: readonly UiFormField[]): Record<string, strin
 const FormBlockView: React.FC<{
   block: Extract<UiBlock, { type: 'form' }>;
   disabled?: boolean;
+  allowSecretFields?: boolean;
   onAction?: (payload: ExtensionActionPayload) => Promise<void> | void;
-}> = ({ block, disabled = false, onAction }) => {
+}> = ({ block, disabled = false, allowSecretFields = true, onAction }) => {
+  const fields = Array.isArray(block.fields) ? block.fields : [];
+  const effectiveDisabled = disabled || !onAction;
+  const idPrefix = useId();
   const [values, setValues] = useState<Record<string, string | number | boolean>>(() =>
-    initialFormValues(block.fields),
+    initialFormValues(fields),
   );
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [validationError, setValidationError] = useState('');
 
+  useEffect(() => {
+    setValues((prev) => {
+      const next: Record<string, string | number | boolean> = {};
+      for (const field of fields) {
+        if (field.name in prev) {
+          next[field.name] = prev[field.name]!;
+        } else {
+          next[field.name] = defaultFieldValue(field);
+        }
+      }
+      return next;
+    });
+    setRevealedSecrets((prev) => {
+      const validSecrets = new Set(fields.filter((f) => f.type === 'secret').map((f) => f.name));
+      const next: Record<string, boolean> = {};
+      for (const [key, val] of Object.entries(prev)) {
+        if (validSecrets.has(key) && val) next[key] = true;
+      }
+      return next;
+    });
+  }, [fields]);
+
   const wipeSecretFields = () => {
-    const hasSecret = block.fields.some((f) => f.type === 'secret');
+    const hasSecret = fields.some((f) => f.type === 'secret');
     if (!hasSecret) return;
     setValues((prev) => {
       const next = { ...prev };
-      for (const field of block.fields) {
+      for (const field of fields) {
         if (field.type === 'secret') next[field.name] = '';
       }
       return next;
@@ -323,21 +381,39 @@ const FormBlockView: React.FC<{
     setRevealedSecrets({});
   };
 
+  const hasBlockedSecret = !allowSecretFields && fields.some((f) => f.type === 'secret');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (disabled || !onAction) return;
-    for (const field of block.fields) {
-      if (!field.required) continue;
+    if (effectiveDisabled) return;
+    if (hasBlockedSecret) {
+      setValidationError('此区域不支持提交敏感凭据，请通过对话卡片提交');
+      return;
+    }
+    for (const field of fields) {
       const raw = values[field.name];
-      if (field.type === 'toggle') continue;
-      if (raw === undefined || raw === null || String(raw).trim() === '') {
+      if (field.type === 'toggle') {
+        if (field.required && !raw) {
+          setValidationError(`请勾选「${field.label}」`);
+          return;
+        }
+        continue;
+      }
+      if (field.required && (raw === undefined || raw === null || String(raw).trim() === '')) {
         setValidationError(`请填写「${field.label}」`);
         return;
+      }
+      if (field.type === 'number' && raw !== '' && raw !== undefined && raw !== null) {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) {
+          setValidationError(`「${field.label}」需填写有效数字`);
+          return;
+        }
       }
     }
     setValidationError('');
     const payloadValues: Record<string, unknown> = {};
-    for (const field of block.fields) {
+    for (const field of fields) {
       const raw = values[field.name];
       if (field.type === 'number') {
         const num = Number(raw);
@@ -354,15 +430,15 @@ const FormBlockView: React.FC<{
   };
 
   const handleCancel = () => {
-    if (disabled || !onAction) return;
+    if (effectiveDisabled) return;
     wipeSecretFields();
     void onAction({ actionId: `${block.id}:cancel` });
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-2.5" data-ui-block="form" data-form-id={block.id}>
-      {block.fields.map((field) => {
-        const fieldId = `ext-form-${block.id}-${field.name}`;
+      {fields.map((field) => {
+        const fieldId = `${idPrefix}-${field.name}`;
         const raw = values[field.name];
         const isSecret = field.type === 'secret';
         const visible = Boolean(revealedSecrets[field.name]);
@@ -389,21 +465,21 @@ const FormBlockView: React.FC<{
               <textarea
                 id={fieldId}
                 rows={3}
-                disabled={disabled}
+                disabled={effectiveDisabled}
                 value={String(raw ?? '')}
                 placeholder={field.placeholder}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] resize-y"
+                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] resize-y disabled:opacity-55 disabled:cursor-not-allowed"
               />
             ) : field.type === 'select' ? (
               <select
                 id={fieldId}
-                disabled={disabled}
+                disabled={effectiveDisabled}
                 value={String(raw ?? '')}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)]"
+                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
               >
-                {(field.options ?? []).map((opt) => (
+                {(Array.isArray(field.options) ? field.options : []).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -414,34 +490,41 @@ const FormBlockView: React.FC<{
                 <input
                   id={fieldId}
                   type="checkbox"
-                  disabled={disabled}
+                  disabled={effectiveDisabled}
                   checked={Boolean(raw)}
                   onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.checked }))}
                   className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                 />
                 <span>{field.placeholder || (raw ? '已开启' : '已关闭')}</span>
               </label>
+            ) : isSecret && !allowSecretFields ? (
+              <div
+                className="px-2.5 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200"
+                data-secret-field-blocked=""
+              >
+                敏感凭据字段仅支持在对话卡片内安全输入
+              </div>
             ) : isSecret ? (
               <div className="relative flex items-center">
                 <input
                   id={fieldId}
                   type={visible ? 'text' : 'password'}
-                  disabled={disabled}
+                  disabled={effectiveDisabled}
                   value={String(raw ?? '')}
                   autoComplete="new-password"
                   spellCheck={false}
                   placeholder={field.placeholder || '输入敏感凭据（提交后自动清空，模型不可见原文）'}
                   onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                  className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+                  className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
                 />
                 <button
                   type="button"
-                  disabled={disabled}
+                  disabled={effectiveDisabled}
                   aria-label={visible ? '隐藏输入' : '显示输入'}
                   onClick={() =>
                     setRevealedSecrets((prev) => ({ ...prev, [field.name]: !prev[field.name] }))
                   }
-                  className="absolute right-2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="absolute right-2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   {visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -450,11 +533,11 @@ const FormBlockView: React.FC<{
               <input
                 id={fieldId}
                 type={field.type === 'number' ? 'number' : 'text'}
-                disabled={disabled}
+                disabled={effectiveDisabled}
                 value={String(raw ?? '')}
                 placeholder={field.placeholder}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
               />
             )}
           </div>
@@ -471,17 +554,17 @@ const FormBlockView: React.FC<{
         {block.cancelLabel ? (
           <button
             type="button"
-            disabled={disabled}
+            disabled={effectiveDisabled}
             onClick={handleCancel}
-            className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {block.cancelLabel}
           </button>
         ) : null}
         <button
           type="submit"
-          disabled={disabled}
-          className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          disabled={effectiveDisabled || hasBlockedSecret}
+          className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {block.submitLabel || '提交'}
         </button>
@@ -498,26 +581,33 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
   blocks,
   disabled = false,
   compact = false,
+  allowSecretFields = true,
   onAction,
 }) => {
-  if (!blocks || blocks.length === 0) return null;
+  const safeBlocks = asArray(blocks);
+  if (safeBlocks.length === 0) return null;
 
   return (
     <div className={compact ? 'space-y-2' : 'space-y-2.5'}>
-      {blocks.map((block, index) => {
+      {safeBlocks.map((block, index) => {
+        if (!block || typeof block !== 'object') return null;
         switch (block.type) {
           case 'markdown':
-            return <SafeMarkdownBlock key={`md-${index}`} content={block.content} />;
+            return typeof block.content === 'string' ? (
+              <SafeMarkdownBlock key={`md-${index}`} content={block.content} />
+            ) : null;
 
-          case 'badge_row':
+          case 'badge_row': {
+            const items = Array.isArray(block.items) ? block.items : [];
+            if (items.length === 0) return null;
             return (
               <div key={`badges-${index}`} className="flex flex-wrap items-center gap-1.5" data-ui-block="badge_row">
-                {block.items.map((item, i) => (
+                {items.map((item, i) => (
                   <span
                     key={`${item.label}-${i}`}
                     title={item.tooltip}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] leading-tight ${
-                      TONE_BADGE_CLASS[item.tone ?? 'neutral']
+                      TONE_BADGE_CLASS[item.tone ?? 'neutral'] ?? TONE_BADGE_CLASS.neutral
                     }`}
                   >
                     <span className="font-medium">{item.label}</span>
@@ -528,18 +618,22 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 ))}
               </div>
             );
+          }
 
           case 'kv':
-            return <KvBlockView key={`kv-${index}`} items={block.items} />;
+            return Array.isArray(block.items) && block.items.length > 0 ? (
+              <KvBlockView key={`kv-${index}`} items={block.items} />
+            ) : null;
 
-          case 'list':
+          case 'list': {
+            const items = Array.isArray(block.items) ? block.items : [];
             return (
               <div key={`list-${index}`} className="space-y-1" data-ui-block="list">
                 {block.title ? (
                   <div className="text-[11px] font-medium text-[var(--text-muted)]">{block.title}</div>
                 ) : null}
                 <ul className="space-y-1">
-                  {block.items.map((item) => {
+                  {items.map((item) => {
                     const interactive = Boolean(item.actionId && onAction && !disabled);
                     const content = (
                       <>
@@ -579,15 +673,17 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 </ul>
               </div>
             );
+          }
 
-          case 'checklist':
+          case 'checklist': {
+            const items = Array.isArray(block.items) ? block.items : [];
             return (
               <div key={`checklist-${index}`} className="space-y-1" data-ui-block="checklist">
                 {block.title ? (
                   <div className="text-[11px] font-medium text-[var(--text-muted)]">{block.title}</div>
                 ) : null}
                 <ul className="space-y-1">
-                  {block.items.map((item) => {
+                  {items.map((item) => {
                     const interactive = Boolean(item.actionId && onAction && !disabled);
                     const rowInner = (
                       <>
@@ -629,8 +725,12 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 </ul>
               </div>
             );
+          }
 
-          case 'table':
+          case 'table': {
+            const columns = Array.isArray(block.columns) ? block.columns : [];
+            const rows = Array.isArray(block.rows) ? block.rows : [];
+            if (columns.length === 0) return null;
             return (
               <div
                 key={`table-${index}`}
@@ -640,7 +740,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60">
-                      {block.columns.map((col) => (
+                      {columns.map((col) => (
                         <th key={col.key} className="px-2.5 py-1.5 font-medium text-[11px] text-[var(--text-muted)]">
                           {col.label}
                         </th>
@@ -648,11 +748,11 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {block.rows.map((row, rowIdx) => (
+                    {rows.map((row, rowIdx) => (
                       <tr key={rowIdx}>
-                        {block.columns.map((col) => (
+                        {columns.map((col) => (
                           <td key={col.key} className="px-2.5 py-1.5 text-[var(--text-primary)]">
-                            {String(row[col.key] ?? '')}
+                            {row && typeof row === 'object' ? String(row[col.key] ?? '') : ''}
                           </td>
                         ))}
                       </tr>
@@ -661,10 +761,12 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 </table>
               </div>
             );
+          }
 
           case 'progress': {
-            const safeMax = block.max > 0 ? block.max : 1;
-            const pct = Math.max(0, Math.min(100, Math.round((block.value / safeMax) * 100)));
+            const safeMax = Number.isFinite(block.max) && block.max > 0 ? block.max : 1;
+            const safeVal = Number.isFinite(block.value) ? block.value : 0;
+            const pct = Math.max(0, Math.min(100, Math.round((safeVal / safeMax) * 100)));
             return (
               <div key={`progress-${index}`} className="space-y-1" data-ui-block="progress">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -677,7 +779,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-[var(--bg-surface-2)] overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all ${TONE_BAR_CLASS[block.tone ?? 'info']}`}
+                    className={`h-full rounded-full transition-all ${TONE_BAR_CLASS[block.tone ?? 'info'] ?? TONE_BAR_CLASS.info}`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -686,7 +788,8 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
           }
 
           case 'callout': {
-            const tone = block.tone ?? 'info';
+            const tone: Exclude<UiTone, 'neutral'> =
+              block.tone && block.tone in CALLOUT_CLASS ? block.tone : 'info';
             return (
               <div
                 key={`callout-${index}`}
@@ -696,16 +799,20 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 {renderCalloutIcon(tone)}
                 <div className="min-w-0 flex-1 space-y-0.5">
                   {block.title ? <div className="font-semibold">{block.title}</div> : null}
-                  <div className="leading-relaxed whitespace-pre-wrap break-words opacity-95">{block.content}</div>
+                  <div className="leading-relaxed whitespace-pre-wrap break-words opacity-95">
+                    {typeof block.content === 'string' ? block.content : ''}
+                  </div>
                 </div>
               </div>
             );
           }
 
-          case 'actions':
+          case 'actions': {
+            const items = Array.isArray(block.items) ? block.items : [];
+            if (items.length === 0) return null;
             return (
               <div key={`actions-${index}`} className="flex flex-wrap items-center gap-1.5" data-ui-block="actions">
-                {block.items.map((item) => {
+                {items.map((item) => {
                   const variant = item.variant ?? 'secondary';
                   const btnClass =
                     variant === 'primary'
@@ -729,26 +836,28 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 })}
               </div>
             );
+          }
 
           case 'choice':
-            return (
+            return Array.isArray(block.options) ? (
               <ChoiceBlockView
                 key={`choice-${block.id}-${index}`}
                 block={block}
                 disabled={disabled}
                 onAction={onAction}
               />
-            );
+            ) : null;
 
           case 'form':
-            return (
+            return Array.isArray(block.fields) ? (
               <FormBlockView
                 key={`form-${block.id}-${index}`}
                 block={block}
                 disabled={disabled}
+                allowSecretFields={allowSecretFields}
                 onAction={onAction}
               />
-            );
+            ) : null;
 
           default:
             return null;

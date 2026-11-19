@@ -41,6 +41,7 @@ export interface PersistedEntryTelemetry {
   conversationId: string;
   ttftMs?: number;
   tokensPerSecond?: number;
+  durationMs?: number;
   toolCallCount?: number;
   createdAt: number;
 }
@@ -57,16 +58,18 @@ function safeParseJson<T>(raw: string, fallback: T): T {
  * Dedicated SQLite store for Feature Extensions (`${PATHS.data}/extensions.db`).
  *
  * Opened exclusively through `openDb()` (WAL + `busy_timeout` + `foreign_keys`).
- * Maintains a write-through in-memory cache for `ext_reminders` so `beforeRequest` hooks
- * pay zero SQLite IO on the hot generation path.
+ * Maintains write-through in-memory caches for `ext_registry` and `ext_reminders`
+ * so `beforeRequest` hooks pay zero SQLite IO on the hot generation path.
  */
 export class ExtensionsDb {
   readonly db: DatabaseSync;
   private readonly reminderCache = new Map<string, Map<string, string>>();
+  private readonly registryCache = new Map<string, ExtRegistryRow>();
 
   constructor(readonly file: string) {
     this.db = openDb(file);
     this.initSchema();
+    this.hydrateRegistryCache();
     this.hydrateReminderCache();
   }
 
@@ -123,11 +126,38 @@ export class ExtensionsDb {
         conversation_id TEXT NOT NULL,
         ttft_ms REAL,
         tokens_per_second REAL,
+        duration_ms REAL,
         tool_call_count INTEGER,
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_entry_telemetry_conv ON entry_telemetry (conversation_id);
     `);
+    // Idempotent column migration for existing `extensions.db` files created before `duration_ms`.
+    const telemetryCols = this.db.prepare('PRAGMA table_info(entry_telemetry)').all() as Array<{ name: string }>;
+    if (!telemetryCols.some((col) => col.name === 'duration_ms')) {
+      this.db.exec('ALTER TABLE entry_telemetry ADD COLUMN duration_ms REAL');
+    }
+  }
+
+  private hydrateRegistryCache(): void {
+    const rows = this.db
+      .prepare(
+        'SELECT ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at FROM ext_registry ORDER BY installed_at ASC, ext_id ASC',
+      )
+      .all() as Array<{
+      ext_id: string;
+      enabled: number;
+      scope_json: string;
+      source_json: string;
+      config_json: string;
+      installed_at: number;
+      updated_at: number;
+    }>;
+    this.registryCache.clear();
+    for (const row of rows) {
+      const mapped = this.mapRegistryRow(row);
+      this.registryCache.set(mapped.extId, mapped);
+    }
   }
 
   private hydrateReminderCache(): void {
@@ -151,40 +181,15 @@ export class ExtensionsDb {
 
   // ── Registry ─────────────────────────────────────────────────────────────
 
+  /** Zero-IO read from the write-through cache (used on `beforeRequest` hot path). */
   getRegistry(extId: string): ExtRegistryRow | undefined {
-    const row = this.db
-      .prepare(
-        'SELECT ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at FROM ext_registry WHERE ext_id = ?',
-      )
-      .get(extId) as
-      | {
-          ext_id: string;
-          enabled: number;
-          scope_json: string;
-          source_json: string;
-          config_json: string;
-          installed_at: number;
-          updated_at: number;
-        }
-      | undefined;
-    return row ? this.mapRegistryRow(row) : undefined;
+    return this.registryCache.get(extId);
   }
 
   listRegistry(): ExtRegistryRow[] {
-    const rows = this.db
-      .prepare(
-        'SELECT ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at FROM ext_registry ORDER BY installed_at ASC, ext_id ASC',
-      )
-      .all() as Array<{
-      ext_id: string;
-      enabled: number;
-      scope_json: string;
-      source_json: string;
-      config_json: string;
-      installed_at: number;
-      updated_at: number;
-    }>;
-    return rows.map((row) => this.mapRegistryRow(row));
+    return [...this.registryCache.values()].sort(
+      (a, b) => a.installedAt - b.installedAt || a.extId.localeCompare(b.extId),
+    );
   }
 
   upsertRegistry(input: {
@@ -224,11 +229,22 @@ export class ExtensionsDb {
         now,
       );
 
-    return { extId: input.extId, enabled, scope, source, config, installedAt, updatedAt: now };
+    const row: ExtRegistryRow = {
+      extId: input.extId,
+      enabled,
+      scope,
+      source,
+      config,
+      installedAt,
+      updatedAt: now,
+    };
+    this.registryCache.set(input.extId, row);
+    return row;
   }
 
   deleteExtensionData(extId: string): void {
     this.db.prepare('DELETE FROM ext_registry WHERE ext_id = ?').run(extId);
+    this.registryCache.delete(extId);
     this.db.prepare('DELETE FROM ext_state WHERE ext_id = ?').run(extId);
     this.db.prepare('DELETE FROM ext_reminders WHERE ext_id = ?').run(extId);
     for (const [convId, byExt] of this.reminderCache) {
@@ -403,6 +419,10 @@ export class ExtensionsDb {
     return this.getCard(cardId);
   }
 
+  deleteCard(cardId: string): void {
+    this.db.prepare('DELETE FROM ext_cards WHERE card_id = ?').run(cardId);
+  }
+
   getCard(cardId: string): ExtCardView | undefined {
     const row = this.db
       .prepare(
@@ -450,6 +470,40 @@ export class ExtensionsDb {
     return rows.map((row) => this.mapCardRow(row));
   }
 
+  /**
+   * Bounded card replay for SSE delta reconnects: returns all `active` cards plus up to `terminalLimit`
+   * most recently updated terminal cards, ordered oldest-to-newest by `updated_at`.
+   */
+  listRecentCardsForConversation(conversationId: string, options: { terminalLimit?: number } = {}): ExtCardView[] {
+    const limit = Math.max(0, options.terminalLimit ?? 50);
+    const active = this.listCardsForConversation(conversationId, true);
+    if (limit === 0) return active;
+    const terminalRows = this.db
+      .prepare(
+        `SELECT card_id, ext_id, conversation_id, status, title, close_on_user_message,
+                closed_reason, resolved_text, schema_json, updated_at
+         FROM ext_cards
+         WHERE conversation_id = ? AND status != 'active'
+         ORDER BY updated_at DESC
+         LIMIT ?`,
+      )
+      .all(conversationId, limit) as Array<{
+      card_id: string;
+      ext_id: string;
+      conversation_id: string;
+      status: string;
+      title: string | null;
+      close_on_user_message: number;
+      closed_reason: string | null;
+      resolved_text: string | null;
+      schema_json: string;
+      updated_at: number;
+    }>;
+    const merged = [...active, ...terminalRows.map((row) => this.mapCardRow(row))];
+    merged.sort((a, b) => a.updatedAt - b.updatedAt || a.cardId.localeCompare(b.cardId));
+    return merged;
+  }
+
   closeCardsOnUserMessage(conversationId: string, now = Date.now()): ExtCardView[] {
     const targets = this.db
       .prepare(
@@ -461,6 +515,32 @@ export class ExtensionsDb {
     const updated: ExtCardView[] = [];
     for (const { card_id } of targets) {
       const card = this.updateCard(card_id, { status: 'closed', closedReason: 'answered_by_text' }, now);
+      if (card) updated.push(card);
+    }
+    return updated;
+  }
+
+  closeActiveCardsForConversation(conversationId: string, closedReason: string, now = Date.now()): ExtCardView[] {
+    const targets = this.db
+      .prepare(`SELECT card_id FROM ext_cards WHERE conversation_id = ? AND status = 'active'`)
+      .all(conversationId) as Array<{ card_id: string }>;
+    if (targets.length === 0) return [];
+    const updated: ExtCardView[] = [];
+    for (const { card_id } of targets) {
+      const card = this.updateCard(card_id, { status: 'closed', closedReason }, now);
+      if (card) updated.push(card);
+    }
+    return updated;
+  }
+
+  closeActiveCardsForExtension(extId: string, closedReason: string, now = Date.now()): ExtCardView[] {
+    const targets = this.db
+      .prepare(`SELECT card_id FROM ext_cards WHERE ext_id = ? AND status = 'active'`)
+      .all(extId) as Array<{ card_id: string }>;
+    if (targets.length === 0) return [];
+    const updated: ExtCardView[] = [];
+    for (const { card_id } of targets) {
+      const card = this.updateCard(card_id, { status: 'closed', closedReason }, now);
       if (card) updated.push(card);
     }
     return updated;
@@ -536,6 +616,21 @@ export class ExtensionsDb {
       .run(conversationId);
   }
 
+  /**
+   * Cascade cleanup when a Bot (and/or its purged conversations) are permanently deleted:
+   * removes conversation-scoped state, reminders, cards, telemetry, and optionally bot-scoped state.
+   */
+  purgeBotData(botId: string, conversationIds: readonly string[], options: { purgeBotScope?: boolean } = {}): void {
+    for (const conversationId of conversationIds) {
+      this.clearConversationData(conversationId);
+      this.db.prepare('DELETE FROM ext_cards WHERE conversation_id = ?').run(conversationId);
+      this.db.prepare('DELETE FROM entry_telemetry WHERE conversation_id = ?').run(conversationId);
+    }
+    if (options.purgeBotScope !== false && botId) {
+      this.db.prepare("DELETE FROM ext_state WHERE scope_type = 'bot' AND scope_id = ?").run(botId);
+    }
+  }
+
   // ── Entry Telemetry ──────────────────────────────────────────────────────
 
   recordEntryTelemetry(input: {
@@ -543,17 +638,19 @@ export class ExtensionsDb {
     conversationId: string;
     ttftMs?: number;
     tokensPerSecond?: number;
+    durationMs?: number;
     toolCallCount?: number;
     now?: number;
   }): void {
     const now = input.now ?? Date.now();
     this.db
       .prepare(
-        `INSERT INTO entry_telemetry (entry_id, conversation_id, ttft_ms, tokens_per_second, tool_call_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO entry_telemetry (entry_id, conversation_id, ttft_ms, tokens_per_second, duration_ms, tool_call_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(entry_id) DO UPDATE SET
            ttft_ms = COALESCE(excluded.ttft_ms, entry_telemetry.ttft_ms),
            tokens_per_second = COALESCE(excluded.tokens_per_second, entry_telemetry.tokens_per_second),
+           duration_ms = COALESCE(excluded.duration_ms, entry_telemetry.duration_ms),
            tool_call_count = COALESCE(excluded.tool_call_count, entry_telemetry.tool_call_count)`,
       )
       .run(
@@ -561,21 +658,30 @@ export class ExtensionsDb {
         input.conversationId,
         typeof input.ttftMs === 'number' && Number.isFinite(input.ttftMs) ? input.ttftMs : null,
         typeof input.tokensPerSecond === 'number' && Number.isFinite(input.tokensPerSecond) ? input.tokensPerSecond : null,
+        typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) ? input.durationMs : null,
         typeof input.toolCallCount === 'number' && Number.isFinite(input.toolCallCount) ? input.toolCallCount : null,
         now,
       );
   }
 
-  getEntryTelemetry(entryId: string): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'toolCallCount'> | undefined {
+  getEntryTelemetry(
+    entryId: string,
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined {
     const row = this.db
-      .prepare('SELECT ttft_ms, tokens_per_second, tool_call_count FROM entry_telemetry WHERE entry_id = ?')
+      .prepare('SELECT ttft_ms, tokens_per_second, duration_ms, tool_call_count FROM entry_telemetry WHERE entry_id = ?')
       .get(entryId) as
-      | { ttft_ms: number | null; tokens_per_second: number | null; tool_call_count: number | null }
+      | {
+          ttft_ms: number | null;
+          tokens_per_second: number | null;
+          duration_ms: number | null;
+          tool_call_count: number | null;
+        }
       | undefined;
     if (!row) return undefined;
-    const out: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'toolCallCount'> = {};
+    const out: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> = {};
     if (typeof row.ttft_ms === 'number') out.ttftMs = row.ttft_ms;
     if (typeof row.tokens_per_second === 'number') out.tokensPerSecond = row.tokens_per_second;
+    if (typeof row.duration_ms === 'number') out.durationMs = row.duration_ms;
     if (typeof row.tool_call_count === 'number') out.toolCallCount = row.tool_call_count;
     return out;
   }

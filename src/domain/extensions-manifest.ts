@@ -319,7 +319,13 @@ export function validateExtensionManifest(
         const key = typeof f.key === 'string' ? f.key.trim() : '';
         const label = typeof f.label === 'string' ? f.label.trim() : '';
         const type = f.type;
-        if (!key || !/^[a-zA-Z_][a-zA-Z0-9_.-]{0,47}$/.test(key)) {
+        if (
+          !key ||
+          !/^[a-zA-Z_][a-zA-Z0-9_.-]{0,47}$/.test(key) ||
+          key === '__proto__' ||
+          key === 'constructor' ||
+          key === 'prototype'
+        ) {
           errors.push(`configSchema[${i}].key '${key}' is invalid`);
         }
         if (!label) errors.push(`configSchema[${i}].label must be non-empty`);

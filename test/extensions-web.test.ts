@@ -365,7 +365,15 @@ test('chatEntryRowPropsEqual tracks extensions/onExtCardUpdated and store mutato
   const onExtCardUpdated = () => {};
   const noop = () => {};
   const baseProps = {
-    entry: { id: 'e1', seq: 1, role: 'assistant', text: 'hi', ts: 1000, conversationId: 'c1' },
+    entry: {
+      id: 'e1',
+      seq: 1,
+      role: 'assistant',
+      text: 'hi',
+      ts: 1000,
+      conversationId: 'c1',
+      telemetry: { ttftMs: 120 },
+    },
     rowKey: 'e1\u00001',
     activeBot: { id: 'bot-1', name: 'Bot' },
     allBots: [{ id: 'bot-1', name: 'Bot' }],
@@ -382,7 +390,16 @@ test('chatEntryRowPropsEqual tracks extensions/onExtCardUpdated and store mutato
   assert.equal(
     chatEntryRowPropsEqual(baseProps, { ...baseProps, extensions: [...extList] }),
     false,
-    'changing extensions array reference triggers re-render',
+    'changing extensions array reference triggers re-render for assistant rows with telemetry',
+  );
+  const userRowProps = {
+    ...baseProps,
+    entry: { id: 'u1', seq: 0, role: 'user', text: 'hello', ts: 900, conversationId: 'c1' },
+  };
+  assert.equal(
+    chatEntryRowPropsEqual(userRowProps, { ...userRowProps, extensions: [...extList] }),
+    true,
+    'non-telemetry rows skip re-render when extensions reference changes',
   );
   assert.equal(
     chatEntryRowPropsEqual(baseProps, { ...baseProps, onExtCardUpdated: () => {} }),
@@ -446,4 +463,127 @@ test('chatEntryRowPropsEqual tracks extensions/onExtCardUpdated and store mutato
   assert.deepEqual(store.get().session.extStates[k], { value: { blocks: [] }, updatedAt: 5000 });
   patchExtState('interactive-kit', 'conversation', 'c1', 'todos', { blocks: [{ type: 'markdown', content: 'old' }] }, 4000);
   assert.equal(store.get().session.extStates[k].updatedAt, 5000);
+});
+
+test('frontend review regressions: when-clause unwrapping, malformed UiBlocks, inspector secret blocking, extCard merge/equivalence', async () => {
+  const { evaluateMessageFooterBadges, extStateCacheKey } = await importWeb<{
+    evaluateMessageFooterBadges: (exts: ExtensionView[], botId: string, telemetry: any) => any[];
+    extStateCacheKey: (
+      extId: string,
+      scopeType: 'global' | 'bot' | 'conversation',
+      scopeId: string,
+      key: string,
+    ) => string;
+  }>('lib/extExpr');
+  const { UiBlockRenderer } = await importWeb<{ UiBlockRenderer: any }>(
+    'features/extensions/UiBlockRenderer',
+  );
+  const { InspectorExtensionsSection } = await importWeb<{ InspectorExtensionsSection: any }>(
+    'features/extensions/InspectorExtensionsSection',
+  );
+  const { entriesEquivalent } = await importWeb<{
+    entriesEquivalent: (a: ThreadEntry[], b: ThreadEntry[]) => boolean;
+  }>('app/appEventHelpers');
+  const { mergeEntries } = await importWeb<{
+    mergeEntries: (a: ThreadEntry[], b: ThreadEntry[]) => ThreadEntry[];
+  }>('lib/entryOrder');
+
+  // 1) P0-1 regression: falsy `when` guard must suppress badge even when template resolves cleanly
+  const slowOnlyExt = makePerfMetricsExt({
+    ui: {
+      messageFooter: {
+        when: 'telemetry.ttftMs > 5000',
+        items: [{ label: '慢响应', template: '{{ round(telemetry.ttftMs) }}ms' }],
+      },
+    },
+  });
+  assert.deepEqual(evaluateMessageFooterBadges([slowOnlyExt], 'bot-1', { ttftMs: 420 }), []);
+  assert.equal(evaluateMessageFooterBadges([slowOnlyExt], 'bot-1', { ttftMs: 6200 }).length, 1);
+
+  const itemGuardExt = makePerfMetricsExt({
+    ui: {
+      messageFooter: {
+        items: [{ label: '高速', template: '{{ round(telemetry.tokensPerSecond) }}', when: 'telemetry.tokensPerSecond > 100' }],
+      },
+    },
+  });
+  assert.deepEqual(evaluateMessageFooterBadges([itemGuardExt], 'bot-1', { tokensPerSecond: 40 }), []);
+  assert.equal(evaluateMessageFooterBadges([itemGuardExt], 'bot-1', { tokensPerSecond: 140 }).length, 1);
+
+  // 2) Malformed UiBlocks render safely without throwing
+  const malformedHtml = await renderUi(
+    h(UiBlockRenderer, {
+      blocks: [
+        null,
+        { type: 'markdown', content: 123 },
+        { type: 'badge_row', items: [{ label: 'x', tone: 'bogus' }] },
+        { type: 'list' },
+        { type: 'table', columns: [{ key: 'a', label: 'A' }], rows: [null] },
+        { type: 'progress', value: Number.NaN, max: 0, tone: 'bogus' },
+        { type: 'callout', tone: 'bogus', content: 'safe' },
+        { type: 'choice', id: 'c1' },
+        { type: 'form', id: 'f1' },
+      ] as unknown as UiBlock[],
+      onAction: () => {},
+    }),
+  );
+  assert.match(malformedHtml, /data-ui-block="callout"/);
+
+  // 3) InspectorExtensionsSection blocks secret inputs (allowSecretFields=false)
+  const todoExt = makeTodoExt();
+  const cacheKey = extStateCacheKey('interactive-kit', 'conversation', 'conv-sec', 'todos');
+  const panelHtml = await renderUi(
+    h(InspectorExtensionsSection, {
+      extensions: [todoExt],
+      activeBot: { id: 'bot-1', name: '助手' },
+      conversationId: 'conv-sec',
+      extStates: {
+        [cacheKey]: {
+          updatedAt: 3000,
+          value: {
+            blocks: [
+              {
+                type: 'form',
+                id: 'secret-attempt',
+                fields: [{ name: 'apiKey', label: 'Key', type: 'secret' }],
+              },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  assert.doesNotMatch(panelHtml, /type="password"/);
+  assert.match(panelHtml, /data-secret-field-blocked/);
+
+  // 4) entriesEquivalent detects extCard updates; mergeEntries preserves newer extCard.updatedAt
+  const cardA: ThreadEntry = {
+    id: '10',
+    seq: 10,
+    role: 'ext-card',
+    text: '',
+    ts: 1000,
+    conversationId: 'c1',
+    extCard: {
+      cardId: 'c-1',
+      extId: 'interactive-kit',
+      conversationId: 'c1',
+      status: 'active',
+      blocks: [],
+      updatedAt: 1000,
+    },
+  };
+  const cardB: ThreadEntry = {
+    ...cardA,
+    extCard: {
+      ...cardA.extCard!,
+      status: 'resolved',
+      resolvedText: 'Done',
+      updatedAt: 2000,
+    },
+  };
+  assert.equal(entriesEquivalent([cardA], [cardB]), false);
+  const merged = mergeEntries([cardB], [cardA]);
+  assert.equal(merged[0]?.extCard?.status, 'resolved');
+  assert.equal(merged[0]?.extCard?.updatedAt, 2000);
 });

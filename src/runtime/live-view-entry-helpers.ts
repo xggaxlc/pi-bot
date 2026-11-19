@@ -77,7 +77,7 @@ export function formatExtCardEntry(
 
 export function extractEntryTelemetry(
   message: AssistantMessageLike & { content?: unknown; model?: unknown; provider?: unknown },
-  persisted?: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'toolCallCount'>,
+  persisted?: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'>,
   decodeTiming?: DecodeTimingResolver,
 ): EntryTelemetry | undefined {
   const out: EntryTelemetry = {};
@@ -100,6 +100,20 @@ export function extractEntryTelemetry(
   const tokensPerSecond = tokensPerSecondOf(message, decodeTiming) ?? persisted?.tokensPerSecond;
   if (typeof tokensPerSecond === 'number' && Number.isFinite(tokensPerSecond) && tokensPerSecond > 0) {
     out.tokensPerSecond = Math.round(tokensPerSecond * 10) / 10;
+  }
+  const resolvedTiming = decodeTiming?.(message);
+  const timingDurationMs =
+    resolvedTiming && typeof resolvedTiming === 'object' && typeof resolvedTiming.durationMs === 'number'
+      ? resolvedTiming.durationMs
+      : undefined;
+  const durationMs =
+    typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) && message.durationMs > 0
+      ? message.durationMs
+      : typeof timingDurationMs === 'number' && Number.isFinite(timingDurationMs) && timingDurationMs > 0
+        ? timingDurationMs
+        : persisted?.durationMs;
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+    out.durationMs = Math.round(durationMs);
   }
   if (typeof message.model === 'string' && message.model.trim()) {
     out.model = message.model.trim();

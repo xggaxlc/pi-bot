@@ -394,7 +394,13 @@ interface EvalState {
 function resolvePath(segments: string[], scope: Record<string, unknown>, state: EvalState): unknown {
   let cur: unknown = scope;
   for (const seg of segments) {
-    if (cur === null || cur === undefined || typeof cur !== 'object' || FORBIDDEN_KEYS.has(seg)) {
+    if (
+      cur === null ||
+      cur === undefined ||
+      typeof cur !== 'object' ||
+      FORBIDDEN_KEYS.has(seg) ||
+      !Object.prototype.hasOwnProperty.call(cur, seg)
+    ) {
       state.missingOrInvalid = true;
       return undefined;
     }
@@ -454,6 +460,16 @@ function evalNode(node: ExprNode, scope: Record<string, unknown>, state: EvalSta
         const left = evalNode(node.left, scope, leftState);
         if (!leftState.missingOrInvalid && left) return left;
         return evalNode(node.right, scope, state);
+      }
+      if (node.op === '==' || node.op === '!=') {
+        const leftIsNull = node.left.type === 'literal' && node.left.value === null;
+        const rightIsNull = node.right.type === 'literal' && node.right.value === null;
+        if (leftIsNull || rightIsNull) {
+          const otherState: EvalState = { missingOrInvalid: false };
+          const otherVal = evalNode(leftIsNull ? node.right : node.left, scope, otherState);
+          const isNullish = otherState.missingOrInvalid || otherVal === null || otherVal === undefined;
+          return node.op === '==' ? isNullish : !isNullish;
+        }
       }
 
       const left = evalNode(node.left, scope, state);
@@ -592,6 +608,21 @@ export interface SafeEvalResult {
   value: unknown;
 }
 
+const AST_CACHE_MAX = 256;
+const astCache = new Map<string, ExprNode>();
+
+function parseCachedExpr(source: string): ExprNode {
+  const cached = astCache.get(source);
+  if (cached) return cached;
+  const parsed = parseSafeExpr(source);
+  if (astCache.size >= AST_CACHE_MAX) {
+    const oldest = astCache.keys().next().value;
+    if (oldest !== undefined) astCache.delete(oldest);
+  }
+  astCache.set(source, parsed);
+  return parsed;
+}
+
 /**
  * Evaluates a safe expression against `scope`.
  * Returns `{ ok: false, value: undefined }` if parsing fails, any variable is missing/null,
@@ -599,7 +630,7 @@ export interface SafeEvalResult {
  */
 export function evalSafeExpr(source: string, scope: Record<string, unknown>): SafeEvalResult {
   try {
-    const ast = parseSafeExpr(source);
+    const ast = parseCachedExpr(source);
     const state: EvalState = { missingOrInvalid: false };
     const value = evalNode(ast, scope, state);
     if (state.missingOrInvalid) return { ok: false, value: undefined };
@@ -634,7 +665,13 @@ export function renderSafeTemplate(template: string, scope: Record<string, unkno
   let failed = false;
   const rendered = template.replace(TEMPLATE_SLOT_RE, (_full, inner: string) => {
     const res = evalSafeExpr(inner, scope);
-    if (!res.ok || res.value === null || res.value === undefined) {
+    if (
+      !res.ok ||
+      res.value === null ||
+      res.value === undefined ||
+      typeof res.value === 'function' ||
+      typeof res.value === 'object'
+    ) {
       failed = true;
       return '';
     }

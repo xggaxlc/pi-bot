@@ -124,7 +124,9 @@ export interface FormatThreadEntryDeps {
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
   extCardOf?(cardId: string): ExtCardView | undefined;
-  entryTelemetryOf?(entryId: string): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'toolCallCount'> | undefined;
+  entryTelemetryOf?(
+    entryId: string,
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
   decodeTiming?: DecodeTimingResolver;
   dispatchToolName: string;
 }

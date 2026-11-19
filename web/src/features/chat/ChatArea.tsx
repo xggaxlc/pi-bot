@@ -202,7 +202,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const currentHandoffTask = useSlice((state) => state.ui.work);
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
   const extensions = useSlice((state) => state.session.extensions);
-  const extStates = useSlice((state) => state.session.extStates);
 
   const markdownRuntime = useMarkdownRuntimeState();
   const scroll = useChatScrollFollow({
@@ -552,7 +551,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 developerMode={showTools}
                 conversationId={activeConversationId}
                 extensions={extensions}
-                extStates={extStates}
                 onPatchExtState={patchExtState}
                 onSelectTask={(task) => {
                   openWork(task);

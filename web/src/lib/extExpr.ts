@@ -56,14 +56,14 @@ export function evaluateMessageFooterBadges(
 
     if (footer.when) {
       const guard = evalSafeExpr(footer.when, context);
-      if (!guard) continue;
+      if (!guard.ok || !guard.value) continue;
     }
 
     for (let i = 0; i < footer.items.length; i += 1) {
       const item = footer.items[i]!;
       if (item.when) {
         const passed = evalSafeExpr(item.when, context);
-        if (!passed) continue;
+        if (!passed.ok || !passed.value) continue;
       }
       const rendered = renderSafeTemplate(item.template, context);
       if (!rendered || !rendered.trim()) continue;

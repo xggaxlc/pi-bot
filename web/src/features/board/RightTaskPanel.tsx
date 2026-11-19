@@ -93,7 +93,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   developerMode = false,
   focusSchedulesSeq = 0,
   extensions = [],
-  extStates = {},
+  extStates,
   onPatchExtState,
 }) => {
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());

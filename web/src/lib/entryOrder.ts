@@ -34,6 +34,18 @@ export function orderEntries(entries: ThreadEntry[]): ThreadEntry[] {
 export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): ThreadEntry[] {
   const byId = new Map<string, ThreadEntry>();
   for (const entry of prev) byId.set(entry.id, entry);
-  for (const entry of incoming) byId.set(entry.id, entry);
+  for (const entry of incoming) {
+    const existing = byId.get(entry.id);
+    if (
+      existing?.extCard &&
+      entry.extCard &&
+      existing.extCard.cardId === entry.extCard.cardId &&
+      existing.extCard.updatedAt > entry.extCard.updatedAt
+    ) {
+      byId.set(entry.id, { ...entry, extCard: existing.extCard });
+      continue;
+    }
+    byId.set(entry.id, entry);
+  }
   return orderEntries(Array.from(byId.values()));
 }

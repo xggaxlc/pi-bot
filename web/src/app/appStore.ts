@@ -60,8 +60,21 @@ export const setGlobalSettingsValues = (next: Record<string, unknown>) =>
 export const setTemplates = (next: BotTemplateSummary[]) =>
   actions.session((session) => ({ ...session, templates: next }));
 
+const MAX_EXT_STATE_KEYS = 200;
+
+export const bumpSseReconnectSeq = () =>
+  actions.session((session) => ({ ...session, sseReconnectSeq: session.sseReconnectSeq + 1 }));
+
 export const setExtensions = (next: ExtensionView[]) =>
-  actions.session((session) => ({ ...session, extensions: next }));
+  actions.session((session) => {
+    if (
+      session.extensions.length === next.length &&
+      JSON.stringify(session.extensions) === JSON.stringify(next)
+    ) {
+      return session;
+    }
+    return { ...session, extensions: next };
+  });
 
 export const patchExtState = (
   extId: string,
@@ -74,14 +87,44 @@ export const patchExtState = (
   const cacheKey = extStateCacheKey(extId, scopeType, scopeId, key);
   actions.session((session) => {
     const existing = session.extStates[cacheKey];
-    if (existing && existing.updatedAt > updatedAt) return session;
+    if (existing) {
+      if (existing.updatedAt > updatedAt) return session;
+      if (existing.updatedAt === updatedAt && JSON.stringify(existing.value) === JSON.stringify(value)) {
+        return session;
+      }
+    }
+    const nextStates: Record<string, { value: unknown; updatedAt: number }> = {
+      ...session.extStates,
+      [cacheKey]: { value, updatedAt },
+    };
+    const keys = Object.keys(nextStates);
+    if (keys.length > MAX_EXT_STATE_KEYS) {
+      keys.sort((a, b) => (nextStates[a]?.updatedAt ?? 0) - (nextStates[b]?.updatedAt ?? 0));
+      const dropCount = keys.length - MAX_EXT_STATE_KEYS;
+      for (let i = 0; i < dropCount; i += 1) {
+        const victim = keys[i];
+        if (victim && victim !== cacheKey) delete nextStates[victim];
+      }
+    }
     return {
       ...session,
-      extStates: {
-        ...session.extStates,
-        [cacheKey]: { value, updatedAt },
-      },
+      extStates: nextStates,
     };
+  });
+};
+
+export const clearExtState = (
+  extId: string,
+  scopeType: 'global' | 'bot' | 'conversation',
+  scopeId: string,
+  key: string,
+) => {
+  const cacheKey = extStateCacheKey(extId, scopeType, scopeId, key);
+  actions.session((session) => {
+    if (!(cacheKey in session.extStates)) return session;
+    const nextStates = { ...session.extStates };
+    delete nextStates[cacheKey];
+    return { ...session, extStates: nextStates };
   });
 };
 

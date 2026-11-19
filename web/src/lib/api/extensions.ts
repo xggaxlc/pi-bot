@@ -5,7 +5,7 @@ import type {
   ExtensionScope,
   ExtensionView,
 } from '../../types';
-import { api } from './client';
+import { api, withErrorCode } from './client';
 
 export interface ExtensionListResponse {
   extensions: ExtensionView[];
@@ -24,14 +24,18 @@ export interface ExtensionStateResponse {
 export interface ExtensionPanelActionResult {
   ok: boolean;
   error?: string;
+  result?: unknown;
 }
 
 export function fetchExtensions(): Promise<ExtensionListResponse> {
   return api<ExtensionListResponse>('/api/extensions', { cache: 'no-store' });
 }
 
-export function reloadExtensions(): Promise<ExtensionListResponse> {
-  return api<ExtensionListResponse>('/api/extensions/reload', { method: 'POST', body: {} });
+export function reloadExtensions(): Promise<{ ok: boolean; extensions: ExtensionView[] }> {
+  return api<{ ok: boolean; extensions: ExtensionView[] }>('/api/extensions/reload', {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export function updateExtensionState(
@@ -44,8 +48,8 @@ export function updateExtensionState(
   });
 }
 
-export function deleteExtension(extId: string): Promise<{ ok: boolean; trashPath: string }> {
-  return api<{ ok: boolean; trashPath: string }>(`/api/extensions/${encodeURIComponent(extId)}`, {
+export function deleteExtension(extId: string): Promise<{ ok: boolean; extId: string }> {
+  return api<{ ok: boolean; extId: string }>(`/api/extensions/${encodeURIComponent(extId)}`, {
     method: 'DELETE',
   });
 }
@@ -62,18 +66,38 @@ export function fetchExtensionState(
   });
 }
 
-export function submitExtCardAction(
+export async function submitExtCardAction(
   extId: string,
   cardId: string,
   payload: ExtensionActionPayload,
 ): Promise<ExtensionCardActionResult & { card?: ExtCardView }> {
-  return api<ExtensionCardActionResult & { card?: ExtCardView }>(
+  const res = await fetch(
     `/api/ext/${encodeURIComponent(extId)}/cards/${encodeURIComponent(cardId)}/action`,
     {
       method: 'POST',
-      body: payload,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     },
   );
+  let data: (ExtensionCardActionResult & { card?: ExtCardView }) | undefined;
+  try {
+    data = (await res.json()) as ExtensionCardActionResult & { card?: ExtCardView };
+  } catch {
+    // ignore malformed or empty error payload
+  }
+  if (!res.ok) {
+    const err = withErrorCode(
+      new Error(data?.error || `HTTP ${res.status}`),
+      data,
+    ) as Error & {
+      status?: number;
+      card?: ExtCardView;
+    };
+    err.status = res.status;
+    if (data?.card) err.card = data.card;
+    throw err;
+  }
+  return data ?? { ok: true };
 }
 
 export function submitExtPanelAction(
