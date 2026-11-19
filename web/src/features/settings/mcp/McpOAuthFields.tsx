@@ -9,6 +9,7 @@ export interface McpOAuthFieldsProps {
   onOAuthClientIdChange: (value: string) => void;
   oauthClientSecret: string;
   onOAuthClientSecretChange: (value: string) => void;
+  hasSavedClientSecret?: boolean;
   oauthScope: string;
   onOAuthScopeChange: (value: string) => void;
   oauthCallbackUrl: string;
@@ -21,6 +22,8 @@ export interface McpOAuthFieldsProps {
   onOAuthAuthServerMetadataUrlChange: (value: string) => void;
 }
 
+const CLIENT_SECRET_VAR_TYPING_RE = /^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*)?\}?)?$/;
+
 export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   oauthEnabled,
   onOAuthEnabledChange,
@@ -28,6 +31,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   onOAuthClientIdChange,
   oauthClientSecret,
   onOAuthClientSecretChange,
+  hasSavedClientSecret,
   oauthScope,
   onOAuthScopeChange,
   oauthCallbackUrl,
@@ -70,13 +74,15 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
             <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
             <input
               type={
-                oauthClientSecret && !/^\$(?:\{[A-Za-z_0-9]*\}?)?$/.test(oauthClientSecret.trim())
+                oauthClientSecret && !CLIENT_SECRET_VAR_TYPING_RE.test(oauthClientSecret.trim())
                   ? 'password'
                   : 'text'
               }
               value={oauthClientSecret}
               onChange={(e) => onOAuthClientSecretChange(e.target.value)}
-              placeholder="${OAUTH_CLIENT_SECRET}"
+              placeholder={
+                hasSavedClientSecret ? '已保存（留空则保持不变）' : '${OAUTH_CLIENT_SECRET}'
+              }
               className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>

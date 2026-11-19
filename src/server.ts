@@ -387,9 +387,16 @@ app.get('/api/events', async (c) => {
     let unsubscribeThread: (() => void) | undefined;
     let unsubscribeEvents: (() => void) | undefined;
 
+    let initializing = true;
+    const pendingEntries: ThreadEntry[] = [];
+    let pendingLive: LiveStateView | undefined;
+
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      initializing = false;
+      pendingEntries.length = 0;
+      pendingLive = undefined;
       stopWait?.();
       unsubscribeThread?.();
       unsubscribeThread = undefined;
@@ -407,30 +414,29 @@ app.get('/api/events', async (c) => {
       }
     };
 
-    // W-q: Subscribe BEFORE awaiting initial transcript/live reads and buffer events during init so nothing
-    // committed during the async read window is lost between snapshot/delta and live streaming.
-    let initializing = true;
-    const pendingEntries: ThreadEntry[] = [];
-    let pendingLive: LiveStateView | undefined;
-
-    if (conversationId) {
-      unsubscribeThread = platform.subscribe(conversationId, {
-        onEntries: (entries: ThreadEntry[]) => {
-          if (initializing) {
-            pendingEntries.push(...entries);
-            return;
-          }
-          void send('entries', { conversationId, entries });
-        },
-        onLive: (live) => {
-          if (initializing) {
-            pendingLive = live;
-            return;
-          }
-          void send('live', live);
-        },
-      });
-    }
+    try {
+      // W-q: Subscribe BEFORE awaiting initial transcript/live reads and buffer events during init so nothing
+      // committed during the async read window is lost between snapshot/delta and live streaming.
+      if (conversationId) {
+        unsubscribeThread = platform.subscribe(conversationId, {
+          onEntries: (entries: ThreadEntry[]) => {
+            if (closed) return;
+            if (initializing) {
+              pendingEntries.push(...entries);
+              return;
+            }
+            void send('entries', { conversationId, entries });
+          },
+          onLive: (live) => {
+            if (closed) return;
+            if (initializing) {
+              pendingLive = live;
+              return;
+            }
+            void send('live', live);
+          },
+        });
+      }
 
     let maxSentSeq = sinceSeq;
     if (conversationId && !closed) {
@@ -588,7 +594,9 @@ app.get('/api/events', async (c) => {
         break;
       }
     }
-    cleanup();
+    } finally {
+      cleanup();
+    }
   });
 });
 

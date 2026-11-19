@@ -37,8 +37,10 @@ import {
 } from '../domain/mcp-oauth-store.js';
 import {
   extractMcpReferencedVars,
+  maskMcpConfigForDisplay,
   resolveMcpServerConfig,
   resolveMcpUrlOnly,
+  restoreMaskedMcpSecrets,
 } from '../domain/mcp-secrets.js';
 import { createLogger } from '../log.js';
 import { wrapLlmBlocks } from '../plugins/external-content.js';
@@ -475,10 +477,12 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
     if (!serverConfig || typeof serverConfig !== 'object') continue;
     const client = globalMcpManager.getClient(name);
     const connected = Boolean(client && client.connectionState === 'connected');
-    const type: 'stdio' | 'sse' = 'command' in serverConfig ? 'stdio' : 'sse';
+    const maskedConfig = maskMcpConfigForDisplay(serverConfig);
+    const type: 'stdio' | 'sse' = 'command' in maskedConfig ? 'stdio' : 'sse';
 
-    const stdio = type === 'stdio' ? (serverConfig as McpStdioServerConfig) : undefined;
-    const sse = type === 'sse' ? (serverConfig as McpHttpServerConfig) : undefined;
+    const stdio = type === 'stdio' ? (maskedConfig as McpStdioServerConfig) : undefined;
+    const sse = type === 'sse' ? (maskedConfig as McpHttpServerConfig) : undefined;
+    const rawSse = 'command' in serverConfig ? undefined : (serverConfig as McpHttpServerConfig);
 
     result.push({
       name,
@@ -490,7 +494,7 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       url: sse?.url,
       headers: sse?.headers,
       ...(sse?.oauth ? { oauth: sse.oauth } : {}),
-      ...(sse ? { oauthStatus: buildOAuthStatusForServer(name, sse) } : {}),
+      ...(rawSse ? { oauthStatus: buildOAuthStatusForServer(name, rawSse) } : {}),
       connected,
       error: globalMcpManager.getServerError(name),
       tools: globalMcpManager.getServerTools(name),
@@ -540,12 +544,13 @@ export async function upsertMcpServer(
   if (!config.mcpServers || typeof config.mcpServers !== 'object') {
     config.mcpServers = {};
   }
-  config.mcpServers[name] = serverConfig;
+  const effectiveConfig = restoreMaskedMcpSecrets(serverConfig, config.mcpServers[name]);
+  config.mcpServers[name] = effectiveConfig;
   saveMcpConfig(config, customPath);
 
   globalMcpManager.clearChallenge(name);
   globalMcpManager.markNeedsSignIn(name, false);
-  const outcome = await connectAndMountServer(name, serverConfig);
+  const outcome = await connectAndMountServer(name, effectiveConfig);
   if (outcome.ok) {
     log.info(`MCP server "${name}" upserted and connected`);
   } else {

@@ -65,8 +65,15 @@ interface SseEvent {
   data: unknown;
 }
 
-async function readSseUntilConnected(urlPath: string): Promise<SseEvent[]> {
+async function readSseUntilConnected(urlPath: string, timeoutMs = 5000): Promise<SseEvent[]> {
   const raw = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const req = http.get(`http://127.0.0.1:${port}${urlPath}`, (res) => {
       let buf = '';
       res.setEncoding('utf8');
@@ -76,15 +83,22 @@ async function readSseUntilConnected(urlPath: string): Promise<SseEvent[]> {
         if (idx >= 0 && /\ndata: \{[^\n]+\}\n\n/.test(buf.slice(idx))) {
           req.destroy();
           res.destroy();
-          resolve(buf);
+          finish(() => resolve(buf));
         }
       });
+      res.on('end', () => {
+        finish(() => resolve(buf));
+      });
       res.on('error', () => {
-        if (buf.includes('event: connected')) resolve(buf);
+        if (buf.includes('event: connected')) finish(() => resolve(buf));
       });
     });
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(() => reject(new Error(`readSseUntilConnected timed out after ${timeoutMs}ms for ${urlPath}`)));
+    }, timeoutMs);
     req.on('error', (err) => {
-      if (!req.destroyed) reject(err);
+      if (!req.destroyed) finish(() => reject(err));
     });
   });
 
@@ -224,6 +238,23 @@ test('W-q: /api/events?sinceSeq= sends incremental entries + live without full s
   await waitFor('SSE watch teardown on disconnect', () => !subscriptions().has(cid));
 });
 
+test('W-q resilience: SSE initialization failure tears down thread subscription in finally without leaking', async () => {
+  const bot = platform.store.createBot({ name: 'SseInitThrowBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  const origWindow = platform.transcriptWindow.bind(platform);
+  (platform as unknown as { transcriptWindow: typeof platform.transcriptWindow }).transcriptWindow = async () => {
+    throw new Error('simulated storage failure during SSE init');
+  };
+  try {
+    await readSseUntilConnected(`/api/events?conversationId=${encodeURIComponent(cid)}`, 2000);
+    await waitFor('SSE subscription cleaned up after init throw', () => !subscriptions().has(cid));
+  } finally {
+    (platform as unknown as { transcriptWindow: typeof platform.transcriptWindow }).transcriptWindow = origWindow;
+  }
+});
+
 test('P-b resilience: throwing subscription listener does not detach global commit observer', async () => {
   const bot = platform.store.createBot({ name: 'ThrowGuardBot', model: { provider: 'mock', modelId: 'mock' } });
   const dm = await platform.ensureDmThread(bot.id);
@@ -251,24 +282,40 @@ test('P-b resilience: throwing subscription listener does not detach global comm
   }
 });
 
-test('MCP OAuth store recovers from same-PID orphan lock (container PID-1 restart)', async () => {
+test('MCP OAuth store preserves fresh same-PID / foreign-host locks, and recovers once past LOCK_STALE_MS', async () => {
   const { FileMcpOAuthStore, mcpOAuthStatePath } = await import('../src/domain/mcp-oauth-store.js');
   const serverName = 'pid1_orphan_test';
   const statePath = mcpOAuthStatePath(serverName);
   const lockPath = `${statePath}.lock`;
 
-  // Simulate an orphan lock left by a crashed predecessor that had the same PID (e.g. PID 1 in Docker)
+  // 1. Fresh lock with same PID (e.g. another container running as PID 1 on shared volume, or active worker)
+  // must NOT be broken before LOCK_STALE_MS.
   fs.writeFileSync(
     lockPath,
-    JSON.stringify({ pid: process.pid, token: 'crashed-predecessor-token', createdAt: Date.now() }),
+    JSON.stringify({
+      pid: process.pid,
+      host: 'other-container-hostname-xyz',
+      token: 'foreign-container-active-token',
+      createdAt: Date.now(),
+    }),
     { mode: 0o600 },
   );
+  const shortStore = new FileMcpOAuthStore(serverName, 120);
+  await assert.rejects(
+    () => shortStore.withRefreshLock(async () => {}),
+    /Another process is refreshing/,
+    'fresh lock with same PID must not be broken before LOCK_STALE_MS',
+  );
+
+  // 2. Once the orphan lock with same PID is older than LOCK_STALE_MS (60s), it is broken automatically.
+  const staleTime = new Date(Date.now() - 65_000);
+  fs.utimesSync(lockPath, staleTime, staleTime);
 
   const store = new FileMcpOAuthStore(serverName, 2000);
   let ran = false;
   await store.withRefreshLock(async () => {
     ran = true;
   });
-  assert.equal(ran, true, 'must break orphan lock with same PID when token is not held by current process');
+  assert.equal(ran, true, 'must break stale orphan lock with same PID after LOCK_STALE_MS');
   assert.equal(fs.existsSync(lockPath), false, 'lock file must be cleaned up after withRefreshLock');
 });

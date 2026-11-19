@@ -37,6 +37,7 @@ function parseArgs(argv) {
   let tier = 'all';
   let shard = null;
   let listOnly = false;
+  let checkPartition = false;
   let concurrency = 8;
 
   for (const arg of argv) {
@@ -46,6 +47,8 @@ function parseArgs(argv) {
       shard = arg.slice('--shard='.length);
     } else if (arg === '--list') {
       listOnly = true;
+    } else if (arg === '--check-partition') {
+      checkPartition = true;
     } else if (arg.startsWith('--concurrency=')) {
       const raw = arg.slice('--concurrency='.length);
       const parsed = Number(raw);
@@ -74,12 +77,64 @@ function parseArgs(argv) {
     }
   }
 
-  return { tier, shardIndex, shardTotal, listOnly, concurrency };
+  return { tier, shardIndex, shardTotal, listOnly, checkPartition, concurrency };
+}
+
+function verifyPartitions(allFiles, shardTotal = 3) {
+  if (allFiles.length === 0) {
+    throw new Error('No test files discovered under test/');
+  }
+
+  const unitFiles = allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === 'unit');
+  const integrationFiles = allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === 'integration');
+  const unitSet = new Set(unitFiles);
+  const integrationSet = new Set(integrationFiles);
+
+  if (unitFiles.length === 0 || integrationFiles.length === 0) {
+    throw new Error(`Tier partition has an empty bucket: unit=${unitFiles.length}, integration=${integrationFiles.length}`);
+  }
+  for (const file of unitSet) {
+    if (integrationSet.has(file)) {
+      throw new Error(`Tier partition overlap: ${file}`);
+    }
+  }
+  const tierUnion = new Set([...unitSet, ...integrationSet]);
+  if (tierUnion.size !== allFiles.length) {
+    throw new Error(`Tier partition mismatch: union=${tierUnion.size}, total=${allFiles.length}`);
+  }
+
+  const shardUnion = new Set();
+  const counts = [];
+  for (let i = 1; i <= shardTotal; i += 1) {
+    const bucket = allFiles.filter((_, idx) => idx % shardTotal === i - 1);
+    if (bucket.length === 0) {
+      throw new Error(`Shard ${i}/${shardTotal} is empty`);
+    }
+    counts.push(bucket.length);
+    for (const file of bucket) {
+      if (shardUnion.has(file)) {
+        throw new Error(`Shard partition overlap: ${file}`);
+      }
+      shardUnion.add(file);
+    }
+  }
+  if (shardUnion.size !== allFiles.length) {
+    throw new Error(`Shard partition mismatch: union=${shardUnion.size}, total=${allFiles.length}`);
+  }
+
+  console.log(
+    `[run-test-tier] partition check passed: total=${allFiles.length}, unit=${unitFiles.length}, integration=${integrationFiles.length}, shards(${shardTotal})=${counts.join('/')}`,
+  );
 }
 
 function main() {
-  const { tier, shardIndex, shardTotal, listOnly, concurrency } = parseArgs(process.argv.slice(2));
+  const { tier, shardIndex, shardTotal, listOnly, checkPartition, concurrency } = parseArgs(process.argv.slice(2));
   const allFiles = listAllTestFiles();
+
+  if (checkPartition) {
+    verifyPartitions(allFiles, shardTotal ?? 3);
+    return;
+  }
 
   let selected =
     tier === 'all'
@@ -100,7 +155,8 @@ function main() {
   }
 
   if (selected.length === 0) {
-    console.log(`[run-test-tier] No test files matched (tier=${tier}${shardIndex ? ` shard=${shardIndex}/${shardTotal}` : ''})`);
+    console.error(`[run-test-tier] No test files matched (tier=${tier}${shardIndex ? ` shard=${shardIndex}/${shardTotal}` : ''})`);
+    process.exitCode = 1;
     return;
   }
 

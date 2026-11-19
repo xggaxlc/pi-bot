@@ -12,7 +12,11 @@ const {
   SSE_RESUME_STALE_MS,
   evaluateSseRecovery,
   nextClosedRetryDelayMs,
+  resolveSseConnectUrl,
 } = await importWeb<typeof import('../web/src/lib/sseHealth.js')>('lib/sseHealth');
+const { applyTranscriptEntries } = await importWeb<typeof import('../web/src/lib/transcriptSync.js')>(
+  'lib/transcriptSync',
+);
 
 const baseInput = () => ({
   readyState: SSE_OPEN,
@@ -163,6 +167,10 @@ test('useAppEvents 与 App 正确接入前后台恢复、ping 保活和 authRequ
     findCalls(eventsProgram, 'evaluateSseRecovery').length >= 1,
     'useAppEvents 必须走 evaluateSseRecovery 统一决策',
   );
+  assert.ok(
+    findCalls(eventsProgram, 'resolveSseConnectUrl').length >= 1,
+    'useAppEvents 必须走 resolveSseConnectUrl 计算 ?sinceSeq=',
+  );
 
   const eventsSrc = readWebSource('app/useAppEvents.ts');
   for (const eventName of ['visibilitychange', 'pageshow', 'online', 'focus', 'ping', 'error']) {
@@ -174,3 +182,82 @@ test('useAppEvents 与 App 正确接入前后台恢复、ping 保活和 authRequ
   assert.ok(eventsSrc.includes("if (!heartbeatTimer)"), 'action=none 时若 watchdog 已被清理需补挂');
   assert.ok(eventsSrc.includes("if (trigger === 'visibility') hiddenAt = null;"), 'visibility 命中冷却仍需清 hiddenAt');
 });
+
+test('resolveSseConnectUrl：首次连接、跨会话残留、乐观气泡均不带 sinceSeq；仅同会话重连带最大真实 seq', () => {
+  const baseUrl = '/api/events?conversationId=conv-1';
+  const entry = (seq: number, id = String(seq)): any => ({
+    id,
+    conversationId: 'conv-1',
+    kind: 'app.chat',
+    role: 'user',
+    text: `m-${seq}`,
+    ts: 1000,
+    seq,
+  });
+
+  // 1. 首次建连（isReconnect=false）：即使 store 里有条目也不带 sinceSeq
+  assert.equal(
+    resolveSseConnectUrl({
+      baseUrl,
+      conversationId: 'conv-1',
+      isReconnect: false,
+      storeConversationId: 'conv-1',
+      entries: [entry(10), entry(25)],
+    }),
+    baseUrl,
+  );
+
+  // 2. 跨会话切换窗口（store 里还是旧会话 conv-old 的条目）：绝不把旧会话水位带到新会话
+  assert.equal(
+    resolveSseConnectUrl({
+      baseUrl,
+      conversationId: 'conv-1',
+      isReconnect: true,
+      storeConversationId: 'conv-old',
+      entries: [entry(999)],
+    }),
+    baseUrl,
+  );
+
+  // 3. 只有乐观占位气泡（seq = Number.MAX_SAFE_INTEGER）或空列表：watermark=0，不带 sinceSeq
+  assert.equal(
+    resolveSseConnectUrl({
+      baseUrl,
+      conversationId: 'conv-1',
+      isReconnect: true,
+      storeConversationId: 'conv-1',
+      entries: [entry(Number.MAX_SAFE_INTEGER, 'temp-1')],
+    }),
+    baseUrl,
+  );
+
+  // 4. 同一会话重连且有真实条目 + 乐观气泡：忽略 MAX_SAFE_INTEGER，精确取最高真实 seq
+  assert.equal(
+    resolveSseConnectUrl({
+      baseUrl,
+      conversationId: 'conv-1',
+      isReconnect: true,
+      storeConversationId: 'conv-1',
+      entries: [entry(12), entry(42), entry(Number.MAX_SAFE_INTEGER, 'temp-2')],
+    }),
+    '/api/events?conversationId=conv-1&sinceSeq=42',
+  );
+
+  // 5. 增量 entries 合并：只增不删、按 seq 升序去重，并认领乐观气泡
+  const initialWindow = {
+    entries: [entry(12), entry(42)],
+    truncated: true,
+    live: null,
+  };
+  const merged = applyTranscriptEntries(
+    initialWindow,
+    [entry(42), entry(43), entry(44)],
+    2000,
+  ).window;
+  assert.equal(merged.truncated, true, '增量 entries 合并保持 truncated 标记');
+  assert.deepEqual(
+    merged.entries.map((e) => e.seq),
+    [12, 42, 43, 44],
+  );
+});
+

@@ -234,8 +234,6 @@ export default function App() {
 
   const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics });
   const botActions = useBotActions({
-    bots,
-    activeBotId,
     loadBootstrap,
     onCreatedFromTemplate: handleCreatedFromTemplate,
   });

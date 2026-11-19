@@ -753,12 +753,50 @@ test('Remote MCP OAuth end-to-end: 401 detection, loopback sign-in, ${VAR} clien
   await app.request('/api/mcp/secrets/GOOGLE_MCP_SECRET', { method: 'DELETE' });
 });
 
-test('MCP ${VAR} fallback blocks host PI_BOT_* and LLM provider env vars unless explicitly stored in MCP vault', async () => {
-  const { McpVariableError, resolveMcpString } = await import('../src/domain/mcp-secrets.js');
+test('MCP ${VAR} fallback blocks all pi-ai provider env keys and PI_BOT_*, allows file/socket path vars, and masks/restores plaintext secrets', async () => {
+  const {
+    MCP_MASKED_SECRET,
+    McpVariableError,
+    isBlockedMcpProcessEnvVar,
+    resolveMcpString,
+  } = await import('../src/domain/mcp-secrets.js');
+  const { loadMcpConfig } = await import('../src/domain/mcp-config.js');
+
+  for (const blockedVar of [
+    'PI_BOT_PASSWORD',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_CLOUD_API_KEY',
+    'MOONSHOT_API_KEY',
+    'MINIMAX_API_KEY',
+    'ZAI_API_KEY',
+    'NVIDIA_API_KEY',
+    'CEREBRAS_API_KEY',
+    'FIREWORKS_API_KEY',
+    'BASETEN_API_KEY',
+    'OPENCODE_API_KEY',
+    'KIMI_API_KEY',
+    'HF_TOKEN',
+    'COPILOT_GITHUB_TOKEN',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'NPM_TOKEN',
+  ]) {
+    assert.equal(isBlockedMcpProcessEnvVar(blockedVar), true, `${blockedVar} must be blocked from host process.env`);
+  }
+
+  for (const allowedPathVar of ['GOOGLE_APPLICATION_CREDENTIALS', 'SSH_AUTH_SOCK', 'PATH', 'HOME']) {
+    assert.equal(isBlockedMcpProcessEnvVar(allowedPathVar), false, `${allowedPathVar} must not be falsely blocked`);
+  }
+
   const prevPw = process.env.PI_BOT_PASSWORD;
   const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevGac = process.env.GOOGLE_APPLICATION_CREDENTIALS;
   process.env.PI_BOT_PASSWORD = 'super-secret-host-pw';
   process.env.OPENAI_API_KEY = 'sk-host-secret-key';
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = '/etc/gcp/service-account.json';
   try {
     assert.throws(
       () => resolveMcpString('Bearer ${PI_BOT_PASSWORD}', 'evil-mcp', {}, new Set()),
@@ -767,6 +805,11 @@ test('MCP ${VAR} fallback blocks host PI_BOT_* and LLM provider env vars unless 
     assert.throws(
       () => resolveMcpString('Bearer ${OPENAI_API_KEY}', 'evil-mcp', {}, new Set()),
       McpVariableError,
+    );
+    // File path env var is allowed without vault
+    assert.equal(
+      resolveMcpString('${GOOGLE_APPLICATION_CREDENTIALS}', 'gcp-mcp', {}, new Set()),
+      '/etc/gcp/service-account.json',
     );
     // Explicit MCP vault entry still overrides and works
     const used = new Set<string>();
@@ -778,5 +821,49 @@ test('MCP ${VAR} fallback blocks host PI_BOT_* and LLM provider env vars unless 
     else process.env.PI_BOT_PASSWORD = prevPw;
     if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevGac === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevGac;
+  }
+
+  // Plaintext secrets in oauth.clientSecret and secret headers are masked in listMcpServersStatus
+  // and restored when updated with MCP_MASKED_SECRET, while ${VAR} placeholders remain visible.
+  await upsertMcpServer('masked_secret_srv', {
+    url: 'https://127.0.0.1:1/mcp',
+    headers: {
+      Authorization: 'Bearer raw-secret-header-token',
+      'X-Custom': '${VISIBLE_PLACEHOLDER}',
+    },
+    oauth: {
+      clientId: 'my-client',
+      clientSecret: 'raw-oauth-client-secret',
+    },
+  });
+  try {
+    const status = listMcpServersStatus().find((s) => s.name === 'masked_secret_srv');
+    assert.ok(status);
+    assert.equal(status.oauth?.clientSecret, MCP_MASKED_SECRET, 'plaintext clientSecret must be masked in status API');
+    assert.equal(status.headers?.Authorization, MCP_MASKED_SECRET, 'plaintext Authorization header must be masked');
+    assert.equal(status.headers?.['X-Custom'], '${VISIBLE_PLACEHOLDER}', '${VAR} placeholder must stay unmasked');
+
+    // Editing another field while submitting MCP_MASKED_SECRET preserves the original plaintext on disk
+    await upsertMcpServer('masked_secret_srv', {
+      url: 'https://127.0.0.1:1/mcp',
+      headers: {
+        Authorization: MCP_MASKED_SECRET,
+        'X-Custom': '${VISIBLE_PLACEHOLDER}',
+      },
+      oauth: {
+        clientId: 'my-client-updated',
+        clientSecret: MCP_MASKED_SECRET,
+      },
+    });
+    const savedOnDisk = loadMcpConfig().mcpServers?.masked_secret_srv;
+    assert.ok(savedOnDisk && !('command' in savedOnDisk));
+    assert.equal(savedOnDisk.oauth?.clientId, 'my-client-updated');
+    assert.equal(savedOnDisk.oauth?.clientSecret, 'raw-oauth-client-secret');
+    assert.equal(savedOnDisk.headers?.Authorization, 'Bearer raw-secret-header-token');
+  } finally {
+    await removeMcpServer('masked_secret_srv');
   }
 });
+

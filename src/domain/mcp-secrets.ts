@@ -21,13 +21,22 @@ const log = createLogger('mcp-secrets');
 
 const MCP_VAR_REF_RE = /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const SENSITIVE_PROC_VAR_RE = /(?:key|token|secret|password|auth|credential|cookie|session|private)/i;
+export const MCP_MASKED_SECRET = '••••••••';
+const MCP_SECRET_FIELD_KEY_RE = /(?:api[-_]?key|authorization|token|secret|password|credential)/i;
+const MCP_VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+
 /**
- * Host process env vars that must NEVER leak to external MCP servers via `${VAR}` fallback.
- * If an operator intentionally wants an MCP server to use one of these values, they must store it
- * explicitly in the isolated MCP secrets vault (`_mcp.json`).
+ * Host process env vars that must NEVER leak to external MCP servers via `${VAR}` fallback:
+ * - pi-bot's own `PI_BOT_*` config/auth variables
+ * - All LLM provider API key env vars recognized by `@earendil-works/pi-ai`
+ * - Host cloud / VCS / registry credentials (`AWS_*`, `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`)
+ *
+ * File/socket path variables (`GOOGLE_APPLICATION_CREDENTIALS`, `SSH_AUTH_SOCK`, etc.) are intentionally
+ * excluded so legitimate path references are not falsely blocked.
+ * If an operator intentionally wants an MCP server to use a blocked value, store it explicitly in `_mcp.json`.
  */
 const BLOCKED_MCP_PROC_ENV_RE =
-  /^(?:PI_BOT_.*|(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE|DEEPSEEK|OPENROUTER|AZURE_OPENAI|XAI|MISTRAL|GROQ|COHERE|TOGETHER|PERPLEXITY|BEDROCK)_.*|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN|SSH_AUTH_SOCK)$/;
+  /^(?:PI_BOT_.*|(?:ANTHROPIC|OPENAI|GEMINI|DEEPSEEK|OPENROUTER|AZURE_OPENAI|XAI|MISTRAL|GROQ|COHERE|TOGETHER|PERPLEXITY|BEDROCK|QWEN_TOKEN_PLAN|XIAOMI)_.*|GOOGLE_(?:API_KEY|CLOUD_API_KEY|GEMINI_.*|GENERATIVE_.*)|(?:ANT_LING|NVIDIA|CEREBRAS|TYPESAFE|RADIUS|AI_GATEWAY|ZAI|ZAI_CODING_CN|MINIMAX|MINIMAX_CN|MOONSHOT|FIREWORKS|BASETEN|OPENCODE|KIMI|META|CLOUDFLARE)_API_KEY|HF_TOKEN|COPILOT_GITHUB_TOKEN|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN)$/;
 
 export function isBlockedMcpProcessEnvVar(varName: string): boolean {
   return BLOCKED_MCP_PROC_ENV_RE.test(varName);
@@ -277,3 +286,101 @@ export function redactMcpSecretText(text: string, extraValues: readonly string[]
   const all = extraValues.length > 0 ? [...values, ...extraValues] : values;
   return redactSecrets(text, all);
 }
+
+function isPlaintextSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  return Boolean(trimmed) && trimmed !== MCP_MASKED_SECRET && !MCP_VAR_PLACEHOLDER_RE.test(trimmed);
+}
+
+function maskSecretRecord(record: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!record) return undefined;
+  let changed = false;
+  const masked: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (MCP_SECRET_FIELD_KEY_RE.test(key) && isPlaintextSecretValue(value)) {
+      masked[key] = MCP_MASKED_SECRET;
+      changed = true;
+    } else {
+      masked[key] = value;
+    }
+  }
+  return changed ? masked : record;
+}
+
+function restoreMaskedRecord(
+  incoming: Record<string, string> | undefined,
+  existing: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!incoming) return undefined;
+  const restored: Record<string, string> = {};
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value.trim() === MCP_MASKED_SECRET) {
+      if (existing && Object.prototype.hasOwnProperty.call(existing, key)) {
+        restored[key] = existing[key]!;
+      }
+      // If no existing secret exists for this key, drop the mask sentinel rather than persisting literal bullets.
+      continue;
+    }
+    restored[key] = value;
+  }
+  return Object.keys(restored).length > 0 ? restored : undefined;
+}
+
+/**
+ * Masks plaintext secret values in an MCP server config before sending it to the UI/API.
+ * `${VAR}` placeholders are preserved verbatim so the user can inspect and edit references.
+ */
+export function maskMcpConfigForDisplay(config: McpServerConfig): McpServerConfig {
+  if ('command' in config) {
+    const maskedEnv = maskSecretRecord(config.env);
+    return maskedEnv === config.env ? config : { ...config, env: maskedEnv };
+  }
+  const maskedHeaders = maskSecretRecord(config.headers);
+  const maskedOAuth =
+    config.oauth && config.oauth.clientSecret !== undefined && isPlaintextSecretValue(config.oauth.clientSecret)
+      ? { ...config.oauth, clientSecret: MCP_MASKED_SECRET }
+      : config.oauth;
+  if (maskedHeaders === config.headers && maskedOAuth === config.oauth) return config;
+  return {
+    ...config,
+    ...(maskedHeaders !== undefined ? { headers: maskedHeaders } : {}),
+    ...(maskedOAuth !== undefined ? { oauth: maskedOAuth } : {}),
+  };
+}
+
+/**
+ * Restores any fields submitted with `MCP_MASKED_SECRET` from the previously stored config.
+ */
+export function restoreMaskedMcpSecrets(
+  incoming: McpServerConfig,
+  existing?: McpServerConfig,
+): McpServerConfig {
+  if ('command' in incoming) {
+    const existingEnv = existing && 'command' in existing ? existing.env : undefined;
+    if (!incoming.env) return incoming;
+    const restoredEnv = restoreMaskedRecord(incoming.env, existingEnv);
+    const next: McpStdioServerConfig = { ...incoming };
+    if (restoredEnv) next.env = restoredEnv;
+    else delete next.env;
+    return next;
+  }
+
+  const existingHttp = existing && !('command' in existing) ? existing : undefined;
+  const next: McpHttpServerConfig = { ...incoming };
+  if (incoming.headers) {
+    const restoredHeaders = restoreMaskedRecord(incoming.headers, existingHttp?.headers);
+    if (restoredHeaders) next.headers = restoredHeaders;
+    else delete next.headers;
+  }
+  if (incoming.oauth && incoming.oauth.clientSecret?.trim() === MCP_MASKED_SECRET) {
+    const nextOAuth: McpOAuthConfig = { ...incoming.oauth };
+    if (existingHttp?.oauth?.clientSecret) {
+      nextOAuth.clientSecret = existingHttp.oauth.clientSecret;
+    } else {
+      delete nextOAuth.clientSecret;
+    }
+    next.oauth = nextOAuth;
+  }
+  return next;
+}
+

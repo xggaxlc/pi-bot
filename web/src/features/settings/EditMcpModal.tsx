@@ -21,6 +21,7 @@ import type {
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
   ID_REGEX,
+  MCP_MASKED_SECRET,
   buildInitialMcpJson,
   buildMcpPayloadFromForm,
   hasPlaintextSecretWarning,
@@ -68,9 +69,13 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
   const [headersStr, setHeadersStr] = useState(stringifyHeaders(server?.headers));
 
   // OAuth Fields (HTTP / SSE)
+  const initialHasMaskedSecret = server?.oauth?.clientSecret === MCP_MASKED_SECRET;
   const [oauthEnabled, setOauthEnabled] = useState(Boolean(server?.oauth));
   const [oauthClientId, setOauthClientId] = useState(server?.oauth?.clientId ?? '');
-  const [oauthClientSecret, setOauthClientSecret] = useState(server?.oauth?.clientSecret ?? '');
+  const [oauthClientSecret, setOauthClientSecret] = useState(
+    initialHasMaskedSecret ? '' : (server?.oauth?.clientSecret ?? ''),
+  );
+  const [hasSavedClientSecret, setHasSavedClientSecret] = useState(initialHasMaskedSecret);
   const [oauthScope, setOauthScope] = useState(server?.oauth?.scope ?? '');
   const [oauthCallbackUrl, setOauthCallbackUrl] = useState(server?.oauth?.callbackUrl ?? '');
   const [oauthCallbackPort, setOauthCallbackPort] = useState(
@@ -96,6 +101,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       setOauthEnabled(false);
       setOauthClientId('');
       setOauthClientSecret('');
+      setHasSavedClientSecret(false);
       setOauthScope('');
       setOauthCallbackUrl('');
       setOauthCallbackPort('');
@@ -103,9 +109,11 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       setOauthAuthServerMetadataUrl('');
       return;
     }
+    const isMasked = oauth.clientSecret === MCP_MASKED_SECRET;
     setOauthEnabled(true);
     setOauthClientId(oauth.clientId || '');
-    setOauthClientSecret(oauth.clientSecret || '');
+    setOauthClientSecret(isMasked ? '' : (oauth.clientSecret || ''));
+    setHasSavedClientSecret(isMasked);
     setOauthScope(oauth.scope || '');
     setOauthCallbackUrl(oauth.callbackUrl || '');
     setOauthCallbackPort(oauth.callbackPort !== undefined ? String(oauth.callbackPort) : '');
@@ -125,6 +133,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       oauthEnabled,
       oauthClientId,
       oauthClientSecret,
+      hasSavedClientSecret,
       oauthScope,
       oauthCallbackUrl,
       oauthCallbackPort,
@@ -503,6 +512,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                       onOAuthClientIdChange={setOauthClientId}
                       oauthClientSecret={oauthClientSecret}
                       onOAuthClientSecretChange={setOauthClientSecret}
+                      hasSavedClientSecret={hasSavedClientSecret}
                       oauthScope={oauthScope}
                       onOAuthScopeChange={setOauthScope}
                       oauthCallbackUrl={oauthCallbackUrl}

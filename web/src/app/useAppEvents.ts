@@ -8,6 +8,7 @@ import {
   SSE_HEARTBEAT_STALE_MS,
   evaluateSseRecovery,
   nextClosedRetryDelayMs,
+  resolveSseConnectUrl,
   type SseResumeTrigger,
 } from '../lib/sseHealth';
 import {
@@ -286,11 +287,14 @@ export function useAppEvents({
       lastActivityAt = now;
       hiddenAt = typeof document !== 'undefined' && document.visibilityState === 'hidden' ? now : null;
 
-      const watermark =
-        isReconnect && store.get().threads.conversationId === conversationId
-          ? transcriptWatermark(store.get().threads.entries)
-          : 0;
-      const connectUrl = watermark > 0 ? `${url}&sinceSeq=${watermark}` : url;
+      const threadsState = store.get().threads;
+      const connectUrl = resolveSseConnectUrl({
+        baseUrl: url,
+        conversationId,
+        isReconnect,
+        storeConversationId: threadsState.conversationId,
+        entries: threadsState.entries,
+      });
       const es = new EventSource(connectUrl);
       currentEs = es;
       eventSourceRef.current = es;

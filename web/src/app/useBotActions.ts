@@ -50,8 +50,6 @@ export async function executeDeleteBot(
 }
 
 export function useBotActions(params: {
-  bots: BotConfig[];
-  activeBotId: string | null;
   loadBootstrap: () => Promise<void>;
   onCreatedFromTemplate: () => void;
 }) {
