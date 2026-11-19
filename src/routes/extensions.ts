@@ -38,6 +38,16 @@ const rollbackSchema = obj(
   { open: false },
 );
 
+const importGitSchema = obj(
+  {
+    url: str(),
+    ref: opt(str()),
+    subpath: opt(str()),
+    enable: opt(bool()),
+  },
+  { open: false },
+);
+
 const cardActionSchema = obj(
   {
     actionId: str(),
@@ -175,7 +185,7 @@ export function registerExtensions(
         fs.writeFileSync(target, entry.data);
       }
 
-      const result = await authoring.installFromDirectory(realTmp, { enable });
+      const result = await authoring.installFromDirectory(realTmp, { enable, source: { kind: 'zip' } });
       if (!result.ok) {
         return c.json(
           {
@@ -204,6 +214,43 @@ export function registerExtensions(
       } catch {
         /* ignore cleanup error */
       }
+    }
+  });
+
+  app.post('/api/extensions/import-git', async (c) => {
+    if (!authoring) {
+      return c.json({ ok: false, error: '当前运行模式未启用扩展导入服务', code: 'unavailable' }, 501);
+    }
+    const body = await parseJsonBody(c, importGitSchema);
+    try {
+      const result = await authoring.installFromGit({
+        url: body.url,
+        ref: body.ref,
+        subpath: body.subpath,
+        enable: body.enable,
+      });
+      if (!result.ok) {
+        return c.json(
+          {
+            ok: false,
+            error: result.errors?.join('；') || 'Git 扩展导入失败',
+            errors: result.errors ?? [],
+            code: 'git_import_failed',
+          },
+          400,
+        );
+      }
+      return c.json({
+        ok: true,
+        id: result.id,
+        backupId: result.backupId,
+        extension: result.extension,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err), code: 'git_import_failed' },
+        400,
+      );
     }
   });
 

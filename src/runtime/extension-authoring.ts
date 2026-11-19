@@ -11,6 +11,7 @@ import type {
   ExtensionActionPayload,
   ExtensionManifest,
   ExtensionScope,
+  ExtensionSourceInfo,
   ExtensionView,
 } from '../contracts/extensions.js';
 import { evalSafeExpr, renderSafeTemplate } from '../domain/extensions-expr.js';
@@ -34,9 +35,24 @@ const MAX_READ_BYTES = 128 * 1024;
 const MAX_BACKUPS_PER_EXT = 3;
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 const NPM_INSTALL_TIMEOUT_MS = 60_000;
+const GIT_CLONE_TIMEOUT_MS = 30_000;
 const TEST_STARTUP_TIMEOUT_MS = 8_000;
 const TEST_CALL_TIMEOUT_MS = 15_000;
 const TEST_SHUTDOWN_TIMEOUT_MS = 2_000;
+
+export type GitCloneRunner = (input: {
+  url: string;
+  ref?: string;
+  destDir: string;
+  timeoutMs: number;
+}) => Promise<{ ok: boolean; error?: string }>;
+
+export interface InstallFromGitInput {
+  url: string;
+  ref?: string;
+  subpath?: string;
+  enable?: boolean;
+}
 
 export interface ExtensionAuthoringOptions {
   host: ExtensionHostService;
@@ -45,6 +61,7 @@ export interface ExtensionAuthoringOptions {
   backupsDir?: string;
   trashDir?: string;
   now?: () => number;
+  gitCloneRunner?: GitCloneRunner;
 }
 
 export interface ExtensionBackupInfo {
@@ -320,15 +337,81 @@ function copyDirectoryTree(
   walk(src, dest, 0);
 }
 
+const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates an external Git repository URL for shallow-clone extension import.
+ * Strictly allows `https://` and `http://` only (blocks `file://`, `ssh://`, `ext::`, local paths,
+ * option-injection leading `-`, and embedded credentials).
+ */
+export function validateGitCloneUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
+  const url = raw.trim();
+  if (!url) return { ok: false, error: 'Git 仓库地址不能为空' };
+  if (url.length > 512) return { ok: false, error: 'Git 仓库地址过长（最多 512 字符）' };
+  if (url.startsWith('-')) return { ok: false, error: 'Git 仓库地址格式非法' };
+  if (/\s/.test(url) || hasControlChar(url)) return { ok: false, error: 'Git 仓库地址不能包含空白或控制字符' };
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, error: '请输入合法的 https:// 或 http:// Git 仓库地址' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: `不支持的协议 '${parsed.protocol}'，仅支持 https:// 或 http://` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: '请勿在 Git URL 中嵌入账号或密钥凭据' };
+  }
+  if (!parsed.hostname || !parsed.pathname || parsed.pathname === '/') {
+    return { ok: false, error: 'Git 仓库地址必须包含完整仓库路径' };
+  }
+  return { ok: true, url };
+}
+
+export function validateGitRef(raw: string): { ok: true; ref: string } | { ok: false; error: string } {
+  const ref = raw.trim();
+  if (!ref) return { ok: false, error: '分支或标签名不能为空' };
+  if (ref.startsWith('-') || ref.includes('..') || ref.includes('@{') || ref.includes('\\')) {
+    return { ok: false, error: `非法的分支或标签名：${ref}` };
+  }
+  if (!GIT_REF_RE.test(ref)) {
+    return { ok: false, error: `非法的分支或标签名：${ref}` };
+  }
+  return { ok: true, ref };
+}
+
+export function validateGitSubpath(raw: string): { ok: true; subpath: string } | { ok: false; error: string } {
+  const cleaned = raw.trim().replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return { ok: false, error: '子目录路径不能为空' };
+  if (cleaned.length > 256 || cleaned.includes('\\') || hasControlChar(cleaned)) {
+    return { ok: false, error: `非法的子目录路径：${raw}` };
+  }
+  const segments = cleaned.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg === '.git') {
+      return { ok: false, error: `非法的子目录路径：${raw}` };
+    }
+  }
+  return { ok: true, subpath: segments.join('/') };
+}
+
 function runCommandWithTimeout(
   cmd: string,
   args: string[],
-  options: { cwd: string; timeoutMs: number },
+  options: { cwd: string; timeoutMs: number; extraEnv?: Record<string, string> },
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
       cwd: options.cwd,
-      env: scrubProcessEnv(),
+      env: options.extraEnv ? { ...scrubProcessEnv(), ...options.extraEnv } : scrubProcessEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -359,6 +442,47 @@ function runCommandWithTimeout(
       resolve({ code, stdout: stdout.trim(), stderr: stderr.trim(), timedOut });
     });
   });
+}
+
+async function defaultGitCloneRunner(input: {
+  url: string;
+  ref?: string;
+  destDir: string;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; error?: string }> {
+  const args = [
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'core.symlinks=false',
+    '-c',
+    'protocol.file.allow=never',
+    '-c',
+    'protocol.ext.allow=never',
+    'clone',
+    '--depth=1',
+    '--single-branch',
+    '--no-recurse-submodules',
+    ...(input.ref ? ['--branch', input.ref] : []),
+    '--',
+    input.url,
+    input.destDir,
+  ];
+  const res = await runCommandWithTimeout('git', args, {
+    cwd: path.dirname(input.destDir),
+    timeoutMs: input.timeoutMs,
+    extraEnv: {
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: '',
+    },
+  });
+  if (res.timedOut) {
+    return { ok: false, error: `git clone 超时（>${Math.round(input.timeoutMs / 1000)}s）` };
+  }
+  if (res.code !== 0) {
+    return { ok: false, error: `git clone 失败：${res.stderr || res.stdout || `exit ${res.code}`}` };
+  }
+  return { ok: true };
 }
 
 function swapDirectoryAtomic(stagingDir: string, targetDir: string): void {
@@ -401,6 +525,7 @@ export class ExtensionAuthoringService {
   private readonly backupsDir: string;
   private readonly trashDir: string;
   private readonly now: () => number;
+  private readonly gitCloneRunner: GitCloneRunner;
 
   constructor(options: ExtensionAuthoringOptions) {
     this.host = options.host;
@@ -409,6 +534,7 @@ export class ExtensionAuthoringService {
     this.backupsDir = options.backupsDir ?? PATHS.extensionBackups;
     this.trashDir = options.trashDir ?? PATHS.extensionsTrash;
     this.now = options.now ?? Date.now;
+    this.gitCloneRunner = options.gitCloneRunner ?? defaultGitCloneRunner;
   }
 
   private liveDirOf(id: string): string {
@@ -1112,13 +1238,18 @@ export class ExtensionAuthoringService {
   }
 
   /**
-   * Installs an unpacked directory (e.g. from `.zip` upload) into `extensions/<id>/` with full validation
-   * and automatic backup of any existing version.
+   * Installs an unpacked directory (e.g. from `.zip` upload or Git shallow clone) into `extensions/<id>/`
+   * with full validation and automatic backup of any existing version.
    */
-  async installFromDirectory(sourceDir: string, options?: { enable?: boolean }): Promise<ApplyDraftResult> {
+  async installFromDirectory(
+    sourceDir: string,
+    options?: { enable?: boolean; source?: ExtensionSourceInfo },
+  ): Promise<ApplyDraftResult> {
     const manifestPath = path.join(sourceDir, 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
-      return { ok: false, id: '', errors: ['压缩包缺少根目录 manifest.json'] };
+      const missingMsg =
+        options?.source?.kind === 'git' ? 'Git 仓库目标目录缺少 manifest.json' : '压缩包缺少根目录 manifest.json';
+      return { ok: false, id: '', errors: [missingMsg] };
     }
     let parsed: unknown;
     try {
@@ -1159,6 +1290,9 @@ export class ExtensionAuthoringService {
     }
 
     await this.host.reload();
+    if (options?.source) {
+      this.host.db.upsertRegistry({ extId: id, source: options.source });
+    }
     if (options?.enable !== undefined) {
       await this.host.updateExtensionState(id, { enabled: options.enable });
     }
@@ -1168,6 +1302,79 @@ export class ExtensionAuthoringService {
       ...(backupId ? { backupId } : {}),
       extension: this.host.getExtension(id),
     };
+  }
+
+  /**
+   * Shallow-clones a public HTTPS/HTTP Git repository into an isolated temp directory, validates the
+   * extension manifest and code, and installs it atomically with backup support.
+   */
+  async installFromGit(input: InstallFromGitInput): Promise<ApplyDraftResult> {
+    const urlCheck = validateGitCloneUrl(input.url);
+    if (!urlCheck.ok) {
+      return { ok: false, id: '', errors: [urlCheck.error] };
+    }
+    let ref: string | undefined;
+    if (input.ref !== undefined && input.ref.trim().length > 0) {
+      const refCheck = validateGitRef(input.ref);
+      if (!refCheck.ok) {
+        return { ok: false, id: '', errors: [refCheck.error] };
+      }
+      ref = refCheck.ref;
+    }
+    let subpath: string | undefined;
+    if (input.subpath !== undefined && input.subpath.trim().length > 0) {
+      const subpathCheck = validateGitSubpath(input.subpath);
+      if (!subpathCheck.ok) {
+        return { ok: false, id: '', errors: [subpathCheck.error] };
+      }
+      subpath = subpathCheck.subpath;
+    }
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ext-git-'));
+    const cloneDir = path.join(tmpRoot, 'repo');
+    try {
+      const cloned = await this.gitCloneRunner({
+        url: urlCheck.url,
+        ...(ref ? { ref } : {}),
+        destDir: cloneDir,
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+      });
+      if (!cloned.ok) {
+        return { ok: false, id: '', errors: [cloned.error || 'git clone 失败'] };
+      }
+      if (!fs.existsSync(cloneDir) || !fs.statSync(cloneDir).isDirectory()) {
+        return { ok: false, id: '', errors: ['git clone 未生成有效目录'] };
+      }
+
+      const realCloneDir = fs.realpathSync(cloneDir);
+      let realTargetDir = realCloneDir;
+      if (subpath) {
+        const candidate = path.resolve(realCloneDir, subpath);
+        if (!fs.existsSync(candidate)) {
+          return { ok: false, id: '', errors: [`仓库中未找到子目录：${subpath}`] };
+        }
+        const resolved = fs.realpathSync(candidate);
+        if (!isInsideDir(realCloneDir, resolved)) {
+          return { ok: false, id: '', errors: [`子目录路径越界：${subpath}`] };
+        }
+        if (!fs.statSync(resolved).isDirectory()) {
+          return { ok: false, id: '', errors: [`子目录不是有效目录：${subpath}`] };
+        }
+        realTargetDir = resolved;
+      }
+
+      const sourceRef = `${urlCheck.url}${ref ? `#${ref}` : ''}${subpath ? `:${subpath}` : ''}`;
+      return await this.installFromDirectory(realTargetDir, {
+        enable: input.enable,
+        source: { kind: 'git', ref: sourceRef },
+      });
+    } finally {
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup error */
+      }
+    }
   }
 
   private listDraftIds(): string[] {

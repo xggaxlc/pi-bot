@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  GitBranch,
   History,
   Loader2,
   Puzzle,
@@ -23,6 +24,7 @@ import {
   fetchExtensionBackups,
   fetchExtensionLogs,
   fetchExtensions,
+  importExtensionGit,
   importExtensionZip,
   reloadExtensions,
   rollbackExtension,
@@ -103,6 +105,7 @@ export interface ExtensionsTabViewProps {
   loading: boolean;
   reloading: boolean;
   importing: boolean;
+  gitImportOpen?: boolean;
   busyExtId: string | null;
   error: string | null;
   notice: string | null;
@@ -114,6 +117,8 @@ export interface ExtensionsTabViewProps {
   confirmDeleteId: string | null;
   onReload: () => void;
   onTriggerImport: () => void;
+  onToggleGitImport?: () => void;
+  onImportGit?: (input: { url: string; ref?: string; subpath?: string }) => void;
   onToggleExpand: (extId: string) => void;
   onToggleEnabled: (ext: ExtensionView) => void;
   onSaveScope: (extId: string, scope: ExtensionScope) => void;
@@ -659,6 +664,115 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
   );
 };
 
+interface GitImportFormProps {
+  importing: boolean;
+  onSubmit: (input: { url: string; ref?: string; subpath?: string }) => void;
+  onCancel: () => void;
+}
+
+const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCancel }) => {
+  const [url, setUrl] = useState('');
+  const [ref, setRef] = useState('');
+  const [subpath, setSubpath] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl || importing) return;
+    const trimmedRef = ref.trim();
+    const trimmedSubpath = subpath.trim();
+    onSubmit({
+      url: trimmedUrl,
+      ...(trimmedRef ? { ref: trimmedRef } : {}),
+      ...(trimmedSubpath ? { subpath: trimmedSubpath } : {}),
+    });
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      data-git-import-form
+      className="p-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2.5 shadow-[var(--shadow-xs)]"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs font-medium text-[var(--text-primary)] flex items-center gap-1.5">
+          <GitBranch className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+          <span>从 Git 仓库导入扩展</span>
+        </div>
+        <span className="text-[11px] text-[var(--text-muted)]">仅支持公开 https:// / http:// 地址（浅克隆）</span>
+      </div>
+
+      <div className="space-y-2">
+        <div className="space-y-1">
+          <label htmlFor="ext-git-url" className="block text-[11px] font-medium text-[var(--text-secondary)]">
+            Git 仓库地址
+          </label>
+          <input
+            id="ext-git-url"
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://github.com/owner/repo.git"
+            disabled={importing}
+            required
+            className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <label htmlFor="ext-git-ref" className="block text-[11px] font-medium text-[var(--text-secondary)]">
+              分支 / Tag（可选）
+            </label>
+            <input
+              id="ext-git-ref"
+              type="text"
+              value={ref}
+              onChange={(e) => setRef(e.target.value)}
+              placeholder="main"
+              disabled={importing}
+              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="ext-git-subpath" className="block text-[11px] font-medium text-[var(--text-secondary)]">
+              子目录（可选）
+            </label>
+            <input
+              id="ext-git-subpath"
+              type="text"
+              value={subpath}
+              onChange={(e) => setSubpath(e.target.value)}
+              placeholder="extensions/my-ext"
+              disabled={importing}
+              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-end gap-2 pt-0.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={importing}
+          className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+        >
+          取消
+        </button>
+        <button
+          type="submit"
+          disabled={importing || !url.trim()}
+          className="px-3 py-1 rounded-md bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+        >
+          {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          <span>{importing ? '导入中…' : '开始导入'}</span>
+        </button>
+      </div>
+    </form>
+  );
+};
+
 export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   extensions,
   bots,
@@ -666,6 +780,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   loading,
   reloading,
   importing,
+  gitImportOpen = false,
   busyExtId,
   error,
   notice,
@@ -677,6 +792,8 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   confirmDeleteId,
   onReload,
   onTriggerImport,
+  onToggleGitImport,
+  onImportGit,
   onToggleExpand,
   onToggleEnabled,
   onSaveScope,
@@ -711,6 +828,18 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
         >
           <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
         </button>
+        {onToggleGitImport && (
+          <button
+            type="button"
+            onClick={onToggleGitImport}
+            disabled={importing}
+            aria-expanded={gitImportOpen}
+            className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>从 Git 导入</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onTriggerImport}
@@ -722,6 +851,11 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
         </button>
       </div>
     </div>
+
+    {/* Collapsible Git URL import form */}
+    {gitImportOpen && onImportGit && onToggleGitImport && (
+      <GitImportForm importing={importing} onSubmit={onImportGit} onCancel={onToggleGitImport} />
+    )}
 
     {/* Safe mode warning */}
     {safeMode && (
@@ -792,7 +926,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
         <Puzzle className="w-6 h-6 mx-auto text-[var(--text-muted)] opacity-70" />
         <div className="text-xs font-medium text-[var(--text-primary)]">尚未安装任何功能扩展</div>
         <p className="text-[11.5px] text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
-          你可以点击右上角「导入 .zip」安装外部扩展包，或者直接在对话中让智能体按你的想法编写并启用新扩展。
+          你可以点击右上角「导入 .zip」或「从 Git 导入」安装外部扩展，也可以直接在对话中让智能体按你的想法编写并启用新扩展。
         </p>
       </div>
     ) : (
@@ -835,6 +969,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [gitImportOpen, setGitImportOpen] = useState(false);
   const [busyExtId, setBusyExtId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -902,6 +1037,30 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         );
       } catch (err) {
         setError(err instanceof Error ? err.message : '导入扩展失败');
+      } finally {
+        setImporting(false);
+      }
+    },
+    [syncList],
+  );
+
+  const handleImportGit = useCallback(
+    async (input: { url: string; ref?: string; subpath?: string }) => {
+      setImporting(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await importExtensionGit(input);
+        const latest = await fetchExtensions();
+        syncList(latest.extensions ?? []);
+        setGitImportOpen(false);
+        setNotice(
+          res.backupId
+            ? `扩展「${res.id}」已从 Git 更新安装（原版本已备份为 ${res.backupId}）。`
+            : `扩展「${res.id}」已从 Git 仓库导入安装。`,
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '从 Git 导入扩展失败');
       } finally {
         setImporting(false);
       }
@@ -1052,6 +1211,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         loading={loading}
         reloading={reloading}
         importing={importing}
+        gitImportOpen={gitImportOpen}
         busyExtId={busyExtId}
         error={error}
         notice={notice}
@@ -1063,6 +1223,8 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         confirmDeleteId={confirmDeleteId}
         onReload={() => void handleReload()}
         onTriggerImport={() => fileInputRef.current?.click()}
+        onToggleGitImport={() => setGitImportOpen((prev) => !prev)}
+        onImportGit={(input) => void handleImportGit(input)}
         onToggleExpand={(extId) => setExpandedIds((prev) => ({ ...prev, [extId]: !prev[extId] }))}
         onToggleEnabled={(ext) => void handleToggleEnabled(ext)}
         onSaveScope={(extId, scope) => void handleSaveScope(extId, scope)}

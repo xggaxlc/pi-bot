@@ -157,7 +157,7 @@ flowchart LR
   3. `ext_test`（按需隔离装草稿依赖 + 临时子进程实测 `/health`/工具/卡片 `onAction`，受 `extension.manage` 控制）
   4. `ext_apply`（原子切换草稿为生效版并备份旧版到 `extension-backups/`，或一键回滚，受 `extension.manage` 控制）
   5. `ext_manage`（启停与修改 Bot 作用域，受 `extension.manage` 控制）
-- **外部安装与分享**：设置页支持上传 `.zip`（登记 `MULTIPART_ROUTES`）、贴 Git URL 浅克隆导入、导入本地目录（默认拷贝入库避免符号链接逃逸）；支持一键导出 `.zip` 与一键「让 Bot 帮我改」。
+- **外部安装与分享**：设置页支持上传 `.zip`（登记 `MULTIPART_ROUTES`）、贴 Git URL 浅克隆导入与一键导出 `.zip`；修改/定制扩展直接在对话中通过 `plugin-author` skill 驱动智能体完成。
 
 ---
 
@@ -202,9 +202,9 @@ flowchart LR
 ### Phase 2：Bot 自造插件闭环 + 外部导入分享
 - `skills/plugin-author/` + `extensions-mgmt` 5 个工具（`ext_inspect / ext_save / ext_test / ext_apply / ext_manage`）
 - 设置页「扩展管理」懒加载 Tab（`configSchema` 自动表单、启停、Bot 作用域、日志、回滚）
-- `.zip` 上传/导出 + Git URL 浅克隆导入 + 一键「让 Bot 帮我改」+ `trash/extensions/` 回收站清理
+- `.zip` 上传/导出 + Git URL 浅克隆导入 + `trash/extensions/` 回收站清理
 
 ### Phase 3：增强体验（按需开启）
 - `manifest.commands` 接入命令面板 & `/` 斜杠补全
 - 高级单文件 `srcdoc` 沙盒 `<iframe>` 兜底插槽（纯 `postMessage` + 主题变量同步）
-- 官方参考插件与社区模板库
+- 逐步将其他内置能力拆分为内置扩展

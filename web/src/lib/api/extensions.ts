@@ -111,6 +111,26 @@ export async function importExtensionZip(
   };
 }
 
+export function importExtensionGit(input: {
+  url: string;
+  ref?: string;
+  subpath?: string;
+  enable?: boolean;
+}): Promise<{ ok: boolean; id: string; backupId?: string; extension?: ExtensionView }> {
+  return api<{ ok: boolean; id: string; backupId?: string; extension?: ExtensionView }>(
+    '/api/extensions/import-git',
+    {
+      method: 'POST',
+      body: {
+        url: input.url,
+        ...(input.ref ? { ref: input.ref } : {}),
+        ...(input.subpath ? { subpath: input.subpath } : {}),
+        ...(input.enable !== undefined ? { enable: input.enable } : {}),
+      },
+    },
+  );
+}
+
 export function exportExtensionUrl(extId: string): string {
   return `/api/extensions/${encodeURIComponent(extId)}/export`;
 }
