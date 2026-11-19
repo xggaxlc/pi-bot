@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { CalendarClock, MoreVertical, ShieldAlert } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
@@ -38,6 +38,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   onOpenSchedules,
   menuContent,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
   const status = botStatusOf(unread, running);
   const unreadLabel = `${formatUnreadCount(unread)} 条未读`;
   const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
@@ -98,6 +99,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   return (
     <div
       onClick={onSelect}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenuOpen(true);
+      }}
       className={cn(
         'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border',
         isActive
@@ -171,7 +176,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
 
       {/* 操作菜单 ··· */}
       <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-        <DropdownMenu.Root>
+        <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenu.Trigger asChild>
             <button
               aria-label="更多操作"
@@ -187,6 +192,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
             <DropdownMenu.Content
               align="end"
               sideOffset={4}
+              onContextMenu={(event) => event.stopPropagation()}
               className="w-48 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs animate-in fade-in outline-none select-none"
             >
               {menuContent}

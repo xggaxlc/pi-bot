@@ -97,6 +97,37 @@ async function botWithDm(name: string): Promise<{ botId: string; conversationId:
   return { botId: bot.id, conversationId: String(conversation.id) };
 }
 
+test('喜爱阻止 HTTP 和平台工具删除，取消喜爱后仍可删除', async () => {
+  const { botId, conversationId } = await botWithDm('Favorite Bot');
+  const url = `http://localhost/api/bots/${botId}`;
+  const patch = (body: object) => app.request(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  assert.equal((await patch({ favorite: true })).status, 200);
+  assert.equal((await patch({ title: '仍可编辑' })).status, 200);
+  assert.equal(platform.store.getBot(botId)?.favorite, true);
+  assert.equal(platform.store.cloneBot(botId, { name: 'Favorite Clone' }).favorite, undefined);
+
+  for (const suffix of ['', '?purgeConversations=1']) {
+    const res = await app.request(url + suffix, { method: 'DELETE' });
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), { error: '取消喜爱后可删除' });
+  }
+  assert.deepEqual(await platform['services'].deleteBot?.(botId), {
+    ok: false,
+    message: '取消喜爱后可删除',
+  });
+  assert.equal((await platform.transcript(conversationId)).length, 1);
+
+  assert.equal((await patch({ favorite: false })).status, 200);
+  assert.equal(platform.store.getBot(botId)?.favorite, undefined);
+  assert.equal((await app.request(url, { method: 'DELETE' })).status, 200);
+  assert.equal(platform.store.getBot(botId), undefined);
+});
+
 test('A 反控：不传 purgeConversations —— 两个库的行一行不动，响应与今天逐字一致', async () => {
   const { botId, conversationId } = await botWithDm('Cascade Keep');
   const worker = await platform.harnessInstance.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
