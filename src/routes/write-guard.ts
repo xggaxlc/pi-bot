@@ -20,6 +20,7 @@ export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
 /** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
 const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/bots\/[^/]+\/messages$/ },
+  { method: 'POST', path: /^\/api\/extensions\/import$/ },
 ];
 
 export interface WriteGuardOptions {

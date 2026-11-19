@@ -324,7 +324,7 @@ export class ExtensionHostService {
   readonly db: ExtensionsDb;
   readonly secretRefs = new SecretRefStore();
 
-  private readonly extensionsDir: string;
+  readonly extensionsDir: string;
   private readonly events: EventBus;
   private readonly startupTimeoutMs: number;
   private readonly callTimeoutMs: number;

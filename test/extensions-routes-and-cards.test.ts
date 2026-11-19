@@ -539,3 +539,160 @@ test('HTTP routes /api/extensions & /api/ext/* drive Demo 1 (perf-metrics) and D
     await host.stop();
   }
 });
+
+test('Extension routes: multipart .zip import (wrapped & root), zip-slip rejection, .zip export, backups, and rollback', async () => {
+  const { ExtensionAuthoringService } = await import('../src/runtime/extension-authoring.js');
+  const { createZip, readZip } = await import('../src/util/zip.js');
+
+  const dataDir = fs.mkdtempSync(path.join(tmpRoot, 'routes-zip-'));
+  const extDir = path.join(dataDir, 'extensions');
+  const dbFile = path.join(dataDir, 'extensions.db');
+  const events = new EventBus();
+  const host = new ExtensionHostService({
+    extensionsDir: extDir,
+    dbFile,
+    events,
+    startupTimeoutMs: 5000,
+    callTimeoutMs: 5000,
+  });
+  const authoring = new ExtensionAuthoringService({
+    host,
+    extensionsDir: extDir,
+    draftsDir: path.join(dataDir, 'extensions-drafts'),
+    backupsDir: path.join(dataDir, 'extensions-backups'),
+    trashDir: path.join(dataDir, 'trash', 'extensions'),
+  });
+  await host.start({
+    registry: createRegistry(),
+    getBotIds: () => ['bot-1'],
+    getConversationBotId: () => 'bot-1',
+    appendCardEntry: async () => {},
+    appendBotReply: async () => {},
+  });
+
+  const app = new Hono();
+  app.use('*', writeGuard());
+  registerExtensions(app, { extensionHost: host, extensionAuthoring: authoring });
+
+  try {
+    // 1) Import v1.0.0 wrapped in top-level folder (standard macOS/Windows zip layout)
+    const manifestV1 = {
+      id: 'zip-metrics',
+      name: '压缩包指标',
+      version: '1.0.0',
+      description: 'v1 footer',
+      runtime: 'none',
+      ui: {
+        messageFooter: {
+          items: [{ label: '版本', template: 'v1' }],
+        },
+      },
+    };
+    const zipV1 = createZip([
+      { path: 'zip-metrics/manifest.json', data: JSON.stringify(manifestV1, null, 2) },
+      { path: '__MACOSX/._manifest.json', data: 'junk' },
+    ]);
+    const formV1 = new FormData();
+    formV1.append('file', new Blob([new Uint8Array(zipV1)], { type: 'application/zip' }), 'zip-metrics.zip');
+    const importV1Res = await app.request('http://localhost:3400/api/extensions/import', {
+      method: 'POST',
+      headers: { origin: 'http://localhost:3400', host: 'localhost:3400' },
+      body: formV1,
+    });
+    assert.equal(importV1Res.status, 200);
+    const importV1Body = (await importV1Res.json()) as { ok: boolean; id: string; extension: { version: string } };
+    assert.equal(importV1Body.ok, true);
+    assert.equal(importV1Body.id, 'zip-metrics');
+    assert.equal(importV1Body.extension.version, '1.0.0');
+
+    // 2) Export as .zip and verify readZip parses it cleanly (excluding node_modules)
+    fs.mkdirSync(path.join(extDir, 'zip-metrics', 'node_modules', 'dummy'), { recursive: true });
+    fs.writeFileSync(path.join(extDir, 'zip-metrics', 'node_modules', 'dummy', 'index.js'), 'x');
+    const exportRes = await app.request('http://localhost:3400/api/extensions/zip-metrics/export');
+    assert.equal(exportRes.status, 200);
+    assert.match(exportRes.headers.get('content-disposition') ?? '', /zip-metrics\.zip/);
+    const exportedBuf = Buffer.from(await exportRes.arrayBuffer());
+    const unpacked = readZip(exportedBuf);
+    assert.deepEqual(
+      unpacked.map((e) => e.path),
+      ['zip-metrics/manifest.json'],
+    );
+
+    // 3) Import v2.0.0 directly at zip root -> automatically backs up v1.0.0
+    const manifestV2 = { ...manifestV1, version: '2.0.0', description: 'v2 footer' };
+    const zipV2 = createZip([{ path: 'manifest.json', data: JSON.stringify(manifestV2, null, 2) }]);
+    const formV2 = new FormData();
+    formV2.append('file', new Blob([new Uint8Array(zipV2)], { type: 'application/zip' }), 'zip-metrics-v2.zip');
+    const importV2Res = await app.request('http://localhost:3400/api/extensions/import', {
+      method: 'POST',
+      headers: { origin: 'http://localhost:3400', host: 'localhost:3400' },
+      body: formV2,
+    });
+    assert.equal(importV2Res.status, 200);
+    const importV2Body = (await importV2Res.json()) as {
+      ok: boolean;
+      backupId?: string;
+      extension: { version: string };
+    };
+    assert.ok(importV2Body.backupId);
+    assert.equal(importV2Body.extension.version, '2.0.0');
+
+    // 4) List backups & rollback to v1.0.0
+    const backupsRes = await app.request('http://localhost:3400/api/extensions/zip-metrics/backups');
+    assert.equal(backupsRes.status, 200);
+    const backupsBody = (await backupsRes.json()) as {
+      extId: string;
+      backups: Array<{ stamp: string; version?: string }>;
+    };
+    assert.equal(backupsBody.backups.length, 1);
+    assert.equal(backupsBody.backups[0].version, '1.0.0');
+
+    const rollbackRes = await app.request('http://localhost:3400/api/extensions/zip-metrics/rollback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:3400',
+        host: 'localhost:3400',
+      },
+      body: JSON.stringify({ stamp: backupsBody.backups[0].stamp }),
+    });
+    assert.equal(rollbackRes.status, 200);
+    const rollbackBody = (await rollbackRes.json()) as {
+      ok: boolean;
+      restoredFrom: string;
+      extension: { version: string };
+    };
+    assert.equal(rollbackBody.ok, true);
+    assert.equal(rollbackBody.extension.version, '1.0.0');
+
+    // 5) Reject zip-slip traversal
+    const evilZip = createZip([
+      { path: '../escape.txt', data: 'boom' },
+      { path: 'manifest.json', data: JSON.stringify(manifestV1) },
+    ]);
+    const evilForm = new FormData();
+    evilForm.append('file', new Blob([new Uint8Array(evilZip)], { type: 'application/zip' }), 'evil.zip');
+    const evilRes = await app.request('http://localhost:3400/api/extensions/import', {
+      method: 'POST',
+      headers: { origin: 'http://localhost:3400', host: 'localhost:3400' },
+      body: evilForm,
+    });
+    assert.equal(evilRes.status, 400);
+    const evilBody = (await evilRes.json()) as { ok: boolean; code: string };
+    assert.equal(evilBody.ok, false);
+    assert.equal(evilBody.code, 'invalid_zip');
+
+    // 6) Cross-origin multipart import rejected by writeGuard with 403
+    const crossOriginForm = new FormData();
+    crossOriginForm.append('file', new Blob([new Uint8Array(zipV1)], { type: 'application/zip' }), 'x.zip');
+    const crossOriginRes = await app.request('http://localhost:3400/api/extensions/import', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example', host: 'localhost:3400' },
+      body: crossOriginForm,
+    });
+    assert.equal(crossOriginRes.status, 403);
+  } finally {
+    await host.stop();
+  }
+});
+

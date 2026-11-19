@@ -587,3 +587,115 @@ test('frontend review regressions: when-clause unwrapping, malformed UiBlocks, i
   assert.equal(merged[0]?.extCard?.status, 'resolved');
   assert.equal(merged[0]?.extCard?.updatedAt, 2000);
 });
+
+test('ExtensionsTab & ExtensionsTabView render empty, safe-mode, and populated management UI; hash route supports settings/extensions', async () => {
+  const { ExtensionsTab, ExtensionsTabView } = await importWeb<{
+    ExtensionsTab: any;
+    ExtensionsTabView: any;
+  }>('features/settings/ExtensionsTab');
+  const { parseHash, formatHash } = await importWeb<{
+    parseHash: (hash: string) => { botId: string | null; settingsTab: string | null; workId: string | null };
+    formatHash: (route: { botId: string | null; settingsTab: string | null; workId: string | null }) => string;
+  }>('store/route');
+
+  // Hash route round-trip for #/b/:id/settings/extensions
+  const parsed = parseHash('#/b/bot-1/settings/extensions');
+  assert.deepEqual(parsed, { botId: 'bot-1', settingsTab: 'extensions', workId: null });
+  assert.equal(formatHash(parsed), '#/b/bot-1/settings/extensions');
+
+  // Stateful ExtensionsTab SSR mounts cleanly without crashing (no effects run in SSR)
+  const containerHtml = await renderUi(h(ExtensionsTab, { bots: [{ id: 'bot-1', name: 'ALPHA' }] }));
+  assert.match(containerHtml, /data-extensions-tab/);
+  assert.match(containerHtml, /功能扩展/);
+  assert.match(containerHtml, /导入 \.zip/);
+
+  const noop = () => {};
+  const baseViewProps = {
+    bots: [
+      { id: 'bot-1', name: 'ALPHA' },
+      { id: 'bot-2', name: 'BETA' },
+    ],
+    loading: false,
+    reloading: false,
+    importing: false,
+    busyExtId: null,
+    error: null,
+    notice: null,
+    expandedIds: {},
+    logsByExtId: {},
+    logsLoadingId: null,
+    backupsByExtId: {},
+    backupsLoadingId: null,
+    confirmDeleteId: null,
+    onReload: noop,
+    onTriggerImport: noop,
+    onToggleExpand: noop,
+    onToggleEnabled: noop,
+    onSaveScope: noop,
+    onSaveConfig: noop,
+    onLoadLogs: noop,
+    onLoadBackups: noop,
+    onRollback: noop,
+    onRequestDelete: noop,
+    onConfirmDelete: noop,
+  };
+
+  // Empty + safeMode banner
+  const emptySafeHtml = await renderUi(
+    h(ExtensionsTabView, {
+      ...baseViewProps,
+      extensions: [],
+      safeMode: true,
+    }),
+  );
+  assert.match(emptySafeHtml, /data-extensions-safe-mode/);
+  assert.match(emptySafeHtml, /PI_BOT_SAFE_MODE=1/);
+  assert.match(emptySafeHtml, /data-extensions-empty/);
+  assert.match(emptySafeHtml, /尚未安装任何功能扩展/);
+
+  // Populated expanded extension with tools, configSchema, scope, export link, and delete confirmation
+  const populatedExt: ExtensionView = makeTodoExt({
+    tools: [
+      {
+        name: 'todo_update',
+        fullName: 'ext__interactive-kit__todo_update',
+        description: '更新会话待办列表',
+        risk: 'write',
+      },
+    ],
+    configSchema: [
+      {
+        key: 'remindPending',
+        label: '未完成时提醒',
+        type: 'boolean',
+        default: true,
+        description: '仍有未完成待办时注入提醒',
+      },
+      {
+        key: 'maxItems',
+        label: '最大条数',
+        type: 'number',
+        default: 20,
+      },
+    ],
+    config: { remindPending: true, maxItems: 20 },
+  });
+
+  const populatedHtml = await renderUi(
+    h(ExtensionsTabView, {
+      ...baseViewProps,
+      extensions: [populatedExt],
+      safeMode: false,
+      expandedIds: { 'interactive-kit': true },
+      confirmDeleteId: 'interactive-kit',
+    }),
+  );
+  assert.match(populatedHtml, /data-extension-card="interactive-kit"/);
+  assert.match(populatedHtml, /ext__interactive-kit__todo_update/);
+  assert.match(populatedHtml, /未完成时提醒/);
+  assert.match(populatedHtml, /最大条数/);
+  assert.match(populatedHtml, /\/api\/extensions\/interactive-kit\/export/);
+  assert.match(populatedHtml, /移入回收站（保留 7 天）/);
+  assert.match(populatedHtml, /ALPHA/);
+});
+
