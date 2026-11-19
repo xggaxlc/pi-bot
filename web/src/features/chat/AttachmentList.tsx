@@ -36,12 +36,51 @@ const TEXT_AND_DOC_EXTS = new Set([
 
 type FileIcon = React.FC<{ className?: string }>;
 
-const ICON_GROUPS: Array<[Set<string>, FileIcon]> = [
-  [SPREADSHEET_EXTS, FileSpreadsheet],
-  [ARCHIVE_EXTS, FileArchive],
-  [CODE_EXTS, FileCode2],
-  [TEXT_AND_DOC_EXTS, FileText],
+interface FileVisual {
+  Icon: FileIcon;
+  badgeClass: string;
+}
+
+const FILE_VISUALS: Array<[Set<string>, FileVisual]> = [
+  [
+    SPREADSHEET_EXTS,
+    {
+      Icon: FileSpreadsheet,
+      badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+    },
+  ],
+  [
+    ARCHIVE_EXTS,
+    {
+      Icon: FileArchive,
+      badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/25',
+    },
+  ],
+  [
+    CODE_EXTS,
+    {
+      Icon: FileCode2,
+      badgeClass: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25',
+    },
+  ],
+  [
+    TEXT_AND_DOC_EXTS,
+    {
+      Icon: FileText,
+      badgeClass: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/25',
+    },
+  ],
 ];
+
+const DEFAULT_FILE_VISUAL: FileVisual = {
+  Icon: File,
+  badgeClass: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+};
+
+const BOT_DEFAULT_FILE_VISUAL: FileVisual = {
+  Icon: File,
+  badgeClass: 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border-emerald-500/25',
+};
 
 function extensionOf(name: string): string {
   const index = name.lastIndexOf('.');
@@ -49,18 +88,20 @@ function extensionOf(name: string): string {
   return name.slice(index + 1).toLowerCase();
 }
 
-function iconFor(name: string): FileIcon {
+function visualFor(name: string, isBot: boolean): FileVisual {
   const ext = extensionOf(name);
-  for (const [exts, Icon] of ICON_GROUPS) {
-    if (exts.has(ext)) return Icon;
+  for (const [exts, visual] of FILE_VISUALS) {
+    if (exts.has(ext)) return visual;
   }
-  return File;
+  return isBot ? BOT_DEFAULT_FILE_VISUAL : DEFAULT_FILE_VISUAL;
 }
 
 export interface AttachmentListProps {
   attachments: ThreadAttachment[];
   /** `end` = 用户气泡（右对齐），`start` = Bot / 轨迹卡片（左对齐）。 */
   align?: 'start' | 'end';
+  /** `bot` 用于 Bot 主动投递的 `app.bot-file`，强调交付卡识别度与可点击感。 */
+  variant?: 'default' | 'bot';
   entryId?: string;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
   className?: string;
@@ -75,6 +116,7 @@ export interface AttachmentListProps {
 export const AttachmentList: React.FC<AttachmentListProps> = ({
   attachments,
   align = 'start',
+  variant = 'default',
   entryId,
   onOpenLightbox,
   className = '',
@@ -89,6 +131,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const isBot = variant === 'bot';
   const canDelete = Boolean(deletable && conversationId && entryId);
   const rows = (attachments ?? [])
     .map((att, index) => ({ att, index }))
@@ -116,7 +159,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     }
   };
 
-  const deleteButton = (index: number, name: string) => (
+  const imageDeleteButton = (index: number, name: string) => (
     <Hint label={`删除附件 ${name}`}>
       <button
         type="button"
@@ -127,7 +170,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           event.preventDefault();
           setTarget({ index, name });
         }}
-        className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)]/95 text-[var(--text-secondary)] border border-[var(--border-subtle)] shadow-xs hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+        className="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 border border-white/20 backdrop-blur-xs shadow-xs hover:bg-rose-600 hover:border-rose-500 hover:text-white transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
       >
         <Trash2 className="w-3 h-3" />
       </button>
@@ -139,7 +182,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   return (
     <div className={`min-w-0 max-w-full ${className}`.trim()}>
       <ul
-        className={`flex flex-wrap gap-2 min-w-0 max-w-full ${align === 'end' ? 'justify-end' : 'justify-start'}`}
+        className={`flex flex-wrap gap-2.5 min-w-0 max-w-full ${align === 'end' ? 'justify-end' : 'justify-start'}`}
         data-attachment-list={rows.length}
       >
         {rows.map(({ att, index }) => {
@@ -150,6 +193,9 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
               imageRows.length === 1
                 ? 'w-36 h-36 sm:w-40 sm:h-40 object-cover block'
                 : 'w-24 h-24 sm:w-28 sm:h-28 object-cover block';
+            const imageFrameClass = isBot
+              ? 'cursor-zoom-in block overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] shadow-sm hover:border-[var(--accent-brand)] hover:opacity-95 transition-all'
+              : 'cursor-zoom-in block overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] shadow-xs hover:opacity-95 transition-opacity';
             return (
               <li key={`${att.url}-${index}`} className="group relative shrink-0 min-w-0 max-w-full">
                 <Hint label="点击查看大图">
@@ -160,7 +206,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         onOpenLightbox({ entryId, images: imageRows.map((row) => row.att), index: imageIndex });
                       }
                     }}
-                    className="cursor-zoom-in block overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] shadow-xs hover:opacity-95 transition-opacity"
+                    className={imageFrameClass}
                     aria-label={`查看图片 ${att.name}`}
                   >
                     <img
@@ -172,34 +218,49 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                   </button>
                 </Hint>
                 {canDelete && (
-                  <span className="absolute right-1.5 top-1.5">{deleteButton(index, att.name)}</span>
+                  <span className="absolute right-1.5 top-1.5">{imageDeleteButton(index, att.name)}</span>
                 )}
               </li>
             );
           }
 
-          const Icon = iconFor(att.name);
+          const { Icon, badgeClass } = visualFor(att.name, isBot);
+          const ext = extensionOf(att.name);
           const size = formatAttachmentSize(att.bytes);
+          const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || '文件';
           const canPreview = Boolean(att.url && previewKindFor(att.name) !== null);
-          // 非图片：卡片 + 下载；可预览格式附带沙盒预览入口。`download` 让浏览器用原名保存。
+          const hasDownloadUrl = Boolean(att.url);
+          const cardClass = isBot
+            ? 'flex items-stretch overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:border-y-stone-400/70 hover:border-r-stone-400/70 dark:hover:border-y-stone-500/70 dark:hover:border-r-stone-500/70'
+            : 'flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs transition-colors hover:border-stone-400/70 dark:hover:border-stone-500/70';
+          const downloadPillClass = isBot
+            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] transition-colors group-hover/download:bg-[var(--accent-brand)] group-hover/download:text-[var(--accent-brand-fg)]'
+            : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
+
+          // 非图片：类型色标 + 文件名/元信息 + 显眼下载动作；可预览与删除按钮内嵌右侧分段栏，避免悬浮圆钮压边。
           return (
-            <li key={`${att.url}-${index}`} className="group relative max-w-[300px] min-w-0">
-              <div className="flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs">
+            <li key={`${att.url}-${index}`} className="group relative min-w-0 max-w-full sm:min-w-[260px] sm:max-w-[420px]">
+              <div className={cardClass} data-attachment-variant={isBot ? 'bot' : 'default'}>
                 <a
                   href={attachmentDownloadHref(att.url, att.name)}
                   download={att.name}
                   data-attachment-file={att.name}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                  className="group/download flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
                   title={`下载 ${att.name}`}
                 >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border ${badgeClass}`}>
                     <Icon className="w-4 h-4" />
                   </span>
                   <span className="min-w-0 flex flex-1 flex-col leading-tight">
-                    <span className="truncate font-medium text-[var(--text-primary)]">{att.name}</span>
-                    <span className="text-[10px] text-[var(--text-muted)] tabular-nums">{size ? `${size} · 下载` : '下载'}</span>
+                    <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">{att.name}</span>
+                    <span className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] tabular-nums">{metaLabel}</span>
                   </span>
-                  <Download className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                  {hasDownloadUrl && (
+                    <span className={downloadPillClass}>
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>下载</span>
+                    </span>
+                  )}
                 </a>
                 {canPreview && (
                   <Hint label={`预览 ${att.name}`}>
@@ -208,15 +269,31 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       data-attachment-preview={att.name}
                       aria-label={`预览 ${att.name}`}
                       onClick={() => setPreviewTarget(att)}
-                      className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] px-3 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       <span>预览</span>
                     </button>
                   </Hint>
                 )}
+                {canDelete && (
+                  <Hint label={`删除附件 ${att.name}`}>
+                    <button
+                      type="button"
+                      data-attachment-delete={index}
+                      aria-label={`删除附件 ${att.name}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                        setTarget({ index, name: att.name });
+                      }}
+                      className="flex shrink-0 items-center justify-center border-l border-[var(--border-subtle)] px-2.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </Hint>
+                )}
               </div>
-              {canDelete && <span className="absolute -right-1.5 -top-1.5 z-10">{deleteButton(index, att.name)}</span>}
             </li>
           );
         })}

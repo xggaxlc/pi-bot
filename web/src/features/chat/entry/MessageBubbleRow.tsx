@@ -160,6 +160,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
           <AttachmentList
             attachments={entry.attachments}
             align="start"
+            variant={entry.role === 'bot-file' ? 'bot' : 'default'}
             entryId={entry.id}
             conversationId={entry.conversationId}
             deletable={entry.role === 'bot-file'}

@@ -62,6 +62,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
         {hasAttachments && (
           <AttachmentList
             attachments={attachments}
+            variant={entry.role === 'bot-file' ? 'bot' : 'default'}
             entryId={entry.id}
             conversationId={entry.conversationId}
             deletable={entry.role === 'bot-file'}
