@@ -2,6 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
+import { attachmentDownloadHref } from '../../lib/attachments';
 
 export interface LightboxImage {
   url: string;
@@ -55,7 +56,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
             {current && (
               <Hint label="在新标签打开原图">
                 <a
-                  href={current.url}
+                  href={attachmentDownloadHref(current.url, current.name)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors text-[11px] font-medium"

@@ -373,3 +373,19 @@ export function pasteFileName(date = new Date()): string {
 }
 
 export const FILE_ACCEPT = '*/*';
+
+const UPLOAD_URL_RE = /^\/api\/bots\/[^/]+\/uploads\/[^/?#]+(?:[?#].*)?$/;
+
+/**
+ * 为 `/api/bots/:id/uploads/:storedName` 拼上 `?filename=<原名>`，让服务端在
+ * `Content-Disposition` 里回传原始文件名（浏览器会优先采用响应头里的文件名，覆盖 `<a download>`）。
+ * 对 `blob:` 或外链保持原样不动。
+ */
+export function attachmentDownloadHref(url: string | undefined, name?: string): string | undefined {
+  if (!url || !name || !UPLOAD_URL_RE.test(url)) return url;
+  const hashIdx = url.indexOf('#');
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}filename=${encodeURIComponent(name)}${hash}`;
+}

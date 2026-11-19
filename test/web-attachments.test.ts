@@ -11,6 +11,7 @@ const {
   MAX_MATERIALIZE_BYTES,
   MAX_TOTAL_ATTACHMENTS_BYTES,
   EMPTY_DROP_ERROR,
+  attachmentDownloadHref,
   attachmentError,
   canBrowserPreviewImage,
   classifyAttachmentWithReadCheck,
@@ -354,6 +355,41 @@ test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without
   assert.doesNotMatch(oversizedPreview, /<iframe/);
   assert.match(oversizedPreview, /超过 1 MB/);
   assert.match(oversizedPreview, /href="\/uploads\/huge\.html"[^>]+download="huge\.html"/);
+});
+
+test('attachmentDownloadHref and download links pass ?filename= for /api/bots/:id/uploads/:storedName', async () => {
+  const storedUrl = '/api/bots/bot-1/uploads/13cf1e903d889c3223ab5808a1a4d113.docx';
+  const expectedHref = `${storedUrl}?filename=${encodeURIComponent('扫码采集方案.docx')}`;
+
+  assert.equal(attachmentDownloadHref(storedUrl, '扫码采集方案.docx'), expectedHref);
+  assert.equal(attachmentDownloadHref('blob:http://localhost/123', 'photo.png'), 'blob:http://localhost/123');
+  assert.equal(attachmentDownloadHref('/uploads/plain.txt', 'plain.txt'), '/uploads/plain.txt');
+  assert.equal(attachmentDownloadHref(undefined, 'a.docx'), undefined);
+
+  const listHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [{ name: '扫码采集方案.docx', kind: 'file', url: storedUrl, bytes: 39200 }],
+    }),
+  );
+  assert.ok(
+    listHtml.includes(`href="${expectedHref}"`),
+    `AttachmentList download href should include ?filename= (got: ${listHtml})`,
+  );
+
+  const previewUrl = '/api/bots/bot-1/uploads/99aa88bb.md';
+  const expectedPreviewHref = `${previewUrl}?filename=${encodeURIComponent('方案说明.md')}`;
+  const dialogHtml = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: '方案说明.md', url: previewUrl, bytes: 128 },
+      initialContent: '# Hello',
+    }),
+  );
+  assert.ok(
+    dialogHtml.includes(`href="${expectedPreviewHref}"`),
+    `FilePreviewDialog download href should include ?filename=`,
+  );
 });
 
 test('AttachmentList 单图使用固定宽高缩略图 + object-cover 防溢出，多图使用九宫格固定正方形网格', async () => {
