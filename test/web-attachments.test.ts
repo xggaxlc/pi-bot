@@ -298,6 +298,37 @@ test('AttachmentList renders download link and preview button only for previewab
   assert.ok((html.match(/lucide-file-code/g) ?? []).length >= 2, 'html and svg use FileCode2');
 });
 
+test('AttachmentList bot variant highlights file deliverables and places delete button inline without floating corner overlap', async () => {
+  const botHtml = await renderUi(
+    h(AttachmentList, {
+      variant: 'bot',
+      entryId: 'e-1',
+      conversationId: 'conv-1',
+      deletable: true,
+      attachments: [
+        { name: 'fox_snow_5s.zip', kind: 'file', url: '/api/bots/b1/uploads/abc.zip', bytes: 1258291 },
+        { name: 'report.html', kind: 'text', url: '/api/bots/b1/uploads/rep.html', bytes: 2048 },
+      ],
+    }),
+  );
+
+  assert.match(botHtml, /data-attachment-variant="bot"/);
+  assert.match(botHtml, /border-l-\[var\(--accent-brand\)\]/, 'bot 附件卡带左侧主题强调条');
+  assert.match(botHtml, /bg-amber-500\/15/, '压缩包使用琥珀色图标徽章');
+  assert.match(botHtml, /bg-sky-500\/15/, '代码/HTML 使用天蓝色图标徽章');
+  assert.match(botHtml, /ZIP · 1\.2 MB/, '展示大写格式标签与大小');
+  assert.match(botHtml, /data-attachment-delete="0"/, '保留删除按钮');
+  assert.equal(botHtml.includes('-right-1.5 -top-1.5'), false, '文件卡删除按钮不再悬浮压在右上角边框上');
+
+  const defaultHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [{ name: 'notes.txt', kind: 'text', url: '/uploads/notes.txt', bytes: 512 }],
+    }),
+  );
+  assert.match(defaultHtml, /data-attachment-variant="default"/);
+  assert.equal(defaultHtml.includes('border-l-[var(--accent-brand)]'), false, '普通附件不使用 bot 强调条');
+});
+
 test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without allow-same-origin', async () => {
   const source = readWebSource('features/chat/FilePreviewDialog.tsx');
   assert.equal(source.includes('allow-same-origin'), false, 'FilePreviewDialog must NEVER include allow-same-origin');

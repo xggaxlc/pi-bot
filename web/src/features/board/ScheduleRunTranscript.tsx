@@ -212,6 +212,7 @@ export const ScheduleRunMessageCard: React.FC<ScheduleRunMessageCardProps> = ({
           <AttachmentList
             attachments={attachments}
             align="start"
+            variant={entry.role === 'bot-file' ? 'bot' : 'default'}
             entryId={entry.id}
             conversationId={entry.conversationId}
             deletable={entry.role === 'bot-file'}
