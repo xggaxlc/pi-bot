@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Puzzle } from 'lucide-react';
 import { clearExtState } from '../../app/appStore';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { fetchExtensionState, submitExtPanelAction } from '../../lib/api';
+import { fetchExtensionPanelHtml, fetchExtensionState, submitExtPanelAction } from '../../lib/api';
 import { extStateCacheKey, isExtensionEnabledForBot, normalizeUiBlocks } from '../../lib/extExpr';
 import { useSlice } from '../../store/useStore';
 import type { BotConfig, ExtensionActionPayload, ExtensionView } from '../../types';
 import { InspectorSection } from '../inspector/InspectorSection';
+import { SandboxedIframeBlock } from './SandboxedIframeBlock';
 import { UiBlockRenderer } from './UiBlockRenderer';
 
 export interface ExtStateEntry {
@@ -72,6 +73,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
   const cached = extStatesOverride ? (cacheKey ? extStatesOverride[cacheKey] : undefined) : storeCached;
 
   const [fetched, setFetched] = useState<{ cacheKey: string; value: unknown } | null>(null);
+  const [panelHtml, setPanelHtml] = useState<{ extId: string; html: string; height?: number } | null>(null);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState('');
@@ -79,6 +81,27 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
   useEffect(() => {
     setError('');
   }, [cacheKey]);
+
+  const htmlFile = panel?.htmlFile;
+  useEffect(() => {
+    if (!htmlFile || typeof window === 'undefined') {
+      setPanelHtml(null);
+      return;
+    }
+    let cancelled = false;
+    fetchExtensionPanelHtml(ext.id)
+      .then((res) => {
+        if (cancelled) return;
+        setPanelHtml({ extId: ext.id, html: res.html, height: res.height });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : '加载自定义面板失败');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ext.id, ext.updatedAt, htmlFile]);
 
   useEffect(() => {
     if (!hasPanel || !scopeId || !cacheKey || typeof window === 'undefined') return;
@@ -119,6 +142,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
   const fetchedForCurrentKey = fetched && fetched.cacheKey === cacheKey ? fetched.value : undefined;
   const value = cached !== undefined ? cached.value : fetchedForCurrentKey;
   const blocks = normalizeUiBlocks(value);
+  const htmlForCurrent = panelHtml && panelHtml.extId === ext.id ? panelHtml : null;
 
   const handleAction = async (payload: ExtensionActionPayload) => {
     if (!conversationId || pendingRef.current) return;
@@ -154,7 +178,17 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
         }
       >
         <div className="pt-0.5 space-y-2 select-text" data-ext-inspector-panel={ext.id}>
-          {blocks && blocks.length > 0 ? (
+          {htmlForCurrent ? (
+            <SandboxedIframeBlock
+              id={`panel-${ext.id}`}
+              title={panel.title}
+              html={htmlForCurrent.html}
+              height={htmlForCurrent.height ?? panel.height}
+              data={value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : { value: value ?? null }}
+              disabled={pending || !conversationId}
+              onAction={conversationId && ext.runtime === 'node' ? handleAction : undefined}
+            />
+          ) : blocks && blocks.length > 0 ? (
             <UiBlockRenderer
               blocks={blocks}
               compact={true}

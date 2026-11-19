@@ -69,6 +69,15 @@ const panelActionSchema = obj(
   { open: false },
 );
 
+const commandActionSchema = obj(
+  {
+    conversationId: str(),
+    commandName: str(),
+    args: opt(str()),
+  },
+  { open: false },
+);
+
 function collectExportEntries(rootDir: string, extId: string): ZipEntry[] {
   const entries: ZipEntry[] = [];
   const walk = (dir: string, relPrefix: string) => {
@@ -423,5 +432,38 @@ export function registerExtensions(
       return c.json(payload, (statusCode ?? 400) as 400 | 403 | 404 | 409 | 500);
     }
     return c.json(payload);
+  });
+
+  app.post('/api/ext/:extId/command', async (c) => {
+    const extId = c.req.param('extId');
+    const body = await parseJsonBody(c, commandActionSchema);
+    if (!body.conversationId.trim() || !body.commandName.trim()) {
+      return c.json({ ok: false, error: 'conversationId 和 commandName 不能为空' }, 400);
+    }
+    const { statusCode, ...payload } = await host.invokeCommandAction(
+      extId,
+      body.conversationId.trim(),
+      body.commandName.trim(),
+      body.args,
+    );
+    if (!payload.ok) {
+      return c.json(payload, (statusCode ?? 400) as 400 | 403 | 404 | 409 | 500);
+    }
+    return c.json(payload);
+  });
+
+  app.get('/api/ext/:extId/panel/html', (c) => {
+    const extId = c.req.param('extId');
+    const res = host.readInspectorPanelHtml(extId);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, res.statusCode as 400 | 403 | 404 | 500);
+    }
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      ok: true,
+      extId,
+      html: res.html,
+      ...(res.height !== undefined ? { height: res.height } : {}),
+    });
   });
 }

@@ -205,6 +205,6 @@ flowchart LR
 - `.zip` 上传/导出 + Git URL 浅克隆导入 + `trash/extensions/` 回收站清理
 
 ### Phase 3：增强体验（按需开启）
-- `manifest.commands` 接入命令面板 & `/` 斜杠补全
-- 高级单文件 `srcdoc` 沙盒 `<iframe>` 兜底插槽（纯 `postMessage` + 主题变量同步）
-- 逐步将其他内置能力拆分为内置扩展
+- ✅ `manifest.commands` 接入命令面板（⌘K）与输入框 `/` 斜杠补全（支持 `promptTemplate` 含 `{{args}}` 展开，及 `node` 扩展 `actionId` 后端动作调用 `POST /api/ext/:extId/command`）
+- ✅ 高级单文件 `srcdoc` 沙盒 `<iframe>` 兜底插槽（`UiBlock` `type: "iframe"` 与 `ui.inspectorPanel.htmlFile`，`sandbox="allow-scripts allow-forms"`、严格内联 CSP、`window.piBot` 频道隔离 `postMessage` 协议与浅/深主题 CSS 变量实时同步）
+- ⏭ 后续按需推进：逐步将其他内置能力拆分为内置扩展

@@ -33,6 +33,7 @@ import type {
 import { EXT_REMINDER_MAX_TOTAL, ExtensionsDb } from '../db/extensions.js';
 import {
   EXTENSION_ID_RE,
+  MAX_IFRAME_HTML_BYTES,
   extensionRuntimeName,
   extensionToolName,
   extractSecretFieldNames,
@@ -1153,6 +1154,118 @@ export class ExtensionHostService {
       }
     } catch (error) {
       return { ok: false, statusCode: 500, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** Executes a manifest-declared `commands[].actionId` triggered from CommandPalette or `/` slash menu. */
+  async invokeCommandAction(
+    extId: string,
+    conversationId: string,
+    commandName: string,
+    args?: string,
+  ): Promise<{ ok: boolean; error?: string; result?: unknown; statusCode?: number }> {
+    const record = this.records.get(extId);
+    const reg = this.db.getRegistry(extId);
+    if (!record?.manifest || !reg?.enabled) {
+      return { ok: false, statusCode: 403, error: '扩展未启用' };
+    }
+    const cmd = record.manifest.commands?.find((item) => item.name === commandName);
+    if (!cmd) {
+      return { ok: false, statusCode: 404, error: `扩展未声明命令：${commandName}` };
+    }
+    if (!cmd.actionId || record.manifest.runtime !== 'node') {
+      return { ok: false, statusCode: 400, error: `命令 '${commandName}' 未配置可执行的后端动作` };
+    }
+    const botId = this.bindings?.botIdOf(conversationId) ?? (await this.resolveBotIdFallback(conversationId));
+    if (!botId) return { ok: false, statusCode: 404, error: '无法解析对话所属智能体' };
+    if (!isExtensionEnabledForBot(reg.enabled, reg.scope, botId)) {
+      return { ok: false, statusCode: 403, error: '该智能体未启用此扩展' };
+    }
+
+    try {
+      const proc = await this.ensureProcess(extId);
+      proc.inFlight += 1;
+      proc.lastUsedAt = Date.now();
+      try {
+        const config = this.resolveConfig(record.manifest, reg.config);
+        const trimmedArgs = typeof args === 'string' && args.trim().length > 0 ? args.trim() : undefined;
+        const res = await fetch(`http://127.0.0.1:${proc.port}/action`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${proc.extToken}`,
+          },
+          body: JSON.stringify({
+            kind: 'command',
+            commandName: cmd.name,
+            actionId: cmd.actionId,
+            ...(trimmedArgs ? { customText: trimmedArgs } : {}),
+            context: { botId, conversationId, config },
+          }),
+          signal: AbortSignal.timeout(this.callTimeoutMs),
+        });
+        const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; result?: unknown };
+        if (!res.ok || body.ok === false) {
+          return { ok: false, statusCode: 400, error: body.error || `扩展命令执行失败（HTTP ${res.status}）` };
+        }
+        return { ok: true, result: body.result };
+      } finally {
+        proc.inFlight = Math.max(0, proc.inFlight - 1);
+        proc.lastUsedAt = Date.now();
+      }
+    } catch (error) {
+      return { ok: false, statusCode: 500, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Reads a manifest-declared `ui.inspectorPanel.htmlFile` from disk with strict path containment
+   * and size capping (<= 128 KiB) for sandboxed `srcdoc` iframe rendering.
+   */
+  readInspectorPanelHtml(
+    extId: string,
+  ): { ok: true; html: string; height?: number } | { ok: false; statusCode: number; error: string } {
+    const record = this.records.get(extId);
+    const reg = this.db.getRegistry(extId);
+    if (!record?.manifest) {
+      return { ok: false, statusCode: 404, error: `扩展不存在: ${extId}` };
+    }
+    if (!reg?.enabled) {
+      return { ok: false, statusCode: 403, error: '扩展未启用' };
+    }
+    const panel = record.manifest.ui?.inspectorPanel;
+    if (!panel?.htmlFile) {
+      return { ok: false, statusCode: 404, error: '该扩展未配置自定义 HTML 面板' };
+    }
+    try {
+      const realRoot = fs.realpathSync(record.dir);
+      const candidate = path.resolve(realRoot, panel.htmlFile);
+      if (!fs.existsSync(candidate)) {
+        return { ok: false, statusCode: 404, error: `自定义面板 HTML 文件不存在：${panel.htmlFile}` };
+      }
+      const realHtml = fs.realpathSync(candidate);
+      const rel = path.relative(realRoot, realHtml);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return { ok: false, statusCode: 403, error: '自定义面板 HTML 路径越界' };
+      }
+      const st = fs.statSync(realHtml);
+      if (!st.isFile()) {
+        return { ok: false, statusCode: 400, error: '自定义面板 HTML 路径不是文件' };
+      }
+      if (st.size > MAX_IFRAME_HTML_BYTES) {
+        return { ok: false, statusCode: 400, error: '自定义面板 HTML 文件超过 128 KiB 上限' };
+      }
+      return {
+        ok: true,
+        html: fs.readFileSync(realHtml, 'utf8'),
+        ...(panel.height !== undefined ? { height: panel.height } : {}),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        statusCode: 500,
+        error: error instanceof Error ? error.message : '读取自定义面板 HTML 失败',
+      };
     }
   }
 

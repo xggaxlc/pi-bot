@@ -21,6 +21,7 @@ import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig, LiveStateView, ThreadEntry } from '../types';
+import type { ResolvedExtensionCommand } from '../lib/extensionCommands';
 import {
   setActiveBotId,
   setConversationId,
@@ -67,6 +68,7 @@ export default function App() {
   const compaction = useSlice((state) => state.session.compaction);
   const globalSettingsValues = useSlice((state) => state.session.globalSettings);
   const templates = useSlice((state) => state.session.templates);
+  const extensions = useSlice((state) => state.session.extensions);
   const conversationId = useSlice((state) => state.threads.conversationId);
   const topics = useSlice((state) => state.threads.topics);
   const topicsTruncated = useSlice((state) => state.threads.topicsTruncated);
@@ -100,6 +102,7 @@ export default function App() {
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
   const [toggleDesktopSeq, setToggleDesktopSeq] = useState(0);
+  const [extCommandRequest, setExtCommandRequest] = useState<{ seq: number; command: ResolvedExtensionCommand } | null>(null);
 
   const sseLiveRef = useRef<string | null>(null);
   const transcriptSeqRef = useRef(0);
@@ -378,6 +381,7 @@ export default function App() {
           openResetSeq={newTopicSeq}
           openStopAllSeq={stopAllSeq}
           toggleDesktopSeq={toggleDesktopSeq}
+          extCommandRequest={extCommandRequest}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -515,6 +519,7 @@ export default function App() {
           onOpenChange={setCommandPaletteOpen}
           bots={bots}
           activeBotId={activeBotId}
+          extensions={extensions}
           onSelectBot={(botId) => {
             setActiveBotId(botId);
             setMobileMenuOpen(false);
@@ -525,6 +530,11 @@ export default function App() {
           onToggleDesktop={() => setToggleDesktopSeq((n) => n + 1)}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
+          onRunExtensionCommand={
+            activeBot
+              ? (command) => setExtCommandRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, command }))
+              : undefined
+          }
         />
       </div>
     </TooltipProvider>

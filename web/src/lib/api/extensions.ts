@@ -200,3 +200,28 @@ export function submitExtPanelAction(
     },
   });
 }
+
+export function runExtensionCommand(
+  extId: string,
+  conversationId: string,
+  commandName: string,
+  args?: string,
+): Promise<ExtensionPanelActionResult> {
+  return api<ExtensionPanelActionResult>(`/api/ext/${encodeURIComponent(extId)}/command`, {
+    method: 'POST',
+    body: {
+      conversationId,
+      commandName,
+      ...(args && args.trim() ? { args: args.trim() } : {}),
+    },
+  });
+}
+
+export function fetchExtensionPanelHtml(
+  extId: string,
+): Promise<{ ok: boolean; extId: string; html: string; height?: number }> {
+  return api<{ ok: boolean; extId: string; html: string; height?: number }>(
+    `/api/ext/${encodeURIComponent(extId)}/panel/html`,
+    { cache: 'no-store' },
+  );
+}

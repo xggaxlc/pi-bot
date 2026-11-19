@@ -47,6 +47,16 @@
   - `description`：工具说明。
   - `risk`：`"read"` 或 `"write"`（缺省按 `"write"`）。
   - `parameters`：JSON Schema 对象（`{ type: "object", properties: {...}, required: [...] }`）。
+- `commands`（`none` / `node` 均可声明，自动接入命令面板 ⌘K 与输入框 `/` 斜杠补全；与内置命令或同启用扩展重名时自动加命名空间 `/<extId>:<name>`）：
+  - `name`：匹配 `^[a-z][a-z0-9-]{0,31}$`，同一扩展内不可重复。
+  - `title`：命令标题（≤ 60 字符）。
+  - `description`：可选简短说明（≤ 160 字符）。
+  - `promptTemplate`：可选提示词模板（≤ 2000 字符）；含 `{{args}}` 时点选会先预填 `/<cmd> ` 等待用户输入参数，提交时展开并发送到当前对话；不含 `{{args}}` 时回车/命令面板直接发送。
+  - `actionId`：可选后端动作标识（≤ 64 字符，仅 `runtime === "node"` 允许）；触发后经宿主调用子进程 `POST /action`（`kind: "command"`）。`promptTemplate` 与 `actionId` 至少填一项。
+- `ui.inspectorPanel`：
+  - `title`、`stateKey`、`scope`（`"conversation"` | `"bot"` | `"global"`）、`emptyText`。
+  - 可选 `htmlFile`：相对扩展目录的 `.html`/`.htm` 单文件（≤ 128 KiB，禁止 `..` 与符号链接越界），以沙盒 `srcdoc` `<iframe>` 渲染并接收 `stateKey` 的实时数据。
+  - 可选 `height`：`htmlFile` 初始高度（整数，`80`–`640` px，默认 `220`）。
 - `configSchema`：字段数组，每项 `{ key, label, type, default?, description?, options? }`，`type` 支持 `"string"` / `"number"` / `"boolean"` / `"select"`（`select` 配 `options: [{ value, label }]`）。
 
 ## 2. `ui.messageFooter` 声明式页脚与安全表达式

@@ -121,6 +121,19 @@ export type UiBlock =
       submitLabel?: string;
       cancelLabel?: string;
       fields: UiFormField[];
+    }
+  | {
+      type: 'iframe';
+      /** Stable widget id used to tag outbound postMessage actions and resize events. */
+      id: string;
+      /** Optional accessible iframe title. */
+      title?: string;
+      /** Self-contained HTML document/fragment rendered in `<iframe sandbox="allow-scripts allow-forms" srcdoc>`. */
+      html: string;
+      /** Initial height in pixels (clamped to 80..640, default 220). */
+      height?: number;
+      /** Structured state passed into the iframe via `postMessage` (`pi-bot:init` / `pi-bot:update`). */
+      data?: Record<string, unknown>;
     };
 
 export interface ExtensionFooterBadgeRule {
@@ -179,6 +192,10 @@ export interface ExtensionInspectorPanelManifest {
   /** Which state scope to read for the active thread. Defaults to `'conversation'`. */
   scope?: 'global' | 'bot' | 'conversation';
   emptyText?: string;
+  /** Optional single-file self-contained `.html` path inside the extension dir for sandboxed `srcdoc` iframe fallback. */
+  htmlFile?: string;
+  /** Optional initial iframe height in pixels (clamped to 80..640) when `htmlFile` is used. */
+  height?: number;
 }
 
 export interface ExtensionConfigField {

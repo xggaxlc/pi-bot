@@ -605,10 +605,30 @@ export class ExtensionAuthoringService {
       errors.push(`manifest.id（'${manifest.id}'）必须与扩展目录名（'${expectedId}'）一致`);
     }
 
+    const realDir = fs.realpathSync(dir);
+    if (manifest.ui?.inspectorPanel?.htmlFile) {
+      const htmlRel = manifest.ui.inspectorPanel.htmlFile;
+      const htmlPath = path.resolve(dir, htmlRel);
+      if (!fs.existsSync(htmlPath)) {
+        errors.push(`自定义面板 HTML 文件不存在：${htmlRel}`);
+      } else {
+        const realHtml = fs.realpathSync(htmlPath);
+        if (!isInsideDir(realDir, realHtml)) {
+          errors.push(`自定义面板 HTML 文件越出扩展目录范围：${htmlRel}`);
+        } else {
+          const st = fs.statSync(realHtml);
+          if (!st.isFile()) {
+            errors.push(`自定义面板 HTML 路径不是普通文件：${htmlRel}`);
+          } else if (st.size > 128 * 1024) {
+            errors.push(`自定义面板 HTML 文件超过上限（128 KiB）：${htmlRel}`);
+          }
+        }
+      }
+    }
+
     if (manifest.runtime === 'node') {
       const entryRel = manifest.entry ?? '';
       const entryPath = path.resolve(dir, entryRel);
-      const realDir = fs.realpathSync(dir);
       if (!fs.existsSync(entryPath)) {
         errors.push(`入口文件不存在：${entryRel}`);
       } else {
@@ -627,7 +647,7 @@ export class ExtensionAuthoringService {
           }
         }
       }
-      if (!manifest.tools?.length && !manifest.ui?.inspectorPanel && !manifest.daemon) {
+      if (!manifest.tools?.length && !manifest.ui?.inspectorPanel && !manifest.commands?.length && !manifest.daemon) {
         warnings.push('runtime 为 node，但未声明任何 tools、inspectorPanel 或 daemon。');
       }
     }

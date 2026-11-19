@@ -20,6 +20,7 @@ import type {
   UiFormField,
   UiTone,
 } from '../../types';
+import { SandboxedIframeBlock } from './SandboxedIframeBlock';
 
 export interface UiBlockRendererProps {
   blocks: readonly UiBlock[];
@@ -855,6 +856,20 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                 block={block}
                 disabled={disabled}
                 allowSecretFields={allowSecretFields}
+                onAction={onAction}
+              />
+            ) : null;
+
+          case 'iframe':
+            return typeof block.html === 'string' ? (
+              <SandboxedIframeBlock
+                key={`iframe-${block.id || index}-${index}`}
+                id={block.id || `widget-${index}`}
+                title={block.title}
+                html={block.html}
+                height={block.height}
+                data={block.data}
+                disabled={disabled}
                 onAction={onAction}
               />
             ) : null;

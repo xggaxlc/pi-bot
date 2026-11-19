@@ -32,6 +32,7 @@ export const MAX_FOOTER_ITEMS = 8;
 export const MAX_RUNTIME_METRIC_ITEMS = 8;
 export const MAX_CONFIG_FIELDS = 24;
 export const MAX_COMMANDS = 16;
+export const MAX_IFRAME_HTML_BYTES = 128 * 1024;
 
 /**
  * Canonical LLM tool name for a user extension tool: `ext__<extId>__<toolName>`.
@@ -404,12 +405,43 @@ export function validateExtensionManifest(
           if (scope !== 'global' && scope !== 'bot' && scope !== 'conversation') {
             errors.push("ui.inspectorPanel.scope must be 'global', 'bot', or 'conversation'");
           }
+          let htmlFile: string | undefined;
+          if (panel.htmlFile !== undefined) {
+            const hf = typeof panel.htmlFile === 'string' ? panel.htmlFile.trim() : '';
+            if (
+              !hf ||
+              hf.length > 128 ||
+              path.isAbsolute(hf) ||
+              hf.includes('..') ||
+              hf.includes('\\') ||
+              !/\.html?$/i.test(hf)
+            ) {
+              errors.push('ui.inspectorPanel.htmlFile must be a safe relative POSIX .html path (<= 128 chars)');
+            } else {
+              htmlFile = hf;
+            }
+          }
+          let height: number | undefined;
+          if (panel.height !== undefined) {
+            if (
+              typeof panel.height !== 'number' ||
+              !Number.isFinite(panel.height) ||
+              panel.height < 80 ||
+              panel.height > 640
+            ) {
+              errors.push('ui.inspectorPanel.height must be a number between 80 and 640');
+            } else {
+              height = Math.round(panel.height);
+            }
+          }
           inspectorPanel = {
             title,
             icon: typeof panel.icon === 'string' ? panel.icon.trim() : undefined,
             stateKey: typeof panel.stateKey === 'string' && panel.stateKey.trim() ? panel.stateKey.trim() : 'panel',
             scope: scope === 'global' || scope === 'bot' ? scope : 'conversation',
             emptyText: typeof panel.emptyText === 'string' ? panel.emptyText : undefined,
+            ...(htmlFile ? { htmlFile } : {}),
+            ...(height !== undefined ? { height } : {}),
           };
         }
       }
@@ -477,6 +509,7 @@ export function validateExtensionManifest(
     if (!Array.isArray(raw.commands) || raw.commands.length > MAX_COMMANDS) {
       errors.push(`commands must be an array of at most ${MAX_COMMANDS} entries`);
     } else {
+      const seenCommands = new Set<string>();
       commands = [];
       for (let i = 0; i < raw.commands.length; i += 1) {
         const c = raw.commands[i];
@@ -488,14 +521,34 @@ export function validateExtensionManifest(
         const cTitle = typeof c.title === 'string' ? c.title.trim() : '';
         if (!cName || !/^[a-z][a-z0-9-]{0,31}$/.test(cName)) {
           errors.push(`commands[${i}].name '${cName}' must match /^[a-z][a-z0-9-]{0,31}$/`);
+        } else if (seenCommands.has(cName)) {
+          errors.push(`duplicate command name '${cName}'`);
+        } else {
+          seenCommands.add(cName);
         }
-        if (!cTitle) errors.push(`commands[${i}].title must be non-empty`);
+        if (!cTitle || cTitle.length > 60) {
+          errors.push(`commands[${i}].title must be a non-empty string (<= 60 chars)`);
+        }
+        const promptTemplate = typeof c.promptTemplate === 'string' ? c.promptTemplate.trim() : '';
+        const actionId = typeof c.actionId === 'string' ? c.actionId.trim() : '';
+        if (c.promptTemplate !== undefined && (typeof c.promptTemplate !== 'string' || promptTemplate.length > 2000)) {
+          errors.push(`commands[${i}].promptTemplate must be a string (<= 2000 chars)`);
+        }
+        if (c.actionId !== undefined && (typeof c.actionId !== 'string' || actionId.length > 64)) {
+          errors.push(`commands[${i}].actionId must be a string (<= 64 chars)`);
+        }
+        if (!promptTemplate && !actionId) {
+          errors.push(`commands[${i}] must declare either promptTemplate or actionId`);
+        }
+        if (actionId && runtime === 'none') {
+          errors.push(`commands[${i}].actionId requires runtime 'node'`);
+        }
         commands.push({
           name: cName,
           title: cTitle,
-          description: typeof c.description === 'string' ? c.description : undefined,
-          promptTemplate: typeof c.promptTemplate === 'string' ? c.promptTemplate : undefined,
-          actionId: typeof c.actionId === 'string' ? c.actionId : undefined,
+          description: typeof c.description === 'string' ? c.description.trim().slice(0, 160) : undefined,
+          promptTemplate: promptTemplate || undefined,
+          actionId: actionId || undefined,
         });
       }
     }

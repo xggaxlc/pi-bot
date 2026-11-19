@@ -38,12 +38,13 @@
 ```
 也可返回 `blocks: [{ "type": "text", "text": "..." }]`。
 
-### `POST /action`（使用卡片或可交互面板时实现）
+### `POST /action`（使用卡片、可交互面板或 `actionId` 快捷命令时实现）
 请求体：
 ```json
 {
-  "kind": "card | panel",
+  "kind": "card | panel | command",
   "cardId": "xc_...",
+  "commandName": "sync",
   "actionId": "pick_env",
   "values": {},
   "selectedIds": ["staging"],
@@ -55,6 +56,7 @@
   }
 }
 ```
+- `kind === "card"` 时带 `cardId`；`kind === "command"` 时带 `commandName`（来自 `manifest.commands`）且用户附带的命令参数放在 `customText`。
 卡片交互响应体（200）：
 ```json
 {
