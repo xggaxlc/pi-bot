@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Puzzle } from 'lucide-react';
 import { clearExtState } from '../../app/appStore';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
@@ -46,7 +46,13 @@ interface SinglePanelProps {
   onClearExtState?: InspectorExtensionsSectionProps['onClearExtState'];
 }
 
-const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
+type PanelHtmlState =
+  | { status: 'idle' }
+  | { status: 'loading'; extId: string }
+  | { status: 'ready'; extId: string; html: string; height?: number }
+  | { status: 'error'; extId: string; message: string };
+
+const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
   ext,
   activeBotId,
   conversationId,
@@ -72,31 +78,46 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
   const sseReconnectSeq = useSlice((state) => state.session.sseReconnectSeq);
   const cached = extStatesOverride ? (cacheKey ? extStatesOverride[cacheKey] : undefined) : storeCached;
 
+  const htmlFile = panel?.htmlFile;
   const [fetched, setFetched] = useState<{ cacheKey: string; value: unknown } | null>(null);
-  const [panelHtml, setPanelHtml] = useState<{ extId: string; html: string; height?: number } | null>(null);
+  const [htmlState, setHtmlState] = useState<PanelHtmlState>(() =>
+    htmlFile ? { status: 'loading', extId: ext.id } : { status: 'idle' },
+  );
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
   const [error, setError] = useState('');
 
   useEffect(() => {
     setError('');
-  }, [cacheKey]);
+    pendingRef.current = false;
+    setPending(false);
+  }, [cacheKey, conversationId]);
 
-  const htmlFile = panel?.htmlFile;
   useEffect(() => {
-    if (!htmlFile || typeof window === 'undefined') {
-      setPanelHtml(null);
+    if (!htmlFile) {
+      setHtmlState({ status: 'idle' });
+      return;
+    }
+    if (typeof window === 'undefined') {
+      setHtmlState({ status: 'loading', extId: ext.id });
       return;
     }
     let cancelled = false;
+    setHtmlState({ status: 'loading', extId: ext.id });
     fetchExtensionPanelHtml(ext.id)
       .then((res) => {
         if (cancelled) return;
-        setPanelHtml({ extId: ext.id, html: res.html, height: res.height });
+        setHtmlState({ status: 'ready', extId: ext.id, html: res.html, height: res.height });
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : '加载自定义面板失败');
+        setHtmlState({
+          status: 'error',
+          extId: ext.id,
+          message: err instanceof Error ? err.message : '加载自定义面板失败',
+        });
       });
     return () => {
       cancelled = true;
@@ -137,30 +158,52 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
     onClearExtState,
   ]);
 
-  if (!panel) return null;
-
   const fetchedForCurrentKey = fetched && fetched.cacheKey === cacheKey ? fetched.value : undefined;
   const value = cached !== undefined ? cached.value : fetchedForCurrentKey;
-  const blocks = normalizeUiBlocks(value);
-  const htmlForCurrent = panelHtml && panelHtml.extId === ext.id ? panelHtml : null;
 
-  const handleAction = async (payload: ExtensionActionPayload) => {
-    if (!conversationId || pendingRef.current) return;
-    pendingRef.current = true;
-    setPending(true);
-    setError('');
-    try {
-      const res = await submitExtPanelAction(ext.id, conversationId, payload);
-      if (!res.ok && res.error) {
-        setError(res.error);
+  const iframeData = useMemo<Record<string, unknown>>(
+    () =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : { value: value ?? null },
+    [value],
+  );
+
+  const handleAction = useCallback(
+    async (payload: ExtensionActionPayload) => {
+      const originCid = conversationIdRef.current;
+      if (!originCid || pendingRef.current) return;
+      pendingRef.current = true;
+      setPending(true);
+      setError('');
+      try {
+        const res = await submitExtPanelAction(ext.id, originCid, payload);
+        if (conversationIdRef.current === originCid && !res.ok && res.error) {
+          setError(res.error);
+        }
+      } catch (err) {
+        if (conversationIdRef.current === originCid) {
+          setError(err instanceof Error ? err.message : '操作失败，请重试');
+        }
+      } finally {
+        if (conversationIdRef.current === originCid) {
+          pendingRef.current = false;
+          setPending(false);
+        }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败，请重试');
-    } finally {
-      pendingRef.current = false;
-      setPending(false);
-    }
-  };
+    },
+    [ext.id],
+  );
+
+  if (!panel) return null;
+
+  const blocks = normalizeUiBlocks(value);
+  const currentHtmlState =
+    htmlFile && htmlState.status !== 'idle' && htmlState.extId === ext.id
+      ? htmlState
+      : htmlFile
+        ? ({ status: 'loading', extId: ext.id } as const)
+        : null;
 
   return (
     <InspectorSection
@@ -178,16 +221,24 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
         }
       >
         <div className="pt-0.5 space-y-2 select-text" data-ext-inspector-panel={ext.id}>
-          {htmlForCurrent ? (
-            <SandboxedIframeBlock
-              id={`panel-${ext.id}`}
-              title={panel.title}
-              html={htmlForCurrent.html}
-              height={htmlForCurrent.height ?? panel.height}
-              data={value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : { value: value ?? null }}
-              disabled={pending || !conversationId}
-              onAction={conversationId && ext.runtime === 'node' ? handleAction : undefined}
-            />
+          {currentHtmlState ? (
+            currentHtmlState.status === 'ready' ? (
+              <SandboxedIframeBlock
+                id={`panel-${ext.id}`}
+                title={panel.title}
+                html={currentHtmlState.html}
+                height={currentHtmlState.height ?? panel.height}
+                data={iframeData}
+                disabled={pending || !conversationId}
+                onAction={conversationId && ext.runtime === 'node' ? handleAction : undefined}
+              />
+            ) : currentHtmlState.status === 'error' ? (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words" role="alert">
+                {currentHtmlState.message}
+              </p>
+            ) : (
+              <p className="text-xs text-[var(--text-muted)] py-1">正在加载自定义面板…</p>
+            )
           ) : blocks && blocks.length > 0 ? (
             <UiBlockRenderer
               blocks={blocks}
@@ -215,7 +266,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = ({
       </ErrorBoundary>
     </InspectorSection>
   );
-};
+});
 
 /**
  * Renders all enabled feature extension `ui.inspectorPanel` sections inside `RightTaskPanel`.

@@ -9,6 +9,7 @@
 - `PI_BOT_HOST_URL`：宿主本地控制面地址（如 `http://127.0.0.1:xxxxx`）
 - `PI_BOT_HOST_TOKEN`：子进程调用宿主 API 时的 Bearer Token
 - `PI_BOT_EXT_DIR`：扩展自身根目录
+- `PI_BOT_EXT_CONFIG`：当前生效配置的 JSON 字符串（合并了 `configSchema` 默认值与用户配置）
 
 ## 2. 子进程必须实现的端点
 

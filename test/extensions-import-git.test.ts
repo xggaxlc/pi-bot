@@ -49,6 +49,12 @@ test('validateGitCloneUrl strictly allows only clean https/http repository URLs'
     'https://github.com/',
     'https://github.com/acme/repo with spaces',
     `https://github.com/acme/${'a'.repeat(520)}`,
+    'http://localhost/acme/repo.git',
+    'http://127.0.0.1/acme/repo.git',
+    'http://169.254.169.254/latest/meta-data',
+    'http://[::1]/acme/repo.git',
+    'http://10.0.0.5/acme/repo.git',
+    'https://192.168.1.10/acme/repo.git',
   ]) {
     const res = validateGitCloneUrl(bad);
     assert.equal(res.ok, false, `expected invalid URL to be rejected: ${bad}`);
@@ -153,6 +159,7 @@ test('POST /api/extensions/import-git installs root & subpath extensions, record
     backupsDir,
     trashDir,
     gitCloneRunner: mockRunner,
+    dnsLookup: async () => [{ address: '93.184.216.34' }],
     now: () => {
       clockNow += 1_000;
       return clockNow;
@@ -327,3 +334,191 @@ test('ExtensionsTabView renders Git import button and collapsible inline form wh
   assert.match(html, /ext-git-subpath/);
   assert.match(html, /开始导入/);
 });
+
+test('installFromGit blocks hostnames whose DNS resolves to private/loopback/metadata IPs', async (t) => {
+  const tmp = makeTmpDir('pi-bot-git-dns-ssrf-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const extensionsDir = path.join(tmp, 'extensions');
+  const events = new EventBus();
+  const host = new ExtensionHostService({
+    extensionsDir,
+    dbFile: path.join(tmp, 'extensions.db'),
+    events,
+    idleCheckIntervalMs: 60_000,
+  });
+
+  let runnerCalled = 0;
+  const authoring = new ExtensionAuthoringService({
+    host,
+    extensionsDir,
+    draftsDir: path.join(tmp, 'drafts'),
+    backupsDir: path.join(tmp, 'backups'),
+    trashDir: path.join(tmp, 'trash'),
+    gitCloneRunner: async () => {
+      runnerCalled += 1;
+      return { ok: true };
+    },
+    dnsLookup: async (hostname) => {
+      if (hostname === 'rebind-loopback.example') return [{ address: '127.0.0.1' }];
+      if (hostname === 'rebind-meta.example') return [{ address: '93.184.216.34' }, { address: '169.254.169.254' }];
+      return [{ address: '::1' }];
+    },
+  });
+
+  await host.start({
+    registry: createRegistry(),
+    harness: () => undefined,
+    botIdOf: () => 'bot-a',
+    whoIs: async () => ({ bot: { id: 'bot-a', name: 'Bot A' } as BotConfig }),
+  });
+  t.after(async () => {
+    await host.stop();
+  });
+
+  for (const hostName of ['rebind-loopback.example', 'rebind-meta.example', 'rebind-v6.example']) {
+    const res = await authoring.installFromGit({ url: `https://${hostName}/acme/repo.git` });
+    assert.equal(res.ok, false, `expected DNS SSRF rejection for ${hostName}`);
+    assert.ok(res.errors?.some((e) => /内网|回环|本地|保留/.test(e)));
+  }
+  assert.equal(runnerCalled, 0, 'gitCloneRunner must not run when DNS resolves to private/loopback IP');
+});
+
+test('installFromDirectory and applyDraft with enable: false never spawn daemon extensions, and enforce symlink & file-count limits', async (t) => {
+  const tmp = makeTmpDir('pi-bot-authoring-hardening-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const extensionsDir = path.join(tmp, 'extensions');
+  const draftsDir = path.join(tmp, 'drafts');
+  const backupsDir = path.join(tmp, 'backups');
+  const trashDir = path.join(tmp, 'trash');
+  const sentinelPath = path.join(tmp, 'daemon-spawned.flag');
+
+  const events = new EventBus();
+  const host = new ExtensionHostService({
+    extensionsDir,
+    dbFile: path.join(tmp, 'extensions.db'),
+    events,
+    idleCheckIntervalMs: 60_000,
+    startupTimeoutMs: 2_000,
+  });
+  let clockNow = Date.parse('2026-11-19T01:00:00.000Z');
+  const authoring = new ExtensionAuthoringService({
+    host,
+    extensionsDir,
+    draftsDir,
+    backupsDir,
+    trashDir,
+    now: () => {
+      clockNow += 2_000;
+      return clockNow;
+    },
+  });
+
+  await host.start({
+    registry: createRegistry(),
+    harness: () => undefined,
+    botIdOf: () => 'bot-a',
+    whoIs: async () => ({ bot: { id: 'bot-a', name: 'Bot A' } as BotConfig }),
+  });
+  t.after(async () => {
+    await host.stop();
+  });
+
+  const daemonEntry = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(sentinelPath)}, 'spawned'); process.exit(0);\n`;
+
+  // 1. installFromDirectory with enable: false on daemon: true must NOT spawn
+  const srcDaemon = path.join(tmp, 'src-daemon');
+  fs.mkdirSync(srcDaemon, { recursive: true });
+  fs.writeFileSync(
+    path.join(srcDaemon, 'manifest.json'),
+    JSON.stringify({
+      id: 'quiet-daemon',
+      name: 'Quiet Daemon',
+      version: '1.0.0',
+      description: 'Should stay disabled',
+      runtime: 'node',
+      entry: 'index.mjs',
+      daemon: true,
+    }),
+  );
+  fs.writeFileSync(path.join(srcDaemon, 'index.mjs'), daemonEntry);
+
+  const installRes = await authoring.installFromDirectory(srcDaemon, { enable: false });
+  assert.equal(installRes.ok, true, `unexpected errors: ${installRes.errors?.join('; ')}`);
+  assert.equal(installRes.extension?.enabled, false);
+  assert.equal(installRes.extension?.status, 'disabled');
+  assert.equal(fs.existsSync(sentinelPath), false, 'disabled daemon must never be spawned during installFromDirectory');
+
+  // 2. applyDraft with enable: false on daemon: true must NOT spawn
+  const draftSave = await authoring.saveDraft({
+    id: 'quiet-draft-daemon',
+    files: {
+      'manifest.json': JSON.stringify({
+        id: 'quiet-draft-daemon',
+        name: 'Quiet Draft Daemon',
+        version: '1.0.0',
+        description: 'Should stay disabled',
+        runtime: 'node',
+        entry: 'index.mjs',
+        daemon: true,
+      }),
+      'index.mjs': daemonEntry,
+    },
+  });
+  assert.equal(draftSave.ok, true);
+  const applyRes = await authoring.applyDraft({ id: 'quiet-draft-daemon', enable: false });
+  assert.equal(applyRes.ok, true);
+  assert.equal(applyRes.extension?.enabled, false);
+  assert.equal(applyRes.extension?.status, 'disabled');
+  assert.equal(fs.existsSync(sentinelPath), false, 'disabled daemon must never be spawned during applyDraft');
+
+  // 3. Symlink manifest.json is rejected
+  const symSrc = path.join(tmp, 'sym-manifest-src');
+  fs.mkdirSync(symSrc, { recursive: true });
+  const realManifest = path.join(tmp, 'external-manifest.json');
+  fs.writeFileSync(
+    realManifest,
+    JSON.stringify({ id: 'sym-ext', name: 'Sym', version: '1.0.0', description: 'Bad', runtime: 'none' }),
+  );
+  fs.symlinkSync(realManifest, path.join(symSrc, 'manifest.json'));
+  const symInstall = await authoring.installFromDirectory(symSrc);
+  assert.equal(symInstall.ok, false);
+  assert.ok(symInstall.errors?.some((e) => /符号链接/.test(e)));
+
+  // 4. Too many files (> 256) is rejected
+  const manySrc = path.join(tmp, 'many-files-src');
+  fs.mkdirSync(manySrc, { recursive: true });
+  fs.writeFileSync(
+    path.join(manySrc, 'manifest.json'),
+    JSON.stringify({ id: 'many-ext', name: 'Many', version: '1.0.0', description: 'Too many', runtime: 'none' }),
+  );
+  for (let i = 0; i < 260; i += 1) {
+    fs.writeFileSync(path.join(manySrc, `f${i}.txt`), 'x');
+  }
+  const manyRes = await authoring.installFromDirectory(manySrc);
+  assert.equal(manyRes.ok, false);
+  assert.ok(manyRes.errors?.some((e) => /文件数量超过上限/.test(e)));
+
+  // 5. Rollback to the oldest of 3 backups succeeds without deleting the source backup before copy
+  const rbSrc = path.join(tmp, 'rb-src');
+  fs.mkdirSync(rbSrc, { recursive: true });
+  for (const version of ['1.0.0', '1.0.1', '1.0.2', '1.0.3']) {
+    fs.writeFileSync(
+      path.join(rbSrc, 'manifest.json'),
+      JSON.stringify({ id: 'rb-ext', name: 'Rollback Ext', version, description: `v${version}`, runtime: 'none' }),
+    );
+    const res = await authoring.installFromDirectory(rbSrc, { enable: true });
+    assert.equal(res.ok, true);
+  }
+  const backups = authoring.listBackups('rb-ext');
+  assert.equal(backups.length, 3, 'should retain 3 backups after 4 installs');
+  const oldestBackup = backups.at(-1)!;
+  assert.equal(oldestBackup.version, '1.0.0');
+
+  const rbRes = await authoring.rollback('rb-ext', oldestBackup.stamp);
+  assert.equal(rbRes.ok, true, `rollback to oldest backup failed: ${rbRes.error}`);
+  assert.equal(rbRes.restoredFrom, oldestBackup.stamp);
+  assert.equal(rbRes.extension?.version, '1.0.0');
+});
+

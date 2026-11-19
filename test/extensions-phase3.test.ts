@@ -18,7 +18,12 @@ const { ExtensionHostService } = await import('../src/runtime/extension-host.js'
 const { ExtensionAuthoringService } = await import('../src/runtime/extension-authoring.js');
 const { registerExtensions } = await import('../src/routes/extensions.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
-const { validateExtensionManifest, MAX_IFRAME_HTML_BYTES } = await import('../src/domain/extensions-manifest.js');
+const {
+  validateExtensionManifest,
+  extractSecretFieldNames,
+  validateIframeBlocksSize,
+  MAX_IFRAME_HTML_BYTES,
+} = await import('../src/domain/extensions-manifest.js');
 
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -289,7 +294,7 @@ test('manifest & authoring validation covers commands and inspectorPanel.htmlFil
   fs.symlinkSync(outsideFile, path.join(symlinkDir, 'panel.html'));
   const symlinkRes = await authoring.validateDirectory(symlinkDir, 'symlink-html');
   assert.equal(symlinkRes.ok, false);
-  assert.ok(symlinkRes.errors.some((e) => e.includes('越出扩展目录范围')));
+  assert.ok(symlinkRes.errors.some((e) => e.includes('符号链接') || e.includes('越出扩展目录范围')));
 
   // Oversize htmlFile (> 128 KiB)
   const bigDir = writeExtensionFixture(
@@ -801,3 +806,222 @@ test('SSR renders CommandPalette extension commands, SlashCommandMenu ext-comman
   assert.ok(panelHtml.includes('内嵌视图'));
   assert.ok(panelHtml.includes('sandbox="allow-scripts allow-forms"'));
 });
+
+test('Phase 3 review regressions: CSP injection bypasses, $& escaping, /sk prefix, nested prototype stripping, UTF-8 limits, and host runtime guards', async () => {
+  const { buildSandboxedSrcdoc, parseIframeMessage, utf8ByteLength, SYNCED_THEME_CSS_VARS } = await importWeb<
+    typeof import('../web/src/lib/sandboxedIframe.js')
+  >('lib/sandboxedIframe');
+  const { renderCommandPrompt } = await importWeb<typeof import('../web/src/lib/extensionCommands.js')>(
+    'lib/extensionCommands',
+  );
+  const { filterSlashMenuItems } = await importWeb<typeof import('../web/src/lib/slashCommands.js')>(
+    'lib/slashCommands',
+  );
+
+  // 1. Theme tokens use --bg-canvas (not --bg-app)
+  assert.ok(SYNCED_THEME_CSS_VARS.includes('--bg-canvas'));
+  assert.ok(!SYNCED_THEME_CSS_VARS.includes('--bg-app' as never));
+
+  // 2. CSP injection bypass attempts: CSP meta MUST always precede any attacker HTML / comments / tags
+  for (const attackerHtml of [
+    '<!-- <head> --><script>evil()</script>',
+    '<div data-x="<head>"></div>',
+    '<img src="x"><head></head>',
+  ]) {
+    const doc = buildSandboxedSrcdoc({
+      html: attackerHtml,
+      channel: 'ch-sec',
+      theme: 'light',
+      cssVars: { '--bg-canvas': '#ffffff' },
+    });
+    const cspIdx = doc.indexOf('http-equiv="Content-Security-Policy"');
+    const attackerIdx = doc.indexOf(attackerHtml);
+    assert.ok(cspIdx > -1, `CSP meta must exist for ${attackerHtml}`);
+    assert.ok(attackerIdx > -1, `Attacker html should be embedded verbatim in body/head for ${attackerHtml}`);
+    assert.ok(cspIdx < attackerIdx, `CSP meta must precede attacker content for ${attackerHtml}`);
+  }
+  const quotedHeadDoc = buildSandboxedSrcdoc({
+    html: '<head title="a>b"></head>',
+    channel: 'ch-sec',
+    theme: 'light',
+    cssVars: { '--bg-canvas': '#ffffff' },
+  });
+  assert.ok(
+    quotedHeadDoc.startsWith('<head title="a>b"><meta http-equiv="Content-Security-Policy"'),
+    'Quoted > inside <head> attribute must not split the opening tag before CSP injection',
+  );
+  assert.ok(quotedHeadDoc.endsWith('</head>'));
+
+  // 3. Replacement special characters ($& / $$) in CSS vars and renderCommandPrompt
+  const dollarDoc = buildSandboxedSrcdoc({
+    html: '<!doctype html><html><head><title>x</title></head><body>ok</body></html>',
+    channel: 'ch-dollar',
+    theme: 'light',
+    cssVars: { '--text-primary': '$& $$ $1' },
+  });
+  assert.ok(dollarDoc.includes('--text-primary: $& $$ $1;'), 'CSS var values must not interpret $& / $$');
+  assert.equal(renderCommandPrompt('检查 {{args}}', '$& and $$ and $1'), '检查 $& and $$ and $1');
+
+  // 4. /sk or /ski prefix must NOT hide matching extension commands like /skip
+  const skipCmd = {
+    key: 'ext:skip',
+    extId: 'ext',
+    extName: 'Ext',
+    name: 'skip',
+    slashCommand: '/skip',
+    title: '跳过当前步骤',
+    promptTemplate: 'skip',
+    takesArgs: false,
+  };
+  const skItems = filterSlashMenuItems({
+    query: 'sk',
+    actions: [],
+    extensionCommands: [skipCmd],
+    skills: [{ name: 'sketch', description: 'Draw' }],
+  });
+  assert.ok(skItems.some((item) => item.kind === 'ext-command' && item.command === '/skip'));
+  const skillColonItems = filterSlashMenuItems({
+    query: 'skill:',
+    actions: [],
+    extensionCommands: [skipCmd],
+    skills: [{ name: 'sketch', description: 'Draw' }],
+  });
+  assert.ok(skillColonItems.every((item) => item.kind !== 'ext-command'));
+
+  // 5. parseIframeMessage recursively strips __proto__/constructor/prototype and caps selectedIds
+  const nestedEvil = JSON.parse('{"nested":{"__proto__":{"p":1},"constructor":"x","prototype":"y","ok":42},"arr":[{"__proto__":{"q":2},"v":1}]}');
+  const parsed = parseIframeMessage(
+    {
+      type: 'pi-bot:action',
+      channel: 'ch-nest',
+      actionId: 'go',
+      values: nestedEvil,
+      selectedIds: Array.from({ length: 80 }, (_, i) => (i === 0 ? 'a'.repeat(200) : `id-${i}`)),
+    },
+    'ch-nest',
+  );
+  assert.equal(parsed?.type, 'pi-bot:action');
+  if (parsed?.type === 'pi-bot:action') {
+    const nested = parsed.payload.values?.nested as Record<string, unknown>;
+    assert.deepEqual(Object.keys(nested), ['ok']);
+    assert.equal(nested.ok, 42);
+    const arr = parsed.payload.values?.arr as Array<Record<string, unknown>>;
+    assert.deepEqual(Object.keys(arr[0] ?? {}), ['v']);
+    assert.equal(parsed.payload.selectedIds?.length, 64);
+    assert.equal(parsed.payload.selectedIds?.[0], 'id-1');
+    assert.ok(parsed.payload.selectedIds?.every((id) => id.length <= 128));
+  }
+
+  // 6. Malformed blocks in extractSecretFieldNames + UTF-8 multi-byte iframe size limit
+  assert.deepEqual(
+    Array.from(
+      extractSecretFieldNames([
+        null,
+        'bad',
+        { type: 'form' },
+        { type: 'form', fields: [null, { name: 'token', type: 'secret' }, { name: 'plain', type: 'text' }] },
+      ] as never),
+    ),
+    ['token'],
+  );
+  const cjkOverLimit = '汉'.repeat(45_000); // 45,000 chars (< 128 KiB chars) but 135,000 UTF-8 bytes (> 128 KiB)
+  assert.ok(cjkOverLimit.length < MAX_IFRAME_HTML_BYTES);
+  assert.ok(utf8ByteLength(cjkOverLimit) > MAX_IFRAME_HTML_BYTES);
+  const sizeErr = validateIframeBlocksSize([{ type: 'iframe', id: 'cjk', html: cjkOverLimit }]);
+  assert.ok(sizeErr && sizeErr.includes('128 KiB'));
+
+  // 7. Backend runtime guards: DB setState(null) delete, config cap & __proto__ strip, scope='off' panel reject, PI_BOT_EXT_DIR
+  const caseDir = path.join(tmpRoot, 'review-guards-case');
+  const extDir = path.join(caseDir, 'extensions');
+  fs.mkdirSync(extDir, { recursive: true });
+  const envExtDir = writeExtensionFixture(
+    extDir,
+    'env-check',
+    {
+      id: 'env-check',
+      name: 'Env Check',
+      version: '1.0.0',
+      description: 'Returns PI_BOT_EXT_DIR',
+      runtime: 'node',
+      entry: 'index.mjs',
+      commands: [{ name: 'env', title: 'Env', actionId: 'check_env' }],
+      ui: { inspectorPanel: { title: 'P', stateKey: 'p', scope: 'conversation', htmlFile: 'p.html' } },
+    },
+    {
+      'p.html': '<p>hi</p>',
+      'index.mjs': `
+import http from 'node:http';
+const port = Number(process.env.PI_BOT_EXT_PORT);
+const token = process.env.PI_BOT_EXT_TOKEN;
+const server = http.createServer((req, res) => {
+  if (req.url === '/health') { res.writeHead(200); res.end('{"ok":true}'); return; }
+  if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); res.end('{}'); return; }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, result: { extDir: process.env.PI_BOT_EXT_DIR } }));
+});
+server.listen(port, '127.0.0.1');
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+`,
+    },
+  );
+  writeExtensionFixture(extDir, 'static-only', {
+    id: 'static-only',
+    name: 'Static Only',
+    version: '1.0.0',
+    description: 'No runtime',
+    runtime: 'none',
+    ui: { inspectorPanel: { title: 'S', stateKey: 's', scope: 'conversation' } },
+  });
+
+  const events = new EventBus();
+  const host = new ExtensionHostService({
+    extensionsDir: extDir,
+    dbFile: path.join(caseDir, 'extensions.db'),
+    events,
+    startupTimeoutMs: 5_000,
+    callTimeoutMs: 5_000,
+  });
+
+  try {
+    await host.start({
+      registry: createRegistry(),
+      harness: () => undefined,
+      botIdOf: () => 'bot-1',
+      whoIs: async () => ({ bot: { id: 'bot-1' } as never }),
+    });
+
+    // DB setState(null) deletes row
+    host.db.setState('env-check', 'global', 'global', 'k1', { hello: 1 });
+    assert.ok(host.db.getState('env-check', 'global', 'global', 'k1'));
+    host.db.setState('env-check', 'global', 'global', 'k1', null);
+    assert.equal(host.db.getState('env-check', 'global', 'global', 'k1'), undefined);
+
+    // updateExtensionState strips __proto__ and rejects > 32 KiB config
+    const pollutedCfg = JSON.parse('{"__proto__":{"x":1},"nested":{"constructor":"bad","safe":"ok"}}');
+    const updated = await host.updateExtensionState('env-check', { config: pollutedCfg });
+    assert.deepEqual(updated?.config, { nested: { safe: 'ok' } });
+    await assert.rejects(
+      () => host.updateExtensionState('env-check', { config: { blob: 'x'.repeat(40_000) } }),
+      /32768|超过上限/,
+    );
+
+    // PI_BOT_EXT_DIR is injected into spawned Node extension process
+    const cmdRes = await host.invokeCommandAction('env-check', 'conv-1', 'env');
+    assert.equal(cmdRes.ok, true, `invokeCommandAction failed: ${cmdRes.error}`);
+    assert.equal((cmdRes.result as { extDir?: string } | undefined)?.extDir, fs.realpathSync(envExtDir));
+
+    // invokePanelAction rejects runtime === 'none' with 400
+    const staticPanelRes = await host.invokePanelAction('static-only', 'conv-1', { actionId: 'click' });
+    assert.equal(staticPanelRes.ok, false);
+    assert.equal(staticPanelRes.statusCode, 400);
+
+    // readInspectorPanelHtml rejects scope === 'off' with 403
+    await host.updateExtensionState('env-check', { scope: { scope: 'off' } });
+    const offHtml = host.readInspectorPanelHtml('env-check');
+    assert.equal(offHtml.ok, false);
+    if (!offHtml.ok) assert.equal(offHtml.statusCode, 403);
+  } finally {
+    await host.stop();
+  }
+});
+

@@ -97,15 +97,32 @@ export function isExtensionEnabledForBot(enabled: boolean, scope: ExtensionScope
  */
 export function extractSecretFieldNames(blocks: readonly UiBlock[]): Set<string> {
   const names = new Set<string>();
+  if (!Array.isArray(blocks)) return names;
   for (const block of blocks) {
-    if (block.type !== 'form') continue;
+    if (!block || typeof block !== 'object' || block.type !== 'form' || !Array.isArray(block.fields)) continue;
     for (const field of block.fields) {
-      if (field.type === 'secret' && typeof field.name === 'string' && field.name.length > 0) {
+      if (field && typeof field === 'object' && field.type === 'secret' && typeof field.name === 'string' && field.name.length > 0) {
         names.add(field.name);
       }
     }
   }
   return names;
+}
+
+/** Validates that any `type: 'iframe'` UiBlock has UTF-8 HTML size <= MAX_IFRAME_HTML_BYTES (128 KiB). */
+export function validateIframeBlocksSize(blocks: readonly unknown[]): string | null {
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    const b = block as { type?: unknown; html?: unknown };
+    if (b.type !== 'iframe') continue;
+    if (typeof b.html !== 'string') {
+      return 'iframe block html must be a string';
+    }
+    if (Buffer.byteLength(b.html, 'utf8') > MAX_IFRAME_HTML_BYTES) {
+      return `iframe block html exceeds ${Math.round(MAX_IFRAME_HTML_BYTES / 1024)} KiB limit`;
+    }
+  }
+  return null;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -150,7 +167,7 @@ export function validateExtensionManifest(
     entry = typeof raw.entry === 'string' ? raw.entry.trim() : '';
     if (!entry) {
       errors.push("entry is required when runtime is 'node'");
-    } else if (path.isAbsolute(entry) || entry.includes('..') || entry.includes('\\')) {
+    } else if (entry.includes('\0') || path.isAbsolute(entry) || entry.includes('..') || entry.includes('\\')) {
       errors.push('entry must be a safe relative POSIX path inside the extension directory');
     }
   } else if (raw.entry !== undefined) {
@@ -411,6 +428,7 @@ export function validateExtensionManifest(
             if (
               !hf ||
               hf.length > 128 ||
+              hf.includes('\0') ||
               path.isAbsolute(hf) ||
               hf.includes('..') ||
               hf.includes('\\') ||

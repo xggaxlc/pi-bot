@@ -41,6 +41,7 @@ import {
   normalizeExtensionScope,
   parseExtensionToolName,
   validateExtensionManifest,
+  validateIframeBlocksSize,
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
 import { setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
@@ -73,10 +74,12 @@ const MAX_CONSECUTIVE_CRASHES = 3;
 const MAX_LOG_LINES = 200;
 const MAX_LOG_LINE_LEN = 1_000;
 const MAX_HOST_BODY_BYTES = 1024 * 1024;
+const MAX_CONFIG_JSON_BYTES = 32 * 1024;
 const MAX_REPLY_TEXT_LEN = 16_384;
 const MAX_TOOL_ERROR_LEN = 2_000;
 const EXTENSION_REMINDER_TAG_RE = /<(\/?)\s*(extension-reminder|system-reminder)\b/gi;
 const VALID_CARD_STATUSES = new Set<ExtCardStatus>(['active', 'resolved', 'closed', 'expired']);
+const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface SecretRefEntry {
   value: string;
@@ -184,6 +187,7 @@ export interface ExtensionHostOptions {
   daemonBackoffMs?: readonly number[];
   safeMode?: boolean;
   onGlobalChange?: () => void;
+  saveBotSecret?: typeof setBotSecretWithUndo;
 }
 
 export interface ExtensionHostRuntimeBindings {
@@ -191,6 +195,36 @@ export interface ExtensionHostRuntimeBindings {
   harness: () => Harness | undefined;
   botIdOf: (conversationId: string) => string | undefined;
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig }>;
+}
+
+function sanitizeConfigValue(value: unknown, depth = 0): unknown {
+  if (depth > 12) return undefined;
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeConfigValue(item, depth + 1)).filter((item) => item !== undefined);
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
+      const clean = sanitizeConfigValue(v, depth + 1);
+      if (clean !== undefined) out[k] = clean;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function sanitizeConfigObject(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
+    const clean = sanitizeConfigValue(v, 0);
+    if (clean !== undefined) out[k] = clean;
+  }
+  return out;
 }
 
 function timingSafeEquals(a: string, b: string): boolean {
@@ -338,6 +372,7 @@ export class ExtensionHostService {
   private readonly daemonBackoffMs: readonly number[];
   private readonly safeMode: boolean;
   private readonly onGlobalChange?: () => void;
+  private readonly saveBotSecret: typeof setBotSecretWithUndo;
 
   private bindings?: ExtensionHostRuntimeBindings;
   private hostServer?: http.Server;
@@ -368,6 +403,7 @@ export class ExtensionHostService {
     this.daemonBackoffMs = options.daemonBackoffMs ?? DEFAULT_DAEMON_BACKOFF_MS;
     this.safeMode = options.safeMode ?? process.env.PI_BOT_SAFE_MODE === '1';
     this.onGlobalChange = options.onGlobalChange;
+    this.saveBotSecret = options.saveBotSecret ?? setBotSecretWithUndo;
     this.reminderExtension = this.buildReminderExtension();
   }
 
@@ -708,7 +744,12 @@ export class ExtensionHostService {
     const current = this.db.getRegistry(extId) ?? this.db.upsertRegistry({ extId, enabled: true });
     const nextEnabled = patch.enabled ?? current.enabled;
     const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current.scope;
-    const nextConfig = patch.config ? { ...current.config, ...patch.config } : current.config;
+    const nextConfig = patch.config
+      ? { ...sanitizeConfigObject(current.config), ...sanitizeConfigObject(patch.config) }
+      : current.config;
+    if (patch.config && Buffer.byteLength(JSON.stringify(nextConfig), 'utf8') > MAX_CONFIG_JSON_BYTES) {
+      throw new Error(`扩展配置体积超过上限（${MAX_CONFIG_JSON_BYTES} 字节）`);
+    }
 
     this.db.upsertRegistry({
       extId,
@@ -991,30 +1032,30 @@ export class ExtensionHostService {
       return { ok: false, statusCode: 409, error: '操作正在处理中，请稍候', card };
     }
     this.inFlightCardActions.add(cardId);
-
-    // Intercept `type: 'secret'` fields using server-stored `card.blocks` (never trust client-reported field types)
-    const secretFields = extractSecretFieldNames(card.blocks);
     const createdRefs: string[] = [];
-    const sanitizedValues = payload.values ? { ...payload.values } : undefined;
-    if (sanitizedValues && secretFields.size > 0) {
-      for (const fieldName of secretFields) {
-        const rawVal = sanitizedValues[fieldName];
-        if (typeof rawVal === 'string' && rawVal.length > 0) {
-          const secretRef = this.secretRefs.create({
-            value: rawVal,
-            botId,
-            extId,
-            cardId,
-          });
-          createdRefs.push(secretRef);
-          sanitizedValues[fieldName] = { secretRef };
-        } else {
-          delete sanitizedValues[fieldName];
-        }
-      }
-    }
 
     try {
+      // Intercept `type: 'secret'` fields using server-stored `card.blocks` (never trust client-reported field types)
+      const secretFields = extractSecretFieldNames(card.blocks);
+      const sanitizedValues = payload.values ? { ...payload.values } : undefined;
+      if (sanitizedValues && secretFields.size > 0) {
+        for (const fieldName of secretFields) {
+          const rawVal = sanitizedValues[fieldName];
+          if (typeof rawVal === 'string' && rawVal.length > 0) {
+            const secretRef = this.secretRefs.create({
+              value: rawVal,
+              botId,
+              extId,
+              cardId,
+            });
+            createdRefs.push(secretRef);
+            sanitizedValues[fieldName] = { secretRef };
+          } else {
+            delete sanitizedValues[fieldName];
+          }
+        }
+      }
+
       const proc = await this.ensureProcess(extId);
       proc.inFlight += 1;
       proc.lastUsedAt = Date.now();
@@ -1061,6 +1102,12 @@ export class ExtensionHostService {
           if (body.card.blocks !== undefined && !Array.isArray(body.card.blocks)) {
             return { ok: false, statusCode: 400, error: '扩展返回了无效的卡片块结构' };
           }
+          if (Array.isArray(body.card.blocks)) {
+            const iframeErr = validateIframeBlocksSize(body.card.blocks);
+            if (iframeErr) {
+              return { ok: false, statusCode: 400, error: iframeErr };
+            }
+          }
           const updated = this.db.updateCard(cardId, {
             status: body.card.status,
             title: typeof body.card.title === 'string' ? body.card.title : undefined,
@@ -1102,6 +1149,13 @@ export class ExtensionHostService {
     if (!record?.manifest || !reg?.enabled) {
       return { ok: false, statusCode: 403, error: '扩展未启用' };
     }
+    const panelSpec = record.manifest.ui?.inspectorPanel;
+    if (!panelSpec) {
+      return { ok: false, statusCode: 404, error: '该扩展未声明检查器面板' };
+    }
+    if (record.manifest.runtime !== 'node') {
+      return { ok: false, statusCode: 400, error: '该扩展不支持面板后端动作' };
+    }
     const botId = this.bindings?.botIdOf(conversationId) ?? (await this.resolveBotIdFallback(conversationId));
     if (!botId) return { ok: false, statusCode: 404, error: '无法解析对话所属智能体' };
     if (!isExtensionEnabledForBot(reg.enabled, reg.scope, botId)) {
@@ -1109,16 +1163,13 @@ export class ExtensionHostService {
     }
 
     // Never allow plaintext `type: 'secret'` fields to bypass `SecretRefStore` via inspector panels.
-    const panelSpec = record.manifest.ui?.inspectorPanel;
-    if (panelSpec) {
-      const scopeType = panelSpec.scope ?? 'conversation';
-      const scopeId = scopeType === 'global' ? 'global' : scopeType === 'bot' ? botId : conversationId;
-      const stateKey = panelSpec.stateKey ?? 'panel';
-      const panelState = this.db.getState(extId, scopeType, scopeId, stateKey);
-      const panelBlocks = extractBlocksFromPanelState(panelState?.value);
-      if (extractSecretFieldNames(panelBlocks).size > 0) {
-        return { ok: false, statusCode: 400, error: '面板表单不支持凭据字段，请改用对话交互卡' };
-      }
+    const scopeType = panelSpec.scope ?? 'conversation';
+    const scopeId = scopeType === 'global' ? 'global' : scopeType === 'bot' ? botId : conversationId;
+    const stateKey = panelSpec.stateKey ?? 'panel';
+    const panelState = this.db.getState(extId, scopeType, scopeId, stateKey);
+    const panelBlocks = extractBlocksFromPanelState(panelState?.value);
+    if (extractSecretFieldNames(panelBlocks).size > 0) {
+      return { ok: false, statusCode: 400, error: '面板表单不支持凭据字段，请改用对话交互卡' };
     }
 
     try {
@@ -1230,7 +1281,7 @@ export class ExtensionHostService {
     if (!record?.manifest) {
       return { ok: false, statusCode: 404, error: `扩展不存在: ${extId}` };
     }
-    if (!reg?.enabled) {
+    if (!reg?.enabled || reg.scope.scope === 'off') {
       return { ok: false, statusCode: 403, error: '扩展未启用' };
     }
     const panel = record.manifest.ui?.inspectorPanel;
@@ -1502,6 +1553,11 @@ export class ExtensionHostService {
           sendJson(res, access.status, { error: access.error });
           return;
         }
+        const iframeStateErr = validateIframeBlocksSize(extractBlocksFromPanelState(body.value));
+        if (iframeStateErr) {
+          sendJson(res, 400, { error: iframeStateErr });
+          return;
+        }
         const updatedAt = this.db.setState(extId, scopeType, scopeId, key, body.value);
         this.events.publish({
           type: 'ext_state',
@@ -1539,6 +1595,11 @@ export class ExtensionHostService {
         const blocks = Array.isArray(body.blocks) ? (body.blocks as UiBlock[]) : [];
         if (!conversationId || blocks.length === 0) {
           sendJson(res, 400, { error: 'conversationId and non-empty blocks are required' });
+          return;
+        }
+        const iframeCardErr = validateIframeBlocksSize(blocks);
+        if (iframeCardErr) {
+          sendJson(res, 400, { error: iframeCardErr });
           return;
         }
         const access = await this.assertConversationAccess(extId, conversationId);
@@ -1633,6 +1694,13 @@ export class ExtensionHostService {
           sendJson(res, 400, { error: 'Invalid blocks array' });
           return;
         }
+        if (Array.isArray(body.blocks)) {
+          const iframeUpdateErr = validateIframeBlocksSize(body.blocks);
+          if (iframeUpdateErr) {
+            sendJson(res, 400, { error: iframeUpdateErr });
+            return;
+          }
+        }
         const updated = this.db.updateCard(cardId, {
           status: body.status,
           title: typeof body.title === 'string' ? body.title : undefined,
@@ -1707,7 +1775,7 @@ export class ExtensionHostService {
           sendJson(res, 403, { error: 'secretRef invalid, expired, or belongs to another extension' });
           return;
         }
-        const { meta } = setBotSecretWithUndo({
+        const { meta } = this.saveBotSecret({
           botId: consumed.botId,
           name: nameCheck.name,
           value: consumed.value,
@@ -1753,6 +1821,9 @@ export class ExtensionHostService {
     if (record.status === 'tripped') {
       throw new Error(`Extension '${extId}' has tripped its crash circuit breaker`);
     }
+    if (!this.db.getRegistry(extId)?.enabled || record.status === 'disabled') {
+      throw new Error(`Extension '${extId}' is disabled`);
+    }
 
     const entryPath = path.resolve(record.dir, record.manifest.entry);
     const relative = path.relative(record.dir, entryPath);
@@ -1778,13 +1849,20 @@ export class ExtensionHostService {
       throw new Error(record.error);
     }
 
+    const isCancelled = (proc?: RunningProcess): boolean =>
+      this.stopping ||
+      Boolean(proc?.stopping) ||
+      this.records.get(extId) !== record ||
+      !this.db.getRegistry(extId)?.enabled ||
+      record.status === 'disabled';
+
     await this.ensureHostServer();
-    if (this.stopping || this.records.get(extId) !== record) {
+    if (isCancelled()) {
       throw new Error(`Extension '${extId}' cancelled before spawn`);
     }
 
     const port = await allocateFreePort();
-    if (this.stopping || this.records.get(extId) !== record) {
+    if (isCancelled()) {
       throw new Error(`Extension '${extId}' cancelled before spawn`);
     }
 
@@ -1804,6 +1882,7 @@ export class ExtensionHostService {
       childEnv[k] = v;
     }
     childEnv.PI_BOT_EXT_ID = extId;
+    childEnv.PI_BOT_EXT_DIR = realDir;
     childEnv.PI_BOT_EXT_PORT = String(port);
     childEnv.PI_BOT_EXT_TOKEN = extToken;
     childEnv.PI_BOT_HOST_URL = `http://127.0.0.1:${this.hostPort}`;
@@ -1870,15 +1949,24 @@ export class ExtensionHostService {
       handleTermination(`code=${String(code)} signal=${String(signal)}`);
     });
 
+    const abortSpawned = async (reason: string): Promise<never> => {
+      proc.stopping = true;
+      this.hostTokenToExtId.delete(hostToken);
+      if (this.processes.get(extId) === proc) {
+        this.processes.delete(extId);
+      }
+      await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
+      throw new Error(reason);
+    };
+
     // Wait for /health to answer 200 OK
     const deadline = Date.now() + this.startupTimeoutMs;
     while (Date.now() < deadline) {
       if (exitedEarly) {
         throw new Error(`Extension '${extId}' exited before becoming healthy (${exitInfo})`);
       }
-      if (this.stopping || proc.stopping) {
-        await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-        throw new Error(`Extension '${extId}' stopped during startup`);
+      if (isCancelled(proc)) {
+        await abortSpawned(`Extension '${extId}' stopped during startup`);
       }
       try {
         const res = await fetch(`http://127.0.0.1:${port}/health`, {
@@ -1886,9 +1974,8 @@ export class ExtensionHostService {
           signal: AbortSignal.timeout(500),
         });
         if (res.ok) {
-          if (this.stopping || proc.stopping || this.records.get(extId) !== record) {
-            await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-            throw new Error(`Extension '${extId}' stopped right after startup`);
+          if (isCancelled(proc)) {
+            await abortSpawned(`Extension '${extId}' stopped right after startup`);
           }
           record.status = 'running';
           record.crashCount = 0;
@@ -1915,10 +2002,21 @@ export class ExtensionHostService {
       });
     }
 
-    await this.stopProcess(extId);
-    record.status = 'crashed';
-    record.error = `Startup health check timed out after ${this.startupTimeoutMs}ms`;
-    throw new Error(record.error);
+    proc.stopping = true;
+    this.hostTokenToExtId.delete(hostToken);
+    if (this.processes.get(extId) === proc) {
+      this.processes.delete(extId);
+    }
+    this.startingPromises.delete(extId);
+    await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
+    const timeoutDetail = `startup health check timed out after ${this.startupTimeoutMs}ms`;
+    if (!this.stopping && this.records.get(extId) === record && this.db.getRegistry(extId)?.enabled) {
+      this.handleUnexpectedExit(record, timeoutDetail);
+    } else {
+      record.status = 'crashed';
+      record.error = timeoutDetail;
+    }
+    throw new Error(record.error ?? timeoutDetail);
   }
 
   private handleUnexpectedExit(record: LoadedExtensionRecord, detail: string): void {

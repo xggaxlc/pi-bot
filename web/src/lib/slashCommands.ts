@@ -167,7 +167,21 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
       query === '/skills' ||
       (query.length <= '/skill:'.length && '/skill:'.startsWith(query))
     ) {
-      return skills.map((skill) => makeSkillItem<A>(skill));
+      const skillItems = skills.map((skill) => makeSkillItem<A>(skill));
+      if (query.endsWith(':')) {
+        return skillItems;
+      }
+      const q = query.slice(1);
+      const matchingExt = extensionCommands
+        .filter(
+          (cmd) =>
+            cmd.slashCommand.toLowerCase().startsWith(query) ||
+            cmd.name.toLowerCase().includes(q) ||
+            cmd.title.toLowerCase().includes(q) ||
+            cmd.extName.toLowerCase().includes(q),
+        )
+        .map((cmd) => makeExtCommandItem<A>(cmd));
+      return matchingExt.length > 0 ? [...matchingExt, ...skillItems] : skillItems;
     }
     const sub = query.startsWith('/skill:')
       ? query.slice('/skill:'.length)

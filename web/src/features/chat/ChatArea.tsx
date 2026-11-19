@@ -295,6 +295,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [composerPrefill, setComposerPrefill] = useState<{ seq: number; text: string } | null>(null);
   const prefillSeqRef = useRef(0);
   const [extCommandError, setExtCommandError] = useState<string | null>(null);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
   useEffect(() => {
     setExtCommandError(null);
   }, [activeConversationId]);
@@ -303,7 +305,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     async (command: ResolvedExtensionCommand, args: string) => {
       setExtCommandError(null);
       if (command.promptTemplate) {
+        if (availableModels.length === 0) {
+          throw new Error('还没有可用的模型，请先在设置中配置模型厂商');
+        }
         const prompt = renderCommandPrompt(command.promptTemplate, args);
+        if (!prompt) return;
         await handleSendReply(prompt, liveState?.running ? 'followUp' : undefined);
         return;
       }
@@ -316,7 +322,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         throw new Error(res.error || '扩展命令执行失败');
       }
     },
-    [activeConversationId, handleSendReply, liveState?.running],
+    [activeConversationId, availableModels.length, handleSendReply, liveState?.running],
   );
 
   const lastExtCommandSeqRef = useRef(0);
@@ -324,13 +330,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (!extCommandRequest || extCommandRequest.seq === lastExtCommandSeqRef.current) return;
     lastExtCommandSeqRef.current = extCommandRequest.seq;
     const { command } = extCommandRequest;
+    const originCid = activeConversationIdRef.current;
     setExtCommandError(null);
     if (command.takesArgs) {
       setComposerPrefill({ seq: ++prefillSeqRef.current, text: `${command.slashCommand} ` });
       return;
     }
     void handleRunExtensionCommand(command, '').catch((err) => {
-      setExtCommandError(err instanceof Error ? err.message : String(err));
+      if (activeConversationIdRef.current === originCid) {
+        setExtCommandError(err instanceof Error ? err.message : String(err));
+      }
     });
   }, [extCommandRequest, handleRunExtensionCommand]);
 
@@ -560,7 +569,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {extCommandError && (
                 <div
                   role="alert"
-                  className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-1.5 text-xs text-[var(--status-danger)]"
+                  className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300"
                 >
                   <span className="min-w-0 truncate">{extCommandError}</span>
                   <button

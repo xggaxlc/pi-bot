@@ -187,7 +187,7 @@ export function registerExtensions(
       const realTmp = fs.realpathSync(tmpDir);
       for (const entry of normalized) {
         const target = path.resolve(realTmp, entry.path);
-        if (target !== realTmp && !target.startsWith(`${realTmp}${path.sep}`)) {
+        if (!target.startsWith(`${realTmp}${path.sep}`)) {
           return c.json({ ok: false, error: `非法文件路径：${entry.path}`, code: 'invalid_path' }, 400);
         }
         fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -304,11 +304,18 @@ export function registerExtensions(
       const body = await parseJsonBody(c, rollbackSchema);
       stamp = body.stamp;
     }
-    const result = await authoring.rollback(extId, stamp);
-    if (!result.ok) {
-      return c.json({ ok: false, error: result.error ?? '回滚失败', code: 'rollback_failed' }, 400);
+    try {
+      const result = await authoring.rollback(extId, stamp);
+      if (!result.ok) {
+        return c.json({ ok: false, error: result.error ?? '回滚失败', code: 'rollback_failed' }, 400);
+      }
+      return c.json(result);
+    } catch (error) {
+      return c.json(
+        { ok: false, error: error instanceof Error ? error.message : '回滚失败', code: 'rollback_failed' },
+        400,
+      );
     }
-    return c.json(result);
   });
 
   app.get('/api/extensions/:extId/export', (c) => {
@@ -336,11 +343,19 @@ export function registerExtensions(
   app.put('/api/extensions/:extId/state', async (c) => {
     const extId = c.req.param('extId');
     const body = await parseJsonBody(c, updateStateSchema);
-    const updated = await host.updateExtensionState(extId, {
-      enabled: body.enabled,
-      scope: body.scope as ExtensionScope | undefined,
-      config: body.config as Record<string, unknown> | undefined,
-    });
+    let updated: ReturnType<typeof host.getExtension>;
+    try {
+      updated = await host.updateExtensionState(extId, {
+        enabled: body.enabled,
+        scope: body.scope as ExtensionScope | undefined,
+        config: body.config as Record<string, unknown> | undefined,
+      });
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : '配置更新失败', code: 'invalid_config' },
+        400,
+      );
+    }
     if (!updated) {
       return c.json({ error: `扩展不存在或配置无效: ${extId}`, code: 'not_found' }, 404);
     }

@@ -355,15 +355,22 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
   const handleRunExtensionCommand = useCallback(
     async (command: ResolvedExtensionCommand, args: string) => {
-      if (!onRunExtensionCommand) return;
+      const botId = activeBot?.id;
+      if (!onRunExtensionCommand || sending || !botId) return;
       setAttachError('');
+      setSending(true);
       try {
         await onRunExtensionCommand(command, args);
       } catch (err) {
-        setAttachError(err instanceof Error ? err.message : '执行扩展命令失败');
+        if (currentBotIdRef.current === botId) {
+          setAttachError(err instanceof Error ? err.message : '执行扩展命令失败');
+        }
+        throw err;
+      } finally {
+        setSending(false);
       }
     },
-    [onRunExtensionCommand],
+    [activeBot?.id, onRunExtensionCommand, sending],
   );
 
   const placeholder = running

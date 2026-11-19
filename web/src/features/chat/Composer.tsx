@@ -360,6 +360,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const lastPrefillSeqRef = useRef(0);
+  const prefillFrameRef = useRef<number | null>(null);
   useEffect(() => {
     if (!prefillRequest || prefillRequest.seq === lastPrefillSeqRef.current) return;
     lastPrefillSeqRef.current = prefillRequest.seq;
@@ -370,7 +371,9 @@ export const Composer: React.FC<ComposerProps> = ({
     setSlashIndex(0);
     writeDraft(currentKeyRef.current, nextValue);
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
+      if (prefillFrameRef.current !== null) cancelAnimationFrame(prefillFrameRef.current);
+      prefillFrameRef.current = requestAnimationFrame(() => {
+        prefillFrameRef.current = null;
         const el = textareaRef.current;
         if (!el) return;
         el.style.height = 'auto';
@@ -379,6 +382,12 @@ export const Composer: React.FC<ComposerProps> = ({
         el.setSelectionRange(nextValue.length, nextValue.length);
       });
     }
+    return () => {
+      if (prefillFrameRef.current !== null) {
+        cancelAnimationFrame(prefillFrameRef.current);
+        prefillFrameRef.current = null;
+      }
+    };
   }, [prefillRequest]);
 
   const executeSlashAction = (action: SlashActionItem) => {
@@ -408,8 +417,8 @@ export const Composer: React.FC<ComposerProps> = ({
     const trimmed = (overrideText ?? text).trim();
     const extMatch = matchExtensionSlashInput(trimmed, extensionCommands);
 
-    // 纯后端动作型扩展命令（仅声明 actionId，无 promptTemplate）：不经过模型发送管线，直接调用扩展动作接口。
-    if (extMatch && extMatch.command.actionId && !extMatch.command.promptTemplate && pendingCount === 0) {
+    // 纯后端动作型扩展命令（仅声明 actionId，无 promptTemplate）：不经过模型发送管线，直接调用扩展动作接口（保留待发附件不动）。
+    if (extMatch && extMatch.command.actionId && !extMatch.command.promptTemplate) {
       if (sending || disabled || !onRunExtensionCommand) return;
       const submittedKey = draftKey;
       const submittedText = trimmed;
@@ -452,6 +461,7 @@ export const Composer: React.FC<ComposerProps> = ({
       extMatch && extMatch.command.promptTemplate
         ? renderCommandPrompt(extMatch.command.promptTemplate, extMatch.args)
         : trimmed;
+    if (!outboundText && pendingCount === 0) return;
     // 记住这条消息属于哪个 Bot 与发送内容：发送期间用户可能已经切走或输入新文本。
     const submittedKey = draftKey;
     const submittedText = trimmed;

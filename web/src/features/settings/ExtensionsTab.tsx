@@ -16,6 +16,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { setExtensions as setStoreExtensions } from '../../app/appStore';
 import {
@@ -105,7 +106,9 @@ export interface ExtensionsTabViewProps {
   loading: boolean;
   reloading: boolean;
   importing: boolean;
+  importingSource?: 'zip' | 'git' | null;
   gitImportOpen?: boolean;
+  gitImportError?: string | null;
   busyExtId: string | null;
   error: string | null;
   notice: string | null;
@@ -119,6 +122,7 @@ export interface ExtensionsTabViewProps {
   onTriggerImport: () => void;
   onToggleGitImport?: () => void;
   onImportGit?: (input: { url: string; ref?: string; subpath?: string }) => void;
+  onDismissGitError?: () => void;
   onToggleExpand: (extId: string) => void;
   onToggleEnabled: (ext: ExtensionView) => void;
   onSaveScope: (extId: string, scope: ExtensionScope) => void;
@@ -666,11 +670,19 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
 
 interface GitImportFormProps {
   importing: boolean;
+  error?: string | null;
+  onDismissError?: () => void;
   onSubmit: (input: { url: string; ref?: string; subpath?: string }) => void;
   onCancel: () => void;
 }
 
-const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCancel }) => {
+const GitImportForm: React.FC<GitImportFormProps> = ({
+  importing,
+  error,
+  onDismissError,
+  onSubmit,
+  onCancel,
+}) => {
   const [url, setUrl] = useState('');
   const [ref, setRef] = useState('');
   const [subpath, setSubpath] = useState('');
@@ -702,6 +714,26 @@ const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCa
         <span className="text-[11px] text-[var(--text-muted)]">仅支持公开 https:// / http:// 地址（浅克隆）</span>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          data-git-import-error
+          className="px-2.5 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[11px] flex items-center justify-between gap-2"
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          {onDismissError && (
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="关闭 Git 导入错误提示"
+              className="shrink-0 rounded p-0.5 hover:bg-rose-500/15 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="space-y-2">
         <div className="space-y-1">
           <label htmlFor="ext-git-url" className="block text-[11px] font-medium text-[var(--text-secondary)]">
@@ -715,7 +747,7 @@ const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCa
             placeholder="https://github.com/owner/repo.git"
             disabled={importing}
             required
-            className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+            className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
           />
         </div>
 
@@ -731,7 +763,7 @@ const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCa
               onChange={(e) => setRef(e.target.value)}
               placeholder="main"
               disabled={importing}
-              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
             />
           </div>
           <div className="space-y-1">
@@ -745,7 +777,7 @@ const GitImportForm: React.FC<GitImportFormProps> = ({ importing, onSubmit, onCa
               onChange={(e) => setSubpath(e.target.value)}
               placeholder="extensions/my-ext"
               disabled={importing}
-              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
+              className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] disabled:opacity-50"
             />
           </div>
         </div>
@@ -780,7 +812,9 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   loading,
   reloading,
   importing,
+  importingSource = null,
   gitImportOpen = false,
+  gitImportError = null,
   busyExtId,
   error,
   notice,
@@ -794,6 +828,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   onTriggerImport,
   onToggleGitImport,
   onImportGit,
+  onDismissGitError,
   onToggleExpand,
   onToggleEnabled,
   onSaveScope,
@@ -803,7 +838,12 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   onRollback,
   onRequestDelete,
   onConfirmDelete,
-}) => (
+}) => {
+  const anyImporting = importing || importingSource !== null;
+  const importingZip = importingSource ? importingSource === 'zip' : importing;
+  const importingGit = importingSource ? importingSource === 'git' : importing;
+
+  return (
   <div className="space-y-3" data-extensions-tab>
     {/* Top Description & Action Header */}
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--border-subtle)]">
@@ -832,29 +872,35 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           <button
             type="button"
             onClick={onToggleGitImport}
-            disabled={importing}
+            disabled={anyImporting}
             aria-expanded={gitImportOpen}
             className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <GitBranch className="w-3.5 h-3.5" />
-            <span>从 Git 导入</span>
+            {importingGit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitBranch className="w-3.5 h-3.5" />}
+            <span>{importingGit ? '导入中…' : '从 Git 导入'}</span>
           </button>
         )}
         <button
           type="button"
           onClick={onTriggerImport}
-          disabled={importing}
+          disabled={anyImporting}
           className="px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-          <span>{importing ? '导入中…' : '导入 .zip'}</span>
+          {importingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+          <span>{importingZip ? '导入中…' : '导入 .zip'}</span>
         </button>
       </div>
     </div>
 
     {/* Collapsible Git URL import form */}
     {gitImportOpen && onImportGit && onToggleGitImport && (
-      <GitImportForm importing={importing} onSubmit={onImportGit} onCancel={onToggleGitImport} />
+      <GitImportForm
+        importing={importingGit}
+        error={gitImportError}
+        onDismissError={onDismissGitError}
+        onSubmit={onImportGit}
+        onCancel={onToggleGitImport}
+      />
     )}
 
     {/* Safe mode warning */}
@@ -957,7 +1003,8 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
       </div>
     )}
   </div>
-);
+  );
+};
 
 export interface ExtensionsTabProps {
   bots?: BotConfig[];
@@ -968,8 +1015,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
   const [safeMode, setSafeMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [importingSource, setImportingSource] = useState<'zip' | 'git' | null>(null);
   const [gitImportOpen, setGitImportOpen] = useState(false);
+  const [gitImportError, setGitImportError] = useState<string | null>(null);
   const [busyExtId, setBusyExtId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1023,7 +1071,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
-      setImporting(true);
+      setImportingSource('zip');
       setError(null);
       setNotice(null);
       try {
@@ -1038,7 +1086,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
       } catch (err) {
         setError(err instanceof Error ? err.message : '导入扩展失败');
       } finally {
-        setImporting(false);
+        setImportingSource(null);
       }
     },
     [syncList],
@@ -1046,8 +1094,8 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
 
   const handleImportGit = useCallback(
     async (input: { url: string; ref?: string; subpath?: string }) => {
-      setImporting(true);
-      setError(null);
+      setImportingSource('git');
+      setGitImportError(null);
       setNotice(null);
       try {
         const res = await importExtensionGit(input);
@@ -1060,9 +1108,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
             : `扩展「${res.id}」已从 Git 仓库导入安装。`,
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : '从 Git 导入扩展失败');
+        setGitImportError(err instanceof Error ? err.message : '从 Git 导入扩展失败');
       } finally {
-        setImporting(false);
+        setImportingSource(null);
       }
     },
     [syncList],
@@ -1210,8 +1258,10 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         safeMode={safeMode}
         loading={loading}
         reloading={reloading}
-        importing={importing}
+        importing={importingSource !== null}
+        importingSource={importingSource}
         gitImportOpen={gitImportOpen}
+        gitImportError={gitImportError}
         busyExtId={busyExtId}
         error={error}
         notice={notice}
@@ -1223,8 +1273,12 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         confirmDeleteId={confirmDeleteId}
         onReload={() => void handleReload()}
         onTriggerImport={() => fileInputRef.current?.click()}
-        onToggleGitImport={() => setGitImportOpen((prev) => !prev)}
+        onToggleGitImport={() => {
+          setGitImportOpen((prev) => !prev);
+          setGitImportError(null);
+        }}
         onImportGit={(input) => void handleImportGit(input)}
+        onDismissGitError={() => setGitImportError(null)}
         onToggleExpand={(extId) => setExpandedIds((prev) => ({ ...prev, [extId]: !prev[extId] }))}
         onToggleEnabled={(ext) => void handleToggleEnabled(ext)}
         onSaveScope={(extId, scope) => void handleSaveScope(extId, scope)}

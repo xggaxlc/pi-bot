@@ -69,7 +69,7 @@ export function resolveExtensionCommands(
 export function renderCommandPrompt(promptTemplate: string, args: string): string {
   const trimmedArgs = args.trim();
   if (ARGS_PLACEHOLDER_RE.test(promptTemplate)) {
-    return promptTemplate.replace(ARGS_PLACEHOLDER_GLOBAL_RE, trimmedArgs).trim();
+    return promptTemplate.replace(ARGS_PLACEHOLDER_GLOBAL_RE, () => trimmedArgs).trim();
   }
   return trimmedArgs ? `${promptTemplate.trim()}\n\n${trimmedArgs}` : promptTemplate.trim();
 }

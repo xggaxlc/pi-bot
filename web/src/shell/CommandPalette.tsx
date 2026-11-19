@@ -92,6 +92,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const skipCloseFocusRef = useRef(false);
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
   const notifState = useNotificationSettings();
   const authState = useAuthState();
@@ -118,7 +119,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const closeAndRun = useCallback(
-    (fn: () => void) => {
+    (fn: () => void, options?: { skipCloseFocus?: boolean }) => {
+      if (options?.skipCloseFocus) {
+        skipCloseFocusRef.current = true;
+      }
       onOpenChange(false);
       fn();
     },
@@ -288,7 +292,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           description: cmd.description ? `${cmd.extName} · ${cmd.description}` : cmd.extName,
           icon: <Puzzle className="h-4 w-4 text-[var(--accent-brand)]" />,
           badge: cmd.slashCommand,
-          onExecute: () => closeAndRun(() => onRunExtensionCommand(cmd)),
+          onExecute: () => closeAndRun(() => onRunExtensionCommand(cmd), { skipCloseFocus: true }),
         });
       }
     }
@@ -406,6 +410,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [filteredItems]);
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (filteredItems.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -429,6 +434,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             inputRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            if (skipCloseFocusRef.current) {
+              skipCloseFocusRef.current = false;
+              event.preventDefault();
+            }
           }}
           className={cn(
             'fixed left-1/2 top-[12vh] z-50 w-[min(92vw,36rem)] -translate-x-1/2',

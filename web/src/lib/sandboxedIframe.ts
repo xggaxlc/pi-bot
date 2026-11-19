@@ -16,7 +16,7 @@ export const IFRAME_SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
 
 export const SYNCED_THEME_CSS_VARS = [
-  '--bg-app',
+  '--bg-canvas',
   '--bg-surface',
   '--bg-surface-2',
   '--bg-elevated',
@@ -32,8 +32,6 @@ export const SYNCED_THEME_CSS_VARS = [
   '--accent-brand-soft',
   '--radius-md',
   '--radius-lg',
-  '--font-sans',
-  '--font-mono',
 ] as const;
 
 export interface IframeThemeSnapshot {
@@ -42,42 +40,67 @@ export interface IframeThemeSnapshot {
 }
 
 const FALLBACK_LIGHT_VARS: Record<string, string> = {
-  '--bg-app': '#f8fafc',
-  '--bg-surface': '#ffffff',
-  '--bg-surface-2': '#f1f5f9',
+  '--bg-canvas': '#f5f3ee',
+  '--bg-surface': '#fcfbf8',
+  '--bg-surface-2': '#efece6',
   '--bg-elevated': '#ffffff',
-  '--bg-hover': '#f1f5f9',
-  '--bg-active': '#e2e8f0',
-  '--text-primary': '#0f172a',
-  '--text-secondary': '#475569',
-  '--text-muted': '#64748b',
-  '--border-subtle': '#e2e8f0',
-  '--border-strong': '#cbd5e1',
-  '--accent-brand': '#2563eb',
+  '--bg-hover': 'rgba(24, 23, 21, 0.045)',
+  '--bg-active': 'rgba(24, 23, 21, 0.08)',
+  '--text-primary': '#181715',
+  '--text-secondary': '#57534e',
+  '--text-muted': '#8a847c',
+  '--border-subtle': 'rgba(24, 23, 21, 0.085)',
+  '--border-strong': 'rgba(24, 23, 21, 0.17)',
+  '--accent-brand': '#059669',
   '--accent-brand-fg': '#ffffff',
-  '--accent-brand-soft': 'rgba(37, 99, 235, 0.12)',
-  '--radius-md': '8px',
-  '--radius-lg': '12px',
+  '--accent-brand-soft': 'rgba(5, 150, 105, 0.11)',
+  '--radius-md': '0.75rem',
+  '--radius-lg': '1rem',
 };
 
 const FALLBACK_DARK_VARS: Record<string, string> = {
-  '--bg-app': '#0f172a',
-  '--bg-surface': '#1e293b',
-  '--bg-surface-2': '#334155',
-  '--bg-elevated': '#1e293b',
-  '--bg-hover': '#334155',
-  '--bg-active': '#475569',
-  '--text-primary': '#f8fafc',
-  '--text-secondary': '#cbd5e1',
-  '--text-muted': '#94a3b8',
-  '--border-subtle': '#334155',
-  '--border-strong': '#475569',
-  '--accent-brand': '#3b82f6',
-  '--accent-brand-fg': '#ffffff',
-  '--accent-brand-soft': 'rgba(59, 130, 246, 0.18)',
-  '--radius-md': '8px',
-  '--radius-lg': '12px',
+  '--bg-canvas': '#111110',
+  '--bg-surface': '#181816',
+  '--bg-surface-2': '#21201d',
+  '--bg-elevated': '#252421',
+  '--bg-hover': 'rgba(242, 240, 236, 0.06)',
+  '--bg-active': 'rgba(242, 240, 236, 0.11)',
+  '--text-primary': '#f2f0ec',
+  '--text-secondary': '#b5b0a8',
+  '--text-muted': '#7c7770',
+  '--border-subtle': 'rgba(242, 240, 236, 0.09)',
+  '--border-strong': 'rgba(242, 240, 236, 0.18)',
+  '--accent-brand': '#10b981',
+  '--accent-brand-fg': '#051b11',
+  '--accent-brand-soft': 'rgba(16, 185, 129, 0.15)',
+  '--radius-md': '0.75rem',
+  '--radius-lg': '1rem',
 };
+
+const HEAD_PREFIX_RE = /^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b(?:[^>"']|"[^"]*"|'[^']*')*>\s*)?<head\b(?:[^>"']|"[^"]*"|'[^']*')*>/i;
+const HTML_PREFIX_RE = /^\s*(?:<!doctype\b[^>]*>\s*)?<html\b(?:[^>"']|"[^"]*"|'[^']*')*>/i;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_PAYLOAD_DEPTH = 8;
+const MAX_PAYLOAD_KEYS = 64;
+const MAX_SELECTED_IDS = 64;
+const MAX_SELECTED_ID_LEN = 128;
+
+export function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
 
 export function clampIframeHeight(raw?: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_IFRAME_HEIGHT;
@@ -132,8 +155,8 @@ function buildCssVarDecls(cssVars: Record<string, string>): string {
 
 function buildBridgeBootstrap(channel: string, theme: 'light' | 'dark', cssVars: Record<string, string>): string {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${IFRAME_SANDBOX_CSP}">`;
-  const baseStyle = `<style id="pi-bot-sandbox-theme">:root{color-scheme:${theme};${buildCssVarDecls(cssVars)}}html,body{margin:0;padding:0;background:transparent;color:var(--text-primary,#0f172a);font-family:var(--font-sans,system-ui,-apple-system,sans-serif);font-size:13px;line-height:1.5;}*{box-sizing:border-box;}</style>`;
-  const bridgeScript = `<script>(function(){var ch=${escapeJsonForScript(channel)};var listeners=[];function applyTheme(t,vars){var r=document.documentElement;if(t==='dark'||t==='light'){r.dataset.theme=t;r.style.colorScheme=t;api.theme=t;}if(vars&&typeof vars==='object'){for(var k in vars){if(Object.prototype.hasOwnProperty.call(vars,k)&&/^--[a-zA-Z0-9_-]+$/.test(k)){r.style.setProperty(k,String(vars[k]));}}}}var api={theme:${escapeJsonForScript(theme)},data:null,disabled:false,postAction:function(actionId,payload){if(typeof actionId!=='string'||!actionId.trim())return;var msg={type:'pi-bot:action',channel:ch,actionId:actionId.trim()};if(payload&&typeof payload==='object'){if(payload.values&&typeof payload.values==='object')msg.values=payload.values;if(Array.isArray(payload.selectedIds))msg.selectedIds=payload.selectedIds;if(typeof payload.customText==='string')msg.customText=payload.customText;}window.parent.postMessage(msg,'*');},resize:function(height){if(typeof height==='number'&&isFinite(height)){window.parent.postMessage({type:'pi-bot:resize',channel:ch,height:height},'*');}},onMessage:function(fn){if(typeof fn==='function')listeners.push(fn);return function(){var i=listeners.indexOf(fn);if(i>=0)listeners.splice(i,1);};},ready:function(){window.parent.postMessage({type:'pi-bot:ready',channel:ch},'*');}};window.addEventListener('message',function(ev){var d=ev.data;if(!d||typeof d!=='object'||d.channel!==ch)return;if(d.type==='pi-bot:init'||d.type==='pi-bot:theme'){applyTheme(d.theme,d.cssVars);}if(d.type==='pi-bot:init'||d.type==='pi-bot:update'){if('data' in d)api.data=d.data;if(typeof d.disabled==='boolean')api.disabled=d.disabled;}for(var i=0;i<listeners.length;i++){try{listeners[i](d);}catch(_e){}}});window.piBot=api;if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){api.ready();});}else{api.ready();}})();</script>`;
+  const baseStyle = `<style id="pi-bot-sandbox-theme">:root{color-scheme:${theme};${buildCssVarDecls(cssVars)}}html,body{margin:0;padding:0;background:transparent;color:var(--text-primary,#181715);font-family:var(--font-sans,system-ui,-apple-system,sans-serif);font-size:13px;line-height:1.5;}*{box-sizing:border-box;}</style>`;
+  const bridgeScript = `<script>(function(){var ch=${escapeJsonForScript(channel)};var listeners=[];function applyTheme(t,vars){var r=document.documentElement;if(t==='dark'||t==='light'){r.dataset.theme=t;r.style.colorScheme=t;api.theme=t;}if(vars&&typeof vars==='object'){for(var k in vars){if(Object.prototype.hasOwnProperty.call(vars,k)&&/^--[a-zA-Z0-9_-]+$/.test(k)){r.style.setProperty(k,String(vars[k]));}}}}var api={theme:${escapeJsonForScript(theme)},data:null,disabled:false,postAction:function(actionId,payload){if(typeof actionId!=='string'||!actionId.trim())return;var msg={type:'pi-bot:action',channel:ch,actionId:actionId.trim()};if(payload&&typeof payload==='object'){if(payload.values&&typeof payload.values==='object')msg.values=payload.values;if(Array.isArray(payload.selectedIds))msg.selectedIds=payload.selectedIds;if(typeof payload.customText==='string')msg.customText=payload.customText;}window.parent.postMessage(msg,'*');},resize:function(height){if(typeof height==='number'&&isFinite(height)){window.parent.postMessage({type:'pi-bot:resize',channel:ch,height:height},'*');}},onMessage:function(fn){if(typeof fn==='function')listeners.push(fn);return function(){var i=listeners.indexOf(fn);if(i>=0)listeners.splice(i,1);};},ready:function(){window.parent.postMessage({type:'pi-bot:ready',channel:ch},'*');}};window.addEventListener('message',function(ev){var d=ev.data;if(!d||typeof d!=='object'||d.channel!==ch)return;if(d.type==='pi-bot:init'||d.type==='pi-bot:theme'){applyTheme(d.theme,d.cssVars);}if(d.type==='pi-bot:init'||d.type==='pi-bot:update'){if('data' in d)api.data=d.data;if(typeof d.disabled==='boolean')api.disabled=d.disabled;}var clean={};for(var k in d){if(Object.prototype.hasOwnProperty.call(d,k)&&k!=='channel')clean[k]=d[k];}for(var i=0;i<listeners.length;i++){try{listeners[i](clean);}catch(_e){}}});window.piBot=api;if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){api.ready();});}else{api.ready();}})();</script>`;
   return `${cspMeta}${baseStyle}${bridgeScript}`;
 }
 
@@ -150,11 +173,11 @@ export function buildSandboxedSrcdoc(input: {
   const bootstrap = buildBridgeBootstrap(input.channel, input.theme, input.cssVars);
   const raw = input.html.trim();
 
-  if (/<head[\s>]/i.test(raw)) {
-    return raw.replace(/<head([^>]*)>/i, `<head$1>${bootstrap}`);
+  if (HEAD_PREFIX_RE.test(raw)) {
+    return raw.replace(HEAD_PREFIX_RE, (match) => `${match}${bootstrap}`);
   }
-  if (/<html[\s>]/i.test(raw)) {
-    return raw.replace(/<html([^>]*)>/i, `<html$1><head>${bootstrap}</head>`);
+  if (HTML_PREFIX_RE.test(raw)) {
+    return raw.replace(HTML_PREFIX_RE, (match) => `${match}<head><meta charset="utf-8">${bootstrap}</head>`);
   }
   return `<!DOCTYPE html><html data-theme="${input.theme}"><head><meta charset="utf-8">${bootstrap}</head><body>${raw}</body></html>`;
 }
@@ -164,12 +187,47 @@ export type ParsedIframeMessage =
   | { type: 'pi-bot:resize'; height: number }
   | { type: 'pi-bot:action'; payload: ExtensionActionPayload };
 
+function sanitizeNestedValue(raw: unknown, depth: number): unknown {
+  if (depth > MAX_PAYLOAD_DEPTH) return undefined;
+  if (raw === null || typeof raw === 'string' || typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+  if (Array.isArray(raw)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < raw.length && out.length < MAX_PAYLOAD_KEYS; i += 1) {
+      const clean = sanitizeNestedValue(raw[i], depth + 1);
+      if (clean !== undefined) out.push(clean);
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      if (count >= MAX_PAYLOAD_KEYS) break;
+      const clean = sanitizeNestedValue(v, depth + 1);
+      if (clean !== undefined) {
+        out[k] = clean;
+        count += 1;
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
 function sanitizePlainRecord(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, unknown> = {};
+  let count = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    out[k] = v;
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (count >= MAX_PAYLOAD_KEYS) break;
+    const clean = sanitizeNestedValue(v, 1);
+    if (clean !== undefined) {
+      out[k] = clean;
+      count += 1;
+    }
   }
   return out;
 }
@@ -195,7 +253,9 @@ export function parseIframeMessage(raw: unknown, expectedChannel: string): Parse
     if (!actionId || actionId.length > 64) return null;
     const values = sanitizePlainRecord(msg.values);
     const selectedIds = Array.isArray(msg.selectedIds)
-      ? msg.selectedIds.filter((x): x is string => typeof x === 'string')
+      ? msg.selectedIds
+          .filter((x): x is string => typeof x === 'string' && x.length <= MAX_SELECTED_ID_LEN)
+          .slice(0, MAX_SELECTED_IDS)
       : undefined;
     const customText = typeof msg.customText === 'string' ? msg.customText.slice(0, 4000) : undefined;
     return {

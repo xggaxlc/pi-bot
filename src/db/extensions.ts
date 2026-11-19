@@ -315,7 +315,7 @@ export class ExtensionsDb {
     value: unknown,
     now = Date.now(),
   ): number {
-    if (value === undefined) {
+    if (value === undefined || value === null) {
       this.db
         .prepare('DELETE FROM ext_state WHERE ext_id = ? AND scope_type = ? AND scope_id = ? AND key = ?')
         .run(extId, scopeType, scopeId, key);

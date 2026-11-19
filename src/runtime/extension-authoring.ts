@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,12 @@ import {
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
 import { createLogger } from '../log.js';
+import {
+  PRIVATE_FETCH_ENV,
+  ipLiteralOf,
+  isBlockedHostname,
+  isBlockedIp,
+} from '../plugins/net-guard.js';
 import { fsStamp } from '../util/files.js';
 import { EventBus } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
@@ -31,6 +38,8 @@ const log = createLogger('extension-authoring');
 const MAX_DRAFT_FILES = 64;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_FILES = 256;
+const MAX_IMPORT_FILE_BYTES = 1024 * 1024;
 const MAX_READ_BYTES = 128 * 1024;
 const MAX_BACKUPS_PER_EXT = 3;
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
@@ -47,6 +56,8 @@ export type GitCloneRunner = (input: {
   timeoutMs: number;
 }) => Promise<{ ok: boolean; error?: string }>;
 
+export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string }>>;
+
 export interface InstallFromGitInput {
   url: string;
   ref?: string;
@@ -62,6 +73,7 @@ export interface ExtensionAuthoringOptions {
   trashDir?: string;
   now?: () => number;
   gitCloneRunner?: GitCloneRunner;
+  dnsLookup?: DnsLookupFn;
 }
 
 export interface ExtensionBackupInfo {
@@ -236,7 +248,7 @@ const DEFAULT_SAMPLE_TELEMETRY: EntryTelemetry = {
 function assertSafeExtId(raw: string): string {
   const id = String(raw ?? '').trim();
   if (!id || path.basename(id) !== id || !EXTENSION_ID_RE.test(id)) {
-    throw new Error(`扩展 ID 不合法（需匹配 ^[a-z0-9][a-z0-9-]{1,47}$）：${raw}`);
+    throw new Error(`扩展 ID 不合法（需匹配 ^[a-z][a-z0-9-]{1,47}$）：${raw}`);
   }
   return id;
 }
@@ -270,11 +282,32 @@ function isInsideDir(root: string, target: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function scrubProcessEnv(): NodeJS.ProcessEnv {
+/** Checks every path segment from `rootDir` down to `relPath` via `lstatSync` to detect any symlink. */
+function hasSymlinkInRelativePath(rootDir: string, relPath: string): boolean {
+  const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return false;
+  const segments = cleaned.split('/').filter(Boolean);
+  let cur = rootDir;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function scrubProcessEnv(options?: { stripPrefixes?: readonly string[] }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
+  const upperPrefixes = options?.stripPrefixes?.map((p) => p.toUpperCase()) ?? [];
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (isBlockedMcpProcessEnvVar(k)) continue;
+    const upper = k.toUpperCase();
+    if (upperPrefixes.some((prefix) => upper.startsWith(prefix))) continue;
     env[k] = v;
   }
   return env;
@@ -310,10 +343,11 @@ function listFilesRecursive(root: string, options?: { excludeTopDirs?: ReadonlyS
 function copyDirectoryTree(
   src: string,
   dest: string,
-  options?: { excludeTopDirs?: ReadonlySet<string>; maxBytes?: number },
+  options?: { excludeTopDirs?: ReadonlySet<string>; maxBytes?: number; maxFiles?: number; maxFileBytes?: number },
 ): void {
   fs.mkdirSync(dest, { recursive: true });
   let totalBytes = 0;
+  let totalFiles = 0;
   const walk = (curSrc: string, curDest: string, depth: number) => {
     const entries = fs.readdirSync(curSrc, { withFileTypes: true });
     for (const entry of entries) {
@@ -325,7 +359,14 @@ function copyDirectoryTree(
         fs.mkdirSync(destPath, { recursive: true });
         walk(srcPath, destPath, depth + 1);
       } else if (entry.isFile()) {
+        totalFiles += 1;
+        if (options?.maxFiles !== undefined && totalFiles > options.maxFiles) {
+          throw new Error(`文件数量超过上限（${options.maxFiles} 个）`);
+        }
         const st = fs.statSync(srcPath);
+        if (options?.maxFileBytes !== undefined && st.size > options.maxFileBytes) {
+          throw new Error(`单文件超过体积上限（${options.maxFileBytes} 字节）：${entry.name}`);
+        }
         totalBytes += st.size;
         if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
           throw new Error(`目录体积超过上限（${options.maxBytes} 字节）`);
@@ -350,7 +391,7 @@ function hasControlChar(value: string): boolean {
 /**
  * Validates an external Git repository URL for shallow-clone extension import.
  * Strictly allows `https://` and `http://` only (blocks `file://`, `ssh://`, `ext::`, local paths,
- * option-injection leading `-`, and embedded credentials).
+ * option-injection leading `-`, embedded credentials, and private/loopback/metadata addresses).
  */
 export function validateGitCloneUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
   const url = raw.trim();
@@ -372,6 +413,15 @@ export function validateGitCloneUrl(raw: string): { ok: true; url: string } | { 
   }
   if (!parsed.hostname || !parsed.pathname || parsed.pathname === '/') {
     return { ok: false, error: 'Git 仓库地址必须包含完整仓库路径' };
+  }
+  if (process.env[PRIVATE_FETCH_ENV] !== '1') {
+    if (isBlockedHostname(parsed.hostname)) {
+      return { ok: false, error: `出于安全限制，不允许从本机或内网主机克隆：${parsed.hostname}` };
+    }
+    const ip = ipLiteralOf(parsed.hostname);
+    if (ip && isBlockedIp(ip)) {
+      return { ok: false, error: `出于安全限制，不允许从私网或环回地址克隆：${ip}` };
+    }
   }
   return { ok: true, url };
 }
@@ -406,12 +456,18 @@ export function validateGitSubpath(raw: string): { ok: true; subpath: string } |
 function runCommandWithTimeout(
   cmd: string,
   args: string[],
-  options: { cwd: string; timeoutMs: number; extraEnv?: Record<string, string> },
+  options: {
+    cwd: string;
+    timeoutMs: number;
+    extraEnv?: Record<string, string>;
+    stripEnvPrefixes?: readonly string[];
+  },
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
+    const baseEnv = scrubProcessEnv({ stripPrefixes: options.stripEnvPrefixes });
     const child = spawn(cmd, args, {
       cwd: options.cwd,
-      env: options.extraEnv ? { ...scrubProcessEnv(), ...options.extraEnv } : scrubProcessEnv(),
+      env: options.extraEnv ? { ...baseEnv, ...options.extraEnv } : baseEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -456,9 +512,21 @@ async function defaultGitCloneRunner(input: {
     '-c',
     'core.symlinks=false',
     '-c',
-    'protocol.file.allow=never',
+    'core.fsmonitor=false',
     '-c',
-    'protocol.ext.allow=never',
+    'credential.helper=',
+    '-c',
+    'filter.lfs.smudge=',
+    '-c',
+    'filter.lfs.process=',
+    '-c',
+    'http.followRedirects=false',
+    '-c',
+    'protocol.allow=never',
+    '-c',
+    'protocol.https.allow=always',
+    '-c',
+    'protocol.http.allow=always',
     'clone',
     '--depth=1',
     '--single-branch',
@@ -471,9 +539,13 @@ async function defaultGitCloneRunner(input: {
   const res = await runCommandWithTimeout('git', args, {
     cwd: path.dirname(input.destDir),
     timeoutMs: input.timeoutMs,
+    stripEnvPrefixes: ['GIT_'],
     extraEnv: {
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: os.devNull,
       GIT_TERMINAL_PROMPT: '0',
       GIT_ASKPASS: '',
+      GIT_SSH_COMMAND: 'false',
     },
   });
   if (res.timedOut) {
@@ -526,6 +598,7 @@ export class ExtensionAuthoringService {
   private readonly trashDir: string;
   private readonly now: () => number;
   private readonly gitCloneRunner: GitCloneRunner;
+  private readonly dnsLookup: DnsLookupFn;
 
   constructor(options: ExtensionAuthoringOptions) {
     this.host = options.host;
@@ -535,6 +608,7 @@ export class ExtensionAuthoringService {
     this.trashDir = options.trashDir ?? PATHS.extensionsTrash;
     this.now = options.now ?? Date.now;
     this.gitCloneRunner = options.gitCloneRunner ?? defaultGitCloneRunner;
+    this.dnsLookup = options.dnsLookup ?? ((hostname) => dns.lookup(hostname, { all: true }));
   }
 
   private liveDirOf(id: string): string {
@@ -582,6 +656,9 @@ export class ExtensionAuthoringService {
     const errors: string[] = [];
     const warnings: string[] = [];
     const manifestPath = path.join(dir, 'manifest.json');
+    if (hasSymlinkInRelativePath(dir, 'manifest.json')) {
+      return { ok: false, errors: ['不允许使用符号链接作为 manifest.json'], warnings };
+    }
     if (!fs.existsSync(manifestPath)) {
       return { ok: false, errors: ['缺少 manifest.json'], warnings };
     }
@@ -609,7 +686,9 @@ export class ExtensionAuthoringService {
     if (manifest.ui?.inspectorPanel?.htmlFile) {
       const htmlRel = manifest.ui.inspectorPanel.htmlFile;
       const htmlPath = path.resolve(dir, htmlRel);
-      if (!fs.existsSync(htmlPath)) {
+      if (hasSymlinkInRelativePath(dir, htmlRel)) {
+        errors.push(`自定义面板 HTML 路径不允许包含符号链接：${htmlRel}`);
+      } else if (!fs.existsSync(htmlPath)) {
         errors.push(`自定义面板 HTML 文件不存在：${htmlRel}`);
       } else {
         const realHtml = fs.realpathSync(htmlPath);
@@ -629,7 +708,9 @@ export class ExtensionAuthoringService {
     if (manifest.runtime === 'node') {
       const entryRel = manifest.entry ?? '';
       const entryPath = path.resolve(dir, entryRel);
-      if (!fs.existsSync(entryPath)) {
+      if (hasSymlinkInRelativePath(dir, entryRel)) {
+        errors.push(`入口文件路径不允许包含符号链接：${entryRel}`);
+      } else if (!fs.existsSync(entryPath)) {
         errors.push(`入口文件不存在：${entryRel}`);
       } else {
         const realEntry = fs.realpathSync(entryPath);
@@ -961,6 +1042,7 @@ export class ExtensionAuthoringService {
     const testBotId = 'ext-test-bot';
     const testConvId = 'ext-test-conv';
 
+    const testSecrets = new Map<string, { value: string; label?: string; createdAt: number }>();
     const testHost = new ExtensionHostService({
       extensionsDir: tmpExtensionsDir,
       dbFile: path.join(tmpRoot, 'extensions.db'),
@@ -969,6 +1051,25 @@ export class ExtensionAuthoringService {
       callTimeoutMs: TEST_CALL_TIMEOUT_MS,
       shutdownTimeoutMs: TEST_SHUTDOWN_TIMEOUT_MS,
       safeMode: false,
+      saveBotSecret: ({ botId, name, value, label, now }) => {
+        const key = `${botId}:${name}`;
+        const prev = testSecrets.get(key);
+        const ts = now ?? Date.now();
+        const createdAt = prev?.createdAt ?? ts;
+        testSecrets.set(key, { value, label, createdAt });
+        return {
+          meta: {
+            name,
+            label,
+            createdAt,
+            updatedAt: ts,
+          },
+          undo: () => {
+            if (prev) testSecrets.set(key, prev);
+            else testSecrets.delete(key);
+          },
+        };
+      },
     });
 
     try {
@@ -1174,6 +1275,14 @@ export class ExtensionAuthoringService {
       }
     }
 
+    if (input.enable !== undefined || input.scope !== undefined) {
+      this.host.db.upsertRegistry({
+        extId: id,
+        ...(input.enable !== undefined ? { enabled: input.enable } : {}),
+        ...(input.scope !== undefined ? { scope: normalizeExtensionScope(input.scope) } : {}),
+      });
+    }
+
     await this.host.reload();
 
     if (input.enable !== undefined || input.scope !== undefined || input.config !== undefined) {
@@ -1209,10 +1318,13 @@ export class ExtensionAuthoringService {
     }
 
     fs.mkdirSync(this.extensionsDir, { recursive: true });
-    const backupId = this.backupLiveDirectory(id);
+    // Stage the chosen backup BEFORE backing up & pruning the live directory so rolling back to the
+    // oldest retained backup cannot have its source directory pruned out from under the copy.
     const staging = fs.mkdtempSync(path.join(this.extensionsDir, `.rollback-${id}-`));
+    let backupId: string | undefined;
     try {
       copyDirectoryTree(backupDir, staging, { excludeTopDirs: new Set(['.git']) });
+      backupId = this.backupLiveDirectory(id);
       swapDirectoryAtomic(staging, this.liveDirOf(id));
     } catch (error) {
       try {
@@ -1266,6 +1378,9 @@ export class ExtensionAuthoringService {
     options?: { enable?: boolean; source?: ExtensionSourceInfo },
   ): Promise<ApplyDraftResult> {
     const manifestPath = path.join(sourceDir, 'manifest.json');
+    if (hasSymlinkInRelativePath(sourceDir, 'manifest.json')) {
+      return { ok: false, id: '', errors: ['不允许使用符号链接作为 manifest.json'] };
+    }
     if (!fs.existsSync(manifestPath)) {
       const missingMsg =
         options?.source?.kind === 'git' ? 'Git 仓库目标目录缺少 manifest.json' : '压缩包缺少根目录 manifest.json';
@@ -1292,13 +1407,29 @@ export class ExtensionAuthoringService {
     }
 
     fs.mkdirSync(this.extensionsDir, { recursive: true });
-    const backupId = this.backupLiveDirectory(id);
     const staging = fs.mkdtempSync(path.join(this.extensionsDir, `.import-${id}-`));
     try {
       copyDirectoryTree(sourceDir, staging, {
         excludeTopDirs: new Set(['.git', 'node_modules']),
         maxBytes: MAX_TOTAL_DRAFT_BYTES * 2,
+        maxFiles: MAX_IMPORT_FILES,
+        maxFileBytes: MAX_IMPORT_FILE_BYTES,
       });
+    } catch (error) {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      return {
+        ok: false,
+        id,
+        errors: [error instanceof Error ? error.message : String(error)],
+      };
+    }
+
+    const backupId = this.backupLiveDirectory(id);
+    try {
       swapDirectoryAtomic(staging, this.liveDirOf(id));
     } catch (error) {
       try {
@@ -1309,10 +1440,16 @@ export class ExtensionAuthoringService {
       throw error;
     }
 
-    await this.host.reload();
-    if (options?.source) {
-      this.host.db.upsertRegistry({ extId: id, source: options.source });
+    // Persist `enabled` / `source` BEFORE `reload()` so installing a `daemon: true` extension with
+    // `enable: false` never spawns a subprocess before disabling it.
+    if (options?.enable !== undefined || options?.source !== undefined) {
+      this.host.db.upsertRegistry({
+        extId: id,
+        ...(options?.enable !== undefined ? { enabled: options.enable } : {}),
+        ...(options?.source !== undefined ? { source: options.source } : {}),
+      });
     }
+    await this.host.reload();
     if (options?.enable !== undefined) {
       await this.host.updateExtensionState(id, { enabled: options.enable });
     }
@@ -1332,6 +1469,33 @@ export class ExtensionAuthoringService {
     const urlCheck = validateGitCloneUrl(input.url);
     if (!urlCheck.ok) {
       return { ok: false, id: '', errors: [urlCheck.error] };
+    }
+    if (process.env[PRIVATE_FETCH_ENV] !== '1') {
+      const parsed = new URL(urlCheck.url);
+      if (!ipLiteralOf(parsed.hostname)) {
+        let resolved: Array<{ address: string }>;
+        try {
+          resolved = await this.dnsLookup(parsed.hostname);
+        } catch (error) {
+          return {
+            ok: false,
+            id: '',
+            errors: [`DNS 解析失败（${parsed.hostname}）：${error instanceof Error ? error.message : String(error)}`],
+          };
+        }
+        if (resolved.length === 0) {
+          return { ok: false, id: '', errors: [`DNS 未返回有效地址：${parsed.hostname}`] };
+        }
+        for (const addr of resolved) {
+          if (isBlockedIp(addr.address)) {
+            return {
+              ok: false,
+              id: '',
+              errors: [`出于安全限制，目标主机解析到内网或环回地址（${addr.address}），已拒绝克隆`],
+            };
+          }
+        }
+      }
     }
     let ref: string | undefined;
     if (input.ref !== undefined && input.ref.trim().length > 0) {

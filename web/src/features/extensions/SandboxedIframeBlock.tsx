@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ExtensionActionPayload } from '../../types';
 import {
   buildSandboxedSrcdoc,
@@ -7,7 +7,11 @@ import {
   MAX_IFRAME_HTML_BYTES,
   parseIframeMessage,
   readDocumentThemeSnapshot,
+  utf8ByteLength,
+  type IframeThemeSnapshot,
 } from '../../lib/sandboxedIframe';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface SandboxedIframeBlockProps {
   id: string;
@@ -20,7 +24,7 @@ export interface SandboxedIframeBlockProps {
 }
 
 function makeChannelNonce(reactId: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+  if (typeof window !== 'undefined' && typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     const bytes = new Uint8Array(12);
     crypto.getRandomValues(bytes);
     return `ch_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -34,7 +38,8 @@ function makeChannelNonce(reactId: string): string {
  * Security invariants:
  * - `sandbox="allow-scripts allow-forms"` (NO `allow-same-origin`, NO top navigation, NO popups)
  * - Strict inline CSP (`default-src 'none'; connect-src 'none'; form-action 'none'`)
- * - Pure `postMessage` bridge authenticated by `event.source === iframe.contentWindow` + random channel nonce
+ * - Pure `postMessage` bridge authenticated by `event.source === iframe.contentWindow`, `event.origin === 'null'`, + random channel nonce
+ * - Unmounts and alerts if the sandboxed iframe ever navigates away from its initial `srcdoc`
  * - Live light/dark theme & host CSS custom properties sync.
  */
 export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
@@ -56,6 +61,9 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState<number>(() => clampIframeHeight(initialHeight));
   const [ready, setReady] = useState(false);
+  const [navigatedAway, setNavigatedAway] = useState(false);
+  const readyRef = useRef(false);
+  const loadCountRef = useRef(0);
 
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
@@ -68,44 +76,64 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
     setHeight(clampIframeHeight(initialHeight));
   }, [initialHeight]);
 
-  const initialThemeRef = useRef(readDocumentThemeSnapshot());
+  const initialThemeRef = useRef<IframeThemeSnapshot | null>(null);
+  if (initialThemeRef.current === null) {
+    initialThemeRef.current = readDocumentThemeSnapshot();
+  }
 
-  const oversize = typeof html !== 'string' || html.length === 0 || html.length > MAX_IFRAME_HTML_BYTES;
+  const oversize =
+    typeof html !== 'string' || html.length === 0 || utf8ByteLength(html) > MAX_IFRAME_HTML_BYTES;
 
   const srcdoc = useMemo(() => {
     if (oversize) return '';
     return buildSandboxedSrcdoc({
       html,
       channel,
-      theme: initialThemeRef.current.theme,
-      cssVars: initialThemeRef.current.cssVars,
+      theme: initialThemeRef.current!.theme,
+      cssVars: initialThemeRef.current!.cssVars,
     });
   }, [html, channel, oversize]);
 
+  // Reset handshake and navigation counter whenever the rendered srcdoc changes.
+  useIsomorphicLayoutEffect(() => {
+    readyRef.current = false;
+    loadCountRef.current = 0;
+    setReady(false);
+    setNavigatedAway(false);
+  }, [srcdoc]);
+
+  const sendInit = useCallback(
+    (win: Window) => {
+      const snap = readDocumentThemeSnapshot();
+      win.postMessage(
+        {
+          type: 'pi-bot:init',
+          channel,
+          widgetId: id,
+          theme: snap.theme,
+          cssVars: snap.cssVars,
+          data: dataRef.current ?? null,
+          disabled: disabledRef.current,
+        },
+        '*',
+      );
+    },
+    [channel, id],
+  );
+
   // Listen for channel-authenticated postMessage events from this exact iframe instance.
-  useEffect(() => {
-    if (oversize || typeof window === 'undefined') return;
+  useIsomorphicLayoutEffect(() => {
+    if (oversize || navigatedAway || typeof window === 'undefined') return;
     const handleMessage = (event: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
-      if (!win || event.source !== win) return;
+      if (!win || event.source !== win || event.origin !== 'null') return;
       const parsed = parseIframeMessage(event.data, channel);
       if (!parsed) return;
 
       if (parsed.type === 'pi-bot:ready') {
+        readyRef.current = true;
         setReady(true);
-        const snap = readDocumentThemeSnapshot();
-        win.postMessage(
-          {
-            type: 'pi-bot:init',
-            channel,
-            widgetId: id,
-            theme: snap.theme,
-            cssVars: snap.cssVars,
-            data: dataRef.current ?? null,
-            disabled: disabledRef.current,
-          },
-          '*',
-        );
+        sendInit(win);
       } else if (parsed.type === 'pi-bot:resize') {
         setHeight(parsed.height);
       } else if (parsed.type === 'pi-bot:action') {
@@ -116,11 +144,11 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [channel, id, oversize]);
+  }, [channel, navigatedAway, oversize, sendInit]);
 
   // Push reactive `data` / `disabled` updates once the iframe bridge signals ready.
   useEffect(() => {
-    if (!ready || oversize) return;
+    if (!ready || oversize || navigatedAway) return;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     win.postMessage(
@@ -132,11 +160,11 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
       },
       '*',
     );
-  }, [ready, oversize, channel, data, disabled]);
+  }, [ready, oversize, navigatedAway, channel, data, disabled]);
 
   // Observe host light/dark mode & CSS variable mutations and sync into the iframe.
   useEffect(() => {
-    if (oversize || typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (oversize || navigatedAway || typeof document === 'undefined' || typeof window === 'undefined') return;
     const pushTheme = () => {
       const win = iframeRef.current?.contentWindow;
       if (!win) return;
@@ -168,15 +196,46 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
       observer?.disconnect();
       media?.removeEventListener?.('change', pushTheme);
     };
-  }, [channel, oversize]);
+  }, [channel, navigatedAway, oversize]);
+
+  const handleLoad = useCallback(() => {
+    loadCountRef.current += 1;
+    if (loadCountRef.current > 1) {
+      readyRef.current = false;
+      setReady(false);
+      setNavigatedAway(true);
+      return;
+    }
+    if (!readyRef.current) {
+      const win = iframeRef.current?.contentWindow;
+      if (win) {
+        readyRef.current = true;
+        setReady(true);
+        sendInit(win);
+      }
+    }
+  }, [sendInit]);
 
   if (oversize) {
     return (
       <div
+        role="alert"
         data-ext-iframe-error={id}
         className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
       >
         自定义 HTML 视图为空或超过 128 KiB 上限，已拦截加载。
+      </div>
+    );
+  }
+
+  if (navigatedAway) {
+    return (
+      <div
+        role="alert"
+        data-ext-iframe-error={id}
+        className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+      >
+        自定义 HTML 视图尝试发生非预期页面跳转，已自动隔离并停止通信。
       </div>
     );
   }
@@ -191,6 +250,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
         title={title || `扩展自定义视图 ${id}`}
         sandbox={IFRAME_SANDBOX_ATTR}
         srcDoc={srcdoc}
+        onLoad={handleLoad}
         referrerPolicy="no-referrer"
         data-ext-iframe={id}
         style={{ height: `${height}px` }}
