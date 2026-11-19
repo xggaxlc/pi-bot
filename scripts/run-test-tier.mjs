@@ -29,7 +29,7 @@ function listAllTestFiles() {
   return fs
     .readdirSync(testDir)
     .filter((name) => name.endsWith('.test.ts'))
-    .sort((a, b) => a.localeCompare(b))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((name) => `test/${name}`);
 }
 
@@ -47,8 +47,12 @@ function parseArgs(argv) {
     } else if (arg === '--list') {
       listOnly = true;
     } else if (arg.startsWith('--concurrency=')) {
-      const parsed = Number(arg.slice('--concurrency='.length));
-      if (Number.isInteger(parsed) && parsed > 0) concurrency = parsed;
+      const raw = arg.slice('--concurrency='.length);
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error(`Invalid --concurrency=${raw} (positive integer required)`);
+      }
+      concurrency = parsed;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }

@@ -11,7 +11,11 @@ const log = createLogger('mcp-oauth-store');
 const SAFE_MCP_SERVER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
+const LOCK_HARD_TTL_MS = 10 * 60_000;
 const LOCK_POLL_MS = 50;
+
+/** Active lock tokens currently held by this process (distinguishes live locks from crashed PID-1 orphans). */
+const activeLockTokens = new Set<string>();
 
 export function isValidMcpServerId(serverName: string): boolean {
   return typeof serverName === 'string' && SAFE_MCP_SERVER_ID_RE.test(serverName);
@@ -53,21 +57,31 @@ function tryBreakStaleLock(lockPath: string): void {
   try {
     const stat = fs.lstatSync(lockPath);
     if (stat.isSymbolicLink() || !stat.isFile()) return;
-    let parsed: { pid?: unknown; createdAt?: unknown } | undefined;
+    let parsed: { pid?: unknown; token?: unknown; createdAt?: unknown } | undefined;
     try {
       const raw = fs.readFileSync(lockPath, 'utf8');
-      parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+      parsed = JSON.parse(raw) as { pid?: unknown; token?: unknown; createdAt?: unknown };
     } catch {
       // Corrupt or partially written lock file: only break after LOCK_STALE_MS
     }
+    const ageMs = Date.now() - stat.mtimeMs;
     if (typeof parsed?.pid === 'number') {
-      if (!isPidAlive(parsed.pid)) {
+      if (parsed.pid === process.pid) {
+        // Same PID: only live if this process actually holds the matching token; otherwise it is an orphan
+        // left behind by a crashed predecessor (e.g. PID 1 in a container).
+        if (typeof parsed.token === 'string' && activeLockTokens.has(parsed.token)) {
+          return;
+        }
+        fs.rmSync(lockPath, { force: true });
+        return;
+      }
+      if (!isPidAlive(parsed.pid) || ageMs > LOCK_HARD_TTL_MS) {
         fs.rmSync(lockPath, { force: true });
       }
-      // Owner PID is still alive: do not break its active refresh lock solely by mtime.
+      // Owner PID is still alive and within hard TTL: do not break its active refresh lock.
       return;
     }
-    if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+    if (ageMs > LOCK_STALE_MS) {
       fs.rmSync(lockPath, { force: true });
     }
   } catch {
@@ -167,6 +181,7 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
 
     while (!acquired) {
       try {
+        activeLockTokens.add(token);
         const fd = fs.openSync(lockPath, 'wx', 0o600);
         try {
           fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), 'utf8');
@@ -175,6 +190,7 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
         }
         acquired = true;
       } catch (error) {
+        activeLockTokens.delete(token);
         const code = (error as NodeJS.ErrnoException)?.code;
         if (code !== 'EEXIST') throw error;
         tryBreakStaleLock(lockPath);
@@ -196,6 +212,8 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
         }
       } catch {
         // lock already removed or overwritten
+      } finally {
+        activeLockTokens.delete(token);
       }
     }
   }

@@ -6,6 +6,7 @@
  *    plus `live` + `connected` (skipping redundant full `snapshot`), falls back to `snapshot` on
  *    topic reset, and cleans up the SSE watch on disconnect.
  */
+import './helpers/hermetic-models.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -191,13 +192,83 @@ test('W-q: /api/events?sinceSeq= sends incremental entries + live without full s
   assert.ok(caughtUpEvents.some((e) => e.event === 'live'));
   assert.ok(caughtUpEvents.some((e) => e.event === 'connected'));
 
-  // 4. After reset: falls back to snapshot even with sinceSeq
+  // 4. Stale sinceSeq past DB tip (e.g. DB restore/reset): falls back to snapshot instead of stalling
+  const staleEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2 + 9999}`,
+  );
+  assert.ok(staleEvents.some((e) => e.event === 'snapshot'), 'stale sinceSeq past DB tip must fall back to snapshot');
+
+  // 5. Attachment tombstone after sinceSeq: falls back to snapshot so client drops removed attachment
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(Number(cid) as never, {
+      kind: 'app.bot-file-removed',
+      data: { entryId: String(seq2), storedName: 'deleted.txt', at: Date.now() },
+    } as never);
+  }, BACKGROUND_CONTEXT);
+  const tombstoneEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
+  );
+  assert.ok(
+    tombstoneEvents.some((e) => e.event === 'snapshot'),
+    'sinceSeq reconnect must fall back to snapshot when app.bot-file-removed tombstone exists after sinceSeq',
+  );
+
+  // 6. After reset: falls back to snapshot even with sinceSeq
   await platform.resetThread(cid);
   const resetEvents = await readSseUntilConnected(
     `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
   );
   assert.ok(resetEvents.some((e) => e.event === 'snapshot'), 'sinceSeq reconnect must fall back to snapshot across pi.reset');
 
-  // 5. After disconnect, SSE-only subscription is torn down automatically
+  // 7. After disconnect, SSE-only subscription is torn down automatically
   await waitFor('SSE watch teardown on disconnect', () => !subscriptions().has(cid));
+});
+
+test('P-b resilience: throwing subscription listener does not detach global commit observer', async () => {
+  const bot = platform.store.createBot({ name: 'ThrowGuardBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  const offBad = platform.subscribe(cid, {
+    onEntries: () => {
+      throw new Error('simulated bad listener');
+    },
+    onLive: () => {
+      throw new Error('simulated bad live listener');
+    },
+  });
+  try {
+    const firstSeq = await appendEntry(cid, 'pi.assistant', '第一次触发坏监听器');
+    await waitFor('first commit still indexed despite throwing listener', () =>
+      platform.memoryDb.indexedEntries(cid).has(String(firstSeq)),
+    );
+    const secondSeq = await appendEntry(cid, 'pi.assistant', '第二次证明全局 observer 未被摘除');
+    await waitFor('second commit still indexed after throwing listener', () =>
+      platform.memoryDb.indexedEntries(cid).has(String(secondSeq)),
+    );
+  } finally {
+    offBad();
+  }
+});
+
+test('MCP OAuth store recovers from same-PID orphan lock (container PID-1 restart)', async () => {
+  const { FileMcpOAuthStore, mcpOAuthStatePath } = await import('../src/domain/mcp-oauth-store.js');
+  const serverName = 'pid1_orphan_test';
+  const statePath = mcpOAuthStatePath(serverName);
+  const lockPath = `${statePath}.lock`;
+
+  // Simulate an orphan lock left by a crashed predecessor that had the same PID (e.g. PID 1 in Docker)
+  fs.writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: process.pid, token: 'crashed-predecessor-token', createdAt: Date.now() }),
+    { mode: 0o600 },
+  );
+
+  const store = new FileMcpOAuthStore(serverName, 2000);
+  let ran = false;
+  await store.withRefreshLock(async () => {
+    ran = true;
+  });
+  assert.equal(ran, true, 'must break orphan lock with same PID when token is not held by current process');
+  assert.equal(fs.existsSync(lockPath), false, 'lock file must be cleaned up after withRefreshLock');
 });

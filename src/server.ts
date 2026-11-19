@@ -16,8 +16,10 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { HISTORY_PAGE_MAX, Platform } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
+import { conversationIdOf } from './runtime/ids.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -433,7 +435,38 @@ app.get('/api/events', async (c) => {
     let maxSentSeq = sinceSeq;
     if (conversationId && !closed) {
       if (sinceSeq > 0) {
-        const [delta, live] = await Promise.all([
+        const inspectSinceSeqSafety = async (): Promise<boolean> => {
+          try {
+            const conv = await platform.harnessInstance.conversation(
+              conversationIdOf(conversationId),
+              BACKGROUND_CONTEXT,
+            );
+            if (!conv) return false;
+            const [rawTail, rawDelta] = await Promise.all([
+              conv.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT),
+              conv.entries(
+                { order: 'ascending' },
+                HISTORY_PAGE_MAX,
+                { after: sinceSeq, order: 'ascending' },
+                BACKGROUND_CONTEXT,
+              ),
+            ]);
+            const latestId = rawTail.items[0] ? Number(rawTail.items[0].id) : 0;
+            // Stale sinceSeq past DB tip (e.g. DB restore/reset/empty thread) must fall back to full snapshot.
+            if (!Number.isSafeInteger(latestId) || latestId < sinceSeq) return false;
+            // More than one page, topic reset, or attachment tombstone affecting older entries requires snapshot.
+            if (rawDelta.next) return false;
+            if (rawDelta.items.some((r) => r.kind === 'pi.reset' || r.kind === 'app.bot-file-removed')) {
+              return false;
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
+        const [deltaSafe, delta, live] = await Promise.all([
+          inspectSinceSeqSafety(),
           platform.historyPage(conversationId, {
             limit: HISTORY_PAGE_MAX,
             cursor: { after: sinceSeq, order: 'ascending' },
@@ -442,7 +475,7 @@ app.get('/api/events', async (c) => {
         ]);
         if (!closed) {
           const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
-          if (delta.ok && !delta.page.prevCursor && !hasReset) {
+          if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
             const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
             for (const entry of fresh) {
               if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
@@ -450,21 +483,27 @@ app.get('/api/events', async (c) => {
             if (fresh.length > 0) {
               await send('entries', { conversationId, entries: fresh });
             }
-            await send('live', pendingLive ?? live);
-            pendingLive = undefined;
+            if (!closed) {
+              const initLive = pendingLive ?? live;
+              pendingLive = undefined;
+              await send('live', initLive);
+            }
           } else {
             const transcript = await platform.transcriptWindow(conversationId);
             if (!closed) {
+              // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
+              maxSentSeq = 0;
               for (const entry of transcript.entries) {
                 if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
               }
+              const initLive = pendingLive ?? live;
+              pendingLive = undefined;
               await send('snapshot', {
                 conversationId,
                 entries: transcript.entries,
                 truncated: transcript.truncated,
-                live: pendingLive ?? live,
+                live: initLive,
               });
-              pendingLive = undefined;
             }
           }
         }
@@ -474,41 +513,45 @@ app.get('/api/events', async (c) => {
           platform.liveState(conversationId),
         ]);
         if (!closed) {
+          maxSentSeq = 0;
           for (const entry of transcript.entries) {
             if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
           }
+          const initLive = pendingLive ?? live;
+          pendingLive = undefined;
           await send('snapshot', {
             conversationId,
             entries: transcript.entries,
             truncated: transcript.truncated,
-            live: pendingLive ?? live,
+            live: initLive,
           });
-          pendingLive = undefined;
         }
       }
     }
 
-    initializing = false;
-    if (!closed && conversationId) {
+    // Drain buffered events while `initializing` stays true so new arrivals cannot race ahead out of order.
+    const seenBufferedIds = new Set<string>();
+    while (!closed && conversationId && (pendingEntries.length > 0 || pendingLive !== undefined)) {
       if (pendingEntries.length > 0) {
-        const seenIds = new Set<string>();
+        const batch = pendingEntries.splice(0, pendingEntries.length);
         const buffered: ThreadEntry[] = [];
-        for (const entry of pendingEntries) {
-          if (entry.seq <= maxSentSeq || seenIds.has(entry.id)) continue;
-          seenIds.add(entry.id);
+        for (const entry of batch) {
+          if (entry.seq <= maxSentSeq || seenBufferedIds.has(entry.id)) continue;
+          seenBufferedIds.add(entry.id);
+          if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
           buffered.push(entry);
         }
-        pendingEntries.length = 0;
         if (buffered.length > 0) {
           await send('entries', { conversationId, entries: buffered });
         }
       }
-      if (pendingLive) {
+      if (!closed && pendingLive !== undefined) {
         const latestLive = pendingLive;
         pendingLive = undefined;
         await send('live', latestLive);
       }
     }
+    initializing = false;
 
     if (!closed) {
       unsubscribeEvents = platform.events.subscribe((event) => {

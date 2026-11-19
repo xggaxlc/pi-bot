@@ -300,7 +300,10 @@ export function purgeRuntimeConversations(options: RuntimePurgeOptions): Runtime
     .filter((id) => Number.isFinite(id) && id > 0);
   if (seeds.length === 0) return result;
 
-  const busyTimeoutMs = Math.max(0, Math.floor(options.busyTimeoutMs ?? 5000));
+  const busyTimeoutMs =
+    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs)
+      ? Math.max(0, Math.floor(options.busyTimeoutMs))
+      : 5000;
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(options.file);
@@ -388,7 +391,10 @@ export function purgeRuntimeConversations(options: RuntimePurgeOptions): Runtime
  * 导致单线程自死锁）。这里每次以 `busyTimeoutMs: 0` 尝试 `BEGIN IMMEDIATE`，遇锁立刻让出事件循环退避重试。
  */
 export async function purgeRuntimeConversationsAsync(options: RuntimePurgeOptions): Promise<RuntimePurgeResult> {
-  const maxWaitMs = Math.max(0, Math.floor(options.busyTimeoutMs ?? 5000));
+  const maxWaitMs =
+    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs)
+      ? Math.max(0, Math.floor(options.busyTimeoutMs))
+      : 5000;
   const deadline = Date.now() + maxWaitMs;
   let delayMs = 5;
   for (;;) {

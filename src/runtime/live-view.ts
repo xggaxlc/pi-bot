@@ -579,6 +579,11 @@ export function createLiveView(deps: LiveViewDeps) {
       this.threadCache.set(conversationId, { botId });
     },
 
+    /** Non-warning lookup used by synchronous commit observers (checks Pass-1 threadCache before threads index). */
+    peekBotId(conversationId: string): string | undefined {
+      return this.threadCache.get(conversationId)?.botId ?? this.threads.botIdOf(conversationId);
+    },
+
     clearContextTokens(): void {
       this.lastContextTokens.clear();
       this.lastCacheMetrics.clear();

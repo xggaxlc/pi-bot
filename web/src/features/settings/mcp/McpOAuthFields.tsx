@@ -1,7 +1,6 @@
 import React from 'react';
 import { KeyRound } from 'lucide-react';
 import type { McpOAuthClientRegistration } from '../../../types';
-import { VAR_PLACEHOLDER_RE } from './mcpFormHelpers';
 
 export interface McpOAuthFieldsProps {
   oauthEnabled: boolean;
@@ -70,7 +69,11 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
             <input
-              type={oauthClientSecret && !VAR_PLACEHOLDER_RE.test(oauthClientSecret) ? 'password' : 'text'}
+              type={
+                oauthClientSecret && !/^\$(?:\{[A-Za-z_0-9]*\}?)?$/.test(oauthClientSecret.trim())
+                  ? 'password'
+                  : 'text'
+              }
               value={oauthClientSecret}
               onChange={(e) => onOAuthClientSecretChange(e.target.value)}
               placeholder="${OAUTH_CLIENT_SECRET}"

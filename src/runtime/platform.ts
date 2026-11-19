@@ -300,9 +300,6 @@ export class Platform {
       },
       ctx,
     );
-    this.conversations.startCommitObserver();
-    this.harness.resume();
-
     this.threads = createPlatformThreads({
       harness: this.harness,
       store: this.store,
@@ -311,6 +308,10 @@ export class Platform {
       models: this.models,
       db: this.db,
     });
+    // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
+    await this.threads.threads();
+    this.conversations.startCommitObserver();
+    this.harness.resume();
     await runBootRepairs({
       threads: this.threads,
       db: this.db,
