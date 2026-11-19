@@ -249,7 +249,7 @@ test('A. 同一来源会话两个窗口各 3 条 → 父会话恰好 2 条 repor
       assert.ok(item.text.length > 0, '每条正文非空');
       assert.ok(item.text.length <= 500, '每条正文截断 500');
     }
-    assert.match(submission.input.content, /^<event kind="work_batch" count="3">\n\[本窗口 3 项回执\]/);
+    assert.match(submission.input.content, /^<event kind="work_batch" sender="system" count="3">\n\[本窗口 3 项回执\]/);
     assert.match(submission.input.entry.data.text as string, /^\[本窗口 3 项回执\]/);
   }
   const ids = base.submissions.flatMap((item) =>
