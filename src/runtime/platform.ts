@@ -212,6 +212,9 @@ export class Platform {
       extensionToolRisk: (tool) => this.extensionHost.toolRiskOf(tool),
       onConversationReset: (conversationId) => this.extensionHost.clearConversation(conversationId),
       clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),
+      extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
+      entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
+      recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),
     });
 
     this.usagePost = c.usagePost;

@@ -26,6 +26,7 @@ import { registerAudit } from './routes/audit.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEnvironments } from './routes/environments.js';
+import { registerExtensions } from './routes/extensions.js';
 import { registerGroups } from './routes/groups.js';
 import { registerMcp } from './routes/mcp.js';
 import { registerMemory } from './routes/memory.js';
@@ -215,6 +216,7 @@ app.get('/api/bootstrap', async (c) => {
     },
     statuses: platform.botStatuses(),
     schedules: platform.listScheduledTasks(),
+    extensions: platform.extensionHost.listExtensions(),
     defaultTimezone: resolveDefaultTimezone(),
   });
 });
@@ -365,6 +367,9 @@ registerMemory(app, platform);
 // ------------------------------------------------------------------ plugins
 registerPlugins(app, platform);
 
+// --------------------------------------------------------------- extensions
+registerExtensions(app, platform);
+
 // ------------------------------------------------------------------ desktop
 const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
@@ -493,6 +498,13 @@ app.get('/api/events', async (c) => {
               const initLive = pendingLive ?? live;
               pendingLive = undefined;
               await send('live', initLive);
+            }
+            if (!closed) {
+              const cards = platform.extensionHost.db.listCardsForConversation(conversationId);
+              for (const card of cards) {
+                if (closed) break;
+                await send('ext_card', { card });
+              }
             }
           } else {
             const transcript = await platform.transcriptWindow(conversationId);
