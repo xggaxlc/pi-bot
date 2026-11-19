@@ -9,7 +9,7 @@
  * - **C2**：标记不会被「文档重写」抹掉（`reconcileThreadIndex` 的 upsert 不赋值 `purged_at`），所以 C 在重启
  *   之后仍然成立。
  * - **D**：回收站过期清理 —— 库行跟着目录一起处理；有轮次在跑时目录留着当重试令牌。
- * - **喜爱闸门**（`bot.favorite`）：`DELETE`（含 `?purgeConversations=1`）与平台工具删除都在**副作用之前**拒绝 ——
+ * - **锁定闸门**（`bot.locked`）：`DELETE`（含 `?purgeConversations=1`）与平台工具删除都在**副作用之前**拒绝 ——
  *   未终态工单没被结算、定时任务没被删、正文没被清（只断言 409 抓不到闸门被挪到结算之后）。
  *
  * 「这个 Bot 的会话」有两条来源，B 各造一个：DM（`thread_index.bot_id`）与工单会话
@@ -99,8 +99,8 @@ async function botWithDm(name: string): Promise<{ botId: string; conversationId:
   return { botId: bot.id, conversationId: String(conversation.id) };
 }
 
-test('喜爱阻止 HTTP 和平台工具删除，取消喜爱后仍可删除', async () => {
-  const { botId, conversationId } = await botWithDm('Favorite Bot');
+test('锁定阻止 HTTP 和平台工具删除，取消锁定后仍可删除', async () => {
+  const { botId, conversationId } = await botWithDm('Locked Bot');
   const url = `http://localhost/api/bots/${botId}`;
   const patch = (body: object) => app.request(url, {
     method: 'PATCH',
@@ -108,30 +108,30 @@ test('喜爱阻止 HTTP 和平台工具删除，取消喜爱后仍可删除', as
     body: JSON.stringify(body),
   });
 
-  assert.equal((await patch({ favorite: true })).status, 200);
+  assert.equal((await patch({ locked: true })).status, 200);
   assert.equal((await patch({ title: '仍可编辑' })).status, 200);
-  assert.equal(platform.store.getBot(botId)?.favorite, true);
-  assert.equal(platform.store.cloneBot(botId, { name: 'Favorite Clone' }).favorite, undefined);
+  assert.equal(platform.store.getBot(botId)?.locked, true);
+  assert.equal(platform.store.cloneBot(botId, { name: 'Locked Clone' }).locked, undefined);
 
   for (const suffix of ['', '?purgeConversations=1']) {
     const res = await app.request(url + suffix, { method: 'DELETE' });
     assert.equal(res.status, 409);
-    assert.deepEqual(await res.json(), { error: '取消喜爱后可删除' });
+    assert.deepEqual(await res.json(), { error: '取消锁定后可删除' });
   }
   assert.deepEqual(await platform['services'].deleteBot?.(botId), {
     ok: false,
-    message: '取消喜爱后可删除',
+    message: '取消锁定后可删除',
   });
   assert.equal((await platform.transcript(conversationId)).length, 1);
 
-  assert.equal((await patch({ favorite: false })).status, 200);
-  assert.equal(platform.store.getBot(botId)?.favorite, undefined);
+  assert.equal((await patch({ locked: false })).status, 200);
+  assert.equal(platform.store.getBot(botId)?.locked, undefined);
   assert.equal((await app.request(url, { method: 'DELETE' })).status, 200);
   assert.equal(platform.store.getBot(botId), undefined);
 });
 
 /**
- * P2-1（审出缺口）：喜爱这道闸门必须在**任何副作用之前**，不只是「最后一次 `deleteBot()` 抛错」。
+ * P2-1（审出缺口）：锁定这道闸门必须在**任何副作用之前**，不只是「最后一次 `deleteBot()` 抛错」。
  *
  * 路由里的顺序是「结算未终态工单 → 删这个 Bot 的定时任务 → 清理对话 → 目录进回收站」，闸门在
  * `withBotDeletion()` 的最外圈（`store.ts` 第一句）。上一条用例的样板里既没有未终态工单、也没有定时任务，
@@ -139,10 +139,10 @@ test('喜爱阻止 HTTP 和平台工具删除，取消喜爱后仍可删除', as
  * `?purgeConversations=1` 甚至已经把正文清空了。
  *
  * 这里把两样东西都造出来，断言**两次被拒的删除 + 一次平台工具删除之后，这三处一个字节都没变**；
- * 末尾再用「取消喜爱 → 删掉」做正控：同一条路径确实会结算工单、删掉定时任务，否则上面那些「没变」什么也没证明。
+ * 末尾再用「取消锁定 → 删掉」做正控：同一条路径确实会结算工单、删掉定时任务，否则上面那些「没变」什么也没证明。
  */
-test('P2-1：喜爱时拒删发生在任何副作用之前 —— 工单没被结算、定时任务没被删、会话还在', async () => {
-  const { botId, conversationId } = await botWithDm('Favorite Order');
+test('P2-1：锁定时拒删发生在任何副作用之前 —— 工单没被结算、定时任务没被删、会话还在', async () => {
+  const { botId, conversationId } = await botWithDm('Locked Order');
   const url = `http://localhost/api/bots/${botId}`;
   const patch = (body: object) => app.request(url, {
     method: 'PATCH',
@@ -214,31 +214,31 @@ test('P2-1：喜爱时拒删发生在任何副作用之前 —— 工单没被�
   assert.equal(before.dmEntries, 1);
   assert.equal(before.workerEntries, 1);
 
-  assert.equal((await patch({ favorite: true })).status, 200);
-  assert.deepEqual(await snapshot(), before, '设成喜爱这一步本身不该碰这三处');
+  assert.equal((await patch({ locked: true })).status, 200);
+  assert.deepEqual(await snapshot(), before, '设成锁定这一步本身不该碰这三处');
 
   for (const suffix of ['', '?purgeConversations=1']) {
     const res = await app.request(url + suffix, { method: 'DELETE' });
     assert.equal(res.status, 409, `DELETE ${suffix || '(无参数)'} 应当 409`);
-    assert.deepEqual(await res.json(), { error: '取消喜爱后可删除' });
+    assert.deepEqual(await res.json(), { error: '取消锁定后可删除' });
     assert.deepEqual(await snapshot(), before, `DELETE ${suffix || '(无参数)'} 被拒之后不许留下任何副作用`);
   }
 
   // 平台工具（`services.deleteBot`）走的是同一个闸门，也不能先动后拒。
   assert.deepEqual(await platform['services'].deleteBot?.(botId), {
     ok: false,
-    message: '取消喜爱后可删除',
+    message: '取消锁定后可删除',
   });
   assert.deepEqual(await snapshot(), before, '平台工具删除被拒之后同样不许留下副作用');
 
-  // 正控：取消喜爱之后同一条路径**确实**会结算这条工单、删掉这条定时任务。
+  // 正控：取消锁定之后同一条路径**确实**会结算这条工单、删掉这条定时任务。
   // 这里走不带参数的删除：结算与删计划跟 `purgeConversations` 无关，而带标记的删除留给下面 A / B 两条去数
   //（A 的判据是「整个库里一条被标记的行都没有」，本用例提前打标记会让它假红）。
-  assert.equal((await patch({ favorite: false })).status, 200);
+  assert.equal((await patch({ locked: false })).status, 200);
   assert.equal((await app.request(url, { method: 'DELETE' })).status, 200);
   const final = await snapshot();
-  assert.equal(final.workItem?.status, 'failed', '正控：取消喜爱后工单应当被结算（没红说明上面的「没变」是假的）');
-  assert.deepEqual(final.schedules, [], '正控：取消喜爱后定时任务应当被删掉');
+  assert.equal(final.workItem?.status, 'failed', '正控：取消锁定后工单应当被结算（没红说明上面的「没变」是假的）');
+  assert.deepEqual(final.schedules, [], '正控：取消锁定后定时任务应当被删掉');
   assert.equal(final.dmEntries, 1, '正控（对照 A）：不带参数的删除不碰正文');
 });
 

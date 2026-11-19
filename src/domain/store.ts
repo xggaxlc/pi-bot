@@ -79,8 +79,8 @@ export class BotIdExistsError extends Error {
 
 export class BotDeletionConflictError extends Error {}
 
-function assertBotNotFavorite(bot: BotConfig): void {
-  if (bot.favorite) throw new BotDeletionConflictError('取消喜爱后可删除');
+function assertBotNotLocked(bot: BotConfig): void {
+  if (bot.locked) throw new BotDeletionConflictError('取消锁定后可删除');
 }
 
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -175,8 +175,8 @@ export class DomainStore {
   }
 
   saveBot(bot: BotConfig): BotConfig {
-    if (bot.favorite && this.deletingBots.has(bot.id)) {
-      throw new BotDeletionConflictError('智能体正在删除，无法设为喜爱');
+    if (bot.locked && this.deletingBots.has(bot.id)) {
+      throw new BotDeletionConflictError('智能体正在删除，无法设为锁定');
     }
     ensureDir(botDir(bot.id));
     ensureDir(botMemoryDir(bot.id));
@@ -202,7 +202,7 @@ export class DomainStore {
 
   /** Both deletion callers must check before settling work or purging conversations. */
   async withBotDeletion<T>(bot: BotConfig, remove: () => Promise<T>): Promise<T> {
-    assertBotNotFavorite(bot);
+    assertBotNotLocked(bot);
     if (this.deletingBots.has(bot.id)) throw new BotDeletionConflictError('智能体正在删除');
     this.deletingBots.add(bot.id);
     try {
@@ -223,7 +223,7 @@ export class DomainStore {
   deleteBot(botId: string): void {
     const bot = this.getBot(botId);
     if (!bot) return;
-    assertBotNotFavorite(bot);
+    assertBotNotLocked(bot);
     moveBotToTrash(botId);
     deleteBotSecrets(botId);
     this.notify('bots');
@@ -347,7 +347,7 @@ export class DomainStore {
       ...baseSource,
       id,
       name: options.name,
-      favorite: undefined,
+      locked: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

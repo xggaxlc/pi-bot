@@ -341,7 +341,7 @@ export default function App() {
           groups={groups}
           activeBotId={activeBotId}
           onToggleBotPin={botActions.handleToggleBotPin}
-          onToggleBotFavorite={botActions.handleToggleBotFavorite}
+          onToggleBotLocked={botActions.handleToggleBotLocked}
           onToggleGroupPin={botActions.handleToggleGroupPin}
           botStatuses={botStatuses}
           runningBotIds={runningBotIds}

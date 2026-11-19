@@ -110,15 +110,15 @@ export function useBotActions(params: {
     [loadBootstrap],
   );
 
-  const handleToggleBotFavorite = useCallback(async (botId: string, favorite: boolean) => {
+  const handleToggleBotLocked = useCallback(async (botId: string, locked: boolean) => {
     try {
       const updated = await api<BotConfig>(`/api/bots/${encodeURIComponent(botId)}`, {
         method: 'PATCH',
-        body: { favorite },
+        body: { locked },
       });
-      setBots((prev) => prev.map((bot) => (bot.id === botId ? { ...bot, favorite: updated.favorite } : bot)));
+      setBots((prev) => prev.map((bot) => (bot.id === botId ? { ...bot, locked: updated.locked } : bot)));
     } catch (err: unknown) {
-      console.error('切换智能体喜爱失败:', err);
+      console.error('切换智能体锁定失败:', err);
     }
   }, []);
 
@@ -222,7 +222,7 @@ export function useBotActions(params: {
     handleDeleteGroup,
     handleMoveBot,
     handleToggleBotPin,
-    handleToggleBotFavorite,
+    handleToggleBotLocked,
     handleToggleGroupPin,
     handleCloneBot,
     handleDeleteBot,
