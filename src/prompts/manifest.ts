@@ -134,4 +134,10 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/followup-wake',
   // 外部 Webhook 收件箱批量投递提示
   'events/webhook-inbox',
+  // 功能扩展自建与管理延迟工具
+  'tools/ext_inspect',
+  'tools/ext_save',
+  'tools/ext_test',
+  'tools/ext_apply',
+  'tools/ext_manage',
 ];

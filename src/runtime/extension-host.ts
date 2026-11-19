@@ -651,6 +651,26 @@ export class ExtensionHostService {
   }
 
   /**
+   * Ensures a `node` extension subprocess starts and passes `/health`.
+   * Used by isolated `ext_test` verification; safe for `runtime: 'none'` (returns ok immediately).
+   */
+  async probeExtension(extId: string): Promise<{ ok: boolean; error?: string }> {
+    const record = this.records.get(extId);
+    if (!record?.manifest) {
+      return { ok: false, error: record?.error ?? `扩展 '${extId}' 未加载` };
+    }
+    if (record.manifest.runtime === 'none') {
+      return { ok: true };
+    }
+    try {
+      await this.ensureProcess(extId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
    * Update enabled/scope/config state for an extension and hot-sync `Registry` & subprocesses.
    */
   async updateExtensionState(

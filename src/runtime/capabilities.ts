@@ -110,6 +110,11 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'routine_delete',
     'routine_run_now',
     'routine_cancel_run',
+    'ext_inspect',
+    'ext_save',
+    'ext_test',
+    'ext_apply',
+    'ext_manage',
   ]),
   summaries: { routine_list: renderPrompt('kernel/capabilities-routine-list') },
 };

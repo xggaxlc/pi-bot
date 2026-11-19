@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../config.js';
-import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../domain/trash.js';
+import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneExtensionTrash, pruneTrash } from '../domain/trash.js';
 import type { TrashEntry } from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import { fsStamp, readJson, writeTextAtomic } from '../util/files.js';
@@ -424,12 +424,18 @@ export class MaintenanceService {
         return [];
       }
     }
-    return pruneTrash({
+    const botRemoved = pruneTrash({
       dataDir: this.dataDir,
       now: () => now,
       retentionDays: TRASH_RETENTION_DAYS,
       filter: (entry) => !blocked.has(entry.dirname),
     }).removed;
+    const extRemoved = pruneExtensionTrash({
+      dataDir: this.dataDir,
+      now: () => now,
+      retentionDays: TRASH_RETENTION_DAYS,
+    }).removed;
+    return [...botRemoved, ...extRemoved];
   }
 
   private nextDelay(): number {

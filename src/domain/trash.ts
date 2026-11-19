@@ -265,3 +265,47 @@ export function directoryBytes(dir: string): number {
   }
   return total;
 }
+
+const EXT_TRASH_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Prune `<data>/trash/extensions/<YYYY-MM-DD>/` directories whose date is strictly older than
+ * `retentionDays` (default 7 days). Ignores symlinks and non-date directory names.
+ */
+export function pruneExtensionTrash(
+  options: TrashOptions & { now?: () => number; retentionDays?: number } = {},
+): TrashPruneResult {
+  const cutoff = trashCutoff(options);
+  const retentionDays = options.retentionDays ?? TRASH_RETENTION_DAYS;
+  const root = path.join(trashRoot(options), 'extensions');
+  const result: TrashPruneResult = { removed: [], kept: 0, removedBytes: 0 };
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return result;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (!EXT_TRASH_DATE_RE.test(entry.name)) {
+      result.kept += 1;
+      continue;
+    }
+    const dayEndMs = Date.parse(`${entry.name}T23:59:59.999Z`);
+    if (!Number.isFinite(dayEndMs) || dayEndMs > cutoff) {
+      result.kept += 1;
+      continue;
+    }
+    const dir = path.join(root, entry.name);
+    try {
+      const bytes = directoryBytes(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+      result.removed.push(`extensions/${entry.name}`);
+      result.removedBytes += bytes;
+      log.info(`扩展回收站：删除 ${entry.name}（超过 ${retentionDays} 天保留期，释放 ${bytes} 字节）`);
+    } catch (error) {
+      log.warn(`扩展回收站：删除 ${entry.name} 失败，下次再试`, error);
+    }
+  }
+  return result;
+}

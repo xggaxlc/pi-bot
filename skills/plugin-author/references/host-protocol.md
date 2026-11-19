@@ -1,0 +1,123 @@
+# Node 扩展子进程 HTTP 协议与 Host API
+
+## 1. 启动环境变量
+
+平台拉起 `node <entry>` 时注入：
+- `PI_BOT_EXT_ID`：当前扩展 id
+- `PI_BOT_EXT_PORT`：必须监听的 `127.0.0.1` 端口
+- `PI_BOT_EXT_TOKEN`：平台调用子进程时的 Bearer Token（子进程必须校验 `Authorization: Bearer <PI_BOT_EXT_TOKEN>`）
+- `PI_BOT_HOST_URL`：宿主本地控制面地址（如 `http://127.0.0.1:xxxxx`）
+- `PI_BOT_HOST_TOKEN`：子进程调用宿主 API 时的 Bearer Token
+- `PI_BOT_EXT_DIR`：扩展自身根目录
+
+## 2. 子进程必须实现的端点
+
+### `GET /health`
+- 校验 `Authorization: Bearer <PI_BOT_EXT_TOKEN>`，返回 `200 { "ok": true }`。
+- 启动后宿主会轮询 `/health`（5 秒超时）。
+
+### `POST /tool/:toolName`
+请求体：
+```json
+{
+  "args": { "...": "..." },
+  "context": {
+    "botId": "bot-1",
+    "conversationId": "conv-1",
+    "config": { "...": "..." }
+  }
+}
+```
+响应体（200）：
+```json
+{
+  "text": "返回给模型的简明结果文本",
+  "isError": false,
+  "details": {}
+}
+```
+也可返回 `blocks: [{ "type": "text", "text": "..." }]`。
+
+### `POST /action`（使用卡片或可交互面板时实现）
+请求体：
+```json
+{
+  "kind": "card | panel",
+  "cardId": "xc_...",
+  "actionId": "pick_env",
+  "values": {},
+  "selectedIds": ["staging"],
+  "customText": "",
+  "context": {
+    "botId": "bot-1",
+    "conversationId": "conv-1",
+    "config": {}
+  }
+}
+```
+卡片交互响应体（200）：
+```json
+{
+  "ok": true,
+  "card": {
+    "status": "resolved",
+    "resolvedText": "已选择：预发环境"
+  }
+}
+```
+其中 `card.status` 支持 `"active"` | `"resolved"` | `"closed"` | `"expired"`；也可同时返回新 `blocks` 或 `title`。
+
+## 3. 宿主受控能力 API（子进程调用 `PI_BOT_HOST_URL`）
+
+所有请求必须带头：`Authorization: Bearer <PI_BOT_HOST_TOKEN>`、`Content-Type: application/json`。
+
+### 状态读写（自动按 `extId` 隔离）
+- `GET /host/state?scopeType=conversation&scopeId=<convId>&key=<k>`（`scopeType` 支持 `global` / `bot` / `conversation`；省略 `key` 返回 `{ state: Record<string, { value, updatedAt }> }`）
+- `POST /host/state`：`{ "scopeType": "conversation", "scopeId": "<convId>", "key": "<k>", "value": ... }`（`value: null` 或 `undefined` 时清除键）
+
+### 卡片推送与更新
+- `POST /host/cards`：
+  ```json
+  {
+    "conversationId": "<convId>",
+    "title": "请选择部署策略",
+    "blocks": [...],
+    "closeOnUserMessage": true
+  }
+  ```
+  返回 `{ "ok": true, "card": { "cardId": "xc_...", ... } }`。
+- `POST /host/cards/:cardId/update`：
+  ```json
+  { "status": "resolved", "resolvedText": "已完成", "blocks": [...] }
+  ```
+
+### 向对话回投用户选择/结果（唤醒模型继续执行）
+- `POST /host/reply`：
+  ```json
+  {
+    "conversationId": "<convId>",
+    "text": "用户选择了：预发环境"
+  }
+  ```
+
+### 会话尾部系统提醒（每轮自动附加到模型末尾，不污染缓存前缀）
+- `POST /host/reminder`：
+  ```json
+  {
+    "conversationId": "<convId>",
+    "text": "当前待办进度：2/5（下一项：运行回归测试）"
+  }
+  ```
+  单扩展限 500 字符，全部扩展合计限 1500 字符；传 `"text": null` 或 `""` 清空提醒。
+
+### 安全写入智能体凭据库（`secretRef` 句柄模式）
+当 `form` 卡片含 `"type": "secret"` 字段时，`/action` 收到的 `values.<field>` 为 `{ "secretRef": "sec_..." }`：
+- `POST /host/secrets/save`：
+  ```json
+  {
+    "secretRef": "sec_...",
+    "keyName": "GITHUB_TOKEN",
+    "label": "GitHub API Token"
+  }
+  ```
+  宿主校验归属、消费一次性句柄后直接写入目标智能体的凭据库（`0o600`），返回 `{ "ok": true, "meta": { ... } }`。子进程全程不接触明文。

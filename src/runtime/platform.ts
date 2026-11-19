@@ -33,6 +33,7 @@ import type { EnvironmentsPool } from './environments-pool.js';
 import { EnvironmentsPool as EnvironmentsPoolImpl } from './environments-pool.js';
 import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
+import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { FollowUpService } from './followups.js';
 import { entryIdOf } from './ids.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
@@ -123,6 +124,7 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly extensionHost: ExtensionHostService;
+  readonly extensionAuthoring: ExtensionAuthoringService;
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -171,6 +173,9 @@ export class Platform {
     this.extensionHost = new ExtensionHostService({
       events: this.events,
       onGlobalChange: () => this.markGlobal('extensions'),
+    });
+    this.extensionAuthoring = new ExtensionAuthoringService({
+      host: this.extensionHost,
     });
 
     const c = createPlatformCollaborators({
@@ -406,6 +411,7 @@ export class Platform {
       followUps: this.followUps,
       deferApproval: (input) => this.approvals.deferApproval(input),
       knownPlugins: PLUGIN_META,
+      extensionAuthoring: this.extensionAuthoring,
       threads: () => this.threads,
       harness: () => this.harness,
     });

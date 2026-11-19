@@ -1,0 +1,1182 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRegistry, type Harness } from '@earendil-works/pi-durable';
+import { PATHS } from '../config.js';
+import type {
+  EntryTelemetry,
+  ExtCardView,
+  ExtensionActionPayload,
+  ExtensionManifest,
+  ExtensionScope,
+  ExtensionView,
+} from '../contracts/extensions.js';
+import { evalSafeExpr, renderSafeTemplate } from '../domain/extensions-expr.js';
+import {
+  EXTENSION_ID_RE,
+  normalizeExtensionScope,
+  validateExtensionManifest,
+} from '../domain/extensions-manifest.js';
+import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
+import { createLogger } from '../log.js';
+import { fsStamp } from '../util/files.js';
+import { EventBus } from './events.js';
+import { ExtensionHostService } from './extension-host.js';
+
+const log = createLogger('extension-authoring');
+
+const MAX_DRAFT_FILES = 64;
+const MAX_FILE_BYTES = 256 * 1024;
+const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
+const MAX_READ_BYTES = 128 * 1024;
+const MAX_BACKUPS_PER_EXT = 3;
+const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
+const NPM_INSTALL_TIMEOUT_MS = 60_000;
+const TEST_STARTUP_TIMEOUT_MS = 8_000;
+const TEST_CALL_TIMEOUT_MS = 15_000;
+const TEST_SHUTDOWN_TIMEOUT_MS = 2_000;
+
+export interface ExtensionAuthoringOptions {
+  host: ExtensionHostService;
+  extensionsDir?: string;
+  draftsDir?: string;
+  backupsDir?: string;
+  trashDir?: string;
+  now?: () => number;
+}
+
+export interface ExtensionBackupInfo {
+  id: string;
+  stamp: string;
+  version?: string;
+  name?: string;
+}
+
+export interface ExtensionValidationReport {
+  ok: boolean;
+  manifest?: ExtensionManifest;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ExtensionInspectListResult {
+  kind: 'list';
+  safeMode: boolean;
+  extensions: Array<ExtensionView & { hasDraft: boolean; backupsCount: number }>;
+  draftsOnly: Array<{ id: string; files: string[]; valid: boolean; errors: string[] }>;
+}
+
+export interface ExtensionInspectDetailResult {
+  kind: 'detail';
+  id: string;
+  live?: ExtensionView;
+  liveFiles: string[];
+  hasDraft: boolean;
+  draftFiles: string[];
+  draftValidation?: ExtensionValidationReport;
+  backups: ExtensionBackupInfo[];
+  logs?: string[];
+}
+
+export interface ExtensionInspectFileResult {
+  kind: 'file';
+  id: string;
+  source: 'live' | 'draft';
+  file: string;
+  content: string;
+  truncated: boolean;
+}
+
+export type ExtensionInspectResult =
+  | ExtensionInspectListResult
+  | ExtensionInspectDetailResult
+  | ExtensionInspectFileResult;
+
+export interface SaveDraftInput {
+  id: string;
+  files?: Record<string, string>;
+  deleteFiles?: string[];
+  cloneFrom?: string;
+  replaceAll?: boolean;
+}
+
+export interface SaveDraftResult {
+  ok: boolean;
+  id: string;
+  files: string[];
+  manifest?: ExtensionManifest;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface TestDraftToolCall {
+  tool: string;
+  args?: Record<string, unknown>;
+}
+
+export interface TestDraftCardAction {
+  cardIndex?: number;
+  cardId?: string;
+  actionId: string;
+  values?: Record<string, unknown>;
+  selectedIds?: string[];
+  customText?: string;
+}
+
+export interface TestDraftInput {
+  id: string;
+  installDeps?: boolean;
+  config?: Record<string, unknown>;
+  toolCalls?: TestDraftToolCall[];
+  cardActions?: TestDraftCardAction[];
+  sampleTelemetry?: Partial<EntryTelemetry>;
+}
+
+export interface TestDraftResult {
+  ok: boolean;
+  id: string;
+  runtime?: 'none' | 'node';
+  errors: string[];
+  warnings: string[];
+  renderedFooter?: Array<{ index: number; label?: string; text: string | null; skipped: boolean }>;
+  health?: 'ok' | 'failed';
+  toolResults?: Array<{
+    tool: string;
+    isError: boolean;
+    text: string;
+    details?: unknown;
+  }>;
+  actionResults?: Array<{
+    cardId: string;
+    actionId: string;
+    ok: boolean;
+    error?: string;
+    status?: string;
+  }>;
+  cards?: ExtCardView[];
+  reminder?: string | null;
+  state?: Record<string, unknown>;
+  replies?: Array<{ text: string; mode?: string }>;
+  logs?: string[];
+}
+
+export interface ApplyDraftInput {
+  id: string;
+  enable?: boolean;
+  scope?: ExtensionScope;
+  config?: Record<string, unknown>;
+  discardDraft?: boolean;
+}
+
+export interface ApplyDraftResult {
+  ok: boolean;
+  id: string;
+  backupId?: string;
+  extension?: ExtensionView;
+  errors?: string[];
+}
+
+export interface RollbackResult {
+  ok: boolean;
+  id: string;
+  restoredFrom?: string;
+  backupId?: string;
+  extension?: ExtensionView;
+  error?: string;
+}
+
+export interface ManageExtensionInput {
+  id: string;
+  enabled?: boolean;
+  scope?: ExtensionScope;
+  config?: Record<string, unknown>;
+  uninstall?: boolean;
+}
+
+export interface ManageExtensionResult {
+  ok: boolean;
+  id: string;
+  uninstalled?: boolean;
+  extension?: ExtensionView;
+  error?: string;
+}
+
+const DEFAULT_SAMPLE_TELEMETRY: EntryTelemetry = {
+  inputTokens: 12_000,
+  outputTokens: 480,
+  cacheReadTokens: 9_600,
+  cacheHitRatio: 0.8,
+  ttftMs: 620,
+  tokensPerSecond: 60,
+  durationMs: 8_620,
+  toolCallCount: 1,
+  provider: 'anthropic',
+  model: 'claude-sonnet',
+};
+
+function assertSafeExtId(raw: string): string {
+  const id = String(raw ?? '').trim();
+  if (!id || path.basename(id) !== id || !EXTENSION_ID_RE.test(id)) {
+    throw new Error(`扩展 ID 不合法（需匹配 ^[a-z0-9][a-z0-9-]{1,47}$）：${raw}`);
+  }
+  return id;
+}
+
+function normalizeRelativeFilePath(raw: string, options?: { allowNodeModules?: boolean }): string {
+  const normalized = String(raw ?? '').replace(/\\/g, '/').trim();
+  if (!normalized || normalized.includes('\0')) {
+    throw new Error(`文件路径不合法：${raw}`);
+  }
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`不允许使用绝对路径：${raw}`);
+  }
+  const segments = normalized.split('/').filter((s) => s.length > 0);
+  if (segments.length === 0) {
+    throw new Error(`文件路径为空：${raw}`);
+  }
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') {
+      throw new Error(`文件路径不允许包含 . 或 ..：${raw}`);
+    }
+  }
+  const top = segments[0]!;
+  if (top === '.git' || (!options?.allowNodeModules && top === 'node_modules')) {
+    throw new Error(`不允许读写受保护目录 ${top}：${raw}`);
+  }
+  return segments.join('/');
+}
+
+function isInsideDir(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function scrubProcessEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (isBlockedMcpProcessEnvVar(k)) continue;
+    env[k] = v;
+  }
+  return env;
+}
+
+function listFilesRecursive(root: string, options?: { excludeTopDirs?: ReadonlySet<string> }): string[] {
+  if (!fs.existsSync(root)) return [];
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (depth === 0 && options?.excludeTopDirs?.has(entry.name)) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, rel, depth + 1);
+      } else if (entry.isFile()) {
+        out.push(rel);
+      }
+    }
+  };
+  walk(root, '', 0);
+  return out;
+}
+
+function copyDirectoryTree(
+  src: string,
+  dest: string,
+  options?: { excludeTopDirs?: ReadonlySet<string>; maxBytes?: number },
+): void {
+  fs.mkdirSync(dest, { recursive: true });
+  let totalBytes = 0;
+  const walk = (curSrc: string, curDest: string, depth: number) => {
+    const entries = fs.readdirSync(curSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (depth === 0 && options?.excludeTopDirs?.has(entry.name)) continue;
+      const srcPath = path.join(curSrc, entry.name);
+      const destPath = path.join(curDest, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(destPath, { recursive: true });
+        walk(srcPath, destPath, depth + 1);
+      } else if (entry.isFile()) {
+        const st = fs.statSync(srcPath);
+        totalBytes += st.size;
+        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
+          throw new Error(`目录体积超过上限（${options.maxBytes} 字节）`);
+        }
+        fs.copyFileSync(srcPath, destPath);
+      }
+    }
+  };
+  walk(src, dest, 0);
+}
+
+function runCommandWithTimeout(
+  cmd: string,
+  args: string[],
+  options: { cwd: string; timeoutMs: number },
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd: options.cwd,
+      env: scrubProcessEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const cap = 8_000;
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < cap) stdout += chunk.toString('utf8').slice(0, cap - stdout.length);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < cap) stderr += chunk.toString('utf8').slice(0, cap - stderr.length);
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }, options.timeoutMs);
+    timer.unref?.();
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: `${stderr}\n${error.message}`.trim(), timedOut });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: stdout.trim(), stderr: stderr.trim(), timedOut });
+    });
+  });
+}
+
+function swapDirectoryAtomic(stagingDir: string, targetDir: string): void {
+  const parent = path.dirname(targetDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const backupTmp = path.join(parent, `.swap-${path.basename(targetDir)}-${crypto.randomBytes(4).toString('hex')}`);
+  const existed = fs.existsSync(targetDir);
+  if (existed) {
+    fs.renameSync(targetDir, backupTmp);
+  }
+  try {
+    fs.renameSync(stagingDir, targetDir);
+  } catch (error) {
+    if (existed && fs.existsSync(backupTmp) && !fs.existsSync(targetDir)) {
+      try {
+        fs.renameSync(backupTmp, targetDir);
+      } catch {
+        /* best effort rollback */
+      }
+    }
+    throw error;
+  }
+  if (existed && fs.existsSync(backupTmp)) {
+    try {
+      fs.rmSync(backupTmp, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup warning */
+    }
+  }
+}
+
+/**
+ * Self-authoring, isolated testing, backup/rollback, and lifecycle management service
+ * backing `ext_inspect` / `ext_save` / `ext_test` / `ext_apply` / `ext_manage` and UI routes.
+ */
+export class ExtensionAuthoringService {
+  private readonly host: ExtensionHostService;
+  private readonly extensionsDir: string;
+  private readonly draftsDir: string;
+  private readonly backupsDir: string;
+  private readonly trashDir: string;
+  private readonly now: () => number;
+
+  constructor(options: ExtensionAuthoringOptions) {
+    this.host = options.host;
+    this.extensionsDir = options.extensionsDir ?? PATHS.extensions;
+    this.draftsDir = options.draftsDir ?? PATHS.extensionDrafts;
+    this.backupsDir = options.backupsDir ?? PATHS.extensionBackups;
+    this.trashDir = options.trashDir ?? PATHS.extensionsTrash;
+    this.now = options.now ?? Date.now;
+  }
+
+  private liveDirOf(id: string): string {
+    return path.join(this.extensionsDir, id);
+  }
+
+  private draftDirOf(id: string): string {
+    return path.join(this.draftsDir, id);
+  }
+
+  private backupsDirOf(id: string): string {
+    return path.join(this.backupsDir, id);
+  }
+
+  listBackups(rawId: string): ExtensionBackupInfo[] {
+    const id = assertSafeExtId(rawId);
+    const dir = this.backupsDirOf(id);
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const items: ExtensionBackupInfo[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      let version: string | undefined;
+      let name: string | undefined;
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, entry.name, 'manifest.json'), 'utf8')) as {
+          version?: unknown;
+          name?: unknown;
+        };
+        if (typeof raw.version === 'string') version = raw.version;
+        if (typeof raw.name === 'string') name = raw.name;
+      } catch {
+        /* ignore unreadable manifest */
+      }
+      items.push({ id, stamp: entry.name, version, name });
+    }
+    return items.sort((a, b) => b.stamp.localeCompare(a.stamp));
+  }
+
+  async validateDirectory(dir: string, expectedId: string): Promise<ExtensionValidationReport> {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const manifestPath = path.join(dir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { ok: false, errors: ['缺少 manifest.json'], warnings };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+      return {
+        ok: false,
+        errors: [`manifest.json 解析失败：${error instanceof Error ? error.message : String(error)}`],
+        warnings,
+      };
+    }
+
+    const validated = validateExtensionManifest(parsed);
+    if (!validated.ok) {
+      return { ok: false, errors: validated.errors, warnings };
+    }
+    const manifest = validated.manifest;
+    if (manifest.id !== expectedId) {
+      errors.push(`manifest.id（'${manifest.id}'）必须与扩展目录名（'${expectedId}'）一致`);
+    }
+
+    if (manifest.runtime === 'node') {
+      const entryRel = manifest.entry ?? '';
+      const entryPath = path.resolve(dir, entryRel);
+      const realDir = fs.realpathSync(dir);
+      if (!fs.existsSync(entryPath)) {
+        errors.push(`入口文件不存在：${entryRel}`);
+      } else {
+        const realEntry = fs.realpathSync(entryPath);
+        if (!isInsideDir(realDir, realEntry)) {
+          errors.push(`入口文件越出扩展目录范围：${entryRel}`);
+        } else {
+          const check = await runCommandWithTimeout(process.execPath, ['--check', realEntry], {
+            cwd: realDir,
+            timeoutMs: SYNTAX_CHECK_TIMEOUT_MS,
+          });
+          if (check.timedOut) {
+            errors.push(`入口文件语法检查超时（>${SYNTAX_CHECK_TIMEOUT_MS}ms）`);
+          } else if (check.code !== 0) {
+            errors.push(`入口文件语法错误：${check.stderr || `exit ${check.code}`}`);
+          }
+        }
+      }
+      if (!manifest.tools?.length && !manifest.ui?.inspectorPanel && !manifest.daemon) {
+        warnings.push('runtime 为 node，但未声明任何 tools、inspectorPanel 或 daemon。');
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      manifest,
+      errors,
+      warnings,
+    };
+  }
+
+  async inspect(input: {
+    id?: string;
+    source?: 'live' | 'draft' | 'auto';
+    file?: string;
+    includeLogs?: boolean;
+  }): Promise<ExtensionInspectResult> {
+    if (!input.id) {
+      const liveList = this.host.listExtensions();
+      const liveIds = new Set(liveList.map((e) => e.id));
+      const draftIds = this.listDraftIds();
+      const draftSet = new Set(draftIds);
+
+      const extensions = liveList.map((ext) => ({
+        ...ext,
+        hasDraft: draftSet.has(ext.id),
+        backupsCount: this.listBackups(ext.id).length,
+      }));
+
+      const draftsOnly: Array<{ id: string; files: string[]; valid: boolean; errors: string[] }> = [];
+      for (const draftId of draftIds) {
+        if (liveIds.has(draftId)) continue;
+        const draftDir = this.draftDirOf(draftId);
+        const report = await this.validateDirectory(draftDir, draftId);
+        draftsOnly.push({
+          id: draftId,
+          files: listFilesRecursive(draftDir, { excludeTopDirs: new Set(['node_modules', '.git']) }),
+          valid: report.ok,
+          errors: report.errors,
+        });
+      }
+
+      return {
+        kind: 'list',
+        safeMode: this.host.isSafeMode(),
+        extensions,
+        draftsOnly,
+      };
+    }
+
+    const id = assertSafeExtId(input.id);
+    const liveDir = this.liveDirOf(id);
+    const draftDir = this.draftDirOf(id);
+    const hasLive = fs.existsSync(liveDir);
+    const hasDraft = fs.existsSync(draftDir);
+
+    if (input.file) {
+      const rel = normalizeRelativeFilePath(input.file);
+      const sourcePref = input.source ?? 'auto';
+      let chosenSource: 'live' | 'draft';
+      if (sourcePref === 'draft') {
+        if (!hasDraft) throw new Error(`扩展 '${id}' 没有草稿目录`);
+        chosenSource = 'draft';
+      } else if (sourcePref === 'live') {
+        if (!hasLive) throw new Error(`扩展 '${id}' 未安装`);
+        chosenSource = 'live';
+      } else {
+        chosenSource = hasDraft ? 'draft' : 'live';
+        if (!hasDraft && !hasLive) throw new Error(`扩展 '${id}' 不存在（未安装且无草稿）`);
+      }
+
+      const root = chosenSource === 'draft' ? draftDir : liveDir;
+      const target = path.resolve(root, rel);
+      if (!fs.existsSync(target)) {
+        throw new Error(`文件不存在：${chosenSource}/${id}/${rel}`);
+      }
+      const realRoot = fs.realpathSync(root);
+      const realTarget = fs.realpathSync(target);
+      if (!isInsideDir(realRoot, realTarget)) {
+        throw new Error(`文件路径越界：${rel}`);
+      }
+      const stat = fs.statSync(realTarget);
+      if (!stat.isFile()) {
+        throw new Error(`目标不是普通文件：${rel}`);
+      }
+      const buf = fs.readFileSync(realTarget);
+      const truncated = buf.byteLength > MAX_READ_BYTES;
+      const content = (truncated ? buf.subarray(0, MAX_READ_BYTES) : buf).toString('utf8');
+      return {
+        kind: 'file',
+        id,
+        source: chosenSource,
+        file: rel,
+        content,
+        truncated,
+      };
+    }
+
+    const exclude = new Set(['node_modules', '.git']);
+    const live = this.host.getExtension(id);
+    const liveFiles = hasLive ? listFilesRecursive(liveDir, { excludeTopDirs: exclude }) : [];
+    const draftFiles = hasDraft ? listFilesRecursive(draftDir, { excludeTopDirs: exclude }) : [];
+    const draftValidation = hasDraft ? await this.validateDirectory(draftDir, id) : undefined;
+    const backups = this.listBackups(id);
+    const logs = input.includeLogs ? this.host.getLogs(id).slice(-80) : undefined;
+
+    return {
+      kind: 'detail',
+      id,
+      live,
+      liveFiles,
+      hasDraft,
+      draftFiles,
+      draftValidation,
+      backups,
+      logs,
+    };
+  }
+
+  async saveDraft(input: SaveDraftInput): Promise<SaveDraftResult> {
+    const id = assertSafeExtId(input.id);
+    const draftDir = this.draftDirOf(id);
+    fs.mkdirSync(this.draftsDir, { recursive: true });
+    const stagingDir = fs.mkdtempSync(path.join(this.draftsDir, `.staging-${id}-`));
+    const exclude = new Set(['node_modules', '.git']);
+
+    try {
+      if (input.cloneFrom) {
+        const srcId = assertSafeExtId(input.cloneFrom);
+        const srcDir = this.liveDirOf(srcId);
+        if (!fs.existsSync(srcDir)) {
+          throw new Error(`cloneFrom 指定的扩展未安装：${srcId}`);
+        }
+        copyDirectoryTree(srcDir, stagingDir, {
+          excludeTopDirs: exclude,
+          maxBytes: MAX_TOTAL_DRAFT_BYTES,
+        });
+      } else if (!input.replaceAll && fs.existsSync(draftDir)) {
+        copyDirectoryTree(draftDir, stagingDir, {
+          excludeTopDirs: exclude,
+          maxBytes: MAX_TOTAL_DRAFT_BYTES,
+        });
+      }
+
+      for (const rawDel of input.deleteFiles ?? []) {
+        const rel = normalizeRelativeFilePath(rawDel);
+        const full = path.join(stagingDir, rel);
+        if (fs.existsSync(full)) {
+          fs.rmSync(full, { force: true });
+        }
+      }
+
+      for (const [rawPath, content] of Object.entries(input.files ?? {})) {
+        const rel = normalizeRelativeFilePath(rawPath);
+        if (typeof content !== 'string') {
+          throw new Error(`文件内容必须是字符串：${rel}`);
+        }
+        const bytes = Buffer.byteLength(content, 'utf8');
+        if (bytes > MAX_FILE_BYTES) {
+          throw new Error(`单文件超过体积上限（${MAX_FILE_BYTES} 字节）：${rel}`);
+        }
+        const full = path.join(stagingDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content, 'utf8');
+      }
+
+      const files = listFilesRecursive(stagingDir, { excludeTopDirs: exclude });
+      if (files.length === 0) {
+        throw new Error('草稿不能为空，请至少提供 manifest.json');
+      }
+      if (files.length > MAX_DRAFT_FILES) {
+        throw new Error(`草稿文件数超过上限（${MAX_DRAFT_FILES} 个）`);
+      }
+      let totalBytes = 0;
+      for (const rel of files) {
+        totalBytes += fs.statSync(path.join(stagingDir, rel)).size;
+      }
+      if (totalBytes > MAX_TOTAL_DRAFT_BYTES) {
+        throw new Error(`草稿总大小超过上限（${MAX_TOTAL_DRAFT_BYTES} 字节）`);
+      }
+
+      // Preserve existing draft node_modules if package.json stayed byte-identical
+      const oldNodeModules = path.join(draftDir, 'node_modules');
+      const oldPkg = path.join(draftDir, 'package.json');
+      const newPkg = path.join(stagingDir, 'package.json');
+      const preserveNodeModules =
+        !input.replaceAll &&
+        fs.existsSync(oldNodeModules) &&
+        fs.existsSync(oldPkg) &&
+        fs.existsSync(newPkg) &&
+        fs.readFileSync(oldPkg).equals(fs.readFileSync(newPkg));
+
+      if (preserveNodeModules) {
+        fs.renameSync(oldNodeModules, path.join(stagingDir, 'node_modules'));
+      }
+
+      swapDirectoryAtomic(stagingDir, draftDir);
+
+      const report = await this.validateDirectory(draftDir, id);
+      return {
+        ok: report.ok,
+        id,
+        files,
+        manifest: report.manifest,
+        errors: report.errors,
+        warnings: report.warnings,
+      };
+    } catch (error) {
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+  }
+
+  async testDraft(input: TestDraftInput): Promise<TestDraftResult> {
+    const id = assertSafeExtId(input.id);
+    const draftDir = this.draftDirOf(id);
+    if (!fs.existsSync(draftDir)) {
+      return { ok: false, id, errors: [`草稿不存在：${id}`], warnings: [] };
+    }
+
+    const report = await this.validateDirectory(draftDir, id);
+    if (!report.ok || !report.manifest) {
+      return {
+        ok: false,
+        id,
+        runtime: report.manifest?.runtime,
+        errors: report.errors,
+        warnings: report.warnings,
+      };
+    }
+    const manifest = report.manifest;
+
+    if (manifest.runtime === 'none') {
+      const telemetry: EntryTelemetry = {
+        ...DEFAULT_SAMPLE_TELEMETRY,
+        ...input.sampleTelemetry,
+      };
+      const config: Record<string, unknown> = {};
+      for (const field of manifest.configSchema ?? []) {
+        if (field.default !== undefined) config[field.key] = field.default;
+      }
+      Object.assign(config, input.config ?? {});
+      const scope = { telemetry, config };
+      const footerRule = manifest.ui?.messageFooter;
+      const footerGuardedOut =
+        footerRule?.when !== undefined &&
+        (() => {
+          const g = evalSafeExpr(footerRule.when!, scope);
+          return !g.ok || !g.value;
+        })();
+
+      const renderedFooter = (footerRule?.items ?? []).map((item, index) => {
+        if (footerGuardedOut) {
+          return { index, label: item.label, text: null, skipped: true };
+        }
+        if (item.when) {
+          const cond = evalSafeExpr(item.when, scope);
+          if (!cond.ok || !cond.value) {
+            return { index, label: item.label, text: null, skipped: true };
+          }
+        }
+        const text = renderSafeTemplate(item.template, scope);
+        return { index, label: item.label, text, skipped: text === null };
+      });
+      return {
+        ok: true,
+        id,
+        runtime: 'none',
+        errors: [],
+        warnings: report.warnings,
+        renderedFooter,
+      };
+    }
+
+    // runtime === 'node'
+    if (input.installDeps && fs.existsSync(path.join(draftDir, 'package.json'))) {
+      const install = await runCommandWithTimeout(
+        'npm',
+        ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
+        { cwd: draftDir, timeoutMs: NPM_INSTALL_TIMEOUT_MS },
+      );
+      if (install.timedOut) {
+        return {
+          ok: false,
+          id,
+          runtime: 'node',
+          errors: [`npm install 超时（>${NPM_INSTALL_TIMEOUT_MS}ms）`],
+          warnings: report.warnings,
+        };
+      }
+      if (install.code !== 0) {
+        return {
+          ok: false,
+          id,
+          runtime: 'node',
+          errors: [`npm install 失败（exit ${install.code}）：${install.stderr || install.stdout}`],
+          warnings: report.warnings,
+        };
+      }
+    }
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pi-bot-ext-test-${id}-`));
+    const tmpExtensionsDir = path.join(tmpRoot, 'extensions');
+    const tmpExtDir = path.join(tmpExtensionsDir, id);
+    const replies: Array<{ text: string; mode?: string }> = [];
+    const testBotId = 'ext-test-bot';
+    const testConvId = 'ext-test-conv';
+
+    const testHost = new ExtensionHostService({
+      extensionsDir: tmpExtensionsDir,
+      dbFile: path.join(tmpRoot, 'extensions.db'),
+      events: new EventBus(),
+      startupTimeoutMs: TEST_STARTUP_TIMEOUT_MS,
+      callTimeoutMs: TEST_CALL_TIMEOUT_MS,
+      shutdownTimeoutMs: TEST_SHUTDOWN_TIMEOUT_MS,
+      safeMode: false,
+    });
+
+    try {
+      copyDirectoryTree(draftDir, tmpExtDir, {
+        excludeTopDirs: new Set(['node_modules', '.git']),
+      });
+      const draftNodeModules = path.join(draftDir, 'node_modules');
+      if (fs.existsSync(draftNodeModules)) {
+        fs.symlinkSync(draftNodeModules, path.join(tmpExtDir, 'node_modules'), 'dir');
+      }
+
+      const fakeHarness = {
+        conversation: async () => ({
+          appendEntry: async () => {},
+          submit: async (payload: { type?: string; content?: string; whenBusy?: string }) => {
+            if (payload?.type === 'input') {
+              replies.push({ text: String(payload.content ?? ''), mode: payload.whenBusy });
+            }
+          },
+        }),
+      } as unknown as Harness;
+
+      await testHost.start({
+        registry: createRegistry(),
+        harness: () => fakeHarness,
+        botIdOf: () => testBotId,
+        whoIs: async () => ({ bot: { id: testBotId, name: 'Test Bot' } as never }),
+      });
+
+      if (input.config && Object.keys(input.config).length > 0) {
+        await testHost.updateExtensionState(id, { config: input.config });
+      }
+
+      const probe = await testHost.probeExtension(id);
+      if (!probe.ok) {
+        return {
+          ok: false,
+          id,
+          runtime: 'node',
+          health: 'failed',
+          errors: [probe.error ?? '扩展子进程启动或 /health 检查失败'],
+          warnings: report.warnings,
+          logs: testHost.getLogs(id),
+        };
+      }
+
+      const toolResults: Array<{ tool: string; isError: boolean; text: string; details?: unknown }> = [];
+      for (const call of input.toolCalls ?? []) {
+        const res = await testHost.invokeTool(id, call.tool, call.args ?? {}, {
+          botId: testBotId,
+          conversationId: testConvId,
+        });
+        const text = (res.output ?? [])
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n');
+        toolResults.push({
+          tool: call.tool,
+          isError: res.isError === true,
+          text,
+          details: res.details,
+        });
+      }
+
+      const actionResults: Array<{ cardId: string; actionId: string; ok: boolean; error?: string; status?: string }> =
+        [];
+      for (const act of input.cardActions ?? []) {
+        const cardsNow = testHost.db
+          .listCardsForConversation(testConvId)
+          .filter((c) => c.extId === id);
+        const targetCardId =
+          act.cardId ?? (act.cardIndex !== undefined ? cardsNow[act.cardIndex]?.cardId : cardsNow[0]?.cardId);
+        if (!targetCardId) {
+          actionResults.push({
+            cardId: act.cardId ?? '(none)',
+            actionId: act.actionId,
+            ok: false,
+            error: '未找到可供测试的卡片',
+          });
+          continue;
+        }
+        const payload: ExtensionActionPayload = {
+          actionId: act.actionId,
+          values: act.values,
+          selectedIds: act.selectedIds,
+          customText: act.customText,
+        };
+        const actRes = await testHost.invokeCardAction(id, targetCardId, payload);
+        actionResults.push({
+          cardId: targetCardId,
+          actionId: act.actionId,
+          ok: actRes.ok,
+          error: actRes.error,
+          status: actRes.card?.status,
+        });
+      }
+
+      const cards = testHost.db.listCardsForConversation(testConvId).filter((c) => c.extId === id);
+      const reminder = testHost.db.getCachedReminders(testConvId)?.get(id) ?? null;
+      const stateEntries = testHost.db.listState(id, 'conversation', testConvId);
+      const state: Record<string, unknown> = {};
+      for (const [k, entry] of Object.entries(stateEntries)) {
+        state[k] = entry.value;
+      }
+
+      const anyFailed =
+        toolResults.some((r) => r.isError) || actionResults.some((a) => !a.ok);
+
+      return {
+        ok: !anyFailed,
+        id,
+        runtime: 'node',
+        health: 'ok',
+        errors: anyFailed ? ['部分工具调用或卡片交互返回错误，请查看 toolResults / actionResults'] : [],
+        warnings: report.warnings,
+        toolResults,
+        actionResults,
+        cards,
+        reminder,
+        state,
+        replies,
+        logs: testHost.getLogs(id),
+      };
+    } finally {
+      await testHost.stop().catch(() => {});
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private backupLiveDirectory(id: string): string | undefined {
+    const liveDir = this.liveDirOf(id);
+    if (!fs.existsSync(liveDir)) return undefined;
+    const extBackupsRoot = this.backupsDirOf(id);
+    fs.mkdirSync(extBackupsRoot, { recursive: true });
+    let stamp = fsStamp(this.now());
+    let dest = path.join(extBackupsRoot, stamp);
+    for (let i = 1; fs.existsSync(dest); i += 1) {
+      stamp = `${fsStamp(this.now())}-${i}`;
+      dest = path.join(extBackupsRoot, stamp);
+    }
+    const staging = fs.mkdtempSync(path.join(extBackupsRoot, `.bak-${id}-`));
+    try {
+      copyDirectoryTree(liveDir, staging, {
+        excludeTopDirs: new Set(['.git']),
+      });
+      fs.renameSync(staging, dest);
+    } catch (error) {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+
+    // Prune older backups beyond MAX_BACKUPS_PER_EXT
+    const all = this.listBackups(id);
+    for (const stale of all.slice(MAX_BACKUPS_PER_EXT)) {
+      try {
+        fs.rmSync(path.join(extBackupsRoot, stale.stamp), { recursive: true, force: true });
+      } catch (error) {
+        log.warn(`清理旧扩展备份失败 ${id}/${stale.stamp}`, error);
+      }
+    }
+    return stamp;
+  }
+
+  async applyDraft(input: ApplyDraftInput): Promise<ApplyDraftResult> {
+    const id = assertSafeExtId(input.id);
+    const draftDir = this.draftDirOf(id);
+    if (!fs.existsSync(draftDir)) {
+      return { ok: false, id, errors: [`草稿不存在：${id}`] };
+    }
+    const report = await this.validateDirectory(draftDir, id);
+    if (!report.ok || !report.manifest) {
+      return { ok: false, id, errors: report.errors };
+    }
+
+    fs.mkdirSync(this.extensionsDir, { recursive: true });
+    const backupId = this.backupLiveDirectory(id);
+    const staging = fs.mkdtempSync(path.join(this.extensionsDir, `.apply-${id}-`));
+    try {
+      copyDirectoryTree(draftDir, staging, { excludeTopDirs: new Set(['.git']) });
+      swapDirectoryAtomic(staging, this.liveDirOf(id));
+    } catch (error) {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+
+    if (input.discardDraft !== false) {
+      try {
+        fs.rmSync(draftDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+
+    await this.host.reload();
+
+    if (input.enable !== undefined || input.scope !== undefined || input.config !== undefined) {
+      await this.host.updateExtensionState(id, {
+        ...(input.enable !== undefined ? { enabled: input.enable } : {}),
+        ...(input.scope !== undefined ? { scope: normalizeExtensionScope(input.scope) } : {}),
+        ...(input.config !== undefined ? { config: input.config } : {}),
+      });
+    }
+
+    return {
+      ok: true,
+      id,
+      ...(backupId ? { backupId } : {}),
+      extension: this.host.getExtension(id),
+    };
+  }
+
+  async rollback(rawId: string, backupStamp?: string): Promise<RollbackResult> {
+    const id = assertSafeExtId(rawId);
+    const backups = this.listBackups(id);
+    if (backups.length === 0) {
+      return { ok: false, id, error: `扩展 '${id}' 没有可回滚的历史备份` };
+    }
+    const chosen = backupStamp ? backups.find((b) => b.stamp === backupStamp) : backups[0];
+    if (!chosen) {
+      return { ok: false, id, error: `未找到备份版本：${backupStamp}` };
+    }
+    const backupDir = path.join(this.backupsDirOf(id), chosen.stamp);
+    const report = await this.validateDirectory(backupDir, id);
+    if (!report.ok) {
+      return { ok: false, id, error: `备份版本校验失败：${report.errors.join('；')}` };
+    }
+
+    fs.mkdirSync(this.extensionsDir, { recursive: true });
+    const backupId = this.backupLiveDirectory(id);
+    const staging = fs.mkdtempSync(path.join(this.extensionsDir, `.rollback-${id}-`));
+    try {
+      copyDirectoryTree(backupDir, staging, { excludeTopDirs: new Set(['.git']) });
+      swapDirectoryAtomic(staging, this.liveDirOf(id));
+    } catch (error) {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+
+    await this.host.reload();
+    return {
+      ok: true,
+      id,
+      restoredFrom: chosen.stamp,
+      ...(backupId ? { backupId } : {}),
+      extension: this.host.getExtension(id),
+    };
+  }
+
+  async manage(input: ManageExtensionInput): Promise<ManageExtensionResult> {
+    const id = assertSafeExtId(input.id);
+    if (input.uninstall === true) {
+      const removed = await this.host.uninstallExtension(id, this.trashDir);
+      if (!removed) {
+        return { ok: false, id, error: `扩展 '${id}' 不存在` };
+      }
+      return { ok: true, id, uninstalled: true };
+    }
+
+    const updated = await this.host.updateExtensionState(id, {
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.scope !== undefined ? { scope: normalizeExtensionScope(input.scope) } : {}),
+      ...(input.config !== undefined ? { config: input.config } : {}),
+    });
+    if (!updated) {
+      return { ok: false, id, error: `扩展 '${id}' 不存在或清单无效` };
+    }
+    return { ok: true, id, extension: updated };
+  }
+
+  /**
+   * Installs an unpacked directory (e.g. from `.zip` upload) into `extensions/<id>/` with full validation
+   * and automatic backup of any existing version.
+   */
+  async installFromDirectory(sourceDir: string, options?: { enable?: boolean }): Promise<ApplyDraftResult> {
+    const manifestPath = path.join(sourceDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { ok: false, id: '', errors: ['压缩包缺少根目录 manifest.json'] };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+      return {
+        ok: false,
+        id: '',
+        errors: [`manifest.json 解析失败：${error instanceof Error ? error.message : String(error)}`],
+      };
+    }
+    const validated = validateExtensionManifest(parsed);
+    if (!validated.ok) {
+      return { ok: false, id: '', errors: validated.errors };
+    }
+    const id = assertSafeExtId(validated.manifest.id);
+    const report = await this.validateDirectory(sourceDir, id);
+    if (!report.ok) {
+      return { ok: false, id, errors: report.errors };
+    }
+
+    fs.mkdirSync(this.extensionsDir, { recursive: true });
+    const backupId = this.backupLiveDirectory(id);
+    const staging = fs.mkdtempSync(path.join(this.extensionsDir, `.import-${id}-`));
+    try {
+      copyDirectoryTree(sourceDir, staging, {
+        excludeTopDirs: new Set(['.git', 'node_modules']),
+        maxBytes: MAX_TOTAL_DRAFT_BYTES * 2,
+      });
+      swapDirectoryAtomic(staging, this.liveDirOf(id));
+    } catch (error) {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+
+    await this.host.reload();
+    if (options?.enable !== undefined) {
+      await this.host.updateExtensionState(id, { enabled: options.enable });
+    }
+    return {
+      ok: true,
+      id,
+      ...(backupId ? { backupId } : {}),
+      extension: this.host.getExtension(id),
+    };
+  }
+
+  private listDraftIds(): string[] {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.draftsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    return entries
+      .filter((e) => e.isDirectory() && !e.isSymbolicLink() && EXTENSION_ID_RE.test(e.name))
+      .map((e) => e.name)
+      .sort();
+  }
+}

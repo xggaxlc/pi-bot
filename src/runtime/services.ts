@@ -16,6 +16,7 @@ import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
 import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
+import type { ExtensionAuthoringService } from './extension-authoring.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {
@@ -370,6 +371,9 @@ export interface PluginServices {
     conversationId: string;
   }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
   listFollowUps(input: { conversationId: string; status?: FollowUpStatus }): FollowUpRecord[];
+
+  // ------------------------------------------------------- feature extensions
+  readonly extensionAuthoring?: ExtensionAuthoringService;
 }
 
 /** Everything a thread needs at creation time. */
