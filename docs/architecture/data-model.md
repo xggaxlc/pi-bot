@@ -168,7 +168,7 @@
 
 durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠「文件已不在」，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了让界面消失去改 `data.attachments`：没有编辑 API，硬改 sqlite 会破坏重放。
 
-**附件是否还在，走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`**（live-view 里由 `attachmentsFor` 统一调用）。它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
+**附件是否还在，走 `src/media/uploads-gc.ts` 的 `isStoredUploadPresent`**（live-view 里由 `attachmentsFor` 统一调用）。它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
 
 **缺 `data.at` 时不要用读取时刻补 `ts`。** 缺 `at` → `ts = 0`；排序和游标用 `seq`。用 `Date.now()` 回填会让同一会话两次读取顺序不同。
 
@@ -176,7 +176,7 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 `bots/<id>/uploads/` 只由三个地方动（D115/D116）：
 
-1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/outbound-files.ts` 的 `randomStoredName`）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
+1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/media/outbound-files.ts` 的 `randomStoredName`）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
 2. `DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**。同一个 storedName 可能被多条 entry 或排队中的 InboxDoc 引用，删前 `scanAttachmentReferences`，**只有 0 引用才 unlink**；命中扫描上限按「有人引用」处理。
 3. `UploadsGc`（启动后 2 分钟首次、之后每 24 小时）按保留期 `uploads.retentionDays` 和配额 `uploads.quotaMb` **清理**。
 

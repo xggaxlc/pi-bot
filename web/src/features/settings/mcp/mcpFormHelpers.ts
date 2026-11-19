@@ -8,6 +8,12 @@ import type {
 export const ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 export const SECRET_KEY_RE = /(?:api[-_]?key|authorization|token|secret|password|credential)/i;
 export const VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+export const MCP_MASKED_SECRET = '••••••••';
+
+function isPlaintextValue(value: string): boolean {
+  const trimmed = value.trim();
+  return Boolean(trimmed) && trimmed !== MCP_MASKED_SECRET && !VAR_PLACEHOLDER_RE.test(trimmed);
+}
 
 export function parseEnvString(str: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -64,19 +70,13 @@ export function hasPlaintextSecretWarning(input: {
 }): boolean {
   if (input.type === 'stdio') {
     const env = parseEnvString(input.envStr);
-    return Object.entries(env).some(
-      ([k, v]) => Boolean(v.trim()) && SECRET_KEY_RE.test(k) && !VAR_PLACEHOLDER_RE.test(v),
-    );
+    return Object.entries(env).some(([k, v]) => SECRET_KEY_RE.test(k) && isPlaintextValue(v));
   }
   const headers = parseHeadersString(input.headersStr);
-  if (
-    Object.entries(headers).some(
-      ([k, v]) => Boolean(v.trim()) && SECRET_KEY_RE.test(k) && !VAR_PLACEHOLDER_RE.test(v),
-    )
-  ) {
+  if (Object.entries(headers).some(([k, v]) => SECRET_KEY_RE.test(k) && isPlaintextValue(v))) {
     return true;
   }
-  if (input.oauthEnabled && input.oauthClientSecret.trim() && !VAR_PLACEHOLDER_RE.test(input.oauthClientSecret)) {
+  if (input.oauthEnabled && isPlaintextValue(input.oauthClientSecret)) {
     return true;
   }
   return false;
@@ -93,6 +93,7 @@ export interface McpFormFields {
   oauthEnabled: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
+  hasSavedClientSecret?: boolean;
   oauthScope: string;
   oauthCallbackUrl: string;
   oauthCallbackPort: string;
@@ -130,7 +131,11 @@ export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
   if (fields.oauthEnabled) {
     const oauthCfg: McpOAuthConfig = {};
     if (fields.oauthClientId.trim()) oauthCfg.clientId = fields.oauthClientId.trim();
-    if (fields.oauthClientSecret.trim()) oauthCfg.clientSecret = fields.oauthClientSecret.trim();
+    if (fields.oauthClientSecret.trim()) {
+      oauthCfg.clientSecret = fields.oauthClientSecret.trim();
+    } else if (fields.hasSavedClientSecret) {
+      oauthCfg.clientSecret = MCP_MASKED_SECRET;
+    }
     if (fields.oauthScope.trim()) oauthCfg.scope = fields.oauthScope.trim();
     if (fields.oauthCallbackUrl.trim()) oauthCfg.callbackUrl = fields.oauthCallbackUrl.trim();
     if (fields.oauthCallbackPort.trim()) {

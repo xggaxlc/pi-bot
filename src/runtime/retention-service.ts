@@ -82,10 +82,14 @@ export class RetentionService {
       beforeDelete: (victims) => {
         for (const conversationId of victims) {
           this.deps.unsubscribe(conversationId);
-          this.deps.memoryDb.forgetConversation(conversationId);
         }
       },
     });
+    // Only remove recall chunks after runtime.db COMMIT succeeds so a failed/rolled-back purge
+    // never leaves live transcript entries without their recall index.
+    for (const conversationId of runtime.conversationIds) {
+      this.deps.memoryDb.forgetConversation(conversationId);
+    }
     this.deps.db.deleteSecretRequestsForBot(botId, options.createdBefore);
     this.deps.db.deleteFollowUpsForBot(botId, options.createdBefore);
     if (options.createdBefore === undefined) {

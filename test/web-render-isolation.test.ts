@@ -589,3 +589,107 @@ test('第四刀：流式隔离贯穿 App / Sidebar / 动作 hook，不再每 tok
   assert.match(list, /useMemo\(\s*\(\) =>\s*buildChatEntryRows\(/, 'buildChatEntryRows 必须包在 useMemo 里');
   assert.equal(list.includes('rows.slice(idx + 1)'), false, '禁止在 rows.map 内做 O(N^2) rows.slice(idx + 1) 扫描');
 });
+
+test('第四刀行为验证：只有最后一条可见行的过程组头部显示「处理中」（turnStreaming），末尾含隐藏行也不丢失', async () => {
+  const entries = [
+    entry({ role: 'user', text: '第一轮问题' }),
+    entry({ role: 'tool', toolName: 'bash', text: 'ls -la', status: 'done' }),
+    entry({ role: 'assistant', text: '第一轮回答' }),
+    entry({ role: 'user', text: '第二轮问题' }),
+    entry({ role: 'tool', toolName: 'read', text: 'README.md', status: 'done' }),
+    // 第二条连续 tool 会被收进上一条过程组（anchors 在 idx=4，idx=5 的 hidden=true），
+    // 因此 lastVisibleRowIdx === 4 < rows.length - 1，直接检验 idx >= lastVisibleRowIdx
+    entry({ role: 'tool', toolName: 'bash', text: 'pwd', status: 'done' }),
+  ];
+
+  // blocking 压缩期间 deferTrailingProcess=false，过程组留在列表内并携带 turnHeader.streaming
+  const html = await renderUi(
+    await messageList(entries, {
+      liveState: {
+        conversationId: 'conv-1',
+        running: true,
+        partial: '',
+        tools: [],
+        compactions: [{ id: 'c-1', status: 'running', blocking: true }],
+        compactionFailure: null,
+      },
+    }),
+  );
+
+  // 两个过程组都渲染了，但只有最后一条可见过程组（idx=4）带 turnStreaming（「处理中」脉冲标记）；
+  // 若写成 idx > lastVisibleRowIdx，计数会变成 0；若未限制最后一条，计数会变成 2。
+  assert.equal(occurrences(html, '<span>处理中</span>'), 1, '只有最后一条可见行 turnStreaming 为真');
+});
+
+test('第四刀行为验证：live.partial 流式 token 更新不会触发只订阅 running 的父组件与 memo 子列表重渲染', async () => {
+  const { store, resetStore } = await importWeb<{
+    store: { get: () => any; set: (fn: (s: any) => any) => void };
+    resetStore: () => void;
+  }>('store/state');
+  const { chatEntryRowPropsEqual } = await importWeb<{
+    chatEntryRowPropsEqual: (a: any, b: any) => boolean;
+  }>('features/chat/ChatEntryRow');
+  const { propsFor } = await rowHarness();
+
+  resetStore();
+  try {
+    // 模拟 App.tsx / Sidebar 的粗粒度 selector：只关心 Boolean(state.threads.live?.running)
+    const selectIsLiveRunning = (state: any) => Boolean(state.threads.live?.running);
+    let lastSelected = selectIsLiveRunning(store.get());
+    let parentRenderCount = 0;
+    let childListRenderCount = 0;
+
+    const baseEntries = [
+      entry({ role: 'user', text: '请开始流式输出' }),
+      entry({ role: 'assistant', text: '好的' }),
+    ];
+    let prevRowProps = propsFor({ entries: baseEntries });
+
+    const unsubscribe = store.subscribe(() => {
+      const nextSelected = selectIsLiveRunning(store.get());
+      if (Object.is(lastSelected, nextSelected)) return;
+      lastSelected = nextSelected;
+      parentRenderCount += 1;
+      const nextRowProps = propsFor({ entries: baseEntries });
+      const allRowsMemoHit = nextRowProps.every((next, i) => chatEntryRowPropsEqual(prevRowProps[i]!, next));
+      if (!allRowsMemoHit) childListRenderCount += 1;
+      prevRowProps = nextRowProps;
+    });
+
+    try {
+      // 1. 回合启动（running: false -> true）：粗粒度状态变化 1 次
+      store.set((state: any) => ({
+        ...state,
+        threads: {
+          ...state.threads,
+          live: { conversationId: 'conv-1', running: true, partial: '', tools: [] },
+        },
+      }));
+      assert.equal(parentRenderCount, 1, 'running 启动触发 1 次粗粒度更新');
+      assert.equal(childListRenderCount, 0, 'entries 与稳定回调未变，ChatEntryRow memo 全部命中（0 次重画）');
+
+      // 2. 连续推送 5 个流式 token（partial / partialThinking / tools 变化，running 保持 true）
+      for (const token of ['H', 'He', 'Hel', 'Hell', 'Hello']) {
+        store.set((state: any) => ({
+          ...state,
+          threads: {
+            ...state.threads,
+            live: {
+              ...state.threads.live,
+              running: true,
+              partial: token,
+              partialThinking: `think-${token}`,
+            },
+          },
+        }));
+      }
+      assert.equal(parentRenderCount, 1, 'partial 流式 token 更新期间父树重渲染次数为 0');
+      assert.equal(childListRenderCount, 0, 'partial 流式 token 更新期间 ChatMessageList/Row 重渲染次数为 0');
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    resetStore();
+  }
+});
+

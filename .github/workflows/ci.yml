@@ -63,6 +63,9 @@ jobs:
       - name: Docs links check
         run: node scripts/check-docs-links.mjs
 
+      - name: Test partition check
+        run: node scripts/run-test-tier.mjs --check-partition
+
   test:
     name: test (${{ matrix.shard }})
     runs-on: ubuntu-latest

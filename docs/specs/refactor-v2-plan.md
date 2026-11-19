@@ -90,7 +90,7 @@
 - `src/media/inbound-attachments.ts` ← 原 `src/attachments.ts`（入站附件解析、存储与校验）
 - `src/media/outbound-specs.ts` + `src/media/outbound-files.ts` ← 拆分原 `src/outbound-files.ts`（803 行），将文件规格校验 / magic 检测与出站文件解析 / 随机 `storedName` 落盘解耦（严格遵守 D113 `send_file` 约定与 D115/D116/D180 `uploads/` 规则）
 - `src/media/uploads-gc.ts` ← 原 `src/uploads-gc.ts`（`UploadsGc` 两级回收站与清理，先 `rename` 至 `<data>/trash/uploads/` 满 7 天再物理删除）
-- 在 `src/image-process.ts`、`src/attachments.ts`、`src/outbound-files.ts`、`src/uploads-gc.ts` 保留单行 `export * from './media/...'` barrel，确保 `src/runtime/`、`src/routes/` 与 `test/` 现有引用零改动。
+- 过渡期在 `src/image-process.ts`、`src/attachments.ts`、`src/outbound-files.ts`、`src/uploads-gc.ts` 保留单行 `export * from './media/...'` barrel（**已被取代**：v3 Batch 2 已将所有调用方改写为直指 `src/media/...` 并删除这 4 个过渡 barrel）。
 
 ---
 

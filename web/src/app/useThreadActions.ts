@@ -5,7 +5,7 @@ import { upsertApproval } from '../lib/boardUpsert';
 import { transcriptWatermark } from '../lib/transcriptSync';
 import { normalizeForCompare } from '../store/reducers';
 import { store } from '../store/state';
-import type { ApprovalRequest, CompactionPolicy, LiveStateView, MessageReply, SendMode, ThreadEntry } from '../types';
+import type { ApprovalRequest, CompactionPolicy, MessageReply, SendMode, ThreadEntry } from '../types';
 import {
   releaseTempMedia,
   setCompaction,
@@ -19,7 +19,6 @@ import {
 export function useThreadActions(params: {
   activeBotId: string | null;
   conversationId: string | null;
-  liveState?: LiveStateView | null;
   loadTopics: () => Promise<void>;
 }) {
   const { activeBotId, conversationId, loadTopics } = params;

@@ -91,13 +91,13 @@
 | G-11 日志关联 | **已落地**。PR #273，D205（`logs --work`） |
 | G-13 浏览器冒烟 | **已落地**。PR #275，D206（`npm run smoke:web`） |
 | W-f 前端 store + 路由 + 测试路径 | **已落地**（D173） |
-| W-q SSE 增量补拉 | **主问题已修复**：首屏只增不删 + `connected` 按 `seq` 增量补拉（PR #282，D211） |
+| W-q SSE 增量补拉 | **已落地**：首屏只增不删 + `connected` 按 `seq` 增量补拉（PR #282，D211）+ SSE `?sinceSeq=` 增量重连（PR #439） |
+| P-b 剩余（按需订阅） | **已落地**：全局 commit 观察器接管召回索引与未读推送，取消 `ensureDmThread` 常驻 watch，SSE 按需订阅（PR #439） |
 
-未开始（3 项）：
+未开始（2 项）：
 
 | 项 | 说明 |
 |---|---|
-| P-b 剩余（按需订阅） | `reindexThreads` 仍全量订阅已知线程，按需订阅未做 |
 | G-10b 依赖大版本升级流程 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md) §4 |
 | W-o 工作树、W-p 统一状态枚举 | 见 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 2 |
 
@@ -130,8 +130,12 @@
 | **M3** | **已落地** | `src/plugins/coding.ts` 拆为 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`src/plugins/platform.ts` 拆为 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts` |
 | **M4** | **已落地** | 拆解 `EditBotModal.tsx`、`AboutTab.tsx`、`DecisionCard.tsx`、`Sidebar.tsx`；`useAppEvents.ts` 与 `web/src/lib/api/` 按域模块化并与 `src/contracts/` 共享 DTO 对齐 |
 
+## v3 性能、安全与工程优化（M5，已于 PR #439 落地）
+
+- **热路径与实时链路**：前端流式渲染全链隔离（`App` 仅订阅 `isLiveRunning`、`Sidebar` `React.memo`、`ChatMessageList` 消除 $O(N^2)$ 扫描）；`P-b` 全局 commit 观察器 + SSE 按需订阅；`W-q` SSE `?sinceSeq=` 增量重连；`bot.db` v6 部分索引与异步级联清理；密码缓存与生命周期收口。
+- **模块拆解（M5）与安全硬化**：消除 `routes/runtime -> plugins` 反向依赖（MCP / 远程机器拆入 `src/domain/` + `src/runtime/`）；删除 4 个根级过渡 barrel；前端拆解 `Composer` / `notifications` / `ProviderAccountsTab` / `EditMcpModal`；CI 3 路分片与 `static-checks` 拆分；MCP 宿主环境变量隔离与凭据脱敏。
+
 ## 下一步
 
-1. **推进 v3 性能与工程优化**：完成前端流式渲染全链隔离、后端热路径同步 I/O 收敛、`P-b` 按需线程订阅、`W-q` SSE `?sinceSeq=` 增量重连、剩余超大文件（M5）模块化拆解与 CI 并行化。
-2. **暂缓 / 不再排期**：`T-g`、`R-04` 日预算（D195）、`W-m` 技能页（D195）、`G-1b / G-1c`（按需）。
-3. **后续按需排期**：`C1-b`（截止时间落盘）、`completed` 任务的 `continueId` 续跑、`G-10b`、以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
+1. **暂缓 / 不再排期**：`T-g`、`R-04` 日预算（D195）、`W-m` 技能页（D195）、`G-1b / G-1c`（按需）。
+2. **后续按需排期**：`C1-b`（截止时间落盘）、`completed` 任务的 `continueId` 续跑、`G-10b`、以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。

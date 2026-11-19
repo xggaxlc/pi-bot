@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { McpRefreshLockBusyError, type McpOAuthServerStore, type McpOAuthState } from '@earendil-works/pi-mcp/oauth';
 import { PATHS } from '../config.js';
@@ -57,22 +58,33 @@ function tryBreakStaleLock(lockPath: string): void {
   try {
     const stat = fs.lstatSync(lockPath);
     if (stat.isSymbolicLink() || !stat.isFile()) return;
-    let parsed: { pid?: unknown; token?: unknown; createdAt?: unknown } | undefined;
+    let parsed: { pid?: unknown; host?: unknown; token?: unknown; createdAt?: unknown } | undefined;
     try {
       const raw = fs.readFileSync(lockPath, 'utf8');
-      parsed = JSON.parse(raw) as { pid?: unknown; token?: unknown; createdAt?: unknown };
+      parsed = JSON.parse(raw) as { pid?: unknown; host?: unknown; token?: unknown; createdAt?: unknown };
     } catch {
       // Corrupt or partially written lock file: only break after LOCK_STALE_MS
     }
     const ageMs = Date.now() - stat.mtimeMs;
+    const sameHost = typeof parsed?.host !== 'string' || parsed.host === os.hostname();
     if (typeof parsed?.pid === 'number') {
-      if (parsed.pid === process.pid) {
-        // Same PID: only live if this process actually holds the matching token; otherwise it is an orphan
-        // left behind by a crashed predecessor (e.g. PID 1 in a container).
-        if (typeof parsed.token === 'string' && activeLockTokens.has(parsed.token)) {
-          return;
+      if (!sameHost) {
+        // Different container/host sharing the same volume (even if both run as PID 1):
+        // never probe local PID table or break immediately; respect LOCK_STALE_MS.
+        if (ageMs > LOCK_STALE_MS) {
+          fs.rmSync(lockPath, { force: true });
         }
-        fs.rmSync(lockPath, { force: true });
+        return;
+      }
+      if (parsed.pid === process.pid) {
+        // Same host & same PID: if this process does not hold the lock token, it is an orphan left by a crashed
+        // container predecessor (e.g. PID 1 after restart) once past LOCK_STALE_MS; even if held, enforce LOCK_HARD_TTL_MS.
+        const isHeldByCurrentProcess =
+          typeof parsed.token === 'string' && activeLockTokens.has(parsed.token);
+        const ttlMs = isHeldByCurrentProcess ? LOCK_HARD_TTL_MS : LOCK_STALE_MS;
+        if (ageMs > ttlMs) {
+          fs.rmSync(lockPath, { force: true });
+        }
         return;
       }
       if (!isPidAlive(parsed.pid) || ageMs > LOCK_HARD_TTL_MS) {
@@ -184,7 +196,11 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
         activeLockTokens.add(token);
         const fd = fs.openSync(lockPath, 'wx', 0o600);
         try {
-          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), 'utf8');
+          fs.writeFileSync(
+            fd,
+            JSON.stringify({ pid: process.pid, host: os.hostname(), token, createdAt: Date.now() }),
+            'utf8',
+          );
         } finally {
           fs.closeSync(fd);
         }

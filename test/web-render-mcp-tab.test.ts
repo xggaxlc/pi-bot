@@ -257,4 +257,42 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
   );
   assert.ok(oauthHtml.includes('MCP OAuth 授权 · exa'));
   assert.ok(oauthHtml.includes('正在准备 OAuth 授权链接'));
+
+  // 已保存掩码密钥（••••••••）时：输入框不回填掩码字符，改用 placeholder 提示「已保存（留空则保持不变）」
+  const maskedEditHtml = await renderUi(
+    h(EditMcpModal, {
+      open: true,
+      onOpenChange: noop,
+      server: {
+        name: 'colab_masked',
+        type: 'sse',
+        url: 'https://colab.example.com/mcp',
+        oauth: { clientId: 'cid', clientSecret: '••••••••' },
+        connected: false,
+        tools: [],
+      },
+      onSaved: noop,
+    }),
+  );
+  assert.ok(maskedEditHtml.includes('已保存（留空则保持不变）'));
+  assert.equal(maskedEditHtml.includes('value="••••••••"'), false, '掩码占位符不回填为明文 input value');
+
+  // 非法变量名 ${1}（首字符为数字）应走 password 掩码，而合法 ${VAR_1} 走 text 明文显示
+  const digitVarHtml = await renderUi(
+    h(EditMcpModal, {
+      open: true,
+      onOpenChange: noop,
+      server: {
+        name: 'colab_digit_var',
+        type: 'sse',
+        url: 'https://colab.example.com/mcp',
+        oauth: { clientId: 'cid', clientSecret: '${1}' },
+        connected: false,
+        tools: [],
+      },
+      onSaved: noop,
+    }),
+  );
+  assert.ok(digitVarHtml.includes('type="password"') && digitVarHtml.includes('value="${1}"'));
 });
+

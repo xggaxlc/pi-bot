@@ -1,3 +1,6 @@
+import type { ThreadEntry } from '../types';
+import { transcriptWatermark } from './transcriptSync';
+
 /**
  * SSE 连接健康检查与后台恢复策略（纯函数）。
  *
@@ -99,4 +102,25 @@ export function evaluateSseRecovery(input: SseRecoveryInput): SseRecoveryAction 
 export function nextClosedRetryDelayMs(attempt: number): number {
   const index = Math.max(0, Math.min(Math.trunc(attempt), SSE_CLOSED_RETRY_DELAYS_MS.length - 1));
   return SSE_CLOSED_RETRY_DELAYS_MS[index];
+}
+
+export interface SseConnectUrlInput {
+  baseUrl: string;
+  conversationId: string;
+  isReconnect: boolean;
+  storeConversationId: string | null;
+  entries: readonly ThreadEntry[];
+}
+
+/**
+ * 计算本次 SSE 连接 URL：仅在同一会话的重连且本地已有真实条目水位时附带 `sinceSeq`，
+ * 首次建连、跨会话切换或仅有乐观占位条目的窗口都不带 `sinceSeq`（服务端走完整快照）。
+ */
+export function resolveSseConnectUrl(input: SseConnectUrlInput): string {
+  if (!input.isReconnect) return input.baseUrl;
+  if (input.storeConversationId !== input.conversationId) return input.baseUrl;
+  const watermark = transcriptWatermark(input.entries);
+  if (watermark <= 0) return input.baseUrl;
+  const sep = input.baseUrl.includes('?') ? '&' : '?';
+  return `${input.baseUrl}${sep}sinceSeq=${watermark}`;
 }
