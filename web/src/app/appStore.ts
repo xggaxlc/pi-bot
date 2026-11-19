@@ -1,6 +1,7 @@
 import { actions } from '../store/state';
 import type { SettingsTab } from '../store/route';
 import type { TranscriptState } from '../lib/transcriptLoad';
+import { extStateCacheKey } from '../lib/extExpr';
 import type {
   ApprovalRequest,
   BoardTask,
@@ -8,6 +9,8 @@ import type {
   BotGroup,
   BotTemplateSummary,
   CompactionPolicy,
+  ExtCardView,
+  ExtensionView,
   LiveStateView,
   ModelInfo,
   ScheduledTask,
@@ -56,6 +59,45 @@ export const setGlobalSettingsValues = (next: Record<string, unknown>) =>
 
 export const setTemplates = (next: BotTemplateSummary[]) =>
   actions.session((session) => ({ ...session, templates: next }));
+
+export const setExtensions = (next: ExtensionView[]) =>
+  actions.session((session) => ({ ...session, extensions: next }));
+
+export const patchExtState = (
+  extId: string,
+  scopeType: 'global' | 'bot' | 'conversation',
+  scopeId: string,
+  key: string,
+  value: unknown,
+  updatedAt: number,
+) => {
+  const cacheKey = extStateCacheKey(extId, scopeType, scopeId, key);
+  actions.session((session) => {
+    const existing = session.extStates[cacheKey];
+    if (existing && existing.updatedAt > updatedAt) return session;
+    return {
+      ...session,
+      extStates: {
+        ...session.extStates,
+        [cacheKey]: { value, updatedAt },
+      },
+    };
+  });
+};
+
+export const patchExtCardInEntries = (card: ExtCardView) =>
+  actions.threads((threads) => {
+    let changed = false;
+    const nextEntries = threads.entries.map((entry) => {
+      if (entry.role === 'ext-card' && entry.extCard?.cardId === card.cardId) {
+        if (entry.extCard.updatedAt > card.updatedAt) return entry;
+        changed = true;
+        return { ...entry, extCard: card };
+      }
+      return entry;
+    });
+    return changed ? { ...threads, entries: nextEntries } : threads;
+  });
 
 export const setConversationId = (next: string | null) =>
   actions.threads((threads) => (threads.conversationId === next ? threads : { ...threads, conversationId: next }));

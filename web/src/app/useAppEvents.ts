@@ -23,6 +23,8 @@ import { actions, applyUnreadRows, store, syncSubagentRuns, upsertSubagent } fro
 import type {
   ApprovalRequest,
   BoardTask,
+  ExtensionCardEventPayload,
+  ExtensionStateEventPayload,
   LiveStateView,
   ScheduledTask,
   SecretRequestStatus,
@@ -43,6 +45,8 @@ import {
 } from './appEventHelpers';
 import {
   patchBotStatus,
+  patchExtCardInEntries,
+  patchExtState,
   releaseTempMedia,
   setActiveBotId,
   setBotStatuses,
@@ -452,6 +456,29 @@ export function useAppEvents({
                 }
               : entry,
           ),
+        );
+      });
+
+      es.addEventListener('ext_card', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const payload = parseEventData<ExtensionCardEventPayload>(e, 'ext_card');
+        if (!payload?.card?.cardId || payload.card.conversationId !== conversationId) return;
+        patchExtCardInEntries(payload.card);
+      });
+
+      es.addEventListener('ext_state', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const payload = parseEventData<ExtensionStateEventPayload>(e, 'ext_state');
+        if (!payload?.extId || !payload.scopeType || !payload.scopeId || !payload.key) return;
+        patchExtState(
+          payload.extId,
+          payload.scopeType,
+          payload.scopeId,
+          payload.key,
+          payload.value,
+          payload.updatedAt,
         );
       });
 

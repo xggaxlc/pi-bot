@@ -21,6 +21,7 @@ import { pickCompactionHint } from '../../lib/compactionHint';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
 import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/markdownRuntime';
 import { openWork } from '../../store/state';
+import { patchExtCardInEntries, patchExtState } from '../../app/appStore';
 import { totalUnread } from '../../lib/unread';
 import { useSlice } from '../../store/useStore';
 import { ChatInputBar } from './ChatInputBar';
@@ -200,6 +201,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const currentHandoffTask = useSlice((state) => state.ui.work);
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
+  const extensions = useSlice((state) => state.session.extensions);
+  const extStates = useSlice((state) => state.session.extStates);
 
   const markdownRuntime = useMarkdownRuntimeState();
   const scroll = useChatScrollFollow({
@@ -418,6 +421,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       dismissedCompactionError={ctrl.dismissedCompactionError}
                       onDismissCompactionError={ctrl.handleDismissCompactionError}
                       decisionAnswers={decisionAnswers}
+                      extensions={extensions}
+                      onExtCardUpdated={patchExtCardInEntries}
                       onReply={handleReply}
                       onLocateReply={handleLocateReply}
                     />
@@ -546,6 +551,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 availableModels={availableModels}
                 developerMode={showTools}
                 conversationId={activeConversationId}
+                extensions={extensions}
+                extStates={extStates}
+                onPatchExtState={patchExtState}
                 onSelectTask={(task) => {
                   openWork(task);
                 }}

@@ -344,7 +344,6 @@ export class ExtensionHostService {
       return;
     }
 
-    await this.ensureHostServer();
     await this.reload();
 
     this.idleTimer = setInterval(() => {
@@ -1030,6 +1029,7 @@ export class ExtensionHostService {
         }
         this.hostPort = addr.port;
         this.hostServer = server;
+        server.unref();
         resolve();
       });
     });
@@ -1295,6 +1295,7 @@ export class ExtensionHostService {
       throw new Error(record.error);
     }
 
+    await this.ensureHostServer();
     const port = await allocateFreePort();
     const extToken = crypto.randomBytes(32).toString('hex');
     const hostToken = crypto.randomBytes(32).toString('hex');

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { PanelRightClose, Sparkles } from 'lucide-react';
-import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
+import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { Hint } from '../../components/Tooltip';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
@@ -9,6 +9,11 @@ import { SubagentsSection } from '../inspector/SubagentsSection';
 import { CollaborationsSection } from '../inspector/CollaborationsSection';
 import { TopicsSection } from '../inspector/TopicsSection';
 import { CapabilitiesSection } from '../inspector/CapabilitiesSection';
+import {
+  InspectorExtensionsSection,
+  type ExtStateEntry,
+  type InspectorExtensionsSectionProps,
+} from '../extensions/InspectorExtensionsSection';
 
 export type InspectorTab = 'activity' | 'schedules' | 'runtime';
 
@@ -61,6 +66,9 @@ export interface RightTaskPanelProps {
   developerMode?: boolean;
   /** 递增时自动展开并定位到「定时任务」分组。 */
   focusSchedulesSeq?: number;
+  extensions?: readonly ExtensionView[];
+  extStates?: Record<string, ExtStateEntry>;
+  onPatchExtState?: InspectorExtensionsSectionProps['onPatchExtState'];
 }
 
 export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
@@ -84,6 +92,9 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   conversationId,
   developerMode = false,
   focusSchedulesSeq = 0,
+  extensions = [],
+  extStates = {},
+  onPatchExtState,
 }) => {
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
   const [resizing, setResizing] = useState(false);
@@ -183,6 +194,15 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
           <RuntimeSection
             liveState={liveState}
             developerMode={developerMode}
+          />
+
+          {/* 扩展面板（由已启用功能扩展的 ui.inspectorPanel 声明渲染） */}
+          <InspectorExtensionsSection
+            extensions={extensions}
+            activeBot={activeBot}
+            conversationId={conversationId || liveState?.conversationId}
+            extStates={extStates}
+            onPatchExtState={onPatchExtState}
           />
 
           {/* 2. 后台分身 */}

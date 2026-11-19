@@ -17,6 +17,7 @@ import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import { SecretRequestCard } from './SecretRequestCard';
+import { ExtCardRow } from '../extensions/ExtCardRow';
 import {
   botsContentKey,
   formatEntryTimestamp,
@@ -83,6 +84,8 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.stopError === next.stopError &&
     prev.decisionPending === next.decisionPending &&
     prev.decisionNotices === next.decisionNotices &&
+    prev.extensions === next.extensions &&
+    prev.onExtCardUpdated === next.onExtCardUpdated &&
     prev.onSelectBot === next.onSelectBot &&
     prev.onSelectTask === next.onSelectTask &&
     prev.onOpenHandoff === next.onOpenHandoff &&
@@ -129,6 +132,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   stopError,
   decisionPending,
   decisionNotices,
+  extensions,
+  onExtCardUpdated,
   onSelectBot,
   onSelectTask,
   onOpenHandoff,
@@ -206,6 +211,16 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
   if (entry.role === 'secret-request' && entry.secretRequest) {
     return <SecretRequestCard request={entry.secretRequest} showId={showTools} />;
+  }
+
+  if (entry.role === 'ext-card' && entry.extCard) {
+    return (
+      <ExtCardRow
+        card={entry.extCard}
+        showId={showTools}
+        onCardUpdated={onExtCardUpdated}
+      />
+    );
   }
 
   if (entry.role === 'bot-message') {
@@ -323,6 +338,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       allBots={allBots}
       showThinking={showThinking && !thinkingFolded}
       hideHeader={hideBubbleHeader}
+      extensions={extensions}
       onReply={onReply}
       onLocateReply={onLocateReply}
       onSelectBot={onSelectBot}

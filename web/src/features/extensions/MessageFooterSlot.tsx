@@ -1,0 +1,51 @@
+import React from 'react';
+import { evaluateMessageFooterBadges } from '../../lib/extExpr';
+import type { EntryTelemetry, ExtensionView, UiTone } from '../../types';
+
+export interface MessageFooterSlotProps {
+  extensions?: readonly ExtensionView[];
+  botId?: string | null;
+  telemetry?: EntryTelemetry;
+}
+
+const FOOTER_TONE_CLASS: Record<UiTone, string> = {
+  neutral: 'text-[var(--text-muted)] border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60',
+  info: 'text-sky-700 dark:text-sky-300 border-sky-500/25 bg-sky-500/10',
+  success: 'text-emerald-700 dark:text-emerald-300 border-emerald-500/25 bg-emerald-500/10',
+  warning: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10',
+  danger: 'text-rose-700 dark:text-rose-300 border-rose-500/25 bg-rose-500/10',
+};
+
+/**
+ * Declarative per-message footer slot rendered below assistant bubbles.
+ * Intentionally placed outside the hover-only copy/reply action bar so telemetry badges stay visible.
+ */
+export const MessageFooterSlot: React.FC<MessageFooterSlotProps> = ({
+  extensions,
+  botId,
+  telemetry,
+}) => {
+  const badges = evaluateMessageFooterBadges(extensions, botId, telemetry);
+  if (badges.length === 0) return null;
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1.5 pt-1.5 select-none"
+      data-ext-message-footer=""
+    >
+      {badges.map((badge) => (
+        <span
+          key={badge.key}
+          title={badge.tooltip}
+          data-ext-footer-badge={badge.extId}
+          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] leading-none tabular-nums ${
+            FOOTER_TONE_CLASS[badge.tone]
+          }`}
+        >
+          {badge.label ? <span className="opacity-75">{badge.label}</span> : null}
+          <span className="font-medium">{badge.text}</span>
+        </span>
+      ))}
+    </div>
+  );
+};
