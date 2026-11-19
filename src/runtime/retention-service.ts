@@ -16,7 +16,7 @@ import type { TrashEntry } from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import type { MemoryDb } from '../memory/db.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
-import { botConversationIds, markWorkItemsPurged, purgeRuntimeConversations } from './delete-cascade.js';
+import { botConversationIds, markWorkItemsPurged, purgeRuntimeConversationsAsync } from './delete-cascade.js';
 import type { BotPurgeResult } from './delete-cascade.js';
 import {
   LIVE_HARNESS_STATES,
@@ -76,7 +76,7 @@ export class RetentionService {
       createdBefore: options.createdBefore,
     });
     const threads = await this.deps.threads().forgetThreads(set.conversationIds, at);
-    const runtime = purgeRuntimeConversations({
+    const runtime = await purgeRuntimeConversationsAsync({
       file: PATHS.runtimeDb,
       conversationIds: set.conversationIds,
       beforeDelete: (victims) => {

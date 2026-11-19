@@ -1,0 +1,133 @@
+import React from 'react';
+import { Sparkles } from 'lucide-react';
+import type { SkillEntry } from '../../../types';
+import {
+  skillSourceLabel,
+  type SlashActionSpec,
+  type SlashMenuItem,
+} from '../../../lib/slashCommands';
+
+export interface SlashActionItem extends SlashActionSpec {
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+export interface SlashCommandMenuProps {
+  slashOpen: boolean;
+  slashSkillEmpty: boolean;
+  slashListboxId: string;
+  hasSkillOptions: boolean;
+  slashSkillsLoading: boolean;
+  slashSkills: readonly SkillEntry[];
+  filteredSlashItems: readonly SlashMenuItem<SlashActionItem>[];
+  activeSlashIndex: number;
+  slashOptionRefs: React.MutableRefObject<Array<HTMLButtonElement | null>>;
+  onHoverIndex: (idx: number) => void;
+  onPickItem: (item: SlashMenuItem<SlashActionItem>, trigger: 'enter' | 'tab' | 'click') => void;
+}
+
+export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
+  slashOpen,
+  slashSkillEmpty,
+  slashListboxId,
+  hasSkillOptions,
+  slashSkillsLoading,
+  slashSkills,
+  filteredSlashItems,
+  activeSlashIndex,
+  slashOptionRefs,
+  onHoverIndex,
+  onPickItem,
+}) => {
+  if (!slashOpen && !slashSkillEmpty) return null;
+
+  return (
+    <div
+      id={slashOpen ? slashListboxId : undefined}
+      role={slashOpen ? 'listbox' : undefined}
+      aria-label="快捷指令"
+      data-testid="slash-command-menu"
+      className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto"
+    >
+      <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+        {hasSkillOptions
+          ? '技能指令 · ↑↓ 选择 · Enter 发送 · Tab / 点击填入'
+          : '快捷指令 · ↑↓ 选择，Enter 执行'}
+      </div>
+      {slashSkillEmpty ? (
+        <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
+          {slashSkillsLoading
+            ? '正在加载可用技能…'
+            : slashSkills.length === 0
+              ? '当前 Bot 没有可用技能'
+              : '没有匹配的技能'}
+        </div>
+      ) : (
+        filteredSlashItems.map((item, idx) => {
+          const active = idx === activeSlashIndex;
+          const icon =
+            item.kind === 'action' ? item.action.icon : <Sparkles className="w-3.5 h-3.5" />;
+          return (
+            <button
+              key={item.key}
+              id={`${slashListboxId}-opt-${idx}`}
+              ref={(el) => {
+                slashOptionRefs.current[idx] = el;
+              }}
+              type="button"
+              role="option"
+              aria-selected={active}
+              onMouseEnter={() => onHoverIndex(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+              }}
+              onClick={() => onPickItem(item, 'click')}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
+                {icon}
+              </span>
+              <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">
+                {item.command}
+              </span>
+              {item.kind === 'skill' ? (
+                <>
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      item.skill.source === 'bot'
+                        ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)]'
+                        : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {skillSourceLabel(item.skill.source)}
+                  </span>
+                  {item.skill.hidden && (
+                    <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                      仅手动
+                    </span>
+                  )}
+                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.skill.description || '（无描述）'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
+                    {item.label}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.description}
+                  </span>
+                </>
+              )}
+            </button>
+          );
+        })
+      )}
+    </div>
+  );
+};

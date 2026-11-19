@@ -13,6 +13,8 @@
     "build:web": "cd web && npm run build",
     "start": "tsx src/server.ts",
     "test": "PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
+    "test:unit": "node scripts/run-test-tier.mjs --tier=unit",
+    "test:integration": "node scripts/run-test-tier.mjs --tier=integration",
     "test:empty-home": "HOME=\"$(mktemp -d)\" PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
     "smoke:web": "node scripts/smoke-web.mjs",
     "typecheck": "tsc --noEmit",

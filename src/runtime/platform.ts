@@ -23,7 +23,7 @@ import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { closeCodemodeSandbox } from '../plugins/codemode.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
-import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
+import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
 import type { CollabService, ReportToUserInput } from './collab-service.js';

@@ -15,12 +15,12 @@ import {
   extractSlashQuery,
   filterSlashMenuItems,
   isSkillSlashQuery,
-  skillSourceLabel,
-  type SlashActionSpec,
   type SlashMenuItem,
 } from '../../lib/slashCommands';
-import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Sparkles, Square, Upload } from 'lucide-react';
+import { Clock, OctagonX, Plus, RotateCcw, Settings2, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
+import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
+import { SlashCommandMenu, type SlashActionItem } from './composer/SlashCommandMenu';
 
 // 与旧实现一致：单行 38px，最多长到 180px。
 const MIN_HEIGHT = 38;
@@ -139,11 +139,6 @@ interface ComposerProps {
    */
   draftKey?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
-}
-
-interface SlashActionItem extends SlashActionSpec {
-  icon: React.ReactNode;
-  run: () => void;
 }
 
 /**
@@ -504,120 +499,21 @@ export const Composer: React.FC<ComposerProps> = ({
 
   return (
     <div className="space-y-2 relative">
-      {modelsAvailable === false && (
-        <div
-          data-testid="no-model-guide"
-          className="rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5 text-amber-900 dark:text-amber-100"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium">还没有可用的模型</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200/90">
-                先在设置 → 模型厂商里添加一个，再来聊天。
-              </p>
-            </div>
-            {onOpenProviders && (
-              <button
-                type="button"
-                onClick={onOpenProviders}
-                className="shrink-0 rounded-lg border border-amber-300 dark:border-amber-700 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
-              >
-                去设置
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      {modelsAvailable === false && <NoModelGuideCard onOpenProviders={onOpenProviders} />}
 
-      {(slashOpen || slashSkillEmpty) && (
-        <div
-          id={slashOpen ? slashListboxId : undefined}
-          role={slashOpen ? 'listbox' : undefined}
-          aria-label="快捷指令"
-          data-testid="slash-command-menu"
-          className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto"
-        >
-          <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-            {hasSkillOptions
-              ? '技能指令 · ↑↓ 选择 · Enter 发送 · Tab / 点击填入'
-              : '快捷指令 · ↑↓ 选择，Enter 执行'}
-          </div>
-          {slashSkillEmpty ? (
-            <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
-              {slashSkillsLoading
-                ? '正在加载可用技能…'
-                : slashSkills.length === 0
-                  ? '当前 Bot 没有可用技能'
-                  : '没有匹配的技能'}
-            </div>
-          ) : (
-            filteredSlashItems.map((item, idx) => {
-              const active = idx === activeSlashIndex;
-              const icon =
-                item.kind === 'action' ? item.action.icon : <Sparkles className="w-3.5 h-3.5" />;
-              return (
-                <button
-                  key={item.key}
-                  id={`${slashListboxId}-opt-${idx}`}
-                  ref={(el) => {
-                    slashOptionRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  onMouseEnter={() => setSlashIndex(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                  }}
-                  onClick={() => pickSlashItem(item, 'click')}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
-                    {icon}
-                  </span>
-                  <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">
-                    {item.command}
-                  </span>
-                  {item.kind === 'skill' ? (
-                    <>
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                          item.skill.source === 'bot'
-                            ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)]'
-                            : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {skillSourceLabel(item.skill.source)}
-                      </span>
-                      {item.skill.hidden && (
-                        <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-                          仅手动
-                        </span>
-                      )}
-                      <span className="text-[11px] text-[var(--text-muted)] truncate">
-                        {item.skill.description || '（无描述）'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
-                        {item.label}
-                      </span>
-                      <span className="text-[11px] text-[var(--text-muted)] truncate">
-                        {item.description}
-                      </span>
-                    </>
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
-      )}
+      <SlashCommandMenu
+        slashOpen={slashOpen}
+        slashSkillEmpty={slashSkillEmpty}
+        slashListboxId={slashListboxId}
+        hasSkillOptions={hasSkillOptions}
+        slashSkillsLoading={slashSkillsLoading}
+        slashSkills={slashSkills}
+        filteredSlashItems={filteredSlashItems}
+        activeSlashIndex={activeSlashIndex}
+        slashOptionRefs={slashOptionRefs}
+        onHoverIndex={setSlashIndex}
+        onPickItem={pickSlashItem}
+      />
 
       <div
         className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-all p-2.5 ${
@@ -712,71 +608,15 @@ export const Composer: React.FC<ComposerProps> = ({
             {modelSelector}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            {!running ? (
-              /* 状态 A：Bot 空闲（!running）：单一发送按钮（有文本时主题强调色高亮，空时灰色不可点） */
-              <Hint label="发送">
-                <button
-                  type="button"
-                  onClick={() => void submit()}
-                  disabled={!hasContent || sending || modelsAvailable === false}
-                  aria-label="发送"
-                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                    hasContent && !sending && modelsAvailable !== false
-                      ? 'bg-[var(--accent-brand)] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
-                      : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]/60 cursor-not-allowed'
-                  }`}
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span className="sr-only">发送</span>
-                </button>
-              </Hint>
-            ) : !hasContent ? (
-              /* 状态 B：Bot 运行中且输入框无内容（running && !hasContent）：单一【停止生成】按钮 */
-              <Hint label="停止生成">
-                <button
-                  type="button"
-                  onClick={() => void onAbort?.()}
-                  aria-label="停止生成"
-                  className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--text-primary)] hover:opacity-90 text-[var(--bg-surface)] shadow-xs cursor-pointer"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span className="sr-only">停止生成</span>
-                </button>
-              </Hint>
-            ) : (
-              /* 状态 C：Bot 运行中且用户输入了内容（running && hasContent）：双按钮并存，权责分明 */
-              <>
-                <Hint label="停止生成">
-                  <button
-                    type="button"
-                    onClick={() => void onAbort?.()}
-                    aria-label="停止生成"
-                    className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)] cursor-pointer"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span className="sr-only">停止生成</span>
-                  </button>
-                </Hint>
-                <Hint label="加入排队">
-                  <button
-                    type="button"
-                    onClick={() => void submit('followUp')}
-                    disabled={sending || modelsAvailable === false}
-                    aria-label="加入排队"
-                    className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                      sending
-                        ? 'bg-amber-400/60 text-white cursor-not-allowed'
-                        : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white shadow-xs cursor-pointer'
-                    }`}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span className="sr-only">加入排队</span>
-                  </button>
-                </Hint>
-              </>
-            )}
-          </div>
+          <ComposerActionButtons
+            running={running}
+            hasContent={hasContent}
+            sending={sending}
+            modelsAvailable={modelsAvailable}
+            onSubmit={() => void submit()}
+            onFollowUp={() => void submit('followUp')}
+            onAbort={() => void onAbort?.()}
+          />
         </div>
         {attachError && (
           <p role="alert" className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{attachError}</p>

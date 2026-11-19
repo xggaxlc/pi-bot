@@ -17,7 +17,7 @@ import {
   removeMcpServer,
   testMcpServer,
   upsertMcpServer,
-} from '../plugins/mcp.js';
+} from '../runtime/mcp-manager.js';
 import { McpOAuthHttpError, globalMcpOAuthFlow } from '../runtime/mcp-oauth.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';

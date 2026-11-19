@@ -7,7 +7,6 @@ import {
   Code2,
   FileCode,
   Globe,
-  KeyRound,
   Loader2,
   Terminal,
   Wrench,
@@ -17,94 +16,35 @@ import { upsertMcpServer } from '../../lib/api';
 import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
-  McpServerInput,
   McpServerStatus,
 } from '../../types';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import {
+  ID_REGEX,
+  buildInitialMcpJson,
+  buildMcpPayloadFromForm,
+  hasPlaintextSecretWarning,
+  parseEnvString,
+  parseHeadersString,
+  parseMcpJsonPaste,
+  stringifyEnv,
+  stringifyHeaders,
+} from './mcp/mcpFormHelpers';
+import { McpOAuthFields } from './mcp/McpOAuthFields';
+
+export {
+  hasPlaintextSecretWarning,
+  parseEnvString,
+  parseHeadersString,
+  stringifyEnv,
+  stringifyHeaders,
+};
 
 interface EditMcpModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   server?: McpServerStatus | null;
   onSaved: (serverId?: string) => void | Promise<void>;
-}
-
-const ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
-
-export function parseEnvString(str: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  const lines = str.split('\n');
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx > 0) {
-      const k = trimmed.slice(0, eqIdx).trim();
-      const v = trimmed.slice(eqIdx + 1).trim();
-      if (k) result[k] = v;
-    }
-  }
-  return result;
-}
-
-export function stringifyEnv(env?: Record<string, string>): string {
-  if (!env) return '';
-  return Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-}
-
-export function parseHeadersString(str: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  const lines = str.split('\n');
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const colonIdx = trimmed.indexOf(':');
-    if (colonIdx > 0) {
-      const k = trimmed.slice(0, colonIdx).trim();
-      const v = trimmed.slice(colonIdx + 1).trim();
-      if (k) result[k] = v;
-    }
-  }
-  return result;
-}
-
-export function stringifyHeaders(headers?: Record<string, string>): string {
-  if (!headers) return '';
-  return Object.entries(headers)
-    .map(([k, v]) => `${k}: ${v}`)
-    .join('\n');
-}
-
-const SECRET_KEY_RE = /(?:api[-_]?key|authorization|token|secret|password|credential)/i;
-const VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
-
-export function hasPlaintextSecretWarning(input: {
-  type: 'stdio' | 'sse';
-  envStr: string;
-  headersStr: string;
-  oauthEnabled: boolean;
-  oauthClientSecret: string;
-}): boolean {
-  if (input.type === 'stdio') {
-    const env = parseEnvString(input.envStr);
-    return Object.entries(env).some(
-      ([k, v]) => Boolean(v.trim()) && SECRET_KEY_RE.test(k) && !VAR_PLACEHOLDER_RE.test(v),
-    );
-  }
-  const headers = parseHeadersString(input.headersStr);
-  if (
-    Object.entries(headers).some(
-      ([k, v]) => Boolean(v.trim()) && SECRET_KEY_RE.test(k) && !VAR_PLACEHOLDER_RE.test(v),
-    )
-  ) {
-    return true;
-  }
-  if (input.oauthEnabled && input.oauthClientSecret.trim() && !VAR_PLACEHOLDER_RE.test(input.oauthClientSecret)) {
-    return true;
-  }
-  return false;
 }
 
 export const EditMcpModal: React.FC<EditMcpModalProps> = ({
@@ -173,53 +113,24 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     setOauthAuthServerMetadataUrl(oauth.authServerMetadataUrl || '');
   };
 
-  const buildPayloadFromForm = (): McpServerInput => {
-    const payload: McpServerInput = {};
-    if (type === 'stdio') {
-      const cmd = command.trim();
-      if (cmd) payload.command = cmd;
-      if (argsStr.trim()) {
-        const matchArgs = argsStr.match(/(?:[^\s"]+|"[^"]*")+/g);
-        payload.args = matchArgs
-          ? matchArgs.map((a) => a.replace(/^"(.*)"$/, '$1'))
-          : argsStr.split(/\s+/).filter(Boolean);
-      } else {
-        payload.args = [];
-      }
-      if (envStr.trim()) {
-        payload.env = parseEnvString(envStr);
-      }
-      if (cwd.trim()) {
-        payload.cwd = cwd.trim();
-      }
-      return payload;
-    }
-
-    const sseUrl = url.trim();
-    if (sseUrl) payload.url = sseUrl;
-    if (headersStr.trim()) {
-      payload.headers = parseHeadersString(headersStr);
-    }
-    if (oauthEnabled) {
-      const oauthCfg: McpOAuthConfig = {};
-      if (oauthClientId.trim()) oauthCfg.clientId = oauthClientId.trim();
-      if (oauthClientSecret.trim()) oauthCfg.clientSecret = oauthClientSecret.trim();
-      if (oauthScope.trim()) oauthCfg.scope = oauthScope.trim();
-      if (oauthCallbackUrl.trim()) oauthCfg.callbackUrl = oauthCallbackUrl.trim();
-      if (oauthCallbackPort.trim()) {
-        const parsedPort = Number(oauthCallbackPort.trim());
-        if (Number.isInteger(parsedPort)) oauthCfg.callbackPort = parsedPort;
-      }
-      if (oauthClientRegistration !== 'auto') {
-        oauthCfg.clientRegistration = oauthClientRegistration;
-      }
-      if (oauthAuthServerMetadataUrl.trim()) {
-        oauthCfg.authServerMetadataUrl = oauthAuthServerMetadataUrl.trim();
-      }
-      payload.oauth = oauthCfg;
-    }
-    return payload;
-  };
+  const buildPayloadFromForm = () =>
+    buildMcpPayloadFromForm({
+      type,
+      command,
+      argsStr,
+      envStr,
+      cwd,
+      url,
+      headersStr,
+      oauthEnabled,
+      oauthClientId,
+      oauthClientSecret,
+      oauthScope,
+      oauthCallbackUrl,
+      oauthCallbackPort,
+      oauthClientRegistration,
+      oauthAuthServerMetadataUrl,
+    });
 
   // Sync state when opened or changed
   useEffect(() => {
@@ -236,23 +147,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
         setUrl(server.url || '');
         setHeadersStr(stringifyHeaders(server.headers));
         applyOAuthFields(server.oauth);
-
-        const initialJsonObj: Record<string, unknown> = {};
-        if (server.type === 'stdio') {
-          initialJsonObj[server.name] = {
-            command: server.command,
-            args: server.args,
-            ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
-            ...(server.cwd ? { cwd: server.cwd } : {}),
-          };
-        } else {
-          initialJsonObj[server.name] = {
-            url: server.url,
-            ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
-            ...(server.oauth ? { oauth: server.oauth } : {}),
-          };
-        }
-        setRawJson(JSON.stringify(initialJsonObj, null, 2));
+        setRawJson(buildInitialMcpJson(server));
       } else {
         setName('');
         setType('stdio');
@@ -287,65 +182,26 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     setJsonError(null);
     if (!val.trim()) return;
 
-    try {
-      const parsed = JSON.parse(val);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setJsonError('请输入有效的 JSON 对象');
-        return;
-      }
-
-      let targetKey = '';
-      let targetConfig: any = parsed;
-
-      // Case 1: Wrapped in "mcpServers": { "name": { ... } }
-      if (parsed.mcpServers && typeof parsed.mcpServers === 'object') {
-        const keys = Object.keys(parsed.mcpServers);
-        if (keys.length > 0) {
-          targetKey = keys[0];
-          targetConfig = parsed.mcpServers[targetKey];
-        }
-      }
-      // Case 2: Wrapped in { "name": { "command": ... } }
-      else if (!parsed.command && !parsed.url && Object.keys(parsed).length === 1) {
-        const keys = Object.keys(parsed);
-        targetKey = keys[0];
-        targetConfig = parsed[targetKey];
-      }
-
-      if (targetConfig && typeof targetConfig === 'object') {
-        if (targetKey && isCreate) {
-          setName(targetKey);
-        }
-        if (typeof targetConfig.command === 'string') {
-          setType('stdio');
-          setCommand(targetConfig.command);
-          setArgsStr(Array.isArray(targetConfig.args) ? targetConfig.args.map(String).join(' ') : '');
-          setEnvStr(
-            targetConfig.env && typeof targetConfig.env === 'object' ? stringifyEnv(targetConfig.env) : '',
-          );
-          setCwd(typeof targetConfig.cwd === 'string' ? targetConfig.cwd : '');
-          applyOAuthFields(undefined);
-        } else if (typeof targetConfig.url === 'string') {
-          setType('sse');
-          setUrl(targetConfig.url);
-          setHeadersStr(
-            targetConfig.headers && typeof targetConfig.headers === 'object'
-              ? stringifyHeaders(targetConfig.headers)
-              : '',
-          );
-          if (targetConfig.oauth && typeof targetConfig.oauth === 'object') {
-            applyOAuthFields(targetConfig.oauth as McpOAuthConfig);
-          } else {
-            applyOAuthFields(undefined);
-          }
-        } else {
-          setJsonError('JSON 中未包含有效的 command 或 url 字段');
-        }
-      } else {
-        setJsonError('未识别到有效的 MCP 服务配置对象');
-      }
-    } catch {
-      setJsonError('JSON 格式有误，请检查括号与引号');
+    const result = parseMcpJsonPaste(val);
+    if (!result.ok) {
+      setJsonError(result.error);
+      return;
+    }
+    if (result.targetKey && isCreate) {
+      setName(result.targetKey);
+    }
+    if (result.type === 'stdio') {
+      setType('stdio');
+      setCommand(result.command);
+      setArgsStr(result.argsStr);
+      setEnvStr(result.envStr);
+      setCwd(result.cwd);
+      applyOAuthFields(undefined);
+    } else {
+      setType('sse');
+      setUrl(result.url);
+      setHeadersStr(result.headersStr);
+      applyOAuthFields(result.oauth);
     }
   };
 
@@ -640,109 +496,24 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                       </p>
                     </div>
 
-                    {/* OAuth 2.0 Config */}
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-2.5">
-                      <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
-                        <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                          <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                          <span>OAuth 2.0 认证（自动刷新令牌）</span>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={oauthEnabled}
-                          onChange={(e) => setOauthEnabled(e.target.checked)}
-                          className="rounded border-[var(--border-subtle)]"
-                        />
-                      </label>
-
-                      {oauthEnabled && (
-                        <div className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">Client ID（可选）</label>
-                              <input
-                                type="text"
-                                value={oauthClientId}
-                                onChange={(e) => setOauthClientId(e.target.value)}
-                                placeholder="留空则尝试动态客户端注册"
-                                className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
-                              <input
-                                type={oauthClientSecret && !VAR_PLACEHOLDER_RE.test(oauthClientSecret) ? 'password' : 'text'}
-                                value={oauthClientSecret}
-                                onChange={(e) => setOauthClientSecret(e.target.value)}
-                                placeholder="${OAUTH_CLIENT_SECRET}"
-                                className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <label className="block text-[11px] text-[var(--text-secondary)]">Scope（空格分隔，可选）</label>
-                            <input
-                              type="text"
-                              value={oauthScope}
-                              onChange={(e) => setOauthScope(e.target.value)}
-                              placeholder="例如: https://www.googleapis.com/auth/colaboratory"
-                              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div className="space-y-1 sm:col-span-2">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">回调 URL（可选）</label>
-                              <input
-                                type="text"
-                                value={oauthCallbackUrl}
-                                onChange={(e) => setOauthCallbackUrl(e.target.value)}
-                                placeholder="http://127.0.0.1/callback 或 https://.../api/mcp/oauth/callback"
-                                className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">回调端口（可选）</label>
-                              <input
-                                type="number"
-                                min={1}
-                                max={65535}
-                                value={oauthCallbackPort}
-                                onChange={(e) => setOauthCallbackPort(e.target.value)}
-                                placeholder="自动"
-                                className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">客户端注册策略</label>
-                              <select
-                                value={oauthClientRegistration}
-                                onChange={(e) => setOauthClientRegistration(e.target.value as McpOAuthClientRegistration)}
-                                className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              >
-                                <option value="auto">auto（自动）</option>
-                                <option value="dcr">dcr（动态客户端注册）</option>
-                                <option value="cimd">cimd（Metadata Document）</option>
-                              </select>
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-[var(--text-secondary)]">授权元数据 URL（可选）</label>
-                              <input
-                                type="text"
-                                value={oauthAuthServerMetadataUrl}
-                                onChange={(e) => setOauthAuthServerMetadataUrl(e.target.value)}
-                                placeholder="https://accounts.google.com/.well-known/openid-configuration"
-                                className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    <McpOAuthFields
+                      oauthEnabled={oauthEnabled}
+                      onOAuthEnabledChange={setOauthEnabled}
+                      oauthClientId={oauthClientId}
+                      onOAuthClientIdChange={setOauthClientId}
+                      oauthClientSecret={oauthClientSecret}
+                      onOAuthClientSecretChange={setOauthClientSecret}
+                      oauthScope={oauthScope}
+                      onOAuthScopeChange={setOauthScope}
+                      oauthCallbackUrl={oauthCallbackUrl}
+                      onOAuthCallbackUrlChange={setOauthCallbackUrl}
+                      oauthCallbackPort={oauthCallbackPort}
+                      onOAuthCallbackPortChange={setOauthCallbackPort}
+                      oauthClientRegistration={oauthClientRegistration}
+                      onOAuthClientRegistrationChange={setOauthClientRegistration}
+                      oauthAuthServerMetadataUrl={oauthAuthServerMetadataUrl}
+                      onOAuthAuthServerMetadataUrlChange={setOauthAuthServerMetadataUrl}
+                    />
                   </>
                 )}
 
