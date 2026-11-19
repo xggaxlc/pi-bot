@@ -246,7 +246,8 @@ export interface RuntimePurgeOptions {
   /**
    * 事务里、真正 DELETE 之前回调一次（拿到**确定要删**的会话 id）。
    *
-   * 平台用它把订阅与召回索引摘掉：那两件事都是同步的，而且必须在正文消失之前做完（`watch.stop()` 会读会话）。
+   * 平台用它把订阅摘掉：同步操作，而且必须在正文消失之前做完（`watch.stop()` 会读会话）。召回索引不在
+   * 这里摘——由调用方在 COMMIT 之后处理，事务回滚时不会留下没有正文对应索引的会话。
    */
   beforeDelete?: (victims: readonly string[]) => void;
   /** SQLite 锁等待上限（毫秒），默认 5000。异步入口内部以 0 尝试并让出事件循环重试，避免单线程自死锁。 */
