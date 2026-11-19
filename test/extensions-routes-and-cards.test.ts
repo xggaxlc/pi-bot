@@ -564,10 +564,9 @@ test('Extension routes: multipart .zip import (wrapped & root), zip-slip rejecti
   });
   await host.start({
     registry: createRegistry(),
-    getBotIds: () => ['bot-1'],
-    getConversationBotId: () => 'bot-1',
-    appendCardEntry: async () => {},
-    appendBotReply: async () => {},
+    harness: () => undefined,
+    botIdOf: () => 'bot-1',
+    whoIs: async () => ({ bot: { id: 'bot-1' } as never }),
   });
 
   const app = new Hono();

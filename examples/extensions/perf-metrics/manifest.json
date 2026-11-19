@@ -1,0 +1,71 @@
+{
+  "id": "perf-metrics",
+  "name": "性能指标",
+  "version": "1.0.0",
+  "description": "在每条助手回复底部展示缓存命中率、首字耗时与输出速度，零进程纯声明式运行。",
+  "runtime": "none",
+  "configSchema": [
+    {
+      "key": "showCacheHit",
+      "label": "显示缓存命中率",
+      "type": "boolean",
+      "default": true,
+      "description": "当供应商返回缓存读取统计时展示命中百分比"
+    },
+    {
+      "key": "showTtft",
+      "label": "显示首字耗时",
+      "type": "boolean",
+      "default": true,
+      "description": "展示从发起请求到收到首个流式片段的耗时"
+    },
+    {
+      "key": "showSpeed",
+      "label": "显示输出速度",
+      "type": "boolean",
+      "default": true,
+      "description": "展示本轮生成的平均输出速率（tok/s）"
+    },
+    {
+      "key": "showToolCalls",
+      "label": "显示工具调用次数",
+      "type": "boolean",
+      "default": false,
+      "description": "当本轮触发过工具调用时，在底栏追加调用次数"
+    }
+  ],
+  "ui": {
+    "messageFooter": {
+      "items": [
+        {
+          "label": "缓存",
+          "template": "{{ pct(telemetry.cacheHitRatio) }}",
+          "tone": "success",
+          "tooltip": "提示词缓存命中率",
+          "when": "config.showCacheHit != false && telemetry.cacheHitRatio != null"
+        },
+        {
+          "label": "首字",
+          "template": "{{ ms(telemetry.ttftMs) }}",
+          "tone": "info",
+          "tooltip": "首字响应耗时（TTFT）",
+          "when": "config.showTtft != false && telemetry.ttftMs != null"
+        },
+        {
+          "label": "速度",
+          "template": "{{ fixed(telemetry.tokensPerSecond, 1) }} tok/s",
+          "tone": "neutral",
+          "tooltip": "平均输出速度",
+          "when": "config.showSpeed != false && telemetry.tokensPerSecond != null"
+        },
+        {
+          "label": "工具",
+          "template": "{{ telemetry.toolCallCount }} 次",
+          "tone": "neutral",
+          "tooltip": "本轮工具调用次数",
+          "when": "config.showToolCalls == true && telemetry.toolCallCount != null && telemetry.toolCallCount > 0"
+        }
+      ]
+    }
+  }
+}
