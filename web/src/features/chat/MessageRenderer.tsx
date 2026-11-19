@@ -3,7 +3,8 @@ import type { Components } from 'react-markdown';
 // markdown / 高亮的重库**不在这里静态 import**：它们经 `lib/markdownRuntime` 按需加载（首屏瘦身），拿不到时按
 // `React.lazy` 语义挂起，绝不先画纯文本再替换（替换那一下高度会跳，打断滚动跟随）。见 `lib/markdownRuntime.ts`。
 import { readMarkdownRuntime } from '../../lib/markdownRuntime';
-import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
+import { formatLeakedTranscriptLabel, splitLeakedToolTranscript } from '../../lib/leakedToolTranscript';
+import { AlertTriangle, Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotConfig } from '../../types';
 import { Hint } from '../../components/Tooltip';
@@ -154,6 +155,10 @@ function MessageRendererImpl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [botsKey],
   );
+  const contentSegments = useMemo(
+    () => (mainContent ? splitLeakedToolTranscript(mainContent) : []),
+    [mainContent],
+  );
 
   // 原来这里有两个死函数（W-w）：`renderStructuredPrefix` 会用 `/^(\[?[A-Z]\]?)\s+(...)/` 把模型正文的
   // 第一行抽成一张「[B] 标题」徽标卡（05-web 的一个未落地草案），`enhanceBotMentions` 是个直返空操作。
@@ -195,19 +200,74 @@ function MessageRendererImpl({
           仍会把气泡顶宽、把消息列撑出横滚；有 max-width 的盒子里两者逐值相同。anywhere 更稳，保留。
           `.prose` 的 max-width 由 index.css 给成 100%，这里不再用 utilities 覆盖（同特异性、后者胜，覆盖只是噪音）。
           代码块与表格自己内部横滚（CodeBlock / table 的 overflow-x-auto），不受这里影响。 */}
-      {mainContent ? (
-        <div className="prose min-w-0 text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          <ReactMarkdown
-            remarkPlugins={remarkPlugins}
-            components={components}
+      {contentSegments.map((segment, idx) =>
+        segment.type === 'leaked-tool-transcript' ? (
+          <LeakedToolTranscriptBlock
+            key={`leaked-${idx}`}
+            raw={segment.raw}
+            callCount={segment.callCount}
+            resultCount={segment.resultCount}
+          />
+        ) : (
+          <div
+            key={`md-${idx}`}
+            className="prose min-w-0 text-[var(--text-primary)] [overflow-wrap:anywhere]"
           >
-            {mainContent}
-          </ReactMarkdown>
-        </div>
-      ) : null}
+            <ReactMarkdown
+              remarkPlugins={remarkPlugins}
+              components={components}
+            >
+              {segment.text}
+            </ReactMarkdown>
+          </div>
+        ),
+      )}
     </div>
   );
 }
+
+/**
+ * 异常回显的内部工具调用记录折叠块：默认收起，展开后以等宽纯文本 `<pre>` 显示，
+ * 防止其中的 `git diff` 与 `<untrusted_data>` 被 Markdown 误解析成杂乱列表或代码块。
+ */
+const LeakedToolTranscriptBlock: React.FC<{
+  raw: string;
+  callCount: number;
+  resultCount: number;
+}> = ({ raw, callCount, resultCount }) => {
+  const [expanded, setExpanded] = useState(false);
+  const label = formatLeakedTranscriptLabel({ callCount, resultCount });
+
+  return (
+    <div
+      data-leaked-tool-transcript=""
+      className="my-1 rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/[0.06] text-xs min-w-0 overflow-hidden"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] text-amber-800 dark:text-amber-300 hover:bg-amber-500/10 transition-colors cursor-pointer select-none min-w-0"
+      >
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+        <span className="font-medium truncate">{label}</span>
+        <span className="ml-auto text-[10.5px] text-amber-700/80 dark:text-amber-400/80 shrink-0">
+          {expanded ? '收起原文' : '查看原文'}
+        </span>
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-amber-700/80 dark:text-amber-400/80" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 shrink-0 text-amber-700/80 dark:text-amber-400/80" aria-hidden="true" />
+        )}
+      </button>
+      {expanded && (
+        <pre className="m-0 px-3 py-2 border-t border-amber-500/20 bg-[var(--bg-surface)]/80 text-[11.5px] leading-relaxed font-mono text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] max-h-72 overflow-y-auto select-text">
+          {raw}
+        </pre>
+      )}
+    </div>
+  );
+};
 
 /** memo 壳：比较逻辑在 {@link messageRendererPropsEqual}（导出的纯粹函数，根测试直接跑）。 */
 export const MessageRenderer = React.memo(MessageRendererImpl, messageRendererPropsEqual);
