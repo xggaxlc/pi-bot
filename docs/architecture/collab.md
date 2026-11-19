@@ -79,6 +79,8 @@
 - **残余**：pi-durable 的 `CachedStorage` 缓存 conversation 记录且没有失效入口，所以行删掉之后**当前进程**还可能
   拿到旧记录，直到重启；四条读路径把 `StorageRequestError: Unknown conversation` 当「没有正文」，别的错误照旧抛。
 
+喜爱状态保存在 `bot.yaml` 的 `favorite` 字段中。HTTP 删除（包括清理对话）与平台工具删除都在产生副作用前拒绝删除喜爱的 Bot，HTTP 返回 **409**。取消喜爱后可以删除，克隆出来的新 Bot 不继承喜爱。
+
 **前端入口**（R-17 段 3 / D209）：侧栏 Bot 菜单 →「删除智能体」→ 懒加载的删除弹窗，里面一个勾选框
 「**同时删除这个 Bot 的对话记录（不可恢复）**」，**默认不勾**（默认值只住在 `DeleteBotDialog` 里，调用方没有口子
 改；关掉弹窗复位）。不勾时的请求与 D204 之前**逐字相同**（`DELETE /api/bots/<id>`，同一个 `api()` 通道，URL 里

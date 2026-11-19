@@ -77,6 +77,12 @@ export class BotIdExistsError extends Error {
   }
 }
 
+export class BotDeletionConflictError extends Error {}
+
+function assertBotNotFavorite(bot: BotConfig): void {
+  if (bot.favorite) throw new BotDeletionConflictError('取消喜爱后可删除');
+}
+
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 export function assertBotIdAvailable(id: string, taken: Set<string>): void {
@@ -105,6 +111,7 @@ export class DomainStore {
    * calls `saveBot` straight from the runtime, and `deleteGroup` rewrites every member bot.
    */
   private onChange?: (what: GlobalChange) => void;
+  private readonly deletingBots = new Set<string>();
 
   constructor() {
     // Before `ensureSeeded`: the very first bot is created *from* a template, so the seeded copy has to exist.
@@ -168,6 +175,9 @@ export class DomainStore {
   }
 
   saveBot(bot: BotConfig): BotConfig {
+    if (bot.favorite && this.deletingBots.has(bot.id)) {
+      throw new BotDeletionConflictError('智能体正在删除，无法设为喜爱');
+    }
     ensureDir(botDir(bot.id));
     ensureDir(botMemoryDir(bot.id));
     ensureDir(botSkillsDir(bot.id));
@@ -190,6 +200,18 @@ export class DomainStore {
     writeTextAtomic(path.join(botDir(botId), 'SOUL.md'), soul);
   }
 
+  /** Both deletion callers must check before settling work or purging conversations. */
+  async withBotDeletion<T>(bot: BotConfig, remove: () => Promise<T>): Promise<T> {
+    assertBotNotFavorite(bot);
+    if (this.deletingBots.has(bot.id)) throw new BotDeletionConflictError('智能体正在删除');
+    this.deletingBots.add(bot.id);
+    try {
+      return await remove();
+    } finally {
+      this.deletingBots.delete(bot.id);
+    }
+  }
+
   /**
    * Delete a bot by moving its directory into `<data>/trash/` (G-5, D152).
    *
@@ -201,6 +223,7 @@ export class DomainStore {
   deleteBot(botId: string): void {
     const bot = this.getBot(botId);
     if (!bot) return;
+    assertBotNotFavorite(bot);
     moveBotToTrash(botId);
     deleteBotSecrets(botId);
     this.notify('bots');
@@ -324,6 +347,7 @@ export class DomainStore {
       ...baseSource,
       id,
       name: options.name,
+      favorite: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

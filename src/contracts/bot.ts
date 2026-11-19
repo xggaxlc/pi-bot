@@ -88,6 +88,7 @@ export interface BotConfig {
   // 并发上限已经收进设置层（`runtime.concurrency`，Bot 可覆盖）；老 bot.yaml 里的 `concurrency:` 读到即忽略（D24）。
   maxDepth?: number;
   pinned?: boolean;
+  favorite?: boolean;
   createdAt: number;
   updatedAt: number;
   hidden?: boolean;

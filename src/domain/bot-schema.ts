@@ -95,6 +95,10 @@ const BOT_FIELD_SPECS = {
     read: ({ raw }) => (raw.pinned === true ? true : undefined),
     prepareWrite: (bot) => (bot.pinned === true ? true : undefined),
   },
+  favorite: {
+    read: ({ raw }) => (raw.favorite === true ? true : undefined),
+    prepareWrite: (bot) => (bot.favorite === true ? true : undefined),
+  },
   createdAt: {
     read: ({ file, raw }) => raw.createdAt ?? fs.statSync(file).mtimeMs,
   },

@@ -3,7 +3,7 @@
 import type { Hono } from 'hono';
 import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadCompactionSettings } from '../domain/compaction.js';
-import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
+import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
@@ -53,6 +53,7 @@ const updateBotSchema = obj(
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     approvalMode: opt(nullable(str())),
     pinned: opt(unknown()),
+    favorite: opt(bool()),
     group: opt(nullable(str())),
     workspace: opt(nullable(unknown())),
     plugins: opt(nullable(obj({}, { open: true }))),
@@ -189,13 +190,15 @@ export function registerBots(app: Hono, platform: Platform): void {
 
   app.patch('/api/bots/:id', async (c) => {
     const id = c.req.param('id');
-    const existing = platform.store.getBot(id);
-    if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
     const body = (await parseJsonBody(c, updateBotSchema)) as Partial<BotConfig> & {
       soul?: string;
       memory?: string;
       model?: BotConfig['model'] | string | null;
     };
+    // Body parsing yields: use the current config so a concurrent toggle is not overwritten.
+    const existing = platform.store.getBot(id);
+    if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
     const { soul, memory, model, ...patch } = body;
     delete patch.id;
     delete patch.createdAt;
@@ -252,13 +255,14 @@ export function registerBots(app: Hono, platform: Platform): void {
         model: resolvedModel,
       });
     } catch (error) {
+      if (error instanceof BotDeletionConflictError) return c.json({ error: error.message }, 409);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
-    // A folder move or pin change does not change the prompt. Model, thinking, persona, name, and memory do.
-    const onlyGroupOrPin = Object.keys(body).every((key) => key === 'group' || key === 'pinned');
-    if (!onlyGroupOrPin) {
+    // Sidebar metadata does not change the prompt. Model, thinking, persona, name, and memory do.
+    const onlySidebarMetadata = Object.keys(body).every((key) => key === 'group' || key === 'pinned' || key === 'favorite');
+    if (!onlySidebarMetadata) {
       const threads = await platform.listThreads(id);
       for (const thread of threads) {
         await platform.refreshMemory(thread.conversationId);
@@ -323,30 +327,38 @@ export function registerBots(app: Hono, platform: Platform): void {
         400,
       );
     }
-    // D119: a deleted executor will never finish its work-order session, so its unfinished tasks must be settled
-    // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
-    await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
-    await platform.deleteScheduledTasksForBot(id);
-    let purged: BotPurgeResult | undefined;
-    if (purge) {
-      try {
-        purged = await platform.purgeBotConversations(id);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        log.error(`清理 Bot ${id} 的对话失败`, error);
-        return c.json({ error: `清理对话失败，Bot 仍保留在原处（重试是安全的）：${message}` }, 500);
-      }
-    }
     try {
-      // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
-      // see it: a 200 here while the bot is still listed would look like the settle above already committed.
-      platform.store.deleteBot(id);
+      return await platform.store.withBotDeletion(bot, async () => {
+        // D119: a deleted executor will never finish its work-order session, so its unfinished tasks must be settled
+        // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
+        await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
+        await platform.deleteScheduledTasksForBot(id);
+        let purged: BotPurgeResult | undefined;
+        if (purge) {
+          try {
+            purged = await platform.purgeBotConversations(id);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            log.error(`清理 Bot ${id} 的对话失败`, error);
+            return c.json({ error: `清理对话失败，Bot 仍保留在原处（重试是安全的）：${message}` }, 500);
+          }
+        }
+        try {
+          // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
+          // see it: a 200 here while the bot is still listed would look like the settle above already committed.
+          platform.store.deleteBot(id);
+        } catch (error) {
+          if (error instanceof BotDeletionConflictError) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
+        }
+        // 没传参数时响应与今天逐字一致：`{"ok":true}`。
+        return purge ? c.json({ ok: true, purge: purged }) : c.json({ ok: true });
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
+      if (error instanceof BotDeletionConflictError) return c.json({ error: error.message }, 409);
+      throw error;
     }
-    // 没传参数时响应与今天逐字一致：`{"ok":true}`。
-    return purge ? c.json({ ok: true, purge: purged }) : c.json({ ok: true });
   });
 
   /**
