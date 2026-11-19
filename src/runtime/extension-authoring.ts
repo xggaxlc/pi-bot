@@ -49,6 +49,11 @@ const TEST_STARTUP_TIMEOUT_MS = 8_000;
 const TEST_CALL_TIMEOUT_MS = 15_000;
 const TEST_SHUTDOWN_TIMEOUT_MS = 2_000;
 
+/** Shared rejection message for user extensions that would take over a built-in extension id. */
+function builtinIdConflictError(id: string): string {
+  return `该 id 属于内置扩展：${id}（内置扩展不可被用户扩展覆盖，请改用其他 id）`;
+}
+
 export type GitCloneRunner = (input: {
   url: string;
   ref?: string;
@@ -949,6 +954,11 @@ export class ExtensionAuthoringService {
 
   async testDraft(input: TestDraftInput): Promise<TestDraftResult> {
     const id = assertSafeExtId(input.id);
+    // `PI_BOT_SAFE_MODE=1` must also cover draft testing: it spawns a real extension subprocess and
+    // builds its own (non-safe-mode) temp host, so the host-level guard alone is not enough.
+    if (this.host.isSafeMode()) {
+      return { ok: false, id, errors: ['安全模式（PI_BOT_SAFE_MODE=1）下禁止测试草稿'], warnings: [] };
+    }
     const draftDir = this.draftDirOf(id);
     if (!fs.existsSync(draftDir)) {
       return { ok: false, id, errors: [`草稿不存在：${id}`], warnings: [] };
@@ -1243,6 +1253,9 @@ export class ExtensionAuthoringService {
 
   async applyDraft(input: ApplyDraftInput): Promise<ApplyDraftResult> {
     const id = assertSafeExtId(input.id);
+    if (this.host.isReservedBuiltinExtensionId(id)) {
+      return { ok: false, id, errors: [builtinIdConflictError(id)] };
+    }
     const draftDir = this.draftDirOf(id);
     if (!fs.existsSync(draftDir)) {
       return { ok: false, id, errors: [`草稿不存在：${id}`] };
@@ -1401,6 +1414,9 @@ export class ExtensionAuthoringService {
       return { ok: false, id: '', errors: validated.errors };
     }
     const id = assertSafeExtId(validated.manifest.id);
+    if (this.host.isReservedBuiltinExtensionId(id)) {
+      return { ok: false, id, errors: [builtinIdConflictError(id)] };
+    }
     const report = await this.validateDirectory(sourceDir, id);
     if (!report.ok) {
       return { ok: false, id, errors: report.errors };

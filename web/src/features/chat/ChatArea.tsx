@@ -12,8 +12,10 @@ import {
 } from '../../types';
 import { runExtensionCommand, type ScheduleDraftPayload, type TodoMutationAction } from '../../lib/api';
 import {
+  focusComposerAfterCommand,
   renderCommandPrompt,
   resolveExtensionCommands,
+  shouldFocusComposerAfterCommand,
   type ResolvedExtensionCommand,
 } from '../../lib/extensionCommands';
 import type { SettingsTab } from '../../store/route';
@@ -335,6 +337,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (command.takesArgs) {
       setComposerPrefill({ seq: ++prefillSeqRef.current, text: `${command.slashCommand} ` });
       return;
+    }
+    // Argument-less commands run right away and nothing else restores focus after the palette closes.
+    if (shouldFocusComposerAfterCommand(command.takesArgs)) {
+      focusComposerAfterCommand(composerInputRef);
     }
     void handleRunExtensionCommand(command, '').catch((err) => {
       if (activeConversationIdRef.current === originCid) {

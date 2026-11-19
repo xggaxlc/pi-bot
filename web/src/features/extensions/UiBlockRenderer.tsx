@@ -20,6 +20,7 @@ import type {
   UiFormField,
   UiTone,
 } from '../../types';
+import { limitUiBlocks, MAX_RENDERED_IFRAME_BLOCKS, MAX_RENDERED_UI_BLOCKS } from '../../lib/extExpr';
 import { SandboxedIframeBlock } from './SandboxedIframeBlock';
 
 export interface UiBlockRendererProps {
@@ -587,10 +588,12 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
 }) => {
   const safeBlocks = asArray(blocks);
   if (safeBlocks.length === 0) return null;
+  const { blocks: visibleBlocks, droppedBlocks, droppedIframes } = limitUiBlocks(safeBlocks);
+  const droppedTotal = droppedBlocks + droppedIframes;
 
   return (
     <div className={compact ? 'space-y-2' : 'space-y-2.5'}>
-      {safeBlocks.map((block, index) => {
+      {visibleBlocks.map((block, index) => {
         if (!block || typeof block !== 'object') return null;
         switch (block.type) {
           case 'markdown':
@@ -878,6 +881,15 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
             return null;
         }
       })}
+      {droppedTotal > 0 ? (
+        <div
+          role="status"
+          data-ui-blocks-truncated={droppedTotal}
+          className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          已省略 {droppedTotal} 个超出上限的 UI 块（最多 {MAX_RENDERED_UI_BLOCKS} 块、{MAX_RENDERED_IFRAME_BLOCKS} 个内嵌视图）。
+        </div>
+      ) : null}
     </div>
   );
 };

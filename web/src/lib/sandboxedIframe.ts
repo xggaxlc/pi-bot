@@ -79,6 +79,17 @@ const FALLBACK_DARK_VARS: Record<string, string> = {
 
 const HEAD_PREFIX_RE = /^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b(?:[^>"']|"[^"]*"|'[^']*')*>\s*)?<head\b(?:[^>"']|"[^"]*"|'[^']*')*>/i;
 const HTML_PREFIX_RE = /^\s*(?:<!doctype\b[^>]*>\s*)?<html\b(?:[^>"']|"[^"]*"|'[^']*')*>/i;
+/**
+ * `<meta http-equiv="refresh">` (any case / quote / whitespace variant) lets sandboxed widget HTML navigate
+ * its own frame away from the sanitized `srcdoc`. Such tags are stripped before wrapping.
+ *
+ * Residual risk: script-driven self-navigation (`location.href = …`) cannot be stripped statically. It is
+ * contained at runtime instead — `SandboxedIframeBlock` counts `load` events and unmounts the frame as soon
+ * as a second one fires (see `loadCountRef` / `navigatedAway` there).
+ */
+const META_REFRESH_RE =
+  /<meta\b(?:[^>"']|"[^"]*"|'[^']*')*?\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 8;
 const MAX_PAYLOAD_KEYS = 64;
@@ -171,7 +182,7 @@ export function buildSandboxedSrcdoc(input: {
   cssVars: Record<string, string>;
 }): string {
   const bootstrap = buildBridgeBootstrap(input.channel, input.theme, input.cssVars);
-  const raw = input.html.trim();
+  const raw = input.html.replace(META_REFRESH_RE, '').trim();
 
   if (HEAD_PREFIX_RE.test(raw)) {
     return raw.replace(HEAD_PREFIX_RE, (match) => `${match}${bootstrap}`);

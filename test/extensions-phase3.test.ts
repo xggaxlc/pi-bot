@@ -21,7 +21,7 @@ const { writeGuard } = await import('../src/routes/write-guard.js');
 const {
   validateExtensionManifest,
   extractSecretFieldNames,
-  validateIframeBlocksSize,
+  validateUiBlockLimits,
   MAX_IFRAME_HTML_BYTES,
 } = await import('../src/domain/extensions-manifest.js');
 
@@ -927,7 +927,7 @@ test('Phase 3 review regressions: CSP injection bypasses, $& escaping, /sk prefi
   const cjkOverLimit = '汉'.repeat(45_000); // 45,000 chars (< 128 KiB chars) but 135,000 UTF-8 bytes (> 128 KiB)
   assert.ok(cjkOverLimit.length < MAX_IFRAME_HTML_BYTES);
   assert.ok(utf8ByteLength(cjkOverLimit) > MAX_IFRAME_HTML_BYTES);
-  const sizeErr = validateIframeBlocksSize([{ type: 'iframe', id: 'cjk', html: cjkOverLimit }]);
+  const sizeErr = validateUiBlockLimits([{ type: 'iframe', id: 'cjk', html: cjkOverLimit }]);
   assert.ok(sizeErr && sizeErr.includes('128 KiB'));
 
   // 7. Backend runtime guards: DB setState(null) delete, config cap & __proto__ strip, scope='off' panel reject, PI_BOT_EXT_DIR

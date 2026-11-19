@@ -182,6 +182,50 @@ export function extStateCacheKey(
   return `${extId}\u0000${scopeType}\u0000${scopeId}\u0000${key}`;
 }
 
+/** Render-layer caps, mirroring `MAX_UI_BLOCKS` / `MAX_IFRAME_BLOCKS` in `src/domain/extensions-manifest.ts`. */
+export const MAX_RENDERED_UI_BLOCKS = 50;
+export const MAX_RENDERED_IFRAME_BLOCKS = 2;
+
+export interface LimitedUiBlocks {
+  blocks: UiBlock[];
+  /** Blocks dropped by the total block cap. */
+  droppedBlocks: number;
+  /** Blocks dropped by the iframe cap. */
+  droppedIframes: number;
+}
+
+/**
+ * Truncates an over-large `UiBlock[]` before rendering: at most `maxBlocks` blocks in total and at most
+ * `maxIframes` `type: 'iframe'` blocks. The server rejects such payloads up front; this is the last line of
+ * defence for state written by older or misbehaving plugin versions.
+ */
+export function limitUiBlocks(
+  blocks: readonly UiBlock[],
+  options?: { maxBlocks?: number; maxIframes?: number },
+): LimitedUiBlocks {
+  const maxBlocks = options?.maxBlocks ?? MAX_RENDERED_UI_BLOCKS;
+  const maxIframes = options?.maxIframes ?? MAX_RENDERED_IFRAME_BLOCKS;
+  const kept: UiBlock[] = [];
+  let droppedBlocks = 0;
+  let droppedIframes = 0;
+  let iframes = 0;
+  for (const block of blocks) {
+    if (kept.length >= maxBlocks) {
+      droppedBlocks += 1;
+      continue;
+    }
+    if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'iframe') {
+      if (iframes >= maxIframes) {
+        droppedIframes += 1;
+        continue;
+      }
+      iframes += 1;
+    }
+    kept.push(block);
+  }
+  return { blocks: kept, droppedBlocks, droppedIframes };
+}
+
 /**
  * Extracts `UiBlock[]` from an `ext_state` payload (`UiBlock[]` or `{ blocks: UiBlock[] }`).
  * Returns `null` when the payload does not follow a block list shape.

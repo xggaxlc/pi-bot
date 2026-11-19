@@ -75,6 +75,26 @@ export function renderCommandPrompt(promptTemplate: string, args: string): strin
 }
 
 /**
+ * Whether the composer must be focused explicitly after running an extension command from the ⌘K palette.
+ *
+ * Commands that take arguments go through the prefill branch, where the composer focuses its own textarea.
+ * Argument-less commands run immediately and the palette closes with `skipCloseFocus`, so nothing else
+ * returns focus — without an explicit refocus it falls back to `document.body`.
+ */
+export function shouldFocusComposerAfterCommand(takesArgs: boolean): boolean {
+  return !takesArgs;
+}
+
+/**
+ * Focuses the composer textarea on the next animation frame, i.e. after the ⌘K palette has unmounted.
+ */
+export function focusComposerAfterCommand(ref: { current: HTMLTextAreaElement | null }): void {
+  const focus = () => ref.current?.focus({ preventScroll: true });
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus);
+  else focus();
+}
+
+/**
  * Matches a submitted Composer message (`/<cmd>` or `/<cmd> <args>`) against active extension commands.
  */
 export function matchExtensionSlashInput(

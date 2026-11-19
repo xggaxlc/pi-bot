@@ -41,7 +41,7 @@ import {
   normalizeExtensionScope,
   parseExtensionToolName,
   validateExtensionManifest,
-  validateIframeBlocksSize,
+  validateUiBlockLimits,
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
 import { setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
@@ -77,6 +77,10 @@ const MAX_HOST_BODY_BYTES = 1024 * 1024;
 const MAX_CONFIG_JSON_BYTES = 32 * 1024;
 const MAX_REPLY_TEXT_LEN = 16_384;
 const MAX_TOOL_ERROR_LEN = 2_000;
+/** Model-visible cap: text handed to the LLM is truncated to this many bytes (marker appended). */
+const MAX_TOOL_OUTPUT_BYTES = 256 * 1024;
+/** Transport cap: a plugin response body larger than this is rejected outright, without being buffered. */
+const MAX_TOOL_RESPONSE_BYTES = 1024 * 1024;
 const EXTENSION_REMINDER_TAG_RE = /<(\/?)\s*(extension-reminder|system-reminder)\b/gi;
 const VALID_CARD_STATUSES = new Set<ExtCardStatus>(['active', 'resolved', 'closed', 'expired']);
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -280,6 +284,77 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   });
 }
 
+/**
+ * Reads a plugin `Response` body as text while enforcing `maxBytes` of UTF-8 payload.
+ * `content-length` is checked first so an oversized response is rejected before it is buffered.
+ */
+async function readLimitedResponseText(
+  res: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const tooLarge = `扩展工具响应超过上限（${Math.round(maxBytes / 1024)} KiB）`;
+  const declared = Number(res.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, error: tooLarge };
+  if (!res.body) {
+    const text = await res.text();
+    return Buffer.byteLength(text, 'utf8') > maxBytes ? { ok: false, error: tooLarge } : { ok: true, text };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, error: tooLarge };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* already released by cancel() */
+    }
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+}
+
+/**
+ * Caps the total text handed to the model at `maxBytes`, appending a truncation marker to the last
+ * partially-kept text block. Image blocks are kept as-is (the body itself is capped by the response read).
+ */
+function truncateLlmBlocksToBytes(blocks: LlmBlock[], maxBytes: number): LlmBlock[] {
+  const out: LlmBlock[] = [];
+  let used = 0;
+  for (const block of blocks) {
+    if (block.type !== 'text') {
+      out.push(block);
+      continue;
+    }
+    const bytes = Buffer.byteLength(block.text, 'utf8');
+    if (used + bytes <= maxBytes) {
+      out.push(block);
+      used += bytes;
+      continue;
+    }
+    const room = maxBytes - used;
+    if (room > 0) {
+      const cut = Buffer.from(block.text, 'utf8').subarray(0, room).toString('utf8');
+      out.push({ type: 'text', text: `${cut}\n\n（输出已截断）` });
+    } else {
+      out.push({ type: 'text', text: '（输出已截断）' });
+    }
+    break;
+  }
+  return out;
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const raw = JSON.stringify(body);
   res.writeHead(status, {
@@ -448,6 +523,12 @@ export class ExtensionHostService {
         const extDir = path.join(rootDir, entry.name);
         const manifestFile = path.join(extDir, 'manifest.json');
         if (!fs.existsSync(manifestFile)) continue;
+        // Built-in extensions own their id. Scanning `<data>/extensions` after the built-in directory would
+        // otherwise let a same-named user extension silently replace the built-in record (records.set).
+        if (!builtin && this.records.get(entry.name)?.builtin) {
+          log.error(`用户扩展目录中的 '${entry.name}' 与内置扩展同名，已忽略（内置扩展优先）：${extDir}`);
+          continue;
+        }
         const loadedKey = await this.loadFromDir(extDir, entry.name, builtin);
         if (loadedKey) discoveredIds.add(loadedKey);
       }
@@ -707,6 +788,17 @@ export class ExtensionHostService {
     return Boolean(this.records.get(extId)?.builtin);
   }
 
+  /**
+   * `true` when `extId` belongs to a built-in extension: either the loaded record is built-in, or the
+   * built-in directory already ships `<id>/manifest.json` (covers the window before the first scan).
+   * Authoring entry points use this to refuse user extensions that would take over a built-in id.
+   */
+  isReservedBuiltinExtensionId(extId: string): boolean {
+    if (this.isBuiltinExtension(extId)) return true;
+    if (!this.builtinExtensionsDir) return false;
+    return fs.existsSync(path.join(this.builtinExtensionsDir, extId, 'manifest.json'));
+  }
+
   getLogs(extId: string): string[] {
     return [...(this.records.get(extId)?.logs ?? [])];
   }
@@ -948,13 +1040,27 @@ export class ExtensionHostService {
           signal: AbortSignal.timeout(this.callTimeoutMs),
         });
 
-        const body = (await res.json().catch(() => ({}))) as {
+        const read = await readLimitedResponseText(res, MAX_TOOL_RESPONSE_BYTES);
+        if (!read.ok) {
+          const oversizeErr = wrapExternal(`${read.error}（${extId}/${toolName}）`, {
+            source: 'extension',
+            attrs: { ext: extId, tool: toolName, error: 'true' },
+          });
+          return { output: [{ type: 'text', text: oversizeErr }], isError: true };
+        }
+        let body: {
           text?: unknown;
           blocks?: unknown;
           isError?: unknown;
           error?: unknown;
           details?: Record<string, unknown>;
-        };
+        } = {};
+        try {
+          const parsed: unknown = JSON.parse(read.text);
+          if (parsed && typeof parsed === 'object') body = parsed as typeof body;
+        } catch {
+          /* non-JSON plugin body: fall through to the generic fallback text below */
+        }
 
         if (!res.ok) {
           const rawErr =
@@ -973,7 +1079,7 @@ export class ExtensionHostService {
           sanitizedBlocks.length > 0
             ? sanitizedBlocks
             : [{ type: 'text', text: typeof body.text === 'string' ? body.text : JSON.stringify(body) }];
-        const wrapped = wrapLlmBlocks(rawBlocks, {
+        const wrapped = wrapLlmBlocks(truncateLlmBlocksToBytes(rawBlocks, MAX_TOOL_OUTPUT_BYTES), {
           source: 'extension',
           attrs: { ext: extId, tool: toolName },
         });
@@ -1103,7 +1209,7 @@ export class ExtensionHostService {
             return { ok: false, statusCode: 400, error: '扩展返回了无效的卡片块结构' };
           }
           if (Array.isArray(body.card.blocks)) {
-            const iframeErr = validateIframeBlocksSize(body.card.blocks);
+            const iframeErr = validateUiBlockLimits(body.card.blocks);
             if (iframeErr) {
               return { ok: false, statusCode: 400, error: iframeErr };
             }
@@ -1553,7 +1659,7 @@ export class ExtensionHostService {
           sendJson(res, access.status, { error: access.error });
           return;
         }
-        const iframeStateErr = validateIframeBlocksSize(extractBlocksFromPanelState(body.value));
+        const iframeStateErr = validateUiBlockLimits(extractBlocksFromPanelState(body.value));
         if (iframeStateErr) {
           sendJson(res, 400, { error: iframeStateErr });
           return;
@@ -1597,7 +1703,7 @@ export class ExtensionHostService {
           sendJson(res, 400, { error: 'conversationId and non-empty blocks are required' });
           return;
         }
-        const iframeCardErr = validateIframeBlocksSize(blocks);
+        const iframeCardErr = validateUiBlockLimits(blocks);
         if (iframeCardErr) {
           sendJson(res, 400, { error: iframeCardErr });
           return;
@@ -1695,7 +1801,7 @@ export class ExtensionHostService {
           return;
         }
         if (Array.isArray(body.blocks)) {
-          const iframeUpdateErr = validateIframeBlocksSize(body.blocks);
+          const iframeUpdateErr = validateUiBlockLimits(body.blocks);
           if (iframeUpdateErr) {
             sendJson(res, 400, { error: iframeUpdateErr });
             return;

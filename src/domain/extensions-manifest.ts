@@ -33,6 +33,10 @@ export const MAX_RUNTIME_METRIC_ITEMS = 8;
 export const MAX_CONFIG_FIELDS = 24;
 export const MAX_COMMANDS = 16;
 export const MAX_IFRAME_HTML_BYTES = 128 * 1024;
+/** Upper bound on `UiBlock[]` length for one card / state panel payload. */
+export const MAX_UI_BLOCKS = 50;
+/** Upper bound on `type: 'iframe'` blocks per card / state panel payload. */
+export const MAX_IFRAME_BLOCKS = 2;
 
 /**
  * Canonical LLM tool name for a user extension tool: `ext__<extId>__<toolName>`.
@@ -109,12 +113,24 @@ export function extractSecretFieldNames(blocks: readonly UiBlock[]): Set<string>
   return names;
 }
 
-/** Validates that any `type: 'iframe'` UiBlock has UTF-8 HTML size <= MAX_IFRAME_HTML_BYTES (128 KiB). */
-export function validateIframeBlocksSize(blocks: readonly unknown[]): string | null {
+/**
+ * Validates `UiBlock[]` payload limits: total block count (<= MAX_UI_BLOCKS), iframe block count
+ * (<= MAX_IFRAME_BLOCKS), and per-iframe UTF-8 HTML size (<= MAX_IFRAME_HTML_BYTES).
+ */
+export function validateUiBlockLimits(blocks: readonly unknown[]): string | null {
+  if (!Array.isArray(blocks)) return null;
+  if (blocks.length > MAX_UI_BLOCKS) {
+    return `UI block count exceeds limit (max ${MAX_UI_BLOCKS}, got ${blocks.length})`;
+  }
+  let iframes = 0;
   for (const block of blocks) {
     if (!block || typeof block !== 'object') continue;
     const b = block as { type?: unknown; html?: unknown };
     if (b.type !== 'iframe') continue;
+    iframes += 1;
+    if (iframes > MAX_IFRAME_BLOCKS) {
+      return `iframe block count exceeds limit (max ${MAX_IFRAME_BLOCKS})`;
+    }
     if (typeof b.html !== 'string') {
       return 'iframe block html must be a string';
     }
