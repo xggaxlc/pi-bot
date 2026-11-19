@@ -59,7 +59,7 @@ export class RetentionService {
    * 2. **先标记**（`bot.db`）：标记是「同 id 重建不复活」的唯一依据，必须写在正文消失之前。
    * 3. **再摘线程索引文档**（`app.thread-index`）：权威在文档那边，走 harness 的 commit。
    * 4. **最后删正文**（`runtime.db`）：一个事务；有轮次在跑的会话进 `deferred`，这一轮不动它们。
-   *    `beforeDelete` 里摘订阅与召回索引——`watch.stop()` 会读会话，不能等它没了再停。
+   *    `beforeDelete` 里只摘订阅——`watch.stop()` 会读会话，不能等它没了再停；召回索引等 COMMIT 之后才摘。
    *
    * `createdBefore` 只给回收站过期清理用（见 {@link applyTrashRetention}）。
    */

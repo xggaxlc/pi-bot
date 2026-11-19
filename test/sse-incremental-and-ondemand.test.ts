@@ -282,14 +282,14 @@ test('P-b resilience: throwing subscription listener does not detach global comm
   }
 });
 
-test('MCP OAuth store preserves fresh same-PID / foreign-host locks, and recovers once past LOCK_STALE_MS', async () => {
+test('MCP OAuth store keeps foreign-host locks, recovers same-host same-PID orphans immediately, and honours LOCK_HARD_TTL_MS for held locks', async () => {
   const { FileMcpOAuthStore, mcpOAuthStatePath } = await import('../src/domain/mcp-oauth-store.js');
   const serverName = 'pid1_orphan_test';
   const statePath = mcpOAuthStatePath(serverName);
   const lockPath = `${statePath}.lock`;
 
-  // 1. Fresh lock with same PID (e.g. another container running as PID 1 on shared volume, or active worker)
-  // must NOT be broken before LOCK_STALE_MS.
+  // 1. Fresh lock from another host (another container on the shared volume, also PID 1) must NOT be broken
+  // before LOCK_STALE_MS: its PID table is not ours to probe.
   fs.writeFileSync(
     lockPath,
     JSON.stringify({
@@ -300,22 +300,88 @@ test('MCP OAuth store preserves fresh same-PID / foreign-host locks, and recover
     }),
     { mode: 0o600 },
   );
-  const shortStore = new FileMcpOAuthStore(serverName, 120);
   await assert.rejects(
-    () => shortStore.withRefreshLock(async () => {}),
+    () => new FileMcpOAuthStore(serverName, 120).withRefreshLock(async () => {}),
     /Another process is refreshing/,
-    'fresh lock with same PID must not be broken before LOCK_STALE_MS',
+    'fresh foreign-host lock must not be broken before LOCK_STALE_MS',
   );
 
-  // 2. Once the orphan lock with same PID is older than LOCK_STALE_MS (60s), it is broken automatically.
+  // 2. Past LOCK_STALE_MS the foreign-host lock is broken.
   const staleTime = new Date(Date.now() - 65_000);
   fs.utimesSync(lockPath, staleTime, staleTime);
-
-  const store = new FileMcpOAuthStore(serverName, 2000);
   let ran = false;
-  await store.withRefreshLock(async () => {
+  await new FileMcpOAuthStore(serverName, 2000).withRefreshLock(async () => {
     ran = true;
   });
-  assert.equal(ran, true, 'must break stale orphan lock with same PID after LOCK_STALE_MS');
+  assert.equal(ran, true, 'must break a foreign-host lock once past LOCK_STALE_MS');
   assert.equal(fs.existsSync(lockPath), false, 'lock file must be cleaned up after withRefreshLock');
+
+  // 3. P1 regression: same host + same PID + a token this process does NOT hold is an orphan from a previous
+  // incarnation of that PID (PID 1 after a container restart). withFileLock only waits 10s, so a 60s grace period
+  // here makes the first OAuth refresh after every restart fail (401 -> forced re-login).
+  fs.writeFileSync(
+    lockPath,
+    JSON.stringify({
+      pid: process.pid,
+      host: os.hostname(),
+      token: 'orphan-token-from-previous-incarnation',
+      createdAt: Date.now(),
+    }),
+    { mode: 0o600 },
+  );
+  let recovered = false;
+  await new FileMcpOAuthStore(serverName, 2000).withRefreshLock(async () => {
+    recovered = true;
+  });
+  assert.equal(recovered, true, 'same-host same-PID orphan lock must be recovered immediately');
+
+  // 4. A lock this very process holds (token still registered in-process) must survive until LOCK_HARD_TTL_MS,
+  // otherwise a second refresh would preempt the one in flight.
+  const holderName = 'pid1_orphan_holder';
+  const holderLock = `${mcpOAuthStatePath(holderName)}.lock`;
+  const readHeldToken = (): string | undefined => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(holderLock, 'utf8')) as { token?: unknown };
+      return typeof parsed.token === 'string' && parsed.token.length > 0 ? parsed.token : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let releaseHolder = (): void => {};
+  const holderGate = new Promise<void>((resolve) => {
+    releaseHolder = resolve;
+  });
+  const holding = new FileMcpOAuthStore(holderName, 2000).withRefreshLock(async () => {
+    await holderGate;
+    return 'held';
+  });
+  try {
+    await waitFor('holder refresh lock token', () => readHeldToken() !== undefined);
+    const heldToken = readHeldToken();
+    assert.ok(heldToken, 'holder lock must carry a token');
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, host: os.hostname(), token: heldToken, createdAt: Date.now() }),
+      { mode: 0o600 },
+    );
+    await assert.rejects(
+      () => new FileMcpOAuthStore(serverName, 120).withRefreshLock(async () => {}),
+      /Another process is refreshing/,
+      'a lock this process holds must not be broken before LOCK_HARD_TTL_MS',
+    );
+
+    // 5. ... but a holder stuck past LOCK_HARD_TTL_MS is still preempted, so a wedged refresh cannot block forever.
+    const ancient = new Date(Date.now() - 11 * 60_000);
+    fs.utimesSync(lockPath, ancient, ancient);
+    let preempted = false;
+    await new FileMcpOAuthStore(serverName, 2000).withRefreshLock(async () => {
+      preempted = true;
+    });
+    assert.equal(preempted, true, 'a held lock past LOCK_HARD_TTL_MS must be preempted');
+  } finally {
+    releaseHolder();
+    await holding;
+    fs.rmSync(lockPath, { force: true });
+    fs.rmSync(holderLock, { force: true });
+  }
 });

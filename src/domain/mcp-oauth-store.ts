@@ -63,10 +63,13 @@ function tryBreakStaleLock(lockPath: string): void {
       const raw = fs.readFileSync(lockPath, 'utf8');
       parsed = JSON.parse(raw) as { pid?: unknown; host?: unknown; token?: unknown; createdAt?: unknown };
     } catch {
-      // Corrupt or partially written lock file: only break after LOCK_STALE_MS
+      // Corrupt or partially written lock file: no `host` to attribute, so keep the conservative LOCK_STALE_MS window.
     }
     const ageMs = Date.now() - stat.mtimeMs;
-    const sameHost = typeof parsed?.host !== 'string' || parsed.host === os.hostname();
+    // `host` is absent on locks written before the field existed; such a lock cannot be attributed to any host.
+    const host = parsed?.host;
+    const declaredHost = typeof host === 'string' && host.length > 0 ? host : undefined;
+    const sameHost = declaredHost === undefined || declaredHost === os.hostname();
     if (typeof parsed?.pid === 'number') {
       if (!sameHost) {
         // Different container/host sharing the same volume (even if both run as PID 1):
@@ -77,12 +80,23 @@ function tryBreakStaleLock(lockPath: string): void {
         return;
       }
       if (parsed.pid === process.pid) {
-        // Same host & same PID: if this process does not hold the lock token, it is an orphan left by a crashed
-        // container predecessor (e.g. PID 1 after restart) once past LOCK_STALE_MS; even if held, enforce LOCK_HARD_TTL_MS.
-        const isHeldByCurrentProcess =
-          typeof parsed.token === 'string' && activeLockTokens.has(parsed.token);
-        const ttlMs = isHeldByCurrentProcess ? LOCK_HARD_TTL_MS : LOCK_STALE_MS;
-        if (ageMs > ttlMs) {
+        const heldByThisProcess = typeof parsed.token === 'string' && activeLockTokens.has(parsed.token);
+        if (heldByThisProcess) {
+          // A lock this process really holds: only a refresh that overstayed LOCK_HARD_TTL_MS may be preempted.
+          if (ageMs > LOCK_HARD_TTL_MS) {
+            fs.rmSync(lockPath, { force: true });
+          }
+          return;
+        }
+        // Same host & same PID but this process holds no such token ⇒ an orphan left behind by a previous
+        // incarnation of that PID (e.g. PID 1 after a container restart). PIDs are unique per host, so break it
+        // **immediately**: withFileLock only waits DEFAULT_LOCK_TIMEOUT_MS (10s), and a LOCK_STALE_MS (60s) grace
+        // period here makes the first OAuth refresh after every restart fail with McpRefreshLockBusyError, which the
+        // MCP side swallows into a 401 on an expired token and a forced re-login.
+        // Exception: locks without a `host` field may come from a pre-`host` build running in another container that
+        // is also PID 1 on this volume, so those keep the old LOCK_STALE_MS grace period.
+        const ttlMs = declaredHost === undefined ? LOCK_STALE_MS : 0;
+        if (ttlMs === 0 || ageMs > ttlMs) {
           fs.rmSync(lockPath, { force: true });
         }
         return;
@@ -93,6 +107,7 @@ function tryBreakStaleLock(lockPath: string): void {
       // Owner PID is still alive and within hard TTL: do not break its active refresh lock.
       return;
     }
+    // Same host (or legacy lock) without a usable PID: fall back to the conservative stale window.
     if (ageMs > LOCK_STALE_MS) {
       fs.rmSync(lockPath, { force: true });
     }
