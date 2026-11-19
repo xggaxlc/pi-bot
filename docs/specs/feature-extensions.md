@@ -110,7 +110,8 @@ flowchart LR
        - [`src/runtime/live-view.ts`](../../src/runtime/live-view.ts) 的 **`indexEntry` 跳过 `role === 'ext-card'`**（防止卡片/表单状态污染 `memory.db`）；
        - `host.sendReplyToBot(conversationId, text)` 写入专用内部 `kind: 'app.ext-action-reply'`，并加入 `live-view-entries.ts` 隐藏列表（参照 `app.secret-answer`，避免时间线冒出幽灵用户气泡）；
        - [`web/src/features/chat/entry/rowModel.ts`](../../web/src/features/chat/entry/rowModel.ts)：接入回合分组与头像头逻辑；`useAppEvents.ts` 收到 `ext_card` 事件时不可变替换 entry 触发 `ChatEntryRow` memo 重渲染。
-  2. **消息脚注区（`messageFooter`）+ 补齐 `ThreadEntry.telemetry` 数据源**：
+  2. **运行指标卡（`runtimeMetrics`）与消息脚注区（`messageFooter`）+ 补齐 `ThreadEntry.telemetry` 数据源**：
+     - `runtimeMetrics` 挂在 [`RuntimeSection.tsx`](../../web/src/features/inspector/RuntimeSection.tsx) 内的通用槽位 [`RuntimeMetricsSlot.tsx`](../../web/src/features/extensions/RuntimeMetricsSlot.tsx)，任何已启用扩展均可声明响应式指标卡并汇总至折叠态摘要；仓库首个内置扩展 [`extensions/perf-metrics/manifest.json`](../../extensions/perf-metrics/manifest.json)（`builtin: true`、不可移除、可停用/按 Bot 范围/按项配置）即承载原缓存命中率 / 首字耗时 / 输出速度三栏；
      - 在 [`src/contracts/thread.ts`](../../src/contracts/thread.ts) 给 `ThreadEntry` 新增可选 `telemetry?: EntryTelemetry`（`inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheHitRatio`、`ttftMs`、`tokensPerSecond`、`model`、`provider`、`durationMs`、`toolCallCount`）；
      - 在 [`formatThreadEntry`](../../src/runtime/live-view-entries.ts) 从 `EntryRecord.model[0]` + `decodeTiming`（回退查 `extensions.db` 的 `entry_telemetry` 表）统一投影；
      - 在 [`MessageBubbleRow.tsx`](../../web/src/features/chat/entry/MessageBubbleRow.tsx) **悬停操作栏容器之外**挂载 `messageFooter`（确保指标常驻可见），并通过按 `botId + extRevision` 稳定的引用传入 [`ChatEntryRow`](../../web/src/features/chat/ChatEntryRow.tsx)（加入 `chatEntryRowPropsEqual`）保住全时间线 memo 性能。
@@ -138,7 +139,7 @@ flowchart LR
 
 | 插件场景 | `runtime` | 用到的原语组合 | 核心平台需写特化代码？ |
 |---|---|---|---|
-| **1. 缓存命中 / 首字耗时 / 输出速度** | `none`（0 进程） | `messageFooter` + `EntryTelemetry` + `badge_row` AST 模板 | **0 行** |
+| **1. 缓存命中 / 首字耗时 / 输出速度（首个内置扩展）** | `none`（0 进程） | `runtimeMetrics` + `messageFooter` + `EntryTelemetry` + 安全 AST 模板 | **0 行** |
 | **2. Bot 提问题让用户单选/多选** | `node` | 工具 `ext__poll__ask` + `emitCard(choice + actions)` + `onAction` 回传 `sendReplyToBot` | **0 行** |
 | **3. Bot 的会话待办清单（Todolist）** | `node` | 工具 `ext__todo__*` + `state(conversation)` + `setReminder` 尾部提醒 + `inspectorPanel(checklist)` | **0 行** |
 | **4. 弹出密码/API Key 采集框** | `node` | 工具 `ext__vault__ask` + `emitCard(form[secret])` + 主进程 `secretRef` 拦截 + `host.saveBotSecret` | **0 行** |
@@ -163,6 +164,7 @@ flowchart LR
 ## 6. 目录、备份、回收站与门禁清单
 
 ```text
+<repo>/extensions/<ext-id>/          # 随仓库发布的内置扩展（只读，如 perf-metrics；不可删除，可停用/配置/按 Bot 作用域）
 ~/.pi-bot/
   extensions.db                      # openDb() + WAL：注册表 / 状态 / 卡片 / 提醒 / EntryTelemetry
   extensions/<ext-id>/               # 生效版代码与私有 node_modules（排除在每日备份 tar 外）
@@ -190,12 +192,12 @@ flowchart LR
 
 ## 7. 三期实施路线
 
-### Phase 1：底座 + 零进程展示插件 + 声明式卡片闭环（MVP）
-- 核实 `@earendil-works/pi-durable` `Registry` 热插拔 `.d.ts` → 实现 `extensions.db`（含 `entry_telemetry` 与备份 4 处同步）+ `Platform.extensionHost`（子进程 `127.0.0.1:0` + 随机 Token + 熔断 + 4s 并行优雅退出 + `PI_BOT_SAFE_MODE`）
+### Phase 1：底座 + 首个内置扩展 + 声明式卡片闭环（MVP）
+- 核实 `@earendil-works/pi-durable` `Registry` 热插拔 `.d.ts` → 实现 `extensions.db`（含 `entry_telemetry` 与备份 4 处同步）+ `Platform.extensionHost`（支持内置 `extensions/` + 用户 `<data>/extensions/` 发现、子进程 `127.0.0.1:0` + 随机 Token + 熔断 + 4s 并行优雅退出 + `PI_BOT_SAFE_MODE`）
 - 按 Bot 作用域隔离注册 `ext:<id>` + `frozenExtensions` + write-through `beforeRequest` 尾部提醒 + `wrapLlmBlocks` + 3 项安全能力对齐 `strict/standard/open`
 - `ThreadEntry.telemetry` 投影 + `app.ext-card` 全链路（含 `secretRef` 主进程拦截、`indexEntry` 跳过、`app.ext-action-reply` 隐藏、SSE 重连同步）
-- 前端原生 `UiBlock` 渲染器 + `messageFooter`（安全 AST 表达式、memo 稳定）+ `RightTaskPanel` 面板槽
-- 用 **2 个示范插件**验收：① 零进程「性能指标条（缓存命中/首字/速度）」② Node「交互选择/待办/密文采集示例」
+- 前端原生 `UiBlock` 渲染器 + `ui.runtimeMetrics` + `ui.messageFooter`（安全 AST 表达式、memo 稳定）+ `RightTaskPanel` 面板槽
+- 首个真正内置扩展：`extensions/perf-metrics` 承接「缓存命中率 / 首字耗时 (TTFT) / 输出速度 (TPS)」指标栏（后续可继续逐步将其他内置功能拆成内置扩展）
 
 ### Phase 2：Bot 自造插件闭环 + 外部导入分享
 - `skills/plugin-author/` + `extensions-mgmt` 5 个工具（`ext_inspect / ext_save / ext_test / ext_apply / ext_manage`）

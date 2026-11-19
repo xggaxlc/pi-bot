@@ -179,6 +179,30 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
         model: { provider: 'fake', modelId: 'fake-model-1' },
         thinkingLevel: 'high',
       },
+      extensions: [
+        (() => {
+          const manifest = JSON.parse(
+            fs.readFileSync(path.resolve(import.meta.dirname, '..', 'extensions', 'perf-metrics', 'manifest.json'), 'utf8'),
+          );
+          return {
+            id: manifest.id,
+            name: manifest.name,
+            version: manifest.version,
+            description: manifest.description,
+            runtime: manifest.runtime,
+            builtin: true,
+            enabled: true,
+            scope: { scope: 'global' as const },
+            config: {},
+            status: 'idle' as const,
+            tools: [],
+            ui: manifest.ui,
+            configSchema: manifest.configSchema,
+            installedAt: 1,
+            updatedAt: 1,
+          };
+        })(),
+      ],
     }),
   );
 

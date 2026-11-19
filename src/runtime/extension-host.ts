@@ -148,6 +148,7 @@ export class SecretRefStore {
 interface LoadedExtensionRecord {
   id: string;
   dir: string;
+  builtin: boolean;
   manifest?: ExtensionManifest;
   status: ExtensionStatus;
   error?: string;
@@ -171,6 +172,7 @@ interface RunningProcess {
 
 export interface ExtensionHostOptions {
   extensionsDir?: string;
+  builtinExtensionsDir?: string;
   dbFile?: string;
   events: EventBus;
   startupTimeoutMs?: number;
@@ -325,6 +327,7 @@ export class ExtensionHostService {
   readonly secretRefs = new SecretRefStore();
 
   readonly extensionsDir: string;
+  readonly builtinExtensionsDir?: string;
   private readonly events: EventBus;
   private readonly startupTimeoutMs: number;
   private readonly callTimeoutMs: number;
@@ -353,6 +356,7 @@ export class ExtensionHostService {
 
   constructor(options: ExtensionHostOptions) {
     this.extensionsDir = options.extensionsDir ?? PATHS.extensions;
+    this.builtinExtensionsDir = options.builtinExtensionsDir;
     this.db = new ExtensionsDb(options.dbFile ?? PATHS.extensionsDb);
     this.events = options.events;
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
@@ -395,21 +399,27 @@ export class ExtensionHostService {
     this.idleTimer.unref?.();
   }
 
-  /** Re-scan `${extensionsDir}` and synchronize Registry + daemon lifecycles. */
+  /** Re-scan built-in (if configured) and `${extensionsDir}` directories, synchronizing Registry + daemon lifecycles. */
   async reload(): Promise<void> {
     if (this.safeMode) return;
     const discoveredIds = new Set<string>();
-    if (fs.existsSync(this.extensionsDir)) {
-      const entries = fs.readdirSync(this.extensionsDir, { withFileTypes: true });
+    const scanRoot = async (rootDir: string, builtin: boolean): Promise<void> => {
+      if (!fs.existsSync(rootDir)) return;
+      const entries = fs.readdirSync(rootDir, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-        const extDir = path.join(this.extensionsDir, entry.name);
+        const extDir = path.join(rootDir, entry.name);
         const manifestFile = path.join(extDir, 'manifest.json');
         if (!fs.existsSync(manifestFile)) continue;
-        const loadedKey = await this.loadFromDir(extDir, entry.name);
+        const loadedKey = await this.loadFromDir(extDir, entry.name, builtin);
         if (loadedKey) discoveredIds.add(loadedKey);
       }
+    };
+
+    if (this.builtinExtensionsDir) {
+      await scanRoot(this.builtinExtensionsDir, true);
     }
+    await scanRoot(this.extensionsDir, false);
 
     // Remove records whose directories disappeared on disk
     for (const extId of Array.from(this.records.keys())) {
@@ -419,7 +429,7 @@ export class ExtensionHostService {
     }
   }
 
-  private async loadFromDir(extDir: string, dirName: string): Promise<string> {
+  private async loadFromDir(extDir: string, dirName: string, builtin: boolean): Promise<string> {
     const prevByDir = this.records.get(dirName);
     if (prevByDir?.retryTimer) {
       clearTimeout(prevByDir.retryTimer);
@@ -432,6 +442,7 @@ export class ExtensionHostService {
       this.records.set(dirName, {
         id: dirName,
         dir: extDir,
+        builtin,
         status: 'error',
         error: `扩展目录名 '${dirName}' 不符合 id 规范`,
         logs: prevByDir?.logs ?? [],
@@ -452,6 +463,7 @@ export class ExtensionHostService {
       this.records.set(dirName, {
         id: dirName,
         dir: extDir,
+        builtin,
         status: 'error',
         error: `manifest.json parse error: ${msg}`,
         logs: prevByDir?.logs ?? [],
@@ -468,6 +480,7 @@ export class ExtensionHostService {
       this.records.set(dirName, {
         id: dirName,
         dir: extDir,
+        builtin,
         status: 'error',
         error: validated.errors.join('; '),
         logs: prevByDir?.logs ?? [],
@@ -484,6 +497,7 @@ export class ExtensionHostService {
       this.records.set(dirName, {
         id: dirName,
         dir: extDir,
+        builtin,
         status: 'error',
         error: `manifest.id ('${manifest.id}') 必须与目录名 ('${dirName}') 一致`,
         logs: prevByDir?.logs ?? [],
@@ -509,6 +523,7 @@ export class ExtensionHostService {
     const record: LoadedExtensionRecord = {
       id: extId,
       dir: extDir,
+      builtin,
       manifest,
       status: existingReg.enabled ? 'idle' : 'disabled',
       runtimeExt: prev?.runtimeExt,
@@ -621,6 +636,7 @@ export class ExtensionHostService {
         description: manifest?.description ?? '',
         runtime: manifest?.runtime ?? 'none',
         ...(manifest?.daemon ? { daemon: true } : {}),
+        ...(record.builtin ? { builtin: true } : {}),
         enabled,
         scope,
         config,
@@ -644,6 +660,14 @@ export class ExtensionHostService {
 
   getExtension(extId: string): ExtensionView | undefined {
     return this.listExtensions().find((e) => e.id === extId);
+  }
+
+  getExtensionDir(extId: string): string | undefined {
+    return this.records.get(extId)?.dir;
+  }
+
+  isBuiltinExtension(extId: string): boolean {
+    return Boolean(this.records.get(extId)?.builtin);
   }
 
   getLogs(extId: string): string[] {
@@ -719,12 +743,13 @@ export class ExtensionHostService {
   }
 
   /**
-   * Soft-delete an extension by moving its directory into `<data>/trash/extensions/<YYYY-MM-DD>/<extId>/`.
+   * Soft-delete a user extension by moving its directory into `<data>/trash/extensions/<YYYY-MM-DD>/<extId>/`.
+   * Built-in repository extensions cannot be deleted (disable via `updateExtensionState` instead).
    */
   async uninstallExtension(extId: string, trashRoot = PATHS.extensionsTrash): Promise<boolean> {
     if (path.basename(extId) !== extId || !EXTENSION_ID_RE.test(extId)) return false;
     const record = this.records.get(extId);
-    if (!record) return false;
+    if (!record || record.builtin) return false;
     const dir = record.dir;
     await this.unloadExtension(extId);
     const closedCards = this.db.closeActiveCardsForExtension(extId, 'extension_uninstalled');
@@ -746,6 +771,11 @@ export class ExtensionHostService {
         throw new Error(`Unsafe trash destination for extension '${extId}'`);
       }
       fs.renameSync(dir, dest);
+    }
+
+    // If a built-in extension with the same id exists, reload so it cleanly resumes active ownership.
+    if (this.builtinExtensionsDir && fs.existsSync(path.join(this.builtinExtensionsDir, extId, 'manifest.json'))) {
+      await this.reload();
     }
 
     this.onGlobalChange?.();

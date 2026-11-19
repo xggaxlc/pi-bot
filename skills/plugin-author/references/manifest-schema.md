@@ -82,11 +82,37 @@
 - `telemetry.provider` / `telemetry.model`
 - `config.<key>`：`configSchema` 中定义的配置项当前值
 
+## 3. `ui.runtimeMetrics` 运行状态指标卡
+
+在右侧工作台「运行状态」中渲染响应式指标卡，并自动汇总到折叠态摘要中（仓库内置的 `perf-metrics` 即使用此声明槽，零核心硬编码）：
+
+```json
+"ui": {
+  "runtimeMetrics": {
+    "when": "coalesce(config.showRuntimeCards, true)",
+    "items": [
+      {
+        "id": "runtime-cache-hit",
+        "icon": "cache",
+        "label": "缓存命中率",
+        "metaTemplate": "{{ live.cacheReadTokens > 0 ? tok(live.cacheReadTokens) : '' }}",
+        "valueTemplate": "{{ live.cacheHitRatio != null ? pct(live.cacheHitRatio, 1) : '' }}",
+        "toneExpr": "live.cacheHitRatio >= 0.5 ? 'success' : live.cacheHitRatio > 0 ? 'info' : 'neutral'",
+        "summaryTemplate": "{{ live.cacheHitRatio != null ? '缓存 ' + pct(live.cacheHitRatio, 1) : '' }}"
+      }
+    ]
+  }
+}
+```
+
+- 可用变量：`live.*`（当前会话实时运行态：`contextTokens`、`contextWindow`、`turns`、`maxTurns`、`cacheReadTokens`、`cacheHitRatio`、`ttftMs`、`tokensPerSecond`、`running` 等）与 `config.<key>`。
+- 可选字段：`icon`（`cache` / `timer` / `flame` / `gauge` / `activity` / `zap`）、`metaTemplate`、`unit`、`emptyText`（默认 `—`）、`tone` / `toneExpr`、`summaryTemplate`、`when`、`spanFullOnTwoCol`（窄容器两列布局时占满整行）。
+
 ### 可用内置函数
 - 数学：`round(x)`、`floor(x)`、`ceil(x)`、`abs(x)`、`min(a, b)`、`max(a, b)`
 - 格式化：
-  - `pct(ratio, digits?)`：将 0–1 比例格式化为百分比字符串（如 `pct(0.8)` → `"80%"`，`pct(a / b, 1)` → `"80.0%"`）
+  - `pct(ratio, digits?)`：将 0–1 比例格式化为百分比字符串（如 `pct(0.8)` → `"80%"`，`pct(0.824, 1)` → `"82.4%"`）
   - `fixed(x, digits)`：固定小数位（如 `fixed(60.123, 1)` → `"60.1"`）
-  - `ms(x)`：毫秒友好格式（`< 1000` 显示 `"620ms"`，否则 `"1.2s"`）
+  - `ms(x, digits?)`：毫秒友好格式（`< 1000` 显示 `"620ms"`，否则按 `digits` 显示秒，默认 2 位如 `"1.42s"`，`ms(1420, 1)` → `"1.4s"`）
   - `tok(x)`：Token 友好格式（如 `"12.5k"`）
   - `coalesce(a, b, ...)`：返回第一个非空值

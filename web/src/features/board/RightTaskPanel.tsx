@@ -190,9 +190,11 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
         {/* 单面板紧凑折叠模块栈（折叠时在各模块头部突出重点指标） */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 space-y-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))]">
-          {/* 1. 运行状态（上下文窗口 · 缓存命中率 · TPS · 提示词预览） */}
+          {/* 1. 运行状态（上下文窗口 · 扩展运行指标 · 提示词预览） */}
           <RuntimeSection
             liveState={liveState}
+            extensions={extensions}
+            botId={activeBot?.id}
             developerMode={developerMode}
           />
 

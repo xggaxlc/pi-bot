@@ -139,6 +139,38 @@ export interface ExtensionFooterRule {
   items: ExtensionFooterBadgeRule[];
 }
 
+export interface ExtensionRuntimeMetricItem {
+  /** Stable card id rendered as `data-ui` (e.g. `runtime-cache-hit`). */
+  id: string;
+  label: string;
+  /** Optional semantic icon key (`cache` | `timer` | `flame` | `gauge` | `activity` | `zap`). */
+  icon?: string;
+  /** Optional safe template for top-right metadata evaluated against `{ live, config }`. */
+  metaTemplate?: string;
+  /** Safe template for primary metric value evaluated against `{ live, config }`. */
+  valueTemplate: string;
+  /** Optional muted unit suffix displayed beside a non-empty value (e.g. `tok/s`). */
+  unit?: string;
+  /** Fallback text rendered when `valueTemplate` evaluates to missing/empty. Defaults to `—`. */
+  emptyText?: string;
+  /** Static tone for the value text. */
+  tone?: UiTone;
+  /** Optional safe expression returning a `UiTone` string (`success` | `info` | `warning` | `danger` | `neutral`). */
+  toneExpr?: string;
+  /** Optional safe template contributed to the collapsed runtime summary when non-empty. */
+  summaryTemplate?: string;
+  /** Optional safe boolean expression; card is omitted when falsy. */
+  when?: string;
+  /** When true, spans the full row in 2-column narrow container layout. */
+  spanFullOnTwoCol?: boolean;
+}
+
+export interface ExtensionRuntimeMetricsRule {
+  /** Optional safe boolean expression guarding all runtime metric cards (`{ live, config }`). */
+  when?: string;
+  items: ExtensionRuntimeMetricItem[];
+}
+
 export interface ExtensionInspectorPanelManifest {
   title: string;
   icon?: string;
@@ -179,6 +211,7 @@ export interface ExtensionManifest {
   tools?: ExtensionToolManifest[];
   ui?: {
     messageFooter?: ExtensionFooterRule;
+    runtimeMetrics?: ExtensionRuntimeMetricsRule;
     inspectorPanel?: ExtensionInspectorPanelManifest;
   };
   configSchema?: ExtensionConfigField[];
@@ -238,6 +271,8 @@ export interface ExtensionView {
   description: string;
   runtime: ExtensionRuntimeMode;
   daemon?: boolean;
+  /** True when loaded from the repository-shipped built-in `extensions/` directory. */
+  builtin?: boolean;
   enabled: boolean;
   scope: ExtensionScope;
   config: Record<string, unknown>;

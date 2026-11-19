@@ -237,6 +237,11 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
             <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
               {ext.id}@{ext.version}
             </span>
+            {ext.builtin && (
+              <span className="text-[10.5px] px-1.5 py-0.5 rounded border bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25">
+                内置
+              </span>
+            )}
             <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
               {runtimeLabel(ext)}
             </span>
@@ -255,6 +260,11 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
             {ext.tools.length > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
                 工具 {ext.tools.length} 个
+              </span>
+            )}
+            {ext.ui?.runtimeMetrics && (
+              <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                运行指标卡
               </span>
             )}
             {ext.ui?.messageFooter && (
@@ -526,7 +536,11 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
               </a>
             </div>
 
-            {confirmingDelete ? (
+            {ext.builtin ? (
+              <span className="text-[11px] text-[var(--text-muted)]">
+                内置扩展（可停用或配置，不可移除）
+              </span>
+            ) : confirmingDelete ? (
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] text-rose-600 dark:text-rose-400">
                   移入回收站（保留 7 天）？

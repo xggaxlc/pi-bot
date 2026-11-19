@@ -554,7 +554,7 @@ export class ExtensionAuthoringService {
     }
 
     const id = assertSafeExtId(input.id);
-    const liveDir = this.liveDirOf(id);
+    const liveDir = this.host.getExtensionDir(id) ?? this.liveDirOf(id);
     const draftDir = this.draftDirOf(id);
     const hasLive = fs.existsSync(liveDir);
     const hasDraft = fs.existsSync(draftDir);
@@ -632,7 +632,7 @@ export class ExtensionAuthoringService {
     try {
       if (input.cloneFrom) {
         const srcId = assertSafeExtId(input.cloneFrom);
-        const srcDir = this.liveDirOf(srcId);
+        const srcDir = this.host.getExtensionDir(srcId) ?? this.liveDirOf(srcId);
         if (!fs.existsSync(srcDir)) {
           throw new Error(`cloneFrom 指定的扩展未安装：${srcId}`);
         }
@@ -1090,6 +1090,9 @@ export class ExtensionAuthoringService {
   async manage(input: ManageExtensionInput): Promise<ManageExtensionResult> {
     const id = assertSafeExtId(input.id);
     if (input.uninstall === true) {
+      if (this.host.isBuiltinExtension(id)) {
+        return { ok: false, id, error: `内置扩展 '${id}' 不可卸载，可通过 enabled: false 停用或调整 scope` };
+      }
       const removed = await this.host.uninstallExtension(id, this.trashDir);
       if (!removed) {
         return { ok: false, id, error: `扩展 '${id}' 不存在` };

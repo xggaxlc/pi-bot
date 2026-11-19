@@ -5,6 +5,8 @@ import type {
   ExtensionFooterRule,
   ExtensionInspectorPanelManifest,
   ExtensionManifest,
+  ExtensionRuntimeMetricItem,
+  ExtensionRuntimeMetricsRule,
   ExtensionScope,
   ExtensionToolManifest,
   UiBlock,
@@ -16,8 +18,18 @@ export const EXTENSION_TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,47}$/;
 export const EXTENSION_TOOL_PREFIX = 'ext__';
 export const EXTENSION_RUNTIME_PREFIX = 'ext:';
 
+/** Repository-shipped built-in extensions directory (read-only). */
+export const REPO_BUILTIN_EXTENSIONS_DIR = path.resolve(import.meta.dirname, '..', '..', 'extensions');
+
+/** Built-in extensions directory shipped with pi-bot (overridable via `PI_BOT_BUILTIN_EXTENSIONS_DIR` for isolated tests). */
+export function builtinExtensionsDir(): string {
+  const raw = process.env.PI_BOT_BUILTIN_EXTENSIONS_DIR?.trim();
+  return raw ? path.resolve(raw) : REPO_BUILTIN_EXTENSIONS_DIR;
+}
+
 export const MAX_TOOLS_PER_EXTENSION = 24;
 export const MAX_FOOTER_ITEMS = 8;
+export const MAX_RUNTIME_METRIC_ITEMS = 8;
 export const MAX_CONFIG_FIELDS = 24;
 export const MAX_COMMANDS = 16;
 
@@ -273,6 +285,111 @@ export function validateExtensionManifest(
         }
       }
 
+      let runtimeMetrics: ExtensionRuntimeMetricsRule | undefined;
+      if (raw.ui.runtimeMetrics !== undefined) {
+        if (!isPlainObject(raw.ui.runtimeMetrics)) {
+          errors.push('ui.runtimeMetrics must be an object');
+        } else {
+          const rm = raw.ui.runtimeMetrics;
+          if (rm.when !== undefined) {
+            if (typeof rm.when !== 'string') {
+              errors.push('ui.runtimeMetrics.when must be a string');
+            } else {
+              const check = validateSafeExpr(rm.when);
+              if (!check.ok) errors.push(`ui.runtimeMetrics.when: ${check.error}`);
+            }
+          }
+          if (!Array.isArray(rm.items) || rm.items.length === 0 || rm.items.length > MAX_RUNTIME_METRIC_ITEMS) {
+            errors.push(`ui.runtimeMetrics.items must be an array of 1..${MAX_RUNTIME_METRIC_ITEMS} items`);
+          } else {
+            const seenMetricIds = new Set<string>();
+            const items: ExtensionRuntimeMetricItem[] = [];
+            for (let i = 0; i < rm.items.length; i += 1) {
+              const item = rm.items[i];
+              if (!isPlainObject(item)) {
+                errors.push(`ui.runtimeMetrics.items[${i}] must be an object`);
+                continue;
+              }
+              const mId = typeof item.id === 'string' ? item.id.trim() : '';
+              if (!EXTENSION_ID_RE.test(mId)) {
+                errors.push(`ui.runtimeMetrics.items[${i}].id '${mId}' must match /^[a-z][a-z0-9-]{1,47}$/`);
+              } else if (seenMetricIds.has(mId)) {
+                errors.push(`duplicate runtime metric id '${mId}'`);
+              } else {
+                seenMetricIds.add(mId);
+              }
+              const mLabel = typeof item.label === 'string' ? item.label.trim() : '';
+              if (!mLabel || mLabel.length > 40) {
+                errors.push(`ui.runtimeMetrics.items[${i}].label must be a non-empty string (<= 40 chars)`);
+              }
+              if (typeof item.valueTemplate !== 'string' || !item.valueTemplate.trim()) {
+                errors.push(`ui.runtimeMetrics.items[${i}].valueTemplate must be a non-empty string`);
+              } else {
+                const check = validateSafeTemplate(item.valueTemplate);
+                if (!check.ok) errors.push(`ui.runtimeMetrics.items[${i}].valueTemplate: ${check.error}`);
+              }
+              if (item.metaTemplate !== undefined) {
+                if (typeof item.metaTemplate !== 'string') {
+                  errors.push(`ui.runtimeMetrics.items[${i}].metaTemplate must be a string`);
+                } else {
+                  const check = validateSafeTemplate(item.metaTemplate);
+                  if (!check.ok) errors.push(`ui.runtimeMetrics.items[${i}].metaTemplate: ${check.error}`);
+                }
+              }
+              if (item.summaryTemplate !== undefined) {
+                if (typeof item.summaryTemplate !== 'string') {
+                  errors.push(`ui.runtimeMetrics.items[${i}].summaryTemplate must be a string`);
+                } else {
+                  const check = validateSafeTemplate(item.summaryTemplate);
+                  if (!check.ok) errors.push(`ui.runtimeMetrics.items[${i}].summaryTemplate: ${check.error}`);
+                }
+              }
+              if (item.when !== undefined) {
+                if (typeof item.when !== 'string') {
+                  errors.push(`ui.runtimeMetrics.items[${i}].when must be a string`);
+                } else {
+                  const check = validateSafeExpr(item.when);
+                  if (!check.ok) errors.push(`ui.runtimeMetrics.items[${i}].when: ${check.error}`);
+                }
+              }
+              if (item.toneExpr !== undefined) {
+                if (typeof item.toneExpr !== 'string') {
+                  errors.push(`ui.runtimeMetrics.items[${i}].toneExpr must be a string`);
+                } else {
+                  const check = validateSafeExpr(item.toneExpr);
+                  if (!check.ok) errors.push(`ui.runtimeMetrics.items[${i}].toneExpr: ${check.error}`);
+                }
+              }
+              items.push({
+                id: mId,
+                label: mLabel,
+                ...(typeof item.icon === 'string' && item.icon.trim() ? { icon: item.icon.trim().slice(0, 32) } : {}),
+                ...(typeof item.metaTemplate === 'string' ? { metaTemplate: item.metaTemplate } : {}),
+                valueTemplate: typeof item.valueTemplate === 'string' ? item.valueTemplate : '',
+                ...(typeof item.unit === 'string' && item.unit.trim() ? { unit: item.unit.trim().slice(0, 16) } : {}),
+                ...(typeof item.emptyText === 'string' ? { emptyText: item.emptyText.slice(0, 16) } : {}),
+                tone:
+                  item.tone === 'neutral' ||
+                  item.tone === 'info' ||
+                  item.tone === 'success' ||
+                  item.tone === 'warning' ||
+                  item.tone === 'danger'
+                    ? item.tone
+                    : undefined,
+                ...(typeof item.toneExpr === 'string' ? { toneExpr: item.toneExpr } : {}),
+                ...(typeof item.summaryTemplate === 'string' ? { summaryTemplate: item.summaryTemplate } : {}),
+                ...(typeof item.when === 'string' ? { when: item.when } : {}),
+                ...(item.spanFullOnTwoCol === true ? { spanFullOnTwoCol: true } : {}),
+              });
+            }
+            runtimeMetrics = {
+              when: typeof rm.when === 'string' ? rm.when : undefined,
+              items,
+            };
+          }
+        }
+      }
+
       let inspectorPanel: ExtensionInspectorPanelManifest | undefined;
       if (raw.ui.inspectorPanel !== undefined) {
         if (!isPlainObject(raw.ui.inspectorPanel)) {
@@ -297,8 +414,12 @@ export function validateExtensionManifest(
         }
       }
 
-      if (messageFooter || inspectorPanel) {
-        ui = { ...(messageFooter ? { messageFooter } : {}), ...(inspectorPanel ? { inspectorPanel } : {}) };
+      if (messageFooter || runtimeMetrics || inspectorPanel) {
+        ui = {
+          ...(messageFooter ? { messageFooter } : {}),
+          ...(runtimeMetrics ? { runtimeMetrics } : {}),
+          ...(inspectorPanel ? { inspectorPanel } : {}),
+        };
       }
     }
   }

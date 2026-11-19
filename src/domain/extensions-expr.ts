@@ -587,7 +587,10 @@ function evalCall(name: string, args: ExprNode[], scope: Record<string, unknown>
     case 'ms': {
       const n = asFiniteNumber(values[0], state);
       if (n === undefined) return undefined;
-      if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
+      if (n >= 1000) {
+        const d = values[1] === undefined ? 2 : Math.min(4, Math.max(0, Math.trunc(asFiniteNumber(values[1], state) ?? 2)));
+        return `${(n / 1000).toFixed(d)}s`;
+      }
       return `${Math.round(n)}ms`;
     }
     case 'tok': {

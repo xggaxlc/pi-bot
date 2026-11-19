@@ -263,7 +263,7 @@ export function registerExtensions(
     if (!host.getExtension(extId)) {
       return c.json({ error: `扩展不存在: ${extId}`, code: 'not_found' }, 404);
     }
-    const dir = path.join(host.extensionsDir, extId);
+    const dir = host.getExtensionDir(extId) ?? path.join(host.extensionsDir, extId);
     if (!fs.existsSync(dir)) {
       return c.json({ error: `扩展目录不存在: ${extId}`, code: 'not_found' }, 404);
     }
@@ -293,6 +293,12 @@ export function registerExtensions(
 
   app.delete('/api/extensions/:extId', async (c) => {
     const extId = c.req.param('extId');
+    if (host.isBuiltinExtension(extId)) {
+      return c.json(
+        { error: `内置扩展不可移除：${extId}（可通过开关停用或调整生效智能体）`, code: 'builtin_extension' },
+        400,
+      );
+    }
     const removed = await host.uninstallExtension(extId);
     if (!removed) {
       return c.json({ error: `扩展不存在: ${extId}`, code: 'not_found' }, 404);

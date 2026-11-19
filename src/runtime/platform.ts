@@ -7,6 +7,7 @@ import { PATHS, ensureDir } from '../config.js';
 import type { BotDb, TaskQuery } from '../db.js';
 import { BotDb as BotDbImpl } from '../db.js';
 import { saveCompactionSettings, type CompactionPolicy } from '../domain/compaction.js';
+import { builtinExtensionsDir } from '../domain/extensions-manifest.js';
 import { savePluginsFile, type PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy, type SecurityPolicy } from '../domain/security.js';
 import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
@@ -171,6 +172,7 @@ export class Platform {
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
     this.extensionHost = new ExtensionHostService({
+      builtinExtensionsDir: builtinExtensionsDir(),
       events: this.events,
       onGlobalChange: () => this.markGlobal('extensions'),
     });

@@ -1,7 +1,9 @@
 import { evalSafeExpr, renderSafeTemplate } from '../../../src/domain/extensions-expr.js';
-import type { EntryTelemetry, ExtensionScope, ExtensionView, UiBlock, UiTone } from '../types';
+import type { EntryTelemetry, ExtensionScope, ExtensionView, LiveStateView, UiBlock, UiTone } from '../types';
 
 export { evalSafeExpr, renderSafeTemplate };
+
+const VALID_TONES = new Set<UiTone>(['neutral', 'info', 'success', 'warning', 'danger']);
 
 export interface EvaluatedFooterBadge {
   key: string;
@@ -10,6 +12,21 @@ export interface EvaluatedFooterBadge {
   text: string;
   tone: UiTone;
   tooltip?: string;
+}
+
+export interface EvaluatedRuntimeMetricCard {
+  key: string;
+  extId: string;
+  id: string;
+  label: string;
+  icon?: string;
+  meta?: string;
+  value: string | null;
+  unit?: string;
+  emptyText: string;
+  tone: UiTone;
+  summary?: string;
+  spanFullOnTwoCol?: boolean;
 }
 
 /** Browser-safe per-Bot scope predicate mirroring `isExtensionEnabledForBot`. */
@@ -67,18 +84,92 @@ export function evaluateMessageFooterBadges(
       }
       const rendered = renderSafeTemplate(item.template, context);
       if (!rendered || !rendered.trim()) continue;
+      const tooltip = item.tooltip ? (renderSafeTemplate(item.tooltip, context)?.trim() || undefined) : undefined;
       badges.push({
         key: `${ext.id}:${i}`,
         extId: ext.id,
         label: item.label,
         text: rendered.trim(),
         tone: item.tone ?? 'neutral',
-        tooltip: item.tooltip,
+        tooltip,
       });
     }
   }
 
   return badges;
+}
+
+/**
+ * Evaluate declarative `ui.runtimeMetrics` rules against active thread `liveState`.
+ * Returns both metric cards for `RuntimeMetricsSlot` and non-empty summary snippets for collapsed `RuntimeSection`.
+ */
+export function evaluateRuntimeMetricCards(
+  extensions: readonly ExtensionView[] | undefined,
+  botId: string | null | undefined,
+  liveState: LiveStateView | null | undefined,
+): { cards: EvaluatedRuntimeMetricCard[]; summaryParts: string[] } {
+  if (!extensions || extensions.length === 0) return { cards: [], summaryParts: [] };
+  const cards: EvaluatedRuntimeMetricCard[] = [];
+  const summaryParts: string[] = [];
+  const liveObj: Record<string, unknown> = liveState ? (liveState as unknown as Record<string, unknown>) : {};
+
+  for (const ext of extensions) {
+    if (!isExtensionEnabledForBot(ext, botId)) continue;
+    const rule = ext.ui?.runtimeMetrics;
+    if (!rule || !Array.isArray(rule.items) || rule.items.length === 0) continue;
+
+    const context: Record<string, unknown> = {
+      live: liveObj,
+      config: ext.config ?? {},
+    };
+
+    if (rule.when) {
+      const guard = evalSafeExpr(rule.when, context);
+      if (!guard.ok || !guard.value) continue;
+    }
+
+    for (let i = 0; i < rule.items.length; i += 1) {
+      const item = rule.items[i]!;
+      if (item.when) {
+        const passed = evalSafeExpr(item.when, context);
+        if (!passed.ok || !passed.value) continue;
+      }
+
+      const rawValue = renderSafeTemplate(item.valueTemplate, context);
+      const value = rawValue && rawValue.trim() ? rawValue.trim() : null;
+      const rawMeta = item.metaTemplate ? renderSafeTemplate(item.metaTemplate, context) : null;
+      const meta = rawMeta && rawMeta.trim() ? rawMeta.trim() : undefined;
+
+      let tone: UiTone = item.tone ?? 'neutral';
+      if (item.toneExpr) {
+        const evaluatedTone = evalSafeExpr(item.toneExpr, context);
+        if (evaluatedTone.ok && typeof evaluatedTone.value === 'string' && VALID_TONES.has(evaluatedTone.value as UiTone)) {
+          tone = evaluatedTone.value as UiTone;
+        }
+      }
+
+      const rawSummary = item.summaryTemplate ? renderSafeTemplate(item.summaryTemplate, context) : null;
+      const summary = rawSummary && rawSummary.trim() ? rawSummary.trim() : undefined;
+      if (summary) summaryParts.push(summary);
+
+      cards.push({
+        key: `${ext.id}:${item.id}:${i}`,
+        extId: ext.id,
+        id: item.id,
+        label: item.label,
+        icon: item.icon,
+        meta,
+        value,
+        unit: item.unit,
+        emptyText: item.emptyText ?? '—',
+        tone,
+        summary,
+        spanFullOnTwoCol: item.spanFullOnTwoCol,
+      });
+    }
+  }
+
+  return { cards, summaryParts };
 }
 
 /** Stable composite cache key for `ext_state` entries stored in the app store. */
