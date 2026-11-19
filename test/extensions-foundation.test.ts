@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ext-foundation-'));
+process.env.PI_BOT_DATA = ROOT;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { evalSafeExpr, renderSafeTemplate, validateSafeExpr } = await import('../src/domain/extensions-expr.js');
+const {
+  extensionToolName,
+  extractSecretFieldNames,
+  isExtensionEnabledForBot,
+  isExtensionToolName,
+  parseExtensionToolName,
+  validateExtensionManifest,
+} = await import('../src/domain/extensions-manifest.js');
+const { ExtensionsDb } = await import('../src/db/extensions.js');
+const { BACKUP_TARGETS, backupStamp, verifyBackupFile } = await import('../src/cli/upgrade-backup.js');
+const { DAILY_BACKUP_TARGETS, MaintenanceService, pruneDailyDir } = await import('../src/runtime/maintenance.js');
+const { SECURITY_PRESETS, effectiveRules } = await import('../src/domain/security.js');
+const { createApprovals } = await import('../src/runtime/approvals.js');
+const { RiskClassifier, analyzeToolCallRisk } = await import('../src/runtime/risk-classifier.js');
+
+after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+
+test('safe AST expression evaluator handles telemetry formulas and silently skips null/undefined/NaN/Infinity', () => {
+  const scope = {
+    telemetry: {
+      cacheHitRatio: 0.784,
+      ttftMs: 412,
+      tokensPerSecond: 64.23,
+      inputTokens: 12800,
+      outputTokens: 512,
+    },
+    config: { showSpeed: true },
+  };
+
+  assert.equal(renderSafeTemplate('缓存 {{ pct(telemetry.cacheHitRatio) }}', scope), '缓存 78%');
+  assert.equal(renderSafeTemplate('首字 {{ ms(telemetry.ttftMs) }}', scope), '首字 412ms');
+  assert.equal(renderSafeTemplate('{{ fixed(telemetry.tokensPerSecond, 1) }} tok/s', scope), '64.2 tok/s');
+  assert.equal(renderSafeTemplate('{{ tok(telemetry.inputTokens) }}', scope), '12.8k');
+  assert.equal(evalSafeExpr('config.showSpeed && telemetry.tokensPerSecond > 10', scope).value, true);
+
+  // Silent skip when a referenced field is missing or null (never "undefined ms")
+  assert.equal(renderSafeTemplate('首字 {{ ms(telemetry.ttftMs) }}', { telemetry: {} }), null);
+  assert.equal(renderSafeTemplate('{{ telemetry.ttftMs / 0 }}', scope), null);
+
+  // coalesce provides explicit fallback
+  assert.equal(renderSafeTemplate('{{ coalesce(telemetry.ttftMs, 0) }}ms', { telemetry: {} }), '0ms');
+
+  // Security: disallow prototype traversal, unknown functions, excessive depth
+  assert.equal(validateSafeExpr('telemetry.__proto__.polluted').ok, false);
+  assert.equal(validateSafeExpr('telemetry.constructor').ok, false);
+  assert.equal(validateSafeExpr('eval("1+1")').ok, false);
+  assert.equal(validateSafeExpr('((((((((((((((1))))))))))))))').ok, false);
+});
+
+test('manifest validation, bijective ext__ tool naming, bot scope, and secret field extraction', () => {
+  const validNone = validateExtensionManifest({
+    id: 'perf-metrics',
+    name: '性能指标条',
+    version: '1.0.0',
+    description: '在消息下方展示缓存命中率、首字耗时与输出速度',
+    runtime: 'none',
+    ui: {
+      messageFooter: {
+        items: [
+          { template: '缓存 {{ pct(telemetry.cacheHitRatio) }}', when: 'telemetry.cacheHitRatio > 0' },
+          { template: '首字 {{ ms(telemetry.ttftMs) }}' },
+          { template: '{{ fixed(telemetry.tokensPerSecond, 1) }} tok/s' },
+        ],
+      },
+    },
+  });
+  assert.equal(validNone.ok, true);
+
+  // Reject tools on runtime: none and path traversal on entry
+  const badNone = validateExtensionManifest({
+    id: 'bad-none',
+    name: 'Bad',
+    version: '0.1.0',
+    description: 'Bad',
+    runtime: 'none',
+    tools: [{ name: 'run', description: 'run', parameters: { type: 'object' } }],
+  });
+  assert.equal(badNone.ok, false);
+
+  const badEntry = validateExtensionManifest({
+    id: 'bad-node',
+    name: 'Bad Node',
+    version: '0.1.0',
+    description: 'Bad',
+    runtime: 'node',
+    entry: '../escape.mjs',
+  });
+  assert.equal(badEntry.ok, false);
+
+  // Bijective tool naming
+  const full = extensionToolName('poll-tool', 'ask_user');
+  assert.equal(full, 'ext__poll-tool__ask_user');
+  assert.equal(isExtensionToolName(full), true);
+  assert.equal(isExtensionToolName('ext_save'), false);
+  assert.deepEqual(parseExtensionToolName(full), { extId: 'poll-tool', toolName: 'ask_user' });
+
+  // Bot scope
+  assert.equal(isExtensionEnabledForBot(true, { scope: 'global', deny: ['b2'] }, 'b1'), true);
+  assert.equal(isExtensionEnabledForBot(true, { scope: 'global', deny: ['b2'] }, 'b2'), false);
+  assert.equal(isExtensionEnabledForBot(true, { scope: 'selected', bots: ['b1'] }, 'b1'), true);
+  assert.equal(isExtensionEnabledForBot(true, { scope: 'selected', bots: ['b1'] }, 'b2'), false);
+  assert.equal(isExtensionEnabledForBot(false, { scope: 'global' }, 'b1'), false);
+
+  // Server-authoritative secret field extraction
+  const secrets = extractSecretFieldNames([
+    { type: 'markdown', content: 'Enter credentials' },
+    {
+      type: 'form',
+      id: 'auth',
+      fields: [
+        { name: 'username', label: 'User', type: 'text' },
+        { name: 'apiKey', label: 'API Key', type: 'secret' },
+      ],
+    },
+  ]);
+  assert.deepEqual([...secrets], ['apiKey']);
+});
+
+test('ExtensionsDb manages registry, state, cards, write-through reminders, and entry telemetry via openDb()', () => {
+  const dbPath = path.join(ROOT, 'ext-unit', 'extensions.db');
+  const db = new ExtensionsDb(dbPath);
+  try {
+    const reg = db.upsertRegistry({ extId: 'demo-ext', enabled: true, scope: { scope: 'selected', bots: ['b1'] } });
+    assert.equal(reg.extId, 'demo-ext');
+    assert.deepEqual(reg.scope, { scope: 'selected', bots: ['b1'] });
+
+    db.setState('demo-ext', 'conversation', 'c1', 'todos', [{ id: '1', text: 'Ship MVP', status: 'pending' }]);
+    assert.deepEqual(db.getState('demo-ext', 'conversation', 'c1', 'todos')?.value, [
+      { id: '1', text: 'Ship MVP', status: 'pending' },
+    ]);
+
+    const card = db.upsertCard({
+      cardId: 'card-1',
+      extId: 'demo-ext',
+      conversationId: 'c1',
+      title: 'Pick one',
+      closeOnUserMessage: true,
+      blocks: [{ type: 'choice', id: 'q1', options: [{ id: 'a', label: 'A' }] }],
+    });
+    assert.equal(card.status, 'active');
+    assert.equal(db.listCardsForConversation('c1', true).length, 1);
+
+    const closed = db.closeCardsOnUserMessage('c1');
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0]!.status, 'closed');
+    assert.equal(closed[0]!.closedReason, 'answered_by_text');
+
+    db.setReminder('demo-ext', 'c1', 'Remaining todo: Ship MVP');
+    assert.equal(db.getCachedReminders('c1')?.get('demo-ext'), 'Remaining todo: Ship MVP');
+    db.clearConversationData('c1');
+    assert.equal(db.getCachedReminders('c1'), undefined);
+    assert.equal(db.getState('demo-ext', 'conversation', 'c1', 'todos'), undefined);
+
+    db.recordEntryTelemetry({
+      entryId: '42',
+      conversationId: 'c1',
+      ttftMs: 320,
+      tokensPerSecond: 58.4,
+      toolCallCount: 2,
+    });
+    assert.deepEqual(db.getEntryTelemetry('42'), {
+      ttftMs: 320,
+      tokensPerSecond: 58.4,
+      toolCallCount: 2,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('extensions.db is included in upgrade & daily backups and pruned by pruneDailyDir', async () => {
+  assert.ok((BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
+  assert.ok((DAILY_BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
+
+  const dataDir = path.join(ROOT, 'backup-case');
+  const extDb = new ExtensionsDb(path.join(dataDir, 'extensions.db'));
+  extDb.upsertRegistry({ extId: 'perf-metrics', enabled: true });
+  extDb.close();
+
+  const service = new MaintenanceService({ dataDir, botIds: () => [], quotaMb: () => 2048 });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+  const extBackup = result.databases.find((f) => f.target === 'extensions.db');
+  assert.ok(extBackup, 'expected extensions.db in daily backup');
+  assert.equal(verifyBackupFile(extBackup.file).ok, true);
+
+  // Verify pruneDailyDir removes aged extensions-*.db files
+  const now = Date.parse('2026-11-20T00:00:00.000Z');
+  const oldStamp = backupStamp(now - 9 * 24 * 60 * 60 * 1000);
+  const pruneDir = path.join(ROOT, 'prune-case');
+  fs.mkdirSync(pruneDir, { recursive: true });
+  fs.writeFileSync(path.join(pruneDir, `extensions-${oldStamp}.db`), 'old');
+  const pruned = pruneDailyDir({ dir: pruneDir, keep: 7, keepDays: 7, now: () => now });
+  assert.equal(pruned.removed.length, 1);
+  assert.equal(pruned.removed[0]!.file, `extensions-${oldStamp}.db`);
+});
+
+test('extension security capabilities align with strict/standard/open and fail closed on unknown ext__* tools', async () => {
+  assert.equal(SECURITY_PRESETS.strict['extension.manage'], 'ask');
+  assert.equal(SECURITY_PRESETS.strict['extension.tool.read'], 'ask');
+  assert.equal(SECURITY_PRESETS.strict['extension.tool.write'], 'deny');
+
+  assert.equal(SECURITY_PRESETS.standard['extension.manage'], 'ask');
+  assert.equal(SECURITY_PRESETS.standard['extension.tool.read'], 'allow');
+  assert.equal(SECURITY_PRESETS.standard['extension.tool.write'], 'ask');
+
+  assert.equal(SECURITY_PRESETS.open['extension.manage'], 'allow');
+  assert.equal(SECURITY_PRESETS.open['extension.tool.read'], 'allow');
+  assert.equal(SECURITY_PRESETS.open['extension.tool.write'], 'allow');
+
+  const openEffective = effectiveRules({ preset: 'open' });
+  assert.equal(openEffective.rules['extension.manage'], 'allow');
+  assert.equal(openEffective.rules['extension.tool.write'], 'allow');
+
+  const approvals = createApprovals({
+    db: { audit() {} } as never,
+    events: { publish() {} } as never,
+    store: { resolveCwd: () => ROOT } as never,
+    whoIs: async () => ({ bot: { id: 'b1' } as never }),
+    extensionToolRisk: (name) => (name === 'ext__demo__read_only' ? 'read' : undefined),
+  });
+
+  const readCap = approvals.capabilityOf('ext__demo__read_only', {}, ROOT, ROOT, []);
+  assert.equal(readCap.capability, 'extension.tool.read');
+
+  // Unknown ext__* tool must fail closed to extension.tool.write
+  const unknownCap = approvals.capabilityOf('ext__demo__unknown_op', {}, ROOT, ROOT, []);
+  assert.equal(unknownCap.capability, 'extension.tool.write');
+
+  const mgmtCap = approvals.capabilityOf('ext_apply', { id: 'demo' }, ROOT, ROOT, []);
+  assert.equal(mgmtCap.capability, 'extension.manage');
+
+  // standard + autoMode must NOT silently allow ext_test/ext_apply/ext_manage
+  const risk = analyzeToolCallRisk({ tool: 'ext_test', args: { id: 'demo' } });
+  assert.equal(risk.sensitiveTarget, true);
+  const classifier = new RiskClassifier({
+    autoClassifier: async () => ({ verdict: 'allow', reason: 'model tried to auto-allow' }),
+  });
+  const classified = await classifier.classify({
+    botId: 'b1',
+    preset: 'standard',
+    autoMode: true,
+    tool: 'ext_test',
+    args: { id: 'demo' },
+    base: { decision: 'ask', capability: 'extension.manage', reason: 'test' },
+  });
+  assert.equal(classified.decision.decision, 'ask');
+});

@@ -24,7 +24,7 @@ export const DAILY_KEEP = 7;
  * What the daily pass copies. `BACKUP_TARGETS` (the upgrade pair) deliberately omits `memory.db` — it is rebuildable
  * — but a daily archive is also the answer to "I deleted something last week", so the memory index goes in too.
  */
-export const DAILY_BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db'] as const;
+export const DAILY_BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db', 'extensions.db'] as const;
 /** How many days a daily backup set stays on disk. Count and age are both enforced. */
 export const DAILY_KEEP_DAYS = 7;
 /** A successful backup younger than this is not replaced by a new one on boot. */
@@ -202,7 +202,7 @@ function listTar(file: string): Promise<string[]> {
 
 /** Every file the daily pass writes; `daily-state.json` and stray temp files are left alone by the pruner. */
 const DAILY_FILE_RE =
-  /^(bot|memory|runtime|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
+  /^(bot|memory|runtime|extensions|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
 
 export interface DailyPruneResult {
   removed: Array<{ file: string; reason: string }>;

@@ -111,7 +111,10 @@ export type Capability =
   | 'bot.message'
   | 'memory.write.user'
   | 'platform.write'
-  | 'skill.promote';
+  | 'skill.promote'
+  | 'extension.manage'
+  | 'extension.tool.read'
+  | 'extension.tool.write';
 
 export type Decision = 'allow' | 'ask' | 'deny';
 

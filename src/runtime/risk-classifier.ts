@@ -167,6 +167,9 @@ export function analyzeToolCallRisk(input: { tool: string; args: unknown; cwd?: 
         reasons.push('URL contains embedded credentials');
       }
     }
+  } else if (input.tool === 'ext_test' || input.tool === 'ext_apply' || input.tool === 'ext_manage') {
+    sensitiveTarget = true;
+    reasons.push('extension management modifies or executes extension code');
   }
 
   const level: RiskLevel =

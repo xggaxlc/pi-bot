@@ -16,6 +16,9 @@ export const CAPABILITIES: Capability[] = [
   'memory.write.user',
   'platform.write',
   'skill.promote',
+  'extension.manage',
+  'extension.tool.read',
+  'extension.tool.write',
 ];
 
 /**
@@ -41,6 +44,9 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'memory.write.user': 'allow',
     'platform.write': 'deny',
     'skill.promote': 'ask',
+    'extension.manage': 'ask',
+    'extension.tool.read': 'ask',
+    'extension.tool.write': 'deny',
   },
   standard: {
     'fs.read.inside': 'allow',
@@ -54,6 +60,9 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'memory.write.user': 'allow',
     'platform.write': 'ask',
     'skill.promote': 'ask',
+    'extension.manage': 'ask',
+    'extension.tool.read': 'allow',
+    'extension.tool.write': 'ask',
   },
   open: {
     'fs.read.inside': 'allow',
@@ -68,6 +77,9 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'platform.write': 'allow',
     // D219: the one capability `open` does not let through.
     'skill.promote': 'ask',
+    'extension.manage': 'allow',
+    'extension.tool.read': 'allow',
+    'extension.tool.write': 'allow',
   },
 };
 
