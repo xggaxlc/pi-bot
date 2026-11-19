@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Code2, Copy, Download, Eye, Loader2 } from 'lucid
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { attachmentDownloadHref } from '../../lib/attachments';
 
 export type PreviewKind = 'html' | 'svg' | 'json' | 'text';
 
@@ -278,7 +279,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           )}
           {url && (
             <a
-              href={url}
+              href={attachmentDownloadHref(url, attachment.name)}
               download={attachment.name}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
@@ -302,7 +303,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           <p className="max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">{effectiveState.message}</p>
           {url && (
             <a
-              href={url}
+              href={attachmentDownloadHref(url, attachment.name)}
               download={attachment.name}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
