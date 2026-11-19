@@ -76,7 +76,7 @@ const sidebarProps = (over: Record<string, unknown> = {}) => ({
   onCloneBot: noop,
   onDeleteBot: noopAsync,
   onToggleBotPin: noopAsync,
-  onToggleBotFavorite: noopAsync,
+  onToggleBotLocked: noopAsync,
   onToggleGroupPin: noopAsync,
   ...over,
 });

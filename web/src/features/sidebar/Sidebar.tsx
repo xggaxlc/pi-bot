@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Download, Heart, Trash2 } from 'lucide-react';
+import { Download, Lock, LockOpen, Trash2 } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import { cn } from '../../lib/utils';
@@ -90,7 +90,7 @@ interface SidebarProps {
   onDeleteGroup?: (groupId: string) => Promise<void>;
   onRenameGroup?: (groupId: string, name: string) => Promise<void>;
   onToggleBotPin: (botId: string, pinned: boolean) => Promise<void> | void;
-  onToggleBotFavorite: (botId: string, favorite: boolean) => Promise<void>;
+  onToggleBotLocked: (botId: string, locked: boolean) => Promise<void>;
   onToggleGroupPin: (groupId: string, pinned: boolean) => Promise<void> | void;
 }
 
@@ -126,7 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onDeleteGroup,
   onRenameGroup,
   onToggleBotPin,
-  onToggleBotFavorite,
+  onToggleBotLocked,
   onToggleGroupPin,
 }) => {
   const activeBot = bots.find((b) => b.id === activeBotId) || bots[0];
@@ -263,23 +263,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </DropdownMenu.Item>
 
               <DropdownMenu.CheckboxItem
-                checked={bot.favorite === true}
-                onCheckedChange={(favorite) => void onToggleBotFavorite(bot.id, favorite)}
+                checked={bot.locked === true}
+                onCheckedChange={(locked) => void onToggleBotLocked(bot.id, locked)}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
               >
-                <Heart
-                  aria-hidden="true"
-                  className={cn('w-3.5 h-3.5', bot.favorite ? 'fill-current text-rose-500' : 'text-[var(--text-muted)]')}
-                />
-                <span>喜爱</span>
+                {bot.locked ? (
+                  <Lock aria-hidden="true" className="w-3.5 h-3.5 text-amber-500" />
+                ) : (
+                  <LockOpen aria-hidden="true" className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                )}
+                <span>锁定</span>
               </DropdownMenu.CheckboxItem>
 
               <DropdownMenu.Item
-                disabled={bot.favorite}
+                disabled={bot.locked}
                 onSelect={() => setBotToDelete(bot)}
                 className={cn(
                   'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] outline-none',
-                  bot.favorite
+                  bot.locked
                     ? 'cursor-not-allowed text-[var(--text-muted)]'
                     : 'cursor-pointer hover:bg-rose-500/10 text-rose-600 dark:text-rose-400',
                 )}
@@ -287,7 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   删除智能体
-                  {bot.favorite && <span className="block text-[10px]">取消喜爱后可删除</span>}
+                  {bot.locked && <span className="block text-[10px]">已锁定 · 取消锁定后可删除</span>}
                 </span>
               </DropdownMenu.Item>
             </>

@@ -53,7 +53,7 @@ const updateBotSchema = obj(
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     approvalMode: opt(nullable(str())),
     pinned: opt(unknown()),
-    favorite: opt(bool()),
+    locked: opt(bool()),
     group: opt(nullable(str())),
     workspace: opt(nullable(unknown())),
     plugins: opt(nullable(obj({}, { open: true }))),
@@ -261,7 +261,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
     // Sidebar metadata does not change the prompt. Model, thinking, persona, name, and memory do.
-    const onlySidebarMetadata = Object.keys(body).every((key) => key === 'group' || key === 'pinned' || key === 'favorite');
+    const onlySidebarMetadata = Object.keys(body).every((key) => key === 'group' || key === 'pinned' || key === 'locked');
     if (!onlySidebarMetadata) {
       const threads = await platform.listThreads(id);
       for (const thread of threads) {

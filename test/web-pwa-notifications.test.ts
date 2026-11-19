@@ -603,7 +603,7 @@ test('Settings GeneralTab and Sidebar render notification controls cleanly under
       onCloneBot: () => {},
       onDeleteBot: async () => {},
       onToggleBotPin: () => {},
-      onToggleBotFavorite: async () => {},
+      onToggleBotLocked: async () => {},
       onToggleGroupPin: () => {},
     }),
   );
