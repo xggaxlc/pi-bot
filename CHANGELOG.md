@@ -6,6 +6,23 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.34.1 — 2026-11-19
+
+### 用户可见
+
+- **Google 账号的 MCP OAuth 授权能自动续期了**：授权链接会带 `access_type=offline` 和 `prompt=consent`，Google 会发 refresh token，令牌到期后自动续，不再每小时重新登录一次。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **已经授权过 Google 服务（例如 Colab）的，升级后要再点一次「OAuth 登录」并同意授权**，否则旧令牌只有约 1 小时寿命、不会自动续期；重新授权会覆盖旧状态，不需要手工改配置文件。
+- 无数据库迁移、无配置迁移、不涉及登录状态（不用重新输访问密码）；本次无前端改动。
+
+### 内部
+
+- `McpOAuthFlowManager.startSignIn` 对 `accounts.google.com` 的授权 URL 补 `access_type=offline` + `prompt=consent`，其余授权服务器逐字不变；`redirect_uri` / `state` / PKCE 不受影响。
+- 门禁实测：`npm run check` —— 2252 pass / 0 fail，oxlint 0 warning 0 error，`check:web` 通过。
+
 ## v0.34.0 — 2026-11-19
 
 ### 用户可见

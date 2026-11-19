@@ -8,6 +8,7 @@ import {
   type McpLoopbackCallback,
   type McpOAuthClientOptions,
   type McpSignInRedirect,
+  type McpSignInStart,
   type OAuthCallbackPage,
 } from '@earendil-works/pi-mcp/oauth';
 import type {
@@ -121,6 +122,27 @@ export interface McpOAuthFlowDeps {
     customPath?: string,
   ) => Promise<{ ok: boolean; status: McpServerStatus; error?: string }>;
   now?: () => number;
+}
+
+/**
+ * Google only hands out a refresh token when the authorization request asks for
+ * offline access. Without it the access token dies after ~1h and the automatic
+ * refresh stops working. `prompt=consent` makes Google re-issue a refresh token
+ * even for users who already granted access before.
+ *
+ * Every other authorization server receives the URL untouched.
+ */
+export function withGoogleOfflineAccess(authorizationUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(authorizationUrl);
+  } catch {
+    return authorizationUrl;
+  }
+  if (url.hostname !== 'accounts.google.com') return authorizationUrl;
+  url.searchParams.set('access_type', 'offline');
+  url.searchParams.set('prompt', 'consent');
+  return url.toString();
 }
 
 export class McpOAuthFlowManager {
@@ -275,7 +297,7 @@ export class McpOAuthFlowManager {
       clientName: settings.clientName ?? 'pi-bot',
     };
 
-    let started;
+    let started: McpSignInStart;
     try {
       started = await this.deps.startMcpSignIn({
         ...signInOptions,
@@ -287,6 +309,15 @@ export class McpOAuthFlowManager {
         await loopback.callback.close().catch(() => {});
       }
       throw new McpOAuthHttpError(400, formatMcpErrorMessage(error, usedSecrets));
+    }
+
+    if (started.kind === 'redirect') {
+      // Keep the stored attempt and the URL handed to the browser identical so
+      // the code exchange runs against the same request.
+      started = {
+        ...started,
+        authorizationUrl: withGoogleOfflineAccess(started.authorizationUrl),
+      };
     }
 
     if (started.kind === 'authorized') {
