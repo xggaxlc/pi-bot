@@ -9,6 +9,8 @@
  * - **C2**：标记不会被「文档重写」抹掉（`reconcileThreadIndex` 的 upsert 不赋值 `purged_at`），所以 C 在重启
  *   之后仍然成立。
  * - **D**：回收站过期清理 —— 库行跟着目录一起处理；有轮次在跑时目录留着当重试令牌。
+ * - **喜爱闸门**（`bot.favorite`）：`DELETE`（含 `?purgeConversations=1`）与平台工具删除都在**副作用之前**拒绝 ——
+ *   未终态工单没被结算、定时任务没被删、正文没被清（只断言 409 抓不到闸门被挪到结算之后）。
  *
  * 「这个 Bot 的会话」有两条来源，B 各造一个：DM（`thread_index.bot_id`）与工单会话
  * （`work_items.session_conversation_id`）。只按 `thread_index` 找会漏掉后者，只按前者删会让最后那个会话
@@ -126,6 +128,118 @@ test('喜爱阻止 HTTP 和平台工具删除，取消喜爱后仍可删除', as
   assert.equal(platform.store.getBot(botId)?.favorite, undefined);
   assert.equal((await app.request(url, { method: 'DELETE' })).status, 200);
   assert.equal(platform.store.getBot(botId), undefined);
+});
+
+/**
+ * P2-1（审出缺口）：喜爱这道闸门必须在**任何副作用之前**，不只是「最后一次 `deleteBot()` 抛错」。
+ *
+ * 路由里的顺序是「结算未终态工单 → 删这个 Bot 的定时任务 → 清理对话 → 目录进回收站」，闸门在
+ * `withBotDeletion()` 的最外圈（`store.ts` 第一句）。上一条用例的样板里既没有未终态工单、也没有定时任务，
+ * 所以「闸门被挪到结算之后」这种回归它抓不到：409 照样返回，工单却已经被结算成 `failed`、定时任务已经被删掉、
+ * `?purgeConversations=1` 甚至已经把正文清空了。
+ *
+ * 这里把两样东西都造出来，断言**两次被拒的删除 + 一次平台工具删除之后，这三处一个字节都没变**；
+ * 末尾再用「取消喜爱 → 删掉」做正控：同一条路径确实会结算工单、删掉定时任务，否则上面那些「没变」什么也没证明。
+ */
+test('P2-1：喜爱时拒删发生在任何副作用之前 —— 工单没被结算、定时任务没被删、会话还在', async () => {
+  const { botId, conversationId } = await botWithDm('Favorite Order');
+  const url = `http://localhost/api/bots/${botId}`;
+  const patch = (body: object) => app.request(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const worker = await platform.harnessInstance.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+  await say(worker.id, 'worker body');
+  // 未终态（`settleTasksOfDeletedBotRuns` 只认 queued / running），且执行方**就是**这只 Bot。
+  insertWorkItem({
+    id: 'w-fav-inflight',
+    executorBotId: botId,
+    ownerBotId: 'someone-else',
+    sessionConversationId: String(worker.id),
+    status: 'running',
+  });
+  const now = Date.now();
+  platform.db.upsertScheduledTask({
+    id: `sched:fav-${botId}`,
+    botId,
+    title: '每小时巡检一次',
+    prompt: 'prompt',
+    kind: 'every',
+    cronExpr: '',
+    everyMs: 60 * 60 * 1000,
+    atMs: null,
+    timezone: 'Asia/Shanghai',
+    enabled: true,
+    deleteAfterRun: false,
+    runningRunId: null,
+    runtimeTaskId: null,
+    routineTaskId: null,
+    checkRunId: null,
+    nextRunAt: now + 60 * 60 * 1000,
+    lastRunAt: null,
+    lastStatus: null,
+    lastResult: '',
+    lastError: '',
+    runCount: 0,
+    consecutiveFailures: 0,
+    createdBy: 'user',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  /** 三处「删除会顺手毁掉」的东西：工单账本行、定时任务行、会话（含 thread_index）。 */
+  const snapshot = async () => {
+    const row = platform.db.db
+      .prepare(
+        `SELECT status, progress, error, updated_at AS updatedAt, completed_at AS completedAt, purged_at AS purgedAt
+           FROM work_items WHERE id = ?`,
+      )
+      .get('w-fav-inflight') as Record<string, unknown> | undefined;
+    return {
+      workItem: row ? { ...row } : undefined,
+      schedules: platform.db.listScheduledTasks({ botId }).map((item) => item.id),
+      threadIndexRows: count(platform.db.db, 'SELECT COUNT(*) AS n FROM thread_index WHERE bot_id = ?', botId),
+      dmEntries: (await platform.transcript(conversationId)).length,
+      workerEntries: (await platform.transcript(String(worker.id))).length,
+    };
+  };
+
+  const before = await snapshot();
+  // 样板自检：造出来的东西必须真的是「删除会动」的那种状态，否则后面三条 deepEqual 什么也证明不了。
+  assert.equal(before.workItem?.status, 'running', '样板没造全：工单不是未终态');
+  assert.deepEqual(before.schedules, [`sched:fav-${botId}`], '样板没造全：定时任务行没写进去');
+  assert.equal(before.threadIndexRows, 1);
+  assert.equal(before.dmEntries, 1);
+  assert.equal(before.workerEntries, 1);
+
+  assert.equal((await patch({ favorite: true })).status, 200);
+  assert.deepEqual(await snapshot(), before, '设成喜爱这一步本身不该碰这三处');
+
+  for (const suffix of ['', '?purgeConversations=1']) {
+    const res = await app.request(url + suffix, { method: 'DELETE' });
+    assert.equal(res.status, 409, `DELETE ${suffix || '(无参数)'} 应当 409`);
+    assert.deepEqual(await res.json(), { error: '取消喜爱后可删除' });
+    assert.deepEqual(await snapshot(), before, `DELETE ${suffix || '(无参数)'} 被拒之后不许留下任何副作用`);
+  }
+
+  // 平台工具（`services.deleteBot`）走的是同一个闸门，也不能先动后拒。
+  assert.deepEqual(await platform['services'].deleteBot?.(botId), {
+    ok: false,
+    message: '取消喜爱后可删除',
+  });
+  assert.deepEqual(await snapshot(), before, '平台工具删除被拒之后同样不许留下副作用');
+
+  // 正控：取消喜爱之后同一条路径**确实**会结算这条工单、删掉这条定时任务。
+  // 这里走不带参数的删除：结算与删计划跟 `purgeConversations` 无关，而带标记的删除留给下面 A / B 两条去数
+  //（A 的判据是「整个库里一条被标记的行都没有」，本用例提前打标记会让它假红）。
+  assert.equal((await patch({ favorite: false })).status, 200);
+  assert.equal((await app.request(url, { method: 'DELETE' })).status, 200);
+  const final = await snapshot();
+  assert.equal(final.workItem?.status, 'failed', '正控：取消喜爱后工单应当被结算（没红说明上面的「没变」是假的）');
+  assert.deepEqual(final.schedules, [], '正控：取消喜爱后定时任务应当被删掉');
+  assert.equal(final.dmEntries, 1, '正控（对照 A）：不带参数的删除不碰正文');
 });
 
 test('A 反控：不传 purgeConversations —— 两个库的行一行不动，响应与今天逐字一致', async () => {
