@@ -21,9 +21,18 @@ const log = createLogger('mcp-secrets');
 
 const MCP_VAR_REF_RE = /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const SENSITIVE_PROC_VAR_RE = /(?:key|token|secret|password|auth|credential|cookie|session|private)/i;
-export const MCP_MASKED_SECRET = '••••••••';
+/**
+ * Sentinel shown in place of a stored plaintext secret (display-only; never persisted).
+ *
+ * P9: deliberately a form a user cannot plausibly type as a real value. The previous `••••••••`
+ * could collide with a legitimately stored bullet string, which would then be silently replaced by
+ * the old secret on save.
+ */
+export const MCP_MASKED_SECRET = '__MCP_MASKED_SECRET__';
 const MCP_SECRET_FIELD_KEY_RE = /(?:api[-_]?key|authorization|token|secret|password|credential)/i;
-const MCP_VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+const MCP_VAR_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/g;
+/** `Bearer` / `Basic` / `Token` / `Digest` prefix plus the separator after it. */
+const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic|token|digest)(?=\s|:|$)[\s:]*/i;
 
 /**
  * Host process env vars that must NEVER leak to external MCP servers via `${VAR}` fallback:
@@ -287,9 +296,43 @@ export function redactMcpSecretText(text: string, extraValues: readonly string[]
   return redactSecrets(text, all);
 }
 
+function isMaskedSecretSentinel(value: string | undefined): boolean {
+  return value !== undefined && value.trim() === MCP_MASKED_SECRET;
+}
+
+function safeDecodeUriComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Removes every `${VAR}` placeholder and a leading auth scheme prefix (`Bearer` / `Basic` / `Token` /
+ * `Digest`), so what is left is only literal content.
+ */
+function stripPlaceholdersAndScheme(value: string): string {
+  let rest = value.replace(MCP_VAR_PLACEHOLDER_RE, '');
+  for (let i = 0; i < 3; i += 1) {
+    const next = rest.replace(AUTH_SCHEME_PREFIX_RE, '');
+    if (next === rest) break;
+    rest = next;
+  }
+  // 只剩分隔符（如 `${USER}:${PASS}` -> ':'）不算明文内容
+  return rest.replace(/^[\s:]+/, '').replace(/[\s:]+$/, '');
+}
+
+/**
+ * True when a field value still carries literal secret material.
+ *
+ * P3: a value is only "safe" when it is *entirely* references — `Bearer ${TOKEN}` (no mask),
+ * `${VAR}` (no mask). `Bearer ${TOKEN}-plainfallback` is a mixed value and must be masked.
+ */
 function isPlaintextSecretValue(value: string): boolean {
   const trimmed = value.trim();
-  return Boolean(trimmed) && trimmed !== MCP_MASKED_SECRET && !MCP_VAR_PLACEHOLDER_RE.test(trimmed);
+  if (!trimmed || trimmed === MCP_MASKED_SECRET) return false;
+  return stripPlaceholdersAndScheme(trimmed).length > 0;
 }
 
 function maskSecretRecord(record: Record<string, string> | undefined): Record<string, string> | undefined {
@@ -314,7 +357,7 @@ function restoreMaskedRecord(
   if (!incoming) return undefined;
   const restored: Record<string, string> = {};
   for (const [key, value] of Object.entries(incoming)) {
-    if (value.trim() === MCP_MASKED_SECRET) {
+    if (isMaskedSecretSentinel(value)) {
       if (existing && Object.prototype.hasOwnProperty.call(existing, key)) {
         restored[key] = existing[key]!;
       }
@@ -326,23 +369,221 @@ function restoreMaskedRecord(
   return Object.keys(restored).length > 0 ? restored : undefined;
 }
 
+/** `--flag` / `--flag=value` -> `flag` (leading dashes stripped), `undefined` for positional args. */
+function argFlagName(arg: string): string | undefined {
+  if (!arg.startsWith('-')) return undefined;
+  const eq = arg.indexOf('=');
+  const name = (eq >= 0 ? arg.slice(0, eq) : arg).replace(/^-+/, '').trim();
+  return name.length > 0 ? name : undefined;
+}
+
+/** `["--token", "value"]` style: a value item is a following token that is not itself a flag. */
+function isValueItem(item: string | undefined): item is string {
+  return item !== undefined && !item.startsWith('-');
+}
+
+/**
+ * P2: masks plaintext secret values passed through argv — both `--token=value` and `--token value`.
+ * `${VAR}` placeholders are kept untouched, and non-secret flags (`--port=8080`, `--path=/tmp`) survive.
+ */
+function maskArgs(args: string[] | undefined): string[] | undefined {
+  if (!args || args.length === 0) return args;
+  let changed = false;
+  const masked = [...args];
+  for (let i = 0; i < masked.length; i += 1) {
+    const arg = masked[i]!;
+    const flag = argFlagName(arg);
+    if (!flag) continue;
+    const eq = arg.indexOf('=');
+    if (eq > 0) {
+      const value = arg.slice(eq + 1);
+      if (!MCP_SECRET_FIELD_KEY_RE.test(flag) || !isPlaintextSecretValue(value)) continue;
+      masked[i] = `${arg.slice(0, eq + 1)}${MCP_MASKED_SECRET}`;
+      changed = true;
+      continue;
+    }
+    if (!MCP_SECRET_FIELD_KEY_RE.test(flag)) continue;
+    const next = masked[i + 1];
+    if (!isValueItem(next) || !isPlaintextSecretValue(next)) continue;
+    masked[i + 1] = MCP_MASKED_SECRET;
+    changed = true;
+    i += 1;
+  }
+  return changed ? masked : args;
+}
+
+/** Flag -> last value seen, for restoring masked args from the previously stored config. */
+function collectArgValues(args: string[] | undefined): Map<string, string> {
+  const values = new Map<string, string>();
+  if (!args) return values;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    const flag = argFlagName(arg);
+    if (!flag) continue;
+    const eq = arg.indexOf('=');
+    if (eq > 0) {
+      values.set(flag, arg.slice(eq + 1));
+      continue;
+    }
+    const next = args[i + 1];
+    if (isValueItem(next)) {
+      values.set(flag, next);
+      i += 1;
+    }
+  }
+  return values;
+}
+
+/**
+ * Restores sentinel-bearing args from the stored config, matching by flag name (positions may move).
+ * Sentinels without a matching stored flag are dropped instead of being persisted.
+ */
+function restoreArgs(incoming: string[], existing: string[] | undefined): string[] {
+  const previous = collectArgValues(existing);
+  const restored: string[] = [];
+  let changed = false;
+  for (let i = 0; i < incoming.length; i += 1) {
+    const arg = incoming[i]!;
+    const flag = argFlagName(arg);
+    const eq = arg.indexOf('=');
+    if (flag && eq > 0 && isMaskedSecretSentinel(arg.slice(eq + 1))) {
+      changed = true;
+      const previousValue = previous.get(flag);
+      if (previousValue !== undefined) restored.push(`${arg.slice(0, eq + 1)}${previousValue}`);
+      continue;
+    }
+    if (flag && eq < 0) {
+      restored.push(arg);
+      const next = incoming[i + 1];
+      if (isMaskedSecretSentinel(next)) {
+        changed = true;
+        const previousValue = previous.get(flag);
+        if (previousValue !== undefined) restored.push(previousValue);
+        i += 1;
+      }
+      continue;
+    }
+    if (isMaskedSecretSentinel(arg)) {
+      changed = true;
+      continue;
+    }
+    restored.push(arg);
+  }
+  return changed ? restored : incoming;
+}
+
+interface UrlParts {
+  head: string;
+  query: string;
+  tail: string;
+}
+
+function splitUrl(url: string): UrlParts | undefined {
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const tail = hashIndex >= 0 ? url.slice(hashIndex) : '';
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex < 0) return undefined;
+  return { head: beforeHash.slice(0, queryIndex), query: beforeHash.slice(queryIndex + 1), tail };
+}
+
+/**
+ * P2: masks plaintext secrets carried in URL query parameters.
+ *
+ * The query is edited pair-by-pair and re-joined verbatim: `${VAR}` placeholders must stay byte-identical
+ * (no percent-encoding), so `new URL(...).searchParams.set()` is explicitly not used here.
+ */
+function maskUrlSecrets(url: string | undefined): string | undefined {
+  if (!url) return url;
+  const parts = splitUrl(url);
+  if (!parts || !parts.query) return url;
+  let changed = false;
+  const query = parts.query
+    .split('&')
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      if (eq <= 0) return pair;
+      const rawKey = pair.slice(0, eq);
+      const rawValue = pair.slice(eq + 1);
+      if (!MCP_SECRET_FIELD_KEY_RE.test(safeDecodeUriComponent(rawKey))) return pair;
+      if (!isPlaintextSecretValue(safeDecodeUriComponent(rawValue))) return pair;
+      changed = true;
+      return `${rawKey}=${MCP_MASKED_SECRET}`;
+    })
+    .join('&');
+  return changed ? `${parts.head}?${query}${parts.tail}` : url;
+}
+
+/** Decoded query key -> raw value, for restoring masked query params from the stored config. */
+function collectUrlQueryValues(url: string | undefined): Map<string, string> {
+  const values = new Map<string, string>();
+  if (!url) return values;
+  const parts = splitUrl(url);
+  if (!parts) return values;
+  for (const pair of parts.query.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const key = safeDecodeUriComponent(pair.slice(0, eq));
+    if (!values.has(key)) values.set(key, pair.slice(eq + 1));
+  }
+  return values;
+}
+
+/**
+ * Restores sentinel-bearing query params from the stored URL, keeping every other byte untouched.
+ * Params whose sentinel cannot be matched are dropped rather than persisted.
+ */
+function restoreUrlSecrets(incoming: string, existingUrl: string | undefined): string {
+  const parts = splitUrl(incoming);
+  if (!parts || !parts.query) return incoming;
+  const previous = collectUrlQueryValues(existingUrl);
+  let changed = false;
+  const kept: string[] = [];
+  for (const pair of parts.query.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq > 0 && isMaskedSecretSentinel(safeDecodeUriComponent(pair.slice(eq + 1)))) {
+      changed = true;
+      const key = safeDecodeUriComponent(pair.slice(0, eq));
+      const previousValue = previous.get(key);
+      if (previousValue !== undefined) kept.push(`${pair.slice(0, eq)}=${previousValue}`);
+      continue;
+    }
+    kept.push(pair);
+  }
+  if (!changed) return incoming;
+  const query = kept.length > 0 ? `?${kept.join('&')}` : '';
+  return `${parts.head}${query}${parts.tail}`;
+}
+
 /**
  * Masks plaintext secret values in an MCP server config before sending it to the UI/API.
- * `${VAR}` placeholders are preserved verbatim so the user can inspect and edit references.
+ *
+ * Covers `env` / `headers` / `oauth.clientSecret` (original scope) plus `args` values and URL query
+ * parameters (P2). `${VAR}` placeholders are preserved verbatim so the user can inspect and edit references.
  */
 export function maskMcpConfigForDisplay(config: McpServerConfig): McpServerConfig {
   if ('command' in config) {
     const maskedEnv = maskSecretRecord(config.env);
-    return maskedEnv === config.env ? config : { ...config, env: maskedEnv };
+    const maskedArgs = maskArgs(config.args);
+    if (maskedEnv === config.env && maskedArgs === config.args) return config;
+    return {
+      ...config,
+      ...(maskedEnv !== undefined ? { env: maskedEnv } : {}),
+      ...(maskedArgs !== undefined ? { args: maskedArgs } : {}),
+    };
   }
   const maskedHeaders = maskSecretRecord(config.headers);
+  const maskedUrl = maskUrlSecrets(config.url);
   const maskedOAuth =
     config.oauth && config.oauth.clientSecret !== undefined && isPlaintextSecretValue(config.oauth.clientSecret)
       ? { ...config.oauth, clientSecret: MCP_MASKED_SECRET }
       : config.oauth;
-  if (maskedHeaders === config.headers && maskedOAuth === config.oauth) return config;
+  if (maskedHeaders === config.headers && maskedOAuth === config.oauth && maskedUrl === config.url) {
+    return config;
+  }
   return {
     ...config,
+    ...(maskedUrl !== config.url && maskedUrl !== undefined ? { url: maskedUrl } : {}),
     ...(maskedHeaders !== undefined ? { headers: maskedHeaders } : {}),
     ...(maskedOAuth !== undefined ? { oauth: maskedOAuth } : {}),
   };
@@ -350,19 +591,29 @@ export function maskMcpConfigForDisplay(config: McpServerConfig): McpServerConfi
 
 /**
  * Restores any fields submitted with `MCP_MASKED_SECRET` from the previously stored config.
+ *
+ * P4: an explicitly empty `oauth.clientSecret` deletes the stored secret (the UI distinguishes
+ * "untouched" — sentinel — from "cleared" — empty string); otherwise a saved secret could never be removed.
  */
 export function restoreMaskedMcpSecrets(
   incoming: McpServerConfig,
   existing?: McpServerConfig,
 ): McpServerConfig {
   if ('command' in incoming) {
-    const existingEnv = existing && 'command' in existing ? existing.env : undefined;
-    if (!incoming.env) return incoming;
-    const restoredEnv = restoreMaskedRecord(incoming.env, existingEnv);
+    const existingStdio = existing && 'command' in existing ? existing : undefined;
     const next: McpStdioServerConfig = { ...incoming };
-    if (restoredEnv) next.env = restoredEnv;
-    else delete next.env;
-    return next;
+    let touched = false;
+    if (incoming.env) {
+      const restoredEnv = restoreMaskedRecord(incoming.env, existingStdio?.env);
+      if (restoredEnv) next.env = restoredEnv;
+      else delete next.env;
+      touched = true;
+    }
+    if (incoming.args) {
+      next.args = restoreArgs(incoming.args, existingStdio?.args);
+      touched = true;
+    }
+    return touched ? next : incoming;
   }
 
   const existingHttp = existing && !('command' in existing) ? existing : undefined;
@@ -372,15 +623,24 @@ export function restoreMaskedMcpSecrets(
     if (restoredHeaders) next.headers = restoredHeaders;
     else delete next.headers;
   }
-  if (incoming.oauth && incoming.oauth.clientSecret?.trim() === MCP_MASKED_SECRET) {
-    const nextOAuth: McpOAuthConfig = { ...incoming.oauth };
-    if (existingHttp?.oauth?.clientSecret) {
-      nextOAuth.clientSecret = existingHttp.oauth.clientSecret;
-    } else {
+  if (incoming.url) {
+    next.url = restoreUrlSecrets(incoming.url, existingHttp?.url);
+  }
+  if (incoming.oauth) {
+    const submittedClientSecret = incoming.oauth.clientSecret;
+    if (isMaskedSecretSentinel(submittedClientSecret)) {
+      const nextOAuth: McpOAuthConfig = { ...incoming.oauth };
+      if (existingHttp?.oauth?.clientSecret) {
+        nextOAuth.clientSecret = existingHttp.oauth.clientSecret;
+      } else {
+        delete nextOAuth.clientSecret;
+      }
+      next.oauth = nextOAuth;
+    } else if (submittedClientSecret !== undefined && submittedClientSecret.trim() === '') {
+      const nextOAuth: McpOAuthConfig = { ...incoming.oauth };
       delete nextOAuth.clientSecret;
+      next.oauth = nextOAuth;
     }
-    next.oauth = nextOAuth;
   }
   return next;
 }
-

@@ -10,6 +10,8 @@ export interface McpOAuthFieldsProps {
   oauthClientSecret: string;
   onOAuthClientSecretChange: (value: string) => void;
   hasSavedClientSecret?: boolean;
+  /** 用户动过该输入框（包括清空）。清空 + dirty 表示保存后会删除已保存的 secret（P4）。 */
+  clientSecretDirty?: boolean;
   oauthScope: string;
   onOAuthScopeChange: (value: string) => void;
   oauthCallbackUrl: string;
@@ -32,6 +34,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   oauthClientSecret,
   onOAuthClientSecretChange,
   hasSavedClientSecret,
+  clientSecretDirty,
   oauthScope,
   onOAuthScopeChange,
   oauthCallbackUrl,
@@ -81,7 +84,11 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               value={oauthClientSecret}
               onChange={(e) => onOAuthClientSecretChange(e.target.value)}
               placeholder={
-                hasSavedClientSecret ? '已保存（留空则保持不变）' : '${OAUTH_CLIENT_SECRET}'
+                hasSavedClientSecret
+                  ? clientSecretDirty
+                    ? '将删除已保存的 Secret（留空提交即清除）'
+                    : '已保存（留空则保持不变）'
+                  : '${OAUTH_CLIENT_SECRET}'
               }
               className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
             />

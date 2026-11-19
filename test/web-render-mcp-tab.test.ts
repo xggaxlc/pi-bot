@@ -258,7 +258,7 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
   assert.ok(oauthHtml.includes('MCP OAuth 授权 · exa'));
   assert.ok(oauthHtml.includes('正在准备 OAuth 授权链接'));
 
-  // 已保存掩码密钥（••••••••）时：输入框不回填掩码字符，改用 placeholder 提示「已保存（留空则保持不变）」
+  // 已保存掩码密钥（哨兵常量）时：输入框不回填掩码字符，改用 placeholder 提示「已保存（留空则保持不变）」
   const maskedEditHtml = await renderUi(
     h(EditMcpModal, {
       open: true,
@@ -267,7 +267,7 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
         name: 'colab_masked',
         type: 'sse',
         url: 'https://colab.example.com/mcp',
-        oauth: { clientId: 'cid', clientSecret: '••••••••' },
+        oauth: { clientId: 'cid', clientSecret: mcpFormHelpers.MCP_MASKED_SECRET },
         connected: false,
         tools: [],
       },
@@ -275,7 +275,11 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
     }),
   );
   assert.ok(maskedEditHtml.includes('已保存（留空则保持不变）'));
-  assert.equal(maskedEditHtml.includes('value="••••••••"'), false, '掩码占位符不回填为明文 input value');
+  assert.equal(
+    maskedEditHtml.includes(`value="${mcpFormHelpers.MCP_MASKED_SECRET}"`),
+    false,
+    '掩码占位符不回填为明文 input value',
+  );
 
   // 非法变量名 ${1}（首字符为数字）应走 password 掩码，而合法 ${VAR_1} 走 text 明文显示
   const digitVarHtml = await renderUi(
@@ -296,3 +300,87 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
   assert.ok(digitVarHtml.includes('type="password"') && digitVarHtml.includes('value="${1}"'));
 });
 
+
+// ---------------------------------------------------------------------------
+// P2 / P3 / P4 / P9（MCP 密钥掩码收尾）
+// ---------------------------------------------------------------------------
+
+const mcpFormHelpers = await importWeb<{
+  MCP_MASKED_SECRET: string;
+  buildMcpPayloadFromForm: (fields: Record<string, unknown>) => {
+    oauth?: { clientId?: string; clientSecret?: string };
+  };
+}>('features/settings/mcp/mcpFormHelpers');
+
+const domainSecrets = await import('../src/domain/mcp-secrets.js');
+
+const baseSseFields = {
+  type: 'sse' as const,
+  command: '',
+  argsStr: '',
+  envStr: '',
+  cwd: '',
+  url: 'https://mcp.example.com/mcp',
+  headersStr: '',
+  oauthEnabled: true,
+  oauthClientId: 'cid',
+  oauthScope: '',
+  oauthCallbackUrl: '',
+  oauthCallbackPort: '',
+  oauthClientRegistration: 'auto' as const,
+  oauthAuthServerMetadataUrl: '',
+};
+
+test('P9 前端：掩码哨兵与后端常量逐字一致，且不与字面值冲突', () => {
+  assert.equal(mcpFormHelpers.MCP_MASKED_SECRET, domainSecrets.MCP_MASKED_SECRET);
+  assert.equal(mcpFormHelpers.MCP_MASKED_SECRET, '__MCP_MASKED_SECRET__');
+});
+
+test('P4 前端：未改动提交哨兵、主动清空提交空串、输入新值提交新值', () => {
+  const untouched = mcpFormHelpers.buildMcpPayloadFromForm({
+    ...baseSseFields,
+    oauthClientSecret: '',
+    hasSavedClientSecret: true,
+  });
+  assert.equal(untouched.oauth?.clientSecret, mcpFormHelpers.MCP_MASKED_SECRET);
+
+  const cleared = mcpFormHelpers.buildMcpPayloadFromForm({
+    ...baseSseFields,
+    oauthClientSecret: '',
+    hasSavedClientSecret: true,
+    oauthClientSecretDirty: true,
+  });
+  assert.equal(cleared.oauth?.clientSecret, '');
+
+  const replaced = mcpFormHelpers.buildMcpPayloadFromForm({
+    ...baseSseFields,
+    oauthClientSecret: 'brand-new-secret',
+    hasSavedClientSecret: true,
+    oauthClientSecretDirty: true,
+  });
+  assert.equal(replaced.oauth?.clientSecret, 'brand-new-secret');
+
+  // 没有已保存 secret 且未改动 -> 不提交 clientSecret
+  const fresh = mcpFormHelpers.buildMcpPayloadFromForm({
+    ...baseSseFields,
+    oauthClientSecret: '',
+  });
+  assert.equal(fresh.oauth !== undefined && 'clientSecret' in fresh.oauth, false);
+});
+
+test('P3 前端：占位符 + 明文混合值触发明文告警，纯引用不告警', () => {
+  const warn = (headersStr: string) =>
+    hasPlaintextSecretWarning({
+      type: 'sse',
+      envStr: '',
+      headersStr,
+      oauthEnabled: false,
+      oauthClientSecret: '',
+    });
+
+  assert.equal(warn('Authorization: Bearer ${TOKEN}'), false);
+  assert.equal(warn('Authorization: Bearer ${TOKEN}-plainfallback'), true);
+  assert.equal(warn('Authorization: ${TOKEN}'), false);
+  assert.equal(warn('Authorization: Basic ${USER}:${PASS}'), false);
+  assert.equal(warn('Authorization: Basic ${USER}:plain-password'), true);
+});

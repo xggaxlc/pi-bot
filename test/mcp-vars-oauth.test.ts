@@ -867,3 +867,79 @@ test('MCP ${VAR} fallback blocks all pi-ai provider env keys and PI_BOT_*, allow
   }
 });
 
+
+test('MCP status 对 args / url query 的明文密钥同样掩码，提交哨兵后落盘仍是明文（P2）', async () => {
+  const { MCP_MASKED_SECRET } = await import('../src/domain/mcp-secrets.js');
+  const { loadMcpConfig } = await import('../src/domain/mcp-config.js');
+  const plainArgValue = 'plain-arg-value-1234';
+  const plainQueryValue = 'plain-query-value-5678';
+
+  await upsertMcpServer('masked_args_srv', {
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)', `--token=${plainArgValue}`, '--port=8080'],
+  });
+  try {
+    const argsStatus = listMcpServersStatus().find((s) => s.name === 'masked_args_srv');
+    assert.ok(argsStatus);
+    assert.deepEqual(argsStatus.args, [
+      '-e',
+      'process.exit(0)',
+      `--token=${MCP_MASKED_SECRET}`,
+      '--port=8080',
+    ]);
+
+    // 提交带哨兵的 args：按 flag 名还原，落盘仍是明文
+    await upsertMcpServer('masked_args_srv', {
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)', `--token=${MCP_MASKED_SECRET}`, '--port=8080'],
+    });
+    const savedArgs = loadMcpConfig().mcpServers?.masked_args_srv;
+    assert.ok(savedArgs && 'command' in savedArgs);
+    assert.deepEqual(savedArgs.args, ['-e', 'process.exit(0)', `--token=${plainArgValue}`, '--port=8080']);
+  } finally {
+    await removeMcpServer('masked_args_srv');
+  }
+
+  await upsertMcpServer('masked_url_srv', {
+    url: `https://127.0.0.1:1/mcp?api_key=${plainQueryValue}&limit=10`,
+  });
+  try {
+    const urlStatus = listMcpServersStatus().find((s) => s.name === 'masked_url_srv');
+    assert.ok(urlStatus);
+    assert.equal(urlStatus.url, `https://127.0.0.1:1/mcp?api_key=${MCP_MASKED_SECRET}&limit=10`);
+
+    await upsertMcpServer('masked_url_srv', {
+      url: `https://127.0.0.1:1/mcp?api_key=${MCP_MASKED_SECRET}&limit=10`,
+    });
+    const savedUrl = loadMcpConfig().mcpServers?.masked_url_srv;
+    assert.ok(savedUrl && !('command' in savedUrl));
+    assert.equal(savedUrl.url, `https://127.0.0.1:1/mcp?api_key=${plainQueryValue}&limit=10`);
+  } finally {
+    await removeMcpServer('masked_url_srv');
+  }
+});
+
+test('MCP status 提交空 clientSecret 会删除已保存的 secret（P4）', async () => {
+  const { loadMcpConfig } = await import('../src/domain/mcp-config.js');
+
+  await upsertMcpServer('masked_oauth_clear', {
+    url: 'https://127.0.0.1:1/mcp',
+    oauth: { clientId: 'cid', clientSecret: 'stored-oauth-secret-value' },
+  });
+  try {
+    const before = loadMcpConfig().mcpServers?.masked_oauth_clear;
+    assert.ok(before && !('command' in before));
+    assert.equal(before.oauth?.clientSecret, 'stored-oauth-secret-value');
+
+    await upsertMcpServer('masked_oauth_clear', {
+      url: 'https://127.0.0.1:1/mcp',
+      oauth: { clientId: 'cid', clientSecret: '' },
+    });
+    const after = loadMcpConfig().mcpServers?.masked_oauth_clear;
+    assert.ok(after && !('command' in after));
+    assert.equal(after.oauth !== undefined && 'clientSecret' in after.oauth, false);
+    assert.equal(after.oauth?.clientId, 'cid');
+  } finally {
+    await removeMcpServer('masked_oauth_clear');
+  }
+});
