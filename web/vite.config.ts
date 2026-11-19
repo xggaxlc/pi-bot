@@ -192,8 +192,7 @@ export default defineConfig({
   build: {
     outDir: '../public',
     emptyOutDir: true, // public/ 下只剩构建产物；index.legacy.html 已删除，安全清空
-    // 给 `web/scripts/budget.mjs` 用：从 manifest 里取入口 chunk 与它的静态 import 闭包（比在压缩后的
-    // 代码里正则找 `import` 可靠）。产物在 `<outDir>/.vite/manifest.json`，不进 `assets/`。
+    // 产物清单保存在 `<outDir>/.vite/manifest.json`（不进 `assets/`），便于体积巡检与静态引用核对。
     manifest: true,
     rollupOptions: {
       output: { advancedChunks: { groups: vendorChunkGroups() } },

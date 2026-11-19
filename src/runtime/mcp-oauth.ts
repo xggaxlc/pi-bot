@@ -21,15 +21,17 @@ import { resolveMcpServerConfig } from '../domain/mcp-secrets.js';
 import { createLogger } from '../log.js';
 import {
   formatMcpErrorMessage,
+  loadMcpConfig,
+  toMcpOAuthSettings,
+} from '../domain/mcp-config.js';
+import {
   globalMcpManager,
   listMcpServersStatus,
-  loadMcpConfig,
   registerMcpOAuthCleanupHooks,
   removeToolsForServer,
   syncCodemodeMcpNamespaces,
   testMcpServer,
-  toMcpOAuthSettings,
-} from '../plugins/mcp.js';
+} from './mcp-manager.js';
 
 const log = createLogger('mcp-oauth');
 

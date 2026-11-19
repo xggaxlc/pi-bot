@@ -249,6 +249,15 @@ export interface RuntimePurgeOptions {
    * 平台用它把订阅与召回索引摘掉：那两件事都是同步的，而且必须在正文消失之前做完（`watch.stop()` 会读会话）。
    */
   beforeDelete?: (victims: readonly string[]) => void;
+  /** SQLite 锁等待上限（毫秒），默认 5000。异步入口内部以 0 尝试并让出事件循环重试，避免单线程自死锁。 */
+  busyTimeoutMs?: number;
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { errcode?: unknown; message?: unknown };
+  if (e.errcode === 5 || e.errcode === 6) return true;
+  return typeof e.message === 'string' && /database is locked|database table is locked/i.test(e.message);
 }
 
 /**
@@ -291,6 +300,10 @@ export function purgeRuntimeConversations(options: RuntimePurgeOptions): Runtime
     .filter((id) => Number.isFinite(id) && id > 0);
   if (seeds.length === 0) return result;
 
+  const busyTimeoutMs =
+    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs)
+      ? Math.max(0, Math.floor(options.busyTimeoutMs))
+      : 5000;
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(options.file);
@@ -299,7 +312,7 @@ export function purgeRuntimeConversations(options: RuntimePurgeOptions): Runtime
     throw new Error(`打不开 runtime.db（${options.file}）：${error instanceof Error ? error.message : String(error)}`);
   }
   try {
-    db.exec('PRAGMA busy_timeout = 5000');
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     db.exec('BEGIN IMMEDIATE');
     try {
       const closure = expandOwnedConversations(db, [...new Set(seeds)]);
@@ -370,6 +383,32 @@ export function purgeRuntimeConversations(options: RuntimePurgeOptions): Runtime
     );
   }
   return result;
+}
+
+/**
+ * 异步版 {@link purgeRuntimeConversations}：在同进程与 `pi-durable` 的异步 `NodeSqliteDatabase.transaction()`
+ * 共享 `runtime.db` 时，不能靠同步 `PRAGMA busy_timeout` 阻塞事件循环（会卡住同线程正在 `await` 的 durable 事务
+ * 导致单线程自死锁）。这里每次以 `busyTimeoutMs: 0` 尝试 `BEGIN IMMEDIATE`，遇锁立刻让出事件循环退避重试。
+ */
+export async function purgeRuntimeConversationsAsync(options: RuntimePurgeOptions): Promise<RuntimePurgeResult> {
+  const maxWaitMs =
+    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs)
+      ? Math.max(0, Math.floor(options.busyTimeoutMs))
+      : 5000;
+  const deadline = Date.now() + maxWaitMs;
+  let delayMs = 5;
+  for (;;) {
+    try {
+      return purgeRuntimeConversations({ ...options, busyTimeoutMs: 0 });
+    } catch (error) {
+      if (!isSqliteBusyError(error) || Date.now() >= deadline) {
+        throw error;
+      }
+      const remaining = deadline - Date.now();
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(delayMs, Math.max(1, remaining))));
+      delayMs = Math.min(delayMs * 2, 50);
+    }
+  }
 }
 
 /**

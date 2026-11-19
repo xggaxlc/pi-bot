@@ -23,7 +23,7 @@ import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { closeCodemodeSandbox } from '../plugins/codemode.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
-import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
+import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
 import type { CollabService, ReportToUserInput } from './collab-service.js';
@@ -193,7 +193,7 @@ export class Platform {
         this.handleLiveRunningChange(conversationId, botId, running),
       refreshMemory: (conversationId) => this.refreshMemory(conversationId),
       toThreadEntry: (record) => this.toThreadEntry(record),
-      subscribe: (conversationId) => this.subscribe(conversationId),
+      subscribe: () => { this.conversations.startCommitObserver(); return () => {}; },
       unsubscribe: (conversationId) => this.unsubscribe(conversationId),
       archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
       liveState: (conversationId) => this.liveState(conversationId),
@@ -300,8 +300,6 @@ export class Platform {
       },
       ctx,
     );
-    this.harness.resume();
-
     this.threads = createPlatformThreads({
       harness: this.harness,
       store: this.store,
@@ -310,6 +308,10 @@ export class Platform {
       models: this.models,
       db: this.db,
     });
+    // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
+    await this.threads.threads();
+    this.conversations.startCommitObserver();
+    this.harness.resume();
     await runBootRepairs({
       threads: this.threads,
       db: this.db,
@@ -351,6 +353,7 @@ export class Platform {
     await this.webhooks.stop();
     this.workRuntime.stopClocks();
     this.uploads.stop();
+    this.conversations.stopCommitObserver();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
@@ -401,8 +404,9 @@ export class Platform {
   async initThread(tx: Tx, conversationId: ConversationId, init: Parameters<ConversationService['initThread']>[2]): Promise<void> { return await this.conversations.initThread(tx, conversationId, init); }
   async ensureDmThread(botId: string): Promise<Conversation> {
     const dm = await this.conversations.ensureDmThread(botId);
-    // Ensure newly created DMs are observed so first activity events reach the sidebar.
-    this.subscribe(String(dm.id));
+    // Remember botId immediately for synchronous recall indexing & bot_status via global commit observer.
+    this.live.rememberBot(String(dm.id), botId);
+    this.conversations.startCommitObserver();
     return dm;
   }
   async createTaskWorkerConversation(input: Parameters<ConversationService['createTaskWorkerConversation']>[0]) { return await this.conversations.createTaskWorkerConversation(input); }
@@ -444,12 +448,24 @@ export class Platform {
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined { return this.live.toThreadEntry(record); }
 
   private async reindexThreads(): Promise<void> {
+    this.conversations.startCommitObserver();
     const threads = await this.threads.threads();
     for (const thread of threads) {
       this.live.rememberBot(thread.conversationId, thread.botId);
-      this.subscribe(thread.conversationId);
     }
-    log.info(`observing ${threads.length} thread(s)`);
+    // P-b: Seed missing recall chunks in bounded batches without opening permanent per-thread watches.
+    const CONCURRENCY = 8;
+    for (let i = 0; i < threads.length && !this.stopping; i += CONCURRENCY) {
+      const batch = threads.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map((thread) => {
+          if (this.stopping) return Promise.resolve();
+          const alreadyIndexed = this.memoryDb.indexedEntries(thread.conversationId);
+          return this.conversations.seedThreadIndex(thread.conversationId, alreadyIndexed);
+        }),
+      );
+    }
+    log.info(`seeded recall index for ${threads.length} thread(s) (on-demand subscriptions active)`);
   }
 
   // ------------------------- collaboration (`work.ts` & `collab-service.ts`)

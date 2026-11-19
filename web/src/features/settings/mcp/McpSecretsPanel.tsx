@@ -1,0 +1,143 @@
+import React, { useState } from 'react';
+import { AlertCircle, ShieldCheck, Trash2 } from 'lucide-react';
+import type { SecretMeta } from '../../../types';
+
+export const McpSecretsSection: React.FC<{
+  secrets: SecretMeta[];
+  loading: boolean;
+  onSaveSecret?: (input: { name: string; value: string; label?: string }) => Promise<void>;
+  onDeleteSecret?: (name: string) => Promise<void>;
+}> = ({ secrets, loading, onSaveSecret, onDeleteSecret }) => {
+  const [varName, setVarName] = useState('');
+  const [varValue, setVarValue] = useState('');
+  const [varLabel, setVarLabel] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deletingName, setDeletingName] = useState<string | null>(null);
+  const [secretError, setSecretError] = useState<string | null>(null);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveSecret) return;
+    const trimmedName = varName.trim().toUpperCase();
+    if (!trimmedName || !varValue) return;
+    setSaving(true);
+    setSecretError(null);
+    try {
+      await onSaveSecret({
+        name: trimmedName,
+        value: varValue,
+        ...(varLabel.trim() ? { label: varLabel.trim() } : {}),
+      });
+      setVarName('');
+      setVarValue('');
+      setVarLabel('');
+    } catch (err) {
+      setSecretError(err instanceof Error ? err.message : '保存凭据变量失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (name: string) => {
+    if (!onDeleteSecret) return;
+    setDeletingName(name);
+    setSecretError(null);
+    try {
+      await onDeleteSecret(name);
+    } catch (err) {
+      setSecretError(err instanceof Error ? err.message : '删除凭据变量失败');
+    } finally {
+      setDeletingName(null);
+    }
+  };
+
+  return (
+    <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>MCP 凭据变量（隔离存储）</span>
+          </h3>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
+            在 MCP 的请求头 / 环境变量 / OAuth 配置中写 <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">{'${变量名}'}</code> 即可引用；明文保存在隔离区，Bot 无法直接读取。
+          </p>
+        </div>
+      </div>
+
+      {secretError && (
+        <div
+          role="alert"
+          className="px-2.5 py-1.5 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1.5"
+        >
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span className="break-all">{secretError}</span>
+        </div>
+      )}
+
+      {onSaveSecret && (
+        <form onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+          <input
+            type="text"
+            value={varName}
+            onChange={(e) => setVarName(e.target.value)}
+            placeholder="变量名，如 EXA_API_KEY"
+            className="sm:col-span-4 h-7 px-2 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
+          />
+          <input
+            type="password"
+            value={varValue}
+            onChange={(e) => setVarValue(e.target.value)}
+            placeholder="凭据值（保存后不回显）"
+            className="sm:col-span-4 h-7 px-2 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
+          />
+          <input
+            type="text"
+            value={varLabel}
+            onChange={(e) => setVarLabel(e.target.value)}
+            placeholder="备注（可选）"
+            className="sm:col-span-2 h-7 px-2 text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
+          />
+          <button
+            type="submit"
+            disabled={saving || !varName.trim() || !varValue}
+            className="sm:col-span-2 h-7 px-2.5 rounded-md bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            {saving ? '保存中…' : '保存变量'}
+          </button>
+        </form>
+      )}
+
+      {loading ? (
+        <div className="text-[11px] text-[var(--text-muted)]">加载凭据变量中…</div>
+      ) : secrets.length === 0 ? (
+        <div className="text-[11px] text-[var(--text-muted)]">暂未保存 MCP 凭据变量（也可直接引用进程环境变量）。</div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {secrets.map((sec) => (
+            <div
+              key={sec.name}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px]"
+              title={sec.label || sec.name}
+            >
+              <code className="font-mono font-medium text-[var(--text-primary)]">{`\${${sec.name}}`}</code>
+              {sec.label && <span className="text-[var(--text-muted)] truncate max-w-[140px]">· {sec.label}</span>}
+              {onDeleteSecret && (
+                <button
+                  type="button"
+                  onClick={() => void handleDelete(sec.name)}
+                  disabled={deletingName === sec.name}
+                  className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer disabled:opacity-50"
+                  aria-label={`删除变量 ${sec.name}`}
+                  title="删除变量"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};

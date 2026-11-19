@@ -21,14 +21,26 @@ const log = createLogger('mcp-secrets');
 
 const MCP_VAR_REF_RE = /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const SENSITIVE_PROC_VAR_RE = /(?:key|token|secret|password|auth|credential|cookie|session|private)/i;
+/**
+ * Host process env vars that must NEVER leak to external MCP servers via `${VAR}` fallback.
+ * If an operator intentionally wants an MCP server to use one of these values, they must store it
+ * explicitly in the isolated MCP secrets vault (`_mcp.json`).
+ */
+const BLOCKED_MCP_PROC_ENV_RE =
+  /^(?:PI_BOT_.*|(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE|DEEPSEEK|OPENROUTER|AZURE_OPENAI|XAI|MISTRAL|GROQ|COHERE|TOGETHER|PERPLEXITY|BEDROCK)_.*|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GH_TOKEN|GITHUB_TOKEN|NPM_TOKEN|SSH_AUTH_SOCK)$/;
+
+export function isBlockedMcpProcessEnvVar(varName: string): boolean {
+  return BLOCKED_MCP_PROC_ENV_RE.test(varName);
+}
 
 export class McpVariableError extends Error {
   readonly serverName: string;
   readonly varName: string;
 
-  constructor(serverName: string, varName: string) {
+  constructor(serverName: string, varName: string, reason?: string) {
     super(
-      `MCP 服务 "${serverName}" 引用了未定义的变量 "\${${varName}}"（请在「设置 → MCP 服务 → 凭据变量」或进程环境变量中配置）`,
+      reason ??
+        `MCP 服务 "${serverName}" 引用了未定义的变量 "\${${varName}}"（请在「设置 → MCP 服务 → 凭据变量」或进程环境变量中配置）`,
     );
     this.name = 'McpVariableError';
     this.serverName = serverName;
@@ -129,6 +141,13 @@ export function resolveMcpString(
       const value = vaultValues[varName]!;
       if (value.length >= MIN_SECRET_VALUE_LEN) usedSecrets.add(value);
       return value;
+    }
+    if (isBlockedMcpProcessEnvVar(varName)) {
+      throw new McpVariableError(
+        serverName,
+        varName,
+        `MCP 服务 "${serverName}" 不允许直接从宿主进程环境变量读取 "\${${varName}}"（请改在「设置 → MCP 服务 → 凭据变量」中显式配置）`,
+      );
     }
     const envVal = process.env[varName];
     if (envVal !== undefined) {

@@ -97,14 +97,17 @@ export function applySnapshotEntries(
   });
 }
 
+export function ingestTranscriptEntries(incoming: ThreadEntry[]): void {
+  if (incoming.length === 0) return;
+  const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
+  for (const item of absorbed.dropped) releaseTempMedia(item);
+  setEntries(absorbed.window.entries);
+}
+
 export function collectEntriesNotifications(
   incoming: ThreadEntry[],
   conversationId: string,
 ): NotificationPayload[] {
-  const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
-  for (const item of absorbed.dropped) releaseTempMedia(item);
-  setEntries(absorbed.window.entries);
-
   const state = store.get();
   const visibilityState = typeof document !== 'undefined' ? document.visibilityState : 'visible';
   const unreadRowBotId = Object.values(state.unread.rows).find(

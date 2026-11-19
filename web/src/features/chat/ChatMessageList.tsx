@@ -210,8 +210,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const scheduleMap = useMemo(() => new Map(schedules.map((s) => [s.id, s])), [schedules]);
 
-  const activeBotPendingApprovals = approvals.filter(
-    (a) => a.botId === activeBot?.id && a.status === 'pending'
+  const activeBotPendingApprovals = useMemo(
+    () => approvals.filter((a) => a.botId === activeBot?.id && a.status === 'pending'),
+    [approvals, activeBot?.id],
   );
 
   const recentBotTasks = useMemo(() => {
@@ -241,19 +242,30 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       ...reportStacks.stacks.keys(),
     ]);
     return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
-  }, [shownEntries, workCards.hidden, reportStacks.folded, showThinking, showTools]);
+  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools]);
   /**
    * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
    */
-  const rows: ChatEntryRowModel[] = buildChatEntryRows({
-    entries: alignedEntries,
-    shownEntries,
-    workCards,
-    reportStacks,
-    processGroups,
-    showThinking,
-  });
+  const rows: ChatEntryRowModel[] = useMemo(
+    () =>
+      buildChatEntryRows({
+        entries: alignedEntries,
+        shownEntries,
+        workCards,
+        reportStacks,
+        processGroups,
+        showThinking,
+      }),
+    [alignedEntries, shownEntries, workCards, reportStacks, processGroups, showThinking],
+  );
+
+  const lastVisibleRowIdx = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (!rows[i].hidden) return i;
+    }
+    return -1;
+  }, [rows]);
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
     // 判定只认结构化字段（W-w）：「有 `taskId` 就禁止再扫正文」，否则正文里一句长得像表头的话就会
@@ -354,7 +366,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           turnStreaming={
             !deferTrailingProcess &&
             Boolean(row.showTurnHeader && liveState?.running) &&
-            !rows.slice(idx + 1).some((later) => !later.hidden)
+            idx >= lastVisibleRowIdx
           }
           hideBubbleHeader={row.hideBubbleHeader}
           thinkingFolded={row.thinkingFolded}

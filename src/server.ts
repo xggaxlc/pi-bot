@@ -16,8 +16,10 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
-import { Platform } from './runtime/platform.js';
-import type { ThreadEntry } from './runtime/platform.js';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { HISTORY_PAGE_MAX, Platform } from './runtime/platform.js';
+import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
+import { conversationIdOf } from './runtime/ids.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -53,7 +55,7 @@ import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
-import { DesktopService } from './runtime/desktop-service.js';
+import { DesktopService } from './runtime/desktop/service.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
@@ -219,27 +221,26 @@ app.get('/api/bootstrap', async (c) => {
 
 // ---------------------------------------------------------------- system
 const SERVER_STARTED_AT = Date.now();
+let cachedRepoCommit: string | undefined;
 
-app.get('/api/system/version', (c) => {
-  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-  const port = Number(process.env.PI_BOT_PORT ?? 3210);
-  const health = getHealthStatus();
+function resolveServerCommit(): string {
+  const fromEnv = process.env.PI_BOT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA;
+  if (fromEnv) return fromEnv;
+  if (cachedRepoCommit !== undefined) return cachedRepoCommit;
 
   const repoRoot = findRepoRoot();
-  let commit = process.env.PI_BOT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA || 'unknown';
-  if (commit === 'unknown') {
-    try {
-      const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 2000,
-      });
-      if (out.status === 0 && out.stdout.trim()) {
-        commit = out.stdout.trim();
-      }
-    } catch {
-      // ignore
+  let commit = 'unknown';
+  try {
+    const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    if (out.status === 0 && out.stdout.trim()) {
+      commit = out.stdout.trim();
     }
+  } catch {
+    // ignore
   }
   if (commit === 'unknown') {
     try {
@@ -252,6 +253,15 @@ app.get('/api/system/version', (c) => {
       // ignore
     }
   }
+  cachedRepoCommit = commit;
+  return commit;
+}
+
+app.get('/api/system/version', (c) => {
+  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
+  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const health = getHealthStatus();
+  const commit = resolveServerCommit();
 
   return c.json({
     version: health.version,
@@ -365,9 +375,31 @@ registerDesktop(app, desktopService);
 app.get('/api/events', async (c) => {
   const conversationId = c.req.query('conversationId');
   const botId = c.req.query('botId');
+  const rawSinceSeq = c.req.query('sinceSeq');
+  const parsedSinceSeq = rawSinceSeq !== undefined ? Number(rawSinceSeq) : NaN;
+  const sinceSeq = Number.isSafeInteger(parsedSinceSeq) && parsedSinceSeq > 0 ? parsedSinceSeq : 0;
 
   return streamSSE(c, async (stream) => {
+    // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
+    // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。
+    let closed = false;
+    let stopWait: (() => void) | undefined;
+    let unsubscribeThread: (() => void) | undefined;
+    let unsubscribeEvents: (() => void) | undefined;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      stopWait?.();
+      unsubscribeThread?.();
+      unsubscribeThread = undefined;
+      unsubscribeEvents?.();
+      unsubscribeEvents = undefined;
+    };
+    stream.onAbort(cleanup);
+
     const send = async (type: string, data: unknown) => {
+      if (closed) return;
       try {
         await stream.writeSSE({ event: type, data: JSON.stringify(data) });
       } catch {
@@ -375,44 +407,166 @@ app.get('/api/events', async (c) => {
       }
     };
 
+    // W-q: Subscribe BEFORE awaiting initial transcript/live reads and buffer events during init so nothing
+    // committed during the async read window is lost between snapshot/delta and live streaming.
+    let initializing = true;
+    const pendingEntries: ThreadEntry[] = [];
+    let pendingLive: LiveStateView | undefined;
+
     if (conversationId) {
-      const [transcript, live] = await Promise.all([
-        platform.transcriptWindow(conversationId),
-        platform.liveState(conversationId),
-      ]);
-      await send('snapshot', { conversationId, entries: transcript.entries, truncated: transcript.truncated, live });
+      unsubscribeThread = platform.subscribe(conversationId, {
+        onEntries: (entries: ThreadEntry[]) => {
+          if (initializing) {
+            pendingEntries.push(...entries);
+            return;
+          }
+          void send('entries', { conversationId, entries });
+        },
+        onLive: (live) => {
+          if (initializing) {
+            pendingLive = live;
+            return;
+          }
+          void send('live', live);
+        },
+      });
     }
 
-    const unsubscribeThread = conversationId
-      ? platform.subscribe(conversationId, {
-          onEntries: (entries: ThreadEntry[]) => void send('entries', { conversationId, entries }),
-          onLive: (live) => void send('live', live),
-        })
-      : undefined;
+    let maxSentSeq = sinceSeq;
+    if (conversationId && !closed) {
+      if (sinceSeq > 0) {
+        const inspectSinceSeqSafety = async (): Promise<boolean> => {
+          try {
+            const conv = await platform.harnessInstance.conversation(
+              conversationIdOf(conversationId),
+              BACKGROUND_CONTEXT,
+            );
+            if (!conv) return false;
+            const [rawTail, rawDelta] = await Promise.all([
+              conv.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT),
+              conv.entries(
+                { order: 'ascending' },
+                HISTORY_PAGE_MAX,
+                { after: sinceSeq, order: 'ascending' },
+                BACKGROUND_CONTEXT,
+              ),
+            ]);
+            const latestId = rawTail.items[0] ? Number(rawTail.items[0].id) : 0;
+            // Stale sinceSeq past DB tip (e.g. DB restore/reset/empty thread) must fall back to full snapshot.
+            if (!Number.isSafeInteger(latestId) || latestId < sinceSeq) return false;
+            // More than one page, topic reset, or attachment tombstone affecting older entries requires snapshot.
+            if (rawDelta.next) return false;
+            if (rawDelta.items.some((r) => r.kind === 'pi.reset' || r.kind === 'app.bot-file-removed')) {
+              return false;
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        };
 
-    const unsubscribeEvents = platform.events.subscribe((event) => {
-      // Global events go to every subscriber: one connection per tab carries this conversation *and* the
-      // rest-of-app facts, so a page never needs a second EventSource (D45).
-      if (botId && 'botId' in event.data && event.data.botId !== botId) return;
-      void send(event.type, event.data);
-    });
+        const [deltaSafe, delta, live] = await Promise.all([
+          inspectSinceSeqSafety(),
+          platform.historyPage(conversationId, {
+            limit: HISTORY_PAGE_MAX,
+            cursor: { after: sinceSeq, order: 'ascending' },
+          }),
+          platform.liveState(conversationId),
+        ]);
+        if (!closed) {
+          const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
+          if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
+            const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
+            for (const entry of fresh) {
+              if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+            }
+            if (fresh.length > 0) {
+              await send('entries', { conversationId, entries: fresh });
+            }
+            if (!closed) {
+              const initLive = pendingLive ?? live;
+              pendingLive = undefined;
+              await send('live', initLive);
+            }
+          } else {
+            const transcript = await platform.transcriptWindow(conversationId);
+            if (!closed) {
+              // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
+              maxSentSeq = 0;
+              for (const entry of transcript.entries) {
+                if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+              }
+              const initLive = pendingLive ?? live;
+              pendingLive = undefined;
+              await send('snapshot', {
+                conversationId,
+                entries: transcript.entries,
+                truncated: transcript.truncated,
+                live: initLive,
+              });
+            }
+          }
+        }
+      } else {
+        const [transcript, live] = await Promise.all([
+          platform.transcriptWindow(conversationId),
+          platform.liveState(conversationId),
+        ]);
+        if (!closed) {
+          maxSentSeq = 0;
+          for (const entry of transcript.entries) {
+            if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+          }
+          const initLive = pendingLive ?? live;
+          pendingLive = undefined;
+          await send('snapshot', {
+            conversationId,
+            entries: transcript.entries,
+            truncated: transcript.truncated,
+            live: initLive,
+          });
+        }
+      }
+    }
 
-    await send('connected', {
-      at: Date.now(),
-      conversationId: conversationId ?? null,
-      statuses: platform.botStatuses(),
-    });
+    // Drain buffered events while `initializing` stays true so new arrivals cannot race ahead out of order.
+    const seenBufferedIds = new Set<string>();
+    while (!closed && conversationId && (pendingEntries.length > 0 || pendingLive !== undefined)) {
+      if (pendingEntries.length > 0) {
+        const batch = pendingEntries.splice(0, pendingEntries.length);
+        const buffered: ThreadEntry[] = [];
+        for (const entry of batch) {
+          if (entry.seq <= maxSentSeq || seenBufferedIds.has(entry.id)) continue;
+          seenBufferedIds.add(entry.id);
+          if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+          buffered.push(entry);
+        }
+        if (buffered.length > 0) {
+          await send('entries', { conversationId, entries: buffered });
+        }
+      }
+      if (!closed && pendingLive !== undefined) {
+        const latestLive = pendingLive;
+        pendingLive = undefined;
+        await send('live', latestLive);
+      }
+    }
+    initializing = false;
 
-    // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
-    // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。
-    let closed = false;
-    let stopWait: (() => void) | undefined;
-    stream.onAbort(() => {
-      closed = true;
-      stopWait?.();
-      unsubscribeThread?.();
-      unsubscribeEvents();
-    });
+    if (!closed) {
+      unsubscribeEvents = platform.events.subscribe((event) => {
+        // Global events go to every subscriber: one connection per tab carries this conversation *and* the
+        // rest-of-app facts, so a page never needs a second EventSource (D45).
+        if (botId && 'botId' in event.data && event.data.botId !== botId) return;
+        void send(event.type, event.data);
+      });
+
+      await send('connected', {
+        at: Date.now(),
+        conversationId: conversationId ?? null,
+        statuses: platform.botStatuses(),
+      });
+    }
 
     // 20 秒一次的 keep-alive（浏览器 / 反代靠它认出连接还活着）。等待本身可被 abort 打断，且定时器会清掉：
     // 留一个 20 秒的 timer 在那儿，进程就不会及时退出。
@@ -434,6 +588,7 @@ app.get('/api/events', async (c) => {
         break;
       }
     }
+    cleanup();
   });
 });
 
@@ -499,6 +654,7 @@ installCrashHandlers({
   stop: async () => {
     maintenance.stop();
     staleWork.stop();
+    alarmAudit.stop();
     await desktopWs?.close();
     await desktopService.stop();
     await platform.stop();

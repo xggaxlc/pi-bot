@@ -86,7 +86,7 @@ export interface ChatAreaProps {
   /** 拉聊天记录失败的可读文案：消息区显示错误态 + 重试，也不能落空态。 */
   transcriptError?: string | null;
   onRetryTranscript?: () => void;
-  liveState: LiveStateView | null;
+  liveState?: LiveStateView | null;
   tasks: BoardTask[];
   schedules?: ScheduledTask[];
   defaultTimezone?: string;
@@ -137,7 +137,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   transcriptLoading = false,
   transcriptError = null,
   onRetryTranscript,
-  liveState,
+  liveState: liveStateProp,
   tasks,
   schedules = [],
   defaultTimezone,
@@ -170,6 +170,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   showThinking = true,
   showTools = false,
 }) => {
+  const storeLiveState = useSlice((state) => state.threads.live);
+  const liveState = liveStateProp !== undefined ? liveStateProp : storeLiveState;
   const {
     rightPanelOpen,
     updateRightPanelOpen,

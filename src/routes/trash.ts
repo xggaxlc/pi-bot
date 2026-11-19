@@ -17,7 +17,7 @@ import {
   restoreTrashedUpload,
 } from '../domain/uploads-trash.js';
 import type { Platform } from '../runtime/platform.js';
-import { invalidateUploadsIndex, isStoredUploadPresent } from '../uploads-gc.js';
+import { invalidateUploadsIndex, isStoredUploadPresent } from '../media/uploads-gc.js';
 import { parseJsonBody } from './http.js';
 
 const restoreUploadSchema = obj(

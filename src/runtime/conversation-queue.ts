@@ -8,8 +8,8 @@ import type {
   Harness,
   SubmissionId,
 } from '@earendil-works/pi-durable';
-import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage } from '../attachments.js';
-import type { UserContent } from '../attachments.js';
+import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage } from '../media/inbound-attachments.js';
+import type { UserContent } from '../media/inbound-attachments.js';
 import type { BoardTask } from '../domain/types.js';
 import { conversationIdOf } from './ids.js';
 import { QUEUED_FILE_LINE } from './live-view.js';

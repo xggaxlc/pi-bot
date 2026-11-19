@@ -2,7 +2,7 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 [`decisions/INDEX.md`](decisions/INDEX.md) 核对；有疑问以代码与决策索引为准。
 
-当前主线已发布 **`v0.22.0`（决策收录至 D243）**：`v0.4.0`–`v0.8.0` 完成了 Phase 0–3 主体、`as any` 清零与 D232 `< 0.6.0` 旧三表清理；`v0.9.0`–`v0.22.0` 陆续落地了 `fallbackModel` 设置页 UI（R-14 全段收口）、可选单密码访问闸门（D236）、远程桌面、窄屏顶栏收纳（D237）、跨会话记忆整理（D238，已于 D253 下线）、文字回复关闭决定卡（D239）、分身可指定模型/思考等级与回执副本清场（D240）、`platform` Bot/分组/工作目录管理工具、`codemode` 沙箱（默认关闭）、`request_secret` 凭据卡片、聊天区常驻待办面板 `TodoPanel`、瞬时贴底滚动、能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离（P2 / D235）以及分身执行中状态实时同步（#372）。
+当前主线已发布 **`v0.33.0`**：`v0.4.0`–`v0.8.0` 完成了 Phase 0–3 主体、`as any` 清零与 D232 `< 0.6.0` 旧三表清理；`v0.9.0`–`v0.29.0` 陆续落地了 `fallbackModel` 设置页 UI（R-14 全段收口）、可选单密码访问闸门（D236）、远程桌面、窄屏顶栏收纳（D237）、文字回复关闭决定卡（D239）、分身可指定模型/思考等级与回执副本清场（D240）、`platform` Bot/分组/工作目录管理工具、`codemode` 沙箱、`request_secret` 凭据卡片、`TodoPanel`、能力清单单一来源与动态分流（D243）、事件 XML 信封与不可信数据隔离（P2 / D235）、MCP `${VAR}` 凭据库与远程 OAuth 2.0、Webhook 与轻量跟进提醒、以及跨端已读水线与延迟审批恢复；`v0.30.0`–`v0.33.0` 完成了 v2 架构模块化重构（M1–M4）、消息引用回复与历史跳转定位。
 
 只记**状态**和**下一步**。早期方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)（保持归档只读）；现行 v2 架构模块化重构方案（M1–M4）见 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)；R-01…R-18 的历史拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（由 `node scripts/decisions-index.mjs` 生成，不手改）。
 
@@ -119,19 +119,19 @@
 | G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | 体验优先；随前端拆包继续按需降载 |
 | G-44 / G-45 日志统计 / 文案分散 | P3 | 不影响运行正确性 |
 
-## v2 架构模块化重构（M1–M4）
+## v2 架构模块化重构（M1–M4，已于 v0.30.0 落地）
 
-围绕去历史包袱与单一职责模块化拆分，见详细规格 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)：
+围绕去历史包袱与单一职责模块化拆分，见详细规格 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md)（已落地并清理全部过渡 barrel）：
 
-| 里程碑 | 范围 | 核心内容 |
+| 里程碑 | 状态 | 核心内容 |
 | --- | --- | --- |
-| **M1** | 运行时清理与域子模块 | 退役 `assignment.ts` / `subagent.ts` / `scheduler.ts` `defineRunTask` 等 4 个旧任务定义；`waitBounded` 迁入 `session-probe.ts`；`live-view-entries.ts` 拆出 `stream-timing.ts` 与 `live-view-tombstones.ts`；桌面模块收拢至 `src/runtime/desktop/`；收口 `CollabService` → `WorkService` 冗余透传；移除 `Platform` 上 `webhooks` / `approvals` WeakMap 旁路 |
-| **M2** | 域模型、数据库与媒体整合 | 新增编译期穷举 `src/domain/bot-schema.ts`（`Record<keyof BotConfig, ...>`）取代 `store.ts` 人工同步；`src/db.ts` 拆出 `src/db/{schema,health-probe,watermarks,work-board}.ts`；根级媒体模块整合入 `src/media/` 并保留 barrel |
-| **M3** | 插件模块化 | `src/plugins/coding.ts` 拆为 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`src/plugins/platform.ts` 拆为 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts` |
-| **M4** | 前端组件与 API 模块化 | 拆解 `EditBotModal.tsx`、`AboutTab.tsx`、`DecisionCard.tsx`、`Sidebar.tsx`；`useAppEvents.ts` 与 `web/src/lib/api/` 按域模块化并与 `src/contracts/` 共享 DTO 对齐 |
+| **M1** | **已落地** | 退役 `assignment.ts` / `subagent.ts` / `scheduler.ts` `defineRunTask` 等 4 个旧任务定义；`waitBounded` 迁入 `session-probe.ts`；`live-view-entries.ts` 拆出 `stream-timing.ts`、`live-view-tombstones.ts` 与 `live-view-text.ts`（零运行时循环依赖）；桌面模块收拢至 `src/runtime/desktop/`；收口 `CollabService` → `WorkService` 冗余透传；移除 `Platform` 上 `webhooks` / `approvals` WeakMap 旁路 |
+| **M2** | **已落地** | 新增编译期穷举 `src/domain/bot-schema.ts`（`Record<keyof BotConfig, ...>`）取代 `store.ts` 人工同步；`src/db.ts` 拆出 `src/db/{schema,query-types,health-probe,watermarks,work-board}.ts`；根级媒体模块整合入 `src/media/` |
+| **M3** | **已落地** | `src/plugins/coding.ts` 拆为 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`src/plugins/platform.ts` 拆为 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts` |
+| **M4** | **已落地** | 拆解 `EditBotModal.tsx`、`AboutTab.tsx`、`DecisionCard.tsx`、`Sidebar.tsx`；`useAppEvents.ts` 与 `web/src/lib/api/` 按域模块化并与 `src/contracts/` 共享 DTO 对齐 |
 
 ## 下一步
 
-1. **推进 v2 架构模块化重构（M1–M4）**：按 [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md) 完成运行时旧任务退役与前后端大文件模块拆解，确保 `npm run check`、`prompt:snapshot` 与 `check-docs-links.mjs` 全绿。
+1. **推进 v3 性能与工程优化**：完成前端流式渲染全链隔离、后端热路径同步 I/O 收敛、`P-b` 按需线程订阅、`W-q` SSE `?sinceSeq=` 增量重连、剩余超大文件（M5）模块化拆解与 CI 并行化。
 2. **暂缓 / 不再排期**：`T-g`、`R-04` 日预算（D195）、`W-m` 技能页（D195）、`G-1b / G-1c`（按需）。
-3. **后续按需排期**：`C1-b`（截止时间落盘）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`、以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
+3. **后续按需排期**：`C1-b`（截止时间落盘）、`completed` 任务的 `continueId` 续跑、`G-10b`、以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。

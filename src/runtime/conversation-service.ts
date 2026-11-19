@@ -11,8 +11,8 @@ import type {
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
-import { displayMessage, modelContent, storeAttachments } from '../attachments.js';
-import type { IncomingFile, UserContent } from '../attachments.js';
+import { displayMessage, modelContent, storeAttachments } from '../media/inbound-attachments.js';
+import type { IncomingFile, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';
@@ -76,6 +76,7 @@ export interface ThreadSubscription {
   seen: Set<string>;
   pinned: boolean;
   onTodosChanged?: (todosDoc: TodosDoc | undefined) => void;
+  onCommitEntry?: (record: EntryRecord) => void;
   stop: () => void;
 }
 
@@ -114,36 +115,123 @@ export function buildUserModelText(
 
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
+  private readonly observedRunning = new Map<string, boolean>();
 
-  private ensureCommitObserver(): void {
+  /**
+   * P-b: Global persistent commit observer attached once at boot (detached on stop).
+   * Drives recall indexing, unread activity notifications, `bot_status` (`pi.live.run`),
+   * and subscribed `app.todos` / cold-start entry delivery without pinning per-thread `watch()` handles.
+   */
+  startCommitObserver(): void {
     if (this.commitObserverDetach) return;
     try {
       const handle = this.deps.harness().observeCommits({
         advance: (publication) => {
+          // Pass 1: learn `app.thread.botId` before handling `pi.live` or `entry` in the same commit
+          // (`CommitPublication.changes` has unspecified order). Every handler is guarded because an
+          // uncaught throw inside `observeCommits.advance` detaches the global observer permanently.
           for (const change of publication.changes) {
-            if (
-              change.type === 'document' &&
-              change.record?.kind === 'app.todos' &&
-              change.conversationId !== undefined
-            ) {
-              const cid = conversationKey(change.conversationId);
-              const sub = this.deps.subscriptions.get(cid);
-              if (sub?.onTodosChanged) {
-                const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
-                sub.onTodosChanged(todosDoc);
+            try {
+              if (
+                change.type === 'document' &&
+                change.kind === 'change' &&
+                change.record?.kind === 'app.thread' &&
+                change.conversationId !== undefined
+              ) {
+                const botId = (change.value as { botId?: unknown }).botId;
+                if (typeof botId === 'string' && botId) {
+                  this.deps.live.rememberBot(conversationKey(change.conversationId), botId);
+                }
               }
+            } catch (error) {
+              log.warn('commit observer thread pass failed', error);
+            }
+          }
+
+          // Pass 2: process `app.todos`, `pi.live`, and appended entries across all conversations.
+          for (const change of publication.changes) {
+            try {
+              if (change.type === 'document' && change.conversationId !== undefined) {
+                const cid = conversationKey(change.conversationId);
+                if (change.record?.kind === 'app.todos') {
+                  const sub = this.deps.subscriptions.get(cid);
+                  if (sub?.onTodosChanged) {
+                    const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
+                    sub.onTodosChanged(todosDoc);
+                  }
+                } else if (change.record?.kind === 'pi.live') {
+                  const running =
+                    change.kind === 'change' &&
+                    (change.value as { run?: unknown } | undefined)?.run !== undefined;
+                  const botId = this.deps.live.peekBotId(cid);
+                  const prev = this.observedRunning.get(cid) ?? false;
+                  if (running) {
+                    if (botId && !prev) {
+                      this.observedRunning.set(cid, true);
+                      this.deps.onLiveRunningChange?.(cid, botId, true);
+                    }
+                  } else if (prev) {
+                    this.observedRunning.delete(cid);
+                    this.deps.onLiveRunningChange?.(cid, botId, false);
+                  }
+                }
+                continue;
+              }
+              if (change.type === 'entry') {
+                const record = change.value;
+                const cid = conversationKey(record.conversationId);
+                this.indexEntry(cid, record);
+                const entry = this.deps.live.toThreadEntry(record);
+                if (entry && countsAsUnread(entry)) {
+                  this.deps.onUnreadAppended(cid);
+                }
+                const sub = this.deps.subscriptions.get(cid);
+                if (sub?.onCommitEntry) {
+                  sub.onCommitEntry(record);
+                }
+              }
+            } catch (error) {
+              log.warn('commit observer change failed', error);
             }
           }
         },
         end: () => {
           this.commitObserverDetach = undefined;
+          this.observedRunning.clear();
         },
       });
       this.commitObserverDetach = handle.detach;
     } catch (error) {
-      log.warn('failed to observe commits for app.todos', error);
+      log.warn('failed to observe commits', error);
     }
   }
+
+  stopCommitObserver(): void {
+    this.commitObserverDetach?.();
+    this.commitObserverDetach = undefined;
+    this.observedRunning.clear();
+  }
+
+  /**
+   * One-shot recall index seeding for a single conversation (used at boot by `reindexThreads()`).
+   * Reads the newest 200 entries without opening a persistent `conversation.watch()` handle.
+   */
+  async seedThreadIndex(conversationId: string, alreadyIndexed?: ReadonlySet<string>): Promise<void> {
+    try {
+      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return;
+      const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+      for (const record of page.items) {
+        if (alreadyIndexed?.has(String(record.id))) continue;
+        this.indexEntry(conversationId, record);
+      }
+    } catch (error) {
+      if (!isUnknownConversation(error)) {
+        log.warn(`seeding recall index failed for ${conversationId}`, error);
+      }
+    }
+  }
+
   private readonly queue: ConversationQueue;
 
   constructor(private readonly deps: ConversationServiceDeps) {
@@ -418,7 +506,8 @@ export class ConversationService {
           if (!target?.replyable || target.id !== input.replyToEntryId) throw new InvalidMessageReplyError();
           reply = { entryId: target.id, preview: target.text.trim().slice(0, 2000) };
         }
-        this.subscribe(conversationId);
+        this.deps.live.rememberBot(conversationId, input.botId);
+        this.startCommitObserver();
         // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
         if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
         // Check the effective thread model, not a mutable global selection or only bot.model.
@@ -691,7 +780,7 @@ export class ConversationService {
 
   /** Attach to a conversation's view: entry appends, live state, and the recall index. */
   subscribe(conversationId: string, listener?: ThreadListener): () => void {
-    this.ensureCommitObserver();
+    this.startCommitObserver();
     const existing = this.deps.subscriptions.get(conversationId);
     if (existing) {
       if (listener) existing.listeners.add(listener);
@@ -702,20 +791,51 @@ export class ConversationService {
       };
     }
 
+    const SEEN_MAX = 2000;
+    const SEEN_KEEP = 1000;
     const listeners = new Set<ThreadListener>();
     if (listener) listeners.add(listener);
     const seen = new Set<string>();
+    let prunedMaxSeq = 0;
     let stopped = false;
     let watchHandle: { stop: () => Promise<unknown> } | undefined;
     let lastRunning: boolean | undefined;
 
+    const markSeen = (id: string): void => {
+      seen.add(id);
+      if (seen.size <= SEEN_MAX) return;
+      const numeric: Array<{ id: string; num: number }> = [];
+      for (const existingId of seen) {
+        const num = Number(existingId);
+        if (Number.isSafeInteger(num) && num > 0) numeric.push({ id: existingId, num });
+      }
+      numeric.sort((a, b) => a.num - b.num);
+      const dropCount = Math.max(0, numeric.length - SEEN_KEEP);
+      for (let i = 0; i < dropCount; i += 1) {
+        seen.delete(numeric[i].id);
+        if (numeric[i].num > prunedMaxSeq) prunedMaxSeq = numeric[i].num;
+      }
+    };
+
+    const isSeen = (id: string): boolean => {
+      if (seen.has(id)) return true;
+      if (prunedMaxSeq === 0) return false;
+      const num = Number(id);
+      return Number.isSafeInteger(num) && num > 0 && num <= prunedMaxSeq;
+    };
+
     const reportRunning = (running: boolean, view?: ConversationView) => {
       if (lastRunning === running) return;
-      lastRunning = running;
       const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
-      const ownerBotId =
-        (typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined) ??
-        this.deps.threads.botIdOf(conversationId);
+      const docBotId = typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined;
+      if (docBotId) this.deps.live.rememberBot(conversationId, docBotId);
+      const ownerBotId = docBotId ?? this.deps.live.peekBotId(conversationId);
+      if (running && !ownerBotId) return;
+      lastRunning = running;
+      const prevObserved = this.observedRunning.get(conversationId) ?? false;
+      if (running) this.observedRunning.set(conversationId, true);
+      else this.observedRunning.delete(conversationId);
+      if (prevObserved === running && this.commitObserverDetach) return;
       this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running);
     };
 
@@ -727,7 +847,39 @@ export class ConversationService {
       if (!lastWatchValue) return;
       const live = this.liveFrom(lastWatchValue, currentTodos);
       reportRunning(live.running, lastWatchValue);
-      for (const target of listeners) target.onLive(live);
+      for (const target of listeners) {
+        try {
+          target.onLive(live);
+        } catch (error) {
+          log.warn(`thread live listener failed for ${conversationId}`, error);
+        }
+      }
+    };
+
+    const processWatchEntries = (records: readonly EntryRecord[]) => {
+      const appended: ThreadEntry[] = [];
+      for (const record of records) {
+        const id = String(record.id);
+        if (isSeen(id)) continue;
+        markSeen(id);
+        if (!this.commitObserverDetach) {
+          this.indexEntry(conversationId, record);
+        }
+        const entry = this.deps.live.toThreadEntry(record);
+        if (entry) appended.push(entry);
+      }
+      if (appended.length > 0) {
+        for (const target of listeners) {
+          try {
+            target.onEntries(appended);
+          } catch (error) {
+            log.warn(`thread entries listener failed for ${conversationId}`, error);
+          }
+        }
+        if (!this.commitObserverDetach && appended.some((entry) => countsAsUnread(entry))) {
+          this.deps.onUnreadAppended(conversationId);
+        }
+      }
     };
 
     const subscription: ThreadSubscription = {
@@ -739,17 +891,21 @@ export class ConversationService {
         currentTodos = todosDoc;
         pushLive();
       },
+      onCommitEntry: (record) => {
+        if (stopped || listeners.size === 0) return;
+        processWatchEntries([record]);
+      },
       stop: () => {
         if (stopped) return;
         stopped = true;
-        reportRunning(false);
+        // When the global commit observer is active, closing an SSE-only watch must NOT falsely flip a still-running
+        // conversation to idle — `observeCommits` will report `running: false` once `pi.live.run` actually clears.
+        if (!this.commitObserverDetach) {
+          reportRunning(false);
+        }
         void watchHandle?.stop();
         if (this.deps.subscriptions.get(conversationId) === subscription) {
           this.deps.subscriptions.delete(conversationId);
-        }
-        if (this.deps.subscriptions.size === 0) {
-          this.commitObserverDetach?.();
-          this.commitObserverDetach = undefined;
         }
       },
     };
@@ -771,11 +927,13 @@ export class ConversationService {
         if (!todosChangedByObserver) {
           currentTodos = initialTodos;
         }
-        // Seed the seen set and the index with what is already there.
+        // Seed the seen set (and recall index only if the global commit observer isn't already maintaining it).
         const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
         for (const record of page.items) {
-          seen.add(String(record.id));
-          this.indexEntry(conversationId, record);
+          markSeen(String(record.id));
+          if (!this.commitObserverDetach) {
+            this.indexEntry(conversationId, record);
+          }
         }
         const watch = await conversation.watch(ctx, { min: 50, max: 200 });
         watchHandle = watch;
@@ -784,26 +942,14 @@ export class ConversationService {
           return;
         }
         lastWatchValue = watch.value;
+        processWatchEntries(watch.value.entries);
         pushLive();
 
         watch.start(async (call) => {
           if (call.kind !== 'value') return;
           // A throwing listener or index write must not escape as an unhandled rejection of the watch callback.
           try {
-            const appended: ThreadEntry[] = [];
-            for (const record of call.value.entries) {
-              const id = String(record.id);
-              if (seen.has(id)) continue;
-              seen.add(id);
-              this.indexEntry(conversationId, record);
-              const entry = this.deps.live.toThreadEntry(record);
-              if (entry) appended.push(entry);
-            }
-            if (appended.length > 0) {
-              for (const target of listeners) target.onEntries(appended);
-              // R-07（D198）：侧栏未读只跟「算未读」的那几条有关。哪只会话有侧栏行由平台判断（dm 才有）。
-              if (appended.some((entry) => countsAsUnread(entry))) this.deps.onUnreadAppended(conversationId);
-            }
+            processWatchEntries(call.value.entries);
             lastWatchValue = call.value;
             pushLive();
           } catch (error) {
@@ -812,7 +958,7 @@ export class ConversationService {
         });
       } catch (error) {
         log.warn(`thread subscription failed for ${conversationId}`, error);
-        reportRunning(false);
+        if (!this.commitObserverDetach) reportRunning(false);
         // Only drop the entry this attempt created: a later `subscribe()` may already have replaced it.
         if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
         try {

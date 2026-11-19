@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
@@ -19,6 +19,7 @@ import { useAuthState } from '../lib/auth';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
+import type { SettingsTab } from '../store/route';
 import type { BotConfig, LiveStateView, ThreadEntry } from '../types';
 import {
   setActiveBotId,
@@ -74,7 +75,8 @@ export default function App() {
   const entries = useSlice((state) => state.threads.entries);
   const transcriptTruncated = useSlice((state) => state.threads.truncated);
   const transcript = useSlice((state) => state.threads.transcript);
-  const liveState = useSlice((state) => state.threads.live);
+  const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running));
+  const liveConversationId = useSlice((state) => state.threads.live?.conversationId ?? null);
   const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
   const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
   const settingsTab = useSlice((state) => state.ui.settingsTab);
@@ -193,16 +195,53 @@ export default function App() {
     refreshUnread,
   });
 
-  const threadActions = useThreadActions({ activeBotId, conversationId, liveState, loadTopics });
+  const handleCreatedFromTemplate = useCallback(() => setCreateBotTemplateId(null), []);
+  const handleSelectBot = useCallback((botId: string) => {
+    setActiveBotId(botId);
+    setMobileMenuOpen(false);
+  }, []);
+  const handleCloseMobile = useCallback(() => setMobileMenuOpen(false), []);
+  const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
+  const handleOpenSchedulesForBot = useCallback((botId: string) => {
+    setActiveBotId(botId);
+    setFocusSchedulesSeq((n) => n + 1);
+  }, []);
+  const handleOpenSettings = useCallback((tab?: SettingsTab) => {
+    setSettingsTab(tab ?? 'general');
+  }, []);
+  const handleOpenProviders = useCallback(() => setSettingsTab('providers'), []);
+  const handleOpenCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+  const handleCreateBotOpen = useCallback(() => setCreateBotOpen(true), []);
+  const handleCreateGroupOpen = useCallback(() => setCreateGroupOpen(true), []);
+  const handleEditBot = useCallback((bot: BotConfig) => setEditingBot(bot), []);
+  const handleCloneBot = useCallback((bot: BotConfig) => setCloningBot(bot), []);
+  const handleReloadTopics = useCallback(() => {
+    void loadTopics();
+  }, [loadTopics]);
+  const handleNoopOpenTopic = useCallback(() => {}, []);
+
+  const topicsPanel = useMemo(
+    () => ({
+      topics,
+      truncated: topicsTruncated,
+      loading: topicsLoading,
+      error: topicsError,
+      onReload: handleReloadTopics,
+      onOpenTopic: handleNoopOpenTopic,
+    }),
+    [topics, topicsTruncated, topicsLoading, topicsError, handleReloadTopics, handleNoopOpenTopic],
+  );
+
+  const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics });
   const botActions = useBotActions({
     bots,
     activeBotId,
     loadBootstrap,
-    onCreatedFromTemplate: () => setCreateBotTemplateId(null),
+    onCreatedFromTemplate: handleCreatedFromTemplate,
   });
   const scheduleActions = useScheduleActions();
 
-  const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || '';
+  const activeConversationId = conversationId || liveConversationId || entries[0]?.conversationId || '';
   const handleOpenBotMemory = useCallback(
     async (bot: BotConfig) => {
       const currentCid = bot.id === activeBotId ? activeConversationId || conversationId : '';
@@ -216,7 +255,7 @@ export default function App() {
         botId: activeBot.id,
         conversationId: activeConversationId,
         tasks,
-        turn: Boolean(liveState?.running),
+        turn: isLiveRunning,
       })
     : 0;
 
@@ -304,29 +343,21 @@ export default function App() {
           onToggleGroupPin={botActions.handleToggleGroupPin}
           botStatuses={botStatuses}
           runningBotIds={runningBotIds}
-          isLiveRunning={Boolean(liveState?.running)}
+          isLiveRunning={isLiveRunning}
           unreadByBot={unreadByBot}
           approvals={approvals}
           schedules={schedules}
           mobileOpen={mobileMenuOpen}
-          onCloseMobile={() => setMobileMenuOpen(false)}
-          onSelectBot={(botId) => {
-            setActiveBotId(botId);
-            setMobileMenuOpen(false);
-          }}
-          onOpenSchedulesForBot={(botId) => {
-            setActiveBotId(botId);
-            setFocusSchedulesSeq((n) => n + 1);
-          }}
-          onOpenSettings={(tab) => {
-            setSettingsTab(tab ?? 'general');
-          }}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onCreateBot={() => setCreateBotOpen(true)}
-          onCreateGroup={() => setCreateGroupOpen(true)}
+          onCloseMobile={handleCloseMobile}
+          onSelectBot={handleSelectBot}
+          onOpenSchedulesForBot={handleOpenSchedulesForBot}
+          onOpenSettings={handleOpenSettings}
+          onOpenCommandPalette={handleOpenCommandPalette}
+          onCreateBot={handleCreateBotOpen}
+          onCreateGroup={handleCreateGroupOpen}
           onMoveBot={botActions.handleMoveBot}
-          onEditBot={(bot) => setEditingBot(bot)}
-          onCloneBot={(bot) => setCloningBot(bot)}
+          onEditBot={handleEditBot}
+          onCloneBot={handleCloneBot}
           onDeleteBot={botActions.handleDeleteBot}
           onDeleteGroup={botActions.handleDeleteGroup}
           onRenameGroup={botActions.handleRenameGroup}
@@ -342,7 +373,6 @@ export default function App() {
           transcriptLoading={transcript.loading}
           transcriptError={transcript.error}
           onRetryTranscript={handleRetryTranscript}
-          liveState={liveState}
           tasks={tasks}
           schedules={schedules}
           defaultTimezone={defaultTimezone}
@@ -353,14 +383,11 @@ export default function App() {
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={handleOpenMobileMenu}
           onSendMessage={threadActions.handleSendMessage}
           onResetThread={threadActions.handleResetThread}
           onAbortThread={threadActions.handleAbortThread}
-          onSelectBot={(botId) => {
-            setActiveBotId(botId);
-            setMobileMenuOpen(false);
-          }}
+          onSelectBot={handleSelectBot}
           onUpdateBot={botActions.handleUpdateBot}
           onSaveSchedule={scheduleActions.handleSaveSchedule}
           onToggleScheduleEnabled={scheduleActions.handleToggleScheduleEnabled}
@@ -373,17 +400,10 @@ export default function App() {
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}
           onUpdateTodos={threadActions.handleUpdateTodos}
-          onOpenProviders={() => setSettingsTab('providers')}
-          onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          topicsPanel={{
-            topics,
-            truncated: topicsTruncated,
-            loading: topicsLoading,
-            error: topicsError,
-            onReload: () => void loadTopics(),
-            onOpenTopic: () => {},
-          }}
+          onOpenProviders={handleOpenProviders}
+          onOpenSettings={handleOpenSettings}
+          onOpenCommandPalette={handleOpenCommandPalette}
+          topicsPanel={topicsPanel}
         />
 
         {settingsOpen ? (

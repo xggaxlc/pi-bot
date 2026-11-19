@@ -560,3 +560,32 @@ test('ChatEntryRow 拆分后各分支静态渲染行为不变', async () => {
   const hiddenHtml = await renderUi(h(ChatEntryRow, { ...rows[0]!, hidden: true }));
   assert.equal(hiddenHtml, '', 'hidden 行不渲染');
 });
+
+test('第四刀：流式隔离贯穿 App / Sidebar / 动作 hook，不再每 token 失效整张时间线', () => {
+  const app = readWebSource('app/App.tsx');
+  assert.equal(
+    app.includes('useSlice((state) => state.threads.live)'),
+    false,
+    'App 不得订阅整个 state.threads.live，否则每个流式 token 都会重画整棵 App 树',
+  );
+  assert.match(app, /useSlice\(\(state\) => Boolean\(state\.threads\.live\?\.running\)\)/, 'App 只订阅粗粒度 isLiveRunning');
+  assert.match(app, /const handleSelectBot = useCallback/, 'App 传给 ChatArea/Sidebar 的回调必须用 useCallback 稳定');
+  assert.match(app, /const topicsPanel = useMemo/, 'topicsPanel 必须 useMemo 稳定');
+
+  const threadActions = readWebSource('app/useThreadActions.ts');
+  for (const name of ['handleSendMessage', 'handleSteerQueue', 'handleCancelQueue', 'handleEditQueue', 'handleInterruptQueue', 'handleResetThread', 'handleAbortThread', 'handleDecideApproval']) {
+    assert.match(threadActions, new RegExp(`const ${name} = useCallback`), `${name} 必须用 useCallback 固定引用`);
+  }
+
+  const botActions = readWebSource('app/useBotActions.ts');
+  for (const name of ['handleCreateBot', 'handleMoveBot', 'handleDeleteBot', 'handleUpdateBot']) {
+    assert.match(botActions, new RegExp(`const ${name} = useCallback`), `${name} 必须用 useCallback 固定引用`);
+  }
+
+  const sidebar = readWebSource('features/sidebar/Sidebar.tsx');
+  assert.match(sidebar, /export const Sidebar: React\.FC<SidebarProps> = React\.memo\(/, 'Sidebar 外壳走 React.memo');
+
+  const list = readWebSource('features/chat/ChatMessageList.tsx');
+  assert.match(list, /useMemo\(\s*\(\) =>\s*buildChatEntryRows\(/, 'buildChatEntryRows 必须包在 useMemo 里');
+  assert.equal(list.includes('rows.slice(idx + 1)'), false, '禁止在 rows.map 内做 O(N^2) rows.slice(idx + 1) 扫描');
+});

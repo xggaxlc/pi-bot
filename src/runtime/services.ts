@@ -12,7 +12,7 @@ import type { PluginMeta } from '../domain/plugins.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
-import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
+import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
 import type { ApprovalInput, DeferApprovalResult } from './approvals.js';

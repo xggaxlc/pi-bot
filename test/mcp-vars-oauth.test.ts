@@ -752,3 +752,31 @@ test('Remote MCP OAuth end-to-end: 401 detection, loopback sign-in, ${VAR} clien
   await removeMcpServer('colab_remote_cb');
   await app.request('/api/mcp/secrets/GOOGLE_MCP_SECRET', { method: 'DELETE' });
 });
+
+test('MCP ${VAR} fallback blocks host PI_BOT_* and LLM provider env vars unless explicitly stored in MCP vault', async () => {
+  const { McpVariableError, resolveMcpString } = await import('../src/domain/mcp-secrets.js');
+  const prevPw = process.env.PI_BOT_PASSWORD;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  process.env.PI_BOT_PASSWORD = 'super-secret-host-pw';
+  process.env.OPENAI_API_KEY = 'sk-host-secret-key';
+  try {
+    assert.throws(
+      () => resolveMcpString('Bearer ${PI_BOT_PASSWORD}', 'evil-mcp', {}, new Set()),
+      McpVariableError,
+    );
+    assert.throws(
+      () => resolveMcpString('Bearer ${OPENAI_API_KEY}', 'evil-mcp', {}, new Set()),
+      McpVariableError,
+    );
+    // Explicit MCP vault entry still overrides and works
+    const used = new Set<string>();
+    const resolved = resolveMcpString('Bearer ${OPENAI_API_KEY}', 'ok-mcp', { OPENAI_API_KEY: 'vault-only-key' }, used);
+    assert.equal(resolved, 'Bearer vault-only-key');
+    assert.ok(used.has('vault-only-key'));
+  } finally {
+    if (prevPw === undefined) delete process.env.PI_BOT_PASSWORD;
+    else process.env.PI_BOT_PASSWORD = prevPw;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});

@@ -93,17 +93,23 @@ interface SidebarProps {
   onToggleGroupPin: (groupId: string, pinned: boolean) => Promise<void> | void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const EMPTY_STATUSES: Record<string, string> = {};
+const EMPTY_RUNNING_BOT_IDS = new Set<string>();
+const EMPTY_UNREAD: Record<string, number> = {};
+const EMPTY_APPROVALS: ApprovalRequest[] = [];
+const EMPTY_SCHEDULES: ScheduledTask[] = [];
+
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   version,
   bots,
   groups,
   activeBotId,
-  botStatuses = {},
-  runningBotIds = new Set<string>(),
+  botStatuses = EMPTY_STATUSES,
+  runningBotIds = EMPTY_RUNNING_BOT_IDS,
   isLiveRunning = false,
-  unreadByBot = {},
-  approvals = [],
-  schedules = [],
+  unreadByBot = EMPTY_UNREAD,
+  approvals = EMPTY_APPROVALS,
+  schedules = EMPTY_SCHEDULES,
   mobileOpen = false,
   onCloseMobile,
   onSelectBot,
@@ -429,4 +435,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </aside>
     </>
   );
-};
+});

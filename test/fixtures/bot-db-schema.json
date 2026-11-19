@@ -1,11 +1,12 @@
 {
-  "version": 5,
+  "version": 6,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
     "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3",
     "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60",
-    "5": "0edda96f6152342ad44cffe255baec24c5d727607abd33128fae98041f2523bf"
+    "5": "0edda96f6152342ad44cffe255baec24c5d727607abd33128fae98041f2523bf",
+    "6": "53773c55d8c11f3843655d4fd1e42eafae877b5200ad4888eb624ccd6eb919c2"
   },
   "shape": [
     {
@@ -1248,6 +1249,15 @@
         }
       ],
       "indexes": [
+        {
+          "name": "idx_work_decisions_parent_open",
+          "unique": 0,
+          "partial": 1,
+          "columns": [
+            "parent_conversation_id"
+          ],
+          "where": "WHERE answered_at IS NULL AND closed_reason = ''"
+        },
         {
           "name": "idx_work_decisions_work",
           "unique": 0,

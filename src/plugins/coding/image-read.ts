@@ -5,7 +5,7 @@ import {
   type ImageLimits,
   type ImageProcessor,
 } from '@earendil-works/pi-durable/tools';
-import { detectExtendedImageMimeType, prepareImageForModel } from '../../image-process.js';
+import { detectExtendedImageMimeType, prepareImageForModel } from '../../media/image-process.js';
 
 export const sharpImageProcessor: ImageProcessor = {
   prepare: prepareImageForModel,

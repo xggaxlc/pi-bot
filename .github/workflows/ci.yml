@@ -15,10 +15,10 @@ permissions:
   contents: read
 
 jobs:
-  typecheck-and-test:
-    name: typecheck-and-test
+  static-checks:
+    name: static-checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,5 +57,39 @@ jobs:
       - name: Web typecheck and build (check:web)
         run: npm run check:web
 
-      - name: Test
-        run: npm test
+      - name: Prompt snapshot check
+        run: npm run prompt:snapshot
+
+      - name: Docs links check
+        run: node scripts/check-docs-links.mjs
+
+  test:
+    name: test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/3', '2/3', '3/3']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+
+      - name: Install dependencies (root)
+        run: npm ci
+
+      - name: Install dependencies (web)
+        run: npm ci
+        working-directory: web
+
+      - name: Run test shard ${{ matrix.shard }}
+        run: node scripts/run-test-tier.mjs --shard=${{ matrix.shard }}

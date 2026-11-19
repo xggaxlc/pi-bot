@@ -15,7 +15,7 @@ const {
   modelContent,
   storeAttachments,
   uploadContentType,
-} = await import('../src/attachments.js');
+} = await import('../src/media/inbound-attachments.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -208,7 +208,7 @@ test('UTF-8 files with unknown extensions or no extension (Dockerfile, Makefile,
 });
 
 test('guide text hints read and pdftoppm for scanned PDFs', async () => {
-  const { ATTACHMENT_GUIDE_TEXT } = await import('../src/attachments.js');
+  const { ATTACHMENT_GUIDE_TEXT } = await import('../src/media/inbound-attachments.js');
   assert.ok(ATTACHMENT_GUIDE_TEXT.includes('read'));
   assert.ok(ATTACHMENT_GUIDE_TEXT.includes('pdftoppm'));
 });

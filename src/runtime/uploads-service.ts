@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
-import { resolveUpload } from '../attachments.js';
+import { resolveUpload } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
@@ -18,10 +18,10 @@ import {
   prepareOutboundFile,
   removeQuietly,
   roundUsage,
-} from '../outbound-files.js';
-import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../outbound-files.js';
-import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../uploads-gc.js';
-import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
+} from '../media/outbound-files.js';
+import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../media/outbound-files.js';
+import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../media/uploads-gc.js';
+import type { UploadsGcResult, UploadsUsage } from '../media/uploads-gc.js';
 import { pruneUploadsTrash } from '../domain/uploads-trash.js';
 import { AppThread } from './docs.js';
 import { conversationIdOf } from './ids.js';

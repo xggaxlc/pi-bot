@@ -27,8 +27,8 @@ const {
   defaultDetectPrimaryXorgDisplay,
   defaultVerifyManagedPid,
   normalizeVncPassword,
-} = await import('../src/runtime/desktop-service.js');
-const desktopEnvMod = await import('../src/runtime/desktop-env.js');
+} = await import('../src/runtime/desktop/service.js');
+const desktopEnvMod = await import('../src/runtime/desktop/env.js');
 const {
   DIRTY_RECT_FORMAT_WEBP,
   DIRTY_RECT_MAGIC,
@@ -39,7 +39,7 @@ const {
   RfbBridgeSession,
   encodeVncPasswordFile,
   vncDesEncrypt,
-} = await import('../src/runtime/desktop-rfb.js');
+} = await import('../src/runtime/desktop/rfb.js');
 const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
 const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'

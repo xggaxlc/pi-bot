@@ -1,0 +1,301 @@
+import child_process from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { HealthCheckResult } from './status.js';
+import type { ProbeReport, RollbackReport, UpgradeReport } from './upgrade-guard.js';
+import type { execGit } from './update-git.js';
+
+export function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Execute command returning promise of success/failure.
+ */
+export function runCommand(
+  cmd: string,
+  args: string[],
+  cwd: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    try {
+      const child = child_process.spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout?.on('data', (d) => { stdout += d.toString(); });
+      child.stderr?.on('data', (d) => { stderr += d.toString(); });
+      child.on('close', (code) => {
+        resolve({ code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() });
+      });
+      child.on('error', (err) => {
+        resolve({ code: 1, stdout: '', stderr: err.message });
+      });
+    } catch (err: unknown) {
+      resolve({ code: 1, stdout: '', stderr: messageOf(err) });
+    }
+  });
+}
+
+/**
+ * Copy directory recursively.
+ */
+export function copyDirSync(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  const entries = fs.readdirSync(src, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirSync(srcPath, destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+/**
+ * Check if systemd-run is available on Linux systems.
+ */
+export function hasSystemdRun(): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    const res = child_process.spawnSync('systemd-run', ['--version'], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Poll `/health` until it answers or the window closes.
+ *
+ * The clock here is real time on purpose: a test injects a fake `now` for timestamps, and a probe loop
+ * that trusts it would spin forever.
+ */
+export async function waitForHealth(
+  probe: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>,
+  port: number,
+  timeoutMs: number,
+  intervalMs: number,
+): Promise<ProbeReport> {
+  const started = Date.now();
+  let attempts = 0;
+  let lastError = '';
+  for (;;) {
+    attempts += 1;
+    // A single attempt never eats the whole window: one slow answer must not hide a dead service.
+    const health = await probe(port, Math.min(1500, Math.max(200, timeoutMs)));
+    if (health.ok) return { ok: true, attempts, waitedMs: Date.now() - started };
+    lastError = health.error ?? '服务未响应 /health';
+    const elapsed = Date.now() - started;
+    if (elapsed >= timeoutMs) return { ok: false, error: lastError, attempts, waitedMs: elapsed };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(10, intervalMs), timeoutMs - elapsed)));
+  }
+}
+
+export interface DetachedUpgradeLaunchInput {
+  targetDir: string;
+  liveDir: string;
+  isSingleDir: boolean;
+  port: number;
+  dataDir: string;
+  remote: string;
+  branch: string;
+}
+
+export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput): {
+  pid: number | undefined;
+  logFile: string;
+  usedSystemdScope: boolean;
+} {
+  const scratchDir = path.join(input.targetDir, 'scratch');
+  fs.mkdirSync(scratchDir, { recursive: true });
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const logFile = path.join(scratchDir, `upgrade-${timestamp}.log`);
+
+  const logFd = fs.openSync(logFile, 'a');
+  const binScript = path.join(input.targetDir, 'bin/pi-bot.mjs');
+  const targetArgs = ['--remote', input.remote, '--branch', input.branch];
+  let child: child_process.ChildProcess | undefined;
+  let usedSystemdScope = false;
+
+  const spawnDetached = (cmd: string, args: string[]) =>
+    child_process.spawn(cmd, args, {
+      cwd: input.targetDir,
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      env: {
+        ...process.env,
+        ...(input.isSingleDir ? {} : { PI_BOT_LIVE_DIR: input.liveDir }),
+        PI_BOT_PORT: String(input.port),
+        PI_BOT_DATA: input.dataDir,
+      },
+    });
+
+  // Linux systemd cgroup 逃逸隔离：
+  // 在 Linux 下如果检测到 systemd-run，使用 transient scope 逃逸隔离 pi-bot.service 的 cgroup
+  if (hasSystemdRun()) {
+    try {
+      const unitName = `pibot-upgrade-${Date.now()}`;
+      child = spawnDetached('systemd-run', [
+        '--user',
+        '--scope',
+        `--unit=${unitName}`,
+        process.execPath,
+        binScript,
+        'upgrade',
+        '--foreground',
+        ...targetArgs,
+      ]);
+      usedSystemdScope = true;
+    } catch {
+      // fallback to regular detached spawn
+    }
+  }
+
+  if (!child) {
+    child = spawnDetached(process.execPath, [binScript, 'upgrade', '--foreground', ...targetArgs]);
+  }
+
+  child.unref();
+  fs.closeSync(logFd);
+
+  return {
+    pid: child.pid,
+    logFile,
+    usedSystemdScope,
+  };
+}
+
+export interface ExecuteRollbackParams {
+  reason: string;
+  headBefore: string;
+  targetDir: string;
+  liveDir: string;
+  isSingleDir: boolean;
+  dataDir: string;
+  port: number;
+  probeTimeoutMs: number;
+  probeIntervalMs: number;
+  report: UpgradeReport;
+  git: typeof execGit;
+  command: typeof runCommand;
+  stopService: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
+  restartService: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
+  probeHealth: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>;
+}
+
+/**
+ * Put the tree, its dependencies and both databases back where they were (G-3).
+ *
+ * Called on a failed post-restart probe, and on a failing `npm ci` (which must leave the old commit).
+ * Every failure inside is collected and reported with the manual steps: a rollback that half-worked is
+ * worse than one that says what is still wrong.
+ */
+export async function executeUpgradeRollback(params: ExecuteRollbackParams): Promise<RollbackReport> {
+  const {
+    reason,
+    headBefore,
+    targetDir,
+    liveDir,
+    isSingleDir,
+    dataDir,
+    port,
+    probeTimeoutMs,
+    probeIntervalMs,
+    report,
+    git,
+    command,
+    stopService,
+    restartService,
+    probeHealth,
+  } = params;
+
+  const result: RollbackReport = {
+    attempted: true,
+    ok: false,
+    commit: headBefore,
+    restored: [],
+    message: '',
+  };
+  const problems: string[] = [];
+  const notes: string[] = [];
+
+  const resetTo = (dir: string, label: string): void => {
+    const res = git(['reset', '--hard', headBefore], { cwd: dir, timeout: 30000 });
+    if (res.code !== 0) {
+      problems.push(`${label} git reset --hard ${headBefore} 失败: ${res.stderr || res.stdout || '未知错误'}`);
+      return;
+    }
+    notes.push(`${label}已退回 ${headBefore.slice(0, 7)}`);
+  };
+
+  if (!headBefore) {
+    problems.push('升级前没有记下 commit（不是 git 仓库？），无法自动回滚');
+  } else {
+    resetTo(targetDir, '代码');
+    if (!isSingleDir) resetTo(liveDir, `生产目录 ${liveDir}`);
+  }
+
+  // Dependencies follow the lockfile: the rollback reset it, so the tree needs the old set back.
+  if (report.dependencies?.reinstalled) {
+    for (const dir of report.dependencies.dirs) {
+      const absolute = dir ? path.join(targetDir, dir) : targetDir;
+      const res = await command('npm', ['ci'], absolute);
+      if (res.code !== 0) problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
+      else notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+    }
+  }
+
+  // The database files must not be swapped under a live process, and a stale `-wal` next to a
+  // restored image is a corrupt database: stop, move the journals aside, then copy.
+  const stopRes = await stopService({ dataDir });
+  if (!stopRes.ok) problems.push(`停止服务失败（数据库文件可能仍被占用）: ${stopRes.message}`);
+
+  for (const file of report.backup?.files ?? []) {
+    const target = path.join(dataDir, file.target);
+    try {
+      for (const suffix of ['-wal', '-shm']) {
+        const journal = `${target}${suffix}`;
+        if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
+      }
+      fs.copyFileSync(file.file, target);
+      result.restored.push(target);
+      notes.push(`已恢复 ${file.target}`);
+    } catch (error) {
+      problems.push(`恢复 ${file.target} 失败: ${messageOf(error)}`);
+    }
+  }
+  if ((report.backup?.files.length ?? 0) === 0) notes.push('本次升级没有生成备份，数据库未改动');
+
+  const restartRes = await restartService({ dataDir });
+  if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);
+  else notes.push('已重启服务');
+
+  const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
+  // The rollback's own probe lives on the rollback report: `UpgradeReport.probe` keeps the failure that
+  // *caused* the rollback, otherwise the dialog would show 「探活通过」 for a version that never came up.
+  result.probe = probe;
+  if (probe.ok) notes.push('回滚后探活通过');
+  else problems.push(`回滚后探活仍失败: ${probe.error}`);
+
+  result.ok = problems.length === 0;
+  if (result.ok) {
+    result.message = `已回滚到 ${headBefore.slice(0, 7)}（原因：${reason}）。${notes.join('；')}`;
+  } else {
+    const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+    result.message =
+      `自动回滚未完全成功，需要手动处理：${problems.join('；')}。\n` +
+      `手动步骤：① 在 ${targetDir} 执行 git reset --hard ${headBefore || '<升级前的 commit>'}` +
+      `${isSingleDir ? '' : `，并在 ${liveDir} 做同样的事`}；` +
+      `② 停服务后删除 ${dataDir} 下的 *-wal / *-shm，` +
+      (backupPaths.length > 0
+        ? `再用备份覆盖同名文件：${backupPaths.join(', ')}`
+        : '（本次没有备份，无法恢复数据库）') +
+      `；③ 重启服务并确认 /health 恢复。`;
+  }
+  return result;
+}

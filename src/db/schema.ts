@@ -24,8 +24,10 @@ const log = createLogger('db');
  * - 4: add `secret_requests` metadata table (no secret plaintext ever stored).
  * - 5: add `follow_ups`, `webhook_endpoints`, and `webhook_events` tables; add durable deferred
  *   approval columns and grant lookup indexes on `approvals`.
+ * - 6: add partial index `idx_work_decisions_parent_open` on `work_decisions(parent_conversation_id)`
+ *   for open decisions queried on every user message.
  */
-export const BOT_DB_SCHEMA_VERSION = 5;
+export const BOT_DB_SCHEMA_VERSION = 6;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -190,6 +192,9 @@ export function migrateBotDb(db: DatabaseSync): void {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_work_decisions_work ON work_decisions(work_id);
+    CREATE INDEX IF NOT EXISTS idx_work_decisions_parent_open
+      ON work_decisions(parent_conversation_id)
+      WHERE answered_at IS NULL AND closed_reason = '';
 
     -- 进展限频（C1-d）：一个桶 = <目标会话 id>:<工作键>，只记真正写出的 progress / plan_change。
     CREATE TABLE IF NOT EXISTS work_progress_rate (bucket TEXT PRIMARY KEY, last_at INTEGER NOT NULL);

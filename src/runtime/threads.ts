@@ -21,7 +21,7 @@ import {
 } from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { loadEnvironments } from '../domain/environments.js';
-import { loadMcpConfig } from '../plugins/mcp.js';
+import { loadMcpConfig } from '../domain/mcp-config.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
