@@ -57,3 +57,13 @@ export function secretInputType(hidden: boolean): 'text' | 'password' {
 export function secretInputMaskStyle(hidden: boolean): SecretMaskStyle | undefined {
   return hidden && supportsTextSecurity() ? { WebkitTextSecurity: 'disc' } : undefined;
 }
+
+/**
+ * 凭据输入框里的 `${VAR}` 变量引用（含输入过程中的半成品：`$`、`${`、`${FOO`、`${FOO}`）。
+ * 引用本身不是机密 —— 真值存在隔离凭据库里 —— 所以这种值保持明文更好认。
+ */
+export const SECRET_VAR_REFERENCE_RE = /^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*)?\}?)?$/;
+
+export function isSecretVarReference(value: string): boolean {
+  return value.length > 0 && SECRET_VAR_REFERENCE_RE.test(value.trim());
+}

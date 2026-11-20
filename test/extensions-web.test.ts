@@ -205,9 +205,21 @@ test('UiBlockRenderer natively renders all 11 UiBlock primitives safely (includi
   // Raw <script> must be HTML-escaped, never emitted as executable tag
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  // Secret field must render as masked password input with autocomplete="new-password"
-  assert.match(html, /type="password"/);
-  assert.match(html, /autoComplete="new-password"|autocomplete="new-password"/i);
+  // 凭据字段必须走统一的 SecretInput：text + 打码 + 三家忽略属性，不能是 password 框
+  const secretTag = html.match(/<input\b[^>]*data-secret-input[^>]*>/)?.[0] ?? '';
+  assert.ok(secretTag, 'secret 字段应渲染 SecretInput');
+  assert.match(secretTag, /type="text"/);
+  assert.doesNotMatch(secretTag, /type="password"/);
+  assert.match(secretTag, /-webkit-text-security:\s*disc/i);
+  assert.match(secretTag, /autocomplete="off"/i);
+  assert.match(secretTag, /data-1p-ignore="true"/);
+  assert.match(secretTag, /data-lpignore="true"/);
+  assert.match(secretTag, /data-bwignore="true"/);
+  const revealTag = html.match(/<button[^>]*aria-label="显示输入"[^>]*>/)?.[0] ?? '';
+  assert.ok(revealTag, 'secret 字段应有显隐按钮');
+  assert.match(revealTag, /aria-pressed="false"/);
+  assert.doesNotMatch(revealTag, /tabindex="-1"/i);
+  assert.doesNotMatch(html, /type="password"/);
   assert.match(html, /MY_API_KEY/);
   assert.match(html, /安全保存/);
   assert.match(html, /选择发布目标/);

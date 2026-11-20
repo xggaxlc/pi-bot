@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
+import { SecretInput } from '../../../components/SecretInput';
 import {
   extraStoredKeyProviders,
   oauthAuthProviders,
@@ -64,18 +65,17 @@ export function ProviderAuthPrompt({
         {step.message}
       </label>
       <div className="flex items-center gap-2">
-        <input
+        <SecretInput
           id={id}
-          type="password"
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          maxLength={16384}
-          placeholder={step.placeholder}
           value={value}
+          onChange={setValue}
           disabled={disabled}
-          onChange={(event) => setValue(event.target.value)}
-          className="flex-1 min-w-0 h-8 rounded-lg px-2.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+          placeholder={step.placeholder}
+          maxLength={16384}
+          toggleLabel="输入内容"
+          wrapperClassName="relative flex-1 flex items-center min-w-0"
+          toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          className="w-full h-8 rounded-lg pl-2.5 pr-8 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
         />
         <button type="submit" className={providerPrimaryBtn} disabled={disabled || !value}>
           提交

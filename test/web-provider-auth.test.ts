@@ -91,7 +91,20 @@ test('external auth URLs fail closed for scripts, data, credentials and HTTP', a
 
 test('prompt renders accessible secret input and options as real controls', async () => {
   const html = await renderUi(h(ui.ProviderAuthPrompt, { step: { type: 'manual_code', message: 'Paste mock callback' }, disabled: false, onAnswer() {} }));
-  assert.match(html, /type="password"/); assert.match(html, /autoComplete="off"/); assert.match(html, /<label[^>]+for=/);
+  // 授权码 / API Key 也是凭据：走 SecretInput（text + 打码 + 忽略属性），不是浏览器会存/填的 password 框
+  const inputTag = html.match(/<input\b[^>]*data-secret-input[^>]*>/)?.[0] ?? '';
+  assert.ok(inputTag, '授权步骤应渲染 SecretInput');
+  assert.match(inputTag, /type="text"/);
+  assert.doesNotMatch(inputTag, /type="password"/);
+  assert.match(inputTag, /-webkit-text-security:\s*disc/i);
+  assert.match(inputTag, /autocomplete="off"/i);
+  assert.match(inputTag, /data-1p-ignore="true"/);
+  assert.match(inputTag, /data-lpignore="true"/);
+  assert.match(inputTag, /data-bwignore="true"/);
+  const labelFor = html.match(/<label[^>]*for="([^"]+)"/)?.[1] ?? '';
+  const inputId = inputTag.match(/id="([^"]+)"/)?.[1] ?? '';
+  assert.ok(labelFor && labelFor === inputId, 'label 的 for 必须指向凭据输入框的 id');
+  assert.doesNotMatch(html, /type="password"/);
   const select = await renderUi(h(ui.ProviderAuthPrompt, { step: { type: 'select', message: 'Choose', options: [{ id: 'browser', label: 'Browser' }] }, disabled: false, onAnswer() {} }));
   assert.match(select, /<legend[^>]*>Choose/); assert.match(select, /<button/);
 });
