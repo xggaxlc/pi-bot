@@ -347,7 +347,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
           </div>
 
           {/* Body */}
-          <form id="mcp-form" onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
+          <form id="mcp-form" onSubmit={handleSubmit} autoComplete="off" className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
             {error && (
               <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-start gap-2 text-red-700 dark:text-red-300">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400" />
@@ -381,7 +381,12 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     服务标识 (ID / 名称) <span className="text-red-500">*</span>
                   </label>
                   <input
+                    name="mcp-server-id"
                     type="text"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     disabled={!isCreate}
@@ -570,7 +575,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               {submitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>正在连接挂载…</span>
+                  <span>{server?.enabled === false ? '正在保存…' : '正在连接挂载…'}</span>
                 </>
               ) : (
                 <>

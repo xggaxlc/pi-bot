@@ -384,3 +384,54 @@ test('P3 前端：占位符 + 明文混合值触发明文告警，纯引用不�
   assert.equal(warn('Authorization: Basic ${USER}:${PASS}'), false);
   assert.equal(warn('Authorization: Basic ${USER}:plain-password'), true);
 });
+
+test('McpSecretsSection 禁用浏览器密码自动填充（不用 type="password" 且带 autoComplete="off"）', async () => {
+  const { McpSecretsSection } = await importWeb<{ McpSecretsSection: any }>(
+    'features/settings/mcp/McpSecretsPanel',
+  );
+  const html = await renderUi(
+    h(McpSecretsSection, {
+      secrets: [],
+      loading: false,
+      onSaveSecret: async () => {},
+      onDeleteSecret: async () => {},
+    }),
+  );
+  assert.match(html, /<form[^>]+autocomplete="off"/i);
+  assert.doesNotMatch(html, /type="password"/);
+  assert.match(html, /name="mcp-secret-name"/);
+  assert.match(html, /name="mcp-secret-value"/);
+  assert.match(html, /-webkit-text-security:\s*disc/i);
+  assert.match(html, /data-1p-ignore="true"/);
+  assert.match(html, /data-lpignore="true"/);
+});
+
+test('McpTabView 渲染禁用状态徽标与启用/禁用开关（role="switch"）', async () => {
+  const html = await renderUi(
+    h(McpTabView, {
+      servers: [
+        { ...STDIO_SERVER, enabled: true },
+        { ...SSE_SERVER, enabled: false },
+      ],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingName: null,
+      togglingName: null,
+      testResultMsg: {},
+      expandedTools: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleTools: noop,
+      onToggleEnabled: noop,
+    }),
+  );
+  assert.ok(html.includes('已连接'));
+  assert.ok(html.includes('已禁用'));
+  assert.ok(!html.includes('ECONNREFUSED 127.0.0.1:9999'), '已禁用服务不展示旧连接错误');
+  assert.match(html, /role="switch"[^>]+aria-checked="true"/);
+  assert.match(html, /role="switch"[^>]+aria-checked="false"/);
+});

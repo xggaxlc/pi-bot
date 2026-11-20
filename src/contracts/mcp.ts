@@ -25,12 +25,14 @@ export interface McpStdioServerConfig {
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;
+  enabled?: boolean;
 }
 
 export interface McpHttpServerConfig {
   url: string;
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
+  enabled?: boolean;
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -43,6 +45,7 @@ export interface McpConfigFile {
 export interface McpServerStatus {
   name: string;
   type: 'stdio' | 'sse';
+  enabled?: boolean;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -64,6 +67,7 @@ export interface McpServerInput {
   url?: string;
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
+  enabled?: boolean;
 }
 
 export type McpOAuthStartResult =

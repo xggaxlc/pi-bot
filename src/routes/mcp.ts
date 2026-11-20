@@ -1,7 +1,7 @@
 // MCP 服务路由（D129 Step 3）：原 src/server.ts 的 `// ---- mcp` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
-import { arr, lit, map, num, obj, opt, str, union } from '@earendil-works/pi-schema';
+import { arr, bool, lit, map, num, obj, opt, str, union } from '@earendil-works/pi-schema';
 import {
   SecretValidationError,
   assertValidSecretName,
@@ -15,6 +15,7 @@ import {
   listMcpServersStatus,
   reconnectMcpServersReferencingVar,
   removeMcpServer,
+  setMcpServerEnabled,
   testMcpServer,
   upsertMcpServer,
 } from '../runtime/mcp-manager.js';
@@ -45,9 +46,14 @@ const mcpServerSchema = obj(
     url: opt(str()),
     headers: opt(map(str())),
     oauth: opt(mcpOAuthSchema),
+    enabled: opt(bool()),
   },
   { open: true },
 );
+
+const toggleMcpEnabledSchema = obj({
+  enabled: bool(),
+});
 
 const putMcpSecretSchema = obj({
   value: str(),
@@ -208,6 +214,22 @@ export function registerMcp(app: Hono, _platform: Platform): void {
 
     try {
       const status = await upsertMcpServer(id, body as Parameters<typeof upsertMcpServer>[1]);
+      return c.json(status);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.patch('/api/mcp/:id/enabled', async (c) => {
+    const id = decodeParam(c.req.param('id'));
+    if (!id) return c.json({ error: '服务 ID 不能为空' }, 400);
+
+    const body = await parseJsonBody(c, toggleMcpEnabledSchema);
+    try {
+      const status = await setMcpServerEnabled(id, body.enabled);
+      if (!status) {
+        return c.json({ error: `MCP 服务 "${id}" 不存在` }, 404);
+      }
       return c.json(status);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);

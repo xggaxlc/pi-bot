@@ -99,6 +99,13 @@ export function upsertMcpServer(id: string, input: McpServerInput): Promise<McpS
   });
 }
 
+export function setMcpServerEnabled(id: string, enabled: boolean): Promise<McpServerStatus> {
+  return api<McpServerStatus>(`/api/mcp/${encodeURIComponent(id)}/enabled`, {
+    method: 'PATCH',
+    body: { enabled },
+  });
+}
+
 export function deleteMcpServer(id: string): Promise<{ ok: boolean; id: string }> {
   return api<{ ok: boolean; id: string }>(`/api/mcp/${encodeURIComponent(id)}`, {
     method: 'DELETE',

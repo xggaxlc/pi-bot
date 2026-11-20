@@ -38,6 +38,7 @@ export {
   registerMcpOAuthCleanupHooks,
   removeMcpServer,
   removeToolsForServer,
+  setMcpServerEnabled,
   syncCodemodeMcpNamespaces,
   testMcpServer,
   upsertMcpServer,

@@ -26,11 +26,13 @@ export interface McpServerCardProps {
   isToolsExpanded: boolean;
   testMsg?: McpTestResult;
   isTesting: boolean;
+  isToggling?: boolean;
   oauthLogoutName?: string | null;
   onEdit: (server: McpServerStatus) => void;
   onDelete: (server: McpServerStatus) => void;
   onTest: (server: McpServerStatus) => void;
   onToggleTools: (name: string) => void;
+  onToggleEnabled?: (server: McpServerStatus) => void;
   onOAuthLogin?: (server: McpServerStatus) => void;
   onOAuthLogout?: (server: McpServerStatus) => void;
 }
@@ -40,14 +42,17 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
   isToolsExpanded,
   testMsg,
   isTesting,
+  isToggling = false,
   oauthLogoutName,
   onEdit,
   onDelete,
   onTest,
   onToggleTools,
+  onToggleEnabled,
   onOAuthLogin,
   onOAuthLogout,
 }) => {
+  const enabled = s.enabled !== false;
   const isStdio = s.type === 'stdio';
   const tools = s.tools || [];
   const endpoint = isStdio
@@ -55,7 +60,13 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
     : s.url || '';
 
   return (
-    <article className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] transition-colors">
+    <article
+      className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] px-3 py-2.5 shadow-[var(--shadow-xs)] transition-colors ${
+        enabled
+          ? 'bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+          : 'bg-[var(--bg-surface-2)] opacity-80'
+      }`}
+    >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -74,7 +85,12 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               {isStdio ? 'stdio' : 'sse'}
             </span>
 
-            {s.connected ? (
+            {!enabled ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-strong)]" />
+                <span>已禁用</span>
+              </span>
+            ) : s.connected ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 <span>已连接</span>
@@ -139,7 +155,9 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onOAuthLogin(s)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={!enabled}
+                  title={enabled ? undefined : '服务已禁用'}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <KeyRound className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                   <span>{s.oauthStatus?.authorized ? '重新授权' : 'OAuth 登录'}</span>
@@ -166,8 +184,9 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           <button
             type="button"
             onClick={() => onTest(s)}
-            disabled={isTesting}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+            disabled={isTesting || !enabled}
+            title={enabled ? '测试连接' : '服务已禁用'}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {isTesting ? (
               <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
@@ -195,11 +214,35 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
+
+          {onToggleEnabled && (
+            <div className="flex items-center pl-1 border-l border-[var(--border-subtle)] ml-0.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enabled}
+                aria-label={`${enabled ? '禁用' : '启用'} ${s.name}`}
+                disabled={isToggling}
+                onClick={() => onToggleEnabled(s)}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] ${
+                  enabled ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
+                } ${isToggling ? 'opacity-50 cursor-wait' : ''}`}
+                title={enabled ? '点击禁用 MCP 服务' : '点击启用 MCP 服务'}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                    enabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Error Banner if any */}
-      {s.error && !s.connected && (
+      {enabled && s.error && !s.connected && (
         <div className="mt-2 px-2.5 py-1.5 bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/60 rounded-[var(--radius-md)] flex items-start gap-1.5 text-rose-700 dark:text-rose-300 text-[11px]">
           <AlertTriangle className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
           <span className="break-all">{s.error}</span>

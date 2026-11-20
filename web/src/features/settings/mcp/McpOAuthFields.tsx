@@ -66,7 +66,12 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--text-secondary)]">Client ID（可选）</label>
             <input
+              name="mcp-oauth-client-id"
               type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               value={oauthClientId}
               onChange={(e) => onOAuthClientIdChange(e.target.value)}
               placeholder="留空则尝试动态客户端注册"
@@ -76,11 +81,18 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
             <input
+              name="mcp-oauth-client-secret"
               type={
                 oauthClientSecret && !CLIENT_SECRET_VAR_TYPING_RE.test(oauthClientSecret.trim())
                   ? 'password'
                   : 'text'
               }
+              autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              data-1p-ignore="true"
+              data-lpignore="true"
               value={oauthClientSecret}
               onChange={(e) => onOAuthClientSecretChange(e.target.value)}
               placeholder={
