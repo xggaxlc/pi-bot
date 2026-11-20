@@ -45,6 +45,11 @@ const MAX_BACKUPS_PER_EXT = 3;
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 const NPM_INSTALL_TIMEOUT_MS = 60_000;
 const GIT_CLONE_TIMEOUT_MS = 30_000;
+/**
+ * 克隆后的目录体检上限（#446 m10）。`--depth=1` 只限制历史，不限制工作树：一个仓库可以把几 GB 的文件塞进
+ * 一次浅克隆，磁盘和后续的 `copyDirectoryTree` 都在这之后才知道。
+ */
+const MAX_GIT_CLONE_BYTES = 50 * 1024 * 1024;
 const TEST_STARTUP_TIMEOUT_MS = 8_000;
 const TEST_CALL_TIMEOUT_MS = 15_000;
 const TEST_SHUTDOWN_TIMEOUT_MS = 2_000;
@@ -59,6 +64,11 @@ export type GitCloneRunner = (input: {
   ref?: string;
   destDir: string;
   timeoutMs: number;
+  /**
+   * 我们自己解析出来的 `host → address` 结果，交给 git 用 `http.curloptResolve` 钉死（#446 m10）。
+   * 只在这一层能挡住 DNS rebinding：URL 校验与真实连接之间还隔一次解析，攻击者的域名可以在第二次解析时翻到内网。
+   */
+  resolvePins?: ReadonlyArray<{ hostname: string; port: number; address: string }>;
 }) => Promise<{ ok: boolean; error?: string }>;
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string }>>;
@@ -384,6 +394,21 @@ function copyDirectoryTree(
   walk(src, dest, 0);
 }
 
+/** 目录里所有普通文件的字节总数（不跟随符号链接）。克隆后的体积体检用（#446 m10）。 */
+function directoryBytes(dir: string): number {
+  let total = 0;
+  const walk = (cur: string): void => {
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) total += fs.statSync(full).size;
+    }
+  };
+  walk(dir);
+  return total;
+}
+
 const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 
 function hasControlChar(value: string): boolean {
@@ -511,7 +536,15 @@ async function defaultGitCloneRunner(input: {
   ref?: string;
   destDir: string;
   timeoutMs: number;
+  resolvePins?: ReadonlyArray<{ hostname: string; port: number; address: string }>;
 }): Promise<{ ok: boolean; error?: string }> {
+  // `http.curloptResolve`（git >= 2.31 的 curl 透传）把校验时的 `host → address` 钉在这次克隆上，
+  // 让「校验时解析到公网、连接时解析到内网」的 rebinding 没有第二次解析可用（#446 m10）。
+  // 老版本 git 不认识这个键会直接忽略（不报错），所以下面还有一条克隆后的体积体检兜底。
+  const resolveArgs = (input.resolvePins ?? []).flatMap((pin) => [
+    '-c',
+    `http.curloptResolve=${pin.hostname}:${pin.port}:${pin.address}`,
+  ]);
   const args = [
     '-c',
     'core.hooksPath=/dev/null',
@@ -533,6 +566,7 @@ async function defaultGitCloneRunner(input: {
     'protocol.https.allow=always',
     '-c',
     'protocol.http.allow=always',
+    ...resolveArgs,
     'clone',
     '--depth=1',
     '--single-branch',
@@ -1485,19 +1519,18 @@ export class ExtensionAuthoringService {
       throw error;
     }
 
-    // Persist `enabled` / `source` BEFORE `reload()` so installing a `daemon: true` extension with
-    // `enable: false` never spawns a subprocess before disabling it.
-    if (options?.enable !== undefined || options?.source !== undefined) {
-      this.host.db.upsertRegistry({
-        extId: id,
-        ...(options?.enable !== undefined ? { enabled: options.enable } : {}),
-        ...(options?.source !== undefined ? { source: options.source } : {}),
-      });
-    }
+    // 导入默认**不启用**（#446 m11）：`manifest.daemon` 的扩展一启用就会拉起子进程，导入动作不该顺手把它跑起来，
+    // 由用户在设置页确认后再开。升级安装（同一 id 已存在）沿用原来的开关，别把用户正在跑的扩展悄悄关掉。
+    const enable = options?.enable ?? this.host.db.getRegistry(id)?.enabled ?? false;
+    // Persist `enabled` / `source` BEFORE `reload()` so installing a `daemon: true` extension never spawns a
+    // subprocess that `reload()` would then have to stop.
+    this.host.db.upsertRegistry({
+      extId: id,
+      enabled: enable,
+      ...(options?.source !== undefined ? { source: options.source } : {}),
+    });
     await this.host.reload();
-    if (options?.enable !== undefined) {
-      await this.host.updateExtensionState(id, { enabled: options.enable });
-    }
+    await this.host.updateExtensionState(id, { enabled: enable });
     return {
       ok: true,
       id,
@@ -1515,6 +1548,10 @@ export class ExtensionAuthoringService {
     if (!urlCheck.ok) {
       return { ok: false, id: '', errors: [urlCheck.error] };
     }
+    // 先解析一次，既拦内网地址，也把结果交给 git 钉死（`http.curloptResolve`，见 `defaultGitCloneRunner`）。
+    // **残余风险**（#446 m10）：老版本 git 不认识这个键会静默忽略，此时「校验时解析到公网、连接时解析到内网」的
+    // DNS rebinding 依然成立；那种情况下只有克隆后的体积体检（`MAX_GIT_CLONE_BYTES`）能限制损失，挡不住读内网。
+    const resolvePins: Array<{ hostname: string; port: number; address: string }> = [];
     if (process.env[PRIVATE_FETCH_ENV] !== '1') {
       const parsed = new URL(urlCheck.url);
       if (!ipLiteralOf(parsed.hostname)) {
@@ -1539,6 +1576,10 @@ export class ExtensionAuthoringService {
               errors: [`出于安全限制，目标主机解析到内网或环回地址（${addr.address}），已拒绝克隆`],
             };
           }
+        }
+        const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+        for (const addr of resolved) {
+          resolvePins.push({ hostname: parsed.hostname, port, address: addr.address });
         }
       }
     }
@@ -1567,6 +1608,7 @@ export class ExtensionAuthoringService {
         ...(ref ? { ref } : {}),
         destDir: cloneDir,
         timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        ...(resolvePins.length > 0 ? { resolvePins } : {}),
       });
       if (!cloned.ok) {
         return { ok: false, id: '', errors: [cloned.error || 'git clone 失败'] };
@@ -1576,6 +1618,18 @@ export class ExtensionAuthoringService {
       }
 
       const realCloneDir = fs.realpathSync(cloneDir);
+      // `--depth=1` 限制的是历史，不是工作树：一个仓库可以把任意大的文件塞进一次浅克隆（#446 m10）。
+      const cloneBytes = directoryBytes(realCloneDir);
+      if (cloneBytes > MAX_GIT_CLONE_BYTES) {
+        return {
+          ok: false,
+          id: '',
+          errors: [
+            `仓库体积 ${Math.round(cloneBytes / (1024 * 1024))} MB 超过上限 ` +
+              `${Math.round(MAX_GIT_CLONE_BYTES / (1024 * 1024))} MB，已删除本地克隆`,
+          ],
+        };
+      }
       let realTargetDir = realCloneDir;
       if (subpath) {
         const candidate = path.resolve(realCloneDir, subpath);
