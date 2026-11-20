@@ -35,7 +35,7 @@ description: 功能扩展开发指南：帮助用户从零构建、隔离测试�
    - 声明式扩展检查 `renderedFooter` 是否按预期渲染、缺字段时是否安全跳过；
    - Node 扩展若含 `package.json` 第三方依赖传 `installDeps: true`，并通过 `toolCalls` / `cardActions` 实测 `/health`、工具返回、卡片创建、交互回投和状态更新；
    - 优先使用 Node 内置模块（`node:http`、`fetch`、`node:crypto`），尽量零外部依赖。
-4. **发布与验证**：测试通过后调用 `ext_apply` 原子发布并热重载。若需限定只在特定智能体生效，传 `scope: { scope: "selected", bots: ["<botId>"] }`。发布后告知用户已生效（以及新工具可在下一轮通过 `tool_search` 使用）。
+4. **发布与验证**：测试通过后调用 `ext_apply` 原子发布并热重载。若需限定只在特定智能体生效，传 `scope: { scope: "selected", bots: ["<botId>"] }`。发布后告知用户已生效（延迟工具可在下一轮通过 `tool_search` 使用；声明了 `deferred: false` 的常驻工具会直接出现在模型工具列表中）。
 5. **排障与回滚**：出错时用 `ext_inspect({ id, includeLogs: true })` 查看最近日志；若升级引入问题，直接 `ext_apply({ id, rollbackTo: "latest" })` 一键回滚。
 
 ## 4. 安全与红线约束
