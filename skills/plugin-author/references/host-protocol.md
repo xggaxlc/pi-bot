@@ -25,6 +25,12 @@
   "context": {
     "botId": "bot-1",
     "conversationId": "conv-1",
+    "threadKind": "dm | task",
+    "taskId": "可选：子任务/分身/定时任务 id（如 sa... / sched:...）",
+    "envId": "local 或远程环境 id",
+    "isLocalEnv": true,
+    "parentConversationId": "可选：工单或分身子会话的父会话 id",
+    "workId": "可选：当前子任务/分身/定时运行的 work id",
     "config": { "...": "..." }
   }
 }
@@ -34,10 +40,12 @@
 {
   "text": "返回给模型的简明结果文本",
   "isError": false,
+  "terminate": false,
   "details": {}
 }
 ```
-也可返回 `blocks: [{ "type": "text", "text": "..." }]`。
+- 也可返回 `blocks: [{ "type": "text", "text": "..." }]`。
+- 当 `isError` 不为 `true` 且返回 `"terminate": true`（或 `"control": { "terminate": true }`）时，宿主会将本轮在工具边界直接终止（不再发起下一次模型请求），适用于弹交互卡片 / 凭据输入卡后等待用户操作的场景。
 
 ### `POST /action`（使用卡片、可交互面板或 `actionId` 快捷命令时实现）
 请求体：
@@ -53,6 +61,9 @@
   "context": {
     "botId": "bot-1",
     "conversationId": "conv-1",
+    "threadKind": "dm | task",
+    "envId": "local",
+    "isLocalEnv": true,
     "config": {}
   }
 }
@@ -113,8 +124,10 @@
   ```
   单扩展限 500 字符，全部扩展合计限 1500 字符；传 `"text": null` 或 `""` 清空提醒。
 
-### 安全写入智能体凭据库（`secretRef` 句柄模式）
-当 `form` 卡片含 `"type": "secret"` 字段时，`/action` 收到的 `values.<field>` 为 `{ "secretRef": "sec_..." }`：
+### 智能体凭据库（元数据查询 + `secretRef` 安全写入）
+- `GET /host/secrets/list?botId=<botId>`：
+  查询该智能体已保存凭据的元数据列表（仅含 `name` / `label` / `createdAt` / `updatedAt`，不含明文），返回 `{ "secrets": [...] }`；受当前扩展的 `scope` 校验约束。
+- 当 `form` 卡片含 `"type": "secret"` 字段时，`/action` 收到的 `values.<field>` 为 `{ "secretRef": "sec_..." }`：
 - `POST /host/secrets/save`：
   ```json
   {

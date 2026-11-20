@@ -98,6 +98,40 @@ test('manifest validation, bijective ext__ tool naming, bot scope, and secret fi
   });
   assert.equal(badEntry.ok, false);
 
+  const validDeferred = validateExtensionManifest({
+    id: 'resident-node',
+    name: 'Resident Node',
+    version: '1.0.0',
+    description: 'Declares resident and deferred tools',
+    runtime: 'node',
+    entry: 'index.mjs',
+    tools: [
+      { name: 'todo_write', description: 'write todo', deferred: false, parameters: { type: 'object', properties: {} } },
+      { name: 'todo_read', description: 'read todo', deferred: true, parameters: { type: 'object', properties: {} } },
+    ],
+  });
+  assert.equal(validDeferred.ok, true);
+  if (validDeferred.ok) {
+    assert.equal(validDeferred.manifest.tools?.[0]?.deferred, false);
+    assert.equal(validDeferred.manifest.tools?.[1]?.deferred, true);
+  }
+
+  const badDeferred = validateExtensionManifest({
+    id: 'bad-deferred',
+    name: 'Bad Deferred',
+    version: '1.0.0',
+    description: 'Invalid deferred type',
+    runtime: 'node',
+    entry: 'index.mjs',
+    tools: [
+      { name: 'todo_write', description: 'write todo', deferred: 'no', parameters: { type: 'object', properties: {} } },
+    ],
+  });
+  assert.equal(badDeferred.ok, false);
+  if (!badDeferred.ok) {
+    assert.ok(badDeferred.errors.some((e) => e.includes('deferred must be a boolean')));
+  }
+
   // Bijective tool naming
   const full = extensionToolName('poll-tool', 'ask_user');
   assert.equal(full, 'ext__poll-tool__ask_user');

@@ -180,6 +180,7 @@ export interface TestDraftResult {
     tool: string;
     isError: boolean;
     text: string;
+    terminate?: boolean;
     details?: unknown;
   }>;
   actionResults?: Array<{
@@ -1052,7 +1053,7 @@ export class ExtensionAuthoringService {
     const testBotId = 'ext-test-bot';
     const testConvId = 'ext-test-conv';
 
-    const testSecrets = new Map<string, { value: string; label?: string; createdAt: number }>();
+    const testSecrets = new Map<string, { value: string; label?: string; createdAt: number; updatedAt: number }>();
     const testHost = new ExtensionHostService({
       extensionsDir: tmpExtensionsDir,
       dbFile: path.join(tmpRoot, 'extensions.db'),
@@ -1066,7 +1067,7 @@ export class ExtensionAuthoringService {
         const prev = testSecrets.get(key);
         const ts = now ?? Date.now();
         const createdAt = prev?.createdAt ?? ts;
-        testSecrets.set(key, { value, label, createdAt });
+        testSecrets.set(key, { value, label, createdAt, updatedAt: ts });
         return {
           meta: {
             name,
@@ -1079,6 +1080,21 @@ export class ExtensionAuthoringService {
             else testSecrets.delete(key);
           },
         };
+      },
+      listBotSecrets: (botId) => {
+        const prefix = `${botId}:`;
+        const out = [];
+        for (const [k, v] of testSecrets.entries()) {
+          if (!k.startsWith(prefix)) continue;
+          const name = k.slice(prefix.length);
+          out.push({
+            name,
+            ...(v.label ? { label: v.label } : {}),
+            createdAt: v.createdAt,
+            updatedAt: v.updatedAt,
+          });
+        }
+        return out;
       },
     });
 
@@ -1107,6 +1123,11 @@ export class ExtensionAuthoringService {
         harness: () => fakeHarness,
         botIdOf: () => testBotId,
         whoIs: async () => ({ bot: { id: testBotId, name: 'Test Bot' } as never }),
+        conversationContextOf: async () => ({
+          threadKind: 'dm',
+          envId: 'local',
+          isLocalEnv: true,
+        }),
       });
 
       if (input.config && Object.keys(input.config).length > 0) {
@@ -1126,7 +1147,7 @@ export class ExtensionAuthoringService {
         };
       }
 
-      const toolResults: Array<{ tool: string; isError: boolean; text: string; details?: unknown }> = [];
+      const toolResults: Array<{ tool: string; isError: boolean; text: string; terminate?: boolean; details?: unknown }> = [];
       for (const call of input.toolCalls ?? []) {
         const res = await testHost.invokeTool(id, call.tool, call.args ?? {}, {
           botId: testBotId,
@@ -1140,6 +1161,7 @@ export class ExtensionAuthoringService {
           tool: call.tool,
           isError: res.isError === true,
           text,
+          ...(res.control?.terminate === true ? { terminate: true } : {}),
           details: res.details,
         });
       }

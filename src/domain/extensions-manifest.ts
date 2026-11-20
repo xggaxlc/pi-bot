@@ -231,6 +231,9 @@ export function validateExtensionManifest(
         if (risk !== 'read' && risk !== 'write') {
           errors.push(`tools[${i}].risk must be 'read' or 'write'`);
         }
+        if (t.deferred !== undefined && typeof t.deferred !== 'boolean') {
+          errors.push(`tools[${i}].deferred must be a boolean`);
+        }
         if (!isPlainObject(t.parameters)) {
           errors.push(`tools[${i}].parameters must be a JSON Schema object`);
         }
@@ -238,6 +241,7 @@ export function validateExtensionManifest(
           name: tName,
           description: tDesc,
           risk: risk === 'read' ? 'read' : 'write',
+          ...(typeof t.deferred === 'boolean' ? { deferred: t.deferred } : {}),
           parameters: isPlainObject(t.parameters) ? t.parameters : { type: 'object', properties: {} },
         });
       }

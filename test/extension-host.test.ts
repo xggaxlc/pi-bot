@@ -880,3 +880,377 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     await host.stop();
   }
 });
+
+test('ExtensionHostService supports resident tools (deferred: false), terminate control, conversation context metadata, and GET /host/secrets/list', async () => {
+  const caseDir = fs.mkdtempSync(path.join(tmpRoot, 'host-caps-'));
+  const extDir = path.join(caseDir, 'extensions');
+  const dbFile = path.join(caseDir, 'extensions.db');
+  fs.mkdirSync(extDir, { recursive: true });
+
+  const CAPS_CODE = `
+import http from 'node:http';
+
+const port = Number(process.env.PI_BOT_EXT_PORT);
+const extToken = process.env.PI_BOT_EXT_TOKEN;
+const hostUrl = process.env.PI_BOT_HOST_URL;
+const hostToken = process.env.PI_BOT_HOST_TOKEN;
+
+async function hostCall(method, urlPath, body) {
+  const res = await fetch(hostUrl + urlPath, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      authorization: 'Bearer ' + hostToken,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}));
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.url === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if ((req.headers.authorization || '') !== 'Bearer ' + extToken) {
+    res.writeHead(401);
+    res.end();
+    return;
+  }
+  const body = await readJson(req);
+  const url = new URL(req.url, 'http://127.0.0.1');
+
+  if (url.pathname === '/tool/ask_card') {
+    const { args, context } = body;
+    if (args.mode === 'error_terminate') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ text: 'bad args', isError: true, terminate: true }));
+      return;
+    }
+    if (args.mode === 'control_terminate') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ text: 'stopped', control: { terminate: true } }));
+      return;
+    }
+    const targetConv = args.toParent && context.parentConversationId ? context.parentConversationId : context.conversationId;
+    const cardRes = await hostCall('POST', '/host/cards', {
+      conversationId: targetConv,
+      title: 'Question',
+      closeOnUserMessage: true,
+      blocks: [{ type: 'markdown', content: 'Choose option' }],
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      text: 'Card posted',
+      terminate: Boolean(args.terminate),
+      details: {
+        receivedContext: context,
+        cardStatus: cardRes.status,
+        cardConv: cardRes.data.card?.conversationId,
+      },
+    }));
+    return;
+  }
+
+  if (url.pathname === '/tool/list_keys') {
+    const { args, context } = body;
+    const targetBot = args.botId || context.botId;
+    const listRes = await hostCall('GET', '/host/secrets/list?botId=' + encodeURIComponent(targetBot));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      text: 'listed',
+      details: { status: listRes.status, secrets: listRes.data.secrets },
+    }));
+    return;
+  }
+
+  res.writeHead(404);
+  res.end();
+});
+
+server.listen(port, '127.0.0.1');
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+`;
+
+  writeExtensionFixture(
+    extDir,
+    'interactive-ext',
+    {
+      id: 'interactive-ext',
+      name: 'Interactive Ext',
+      version: '1.0.0',
+      description: 'Tests resident tools, terminate, context, and secrets list',
+      runtime: 'node',
+      entry: 'index.mjs',
+      tools: [
+        {
+          name: 'ask_card',
+          description: 'Ask user a question and optionally terminate turn',
+          risk: 'read',
+          deferred: false,
+          parameters: { type: 'object', properties: {} },
+        },
+        {
+          name: 'list_keys',
+          description: 'List secret metadata',
+          risk: 'read',
+          parameters: { type: 'object', properties: {} },
+        },
+      ],
+    },
+    CAPS_CODE,
+  );
+
+  writeExtensionFixture(
+    extDir,
+    'resident-only-ext',
+    {
+      id: 'resident-only-ext',
+      name: 'Resident Only',
+      version: '1.0.0',
+      description: 'Only resident tools',
+      runtime: 'node',
+      entry: 'index.mjs',
+      tools: [
+        {
+          name: 'quick',
+          description: 'Quick resident tool',
+          risk: 'read',
+          deferred: false,
+          parameters: { type: 'object', properties: {} },
+        },
+      ],
+    },
+    CAPS_CODE,
+  );
+
+  const botIdByConv = new Map<string, string>([
+    ['dm-a', 'bot-a'],
+    ['sub-a', 'bot-a'],
+    ['dm-b', 'bot-b'],
+  ]);
+  const fakeHarness = {
+    async conversation() {
+      return {
+        async submit() {},
+      };
+    },
+  };
+
+  const host = new ExtensionHostService({
+    extensionsDir: extDir,
+    dbFile,
+    events: new EventBus(),
+    listBotSecrets: (botId) =>
+      botId === 'bot-a'
+        ? [{ name: 'GITHUB_TOKEN', label: 'GitHub PAT', createdAt: 100, updatedAt: 200 }]
+        : [],
+  });
+
+  try {
+    await host.start({
+      registry: createRegistry(),
+      harness: () => fakeHarness as never,
+      botIdOf: (cid) => botIdByConv.get(cid),
+      whoIs: async (cid) => ({ bot: { id: botIdByConv.get(cid) ?? 'bot-a' } as never }),
+      conversationContextOf: async (cid) => {
+        if (cid === 'sub-a') {
+          return {
+            threadKind: 'task',
+            taskId: 'sa_123',
+            envId: 'local',
+            isLocalEnv: true,
+            parentConversationId: 'dm-a',
+            workId: 'sa_123',
+          };
+        }
+        return {
+          threadKind: 'dm',
+          envId: 'local',
+          isLocalEnv: true,
+        };
+      },
+    });
+
+    await host.updateExtensionState('interactive-ext', {
+      scope: { scope: 'selected', bots: ['bot-a'] },
+    });
+    await host.updateExtensionState('resident-only-ext', {
+      scope: { scope: 'selected', bots: ['bot-b'] },
+    });
+
+    // 1) Verify `deferred: false` is respected on the registered ToolRegistration while omitted defaults to `true`
+    const extsForBotA = host.runtimeExtensionsForBot('bot-a');
+    const runtimeExt = extsForBotA.find((e) => e.name === 'ext:interactive-ext');
+    assert.ok(runtimeExt);
+    const askTool = runtimeExt.tools?.find((t) => t.name === 'ext__interactive-ext__ask_card');
+    const listTool = runtimeExt.tools?.find((t) => t.name === 'ext__interactive-ext__list_keys');
+    assert.equal(askTool?.deferred, undefined);
+    assert.equal(listTool?.deferred, true);
+
+    const view = host.getExtension('interactive-ext');
+    assert.equal(view?.tools.find((t) => t.name === 'ask_card')?.deferred, false);
+    assert.equal(view?.tools.find((t) => t.name === 'list_keys')?.deferred, undefined);
+
+    // Frozen prompt mentions tool_search only when at least one enabled extension has deferred tools
+    assert.ok(host.renderFrozenPromptForBot('bot-a').includes('tool_search'));
+    const botBPrompt = host.renderFrozenPromptForBot('bot-b');
+    assert.ok(botBPrompt.includes('resident-only-ext'));
+    assert.equal(botBPrompt.includes('tool_search'), false);
+
+    // 2) Verify `terminate: true` maps to `control: { terminate: true }` and context metadata is passed + parent card works
+    const askRes = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { terminate: true, toParent: true },
+      { botId: 'bot-a', conversationId: 'sub-a' },
+    );
+    assert.equal(askRes.isError, false);
+    assert.deepEqual(askRes.control, { terminate: true });
+    const details = askRes.details as {
+      receivedContext?: Record<string, unknown>;
+      cardStatus?: number;
+      cardConv?: string;
+    };
+    assert.equal(details.cardStatus, 200);
+    assert.equal(details.cardConv, 'dm-a');
+    assert.equal(details.receivedContext?.threadKind, 'task');
+    assert.equal(details.receivedContext?.taskId, 'sa_123');
+    assert.equal(details.receivedContext?.envId, 'local');
+    assert.equal(details.receivedContext?.isLocalEnv, true);
+    assert.equal(details.receivedContext?.parentConversationId, 'dm-a');
+    assert.equal(details.receivedContext?.workId, 'sa_123');
+
+    // `control: { terminate: true }` is also supported, while `isError: true` never terminates the turn
+    const ctrlRes = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { mode: 'control_terminate' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal(ctrlRes.isError, false);
+    assert.deepEqual(ctrlRes.control, { terminate: true });
+
+    const errTermRes = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { mode: 'error_terminate' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal(errTermRes.isError, true);
+    assert.equal(errTermRes.control, undefined);
+
+    // 3) Verify `GET /host/secrets/list` returns metadata for allowed bot and 403 for out-of-scope bot
+    const listOk = await host.invokeTool(
+      'interactive-ext',
+      'list_keys',
+      {},
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal((listOk.details as { status?: number })?.status, 200);
+    assert.deepEqual((listOk.details as { secrets?: unknown })?.secrets, [
+      { name: 'GITHUB_TOKEN', label: 'GitHub PAT', createdAt: 100, updatedAt: 200 },
+    ]);
+
+    const listDenied = await host.invokeTool(
+      'interactive-ext',
+      'list_keys',
+      { botId: 'bot-b' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal((listDenied.details as { status?: number })?.status, 403);
+  } finally {
+    await host.stop();
+  }
+});
+
+test('buildExtensionConversationContext resolves dm, subagent, work order, routine, and remote env without leaking legacy DM task parents', async () => {
+  const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+  const { buildExtensionConversationContext } = await import('../src/runtime/platform-boot.js');
+
+  const docs = new Map<string, { botId: string; kind: 'dm' | 'task'; taskId?: string; env?: string }>([
+    ['101', { botId: 'bot-a', kind: 'dm' }],
+    ['102', { botId: 'bot-a', kind: 'dm', env: 'ssh-prod' }],
+    ['103', { botId: 'bot-a', kind: 'task', taskId: 'sa_1' }],
+    ['104', { botId: 'bot-b', kind: 'task', taskId: 't_1' }],
+    ['105', { botId: 'bot-a', kind: 'task', taskId: 'sched:r_1' }],
+  ]);
+
+  const fakeDeps = {
+    harness: {
+      snapshot: async (_doc: unknown, cid: unknown) => docs.get(String(cid)),
+    } as never,
+    store: {
+      getBot: (botId: string) => ({ id: botId, defaultEnv: botId === 'bot-b' ? 'ssh-b' : 'local' }),
+    } as never,
+    db: {
+      subagentByConversation: (cid: string) =>
+        cid === '103' ? { id: 'sa_1', subagentConversationId: '103', parentConversationId: '101' } : undefined,
+      taskByConversation: (cid: string) => {
+        if (cid === '101') {
+          // Legacy task row pointing directly at DM must NOT leak parentConversationId onto a DM thread
+          return { id: 'legacy-1', conversationId: '101', fromConversationId: '199' };
+        }
+        if (cid === '104') {
+          return { id: 't_1', conversationId: '106', taskConversationId: '104', fromConversationId: '101' };
+        }
+        return undefined;
+      },
+      scheduledRunByWorkerConversation: (cid: string) =>
+        cid === '105' ? { id: 'run_1', workerConversationId: '105' } : undefined,
+    } as never,
+    threads: {
+      botIdOf: (cid: string) => docs.get(cid)?.botId,
+      thread: async () => undefined,
+    } as never,
+  };
+
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '101', BACKGROUND_CONTEXT), {
+    threadKind: 'dm',
+    envId: 'local',
+    isLocalEnv: true,
+  });
+
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '102', BACKGROUND_CONTEXT), {
+    threadKind: 'dm',
+    envId: 'ssh-prod',
+    isLocalEnv: false,
+  });
+
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '103', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 'sa_1',
+    envId: 'local',
+    isLocalEnv: true,
+    parentConversationId: '101',
+    workId: 'sa_1',
+  });
+
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '104', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 't_1',
+    envId: 'ssh-b',
+    isLocalEnv: false,
+    parentConversationId: '101',
+    workId: 't_1',
+  });
+
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '105', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 'sched:r_1',
+    envId: 'local',
+    isLocalEnv: true,
+    workId: 'run_1',
+  });
+});

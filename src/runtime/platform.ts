@@ -43,6 +43,7 @@ import type { createMigrations } from './migrations.js';
 import { ModelManager } from './models.js';
 import {
   acquirePlatformLock,
+  buildExtensionConversationContext,
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
@@ -337,6 +338,12 @@ export class Platform {
       harness: () => this.harness,
       botIdOf: (conversationId) => this.threads.botIdOf(conversationId),
       whoIs: (conversationId) => this.whoIs(conversationId),
+      conversationContextOf: (conversationId) =>
+        buildExtensionConversationContext(
+          { harness: this.harness, store: this.store, db: this.db, threads: this.threads },
+          conversationId,
+          ctx,
+        ),
     });
     this.conversations.startCommitObserver();
     this.harness.resume();
