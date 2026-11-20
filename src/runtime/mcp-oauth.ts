@@ -247,6 +247,9 @@ export class McpOAuthFlowManager {
     if (!serverConfig) {
       throw new McpOAuthHttpError(404, `MCP 服务 "${serverName}" 不存在`);
     }
+    if (serverConfig.enabled === false) {
+      throw new McpOAuthHttpError(400, `MCP 服务 "${serverName}" 已禁用，请先启用后再进行 OAuth 授权`);
+    }
     if ('command' in serverConfig || !('url' in serverConfig) || !serverConfig.url?.trim()) {
       throw new McpOAuthHttpError(400, `MCP 服务 "${serverName}" 不是远程 HTTP 服务，不支持 OAuth 登录`);
     }

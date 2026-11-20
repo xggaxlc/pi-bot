@@ -58,7 +58,7 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
  */
 export function renderMcpServersPrompt(config: McpConfigFile): string {
   const names = Object.entries(config.mcpServers ?? {})
-    .filter(([, cfg]) => Boolean(cfg && typeof cfg === 'object'))
+    .filter(([, cfg]) => Boolean(cfg && typeof cfg === 'object' && cfg.enabled !== false))
     .map(([name]) => name);
   if (names.length === 0) return '';
   return `${renderPrompt('kernel/mcp')}${names.join('、')}`;

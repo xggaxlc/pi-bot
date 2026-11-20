@@ -475,8 +475,9 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
 
   for (const [name, serverConfig] of Object.entries(servers)) {
     if (!serverConfig || typeof serverConfig !== 'object') continue;
-    const client = globalMcpManager.getClient(name);
-    const connected = Boolean(client && client.connectionState === 'connected');
+    const enabled = serverConfig.enabled !== false;
+    const client = enabled ? globalMcpManager.getClient(name) : undefined;
+    const connected = Boolean(enabled && client && client.connectionState === 'connected');
     const maskedConfig = maskMcpConfigForDisplay(serverConfig);
     const type: 'stdio' | 'sse' = 'command' in maskedConfig ? 'stdio' : 'sse';
 
@@ -487,6 +488,7 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
     result.push({
       name,
       type,
+      enabled,
       command: stdio?.command,
       args: stdio?.args,
       env: stdio?.env,
@@ -496,8 +498,8 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       ...(sse?.oauth ? { oauth: sse.oauth } : {}),
       ...(rawSse ? { oauthStatus: buildOAuthStatusForServer(name, rawSse) } : {}),
       connected,
-      error: globalMcpManager.getServerError(name),
-      tools: globalMcpManager.getServerTools(name),
+      error: enabled ? globalMcpManager.getServerError(name) : undefined,
+      tools: enabled ? globalMcpManager.getServerTools(name) : [],
     });
   }
 
@@ -544,17 +546,30 @@ export async function upsertMcpServer(
   if (!config.mcpServers || typeof config.mcpServers !== 'object') {
     config.mcpServers = {};
   }
-  const effectiveConfig = restoreMaskedMcpSecrets(serverConfig, config.mcpServers[name]);
+  const existingConfig = config.mcpServers[name];
+  const effectiveConfig = restoreMaskedMcpSecrets(serverConfig, existingConfig);
+  if (effectiveConfig.enabled === undefined && existingConfig?.enabled === false) {
+    effectiveConfig.enabled = false;
+  } else if (effectiveConfig.enabled === true) {
+    delete effectiveConfig.enabled;
+  }
   config.mcpServers[name] = effectiveConfig;
   saveMcpConfig(config, customPath);
 
   globalMcpManager.clearChallenge(name);
   globalMcpManager.markNeedsSignIn(name, false);
-  const outcome = await connectAndMountServer(name, effectiveConfig);
-  if (outcome.ok) {
-    log.info(`MCP server "${name}" upserted and connected`);
+  if (effectiveConfig.enabled === false) {
+    await globalMcpManager.disconnectServer(name);
+    removeToolsForServer(name);
+    syncCodemodeMcpNamespaces();
+    log.info(`MCP server "${name}" upserted (disabled)`);
   } else {
-    log.warn(`MCP server "${name}" upserted but connection failed: ${outcome.error}`);
+    const outcome = await connectAndMountServer(name, effectiveConfig);
+    if (outcome.ok) {
+      log.info(`MCP server "${name}" upserted and connected`);
+    } else {
+      log.warn(`MCP server "${name}" upserted but connection failed: ${outcome.error}`);
+    }
   }
 
   const all = listMcpServersStatus(customPath);
@@ -565,9 +580,53 @@ export async function upsertMcpServer(
   return {
     name,
     type,
+    enabled: effectiveConfig.enabled !== false,
     connected: false,
     tools: [],
   };
+}
+
+/**
+ * Enables or disables an existing MCP server in mcp.json without deleting its configuration or OAuth state.
+ */
+export async function setMcpServerEnabled(
+  name: string,
+  enabled: boolean,
+  customPath?: string,
+): Promise<McpServerStatus | undefined> {
+  const config = loadMcpConfig(customPath);
+  const existing = config.mcpServers?.[name];
+  if (!existing || typeof existing !== 'object') {
+    return undefined;
+  }
+
+  const nextConfig: McpServerConfig = { ...existing };
+  if (enabled) {
+    delete nextConfig.enabled;
+  } else {
+    nextConfig.enabled = false;
+  }
+  config.mcpServers![name] = nextConfig;
+  saveMcpConfig(config, customPath);
+
+  globalMcpManager.clearChallenge(name);
+  globalMcpManager.markNeedsSignIn(name, false);
+  if (!enabled) {
+    await globalMcpManager.disconnectServer(name);
+    removeToolsForServer(name);
+    syncCodemodeMcpNamespaces();
+    log.info(`MCP server "${name}" disabled`);
+  } else {
+    const outcome = await connectAndMountServer(name, nextConfig);
+    if (outcome.ok) {
+      log.info(`MCP server "${name}" enabled and connected`);
+    } else {
+      log.warn(`MCP server "${name}" enabled but connection failed: ${outcome.error}`);
+    }
+  }
+
+  const all = listMcpServersStatus(customPath);
+  return all.find((s) => s.name === name);
 }
 
 /**
@@ -611,11 +670,17 @@ export async function testMcpServer(
     const notFoundStatus: McpServerStatus = {
       name,
       type: 'stdio',
+      enabled: false,
       connected: false,
       tools: [],
       error: `MCP server "${name}" 未在配置中找到`,
     };
     return { ok: false, status: notFoundStatus, error: `MCP server "${name}" 未在配置中找到` };
+  }
+  if (serverConfig.enabled === false) {
+    const all = listMcpServersStatus(customPath);
+    const status = all.find((s) => s.name === name)!;
+    return { ok: false, status, error: `MCP 服务 "${name}" 已禁用，请先启用后再测试连接` };
   }
 
   const outcome = await connectAndMountServer(name, serverConfig);
@@ -637,7 +702,7 @@ export async function reconnectMcpServersReferencingVar(
   const config = loadMcpConfig(customPath);
   const servers = config.mcpServers ?? {};
   for (const [name, serverConfig] of Object.entries(servers)) {
-    if (!serverConfig || typeof serverConfig !== 'object') continue;
+    if (!serverConfig || typeof serverConfig !== 'object' || serverConfig.enabled === false) continue;
     if (!extractMcpReferencedVars(serverConfig).includes(varName)) continue;
     await connectAndMountServer(name, serverConfig).catch(() => {});
   }
@@ -655,7 +720,8 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
   const timeoutMs = Math.max(1, options?.timeoutMs ?? DEFAULT_MCP_INIT_TIMEOUT_MS);
 
   const entries = Object.entries(servers).filter(
-    (entry): entry is [string, McpServerConfig] => Boolean(entry[1] && typeof entry[1] === 'object'),
+    (entry): entry is [string, McpServerConfig] =>
+      Boolean(entry[1] && typeof entry[1] === 'object' && entry[1].enabled !== false),
   );
 
   const settled = await Promise.allSettled(

@@ -330,9 +330,14 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
     mcpServers: {
       github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
       playwright: { url: 'http://127.0.0.1:8931/mcp' },
+      disabled_srv: { url: 'http://127.0.0.1:8932/mcp', enabled: false },
     },
   });
   assert.equal(mcpPrompt, '已配置 MCP 服务（会话快照，工具延迟载入，调用前先 tool_search）：github、playwright');
+  assert.equal(
+    renderMcpServersPrompt({ mcpServers: { disabled_only: { command: 'npx', enabled: false } } }),
+    '',
+  );
   assert.equal(renderMcpServersPrompt({ mcpServers: {} }), '');
 
   const todoExt = createTodoPlugin();

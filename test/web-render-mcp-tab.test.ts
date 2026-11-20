@@ -281,7 +281,7 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
     '掩码占位符不回填为明文 input value',
   );
 
-  // 非法变量名 ${1}（首字符为数字）应走 password 掩码，而合法 ${VAR_1} 走 text 明文显示
+  // 非法变量名 ${1}（首字符为数字）仍按机密打码；合法 ${VAR_1} 才当变量引用明文显示
   const digitVarHtml = await renderUi(
     h(EditMcpModal, {
       open: true,
@@ -297,7 +297,30 @@ test('EditMcpModal 与 McpOAuthModal 在 SSR Portal 下本体可渲染', async (
       onSaved: noop,
     }),
   );
-  assert.ok(digitVarHtml.includes('type="password"') && digitVarHtml.includes('value="${1}"'));
+  const digitVarTag =
+    digitVarHtml.match(/<input[^>]*name="mcp-oauth-client-secret"[^>]*>/)?.[0] ?? '';
+  assert.ok(digitVarHtml.includes('value="${1}"'));
+  assert.match(digitVarTag, /-webkit-text-security:\s*disc/i, '非法变量名仍要打码');
+
+  const legalVarHtml = await renderUi(
+    h(EditMcpModal, {
+      open: true,
+      onOpenChange: noop,
+      server: {
+        name: 'colab_legal_var',
+        type: 'sse',
+        url: 'https://colab.example.com/mcp',
+        oauth: { clientId: 'cid', clientSecret: '${VAR_1}' },
+        connected: false,
+        tools: [],
+      },
+      onSaved: noop,
+    }),
+  );
+  const legalVarTag =
+    legalVarHtml.match(/<input[^>]*name="mcp-oauth-client-secret"[^>]*>/)?.[0] ?? '';
+  assert.match(legalVarTag, /value="\$\{VAR_1\}"/);
+  assert.doesNotMatch(legalVarTag, /-webkit-text-security/i, '合法变量引用应明文显示');
 });
 
 
@@ -383,4 +406,161 @@ test('P3 前端：占位符 + 明文混合值触发明文告警，纯引用不�
   assert.equal(warn('Authorization: ${TOKEN}'), false);
   assert.equal(warn('Authorization: Basic ${USER}:${PASS}'), false);
   assert.equal(warn('Authorization: Basic ${USER}:plain-password'), true);
+});
+
+/** 从渲染结果里取指定 `name` 的输入元素的开始标签（属性顺序不可依赖，断言一律贴在该标签上）。 */
+function inputTagByName(html: string, name: string): string {
+  const tag = html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))?.[0];
+  assert.ok(tag, `渲染结果里应存在 name="${name}" 的输入元素`);
+  return tag!;
+}
+
+test('McpSecretsSection 禁用浏览器密码自动填充（逐字段不是密码框、带忽略属性、可键盘显隐）', async () => {
+  const { McpSecretsSection } = await importWeb<{ McpSecretsSection: any }>(
+    'features/settings/mcp/McpSecretsPanel',
+  );
+  const html = await renderUi(
+    h(McpSecretsSection, {
+      secrets: [],
+      loading: false,
+      onSaveSecret: async () => {},
+      onDeleteSecret: async () => {},
+    }),
+  );
+  assert.match(html, /<form[^>]+autocomplete="off"/i);
+
+  // 凭据值：整页唯一真正带机密的那一个框，断言必须贴到它自己身上（曾经的全文正则会被同页其它 input 满足）。
+  const valueTag = inputTagByName(html, 'mcp-secret-value');
+  assert.match(valueTag, /type="text"/);
+  assert.doesNotMatch(valueTag, /type="password"/);
+  assert.match(valueTag, /-webkit-text-security:\s*disc/i);
+  assert.match(valueTag, /autocomplete="off"/i);
+  assert.match(valueTag, /data-1p-ignore="true"/);
+  assert.match(valueTag, /data-lpignore="true"/);
+  assert.match(valueTag, /data-bwignore="true"/);
+
+  // 变量名 / 备注同样不得触发密码管理器（三个字段逐个断言，漏一个就红）
+  for (const name of ['mcp-secret-name', 'mcp-secret-label']) {
+    const tag = inputTagByName(html, name);
+    assert.match(tag, /type="text"/);
+    assert.match(tag, /data-1p-ignore="true"/);
+    assert.match(tag, /data-lpignore="true"/);
+    assert.match(tag, /data-bwignore="true"/);
+  }
+
+  // 显隐按钮要能被键盘聚焦（tabIndex=-1 会让键盘用户看不见自己输入的内容）
+  const revealTag = html.match(/<button[^>]*aria-label="显示凭据值"[^>]*>/)?.[0] ?? '';
+  assert.ok(revealTag, '凭据值输入框应有显隐按钮');
+  assert.match(revealTag, /aria-pressed="false"/);
+  assert.doesNotMatch(revealTag, /tabindex="-1"/i);
+});
+
+test('浏览器不支持 -webkit-text-security 时凭据框退回 type="password"（Firefox 不得明文）', async () => {
+  const { resetTextSecurityDetection } = await importWeb<{ resetTextSecurityDetection: () => void }>(
+    'lib/secretInput',
+  );
+  const { McpSecretsSection } = await importWeb<{ McpSecretsSection: any }>(
+    'features/settings/mcp/McpSecretsPanel',
+  );
+  const scope = globalThis as { CSS?: unknown };
+  const saved = scope.CSS;
+  scope.CSS = { supports: () => false }; // Firefox：没有 CSS.supports 对 -webkit-text-security 的支持
+  resetTextSecurityDetection();
+  try {
+    const html = await renderUi(
+      h(McpSecretsSection, {
+        secrets: [],
+        loading: false,
+        onSaveSecret: async () => {},
+        onDeleteSecret: async () => {},
+      }),
+    );
+    const valueTag = inputTagByName(html, 'mcp-secret-value');
+    assert.match(valueTag, /type="password"/);
+    assert.doesNotMatch(valueTag, /-webkit-text-security/i);
+    // 覆盖不了打码就得靠密码管理器的忽略属性兜底
+    assert.match(valueTag, /data-1p-ignore="true"/);
+    assert.match(valueTag, /data-lpignore="true"/);
+    assert.match(valueTag, /data-bwignore="true"/);
+  } finally {
+    scope.CSS = saved;
+    resetTextSecurityDetection();
+  }
+});
+
+test('MCP OAuth Client Secret 不是密码框（text + 打码 + 忽略属性 + 可显隐），VAR 引用保持明文', async () => {
+  const { McpOAuthFields } = await importWeb<{ McpOAuthFields: any }>(
+    'features/settings/mcp/McpOAuthFields',
+  );
+  const baseProps = {
+    oauthEnabled: true,
+    onOAuthEnabledChange: noop,
+    oauthClientId: '',
+    onOAuthClientIdChange: noop,
+    oauthClientSecret: 'plain-client-secret',
+    onOAuthClientSecretChange: noop,
+    hasSavedClientSecret: false,
+    clientSecretDirty: false,
+    oauthScope: '',
+    onOAuthScopeChange: noop,
+    oauthCallbackUrl: '',
+    onOAuthCallbackUrlChange: noop,
+    oauthCallbackPort: '',
+    onOAuthCallbackPortChange: noop,
+    oauthClientRegistration: 'auto' as const,
+    onOAuthClientRegistrationChange: noop,
+    oauthAuthServerMetadataUrl: '',
+    onOAuthAuthServerMetadataUrlChange: noop,
+  };
+  const html = await renderUi(h(McpOAuthFields, baseProps));
+  const secretTag = inputTagByName(html, 'mcp-oauth-client-secret');
+  assert.match(secretTag, /type="text"/);
+  assert.doesNotMatch(secretTag, /type="password"/);
+  assert.match(secretTag, /-webkit-text-security:\s*disc/i);
+  assert.match(secretTag, /autocomplete="off"/i);
+  assert.match(secretTag, /data-1p-ignore="true"/);
+  assert.match(secretTag, /data-lpignore="true"/);
+  assert.match(secretTag, /data-bwignore="true"/);
+  const revealTag = html.match(/<button[^>]*aria-label="显示 Client Secret"[^>]*>/)?.[0] ?? '';
+  assert.ok(revealTag, 'Client Secret 应有显隐按钮');
+  assert.match(revealTag, /aria-pressed="false"/);
+  assert.doesNotMatch(revealTag, /tabindex="-1"/i);
+
+  // `${VAR}` 引用不是机密，保持明文可见（不打码）
+  const varRefHtml = await renderUi(
+    h(McpOAuthFields, { ...baseProps, oauthClientSecret: '${OAUTH_CLIENT_SECRET}' }),
+  );
+  const varRefTag = inputTagByName(varRefHtml, 'mcp-oauth-client-secret');
+  assert.match(varRefTag, /type="text"/);
+  assert.doesNotMatch(varRefTag, /-webkit-text-security/i);
+});
+
+test('McpTabView 渲染禁用状态徽标与启用/禁用开关（role="switch"）', async () => {
+  const html = await renderUi(
+    h(McpTabView, {
+      servers: [
+        { ...STDIO_SERVER, enabled: true },
+        { ...SSE_SERVER, enabled: false },
+      ],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingName: null,
+      togglingName: null,
+      testResultMsg: {},
+      expandedTools: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleTools: noop,
+      onToggleEnabled: noop,
+    }),
+  );
+  assert.ok(html.includes('已连接'));
+  assert.ok(html.includes('已禁用'));
+  assert.ok(!html.includes('ECONNREFUSED 127.0.0.1:9999'), '已禁用服务不展示旧连接错误');
+  assert.match(html, /role="switch"[^>]+aria-checked="true"/);
+  assert.match(html, /role="switch"[^>]+aria-checked="false"/);
 });

@@ -12,6 +12,7 @@ import {
   listMcpSecrets,
   listMcpServers,
   logoutMcpOAuth,
+  setMcpServerEnabled,
   testMcpServer,
   upsertMcpSecret,
 } from '../../lib/api';
@@ -30,6 +31,7 @@ export interface McpTabViewProps {
   refreshing: boolean;
   error: string | null;
   testingName: string | null;
+  togglingName?: string | null;
   testResultMsg: Record<string, McpTestResult | undefined>;
   expandedTools: Record<string, boolean>;
   onRefresh: () => void;
@@ -38,6 +40,7 @@ export interface McpTabViewProps {
   onDelete: (server: McpServerStatus) => void;
   onTest: (server: McpServerStatus) => void;
   onToggleTools: (name: string) => void;
+  onToggleEnabled?: (server: McpServerStatus) => void;
   onOAuthLogin?: (server: McpServerStatus) => void;
   onOAuthLogout?: (server: McpServerStatus) => void;
   oauthLogoutName?: string | null;
@@ -53,6 +56,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
   refreshing,
   error,
   testingName,
+  togglingName,
   testResultMsg,
   expandedTools,
   onRefresh,
@@ -61,6 +65,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
   onDelete,
   onTest,
   onToggleTools,
+  onToggleEnabled,
   onOAuthLogin,
   onOAuthLogout,
   oauthLogoutName,
@@ -162,11 +167,13 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
             isToolsExpanded={Boolean(expandedTools[s.name])}
             testMsg={testResultMsg[s.name]}
             isTesting={testingName === s.name}
+            isToggling={togglingName === s.name}
             oauthLogoutName={oauthLogoutName}
             onEdit={onEdit}
             onDelete={onDelete}
             onTest={onTest}
             onToggleTools={onToggleTools}
+            onToggleEnabled={onToggleEnabled}
             onOAuthLogin={onOAuthLogin}
             onOAuthLogout={onOAuthLogout}
           />
@@ -213,6 +220,7 @@ export const McpTab: React.FC = () => {
 
   // Re-testing state
   const [testingName, setTestingName] = useState<string | null>(null);
+  const [togglingName, setTogglingName] = useState<string | null>(null);
   const [testResultMsg, setTestResultMsg] = useState<Record<string, McpTestResult | undefined>>({});
 
   // Expanded tool list state for cards
@@ -324,6 +332,25 @@ export const McpTab: React.FC = () => {
     setExpandedTools((prev) => ({ ...prev, [name]: !prev[name] }));
   };
 
+  const handleToggleEnabled = async (server: McpServerStatus) => {
+    if (togglingName) return;
+    const nextEnabled = server.enabled === false;
+    setTogglingName(server.name);
+    setError(null);
+    setTestResultMsg((prev) => ({ ...prev, [server.name]: undefined }));
+    try {
+      const updated = await setMcpServerEnabled(server.name, nextEnabled);
+      setServers((prev) => prev.map((item) => (item.name === server.name ? updated : item)));
+      if (!nextEnabled) {
+        setExpandedTools((prev) => ({ ...prev, [server.name]: false }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `${nextEnabled ? '启用' : '禁用'} MCP 服务失败`);
+    } finally {
+      setTogglingName(null);
+    }
+  };
+
   return (
     <>
       <McpTabView
@@ -332,6 +359,7 @@ export const McpTab: React.FC = () => {
         refreshing={refreshing}
         error={error}
         testingName={testingName}
+        togglingName={togglingName}
         testResultMsg={testResultMsg}
         expandedTools={expandedTools}
         onRefresh={() => loadList(true)}
@@ -352,6 +380,7 @@ export const McpTab: React.FC = () => {
         }}
         onTest={handleTest}
         onToggleTools={toggleToolsExpand}
+        onToggleEnabled={handleToggleEnabled}
         onOAuthLogin={(s) => {
           setOauthServer(s);
           setOauthModalOpen(true);

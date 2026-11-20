@@ -203,6 +203,7 @@ const {
   closeAllMcpClients,
   listMcpServersStatus,
   upsertMcpServer,
+  setMcpServerEnabled,
   removeMcpServer,
   testMcpServer,
   mcpTools,
@@ -686,4 +687,113 @@ test('initMcp connects servers in parallel with per-server timeout, deterministi
     mcpTools.length = 0;
     mcpTools.push(...savedTools);
   }
+});
+
+test('initMcp skips disabled servers (enabled: false)', async () => {
+  const savedTools = [...mcpTools];
+  const manager = new McpClientManager();
+  const connectedNames: string[] = [];
+  const fakeManager = Object.assign(manager, {
+    connectServer: async (name: string) => {
+      connectedNames.push(name);
+      const client = {
+        connectionState: 'connected',
+        listTools: async () => [{ name: 'ping', description: 'ping', inputSchema: { type: 'object' } }],
+        callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        close: async () => {},
+      } as any;
+      manager.register(name, client);
+      return client;
+    },
+  });
+
+  try {
+    const tools = await initMcp({
+      manager: fakeManager,
+      config: {
+        mcpServers: {
+          active_srv: { command: 'node', args: [] },
+          disabled_srv: { command: 'node', args: [], enabled: false },
+        },
+      },
+    });
+    assert.deepEqual(connectedNames, ['active_srv']);
+    assert.deepEqual(tools.map((t) => t.name), ['mcp_active_srv_ping']);
+  } finally {
+    mcpTools.length = 0;
+    mcpTools.push(...savedTools);
+  }
+});
+
+test('setMcpServerEnabled and PATCH /api/mcp/:id/enabled toggle MCP server cleanly without losing config', async () => {
+  const { codemodeMcpNamespaces } = await import('../src/plugins/mcp.js');
+  const id = 'toggle_srv';
+  const created = await upsertMcpServer(id, {
+    command: process.execPath,
+    args: [mockServerScriptPath],
+  });
+  assert.equal(created.enabled, true);
+  assert.equal(created.connected, true);
+  assert.ok(mcpTools.some((t) => t.name === 'mcp_toggle_srv_add_numbers'));
+  assert.ok(codemodeMcpNamespaces.some((ns) => ns.name === id));
+
+  // Disable via HTTP PATCH /api/mcp/:id/enabled
+  const disableRes = await app.request(`/api/mcp/${id}/enabled`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(disableRes.status, 200);
+  const disabledStatus = (await disableRes.json()) as any;
+  assert.equal(disabledStatus.enabled, false);
+  assert.equal(disabledStatus.connected, false);
+  assert.deepEqual(disabledStatus.tools, []);
+  assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_toggle_srv_')), false);
+  assert.equal(codemodeMcpNamespaces.some((ns) => ns.name === id), false);
+
+  // Config remains in mcp.json with enabled: false
+  const cfgAfterDisable = loadMcpConfig();
+  assert.equal(cfgAfterDisable.mcpServers?.[id]?.enabled, false);
+
+  // Editing while disabled without specifying `enabled` preserves disabled state & stays disconnected
+  const editedWhileDisabled = await upsertMcpServer(id, {
+    command: process.execPath,
+    args: [mockServerScriptPath],
+    env: { FOO: 'bar' },
+  });
+  assert.equal(editedWhileDisabled.enabled, false);
+  assert.equal(editedWhileDisabled.connected, false);
+
+  // testMcpServer refuses disabled server without connecting
+  const testDisabled = await testMcpServer(id);
+  assert.equal(testDisabled.ok, false);
+  assert.match(testDisabled.error ?? '', /已禁用/);
+  assert.equal(testDisabled.status.connected, false);
+
+  // Re-enable via HTTP PATCH /api/mcp/:id/enabled
+  const enableRes = await app.request(`/api/mcp/${id}/enabled`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(enableRes.status, 200);
+  const enabledStatus = (await enableRes.json()) as any;
+  assert.equal(enabledStatus.enabled, true);
+  assert.equal(enabledStatus.connected, true);
+  assert.ok(enabledStatus.tools.length > 0);
+  assert.ok(mcpTools.some((t) => t.name === 'mcp_toggle_srv_add_numbers'));
+  assert.ok(codemodeMcpNamespaces.some((ns) => ns.name === id));
+  assert.equal(loadMcpConfig().mcpServers?.[id]?.enabled, undefined);
+
+  // Unknown server -> 404
+  const missingRes = await app.request('/api/mcp/does_not_exist/enabled', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(missingRes.status, 404);
+
+  // Cleanup
+  await setMcpServerEnabled(id, false);
+  await removeMcpServer(id);
 });
