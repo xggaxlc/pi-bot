@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { SecretInput } from './SecretInput';
 import { deleteBotSecret, listBotSecrets, putBotSecret } from '../lib/api';
 import type { SecretMeta } from '../types';
 
@@ -212,26 +213,18 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
           />
         </div>
         <div className="flex items-center gap-2">
-          <div className="relative flex-1 flex items-center">
-            <input
-              type={showValue ? 'text' : 'password'}
-              value={valueDraft}
-              onChange={(e) => setValueDraft(e.target.value)}
-              autoComplete="new-password"
-              spellCheck={false}
-              placeholder="输入凭据值（添加或更新）"
-              aria-label="凭据值"
-              className="w-full px-2.5 py-1.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
-            />
-            <button
-              type="button"
-              onClick={() => setShowValue((prev) => !prev)}
-              aria-label={showValue ? '隐藏凭据值' : '显示凭据值'}
-              className="absolute right-1.5 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              {showValue ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            </button>
-          </div>
+          <SecretInput
+            value={valueDraft}
+            onChange={setValueDraft}
+            placeholder="输入凭据值（添加或更新）"
+            ariaLabel="凭据值"
+            toggleLabel="凭据值"
+            revealed={showValue}
+            onRevealedChange={setShowValue}
+            wrapperClassName="relative flex-1 flex items-center"
+            toggleClassName="absolute right-1.5 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="w-full px-2.5 py-1.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+          />
           <button
             type="button"
             onClick={handleSave}

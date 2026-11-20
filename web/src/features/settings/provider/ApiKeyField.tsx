@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { SecretInput } from '../../../components/SecretInput';
 import type { ProviderSummary } from '../../../types';
 
 interface ApiKeyFieldProps {
@@ -38,32 +38,17 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
           </span>
         )}
       </div>
-      <div className="relative">
-        <input
-          id={inputId}
-          name="provider-api-key"
-          type="text"
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          style={showApiKey ? undefined : ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)}
-          value={apiKey}
-          onChange={(e) => onApiKeyChange(e.target.value)}
-          placeholder={placeholder}
-          className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] transition-all font-mono"
-        />
-        <button
-          type="button"
-          onClick={onToggleShowApiKey}
-          aria-pressed={showApiKey}
-          aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
-          tabIndex={-1}
-        >
-          {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-        </button>
-      </div>
+      <SecretInput
+        id={inputId}
+        name="provider-api-key"
+        value={apiKey}
+        onChange={onApiKeyChange}
+        placeholder={placeholder}
+        toggleLabel=" API Key"
+        revealed={showApiKey}
+        onRevealedChange={onToggleShowApiKey}
+        className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] transition-all font-mono"
+      />
     </div>
   );
 };

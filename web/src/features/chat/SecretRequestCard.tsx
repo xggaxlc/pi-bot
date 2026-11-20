@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Ban, Check, Eye, EyeOff, KeyRound, Lock } from 'lucide-react';
+import { Ban, Check, KeyRound, Lock } from 'lucide-react';
+import { SecretInput } from '../../components/SecretInput';
 import { submitSecretRequest } from '../../lib/api';
 import type { SecretRequestView } from '../../types';
 
@@ -158,28 +159,17 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
             ) : null}
           </div>
 
-          <div className="relative flex items-center">
-            <input
-              type={visible ? 'text' : 'password'}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              disabled={pending}
-              autoComplete="new-password"
-              spellCheck={false}
-              placeholder={`输入 ${effective.keyName}（提交后仅存于本机隔离凭据库，模型不可见原文）`}
-              aria-label={`输入凭据 ${effective.keyName}`}
-              className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)]"
-            />
-            <button
-              type="button"
-              onClick={() => setVisible((prev) => !prev)}
-              disabled={pending}
-              aria-label={visible ? '隐藏凭据' : '显示凭据'}
-              className="absolute right-2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            >
-              {visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            </button>
-          </div>
+          <SecretInput
+            value={value}
+            onChange={setValue}
+            disabled={pending}
+            placeholder={`输入 ${effective.keyName}（提交后仅存于本机隔离凭据库，模型不可见原文）`}
+            ariaLabel={`输入凭据 ${effective.keyName}`}
+            toggleLabel="凭据"
+            revealed={visible}
+            onRevealedChange={setVisible}
+            className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)]"
+          />
 
           {error ? (
             <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words" role="alert">

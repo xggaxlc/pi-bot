@@ -1,6 +1,6 @@
 import React, { useId, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, ShieldCheck, Trash2 } from 'lucide-react';
-import { secretInputMaskStyle, secretInputType } from '../../../lib/secretInput';
+import { AlertCircle, ShieldCheck, Trash2 } from 'lucide-react';
+import { SecretInput } from '../../../components/SecretInput';
 import type { SecretMeta } from '../../../types';
 
 export const McpSecretsSection: React.FC<{
@@ -100,35 +100,20 @@ export const McpSecretsSection: React.FC<{
             placeholder="变量名，如 EXA_API_KEY"
             className="sm:col-span-4 h-7 px-2 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
           />
-          <div className="relative sm:col-span-4 flex items-center">
-            <input
-              id={valueInputId}
-              name="mcp-secret-value"
-              type={secretInputType(!showValue)}
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              aria-label="凭据值"
-              style={secretInputMaskStyle(!showValue)}
-              value={varValue}
-              onChange={(e) => setVarValue(e.target.value)}
-              placeholder="凭据值（保存后不回显）"
-              className="w-full h-7 pl-2 pr-7 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
-            />
-            <button
-              type="button"
-              onClick={() => setShowValue((prev) => !prev)}
-              aria-pressed={showValue}
-              aria-label={showValue ? '隐藏凭据值' : '显示凭据值'}
-              className="absolute right-1.5 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              {showValue ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-            </button>
-          </div>
+          <SecretInput
+            id={valueInputId}
+            name="mcp-secret-value"
+            value={varValue}
+            onChange={setVarValue}
+            placeholder="凭据值（保存后不回显）"
+            ariaLabel="凭据值"
+            toggleLabel="凭据值"
+            revealed={showValue}
+            onRevealedChange={setShowValue}
+            wrapperClassName="relative flex items-center sm:col-span-4"
+            toggleClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="w-full h-7 pl-2 pr-7 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
+          />
           <input
             id={labelInputId}
             name="mcp-secret-label"

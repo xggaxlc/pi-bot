@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound } from 'lucide-react';
-import { secretInputMaskStyle, secretInputType } from '../../../lib/secretInput';
+import React from 'react';
+import { KeyRound } from 'lucide-react';
+import { SecretInput } from '../../../components/SecretInput';
 import type { McpOAuthClientRegistration } from '../../../types';
 
 export interface McpOAuthFieldsProps {
@@ -25,58 +25,33 @@ export interface McpOAuthFieldsProps {
   onOAuthAuthServerMetadataUrlChange: (value: string) => void;
 }
 
-const CLIENT_SECRET_VAR_TYPING_RE = /^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*)?\}?)?$/;
-
 /**
- * Client Secret 输入框。不用 `type="password"`——那是密码管理器眼里唯一的「登录密码字段」信号；
- * 改成 text + `-webkit-text-security` 打码，再叠上各家忽略属性，不支持打码的浏览器由 helper 退回 password。
+ * Client Secret 输入框。凭据框统一走 `SecretInput`：不是 `type="password"`（那是密码管理器眼里唯一的
+ * 「登录密码字段」信号），`${VAR}` 引用保持明文（真值在隔离凭据库里）。
  */
 const ClientSecretField: React.FC<{
   value: string;
   onChange: (value: string) => void;
   hasSavedClientSecret?: boolean;
   dirty?: boolean;
-}> = ({ value, onChange, hasSavedClientSecret, dirty }) => {
-  const [show, setShow] = useState(false);
-  // `${VAR}` 引用本身不是机密（真值在隔离凭据库里），保持明文更好认；其余值一律打码。
-  const varRef = Boolean(value) && CLIENT_SECRET_VAR_TYPING_RE.test(value.trim());
-  const hidden = !show && !varRef;
-  return (
-    <div className="relative flex items-center">
-      <input
-        name="mcp-oauth-client-secret"
-        type={secretInputType(hidden)}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        data-1p-ignore="true"
-        data-lpignore="true"
-        data-bwignore="true"
-        style={secretInputMaskStyle(hidden)}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={
-          hasSavedClientSecret
-            ? dirty
-              ? '将删除已保存的 Secret（留空提交即清除）'
-              : '已保存（留空则保持不变）'
-            : '${OAUTH_CLIENT_SECRET}'
-        }
-        className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
-      />
-      <button
-        type="button"
-        onClick={() => setShow((prev) => !prev)}
-        aria-pressed={show}
-        aria-label={show ? '隐藏 Client Secret' : '显示 Client Secret'}
-        className="absolute right-1.5 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-      >
-        {show ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-      </button>
-    </div>
-  );
-};
+}> = ({ value, onChange, hasSavedClientSecret, dirty }) => (
+  <SecretInput
+    name="mcp-oauth-client-secret"
+    value={value}
+    onChange={onChange}
+    revealVarRefs
+    toggleLabel=" Client Secret"
+    placeholder={
+      hasSavedClientSecret
+        ? dirty
+          ? '将删除已保存的 Secret（留空提交即清除）'
+          : '已保存（留空则保持不变）'
+        : '${OAUTH_CLIENT_SECRET}'
+    }
+    toggleClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+    className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+  />
+);
 
 export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   oauthEnabled,

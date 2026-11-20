@@ -7,8 +7,6 @@ import {
   Circle,
   Clock,
   Copy,
-  Eye,
-  EyeOff,
   Info,
   Lock,
   OctagonX,
@@ -21,6 +19,7 @@ import type {
   UiTone,
 } from '../../types';
 import { limitUiBlocks, MAX_RENDERED_IFRAME_BLOCKS, MAX_RENDERED_UI_BLOCKS } from '../../lib/extExpr';
+import { SecretInput } from '../../components/SecretInput';
 import { SandboxedIframeBlock } from './SandboxedIframeBlock';
 
 export interface UiBlockRendererProps {
@@ -507,30 +506,19 @@ const FormBlockView: React.FC<{
                 敏感凭据字段仅支持在对话卡片内安全输入
               </div>
             ) : isSecret ? (
-              <div className="relative flex items-center">
-                <input
-                  id={fieldId}
-                  type={visible ? 'text' : 'password'}
-                  disabled={effectiveDisabled}
-                  value={String(raw ?? '')}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  placeholder={field.placeholder || '输入敏感凭据（提交后自动清空，模型不可见原文）'}
-                  onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                  className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
-                />
-                <button
-                  type="button"
-                  disabled={effectiveDisabled}
-                  aria-label={visible ? '隐藏输入' : '显示输入'}
-                  onClick={() =>
-                    setRevealedSecrets((prev) => ({ ...prev, [field.name]: !prev[field.name] }))
-                  }
-                  className="absolute right-2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                >
-                  {visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+              <SecretInput
+                id={fieldId}
+                value={String(raw ?? '')}
+                onChange={(next) => setValues((prev) => ({ ...prev, [field.name]: next }))}
+                disabled={effectiveDisabled}
+                placeholder={field.placeholder || '输入敏感凭据（提交后自动清空，模型不可见原文）'}
+                toggleLabel="输入"
+                revealed={visible}
+                onRevealedChange={(next) =>
+                  setRevealedSecrets((prev) => ({ ...prev, [field.name]: next }))
+                }
+                className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
+              />
             ) : (
               <input
                 id={fieldId}
