@@ -38,6 +38,20 @@ const log = createLogger('mcp-oauth');
 
 const ATTEMPT_TTL_MS = 10 * 60_000;
 
+/** `mcp.json` 里这条服务现在是不是禁用状态（授权途中有可能被另一个窗口改掉）。 */
+function isServerDisabled(serverName: string, customPath?: string): boolean {
+  const serverConfig = loadMcpConfig(customPath).mcpServers?.[serverName];
+  return serverConfig !== undefined && serverConfig !== null && serverConfig.enabled === false;
+}
+
+function disabledErrorFor(serverName: string): string {
+  return `MCP 服务 "${serverName}" 已禁用，本次授权的令牌已保存，启用后即可使用`;
+}
+
+function statusOf(serverName: string, customPath?: string): McpServerStatus | undefined {
+  return listMcpServersStatus(customPath).find((status) => status.name === serverName);
+}
+
 export class McpOAuthHttpError extends Error {
   readonly statusCode: number;
 
@@ -216,7 +230,21 @@ export class McpOAuthFlowManager {
           response,
           signal: attempt.abortController.signal,
         });
+        // 令牌换到了，但服务在授权途中被禁用（另一个窗口点了开关）：不能标成 authorized —— 那会被读成
+        // 「已授权可用了」，而实际上连接被禁用挡着不让连。收敛成一个说得清的失败。
+        if (isServerDisabled(attempt.serverName, attempt.customPath)) {
+          attempt.status = 'error';
+          attempt.error = disabledErrorFor(attempt.serverName);
+          attempt.serverStatus = statusOf(attempt.serverName, attempt.customPath);
+          return;
+        }
         const testRes = await this.deps.reconnectServer(attempt.serverName, attempt.customPath);
+        if (!testRes.ok && isServerDisabled(attempt.serverName, attempt.customPath)) {
+          attempt.status = 'error';
+          attempt.error = disabledErrorFor(attempt.serverName);
+          attempt.serverStatus = testRes.status;
+          return;
+        }
         attempt.status = 'authorized';
         attempt.serverStatus = testRes.status;
         if (!testRes.ok && testRes.error) {
@@ -559,6 +587,10 @@ export const globalMcpOAuthFlow = new McpOAuthFlowManager();
 
 registerMcpOAuthCleanupHooks({
   onRemoveServer: (name) => {
+    globalMcpOAuthFlow.cancelForServer(name);
+  },
+  // 禁用只取消在途授权，不动已存的令牌（重新启用还能直接用）。
+  onDisableServer: (name) => {
     globalMcpOAuthFlow.cancelForServer(name);
   },
   onCloseAll: () => {

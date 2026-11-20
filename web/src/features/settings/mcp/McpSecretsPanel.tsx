@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import { AlertCircle, ShieldCheck, Trash2 } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
 import type { SecretMeta } from '../../../types';
@@ -9,9 +9,6 @@ export const McpSecretsSection: React.FC<{
   onSaveSecret?: (input: { name: string; value: string; label?: string }) => Promise<void>;
   onDeleteSecret?: (name: string) => Promise<void>;
 }> = ({ secrets, loading, onSaveSecret, onDeleteSecret }) => {
-  const nameInputId = useId();
-  const valueInputId = useId();
-  const labelInputId = useId();
   const [varName, setVarName] = useState('');
   const [varValue, setVarValue] = useState('');
   const [showValue, setShowValue] = useState(false);
@@ -84,7 +81,6 @@ export const McpSecretsSection: React.FC<{
       {onSaveSecret && (
         <form onSubmit={handleSave} autoComplete="off" className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
           <input
-            id={nameInputId}
             name="mcp-secret-name"
             type="text"
             autoComplete="off"
@@ -101,7 +97,6 @@ export const McpSecretsSection: React.FC<{
             className="sm:col-span-4 h-7 px-2 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
           />
           <SecretInput
-            id={valueInputId}
             name="mcp-secret-value"
             value={varValue}
             onChange={setVarValue}
@@ -115,7 +110,6 @@ export const McpSecretsSection: React.FC<{
             className="w-full h-7 pl-2 pr-7 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
           />
           <input
-            id={labelInputId}
             name="mcp-secret-label"
             type="text"
             autoComplete="off"

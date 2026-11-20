@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
 import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 installSsrDialogPortal();
@@ -563,4 +563,64 @@ test('McpTabView 渲染禁用状态徽标与启用/禁用开关（role="switch"�
   assert.ok(!html.includes('ECONNREFUSED 127.0.0.1:9999'), '已禁用服务不展示旧连接错误');
   assert.match(html, /role="switch"[^>]+aria-checked="true"/);
   assert.match(html, /role="switch"[^>]+aria-checked="false"/);
+});
+
+test('C3：任意一张卡片切换中时，所有开关都进 disabled 态（另一张不再静默失效）', async () => {
+  const baseProps = {
+    servers: [
+      { ...STDIO_SERVER, enabled: true },
+      { ...SSE_SERVER, enabled: true },
+    ],
+    loading: false,
+    refreshing: false,
+    error: null,
+    testingName: null,
+    testResultMsg: {},
+    expandedTools: {},
+    onRefresh: noop,
+    onAdd: noop,
+    onEdit: noop,
+    onDelete: noop,
+    onTest: noop,
+    onToggleTools: noop,
+    onToggleEnabled: noop,
+  };
+
+  // 只有被点的那张在排队：`handleToggleEnabled` 的 `if (togglingName) return;` 是全局闸门，
+  // 所以另一张的开关也必须是 disabled —— 否则点下去没反应（静默失效）。
+  const switchingHtml = await renderUi(h(McpTabView, { ...baseProps, togglingName: 'exa' }));
+  const switches = switchingHtml.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
+  assert.equal(switches.length, 2, '两张卡片各有一个开关');
+  for (const tag of switches) {
+    assert.ok(tag.includes('disabled'), `切换中所有开关都要 disabled：${tag.slice(0, 120)}`);
+    assert.ok(tag.includes('cursor-wait'), '切换中要给出等待光标，不能看起来可点');
+  }
+
+  const idleHtml = await renderUi(h(McpTabView, { ...baseProps, togglingName: null }));
+  const idleSwitches = idleHtml.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
+  assert.equal(idleSwitches.length, 2);
+  for (const tag of idleSwitches) {
+    assert.equal(tag.includes('disabled'), false, '空闲时开关可点');
+  }
+});
+
+test('C5：McpSecretsSection 不再生成没人引用的 id（useId 死代码已删）', async () => {
+  const source = readWebSource('features/settings/mcp/McpSecretsPanel.tsx');
+  assert.equal(source.includes('useId'), false, '没有 <label htmlFor> 就不要再申请 id');
+  assert.equal(/nameInputId|valueInputId|labelInputId/.test(source), false, '三个 id 变量已删');
+
+  const { McpSecretsSection } = await importWeb<{ McpSecretsSection: any }>('features/settings/mcp/McpSecretsPanel');
+  const html = await renderUi(
+    h(McpSecretsSection, {
+      secrets: [],
+      loading: false,
+      onSaveSecret: async () => {},
+      onDeleteSecret: async () => {},
+    }),
+  );
+  assert.equal(/ id="/.test(html), false, '表单控件不再带孤立的 id 属性（无障碍靠 aria-label）');
+  // 无障碍不能因此退化：三个输入仍然各有 aria-label / placeholder。
+  for (const label of ['凭据变量名', '凭据值', '凭据备注']) {
+    assert.ok(html.includes(`aria-label="${label}"`), `${label} 仍要有 aria-label`);
+  }
 });

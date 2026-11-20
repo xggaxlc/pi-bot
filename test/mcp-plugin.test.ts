@@ -207,6 +207,7 @@ const {
   removeMcpServer,
   testMcpServer,
   mcpTools,
+  withMcpServerLock,
 } = await import('../src/plugins/mcp.js');
 
 const { EXTERNAL_NOTICE } = await import('../src/plugins/external-content.js');
@@ -795,5 +796,97 @@ test('setMcpServerEnabled and PATCH /api/mcp/:id/enabled toggle MCP server clean
 
   // Cleanup
   await setMcpServerEnabled(id, false);
+  await removeMcpServer(id);
+});
+
+test('withMcpServerLock：同名服务串行、不同名并行、前一个失败不堵后一个', async () => {
+  const order: string[] = [];
+  await Promise.all([
+    withMcpServerLock('lock_srv_a', async () => {
+      order.push('a1-start');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      order.push('a1-end');
+    }),
+    withMcpServerLock('lock_srv_a', async () => {
+      order.push('a2-start');
+      order.push('a2-end');
+    }),
+  ]);
+  assert.deepEqual(order, ['a1-start', 'a1-end', 'a2-start', 'a2-end'], '同名服务必须一个跑完再跑下一个');
+
+  // 不同服务名不共享队列：慢的那条不该把另一条也拦下。
+  const parallel: string[] = [];
+  await Promise.all([
+    withMcpServerLock('lock_srv_b', async () => {
+      parallel.push('b-start');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      parallel.push('b-end');
+    }),
+    withMcpServerLock('lock_srv_c', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      parallel.push('c');
+    }),
+  ]);
+  assert.ok(parallel.indexOf('c') < parallel.indexOf('b-end'), '不同服务名的任务要能并行');
+
+  // 前一个抛错不能把队列卡死，也不能把错误吞掉。
+  await assert.rejects(() => withMcpServerLock('lock_srv_d', async () => {
+    throw new Error('boom');
+  }), /boom/);
+  assert.equal(await withMcpServerLock('lock_srv_d', async () => 'after-failure'), 'after-failure');
+});
+
+test('所有改配置 / 连断的入口都排在同一条 per-server 队列里（源码接线）', async () => {
+  const source = fs.readFileSync(path.join(process.cwd(), 'src/runtime/mcp-manager.ts'), 'utf8');
+  for (const fn of ['setMcpServerEnabled', 'upsertMcpServer', 'removeMcpServer', 'testMcpServer']) {
+    const start = source.indexOf(`export async function ${fn}(`);
+    assert.ok(start > 0, `找不到 ${fn} 的导出`);
+    const head = source.slice(start, start + 400);
+    assert.ok(
+      head.includes('withMcpServerLock('),
+      `${fn} 必须包进 withMcpServerLock（否则两个窗口同时点会读到写盘前的配置）`,
+    );
+  }
+  // 服务名级 key：队列不能退化成一把全局锁（那会把无关服务也串起来）。
+  assert.match(source, /const serverOpQueue = new Map<string, Promise<unknown>>\(\);/);
+  assert.match(source, /if \(serverOpQueue\.get\(serverName\) === tail\) serverOpQueue\.delete\(serverName\);/);
+});
+
+test('并发点开关：两个 setMcpServerEnabled 落到同一个服务也不会留下「配置说禁用、工具还挂着」', async () => {
+  const id = 'concurrent_toggle_srv';
+  await upsertMcpServer(id, { command: process.execPath, args: [mockServerScriptPath] });
+  const [disabled, enabled] = await Promise.all([
+    setMcpServerEnabled(id, false),
+    setMcpServerEnabled(id, true),
+  ]);
+  assert.equal(disabled?.name, id);
+  assert.equal(enabled?.name, id);
+
+  // 队列让「后一个」真的在后：最终状态 = 最后一次调用的意图（启用）。
+  const status = listMcpServersStatus().find((s) => s.name === id)!;
+  assert.equal(status.enabled, true);
+  assert.equal(status.connected, true);
+  assert.ok(status.tools.length > 0);
+  assert.equal(loadMcpConfig().mcpServers?.[id]?.enabled, undefined);
+  assert.ok(mcpTools.some((t) => t.name.startsWith(`mcp_${id}_`)), '工具挂上了，没有孤儿子进程抢跑');
+
+  await setMcpServerEnabled(id, false);
+  await removeMcpServer(id);
+});
+
+test('testMcpServer 对配置里不存在的服务把 enabled 留成未知（undefined），不冒充「已禁用」', async () => {
+  const res = await testMcpServer('ghost_srv_not_configured');
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /未在配置中找到/);
+  assert.equal(res.status.enabled, undefined, '未知 ≠ 禁用：false 会被前端画成「已禁用」');
+
+  // 反向对照：配置里存在但显式禁用，仍然是明确的 false（两种状态不许混）。
+  const id = 'explicitly_disabled_srv';
+  await upsertMcpServer(id, { command: process.execPath, args: [mockServerScriptPath] });
+  await setMcpServerEnabled(id, false);
+  const disabled = await testMcpServer(id);
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.status.enabled, false);
+  assert.match(disabled.error ?? '', /已禁用/);
   await removeMcpServer(id);
 });

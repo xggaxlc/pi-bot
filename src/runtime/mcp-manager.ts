@@ -53,18 +53,42 @@ function hasStaticAuthorizationHeader(headers?: Record<string, string>): boolean
 }
 
 const removeCleanupHooks = new Set<(serverName: string) => void>();
+const disableCleanupHooks = new Set<(serverName: string) => void>();
 const closeAllCleanupHooks = new Set<() => void>();
 
+/**
+ * 注册「服务被移除 / 被禁用 / 全部关闭」时的清理钩子。
+ *
+ * `mcp-oauth.ts` 反过来 import 本模块（拿 `globalMcpManager` / `listMcpServersStatus`），所以这里不能直接
+ * import 它 —— 用钩子把「取消在途 OAuth」这件事交回给 oauth 侧注册。
+ *
+ * `onDisableServer` 与 `onRemoveServer` 分开：禁用只取消在途授权（配置和令牌都保留，重新启用还能用），
+ * 移除才连带清 OAuth 状态。漏掉 `onDisableServer` 的后果是「禁用之后回调仍然回来」，把一个已禁用的服务
+ * 标成 `authorized` 并尝试连接。
+ */
 export function registerMcpOAuthCleanupHooks(hooks: {
   onRemoveServer?: (serverName: string) => void;
+  onDisableServer?: (serverName: string) => void;
   onCloseAll?: () => void;
 }): () => void {
   if (hooks.onRemoveServer) removeCleanupHooks.add(hooks.onRemoveServer);
+  if (hooks.onDisableServer) disableCleanupHooks.add(hooks.onDisableServer);
   if (hooks.onCloseAll) closeAllCleanupHooks.add(hooks.onCloseAll);
   return () => {
     if (hooks.onRemoveServer) removeCleanupHooks.delete(hooks.onRemoveServer);
+    if (hooks.onDisableServer) disableCleanupHooks.delete(hooks.onDisableServer);
     if (hooks.onCloseAll) closeAllCleanupHooks.delete(hooks.onCloseAll);
   };
+}
+
+function runDisableCleanupHooks(serverName: string): void {
+  for (const hook of disableCleanupHooks) {
+    try {
+      hook(serverName);
+    } catch {
+      // 清理钩子报错不能挡住禁用本身
+    }
+  }
 }
 
 /**
@@ -534,10 +558,48 @@ async function connectAndMountServer(
 }
 
 /**
+ * 按服务名串行化的一切「改配置 + 连/断」操作。
+ *
+ * 为什么会撞：`setMcpServerEnabled` / `upsertMcpServer` 都是 read-modify-write —— `loadMcpConfig` 读整份
+ * mcp.json、改一个键、`saveMcpConfig` 写回去，中间还夹着 `await connectServer(...)`（stdio 要起子进程，
+ * 几十到几百毫秒）。两个窗口同时点开关，或者「启用」与「编辑保存」赶在一起，后者读到的是前者写盘前的配置：
+ * 结果是配置里留下谁都不认的状态、同一个服务起两个子进程，或者 enable 的连接在 disable 之后才落地
+ * （明明禁用着，工具却挂着）。同一个服务名一律排队，不同服务之间仍然并行。
+ */
+const serverOpQueue = new Map<string, Promise<unknown>>();
+
+/**
+ * 把 `task` 排到同名服务队列的尾巴上，返回 `task` 自己的结果（前一个失败不影响后一个继续跑）。
+ */
+export function withMcpServerLock<T>(serverName: string, task: () => Promise<T>): Promise<T> {
+  const previous = serverOpQueue.get(serverName) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  let tail: Promise<void>;
+  tail = run
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      if (serverOpQueue.get(serverName) === tail) serverOpQueue.delete(serverName);
+    });
+  serverOpQueue.set(serverName, tail);
+  return run;
+}
+
+/**
  * Atomically adds or updates an MCP server configuration in mcp.json,
  * establishes connection, and mounts its tools into mcpTools.
  */
 export async function upsertMcpServer(
+  name: string,
+  serverConfig: McpServerConfig,
+  customPath?: string,
+): Promise<McpServerStatus> {
+  return withMcpServerLock(name, () => applyUpsertMcpServer(name, serverConfig, customPath));
+}
+
+async function applyUpsertMcpServer(
   name: string,
   serverConfig: McpServerConfig,
   customPath?: string,
@@ -559,6 +621,8 @@ export async function upsertMcpServer(
   globalMcpManager.clearChallenge(name);
   globalMcpManager.markNeedsSignIn(name, false);
   if (effectiveConfig.enabled === false) {
+    // 保存成「禁用」同 disable：在途 OAuth 一律取消，别让回调回来再连一次。
+    runDisableCleanupHooks(name);
     await globalMcpManager.disconnectServer(name);
     removeToolsForServer(name);
     syncCodemodeMcpNamespaces();
@@ -594,6 +658,14 @@ export async function setMcpServerEnabled(
   enabled: boolean,
   customPath?: string,
 ): Promise<McpServerStatus | undefined> {
+  return withMcpServerLock(name, () => applyMcpServerEnabled(name, enabled, customPath));
+}
+
+async function applyMcpServerEnabled(
+  name: string,
+  enabled: boolean,
+  customPath?: string,
+): Promise<McpServerStatus | undefined> {
   const config = loadMcpConfig(customPath);
   const existing = config.mcpServers?.[name];
   if (!existing || typeof existing !== 'object') {
@@ -612,6 +684,9 @@ export async function setMcpServerEnabled(
   globalMcpManager.clearChallenge(name);
   globalMcpManager.markNeedsSignIn(name, false);
   if (!enabled) {
+    // 在途 OAuth 必须先取消：不然回调回来仍会走 completeMcpSignIn + reconnect，把一个刚被禁用的服务
+    // 标成 authorized 并重新拉起子进程（配置里却写着 enabled: false）。
+    runDisableCleanupHooks(name);
     await globalMcpManager.disconnectServer(name);
     removeToolsForServer(name);
     syncCodemodeMcpNamespaces();
@@ -633,6 +708,10 @@ export async function setMcpServerEnabled(
  * Removes an MCP server from mcp.json, disconnects its client and unmounts its tools.
  */
 export async function removeMcpServer(name: string, customPath?: string): Promise<boolean> {
+  return withMcpServerLock(name, () => applyRemoveMcpServer(name, customPath));
+}
+
+async function applyRemoveMcpServer(name: string, customPath?: string): Promise<boolean> {
   const config = loadMcpConfig(customPath);
   if (!config.mcpServers || !config.mcpServers[name]) {
     return false;
@@ -664,13 +743,23 @@ export async function testMcpServer(
   name: string,
   customPath?: string,
 ): Promise<{ ok: boolean; status: McpServerStatus; error?: string }> {
+  // 测试连接内部就是「断开 → 连上」，与开关是同一类副作用，必须排进同一条队列。
+  return withMcpServerLock(name, () => applyTestMcpServer(name, customPath));
+}
+
+async function applyTestMcpServer(
+  name: string,
+  customPath?: string,
+): Promise<{ ok: boolean; status: McpServerStatus; error?: string }> {
   const config = loadMcpConfig(customPath);
   const serverConfig = config.mcpServers?.[name];
   if (!serverConfig) {
+    // 配置里根本没有这个服务：`enabled` 该是「不知道」，不是 false（false 会被前端画成「已禁用」，
+    // 而用户看到的服务来自配置，正常不会走到这里 —— 属于并发删除后的擦边状态）。
     const notFoundStatus: McpServerStatus = {
       name,
       type: 'stdio',
-      enabled: false,
+      enabled: undefined,
       connected: false,
       tools: [],
       error: `MCP server "${name}" 未在配置中找到`,
@@ -704,7 +793,7 @@ export async function reconnectMcpServersReferencingVar(
   for (const [name, serverConfig] of Object.entries(servers)) {
     if (!serverConfig || typeof serverConfig !== 'object' || serverConfig.enabled === false) continue;
     if (!extractMcpReferencedVars(serverConfig).includes(varName)) continue;
-    await connectAndMountServer(name, serverConfig).catch(() => {});
+    await withMcpServerLock(name, () => connectAndMountServer(name, serverConfig)).catch(() => {});
   }
 }
 

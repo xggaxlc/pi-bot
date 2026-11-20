@@ -28,10 +28,12 @@ const {
   listMcpServersStatus,
   mcpTools,
   removeMcpServer,
+  setMcpServerEnabled,
   testMcpServer,
   upsertMcpServer,
 } = await import('../src/plugins/mcp.js');
 const { McpOAuthFlowManager, renderOAuthCallbackHtml } = await import('../src/runtime/mcp-oauth.js');
+const { loadMcpConfig, saveMcpConfig } = await import('../src/domain/mcp-config.js');
 const { McpRefreshLockBusyError } = await import('@earendil-works/pi-mcp/oauth');
 
 const serversToClose: http.Server[] = [];
@@ -941,5 +943,70 @@ test('MCP status 提交空 clientSecret 会删除已保存的 secret（P4）', a
     assert.equal(after.oauth?.clientId, 'cid');
   } finally {
     await removeMcpServer('masked_oauth_clear');
+  }
+});
+
+test('禁用 MCP 服务取消在途 OAuth；授权途中被禁用时收敛成明确错误而不是 authorized', async () => {
+  const mock = await startMockOAuthMcpServer();
+  const clientSecret = 'plain-oauth-client-secret';
+
+  const startFlow = async (id: string) => {
+    await upsertMcpServer(id, { url: `${mock.baseUrl}/mcp`, oauth: { clientId: 'colab-client-id', clientSecret } });
+    const started = await app.request(`/api/mcp/${id}/oauth/start`, { method: 'POST' });
+    assert.equal(started.status, 200);
+    return (await started.json()) as { status: string; attemptId: string; authorizationUrl: string };
+  };
+  const view = async (id: string, attemptId: string) => {
+    const res = await app.request(`/api/mcp/${id}/oauth/attempt/${attemptId}`);
+    assert.equal(res.status, 200);
+    return (await res.json()) as { status: string; error?: string };
+  };
+
+  // 1. 授权进行中点「禁用」→ 在途授权必须被取消（旧行为：禁用只断连接，回调回来照样换令牌、照样连）。
+  const first = await startFlow('cancel_mock');
+  assert.equal(first.status, 'pending');
+  await setMcpServerEnabled('cancel_mock', false);
+  const afterDisable = await view('cancel_mock', first.attemptId);
+  assert.equal(afterDisable.status, 'cancelled', '禁用必须取消在途 OAuth 授权');
+  assert.equal(loadMcpConfig().mcpServers?.cancel_mock?.enabled, false, '禁用仍然写进 mcp.json');
+  // 令牌存储不该被这次取消清掉（禁用不是登出，重新启用还能接着用）。
+  assert.equal(readMcpOAuthStatusSync('cancel_mock').authorized, false);
+
+  // 2. 另一个窗口在授权途中把服务禁用（直接改 mcp.json 模拟并发写；走 setMcpServerEnabled 会先取消授权，
+  //    测不到 finalize 这条路）→ 回调完成时必须是明确的「已禁用」错误，不是「已授权但连不上」。
+  const second = await startFlow('raced_mock');
+  assert.equal(second.status, 'pending');
+  const cfg = loadMcpConfig();
+  cfg.mcpServers!.raced_mock = { ...(cfg.mcpServers!.raced_mock as Record<string, unknown>), enabled: false } as never;
+  saveMcpConfig(cfg);
+
+  const redirectUrl = mock.issueCode(second.authorizationUrl);
+  const completed = await app.request('/api/mcp/raced_mock/oauth/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ attemptId: second.attemptId, redirectUrl }),
+  });
+  assert.equal(completed.status, 200);
+  const completedBody = (await completed.json()) as { status: string; error?: string; serverStatus?: any };
+  assert.equal(completedBody.status, 'error', '被禁用的服务不许标成 authorized');
+  assert.match(completedBody.error ?? '', /已禁用/, '错误文案要说清是被禁用，而不是连接失败');
+  assert.equal(completedBody.serverStatus?.connected, false, '没有偷偷连上');
+  assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_raced_mock_')), false, '没有偷偷挂上工具');
+
+  // 3. 反向对照：同样一条流程，服务没被禁用时仍然是 authorized —— 上面两条不是在测「OAuth 永远失败」。
+  const third = await startFlow('happy_mock');
+  assert.equal(third.status, 'pending');
+  const okRedirect = mock.issueCode(third.authorizationUrl);
+  const okRes = await app.request('/api/mcp/happy_mock/oauth/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ attemptId: third.attemptId, redirectUrl: okRedirect }),
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = (await okRes.json()) as { status: string };
+  assert.equal(okBody.status, 'authorized');
+
+  for (const id of ['cancel_mock', 'raced_mock', 'happy_mock']) {
+    await removeMcpServer(id);
   }
 });
