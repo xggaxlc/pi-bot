@@ -113,6 +113,11 @@
 
 ## 前端与附件交互
 
+- **凭据输入框写成 `type="password"`（S-cred）**：
+  - **现象**：浏览器密码管理器把凭据框当登录密码字段——Chrome 往里填已保存的密码、提交后弹「保存密码」，1Password / LastPass / Bitwarden 弹内联填充，有的浏览器直接建议一个随机强密码；`autocomplete="off"` / `new-password` 基本无效。
+  - **正确做法**：一律用 `web/src/components/SecretInput.tsx`。默认 `type="text"` + `-webkit-text-security: disc` 打码，叠 `autoComplete="off"` + `data-1p-ignore` / `data-lpignore` / `data-bwignore` + `spellCheck={false}`；显隐按钮是真按钮、带 `aria-pressed`、**不要** `tabIndex={-1}`（键盘用户会看不见自己输入的内容）；浏览器不支持打码（Firefox）时由 `web/src/lib/secretInput.ts` 退回 `type="password"`——宁可被密码管理器认出来，也不能把凭据显示成明文。`${VAR}` 引用不是机密，用 `revealVarRefs` 保持明文。
+  - **例外**：登录密码框（`features/auth/PasswordLoginScreen.tsx`）保持 `type="password"`，那里本来就该让密码管理器接管。
+  - **门禁**：`test/web-render-secret-input.test.ts` 逐元素断言（不是 password / 四个忽略属性 / 显隐按钮可聚焦 / Firefox 回退 / `${VAR}` 明文）。新加凭据框时补同类断言，且要贴到那个元素自己身上——全文正则会被同页其它 `input` 满足，永远绿。
 - **从微信聊天记录直接拖文件进浏览器，`File` 是空壳（`size=0`、名字残缺），必须在拖入时探测并给『复制到桌面』指引；不要等到发送时才读**：
   - **现象**：从微信聊天记录或类似应用直接拖文件到浏览器输入框时，拿到的是空壳 `File`（`size === 0` 或 `arrayBuffer()` 读取时报 `NotReadableError`），且微信截图等文件常没有文件扩展名。若等到发送时才读，会以 `Failed to fetch` 或 `ERR_UPLOAD_FILE_CHANGED` 失败；若在前端仅按格式判断，又会误报「不支持该格式」。
   - **原因**：受 macOS TCC 与沙盒容器隔离（如微信 `~/Library/Containers/com.tencent.xinWeChat/...`），直接跨进程拖入时浏览器无权读取容器内的虚拟或未落地文件，`dataTransfer.files` 往往只是一个无读权限的句柄；微信后续清理临时文件也会导致该句柄失效。

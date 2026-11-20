@@ -86,6 +86,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | `npm install` / 共用工作区 `npm ci` | 一律 `npm ci`；增删依赖才 `npm install <pkg>` 并提交 lock；只在自己 worktree 装 | `pitfalls.md` / `dev-workflow.md` |
 | 根 `typecheck` 不覆盖 `web/` | 改前端必须跑 `npm run check:web`（不写 `public/`） | `pitfalls.md` |
 | 前端测试写死 `../web/src` | 统一走 `test/helpers/web.ts`（`importWeb` / `readWebSource` / `renderUi`） | `pitfalls.md` |
+| 凭据输入框写成 `type="password"` | 一律用 `components/SecretInput.tsx`（text + 打码 + 三家忽略属性 + Firefox 回退）；登录密码框除外 | `pitfalls.md` |
 | 测试读 `~/.pi/agent/models.json` | 静态 `import './helpers/hermetic-models.js'`；合并前 `npm run test:empty-home` | `pitfalls.md` / `dev-workflow.md` §2.2 |
 | 从模型正文里解析结构（W-w） | 判定一律看结构化字段；工具名对照只在 `live-view.ts`（`DISPATCH_TOOL_NAME`），前端 `lib/dispatchCollapse` 里不出现工具名字面量 | `pitfalls.md` |
 | `React.lazy` 具名导出 / 缺 `ErrorBoundary` / SSR Portal | 懒弹窗须有接线 + `installSsrDialogPortal()` 本体测试；挂载点外包 `<ErrorBoundary>`（D221） | `pitfalls.md` |
