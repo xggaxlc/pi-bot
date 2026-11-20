@@ -1,5 +1,6 @@
 import React, { useId, useState } from 'react';
 import { AlertCircle, Eye, EyeOff, ShieldCheck, Trash2 } from 'lucide-react';
+import { secretInputMaskStyle, secretInputType } from '../../../lib/secretInput';
 import type { SecretMeta } from '../../../types';
 
 export const McpSecretsSection: React.FC<{
@@ -92,6 +93,7 @@ export const McpSecretsSection: React.FC<{
             spellCheck={false}
             data-1p-ignore="true"
             data-lpignore="true"
+            data-bwignore="true"
             aria-label="凭据变量名"
             value={varName}
             onChange={(e) => setVarName(e.target.value)}
@@ -102,15 +104,16 @@ export const McpSecretsSection: React.FC<{
             <input
               id={valueInputId}
               name="mcp-secret-value"
-              type="text"
+              type={secretInputType(!showValue)}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
               data-1p-ignore="true"
               data-lpignore="true"
+              data-bwignore="true"
               aria-label="凭据值"
-              style={showValue ? undefined : ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)}
+              style={secretInputMaskStyle(!showValue)}
               value={varValue}
               onChange={(e) => setVarValue(e.target.value)}
               placeholder="凭据值（保存后不回显）"
@@ -121,7 +124,6 @@ export const McpSecretsSection: React.FC<{
               onClick={() => setShowValue((prev) => !prev)}
               aria-pressed={showValue}
               aria-label={showValue ? '隐藏凭据值' : '显示凭据值'}
-              tabIndex={-1}
               className="absolute right-1.5 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               {showValue ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
@@ -137,6 +139,7 @@ export const McpSecretsSection: React.FC<{
             spellCheck={false}
             data-1p-ignore="true"
             data-lpignore="true"
+            data-bwignore="true"
             aria-label="凭据备注"
             value={varLabel}
             onChange={(e) => setVarLabel(e.target.value)}
