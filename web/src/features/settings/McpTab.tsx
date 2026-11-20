@@ -167,7 +167,9 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
             isToolsExpanded={Boolean(expandedTools[s.name])}
             testMsg={testResultMsg[s.name]}
             isTesting={testingName === s.name}
-            isToggling={togglingName === s.name}
+            // 队列是按名字串行的（后端 withMcpServerLock），但**这一张**卡片在等待时不能看起来没反应：
+            // 旧写法 `togglingName === s.name` 只让被点的那张亮，另一张的开关就成了静默失效。
+            isToggling={Boolean(togglingName)}
             oauthLogoutName={oauthLogoutName}
             onEdit={onEdit}
             onDelete={onDelete}

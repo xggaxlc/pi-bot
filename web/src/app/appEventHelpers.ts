@@ -9,7 +9,7 @@ import { applyTranscriptEntries } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
 import { TEMP_ID_PREFIX, mergeThreadEntries, normalizeForCompare } from '../store/reducers';
 import { actions, store } from '../store/state';
-import type { ApprovalRequest, LiveStateView, ThreadEntry } from '../types';
+import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
 import { releaseTempMedia, setEntries } from './appStore';
 
 export function mergeLiveState(
@@ -42,6 +42,26 @@ function optionIdsEqual(a?: readonly string[], b?: readonly string[]): boolean {
   return true;
 }
 
+/**
+ * `extCard.blocks` 的比较：同一份引用直接过（服务端每次都是新数组，但同一轮快照会复用引用）；
+ * 引用不同才逐块比——先比 `type`（绝大多数变化是块类型/数量变了），再 `JSON.stringify` 保底。
+ *
+ * 为什么不直接整张 `JSON.stringify(extCard)`：`entriesEquivalent` 每收到一条 transcript 事件都会跑，
+ * `blocks` 里可能有 iframe 的整页 HTML，先把快路径（引用相等 / 长度不同 / 类型不同）走完再序列化。
+ */
+function uiBlocksEqual(a?: readonly UiBlock[], b?: readonly UiBlock[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === right) continue;
+    if (!left || !right || left.type !== right.type) return false;
+    if (JSON.stringify(left) !== JSON.stringify(right)) return false;
+  }
+  return true;
+}
+
 export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -65,7 +85,8 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       left.extCard?.updatedAt !== right.extCard?.updatedAt ||
       left.extCard?.title !== right.extCard?.title ||
       left.extCard?.resolvedText !== right.extCard?.resolvedText ||
-      left.extCard?.closedReason !== right.extCard?.closedReason
+      left.extCard?.closedReason !== right.extCard?.closedReason ||
+      !uiBlocksEqual(left.extCard?.blocks, right.extCard?.blocks)
     ) {
       return false;
     }

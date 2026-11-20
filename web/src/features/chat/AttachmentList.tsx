@@ -233,13 +233,18 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const cardClass = isBot
             ? 'flex items-stretch overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:border-y-stone-400/70 hover:border-r-stone-400/70 dark:hover:border-y-stone-500/70 dark:hover:border-r-stone-500/70'
             : 'flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs transition-colors hover:border-stone-400/70 dark:hover:border-stone-500/70';
+          // 「下载」胶囊用 emerald-700/800（亮）/ emerald-300/200（暗）：`--accent-brand` 压在 `--accent-brand-soft` 上只有
+          // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
+          // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
           const downloadPillClass = isBot
-            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] transition-colors group-hover/download:bg-[var(--accent-brand)] group-hover/download:text-[var(--accent-brand-fg)]'
+            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
             : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
 
           // 非图片：类型色标 + 文件名/元信息 + 显眼下载动作；可预览与删除按钮内嵌右侧分段栏，避免悬浮圆钮压边。
+          // `sm:` 是视口断点不是容器断点：260px 的 min-width 在窄容器（侧栏 / 窄消息列）里会压过 max-w-full 横向溢出，
+          // 所以下限只给到 200px。
           return (
-            <li key={`${att.url}-${index}`} className="group relative min-w-0 max-w-full sm:min-w-[260px] sm:max-w-[420px]">
+            <li key={`${att.url}-${index}`} className="group relative min-w-0 max-w-full sm:min-w-[200px] sm:max-w-[420px]">
               <div className={cardClass} data-attachment-variant={isBot ? 'bot' : 'default'}>
                 <a
                   href={attachmentDownloadHref(att.url, att.name)}
@@ -269,7 +274,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       data-attachment-preview={att.name}
                       aria-label={`预览 ${att.name}`}
                       onClick={() => setPreviewTarget(att)}
-                      className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] px-3 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] px-3 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       <span>预览</span>
@@ -287,7 +292,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         event.preventDefault();
                         setTarget({ index, name: att.name });
                       }}
-                      className="flex shrink-0 items-center justify-center border-l border-[var(--border-subtle)] px-2.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center justify-center border-l border-[var(--border-subtle)] min-w-11 px-3 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

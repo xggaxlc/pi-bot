@@ -42,6 +42,7 @@ export {
   syncCodemodeMcpNamespaces,
   testMcpServer,
   upsertMcpServer,
+  withMcpServerLock,
   type CreateMcpPluginOptions,
 } from '../runtime/mcp-manager.js';
 

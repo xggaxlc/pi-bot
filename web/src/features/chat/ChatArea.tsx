@@ -312,7 +312,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         }
         const prompt = renderCommandPrompt(command.promptTemplate, args);
         if (!prompt) return;
-        await handleSendReply(prompt, liveState?.running ? 'followUp' : undefined);
+        // 扩展命令的 promptTemplate 是「模型写的提示词」，展开结果里可能整段是用户没说过的要求，
+        // 直接当成用户消息发出去等于替用户说话。改成预填进输入框（与 `takesArgs` 分支同一套
+        // `prefillRequest`：写入即聚焦），用户看得见、改得动，回车才是真的发。
+        setComposerPrefill({ seq: ++prefillSeqRef.current, text: prompt });
         return;
       }
       if (!command.actionId) return;
@@ -324,7 +327,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         throw new Error(res.error || '扩展命令执行失败');
       }
     },
-    [activeConversationId, availableModels.length, handleSendReply, liveState?.running],
+    [activeConversationId, availableModels.length],
   );
 
   const lastExtCommandSeqRef = useRef(0);

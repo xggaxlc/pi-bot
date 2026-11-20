@@ -100,6 +100,7 @@ flowchart LR
   1. 前端掩码展示、提交后立即清空组件状态；
   2. `POST /api/ext/:extId/cards/:cardId/action` 在**主进程路由层**先查 `extensions.db` 里服务端存的 `schema_json`（不信任前端自报类型），抽出所有 `type: 'secret'` 字段明文，放入**纯内存、30 秒 TTL、单次消费**的 `Map<secretRef, { value, botId, extId, cardId, expiresAt }>`；
   3. 传给插件子进程 `onAction` 的 payload 仅含 `{ secretRef: 'sec_...' }`（**明文绝不经过子进程 HTTP、绝不进 `extensions.db`、绝不进日志与模型上下文**，`onAction` 结束后 `finally` 立即清除未消费引用）；
+     **边界（别的字段不要当成本保护）**：这条只覆盖**卡片里声明了 `type: 'secret'` 的字段**。同一个卡片里的普通 `text` / `textarea` / `number` / `select` / `toggle` 字段原样进 payload，和其他普通字符串一视同仁；`iframe` 视图（`ui.inspectorPanel.html` / `uiBlock.type === 'iframe'`）是插件自己写的页面，里面输入的内容不经此路 —— 要用隔离存储就得写成 `type: 'secret'` 字段 + `host.saveBotSecret(keyName, secretRef)`，否则插件拿到的是明文；
   4. 插件调 `host.saveBotSecret(keyName, secretRef)` 时，主进程**强制按 `secretRef` 绑定的 `(botId, extId)` 落库**（禁止插件指定任意 `botId` 越权），底层复用 `setBotSecretWithUndo` + `validateSecretName` + `BLOCKED_SECRET_NAMES`（[`src/domain/secrets.ts`](../../src/domain/secrets.ts)）；全局 `onError` 不记录原始请求体。
 - **四大通用前端挂载位**：
   1. **聊天交互卡片（独立不可变 `app.ext-card` entry）**：
