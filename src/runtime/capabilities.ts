@@ -50,6 +50,11 @@ export function capabilityCategories(): CapabilityCategory[] {
   return categoriesCache;
 }
 
+/** Neutralize angle-bracket tags in untrusted/extension tool summaries before embedding inside `<capabilities>`. */
+function sanitizeCapabilitySummary(summary: string): string {
+  return summary.replace(/</g, '＜').replace(/>/g, '＞');
+}
+
 /**
  * Extract a concise summary from an unknown tool's description.
  */
@@ -193,7 +198,7 @@ export function renderCapabilityPrompt(extensions: readonly Extension[], view: C
   const remainingResident = [...residentMap.entries()].filter(([name]) => !coveredResident.has(name));
   if (remainingResident.length > 0) {
     const extraItems = remainingResident.map(([name, tool]) => {
-      const summary = extractToolSummary(tool.description);
+      const summary = sanitizeCapabilitySummary(extractToolSummary(tool.description));
       return summary ? `${name}（${summary}）` : name;
     });
     residentCategoryLines.push(`- 扩展工具：${extraItems.join('、')}`);

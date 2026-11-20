@@ -44,8 +44,9 @@ import {
   validateUiBlockLimits,
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
-import { setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
-import type { BotConfig } from '../domain/types.js';
+import type { SecretMeta } from '../contracts/secrets.js';
+import { SecretValidationError, assertSafeBotId, listBotSecrets, setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
+import type { BotConfig, ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import {
   neutralizeIdentityPrefixes,
@@ -178,6 +179,15 @@ interface RunningProcess {
   stopping: boolean;
 }
 
+export interface ExtensionConversationContext {
+  threadKind?: ThreadKind;
+  taskId?: string;
+  envId?: string;
+  isLocalEnv?: boolean;
+  parentConversationId?: string;
+  workId?: string;
+}
+
 export interface ExtensionHostOptions {
   extensionsDir?: string;
   builtinExtensionsDir?: string;
@@ -192,13 +202,16 @@ export interface ExtensionHostOptions {
   safeMode?: boolean;
   onGlobalChange?: () => void;
   saveBotSecret?: typeof setBotSecretWithUndo;
+  listBotSecrets?: (botId: string) => SecretMeta[];
 }
 
 export interface ExtensionHostRuntimeBindings {
   registry: Registry;
   harness: () => Harness | undefined;
   botIdOf: (conversationId: string) => string | undefined;
+  botExists?: (botId: string) => boolean;
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig }>;
+  conversationContextOf?: (conversationId: string) => Promise<ExtensionConversationContext>;
 }
 
 function sanitizeConfigValue(value: unknown, depth = 0): unknown {
@@ -448,6 +461,7 @@ export class ExtensionHostService {
   private readonly safeMode: boolean;
   private readonly onGlobalChange?: () => void;
   private readonly saveBotSecret: typeof setBotSecretWithUndo;
+  private readonly listBotSecrets: (botId: string) => SecretMeta[];
 
   private bindings?: ExtensionHostRuntimeBindings;
   private hostServer?: http.Server;
@@ -479,6 +493,7 @@ export class ExtensionHostService {
     this.safeMode = options.safeMode ?? process.env.PI_BOT_SAFE_MODE === '1';
     this.onGlobalChange = options.onGlobalChange;
     this.saveBotSecret = options.saveBotSecret ?? setBotSecretWithUndo;
+    this.listBotSecrets = options.listBotSecrets ?? listBotSecrets;
     this.reminderExtension = this.buildReminderExtension();
   }
 
@@ -765,6 +780,7 @@ export class ExtensionHostService {
           fullName: extensionToolName(record.id, t.name),
           description: t.description,
           risk: t.risk === 'read' ? 'read' : 'write',
+          ...(t.deferred !== undefined ? { deferred: t.deferred } : {}),
         })),
         ...(manifest?.ui ? { ui: manifest.ui } : {}),
         ...(manifest?.configSchema ? { configSchema: manifest.configSchema } : {}),
@@ -947,17 +963,21 @@ export class ExtensionHostService {
   renderFrozenPromptForBot(botId: string): string {
     if (this.safeMode) return '';
     const summaries: string[] = [];
+    let hasDeferred = false;
     const sorted = [...this.records.values()].sort((a, b) => a.id.localeCompare(b.id));
     for (const record of sorted) {
       if (!record.manifest || !record.manifest.tools || record.manifest.tools.length === 0) continue;
       const reg = this.db.getRegistry(record.id);
       if (!reg || !isExtensionEnabledForBot(reg.enabled, reg.scope, botId)) continue;
+      if (record.manifest.tools.some((t) => t.deferred !== false)) hasDeferred = true;
       const safeName = neutralizeProtocolTags(record.manifest.name);
       const safeDesc = neutralizeProtocolTags(record.manifest.description);
       summaries.push(`${safeName}（${record.manifest.id}：${safeDesc}）`);
     }
     if (summaries.length === 0) return '';
-    return `已启用功能扩展（具体工具请通过 tool_search 按需查找）：${summaries.join('；')}`;
+    return hasDeferred
+      ? `已启用功能扩展（未直接列出的工具请通过 tool_search 按需查找）：${summaries.join('；')}`
+      : `已启用功能扩展：${summaries.join('；')}`;
   }
 
   /**
@@ -1006,6 +1026,15 @@ export class ExtensionHostService {
 
   // ── Tool & Action Execution ──────────────────────────────────────────────
 
+  private async resolveConversationContext(conversationId: string): Promise<ExtensionConversationContext> {
+    if (!this.bindings?.conversationContextOf) return {};
+    try {
+      return (await this.bindings.conversationContextOf(conversationId)) ?? {};
+    } catch {
+      return {};
+    }
+  }
+
   async invokeTool(
     extId: string,
     toolName: string,
@@ -1027,6 +1056,7 @@ export class ExtensionHostService {
       proc.lastUsedAt = Date.now();
       try {
         const config = this.resolveConfig(record.manifest, reg.config);
+        const convMeta = await this.resolveConversationContext(context.conversationId);
         const res = await fetch(`http://127.0.0.1:${proc.port}/tool/${encodeURIComponent(toolName)}`, {
           method: 'POST',
           headers: {
@@ -1035,7 +1065,7 @@ export class ExtensionHostService {
           },
           body: JSON.stringify({
             args,
-            context: { botId: context.botId, conversationId: context.conversationId, config },
+            context: { ...convMeta, botId: context.botId, conversationId: context.conversationId, config },
           }),
           signal: AbortSignal.timeout(this.callTimeoutMs),
         });
@@ -1053,6 +1083,8 @@ export class ExtensionHostService {
           blocks?: unknown;
           isError?: unknown;
           error?: unknown;
+          terminate?: unknown;
+          control?: { terminate?: unknown };
           details?: Record<string, unknown>;
         } = {};
         try {
@@ -1083,11 +1115,23 @@ export class ExtensionHostService {
           source: 'extension',
           attrs: { ext: extId, tool: toolName },
         });
+        const isError = body.isError === true;
+        const requestedTerminate =
+          !isError &&
+          (body.terminate === true ||
+            (body.control !== null &&
+              typeof body.control === 'object' &&
+              (body.control as { terminate?: unknown }).terminate === true));
+        // Only DM threads may terminate the turn at a tool boundary; non-DM task/subagent/routine sessions
+        // would prematurely fail or close out with an empty assistant answer if terminated mid-run.
+        const canTerminate = !this.bindings?.conversationContextOf || convMeta.threadKind === 'dm';
+        const shouldTerminate = requestedTerminate && canTerminate;
 
         return {
           output: wrapped,
-          isError: body.isError === true,
+          isError,
           details: { extId, tool: toolName, ...(body.details && typeof body.details === 'object' ? body.details : {}) },
+          ...(shouldTerminate ? { control: { terminate: true } } : {}),
         };
       } finally {
         proc.inFlight = Math.max(0, proc.inFlight - 1);
@@ -1167,6 +1211,7 @@ export class ExtensionHostService {
       proc.lastUsedAt = Date.now();
       try {
         const config = this.resolveConfig(record.manifest, reg.config);
+        const convMeta = await this.resolveConversationContext(card.conversationId);
         const res = await fetch(`http://127.0.0.1:${proc.port}/action`, {
           method: 'POST',
           headers: {
@@ -1180,7 +1225,7 @@ export class ExtensionHostService {
             values: sanitizedValues,
             selectedIds: payload.selectedIds,
             customText: payload.customText,
-            context: { botId, conversationId: card.conversationId, config },
+            context: { ...convMeta, botId, conversationId: card.conversationId, config },
           }),
           signal: AbortSignal.timeout(this.callTimeoutMs),
         });
@@ -1284,6 +1329,7 @@ export class ExtensionHostService {
       proc.lastUsedAt = Date.now();
       try {
         const config = this.resolveConfig(record.manifest, reg.config);
+        const convMeta = await this.resolveConversationContext(conversationId);
         const res = await fetch(`http://127.0.0.1:${proc.port}/action`, {
           method: 'POST',
           headers: {
@@ -1296,7 +1342,7 @@ export class ExtensionHostService {
             values: payload.values,
             selectedIds: payload.selectedIds,
             customText: payload.customText,
-            context: { botId, conversationId, config },
+            context: { ...convMeta, botId, conversationId, config },
           }),
           signal: AbortSignal.timeout(this.callTimeoutMs),
         });
@@ -1345,6 +1391,7 @@ export class ExtensionHostService {
       proc.lastUsedAt = Date.now();
       try {
         const config = this.resolveConfig(record.manifest, reg.config);
+        const convMeta = await this.resolveConversationContext(conversationId);
         const trimmedArgs = typeof args === 'string' && args.trim().length > 0 ? args.trim() : undefined;
         const res = await fetch(`http://127.0.0.1:${proc.port}/action`, {
           method: 'POST',
@@ -1357,7 +1404,7 @@ export class ExtensionHostService {
             commandName: cmd.name,
             actionId: cmd.actionId,
             ...(trimmedArgs ? { customText: trimmedArgs } : {}),
-            context: { botId, conversationId, config },
+            context: { ...convMeta, botId, conversationId, config },
           }),
           signal: AbortSignal.timeout(this.callTimeoutMs),
         });
@@ -1442,7 +1489,7 @@ export class ExtensionHostService {
         name: fullName,
         description: tool.description,
         parameters: tool.parameters,
-        deferred: true,
+        ...(tool.deferred !== false ? { deferred: true as const } : {}),
         execute: async (rawArgs, api): Promise<ToolExecutionResult> => {
           const conversationId = String(api.conversationId);
           const botId =
@@ -1640,6 +1687,41 @@ export class ExtensionHostService {
         } else {
           sendJson(res, 200, { state: this.db.listState(extId, scopeType, scopeId) });
         }
+        return;
+      }
+
+      // GET /host/secrets/list
+      if (method === 'GET' && pathname === '/host/secrets/list') {
+        const botId = (url.searchParams.get('botId') ?? '').trim();
+        if (!botId) {
+          sendJson(res, 400, { error: 'botId is required' });
+          return;
+        }
+        try {
+          assertSafeBotId(botId);
+        } catch (error) {
+          if (error instanceof SecretValidationError) {
+            sendJson(res, 400, { error: error.message });
+            return;
+          }
+          throw error;
+        }
+        const access = await this.assertStateScopeAccess(extId, 'bot', botId);
+        if (!access.ok) {
+          sendJson(res, access.status, { error: access.error });
+          return;
+        }
+        if (this.bindings?.botExists && !this.bindings.botExists(botId)) {
+          sendJson(res, 404, { error: `Bot not found: ${botId}` });
+          return;
+        }
+        const secrets = this.listBotSecrets(botId).map((secret) => ({
+          name: secret.name,
+          ...(secret.label ? { label: secret.label } : {}),
+          createdAt: secret.createdAt,
+          updatedAt: secret.updatedAt,
+        }));
+        sendJson(res, 200, { secrets });
         return;
       }
 

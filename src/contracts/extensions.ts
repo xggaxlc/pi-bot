@@ -22,6 +22,8 @@ export interface ExtensionToolManifest {
   description: string;
   /** Defaults to `'write'` (fail-closed) when omitted. */
   risk?: ExtensionToolRisk;
+  /** Whether the tool is deferred (`tool_search` on demand). Defaults to `true` when omitted; set `false` for resident tools. */
+  deferred?: boolean;
   /** JSON Schema object for tool parameters. */
   parameters: Record<string, unknown>;
 }
@@ -274,6 +276,7 @@ export interface ExtensionToolView {
   fullName: string;
   description: string;
   risk: ExtensionToolRisk;
+  deferred?: boolean;
 }
 
 export interface ExtensionSourceInfo {

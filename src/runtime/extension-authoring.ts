@@ -180,6 +180,7 @@ export interface TestDraftResult {
     tool: string;
     isError: boolean;
     text: string;
+    terminate?: boolean;
     details?: unknown;
   }>;
   actionResults?: Array<{
@@ -736,6 +737,12 @@ export class ExtensionAuthoringService {
       if (!manifest.tools?.length && !manifest.ui?.inspectorPanel && !manifest.commands?.length && !manifest.daemon) {
         warnings.push('runtime 为 node，但未声明任何 tools、inspectorPanel 或 daemon。');
       }
+      const residentTools = (manifest.tools ?? []).filter((t) => t.deferred === false);
+      if (residentTools.length > 0) {
+        warnings.push(
+          `声明了 ${residentTools.length} 个常驻工具（deferred: false）：它们会每轮直接占用模型上下文与能力清单，建议仅对高频核心工具开启。`,
+        );
+      }
     }
 
     return {
@@ -1052,7 +1059,7 @@ export class ExtensionAuthoringService {
     const testBotId = 'ext-test-bot';
     const testConvId = 'ext-test-conv';
 
-    const testSecrets = new Map<string, { value: string; label?: string; createdAt: number }>();
+    const testSecrets = new Map<string, { value: string; label?: string; createdAt: number; updatedAt: number }>();
     const testHost = new ExtensionHostService({
       extensionsDir: tmpExtensionsDir,
       dbFile: path.join(tmpRoot, 'extensions.db'),
@@ -1066,7 +1073,7 @@ export class ExtensionAuthoringService {
         const prev = testSecrets.get(key);
         const ts = now ?? Date.now();
         const createdAt = prev?.createdAt ?? ts;
-        testSecrets.set(key, { value, label, createdAt });
+        testSecrets.set(key, { value, label, createdAt, updatedAt: ts });
         return {
           meta: {
             name,
@@ -1079,6 +1086,21 @@ export class ExtensionAuthoringService {
             else testSecrets.delete(key);
           },
         };
+      },
+      listBotSecrets: (botId) => {
+        const prefix = `${botId}:`;
+        const out = [];
+        for (const [k, v] of testSecrets.entries()) {
+          if (!k.startsWith(prefix)) continue;
+          const name = k.slice(prefix.length);
+          out.push({
+            name,
+            ...(v.label ? { label: v.label } : {}),
+            createdAt: v.createdAt,
+            updatedAt: v.updatedAt,
+          });
+        }
+        return out.sort((a, b) => a.name.localeCompare(b.name));
       },
     });
 
@@ -1106,7 +1128,13 @@ export class ExtensionAuthoringService {
         registry: createRegistry(),
         harness: () => fakeHarness,
         botIdOf: () => testBotId,
+        botExists: (botId) => botId === testBotId,
         whoIs: async () => ({ bot: { id: testBotId, name: 'Test Bot' } as never }),
+        conversationContextOf: async () => ({
+          threadKind: 'dm',
+          envId: 'local',
+          isLocalEnv: true,
+        }),
       });
 
       if (input.config && Object.keys(input.config).length > 0) {
@@ -1126,7 +1154,7 @@ export class ExtensionAuthoringService {
         };
       }
 
-      const toolResults: Array<{ tool: string; isError: boolean; text: string; details?: unknown }> = [];
+      const toolResults: Array<{ tool: string; isError: boolean; text: string; terminate?: boolean; details?: unknown }> = [];
       for (const call of input.toolCalls ?? []) {
         const res = await testHost.invokeTool(id, call.tool, call.args ?? {}, {
           botId: testBotId,
@@ -1140,6 +1168,7 @@ export class ExtensionAuthoringService {
           tool: call.tool,
           isError: res.isError === true,
           text,
+          ...(res.control?.terminate === true ? { terminate: true } : {}),
           details: res.details,
         });
       }
