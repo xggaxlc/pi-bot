@@ -72,7 +72,7 @@ const server = http.createServer(async (req, res) => {
   const auth = req.headers.authorization || '';
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }));
     return;
   }
   if (auth !== 'Bearer ' + extToken) {
@@ -633,7 +633,7 @@ function readJson(req) {
 const server = http.createServer(async (req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }));
     return;
   }
   if (req.headers.authorization !== 'Bearer ' + extToken) {
@@ -920,7 +920,7 @@ function readJson(req) {
 const server = http.createServer(async (req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }));
     return;
   }
   if ((req.headers.authorization || '') !== 'Bearer ' + extToken) {

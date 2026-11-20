@@ -72,7 +72,7 @@ function readJson(req) {
 const server = http.createServer(async (req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }));
     return;
   }
   if (req.headers.authorization !== 'Bearer ' + extToken) {
@@ -954,7 +954,11 @@ import http from 'node:http';
 const port = Number(process.env.PI_BOT_EXT_PORT);
 const token = process.env.PI_BOT_EXT_TOKEN;
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') { res.writeHead(200); res.end('{"ok":true}'); return; }
+  if (req.url === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }));
+    return;
+  }
   if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); res.end('{}'); return; }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, result: { extDir: process.env.PI_BOT_EXT_DIR } }));

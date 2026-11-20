@@ -29,6 +29,16 @@ export function builtinExtensionsDir(): string {
 
 export const MAX_TOOLS_PER_EXTENSION = 24;
 export const MAX_RESIDENT_TOOLS_PER_EXTENSION = 6;
+/**
+ * 单个工具 `parameters`（JSON Schema）的序列化体积上限（#453）。参数表会整份进模型上下文，不设上限等于把
+ * 「prompt 占多大」的决定权交给扩展作者：一张几十 KiB 的参数表就能顶掉一个 Bot 的预算。
+ */
+export const MAX_TOOL_PARAMETERS_BYTES = 8 * 1024;
+/**
+ * 同一扩展里**常驻**工具（`deferred: false`，参数整天挂在上下文里）的 `parameters` 体积总和上限（#453）。
+ * 7 张 8 KiB 的表能一起通过逐条校验，叠起来就吃掉一整块预算。
+ */
+export const MAX_RESIDENT_PARAMETERS_BYTES = 24 * 1024;
 export const MAX_FOOTER_ITEMS = 8;
 export const MAX_RUNTIME_METRIC_ITEMS = 8;
 export const MAX_CONFIG_FIELDS = 24;
@@ -210,6 +220,7 @@ export function validateExtensionManifest(
       }
       const seenTools = new Set<string>();
       let residentToolsCount = 0;
+      let residentParametersBytes = 0;
       tools = [];
       for (let i = 0; i < raw.tools.length; i += 1) {
         const t = raw.tools[i];
@@ -240,6 +251,14 @@ export function validateExtensionManifest(
         }
         if (!isPlainObject(t.parameters)) {
           errors.push(`tools[${i}].parameters must be a JSON Schema object`);
+        } else {
+          const parametersBytes = Buffer.byteLength(JSON.stringify(t.parameters), 'utf8');
+          if (parametersBytes > MAX_TOOL_PARAMETERS_BYTES) {
+            errors.push(
+              `tools[${i}].parameters is ${parametersBytes} bytes; the limit is ${MAX_TOOL_PARAMETERS_BYTES} bytes`,
+            );
+          }
+          if (t.deferred === false) residentParametersBytes += parametersBytes;
         }
         tools.push({
           name: tName,
@@ -251,6 +270,12 @@ export function validateExtensionManifest(
       }
       if (residentToolsCount > MAX_RESIDENT_TOOLS_PER_EXTENSION) {
         errors.push(`resident tools (deferred: false) cannot exceed ${MAX_RESIDENT_TOOLS_PER_EXTENSION} entries`);
+      }
+      if (residentParametersBytes > MAX_RESIDENT_PARAMETERS_BYTES) {
+        errors.push(
+          `resident tools (deferred: false) declare ${residentParametersBytes} bytes of parameters in total; ` +
+            `the limit is ${MAX_RESIDENT_PARAMETERS_BYTES} bytes`,
+        );
       }
     }
   }

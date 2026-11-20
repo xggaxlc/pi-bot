@@ -30,10 +30,11 @@ import type {
   ExtensionView,
   UiBlock,
 } from '../contracts/extensions.js';
-import { EXT_REMINDER_MAX_TOTAL, ExtensionsDb } from '../db/extensions.js';
+import { EXT_REMINDER_MAX_TOTAL, ExtensionsDb, ExtensionStateQuotaError } from '../db/extensions.js';
 import {
   EXTENSION_ID_RE,
   MAX_IFRAME_HTML_BYTES,
+  MAX_RESIDENT_PARAMETERS_BYTES,
   extensionRuntimeName,
   extensionToolName,
   extractSecretFieldNames,
@@ -85,6 +86,16 @@ const MAX_TOOL_RESPONSE_BYTES = 1024 * 1024;
 const EXTENSION_REMINDER_TAG_RE = /<(\/?)\s*(extension-reminder|system-reminder)\b/gi;
 const VALID_CARD_STATUSES = new Set<ExtCardStatus>(['active', 'resolved', 'closed', 'expired']);
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** `GET /host/secrets/list` 一次最多返回多少条（#453）：一个 Bot 的凭据不该整份进扩展的上下文。 */
+const MAX_HOST_SECRET_LIST = 200;
+
+/**
+ * 子进程启动时注入的随机数（#446 m6）。端口是 bind-close-reopen 拿到的，同机进程有机会抢先监听；子进程必须把
+ * 这个值原样放进 `/health` 响应（`{ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }`），父进程才认它。
+ */
+export const EXT_NONCE_ENV = 'PI_BOT_EXT_NONCE';
+/** `/health` 回显的 nonce 对不上（端口被抢占）时，换端口 + 换 token 重试的次数（#446 m6）。 */
+const MAX_SQUAT_RETRIES = 2;
 
 interface SecretRefEntry {
   value: string;
@@ -249,6 +260,44 @@ function timingSafeEquals(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/** 端口被别人抢先监听：`/health` 回了 200，但回显的启动 nonce 不是我们这次生成的。 */
+class PortOwnerMismatchError extends Error {}
+
+/** `/health` 正文里的启动 nonce；不是 JSON 对象、没有该字段或解析失败时返回 `undefined`（老式扩展）。 */
+async function readEchoedNonce(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as unknown;
+    if (!body || typeof body !== 'object') return undefined;
+    const raw = (body as { nonce?: unknown }).nonce;
+    return typeof raw === 'string' ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 收掉整个扩展进程组（#446 m7）：子进程以 `detached: true` 启动（自成一组），只 SIGTERM 直接子进程会把它拉起的
+ * 孙进程留在后台——扩展重启一次多一批孤儿。`process.kill(-pid, sig)` 把整组一起收掉，与
+ * `NodeExecutionEnv` / pi-env 对命令的处理同一个做法（见 `plugins/tool-timeout.ts` 的注释）。Windows 没有进程组
+ * 语义，退回单进程 kill。
+ */
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (process.platform !== 'win32' && typeof pid === 'number' && pid > 0) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // 进程组已经不存在（或根本没有成为组长）：落到单进程兜底。
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // ignore
+  }
 }
 
 function allocateFreePort(): Promise<number> {
@@ -477,6 +526,8 @@ export class ExtensionHostService {
   private readonly startingPromises = new Map<string, Promise<RunningProcess>>();
   private readonly hostTokenToExtId = new Map<string, string>();
   private readonly inFlightCardActions = new Set<string>();
+  /** 已经就「常驻工具参数总量」告警过的 Bot（每个进程只喊一次，别每轮刷日志）。 */
+  private readonly warnedResidentParameters = new Set<string>();
   private readonly reminderExtension: Extension;
 
   constructor(options: ExtensionHostOptions) {
@@ -943,12 +994,26 @@ export class ExtensionHostService {
     const list: Extension[] = [];
     let hasNodeExtension = false;
     const sorted = [...this.records.values()].sort((a, b) => a.id.localeCompare(b.id));
+    // 常驻工具（`deferred: false`）的参数表整天挂在上下文里：逐条有上限（manifest 校验），跨扩展的总量只能在这里看
+    // （#453）。超出只告警：真正要停哪一个该由用户决定，不能让平台替他把扩展关掉。
+    let residentParametersBytes = 0;
     for (const record of sorted) {
       if (!record.manifest) continue;
       const reg = this.db.getRegistry(record.id);
       if (!reg || !isExtensionEnabledForBot(reg.enabled, reg.scope, botId)) continue;
       if (record.manifest.runtime === 'node') hasNodeExtension = true;
       if (record.runtimeExt) list.push(record.runtimeExt);
+      for (const tool of record.manifest.tools ?? []) {
+        if (tool.deferred !== false) continue;
+        residentParametersBytes += Buffer.byteLength(JSON.stringify(tool.parameters), 'utf8');
+      }
+    }
+    if (residentParametersBytes > MAX_RESIDENT_PARAMETERS_BYTES && !this.warnedResidentParameters.has(botId)) {
+      this.warnedResidentParameters.add(botId);
+      log.warn(
+        `bot ${botId} 的常驻工具参数合计 ${residentParametersBytes} 字节，超过 ${MAX_RESIDENT_PARAMETERS_BYTES} 字节上限` +
+          `（常驻工具的参数表会整份进上下文，扩展之间互相挤占）`,
+      );
     }
     if (hasNodeExtension) {
       list.push(this.reminderExtension);
@@ -1632,7 +1697,11 @@ export class ExtensionHostService {
     return { ok: true, botId };
   }
 
-  private async assertStateScopeAccess(
+  /**
+   * 状态作用域校验：`ext_state` 的行属于「哪个扩展 + 哪个作用域」，所以读也一样要过这一关。
+   * `GET /api/ext/:extId/state`（面板/前端读状态）与 `/host/state` 共用这一份判据（#446 m5）。
+   */
+  async assertStateScopeAccess(
     extId: string,
     scopeType: 'global' | 'bot' | 'conversation',
     scopeId: string,
@@ -1715,13 +1784,22 @@ export class ExtensionHostService {
           sendJson(res, 404, { error: `Bot not found: ${botId}` });
           return;
         }
-        const secrets = this.listBotSecrets(botId).map((secret) => ({
+        const all = this.listBotSecrets(botId);
+        // 一次只给一页（#453）：扩展要的是「这个 Bot 有哪些凭据名」，不是把整库镜像进自己的上下文。
+        const truncated = all.length > MAX_HOST_SECRET_LIST;
+        const secrets = all.slice(0, MAX_HOST_SECRET_LIST).map((secret) => ({
           name: secret.name,
           ...(secret.label ? { label: secret.label } : {}),
           createdAt: secret.createdAt,
           updatedAt: secret.updatedAt,
         }));
-        sendJson(res, 200, { secrets });
+        if (truncated) {
+          log.info(
+            `extension ${extId} listed bot scope secrets of ${botId}: 截断到 ${MAX_HOST_SECRET_LIST} 条` +
+              `（共 ${all.length} 条），未给出的请让用户按名字填写`,
+          );
+        }
+        sendJson(res, 200, { secrets, ...(truncated ? { truncated: true, total: all.length } : {}) });
         return;
       }
 
@@ -1746,7 +1824,17 @@ export class ExtensionHostService {
           sendJson(res, 400, { error: iframeStateErr });
           return;
         }
-        const updatedAt = this.db.setState(extId, scopeType, scopeId, key, body.value);
+        let updatedAt: number;
+        try {
+          updatedAt = this.db.setState(extId, scopeType, scopeId, key, body.value);
+        } catch (error) {
+          // 单扩展状态总量超限是扩展自己的问题，不是宿主故障：413 让扩展（和读日志的人）知道该清 key 了（#446 m8）。
+          if (error instanceof ExtensionStateQuotaError) {
+            sendJson(res, 413, { error: error.message });
+            return;
+          }
+          throw error;
+        }
         this.events.publish({
           type: 'ext_state',
           data: { extId, scopeType, scopeId, key, value: body.value ?? null, updatedAt },
@@ -2049,6 +2137,37 @@ export class ExtensionHostService {
       throw new Error(`Extension '${extId}' cancelled before spawn`);
     }
 
+    // 端口先 bind 再 close 交给子进程（`allocateFreePort`），中间有个窗口：同机其他进程可以抢先监听这个端口，
+    // 随后在下面的 `/health` 探测里拿到 `Bearer <extToken>`，还能冒充扩展收下工具调用。因此子进程必须回显父进程
+    // 生成的 nonce（`PI_BOT_EXT_NONCE`）：回显对不上就换端口 + 换 token 重来，别继续把 token 发给抢占者（#446 m6）。
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.startExtensionProcess(record, extId, realDir, realEntry, isCancelled);
+      } catch (error) {
+        if (!(error instanceof PortOwnerMismatchError)) throw error;
+        if (attempt >= MAX_SQUAT_RETRIES) {
+          record.status = 'crashed';
+          record.error = `扩展端口连续 ${attempt + 1} 次被其他进程抢占（/health 回显的启动 nonce 不匹配）`;
+          throw new Error(record.error);
+        }
+        log.warn(`extension ${extId} ${error.message}; retrying on a fresh port (#${attempt + 1})`);
+      }
+    }
+  }
+
+  /**
+   * 一次启动尝试：拿端口 → `spawn` 子进程 → 轮询 `/health` 直到它就绪。
+   *
+   * `/health` 正文必须回显 `nonce`：只认 200 不够，端口可能被同机其他进程抢先监听（#446 m6）。不回显 nonce 的
+   * 旧式扩展直接启动失败并给出改法——没有回显就没有任何办法把它和抢占者区分开。
+   */
+  private async startExtensionProcess(
+    record: LoadedExtensionRecord,
+    extId: string,
+    realDir: string,
+    realEntry: string,
+    isCancelled: (proc?: RunningProcess) => boolean,
+  ): Promise<RunningProcess> {
     const port = await allocateFreePort();
     if (isCancelled()) {
       throw new Error(`Extension '${extId}' cancelled before spawn`);
@@ -2056,6 +2175,8 @@ export class ExtensionHostService {
 
     const extToken = crypto.randomBytes(32).toString('hex');
     const hostToken = crypto.randomBytes(32).toString('hex');
+    // 子进程必须在 `/health` 正文里原样回显它；父进程据此确认监听端口的确实是自己的子进程（#446 m6）。
+    const nonce = crypto.randomBytes(16).toString('hex');
     const reg = this.db.getRegistry(extId);
     const config = this.resolveConfig(record.manifest, reg?.config ?? {});
 
@@ -2073,15 +2194,18 @@ export class ExtensionHostService {
     childEnv.PI_BOT_EXT_DIR = realDir;
     childEnv.PI_BOT_EXT_PORT = String(port);
     childEnv.PI_BOT_EXT_TOKEN = extToken;
+    childEnv[EXT_NONCE_ENV] = nonce;
     childEnv.PI_BOT_HOST_URL = `http://127.0.0.1:${this.hostPort}`;
     childEnv.PI_BOT_HOST_TOKEN = hostToken;
     childEnv.PI_BOT_EXT_CONFIG = JSON.stringify(config);
 
+    // `detached: true` 让子进程自成进程组，停止时才能用 `process.kill(-pid)` 连孙进程一起收掉（#446 m7）。
     const child = spawn(process.execPath, [realEntry], {
       cwd: realDir,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: true,
     });
 
     const proc: RunningProcess = {
@@ -2165,12 +2289,30 @@ export class ExtensionHostService {
           if (isCancelled(proc)) {
             await abortSpawned(`Extension '${extId}' stopped right after startup`);
           }
+          const echoed = await readEchoedNonce(res);
+          // 先验 nonce 再用这个进程：200 可能来自抢占同一端口的其他进程。
+          if (echoed !== nonce) {
+            proc.stopping = true;
+            this.hostTokenToExtId.delete(hostToken);
+            if (this.processes.get(extId) === proc) this.processes.delete(extId);
+            await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
+            if (echoed === undefined) {
+              throw new Error(
+                `Extension '${extId}' /health 未回显启动 nonce：请在 /health 响应里返回 ` +
+                  `{ "ok": true, "nonce": process.env.${EXT_NONCE_ENV} }（见 skills/plugin-author/references/host-protocol.md）`,
+              );
+            }
+            throw new PortOwnerMismatchError(
+              `/health answered 200 for extension '${extId}' but the startup nonce did not match`,
+            );
+          }
           record.status = 'running';
           record.crashCount = 0;
           record.error = undefined;
           return proc;
         }
       } catch (err) {
+        if (err instanceof PortOwnerMismatchError) throw err;
         if (this.stopping || proc.stopping) throw err;
         // Still booting
       }
@@ -2281,11 +2423,12 @@ export class ExtensionHostService {
             return;
           }
           proc.child.once('exit', () => resolve());
-          try {
-            proc.child.kill('SIGTERM');
-          } catch {
+          if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
             resolve();
+            return;
           }
+          // 整个进程组一起停：孙进程不会因为父进程收到 SIGTERM 就跟着退出（#446 m7）。
+          killProcessTree(proc.child, 'SIGTERM');
         }),
     );
 
@@ -2294,11 +2437,7 @@ export class ExtensionHostService {
       timeoutHandle = setTimeout(() => {
         for (const proc of procs) {
           if (proc.child.exitCode === null && proc.child.signalCode === null) {
-            try {
-              proc.child.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
+            killProcessTree(proc.child, 'SIGKILL');
           }
         }
         resolve();

@@ -128,7 +128,7 @@ async function hostCall(urlPath, body) {
 const server = http.createServer(async (req, res) => {
   const auth = req.headers.authorization || '';
   if (req.url === '/health') {
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, nonce: process.env.PI_BOT_EXT_NONCE });
     return;
   }
   if (auth !== 'Bearer ' + extToken) {
