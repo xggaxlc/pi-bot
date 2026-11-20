@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = tmpRoot;
 
 const { EventBus } = await import('../src/runtime/events.js');
 const { ExtensionHostService, SecretRefStore } = await import('../src/runtime/extension-host.js');
-const { resolveBotSecretsForExecution } = await import('../src/domain/secrets.js');
+const { resolveBotSecretsForExecution, setBotSecret } = await import('../src/domain/secrets.js');
 
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -958,6 +958,7 @@ const server = http.createServer(async (req, res) => {
         receivedContext: context,
         cardStatus: cardRes.status,
         cardConv: cardRes.data.card?.conversationId,
+        cardId: cardRes.data.card?.cardId,
       },
     }));
     return;
@@ -965,12 +966,32 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/tool/list_keys') {
     const { args, context } = body;
-    const targetBot = args.botId || context.botId;
+    const targetBot = args.botId !== undefined ? args.botId : context.botId;
     const listRes = await hostCall('GET', '/host/secrets/list?botId=' + encodeURIComponent(targetBot));
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       text: 'listed',
-      details: { status: listRes.status, secrets: listRes.data.secrets },
+      details: { status: listRes.status, secrets: listRes.data.secrets, error: listRes.data.error },
+    }));
+    return;
+  }
+
+  if (url.pathname === '/action') {
+    if (body.kind === 'card') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        card: {
+          status: 'resolved',
+          resolvedText: JSON.stringify({ kind: body.kind, receivedContext: body.context }),
+        },
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      ok: true,
+      result: { kind: body.kind, receivedContext: body.context },
     }));
     return;
   }
@@ -1008,6 +1029,21 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
           parameters: { type: 'object', properties: {} },
         },
       ],
+      commands: [
+        {
+          name: 'run-cmd',
+          title: 'Run Command',
+          actionId: 'cmd_act',
+        },
+      ],
+      ui: {
+        inspectorPanel: {
+          title: 'Panel',
+          stateKey: 'panel',
+          scope: 'conversation',
+          emptyText: 'empty',
+        },
+      },
     },
     CAPS_CODE,
   );
@@ -1063,6 +1099,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
       registry: createRegistry(),
       harness: () => fakeHarness as never,
       botIdOf: (cid) => botIdByConv.get(cid),
+      botExists: (botId) => botId === 'bot-a' || botId === 'bot-b',
       whoIs: async (cid) => ({ bot: { id: botIdByConv.get(cid) ?? 'bot-a' } as never }),
       conversationContextOf: async (cid) => {
         if (cid === 'sub-a') {
@@ -1109,30 +1146,47 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     assert.ok(botBPrompt.includes('resident-only-ext'));
     assert.equal(botBPrompt.includes('tool_search'), false);
 
-    // 2) Verify `terminate: true` maps to `control: { terminate: true }` and context metadata is passed + parent card works
-    const askRes = await host.invokeTool(
+    // 2) Verify context metadata is passed in task threads, while `terminate: true` is ignored on non-DM threads
+    const taskAskRes = await host.invokeTool(
       'interactive-ext',
       'ask_card',
       { terminate: true, toParent: true },
       { botId: 'bot-a', conversationId: 'sub-a' },
     );
-    assert.equal(askRes.isError, false);
-    assert.deepEqual(askRes.control, { terminate: true });
-    const details = askRes.details as {
+    assert.equal(taskAskRes.isError, false);
+    assert.equal(taskAskRes.control, undefined, 'non-DM task thread must NOT terminate turn');
+    const taskDetails = taskAskRes.details as {
       receivedContext?: Record<string, unknown>;
       cardStatus?: number;
       cardConv?: string;
     };
-    assert.equal(details.cardStatus, 200);
-    assert.equal(details.cardConv, 'dm-a');
-    assert.equal(details.receivedContext?.threadKind, 'task');
-    assert.equal(details.receivedContext?.taskId, 'sa_123');
-    assert.equal(details.receivedContext?.envId, 'local');
-    assert.equal(details.receivedContext?.isLocalEnv, true);
-    assert.equal(details.receivedContext?.parentConversationId, 'dm-a');
-    assert.equal(details.receivedContext?.workId, 'sa_123');
+    assert.equal(taskDetails.cardStatus, 200);
+    assert.equal(taskDetails.cardConv, 'dm-a');
+    assert.equal(taskDetails.receivedContext?.threadKind, 'task');
+    assert.equal(taskDetails.receivedContext?.taskId, 'sa_123');
+    assert.equal(taskDetails.receivedContext?.envId, 'local');
+    assert.equal(taskDetails.receivedContext?.isLocalEnv, true);
+    assert.equal(taskDetails.receivedContext?.parentConversationId, 'dm-a');
+    assert.equal(taskDetails.receivedContext?.workId, 'sa_123');
 
-    // `control: { terminate: true }` is also supported, while `isError: true` never terminates the turn
+    const taskCtrlRes = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { mode: 'control_terminate' },
+      { botId: 'bot-a', conversationId: 'sub-a' },
+    );
+    assert.equal(taskCtrlRes.control, undefined, 'non-DM task thread must also ignore control.terminate');
+
+    // On DM threads, both top-level `terminate: true` and `control: { terminate: true }` take effect; `isError: true` never terminates
+    const dmAskRes = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { terminate: true },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal(dmAskRes.isError, false);
+    assert.deepEqual(dmAskRes.control, { terminate: true });
+
     const ctrlRes = await host.invokeTool(
       'interactive-ext',
       'ask_card',
@@ -1151,7 +1205,47 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
     assert.equal(errTermRes.isError, true);
     assert.equal(errTermRes.control, undefined);
 
-    // 3) Verify `GET /host/secrets/list` returns metadata for allowed bot and 403 for out-of-scope bot
+    // 2b) Verify POST /action receives full convMeta for card, panel, and command actions
+    const subCardCreate = await host.invokeTool(
+      'interactive-ext',
+      'ask_card',
+      { terminate: false },
+      { botId: 'bot-a', conversationId: 'sub-a' },
+    );
+    const subCardId = (subCardCreate.details as { cardId?: string })?.cardId;
+    assert.ok(subCardId);
+    const cardActRes = await host.invokeCardAction('interactive-ext', subCardId, { actionId: 'pick' });
+    assert.equal(cardActRes.ok, true);
+    const cardCtx = JSON.parse(cardActRes.card?.resolvedText ?? '{}') as {
+      kind?: string;
+      receivedContext?: Record<string, unknown>;
+    };
+    assert.equal(cardCtx.kind, 'card');
+    assert.equal(cardCtx.receivedContext?.threadKind, 'task');
+    assert.equal(cardCtx.receivedContext?.taskId, 'sa_123');
+    assert.equal(cardCtx.receivedContext?.parentConversationId, 'dm-a');
+    assert.equal(cardCtx.receivedContext?.workId, 'sa_123');
+    assert.equal(cardCtx.receivedContext?.botId, 'bot-a');
+    assert.equal(cardCtx.receivedContext?.conversationId, 'sub-a');
+
+    const panelActRes = await host.invokePanelAction('interactive-ext', 'sub-a', { actionId: 'refresh' });
+    assert.equal(panelActRes.ok, true);
+    const panelCtx = (panelActRes.result as { kind?: string; receivedContext?: Record<string, unknown> })
+      ?.receivedContext;
+    assert.equal((panelActRes.result as { kind?: string })?.kind, 'panel');
+    assert.equal(panelCtx?.threadKind, 'task');
+    assert.equal(panelCtx?.parentConversationId, 'dm-a');
+    assert.equal(panelCtx?.workId, 'sa_123');
+
+    const cmdActRes = await host.invokeCommandAction('interactive-ext', 'sub-a', 'run-cmd', 'hello');
+    assert.equal(cmdActRes.ok, true);
+    const cmdCtx = (cmdActRes.result as { kind?: string; receivedContext?: Record<string, unknown> })?.receivedContext;
+    assert.equal((cmdActRes.result as { kind?: string })?.kind, 'command');
+    assert.equal(cmdCtx?.threadKind, 'task');
+    assert.equal(cmdCtx?.parentConversationId, 'dm-a');
+    assert.equal(cmdCtx?.workId, 'sa_123');
+
+    // 3) Verify `GET /host/secrets/list` returns metadata for allowed bot and enforces 400 / 403 / 404
     const listOk = await host.invokeTool(
       'interactive-ext',
       'list_keys',
@@ -1170,8 +1264,101 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
       { botId: 'bot-a', conversationId: 'dm-a' },
     );
     assert.equal((listDenied.details as { status?: number })?.status, 403);
+
+    const listMissingParam = await host.invokeTool(
+      'interactive-ext',
+      'list_keys',
+      { botId: '' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal((listMissingParam.details as { status?: number })?.status, 400);
+
+    for (const badBotId of ['../_mcp', '_mcp', 'BAD_BOT']) {
+      const listInvalid = await host.invokeTool(
+        'interactive-ext',
+        'list_keys',
+        { botId: badBotId },
+        { botId: 'bot-a', conversationId: 'dm-a' },
+      );
+      assert.equal(
+        (listInvalid.details as { status?: number })?.status,
+        400,
+        `expected 400 for invalid botId '${badBotId}'`,
+      );
+    }
+
+    // Switch to `scope: 'global', deny: ['bot-b']` to test 404 on unknown bot and 403 on denied bot
+    await host.updateExtensionState('interactive-ext', {
+      scope: { scope: 'global', deny: ['bot-b'] },
+    });
+    const listNotFound = await host.invokeTool(
+      'interactive-ext',
+      'list_keys',
+      { botId: 'typo-bot' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal((listNotFound.details as { status?: number })?.status, 404);
+
+    const listGlobalDenied = await host.invokeTool(
+      'interactive-ext',
+      'list_keys',
+      { botId: 'bot-b' },
+      { botId: 'bot-a', conversationId: 'dm-a' },
+    );
+    assert.equal((listGlobalDenied.details as { status?: number })?.status, 403);
   } finally {
     await host.stop();
+  }
+
+  // 4) Real `listBotSecrets` integration check: verify plaintext `value` is never returned
+  const realSecCase = fs.mkdtempSync(path.join(tmpRoot, 'host-real-sec-'));
+  const realExtDir = path.join(realSecCase, 'extensions');
+  fs.mkdirSync(realExtDir, { recursive: true });
+  setBotSecret({ botId: 'bot-real', name: 'REAL_API_KEY', value: 'super-secret-value-1234', label: 'Real Key' });
+  writeExtensionFixture(
+    realExtDir,
+    'real-sec-ext',
+    {
+      id: 'real-sec-ext',
+      name: 'Real Sec Ext',
+      version: '1.0.0',
+      description: 'Reads real bot secrets metadata',
+      runtime: 'node',
+      entry: 'index.mjs',
+      tools: [
+        { name: 'list_keys', description: 'List keys', risk: 'read', parameters: { type: 'object', properties: {} } },
+      ],
+    },
+    CAPS_CODE,
+  );
+  const realHost = new ExtensionHostService({
+    extensionsDir: realExtDir,
+    dbFile: path.join(realSecCase, 'extensions.db'),
+    events: new EventBus(),
+  });
+  try {
+    await realHost.start({
+      registry: createRegistry(),
+      harness: () => fakeHarness as never,
+      botIdOf: () => 'bot-real',
+      botExists: (id) => id === 'bot-real',
+      whoIs: async () => ({ bot: { id: 'bot-real' } as never }),
+    });
+    const realRes = await realHost.invokeTool(
+      'real-sec-ext',
+      'list_keys',
+      {},
+      { botId: 'bot-real', conversationId: 'dm-real' },
+    );
+    assert.equal((realRes.details as { status?: number })?.status, 200);
+    const secrets = (realRes.details as { secrets?: Array<Record<string, unknown>> })?.secrets ?? [];
+    assert.equal(secrets.length, 1);
+    assert.equal(secrets[0]?.name, 'REAL_API_KEY');
+    assert.equal(secrets[0]?.label, 'Real Key');
+    assert.equal('value' in (secrets[0] ?? {}), false);
+    assert.equal(JSON.stringify(secrets).includes('super-secret-value-1234'), false);
+  } finally {
+    await realHost.stop();
   }
 });
 
@@ -1187,32 +1374,61 @@ test('buildExtensionConversationContext resolves dm, subagent, work order, routi
     ['105', { botId: 'bot-a', kind: 'task', taskId: 'sched:r_1' }],
   ]);
 
+  let snapshotCalls = 0;
+  const indexedDocs = new Map<string, { botId: string; kind: 'dm' | 'task'; taskId?: string }>([
+    ['ext-test-conv', { botId: 'bot-b', kind: 'dm' }],
+  ]);
+
   const fakeDeps = {
     harness: {
-      snapshot: async (_doc: unknown, cid: unknown) => docs.get(String(cid)),
+      snapshot: async (_doc: unknown, cid: unknown) => {
+        snapshotCalls += 1;
+        // Simulate pi-durable `ownerId()` throwing TypeError on non-safe-integer IDs
+        if (typeof cid !== 'number' || !Number.isSafeInteger(cid)) {
+          throw new TypeError('Document app.thread requires a conversation ID');
+        }
+        return docs.get(String(cid));
+      },
     } as never,
     store: {
       getBot: (botId: string) => ({ id: botId, defaultEnv: botId === 'bot-b' ? 'ssh-b' : 'local' }),
     } as never,
     db: {
-      subagentByConversation: (cid: string) =>
-        cid === '103' ? { id: 'sa_1', subagentConversationId: '103', parentConversationId: '101' } : undefined,
-      taskByConversation: (cid: string) => {
-        if (cid === '101') {
-          // Legacy task row pointing directly at DM must NOT leak parentConversationId onto a DM thread
-          return { id: 'legacy-1', conversationId: '101', fromConversationId: '199' };
+      subagentByConversation: (cid: string) => {
+        if (cid === '103') {
+          return { id: 'sa_1', botId: 'bot-a', subagentConversationId: '103', parentConversationId: '101' };
         }
-        if (cid === '104') {
-          return { id: 't_1', conversationId: '106', taskConversationId: '104', fromConversationId: '101' };
+        if (cid === '203') {
+          return { id: 'sa_2', botId: 'bot-b', subagentConversationId: '203', parentConversationId: '101' };
         }
         return undefined;
       },
-      scheduledRunByWorkerConversation: (cid: string) =>
-        cid === '105' ? { id: 'run_1', workerConversationId: '105' } : undefined,
+      taskByConversation: (cid: string) => {
+        if (cid === '101') {
+          // Legacy task row pointing directly at DM must NOT leak parentConversationId onto a DM thread
+          return { id: 'legacy-1', toBotId: 'bot-a', conversationId: '101', fromConversationId: '199' };
+        }
+        if (cid === '201') {
+          // Legacy task row pointing directly at DM when both threadDoc and indexed are missing must NOT leak
+          return { id: 'legacy-2', toBotId: 'bot-b', conversationId: '201', fromConversationId: '199' };
+        }
+        if (cid === '104') {
+          return { id: 't_1', toBotId: 'bot-b', conversationId: '106', taskConversationId: '104', fromConversationId: '101' };
+        }
+        if (cid === '204') {
+          return { id: 't_2', toBotId: 'bot-b', conversationId: '106', taskConversationId: '204', fromConversationId: '' };
+        }
+        return undefined;
+      },
+      scheduledRunByWorkerConversation: (cid: string) => {
+        if (cid === '105') return { id: 'run_1', botId: 'bot-a', scheduleId: 'r_1', workerConversationId: '105' };
+        if (cid === '205') return { id: 'run_2', botId: 'bot-b', scheduleId: 'r_2', workerConversationId: '205' };
+        return undefined;
+      },
     } as never,
     threads: {
       botIdOf: (cid: string) => docs.get(cid)?.botId,
-      thread: async () => undefined,
+      thread: async (cid: string) => indexedDocs.get(cid),
     } as never,
   };
 
@@ -1252,5 +1468,51 @@ test('buildExtensionConversationContext resolves dm, subagent, work order, routi
     envId: 'local',
     isLocalEnv: true,
     workId: 'run_1',
+  });
+
+  // Edge case 1: non-numeric and empty conversationId must not call harness.snapshot or throw
+  const callsBeforeNonNumeric = snapshotCalls;
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, 'ext-test-conv', BACKGROUND_CONTEXT), {
+    threadKind: 'dm',
+    envId: 'ssh-b',
+    isLocalEnv: false,
+  });
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '', BACKGROUND_CONTEXT), {
+    threadKind: 'dm',
+    envId: 'local',
+    isLocalEnv: true,
+  });
+  assert.equal(snapshotCalls, callsBeforeNonNumeric);
+
+  // Edge case 2: missing threadDoc + missing indexed falls back to DB to infer task kind, botId, and bot.defaultEnv
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '203', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 'sa_2',
+    envId: 'ssh-b',
+    isLocalEnv: false,
+    parentConversationId: '101',
+    workId: 'sa_2',
+  });
+  // Work order with empty fromConversationId omits parentConversationId while preserving workId & remote env
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '204', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 't_2',
+    envId: 'ssh-b',
+    isLocalEnv: false,
+    workId: 't_2',
+  });
+  // Routine run missing threadDoc + indexed infers taskId & remote env
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '205', BACKGROUND_CONTEXT), {
+    threadKind: 'task',
+    taskId: 'sched:r_2',
+    envId: 'ssh-b',
+    isLocalEnv: false,
+    workId: 'run_2',
+  });
+  // Legacy DM task row without taskConversationId when threadDoc + indexed are missing must stay dm and never leak parent
+  assert.deepEqual(await buildExtensionConversationContext(fakeDeps, '201', BACKGROUND_CONTEXT), {
+    threadKind: 'dm',
+    envId: 'local',
+    isLocalEnv: true,
   });
 });

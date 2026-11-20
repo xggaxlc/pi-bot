@@ -662,6 +662,13 @@ test('ExtensionsTab & ExtensionsTabView render empty, safe-mode, and populated m
         description: '更新会话待办列表',
         risk: 'write',
       },
+      {
+        name: 'ask_card',
+        fullName: 'ext__interactive-kit__ask_card',
+        description: '向用户弹出交互选择卡',
+        risk: 'read',
+        deferred: false,
+      },
     ],
     configSchema: [
       {
@@ -692,6 +699,8 @@ test('ExtensionsTab & ExtensionsTabView render empty, safe-mode, and populated m
   );
   assert.match(populatedHtml, /data-extension-card="interactive-kit"/);
   assert.match(populatedHtml, /ext__interactive-kit__todo_update/);
+  assert.match(populatedHtml, /ext__interactive-kit__ask_card/);
+  assert.match(populatedHtml, />常驻</);
   assert.match(populatedHtml, /未完成时提醒/);
   assert.match(populatedHtml, /最大条数/);
   assert.match(populatedHtml, /\/api\/extensions\/interactive-kit\/export/);

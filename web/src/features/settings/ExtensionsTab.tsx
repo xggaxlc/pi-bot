@@ -341,15 +341,22 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                         <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{tool.description}</div>
                       )}
                     </div>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${
-                        tool.risk === 'write'
-                          ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
-                          : 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]'
-                      }`}
-                    >
-                      {tool.risk === 'write' ? '写操作' : '只读'}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {tool.deferred === false && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded border bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25">
+                          常驻
+                        </span>
+                      )}
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                          tool.risk === 'write'
+                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                            : 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {tool.risk === 'write' ? '写操作' : '只读'}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>

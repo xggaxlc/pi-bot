@@ -119,7 +119,7 @@ test('ext_save + ext_test (runtime: none) validates manifest and dry-renders foo
     id: 'demo-metrics',
     sampleTelemetry: { inputTokens: 2000, cacheReadTokens: 8000, ttftMs: 450 },
   });
-  assert.equal(tested.ok, true);
+  assert.equal(tested.ok, true, JSON.stringify(tested));
   assert.equal(tested.runtime, 'none');
   assert.equal(tested.renderedFooter?.[0]?.text, '80%');
   assert.equal(tested.renderedFooter?.[1]?.text, '450ms');
@@ -377,6 +377,168 @@ test('built-in plugin-author skill and its reference files are auto-discovered',
   if (ref.ok) {
     assert.ok(ref.text.includes('/host/secrets/save'));
   }
+});
+
+test('ExtensionAuthoringService: validateDirectory warns on deferred: false and testDraft exposes terminate, conversationContextOf, sorted listBotSecrets, and botExists', async () => {
+  const manifest = {
+    id: 'resident-test',
+    name: 'Resident Test',
+    version: '1.0.0',
+    description: 'Verifies authoring draft validation and testDraft host capabilities',
+    runtime: 'node',
+    entry: 'index.mjs',
+    tools: [
+      {
+        name: 'ask_secret',
+        description: 'Open secret card and list existing secrets',
+        risk: 'write',
+        deferred: false,
+        parameters: { type: 'object', properties: {} },
+      },
+    ],
+  };
+
+  const entry = `
+import http from 'node:http';
+const PORT = Number(process.env.PI_BOT_EXT_PORT);
+const EXT_TOKEN = process.env.PI_BOT_EXT_TOKEN;
+const HOST_URL = process.env.PI_BOT_HOST_URL;
+const HOST_TOKEN = process.env.PI_BOT_HOST_TOKEN;
+
+async function hostApi(method, p, body) {
+  const res = await fetch(HOST_URL + p, {
+    method,
+    headers: { authorization: 'Bearer ' + HOST_TOKEN, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json() };
+}
+
+function readJson(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}));
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const send = (code, obj) => {
+    res.writeHead(code, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(obj));
+  };
+  if (req.headers.authorization !== 'Bearer ' + EXT_TOKEN) return send(401, { error: 'unauthorized' });
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true });
+  const body = await readJson(req);
+
+  if (req.method === 'POST' && url.pathname === '/tool/ask_secret') {
+    const convId = body.context.conversationId;
+    if (body.args?.mode === 'list') {
+      const listRes = await hostApi('GET', '/host/secrets/list?botId=' + encodeURIComponent(body.context.botId));
+      const missingRes = await hostApi('GET', '/host/secrets/list?botId=no-such-bot');
+      return send(200, {
+        text: 'listed',
+        details: {
+          names: (listRes.data.secrets || []).map((s) => s.name),
+          missingStatus: missingRes.status,
+        },
+      });
+    }
+    await hostApi('POST', '/host/cards', {
+      conversationId: convId,
+      cardId: body.args?.cardId,
+      title: '输入凭据',
+      blocks: [
+        {
+          type: 'form',
+          id: 'save_secret',
+          fields: [{ name: 'secretVal', label: 'Token', type: 'secret' }],
+        },
+      ],
+    });
+    return send(200, {
+      text: 'card opened',
+      terminate: true,
+      details: { context: body.context },
+    });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/action') {
+    const ref = body.values?.secretVal?.secretRef;
+    const keyName = body.customText || 'Z_KEY';
+    await hostApi('POST', '/host/secrets/save', { secretRef: ref, keyName, label: keyName });
+    return send(200, { ok: true, card: { status: 'resolved', resolvedText: 'saved ' + keyName } });
+  }
+  return send(404, { error: 'not found' });
+});
+server.listen(PORT, '127.0.0.1');
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+`;
+
+  const saved = await authoring.saveDraft({
+    id: 'resident-test',
+    files: {
+      'manifest.json': JSON.stringify(manifest, null, 2),
+      'index.mjs': entry,
+    },
+  });
+  assert.equal(saved.ok, true);
+  assert.ok(saved.warnings.some((w) => w.includes('deferred: false')));
+
+  const tested = await authoring.testDraft({
+    id: 'resident-test',
+    toolCalls: [
+      { tool: 'ask_secret', args: { cardId: 'card-z' } },
+      { tool: 'ask_secret', args: { cardId: 'card-a' } },
+    ],
+    cardActions: [
+      { cardId: 'card-z', actionId: 'save_secret', values: { secretVal: 'val-z-1234' }, customText: 'Z_TOKEN' },
+      { cardId: 'card-a', actionId: 'save_secret', values: { secretVal: 'val-a-1234' }, customText: 'A_TOKEN' },
+    ],
+  });
+  assert.equal(tested.ok, true, JSON.stringify(tested));
+  assert.equal(tested.toolResults?.[0]?.terminate, true);
+  assert.deepEqual(
+    (tested.toolResults?.[0]?.details as { context?: Record<string, unknown> })?.context,
+    {
+      botId: 'ext-test-bot',
+      conversationId: 'ext-test-conv',
+      threadKind: 'dm',
+      envId: 'local',
+      isLocalEnv: true,
+      config: {},
+    },
+  );
+  assert.equal(tested.actionResults?.[0]?.ok, true, JSON.stringify(tested.actionResults));
+  assert.equal(tested.actionResults?.[1]?.ok, true, JSON.stringify(tested.actionResults));
+
+  // Also verify sorted listBotSecrets + botExists (404) by writing list result to panel state during /action
+  const entryWithState = entry.replace(
+    "return send(200, { ok: true, card: { status: 'resolved', resolvedText: 'saved ' + keyName } });",
+    "const listRes = await hostApi('GET', '/host/secrets/list?botId=' + encodeURIComponent(body.context.botId));\n    const missingRes = await hostApi('GET', '/host/secrets/list?botId=no-such-bot');\n    await hostApi('POST', '/host/state', { scopeType: 'conversation', scopeId: body.context.conversationId, key: 'listCheck', value: { names: (listRes.data.secrets || []).map((s) => s.name), missingStatus: missingRes.status } });\n    return send(200, { ok: true, card: { status: 'resolved', resolvedText: 'saved ' + keyName } });",
+  );
+  await authoring.saveDraft({
+    id: 'resident-test',
+    files: { 'index.mjs': entryWithState },
+  });
+  const testedSorted = await authoring.testDraft({
+    id: 'resident-test',
+    toolCalls: [
+      { tool: 'ask_secret', args: { cardId: 'card-z-2' } },
+      { tool: 'ask_secret', args: { cardId: 'card-a-2' } },
+    ],
+    cardActions: [
+      { cardId: 'card-z-2', actionId: 'save_secret', values: { secretVal: 'secret-value-z' }, customText: 'Z_TOKEN' },
+      { cardId: 'card-a-2', actionId: 'save_secret', values: { secretVal: 'secret-value-a' }, customText: 'A_TOKEN' },
+    ],
+  });
+  assert.equal(testedSorted.ok, true, JSON.stringify(testedSorted));
+  assert.equal(testedSorted.actionResults?.[1]?.ok, true);
+  assert.deepEqual(testedSorted.state?.listCheck, {
+    names: ['A_TOKEN', 'Z_TOKEN'],
+    missingStatus: 404,
+  });
 });
 
 test('pruneExtensionTrash deletes >7 day trash/extensions/<date> folders and keeps recent ones', () => {

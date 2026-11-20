@@ -132,6 +132,46 @@ test('manifest validation, bijective ext__ tool naming, bot scope, and secret fi
     assert.ok(badDeferred.errors.some((e) => e.includes('deferred must be a boolean')));
   }
 
+  const tooManyResident = validateExtensionManifest({
+    id: 'too-many-resident',
+    name: 'Too Many Resident',
+    version: '1.0.0',
+    description: 'Exceeds MAX_RESIDENT_TOOLS_PER_EXTENSION',
+    runtime: 'node',
+    entry: 'index.mjs',
+    tools: Array.from({ length: 7 }, (_, i) => ({
+      name: `tool_${i}`,
+      description: `Tool ${i}`,
+      deferred: false,
+      parameters: { type: 'object', properties: {} },
+    })),
+  });
+  assert.equal(tooManyResident.ok, false);
+  if (!tooManyResident.ok) {
+    assert.ok(tooManyResident.errors.some((e) => e.includes('resident tools (deferred: false) cannot exceed')));
+  }
+
+  // Up to 6 resident + additional deferred tools within 24 total is allowed
+  const mixedResidentAndDeferred = validateExtensionManifest({
+    id: 'mixed-tools',
+    name: 'Mixed Tools',
+    version: '1.0.0',
+    description: '6 resident + 2 deferred',
+    runtime: 'node',
+    entry: 'index.mjs',
+    tools: [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        name: `res_${i}`,
+        description: `Resident ${i}`,
+        deferred: false,
+        parameters: { type: 'object', properties: {} },
+      })),
+      { name: 'def_1', description: 'Deferred 1', parameters: { type: 'object', properties: {} } },
+      { name: 'def_2', description: 'Deferred 2', deferred: true, parameters: { type: 'object', properties: {} } },
+    ],
+  });
+  assert.equal(mixedResidentAndDeferred.ok, true);
+
   // Bijective tool naming
   const full = extensionToolName('poll-tool', 'ask_user');
   assert.equal(full, 'ext__poll-tool__ask_user');

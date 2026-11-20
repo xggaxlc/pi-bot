@@ -14,7 +14,7 @@ import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/s
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import { executionConversationId } from '../domain/types.js';
+import { executionConversationId, type ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
 import type { MemoryDb } from '../memory/db.js';
@@ -22,7 +22,7 @@ import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { buildConversationEnv, isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
-import { AppThread } from './docs.js';
+import { AppThread, type ThreadDoc } from './docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
 import type { ExtensionConversationContext } from './extension-host.js';
@@ -242,34 +242,65 @@ export async function buildExtensionConversationContext(
   conversationId: string,
   ctx: Context,
 ): Promise<ExtensionConversationContext> {
-  const threadDoc = await deps.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
-  const indexed = await deps.threads.thread(conversationId);
-  const botId =
+  if (!conversationId) {
+    return { threadKind: 'dm', envId: 'local', isLocalEnv: true };
+  }
+
+  let threadDoc: ThreadDoc | undefined;
+  const isNumericConvId = /^[1-9]\d*$/.test(conversationId) && Number.isSafeInteger(Number(conversationId));
+  if (isNumericConvId) {
+    try {
+      threadDoc = await deps.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
+    } catch {
+      threadDoc = undefined;
+    }
+  }
+
+  const needIndexed = !threadDoc || !threadDoc.botId || (threadDoc.kind !== 'dm' && !threadDoc.taskId);
+  const indexed = needIndexed ? await deps.threads.thread(conversationId) : undefined;
+  let botId =
     deps.threads.botIdOf(conversationId) ??
     (typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined) ??
-    indexed?.botId;
-  const bot = botId ? deps.store.getBot(botId) : undefined;
-  const threadKind = threadDoc?.kind ?? indexed?.kind ?? 'dm';
-  const taskId = threadDoc?.taskId || indexed?.taskId || undefined;
-  const envId = resolveConversationEnvId(threadDoc?.env, bot?.defaultEnv);
-  const isLocalEnv = isLocalEnvId(envId);
+    (typeof indexed?.botId === 'string' && indexed.botId ? indexed.botId : undefined);
+  const knownKind = threadDoc?.kind ?? indexed?.kind;
+  let taskId = threadDoc?.taskId || indexed?.taskId || undefined;
 
+  let inferredKind: ThreadKind | undefined;
   let parentConversationId: string | undefined;
   let workId: string | undefined;
-  if (threadKind !== 'dm') {
+  if (knownKind !== 'dm') {
     const run = deps.db.subagentByConversation(conversationId);
     const task = run ? undefined : deps.db.taskByConversation(conversationId);
     const scheduled = run || task ? undefined : deps.db.scheduledRunByWorkerConversation(conversationId);
     if (run && run.subagentConversationId === conversationId) {
+      inferredKind = 'task';
+      botId = botId ?? (run.botId || undefined);
+      taskId = taskId ?? run.id;
       parentConversationId = run.parentConversationId || undefined;
       workId = run.id;
-    } else if (task && executionConversationId(task) === conversationId) {
+    } else if (
+      task &&
+      (knownKind !== undefined
+        ? executionConversationId(task) === conversationId
+        : task.taskConversationId === conversationId)
+    ) {
+      inferredKind = 'task';
+      botId = botId ?? (task.toBotId || undefined);
+      taskId = taskId ?? task.id;
       parentConversationId = task.fromConversationId || undefined;
       workId = task.id;
     } else if (scheduled && scheduled.workerConversationId === conversationId) {
+      inferredKind = 'task';
+      botId = botId ?? (scheduled.botId || undefined);
+      taskId = taskId ?? (scheduled.scheduleId ? `sched:${scheduled.scheduleId}` : undefined);
       workId = scheduled.id;
     }
   }
+
+  const threadKind: ThreadKind = knownKind ?? inferredKind ?? 'dm';
+  const bot = botId ? deps.store.getBot(botId) : undefined;
+  const envId = resolveConversationEnvId(threadDoc?.env, bot?.defaultEnv);
+  const isLocalEnv = isLocalEnvId(envId);
 
   return {
     threadKind,

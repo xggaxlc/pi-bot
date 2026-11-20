@@ -337,6 +337,7 @@ export class Platform {
       registry: this.registry,
       harness: () => this.harness,
       botIdOf: (conversationId) => this.threads.botIdOf(conversationId),
+      botExists: (botId) => Boolean(this.store.getBot(botId)),
       whoIs: (conversationId) => this.whoIs(conversationId),
       conversationContextOf: (conversationId) =>
         buildExtensionConversationContext(

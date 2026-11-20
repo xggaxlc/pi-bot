@@ -25,7 +25,7 @@
   "context": {
     "botId": "bot-1",
     "conversationId": "conv-1",
-    "threadKind": "dm | task",
+    "threadKind": "dm | task | group",
     "taskId": "可选：子任务/分身/定时任务 id（如 sa... / sched:...）",
     "envId": "local 或远程环境 id",
     "isLocalEnv": true,
@@ -45,7 +45,9 @@
 }
 ```
 - 也可返回 `blocks: [{ "type": "text", "text": "..." }]`。
-- 当 `isError` 不为 `true` 且返回 `"terminate": true`（或 `"control": { "terminate": true }`）时，宿主会将本轮在工具边界直接终止（不再发起下一次模型请求），适用于弹交互卡片 / 凭据输入卡后等待用户操作的场景。
+- 当 `isError` 不为 `true` 且返回 `"terminate": true`（或 `"control": { "terminate": true }`）时，宿主会将本轮在工具边界直接终止（不再发起下一次模型请求），适用于在 DM 对话中弹交互卡片 / 凭据输入卡后等待用户操作的场景。注意两项约束：
+  - **仅 DM 会话生效**（`context.threadKind === "dm"`）：在分身 / 工单 / 定时运行等非 DM 会话中宿主会忽略 `terminate: true`，避免任务在无最终文本时误终止或提前结单；
+  - **同轮全部工具一致才终止**：若模型在同一轮并行调用了多个工具，只有该轮**所有**工具均返回 `terminate: true` 时宿主才会终止本轮。
 
 ### `POST /action`（使用卡片、可交互面板或 `actionId` 快捷命令时实现）
 请求体：
@@ -61,9 +63,12 @@
   "context": {
     "botId": "bot-1",
     "conversationId": "conv-1",
-    "threadKind": "dm | task",
+    "threadKind": "dm | task | group",
+    "taskId": "可选：子任务/分身/定时任务 id（非 DM 任务会话时传入）",
     "envId": "local",
     "isLocalEnv": true,
+    "parentConversationId": "可选：工单或分身子会话的父会话 id",
+    "workId": "可选：当前子任务/分身/定时运行的 work id",
     "config": {}
   }
 }
@@ -126,7 +131,7 @@
 
 ### 智能体凭据库（元数据查询 + `secretRef` 安全写入）
 - `GET /host/secrets/list?botId=<botId>`：
-  查询该智能体已保存凭据的元数据列表（仅含 `name` / `label` / `createdAt` / `updatedAt`，不含明文），返回 `{ "secrets": [...] }`；受当前扩展的 `scope` 校验约束。
+  查询该智能体已保存凭据的元数据列表（仅含 `name` / `label` / `createdAt` / `updatedAt`，不含明文 `value`），返回 `{ "secrets": [...] }`；受当前扩展的 `scope` 校验约束（`scope: "global"` 下可查询所有未被 `deny` 的智能体元数据）。错误码：`400`（缺少 `botId` 或格式不合法）、`403`（扩展未启用或目标智能体不在 `scope` 允许范围内）、`404`（目标智能体不存在）。
 - 当 `form` 卡片含 `"type": "secret"` 字段时，`/action` 收到的 `values.<field>` 为 `{ "secretRef": "sec_..." }`：
 - `POST /host/secrets/save`：
   ```json

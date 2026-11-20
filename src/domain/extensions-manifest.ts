@@ -28,6 +28,7 @@ export function builtinExtensionsDir(): string {
 }
 
 export const MAX_TOOLS_PER_EXTENSION = 24;
+export const MAX_RESIDENT_TOOLS_PER_EXTENSION = 6;
 export const MAX_FOOTER_ITEMS = 8;
 export const MAX_RUNTIME_METRIC_ITEMS = 8;
 export const MAX_CONFIG_FIELDS = 24;
@@ -208,6 +209,7 @@ export function validateExtensionManifest(
         errors.push(`tools cannot exceed ${MAX_TOOLS_PER_EXTENSION} entries`);
       }
       const seenTools = new Set<string>();
+      let residentToolsCount = 0;
       tools = [];
       for (let i = 0; i < raw.tools.length; i += 1) {
         const t = raw.tools[i];
@@ -233,6 +235,8 @@ export function validateExtensionManifest(
         }
         if (t.deferred !== undefined && typeof t.deferred !== 'boolean') {
           errors.push(`tools[${i}].deferred must be a boolean`);
+        } else if (t.deferred === false) {
+          residentToolsCount += 1;
         }
         if (!isPlainObject(t.parameters)) {
           errors.push(`tools[${i}].parameters must be a JSON Schema object`);
@@ -244,6 +248,9 @@ export function validateExtensionManifest(
           ...(typeof t.deferred === 'boolean' ? { deferred: t.deferred } : {}),
           parameters: isPlainObject(t.parameters) ? t.parameters : { type: 'object', properties: {} },
         });
+      }
+      if (residentToolsCount > MAX_RESIDENT_TOOLS_PER_EXTENSION) {
+        errors.push(`resident tools (deferred: false) cannot exceed ${MAX_RESIDENT_TOOLS_PER_EXTENSION} entries`);
       }
     }
   }

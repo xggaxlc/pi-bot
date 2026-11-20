@@ -45,7 +45,7 @@ import {
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
 import type { SecretMeta } from '../contracts/secrets.js';
-import { listBotSecrets, setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
+import { SecretValidationError, assertSafeBotId, listBotSecrets, setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
 import type { BotConfig, ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import {
@@ -209,6 +209,7 @@ export interface ExtensionHostRuntimeBindings {
   registry: Registry;
   harness: () => Harness | undefined;
   botIdOf: (conversationId: string) => string | undefined;
+  botExists?: (botId: string) => boolean;
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig }>;
   conversationContextOf?: (conversationId: string) => Promise<ExtensionConversationContext>;
 }
@@ -975,7 +976,7 @@ export class ExtensionHostService {
     }
     if (summaries.length === 0) return '';
     return hasDeferred
-      ? `已启用功能扩展（具体工具请通过 tool_search 按需查找）：${summaries.join('；')}`
+      ? `已启用功能扩展（未直接列出的工具请通过 tool_search 按需查找）：${summaries.join('；')}`
       : `已启用功能扩展：${summaries.join('；')}`;
   }
 
@@ -1115,12 +1116,16 @@ export class ExtensionHostService {
           attrs: { ext: extId, tool: toolName },
         });
         const isError = body.isError === true;
-        const shouldTerminate =
+        const requestedTerminate =
           !isError &&
           (body.terminate === true ||
             (body.control !== null &&
               typeof body.control === 'object' &&
               (body.control as { terminate?: unknown }).terminate === true));
+        // Only DM threads may terminate the turn at a tool boundary; non-DM task/subagent/routine sessions
+        // would prematurely fail or close out with an empty assistant answer if terminated mid-run.
+        const canTerminate = !this.bindings?.conversationContextOf || convMeta.threadKind === 'dm';
+        const shouldTerminate = requestedTerminate && canTerminate;
 
         return {
           output: wrapped,
@@ -1692,9 +1697,22 @@ export class ExtensionHostService {
           sendJson(res, 400, { error: 'botId is required' });
           return;
         }
+        try {
+          assertSafeBotId(botId);
+        } catch (error) {
+          if (error instanceof SecretValidationError) {
+            sendJson(res, 400, { error: error.message });
+            return;
+          }
+          throw error;
+        }
         const access = await this.assertStateScopeAccess(extId, 'bot', botId);
         if (!access.ok) {
           sendJson(res, access.status, { error: access.error });
+          return;
+        }
+        if (this.bindings?.botExists && !this.bindings.botExists(botId)) {
+          sendJson(res, 404, { error: `Bot not found: ${botId}` });
           return;
         }
         const secrets = this.listBotSecrets(botId).map((secret) => ({

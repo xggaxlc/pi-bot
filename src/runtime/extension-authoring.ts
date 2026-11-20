@@ -737,6 +737,12 @@ export class ExtensionAuthoringService {
       if (!manifest.tools?.length && !manifest.ui?.inspectorPanel && !manifest.commands?.length && !manifest.daemon) {
         warnings.push('runtime 为 node，但未声明任何 tools、inspectorPanel 或 daemon。');
       }
+      const residentTools = (manifest.tools ?? []).filter((t) => t.deferred === false);
+      if (residentTools.length > 0) {
+        warnings.push(
+          `声明了 ${residentTools.length} 个常驻工具（deferred: false）：它们会每轮直接占用模型上下文与能力清单，建议仅对高频核心工具开启。`,
+        );
+      }
     }
 
     return {
@@ -1094,7 +1100,7 @@ export class ExtensionAuthoringService {
             updatedAt: v.updatedAt,
           });
         }
-        return out;
+        return out.sort((a, b) => a.name.localeCompare(b.name));
       },
     });
 
@@ -1122,6 +1128,7 @@ export class ExtensionAuthoringService {
         registry: createRegistry(),
         harness: () => fakeHarness,
         botIdOf: () => testBotId,
+        botExists: (botId) => botId === testBotId,
         whoIs: async () => ({ bot: { id: testBotId, name: 'Test Bot' } as never }),
         conversationContextOf: async () => ({
           threadKind: 'dm',

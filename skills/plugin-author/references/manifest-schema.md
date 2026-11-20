@@ -46,7 +46,7 @@
   - `name`：匹配 `^[a-z][a-z0-9_]{0,47}$`（不含 `__`），注册到模型时的全名为 `ext__<extId>__<name>`。
   - `description`：工具说明。
   - `risk`：`"read"` 或 `"write"`（缺省按 `"write"`）。
-  - `deferred`：可选布尔值，默认 `true`（延迟载入，需经 `tool_search` 发现）；设为 `false` 时工具直接常驻在模型工具列表中。
+  - `deferred`：可选布尔值，默认 `true`（延迟载入，需经 `tool_search` 发现）；设为 `false` 时工具直接常驻在模型工具列表中（单扩展最多 24 个工具，其中常驻工具最多 6 个）。
   - `parameters`：JSON Schema 对象（`{ type: "object", properties: {...}, required: [...] }`）。
 - `commands`（`none` / `node` 均可声明，自动接入命令面板 ⌘K 与输入框 `/` 斜杠补全；与内置命令或同启用扩展重名时自动加命名空间 `/<extId>:<name>`）：
   - `name`：匹配 `^[a-z][a-z0-9-]{0,31}$`，同一扩展内不可重复。
