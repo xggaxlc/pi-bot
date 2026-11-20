@@ -106,6 +106,8 @@ export interface DailyBackupResult {
   trashRemoved: string[];
   /** P-e 后半：这一轮 uploads 的回收站扫描（`Platform.applyUploadsRetention` 的计数）。 */
   uploadsRetention?: { trashed: number; purged: number; deferred: number; ok: boolean };
+  /** 这一轮扩展数据保留扫描删掉的行数（`ExtensionsDb.pruneRetention`）。 */
+  extensionRetention?: { cards: number; telemetry: number };
   error?: string;
   note?: string;
 }
@@ -145,6 +147,11 @@ export interface MaintenanceDeps {
    * 这一步抛错时整轮不删任何回收站目录（同一条道理）。
    */
   botRetention?: (entries: readonly TrashEntry[]) => Promise<unknown> | unknown;
+  /**
+   * 扩展数据的保留期（#446 m8）：结束超过 30 天的扩展卡片与 entry telemetry，由 `server.ts` 接到
+   * `extensionHost.db.pruneRetention()`。与回收站那几步分开：它删的是行、不是目录，失败也不影响别的步骤。
+   */
+  extensionRetention?: () => Promise<unknown> | unknown;
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
@@ -516,6 +523,16 @@ export class MaintenanceService {
         now: () => now,
       }).removed;
       result.trashRemoved = await this.sweepTrash(now);
+      // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，与上面的目录回收站互不影响；
+      // 失败只记一条警告——一条保留策略不该让每日备份这一轮变红。
+      try {
+        const pruned = (await this.deps.extensionRetention?.()) as { cards?: number; telemetry?: number } | undefined;
+        if (pruned) {
+          result.extensionRetention = { cards: Number(pruned.cards ?? 0), telemetry: Number(pruned.telemetry ?? 0) };
+        }
+      } catch (error) {
+        log.warn('扩展数据保留扫描失败，这一轮跳过，下次再试', error);
+      }
       // P-e 后半（D180）：uploads 回收站。**放在备份之后**：这一行跑到了，就说明当轮备份成功了；
       // 备份失败的一轮会直接跳到下面的 catch，一个文件都不会物理删。自己失败不成这一轮的失败（文件还在回收站里）。
       try {

@@ -141,6 +141,8 @@ const maintenance = new MaintenanceService({
   uploadsRetention: () => platform.applyUploadsRetention(),
   // R-17 段 2（D204）：回收站过期时把库行一起处理（`runtime.db` 正文 + `bot.db` 标记）。
   botRetention: (entries) => platform.applyTrashRetention(entries),
+  // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，放在哪一步之后都不影响备份完整性。
+  extensionRetention: () => platform.extensionHost.db.pruneRetention(),
 });
 maintenance.start();
 

@@ -13,6 +13,24 @@ import { openDb } from '../util/db.js';
 export const EXT_REMINDER_MAX_PER_EXT = 500;
 export const EXT_REMINDER_MAX_TOTAL = 1500;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 扩展数据的保留期（#446 m8）：`ext_cards` / `entry_telemetry` 以前只增不减，一张卡一轮交互、一条指标一次回复，
+ * 谁也不会回来删。已结束的卡片与指标各留 30 天——比 Bot 目录回收站的 7 天长，是因为它们只是渲染用的旁注。
+ */
+export const EXT_CLOSED_CARD_RETENTION_DAYS = 30;
+export const EXT_TELEMETRY_RETENTION_DAYS = 30;
+
+/**
+ * 单个扩展 `ext_state` 的体积上限（#446 m8）。状态是扩展自己的 KV，不是它的数据库：2 MiB 够存游标、快照与
+ * 面板数据，还不至于让某个扩展把 `extensions.db` 变成自己的存储层。
+ */
+export const EXT_STATE_MAX_BYTES_PER_EXT = 2 * 1024 * 1024;
+
+/** 扩展状态写入会超过 `EXT_STATE_MAX_BYTES_PER_EXT`；调用方据此回 413 并告诉扩展作者去清。 */
+export class ExtensionStateQuotaError extends Error {}
+
 export interface ExtRegistryRow {
   extId: string;
   enabled: boolean;
@@ -321,6 +339,8 @@ export class ExtensionsDb {
         .run(extId, scopeType, scopeId, key);
       return now;
     }
+    const payload = JSON.stringify(value);
+    this.assertStateBudget(extId, scopeType, scopeId, key, Buffer.byteLength(payload, 'utf8'));
     this.db
       .prepare(
         `INSERT INTO ext_state (ext_id, scope_type, scope_id, key, value_json, updated_at)
@@ -329,8 +349,54 @@ export class ExtensionsDb {
            value_json = excluded.value_json,
            updated_at = excluded.updated_at`,
       )
-      .run(extId, scopeType, scopeId, key, JSON.stringify(value), now);
+      .run(extId, scopeType, scopeId, key, payload, now);
     return now;
+  }
+
+  /**
+   * 写入前算一遍这个扩展的 `ext_state` 总量（#446 m8）：覆盖写按差值算，别因为「同一个 key 反复写」把限额也反复收。
+   * 走 SQL 的字节数（`CAST AS BLOB`）而不是 `length()`——后者对 TEXT 数的是字符。
+   */
+  private assertStateBudget(
+    extId: string,
+    scopeType: 'global' | 'bot' | 'conversation',
+    scopeId: string,
+    key: string,
+    incomingBytes: number,
+  ): void {
+    const total = this.db
+      .prepare("SELECT COALESCE(SUM(LENGTH(CAST(value_json AS BLOB))), 0) AS bytes FROM ext_state WHERE ext_id = ?")
+      .get(extId) as { bytes: number } | undefined;
+    const previous = this.db
+      .prepare(
+        `SELECT LENGTH(CAST(value_json AS BLOB)) AS bytes FROM ext_state
+         WHERE ext_id = ? AND scope_type = ? AND scope_id = ? AND key = ?`,
+      )
+      .get(extId, scopeType, scopeId, key) as { bytes: number } | undefined;
+    const nextBytes = Number(total?.bytes ?? 0) - Number(previous?.bytes ?? 0) + incomingBytes;
+    if (nextBytes > EXT_STATE_MAX_BYTES_PER_EXT) {
+      throw new ExtensionStateQuotaError(
+        `扩展状态超过单扩展上限：写入后约 ${nextBytes} 字节，上限 ${EXT_STATE_MAX_BYTES_PER_EXT} 字节。` +
+          '请自行清理不再需要的 key（写 null 即删除）。',
+      );
+    }
+  }
+
+  /**
+   * 每日维护 pass 里的一次保留扫描（#446 m8）：删掉结束超过保留期的卡片与指标。
+   * 已 `active` 的卡片与保留期内的行一律不动——它们是界面正在用的内容，不是垃圾。
+   */
+  pruneRetention(
+    options: { now?: number; cardRetentionDays?: number; telemetryRetentionDays?: number } = {},
+  ): { cards: number; telemetry: number } {
+    const now = options.now ?? Date.now();
+    const cardCutoff = now - (options.cardRetentionDays ?? EXT_CLOSED_CARD_RETENTION_DAYS) * DAY_MS;
+    const telemetryCutoff = now - (options.telemetryRetentionDays ?? EXT_TELEMETRY_RETENTION_DAYS) * DAY_MS;
+    const cards = this.db
+      .prepare("DELETE FROM ext_cards WHERE status IN ('closed', 'expired') AND updated_at < ?")
+      .run(cardCutoff);
+    const telemetry = this.db.prepare('DELETE FROM entry_telemetry WHERE created_at < ?').run(telemetryCutoff);
+    return { cards: Number(cards.changes), telemetry: Number(telemetry.changes) };
   }
 
   // ── Cards ────────────────────────────────────────────────────────────────
