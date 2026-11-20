@@ -3,7 +3,7 @@ import { Puzzle } from 'lucide-react';
 import { clearExtState } from '../../app/appStore';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { fetchExtensionPanelHtml, fetchExtensionState, submitExtPanelAction } from '../../lib/api';
-import { extStateCacheKey, isExtensionEnabledForBot, normalizeUiBlocks } from '../../lib/extExpr';
+import { EXTENSION_PAUSED_NOTICE, extStateCacheKey, isExtensionEnabledForBot, isExtensionPaused, normalizeUiBlocks } from '../../lib/extExpr';
 import { useSlice } from '../../store/useStore';
 import type { BotConfig, ExtensionActionPayload, ExtensionView } from '../../types';
 import { InspectorSection } from '../inspector/InspectorSection';
@@ -221,6 +221,17 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
         }
       >
         <div className="pt-0.5 space-y-2 select-text" data-ext-inspector-panel={ext.id}>
+          {/* 熔断 / 报错的扩展仍然画（后端还给它命令与 ui 规则），但必须说一句它已经停了，
+              而不是像旧行为那样整块面板静默消失。 */}
+          {isExtensionPaused(ext) && (
+            <p
+              role="status"
+              data-ext-paused={ext.id}
+              className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed"
+            >
+              {EXTENSION_PAUSED_NOTICE}
+            </p>
+          )}
           {currentHtmlState ? (
             currentHtmlState.status === 'ready' ? (
               <SandboxedIframeBlock

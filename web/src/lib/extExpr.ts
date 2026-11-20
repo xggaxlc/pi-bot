@@ -29,12 +29,20 @@ export interface EvaluatedRuntimeMetricCard {
   spanFullOnTwoCol?: boolean;
 }
 
-/** Browser-safe per-Bot scope predicate mirroring `isExtensionEnabledForBot`. */
+/**
+ * Browser-safe per-Bot scope predicate，与 `src/domain/extensions-manifest.ts` 的
+ * `isExtensionEnabledForBot` 同一条判定：只看 `enabled` + `scope`（含 `deny`）。
+ *
+ * 运行时状态（`error` / `tripped` / `crashed`）**不**在这里排除：后端每一处判定（`extension-host.ts` 的
+ * commands / ui 规则 / 卡片 / 工具）用的都是同一个 `enabled + scope` 谓词。前端多排除一条的后果是
+ * 熔断或报错的扩展从工作台面板、消息底栏、命令菜单里静默消失，而设置页仍然写着「已启用」——
+ * 同一个扩展两套说法。要告诉用户它停了，走 {@link isExtensionPaused} + {@link EXTENSION_PAUSED_NOTICE} 显式提示。
+ */
 export function isExtensionEnabledForBot(
-  ext: Pick<ExtensionView, 'enabled' | 'status' | 'scope'>,
+  ext: Pick<ExtensionView, 'enabled' | 'scope'>,
   botId: string | null | undefined,
 ): boolean {
-  if (!ext.enabled || ext.status === 'disabled' || ext.status === 'error' || ext.status === 'tripped') {
+  if (!ext.enabled) {
     return false;
   }
   const scope: ExtensionScope | undefined = ext.scope;
@@ -48,6 +56,18 @@ export function isExtensionEnabledForBot(
   }
   return false;
 }
+
+/**
+ * 扩展处于「熔断 / 出错」状态：UI 不应该装作没事，也不该静默不画（那是旧行为）。
+ *
+ * 与 {@link isExtensionEnabledForBot} 分工：前者回答「该不该画」，这里回答「画了要不要说明它停了」。
+ */
+export function isExtensionPaused(ext: Pick<ExtensionView, 'status'>): boolean {
+  return ext.status === 'error' || ext.status === 'tripped';
+}
+
+/** 面板 / 卡片共用的暂停提示文案（两处措辞不许各自漂）。 */
+export const EXTENSION_PAUSED_NOTICE = '扩展已暂停（熔断/出错），恢复后自动继续';
 
 /**
  * Evaluate declarative `ui.messageFooter` badge rules for an assistant entry.

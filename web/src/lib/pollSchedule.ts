@@ -57,3 +57,21 @@ export function pollIntervalMs(gate: PollGate): number {
 export function pageVisible(state: string | undefined): boolean {
   return state === undefined || state === 'visible';
 }
+
+/**
+ * 扩展「运行日志」面板的刷新间隔。
+ *
+ * 日志是运维现场在盯的东西（熔断、报错之后第一眼就点开它），一次手动刷新的截图下一秒就过期，所以**面板展开期间**
+ * 按这个间隔轮询；收起立刻停（`return () => clearInterval(...)`），没有理由为一块看不见的面板打接口。
+ * 4 秒而不是 1 秒：扩展日志本身按行追加，一次响应体只有几十行，1 秒纯粹是白打。
+ */
+export const EXTENSION_LOGS_POLL_MS = 4_000;
+
+/**
+ * 日志面板要不要排期、隔多久。`0` = **不排期**（面板收起，或页面在后台 —— 与 {@link pollIntervalMs} 同一套口径）。
+ */
+export function extensionLogsPollMs(gate: { open: boolean; visible?: boolean }): number {
+  if (!gate.open) return 0;
+  if (gate.visible === false) return 0;
+  return EXTENSION_LOGS_POLL_MS;
+}

@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { setExtensions as setStoreExtensions } from '../../app/appStore';
+import { EXTENSION_LOGS_POLL_MS, extensionLogsPollMs } from '../../lib/pollSchedule';
 import {
   deleteExtension,
   exportExtensionUrl,
@@ -198,6 +199,23 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
     setConfigDraft(mergeConfigWithSchema(ext.configSchema, ext.config));
   }, [ext.config, ext.configSchema]);
 
+  // 「运行日志」不是一次性快照：面板展开期间按 EXTENSION_LOGS_POLL_MS 轮询，收起即停。
+  // 回调用 ref 转一手 —— 上层传下来的是内联箭头（`() => onLoadLogs(ext.id)`），把它当依赖会让定时器
+  // 在每次父组件重渲染时重建，轮询就变成「每渲染一次打一次」。
+  const onLoadLogsRef = useRef(onLoadLogs);
+  onLoadLogsRef.current = onLoadLogs;
+  useEffect(() => {
+    const visible = typeof document === 'undefined' ? undefined : document.visibilityState === 'visible';
+    if (extensionLogsPollMs({ open: showLogs, visible }) === 0) return;
+    onLoadLogsRef.current();
+    const timer = window.setInterval(() => {
+      const stillVisible = typeof document === 'undefined' ? undefined : document.visibilityState === 'visible';
+      if (extensionLogsPollMs({ open: true, visible: stillVisible }) === 0) return;
+      onLoadLogsRef.current();
+    }, EXTENSION_LOGS_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [showLogs]);
+
   const statusMeta = STATUS_BADGE[ext.status] ?? STATUS_BADGE.idle;
 
   const toggleBotInList = (field: 'bots' | 'deny', botId: string) => {
@@ -210,9 +228,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
   };
 
   const handleToggleLogs = () => {
-    const next = !showLogs;
-    setShowLogs(next);
-    if (next && logs === undefined) onLoadLogs();
+    setShowLogs((prev) => !prev);
   };
 
   const handleToggleBackups = () => {
