@@ -329,6 +329,110 @@ test('AttachmentList bot variant highlights file deliverables and places delete 
   assert.equal(defaultHtml.includes('border-l-[var(--accent-brand)]'), false, '普通附件不使用 bot 强调条');
 });
 
+// ------------------------------------------------------------------ 附件卡可读性 / 可达性（PR #451 事后审）
+
+/** sRGB 8-bit → WCAG 相对亮度。 */
+function relativeLuminance([r, g, b]: readonly [number, number, number]): number {
+  const channel = (value: number): number => {
+    const c = value / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** 半透明前景压到不透明底色上的实际像素值（附件卡的胶囊背景都是 rgba 令牌）。 */
+function composite(
+  fg: readonly [number, number, number],
+  alpha: number,
+  bg: readonly [number, number, number],
+): [number, number, number] {
+  return [0, 1, 2].map((i) => Math.round(fg[i]! * alpha + bg[i]! * (1 - alpha))) as [number, number, number];
+}
+
+const EMERALD_700: [number, number, number] = [4, 120, 87]; // #047857
+const EMERALD_800: [number, number, number] = [6, 95, 70]; // #065f46
+const EMERALD_300: [number, number, number] = [110, 231, 183]; // #6ee7b7
+const EMERALD_200: [number, number, number] = [167, 243, 208]; // #a7f3d0
+const BRAND_LIGHT: [number, number, number] = [5, 150, 105]; // --accent-brand 亮色 #059669
+const BRAND_DARK: [number, number, number] = [16, 185, 129]; // --accent-brand 暗色 #10b981
+const CARD_LIGHT: [number, number, number] = [255, 255, 255]; // --bg-elevated 亮色
+const CARD_DARK: [number, number, number] = [37, 36, 33]; // --bg-elevated 暗色 #252421
+
+test('附件卡「下载」胶囊、删除点击区与焦点环：亮色 AA 达标、窄容器不溢出、键盘可见焦点', async () => {
+  const botHtml = await renderUi(
+    h(AttachmentList, {
+      variant: 'bot',
+      entryId: 'e-1',
+      conversationId: 'conv-1',
+      deletable: true,
+      attachments: [{ name: 'report.csv', kind: 'text', url: '/api/bots/b1/uploads/report.csv', bytes: 2048 }],
+    }),
+  );
+
+  // A1 前景色改了档：亮色 emerald-700 / 暗色 emerald-300，hover 再深一档（emerald-800 / emerald-200）。
+  assert.ok(
+    botHtml.includes('text-emerald-700 dark:text-emerald-300'),
+    '胶囊前景必须换成 emerald-700 / dark:emerald-300',
+  );
+  assert.equal(
+    /font-semibold text-\[var\(--accent-brand\)\]/.test(botHtml),
+    false,
+    '胶囊不再直接用 --accent-brand 当亮色前景（#059669 压 soft 只有 3.26:1）',
+  );
+  assert.ok(botHtml.includes('group-hover/download:text-emerald-800'), 'hover 用更深一档前景');
+  assert.ok(botHtml.includes('dark:group-hover/download:text-emerald-200'), '暗色 hover 用更浅一档前景');
+  assert.equal(
+    botHtml.includes('group-hover/download:bg-[var(--accent-brand)]'),
+    false,
+    'hover 反色（白字压 #059669 = 3.77:1）必须去掉',
+  );
+
+  // 实测色值算的对比度（背景是 rgba 令牌压在 --bg-elevated 上的合成色）。
+  const lightRestBg = composite(BRAND_LIGHT, 0.11, CARD_LIGHT);
+  const lightHoverBg = composite(BRAND_LIGHT, 0.2, CARD_LIGHT);
+  const darkRestBg = composite(BRAND_DARK, 0.15, CARD_DARK);
+  const darkHoverBg = composite(BRAND_DARK, 0.25, CARD_DARK);
+
+  const lightRest = contrastRatio(EMERALD_700, lightRestBg);
+  const lightHover = contrastRatio(EMERALD_800, lightHoverBg);
+  const darkRest = contrastRatio(EMERALD_300, darkRestBg);
+  const darkHover = contrastRatio(EMERALD_200, darkHoverBg);
+  const previousLightRest = contrastRatio(BRAND_LIGHT, lightRestBg);
+
+  assert.ok(lightRest >= 4.5, `亮色静置 ${lightRest.toFixed(2)}:1 需 ≥ 4.5`);
+  assert.ok(lightHover >= 4.5, `亮色 hover ${lightHover.toFixed(2)}:1 需 ≥ 4.5`);
+  assert.ok(darkRest >= 4.5, `暗色静置 ${darkRest.toFixed(2)}:1 需 ≥ 4.5`);
+  assert.ok(darkHover >= 4.5, `暗色 hover ${darkHover.toFixed(2)}:1 需 ≥ 4.5`);
+  // 负对照的算式基线：旧配色确实不过线，否则上面四条断言等于没测。
+  assert.ok(previousLightRest < 4.5, `旧配色亮色静置 ${previousLightRest.toFixed(2)}:1 本就不达标`);
+
+  // A2 窄容器：`sm:min-w-[260px]` 会压过 max-w-full，下限降到 200px。
+  assert.equal(botHtml.includes('sm:min-w-[260px]'), false, '不再用 260px 的 min-width');
+  assert.ok(botHtml.includes('sm:min-w-[200px]'), '窄容器下限 200px');
+
+  // A3 删除点击区 ≥ 44px 宽：min-w-11（2.75rem）+ px-3。
+  const deleteButton = /<button[^>]*data-attachment-delete="0"[^>]*>/.exec(botHtml)?.[0] ?? '';
+  assert.ok(deleteButton.includes('min-w-11'), '删除按钮宽度下限 ≥ 44px');
+
+  // A4 两处可聚焦元素都有可见焦点环（inset，否则被卡片 overflow-hidden 裁掉）。
+  for (const [label, pattern] of [
+    ['预览', /<button[^>]*data-attachment-preview="report\.csv"[^>]*>/],
+    ['删除', /<button[^>]*data-attachment-delete="0"[^>]*>/],
+  ] as const) {
+    const tag = pattern.exec(botHtml)?.[0] ?? '';
+    assert.ok(tag.includes('focus-visible:ring-2'), `${label}按钮要有 2px 焦点环`);
+    assert.ok(tag.includes('focus-visible:ring-inset'), `${label}按钮焦点环要 inset`);
+    assert.ok(tag.includes('focus-visible:ring-[var(--accent-brand)]'), `${label}按钮焦点环用主题色`);
+  }
+});
+
 test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without allow-same-origin', async () => {
   const source = readWebSource('features/chat/FilePreviewDialog.tsx');
   assert.equal(source.includes('allow-same-origin'), false, 'FilePreviewDialog must NEVER include allow-same-origin');
