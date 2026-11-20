@@ -6,6 +6,7 @@
 - `PI_BOT_EXT_ID`：当前扩展 id
 - `PI_BOT_EXT_PORT`：必须监听的 `127.0.0.1` 端口
 - `PI_BOT_EXT_TOKEN`：平台调用子进程时的 Bearer Token（子进程必须校验 `Authorization: Bearer <PI_BOT_EXT_TOKEN>`）
+- `PI_BOT_EXT_NONCE`：本次启动的随机数。子进程**必须**在 `/health` 响应里原样回显（见下），否则平台认为端口被别的进程抢走，直接判启动失败
 - `PI_BOT_HOST_URL`：宿主本地控制面地址（如 `http://127.0.0.1:xxxxx`）
 - `PI_BOT_HOST_TOKEN`：子进程调用宿主 API 时的 Bearer Token
 - `PI_BOT_EXT_DIR`：扩展自身根目录
@@ -14,7 +15,8 @@
 ## 2. 子进程必须实现的端点
 
 ### `GET /health`
-- 校验 `Authorization: Bearer <PI_BOT_EXT_TOKEN>`，返回 `200 { "ok": true }`。
+- 校验 `Authorization: Bearer <PI_BOT_EXT_TOKEN>`，返回 `200 { "ok": true, "nonce": "<PI_BOT_EXT_NONCE>" }`。
+- `nonce` 必须原样回显环境变量 `PI_BOT_EXT_NONCE`：平台拿端口的方式是「先 bind 再 close 交给子进程」，同机其他进程有机会抢先监听同一个端口；只认 200 会把扩展 token 和后续工具调用发给抢占者。回显对不上时平台换端口 + 换 token 重试，**不回显则直接启动失败**（错误信息里会写明这一条）。
 - 启动后宿主会轮询 `/health`（5 秒超时）。
 
 ### `POST /tool/:toolName`

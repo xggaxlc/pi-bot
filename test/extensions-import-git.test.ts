@@ -91,11 +91,15 @@ test('POST /api/extensions/import-git installs root & subpath extensions, record
     JSON.stringify({ id: 'escaped-ext', name: 'Escaped', version: '1.0.0', description: 'bad', runtime: 'none' }),
   );
 
-  const cloneCalls: Array<{ url: string; ref?: string }> = [];
+  const cloneCalls: Array<{
+    url: string;
+    ref?: string;
+    resolvePins?: ReadonlyArray<{ hostname: string; port: number; address: string }>;
+  }> = [];
   let versionCounter = 1;
 
-  const mockRunner: GitCloneRunner = async ({ url, ref, destDir }) => {
-    cloneCalls.push({ url, ref });
+  const mockRunner: GitCloneRunner = async ({ url, ref, destDir, resolvePins }) => {
+    cloneCalls.push({ url, ref, ...(resolvePins ? { resolvePins } : {}) });
     if (url.includes('fail-repo')) {
       return { ok: false, error: 'repository not found' };
     }
@@ -195,7 +199,9 @@ test('POST /api/extensions/import-git installs root & subpath extensions, record
   assert.equal(rootBody.ok, true);
   assert.equal(rootBody.id, 'git-root-ext');
   assert.equal(rootBody.backupId, undefined);
-  assert.equal(rootBody.extension?.enabled, true);
+  // #446 m11：导入默认不启用，由用户在设置页打开；`manifest.daemon` 不该因为一次导入就被拉起来。
+  assert.equal(rootBody.extension?.enabled, false);
+  assert.equal(host.db.getRegistry('git-root-ext')?.enabled, false);
   assert.equal(fs.existsSync(path.join(extensionsDir, 'git-root-ext', '.git')), false, '.git must not be copied');
   assert.deepEqual(host.db.getRegistry('git-root-ext')?.source, {
     kind: 'git',
@@ -288,6 +294,11 @@ test('POST /api/extensions/import-git installs root & subpath extensions, record
     assert.equal(badRes.status, 400);
   }
   assert.equal(cloneCalls.length, callsBefore, 'blocked URLs must never invoke gitCloneRunner');
+
+  // 8. #446 m10：我们自己解析的地址要钉进 clone（`http.curloptResolve`），别让第二次解析翻到内网。
+  const pinned = cloneCalls.find((call) => call.url.includes('root-ext'));
+  assert.ok(pinned, 'the root import must have reached the clone runner');
+  assert.deepEqual(pinned?.resolvePins, [{ hostname: 'github.com', port: 443, address: '93.184.216.34' }]);
 });
 
 test('ExtensionsTabView renders Git import button and collapsible inline form when gitImportOpen is true', async () => {
@@ -522,3 +533,77 @@ test('installFromDirectory and applyDraft with enable: false never spawn daemon 
   assert.equal(rbRes.extension?.version, '1.0.0');
 });
 
+
+/**
+ * #446 m10 / m11：克隆有体积体检（`--depth=1` 不限制工作树），导入默认不启用。
+ */
+test('Git 导入拒绝超大克隆，且导入结果默认不启用（#446 m10 / m11）', async (t) => {
+  const tmp = makeTmpDir('pi-bot-import-git-size-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const extensionsDir = path.join(tmp, 'extensions');
+  fs.mkdirSync(extensionsDir, { recursive: true });
+
+  const manifest = (id: string): string =>
+    JSON.stringify({ id, name: id, version: '1.0.0', description: 'sized', runtime: 'none' });
+
+  const runner: GitCloneRunner = async ({ url, destDir }) => {
+    fs.mkdirSync(destDir, { recursive: true });
+    const fat = url.includes('fat-repo');
+    fs.writeFileSync(path.join(destDir, 'manifest.json'), fat ? manifest('fat-ext') : manifest('slim-ext'));
+    if (fat) {
+      // Sparse file: 51 MiB of declared size, no 51 MiB written. `--depth=1` would have accepted it.
+      const pad = path.join(destDir, 'pad.bin');
+      fs.writeFileSync(pad, '');
+      fs.truncateSync(pad, 51 * 1024 * 1024);
+    }
+    return { ok: true };
+  };
+
+  const host = new ExtensionHostService({
+    extensionsDir,
+    dbFile: path.join(tmp, 'extensions.db'),
+    events: new EventBus(),
+    idleCheckIntervalMs: 60_000,
+  });
+  const authoring = new ExtensionAuthoringService({
+    host,
+    extensionsDir,
+    draftsDir: path.join(tmp, 'drafts'),
+    backupsDir: path.join(tmp, 'backups'),
+    trashDir: path.join(tmp, 'trash'),
+    gitCloneRunner: runner,
+    dnsLookup: async () => [{ address: '93.184.216.34' }],
+  });
+  await host.start({
+    registry: createRegistry(),
+    harness: () => undefined,
+    botIdOf: () => 'bot-a',
+    whoIs: async () => ({ bot: { id: 'bot-a', name: 'Bot A' } as BotConfig }),
+  });
+  t.after(async () => {
+    await host.stop();
+  });
+
+  const fat = await authoring.installFromGit({ url: 'https://github.com/acme/fat-repo.git' });
+  assert.equal(fat.ok, false);
+  assert.ok(fat.errors?.some((e) => /超过上限/.test(e)), `unexpected errors: ${fat.errors?.join('; ')}`);
+  assert.equal(host.getExtension('fat-ext'), undefined, 'a rejected clone must not be installed');
+
+  const slim = await authoring.installFromGit({ url: 'https://github.com/acme/slim-repo.git' });
+  assert.equal(slim.ok, true, `unexpected errors: ${slim.errors?.join('; ')}`);
+  assert.equal(slim.extension?.enabled, false, 'import must not enable the extension by itself');
+  assert.equal(slim.extension?.status, 'disabled');
+
+  // 用户显式要求启用时仍然照办（默认值只改「不说」这一种情况）。
+  const srcEnabled = path.join(tmp, 'enabled-src');
+  fs.mkdirSync(srcEnabled, { recursive: true });
+  fs.writeFileSync(path.join(srcEnabled, 'manifest.json'), manifest('explicit-on'));
+  const enabled = await authoring.installFromDirectory(srcEnabled, { enable: true });
+  assert.equal(enabled.ok, true, `unexpected errors: ${enabled.errors?.join('; ')}`);
+  assert.equal(enabled.extension?.enabled, true);
+
+  // 重新导入已启用的扩展不该把它关掉。
+  const reimported = await authoring.installFromDirectory(srcEnabled);
+  assert.equal(reimported.ok, true);
+  assert.equal(reimported.extension?.enabled, true, 're-import keeps the switch the user set');
+});

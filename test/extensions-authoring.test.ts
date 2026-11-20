@@ -218,7 +218,7 @@ const server = http.createServer(async (req, res) => {
   };
   if (req.headers.authorization !== 'Bearer ' + EXT_TOKEN) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url || '/', 'http://127.0.0.1');
-  if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true });
+  if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true, nonce: process.env.PI_BOT_EXT_NONCE });
   const body = await readJson(req);
   if (req.method === 'POST' && url.pathname === '/tool/open_choice') {
     const convId = body.context.conversationId;
@@ -429,7 +429,7 @@ const server = http.createServer(async (req, res) => {
   };
   if (req.headers.authorization !== 'Bearer ' + EXT_TOKEN) return send(401, { error: 'unauthorized' });
   const url = new URL(req.url || '/', 'http://127.0.0.1');
-  if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true });
+  if (req.method === 'GET' && url.pathname === '/health') return send(200, { ok: true, nonce: process.env.PI_BOT_EXT_NONCE });
   const body = await readJson(req);
 
   if (req.method === 'POST' && url.pathname === '/tool/ask_secret') {

@@ -44,6 +44,7 @@ import http from 'node:http';
 
 const PORT = Number(process.env.PI_BOT_EXT_PORT);
 const EXT_TOKEN = process.env.PI_BOT_EXT_TOKEN || '';
+const EXT_NONCE = process.env.PI_BOT_EXT_NONCE || '';
 const HOST_URL = process.env.PI_BOT_HOST_URL || '';
 const HOST_TOKEN = process.env.PI_BOT_HOST_TOKEN || '';
 
@@ -86,7 +87,8 @@ const server = http.createServer(async (req, res) => {
   }
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   if (req.method === 'GET' && url.pathname === '/health') {
-    return send(200, { ok: true });
+    // 必须回显 PI_BOT_EXT_NONCE：平台用它在启动时确认监听这个端口的确实是自己的子进程。
+    return send(200, { ok: true, nonce: EXT_NONCE });
   }
   try {
     const body = await readJson(req);

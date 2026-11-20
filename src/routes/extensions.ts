@@ -11,6 +11,8 @@ import { createZip, readZip, type ZipEntry } from '../util/zip.js';
 import { parseJsonBody } from './http.js';
 
 const MAX_IMPORT_ZIP_BYTES = 5 * 1024 * 1024;
+/** multipart 外壳（边界、`enable` 字段）留的余量：`content-length` 比压缩包本身大一点点是正常的。 */
+const MAX_IMPORT_REQUEST_BYTES = MAX_IMPORT_ZIP_BYTES + 64 * 1024;
 const EXPORT_EXCLUDE_TOP_DIRS = new Set(['node_modules', '.git']);
 
 const scopeSchema = obj(
@@ -142,6 +144,18 @@ export function registerExtensions(
   app.post('/api/extensions/import', async (c) => {
     if (!authoring) {
       return c.json({ ok: false, error: '当前运行模式未启用扩展导入服务', code: 'unavailable' }, 501);
+    }
+    // 先看声明的体积再读 body（#446 m9）：`formData()` 会把整个请求读进内存，等解析完再判 5 MB 已经付过代价了。
+    const declaredBytes = Number(c.req.header('content-length') ?? '');
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMPORT_REQUEST_BYTES) {
+      return c.json(
+        {
+          ok: false,
+          error: `上传体积超过上限（最大 ${Math.round(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB）`,
+          code: 'file_too_large',
+        },
+        413,
+      );
     }
     let formData: FormData;
     try {
@@ -379,7 +393,7 @@ export function registerExtensions(
 
   // ── Runtime Interaction API (/api/ext/:extId/*) ──────────────────────────
 
-  app.get('/api/ext/:extId/state', (c) => {
+  app.get('/api/ext/:extId/state', async (c) => {
     const extId = c.req.param('extId');
     if (!host.getExtension(extId)) {
       return c.json({ error: `扩展不存在: ${extId}`, code: 'not_found' }, 404);
@@ -391,6 +405,12 @@ export function registerExtensions(
     const scopeId = c.req.query('scopeId') || (rawScopeType === 'global' ? 'global' : '');
     if (!scopeId) {
       return c.json({ error: '缺少 scopeId 参数', code: 'missing_scope_id' }, 400);
+    }
+    // 作用域校验（#446 m5）：`/host/state` 一直有这一关，面板这条读路径却只查了「扩展存在」，换个 botId / 会话 id
+    // 就能读到别的 Bot 的状态。判据共用 `assertStateScopeAccess`，别再写第二份。
+    const access = await host.assertStateScopeAccess(extId, rawScopeType, scopeId);
+    if (!access.ok) {
+      return c.json({ error: access.error, code: 'scope_denied' }, access.status as 400 | 403 | 404);
     }
     const key = c.req.query('key');
     if (key) {
