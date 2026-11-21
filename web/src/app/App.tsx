@@ -111,9 +111,7 @@ export default function App() {
   const auth = useAuthState();
   const { loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics, bootstrapping, bootstrapError } =
     useAppBootstrap(conversationId);
-  const { refreshUnread, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
-    activeBotId,
-    conversationId,
+  const { refreshUnread, unreadHydrated, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
     activeBot,
     globalSettingsValues,
     tasks,
@@ -374,6 +372,7 @@ export default function App() {
           transcriptTruncated={transcriptTruncated}
           transcriptLoading={transcript.loading}
           transcriptError={transcript.error}
+          unreadHydrated={unreadHydrated}
           onRetryTranscript={handleRetryTranscript}
           tasks={tasks}
           schedules={schedules}

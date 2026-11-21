@@ -52,26 +52,10 @@ export {
 } from './live-view-tombstones.js';
 
 /**
- * 侧边栏未读只数「用户真正能看到的 Bot 回复」：有正文的 assistant 输出、跳 Bot 消息、定时任务汇报、
- * Bot 主动投递的文件。
- *
- * 用户自己发的消息、工具调用/结果、只有思考没有正文的轮次、任务卡、上下文重置与压缩摘要都不算 ——
- * 按原始 entry 数计数时，一次工具密集的回答会留下几十条 thinking/tool 记录，未读数直接飘到 30+。
- * 判定放在这里而不是 platform：它和 UI 用的是同一份 `ThreadEntry` 口径（`toThreadEntry`）。
+ * 侧边栏未读只数「用户真正能看到的 Bot 回复」（唯一口径在 `src/contracts/thread.ts`）。
  */
-export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
-  if (!entry) return false;
-  // assistant 必须真的有正文：只有思考或只有 toolCall 的中间轮次不是回复。
-  if (entry.role === 'assistant') return entry.text.trim().length > 0;
-  // `bot-file` 是 Bot 主动发过来的东西（图 / 文件卡），哪怕没有 caption 也是要看的回复。
-  return (
-    entry.role === 'bot-message' ||
-    entry.role === 'scheduled-report' ||
-    entry.role === 'bot-file' ||
-    entry.role === 'secret-request' ||
-    entry.role === 'ext-card'
-  );
-}
+export { countsAsUnread } from '../contracts/thread.js';
+
 
 /** 一轮提示词的来源，按它落成的 entry kind 判（与 `QueuedSubmission.origin` 同一组三桶）。 */
 export function promptOriginOf(kind: string): 'user' | 'bot' | 'system' {

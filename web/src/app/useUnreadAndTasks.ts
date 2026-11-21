@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, markBotRead } from '../lib/api';
 import { pendingReadSyncs, type UnreadRow } from '../lib/unread';
 import {
@@ -6,7 +6,6 @@ import {
   applyUnreadRows,
   getServerReadMarks,
   hydrateUnread,
-  markActiveBotRead,
   pruneUnreadBots,
   recordServerReadMark,
   store,
@@ -40,15 +39,14 @@ export function resolveBotDisplayFlag(
 }
 
 export function useUnreadAndTasks(params: {
-  activeBotId: string | null;
-  conversationId: string | null;
   activeBot: BotConfig | null;
   globalSettingsValues: Record<string, unknown>;
   tasks: readonly BoardTask[];
   schedules: readonly ScheduledTask[];
 }) {
-  const { activeBotId, conversationId, activeBot, globalSettingsValues, tasks, schedules } = params;
+  const { activeBot, globalSettingsValues, tasks, schedules } = params;
 
+  const [unreadHydrated, setUnreadHydrated] = useState(false);
   const hydratedFromServerRef = useRef(false);
   const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const inFlightSeqRef = useRef<Map<string, number>>(new Map());
@@ -77,7 +75,7 @@ export function useUnreadAndTasks(params: {
     } catch (err) {
       const isNotFound =
         (err as { status?: number })?.status === 404 ||
-        (err instanceof Error && (err.message.includes("404") || err.message.includes("不存在")));
+        (err instanceof Error && (err.message.includes('404') || err.message.includes('不存在')));
       if (isNotFound) {
         // 服务端确认 Bot 不存在：永久标记此 botId 避免无限重试刷屏，并清理本地缓存与 store
         inFlightSeqRef.current.set(botId, Number.POSITIVE_INFINITY);
@@ -125,6 +123,7 @@ export function useUnreadAndTasks(params: {
       const filteredBots = validBotIds ? (data?.bots ?? []).filter((r) => validBotIds.has(r.botId)) : (data?.bots ?? []);
       applyUnreadRows(filteredBots, { replaceAll: true });
       hydratedFromServerRef.current = true;
+      setUnreadHydrated(true);
       syncPendingMarks();
     } catch (err) {
       console.error('Failed to load unread badges:', err);
@@ -136,7 +135,7 @@ export function useUnreadAndTasks(params: {
     hydrateUnread();
   }, []);
 
-  // 监听水线推进（如当前活跃 Bot 收到新回复时 `foldUnread` 自动推进水线）：防抖补推到服务端。
+  // 监听水线推进（由 `useChatScrollFollow` 在用户真正看底/点胶囊/发消息后推进）：防抖补推到服务端。
   useEffect(() => {
     let lastMarks = store.get().unread.marks;
     return store.subscribe(() => {
@@ -156,13 +155,6 @@ export function useUnreadAndTasks(params: {
     };
   }, []);
 
-  // 切 Bot / 会话就绪：立刻乐观清零徽标，并将新水线持久化到服务端。
-  useEffect(() => {
-    if (!activeBotId || !conversationId) return;
-    markActiveBotRead();
-    syncPendingMarks();
-  }, [activeBotId, conversationId, syncPendingMarks]);
-
   const runningBotIds = useMemo(() => computeRunningBotIds(tasks, schedules), [tasks, schedules]);
 
   const activeShowThinking = useMemo(
@@ -177,6 +169,7 @@ export function useUnreadAndTasks(params: {
 
   return {
     refreshUnread,
+    unreadHydrated,
     runningBotIds,
     activeShowThinking,
     activeShowTools,

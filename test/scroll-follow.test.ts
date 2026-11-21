@@ -50,48 +50,53 @@ test('常量阈值保留：FOLLOW_THRESHOLD 为 60px', async () => {
   assert.equal(FOLLOW_THRESHOLD, 60, '保留上滑脱离跟随的 60px 距离阈值');
 });
 
-test('行为断言：用户上滑脱离跟随状态后，新消息到达不滚动且只累加未读数', () => {
+test('行为断言：用户上滑脱离跟随状态后，新消息到达不滚动、禁止自动已读并补挂未读锚点', () => {
   const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
 
-  // 1. 上滑检测：distance > prevDistance 时脱离跟随并显示回到底部按钮
+  // 1. 上滑检测：distance > prevDistance 时脱离跟随、显示回到底部按钮并关闭自动已读门控
   assert.match(
     source,
-    /if\s*\(\s*distance\s*>\s*prevDistance\s*\)\s*\{\s*followingRef\.current\s*=\s*false;\s*setShowScrollToBottom\(true\);?\s*\}/,
-    '上滑时必须标记 followingRef 为 false 并显示回到底部按钮',
+    /if\s*\(\s*distance\s*>\s*prevDistance\s*\)\s*\{[\s\S]*?followingRef\.current\s*=\s*false;[\s\S]*?setShowScrollToBottom\(true\);[\s\S]*?setActiveBotAutoReadAllowed\(false\);/,
+    '上滑时必须标记 followingRef 为 false、显示回到底部按钮并关闭自动已读门控',
   );
 
-  // 2. 脱离跟随态下的消息处理：不触发 scrollToBottom，仅在 entries 变化时增加未读计数并 return
+  // 2. 脱离跟随态下的消息处理：不触发 scrollToBottom，保留锚点并返回
   assert.match(
     source,
-    /if\s*\(\s*!followingRef\.current\s*\)\s*\{\s*if\s*\(\s*entriesChanged\s*\)\s*setUnreadCount\(\s*\(n\)\s*=>\s*n\s*\+\s*1\s*\);?\s*return;?\s*\}/,
-    '脱离跟随状态下新消息到达绝不滚动，只累加未读数并返回',
+    /if\s*\(\s*!followingRef\.current\s*\)\s*\{[\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return;?\s*\}/,
+    '脱离跟随状态下新消息到达绝不滚动且不自动标已读',
+  );
+
+  // 3. 退后台 / 挂机闲置期间冻结自动贴底与自动已读
+  assert.match(
+    source,
+    /shouldFreezeAutoScroll\([\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return;/,
+    '退后台或挂机期间必须冻结贴底与自动已读',
   );
 });
 
-test('行为断言：点回到底部后恢复跟随、清除未读计数并瞬时贴底', () => {
+test('行为断言：点回到底部后恢复跟随、瞬时贴底并显式确认已读', () => {
   const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
 
-  // handleScrollToBottomClick 调用 scrollToBottom
   assert.match(
     source,
-    /const handleScrollToBottomClick\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*scrollToBottom\(\);?\s*\},/s,
-    '点击回到底部必须调用 scrollToBottom',
+    /const handleScrollToBottomClick\s*=\s*useCallback\(\(\)\s*=>\s*\{[\s\S]*?scrollToBottom\(\);[\s\S]*?confirmReadIfAllowed\(true\);[\s\S]*?\},/s,
+    '点击回到底部必须调用 scrollToBottom 并显式确认已读',
   );
 
-  // scrollToBottom 内部恢复跟随、清空按钮与未读计数，并以 auto 贴底
   assert.match(
     source,
-    /const scrollToBottom\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*followingRef\.current\s*=\s*true;\s*setShowScrollToBottom\(false\);\s*setUnreadCount\(0\);/,
-    'scrollToBottom 必须恢复跟随（followingRef=true）并清零未读与隐藏按钮',
+    /const scrollToBottom\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*followingRef\.current\s*=\s*true;\s*setShowScrollToBottom\(false\);/,
+    'scrollToBottom 必须恢复跟随（followingRef=true）并隐藏回底按钮',
   );
 });
 
-test('行为断言：发消息时贴底（snapToBottomForSend）恢复跟随并瞬时贴底', () => {
+test('行为断言：发消息时贴底（snapToBottomForSend）清除未读分割线、瞬时贴底并显式确认已读', () => {
   const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
 
   assert.match(
     source,
-    /const snapToBottomForSend\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*scrollToBottom\(\);?\s*\},/s,
-    '发消息时调用 snapToBottomForSend 必须触发 scrollToBottom 瞬时贴底并恢复跟随',
+    /const snapToBottomForSend\s*=\s*useCallback\(\(\)\s*=>\s*\{[\s\S]*?setAnchor\(null\);[\s\S]*?scrollToBottom\(\);[\s\S]*?confirmReadIfAllowed\(true\);[\s\S]*?\},/s,
+    '发消息时调用 snapToBottomForSend 必须清除未读锚点、瞬时贴底并确认已读',
   );
 });

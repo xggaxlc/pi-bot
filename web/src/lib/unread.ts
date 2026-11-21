@@ -130,8 +130,14 @@ export interface FoldUnreadInput extends UnreadState {
    * `false`：`incoming` 只有**受影响**的 Bot（`activity`）→ 逐行替换，其它行留着。
    */
   replaceAll: boolean;
-  /** 当前打开的 Bot：消息就在眼前，水线推到最新、条数恒为 0。 */
+  /** 当前打开的 Bot。 */
   activeBotId: string | null;
+  /**
+   * 是否允许自动将当前活跃 Bot 的水线推到最新并把条数归零（默认 `true`，保持纯函数默认语义）。
+   * 页面退后台、窗口失焦、挂机闲置、切入有未读尚未看底、或用户上滑看历史时传 `false`，
+   * 仅更新 `rows`、保留原有水线与未读条数，避免误吞未读或误推跨端水线。
+   */
+  autoMarkActiveRead?: boolean;
 }
 
 /**
@@ -141,7 +147,14 @@ export interface FoldUnreadInput extends UnreadState {
  * - 若服务端带有 `readSeq`，优先以服务端水线为真值（只在本地已有更高有效水线 `<= latestSeq` 时保留乐观值/待迁移的旧缓存）；
  * - 若服务端尚无记录（`readSeq === undefined`），保留本地已有水线；两边都没有时才把现有历史记为已读，避免新库或升级首屏满窗 `30+`。
  */
-export function foldUnread({ rows, marks, incoming, replaceAll, activeBotId }: FoldUnreadInput): UnreadState {
+export function foldUnread({
+  rows,
+  marks,
+  incoming,
+  replaceAll,
+  activeBotId,
+  autoMarkActiveRead = true,
+}: FoldUnreadInput): UnreadState {
   const nextRows: Record<string, UnreadRow> = replaceAll ? {} : { ...rows };
   const incomingBotIds = new Set(incoming.map((r) => r.botId));
   const nextMarks: Record<string, number> = replaceAll
@@ -164,13 +177,17 @@ export function foldUnread({ rows, marks, incoming, replaceAll, activeBotId }: F
       nextMarks[row.botId] = row.latestSeq;
     }
   }
-  if (activeBotId && nextRows[activeBotId]) {
+  if (autoMarkActiveRead && activeBotId && nextRows[activeBotId]) {
     const prev = nextMarks[activeBotId];
     const activeLatest = nextRows[activeBotId].latestSeq;
     nextMarks[activeBotId] =
       typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, activeLatest) : activeLatest;
   }
-  return { rows: nextRows, marks: nextMarks, byBotId: countRows(nextRows, nextMarks, activeBotId) };
+  return {
+    rows: nextRows,
+    marks: nextMarks,
+    byBotId: countRows(nextRows, nextMarks, activeBotId, autoMarkActiveRead),
+  };
 }
 
 /**
@@ -182,6 +199,7 @@ export function applyReadMark(
   botId: string,
   readSeq: number,
   activeBotId: string | null,
+  autoMarkActiveRead = true,
 ): UnreadState {
   if (!botId || typeof readSeq !== 'number' || !Number.isFinite(readSeq) || readSeq < 0) {
     return state;
@@ -191,7 +209,11 @@ export function applyReadMark(
   const next = typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, normalized) : normalized;
   if (prev === next) return state;
   const nextMarks = { ...state.marks, [botId]: next };
-  return { rows: state.rows, marks: nextMarks, byBotId: countRows(state.rows, nextMarks, activeBotId) };
+  return {
+    rows: state.rows,
+    marks: nextMarks,
+    byBotId: countRows(state.rows, nextMarks, activeBotId, autoMarkActiveRead),
+  };
 }
 
 /**
@@ -223,20 +245,29 @@ export function pendingReadSyncs(
  * 水线也一起丢：同一个 id 重建的 Bot 会话是空的、seq 从 1 重来，留着旧水线（比新 seq 大）会让它永远不亮。
  * 没有可丢的就返回同一个对象（订阅者一次也不被通知）。
  */
-export function pruneUnread(state: UnreadState, keepBotIds: readonly string[], activeBotId: string | null): UnreadState {
+export function pruneUnread(
+  state: UnreadState,
+  keepBotIds: readonly string[],
+  activeBotId: string | null,
+  autoMarkActiveRead = true,
+): UnreadState {
   const keep = new Set(keepBotIds);
   const rows = Object.fromEntries(Object.entries(state.rows).filter(([botId]) => keep.has(botId)));
   const marks = Object.fromEntries(Object.entries(state.marks).filter(([botId]) => keep.has(botId)));
   const before = Object.keys(state.rows).length + Object.keys(state.marks).length;
   const after = Object.keys(rows).length + Object.keys(marks).length;
   if (before === after) return state;
-  return { rows, marks, byBotId: countRows(rows, marks, activeBotId) };
+  return { rows, marks, byBotId: countRows(rows, marks, activeBotId, autoMarkActiveRead) };
 }
 
-/** 标题栏那个数字：所有已知 Bot 的条数之和（逐行已把当前打开的 Bot 归零；负数与脏数据按 0，与侧栏同口径）。 */
-export function totalUnread(byBotId: Record<string, number>): number {
+/**
+ * 标题栏那个数字：所有已知 Bot 的条数之和（负数与脏数据按 0，与侧栏同口径）。
+ * 传入 `excludeBotId` 时排除当前正在查看的 Bot，保证「其他智能体还有 N 条未读」只数别的 Bot。
+ */
+export function totalUnread(byBotId: Record<string, number>, excludeBotId?: string | null): number {
   let total = 0;
-  for (const count of Object.values(byBotId)) {
+  for (const [botId, count] of Object.entries(byBotId)) {
+    if (excludeBotId && botId === excludeBotId) continue;
     total += Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   }
   return total;
@@ -247,10 +278,11 @@ function countRows(
   rows: Record<string, UnreadRow>,
   marks: Record<string, number>,
   activeBotId: string | null,
+  autoMarkActiveRead = true,
 ): Record<string, number> {
   const byBotId: Record<string, number> = {};
   for (const [botId, row] of Object.entries(rows)) {
-    byBotId[botId] = botId === activeBotId ? 0 : unreadCount(row, marks[botId]);
+    byBotId[botId] = autoMarkActiveRead && botId === activeBotId ? 0 : unreadCount(row, marks[botId]);
   }
   return byBotId;
 }

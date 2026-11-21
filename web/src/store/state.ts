@@ -100,8 +100,8 @@ export interface SubagentsSlice {
 /**
  * 侧栏未读（R-08 / D200）。三样东西必须一起变，所以是一片：
  * - `rows`：本地已知的未读行（`/api/unread` 的整表，或 `activity` 事件替换后的结果）；
- * - `marks`：本窗口的已读水线。**只**存在浏览器本地：`localStorage` 是持久层，这一格是内存里的那份；
- * - `byBotId`：算好的条数（当前打开的 Bot 恒 0）。侧栏与标题栏都读它，不各自再算一遍。
+ * - `marks`：本窗口的已读水线（与服务端 `bot_read_watermarks` 同步，`localStorage` 作本地快速缓存）；
+ * - `byBotId`：算好的条数（当前活跃 Bot 仅在满足可见 + 聚焦 + 活跃 + 触底门控时归零，未看底前保留未读数）。
  */
 export type UnreadSlice = UnreadState;
 export interface UiSlice {
@@ -165,9 +165,16 @@ export const store = createStore<AppState>(INITIAL_STATE);
 /** 服务端已确认的每只 Bot 已读水线（不入 `state.unread`，保持七片及初始形状不变）。 */
 let serverReadMarks: Record<string, number> = {};
 
+/**
+ * 当前是否允许自动推进活跃 Bot 的已读水线（默认 `false` = fail-closed）。
+ * 只有聊天视图挂载且同时满足「页面可见 + 窗口聚焦 + 非挂机 + 视口在底 + 初始定位完成 + 不在唤醒补拉窗内」时才开启。
+ */
+let activeBotAutoReadAllowed = false;
+
 /** 单测用：每个用例从一个干净状态开始（不共享上一轮的残留）。 */
 export function resetStore(initial: AppState = INITIAL_STATE): void {
   serverReadMarks = {};
+  activeBotAutoReadAllowed = false;
   store.set(() => initial);
 }
 
@@ -292,6 +299,15 @@ export function getServerReadMarks(): Record<string, number> {
   return serverReadMarks;
 }
 
+/** 更新「是否允许自动推进当前活跃 Bot 水线」的门控状态。 */
+export function setActiveBotAutoReadAllowed(allowed: boolean): void {
+  activeBotAutoReadAllowed = allowed;
+}
+
+export function isActiveBotAutoReadAllowed(): boolean {
+  return activeBotAutoReadAllowed;
+}
+
 /** 写回 `localStorage` 作为本地快速缓存。`writeWatermarks` 自己吞掉配额 / 隐私模式的失败。 */
 function persistMarks(previous: Record<string, number>): void {
   const marks = store.get().unread.marks;
@@ -326,6 +342,7 @@ export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAl
       incoming: rows,
       replaceAll: options.replaceAll ?? false,
       activeBotId: state.session.activeBotId,
+      autoMarkActiveRead: activeBotAutoReadAllowed,
     });
     return sameUnread(state.unread, unread) ? state : { ...state, unread };
   });
@@ -339,18 +356,55 @@ export function applyReadWatermark(botId: string, readSeq: number): void {
   recordServerReadMark(botId, readSeq);
   const before = store.get().unread.marks;
   store.set((state) => {
-    const unread = applyReadMark(state.unread, botId, readSeq, state.session.activeBotId);
+    const unread = applyReadMark(
+      state.unread,
+      botId,
+      readSeq,
+      state.session.activeBotId,
+      activeBotAutoReadAllowed,
+    );
     return unread === state.unread ? state : { ...state, unread };
   });
   persistMarks(before);
 }
 
 /**
- * 切 Bot / 会话就绪：把当前 Bot 的水线推到它最新的 seq（消息就在眼前），所有条数按新水线重算。
- * 只重算、不拉取 —— 红点要毫秒级消退，不能等下一次事件。
+ * 用户显式确认已读（滚到底部 / 点底部胶囊 / 发消息 / 进会话且一屏看完）：
+ * - 传入有效的 `seqOverride`（当前已渲染 `entries` 的最大有效未读 seq）时，**只推进到 `seqOverride`**，
+ *   绝不越过尚未拉取到本地窗口的 `rows[activeBotId].latestSeq`（防断网补拉竞态误标未读）；
+ * - 未传 `seqOverride` 时（如新话题 `/reset` 后当前窗口无未读条目），推进到 `rows[activeBotId].latestSeq`。
+ * 返回推进后的水线 seq（若无活跃 Bot 返回 `undefined`）。
  */
-export function markActiveBotRead(): void {
-  applyUnreadRows([], { replaceAll: false });
+export function markActiveBotRead(seqOverride?: number): number | undefined {
+  const before = store.get().unread.marks;
+  const validOverride =
+    typeof seqOverride === 'number' &&
+    Number.isFinite(seqOverride) &&
+    seqOverride > 0 &&
+    seqOverride < Number.MAX_SAFE_INTEGER
+      ? Math.trunc(seqOverride)
+      : undefined;
+  let resultSeq: number | undefined;
+  store.set((state) => {
+    const activeBotId = state.session.activeBotId;
+    if (!activeBotId) return state;
+    if (validOverride !== undefined) {
+      const unread = applyReadMark(state.unread, activeBotId, validOverride, activeBotId, false);
+      resultSeq = unread.marks[activeBotId];
+      return unread === state.unread ? state : { ...state, unread };
+    }
+    const unread = foldUnread({
+      ...state.unread,
+      incoming: [],
+      replaceAll: false,
+      activeBotId,
+      autoMarkActiveRead: true,
+    });
+    resultSeq = unread.marks[activeBotId];
+    return sameUnread(state.unread, unread) ? state : { ...state, unread };
+  });
+  persistMarks(before);
+  return resultSeq;
 }
 
 /** 别的窗口删了 Bot：丢掉不在清单里的行与水线（残留会让侧栏徽标与标题栏总数挂着幽灵数字）。 */
@@ -363,7 +417,7 @@ export function pruneUnreadBots(botIds: readonly string[]): void {
   serverReadMarks = nextServerMarks;
   const before = store.get().unread.marks;
   store.set((state) => {
-    const unread = pruneUnread(state.unread, botIds, state.session.activeBotId);
+    const unread = pruneUnread(state.unread, botIds, state.session.activeBotId, activeBotAutoReadAllowed);
     return unread === state.unread ? state : { ...state, unread };
   });
   persistMarks(before);
