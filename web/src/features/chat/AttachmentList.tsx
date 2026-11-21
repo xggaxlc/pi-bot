@@ -237,10 +237,12 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
           // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
           const downloadPillClass = isBot
-            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
+            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
             : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
 
           // 非图片：类型色标 + 文件名/元信息 + 显眼下载动作；可预览与删除按钮内嵌右侧分段栏，避免悬浮圆钮压边。
+          // 移动端（`sm:` 以下）三块动作区只留图标：文字标签占掉的宽度本来会把 `flex-1` 的文件名压成「PLA…」，
+          // 图标态靠 `aria-label` / `title` 与 `min-w-11` 保住可读性与 44px 点击区；`sm:` 以上文案与间距照旧。
           // `sm:` 是视口断点不是容器断点：260px 的 min-width 在窄容器（侧栏 / 窄消息列）里会压过 max-w-full 横向溢出，
           // 所以下限只给到 200px。
           return (
@@ -250,10 +252,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                   href={attachmentDownloadHref(att.url, att.name)}
                   download={att.name}
                   data-attachment-file={att.name}
-                  className="group/download flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                  className="group/download flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 sm:gap-3 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
                   title={`下载 ${att.name}`}
                 >
-                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border ${badgeClass}`}>
+                  <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border sm:h-9 sm:w-9 ${badgeClass}`}>
                     <Icon className="w-4 h-4" />
                   </span>
                   <span className="min-w-0 flex flex-1 flex-col leading-tight">
@@ -263,7 +265,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                   {hasDownloadUrl && (
                     <span className={downloadPillClass}>
                       <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span>下载</span>
+                      <span className="hidden sm:inline">下载</span>
                     </span>
                   )}
                 </a>
@@ -274,10 +276,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       data-attachment-preview={att.name}
                       aria-label={`预览 ${att.name}`}
                       onClick={() => setPreviewTarget(att)}
-                      className="flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] px-3 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
+                      className="flex min-w-11 shrink-0 items-center justify-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11.5px] sm:px-3 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>预览</span>
+                      <span className="hidden sm:inline">预览</span>
                     </button>
                   </Hint>
                 )}
