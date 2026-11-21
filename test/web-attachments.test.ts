@@ -564,6 +564,73 @@ test('AttachmentList 单图使用固定宽高缩略图 + object-cover 防溢出�
   assert.match(multiImageHtml, /<img[^>]+src="\/uploads\/img2\.png"[^>]+class="[^"]*w-24 h-24[^"]*object-cover[^"]*"/);
 });
 
+// ------------------------------------------------------------------ 移动端附件卡动作区（图标态）
+
+/** 把 class 串切成 token，避免 `px-2` 命中 `px-2.5` 这类子串误判。 */
+function classTokens(value: string): string[] {
+  return value.split(/\s+/).filter(Boolean);
+}
+
+/** 取元素起始到第一个 `>`，只看开标签。 */
+function openTagOf(element: string): string {
+  const end = element.indexOf('>');
+  return end >= 0 ? element.slice(0, end + 1) : element;
+}
+
+test('附件卡动作区移动端只显示图标：下载/预览文字标签 hidden sm:inline，桌面端文案与间距不变', async () => {
+  const html = await renderUi(
+    h(AttachmentList, {
+      variant: 'bot',
+      entryId: 'e-1',
+      conversationId: 'conv-1',
+      deletable: true,
+      attachments: [{ name: 'PLAYBOOK.md', kind: 'text', url: '/api/bots/b1/uploads/pb.md', bytes: 39200 }],
+    }),
+  );
+
+  const cardAnchor = /<a[^>]*data-attachment-file="PLAYBOOK\.md"[^>]*>[\s\S]*?<\/a>/.exec(html)?.[0] ?? '';
+  assert.ok(cardAnchor, '找到文件卡下载链接');
+
+  // 1. 下载胶囊：整行 <a> 本身就是点击区，移动端只留图标、padding 收窄；桌面端仍是 px-2.5。
+  const pillClass = /<span class="([^"]*group-hover\/download[^"]*)">/.exec(cardAnchor)?.[1] ?? '';
+  const pillTokens = classTokens(pillClass);
+  assert.ok(pillTokens.includes('px-2'), `胶囊移动端 padding 收窄到 px-2（实际：${pillClass}）`);
+  assert.ok(pillTokens.includes('sm:px-2.5'), '胶囊桌面端 padding 保持 px-2.5');
+
+  // 2. 下载文字标签：DOM 里保留文案，移动端靠 hidden 收起、sm: 以上显示。
+  const downloadLabel = /<span class="([^"]*)">下载<\/span>/.exec(cardAnchor)?.[1] ?? '';
+  const downloadTokens = classTokens(downloadLabel);
+  assert.ok(downloadTokens.includes('hidden'), '下载文字标签移动端隐藏');
+  assert.ok(downloadTokens.includes('sm:inline'), '下载文字标签桌面端显示');
+
+  // 3. 预览按钮：图标态点击区 ≥44px，padding 移动端 px-2.5 / 桌面端 px-3。
+  const previewButton =
+    /<button[^>]*data-attachment-preview="PLAYBOOK\.md"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
+  assert.ok(previewButton, '找到预览按钮');
+  const previewTag = openTagOf(previewButton);
+  assert.ok(previewTag.includes('min-w-11'), '预览按钮图标态点击区 ≥ 44px');
+  const previewTokens = classTokens(/class="([^"]*)"/.exec(previewTag)?.[1] ?? '');
+  assert.ok(previewTokens.includes('px-2.5'), '预览按钮移动端 padding 收窄到 px-2.5');
+  assert.ok(previewTokens.includes('sm:px-3'), '预览按钮桌面端 padding 保持 px-3');
+  assert.ok(previewTokens.includes('gap-1'), '预览按钮图标与文字间距不变');
+
+  const previewLabel = /<span class="([^"]*)">预览<\/span>/.exec(previewButton)?.[1] ?? '';
+  const previewLabelTokens = classTokens(previewLabel);
+  assert.ok(previewLabelTokens.includes('hidden'), '预览文字标签移动端隐藏');
+  assert.ok(previewLabelTokens.includes('sm:inline'), '预览文字标签桌面端显示');
+
+  // 4. 类型图标块与内容区间距：移动端略收，桌面端不变。
+  const anchorTokens = classTokens(/class="([^"]*)"/.exec(openTagOf(cardAnchor))?.[1] ?? '');
+  assert.ok(anchorTokens.includes('gap-2') && anchorTokens.includes('sm:gap-3'), '内容区移动端 gap-2 / 桌面端 gap-3');
+  assert.ok(anchorTokens.includes('px-3') && anchorTokens.includes('py-2.5'), '卡片 padding 保持不变');
+  assert.ok(cardAnchor.includes('h-8 w-8') && cardAnchor.includes('sm:h-9 sm:w-9'), '类型图标块移动端 32px / 桌面端 36px');
+
+  // 5. 删除按钮本来就只有图标，移动端行为不受影响。
+  const deleteTag = /<button[^>]*data-attachment-delete="0"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.ok(deleteTag.includes('min-w-11'), '删除按钮点击区仍 ≥ 44px');
+  assert.equal(deleteTag.includes('删除<'), false, '删除按钮不带文字标签');
+});
+
 // ------------------------------------------------------------------ readability, materialization & drop extraction
 
 test('materializeReadableFile snapshots readable files into memory and rejects unreadable container files', async () => {
