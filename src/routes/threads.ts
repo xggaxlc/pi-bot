@@ -1,6 +1,7 @@
 // 线程与消息域路由（D129 Step 1）：原 src/server.ts 的 `// ---- threads` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -9,6 +10,7 @@ import type { Cursor } from '@earendil-works/pi-durable';
 import {
   AttachmentError,
   buildUploadContentDisposition,
+  parseByteRange,
   resolveUpload,
   uploadContentType,
 } from '../media/inbound-attachments.js';
@@ -373,22 +375,50 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const file = resolveUpload(botId, name);
     if (!file) return c.json({ error: '文件不存在' }, 404);
     try {
-      const bytes = await fs.promises.readFile(file);
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile()) return c.json({ error: '文件不存在' }, 404);
+      const totalSize = stat.size;
       const contentType = uploadContentType(name);
-      // Images stay `inline` — an <img> pointing here must render. Everything else is served as an attachment
-      // with `nosniff` and `Content-Security-Policy: sandbox` as defense-in-depth so a browser can never execute
-      // scripts (such as `.html` or `.svg` served as `text/plain; charset=utf-8`) in the app's own origin.
+      // Images stay `inline` — an <img> pointing here must render. Videos stay `inline` when played
+      // directly in <video> (no `?filename=` download query), and switch to `attachment` when downloaded
+      // with `?filename=`. Everything else is served as an attachment with `nosniff` and
+      // `Content-Security-Policy: sandbox` as defense-in-depth so a browser can never execute scripts
+      // (such as `.html` or `.svg` served as `text/plain; charset=utf-8`) in the app's own origin.
       const isImage = contentType.startsWith('image/');
+      const isVideo = contentType.startsWith('video/');
+      const inline = isImage || (isVideo && !requestedFilename);
       const headers: Record<string, string> = {
         'Content-Type': contentType,
-        'Content-Disposition': buildUploadContentDisposition(name, { isImage, requestedFilename }),
+        'Content-Disposition': buildUploadContentDisposition(name, { inline, requestedFilename }),
         'X-Content-Type-Options': 'nosniff',
+        'Accept-Ranges': 'bytes',
         'Cache-Control': 'private, max-age=3600',
       };
-      if (!isImage) {
+      if (!isImage && !isVideo) {
         headers['Content-Security-Policy'] = 'sandbox';
       }
-      return new Response(bytes, { headers });
+
+      const isHead = c.req.method === 'HEAD';
+      const range = parseByteRange(c.req.header('range'), totalSize);
+      if (range.kind === 'unsatisfiable') {
+        headers['Content-Range'] = `bytes */${totalSize}`;
+        return new Response(null, { status: 416, headers });
+      }
+      if (range.kind === 'partial') {
+        const length = range.end - range.start + 1;
+        headers['Content-Range'] = `bytes ${range.start}-${range.end}/${totalSize}`;
+        headers['Content-Length'] = String(length);
+        if (isHead) return new Response(null, { status: 206, headers });
+        const stream = fs.createReadStream(file, { start: range.start, end: range.end });
+        return new Response(Readable.toWeb(stream) as ReadableStream, { status: 206, headers });
+      }
+
+      headers['Content-Length'] = String(totalSize);
+      if (isHead || totalSize === 0) {
+        return new Response(isHead ? null : new Uint8Array(0), { status: 200, headers });
+      }
+      const stream = fs.createReadStream(file);
+      return new Response(Readable.toWeb(stream) as ReadableStream, { status: 200, headers });
     } catch (err: any) {
       if (err?.code === 'ENOENT') {
         return c.json({ error: '文件不存在' }, 404);

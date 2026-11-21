@@ -10,20 +10,22 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-outbound-'));
 process.env.PI_BOT_DATA = dataDir;
 
 const {
-  ARCHIVE_MAX_BYTES,
-  MAX_ROUND_BYTES,
+  DEFAULT_OUTBOUND_MAX_FILE_BYTES,
+  DEFAULT_OUTBOUND_MAX_FILE_MB,
   MAX_ROUND_FILES,
   OutboundFileError,
-  TEXT_MAX_BYTES,
   auditDetail,
   botFileSubmission,
   classifyOutboundExt,
   describeDelivery,
   formatBytes,
   matchesMagic,
+  prepareOutboundBytes,
   prepareOutboundFile,
+  prepareOutboundFileAsync,
   randomStoredName,
   resolveOutboundSource,
+  roundMaxBytesFor,
   roundUsage,
   validateOutboundContent,
 } = await import('../src/media/outbound-files.js');
@@ -130,23 +132,33 @@ function makeUstarTar(entryName = 'report.txt'): Buffer {
   return Buffer.concat([header, Buffer.alloc(512, 0)]);
 }
 
-test('the allow-list covers images / text / pdf+office+archives, and returns the right preview kind', () => {
+test('the allow-list covers images / videos / text / pdf+office+archives, and returns the right preview kind', () => {
+  assert.equal(DEFAULT_OUTBOUND_MAX_FILE_MB, 1024);
+  assert.equal(DEFAULT_OUTBOUND_MAX_FILE_BYTES, 1024 * 1024 * 1024);
   assert.deepEqual(
     ['.png', '.jpg', '.jpeg', '.gif', '.webp'].map((ext) => classifyOutboundExt(ext).kind),
     ['image', 'image', 'image', 'image', 'image'],
   );
+  for (const ext of ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv', '.avi']) {
+    const spec = classifyOutboundExt(ext);
+    assert.equal(spec.kind, 'video', ext);
+    assert.equal(spec.maxBytes, DEFAULT_OUTBOUND_MAX_FILE_BYTES, ext);
+    assert.ok(spec.mime.startsWith('video/'), `${ext} mime should be video/*`);
+    assert.ok(spec.magic, `${ext} must require magic validation`);
+  }
   for (const ext of ['.md', '.txt', '.log', '.csv', '.json', '.jsonl', '.yaml', '.html', '.htm', '.svg', '.py', '.ts', '.tsx', '.go', '.rs', '.sql', '.diff', '.patch']) {
     const spec = classifyOutboundExt(ext);
     assert.equal(spec.kind, 'file', ext);
     assert.equal(spec.mime, 'text/plain; charset=utf-8', ext);
-    assert.equal(spec.maxBytes, TEXT_MAX_BYTES, ext);
+    assert.equal(spec.maxBytes, DEFAULT_OUTBOUND_MAX_FILE_BYTES, ext);
   }
   for (const ext of ['.pdf', '.zip', '.docx', '.xlsx', '.pptx', '.rtf', '.tar', '.gz', '.tgz', '.7z', '.bz2', '.xz']) {
     const spec = classifyOutboundExt(ext);
     assert.equal(spec.kind, 'file', ext);
-    assert.equal(spec.maxBytes, ARCHIVE_MAX_BYTES, ext);
+    assert.equal(spec.maxBytes, DEFAULT_OUTBOUND_MAX_FILE_BYTES, ext);
   }
   assert.equal(classifyOutboundExt('.PDF').kind, 'file', 'extension matching is case-insensitive');
+  assert.equal(classifyOutboundExt('.MP4').kind, 'video', 'video extension matching is case-insensitive');
   assert.equal(classifyOutboundExt('.DOCX').magic, 'zip', 'OpenXML extension matching is case-insensitive');
 });
 
@@ -262,7 +274,7 @@ test('end-to-end prepareOutboundFile succeeds for .html, .htm, and .svg as text/
 });
 
 test('a binary wearing a .txt hat is refused, and so are NUL / non-UTF-8 bytes', () => {
-  const text = { kind: 'file' as const, maxBytes: TEXT_MAX_BYTES, mime: 'text/plain; charset=utf-8' };
+  const text = { kind: 'file' as const, maxBytes: DEFAULT_OUTBOUND_MAX_FILE_BYTES, mime: 'text/plain; charset=utf-8' };
   validateOutboundContent(text, Buffer.from('hello world\n'), 'ok.txt');
   rejects(() => validateOutboundContent(text, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]), 'elf.txt'), 'magic_mismatch', /ELF/);
   rejects(() => validateOutboundContent(text, Buffer.from([0x4d, 0x5a, 0x90, 0x00]), 'pe.txt'), 'magic_mismatch', /PE/);
@@ -271,30 +283,262 @@ test('a binary wearing a .txt hat is refused, and so are NUL / non-UTF-8 bytes',
   rejects(() => validateOutboundContent(text, Buffer.from([0xff, 0xfe, 0xfd]), 'latin.txt'), 'magic_mismatch');
 });
 
-// ------------------------------------------------------------------ limits
+test('video formats validate magic bytes, deliver as kind=video, and reject disguised binaries', async () => {
+  const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+  const movMoovBytes = Buffer.from([0x00, 0x00, 0x00, 0x10, 0x6d, 0x6f, 0x6f, 0x76, 0x00, 0x00, 0x00, 0x08]);
+  const webmBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+  const oggBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00]);
+  const aviBytes = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('AVI '), Buffer.from('LIST')]);
 
-test('the per-type size limit is enforced before anything is copied', () => {
+  assert.equal(matchesMagic('mp4', mp4Bytes), true);
+  assert.equal(matchesMagic('mov', movMoovBytes), true);
+  assert.equal(matchesMagic('ebml', webmBytes), true);
+  assert.equal(matchesMagic('ogg', oggBytes), true);
+  assert.equal(matchesMagic('avi', aviBytes), true);
+  assert.equal(matchesMagic('mp4', Buffer.from('not an mp4')), false);
+  assert.equal(matchesMagic('avi', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])), false);
+
   const dir = workdir();
-  // TEXT_MAX_BYTES + 1 of plain text: over the 8MB text ceiling.
-  const big = writeFile(dir, 'big.txt', Buffer.alloc(TEXT_MAX_BYTES + 1, 0x41));
-  const before = fs.readdirSync(uploads).length;
-  rejects(() => delivered(dir, path.basename(big)), 'too_large', /超过单文件上限/);
-  assert.equal(fs.readdirSync(uploads).length, before, 'a refused call must not leave a copy behind');
-  assert.ok(ARCHIVE_MAX_BYTES > TEXT_MAX_BYTES);
+  const samples: Array<[string, Buffer, string]> = [
+    ['demo.mp4', mp4Bytes, 'MP4 视频'],
+    ['clip.m4v', mp4Bytes, 'M4V 视频'],
+    ['screen.mov', movMoovBytes, 'MOV 视频'],
+    ['capture.webm', webmBytes, 'WebM 视频'],
+    ['movie.mkv', webmBytes, 'MKV 视频'],
+    ['clip.ogv', oggBytes, 'OGV 视频'],
+    ['legacy.avi', aviBytes, 'AVI 视频'],
+  ];
+  for (const [name, bytes, expectedLabel] of samples) {
+    writeFile(dir, name, bytes);
+    const delivery = await prepareOutboundFileAsync({
+      botId: 'bot-test',
+      root,
+      rawPath: path.join(dir, name),
+      archived: false,
+      round: { count: 0, bytes: 0 },
+      uploadsDir: uploads,
+    });
+    assert.equal(delivery.kind, 'video', `${name} must deliver as kind=video`);
+    assert.equal(delivery.bytes, bytes.length);
+    assert.ok(describeDelivery(delivery).includes(expectedLabel), `${name} label should be ${expectedLabel}`);
+    assert.deepEqual(fs.readFileSync(path.join(uploads, delivery.storedName)), bytes);
+  }
+
+  writeFile(dir, 'fake.mp4', 'plain text pretending to be video');
+  rejects(() => delivered(dir, 'fake.mp4'), 'magic_mismatch');
+  writeFile(dir, 'elf.mp4', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]));
+  rejects(() => delivered(dir, 'elf.mp4'), 'magic_mismatch', /ELF/);
 });
 
-test('the 9th file in one round is refused, and so is a round that would pass 40MB', () => {
+// ------------------------------------------------------------------ limits
+
+test('the configurable single-file size limit is enforced before anything is copied', async () => {
+  const dir = workdir();
+  const limit = 4096;
+  const big = writeFile(dir, 'big.txt', Buffer.alloc(limit + 1, 0x41));
+  const before = fs.readdirSync(uploads).length;
+  rejects(
+    () =>
+      prepareOutboundFile({
+        botId: 'bot-test',
+        root,
+        rawPath: path.join(dir, path.basename(big)),
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+        maxFileBytes: limit,
+      }),
+    'too_large',
+    /超过单文件上限/,
+  );
+  await assert.rejects(
+    () =>
+      prepareOutboundFileAsync({
+        botId: 'bot-test',
+        root,
+        rawPath: path.join(dir, path.basename(big)),
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+        maxFileBytes: limit,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'too_large',
+  );
+  rejects(
+    () =>
+      prepareOutboundBytes({
+        botId: 'bot-test',
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+        maxFileBytes: limit,
+        source: { name: 'big.txt', ext: '.txt', bytes: Buffer.alloc(limit + 1, 0x41) },
+      }),
+    'too_large',
+    /超过单文件上限/,
+  );
+  assert.equal(fs.readdirSync(uploads).length, before, 'a refused call must not leave a copy behind');
+
+  // Raising maxFileBytes above the file size lets the exact same file succeed.
+  const ok = await prepareOutboundFileAsync({
+    botId: 'bot-test',
+    root,
+    rawPath: path.join(dir, path.basename(big)),
+    archived: false,
+    round: { count: 0, bytes: 0 },
+    uploadsDir: uploads,
+    maxFileBytes: limit + 1,
+  });
+  assert.equal(ok.bytes, limit + 1);
+  assert.equal(formatBytes(1024 * 1024 * 1024), '1 GB');
+  assert.equal(formatBytes(1.5 * 1024 * 1024 * 1024), '1.5 GB');
+});
+
+test('streaming copy rejects invalid UTF-8 / NUL bytes in later chunks and rolls back destination', async () => {
+  const dir = workdir();
+  const payload = Buffer.concat([Buffer.alloc(1_500_000, 0x61), Buffer.from([0x00]), Buffer.from('tail')]);
+  writeFile(dir, 'late-nul.txt', payload);
+  const before = fs.readdirSync(uploads).length;
+  rejects(() => delivered(dir, 'late-nul.txt'), 'magic_mismatch');
+  assert.equal(fs.readdirSync(uploads).length, before, 'sync rollback removes partial copy');
+  await assert.rejects(
+    () =>
+      prepareOutboundFileAsync({
+        botId: 'bot-test',
+        root,
+        rawPath: path.join(dir, 'late-nul.txt'),
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'magic_mismatch',
+  );
+  assert.equal(fs.readdirSync(uploads).length, before, 'async rollback removes partial copy');
+
+  // Multi-byte UTF-8 character ('中' = E4 B8 AD) straddling the exact 1 MB (1048576) chunk boundary must succeed.
+  const boundaryPayload = Buffer.concat([Buffer.alloc(1048575, 0x61), Buffer.from('中尾', 'utf8')]);
+  writeFile(dir, 'utf8-boundary.txt', boundaryPayload);
+  const okSync = delivered(dir, 'utf8-boundary.txt');
+  assert.deepEqual(fs.readFileSync(path.join(uploads, okSync.storedName)), boundaryPayload);
+  const okAsync = await prepareOutboundFileAsync({
+    botId: 'bot-test',
+    root,
+    rawPath: path.join(dir, 'utf8-boundary.txt'),
+    archived: false,
+    round: { count: 0, bytes: 0 },
+    uploadsDir: uploads,
+  });
+  assert.deepEqual(fs.readFileSync(path.join(uploads, okAsync.storedName)), boundaryPayload);
+
+  // Truncated multi-byte UTF-8 sequence at EOF must be rejected and rolled back.
+  const truncatedPayload = Buffer.concat([Buffer.alloc(1048575, 0x61), Buffer.from([0xe4, 0xb8])]);
+  writeFile(dir, 'utf8-truncated.txt', truncatedPayload);
+  const beforeTrunc = fs.readdirSync(uploads).length;
+  rejects(() => delivered(dir, 'utf8-truncated.txt'), 'magic_mismatch');
+  assert.equal(fs.readdirSync(uploads).length, beforeTrunc, 'truncated UTF-8 sync rollback');
+  await assert.rejects(
+    () =>
+      prepareOutboundFileAsync({
+        botId: 'bot-test',
+        root,
+        rawPath: path.join(dir, 'utf8-truncated.txt'),
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'magic_mismatch',
+  );
+  assert.equal(fs.readdirSync(uploads).length, beforeTrunc, 'truncated UTF-8 async rollback');
+});
+
+test('prepareRemoteOutboundFileAsync streams via openBinaryReader (short reads, archived check before I/O, rollback)', async () => {
+  const { prepareRemoteOutboundFileAsync } = await import('../src/media/outbound-files.js');
+  const tarPayload = makeUstarTar('demo.txt');
+  let canonicalCalls = 0;
+  let openCalls = 0;
+  let readCalls = 0;
+  let closed = 0;
+
+  const makeRemoteEnv = (bytes: Buffer, maxReadLen = 100) =>
+    ({
+      id: 'pi-env:remote-stream',
+      cwd: '/srv/app',
+      canonicalPath: async (target: string) => {
+        canonicalCalls += 1;
+        return { ok: true as const, value: target };
+      },
+      openBinaryReader: async (target: string) => {
+        openCalls += 1;
+        return {
+          ok: true as const,
+          value: {
+            info: async () => ({
+              ok: true as const,
+              value: { name: path.posix.basename(target), path: target, kind: 'file' as const, size: bytes.length, mtimeMs: 1 },
+            }),
+            read: async (offset: number, length: number) => {
+              readCalls += 1;
+              if (offset >= bytes.length) return { ok: true as const, value: new Uint8Array(0) };
+              const end = Math.min(bytes.length, offset + Math.min(length, maxReadLen));
+              return { ok: true as const, value: new Uint8Array(bytes.subarray(offset, end)) };
+            },
+            close: async () => {
+              closed += 1;
+            },
+          },
+        };
+      },
+    }) as never;
+
+  const fakeCtx = { abortSignal: new AbortController().signal } as never;
+
+  // Archived session is refused BEFORE touching the remote environment at all.
+  await assert.rejects(
+    () =>
+      prepareRemoteOutboundFileAsync({
+        botId: 'bot-test',
+        env: makeRemoteEnv(tarPayload),
+        root: '/srv/app',
+        rawPath: 'bundle.tar',
+        context: fakeCtx,
+        archived: true,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'archived',
+  );
+  assert.equal(canonicalCalls, 0, 'archived must fail before remote canonicalPath');
+  assert.equal(openCalls, 0, 'archived must fail before opening remote reader');
+
+  // Short reads (100 bytes each) across a 1024-byte .tar (magic at offset 257) assemble header and stream cleanly.
+  const deliveredTar = await prepareRemoteOutboundFileAsync({
+    botId: 'bot-test',
+    env: makeRemoteEnv(tarPayload, 100),
+    root: '/srv/app',
+    rawPath: 'bundle.tar',
+    context: fakeCtx,
+    archived: false,
+    round: { count: 0, bytes: 0 },
+    uploadsDir: uploads,
+  });
+  assert.equal(deliveredTar.bytes, tarPayload.length);
+  assert.ok(readCalls >= 4, 'streamed in multiple reads');
+  assert.equal(closed, 1, 'reader closed cleanly');
+  assert.deepEqual(fs.readFileSync(deliveredTar.path), tarPayload);
+});
+
+test('the 9th file in one round is refused, and so is a round that would pass the round byte ceiling', () => {
   const dir = workdir();
   writeFile(dir, 'ok.txt', 'fine');
   rejects(
     () => prepareOutboundFile({ botId: 'bot-test', root, rawPath: path.join(dir, 'ok.txt'), archived: false, round: { count: MAX_ROUND_FILES, bytes: 0 }, uploadsDir: uploads }),
     'round_limit',
   );
+  const roundLimit = roundMaxBytesFor();
   rejects(
-    () => prepareOutboundFile({ botId: 'bot-test', root, rawPath: path.join(dir, 'ok.txt'), archived: false, round: { count: 0, bytes: MAX_ROUND_BYTES }, uploadsDir: uploads }),
+    () => prepareOutboundFile({ botId: 'bot-test', root, rawPath: path.join(dir, 'ok.txt'), archived: false, round: { count: 0, bytes: roundLimit }, uploadsDir: uploads }),
     'round_bytes',
   );
-  // 40MB is the ceiling, not a target: the 8-file case above is the one that hits first in practice.
   assert.equal(MAX_ROUND_FILES, 8);
 });
 

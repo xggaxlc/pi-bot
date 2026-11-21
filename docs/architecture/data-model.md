@@ -156,7 +156,7 @@
 | `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
-| `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
+| `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'video'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 

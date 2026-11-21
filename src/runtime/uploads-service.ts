@@ -2,8 +2,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { resolveUpload } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
+import { resolveBotMaxAttachmentBytes } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import {
@@ -14,8 +16,9 @@ import {
   botFileSubmission,
   describeDelivery,
   parseBotFileRemoved,
-  prepareOutboundBytes,
-  prepareOutboundFile,
+  prepareOutboundBytesAsync,
+  prepareOutboundFileAsync,
+  prepareRemoteOutboundFileAsync,
   removeQuietly,
   roundUsage,
 } from '../media/outbound-files.js';
@@ -119,9 +122,12 @@ export class UploadsService {
     rawPath: string;
     caption?: string;
     /**
-     * Bytes already read **from the conversation's machine** (R-f). Present only when the conversation runs on a
-     * remote environment: `send_file` then never resolves the path here, so a file of the same name on this server
-     * cannot be delivered by mistake. What follows (type / magic / quota / copy) is the same code either way.
+     * Remote execution environment (R-f): streamed directly into `uploads/` in 1 MB chunks after archived and
+     * round-quota checks, never reading this server's local filesystem.
+     */
+    remote?: { env: ExecutionEnv; root: string; context: Context };
+    /**
+     * Pre-read bytes (for direct programmatic callers/tests).
      */
     source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }> {
@@ -136,15 +142,28 @@ export class UploadsService {
     try {
       const archived = thread?.archived === true;
       const round = await this.currentRoundUsage(conversation);
-      delivery = input.source
-        ? prepareOutboundBytes({ botId: bot.id, archived, round, source: input.source })
-        : prepareOutboundFile({
+      const maxFileBytes = resolveBotMaxAttachmentBytes();
+      delivery = input.remote
+        ? await prepareRemoteOutboundFileAsync({
             botId: bot.id,
-            root: this.deps.store.resolveCwd(bot),
+            env: input.remote.env,
+            root: input.remote.root,
             rawPath: input.rawPath,
+            context: input.remote.context,
             archived,
             round,
-          });
+            maxFileBytes,
+          })
+        : input.source
+          ? await prepareOutboundBytesAsync({ botId: bot.id, archived, round, source: input.source, maxFileBytes })
+          : await prepareOutboundFileAsync({
+              botId: bot.id,
+              root: this.deps.store.resolveCwd(bot),
+              rawPath: input.rawPath,
+              archived,
+              round,
+              maxFileBytes,
+            });
     } catch (error) {
       const failure =
         error instanceof OutboundFileError

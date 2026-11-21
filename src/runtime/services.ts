@@ -200,7 +200,9 @@ export interface PluginServices {
     conversationId: string;
     rawPath: string;
     caption?: string;
-    /** Bytes from the conversation's remote machine, when it runs on one (R-f). */
+    /** Remote execution environment to stream from directly (R-f), after archived & round quota checks. */
+    remote?: { env: import('@earendil-works/pi-durable/env').ExecutionEnv; root: string; context: import('@earendil-works/chord/context').Context };
+    /** Pre-read bytes (kept for direct programmatic callers/tests). */
     source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }>;
 

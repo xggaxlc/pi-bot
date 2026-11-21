@@ -20,6 +20,8 @@ export interface MessageRendererProps {
    * 优先于正文里的 `<think>` 标签；历史消息只有标签，所以两条路径都留着。
    */
   thinking?: string;
+  /** 是否把正文开头的 `<think>` 当作思考块解析；纯 Markdown 文档预览传 `false` 原样渲染。默认 `true`。 */
+  parseThink?: boolean;
 }
 
 /**
@@ -65,13 +67,22 @@ export function resolveMessageStreamingState(params: {
   thinking?: string;
   isStreaming?: boolean;
   showThinking?: boolean;
+  parseThink?: boolean;
 }): {
   mainContent: string;
   reasoningText: string | null;
   showThinkingCard: boolean;
   showStreamingIndicator: boolean;
 } {
-  const { isStreaming = false, showThinking = true } = params;
+  const { isStreaming = false, showThinking = true, parseThink = true } = params;
+  if (!parseThink) {
+    return {
+      mainContent: params.content,
+      reasoningText: null,
+      showThinkingCard: false,
+      showStreamingIndicator: !params.content && isStreaming,
+    };
+  }
   const { mainContent, reasoningText } = parseMessageContent(params.content, params.thinking);
   const showThinkingCard = Boolean(showThinking && reasoningText);
   // 当 !mainContent && isStreaming 时：若展示了思考卡片，则不展示呼吸指示器；否则展示唯一呼吸指示器
@@ -108,6 +119,7 @@ export function messageRendererPropsEqual(
     prev.content === next.content &&
     (prev.thinking ?? '') === (next.thinking ?? '') &&
     (prev.showThinking ?? true) === (next.showThinking ?? true) &&
+    (prev.parseThink ?? true) === (next.parseThink ?? true) &&
     (prev.isStreaming ?? false) === (next.isStreaming ?? false) &&
     botsSignature(prev.allBots) === botsSignature(next.allBots)
   );
@@ -120,6 +132,7 @@ function MessageRendererImpl({
   onSelectBot,
   showThinking = true,
   thinking,
+  parseThink = true,
 }: MessageRendererProps) {
   // 先取库再用任何 hook：没加载完就在这里挂起（throw promise），不会出现「hooks 只跑了一半」。
   const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
@@ -133,6 +146,7 @@ function MessageRendererImpl({
     thinking,
     isStreaming,
     showThinking,
+    parseThink,
   });
 
   const [thinkOpen, setThinkOpen] = useState(false);

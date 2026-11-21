@@ -409,6 +409,20 @@ test('notification payload builders, visibility gating, deduplication, and SW/No
   assert.equal(filePayload?.title, '分析 发送了文件');
   assert.equal(filePayload?.body, 'report.pdf');
 
+  const videoPayload = mod.buildEntryNotification(
+    {
+      id: 'e3-vid',
+      conversationId: 'c2',
+      seq: 3,
+      role: 'bot-file',
+      text: '',
+      attachments: [{ kind: 'video', name: 'demo.mp4', url: '/uploads/b1/demo.mp4', size: 1200 }],
+    },
+    { botId: 'b2', botName: '分析', activeConversationId: 'c1', visibilityState: 'visible' },
+  );
+  assert.equal(videoPayload?.title, '分析 发送了视频');
+  assert.equal(videoPayload?.body, 'demo.mp4');
+
   const pendingDecision = mod.buildEntryNotification(
     {
       id: 'e4',

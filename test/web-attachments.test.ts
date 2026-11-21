@@ -253,13 +253,19 @@ test('AttachmentList renders distinct icons for spreadsheets, office docs, archi
 
 // ------------------------------------------------------------------ FilePreviewDialog & previewKindFor
 
-test('previewKindFor classifies html, svg, json, text extensions and rejects binaries', () => {
+test('previewKindFor classifies html, svg, markdown, video, json, text extensions and rejects binaries', () => {
   assert.equal(previewKindFor('report.html'), 'html');
   assert.equal(previewKindFor('REPORT.HTM'), 'html');
   assert.equal(previewKindFor('chart.svg'), 'svg');
+  assert.equal(previewKindFor('README.md'), 'markdown');
+  assert.equal(previewKindFor('guide.MARKDOWN'), 'markdown');
   assert.equal(previewKindFor('nested/dir/data.json'), 'json');
 
-  for (const name of ['README.md', 'app.ts', 'notes.txt', 'config.yaml', 'query.sql', '.env']) {
+  for (const name of ['demo.mp4', 'clip.m4v', 'screen.MOV', 'capture.webm', 'movie.mkv', 'sample.ogv', 'old.avi']) {
+    assert.equal(previewKindFor(name), 'video', `${name} -> video`);
+  }
+
+  for (const name of ['app.ts', 'notes.txt', 'config.yaml', 'query.sql', '.env']) {
     assert.equal(previewKindFor(name), 'text', `${name} -> text`);
   }
 
@@ -490,6 +496,113 @@ test('FilePreviewDialog source and SSR iframes enforce strict sandboxing without
   assert.doesNotMatch(oversizedPreview, /<iframe/);
   assert.match(oversizedPreview, /超过 1 MB/);
   assert.match(oversizedPreview, /href="\/uploads\/huge\.html"[^>]+download="huge\.html"/);
+});
+
+test('FilePreviewDialog renders Markdown attachments as formatted HTML (not raw <pre>) with source toggle', async () => {
+  const md = [
+    '# 发布说明',
+    '',
+    '这是 **重点内容** 与 `inline_code`。',
+    '',
+    '| 列A | 列B |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+    '',
+    '```ts',
+    'const count: number = 42;',
+    '```',
+  ].join('\n');
+
+  const html = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'README.md', url: '/api/bots/b1/uploads/readme.md', bytes: 256 },
+      initialContent: md,
+    }),
+  );
+
+  assert.match(html, /Markdown 渲染预览/);
+  assert.match(html, /效果预览/);
+  assert.match(html, /源码/);
+  assert.match(html, /data-markdown-preview=""/);
+  assert.match(html, /<h1>发布说明<\/h1>/);
+  assert.match(html, /<strong>重点内容<\/strong>/);
+  assert.match(html, /<table[\s>]/);
+  assert.match(html, /<th[^>]*>列A<\/th>/);
+  assert.match(html, /<span class="token" style="color:#569CD6">const<\/span>/, 'Markdown 代码块带 Prism 语法高亮');
+  assert.equal(html.includes('# 发布说明'), false, '默认渲染态不应直接展示原始 Markdown 井号标题');
+
+  // Markdown 文档若以 `<think>` 开头也不应被误当成模型思考过程剥掉。
+  const withThink = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'notes.markdown', url: '/api/bots/b1/uploads/notes.markdown', bytes: 64 },
+      initialContent: '<think>draft</think>\n\n## 正文',
+    }),
+  );
+  assert.match(withThink, /<h2>正文<\/h2>/);
+  assert.equal(withThink.includes('已完成深度思考'), false, 'Markdown 预览不渲染思考折叠卡');
+
+  // Markdown 渲染必须安全过滤脚本与 javascript: 协议链接（不启用 raw HTML 执行）。
+  const xssHtml = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'untrusted.md', url: '/api/bots/b1/uploads/untrusted.md', bytes: 80 },
+      initialContent: '<script>alert(1)</script>\n\n[点我](javascript:alert(1))',
+    }),
+  );
+  assert.equal(xssHtml.includes('<script>'), false, 'Markdown 预览不得输出原生 <script> 标签');
+  assert.equal(xssHtml.includes('javascript:alert'), false, 'Markdown 预览不得保留 javascript: 链接');
+});
+
+test('FilePreviewDialog and AttachmentList render video preview without hitting the 1 MB text cap', async () => {
+  const videoUrl = '/api/bots/bot-1/uploads/deadbeef12345678.mp4';
+  const oneGb = 1024 * 1024 * 1024;
+
+  const dialogHtml = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: '演示录屏.mp4', url: videoUrl, bytes: oneGb },
+    }),
+  );
+  assert.match(dialogHtml, /1 GB · 视频预览/);
+  assert.match(dialogHtml, /data-video-preview=""/);
+  assert.match(dialogHtml, new RegExp(`<video[^>]+src="${videoUrl}"[^>]+controls[^>]*playsInline[^>]*preload="metadata"`, 'i'));
+  assert.equal(dialogHtml.includes('超过 1 MB'), false, '视频走流式播放不受 1 MB 文本预览上限限制');
+  assert.equal(dialogHtml.includes('复制'), false, '视频预览弹窗不展示文本复制按钮');
+  assert.ok(
+    dialogHtml.includes(`href="${videoUrl}?filename=${encodeURIComponent('演示录屏.mp4')}"`),
+    '视频预览弹窗下载按钮带原始文件名 ?filename=',
+  );
+
+  const listHtml = await renderUi(
+    h(AttachmentList, {
+      variant: 'bot',
+      entryId: 'e-vid',
+      conversationId: 'conv-1',
+      deletable: true,
+      attachments: [{ name: '演示录屏.mp4', kind: 'video', url: videoUrl, bytes: oneGb }],
+    }),
+  );
+  assert.match(listHtml, /data-attachment-video="演示录屏\.mp4"/);
+  assert.match(listHtml, /data-attachment-variant="bot"/);
+  assert.match(listHtml, new RegExp(`<video[^>]+src="${videoUrl}"[^>]+controls`, 'i'));
+  assert.match(listHtml, /MP4 · 1 GB/);
+  assert.match(listHtml, /data-attachment-preview="演示录屏\.mp4"/);
+  assert.match(listHtml, /data-attachment-file="演示录屏\.mp4"/);
+  assert.match(listHtml, /data-attachment-delete="0"/);
+
+  // kind === 'text' 的纯文本文件即使扩展名像视频也不渲染成坏掉的 <video> 播放器。
+  const textMisnamedHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [{ name: 'notes.mp4', kind: 'text', url: '/uploads/notes.mp4', bytes: 64 }],
+    }),
+  );
+  assert.doesNotMatch(textMisnamedHtml, /<video[\s>]/);
 });
 
 test('attachmentDownloadHref and download links pass ?filename= for /api/bots/:id/uploads/:storedName', async () => {

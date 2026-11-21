@@ -17,7 +17,7 @@ export type SendMode = 'steer' | 'followUp' | 'interrupt';
 
 export interface ThreadAttachment {
   name: string;
-  kind: 'image' | 'text' | 'file';
+  kind: 'image' | 'video' | 'text' | 'file';
   url: string;
   /** Size in bytes when the writer recorded one (`send_file` does; user uploads predate it). Display only. */
   bytes?: number;

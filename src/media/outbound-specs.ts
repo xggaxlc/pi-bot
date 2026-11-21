@@ -4,15 +4,24 @@
 
 /** Same ceiling as the inbound image path: one file per call, but a round may add up. */
 export const MAX_ROUND_FILES = 8;
-export const MAX_ROUND_BYTES = 40 * 1024 * 1024;
+/** Default single-file limit for bot outbound attachments (1 GB), overridable via global setting `uploads.botMaxFileMb`. */
+export const DEFAULT_OUTBOUND_MAX_FILE_MB = 1024;
+export const DEFAULT_OUTBOUND_MAX_FILE_BYTES = DEFAULT_OUTBOUND_MAX_FILE_MB * 1024 * 1024;
 
-export const IMAGE_MAX_BYTES = 15 * 1024 * 1024;
-export const TEXT_MAX_BYTES = 8 * 1024 * 1024;
-export const ARCHIVE_MAX_BYTES = 30 * 1024 * 1024;
+/**
+ * Round byte ceiling derived from the configured single-file limit (`maxFileBytes * MAX_ROUND_FILES`).
+ * In normal operation `MAX_ROUND_FILES` bounds a round first; this ceiling still catches mid-round limit
+ * reductions or stricter caller-supplied caps.
+ */
+export function roundMaxBytesFor(maxFileBytes: number = DEFAULT_OUTBOUND_MAX_FILE_BYTES): number {
+  return maxFileBytes * MAX_ROUND_FILES;
+}
 
-/** Previewable inline (and openable in the lightbox). Everything else is a download card. */
+/** Previewable inline (and openable in the lightbox). */
 export const OUTBOUND_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'] as const;
-/** Plain text / source code / markup: stored as `text/plain; charset=utf-8` (download card; sandboxed preview in UI). */
+/** Video formats playable inline and in the preview modal. */
+export const OUTBOUND_VIDEO_EXTS = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv', '.avi'] as const;
+/** Plain text / source code / markup: stored as `text/plain; charset=utf-8` (download card; sandboxed/rendered preview in UI). */
 export const OUTBOUND_TEXT_EXTS = [
   '.md', '.markdown', '.txt', '.log', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.toml',
   '.html', '.htm', '.svg',
@@ -69,13 +78,18 @@ export class OutboundFileError extends Error {
   }
 }
 
-export type OutboundKind = 'image' | 'file';
+export type OutboundKind = 'image' | 'video' | 'file';
 
 export type OutboundMagic =
   | 'png'
   | 'jpeg'
   | 'gif'
   | 'webp'
+  | 'mp4'
+  | 'mov'
+  | 'ebml'
+  | 'ogg'
+  | 'avi'
   | 'pdf'
   | 'zip'
   | 'gzip'
@@ -96,22 +110,28 @@ export interface OutboundSpec {
 
 interface FileSpecEntry {
   ext: string;
-  spec: OutboundSpec;
+  spec: Omit<OutboundSpec, 'maxBytes'>;
   label: string;
 }
 
 const FILE_SPEC_ENTRIES: readonly FileSpecEntry[] = [
-  { ext: '.png', spec: { kind: 'image', maxBytes: IMAGE_MAX_BYTES, mime: 'image/png', magic: 'png' }, label: 'PNG 图片' },
-  { ext: '.jpg', spec: { kind: 'image', maxBytes: IMAGE_MAX_BYTES, mime: 'image/jpeg', magic: 'jpeg' }, label: 'JPEG 图片' },
-  { ext: '.jpeg', spec: { kind: 'image', maxBytes: IMAGE_MAX_BYTES, mime: 'image/jpeg', magic: 'jpeg' }, label: 'JPEG 图片' },
-  { ext: '.gif', spec: { kind: 'image', maxBytes: IMAGE_MAX_BYTES, mime: 'image/gif', magic: 'gif' }, label: 'GIF 图片' },
-  { ext: '.webp', spec: { kind: 'image', maxBytes: IMAGE_MAX_BYTES, mime: 'image/webp', magic: 'webp' }, label: 'WebP 图片' },
-  { ext: '.pdf', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/pdf', magic: 'pdf' }, label: 'PDF 文档' },
+  { ext: '.png', spec: { kind: 'image', mime: 'image/png', magic: 'png' }, label: 'PNG 图片' },
+  { ext: '.jpg', spec: { kind: 'image', mime: 'image/jpeg', magic: 'jpeg' }, label: 'JPEG 图片' },
+  { ext: '.jpeg', spec: { kind: 'image', mime: 'image/jpeg', magic: 'jpeg' }, label: 'JPEG 图片' },
+  { ext: '.gif', spec: { kind: 'image', mime: 'image/gif', magic: 'gif' }, label: 'GIF 图片' },
+  { ext: '.webp', spec: { kind: 'image', mime: 'image/webp', magic: 'webp' }, label: 'WebP 图片' },
+  { ext: '.mp4', spec: { kind: 'video', mime: 'video/mp4', magic: 'mp4' }, label: 'MP4 视频' },
+  { ext: '.m4v', spec: { kind: 'video', mime: 'video/mp4', magic: 'mp4' }, label: 'M4V 视频' },
+  { ext: '.mov', spec: { kind: 'video', mime: 'video/quicktime', magic: 'mov' }, label: 'MOV 视频' },
+  { ext: '.webm', spec: { kind: 'video', mime: 'video/webm', magic: 'ebml' }, label: 'WebM 视频' },
+  { ext: '.mkv', spec: { kind: 'video', mime: 'video/x-matroska', magic: 'ebml' }, label: 'MKV 视频' },
+  { ext: '.ogv', spec: { kind: 'video', mime: 'video/ogg', magic: 'ogg' }, label: 'OGV 视频' },
+  { ext: '.avi', spec: { kind: 'video', mime: 'video/x-msvideo', magic: 'avi' }, label: 'AVI 视频' },
+  { ext: '.pdf', spec: { kind: 'file', mime: 'application/pdf', magic: 'pdf' }, label: 'PDF 文档' },
   {
     ext: '.docx',
     spec: {
       kind: 'file',
-      maxBytes: ARCHIVE_MAX_BYTES,
       mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       magic: 'zip',
     },
@@ -121,7 +141,6 @@ const FILE_SPEC_ENTRIES: readonly FileSpecEntry[] = [
     ext: '.xlsx',
     spec: {
       kind: 'file',
-      maxBytes: ARCHIVE_MAX_BYTES,
       mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       magic: 'zip',
     },
@@ -131,28 +150,27 @@ const FILE_SPEC_ENTRIES: readonly FileSpecEntry[] = [
     ext: '.pptx',
     spec: {
       kind: 'file',
-      maxBytes: ARCHIVE_MAX_BYTES,
       mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       magic: 'zip',
     },
     label: 'PPT 演示文稿',
   },
-  { ext: '.rtf', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/rtf', magic: 'rtf' }, label: 'RTF 文档' },
-  { ext: '.zip', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/zip', magic: 'zip' }, label: 'ZIP 压缩包' },
-  { ext: '.tar', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/x-tar', magic: 'tar' }, label: 'TAR 归档' },
-  { ext: '.gz', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/gzip', magic: 'gzip' }, label: 'GZIP 压缩包' },
-  { ext: '.tgz', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/gzip', magic: 'gzip' }, label: 'TGZ 压缩包' },
-  { ext: '.7z', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/x-7z-compressed', magic: '7z' }, label: '7Z 压缩包' },
-  { ext: '.bz2', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/x-bzip2', magic: 'bz2' }, label: 'BZIP2 压缩包' },
-  { ext: '.xz', spec: { kind: 'file', maxBytes: ARCHIVE_MAX_BYTES, mime: 'application/x-xz', magic: 'xz' }, label: 'XZ 压缩包' },
+  { ext: '.rtf', spec: { kind: 'file', mime: 'application/rtf', magic: 'rtf' }, label: 'RTF 文档' },
+  { ext: '.zip', spec: { kind: 'file', mime: 'application/zip', magic: 'zip' }, label: 'ZIP 压缩包' },
+  { ext: '.tar', spec: { kind: 'file', mime: 'application/x-tar', magic: 'tar' }, label: 'TAR 归档' },
+  { ext: '.gz', spec: { kind: 'file', mime: 'application/gzip', magic: 'gzip' }, label: 'GZIP 压缩包' },
+  { ext: '.tgz', spec: { kind: 'file', mime: 'application/gzip', magic: 'gzip' }, label: 'TGZ 压缩包' },
+  { ext: '.7z', spec: { kind: 'file', mime: 'application/x-7z-compressed', magic: '7z' }, label: '7Z 压缩包' },
+  { ext: '.bz2', spec: { kind: 'file', mime: 'application/x-bzip2', magic: 'bz2' }, label: 'BZIP2 压缩包' },
+  { ext: '.xz', spec: { kind: 'file', mime: 'application/x-xz', magic: 'xz' }, label: 'XZ 压缩包' },
 ];
 
-const FILE_SPECS = new Map<string, OutboundSpec>(FILE_SPEC_ENTRIES.map((entry) => [entry.ext, entry.spec]));
+const FILE_SPECS = new Map<string, Omit<OutboundSpec, 'maxBytes'>>(FILE_SPEC_ENTRIES.map((entry) => [entry.ext, entry.spec]));
 
 const TEXT_EXTS = new Set<string>(OUTBOUND_TEXT_EXTS);
 const REJECTED_EXTS = new Set<string>(OUTBOUND_REJECTED_EXTS);
 
-/** Human label for a delivered file, e.g. `PNG 图片` / `TXT 文件`. */
+/** Human label for a delivered file, e.g. `PNG 图片` / `MP4 视频` / `TXT 文件`. */
 export const TYPE_LABELS = new Map<string, string>([
   ...FILE_SPEC_ENTRIES.map((entry): [string, string] => [entry.ext, entry.label]),
   ['.md', 'Markdown 文件'],
@@ -187,6 +205,17 @@ const BINARY_MAGICS: Array<{ label: string; bytes: readonly number[] }> = [
   { label: 'PE', bytes: [0x4d, 0x5a] },
 ];
 
+/** Top-level QuickTime container atoms found at byte offset 4 of `.mov` files. */
+const MOV_ATOMS: ReadonlyArray<readonly number[]> = [
+  [0x66, 0x74, 0x79, 0x70], // ftyp
+  [0x6d, 0x6f, 0x6f, 0x76], // moov
+  [0x6d, 0x64, 0x61, 0x74], // mdat
+  [0x77, 0x69, 0x64, 0x65], // wide
+  [0x66, 0x72, 0x65, 0x65], // free
+  [0x73, 0x6b, 0x69, 0x70], // skip
+  [0x70, 0x6e, 0x6f, 0x74], // pnot
+];
+
 function hasBytes(head: Buffer, expected: readonly number[], offset = 0): boolean {
   if (head.length < offset + expected.length) return false;
   for (let i = 0; i < expected.length; i += 1) {
@@ -204,6 +233,11 @@ const MAGIC_CHECKS: Record<OutboundMagic, (head: Buffer) => boolean> = {
   jpeg: magicPrefix([0xff, 0xd8, 0xff]),
   gif: magicPrefix([0x47, 0x49, 0x46, 0x38]),
   webp: (head) => hasBytes(head, [0x52, 0x49, 0x46, 0x46], 0) && hasBytes(head, [0x57, 0x45, 0x42, 0x50], 8),
+  mp4: (head) => head.length >= 12 && hasBytes(head, [0x66, 0x74, 0x79, 0x70], 4),
+  mov: (head) => head.length >= 8 && MOV_ATOMS.some((atom) => hasBytes(head, atom, 4)),
+  ebml: magicPrefix([0x1a, 0x45, 0xdf, 0xa3]),
+  ogg: magicPrefix([0x4f, 0x67, 0x67, 0x53]),
+  avi: (head) => hasBytes(head, [0x52, 0x49, 0x46, 0x46], 0) && hasBytes(head, [0x41, 0x56, 0x49, 0x20], 8),
   pdf: magicPrefix([0x25, 0x50, 0x44, 0x46, 0x2d]),
   zip: magicPrefix([0x50, 0x4b]),
   gzip: magicPrefix([0x1f, 0x8b]),
@@ -216,9 +250,13 @@ const MAGIC_CHECKS: Record<OutboundMagic, (head: Buffer) => boolean> = {
 
 /**
  * The whitelist, as a decision. Extension only — the caller supplies no MIME, and none is trusted.
- * Throws `type_not_allowed` for everything outside the three tables above.
+ * Throws `type_not_allowed` for everything outside the allow-list tables above.
  */
-export function classifyOutboundExt(rawExt: string, rawName?: string): OutboundSpec & { ext: string } {
+export function classifyOutboundExt(
+  rawExt: string,
+  rawName?: string,
+  maxFileBytes: number = DEFAULT_OUTBOUND_MAX_FILE_BYTES,
+): OutboundSpec & { ext: string } {
   const ext = rawExt.toLowerCase();
   const base = (rawName ?? '').toLowerCase();
   if (base && (SECRET_BASENAMES.has(base) || base.startsWith('.env.'))) {
@@ -228,16 +266,16 @@ export function classifyOutboundExt(rawExt: string, rawName?: string): OutboundS
     throw new OutboundFileError('type_not_allowed', '没有扩展名的文件不能投递：先确认它是什么类型。');
   }
   const spec = FILE_SPECS.get(ext);
-  if (spec) return { ...spec, ext };
+  if (spec) return { ...spec, maxBytes: maxFileBytes, ext };
   if (TEXT_EXTS.has(ext)) {
-    return { kind: 'file', maxBytes: TEXT_MAX_BYTES, mime: 'text/plain; charset=utf-8', ext };
+    return { kind: 'file', maxBytes: maxFileBytes, mime: 'text/plain; charset=utf-8', ext };
   }
   if (REJECTED_EXTS.has(ext)) {
     throw new OutboundFileError('type_not_allowed', `不允许投递 ${ext} 文件（可执行文件 / 脚本 / 密钥 / 旧版二进制容器）。`);
   }
   throw new OutboundFileError(
     'type_not_allowed',
-    `不支持的文件类型 ${ext}。可投递：图片（png/jpg/gif/webp）、纯文本与源码（含 html/svg）、pdf、office（docx/xlsx/pptx/rtf）、压缩包（zip/tar/gz/tgz/7z/bz2/xz）。`,
+    `不支持的文件类型 ${ext}。可投递：图片（png/jpg/gif/webp）、视频（mp4/m4v/mov/webm/mkv/ogv/avi）、纯文本与源码（含 html/svg）、pdf、office（docx/xlsx/pptx/rtf）、压缩包（zip/tar/gz/tgz/7z/bz2/xz）。`,
   );
 }
 
@@ -264,24 +302,30 @@ export function isUtf8Text(bytes: Buffer): boolean {
 }
 
 /**
- * Content check, after the bytes are in hand. Images / documents / archives must carry their own magic (and never
- * start with executable headers); text must be UTF-8 and must not be an executable wearing a `.txt` hat.
+ * Header-only content validation for streaming copies (512 bytes covers every magic signature we inspect).
+ * Text files still validate UTF-8 across every streamed chunk.
  */
-export function validateOutboundContent(spec: OutboundSpec, bytes: Buffer, displayName: string): void {
-  if (bytes.length === 0) throw new OutboundFileError('empty_file', `「${displayName}」是空文件，不能投递。`);
-  const executable = executableMagic(bytes);
+export function validateOutboundHeader(spec: OutboundSpec, head: Buffer, displayName: string): void {
+  if (head.length === 0) throw new OutboundFileError('empty_file', `「${displayName}」是空文件，不能投递。`);
+  const executable = executableMagic(head);
   if (executable) {
     throw new OutboundFileError('magic_mismatch', `「${displayName}」是 ${executable} 可执行文件，不能投递。`);
   }
-  if (spec.magic) {
-    if (!matchesMagic(spec.magic, bytes)) {
-      throw new OutboundFileError(
-        'magic_mismatch',
-        `「${displayName}」的内容和扩展名不一致（不是 ${spec.magic.toUpperCase()}），不能投递。`,
-      );
-    }
-    return;
+  if (spec.magic && !matchesMagic(spec.magic, head)) {
+    throw new OutboundFileError(
+      'magic_mismatch',
+      `「${displayName}」的内容和扩展名不一致（不是 ${spec.magic.toUpperCase()}），不能投递。`,
+    );
   }
+}
+
+/**
+ * Content check, after the bytes are in hand. Images / videos / documents / archives must carry their own magic
+ * (and never start with executable headers); text must be UTF-8 and must not be an executable wearing a `.txt` hat.
+ */
+export function validateOutboundContent(spec: OutboundSpec, bytes: Buffer, displayName: string): void {
+  validateOutboundHeader(spec, bytes, displayName);
+  if (spec.magic) return;
   if (!isUtf8Text(bytes)) {
     throw new OutboundFileError('magic_mismatch', `「${displayName}」不是 UTF-8 文本，不能投递。`);
   }
@@ -291,5 +335,6 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
-  return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
+  return `${Math.round(bytes / (1024 * 1024 * 102.4)) / 10} GB`;
 }
