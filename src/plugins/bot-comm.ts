@@ -154,7 +154,7 @@ export function createBotCommPlugin(services: PluginServices) {
       title: opt(str({ description: '一句话标题，显示在工作卡上。' })),
       done: opt(str({ description: '做完的判据，写给分身看。' })),
       continueId: opt(
-        str({ description: '向运行中分身追加说明（插话）或对已结束分身接着做下一轮，都填该分身的 runId（sa…），在原分身会话里处理。' }),
+        str({ description: '向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。' }),
       ),
       model: opt(str({ description: '可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。' })),
       thinkingLevel: opt(

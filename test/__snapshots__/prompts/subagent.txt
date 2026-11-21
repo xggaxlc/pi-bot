@@ -112,7 +112,7 @@
 </guidelines>
 </instructions>
 
-=== tools（29 个，紧凑 JSON 14124 字符；下面是格式化后的同一份）===
+=== tools（29 个，紧凑 JSON 14152 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -741,7 +741,7 @@
           },
           "continueId": {
             "type": "string",
-            "description": "向运行中分身追加说明（插话）或对已结束分身接着做下一轮，都填该分身的 runId（sa…），在原分身会话里处理。"
+            "description": "向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。"
           },
           "model": {
             "type": "string",
