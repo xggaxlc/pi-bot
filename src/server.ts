@@ -455,7 +455,7 @@ app.get('/api/events', async (c) => {
         // rest-of-app facts, so a page never needs a second EventSource (D45).
         if (botId && 'botId' in event.data && event.data.botId !== botId) return;
         if (initializing) {
-          if (event.type === 'ext_card' || event.type === 'ext_state') {
+          if (event.type === 'ext_card' || event.type === 'ext_state' || event.type === 'followup') {
             pendingEvents.push({ type: event.type, data: event.data });
           }
           return;

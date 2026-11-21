@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
 import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
+import type { FollowUpEventPayload } from '../contracts/followup.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
 import type {
   BoardTask,
@@ -89,7 +90,9 @@ export type PlatformEvent =
   /** Feature extension controlled state update pushed to clients. */
   | { type: 'ext_state'; data: ExtensionStateEventPayload }
   /** Feature extension interactive card projection update pushed to clients. */
-  | { type: 'ext_card'; data: ExtensionCardEventPayload };
+  | { type: 'ext_card'; data: ExtensionCardEventPayload }
+  /** Pending follow-up timers changed for a conversation (set, cancelled, fired, or failed). */
+  | { type: 'followup'; data: FollowUpEventPayload };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

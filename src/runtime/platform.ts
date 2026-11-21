@@ -125,6 +125,7 @@ export class Platform {
   readonly scheduler: SchedulerService;
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
+  readonly followUps: FollowUpService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
 
@@ -159,7 +160,6 @@ export class Platform {
   private readonly activityFeed: ActivityFeed;
   private readonly decisions: WorkDecisions;
   private readonly secretRequests: SecretRequests;
-  private readonly followUps: FollowUpService;
   private readonly runningConversations = new Map<string, string>();
   private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy'>();
   private stopping = false;

@@ -18,7 +18,7 @@ import { ConversationService, type ThreadSubscription } from './conversation-ser
 import type { ThreadDoc } from './docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
-import { FollowUpService } from './followups.js';
+import { FollowUpService, toFollowUpView } from './followups.js';
 import { conversationIdOf } from './ids.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
 import { createMigrations } from './migrations.js';
@@ -155,6 +155,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     entryTelemetryOf: host.entryTelemetryOf,
     recordEntryTelemetry: host.recordEntryTelemetry,
     decodeTiming: (message) => host.decodeTiming.getTiming(message),
+    pendingFollowUpsOf: (conversationId) =>
+      host.db.listFollowUps({ conversationId, status: 'pending', limit: 50 }).map(toFollowUpView),
   });
   const threadQuery = new ThreadQuery({ harness: host.harness, live });
 
@@ -229,6 +231,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
   });
   const webhooks = new WebhookInboxService({
     db: host.db,

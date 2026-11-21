@@ -402,6 +402,7 @@ export default function App() {
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}
           onUpdateTodos={threadActions.handleUpdateTodos}
+          onCancelFollowUp={threadActions.handleCancelFollowUp}
           onOpenProviders={handleOpenProviders}
           onOpenSettings={handleOpenSettings}
           onOpenCommandPalette={handleOpenCommandPalette}

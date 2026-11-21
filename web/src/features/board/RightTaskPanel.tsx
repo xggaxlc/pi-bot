@@ -5,6 +5,7 @@ import { Hint } from '../../components/Tooltip';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
+import { FollowUpsSection } from '../inspector/FollowUpsSection';
 import { SubagentsSection } from '../inspector/SubagentsSection';
 import { CollaborationsSection } from '../inspector/CollaborationsSection';
 import { TopicsSection } from '../inspector/TopicsSection';
@@ -54,6 +55,7 @@ export interface RightTaskPanelProps {
   onRunScheduleNow?: (scheduleId: string) => Promise<void>;
   onCancelScheduleRun?: (scheduleId: string) => Promise<void>;
   onDeleteSchedule?: (scheduleId: string) => Promise<void>;
+  onCancelFollowUp?: (followUpId: string) => Promise<void>;
   /** 「历史话题」区块的数据与回调（App 拉一次，查看器共用同一份对象）。 */
   topicsPanel?: TopicsPanelData;
   /** 底座运行数据（上下文 token、轮次、思考深度、压缩状态等）。 */
@@ -86,6 +88,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   onRunScheduleNow,
   onCancelScheduleRun,
   onDeleteSchedule,
+  onCancelFollowUp,
   topicsPanel,
   liveState,
   availableModels = [],
@@ -224,6 +227,15 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             activeBot={activeBot}
             onSelectTask={onSelectTask}
           />
+
+          {/* 3.5 跟进提醒（仅在当前会话有待触发提醒时显示） */}
+          {liveState?.followUps && liveState.followUps.length > 0 && (
+            <FollowUpsSection
+              key={liveState.conversationId}
+              followUps={liveState.followUps}
+              onCancelFollowUp={onCancelFollowUp}
+            />
+          )}
 
           {/* 4. 定时任务（保留 id="inspector-scheduled-tasks" 锚点） */}
           <div id="inspector-scheduled-tasks">

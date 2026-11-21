@@ -38,6 +38,7 @@ const {
   changedLockfiles,
   checkInFlightWork,
   formatInFlightReport,
+  isFollowUpAlarm,
   isRoutineAlarm,
   lockfileFingerprints,
   normalizeTaskKind,
@@ -1012,4 +1013,91 @@ test('G-15: CLI upgrade 在 --detach 与前台模式下均打印 inFlight.error 
     assert.ok(w.includes('runtime.db'), 'CLI 警告应提示未能读取 runtime.db');
     assert.ok(w.includes('file is not a database'), 'CLI 警告应包含具体 error');
   }
+});
+
+// ---------------------------------------------------------------- app.followup：睡着的跟进提醒不拦升级
+
+function followUpRecord(phase: string, fireAt = 1_794_459_600_000): Record<string, unknown> {
+  return {
+    id: 1,
+    conversationId: 1,
+    kind: 'app.followup',
+    version: 1,
+    input: { followUpId: 'fu_test1' },
+    background: true,
+    abortRequested: false,
+    state: { status: 'sleeping', checkpoint: { phase, fireAt }, until: fireAt },
+    startedAt: 1_794_455_331_726,
+  };
+}
+
+test('isFollowUpAlarm: 仅放行 app.followup + sleeping + wait', () => {
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: 'wait' }), true);
+  assert.equal(isFollowUpAlarm({ kind: 'app.followup', status: 'sleeping', phase: 'wait' }), true);
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'running', phase: 'wait' }), false, '正在投递中算在途');
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'pending', phase: 'wait' }), false);
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'completing', phase: 'wait' }), false);
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: null }), false, '读不到相位算在途');
+  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: 'other' }), false);
+  assert.equal(isFollowUpAlarm({ kind: '"app.assignment"', status: 'sleeping', phase: 'wait' }), false);
+});
+
+test('在途检查: 睡着的 app.followup 不拦升级，与 app.routine 共存也不拦', async () => {
+  const onlyFollowUpDir = await makeDataDir({
+    tasks: [
+      { id: 51, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
+      { id: 52, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
+    ],
+  });
+  const onlyReport = checkInFlightWork({ dataDir: onlyFollowUpDir });
+  assert.equal(onlyReport.blocked, false, '只有睡着的 app.followup 不该拦升级');
+  assert.equal(onlyReport.total, 0);
+  assert.equal(onlyReport.items.length, 0);
+  assert.equal(onlyReport.message, '没有在途工作（harness 任务只有睡着的跟进提醒）');
+
+  const mixedDir = await makeDataDir({
+    tasks: [
+      { id: 61, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
+      { id: 62, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
+    ],
+  });
+  const mixedReport = checkInFlightWork({ dataDir: mixedDir });
+  assert.equal(mixedReport.blocked, false, '睡着的定时闹钟与跟进提醒共存时不该拦升级');
+  assert.equal(mixedReport.total, 0);
+  assert.equal(mixedReport.message, '没有在途工作（harness 任务只有睡着的定时闹钟与跟进提醒）');
+});
+
+test('在途检查: running 态或无相位的 app.followup 照旧算在途，并从 follow_ups 账本命可读标题', async () => {
+  const dataDir = await makeDataDir({
+    bots: [{ id: 'b-fu', name: '小跟' }],
+    tasks: [
+      { id: 71, status: 'running', kind: 'app.followup', record: followUpRecord('wait') },
+      { id: 72, status: 'sleeping', kind: 'app.followup' },
+    ],
+  });
+  const db = new BotDb(path.join(dataDir, 'bot.db'));
+  try {
+    db.insertFollowUp({
+      id: 'fu_active',
+      botId: 'b-fu',
+      conversationId: '1',
+      reason: '检查发布流水线状态',
+      fireAt: Date.now() + 60_000,
+      createdAt: 1_700_000_000_000,
+    });
+    db.setFollowUpRuntimeTaskId('fu_active', '71');
+  } finally {
+    db.close();
+  }
+
+  const report = checkInFlightWork({ dataDir });
+  assert.equal(report.blocked, true);
+  assert.equal(report.total, 2);
+  const runningItem = report.items.find((item) => item.runtimeTaskId === '71');
+  assert.ok(runningItem);
+  assert.equal(runningItem.id, 'fu_active');
+  assert.equal(runningItem.label, '跟进提醒');
+  assert.equal(runningItem.botName, '小跟');
+  assert.equal(runningItem.title, '检查发布流水线状态');
+  assert.equal(runningItem.status, 'running');
 });

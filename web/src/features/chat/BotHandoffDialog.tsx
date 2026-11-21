@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Loader2, Clock, Target, ChevronDown, Cpu, Sparkles } from 'lucide-react';
-import { BotConfig, ModelInfo, QueuedSubmission } from '../../types';
+import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
@@ -15,6 +15,7 @@ import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
 import { HandoffTraceItem } from './handoff/HandoffTraceItem';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
 import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
+import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
 
@@ -41,6 +42,8 @@ interface BotHandoffDialogProps {
   onPreviewQueueItem?: (item: QueuedSubmission) => void;
   /** 测试注入的初始排队列表（SSR 静态渲染用）。 */
   initialQueue?: QueuedSubmission[];
+  /** 测试注入的初始跟进提醒列表（SSR 静态渲染用）。 */
+  initialFollowUps?: FollowUpView[];
 }
 
 /**
@@ -60,12 +63,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   onOpenBot,
   onPreviewQueueItem,
   initialQueue,
+  initialFollowUps,
 }) => {
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
   const {
     entries,
     queue,
+    followUps,
     queueExpanded,
     setQueueExpanded,
     loading,
@@ -88,10 +93,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     handleSteerQueue,
     handleInterruptQueue,
     handleCancelQueue,
+    handleCancelFollowUp,
     handleCancelTask,
     handleKeyDown,
   } = useBotHandoff(open, task);
   const effectiveQueue = queue.length > 0 ? queue : initialQueue ?? [];
+  const effectiveFollowUps = followUps.length > 0 ? followUps : initialFollowUps ?? [];
 
   const [specExpanded, setSpecExpanded] = useState(false);
   /**
@@ -290,6 +297,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {/* 4 & 5. 实时执行状态与终态结论卡片 */}
             <HandoffOutcomeCards current={current} allBots={allBots} onOpenBot={onOpenBot} />
           </div>
+
+          {/* 独立任务会话的待触发跟进提醒 */}
+          {target.source === 'task-session' && effectiveFollowUps.length > 0 && (
+            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
+              <FollowUpPanel
+                key={executionConvId ?? ''}
+                followUps={effectiveFollowUps}
+                onCancelFollowUp={handleCancelFollowUp}
+              />
+            </div>
+          )}
 
           {/* 尚未生效的待处理队列（仅限独立任务/分身会话）：关闭重开不丢，可取消或打断立即执行 */}
           {target.source === 'task-session' && effectiveQueue.length > 0 && (

@@ -12,6 +12,7 @@ import type { ThreadDoc, TodosDoc } from './docs.js';
 import { conversationKey } from './ids.js';
 import type { ModelManager } from './models.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
+import type { FollowUpView } from '../contracts/followup.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type {
   CompactionFailureView,
@@ -143,6 +144,8 @@ export interface LiveViewDeps {
   }): void;
   /** Resolves measured decode duration (ms) for completed assistant messages when tracked on this runtime. */
   decodeTiming?: DecodeTimingResolver;
+  /** Pending one-shot session follow-up timers (`follow_ups`), ordered by `fireAt ASC`. */
+  pendingFollowUpsOf?(conversationId: string): FollowUpView[];
 }
 
 /**
@@ -399,6 +402,10 @@ export function createLiveView(deps: LiveViewDeps) {
         ...(ttftMs !== undefined ? { ttftMs } : {}),
         ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
         ...(todos && todos.length > 0 ? { todos } : {}),
+        ...(() => {
+          const followUps = deps.pendingFollowUpsOf?.(threadKey);
+          return followUps && followUps.length > 0 ? { followUps } : {};
+        })(),
       };
     },
 

@@ -17,6 +17,8 @@ import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform } from '../runtime/platform.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
+import type { FollowUpStatus } from '../contracts/followup.js';
+import { toFollowUpView } from '../runtime/followups.js';
 import { InvalidMessageReplyError } from '../runtime/conversation-service.js';
 import { CodedHttpException, parseJsonBody } from './http.js';
 
@@ -327,6 +329,39 @@ export function registerThreads(app: Hono, platform: Platform): void {
       return c.json({ error: result.message, code: result.code }, result.status);
     }
     return c.json({ ok: true, todos: result.todos });
+  });
+
+  app.get('/api/threads/:conversationId/followups', (c) => {
+    const conversationId = c.req.param('conversationId');
+    if (!/^[1-9]\d*$/.test(conversationId) || !Number.isSafeInteger(Number(conversationId))) {
+      return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+    }
+    const rawStatus = c.req.query('status');
+    let status: FollowUpStatus | undefined;
+    if (rawStatus !== undefined && rawStatus !== '') {
+      if (rawStatus === 'pending' || rawStatus === 'fired' || rawStatus === 'cancelled' || rawStatus === 'failed') {
+        status = rawStatus;
+      } else {
+        return c.json({ error: `无效的跟进状态：${rawStatus}`, code: 'invalid_status' }, 400);
+      }
+    }
+    const followUps = platform.followUps.listFollowUps({ conversationId, status }).map(toFollowUpView);
+    return c.json({ followUps });
+  });
+
+  app.delete('/api/threads/:conversationId/followups/:followUpId', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    if (!/^[1-9]\d*$/.test(conversationId) || !Number.isSafeInteger(Number(conversationId))) {
+      return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+    }
+    const followUpId = c.req.param('followUpId');
+    const result = await platform.followUps.cancelFollowUp({ id: followUpId, conversationId });
+    if (result.ok === false) {
+      const status = result.code === 'not_found' ? 404 : result.code === 'not_pending' ? 409 : 400;
+      return c.json({ error: result.message, code: result.code ?? 'cancel_failed' }, status);
+    }
+    const followUps = platform.followUps.listFollowUps({ conversationId, status: 'pending' }).map(toFollowUpView);
+    return c.json({ ok: true, followUp: toFollowUpView(result.followUp), followUps });
   });
 
   /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */

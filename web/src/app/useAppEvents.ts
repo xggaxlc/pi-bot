@@ -25,6 +25,7 @@ import type {
   BoardTask,
   ExtensionCardEventPayload,
   ExtensionStateEventPayload,
+  FollowUpEventPayload,
   LiveStateView,
   ScheduledTask,
   SecretRequestStatus,
@@ -360,6 +361,31 @@ export function useAppEvents({
         if (!data) return;
         sseLiveRef.current = conversationId;
         setLiveState((prev) => mergeLiveState(prev, data));
+      });
+
+      es.addEventListener('followup', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        const data = parseEventData<FollowUpEventPayload>(e, 'followup');
+        if (!data || data.conversationId !== conversationId) return;
+        const nextFollowUps = Array.isArray(data.followUps) && data.followUps.length > 0 ? data.followUps : undefined;
+        setLiveState((prev) => {
+          if (!prev) {
+            if (!nextFollowUps) return prev;
+            return {
+              conversationId: data.conversationId,
+              running: false,
+              partial: '',
+              tools: [],
+              followUps: nextFollowUps,
+            };
+          }
+          if (prev.conversationId && prev.conversationId !== data.conversationId) return prev;
+          return {
+            ...prev,
+            followUps: nextFollowUps,
+          };
+        });
       });
 
       attachUnreadFeed(es, {

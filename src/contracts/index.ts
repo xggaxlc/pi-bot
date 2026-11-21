@@ -2,6 +2,7 @@ export * from './bot.js';
 export * from './desktop.js';
 export * from './environments.js';
 export * from './extensions.js';
+export * from './followup.js';
 export * from './mcp.js';
 export * from './memory.js';
 export * from './providers.js';

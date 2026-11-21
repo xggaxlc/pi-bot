@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BoardTask, ModelRef, QueuedSubmission, SubagentRun, ThinkingLevel, ThreadEntry } from '../../../types';
-import { api } from '../../../lib/api';
+import { BoardTask, FollowUpView, ModelRef, QueuedSubmission, SubagentRun, ThinkingLevel, ThreadEntry } from '../../../types';
+import { api, cancelThreadFollowUp } from '../../../lib/api';
 import { resolveExecutionTarget } from '../../../lib/taskExecutionView';
 import {
   HandoffTask,
@@ -12,7 +12,7 @@ import {
 
 interface ThreadDetailResponse {
   entries?: ThreadEntry[];
-  live?: { queue?: QueuedSubmission[]; model?: ModelRef; thinkingLevel?: ThinkingLevel };
+  live?: { queue?: QueuedSubmission[]; followUps?: FollowUpView[]; model?: ModelRef; thinkingLevel?: ThinkingLevel };
 }
 
 /** 弹窗刚打开且首次条目落盘后，只自动跳一次到底部；后续轮询或重绘不打断用户回看上文。 */
@@ -29,6 +29,7 @@ export function shouldScrollHandoffToBottom(input: {
 export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [queue, setQueue] = useState<QueuedSubmission[]>([]);
+  const [followUps, setFollowUps] = useState<FollowUpView[]>([]);
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -71,6 +72,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     }
     setEntries([]);
     setQueue([]);
+    setFollowUps([]);
     setQueueExpanded(false);
     setLiveTask(null);
     setSubagentRuntime(null);
@@ -102,8 +104,10 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       }
       if (allowQueue && res?.live) {
         setQueue(res.live.queue ?? []);
+        setFollowUps(res.live.followUps ?? []);
       } else if (!allowQueue) {
         setQueue([]);
+        setFollowUps([]);
       }
     } catch {
       // 容错忽略
@@ -131,6 +135,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     if (!open || !task || !executionConvId) {
       setEntries([]);
       setQueue([]);
+      setFollowUps([]);
       return;
     }
     let cancelled = false;
@@ -143,6 +148,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         if (cancelled || activeTargetRef.current !== key) return;
         setEntries(res?.entries ?? []);
         setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
+        setFollowUps(canReadTaskQueue ? res?.live?.followUps ?? [] : []);
         if (canReadTaskQueue && subagent && (res?.live?.model || res?.live?.thinkingLevel)) {
           setSubagentRuntime((prev) => ({
             model: res.live?.model ?? prev?.model,
@@ -154,6 +160,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         if (cancelled || activeTargetRef.current !== key) return;
         setEntries([]);
         setQueue([]);
+        setFollowUps([]);
       })
       .finally(() => {
         if (!cancelled) {
@@ -314,6 +321,14 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     await fetchEntries(executionConvId, current.id, true);
   };
 
+  const handleCancelFollowUp = async (followUpId: string) => {
+    if (!executionConvId || !current || !canReadTaskQueue) return;
+    const requestKey = `${current.id}:${executionConvId}`;
+    const res = await cancelThreadFollowUp(executionConvId, followUpId);
+    if (activeTargetRef.current !== requestKey) return;
+    setFollowUps(res.followUps);
+  };
+
   // 立即中止任务
   const handleCancelTask = async () => {
     if (cancelling || !isActive || !current) return;
@@ -369,6 +384,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   return {
     entries,
     queue,
+    followUps,
     queueExpanded,
     setQueueExpanded,
     loading,
@@ -391,6 +407,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     handleSteerQueue,
     handleInterruptQueue,
     handleCancelQueue,
+    handleCancelFollowUp,
     handleCancelTask,
     handleKeyDown,
   };
