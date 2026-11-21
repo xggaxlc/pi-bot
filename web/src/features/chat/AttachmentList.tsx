@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Download, Eye, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Film, Maximize2, Trash2 } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { AlertTriangle, Download, Eye, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Film, Maximize2, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
 import { attachmentDownloadHref } from '../../lib/attachments';
@@ -135,6 +135,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
 }) => {
   /** 本地记下已删除的**原始序号**：服务端已经把附件摘掉，重取会话时也看不到它。 */
   const [removed, setRemoved] = useState<Record<number, true>>({});
+  const [videoErrors, setVideoErrors] = useState<Record<number, true>>({});
+  const videoRefs = useRef<Record<number, HTMLVideoElement | null>>({});
   const [target, setTarget] = useState<{ index: number; name: string } | null>(null);
   const [previewTarget, setPreviewTarget] = useState<ThreadAttachment | null>(null);
   const [busy, setBusy] = useState(false);
@@ -146,6 +148,12 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     .map((att, index) => ({ att, index }))
     .filter(({ index }) => !removed[index]);
   const imageRows = rows.filter(({ att }) => att.kind === 'image' && att.url);
+  // 「下载」胶囊用 emerald-700/800（亮）/ emerald-300/200（暗）：`--accent-brand` 压在 `--accent-brand-soft` 上只有
+  // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
+  // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
+  const downloadPillClass = isBot
+    ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
+    : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
 
   const confirm = async () => {
     if (!target || !conversationId || !entryId) return;
@@ -233,7 +241,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             );
           }
 
-          const isVideo = (att.kind === 'video' || previewKindFor(att.name) === 'video') && Boolean(att.url);
+          const isVideo =
+            (att.kind === 'video' || (att.kind !== 'text' && previewKindFor(att.name) === 'video')) && Boolean(att.url);
           if (isVideo) {
             const { Icon, badgeClass } = visualFor(att.name, isBot);
             const ext = extensionOf(att.name);
@@ -242,18 +251,32 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             const videoCardClass = isBot
               ? 'overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm'
               : 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs';
+            const hasVideoError = videoErrors[index] === true;
             return (
               <li key={`${att.url}-${index}`} className="group relative w-full min-w-0 max-w-full sm:max-w-[420px]">
                 <div className={videoCardClass} data-attachment-variant={isBot ? 'bot' : 'default'} data-attachment-video={att.name}>
                   <div className="relative bg-black">
-                    <video
-                      src={att.url!}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      aria-label={`视频 ${att.name}`}
-                      className="block w-full max-h-[260px] object-contain bg-black"
-                    />
+                    {hasVideoError ? (
+                      <div className="flex min-h-[120px] flex-col items-center justify-center gap-1.5 bg-[var(--bg-surface-2)] px-4 py-5 text-center">
+                        <AlertTriangle className="h-5 w-5 text-amber-500" />
+                        <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                          当前浏览器暂不支持直接播放此视频格式，请下载后观看。
+                        </p>
+                      </div>
+                    ) : (
+                      <video
+                        ref={(el) => {
+                          videoRefs.current[index] = el;
+                        }}
+                        src={att.url!}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        aria-label={`视频 ${att.name}`}
+                        onError={() => setVideoErrors((prev) => ({ ...prev, [index]: true }))}
+                        className="block w-full max-h-[260px] object-contain bg-black"
+                      />
+                    )}
                   </div>
                   <div className="flex items-stretch border-t border-[var(--border-subtle)]">
                     <a
@@ -270,13 +293,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">{att.name}</span>
                         <span className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] tabular-nums">{metaLabel}</span>
                       </span>
-                      <span
-                        className={
-                          isBot
-                            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
-                            : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]'
-                        }
-                      >
+                      <span className={downloadPillClass}>
                         <Download className="w-3.5 h-3.5 shrink-0" />
                         <span className="hidden sm:inline">下载</span>
                       </span>
@@ -286,7 +303,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         type="button"
                         data-attachment-preview={att.name}
                         aria-label={`预览 ${att.name}`}
-                        onClick={() => setPreviewTarget(att)}
+                        onClick={() => {
+                          videoRefs.current[index]?.pause();
+                          setPreviewTarget(att);
+                        }}
                         className="flex min-w-11 shrink-0 items-center justify-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11.5px] sm:px-3 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                       >
                         <Maximize2 className="w-3.5 h-3.5" />
@@ -325,12 +345,6 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const cardClass = isBot
             ? 'flex items-stretch overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:border-y-stone-400/70 hover:border-r-stone-400/70 dark:hover:border-y-stone-500/70 dark:hover:border-r-stone-500/70'
             : 'flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs transition-colors hover:border-stone-400/70 dark:hover:border-stone-500/70';
-          // 「下载」胶囊用 emerald-700/800（亮）/ emerald-300/200（暗）：`--accent-brand` 压在 `--accent-brand-soft` 上只有
-          // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
-          // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
-          const downloadPillClass = isBot
-            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
-            : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
 
           // 非图片：类型色标 + 文件名/元信息 + 显眼下载动作；可预览与删除按钮内嵌右侧分段栏，避免悬浮圆钮压边。
           // 移动端（`sm:` 以下）三块动作区只留图标：文字标签占掉的宽度本来会把 `flex-1` 的文件名压成「PLA…」，

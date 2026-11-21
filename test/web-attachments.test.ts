@@ -544,6 +544,18 @@ test('FilePreviewDialog renders Markdown attachments as formatted HTML (not raw 
   );
   assert.match(withThink, /<h2>正文<\/h2>/);
   assert.equal(withThink.includes('已完成深度思考'), false, 'Markdown 预览不渲染思考折叠卡');
+
+  // Markdown 渲染必须安全过滤脚本与 javascript: 协议链接（不启用 raw HTML 执行）。
+  const xssHtml = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'untrusted.md', url: '/api/bots/b1/uploads/untrusted.md', bytes: 80 },
+      initialContent: '<script>alert(1)</script>\n\n[点我](javascript:alert(1))',
+    }),
+  );
+  assert.equal(xssHtml.includes('<script>'), false, 'Markdown 预览不得输出原生 <script> 标签');
+  assert.equal(xssHtml.includes('javascript:alert'), false, 'Markdown 预览不得保留 javascript: 链接');
 });
 
 test('FilePreviewDialog and AttachmentList render video preview without hitting the 1 MB text cap', async () => {
@@ -583,6 +595,14 @@ test('FilePreviewDialog and AttachmentList render video preview without hitting 
   assert.match(listHtml, /data-attachment-preview="演示录屏\.mp4"/);
   assert.match(listHtml, /data-attachment-file="演示录屏\.mp4"/);
   assert.match(listHtml, /data-attachment-delete="0"/);
+
+  // kind === 'text' 的纯文本文件即使扩展名像视频也不渲染成坏掉的 <video> 播放器。
+  const textMisnamedHtml = await renderUi(
+    h(AttachmentList, {
+      attachments: [{ name: 'notes.mp4', kind: 'text', url: '/uploads/notes.mp4', bytes: 64 }],
+    }),
+  );
+  assert.doesNotMatch(textMisnamedHtml, /<video[\s>]/);
 });
 
 test('attachmentDownloadHref and download links pass ?filename= for /api/bots/:id/uploads/:storedName', async () => {

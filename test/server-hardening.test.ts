@@ -219,6 +219,31 @@ test('GET /api/bots/:id/uploads/:name serves video inline with HTTP Range suppor
   });
   assert.equal(invalid.status, 416);
   assert.equal(invalid.headers.get('content-range'), `bytes */${body.length}`);
+
+  // 7. HEAD returns headers without streaming body (both full and partial)
+  const headFull = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, { method: 'HEAD' });
+  assert.equal(headFull.status, 200);
+  assert.equal(headFull.headers.get('accept-ranges'), 'bytes');
+  assert.equal(headFull.headers.get('content-length'), String(body.length));
+  assert.equal(await headFull.text(), '');
+
+  const headPartial = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, {
+    method: 'HEAD',
+    headers: { Range: 'bytes=0-9' },
+  });
+  assert.equal(headPartial.status, 206);
+  assert.equal(headPartial.headers.get('content-range'), `bytes 0-9/${body.length}`);
+  assert.equal(await headPartial.text(), '');
+
+  // 8. Unit edge cases of parseByteRange
+  const { parseByteRange } = await import('../src/media/inbound-attachments.js');
+  assert.deepEqual(parseByteRange(undefined, 100), { kind: 'full' });
+  assert.deepEqual(parseByteRange('bytes=0-9999', 100), { kind: 'partial', start: 0, end: 99 });
+  assert.deepEqual(parseByteRange('bytes=0-1, 2-3', 100), { kind: 'full' });
+  assert.deepEqual(parseByteRange('bytes=0-0', 0), { kind: 'unsatisfiable' });
+  assert.deepEqual(parseByteRange('bytes=10-5', 100), { kind: 'unsatisfiable' });
+  assert.deepEqual(parseByteRange('bytes=-0', 100), { kind: 'unsatisfiable' });
+  assert.deepEqual(parseByteRange('bytes=abc-def', 100), { kind: 'unsatisfiable' });
 });
 
 test('GET /api/bootstrap strips obsolete and unconsumed fields', async () => {

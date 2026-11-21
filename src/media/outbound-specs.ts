@@ -8,6 +8,11 @@ export const MAX_ROUND_FILES = 8;
 export const DEFAULT_OUTBOUND_MAX_FILE_MB = 1024;
 export const DEFAULT_OUTBOUND_MAX_FILE_BYTES = DEFAULT_OUTBOUND_MAX_FILE_MB * 1024 * 1024;
 
+/**
+ * Round byte ceiling derived from the configured single-file limit (`maxFileBytes * MAX_ROUND_FILES`).
+ * In normal operation `MAX_ROUND_FILES` bounds a round first; this ceiling still catches mid-round limit
+ * reductions or stricter caller-supplied caps.
+ */
 export function roundMaxBytesFor(maxFileBytes: number = DEFAULT_OUTBOUND_MAX_FILE_BYTES): number {
   return maxFileBytes * MAX_ROUND_FILES;
 }

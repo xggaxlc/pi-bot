@@ -351,12 +351,12 @@ function asciiFallbackFilename(downloadName: string, storedName: string): string
  */
 export function buildUploadContentDisposition(
   storedName: string,
-  options: { isImage?: boolean; inline?: boolean; requestedFilename?: string },
+  options: { inline: boolean; requestedFilename?: string },
 ): string {
   const downloadName = resolveDownloadFilename(storedName, options.requestedFilename);
   const fallback = asciiFallbackFilename(downloadName, storedName);
   const encoded = encodeRFC5987(downloadName);
-  const disposition = (options.inline ?? options.isImage ?? false) ? 'inline' : 'attachment';
+  const disposition = options.inline ? 'inline' : 'attachment';
   return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 

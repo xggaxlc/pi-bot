@@ -363,6 +363,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
         headers['Content-Security-Policy'] = 'sandbox';
       }
 
+      const isHead = c.req.method === 'HEAD';
       const range = parseByteRange(c.req.header('range'), totalSize);
       if (range.kind === 'unsatisfiable') {
         headers['Content-Range'] = `bytes */${totalSize}`;
@@ -372,13 +373,14 @@ export function registerThreads(app: Hono, platform: Platform): void {
         const length = range.end - range.start + 1;
         headers['Content-Range'] = `bytes ${range.start}-${range.end}/${totalSize}`;
         headers['Content-Length'] = String(length);
+        if (isHead) return new Response(null, { status: 206, headers });
         const stream = fs.createReadStream(file, { start: range.start, end: range.end });
         return new Response(Readable.toWeb(stream) as ReadableStream, { status: 206, headers });
       }
 
       headers['Content-Length'] = String(totalSize);
-      if (totalSize === 0) {
-        return new Response(new Uint8Array(0), { status: 200, headers });
+      if (isHead || totalSize === 0) {
+        return new Response(isHead ? null : new Uint8Array(0), { status: 200, headers });
       }
       const stream = fs.createReadStream(file);
       return new Response(Readable.toWeb(stream) as ReadableStream, { status: 200, headers });

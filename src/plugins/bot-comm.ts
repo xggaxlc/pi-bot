@@ -1,13 +1,10 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { readRemoteOutboundSource } from '../media/outbound-files.js';
-import type { OutboundSourceBytes } from '../media/outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { listBotSecrets } from '../domain/secrets.js';
-import { resolveBotMaxAttachmentBytes } from '../domain/settings.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -303,10 +300,10 @@ export function createBotCommPlugin(services: PluginServices) {
       }
       const conversationId = conversationKey(api.conversationId);
       const rawPath = (args.path ?? '').trim();
-      // R-f：会话绑在远程机器上时，字节从那台机器的执行环境读（路径也按它的 cwd 判）。读不到就报错；
+      // R-f：会话绑在远程机器上时，把该机器的执行环境直接交给 sendFile 流式读取（先校验归档与轮次配额，再分块拉取）。
       // **不**回头读本机同一路径 —— 那样会“投递成功”，而用户收到的是另一台机器上的同名文件，事后看不出来。
       const envId = resolveConversationEnvId(thread.env, services.store.getBot(thread.botId)?.defaultEnv);
-      let source: OutboundSourceBytes | undefined;
+      let remote: { env: NonNullable<typeof api.env>; root: string; context: typeof ctx } | undefined;
       if (!isLocalEnvId(envId)) {
         if (!api.env) {
           return {
@@ -319,24 +316,14 @@ export function createBotCommPlugin(services: PluginServices) {
             isError: true,
           };
         }
-        try {
-          source = await readRemoteOutboundSource({
-            env: api.env,
-            root: api.env.cwd,
-            rawPath,
-            context: ctx,
-            maxFileBytes: resolveBotMaxAttachmentBytes(),
-          });
-        } catch (error) {
-          return { output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
-        }
+        remote = { env: api.env, root: api.env.cwd, context: ctx };
       }
       const result = await services.sendFile({
         botId: thread.botId,
         conversationId,
         rawPath,
         caption: args.caption,
-        source,
+        remote,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },

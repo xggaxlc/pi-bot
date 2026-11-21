@@ -183,6 +183,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
         if (contentLengthHeader) {
           const declared = Number(contentLengthHeader);
           if (Number.isFinite(declared) && declared > MAX_PREVIEW_BYTES) {
+            void res.body?.cancel();
             throw new Error(`文件过大（${formatAttachmentSize(declared)}），超过 1 MB 在线预览上限，请直接下载查看。`);
           }
         }

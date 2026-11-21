@@ -414,6 +414,117 @@ test('streaming copy rejects invalid UTF-8 / NUL bytes in later chunks and rolls
     (err: unknown) => err instanceof OutboundFileError && err.code === 'magic_mismatch',
   );
   assert.equal(fs.readdirSync(uploads).length, before, 'async rollback removes partial copy');
+
+  // Multi-byte UTF-8 character ('中' = E4 B8 AD) straddling the exact 1 MB (1048576) chunk boundary must succeed.
+  const boundaryPayload = Buffer.concat([Buffer.alloc(1048575, 0x61), Buffer.from('中尾', 'utf8')]);
+  writeFile(dir, 'utf8-boundary.txt', boundaryPayload);
+  const okSync = delivered(dir, 'utf8-boundary.txt');
+  assert.deepEqual(fs.readFileSync(path.join(uploads, okSync.storedName)), boundaryPayload);
+  const okAsync = await prepareOutboundFileAsync({
+    botId: 'bot-test',
+    root,
+    rawPath: path.join(dir, 'utf8-boundary.txt'),
+    archived: false,
+    round: { count: 0, bytes: 0 },
+    uploadsDir: uploads,
+  });
+  assert.deepEqual(fs.readFileSync(path.join(uploads, okAsync.storedName)), boundaryPayload);
+
+  // Truncated multi-byte UTF-8 sequence at EOF must be rejected and rolled back.
+  const truncatedPayload = Buffer.concat([Buffer.alloc(1048575, 0x61), Buffer.from([0xe4, 0xb8])]);
+  writeFile(dir, 'utf8-truncated.txt', truncatedPayload);
+  const beforeTrunc = fs.readdirSync(uploads).length;
+  rejects(() => delivered(dir, 'utf8-truncated.txt'), 'magic_mismatch');
+  assert.equal(fs.readdirSync(uploads).length, beforeTrunc, 'truncated UTF-8 sync rollback');
+  await assert.rejects(
+    () =>
+      prepareOutboundFileAsync({
+        botId: 'bot-test',
+        root,
+        rawPath: path.join(dir, 'utf8-truncated.txt'),
+        archived: false,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'magic_mismatch',
+  );
+  assert.equal(fs.readdirSync(uploads).length, beforeTrunc, 'truncated UTF-8 async rollback');
+});
+
+test('prepareRemoteOutboundFileAsync streams via openBinaryReader (short reads, archived check before I/O, rollback)', async () => {
+  const { prepareRemoteOutboundFileAsync } = await import('../src/media/outbound-files.js');
+  const tarPayload = makeUstarTar('demo.txt');
+  let canonicalCalls = 0;
+  let openCalls = 0;
+  let readCalls = 0;
+  let closed = 0;
+
+  const makeRemoteEnv = (bytes: Buffer, maxReadLen = 100) =>
+    ({
+      id: 'pi-env:remote-stream',
+      cwd: '/srv/app',
+      canonicalPath: async (target: string) => {
+        canonicalCalls += 1;
+        return { ok: true as const, value: target };
+      },
+      openBinaryReader: async (target: string) => {
+        openCalls += 1;
+        return {
+          ok: true as const,
+          value: {
+            info: async () => ({
+              ok: true as const,
+              value: { name: path.posix.basename(target), path: target, kind: 'file' as const, size: bytes.length, mtimeMs: 1 },
+            }),
+            read: async (offset: number, length: number) => {
+              readCalls += 1;
+              if (offset >= bytes.length) return { ok: true as const, value: new Uint8Array(0) };
+              const end = Math.min(bytes.length, offset + Math.min(length, maxReadLen));
+              return { ok: true as const, value: new Uint8Array(bytes.subarray(offset, end)) };
+            },
+            close: async () => {
+              closed += 1;
+            },
+          },
+        };
+      },
+    }) as never;
+
+  const fakeCtx = { abortSignal: new AbortController().signal } as never;
+
+  // Archived session is refused BEFORE touching the remote environment at all.
+  await assert.rejects(
+    () =>
+      prepareRemoteOutboundFileAsync({
+        botId: 'bot-test',
+        env: makeRemoteEnv(tarPayload),
+        root: '/srv/app',
+        rawPath: 'bundle.tar',
+        context: fakeCtx,
+        archived: true,
+        round: { count: 0, bytes: 0 },
+        uploadsDir: uploads,
+      }),
+    (err: unknown) => err instanceof OutboundFileError && err.code === 'archived',
+  );
+  assert.equal(canonicalCalls, 0, 'archived must fail before remote canonicalPath');
+  assert.equal(openCalls, 0, 'archived must fail before opening remote reader');
+
+  // Short reads (100 bytes each) across a 1024-byte .tar (magic at offset 257) assemble header and stream cleanly.
+  const deliveredTar = await prepareRemoteOutboundFileAsync({
+    botId: 'bot-test',
+    env: makeRemoteEnv(tarPayload, 100),
+    root: '/srv/app',
+    rawPath: 'bundle.tar',
+    context: fakeCtx,
+    archived: false,
+    round: { count: 0, bytes: 0 },
+    uploadsDir: uploads,
+  });
+  assert.equal(deliveredTar.bytes, tarPayload.length);
+  assert.ok(readCalls >= 4, 'streamed in multiple reads');
+  assert.equal(closed, 1, 'reader closed cleanly');
+  assert.deepEqual(fs.readFileSync(deliveredTar.path), tarPayload);
 });
 
 test('the 9th file in one round is refused, and so is a round that would pass the round byte ceiling', () => {
