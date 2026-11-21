@@ -280,51 +280,53 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   };
 
   return (
-    <div className="my-1.5 pl-11 flex justify-start max-w-full min-w-0" data-decision-card={decision.progressId}>
+    <div className="my-3 pl-11 flex justify-start max-w-full min-w-0" data-decision-card={decision.progressId}>
       <div
         ref={cardRef}
         tabIndex={-1}
         data-decision-surface=""
         onKeyDown={handleKeyDown}
-        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-sm overflow-hidden max-w-xl max-w-full min-w-0 w-full transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/35 data-[located=true]:ring-2 data-[located=true]:ring-[var(--accent-brand)]/45"
+        className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-amber-500/35 dark:border-amber-400/30 bg-[var(--bg-elevated)] shadow-md ring-1 ring-amber-500/10 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 data-[located=true]:ring-2 data-[located=true]:ring-amber-500/60"
       >
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-amber-500/[0.06] dark:bg-amber-400/[0.06]">
-          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300 min-w-0">
-            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-            {hasMultipleSteps ? (
-              <span data-decision-step="">
-                问题 {safeStep + 1} / {questions.length}
-              </span>
-            ) : (
-              <span>{activeMultiSelect ? '多选 · 需要你选择' : '需要你选择'}</span>
-            )}
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-amber-500/20 dark:border-amber-400/15 bg-amber-500/[0.09] dark:bg-amber-400/[0.08]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-amber-500/20 dark:bg-amber-400/15 text-amber-700 dark:text-amber-300 shrink-0">
+              <HelpCircle className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[12px] font-semibold tracking-tight text-amber-900 dark:text-amber-200 truncate">
+              {hasMultipleSteps ? (
+                <span data-decision-step="">
+                  问题 {safeStep + 1} / {questions.length}
+                </span>
+              ) : (
+                <span>{activeMultiSelect ? '多选 · 需要你选择' : '需要你选择'}</span>
+              )}
+            </span>
             {showId ? (
-              <span className="text-[var(--text-muted)] font-mono font-normal truncate">#{decision.progressId}</span>
+              <span className="text-[11px] text-[var(--text-secondary)] font-mono font-normal truncate">
+                #{decision.progressId}
+              </span>
             ) : null}
           </div>
           {totalChoices > 0 ? (
-            <span className="hidden sm:inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] shrink-0 select-none">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] shrink-0 select-none">
               <Kbd>{totalChoices > 1 ? `1–${Math.min(9, totalChoices)}` : '1'}</Kbd>
               <span>快选</span>
-              <span>·</span>
-              <Kbd>↑↓</Kbd>
-              <span>切换</span>
-              <span>·</span>
-              <Kbd>Enter</Kbd>
-              <span>确认</span>
             </span>
           ) : null}
         </div>
 
-        <div className="p-3.5">
+        <div className="p-4">
           {isMultiQuestion ? (
             <>
               {decision.prompt ? (
-                <DecisionMarkdown
-                  dataPrompt
-                  content={decision.prompt}
-                  className="text-[12.5px] leading-relaxed text-[var(--text-secondary)] mb-2.5"
-                />
+                <div className="mb-3.5 rounded-md border border-[var(--border-subtle)] bg-secondary/70 px-3.5 py-2.5">
+                  <DecisionMarkdown
+                    dataPrompt
+                    content={decision.prompt}
+                    className="text-[13px] leading-[1.6] text-[var(--text-secondary)]"
+                  />
+                </div>
               ) : null}
               {hasMultipleSteps ? (
                 <div className="flex flex-wrap items-center gap-1.5 mb-3" aria-label="问题步骤">
@@ -341,7 +343,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                         aria-current={isCurrent ? 'step' : undefined}
                         data-decision-step-pill={String(idx + 1)}
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default',
+                          'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default',
                           isCurrent
                             ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
                             : isDone
@@ -358,12 +360,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               ) : null}
               <div
                 data-decision-question-prompt=""
-                className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] mb-3"
+                className="text-[15px] leading-[1.5] font-semibold tracking-[-0.01em] text-[var(--text-primary)] mb-3.5"
               >
                 <DecisionMarkdown inline content={activeQuestion!.prompt} />
                 {hasSelectModeHint(activeQuestion!.prompt) ? null : (
-                  <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">
-                    {activeMultiSelect ? '（可多选）' : '（单选）'}
+                  <span className="ml-2 inline-flex align-middle rounded-xs bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                    {activeMultiSelect ? '可多选' : '单选'}
                   </span>
                 )}
               </div>
@@ -371,7 +373,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           ) : (
             <DecisionMarkdown
               content={decision.prompt}
-              className="text-[13.5px] leading-relaxed font-medium text-[var(--text-primary)] mb-3"
+              className="text-[15px] leading-[1.5] font-semibold tracking-[-0.01em] text-[var(--text-primary)] mb-3.5"
             />
           )}
 
@@ -401,7 +403,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           />
 
           {activeCustomOpen && activeAllowCustom ? (
-            <div className="mt-2.5 flex items-center gap-1.5">
+            <div className="mt-3 flex items-center gap-2">
               <input
                 ref={inputRef}
                 value={activeCustomText}
@@ -411,17 +413,17 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                 placeholder={
                   customSubmitsImmediately
                     ? hasMultipleSteps
-                      ? '写一句（最多 200 字，Enter 提交，Esc 收起）'
-                      : '写一句（最多 200 字，Enter 发送，Esc 收起）'
-                    : '写一句（最多 200 字，Enter 确认，Esc 收起）'
+                      ? '输入你的想法（最多 200 字，Enter 提交）'
+                      : '输入你的想法（最多 200 字，Enter 发送）'
+                    : '输入你的想法（最多 200 字，Enter 确认）'
                 }
                 data-decision-input=""
-                className="flex-1 min-w-0 text-[12px] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
+                className="flex-1 min-w-0 h-9 px-3 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-primary/20 transition-all"
               />
               <Button
                 type="button"
                 variant="primary"
-                size="xs"
+                size="md"
                 disabled={!open || !activeCustomText.trim()}
                 onClick={submitCustomForActive}
                 data-decision-send=""
@@ -432,13 +434,13 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           ) : null}
 
           {showMultiQuestionFooter ? (
-            <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+            <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
               {hasMultipleSteps ? (
                 <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
+                    size="sm"
                     disabled={!open || safeStep === 0}
                     onClick={() => goToStep(safeStep - 1)}
                     data-decision-prev=""
@@ -450,7 +452,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                     <Button
                       type="button"
                       variant="secondary"
-                      size="xs"
+                      size="sm"
                       disabled={!open}
                       onClick={() => goToStep(safeStep + 1)}
                       data-decision-next=""
@@ -461,7 +463,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
                   ) : null}
                 </div>
               ) : (
-                <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
                   {activeDraft?.text
                     ? '已填写自定义内容'
                     : activeDraft?.optionIds?.length
@@ -472,7 +474,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               <Button
                 type="button"
                 variant="primary"
-                size="xs"
+                size="sm"
                 disabled={!open || !readyAnswers}
                 onClick={() => {
                   if (readyAnswers) submit({ answers: readyAnswers });
@@ -483,14 +485,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               </Button>
             </div>
           ) : !isMultiQuestion && decision.multiSelect ? (
-            <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-              <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+            <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
                 {selectedIds.length > 0 ? `已选 ${selectedIds.length} 项` : '请至少选择一项'}
               </span>
               <Button
                 type="button"
                 variant="primary"
-                size="xs"
+                size="sm"
                 disabled={!open || selectedIds.length === 0}
                 onClick={() => {
                   const ordered = orderDecisionOptionIds(options, selectedIds);
@@ -503,9 +505,9 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             </div>
           ) : null}
 
-          {pending ? <p className="mt-2 text-[11.5px] text-[var(--text-secondary)]">正在送出…</p> : null}
+          {pending ? <p className="mt-2.5 text-[12px] text-[var(--text-secondary)]">正在送出…</p> : null}
           {notice ? (
-            <p role="alert" data-decision-notice="" className="mt-2 text-[11.5px] text-rose-600 dark:text-rose-400 break-words">
+            <p role="alert" data-decision-notice="" className="mt-2.5 text-[12px] text-rose-600 dark:text-rose-400 break-words">
               {notice}
             </p>
           ) : null}

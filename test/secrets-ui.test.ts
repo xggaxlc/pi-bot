@@ -51,8 +51,26 @@ test('SecretRequestCard renders pending password input safely and never renders 
   assert.match(html, /安全提交/);
   assert.match(html, /拒绝/);
   assert.match(html, /显示凭据/);
+  assert.match(html, /<h4[^>]*>OpenAI API Key<\/h4>/);
+  assert.match(html, /<code[^>]*>.*OPENAI_API_KEY.*<\/code>/);
   assert.match(html, /仅存于本机隔离凭据库/);
   assert.doesNotMatch(html, /加密保存/);
+});
+
+test('SecretRequestCard renders keyName as heading when label is omitted and handles absent reason', async () => {
+  const html = await renderUi(
+    h(SecretRequestCard, {
+      request: {
+        id: '101b',
+        keyName: 'DEPLOY_SSH_PASSPHRASE',
+        status: 'pending',
+        createdAt: 1_700_000_000_000,
+      },
+    }),
+  );
+  assert.match(html, /<h4[^>]*>.*DEPLOY_SSH_PASSPHRASE.*<\/h4>/);
+  assert.match(html, /待输入/);
+  assert.match(html, /仅存于本机隔离凭据库/);
 });
 
 test('SecretRequestCard renders resolved provided and declined states without password input', async () => {

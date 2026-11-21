@@ -433,7 +433,7 @@ test('DecisionCard 与 ActiveDecisionBar：Markdown 渲染、单题 questions �
   assert.match(openHtml, /data-decision-submit-all/);
   assert.match(openHtml, /确认选择/);
   assert.equal(
-    openHtml.replace(/<[^>]+>/g, '').split('（可多选）').length - 1,
+    openHtml.replace(/<[^>]+>/g, '').split('可多选').length - 1,
     1,
     '题目自带（可多选）时可见正文不再重复追加',
   );

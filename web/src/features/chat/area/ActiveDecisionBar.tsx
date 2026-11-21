@@ -42,16 +42,16 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
   return (
     <div
       data-decision-dock={decision.progressId}
-      className="mb-2 rounded-[var(--radius-md)] border border-amber-500/30 bg-[var(--bg-elevated)] px-3 py-2 shadow-xs"
+      className="mb-2.5 rounded-md border border-amber-500/35 dark:border-amber-400/30 bg-[var(--bg-elevated)] px-3.5 py-2.5 shadow-sm ring-1 ring-amber-500/10"
     >
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
-            {hasMultipleQuestions ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}
+      <div className="flex items-center justify-between gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="inline-flex items-center gap-1.5 rounded-xs bg-amber-500/[0.12] dark:bg-amber-400/15 px-2 py-0.5 text-[11.5px] font-semibold text-amber-800 dark:text-amber-200 shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" aria-hidden="true" />
+            <span>{hasMultipleQuestions ? `待你选择（共 ${questionCount} 题）：` : '待你选择：'}</span>
           </span>
           <span
-            className="text-[12px] font-medium text-[var(--text-primary)] truncate"
+            className="text-[13px] font-semibold text-[var(--text-primary)] truncate"
             title={headerPrompt}
           >
             {headerPrompt}
@@ -61,7 +61,7 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
           type="button"
           onClick={() => onLocateCard(decision.progressId)}
           data-decision-locate={decision.progressId}
-          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          className="inline-flex items-center gap-1 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
           <LocateFixed className="w-3 h-3 shrink-0" />
           <span>{hasMultipleQuestions ? '去作答' : effectiveMultiSelect ? '定位去选择' : '定位卡片'}</span>
@@ -69,16 +69,16 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
       </div>
 
       {hasMultipleQuestions ? (
-        <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
+        <p className="mt-1.5 text-[12px] text-[var(--text-secondary)] truncate">
           {questions.map((q, idx) => `${idx + 1}. ${stripMarkdownInline(q.prompt)}`).join(' / ')}
         </p>
       ) : effectiveMultiSelect ? (
-        <p className="mt-1 text-[11px] text-[var(--text-secondary)] truncate">
+        <p className="mt-1.5 text-[12px] text-[var(--text-secondary)] truncate">
           多选（{effectiveOptions.length} 项可选）：
           {effectiveOptions.map((option) => stripMarkdownInline(option.label)).join(' / ')}
         </p>
       ) : effectiveOptions.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {effectiveOptions.map((option, idx) => (
             <button
               key={option.id}
@@ -87,23 +87,23 @@ export const ActiveDecisionBar: React.FC<ActiveDecisionBarProps> = ({
               onClick={() => onAnswer(workId, decision.progressId, buildDockOptionAnswer(decision, option.id))}
               data-decision-dock-option={option.id}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default max-w-[14rem]',
+                'inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-[12.5px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default max-w-[min(16rem,100%)]',
                 option.recommended
-                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] font-medium hover:brightness-95'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                  ? 'border-primary/55 bg-[var(--accent-brand-soft)] text-[var(--text-primary)] font-semibold hover:brightness-95'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]',
               )}
             >
-              <Kbd className="text-[9.5px] px-1 py-0 shrink-0">{idx + 1}</Kbd>
+              <Kbd className="shrink-0">{idx + 1}</Kbd>
               <span className="truncate">{stripMarkdownInline(option.label)}</span>
-              {option.recommended ? <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" /> : null}
+              {option.recommended ? <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" /> : null}
             </button>
           ))}
         </div>
       ) : null}
 
-      {pending ? <p className="mt-1 text-[11px] text-[var(--text-secondary)]">正在送出…</p> : null}
+      {pending ? <p className="mt-1.5 text-[11.5px] text-[var(--text-secondary)]">正在送出…</p> : null}
       {notice ? (
-        <p role="alert" data-decision-dock-notice="" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 break-words">
+        <p role="alert" data-decision-dock-notice="" className="mt-1.5 text-[11.5px] text-rose-600 dark:text-rose-400 break-words">
           {notice}
         </p>
       ) : null}

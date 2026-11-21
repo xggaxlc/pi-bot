@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Ban, Check, KeyRound, Lock } from 'lucide-react';
 import { SecretInput } from '../../components/SecretInput';
+import { Button } from '../../ui/Button';
 import { submitSecretRequest } from '../../lib/api';
 import type { SecretRequestView } from '../../types';
 
@@ -33,19 +34,22 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
     const time = formatClock(effective.resolvedAt);
     return (
       <div
-        className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
+        className="my-2 pl-11 flex justify-start max-w-full min-w-0"
         data-secret-request-card=""
         data-secret-request-status="provided"
       >
-        <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>
-              已安全保存凭据 <code className="font-mono text-[11px]">{effective.keyName}</code>
+        <div className="min-w-0 max-w-xl border-l-2 border-emerald-500/45 pl-3 py-0.5">
+          <p className="inline-flex items-start gap-1.5 text-[12px] leading-snug text-[var(--text-secondary)] max-w-full min-w-0">
+            <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              已安全保存凭据{' '}
+              <code className="rounded-xs bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] break-all">
+                {effective.keyName}
+              </code>
               {effective.label ? `（${effective.label}）` : ''}
-              {time ? ` · ${time}` : ''}
+              {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
+              {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
-            {showId ? <span className="text-[var(--text-muted)] font-mono">#{effective.id}</span> : null}
           </p>
         </div>
       </div>
@@ -56,18 +60,21 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
     const time = formatClock(effective.resolvedAt);
     return (
       <div
-        className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
+        className="my-2 pl-11 flex justify-start max-w-full min-w-0"
         data-secret-request-card=""
         data-secret-request-status="declined"
       >
-        <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-            <Ban className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span>
-              已拒绝提供凭据 <code className="font-mono text-[11px]">{effective.keyName}</code>
-              {time ? ` · ${time}` : ''}
+        <div className="min-w-0 max-w-xl border-l-2 border-[var(--border-strong)] pl-3 py-0.5">
+          <p className="inline-flex items-start gap-1.5 text-[12px] leading-snug text-[var(--text-secondary)] max-w-full min-w-0">
+            <Ban className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              已拒绝提供凭据{' '}
+              <code className="rounded-xs bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] break-all">
+                {effective.keyName}
+              </code>
+              {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
+              {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
-            {showId ? <span className="text-[var(--text-muted)] font-mono">#{effective.id}</span> : null}
           </p>
         </div>
       </div>
@@ -128,76 +135,100 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
 
   return (
     <div
-      className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
+      className="my-3 pl-11 flex justify-start max-w-full min-w-0"
       data-secret-request-card=""
       data-secret-request-status="pending"
     >
-      <div className="border border-[var(--border-subtle)] border-l-[3px] border-l-indigo-500 bg-[var(--bg-elevated)] shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
-        <form onSubmit={handleSubmit} className="p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-indigo-700 dark:text-indigo-300">
-              <KeyRound className="w-3.5 h-3.5 shrink-0" />
-              <span>安全凭据输入</span>
-              {showId ? <span className="text-[var(--text-muted)] font-mono">#{effective.id}</span> : null}
-            </div>
-            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-              <Lock className="w-2.5 h-2.5 text-[var(--text-muted)]" />
-              {effective.keyName}
+      <div className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-emerald-600/35 dark:border-emerald-400/30 bg-[var(--bg-elevated)] shadow-md ring-1 ring-emerald-500/10">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-emerald-600/15 dark:border-emerald-400/15 bg-emerald-500/[0.08] dark:bg-emerald-400/[0.08]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-emerald-600/15 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 shrink-0">
+              <KeyRound className="w-3.5 h-3.5" />
             </span>
-          </div>
-
-          <div className="space-y-1">
-            {effective.label ? (
-              <div className="text-[12.5px] font-medium text-[var(--text-primary)] break-words">
-                {effective.label}
-              </div>
+            <span className="text-[12px] font-semibold tracking-tight text-emerald-900 dark:text-emerald-200">
+              安全凭据输入
+            </span>
+            {showId ? (
+              <span className="text-[11px] text-[var(--text-secondary)] font-mono truncate">#{effective.id}</span>
             ) : null}
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600/[0.12] dark:bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+            <span>待输入</span>
+          </span>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-4 space-y-3.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {effective.label ? (
+                <>
+                  <h4 className="min-w-0 max-w-full text-[15px] font-semibold leading-[1.45] tracking-[-0.01em] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                    {effective.label}
+                  </h4>
+                  <code className="inline-flex items-start gap-1 max-w-full min-w-0 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-0.5 font-mono text-[11.5px] font-medium text-[var(--text-secondary)] break-all">
+                    <Lock className="w-3 h-3 mt-0.5 text-[var(--text-muted)] shrink-0" />
+                    <span className="min-w-0 break-all">{effective.keyName}</span>
+                  </code>
+                </>
+              ) : (
+                <h4 className="inline-flex items-start gap-1.5 max-w-full min-w-0 font-mono text-[15px] font-semibold leading-[1.45] text-[var(--text-primary)] break-all">
+                  <Lock className="w-3.5 h-3.5 mt-1 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="min-w-0 break-all">{effective.keyName}</span>
+                </h4>
+              )}
+            </div>
             {effective.reason ? (
-              <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed">
+              <p className="mt-1.5 text-[13px] text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] leading-[1.6]">
                 {effective.reason}
               </p>
             ) : null}
           </div>
 
-          <SecretInput
-            value={value}
-            onChange={setValue}
-            disabled={pending}
-            placeholder={`输入 ${effective.keyName}（提交后仅存于本机隔离凭据库，模型不可见原文）`}
-            ariaLabel={`输入凭据 ${effective.keyName}`}
-            toggleLabel="凭据"
-            revealed={visible}
-            onRevealedChange={setVisible}
-            className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)]"
-          />
+          <div className="space-y-2">
+            <SecretInput
+              value={value}
+              onChange={setValue}
+              disabled={pending}
+              placeholder={`输入 ${effective.keyName} 的值…`}
+              ariaLabel={`输入凭据 ${effective.keyName}`}
+              toggleLabel="凭据"
+              revealed={visible}
+              onRevealedChange={setVisible}
+              className="w-full h-10 px-3.5 pr-10 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] !font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none transition-all focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-primary/25"
+              toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+            />
+            <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              <Lock className="w-3 h-3 mt-0.5 text-emerald-600/80 dark:text-emerald-400/80 shrink-0" />
+              <span>提交后仅存于本机隔离凭据库，模型不可见原文，仅用于本地 bash 执行并自动清空输入</span>
+            </p>
+          </div>
 
           {error ? (
-            <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words" role="alert">
+            <p className="text-[12px] text-rose-600 dark:text-rose-400 [overflow-wrap:anywhere]" role="alert">
               {error}
             </p>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <span className="text-[10.5px] text-[var(--text-muted)]">
-              仅用于本地 bash 执行环境变量，提交后自动清空输入
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDecline}
-                disabled={pending}
-                className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                拒绝
-              </button>
-              <button
-                type="submit"
-                disabled={pending || !value.trim()}
-                className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-              >
-                {pending ? '提交中…' : '安全提交'}
-              </button>
-            </div>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleDecline}
+              disabled={pending}
+              className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              拒绝
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={pending || !value.trim()}
+            >
+              {pending ? '提交中…' : '安全提交'}
+            </Button>
           </div>
         </form>
       </div>
