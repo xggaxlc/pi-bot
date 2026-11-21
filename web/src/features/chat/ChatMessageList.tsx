@@ -31,6 +31,7 @@ import {
 import { legacyTaskRefId } from '../../lib/legacyTaskRef';
 import { Hint } from '../../components/Tooltip';
 import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint';
+import { findUnreadDividerTarget } from '../../lib/unreadAnchor';
 import { AlertTriangle, Zap, X } from 'lucide-react';
 
 /**
@@ -54,6 +55,8 @@ export interface ChatMessageListProps {
    */
   liveState?: ChatLiveBanner | null;
   transcriptTruncated?: boolean;
+  /** 本次会话视图的未读锚点水线：在第一条 `seq > unreadAnchorSeq` 的可见未读行前渲染「以下为未读消息」分割线。 */
+  unreadAnchorSeq?: number | null;
   showThinking?: boolean;
   showTools?: boolean;
   onSelectBot: (botId: string) => void;
@@ -95,6 +98,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   approvals = [],
   liveState,
   transcriptTruncated = false,
+  unreadAnchorSeq = null,
   showThinking = true,
   showTools = false,
   onSelectBot,
@@ -300,6 +304,18 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     ? findTrailingProcessRowIndex(rows, { showThinking, showTools })
     : null;
 
+  const unreadDivider = useMemo(
+    () =>
+      findUnreadDividerTarget({
+        rows,
+        entries: shownEntries,
+        anchorSeq: unreadAnchorSeq,
+        truncated: transcriptTruncated,
+        trailingProcessIdx,
+      }),
+    [rows, shownEntries, unreadAnchorSeq, transcriptTruncated, trailingProcessIdx],
+  );
+
   const hasVisibleRow = rows.some(
     (row) => !row.hidden && (row.entry.role !== 'divider' || row.entry.kind === 'app.compaction'),
   );
@@ -359,58 +375,74 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         </div>
       )}
       {rows.map((row, idx) => (
-        <ChatEntryRow
-          key={row.rowKey}
-          entry={row.entry}
-          rowKey={row.rowKey}
-          workCard={row.workCard}
-          processGroup={row.processGroup}
-          hidden={row.hidden || idx === trailingProcessIdx}
-          reportStack={row.reportStack}
-          collapsedIntoPrev={row.collapsedIntoPrev}
-          showTurnHeader={row.showTurnHeader}
-          turnStreaming={
-            !deferTrailingProcess &&
-            Boolean(row.showTurnHeader && liveState?.running) &&
-            idx >= lastVisibleRowIdx
-          }
-          hideBubbleHeader={row.hideBubbleHeader}
-          thinkingFolded={row.thinkingFolded}
-          displayTs={row.displayTs}
-          // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
-          // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。
-          task={row.workCard ? taskMap.get(row.workCard.taskId) : findTaskForEntry(row.entry)}
-          schedule={row.entry.scheduleId ? scheduleMap.get(row.entry.scheduleId) : undefined}
-          activeBot={activeBot}
-          allBots={allBots}
-          showThinking={showThinking}
-          showTools={showTools}
-          workCardExpanded={row.workCard ? expandedWorkCards[row.workCard.taskId] ?? false : undefined}
-          reportExpanded={expandedReports[row.rowKey] ?? false}
-          continuePending={row.workCard ? continuingWork[row.workCard.taskId] ?? false : undefined}
-          continueError={row.workCard ? continueError[row.workCard.taskId] : undefined}
-          stopPending={row.workCard ? stoppingWork[row.workCard.taskId] ?? false : undefined}
-          stopError={row.workCard ? stopError[row.workCard.taskId] : undefined}
-          decisionPending={answeringDecisions}
-          decisionNotices={decisionNotices}
-          extensions={extensions}
-          onExtCardUpdated={onExtCardUpdated}
-          onSelectBot={onSelectBot}
-          onSelectTask={onSelectTask}
-          onOpenHandoff={onOpenHandoff}
-          onOpenSubagent={onOpenSubagent}
-          onOpenRunsDialog={onOpenRunsDialog}
-          onOpenLightbox={onOpenLightbox}
-          onOpenBotMessage={onOpenBotMessage}
-          onOpenCompaction={onOpenCompaction}
-          onReply={onReply}
-          onLocateReply={onLocateReply}
-          onToggleReport={toggleReport}
-          onToggleWorkCard={toggleWorkCard}
-          onContinueWork={continueWork}
-          onStopWork={stopWork}
-          onAnswerDecision={answerDecision}
-        />
+        <React.Fragment key={row.rowKey}>
+          {unreadDivider && unreadDivider.rowKey === row.rowKey ? (
+            <div
+              role="separator"
+              aria-label={unreadDivider.truncatedBeforeWindow ? '更早还有未读消息，以下为最近未读' : '以下为未读消息'}
+              data-unread-divider="true"
+              data-unread-seq={unreadDivider.firstUnreadSeq}
+              className="w-full flex items-center gap-3 py-1.5 my-1 select-none"
+            >
+              <div className="flex-1 h-px bg-rose-500/30 dark:bg-rose-400/30" />
+              <span className="flex-shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-rose-600 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20">
+                {unreadDivider.truncatedBeforeWindow ? '更早还有未读消息 · 以下为最近未读' : '以下为未读消息'}
+              </span>
+              <div className="flex-1 h-px bg-rose-500/30 dark:bg-rose-400/30" />
+            </div>
+          ) : null}
+          <ChatEntryRow
+            entry={row.entry}
+            rowKey={row.rowKey}
+            workCard={row.workCard}
+            processGroup={row.processGroup}
+            hidden={row.hidden || idx === trailingProcessIdx}
+            reportStack={row.reportStack}
+            collapsedIntoPrev={row.collapsedIntoPrev}
+            showTurnHeader={row.showTurnHeader}
+            turnStreaming={
+              !deferTrailingProcess &&
+              Boolean(row.showTurnHeader && liveState?.running) &&
+              idx >= lastVisibleRowIdx
+            }
+            hideBubbleHeader={row.hideBubbleHeader}
+            thinkingFolded={row.thinkingFolded}
+            displayTs={row.displayTs}
+            // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
+            // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。
+            task={row.workCard ? taskMap.get(row.workCard.taskId) : findTaskForEntry(row.entry)}
+            schedule={row.entry.scheduleId ? scheduleMap.get(row.entry.scheduleId) : undefined}
+            activeBot={activeBot}
+            allBots={allBots}
+            showThinking={showThinking}
+            showTools={showTools}
+            workCardExpanded={row.workCard ? expandedWorkCards[row.workCard.taskId] ?? false : undefined}
+            reportExpanded={expandedReports[row.rowKey] ?? false}
+            continuePending={row.workCard ? continuingWork[row.workCard.taskId] ?? false : undefined}
+            continueError={row.workCard ? continueError[row.workCard.taskId] : undefined}
+            stopPending={row.workCard ? stoppingWork[row.workCard.taskId] ?? false : undefined}
+            stopError={row.workCard ? stopError[row.workCard.taskId] : undefined}
+            decisionPending={answeringDecisions}
+            decisionNotices={decisionNotices}
+            extensions={extensions}
+            onExtCardUpdated={onExtCardUpdated}
+            onSelectBot={onSelectBot}
+            onSelectTask={onSelectTask}
+            onOpenHandoff={onOpenHandoff}
+            onOpenSubagent={onOpenSubagent}
+            onOpenRunsDialog={onOpenRunsDialog}
+            onOpenLightbox={onOpenLightbox}
+            onOpenBotMessage={onOpenBotMessage}
+            onOpenCompaction={onOpenCompaction}
+            onReply={onReply}
+            onLocateReply={onLocateReply}
+            onToggleReport={toggleReport}
+            onToggleWorkCard={toggleWorkCard}
+            onContinueWork={continueWork}
+            onStopWork={stopWork}
+            onAnswerDecision={answerDecision}
+          />
+        </React.Fragment>
       ))}
 
       {compaction && !failureDismissed && (

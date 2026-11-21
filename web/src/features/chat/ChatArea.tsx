@@ -30,6 +30,7 @@ import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/
 import { openWork } from '../../store/state';
 import { patchExtCardInEntries, patchExtState } from '../../app/appStore';
 import { totalUnread } from '../../lib/unread';
+import { formatScrollBottomLabel } from '../../lib/unreadAnchor';
 import { useSlice } from '../../store/useStore';
 import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from '../sidebar/TopicList';
@@ -93,6 +94,8 @@ export interface ChatAreaProps {
   transcriptLoading?: boolean;
   /** 拉聊天记录失败的可读文案：消息区显示错误态 + 重试，也不能落空态。 */
   transcriptError?: string | null;
+  /** 服务端 `/api/unread` 是否至少水合过一次，防止冷启动无本地缓存时提前覆盖远端水线。 */
+  unreadHydrated?: boolean;
   onRetryTranscript?: () => void;
   liveState?: LiveStateView | null;
   tasks: BoardTask[];
@@ -145,6 +148,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   transcriptTruncated = false,
   transcriptLoading = false,
   transcriptError = null,
+  unreadHydrated = false,
   onRetryTranscript,
   liveState: liveStateProp,
   tasks,
@@ -209,7 +213,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [toggleDesktopSeq]);
 
   const currentHandoffTask = useSlice((state) => state.ui.work);
-  const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
+  const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId, state.session.activeBotId));
+  const activeReadMark = useSlice((state) => (activeBot?.id ? state.unread.marks[activeBot.id] : undefined));
+  const activeBotUnreadCount = useSlice((state) => (activeBot?.id ? (state.unread.byBotId[activeBot.id] ?? 0) : 0));
   const extensions = useSlice((state) => state.session.extensions);
 
   const markdownRuntime = useMarkdownRuntimeState();
@@ -217,7 +223,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     entries,
     liveState,
     activeBotId: activeBot?.id,
+    conversationId,
     markdownReady: markdownRuntime.status === 'ready',
+    transcriptLoading,
+    unreadHydrated,
+    activeReadMark,
+    activeBotUnreadCount,
   });
 
   const ctrl = useChatAreaController({
@@ -478,6 +489,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       approvals={approvals}
                       liveState={listLiveState}
                       transcriptTruncated={transcriptTruncated}
+                      unreadAnchorSeq={scroll.unreadAnchorSeq}
                       showThinking={showThinking}
                       showTools={showTools}
                       onSelectBot={onSelectBot}
@@ -528,7 +540,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
-                    {scroll.unreadCount > 0 ? `${scroll.unreadCount > 99 ? '99+' : scroll.unreadCount} 条新消息` : '回到底部'}
+                    {formatScrollBottomLabel(scroll.unreadCount, Boolean(liveState?.running))}
                   </span>
                 </button>
               </Hint>

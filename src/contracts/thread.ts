@@ -341,3 +341,22 @@ export interface HistoryPage<TCursor = string> {
   readonly nextCursor: TCursor | null;
   readonly prevCursor: TCursor | null;
 }
+
+/**
+ * 侧边栏未读、页内未读分割线与底部胶囊共用的单一未读口径：只数「用户真正能看到的 Bot 回复」——
+ * 有正文的 assistant 输出、跳 Bot 消息、定时任务汇报、Bot 主动投递的文件、密钥请求、扩展交互卡。
+ *
+ * 用户自己发的消息、工具调用/结果、只有思考没有正文的轮次、任务卡、上下文重置与压缩摘要都不算。
+ */
+export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undefined): boolean {
+  if (!entry) return false;
+  if (entry.role === 'assistant') return entry.text.trim().length > 0;
+  return (
+    entry.role === 'bot-message' ||
+    entry.role === 'scheduled-report' ||
+    entry.role === 'bot-file' ||
+    entry.role === 'secret-request' ||
+    entry.role === 'ext-card'
+  );
+}
+

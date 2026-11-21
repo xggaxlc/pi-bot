@@ -10,7 +10,7 @@ process.env.PI_BOT_DATA = dataDir;
 import { importWeb } from './helpers/web.js';
 
 const { BotDb } = await import('../src/db.js');
-const { foldUnread, applyReadMark, pendingReadSyncs } = await importWeb('lib/unread');
+const { foldUnread, applyReadMark, pendingReadSyncs, totalUnread } = await importWeb('lib/unread');
 const { parseReadEvent, attachUnreadFeed } = await importWeb('lib/unreadFeed');
 const {
   store,
@@ -18,6 +18,8 @@ const {
   resetStore,
   applyUnreadRows,
   applyReadWatermark,
+  markActiveBotRead,
+  setActiveBotAutoReadAllowed,
   pruneUnreadBots,
   getServerReadMarks,
   recordServerReadMark,
@@ -268,3 +270,62 @@ test('store applyUnreadRows and applyReadWatermark synchronize badges and server
   assert.deepEqual(getServerReadMarks(), { a: 10 });
   assert.equal('b' in store.get().unread.marks, false);
 });
+
+test('fail-closed 默认关闭自动已读，防止密码登录/后台/挂机/未看底误吞未读，且 markActiveBotRead(seq) 不越过未渲染消息', () => {
+  resetStore();
+  actions.session((slice) => ({ ...slice, activeBotId: 'a' }));
+
+  // resetStore 默认 fail-closed（无需手动 setActiveBotAutoReadAllowed(false)），冷启动/登录刷新绝不误吞未读
+  applyUnreadRows(
+    [
+      { botId: 'a', conversationId: '1', latestSeq: 14, recentSeqs: [14, 12, 10], readSeq: 10 },
+      { botId: 'b', conversationId: '2', latestSeq: 8, recentSeqs: [8, 6], readSeq: 6 },
+    ],
+    { replaceAll: true },
+  );
+
+  // 活跃 Bot 'a' 水线保持在 10（绝不自动推进到 14），未读数为 2
+  assert.equal(store.get().unread.marks.a, 10);
+  assert.equal(store.get().unread.byBotId.a, 2);
+  assert.equal(store.get().unread.byBotId.b, 1);
+
+  // 标题栏「其他智能体还有 N 条未读」排除当前活跃 Bot 'a'，只数 'b'
+  assert.equal(totalUnread(store.get().unread.byBotId), 3);
+  assert.equal(totalUnread(store.get().unread.byBotId, 'a'), 1);
+
+  // 后台期间 'a' 又来一条新回复 16：仍不推进水线（防止误吞手机红点）
+  applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 16, recentSeqs: [16, 14, 12, 10] }], {
+    replaceAll: false,
+  });
+  assert.equal(store.get().unread.marks.a, 10);
+  assert.equal(store.get().unread.byBotId.a, 3);
+
+  // 本地只渲染到 seq=12 时显式确认：只推进到 12，绝不越过尚未拉取的 14/16
+  assert.equal(markActiveBotRead(12), 12);
+  assert.equal(store.get().unread.marks.a, 12);
+  assert.equal(store.get().unread.byBotId.a, 2);
+
+  // 另一台设备看完 'a' 推来 SSE read=16：即使本端 autoRead 关闭，也立即同步清零红点
+  applyReadWatermark('a', 16);
+  assert.equal(store.get().unread.marks.a, 16);
+  assert.equal(store.get().unread.byBotId.a, 0);
+
+  // 本端收到新回复 18 后，传 undefined（如新话题空窗口）可推进到 rows.latestSeq，传 seq=19 则推进到 19
+  applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 18, recentSeqs: [18, 16] }], {
+    replaceAll: false,
+  });
+  assert.equal(store.get().unread.marks.a, 16);
+  assert.equal(store.get().unread.byBotId.a, 1);
+
+  assert.equal(markActiveBotRead(), 18);
+  assert.equal(store.get().unread.marks.a, 18);
+  assert.equal(store.get().unread.byBotId.a, 0);
+
+  setActiveBotAutoReadAllowed(true);
+  applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 20, recentSeqs: [20, 18] }], {
+    replaceAll: false,
+  });
+  assert.equal(store.get().unread.marks.a, 20);
+  assert.equal(store.get().unread.byBotId.a, 0);
+});
+

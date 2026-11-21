@@ -70,7 +70,7 @@ interface SidebarProps {
   /** 有 `running` 任务的 Bot（从任务列表派生，比 `botStatuses` 快照更实时）。 */
   runningBotIds?: Set<string>;
   isLiveRunning?: boolean;
-  /** 每个 Bot 的未读条数；当前打开的 Bot 恒为 0。缺失即视为无未读。 */
+  /** 每个 Bot 的未读条数（当前活跃 Bot 未看底前也会保留未读数）；缺失即视为无未读。 */
   unreadByBot?: Record<string, number>;
   approvals?: ApprovalRequest[];
   schedules?: ScheduledTask[];
