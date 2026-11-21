@@ -43,6 +43,7 @@ import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
+import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { ActiveDecisionBar } from './area/ActiveDecisionBar';
 import { ChatAreaModals } from './area/ChatAreaModals';
@@ -128,6 +129,7 @@ export interface ChatAreaProps {
   ) => Promise<void>;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   onUpdateTodos?: (action: TodoMutationAction, id?: string) => Promise<void>;
+  onCancelFollowUp?: (followUpId: string) => Promise<void>;
   /** 没配模型时打开设置的「模型厂商」页（G-14）。 */
   onOpenProviders?: () => void;
   /** 可选：打开全局设置弹窗。 */
@@ -177,6 +179,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onEditQueue,
   onDecideApproval,
   onUpdateTodos,
+  onCancelFollowUp,
   onOpenProviders,
   onOpenSettings,
   onOpenCommandPalette,
@@ -364,6 +367,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [extCommandRequest, handleRunExtensionCommand]);
 
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
+  const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const latestOpenDecision = useMemo(
@@ -456,14 +460,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         <div className="flex-1 flex flex-col min-w-0 h-full">
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
-            {hasTodos ? (
+            {hasTodos || hasFollowUps ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
-                <div className="max-w-[780px] mx-auto w-full">
-                  <ErrorBoundary title="待办面板加载异常">
-                    <Suspense fallback={<TodoPanelSkeleton />}>
-                      <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} onUpdateTodos={onUpdateTodos} />
-                    </Suspense>
-                  </ErrorBoundary>
+                <div className="max-w-[780px] mx-auto w-full space-y-1.5">
+                  {hasTodos ? (
+                    <ErrorBoundary title="待办面板加载异常">
+                      <Suspense fallback={<TodoPanelSkeleton />}>
+                        <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} onUpdateTodos={onUpdateTodos} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  ) : null}
+                  {hasFollowUps ? (
+                    <FollowUpPanel
+                      followUps={liveState!.followUps!}
+                      key={`fu-${activeConversationId ?? ''}`}
+                      onCancelFollowUp={onCancelFollowUp}
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -674,6 +687,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onRunScheduleNow={onRunScheduleNow}
                 onCancelScheduleRun={onCancelScheduleRun}
                 onDeleteSchedule={onDeleteSchedule}
+                onCancelFollowUp={onCancelFollowUp}
                 topicsPanel={ctrl.effectiveTopicsPanel}
               />
             </Suspense>

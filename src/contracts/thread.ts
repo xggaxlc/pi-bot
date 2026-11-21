@@ -1,5 +1,6 @@
 import type { ModelRef, ThinkingLevel } from './bot.js';
 import type { EntryTelemetry, ExtCardView } from './extensions.js';
+import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
 import type {
@@ -313,6 +314,8 @@ export interface LiveStateView {
   compactionFailure?: CompactionFailureView | null;
   /** Todo list of this conversation (`app.todos`), absent when empty. */
   todos?: TodoItemView[];
+  /** Pending one-shot follow-up timers (`follow_ups`), ordered by `fireAt ASC`, absent when empty. */
+  followUps?: FollowUpView[];
 }
 
 /** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */

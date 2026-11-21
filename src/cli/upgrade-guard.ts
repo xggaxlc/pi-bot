@@ -281,16 +281,26 @@ interface ScheduleRunRow {
   startedAt: number;
 }
 
+interface FollowUpLedgerRow {
+  id: string;
+  reason: string;
+  status: string;
+  botId: string;
+  runtimeTaskId: string | null;
+  createdAt: number;
+}
+
 /** What the board knows about each harness task id, so the refusal can name the work instead of a number. */
 interface Ledger {
   tasks: Map<string, BoardRow>;
   subagents: Map<string, SubagentRow>;
   scheduleRuns: Map<string, ScheduleRunRow>;
+  followUps: Map<string, FollowUpLedgerRow>;
 }
 
 function readLedger(dataDir: string): Ledger {
   const botDb = path.join(dataDir, 'bot.db');
-  const ledger: Ledger = { tasks: new Map(), subagents: new Map(), scheduleRuns: new Map() };
+  const ledger: Ledger = { tasks: new Map(), subagents: new Map(), scheduleRuns: new Map(), followUps: new Map() };
   try {
     // Every row, not just the live ones: a board row can still say `running` after its harness task
     // moved to `sleeping`, and the harness status is the one that decides. Cheaper than it looks —
@@ -325,6 +335,17 @@ function readLedger(dataDir: string): Ledger {
   } catch (error) {
     // A ledger we cannot read costs names, not the gate: the harness status alone already decides.
     log.warn('reading bot.db for the in-flight list failed; listing harness tasks by id', error);
+  }
+  try {
+    for (const row of readRows<FollowUpLedgerRow>(
+      botDb,
+      `SELECT id, reason, status, bot_id AS botId, runtime_task_id AS runtimeTaskId, created_at AS createdAt
+         FROM follow_ups`,
+    ) ?? []) {
+      if (row.runtimeTaskId) ledger.followUps.set(row.runtimeTaskId, row);
+    }
+  } catch {
+    // Older bot.db without `follow_ups` table: best-effort naming only.
   }
   return ledger;
 }
@@ -371,6 +392,20 @@ export function isRoutineAlarm(row: { kind: string; phase?: string | null }): bo
 }
 
 /**
+ * 一行 harness 任务是不是正在睡眠等点的**跟进提醒**（`app.followup` + `status=sleeping` + `phase=wait`）。
+ *
+ * 与 `app.routine` 一样，它靠 `runtime.sleepUntil` 睡眠并由 `bot.db.follow_ups` 持久化；升级重启后
+ * pi-durable 会自动恢复（已过点的立即唤醒），`FollowUpService.reconcileFollowUps()` 也会补武装缺失任务的
+ * pending 记录，不会因为升级重启而丢失触发。
+ *
+ * 只排除 `status === 'sleeping'` 且 `phase === 'wait'`：正在触发投递中（`running` / `completing`）或读不到
+ * 相位时仍照旧算在途。
+ */
+export function isFollowUpAlarm(row: { kind: string; status?: string | null; phase?: string | null }): boolean {
+  return normalizeTaskKind(row.kind) === 'app.followup' && row.status === 'sleeping' && row.phase === 'wait';
+}
+
+/**
  * Every non-terminal harness task, named through the board when the board knows it.
  *
  * The harness database is the ground truth for "is something in flight": `pending`, `running`,
@@ -408,14 +443,28 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
 
   if (rows.length === 0) return capped('没有在途工作（harness 任务全部终态）');
 
-  // S-d：睡着的闹钟不算在途工作（见 `isRoutineAlarm`）。剩下的才进拒绝列表与总数。
-  // S-d：闹钟的相位在 `record` 里，**单独一次查询、单独 try**。旧库 / 最小形状的库没有这一列，
+  // S-d + app.followup：睡着的定时闹钟和睡着的跟进提醒都不算在途工作（重启后均可自动恢复触发）。
+  // 相位在 `record` 里，**单独一次查询、单独 try**。旧库 / 最小形状的库没有这一列，
   // 那时当作「不知道相位」（照旧算在途）：不能因为读不到相位就把整个闸门放行。
   const phases = readTaskPhases(runtimeDb);
-  const inFlight = rows.filter((row) =>
-    !isRoutineAlarm({ kind: row.kind, phase: phases?.get(Number(row.id)) ?? null }),
-  );
-  if (inFlight.length === 0) return capped('没有在途工作（harness 任务只有睡着的定时闹钟）');
+  const phaseOf = (row: HarnessTaskRow): string | null => phases?.get(Number(row.id)) ?? null;
+  const inFlight = rows.filter((row) => {
+    const phase = phaseOf(row);
+    return !isRoutineAlarm({ kind: row.kind, phase }) && !isFollowUpAlarm({ kind: row.kind, status: row.status, phase });
+  });
+  if (inFlight.length === 0) {
+    const hasRoutine = rows.some((row) => isRoutineAlarm({ kind: row.kind, phase: phaseOf(row) }));
+    const hasFollowUp = rows.some((row) =>
+      isFollowUpAlarm({ kind: row.kind, status: row.status, phase: phaseOf(row) }),
+    );
+    if (hasRoutine && hasFollowUp) {
+      return capped('没有在途工作（harness 任务只有睡着的定时闹钟与跟进提醒）');
+    }
+    if (hasFollowUp) {
+      return capped('没有在途工作（harness 任务只有睡着的跟进提醒）');
+    }
+    return capped('没有在途工作（harness 任务只有睡着的定时闹钟）');
+  }
 
   const ledger = readLedger(dataDir);
   const names = new Map<string, string | null>();
@@ -467,6 +516,20 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
         botName: nameOf(run.botId),
         title: run.title ?? '',
         createdAt: run.startedAt,
+      };
+    }
+    const followUp = ledger.followUps.get(runtimeTaskId);
+    if (followUp) {
+      return {
+        id: followUp.id,
+        runtimeTaskId,
+        type: 'runtime',
+        label: '跟进提醒',
+        status: row.status,
+        botId: followUp.botId,
+        botName: nameOf(followUp.botId),
+        title: followUp.reason,
+        createdAt: followUp.createdAt,
       };
     }
     // A harness task the board does not know: a dm turn (`pi.agent`), a tool task, or a task whose

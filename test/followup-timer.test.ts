@@ -53,7 +53,8 @@ fs.writeFileSync(
   }),
 );
 
-const { platform } = await import('../src/server.js');
+const { app, platform } = await import('../src/server.js');
+const { checkInFlightWork } = await import('../src/cli/upgrade-guard.js');
 const { AppThread } = await import('../src/runtime/docs.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { createFollowUpPlugin } = await import('../src/plugins/followup.js');
@@ -252,6 +253,10 @@ test('stopAllWork 与 reconcileFollowUps：停止全部工作取消待触发跟�
     () => platform.db.getFollowUp(orphanId)?.status === 'fired',
     'reconciled overdue follow-up fires',
   );
+  await waitFor(async () => {
+    const inspection = await platform.harnessInstance.inspect(ctx);
+    return inspection.tasks.every((t) => t.record.kind === 'app.followup');
+  }, 'reconciled follow-up turn settles');
 });
 
 test('deleteBot purge：删除 Bot 时清理 follow_ups 记录', async () => {
@@ -270,4 +275,221 @@ test('deleteBot purge：删除 Bot 时清理 follow_ups 记录', async () => {
 
   await platform.purgeBotConversations(bot.id);
   assert.equal(platform.db.listFollowUps({ botId: bot.id }).length, 0);
+});
+
+test('HTTP API / liveState / EventBus 与真 runtime.db 升级闸门：待触发跟进实时可见、可取消且不拦升级', async () => {
+  const bot = platform.store.createBot({ name: 'FollowUpUiBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  const services = getServices();
+
+  const receivedEvents: Array<{ botId: string; conversationId: string; count: number }> = [];
+  const unsub = platform.events.subscribe((ev) => {
+    if (ev.type === 'followup' && ev.data.conversationId === convId) {
+      receivedEvents.push({
+        botId: ev.data.botId,
+        conversationId: ev.data.conversationId,
+        count: ev.data.followUps.length,
+      });
+    }
+  });
+
+  try {
+    const created = await services.scheduleFollowUp({
+      botId: bot.id,
+      conversationId: convId,
+      reason: '10 分钟后检查服务健康',
+      delaySec: 600,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) throw new Error('unreachable');
+
+    // Wait for durable app.followup task to enter sleeping state in runtime.db and all other tasks to settle
+    await waitFor(async () => {
+      const inspection = await platform.harnessInstance.inspect(ctx);
+      const hasSleepingFollowUp = inspection.tasks.some(
+        (t) =>
+          t.record.kind === 'app.followup' &&
+          (t.record.input as { followUpId?: string } | undefined)?.followUpId === created.followUp.id &&
+          t.record.state.status === 'sleeping',
+      );
+      const onlyFollowUps = inspection.tasks.every((t) => t.record.kind === 'app.followup');
+      return hasSleepingFollowUp && onlyFollowUps;
+    }, 'app.followup task enters sleeping state');
+
+    // Real runtime.db checkInFlightWork must NOT block upgrade on sleeping app.followup
+    const report = checkInFlightWork({ dataDir: data });
+    assert.equal(report.blocked, false, `睡着的 app.followup 不应拦升级，实际: ${report.message}`);
+
+    // liveState & GET /api/threads/:cid include followUps
+    const threadRes = await app.request(`/api/threads/${convId}`);
+    assert.equal(threadRes.status, 200);
+    const threadJson = (await threadRes.json()) as { live?: { followUps?: Array<{ id: string; reason: string }> } };
+    assert.equal(threadJson.live?.followUps?.length, 1);
+    assert.equal(threadJson.live?.followUps?.[0]?.id, created.followUp.id);
+    assert.equal(threadJson.live?.followUps?.[0]?.reason, '10 分钟后检查服务健康');
+
+    // GET /api/threads/:cid/followups?status=pending
+    const listRes = await app.request(`/api/threads/${convId}/followups?status=pending`);
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as { followUps: Array<{ id: string }> };
+    assert.deepEqual(
+      listJson.followUps.map((f) => f.id),
+      [created.followUp.id],
+    );
+
+    // Invalid status returns 400
+    const badStatusRes = await app.request(`/api/threads/${convId}/followups?status=bogus`);
+    assert.equal(badStatusRes.status, 400);
+
+    // DELETE /api/threads/:cid/followups/:id cancels the follow-up
+    const delRes = await app.request(`/api/threads/${convId}/followups/${created.followUp.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as { ok: boolean; followUp: { status: string }; followUps: unknown[] };
+    assert.equal(delJson.ok, true);
+    assert.equal(delJson.followUp.status, 'cancelled');
+    assert.deepEqual(delJson.followUps, []);
+
+    // Cancelling again returns 409, unknown id returns 404
+    const dupRes = await app.request(`/api/threads/${convId}/followups/${created.followUp.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(dupRes.status, 409);
+
+    const missingRes = await app.request(`/api/threads/${convId}/followups/fu_missing`, {
+      method: 'DELETE',
+    });
+    assert.equal(missingRes.status, 404);
+
+    // liveState no longer carries followUps once cancelled
+    const afterLive = await platform.liveState(convId);
+    assert.equal(afterLive.followUps, undefined);
+
+    // EventBus emitted count=1 on schedule and count=0 on cancel
+    assert.ok(receivedEvents.some((e) => e.count === 1), '创建跟进提醒应发布 followup 事件 (count=1)');
+    assert.ok(receivedEvents.some((e) => e.count === 0), '取消跟进提醒应发布 followup 事件 (count=0)');
+  } finally {
+    unsub();
+  }
+});
+
+test('跨重启恢复：睡眠中的 app.followup 不拦升级，重启重新打开 harness 后仍会按时触发', async () => {
+  const { Harness, createRegistry } = await import('@earendil-works/pi-durable');
+  const { openNodeSqliteStorage } = await import('@earendil-works/pi-durable/storage/sqlite/node');
+  const { BotDb } = await import('../src/db.js');
+  const { FollowUpService } = await import('../src/runtime/followups.js');
+  const { installFollowUpTask } = await import('../src/runtime/platform-boot.js');
+
+  const restartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-followup-restart-'));
+  const fakeStore = { getBot: (id: string) => (id === 'bot-r' ? { id: 'bot-r', name: 'RestartBot' } : undefined) } as any;
+  const submittedEntries: Array<{ kind?: string; data?: Record<string, unknown> }> = [];
+  const makeConvStub = () =>
+    ({
+      submit: async (input: { entry?: { kind?: string; data?: Record<string, unknown> } }) => {
+        if (input.entry) submittedEntries.push(input.entry);
+      },
+    }) as any;
+
+  let db = new BotDb(path.join(restartDir, 'bot.db'));
+  let storage = await openNodeSqliteStorage(path.join(restartDir, 'runtime.db'));
+  let harness: InstanceType<typeof Harness> | undefined;
+  let followUps: InstanceType<typeof FollowUpService> | undefined;
+  let fakeNow = 1_800_000_000_000;
+  const clock = () => fakeNow;
+
+  try {
+    // 1. First boot: schedule a follow-up 60s in the future on an injected clock so it deterministically sleeps
+    const reg1 = createRegistry();
+    followUps = new FollowUpService({
+      db,
+      store: fakeStore,
+      harness: () => harness!,
+      conversationById: async () => makeConvStub(),
+      subscribe: () => () => {},
+      refreshBeforeDispatch: async () => {},
+      now: clock,
+    });
+    installFollowUpTask(reg1, followUps.followUpTask);
+    harness = await Harness.open(
+      storage,
+      { registry: reg1, models: () => [] as any, env: async () => ({}) as any, now: clock },
+      ctx,
+    );
+    harness.resume();
+    const convId = await harness.commit(async (tx) => {
+      const conv = await tx.createConversation({ ownership: { kind: 'ownerless' } } as never);
+      return String(conv.id);
+    }, ctx);
+
+    const scheduled = await followUps.scheduleFollowUp({
+      botId: 'bot-r',
+      conversationId: convId,
+      reason: '升级重启后自动唤醒验证',
+      delaySec: 60,
+    });
+    assert.equal(scheduled.ok, true);
+    if (!scheduled.ok) throw new Error('unreachable');
+
+    await waitFor(async () => {
+      const inspection = await harness!.inspect(ctx);
+      return inspection.tasks.some(
+        (t) => t.record.kind === 'app.followup' && t.record.state.status === 'sleeping',
+      );
+    }, 'first boot follow-up enters sleeping');
+
+    // Upgrade preflight passes while app.followup is sleeping
+    const preflight = checkInFlightWork({ dataDir: restartDir });
+    assert.equal(preflight.blocked, false, `重启前检查不应被睡眠中的 app.followup 拦截: ${preflight.message}`);
+
+    // 2. Simulate upgrade restart: stop service, close harness + storage + db, advance clock past fireAt
+    followUps.stop();
+    await harness.close(ctx);
+    await storage.close();
+    db.close();
+    harness = undefined;
+
+    fakeNow += 65_000;
+
+    // 3. Second boot: reopen storage + harness + FollowUpService, resume & reconcile, verify overdue follow-up fires
+    db = new BotDb(path.join(restartDir, 'bot.db'));
+    storage = await openNodeSqliteStorage(path.join(restartDir, 'runtime.db'));
+    const reg2 = createRegistry();
+    followUps = new FollowUpService({
+      db,
+      store: fakeStore,
+      harness: () => harness!,
+      conversationById: async () => makeConvStub(),
+      subscribe: () => () => {},
+      refreshBeforeDispatch: async () => {},
+      now: clock,
+    });
+    installFollowUpTask(reg2, followUps.followUpTask);
+    harness = await Harness.open(
+      storage,
+      { registry: reg2, models: () => [] as any, env: async () => ({}) as any, now: clock },
+      ctx,
+    );
+    harness.resume();
+    await followUps.reconcileFollowUps();
+
+    await waitFor(
+      () => db.getFollowUp(scheduled.followUp.id)?.status === 'fired',
+      'sleeping app.followup fires after restart',
+    );
+    assert.equal(submittedEntries.length, 1);
+    assert.equal(submittedEntries[0]?.kind, 'app.followup-wake');
+    assert.equal(submittedEntries[0]?.data?.followUpId, scheduled.followUp.id);
+  } finally {
+    followUps?.stop();
+    if (harness) await harness.close(ctx);
+    await storage.close().catch(() => {});
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+    fs.rmSync(restartDir, { recursive: true, force: true });
+  }
 });

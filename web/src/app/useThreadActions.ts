@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { api, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
+import { api, cancelThreadFollowUp, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
 import { transcriptWatermark } from '../lib/transcriptSync';
@@ -278,6 +278,36 @@ export function useThreadActions(params: {
     [conversationId],
   );
 
+  const handleCancelFollowUp = useCallback(
+    async (followUpId: string) => {
+      const threads = store.get().threads;
+      const targetCid = conversationId || threads.conversationId || threads.live?.conversationId;
+      if (!targetCid) return;
+      const beforeFollowUps = threads.live?.followUps;
+      const res = await cancelThreadFollowUp(targetCid, followUpId);
+      const activeCid = store.get().threads.conversationId;
+      if (activeCid !== null && activeCid !== targetCid) return;
+      if (activeCid === null && store.get().threads.live === null) return;
+      setLiveState((prev) => {
+        if (!prev) return prev;
+        if (prev.conversationId && prev.conversationId !== targetCid) return prev;
+        if (prev.followUps === beforeFollowUps) {
+          return {
+            ...prev,
+            followUps: res.followUps.length > 0 ? res.followUps : undefined,
+          };
+        }
+        if (!prev.followUps?.some((item) => item.id === followUpId)) return prev;
+        const filtered = prev.followUps.filter((item) => item.id !== followUpId);
+        return {
+          ...prev,
+          followUps: filtered.length > 0 ? filtered : undefined,
+        };
+      });
+    },
+    [conversationId],
+  );
+
   return {
     handleSendMessage,
     handleSteerQueue,
@@ -289,5 +319,6 @@ export function useThreadActions(params: {
     handleAbortThread,
     handleDecideApproval,
     handleUpdateTodos,
+    handleCancelFollowUp,
   };
 }

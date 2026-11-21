@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineTask, type Conversation, type Harness, type Task, type TaskId } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { FollowUpRecord, FollowUpStatus } from '../contracts/followup.js';
+import type { FollowUpEventPayload, FollowUpRecord, FollowUpStatus, FollowUpView } from '../contracts/followup.js';
 import { createLogger } from '../log.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -18,6 +18,18 @@ const bgCtx = BACKGROUND_CONTEXT;
 export const FOLLOWUP_TASK_NAME = 'app.followup';
 export const MAX_PENDING_FOLLOWUPS_PER_CONVERSATION = 20;
 export const MAX_FOLLOWUP_DELAY_SEC = 30 * 24 * 60 * 60;
+
+export function toFollowUpView(row: FollowUpRecord): FollowUpView {
+  return {
+    id: row.id,
+    botId: row.botId,
+    conversationId: row.conversationId,
+    reason: row.reason,
+    fireAt: row.fireAt,
+    status: row.status,
+    createdAt: row.createdAt,
+  };
+}
 
 export interface FollowUpTaskInput {
   followUpId: string;
@@ -37,6 +49,7 @@ export interface FollowUpServiceDeps {
   conversationById: (conversationId: string) => Promise<Conversation | undefined>;
   subscribe: (conversationId: string) => () => void;
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
+  onChanged?: (payload: FollowUpEventPayload) => void;
   now?: () => number;
 }
 
@@ -68,6 +81,14 @@ export class FollowUpService {
     this.followUpTask = this.defineFollowUpTask();
   }
 
+  private emitChanged(botId: string, conversationId: string): void {
+    if (this.stopping || !this.deps.onChanged) return;
+    const followUps = this.deps.db
+      .listFollowUps({ conversationId, status: 'pending', limit: 50 })
+      .map(toFollowUpView);
+    this.deps.onChanged({ botId, conversationId, followUps });
+  }
+
   private defineFollowUpTask(): FollowUpTask {
     return defineTask<FollowUpTaskInput, FollowUpTaskCheckpoint, object, object>({
       name: FOLLOWUP_TASK_NAME,
@@ -86,7 +107,9 @@ export class FollowUpService {
           }
 
           if (!this.deps.store.getBot(row.botId)) {
-            this.deps.db.markFollowUpCancelled(row.id, this.now());
+            if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
+              this.emitChanged(row.botId, row.conversationId);
+            }
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
             return;
           }
@@ -104,7 +127,9 @@ export class FollowUpService {
       abort: async (task, runtime, ctx) => {
         const row = this.deps.db.getFollowUp(task.input.followUpId);
         if (row && row.status === 'pending' && row.runtimeTaskId === String(runtime.taskId)) {
-          this.deps.db.markFollowUpCancelled(row.id, this.now());
+          if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
+            this.emitChanged(row.botId, row.conversationId);
+          }
         }
         await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
       },
@@ -183,9 +208,12 @@ export class FollowUpService {
       const taskId = await this.createFollowUpTask(created);
       this.deps.db.setFollowUpRuntimeTaskId(created.id, taskId);
       const fresh = this.deps.db.getFollowUp(created.id) ?? { ...created, runtimeTaskId: taskId };
+      this.emitChanged(fresh.botId, fresh.conversationId);
       return { ok: true, followUp: fresh };
     } catch (error) {
-      this.deps.db.markFollowUpFailed(created.id, errorMessage(error), this.now());
+      if (this.deps.db.markFollowUpFailed(created.id, errorMessage(error), this.now())) {
+        this.emitChanged(created.botId, created.conversationId);
+      }
       return { ok: false, message: `创建跟进提醒失败：${errorMessage(error)}` };
     }
   }
@@ -193,19 +221,29 @@ export class FollowUpService {
   async cancelFollowUp(input: {
     id: string;
     conversationId: string;
-  }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }> {
+  }): Promise<
+    | { ok: true; followUp: FollowUpRecord }
+    | { ok: false; code?: 'invalid_id' | 'not_found' | 'not_pending'; message: string }
+  > {
     const id = input.id.trim();
-    if (!id) return { ok: false, message: '请传入要取消的跟进提醒 id。' };
+    if (!id) return { ok: false, code: 'invalid_id', message: '请传入要取消的跟进提醒 id。' };
     const existing = this.deps.db.getFollowUp(id);
     if (!existing || existing.conversationId !== input.conversationId) {
-      return { ok: false, message: `当前对话未找到跟进提醒 ${id}。` };
+      return { ok: false, code: 'not_found', message: `当前对话未找到跟进提醒 ${id}。` };
     }
     if (existing.status !== 'pending') {
-      return { ok: false, message: `跟进提醒 ${id} 当前状态为「${existing.status}」，无法取消。` };
+      return {
+        ok: false,
+        code: 'not_pending',
+        message: `跟进提醒 ${id} 当前状态为「${existing.status}」，无法取消。`,
+      };
     }
-    this.deps.db.markFollowUpCancelled(id, this.now());
+    const changed = this.deps.db.markFollowUpCancelled(id, this.now());
     if (existing.runtimeTaskId) {
       await this.abortTaskSafe(existing.runtimeTaskId, id);
+    }
+    if (changed) {
+      this.emitChanged(existing.botId, existing.conversationId);
     }
     const fresh = this.deps.db.getFollowUp(id) ?? { ...existing, status: 'cancelled' as const };
     return { ok: true, followUp: fresh };
@@ -225,6 +263,9 @@ export class FollowUpService {
       if (row.runtimeTaskId) {
         await this.abortTaskSafe(row.runtimeTaskId, row.id);
       }
+    }
+    if (cancelled.length > 0) {
+      this.emitChanged(cancelled[0]!.botId, conversationId);
     }
     return cancelled.length;
   }
@@ -280,7 +321,9 @@ export class FollowUpService {
     for (const row of pending) {
       const liveIds = liveByFollowUp.get(row.id) ?? [];
       if (!this.deps.store.getBot(row.botId)) {
-        this.deps.db.markFollowUpCancelled(row.id, this.now());
+        if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
+          this.emitChanged(row.botId, row.conversationId);
+        }
         for (const taskId of liveIds) await this.abortTaskSafe(taskId, row.id);
         continue;
       }
@@ -303,7 +346,9 @@ export class FollowUpService {
         else throw error;
       }
       if (!conv) {
-        this.deps.db.markFollowUpCancelled(row.id, this.now());
+        if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
+          this.emitChanged(row.botId, row.conversationId);
+        }
         continue;
       }
 
@@ -339,7 +384,9 @@ export class FollowUpService {
 
     const now = this.now();
     if (!this.deps.store.getBot(row.botId)) {
-      this.deps.db.markFollowUpCancelled(row.id, now);
+      if (this.deps.db.markFollowUpCancelled(row.id, now)) {
+        this.emitChanged(row.botId, row.conversationId);
+      }
       return;
     }
 
@@ -348,14 +395,20 @@ export class FollowUpService {
       conversation = await this.deps.conversationById(row.conversationId);
     } catch (error) {
       if (isUnknownConversation(error)) {
-        this.deps.db.markFollowUpCancelled(row.id, now);
+        if (this.deps.db.markFollowUpCancelled(row.id, now)) {
+          this.emitChanged(row.botId, row.conversationId);
+        }
         return;
       }
-      this.deps.db.markFollowUpFailed(row.id, errorMessage(error), now);
+      if (this.deps.db.markFollowUpFailed(row.id, errorMessage(error), now)) {
+        this.emitChanged(row.botId, row.conversationId);
+      }
       return;
     }
     if (!conversation) {
-      this.deps.db.markFollowUpCancelled(row.id, now);
+      if (this.deps.db.markFollowUpCancelled(row.id, now)) {
+        this.emitChanged(row.botId, row.conversationId);
+      }
       return;
     }
 
@@ -395,15 +448,21 @@ export class FollowUpService {
         bgCtx,
       );
 
-      this.deps.db.markFollowUpFired(fresh.id, this.now());
+      if (this.deps.db.markFollowUpFired(fresh.id, this.now())) {
+        this.emitChanged(fresh.botId, fresh.conversationId);
+      }
     } catch (error) {
       const settledAt = this.now();
       if (isUnknownConversation(error)) {
-        this.deps.db.markFollowUpCancelled(row.id, settledAt);
+        if (this.deps.db.markFollowUpCancelled(row.id, settledAt)) {
+          this.emitChanged(row.botId, row.conversationId);
+        }
         return;
       }
       log.warn(`delivering follow-up ${row.id} to conversation ${row.conversationId} failed`, error);
-      this.deps.db.markFollowUpFailed(row.id, errorMessage(error), settledAt);
+      if (this.deps.db.markFollowUpFailed(row.id, errorMessage(error), settledAt)) {
+        this.emitChanged(row.botId, row.conversationId);
+      }
     }
   }
 

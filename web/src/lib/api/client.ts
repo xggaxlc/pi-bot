@@ -1,4 +1,4 @@
-import type { MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
+import type { FollowUpView, MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
 import { markAuthRequired } from '../auth';
 import { continuePath } from '../continue';
 
@@ -180,6 +180,18 @@ export function updateThreadTodos(
     {
       method: 'PATCH',
       body: input,
+    },
+  );
+}
+
+export function cancelThreadFollowUp(
+  conversationId: string,
+  followUpId: string,
+): Promise<{ ok: true; followUp: FollowUpView; followUps: FollowUpView[] }> {
+  return api<{ ok: true; followUp: FollowUpView; followUps: FollowUpView[] }>(
+    `/api/threads/${encodeURIComponent(conversationId)}/followups/${encodeURIComponent(followUpId)}`,
+    {
+      method: 'DELETE',
     },
   );
 }
