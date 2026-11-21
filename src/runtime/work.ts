@@ -330,7 +330,7 @@ export class WorkService {
         if (sameOwner) {
           return {
             ok: false,
-            message: `没有任务 ${input.taskId}。这是当前会话开出的私有分身（#${asSubagent.id}），向运行中分身追加说明或完成后接着做请改用 spawn_subagent 并传 continueId="${asSubagent.id}"，不要用 message_task。`,
+            message: `没有任务 ${input.taskId}。这是当前会话开出的私有分身（#${asSubagent.id}），向运行中分身追加说明或对已结束（完成/失败/超时/取消）分身拉起接着做请改用 spawn_subagent 并传 continueId="${asSubagent.id}"，不要用 message_task。`,
           };
         }
         return {
