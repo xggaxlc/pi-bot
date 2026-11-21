@@ -4,6 +4,7 @@ import { InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { resolveUpload } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
+import { resolveBotMaxAttachmentBytes } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import {
@@ -15,7 +16,7 @@ import {
   describeDelivery,
   parseBotFileRemoved,
   prepareOutboundBytes,
-  prepareOutboundFile,
+  prepareOutboundFileAsync,
   removeQuietly,
   roundUsage,
 } from '../media/outbound-files.js';
@@ -136,14 +137,16 @@ export class UploadsService {
     try {
       const archived = thread?.archived === true;
       const round = await this.currentRoundUsage(conversation);
+      const maxFileBytes = resolveBotMaxAttachmentBytes();
       delivery = input.source
-        ? prepareOutboundBytes({ botId: bot.id, archived, round, source: input.source })
-        : prepareOutboundFile({
+        ? prepareOutboundBytes({ botId: bot.id, archived, round, source: input.source, maxFileBytes })
+        : await prepareOutboundFileAsync({
             botId: bot.id,
             root: this.deps.store.resolveCwd(bot),
             rawPath: input.rawPath,
             archived,
             round,
+            maxFileBytes,
           });
     } catch (error) {
       const failure =

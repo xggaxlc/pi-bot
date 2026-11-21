@@ -7,6 +7,7 @@ import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { listBotSecrets } from '../domain/secrets.js';
+import { resolveBotMaxAttachmentBytes } from '../domain/settings.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -288,7 +289,7 @@ export function createBotCommPlugin(services: PluginServices) {
       // 段 1 从描述里删掉的大小与类型限制，在这里说全（D212 风险 ①，规格 §2.2 第 2 条）。
       path: str({
         description:
-          '相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/office/压缩包 ≤30MB，单轮 ≤8 个、合计 ≤40MB。',
+          '相对工作目录的路径；支持图片、视频、文本/源码、pdf/office/压缩包；软链、目录、空文件、密钥、可执行文件与脚本会被拒；单文件上限由全局设置控制（默认 1GB），单轮 ≤8 个。',
       }),
       caption: opt(str({ description: '可选的说明文字，显示在文件上方，最多 500 字。' })),
     }),
@@ -319,7 +320,13 @@ export function createBotCommPlugin(services: PluginServices) {
           };
         }
         try {
-          source = await readRemoteOutboundSource({ env: api.env, root: api.env.cwd, rawPath, context: ctx });
+          source = await readRemoteOutboundSource({
+            env: api.env,
+            root: api.env.cwd,
+            rawPath,
+            context: ctx,
+            maxFileBytes: resolveBotMaxAttachmentBytes(),
+          });
         } catch (error) {
           return { output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
         }

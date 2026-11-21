@@ -7,18 +7,26 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { PATHS, botUploadsDir, ensureDir } from '../config.js';
 import { isInside } from '../domain/security.js';
 import {
-  MAX_ROUND_BYTES,
+  DEFAULT_OUTBOUND_MAX_FILE_BYTES,
   MAX_ROUND_FILES,
   OutboundFileError,
   TYPE_LABELS,
   classifyOutboundExt,
   formatBytes,
+  roundMaxBytesFor,
   validateOutboundContent,
+  validateOutboundHeader,
   type OutboundCode,
   type OutboundKind,
+  type OutboundSpec,
 } from './outbound-specs.js';
 
 export * from './outbound-specs.js';
+
+/** Chunk size for streaming local copies (1 MB) so 1 GB+ videos never buffer whole-file in RAM. */
+const COPY_CHUNK_BYTES = 1024 * 1024;
+/** Header bytes read before copying; 512 bytes covers every magic signature (including tar at offset 257). */
+const HEADER_PROBE_BYTES = 512;
 
 /**
  * Bot → conversation file delivery (`send_file`), the opposite direction of `inbound-attachments.ts`.
@@ -66,6 +74,50 @@ export interface ResolvedSource {
  */
 function echoPath(raw: string): string {
   return path.isAbsolute(raw) ? path.basename(raw) : raw;
+}
+
+function mapOpenSourceError(name: string, error: unknown): OutboundFileError {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'ELOOP') return new OutboundFileError('symlink', `「${name}」是符号链接，不能投递。`);
+  if (code === 'ENOENT') return new OutboundFileError('not_found', `文件已不存在：${name}`);
+  if (code === 'EACCES' || code === 'EPERM') return new OutboundFileError('not_regular', `没有读取「${name}」的权限。`);
+  return new OutboundFileError('not_found', `打不开「${name}」（${code ?? 'unknown'}）。`);
+}
+
+function mapCopyDiskError(name: string, error: unknown): OutboundFileError {
+  if (error instanceof OutboundFileError) return error;
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'ENOSPC') return new OutboundFileError('disk_error', `磁盘空间不足，复制「${name}」失败，没有投递。`);
+  return new OutboundFileError('disk_error', `复制「${name}」失败（${code ?? 'unknown'}），没有投递。`);
+}
+
+function validateTextChunk(decoder: TextDecoder, chunk: Buffer, displayName: string): void {
+  if (chunk.includes(0)) {
+    throw new OutboundFileError('magic_mismatch', `「${displayName}」不是 UTF-8 文本，不能投递。`);
+  }
+  try {
+    decoder.decode(chunk, { stream: true });
+  } catch {
+    throw new OutboundFileError('magic_mismatch', `「${displayName}」不是 UTF-8 文本，不能投递。`);
+  }
+}
+
+function finalizeTextDecoder(decoder: TextDecoder, displayName: string): void {
+  try {
+    decoder.decode();
+  } catch {
+    throw new OutboundFileError('magic_mismatch', `「${displayName}」不是 UTF-8 文本，不能投递。`);
+  }
+}
+
+function assertFileSizeWithinLimit(displayName: string, size: number, maxBytes: number): void {
+  if (size === 0) throw new OutboundFileError('empty_file', `「${displayName}」是空文件，不能投递。`);
+  if (size > maxBytes) {
+    throw new OutboundFileError(
+      'too_large',
+      `「${displayName}」${formatBytes(size)}，超过单文件上限 ${formatBytes(maxBytes)}，不能投递。`,
+    );
+  }
 }
 
 /**
@@ -122,30 +174,14 @@ export function readOutboundSource(source: ResolvedSource, maxBytes: number): Bu
   try {
     fd = fs.openSync(source.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ELOOP') throw new OutboundFileError('symlink', `「${source.name}」是符号链接，不能投递。`);
-    if (code === 'ENOENT') throw new OutboundFileError('not_found', `文件已不存在：${source.name}`);
-    if (code === 'EACCES' || code === 'EPERM') throw new OutboundFileError('not_regular', `没有读取「${source.name}」的权限。`);
-    throw new OutboundFileError('not_found', `打不开「${source.name}」（${code ?? 'unknown'}）。`);
+    throw mapOpenSourceError(source.name, error);
   }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new OutboundFileError('not_regular', `「${source.name}」不是普通文件，不能投递。`);
-    if (stat.size === 0) throw new OutboundFileError('empty_file', `「${source.name}」是空文件，不能投递。`);
-    if (stat.size > maxBytes) {
-      throw new OutboundFileError(
-        'too_large',
-        `「${source.name}」${formatBytes(stat.size)}，超过单文件上限 ${formatBytes(maxBytes)}，不能投递。`,
-      );
-    }
+    assertFileSizeWithinLimit(source.name, stat.size, maxBytes);
     const bytes = fs.readFileSync(fd);
-    if (bytes.length === 0) throw new OutboundFileError('empty_file', `「${source.name}」是空文件，不能投递。`);
-    if (bytes.length > maxBytes) {
-      throw new OutboundFileError(
-        'too_large',
-        `「${source.name}」${formatBytes(bytes.length)}，超过单文件上限 ${formatBytes(maxBytes)}，不能投递。`,
-      );
-    }
+    assertFileSizeWithinLimit(source.name, bytes.length, maxBytes);
     return bytes;
   } finally {
     fs.closeSync(fd);
@@ -159,6 +195,8 @@ export interface RemoteOutboundSourceInput {
   root: string;
   rawPath: string;
   context: Context;
+  /** Configured single-file limit in bytes; defaults to 1 GB (`DEFAULT_OUTBOUND_MAX_FILE_BYTES`). */
+  maxFileBytes?: number;
 }
 
 /**
@@ -195,8 +233,9 @@ export async function readRemoteOutboundSource(input: RemoteOutboundSourceInput)
   }
   const name = path.posix.basename(canonical.value) || 'file';
   const ext = path.posix.extname(name).toLowerCase();
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_OUTBOUND_MAX_FILE_BYTES;
   // Refused extensions and the size ceiling go before the read, so a 3GB `.sh` is never pulled across the link.
-  const spec = classifyOutboundExt(ext, name);
+  const spec = classifyOutboundExt(ext, name, maxFileBytes);
   const info = await input.env.fileInfo(canonical.value, input.context);
   if (info.ok === false) {
     throw new OutboundFileError('not_found', `读不到「${shown}」（${info.error.message || info.error.code}）。`);
@@ -204,25 +243,13 @@ export async function readRemoteOutboundSource(input: RemoteOutboundSourceInput)
   if (info.value.kind !== 'file') {
     throw new OutboundFileError('not_regular', `「${shown}」不是普通文件（目录 / 设备 / FIFO 都不行）。`);
   }
-  if (info.value.size === 0) throw new OutboundFileError('empty_file', `「${shown}」是空文件，不能投递。`);
-  if (info.value.size > spec.maxBytes) {
-    throw new OutboundFileError(
-      'too_large',
-      `「${name}」${formatBytes(info.value.size)}，超过单文件上限 ${formatBytes(spec.maxBytes)}，不能投递。`,
-    );
-  }
+  assertFileSizeWithinLimit(name, info.value.size, spec.maxBytes);
   const read = await input.env.readBinaryFile(canonical.value, input.context);
   if (read.ok === false) {
     throw new OutboundFileError('not_found', `读取「${shown}」失败（${read.error.message || read.error.code}），没有投递。`);
   }
   const bytes = Buffer.from(read.value);
-  if (bytes.length === 0) throw new OutboundFileError('empty_file', `「${shown}」是空文件，不能投递。`);
-  if (bytes.length > spec.maxBytes) {
-    throw new OutboundFileError(
-      'too_large',
-      `「${name}」${formatBytes(bytes.length)}，超过单文件上限 ${formatBytes(spec.maxBytes)}，不能投递。`,
-    );
-  }
+  assertFileSizeWithinLimit(name, bytes.length, spec.maxBytes);
   return { name, ext, bytes };
 }
 
@@ -275,18 +302,22 @@ function attachmentBytes(data: unknown): number {
   return total;
 }
 
-/** Round quota: 8 files / 40MB. Refused **before** anything is copied, so a refused call leaves no entry. */
-export function assertRoundQuota(usage: RoundUsage, bytes: number): void {
+/** Round quota: 8 files and bounded total bytes. Refused **before** anything is copied, so a refused call leaves no entry. */
+export function assertRoundQuota(
+  usage: RoundUsage,
+  bytes: number,
+  maxRoundBytes: number = roundMaxBytesFor(),
+): void {
   if (usage.count >= MAX_ROUND_FILES) {
     throw new OutboundFileError(
       'round_limit',
       `同一轮最多投递 ${MAX_ROUND_FILES} 个文件，这一轮已经投递了 ${usage.count} 个。`,
     );
   }
-  if (usage.bytes + bytes > MAX_ROUND_BYTES) {
+  if (usage.bytes + bytes > maxRoundBytes) {
     throw new OutboundFileError(
       'round_bytes',
-      `同一轮合计最多 ${formatBytes(MAX_ROUND_BYTES)}，这一轮已投递 ${formatBytes(usage.bytes)}，再加上这个文件会超限。`,
+      `同一轮合计最多 ${formatBytes(maxRoundBytes)}，这一轮已投递 ${formatBytes(usage.bytes)}，再加上这个文件会超限。`,
     );
   }
 }
@@ -326,6 +357,10 @@ export interface PrepareOutboundFileInput {
   round: RoundUsage;
   /** Bot-level override of the uploads directory; production passes nothing. */
   uploadsDir?: string;
+  /** Single-file ceiling in bytes; defaults to 1 GB (`DEFAULT_OUTBOUND_MAX_FILE_BYTES`). */
+  maxFileBytes?: number;
+  /** Round total ceiling in bytes; defaults to `roundMaxBytesFor(maxFileBytes)`. */
+  maxRoundBytes?: number;
 }
 
 /** One file already read from the machine it lives on, ready to be validated, counted and stored. */
@@ -342,10 +377,51 @@ export interface PrepareOutboundBytesInput {
   round: RoundUsage;
   uploadsDir?: string;
   source: OutboundSourceBytes;
+  /** Single-file ceiling in bytes; defaults to 1 GB (`DEFAULT_OUTBOUND_MAX_FILE_BYTES`). */
+  maxFileBytes?: number;
+  /** Round total ceiling in bytes; defaults to `roundMaxBytesFor(maxFileBytes)`. */
+  maxRoundBytes?: number;
+}
+
+function buildDeliveryResult(
+  botId: string,
+  displayName: string,
+  storedName: string,
+  spec: OutboundSpec & { ext: string },
+  bytes: number,
+  destination: string,
+): OutboundDelivery {
+  return {
+    displayName,
+    storedName,
+    kind: spec.kind,
+    mime: spec.mime,
+    ext: spec.ext,
+    bytes,
+    url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(storedName)}`,
+    path: destination,
+  };
+}
+
+function writeAllSync(fd: number, buf: Buffer, length: number): void {
+  let offset = 0;
+  while (offset < length) {
+    const written = fs.writeSync(fd, buf, offset, length - offset);
+    offset += written;
+  }
+}
+
+async function writeAllAsync(handle: fs.promises.FileHandle, buf: Buffer, length: number): Promise<void> {
+  let offset = 0;
+  while (offset < length) {
+    const { bytesWritten } = await handle.write(buf, offset, length - offset);
+    offset += bytesWritten;
+  }
 }
 
 /**
- * Everything up to (and including) the copy: resolve, validate, quota, then write the snapshot under uploads.
+ * Everything up to (and including) the copy: resolve, validate, quota, then stream-copy the snapshot under uploads
+ * through an `O_NOFOLLOW` fd in fixed 1 MB chunks so 1 GB+ files never buffer whole-file in RAM.
  *
  * Returns a delivery whose `path` the caller must remove if the conversation write then fails — a copy without an
  * entry is an orphan nobody will ever see.
@@ -355,13 +431,175 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
     throw new OutboundFileError('archived', '这个会话已归档，不能再往里投递文件。请回到未归档的会话。');
   }
   const source = resolveOutboundSource(input.root, input.rawPath);
-  const spec = classifyOutboundExt(source.ext, source.name);
-  const bytes = readOutboundSource(source, spec.maxBytes);
-  return prepareOutboundBytes({ ...input, source: { name: source.name, ext: source.ext, bytes } });
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_OUTBOUND_MAX_FILE_BYTES;
+  const maxRoundBytes = input.maxRoundBytes ?? roundMaxBytesFor(maxFileBytes);
+  const spec = classifyOutboundExt(source.ext, source.name, maxFileBytes);
+
+  let srcFd: number;
+  try {
+    srcFd = fs.openSync(source.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    throw mapOpenSourceError(source.name, error);
+  }
+
+  let dstFd: number | undefined;
+  let destination = '';
+  try {
+    const stat = fs.fstatSync(srcFd);
+    if (!stat.isFile()) throw new OutboundFileError('not_regular', `「${source.name}」不是普通文件，不能投递。`);
+    assertFileSizeWithinLimit(source.name, stat.size, spec.maxBytes);
+    assertRoundQuota(input.round, stat.size, maxRoundBytes);
+
+    const headBuf = Buffer.allocUnsafe(Math.min(HEADER_PROBE_BYTES, stat.size));
+    const headLen = fs.readSync(srcFd, headBuf, 0, headBuf.length, 0);
+    validateOutboundHeader(spec, headBuf.subarray(0, headLen), source.name);
+
+    const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
+    const storedName = randomStoredName(source.ext);
+    destination = path.join(dir, storedName);
+    try {
+      dstFd = fs.openSync(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+    } catch (error) {
+      throw mapCopyDiskError(source.name, error);
+    }
+
+    const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK_BYTES, Math.max(stat.size, HEADER_PROBE_BYTES)));
+    const textDecoder = spec.magic ? undefined : new TextDecoder('utf-8', { fatal: true });
+    let totalCopied = 0;
+    let position = 0;
+
+    while (true) {
+      const bytesRead = fs.readSync(srcFd, chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
+      position += bytesRead;
+      totalCopied += bytesRead;
+      if (totalCopied > spec.maxBytes) {
+        assertFileSizeWithinLimit(source.name, totalCopied, spec.maxBytes);
+      }
+      if (textDecoder) {
+        validateTextChunk(textDecoder, chunk.subarray(0, bytesRead), source.name);
+      }
+      try {
+        writeAllSync(dstFd, chunk, bytesRead);
+      } catch (error) {
+        throw mapCopyDiskError(source.name, error);
+      }
+    }
+
+    if (totalCopied === 0) {
+      throw new OutboundFileError('empty_file', `「${source.name}」是空文件，不能投递。`);
+    }
+    if (textDecoder) finalizeTextDecoder(textDecoder, source.name);
+    assertRoundQuota(input.round, totalCopied, maxRoundBytes);
+
+    fs.closeSync(dstFd);
+    dstFd = undefined;
+    return buildDeliveryResult(input.botId, source.name, storedName, spec, totalCopied, destination);
+  } catch (error) {
+    if (dstFd !== undefined) {
+      try {
+        fs.closeSync(dstFd);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (destination) removeQuietly(destination);
+    throw error;
+  } finally {
+    fs.closeSync(srcFd);
+  }
 }
 
 /**
- * The half after the bytes exist: type check, magic check, round quota, copy into uploads.
+ * Async counterpart of {@link prepareOutboundFile} used on the live server path so streaming a 1 GB video
+ * into `uploads/` never blocks the Node event loop.
+ */
+export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput): Promise<OutboundDelivery> {
+  if (input.archived) {
+    throw new OutboundFileError('archived', '这个会话已归档，不能再往里投递文件。请回到未归档的会话。');
+  }
+  const source = resolveOutboundSource(input.root, input.rawPath);
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_OUTBOUND_MAX_FILE_BYTES;
+  const maxRoundBytes = input.maxRoundBytes ?? roundMaxBytesFor(maxFileBytes);
+  const spec = classifyOutboundExt(source.ext, source.name, maxFileBytes);
+
+  let srcHandle: fs.promises.FileHandle;
+  try {
+    srcHandle = await fs.promises.open(source.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    throw mapOpenSourceError(source.name, error);
+  }
+
+  let dstHandle: fs.promises.FileHandle | undefined;
+  let destination = '';
+  try {
+    const stat = await srcHandle.stat();
+    if (!stat.isFile()) throw new OutboundFileError('not_regular', `「${source.name}」不是普通文件，不能投递。`);
+    assertFileSizeWithinLimit(source.name, stat.size, spec.maxBytes);
+    assertRoundQuota(input.round, stat.size, maxRoundBytes);
+
+    const headBuf = Buffer.allocUnsafe(Math.min(HEADER_PROBE_BYTES, stat.size));
+    const headRead = await srcHandle.read(headBuf, 0, headBuf.length, 0);
+    validateOutboundHeader(spec, headBuf.subarray(0, headRead.bytesRead), source.name);
+
+    const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
+    const storedName = randomStoredName(source.ext);
+    destination = path.join(dir, storedName);
+    try {
+      dstHandle = await fs.promises.open(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+    } catch (error) {
+      throw mapCopyDiskError(source.name, error);
+    }
+
+    const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK_BYTES, Math.max(stat.size, HEADER_PROBE_BYTES)));
+    const textDecoder = spec.magic ? undefined : new TextDecoder('utf-8', { fatal: true });
+    let totalCopied = 0;
+    let position = 0;
+
+    while (true) {
+      const { bytesRead } = await srcHandle.read(chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
+      position += bytesRead;
+      totalCopied += bytesRead;
+      if (totalCopied > spec.maxBytes) {
+        assertFileSizeWithinLimit(source.name, totalCopied, spec.maxBytes);
+      }
+      if (textDecoder) {
+        validateTextChunk(textDecoder, chunk.subarray(0, bytesRead), source.name);
+      }
+      try {
+        await writeAllAsync(dstHandle, chunk, bytesRead);
+      } catch (error) {
+        throw mapCopyDiskError(source.name, error);
+      }
+    }
+
+    if (totalCopied === 0) {
+      throw new OutboundFileError('empty_file', `「${source.name}」是空文件，不能投递。`);
+    }
+    if (textDecoder) finalizeTextDecoder(textDecoder, source.name);
+    assertRoundQuota(input.round, totalCopied, maxRoundBytes);
+
+    await dstHandle.close();
+    dstHandle = undefined;
+    return buildDeliveryResult(input.botId, source.name, storedName, spec, totalCopied, destination);
+  } catch (error) {
+    if (dstHandle !== undefined) {
+      try {
+        await dstHandle.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (destination) removeQuietly(destination);
+    throw error;
+  } finally {
+    await srcHandle.close();
+  }
+}
+
+/**
+ * The half after the bytes exist: type check, size check, magic check, round quota, copy into uploads.
  *
  * Split out for R-d/R-f, where the bytes come from the conversation's machine instead of this one: validation and
  * accounting must be the **same** code for both, or a remote delivery could skip the magic check or the quota.
@@ -371,9 +609,12 @@ export function prepareOutboundBytes(input: PrepareOutboundBytesInput): Outbound
   if (input.archived) {
     throw new OutboundFileError('archived', '这个会话已归档，不能再往里投递文件。请回到未归档的会话。');
   }
-  const spec = classifyOutboundExt(source.ext, source.name);
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_OUTBOUND_MAX_FILE_BYTES;
+  const maxRoundBytes = input.maxRoundBytes ?? roundMaxBytesFor(maxFileBytes);
+  const spec = classifyOutboundExt(source.ext, source.name, maxFileBytes);
+  assertFileSizeWithinLimit(source.name, source.bytes.length, spec.maxBytes);
   validateOutboundContent(spec, source.bytes, source.name);
-  assertRoundQuota(input.round, source.bytes.length);
+  assertRoundQuota(input.round, source.bytes.length, maxRoundBytes);
 
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
@@ -383,20 +624,9 @@ export function prepareOutboundBytes(input: PrepareOutboundBytesInput): Outbound
   } catch (error) {
     // A half-written copy must not stay behind: the caller reports the failure and writes no entry.
     removeQuietly(destination);
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOSPC') throw new OutboundFileError('disk_error', `磁盘空间不足，复制「${source.name}」失败，没有投递。`);
-    throw new OutboundFileError('disk_error', `复制「${source.name}」失败（${code ?? 'unknown'}），没有投递。`);
+    throw mapCopyDiskError(source.name, error);
   }
-  return {
-    displayName: source.name,
-    storedName,
-    kind: spec.kind,
-    mime: spec.mime,
-    ext: source.ext,
-    bytes: source.bytes.length,
-    url: `/api/bots/${encodeURIComponent(input.botId)}/uploads/${encodeURIComponent(storedName)}`,
-    path: destination,
-  };
+  return buildDeliveryResult(input.botId, source.name, storedName, spec, source.bytes.length, destination);
 }
 
 /** Best-effort rollback of a copy. A failure is logged by the caller and leaves an orphan, never an entry. */
@@ -448,7 +678,9 @@ export function botFileSubmission(
 
 /** The tool result. Name, type and size — no base64, no body, no absolute path. */
 export function describeDelivery(delivery: Pick<OutboundDelivery, 'displayName' | 'ext' | 'kind' | 'bytes'>): string {
-  const label = TYPE_LABELS.get(delivery.ext) ?? (delivery.kind === 'image' ? '图片' : `${delivery.ext.replace('.', '').toUpperCase()} 文件`);
+  const label =
+    TYPE_LABELS.get(delivery.ext) ??
+    (delivery.kind === 'image' ? '图片' : delivery.kind === 'video' ? '视频' : `${delivery.ext.replace('.', '').toUpperCase()} 文件`);
   return `已投递 ${delivery.displayName}（${label}，${formatBytes(delivery.bytes)}）`;
 }
 

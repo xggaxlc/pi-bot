@@ -32,7 +32,7 @@
 - session_read：翻阅会话历史细节
 ## 沟通与投递
 - send_message：发送普通即时消息给同伴
-- send_file：向当前会话投递一个文件（图片可预览，其它可下载）
+- send_file：向当前会话投递一个文件（图片/视频可预览，其它可下载）
 - report_to_user：向用户推送进度简报或发起交互选项卡
 - request_secret：向用户发起凭据输入卡片，安全收集密码或 API Key
 - list_secrets：列出当前可用的凭据变量名（不含明文）

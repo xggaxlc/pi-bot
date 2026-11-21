@@ -228,14 +228,71 @@ export function modelContent(text: string, saved: SavedAttachment[]): { display:
   return { display, content };
 }
 
+const VIDEO_EXT = new Map<string, string>([
+  ['.mp4', 'video/mp4'],
+  ['.m4v', 'video/mp4'],
+  ['.mov', 'video/quicktime'],
+  ['.webm', 'video/webm'],
+  ['.mkv', 'video/x-matroska'],
+  ['.ogv', 'video/ogg'],
+  ['.avi', 'video/x-msvideo'],
+]);
+
 export function uploadContentType(storedName: string): string {
   const ext = path.extname(storedName).toLowerCase();
   const imgMime = IMAGE_EXT.get(ext);
   if (imgMime) return imgMime;
+  const videoMime = VIDEO_EXT.get(ext);
+  if (videoMime) return videoMime;
   const docMime = DOCUMENT_EXT.get(ext);
   if (docMime) return docMime;
   if (TEXT_EXT.has(ext)) return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
+}
+
+export type ParsedByteRange =
+  | { kind: 'full' }
+  | { kind: 'partial'; start: number; end: number }
+  | { kind: 'unsatisfiable' };
+
+/**
+ * Parse a single HTTP `Range: bytes=...` header against a file of `totalSize` bytes.
+ * Multi-range headers fall back to `full` (RFC 9110 §14.1.2 allows serving 200), while malformed or
+ * out-of-bounds single ranges return `unsatisfiable` (416).
+ */
+export function parseByteRange(rangeHeader: string | undefined, totalSize: number): ParsedByteRange {
+  if (!rangeHeader) return { kind: 'full' };
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) return { kind: 'full' };
+  const spec = trimmed.slice('bytes='.length).trim();
+  if (!spec || spec.includes(',')) return { kind: 'full' };
+  if (totalSize <= 0) return { kind: 'unsatisfiable' };
+
+  const dash = spec.indexOf('-');
+  if (dash < 0) return { kind: 'unsatisfiable' };
+  const startRaw = spec.slice(0, dash).trim();
+  const endRaw = spec.slice(dash + 1).trim();
+
+  if (startRaw === '') {
+    // Suffix range: `bytes=-500` → last 500 bytes.
+    if (!/^\d+$/.test(endRaw)) return { kind: 'unsatisfiable' };
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'unsatisfiable' };
+    const start = Math.max(0, totalSize - suffix);
+    return { kind: 'partial', start, end: totalSize - 1 };
+  }
+
+  if (!/^\d+$/.test(startRaw)) return { kind: 'unsatisfiable' };
+  const start = Number(startRaw);
+  if (!Number.isSafeInteger(start) || start >= totalSize) return { kind: 'unsatisfiable' };
+
+  if (endRaw === '') {
+    return { kind: 'partial', start, end: totalSize - 1 };
+  }
+  if (!/^\d+$/.test(endRaw)) return { kind: 'unsatisfiable' };
+  const parsedEnd = Number(endRaw);
+  if (!Number.isSafeInteger(parsedEnd) || parsedEnd < start) return { kind: 'unsatisfiable' };
+  return { kind: 'partial', start, end: Math.min(parsedEnd, totalSize - 1) };
 }
 
 /**
@@ -294,12 +351,12 @@ function asciiFallbackFilename(downloadName: string, storedName: string): string
  */
 export function buildUploadContentDisposition(
   storedName: string,
-  options: { isImage: boolean; requestedFilename?: string },
+  options: { isImage?: boolean; inline?: boolean; requestedFilename?: string },
 ): string {
   const downloadName = resolveDownloadFilename(storedName, options.requestedFilename);
   const fallback = asciiFallbackFilename(downloadName, storedName);
   const encoded = encodeRFC5987(downloadName);
-  const disposition = options.isImage ? 'inline' : 'attachment';
+  const disposition = (options.inline ?? options.isImage ?? false) ? 'inline' : 'attachment';
   return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 

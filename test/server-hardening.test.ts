@@ -161,6 +161,66 @@ test('GET /api/bots/:id/uploads/:name honours validated ?filename= in Content-Di
   }
 });
 
+test('GET /api/bots/:id/uploads/:name serves video inline with HTTP Range support and attachment on ?filename=', async () => {
+  const bot = platform.store.createBot({ name: 'VideoRangeBot' });
+  const uploadsDir = path.join(PATHS.bots, bot.id, 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const storedVideo = '0123456789abcdef0123456789abcdef.mp4';
+  const body = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  fs.writeFileSync(path.join(uploadsDir, storedVideo), body);
+
+  // 1. Full GET without ?filename= -> inline video/mp4 + Accept-Ranges: bytes, no sandbox CSP
+  const full = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('content-type'), 'video/mp4');
+  assert.match(full.headers.get('content-disposition') ?? '', /^inline;/);
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+  assert.equal(full.headers.get('content-length'), String(body.length));
+  assert.equal(full.headers.get('content-security-policy'), null);
+  assert.equal(await full.text(), body.toString('utf8'));
+
+  // 2. Download link with ?filename= -> attachment disposition preserving original display name
+  const dl = await app.request(
+    `/api/bots/${bot.id}/uploads/${storedVideo}?filename=${encodeURIComponent('演示视频.mp4')}`,
+  );
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.ok((dl.headers.get('content-disposition') ?? '').includes(encodeURIComponent('演示视频.mp4')));
+
+  // 3. Partial Range: bytes=0-9
+  const partial = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, {
+    headers: { Range: 'bytes=0-9' },
+  });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('content-range'), `bytes 0-9/${body.length}`);
+  assert.equal(partial.headers.get('content-length'), '10');
+  assert.equal(await partial.text(), '0123456789');
+
+  // 4. Open-ended Range: bytes=30-
+  const openEnded = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, {
+    headers: { Range: 'bytes=30-' },
+  });
+  assert.equal(openEnded.status, 206);
+  assert.equal(openEnded.headers.get('content-range'), `bytes 30-${body.length - 1}/${body.length}`);
+  assert.equal(await openEnded.text(), 'UVWXYZ');
+
+  // 5. Suffix Range: bytes=-4
+  const suffix = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, {
+    headers: { Range: 'bytes=-4' },
+  });
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers.get('content-range'), `bytes ${body.length - 4}-${body.length - 1}/${body.length}`);
+  assert.equal(await suffix.text(), 'WXYZ');
+
+  // 6. Out-of-bounds Range -> 416 Range Not Satisfiable
+  const invalid = await app.request(`/api/bots/${bot.id}/uploads/${storedVideo}`, {
+    headers: { Range: 'bytes=9999-' },
+  });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('content-range'), `bytes */${body.length}`);
+});
+
 test('GET /api/bootstrap strips obsolete and unconsumed fields', async () => {
   const res = await app.request('/api/bootstrap');
   assert.equal(res.status, 200);

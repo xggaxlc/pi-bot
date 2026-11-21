@@ -11,7 +11,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
-const { SETTINGS, getSpec, resolveSettings } = await import('../src/domain/settings.js');
+const { SETTINGS, getSpec, resolveBotMaxAttachmentBytes, resolveSettings } = await import('../src/domain/settings.js');
 
 after(async () => {
   await platform.stop();
@@ -57,14 +57,26 @@ test('设置项已注册：类型 / 默认值 / 范围 / 分组', () => {
   assert.equal(quota!.overridable, false);
   assert.equal(quota!.outOfRange, 'reject');
 
-  // Nothing else in the registry was disturbed by the two new specs.
+  const botMaxFile = getSpec('uploads.botMaxFileMb');
+  assert.ok(botMaxFile, 'uploads.botMaxFileMb is registered');
+  assert.equal(botMaxFile!.type, 'int');
+  assert.equal(botMaxFile!.default, 1024);
+  assert.equal(botMaxFile!.min, 1);
+  assert.equal(botMaxFile!.max, 102400);
+  assert.equal(botMaxFile!.group, 'data');
+  assert.equal(botMaxFile!.overridable, false);
+  assert.equal(botMaxFile!.outOfRange, 'reject');
+
+  // Nothing else in the registry was disturbed by the new specs.
   assert.ok(SETTINGS.some((spec) => spec.key === 'runtime.maxTurns' && spec.outOfRange === undefined));
 });
 
-test('默认值：什么都没配时是 30 天 / 2048 MB', () => {
+test('默认值：什么都没配时是 30 天 / 2048 MB / 1024 MB（1 GB）', () => {
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 30);
   assert.equal(values['uploads.quotaMb'], 2048);
+  assert.equal(values['uploads.botMaxFileMb'], 1024);
+  assert.equal(resolveBotMaxAttachmentBytes(), 1024 * 1024 * 1024);
 });
 
 test('老 settings.yaml 缺字段：缺失即默认，未知 key 依旧被忽略', () => {
@@ -76,6 +88,7 @@ test('老 settings.yaml 缺字段：缺失即默认，未知 key 依旧被忽略
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 7, 'a present value wins');
   assert.equal(values['uploads.quotaMb'], 2048, 'a missing value falls back to the default');
+  assert.equal(values['uploads.botMaxFileMb'], 1024, 'missing botMaxFileMb falls back to 1 GB');
   assert.equal(values['runtime.maxTurns'], 120, 'other keys keep working');
 
   // A legacy `compaction:` block (no `keys` entry) still resolves, and the new keys do not disturb it.
@@ -84,18 +97,26 @@ test('老 settings.yaml 缺字段：缺失即默认，未知 key 依旧被忽略
   assert.equal(afterLegacy['compaction.enabled'], false, 'the legacy block still maps');
   assert.equal(afterLegacy['uploads.retentionDays'], 30);
   assert.equal(afterLegacy['uploads.quotaMb'], 2048);
+  assert.equal(afterLegacy['uploads.botMaxFileMb'], 1024);
 });
 
 test('PUT /api/settings：范围内可改，写入 settings.yaml', async () => {
   fs.rmSync(PATHS.settings, { force: true });
-  const response = await putSettings({ 'uploads.retentionDays': 7, 'uploads.quotaMb': 512 });
+  const response = await putSettings({
+    'uploads.retentionDays': 7,
+    'uploads.quotaMb': 512,
+    'uploads.botMaxFileMb': 256,
+  });
   assert.equal(response.status, 200);
   const saved = keysInSettingsFile();
   assert.equal(saved['uploads.retentionDays'], '7');
   assert.equal(saved['uploads.quotaMb'], '512');
+  assert.equal(saved['uploads.botMaxFileMb'], '256');
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 7);
   assert.equal(values['uploads.quotaMb'], 512);
+  assert.equal(values['uploads.botMaxFileMb'], 256);
+  assert.equal(resolveBotMaxAttachmentBytes(), 256 * 1024 * 1024);
 });
 
 test('PUT /api/settings：越界与非法值返回 400，且不落盘', async () => {
@@ -107,6 +128,9 @@ test('PUT /api/settings：越界与非法值返回 400，且不落盘', async ()
     { 'uploads.quotaMb': 99 },
     { 'uploads.quotaMb': 102401 },
     { 'uploads.quotaMb': 'lots' },
+    { 'uploads.botMaxFileMb': 0 },
+    { 'uploads.botMaxFileMb': 102401 },
+    { 'uploads.botMaxFileMb': 'huge' },
   ]) {
     const response = await putSettings(bad);
     assert.equal(response.status, 400, `${JSON.stringify(bad)} must be refused`);
@@ -116,6 +140,7 @@ test('PUT /api/settings：越界与非法值返回 400，且不落盘', async ()
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 30, 'a refused value changes nothing');
   assert.equal(values['uploads.quotaMb'], 2048);
+  assert.equal(values['uploads.botMaxFileMb'], 1024);
   assert.equal(fs.existsSync(PATHS.settings), false, 'nothing was written');
 });
 
@@ -125,4 +150,48 @@ test('PUT /api/settings：未知 key 仍被忽略（既有容错不变）', asyn
   assert.equal(response.status, 200);
   assert.equal(resolveSettings().values['uploads.quotaMb'], 4096);
   assert.equal(keysInSettingsFile()['nope.unknown'], undefined, 'the unknown key is not persisted');
+});
+
+test('uploads.botMaxFileMb 实时作用于 sendFile 上限，并支持直接投递视频', async () => {
+  fs.rmSync(PATHS.settings, { force: true });
+  const bot = platform.store.createBot({ name: 'MediaBot' });
+  const conversation = await platform.ensureDmThread(bot.id);
+  const cwd = platform.store.resolveCwd(bot);
+  fs.mkdirSync(cwd, { recursive: true });
+
+  const mp4Head = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+  const videoPayload = Buffer.concat([mp4Head, Buffer.alloc(1_200_000, 0x22)]);
+  fs.writeFileSync(path.join(cwd, 'clip.mp4'), videoPayload);
+
+  // 全局上限调成 1 MB：1.2 MB 视频被拒绝，且不会写入会话。
+  const set1Mb = await putSettings({ 'uploads.botMaxFileMb': 1 });
+  assert.equal(set1Mb.status, 200);
+  const rejected = await platform.sendFile({
+    botId: bot.id,
+    conversationId: String(conversation.id),
+    rawPath: 'clip.mp4',
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'too_large');
+  assert.match(rejected.message, /超过单文件上限 1 MB/);
+
+  // 调高到 2 MB：同一个视频立即投递成功，且 entry 的 attachment.kind === 'video'。
+  const set2Mb = await putSettings({ 'uploads.botMaxFileMb': 2 });
+  assert.equal(set2Mb.status, 200);
+  const accepted = await platform.sendFile({
+    botId: bot.id,
+    conversationId: String(conversation.id),
+    rawPath: 'clip.mp4',
+    caption: '演示录屏',
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.code, 'ok');
+  assert.match(accepted.message, /MP4 视频/);
+
+  const transcript = await platform.transcript(String(conversation.id));
+  const botFile = transcript.find((e) => e.role === 'bot-file');
+  assert.ok(botFile, 'transcript contains bot-file entry');
+  assert.equal(botFile!.attachments?.[0]?.kind, 'video');
+  assert.equal(botFile!.attachments?.[0]?.name, 'clip.mp4');
+  assert.equal(botFile!.attachments?.[0]?.bytes, videoPayload.length);
 });

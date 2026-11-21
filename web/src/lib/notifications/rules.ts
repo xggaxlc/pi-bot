@@ -437,13 +437,14 @@ export function buildEntryNotification(
     const attachments = Array.isArray(entry.attachments) ? entry.attachments : [];
     const names = attachments.map((item) => item.name).filter(Boolean);
     const allImages = attachments.length > 0 && attachments.every((item) => item.kind === 'image');
+    const allVideos = attachments.length > 0 && attachments.every((item) => item.kind === 'video');
     const body =
       names.length > 0
         ? truncateNotificationBody(names.join('、'))
         : truncateNotificationBody(entry.text || '') || '点击查看附件';
     return {
       dedupeKey: `entry:${entry.id}`,
-      title: `${label} 发送了${allImages ? '图片' : '文件'}`,
+      title: `${label} 发送了${allImages ? '图片' : allVideos ? '视频' : '文件'}`,
       body,
       tag: `pibot:entry:${entry.id}`,
       data,

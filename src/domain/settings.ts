@@ -61,6 +61,7 @@ export const SETTINGS: SettingSpec[] = [
   // and a per-bot override would make "how much room do I have" depend on which bot you asked.
   { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 发送与用户上传的文件超过此天数后将自动清理，避免占用过多空间（1–365 天）。', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 2048, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
+  { key: 'uploads.botMaxFileMb', group: 'data', label: 'Bot 单个附件大小上限（MB）', hint: 'Bot 发送单个附件的最大体积（MB），默认 1024 MB（1 GB），范围 1–102400 MB。', type: 'int', unit: 'count', default: 1024, overridable: false, min: 1, max: 102400, outOfRange: 'reject' },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
 ];
 
@@ -258,6 +259,16 @@ export function readGlobalSettings(): Record<string, SettingValue> {
 export function resolveInstanceTimezone(): string {
   const stored = readGlobalSettings()['locale.timezone'];
   return typeof stored === 'string' && stored.trim() ? stored.trim() : resolveDefaultTimezone();
+}
+
+/**
+ * Max single-file size (in bytes) for bot outbound attachments (`send_file`), read from global setting
+ * `uploads.botMaxFileMb` (default 1024 MB = 1 GB). Read per call so changes take effect without a restart.
+ */
+export function resolveBotMaxAttachmentBytes(): number {
+  const mb = Number(readGlobalSettings()['uploads.botMaxFileMb']);
+  const effectiveMb = Number.isFinite(mb) && mb >= 1 ? mb : 1024;
+  return Math.round(effectiveMb) * 1024 * 1024;
 }
 
 /**

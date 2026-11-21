@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Download, Eye, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Trash2 } from 'lucide-react';
+import { Download, Eye, File, FileArchive, FileCode2, FileSpreadsheet, FileText, Film, Maximize2, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
-import { FilePreviewDialog, formatAttachmentSize, previewKindFor } from './FilePreviewDialog';
+import { FilePreviewDialog, VIDEO_PREVIEW_EXTS, formatAttachmentSize, previewKindFor } from './FilePreviewDialog';
 
 export { formatAttachmentSize };
 
@@ -13,8 +13,9 @@ export { formatAttachmentSize };
  * 统一的附件展示，用户上传（`attachments.ts` 方向）和 Bot 主动投递（`send_file` / `app.bot-file`）用同一份渲染：
  *
  * - `kind === 'image'` 且有 url → 内联缩略图，点击开灯箱（灯箱状态由外层持有，这里只回调）。
- * - 其他 → 文件卡片：类型图标 + 文件名 + 可读大小 + 下载入口；可预览的文本/代码/JSON/HTML/SVG
- *   额外提供沙盒「预览」弹窗入口，下载仍保留 1-click 直达。
+ * - `kind === 'video'`（或视频扩展名）且有 url → 内联视频播放器卡（`preload="metadata"`），支持页内播放、放大预览弹窗与 1-click 下载。
+ * - 其他 → 文件卡片：类型图标 + 文件名 + 可读大小 + 下载入口；可预览的 Markdown / 文本 / 代码 / JSON / HTML / SVG
+ *   额外提供「预览」弹窗入口，下载仍保留 1-click 直达。
  *
  * 删除（D115）：后端只接受「会话 + 条目 + 附件序号」，所以只有知道 `conversationId` 且条目是 `app.bot-file`
  * （`deletable`）时才给入口 —— 拿不到定位信息就一律不显示，失败时给出后端的中文原因，绝不静默。
@@ -22,6 +23,7 @@ export { formatAttachmentSize };
  * 后端仍然决定什么能上传 / 投递；这里只负责显示，所以未知类型退化成通用文件图标。
  */
 
+const VIDEO_EXTS = new Set<string>(VIDEO_PREVIEW_EXTS);
 const SPREADSHEET_EXTS = new Set(['xls', 'xlsx', 'csv', 'tsv', 'ods']);
 const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz']);
 const CODE_EXTS = new Set([
@@ -42,6 +44,13 @@ interface FileVisual {
 }
 
 const FILE_VISUALS: Array<[Set<string>, FileVisual]> = [
+  [
+    VIDEO_EXTS,
+    {
+      Icon: Film,
+      badgeClass: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/25',
+    },
+  ],
   [
     SPREADSHEET_EXTS,
     {
@@ -220,6 +229,89 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                 {canDelete && (
                   <span className="absolute right-1.5 top-1.5">{imageDeleteButton(index, att.name)}</span>
                 )}
+              </li>
+            );
+          }
+
+          const isVideo = (att.kind === 'video' || previewKindFor(att.name) === 'video') && Boolean(att.url);
+          if (isVideo) {
+            const { Icon, badgeClass } = visualFor(att.name, isBot);
+            const ext = extensionOf(att.name);
+            const size = formatAttachmentSize(att.bytes);
+            const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || '视频';
+            const videoCardClass = isBot
+              ? 'overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm'
+              : 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs';
+            return (
+              <li key={`${att.url}-${index}`} className="group relative w-full min-w-0 max-w-full sm:max-w-[420px]">
+                <div className={videoCardClass} data-attachment-variant={isBot ? 'bot' : 'default'} data-attachment-video={att.name}>
+                  <div className="relative bg-black">
+                    <video
+                      src={att.url!}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      aria-label={`视频 ${att.name}`}
+                      className="block w-full max-h-[260px] object-contain bg-black"
+                    />
+                  </div>
+                  <div className="flex items-stretch border-t border-[var(--border-subtle)]">
+                    <a
+                      href={attachmentDownloadHref(att.url, att.name)}
+                      download={att.name}
+                      data-attachment-file={att.name}
+                      className="group/download flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                      title={`下载 ${att.name}`}
+                    >
+                      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border ${badgeClass}`}>
+                        <Icon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="min-w-0 flex flex-1 flex-col leading-tight">
+                        <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">{att.name}</span>
+                        <span className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)] tabular-nums">{metaLabel}</span>
+                      </span>
+                      <span
+                        className={
+                          isBot
+                            ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
+                            : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]'
+                        }
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline">下载</span>
+                      </span>
+                    </a>
+                    <Hint label={`放大预览 ${att.name}`}>
+                      <button
+                        type="button"
+                        data-attachment-preview={att.name}
+                        aria-label={`预览 ${att.name}`}
+                        onClick={() => setPreviewTarget(att)}
+                        className="flex min-w-11 shrink-0 items-center justify-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11.5px] sm:px-3 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">预览</span>
+                      </button>
+                    </Hint>
+                    {canDelete && (
+                      <Hint label={`删除附件 ${att.name}`}>
+                        <button
+                          type="button"
+                          data-attachment-delete={index}
+                          aria-label={`删除附件 ${att.name}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            event.preventDefault();
+                            setTarget({ index, name: att.name });
+                          }}
+                          className="flex shrink-0 items-center justify-center border-l border-[var(--border-subtle)] min-w-11 px-3 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </Hint>
+                    )}
+                  </div>
+                </div>
               </li>
             );
           }

@@ -210,10 +210,11 @@ test('每个参数都有非空 description（含 items 里的嵌套参数）', (
 test('send_file：大小与类型限制写在 path 的参数描述里（段 1 从描述里删掉的那部分）', () => {
   const tool = findTool('send_file');
   const text = tool.parameters?.properties?.path?.description ?? '';
-  for (const must of ['15MB', '8MB', '30MB', '8 个', '40MB', '软链', '目录', '空文件', '密钥', '脚本']) {
+  for (const must of ['视频', '1GB', '8 个', '软链', '目录', '空文件', '密钥', '脚本']) {
     assert.ok(text.includes(must), `send_file.path 的描述里少了「${must}」：${text}`);
   }
   // 别把限制搬回工具描述：那里仍是一句「见参数」（段 1 的字数判据继续有效）。
+  assert.equal((tool.description ?? '').includes('GB'), false, `send_file 的描述里又出现 GB：${tool.description}`);
   assert.equal((tool.description ?? '').includes('MB'), false, `send_file 的描述里又出现 MB：${tool.description}`);
 });
 
