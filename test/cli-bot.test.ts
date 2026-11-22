@@ -51,9 +51,9 @@ test('bot list on initial and populated bots', async () => {
   const cap = captureOutput();
   try {
     await runBotCli(['list'], store);
-    // On fresh data directory, DomainStore seeds a default "助理" bot
+    // On fresh data directory, DomainStore seeds a default "Pi Bot" (pi-bot) bot
     assert.ok(cap.logs.some((l) => l.includes('共有') && l.includes('个智能体')));
-    assert.ok(cap.logs.some((l) => l.includes('助理')));
+    assert.ok(cap.logs.some((l) => l.includes('Pi Bot') && l.includes('(pi-bot)')));
 
     // Create a new bot directly in store
     store.createBot({ name: 'FirstBot' });
