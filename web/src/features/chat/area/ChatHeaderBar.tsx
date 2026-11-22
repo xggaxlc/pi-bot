@@ -3,7 +3,6 @@ import type { ApprovalRequest, BotConfig } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { ContextRing } from '../../../components/ContextRing';
 import { Hint } from '../../../components/Tooltip';
-import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { Kbd } from '../../../ui/Kbd';
 import { ChatHeaderMoreMenu } from './ChatHeaderMoreMenu';
 import {
@@ -44,7 +43,7 @@ export interface ChatHeaderBarProps {
 }
 
 /**
- * 聊天区顶部轻量栏（Bot 标题、全局未读、轮次/上下文指示、主题切换、命令面板、定时/全部停止/新话题/工作台开关）。
+ * 聊天区顶部轻量栏（Bot 标题、全局未读、轮次/上下文指示、命令面板、定时/全部停止/新话题/工作台开关）。
  *
  * 窄屏（< sm，手机竖屏 390–430px）放不下这么多颗按钮：只留「未读」和「新话题」两颗最高频的，
  * 其余指示与开关收进右侧「更多」（`ChatHeaderMoreMenu`）。收纳纯靠 CSS（`hidden sm:flex`），
@@ -216,8 +215,6 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       )}
 
       <div className="hidden sm:flex items-center gap-1.5">
-        <ThemeSwitcher variant="compact" size="xs" className="hidden sm:inline-flex" />
-
         {/* 电脑桌面面板开关 */}
         {onToggleDesktop && (
           <Hint label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}>
@@ -256,7 +253,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         </Hint>
       </div>
 
-      {/* 窄屏「更多」：收纳上面两组（轮次 / 上下文 / 命令面板 / 定时 / 全部停止 / 主题 / 桌面 / 工作台）。 */}
+      {/* 窄屏「更多」：收纳上面两组（轮次 / 上下文 / 命令面板 / 定时 / 全部停止 / 桌面 / 工作台）。 */}
       <ChatHeaderMoreMenu
         hasActiveBot={activeBot !== null}
         turns={turns}
