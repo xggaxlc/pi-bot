@@ -480,7 +480,7 @@ export class Platform {
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> { return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit); }
   taskConversationId(conversationId: string, boardTaskId: string): string { return this.conversations.taskConversationId(conversationId, boardTaskId); }
   async transcriptPage(conversationId: string, options: { limit: number; cursor?: Cursor }) { return await this.conversations.transcriptPage(conversationId, options); }
-  async specEntry(conversationId: string, boardTaskId?: string): Promise<ThreadEntry | null> { return await this.conversations.specEntry(conversationId, boardTaskId); }
+  async specEntry(conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> { return await this.conversations.specEntry(conversationId, boardTaskId, requestedConversationId); }
   async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> { return await this.conversations.cursorBefore(conversationId, entryId); }
   async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string }) { return await this.conversations.historyPage(conversationId, options); }
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS) { return await this.conversations.topics(conversationId, maxRecords); }

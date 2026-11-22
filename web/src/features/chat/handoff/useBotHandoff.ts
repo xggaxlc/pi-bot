@@ -141,7 +141,9 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         // 并集，不替换：轮询刷新不能把已经翻到的「更早的步骤」冲掉。
         setEntries((prev) => applyExecutionWindow(prev, res.entries ?? []));
       }
-      if (res?.specEntry) setSpecEntry(res.specEntry);
+      // 与首屏（下面的 `?? null`）同口径：服务端说没有就是没有，不能只在有值时才写 —— 会话重置或切 target 后
+      // 旧任务的指令会残留在 Spec 卡上。
+      if (res && 'specEntry' in res) setSpecEntry(res.specEntry ?? null);
       if (allowQueue && isSubagentId(taskId) && (res?.live?.model || res?.live?.thinkingLevel)) {
         setSubagentRuntime((prev) => ({
           model: res.live?.model ?? prev?.model,

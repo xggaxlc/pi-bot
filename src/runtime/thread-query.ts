@@ -219,6 +219,9 @@ export class ThreadQuery {
     let cursor: Cursor | undefined;
     let boundaryFound = false;
     let reachedStart = false;
+    // 累计的可显示条数：**只算新进来的这一页**。每轮重扫一遍已累计的数组（`countDisplayable(newestFirst)`）
+    // 在稀疏记录下是平方级的（50 轮 × 最多 1 万条 → 每请求几十万次 `toThreadEntry`）。
+    let displayable = 0;
     // Hard cap: 50 pages × 200 = 10,000 records. Only a topic longer than that is cut by it; nothing older
     // than the topic boundary is scanned anyway, because the scan stops as soon as the reset is seen.
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
@@ -226,20 +229,21 @@ export class ThreadQuery {
       // 会话不在库里了（见 `entriesPage` 的注释）：没有正文可返回。
       if (!chunk) return { entries: [], truncated: false };
       const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
+      // The reset starts this topic and belongs to it; everything older is another topic.
+      const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
+      newestFirst.push(...take);
+      displayable += this.countDisplayable(take);
       if (resetAt >= 0) {
-        // The reset starts this topic and belongs to it; everything older is another topic.
-        newestFirst.push(...chunk.items.slice(0, resetAt + 1));
         boundaryFound = true;
         break;
       }
-      newestFirst.push(...chunk.items);
       cursor = chunk.next;
       if (!cursor) {
         reachedStart = true;
         break;
       }
       // Enough to fill the window and no boundary in sight: everything older would be cut anyway, so stop.
-      if (this.countDisplayable(newestFirst) >= limit) break;
+      if (displayable >= limit) break;
     }
 
     // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
@@ -295,18 +299,22 @@ export class ThreadQuery {
     let reachedStart = false;
     // Where the scan stopped, for the degenerate "a page of records with nothing displayable" case.
     let resume: Cursor | null = cursor ?? null;
+    // 累计的可显示条数：只算刚取回的这一页。每轮对已累计数组重跑 `countDisplayable(scanned)` 是平方级的
+    // （稀疏记录下最多 50 轮 × 最多 1 万条 → 每请求约 25 万次 `toThreadEntry`：附件解析、决定卡投影）。
+    let displayable = 0;
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
       if (!chunk) return { ok: false, reason: 'conversation' };
       const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
+      // The reset **starts** this topic and belongs to it; everything older is another execution (D25).
+      const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
+      scanned.push(...take);
+      displayable += this.countDisplayable(take);
       if (resetAt >= 0) {
-        // The reset **starts** this topic and belongs to it; everything older is another execution (D25).
-        scanned.push(...chunk.items.slice(0, resetAt + 1));
         reachedStart = true;
         resume = null;
         break;
       }
-      scanned.push(...chunk.items);
       cursor = chunk.next;
       if (!cursor) {
         reachedStart = true;
@@ -314,7 +322,7 @@ export class ThreadQuery {
         break;
       }
       resume = cursor;
-      if (this.countDisplayable(scanned) >= limit) break;
+      if (displayable >= limit) break;
     }
 
     // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
@@ -328,16 +336,17 @@ export class ThreadQuery {
     const entries = ordered.length > limit ? ordered.slice(-limit) : ordered;
     if (entries.length === 0) return { ok: true, page: { entries: [], nextCursor: reachedStart ? null : resume } };
     // Continue older than the oldest entry actually returned; a single probe, so the cursor's shape never leaves
-    // this module.
+    // this module. `min(seq)`, not `entries[0].seq`: display order moves a compaction divider to `anchorSeq`, so
+    // the first item can carry a **larger** seq than entries after it — a cursor issued there would overlap the
+    // next page (the first screen uses the same `min(seq)` rule in `routes/threads.ts`).
     const cut = entries.length < ordered.length;
+    const oldestSeq = entries.reduce((min, entry) => (entry.seq < min ? entry.seq : min), entries[0].seq);
     return {
       ok: true,
       page: {
         entries,
         nextCursor:
-          reachedStart && !cut
-            ? null
-            : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(entries[0].seq))),
+          reachedStart && !cut ? null : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(oldestSeq))),
       },
     };
   }
@@ -354,12 +363,23 @@ export class ThreadQuery {
    *
    * `boardTaskId` picks **this** execution's own instruction (the entry carries `data.taskId`): when the read falls
    * back to the executor's dm, the topic may open with an unrelated older instruction, and borrowing it would be
-   * worse than showing nothing. Without a match it falls back to the oldest instruction of the topic.
+   * worse than showing nothing. A topic instruction that is **stamped with another task** is never borrowed, and
+   * neither is any instruction when `requestedConversationId` says the read already fell back to another
+   * conversation — in both cases the card stays empty (D-quiet: an empty card beats a borrowed instruction).
+   * Only an **unstamped** instruction read from the requested conversation itself may stand in for a missing one
+   * (entries written before `data.taskId` existed).
+   *
+   * `requestedConversationId` is the conversation the **caller asked for** (the dm the card lives in); it is what
+   * tells "we are reading another conversation now" from "this is the conversation itself".
    *
    * Cap: `TRANSCRIPT_MAX_PAGES` pages (50 × 200 = 10,000 raw records). Past it, log and answer `null` — an empty
    * card beats an instruction borrowed from another execution.
    */
-  async specEntry(conversationId: string, boardTaskId?: string): Promise<ThreadEntry | null> {
+  async specEntry(
+    conversationId: string,
+    boardTaskId?: string,
+    requestedConversationId?: string,
+  ): Promise<ThreadEntry | null> {
     const cacheKey = `${conversationId}\u0000${boardTaskId ?? ''}`;
     const cached = this.specCache.get(cacheKey);
     if (cached) return cached;
@@ -383,7 +403,20 @@ export class ThreadQuery {
         }
       }
       if (resetAt >= 0 || !chunk.next) {
-        const found = own ?? candidate;
+        // 借用判据：「空卡好过别人的指令」。`own` 缺失时还能不能拿 topic 最老那条顶上，看两件事：
+        // 1) 那条是否已被**别的任务**标记了归属（`data.taskId`）—— 是就一定不能借用；
+        // 2) 这次读是不是已经跨了会话（`conversationId !== requestedConversationId`，即回退到执行方 dm 或
+        //    读了别处的会话）—— 是的话「本执行的指令」根本没读到，也不能借用。
+        // 两条都不成立（读的就是请求指定的会话、那条又是没标记归属的老记录）才回退，保持历史行为。
+        // （前提：平台当前只有一把访问密码、没有 per-user ACL，所以这里不做 cid↔taskId 的归属校验；
+        //   将来上 ACL 时，这里必须补上「这条执行是否真的属于这个会话」的检查。）
+        const claimedByOther =
+          boardTaskId !== undefined && candidate !== null && candidate.taskId !== undefined && candidate.taskId !== boardTaskId;
+        const fellBack =
+          boardTaskId !== undefined &&
+          requestedConversationId !== undefined &&
+          requestedConversationId !== conversationId;
+        const found = own ?? (claimedByOther || fellBack ? null : candidate);
         if (found) this.rememberSpec(cacheKey, found);
         return found;
       }
