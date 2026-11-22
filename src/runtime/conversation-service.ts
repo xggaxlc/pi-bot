@@ -39,7 +39,7 @@ import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
 import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
-import type { HistoryPage, ThreadQuery, TopicsResult } from './thread-query.js';
+import type { HistoryPage, ThreadQuery, TopicsResult, TranscriptPage } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
 import type { MessageReply, TodoItemView } from '../contracts/thread.js';
 import { applyTodoUpdate, normalizeTodoItems, type TodoUpdateAction } from './todos.js';
@@ -702,14 +702,39 @@ export class ConversationService {
    * resolved the same way when they are not board rows.
    */
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
+    return this.transcript(this.taskConversationId(conversationId, boardTaskId), limit);
+  }
+
+  /**
+   * The conversation a work order or a private subagent actually ran in (D131).
+   *
+   * Same resolution as {@link transcriptForTask}, split out because the console reads one execution through three
+   * different views (first page, older pages, the Spec entry) and all three have to look at the **same**
+   * conversation: the work session, else the subagent's own session, else the executor's dm.
+   */
+  taskConversationId(conversationId: string, boardTaskId: string): string {
     const board = this.deps.db.getTask(boardTaskId);
-    if (board) {
-      const target = executionConversationId(board) || conversationId;
-      return this.transcript(target, limit);
-    }
+    if (board) return executionConversationId(board) || conversationId;
     const run = this.deps.db.getSubagent(boardTaskId);
-    if (run?.subagentConversationId) return this.transcript(run.subagentConversationId, limit);
-    return this.transcript(conversationId, limit);
+    return run?.subagentConversationId || conversationId;
+  }
+
+  /** One page of a task's execution trace, toward older steps (the console's "load earlier"). */
+  async transcriptPage(
+    conversationId: string,
+    options: { limit: number; cursor?: Cursor },
+  ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
+    return this.deps.threadQuery.transcriptPage(conversationId, options);
+  }
+
+  /** The first instruction an execution received, read independently of any window (the Spec card). */
+  async specEntry(conversationId: string, boardTaskId?: string): Promise<ThreadEntry | null> {
+    return this.deps.threadQuery.specEntry(conversationId, boardTaskId);
+  }
+
+  /** Cursor for the page **older** than `entryId`; `null` when nothing is older. */
+  async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> {
+    return this.deps.threadQuery.cursorBefore(conversationId, entryId);
   }
 
   /**

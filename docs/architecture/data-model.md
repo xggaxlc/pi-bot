@@ -162,6 +162,8 @@
 
 **线程的只读视图在 `src/runtime/thread-query.ts`（D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
 
+**执行弹窗读的是「一条执行」，不是一页。** 同一条执行有三个读口，都以 `taskConversationId`（工单会话 / 分身会话 / 执行方 dm 回退，D131）为锚：首屏 `GET /api/threads/:cid?taskId=` 给最新一页 `entries` **加**两样与窗口大小无关的东西——`specEntry`（这条执行收到的首条指令）与 `entriesCursor`（往更早一页的游标，`null` 表示窗口已到这条执行的第一条记录）；更早的步骤走 `GET /api/threads/:cid/entries?taskId=&cursor=`（`ThreadQuery.transcriptPage`：按**可显示 entry** 计数、停在 topic 起点、末页 `nextCursor` 为 `null`；不支持 `around`，也不接受 ascending 游标）。`ThreadQuery.specEntry` 单独扫首条指令：从最新往回扫到 topic 起点，优先取 `data.taskId` 命中的那条（回退到执行方 dm 时不会借用别的任务的指令），上限 `TRANSCRIPT_MAX_PAGES`（50 页 × 200 = 10,000 条原始记录），超限记一条日志并给 `null`；命中后缓存（entries 只追加，首条指令不再变）。前端 `specEntry` 优先于窗口，并按 **id** 从轨迹里排掉，同一条不会画两次。
+
 工作卡怎么把这些 entry 折到一起，见 [`collab.md`](collab.md)。
 
 ## 历史 entry 不可改写

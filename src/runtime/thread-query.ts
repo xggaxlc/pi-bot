@@ -51,12 +51,52 @@ export const TRANSCRIPT_MAX_PAGES = 50;
 export const HISTORY_PAGE_DEFAULT = 50;
 export const HISTORY_PAGE_MAX = 200;
 
+/** `transcriptPage` (the console's "load earlier steps") pages as large as the read-back view. */
+export const TRANSCRIPT_PAGE_MAX = HISTORY_PAGE_MAX;
+
 /** `topics()` scan bounds: a conversation can hold tens of thousands of entries (D27). */
 export const TOPIC_PAGE = 500;
 export const TOPIC_MAX_RECORDS = 50000;
 
 /** Sidebar preview: one line, at most 40 characters (D27). */
 const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 40);
+
+/**
+ * 「这条执行收到的指令」—— 与前端 `web/src/lib/taskExecutionView.ts` 的 `isInstructionEntry` **必须同口径**：
+ * 用户键入的（`role === 'user'`），或另一个 Bot 派活（`role === 'bot-message' && direction === 'request'`）。
+ * 反例：`direction: 'reply'` 是这条执行交回去的结果，不是指令。
+ */
+export function isInstructionEntry(entry: Pick<ThreadEntry, 'role' | 'direction'>): boolean {
+  return entry.role === 'user' || (entry.role === 'bot-message' && entry.direction === 'request');
+}
+
+/**
+ * {@link isInstructionEntry} 在**原始记录**上的等价判定，给 `specEntry` 的扫描用。
+ *
+ * 为什么要它：把每条记录都过一遍 `toThreadEntry`（附件解析、决定卡、遥测……）是长会话里最贵的一步，而
+ * 「首条指令」的扫描要读完整条执行。先用 `kind` / `model[0].role` / `direction` 筛一遍，命中的那条再映射；
+ * 一条 3,000 条记录的执行从 1.2 s 降到几十毫秒。**筛子只是加速，不是判据**：命中的记录仍要映射出来再过
+ * `isInstructionEntry`，因为 `formatThreadEntry` 里有一批 kind（决定卡回执、密钥回执……）虽有 user 消息却
+ * 刻意不渲染。
+ */
+function isInstructionRecord(record: EntryRecord): boolean {
+  if (record.kind === 'app.bot-message') {
+    return (record.data as { direction?: unknown } | undefined)?.direction === 'request';
+  }
+  const message = record.model?.[0] as { role?: string } | undefined;
+  return message?.role === 'user';
+}
+
+/**
+ * One page of a task's execution trace, chronological (oldest first) like {@link HistoryPage}.
+ *
+ * `nextCursor` continues toward **older** steps and is `null` once the page reaches the first record of the
+ * execution — the console's "load earlier" stops exactly there.
+ */
+export type TranscriptPage = {
+  readonly entries: ThreadEntry[];
+  readonly nextCursor: Cursor | null;
+};
 
 /** One `pi.reset`-delimited topic, as the sidebar lists it (PRD §14.6, D25). */
 export type Topic = {
@@ -111,6 +151,16 @@ export class ThreadQuery {
     this.harness = deps.harness;
     this.live = deps.live;
   }
+
+  /**
+   * {@link specEntry} 的命中缓存：一条执行的首条指令一旦写进去就不再变（entries 只追加），命中即终局。
+   *
+   * 为什么需要：弹窗每次轮询都会问一遍（`?taskId=` 的首屏与刷新走同一条路由），而一次**未命中**要把会话从最新
+   * 往回扫完。缓存把「每次都扫」变成「第一次才扫」。上限裁到 {@link SPEC_CACHE_MAX}，避免长跑的进程给每个会话
+   * 留一条。只缓存命中，不缓存 `null`：会话开头还没有指令时（刚建好会话）下一次得能重新找。
+   */
+  private readonly specCache = new Map<string, ThreadEntry>();
+  private static readonly SPEC_CACHE_MAX = 512;
 
   /**
    * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
@@ -215,6 +265,144 @@ export class ThreadQuery {
 
     const truncated = ordered.length > limit || (!boundaryFound && !reachedStart);
     return { entries: truncated ? ordered.slice(-limit) : ordered, truncated };
+  }
+
+  /**
+   * One page of a task's **execution trace** — what the console's "load earlier steps" reads.
+   *
+   * Why not `transcriptWindow`: it returns the newest page and *drops the rest*, so a long execution is readable
+   * only from its tail (the Spec card itself gets pushed out of the window past 200 entries). Why not reuse
+   * `historyPage` directly: that is the **raw history** read-back view — it pages by raw record and walks across
+   * topics, and it does not know which records become displayable entries. A console page has to count
+   * *displayable* entries and stop at the topic start, so this method drives the same `entriesPage` /
+   * `cursorBeyond` primitives itself.
+   *
+   * Semantics: no `cursor` reads backwards from the newest entry; a cursor continues toward **older** steps (the
+   * direction rides in the cursor). A page holds at most `limit` displayable entries in chronological order, and
+   * `nextCursor` names the page before it (`null` = this is the first record of the execution). Nothing is
+   * dropped: whatever a page is cut at comes back on the next one.
+   */
+  async transcriptPage(
+    conversationId: string,
+    options: { limit: number; cursor?: Cursor },
+  ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return { ok: false, reason: 'conversation' };
+
+    const limit = Math.min(Math.max(1, Math.trunc(options.limit) || TRANSCRIPT_PAGE), TRANSCRIPT_PAGE_MAX);
+    const scanned: EntryRecord[] = [];
+    let cursor = options.cursor;
+    let reachedStart = false;
+    // Where the scan stopped, for the degenerate "a page of records with nothing displayable" case.
+    let resume: Cursor | null = cursor ?? null;
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+      if (!chunk) return { ok: false, reason: 'conversation' };
+      const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
+      if (resetAt >= 0) {
+        // The reset **starts** this topic and belongs to it; everything older is another execution (D25).
+        scanned.push(...chunk.items.slice(0, resetAt + 1));
+        reachedStart = true;
+        resume = null;
+        break;
+      }
+      scanned.push(...chunk.items);
+      cursor = chunk.next;
+      if (!cursor) {
+        reachedStart = true;
+        resume = null;
+        break;
+      }
+      resume = cursor;
+      if (this.countDisplayable(scanned) >= limit) break;
+    }
+
+    // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
+    this.live.warmAttachmentTombstones(scanned);
+    const ordered = orderEntries(
+      scanned
+        .reverse()
+        .map((record) => this.live.toThreadEntry(record))
+        .filter((entry): entry is ThreadEntry => entry !== undefined),
+    );
+    const entries = ordered.length > limit ? ordered.slice(-limit) : ordered;
+    if (entries.length === 0) return { ok: true, page: { entries: [], nextCursor: reachedStart ? null : resume } };
+    // Continue older than the oldest entry actually returned; a single probe, so the cursor's shape never leaves
+    // this module.
+    const cut = entries.length < ordered.length;
+    return {
+      ok: true,
+      page: {
+        entries,
+        nextCursor:
+          reachedStart && !cut
+            ? null
+            : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(entries[0].seq))),
+      },
+    };
+  }
+
+  /**
+   * The **first instruction this execution received** — what the console's Spec card shows, independent of any
+   * window.
+   *
+   * The dialog only ever loads a page of the trace, so in a long execution the first instruction is guaranteed to
+   * fall out of it (a real subagent session, `#samwroicxzoqhp`, held 265 records: the newest 200 no longer
+   * contained it and the Spec card went blank mid-run). This reads it on its own: scan **newest first** to the
+   * start of the execution's topic, keeping the oldest instruction seen — one pass yields both the topic start and
+   * the first instruction, so the same conclusion is not read twice.
+   *
+   * `boardTaskId` picks **this** execution's own instruction (the entry carries `data.taskId`): when the read falls
+   * back to the executor's dm, the topic may open with an unrelated older instruction, and borrowing it would be
+   * worse than showing nothing. Without a match it falls back to the oldest instruction of the topic.
+   *
+   * Cap: `TRANSCRIPT_MAX_PAGES` pages (50 × 200 = 10,000 raw records). Past it, log and answer `null` — an empty
+   * card beats an instruction borrowed from another execution.
+   */
+  async specEntry(conversationId: string, boardTaskId?: string): Promise<ThreadEntry | null> {
+    const cacheKey = `${conversationId}\u0000${boardTaskId ?? ''}`;
+    const cached = this.specCache.get(cacheKey);
+    if (cached) return cached;
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return null;
+    let candidate: ThreadEntry | null = null;
+    let own: ThreadEntry | null = null;
+    let cursor: Cursor | undefined;
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+      if (!chunk) return null;
+      const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
+      for (const record of resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items) {
+        if (!isInstructionRecord(record)) continue;
+        const entry = this.live.toThreadEntry(record);
+        // Scanning backwards, every hit is older than the last: the final hit is the first instruction.
+        if (entry && isInstructionEntry(entry)) {
+          candidate = entry;
+          // 本执行自己的那条派活指令（`data.taskId`）：回退到执行方 dm 时，dm 的 topic 开头可能是别的任务。
+          if (boardTaskId && entry.taskId === boardTaskId) own = entry;
+        }
+      }
+      if (resetAt >= 0 || !chunk.next) {
+        const found = own ?? candidate;
+        if (found) this.rememberSpec(cacheKey, found);
+        return found;
+      }
+      cursor = chunk.next;
+    }
+    log.warn(`spec scan hit its ${TRANSCRIPT_MAX_PAGES}-page cap in ${conversationId}; no spec shown`);
+    return null;
+  }
+
+  private rememberSpec(cacheKey: string, entry: ThreadEntry): void {
+    if (this.specCache.size >= ThreadQuery.SPEC_CACHE_MAX) this.specCache.clear();
+    this.specCache.set(cacheKey, entry);
+  }
+
+  /** The cursor that continues **older** than `entryId`, for starting the page before a known window. */
+  async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> {
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return null;
+    return await this.cursorBeyond(conversation, 'descending', entryIdOf(entryId));
   }
 
   /** How many of these records would survive `toThreadEntry` — the count `limit` is compared against. */

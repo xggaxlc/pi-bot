@@ -141,27 +141,31 @@ export interface ExecutionView {
 /**
  * Split a worker transcript into "what I was told" (Spec card) and "what happened next" (trace).
  *
- * The first instruction is removed by **position**, so it is excluded whether or not its text happens to match the
- * board row's `spec`. Later instructions stay in the trace and render as skip / steering cards — a worker that was
+ * The first instruction is removed by **id**, so it is excluded whether or not its text happens to match the board
+ * row's `spec`. Later instructions stay in the trace and render as skip / steering cards — a worker that was
  * corrected mid-run has two different instructions, and only the first is the goal.
+ *
+ * `specEntry` is the backend's own read of that instruction (`GET /api/threads/:cid?taskId=` → `specEntry`). It wins
+ * over whatever the loaded window happens to hold: the console pages its trace, so a long execution's first
+ * instruction is not in the newest page at all — without this the Spec card went blank halfway through a run. An
+ * id-keyed exclusion (not object identity) matters here: `specEntry` and the same entry inside `entries` are two
+ * objects, so identity would leave it in the trace and render the goal twice.
  */
 export function selectExecutionView(
   entries: ThreadEntry[] | null | undefined,
   options: TraceOptions = {},
+  specEntry?: ThreadEntry | null,
 ): ExecutionView {
   const list = entries ?? [];
-  const handoff = list.find((entry) => isInstructionEntry(entry)) ?? null;
-  let skipped = false;
+  const handoff = specEntry ?? list.find((entry) => isInstructionEntry(entry)) ?? null;
+  const handoffId = handoff?.id ?? null;
   const trace = alignSendFileEntries(
     list.filter((entry) => {
-      if (!skipped && entry === handoff) {
-        skipped = true;
-        return false;
-      }
+      if (handoffId !== null && entry.id === handoffId) return false;
       return isTraceEntry(entry, options);
     }),
   );
-  return { spec: (handoff?.text ?? '').trim(), handoffId: handoff?.id ?? null, trace };
+  return { spec: (handoff?.text ?? '').trim(), handoffId, trace };
 }
 
 /** What the Spec card shows. `waiting` replaces the old "fill it with the delegator's spec" fallback. */

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Loader2, Clock, Target, ChevronDown, Cpu, Sparkles } from 'lucide-react';
+import { X, Loader2, Clock, Target, ChevronDown, ChevronUp, Cpu, Sparkles } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
@@ -69,6 +69,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const catalogModels = availableModels ?? storeModels;
   const {
     entries,
+    specEntry,
+    hasEarlier,
+    loadingEarlier,
+    handleLoadEarlier,
     queue,
     followUps,
     queueExpanded,
@@ -126,15 +130,42 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     return () => observer.disconnect();
   }, [open, specExpanded, entries]);
 
+  /**
+   * 「加载更早的步骤」的验位锡：点击前记下容器高度与列首条目，更早的一页落地后按高度差补 `scrollTop`，
+   * 视线停在原地（否则新插入的内容会把当前阅读位置推下去）。只在「顶上真多了条目」时生效：底部追加与
+   * 加载失败都不应当动视线。
+   */
+  const earlierAnchorRef = useRef<{ height: number; firstId: string | null } | null>(null);
+  useLayoutEffect(() => {
+    const element = scrollContainerRef.current;
+    const anchor = earlierAnchorRef.current;
+    if (!anchor || !element) return;
+    const firstId = entries[0]?.id ?? null;
+    if (firstId === anchor.firstId) {
+      // 条目没变（加载失败 / 那一页都是不可显示的记录）：放弃验位，别让后续轮询跳一下。
+      if (!loadingEarlier) earlierAnchorRef.current = null;
+      return;
+    }
+    earlierAnchorRef.current = null;
+    const delta = element.scrollHeight - anchor.height;
+    if (delta > 0) element.scrollTop += delta;
+  }, [entries, loadingEarlier]);
+
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
   const subagentModelLabel = subagent ? resolveSubagentModelLabel(subagentModel, catalogModels) : '';
 
-  // worker 视角切片：Spec = 实际收到的首条指令，轨迹从它之后开始（按位置排除，不做文本比较）。
-  const view = selectExecutionView(entries, { showThinking, showTools });
-  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
+  // worker 视角切片：Spec = 实际收到的首条指令（后端单独查，不受窗口大小影响），轨迹从它之后开始（按 id 排除）。
+  const view = selectExecutionView(entries, { showThinking, showTools }, specEntry);  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
   const traceProcessLayout = buildFoldedProcessLayout(view.trace, { showThinking, showTools });
+
+  /** 记下点击前的容器高度，交给上面的验位 effect 把视线拉回来。 */
+  const handleLoadEarlierClick = () => {
+    const element = scrollContainerRef.current;
+    earlierAnchorRef.current = element ? { height: element.scrollHeight, firstId: entries[0]?.id ?? null } : null;
+    void handleLoadEarlier();
+  };
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -269,6 +300,25 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
             {/* 2. 正在排队等待接单卡片 */}
             {executionConvId && current.status === 'queued' && <HandoffQueuedCard />}
+
+            {/* 2b. 更早的步骤：轨迹按页加载，翻到这条执行的第一条记录为止（Spec 卡不依赖窗口） */}
+            {hasEarlier && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleLoadEarlierClick}
+                  disabled={loadingEarlier}
+                  className="text-[11px] font-medium text-[var(--accent-brand)] hover:underline transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-60 disabled:cursor-default disabled:no-underline"
+                >
+                  {loadingEarlier ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ChevronUp className="w-3 h-3" />
+                  )}
+                  <span>{loadingEarlier ? '正在加载更早的步骤…' : '加载更早的步骤'}</span>
+                </button>
+              </div>
+            )}
 
             {/* 3. 执行轨迹流：按主聊天框规则把纯思考与普通工具调用合并为过程组，再渲染正文产出与追加指示 */}
             {view.trace.map((entry, index) => {
