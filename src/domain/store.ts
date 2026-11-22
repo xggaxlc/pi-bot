@@ -550,11 +550,12 @@ export class DomainStore {
     }
     if (this.readBotIds().length > 0) return;
 
-    // First run: a single assistant. Workspaces and further bots are opt-in.
+    // First run: a single default bot ("Pi Bot", id "pi-bot") with normal platform capabilities.
+    // Workspaces and further bots are opt-in.
     if (this.getTemplate('assistant')) {
-      this.createBotFromTemplate('assistant', { name: '助理' });
+      this.createBotFromTemplate('assistant', { id: 'pi-bot', name: 'Pi Bot' });
     } else {
-      this.createBot({ name: '助理' });
+      this.createBot({ id: 'pi-bot', name: 'Pi Bot', title: '日常事务' });
     }
   }
 }
