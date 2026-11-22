@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { importWeb } from './helpers/web.js';
 
@@ -146,4 +147,17 @@ test('a page that brings nothing (all records filtered out) leaves the loaded li
   const next = applyEarlierPage({ entries: loaded, olderCursor: 'c1' }, { entries: [], nextCursor: null });
   assert.deepEqual(next.entries.map((e) => e.id), ['s9']);
   assert.equal(next.olderCursor, null, '游标只认服务端给的那个：null 就是翻到头了');
+});
+
+test('the poll path clears the Spec card when the server has no instruction', () => {
+  // 首屏写 `res?.specEntry ?? null`，轮询那条读口原先只在有值时才写：服务端说「没有」（会话重置、切 target 之后）
+  // 时旧任务的指令会留在卡上。两条读口必须同口径。
+  const source = readFileSync(new URL('../web/src/features/chat/handoff/useBotHandoff.ts', import.meta.url), 'utf8');
+  const writes = [...source.matchAll(/setSpecEntry\(([^;]*?)\);/g)].map((match) => match[1]);
+  assert.ok(writes.length >= 3, `写 Spec 的地方应当有三处以上，实际 ${writes.length} 处`);
+  const fromServer = writes.filter((text) => text.includes('specEntry'));
+  assert.ok(fromServer.length >= 2, '首屏与轮询两条读口都得写 Spec');
+  for (const text of fromServer) {
+    assert.match(text, /\?\?\s*null$/, `服务端给 null 时必须落成 null：${text}`);
+  }
 });

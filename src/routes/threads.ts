@@ -110,13 +110,21 @@ export function registerThreads(app: Hono, platform: Platform): void {
     if (taskId) {
       // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
       const target = platform.taskConversationId(conversationId, taskId);
-      const oldest = transcript.entries.reduce<number | null>(
-        (min, entry) => (min === null || entry.seq < min ? entry.seq : min),
+      // 窗口最老的那一条：按 `seq` 取，不取数组首项 —— 显示序（`orderEntries`）会把压缩分隔线按 `anchorSeq`
+      // 前移，让页首出现 seq 更大的记录。
+      const oldest = transcript.entries.reduce<ThreadEntry | null>(
+        (min, entry) => (min === null || entry.seq < min.seq ? entry : min),
         null,
       );
+      // 窗口最老一条**就是 topic 起点**（`pi.reset` 分隔线）时，「加载更早」已经到头了：再往前一页只会翻进
+      // 上一个话题（D25）。这种形状出现在回退到执行方 dm 的路径上（会话有重置、当前话题又短于窗口时，窗口
+      // 首条恰是那条分隔线），实现在 `transcriptPage` 里停 reset 是停不住的 —— 游标是这一层发的。
+      const atTopicStart = oldest?.kind === 'pi.reset';
       const [specEntry, older] = await Promise.all([
-        platform.specEntry(target, taskId),
-        oldest === null ? Promise.resolve(null) : platform.cursorBefore(target, String(oldest)),
+        platform.specEntry(target, taskId, conversationId),
+        oldest === null || atTopicStart
+          ? Promise.resolve(null)
+          : platform.cursorBefore(target, String(oldest.seq)),
       ]);
       execution = { specEntry, entriesCursor: encodeHistoryCursor(older) };
     }

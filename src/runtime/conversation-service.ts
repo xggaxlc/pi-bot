@@ -728,8 +728,15 @@ export class ConversationService {
   }
 
   /** The first instruction an execution received, read independently of any window (the Spec card). */
-  async specEntry(conversationId: string, boardTaskId?: string): Promise<ThreadEntry | null> {
-    return this.deps.threadQuery.specEntry(conversationId, boardTaskId);
+  /**
+   * The first instruction an execution received, read independently of any window (the Spec card).
+   *
+   * `requestedConversationId` is what the caller asked for (the dm the card lives in); `specEntry` compares it with
+   * the conversation actually resolved to decide whether a missing own instruction may fall back to the topic's
+   * oldest one (see `ThreadQuery.specEntry`).
+   */
+  async specEntry(conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> {
+    return this.deps.threadQuery.specEntry(conversationId, boardTaskId, requestedConversationId);
   }
 
   /** Cursor for the page **older** than `entryId`; `null` when nothing is older. */
