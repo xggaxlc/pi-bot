@@ -89,13 +89,14 @@ test('收起态：栏上只剩未读 / 新话题 / 更多，被收纳的控件�
   }
   assert.equal(countOf(html, 'aria-label="打开命令面板"'), 1);
   assert.ok(html.includes('aria-label="上下文用量'), '上下文环仍在（桌面端显示）');
+  assert.ok(!html.includes('data-theme-mode'), '顶栏不再重复渲染主题切换按钮（左下角版本号上方已有）');
 });
 
 test('桌面端（≥ sm）：顺序与间距没动，收纳只靠 2 个 hidden sm:flex 外壳', async () => {
   const html = await renderUi(h(ChatHeaderBar, { ...FULL }));
   const text = textOf(html);
 
-  // 原顺序：未读 → 轮次 → 上下文 → 命令面板 → 定时 → 全部停止 → 新话题 → 主题 → 桌面 → 工作台
+  // 原顺序：未读 → 轮次 → 上下文 → 命令面板 → 定时 → 全部停止 → 新话题 → 桌面 → 工作台
   const markers = [
     'data-unread-total="2"',
     '⚡ 1/400',
