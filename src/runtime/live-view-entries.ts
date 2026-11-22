@@ -110,7 +110,7 @@ export interface FormatThreadEntryDeps {
   extCardOf?(cardId: string): ExtCardView | undefined;
   entryTelemetryOf?(
     entryId: string,
-  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
   decodeTiming?: DecodeTimingResolver;
   dispatchToolName: string;
 }
@@ -349,12 +349,22 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       deps.entryTelemetryOf?.(id),
       deps.decodeTiming,
     );
+    const rawMsgTs = (message as { timestamp?: unknown }).timestamp;
+    const startedAt =
+      (telemetry?.durationMs !== undefined || telemetry?.thinkingDurationMs !== undefined) &&
+      typeof rawMsgTs === 'number' &&
+      Number.isFinite(rawMsgTs) &&
+      rawMsgTs > 0 &&
+      rawMsgTs <= Date.now() + 24 * 60 * 60 * 1000
+        ? Math.round(rawMsgTs)
+        : undefined;
     return {
       ...base,
       role: 'assistant',
       text: text.trim() ? text : '',
       thinking: thinking || undefined,
       replyable: replyable || undefined,
+      ...(startedAt !== undefined ? { startedAt } : {}),
       ...(telemetry ? { telemetry } : {}),
     };
   }

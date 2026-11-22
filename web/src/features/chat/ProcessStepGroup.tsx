@@ -11,6 +11,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  formatProcessDuration,
   getToolLabel,
   type ProcessGroupItem,
   type ProcessGroupView,
@@ -18,6 +19,7 @@ import {
 } from '../../lib/processGroup';
 import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { EntryTimestamp } from '../../components/EntryTimestamp';
 
 function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
@@ -114,6 +116,8 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   // 于是没有输出（被中断 / 超时的 bash 之类）的完成项也能点开，展开后只剩一个带 padding 的空黑块。
   const hasDetail = Boolean(item.text?.trim()) || Boolean(item.nestedTools?.length);
   const canToggleDetail = hasDetail;
+  const durationText =
+    item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -141,16 +145,24 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
               <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
               <StatusTag failed={item.failed} status={item.status} />
             </div>
-            <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-              <span>{detailOpen ? '收起' : '详情'}</span>
-              {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+              {durationText && <span className="tabular-nums">{durationText}</span>}
+              <span className="inline-flex items-center gap-0.5">
+                <span>{detailOpen ? '收起' : '详情'}</span>
+                {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              </span>
             </span>
           </button>
         ) : (
-          <div className="w-full flex items-center gap-1.5 py-1 px-2 min-w-0 text-xs text-[var(--text-secondary)]">
-            <ToolStepIcon toolName={item.toolName} />
-            <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
-            <StatusTag failed={item.failed} status={item.status} />
+          <div className="w-full flex items-center justify-between gap-2 py-1 px-2 min-w-0 text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ToolStepIcon toolName={item.toolName} />
+              <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
+              <StatusTag failed={item.failed} status={item.status} />
+            </div>
+            {durationText && (
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums flex-shrink-0">{durationText}</span>
+            )}
           </div>
         )}
       </div>
@@ -262,6 +274,7 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
 function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const isRunning = item.status === 'running';
+  const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
 
   return (
     <div className="min-w-0 pl-3">
@@ -286,9 +299,12 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
               </span>
             )}
           </div>
-          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-            <span>{detailOpen ? '收起' : '详情'}</span>
-            {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+            {durationText && <span className="tabular-nums">{durationText}</span>}
+            <span className="inline-flex items-center gap-0.5">
+              <span>{detailOpen ? '收起' : '详情'}</span>
+              {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </span>
           </span>
         </button>
       </div>
@@ -311,6 +327,8 @@ export interface ProcessStepGroupProps {
   /** 当此过程组是本轮助手回复的第一个可见块时，由它承载头像与名字，避免总结条悬在头像上方。 */
   turnHeader?: {
     activeBot: BotConfig | null;
+    timestamp?: number;
+    timestampFallback?: string;
     timestampLabel?: string;
     streaming?: boolean;
   };
@@ -362,6 +380,15 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       : '';
 
   const showInlineProcessingBadge = Boolean(group.live && !stats.hasActive && !turnHeader);
+  const groupDuration =
+    !stats.hasActive && !group.live
+      ? formatProcessDuration(singleItem ? (singleItem.durationMs ?? group.durationMs) : group.durationMs)
+      : '';
+  const hasTurnTimestamp =
+    Boolean(turnHeader) &&
+    ((typeof turnHeader?.timestamp === 'number' &&
+      (turnHeader.timestamp > 0 || Boolean(turnHeader.timestampFallback))) ||
+      Boolean(turnHeader?.timestampLabel));
 
   const groupBody = (
     <div
@@ -397,12 +424,24 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                 )}
               </span>
               <StatusTag failed={singleItem.failed} status={singleItem.status} />
+              {groupDuration && (
+                <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                  {groupDuration}
+                </span>
+              )}
             </>
           )
         ) : isSingleThinking ? (
-          <span className="font-medium text-[var(--text-secondary)] truncate">
-            {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
-          </span>
+          <>
+            <span className="font-medium text-[var(--text-secondary)] truncate">
+              {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
+            </span>
+            {groupDuration && (
+              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                · {groupDuration}
+              </span>
+            )}
+          </>
         ) : (
           <>
             <span className="font-medium text-[var(--text-secondary)] truncate">
@@ -411,6 +450,11 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                 <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
               )}
             </span>
+            {groupDuration && (
+              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                · {groupDuration}
+              </span>
+            )}
             {group.failedCount > 0 && (
               <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
                 {group.failedCount} 项失败
@@ -485,10 +529,16 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
               <span>处理中</span>
             </span>
-          ) : turnHeader.timestampLabel ? (
+          ) : hasTurnTimestamp ? (
             <>
               <span className="text-[10px]">·</span>
-              <span className="tabular-nums">{turnHeader.timestampLabel}</span>
+              <span className="tabular-nums">
+                {typeof turnHeader.timestamp === 'number' ? (
+                  <EntryTimestamp ts={turnHeader.timestamp} fallback={turnHeader.timestampFallback} />
+                ) : (
+                  turnHeader.timestampLabel
+                )}
+              </span>
             </>
           ) : null}
         </div>

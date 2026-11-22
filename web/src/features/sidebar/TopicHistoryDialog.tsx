@@ -270,7 +270,14 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                         key={processGroup.id}
                         group={processGroup}
                         turnHeader={
-                          showTurnHeader ? { activeBot, timestampLabel: formattedTs } : undefined
+                          showTurnHeader
+                            ? {
+                                activeBot,
+                                timestamp: ts,
+                                timestampFallback: '刚刚',
+                                timestampLabel: formattedTs,
+                              }
+                            : undefined
                         }
                       />
                     );

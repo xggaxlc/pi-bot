@@ -251,6 +251,7 @@ export interface EntryTelemetry {
   model?: string;
   provider?: string;
   durationMs?: number;
+  thinkingDurationMs?: number;
   toolCallCount?: number;
 }
 
