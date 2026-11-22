@@ -16,8 +16,8 @@ import {
 } from '../media/inbound-attachments.js';
 import type { IncomingFile } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
-import type { Platform } from '../runtime/platform.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX } from '../runtime/platform.js';
+import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -103,11 +103,29 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
       platform.thread(conversationId),
     ]);
+    // 执行控制台（`?taskId=`）除了窗口，还要两样跟窗口大小无关的东西：这条执行收到的首条指令（Spec 卡），
+    // 以及「比窗口最老一条更早」的游标（`entriesCursor`，`null` = 窗口已经到这条执行的第一条记录）。
+    // 长执行里首条指令必然被挤出窗口，Spec 卡不能靠 `entries` 里找。
+    let execution: { specEntry?: ThreadEntry | null; entriesCursor?: string | null } = {};
+    if (taskId) {
+      // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
+      const target = platform.taskConversationId(conversationId, taskId);
+      const oldest = transcript.entries.reduce<number | null>(
+        (min, entry) => (min === null || entry.seq < min ? entry.seq : min),
+        null,
+      );
+      const [specEntry, older] = await Promise.all([
+        platform.specEntry(target, taskId),
+        oldest === null ? Promise.resolve(null) : platform.cursorBefore(target, String(oldest)),
+      ]);
+      execution = { specEntry, entriesCursor: encodeHistoryCursor(older) };
+    }
     return c.json({
       thread,
       entries: transcript.entries,
       truncated: transcript.truncated,
       live,
+      ...execution,
     });
   });
 
@@ -154,6 +172,13 @@ export function registerThreads(app: Hono, platform: Platform): void {
    * direction it was issued for. `around=<entryId>` returns the page that *starts* at that entry, for
    * "jump to the beginning of this topic"; an id that is not an entry of this conversation is a 400, never
    * an empty page.
+   *
+   * `?taskId=` reads **one execution's trace** instead of the raw history of `:conversationId`: same
+   * conversation resolution as `GET /api/threads/:cid?taskId=` (work session → subagent session → executor
+   * dm, D131), and pages toward **older** steps only until the first record of that execution. This is what
+   * lets the console show a trace with no size limit: the first page is the newest one, and `nextCursor`
+   * walks back to the very beginning (`null` = this page holds the first entry). `prevCursor` is always
+   * `null` here — the newest page is re-read from `GET /api/threads/:cid?taskId=`, never paged forward.
    */
   app.get('/api/threads/:conversationId/entries', async (c) => {
     const conversationId = c.req.param('conversationId');
@@ -164,13 +189,37 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
     const rawCursor = c.req.query('cursor');
     const around = c.req.query('around');
+    const taskId = c.req.query('taskId');
     if (rawCursor && around) {
       return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    if (taskId && around) {
+      return c.json({ error: 'taskId 与 around 不能同时使用', code: 'invalid_query' }, 400);
     }
     let cursor: Cursor | undefined;
     if (rawCursor) {
       cursor = decodeHistoryCursor(rawCursor);
       if (!cursor) return c.json({ error: 'cursor 无法解析', code: 'invalid_cursor' }, 400);
+    }
+
+    if (taskId) {
+      // Execution pages only walk toward older steps; an ascending cursor belongs to the raw-history path.
+      if (cursor?.order === 'ascending') {
+        return c.json({ error: 'taskId 分页只支持往更早翻', code: 'invalid_cursor' }, 400);
+      }
+      const target = platform.taskConversationId(conversationId, taskId);
+      const paged = await platform.transcriptPage(target, {
+        limit: Math.min(parsedLimit, TRANSCRIPT_PAGE_MAX),
+        cursor,
+      });
+      if (paged.ok === false) {
+        return c.json({ error: `会话不存在: ${target}`, code: 'conversation_not_found' }, 404);
+      }
+      return c.json({
+        entries: paged.page.entries,
+        nextCursor: encodeHistoryCursor(paged.page.nextCursor),
+        prevCursor: null,
+      });
     }
 
     const result = await platform.historyPage(conversationId, {

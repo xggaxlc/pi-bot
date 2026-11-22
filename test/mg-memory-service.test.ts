@@ -74,6 +74,10 @@ function publicMembers(relativePath: string): string[] {
  * todo UX 升级加了 `updateTodos`：给 `PATCH /api/threads/:conversationId/todos` 转调 `ConversationService.updateTodos`。
  *
  * `messageSubagent`：弹窗 / HTTP 路径向运行中的分身追加指示（`POST /api/subagents/:id/message`）。
+ *
+ * 执行弹窗分页（长执行不再被「最新 200 条」截断）加了四个：`taskConversationId`（工单 / 分身的执行会话解析）、
+ * `transcriptPage`（往更早一页一页翻）、`specEntry`（这条执行收到的首条指令，与窗口无关）、
+ * `cursorBefore`（窗口最老一条之前的游标）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
@@ -81,7 +85,7 @@ const PLATFORM_PUBLIC = [
   'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
   'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
   'closeDecisionsAnsweredByText', 'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
-  'createTaskWorkerConversation', 'decideApproval', 'decisionOf', 'deleteAttachment',
+  'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
   'editQueueItem', 'enqueueDmDistill', 'ensureDmThread', 'ensureHome',
   'evaluateCall', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
@@ -97,10 +101,10 @@ const PLATFORM_PUBLIC = [
   'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',
   'saveUserProfile', 'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
   'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
-  'settleTasksOfDeletedBot', 'skillCatalog', 'staleRunningWork', 'start',
+  'settleTasksOfDeletedBot', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
   'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork',
-  'subscribe', 'sweepReceiptsOnce', 'tasks', 'thread',
-  'threadService', 'topics', 'transcript', 'transcriptForTask',
+  'subscribe', 'sweepReceiptsOnce', 'taskConversationId', 'tasks', 'thread',
+  'threadService', 'topics', 'transcript', 'transcriptForTask', 'transcriptPage',
   'transcriptWindow', 'triggerScheduledTaskNow', 'unsubscribe', 'updateScheduledTask',
   'updateTaskProgress', 'updateTodos', 'uploadsUsage', 'whoIs',
 ];

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BoardTask, FollowUpView, ModelRef, QueuedSubmission, SubagentRun, ThinkingLevel, ThreadEntry } from '../../../types';
 import { api, cancelThreadFollowUp } from '../../../lib/api';
+import { mergeEntries } from '../../../lib/entryOrder';
 import { resolveExecutionTarget } from '../../../lib/taskExecutionView';
 import {
   HandoffTask,
@@ -10,9 +11,44 @@ import {
   TERMINAL_STATUSES,
 } from './handoffDescribe';
 
+/** 一页「更早的步骤」拉多少条（与服务端 `/entries` 的上限 HISTORY_PAGE_MAX 一致）。 */
+export const EARLIER_PAGE_SIZE = 200;
+
 interface ThreadDetailResponse {
   entries?: ThreadEntry[];
   live?: { queue?: QueuedSubmission[]; followUps?: FollowUpView[]; model?: ModelRef; thinkingLevel?: ThinkingLevel };
+  /** 这条执行收到的首条指令，与窗口大小无关（`?taskId=` 才有）；Spec 卡用它，不靠在窗口里找。 */
+  specEntry?: ThreadEntry | null;
+  /** 比 `entries` 最老一条更早一页的游标；`null` = 窗口已经到这条执行的第一条记录。 */
+  entriesCursor?: string | null;
+}
+
+interface EntriesPageResponse {
+  entries?: ThreadEntry[];
+  nextCursor?: string | null;
+}
+
+/**
+ * 首屏 / 轮询拿到的窗口怎么落到本地 entries：**并集**，绝不替换。
+ *
+ * 这不是风格问题：弹窗会翻更早的步骤，轮询每 POLL_INTERVAL_MS 一次都拿「最新一页」回来，一旦替换，已翻到的
+ * 前几步全部消失（`test/web-handoff-earlier-pages.test.ts` 的负对照就是这个形状）。
+ */
+export function applyExecutionWindow(loaded: ThreadEntry[], incoming: ThreadEntry[]): ThreadEntry[] {
+  return mergeEntries(loaded, incoming);
+}
+
+/**
+ * 「加载更早」一页落地：并集 + 服务端给的新游标（`null` = 已经翻到这条执行的第一条记录）。
+ */
+export function applyEarlierPage(
+  state: { entries: ThreadEntry[]; olderCursor: string | null },
+  page: { entries?: ThreadEntry[]; nextCursor?: string | null },
+): { entries: ThreadEntry[]; olderCursor: string | null } {
+  return {
+    entries: mergeEntries(state.entries, page.entries ?? []),
+    olderCursor: page.nextCursor ?? null,
+  };
 }
 
 /** 弹窗刚打开且首次条目落盘后，只自动跳一次到底部；后续轮询或重绘不打断用户回看上文。 */
@@ -28,6 +64,11 @@ export function shouldScrollHandoffToBottom(input: {
 /** 管理任务执行控制台的条目拉取、实时队列操作、首次到底部滚动与中止。 */
 export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  /** Spec 卡的内容来源：后端单独查的首条指令，与 `entries` 窗口无关。 */
+  const [specEntry, setSpecEntry] = useState<ThreadEntry | null>(null);
+  /** 比已加载的最老一条更早一页的游标；`null` = 已翻到这条执行的第一条记录。 */
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [queue, setQueue] = useState<QueuedSubmission[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpView[]>([]);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -71,6 +112,9 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       return;
     }
     setEntries([]);
+    setSpecEntry(null);
+    setOlderCursor(null);
+    setLoadingEarlier(false);
     setQueue([]);
     setFollowUps([]);
     setQueueExpanded(false);
@@ -94,8 +138,10 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       );
       if (activeTargetRef.current !== requestKey) return;
       if (res?.entries) {
-        setEntries(res.entries);
+        // 并集，不替换：轮询刷新不能把已经翻到的「更早的步骤」冲掉。
+        setEntries((prev) => applyExecutionWindow(prev, res.entries ?? []));
       }
+      if (res?.specEntry) setSpecEntry(res.specEntry);
       if (allowQueue && isSubagentId(taskId) && (res?.live?.model || res?.live?.thinkingLevel)) {
         setSubagentRuntime((prev) => ({
           model: res.live?.model ?? prev?.model,
@@ -147,6 +193,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       .then((res) => {
         if (cancelled || activeTargetRef.current !== key) return;
         setEntries(res?.entries ?? []);
+        setSpecEntry(res?.specEntry ?? null);
+        setOlderCursor(res?.entriesCursor ?? null);
         setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
         setFollowUps(canReadTaskQueue ? res?.live?.followUps ?? [] : []);
         if (canReadTaskQueue && subagent && (res?.live?.model || res?.live?.thinkingLevel)) {
@@ -250,6 +298,30 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       clearInterval(timer);
     };
   }, [open, task?.id, status, fetchEntries]);
+
+  // 「加载更早的步骤」：按游标往更早翻一页，与本地条目**并集**（不替换、不重复），翻到这条执行的第一条记录为止。
+  const handleLoadEarlier = useCallback(async () => {
+    const convId = executionConvId;
+    const taskId = task?.id;
+    if (!convId || !taskId || !olderCursor || loadingEarlier) return;
+    const requestKey = `${taskId}:${convId}`;
+    const cursor = olderCursor;
+    setLoadingEarlier(true);
+    try {
+      const page: EntriesPageResponse = await api<EntriesPageResponse>(
+        `/api/threads/${encodeURIComponent(convId)}/entries?taskId=${encodeURIComponent(taskId)}` +
+          `&limit=${EARLIER_PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
+      );
+      if (activeTargetRef.current !== requestKey) return;
+      setEntries((prev) => applyEarlierPage({ entries: prev, olderCursor: cursor }, page ?? {}).entries);
+      // 游标只认服务端给的那一个：它已经是「比本页最老一条更早」的位置，自己拼一个会漏页或重页。
+      setOlderCursor(page?.nextCursor ?? null);
+    } catch {
+      // 容错忽略：游标未动，可以再点一次
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [executionConvId, task?.id, olderCursor, loadingEarlier]);
 
   // 追加指示直接打进任务或分身会话，并立即回拉 live.queue（关闭再打开也从同一份服务端队列读回）。
   const handleSendInstruction = async () => {
@@ -383,6 +455,12 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
 
   return {
     entries,
+    /** 后端单独查的首条指令（Spec 卡）；`entries` 窗口里可能已经没有它。 */
+    specEntry,
+    /** 还能往更早翻（`null` 游标 = 已到这条执行的第一条记录）。 */
+    hasEarlier: Boolean(olderCursor),
+    loadingEarlier,
+    handleLoadEarlier,
     queue,
     followUps,
     queueExpanded,
