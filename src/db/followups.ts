@@ -59,7 +59,13 @@ export function getFollowUp(db: DatabaseSync, id: string): FollowUpRecord | unde
 
 export function listFollowUps(
   db: DatabaseSync,
-  options: { conversationId?: string; botId?: string; status?: FollowUpStatus; limit?: number } = {},
+  options: {
+    conversationId?: string;
+    botId?: string;
+    status?: FollowUpStatus;
+    limit?: number;
+    offset?: number;
+  } = {},
 ): FollowUpRecord[] {
   const clauses: string[] = [];
   const params: Array<string | number> = [];
@@ -77,9 +83,19 @@ export function listFollowUps(
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const limit = Math.max(1, Math.min(500, options.limit ?? 100));
-  const rows = db
-    .prepare(`SELECT * FROM follow_ups ${where} ORDER BY fire_at ASC, created_at ASC LIMIT ?`)
-    .all(...params, limit) as Record<string, unknown>[];
+  const offset =
+    typeof options.offset === 'number' && Number.isFinite(options.offset) && options.offset > 0
+      ? Math.trunc(options.offset)
+      : 0;
+  const rows = (
+    offset > 0
+      ? db
+          .prepare(`SELECT * FROM follow_ups ${where} ORDER BY fire_at ASC, created_at ASC, id ASC LIMIT ? OFFSET ?`)
+          .all(...params, limit, offset)
+      : db
+          .prepare(`SELECT * FROM follow_ups ${where} ORDER BY fire_at ASC, created_at ASC, id ASC LIMIT ?`)
+          .all(...params, limit)
+  ) as Record<string, unknown>[];
   return rows.map(toFollowUp);
 }
 
