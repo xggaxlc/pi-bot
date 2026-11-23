@@ -292,6 +292,147 @@ test('ProcessStepGroup and MessageRenderer display duration in collapsed and exp
   assert.match(rendererHtml, /2\.4s/);
 });
 
+
+/**
+ * 给「定时器与 DOM 监听的生命周期」上护栏：把 `setTimeout` / `clearTimeout` 换成可数版本，
+ * 并临时装上假的 `document` / `window` 记录监听绑定次数。
+ *
+ * 为什么需要：清理逻辑本身不写也「看起来正常」——定时器多活一会儿没人察觉，
+ * 只有把「待触发定时器个数」变成断言，才挡得住以后把 `clearActiveTimer()` 顺掉。
+ */
+function installClockProbes(): {
+  pending(): number;
+  armCalls(): number;
+  rawSetTimeout(fn: () => void, ms?: number): void;
+  listeners(): Record<string, number>;
+  restore(): void;
+} {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const live = new Set<unknown>();
+  let armCalls = 0;
+  const patchedSetTimeout = ((fn: () => void, ms?: number) => {
+    armCalls += 1;
+    const handle: unknown = realSetTimeout(() => {
+      live.delete(handle);
+      fn();
+    }, ms);
+    live.add(handle);
+    return handle as ReturnType<typeof setTimeout>;
+  }) as unknown as typeof setTimeout;
+  const patchedClearTimeout = ((handle?: unknown) => {
+    live.delete(handle);
+    realClearTimeout(handle as ReturnType<typeof setTimeout>);
+  }) as unknown as typeof clearTimeout;
+
+  const counts: Record<string, number> = { 'document+': 0, 'document-': 0, 'window+': 0, 'window-': 0 };
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previousDocument = globals.document;
+  const previousWindow = globals.window;
+  globals.document = {
+    visibilityState: 'visible',
+    addEventListener: () => {
+      counts['document+'] = (counts['document+'] ?? 0) + 1;
+    },
+    removeEventListener: () => {
+      counts['document-'] = (counts['document-'] ?? 0) + 1;
+    },
+  };
+  globals.window = {
+    addEventListener: () => {
+      counts['window+'] = (counts['window+'] ?? 0) + 1;
+    },
+    removeEventListener: () => {
+      counts['window-'] = (counts['window-'] ?? 0) + 1;
+    },
+  };
+  globals.setTimeout = patchedSetTimeout;
+  globals.clearTimeout = patchedClearTimeout;
+
+  return {
+    pending: () => live.size,
+    armCalls: () => armCalls,
+    rawSetTimeout: (fn, ms) => {
+      realSetTimeout(fn, ms);
+    },
+    listeners: () => ({ ...counts }),
+    restore: () => {
+      globals.setTimeout = realSetTimeout;
+      globals.clearTimeout = realClearTimeout;
+      globals.document = previousDocument;
+      globals.window = previousWindow;
+    },
+  };
+}
+
+test('liveClock 只挂一个定时器：300 个订阅 → 1 个，全部退订 → 0 个，DOM 监听成对绑定/解绑', () => {
+  const probe = installClockProbes();
+  const unsubs: Array<() => void> = [];
+  // 时间戳统一取「今天零点之后」：既保证落在今天（下一次跃迁 = 明天零点），
+  // 也不受「测试正好跑在零点之后几分钟」影响（用 `now - 90s` 会在 00:01 跑成昨天，订阅直接不成立）。
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  try {
+    for (let i = 0; i < 300; i += 1) {
+      unsubs.push(subscribeTimestampTick(todayStart.getTime() + 60_000 + i, () => {}));
+    }
+    assert.equal(probe.pending(), 1, '300 个订阅者只应挂 1 个待触发定时器（不是一人一个）');
+    assert.equal(
+      probe.armCalls(),
+      1,
+      '300 条订阅只应排 1 次定时器：每条都重排就是 O(N²)（负对照：改回无条件重排这条会红）',
+    );
+    assert.deepEqual(
+      probe.listeners(),
+      { 'document+': 1, 'document-': 0, 'window+': 1, 'window-': 0 },
+      'visibilitychange / focus 各绑一次',
+    );
+
+    for (const unsub of unsubs.splice(0)) unsub();
+    assert.equal(probe.pending(), 0, '全部退订后不该残留定时器（负对照：删掉 clearActiveTimer 这条会红）');
+    assert.deepEqual(
+      probe.listeners(),
+      { 'document+': 1, 'document-': 1, 'window+': 1, 'window-': 1 },
+      '退订到底后监听要各自解绑一次',
+    );
+  } finally {
+    // 断言挂了也要把订阅者清掉：模块状态是进程级的，漏一个就会污染后面的用例。
+    for (const unsub of unsubs.splice(0)) unsub();
+    probe.restore();
+  }
+});
+
+test('订阅者回调抛错不影响其它订阅者，也不会让全局 tick 停摆', async () => {
+  const probe = installClockProbes();
+  const unsubs: Array<() => void> = [];
+  try {
+    // 边界 = ts + 60s，大约 100ms 之后到期
+    const ts = Date.now() - 59_900;
+    const ticks: string[] = [];
+    unsubs.push(
+      subscribeTimestampTick(ts, () => {
+        ticks.push('thrower');
+        throw new Error('boom');
+      }),
+    );
+    unsubs.push(
+      subscribeTimestampTick(ts, () => {
+        ticks.push('steady');
+      }),
+    );
+
+    await new Promise<void>((resolve) => {
+      probe.rawSetTimeout(resolve, 400);
+    });
+
+    assert.ok(ticks.includes('thrower'), '抛错的订阅者自身仍要被调用');
+    assert.ok(ticks.includes('steady'), '其它订阅者不能被别人的异常带走');
+    assert.equal(probe.pending(), 1, '抛错之后仍要为下一次边界排上定时器');
+  } finally {
+    for (const unsub of unsubs.splice(0)) unsub();
+    probe.restore();
+  }
+});
 test('liveClock schedules exact transition from 刚刚 to 今天 HH:mm and cleans up cleanly', async (t) => {
   const baseTs = new Date(2026, 10, 22, 20, 33, 10).getTime();
 
