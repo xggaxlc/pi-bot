@@ -163,7 +163,7 @@ export class BotDb {
   // ------------------------------------------------------- follow-ups
   insertFollowUp(input: InsertFollowUpInput): FollowUpRecord { return followUpsRepo.insertFollowUp(this.db, input); }
   getFollowUp(id: string): FollowUpRecord | undefined { return followUpsRepo.getFollowUp(this.db, id); }
-  listFollowUps(options: { conversationId?: string; botId?: string; status?: FollowUpStatus; limit?: number } = {}): FollowUpRecord[] { return followUpsRepo.listFollowUps(this.db, options); }
+  listFollowUps(options: { conversationId?: string; botId?: string; status?: FollowUpStatus; limit?: number; offset?: number } = {}): FollowUpRecord[] { return followUpsRepo.listFollowUps(this.db, options); }
   setFollowUpRuntimeTaskId(id: string, runtimeTaskId: string | null, options: { claimOnly?: boolean } = {}): boolean { return followUpsRepo.setFollowUpRuntimeTaskId(this.db, id, runtimeTaskId, options); }
   markFollowUpFired(id: string, firedAt: number): boolean { return followUpsRepo.markFollowUpFired(this.db, id, firedAt); }
   markFollowUpCancelled(id: string, cancelledAt: number): boolean { return followUpsRepo.markFollowUpCancelled(this.db, id, cancelledAt); }

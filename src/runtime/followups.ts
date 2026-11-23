@@ -284,8 +284,27 @@ export class FollowUpService {
     this.stopping = true;
   }
 
+  private listAllPendingFollowUps(): FollowUpRecord[] {
+    const pageSize = 500;
+    const pending: FollowUpRecord[] = [];
+    const seenIds = new Set<string>();
+    for (let offset = 0; ; offset += pageSize) {
+      const batch = this.deps.db.listFollowUps({ status: 'pending', limit: pageSize, offset });
+      let added = 0;
+      for (const row of batch) {
+        if (!seenIds.has(row.id)) {
+          seenIds.add(row.id);
+          pending.push(row);
+          added += 1;
+        }
+      }
+      if (batch.length < pageSize || added === 0) break;
+    }
+    return pending;
+  }
+
   private async doReconcileFollowUps(): Promise<number> {
-    const pending = this.deps.db.listFollowUps({ status: 'pending', limit: 500 });
+    const pending = this.listAllPendingFollowUps();
     const liveByFollowUp = new Map<string, string[]>();
     try {
       const inspection = await this.deps.harness().inspect(bgCtx);
@@ -311,8 +330,15 @@ export class FollowUpService {
     let repaired = 0;
 
     // Abort orphan live tasks whose DB row is already terminal or missing.
+    // Re-check by ID before aborting so a row outside the initial batch or created concurrently is never falsely cancelled (#468).
     for (const [followUpId, taskIds] of liveByFollowUp.entries()) {
       if (pendingIds.has(followUpId)) continue;
+      const current = this.deps.db.getFollowUp(followUpId);
+      if (current?.status === 'pending') {
+        pending.push(current);
+        pendingIds.add(current.id);
+        continue;
+      }
       for (const taskId of taskIds) {
         await this.abortTaskSafe(taskId, followUpId);
       }

@@ -493,3 +493,111 @@ test('跨重启恢复：睡眠中的 app.followup 不拦升级，重启重新打
     fs.rmSync(restartDir, { recursive: true, force: true });
   }
 });
+
+test('启动对账超过 500 条待触发提醒：第 500 条之后的存活任务不被误取消，缺任务记录也能补齐恢复 (#468)', async () => {
+  const { Harness, createRegistry } = await import('@earendil-works/pi-durable');
+  const { openNodeSqliteStorage } = await import('@earendil-works/pi-durable/storage/sqlite/node');
+  const { BotDb } = await import('../src/db.js');
+  const { FollowUpService } = await import('../src/runtime/followups.js');
+  const { installFollowUpTask } = await import('../src/runtime/platform-boot.js');
+
+  const bulkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-followup-bulk-'));
+  const fakeStore = { getBot: (id: string) => (id === 'bot-bulk' ? { id: 'bot-bulk', name: 'BulkBot' } : undefined) } as any;
+  const makeConvStub = () => ({ submit: async () => {} }) as any;
+
+  const db = new BotDb(path.join(bulkDir, 'bot.db'));
+  const storage = await openNodeSqliteStorage(path.join(bulkDir, 'runtime.db'));
+  let harness: InstanceType<typeof Harness> | undefined;
+  let followUps: InstanceType<typeof FollowUpService> | undefined;
+  const fakeNow = 1_900_000_000_000;
+  const clock = () => fakeNow;
+
+  try {
+    const reg = createRegistry();
+    followUps = new FollowUpService({
+      db,
+      store: fakeStore,
+      harness: () => harness!,
+      conversationById: async () => makeConvStub(),
+      subscribe: () => () => {},
+      refreshBeforeDispatch: async () => {},
+      now: clock,
+    });
+    installFollowUpTask(reg, followUps.followUpTask);
+    harness = await Harness.open(
+      storage,
+      { registry: reg, models: () => [] as any, env: async () => ({}) as any, now: clock },
+      ctx,
+    );
+    harness.resume();
+    const convId = await harness.commit(async (tx) => {
+      const conv = await tx.createConversation({ ownership: { kind: 'ownerless' } } as never);
+      return String(conv.id);
+    }, ctx);
+
+    // 1. 先通过 scheduleFollowUp 创建一条 fireAt 较晚（3600s 后）且带有真实存活运行时任务的提醒。
+    const tailWithLiveTask = await followUps.scheduleFollowUp({
+      botId: 'bot-bulk',
+      conversationId: convId,
+      reason: '排在 500 条之后且已有存活任务的提醒',
+      delaySec: 3600,
+    });
+    assert.equal(tailWithLiveTask.ok, true);
+    if (!tailWithLiveTask.ok) throw new Error('unreachable');
+
+    // 2. 再写入 505 条更早 fireAt 的待触发记录（占据前 500 条查询页及跨页边界，把上面那条挤到第 506 位）。
+    for (let i = 0; i < 505; i += 1) {
+      db.insertFollowUp({
+        id: `fu_pad_${String(i).padStart(4, '0')}`,
+        botId: 'bot-bulk',
+        conversationId: convId,
+        reason: `占位提醒 ${i}`,
+        fireAt: fakeNow + 60_000 + i * 10,
+        createdAt: fakeNow,
+      });
+    }
+
+    // 3. 再插入一条排在第 507 位、尚未创建运行时任务的待触发记录。
+    const tailWithoutTask = db.insertFollowUp({
+      id: 'fu_tail_no_task',
+      botId: 'bot-bulk',
+      conversationId: convId,
+      reason: '排在 500 条之后且需补建任务的提醒',
+      fireAt: fakeNow + 7_200_000,
+      createdAt: fakeNow,
+    });
+
+    await waitFor(async () => {
+      const inspection = await harness!.inspect(ctx);
+      return inspection.tasks.some(
+        (t) =>
+          t.record.kind === 'app.followup' &&
+          (t.record.input as { followUpId?: string } | undefined)?.followUpId === tailWithLiveTask.followUp.id &&
+          t.record.state.status === 'sleeping',
+      );
+    }, 'tail follow-up task enters sleeping state');
+
+    // 4. 执行启动对账：应分页扫描全部 507 条记录，保留第 506 条的存活任务（不误取消），并为缺失任务的记录补建任务。
+    const repaired = await followUps.reconcileFollowUps();
+    assert.equal(repaired, 506, '505 条占位 + 第 507 条无任务记录均应在对账中补建运行时任务');
+
+    const preserved = db.getFollowUp(tailWithLiveTask.followUp.id);
+    assert.equal(preserved?.status, 'pending', '排在 500 条之后的存活提醒绝不能被启动对账误标为 cancelled');
+    assert.equal(preserved?.runtimeTaskId, tailWithLiveTask.followUp.runtimeTaskId);
+
+    const rearmedTail = db.getFollowUp(tailWithoutTask.id);
+    assert.equal(rearmedTail?.status, 'pending');
+    assert.ok(rearmedTail?.runtimeTaskId, '排在 500 条之后的缺任务提醒也应被对账补建 runtimeTaskId');
+  } finally {
+    followUps?.stop();
+    if (harness) await harness.close(ctx);
+    await storage.close().catch(() => {});
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+    fs.rmSync(bulkDir, { recursive: true, force: true });
+  }
+});
+
