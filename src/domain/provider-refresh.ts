@@ -1,5 +1,6 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { guardedFetch } from '../plugins/net-guard.js';
+import { apiCompatible, healCatalogModels, providerCatalog } from './catalog-coverage.js';
 import { resolveProviderModelsRequest } from './provider-probe.js';
 import { buildThinkingLevelMap, extractModelsFromResponse, readModelsJson, STANDARD_THINKING_LEVELS, writeModelsJson } from './providers.js';
 
@@ -31,18 +32,33 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   if (JSON.stringify(currentTarget) !== JSON.stringify(target)) {
     throw new Error('刷新期间连接配置已修改，请重新刷新');
   }
-  const models: Record<string, unknown>[] = Array.isArray(current.models)
+  const existing: Record<string, unknown>[] = Array.isArray(current.models)
     ? current.models.filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
     : (builtinProviders().find((p) => p.id === id)?.getModels() ?? [])
+        // Snapshot fallback kept on purpose: a provider refresh on a config without `models[]` still pins
+        // a concrete list (the picker lists what was saved, not the whole built-in catalog). Its entries
+        // declare their own capability, so unlike an ID-only entry they never retract a catalog fact.
         // Preserve capabilities, not built-in routing: saved provider API/baseUrl
         // must continue to win (including a user's compatible proxy endpoint).
         .map(({ baseUrl: _baseUrl, api: _api, provider: _provider, ...m }) => ({ ...m }));
+  // What the catalog already declares for this provider (built-in data + a newer pi.dev catalog).
+  // Used twice below: to heal entries an earlier refresh degraded (#487), and to refuse writing new
+  // ID-only entries for models the catalog can already describe.
+  const catalog = providerCatalog(id);
+  // The saved connection's API decides whether a catalog entry can route this provider's traffic at all.
+  const providerApi = typeof current.api === 'string' ? current.api.trim() : undefined;
+  const { models } = healCatalogModels(existing, catalog, { providerApi });
   const ids = new Set(models.map((m) => m.id));
   let added = 0;
   let unknown = 0;
   for (const model of discovered) {
     // Existing user metadata wins in its entirety; missing remote IDs stay available.
     if (ids.has(model.id)) continue;
+    // The catalog already answers for this id. models.json overrides a catalog entry wholesale
+    // (`modelFromJson` defaults `reasoning: false`), so an ID-only entry here would *retract* the
+    // capabilities the catalog declares — the #487 bug. Leave the catalog as the only source of truth.
+    const known = catalog.get(model.id);
+    if (known && apiCompatible(known, providerApi)) continue;
     // ID-only discovery is not evidence of reasoning/image support. Do not persist
     // extractor fallback values or runtime default context/cost as vendor facts.
     const entry: Record<string, unknown> = { id: model.id, name: model.name };
