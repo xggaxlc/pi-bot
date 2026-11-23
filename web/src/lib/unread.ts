@@ -138,6 +138,12 @@ export interface FoldUnreadInput extends UnreadState {
    * 仅更新 `rows`、保留原有水线与未读条数，避免误吞未读或误推跨端水线。
    */
   autoMarkActiveRead?: boolean;
+  /**
+   * 当前活跃 Bot 在本地聊天窗口已实际加载并可确认的最大 entry seq（#467）。
+   * 传入时（含 `0` 表示正文尚未加载），自动已读最多只把水线推进到 `min(latestSeq, activeLoadedSeq)`，
+   * 尚未加载到本地窗口的回复保留未读，不提前清零。
+   */
+  activeLoadedSeq?: number;
 }
 
 /**
@@ -154,6 +160,7 @@ export function foldUnread({
   replaceAll,
   activeBotId,
   autoMarkActiveRead = true,
+  activeLoadedSeq,
 }: FoldUnreadInput): UnreadState {
   const nextRows: Record<string, UnreadRow> = replaceAll ? {} : { ...rows };
   const incomingBotIds = new Set(incoming.map((r) => r.botId));
@@ -177,16 +184,22 @@ export function foldUnread({
       nextMarks[row.botId] = row.latestSeq;
     }
   }
+  const hasLoadedBound = typeof activeLoadedSeq === 'number' && Number.isFinite(activeLoadedSeq);
   if (autoMarkActiveRead && activeBotId && nextRows[activeBotId]) {
     const prev = nextMarks[activeBotId];
     const activeLatest = nextRows[activeBotId].latestSeq;
-    nextMarks[activeBotId] =
-      typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, activeLatest) : activeLatest;
+    const targetSeq = hasLoadedBound
+      ? Math.min(activeLatest, Math.max(0, Math.trunc(activeLoadedSeq!)))
+      : activeLatest;
+    if (!hasLoadedBound || targetSeq > 0) {
+      nextMarks[activeBotId] =
+        typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, targetSeq) : targetSeq;
+    }
   }
   return {
     rows: nextRows,
     marks: nextMarks,
-    byBotId: countRows(nextRows, nextMarks, activeBotId, autoMarkActiveRead),
+    byBotId: countRows(nextRows, nextMarks, activeBotId, autoMarkActiveRead && !hasLoadedBound),
   };
 }
 

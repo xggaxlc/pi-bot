@@ -89,6 +89,64 @@ export function maxUnreadEntrySeq(entries: readonly ThreadEntry[]): number {
 }
 
 /**
+ * 返回当前已加载且可展示的消息列表中最大落库 entry seq；空窗口或仅含乐观占位条时返回 0。
+ *
+ * - 未读口径条目须同时满足 `isRenderableUnreadEntry`（防空壳行越界）；
+ * - 普通已落库条目（如用户消息、`/reset` 后的 `pi.reset` 分隔线）也计入已加载位置，用于区分
+ *   「正文尚未加载」与「新话题已加载但确实无未读条目」（#467）。
+ */
+export function maxLoadedEntrySeq(entries: readonly ThreadEntry[]): number {
+  let max = 0;
+  for (const entry of entries) {
+    if (!isValidEntrySeq(entry.seq)) continue;
+    if (countsAsUnread(entry) && !isRenderableUnreadEntry(entry)) continue;
+    if (entry.seq > max) {
+      max = entry.seq;
+    }
+  }
+  return max;
+}
+
+/**
+ * 计算当前已加载正文最多允许确认已读到的 seq（绝不越过已加载、可展示的正文，#467）：
+ * - 若窗口内已有可渲染未读条目，至少可确认到 `maxUnreadEntrySeq(entries)`；
+ * - 若窗口内还有序号更大的已落库非未读条目（例如 `/reset` 后的 `pi.reset` 或新用户消息），
+ *   允许把水线推进到 `min(maxLoadedEntrySeq(entries), knownLatestUnreadSeq)`（清掉旧话题未读，但不越过服务端尚未拉取到的更新回复）；
+ * - 若正文尚未加载（`entries` 为空），返回 0（保持原有未读水线不动）。
+ */
+export function resolveConfirmableReadSeq(
+  entries: readonly ThreadEntry[],
+  knownLatestUnreadSeq = 0,
+): number {
+  const maxUnread = maxUnreadEntrySeq(entries);
+  const maxLoaded = maxLoadedEntrySeq(entries);
+  const safeLatest =
+    typeof knownLatestUnreadSeq === 'number' && Number.isFinite(knownLatestUnreadSeq) && knownLatestUnreadSeq > 0
+      ? Math.trunc(knownLatestUnreadSeq)
+      : 0;
+  // 只有当本地已加载最大 seq 已追平或越过已知最新未读 seq（例如 /reset 后已加载 seq=19 的 pi.reset，
+  // 越过旧话题最新未读 seq=18）时，才允许推进到 safeLatest 清掉旧话题未读；
+  // 若服务端最新未读已到 seq=20 而本地仍停在 seq=19，则保持在已加载的未读条目上（#467）。
+  const caughtUpLatest = safeLatest > 0 && maxLoaded >= safeLatest ? safeLatest : 0;
+  return Math.max(maxUnread, caughtUpLatest);
+}
+
+/** 当前已加载正文是否仍落后于服务端已知的最新未读序号（含正在加载或空窗口尚未补拉完成）。 */
+export function isTranscriptBehindUnread(
+  entries: readonly ThreadEntry[],
+  knownLatestUnreadSeq = 0,
+  transcriptLoading = false,
+): boolean {
+  if (transcriptLoading) return true;
+  const safeLatest =
+    typeof knownLatestUnreadSeq === 'number' && Number.isFinite(knownLatestUnreadSeq) && knownLatestUnreadSeq > 0
+      ? Math.trunc(knownLatestUnreadSeq)
+      : 0;
+  if (safeLatest <= 0) return false;
+  return maxLoadedEntrySeq(entries) < safeLatest;
+}
+
+/**
  * 统计当前对话窗口内大于 `watermarkSeq` 的有效未读条数（与后端 `countsAsUnread` 同口径）。
  * `fallbackCount` 用于截断窗口或活动行先到达时的下限兜底。
  */
@@ -120,24 +178,35 @@ export function isUserIdle(
   return now - lastInteractionAt >= idleTimeoutMs;
 }
 
-/** 当前是否仍处于后台唤醒后的补拉保护窗内。 */
-export function isResumeGraceActive(grace: ResumeGraceWindow | null, now: number): boolean {
+/**
+ * 当前是否仍处于后台唤醒后的补拉保护窗内：
+ * - 在 `grace.until` 到期前恒为 `true`；
+ * - 若服务端已知存在更新未读消息而本地正文补拉尚未追上（`transcriptLagging === true`），即使超时也继续保持保护窗，
+ *   直到正文补拉完成或用户主动交互确认（#467）。
+ */
+export function isResumeGraceActive(
+  grace: ResumeGraceWindow | null,
+  now: number,
+  options?: { transcriptLagging?: boolean },
+): boolean {
   if (!grace) return false;
+  if (options?.transcriptLagging) return true;
   return Number.isFinite(now) && now < grace.until;
 }
 
 /**
  * 是否允许自动推进当前活跃 Bot 的共享已读水线：
- * 必须同时满足「页面可见 + 窗口聚焦 + 非挂机闲置 + 视口在底 + 初始定位完成 + 不在唤醒补拉保护窗内」。
+ * 必须同时满足「页面可见 + 窗口聚焦 + 非挂机闲置 + 视口在底 + 初始定位完成 + 不在唤醒补拉保护窗内 + 正文未落后于服务端未读」。
  */
 export function canAutoMarkRead(
   params: AttentionSnapshot & {
     atBottom: boolean;
     initialized: boolean;
     resumeGraceActive?: boolean;
+    transcriptLagging?: boolean;
   },
 ): boolean {
-  if (!params.initialized || !params.atBottom || params.resumeGraceActive) return false;
+  if (!params.initialized || !params.atBottom || params.resumeGraceActive || params.transcriptLagging) return false;
   if (!params.visible || !params.focused) return false;
   if (isUserIdle(params.lastInteractionAt, params.now, params.idleTimeoutMs)) return false;
   return true;
