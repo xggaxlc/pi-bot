@@ -186,6 +186,8 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 **`bots/<id>/uploads/.staging/` 是出站的暂存命名空间（#486），不是已发布附件。** 出站投递先流式写到 `.staging/<storedName>.part`，校验完再 `rename` 到 `uploads/<storedName>`（同一个文件系统，原子；#466）。**未完成与否由目录决定，不看文件名**：入站上传沿用用户原名，`<32 hex>.part` 是合法附件名，任何按名字猜「未完成」的规则都会把真实附件判成暂存（#481/#484 都在这上面返工过）。于是：`resolveUpload` 只拒分隔符、`.`/`..` 和保留名 `.staging`（子目录里的东西没有 URL）；`listBotUploads` / 存在性索引只看普通文件，天然漏掉该目录；`listStaleStagingUploads` 只在 `.staging/` 里按 mtime 收 24 小时前的残片，已发布附件永不被当残片。升级兼容：v0.38.0 及更早版本写在 `uploads/` 根目录的 `<32hex>.part` 残片一律按**已发布附件**对待（可下载、计入配额、受保留期约束），不再被任何名字规则清扫。
 
+**回收站里的来源同样记在路径上，不记在名字上（#490）。** `trash/uploads/<日期>/<botId>/<storedName>` 是已发布附件，`trash/uploads/<日期>/<botId>/.staging/<storedName>` 是暂存清扫出来的投递残片（与 `uploads/` 的布局一一对应）。`POST /api/trash/uploads/restore` 只搬前一种：残片从没被发布过（发布就是那次 `rename`），搬回 `uploads/` 等于凭空造出一个可下载、计配额的附件，所以直接拒绝（409 + `code: 'uploads.trash.fragment'`），只等 7 天后 `pruneUploadsTrash` 物理删。`GET /api/trash/uploads` 多给 `origin`（`published` / `staging`）与 `restorable`，前端不用自己猜名字。升级兼容：本改动之前搬进回收站的条目没有 `.staging/` 那一层、也认不出来源，一律按**已发布附件**处理（能恢复）——这批条目最多活 7 天，不值得为了它们把正常恢复改坏。
+
 ## `bot.yaml` 的 `workspace`
 
 存的是工作目录 **id**，不是路径（D142）。

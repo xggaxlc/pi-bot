@@ -3,7 +3,7 @@ import path from 'node:path';
 import { botUploadsDir } from '../config.js';
 import { resolveSettings } from '../domain/settings.js';
 import { moveUploadsToTrash } from '../domain/uploads-trash.js';
-import type { MoveUploadsToTrashResult } from '../domain/uploads-trash.js';
+import type { MoveUploadsToTrashResult, TrashedUploadOrigin, UploadForTrash } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('uploads-gc');
@@ -433,8 +433,8 @@ export interface UploadsGcDeps {
   now?: () => number;
   /** Data dir the trash lives under; defaults to `PATHS.data` (see `moveUploadsToTrash`). */
   dataDir?: string;
-  /** Test seam for the move step; defaults to `moveUploadsToTrash`. */
-  trash?: (files: readonly UploadEntry[], now: number) => MoveUploadsToTrashResult;
+  /** Test seam for the move step; defaults to `moveUploadsToTrash`. Each file carries its `origin` (see #490). */
+  trash?: (files: readonly UploadForTrash[], now: number) => MoveUploadsToTrashResult;
 }
 
 /**
@@ -485,11 +485,19 @@ export class UploadsGc {
    *
    * **Never `unlink`** (D180): the file is renamed into `<data>/trash/uploads/<stamp>/<bot>/` and only the trash
    * purge deletes it, 7 days later. A move that fails leaves the file where it was (the safe side).
+   *
+   * `origin` travels with every file (`#490`): a stale `.staging/` leftover lands in the trash's own `.staging/`
+   * layer, so a restore can tell it apart from a published attachment without looking at its name.
    */
-  private trashBatch(files: readonly UploadEntry[], at: number, result: UploadsGcResult): number {
+  private trashBatch(
+    files: readonly UploadEntry[],
+    at: number,
+    result: UploadsGcResult,
+    origin: TrashedUploadOrigin,
+  ): number {
     if (files.length === 0) return 0;
-    const move =
-      this.deps.trash?.(files, at) ?? moveUploadsToTrash(files, { dataDir: this.deps.dataDir, now: at });
+    const batch: UploadForTrash[] = files.map((file) => ({ ...file, origin }));
+    const move = this.deps.trash?.(batch, at) ?? moveUploadsToTrash(batch, { dataDir: this.deps.dataDir, now: at });
     for (const entry of move.moved) {
       result.removed += 1;
       result.freedBytes += Math.max(0, entry.bytes);
@@ -536,9 +544,10 @@ export class UploadsGc {
     result.byAge = plan.byAge;
     result.byQuota = plan.byQuota;
     const at = this.deps.now ? this.deps.now() : Date.now();
-    this.trashBatch(plan.remove, at, result);
+    this.trashBatch(plan.remove, at, result, 'published');
     // Crash leftovers are not part of the plan (`listBotUploads` never looks inside `.staging/`), so they are reaped
-    // separately — same route out, same reversibility, and a fresh mtime means a copy is still running.
+    // separately — same route out (the trash), but they keep their origin and come back out as nothing: a fragment was
+    // never published, so the restore endpoint refuses it (#490). A fresh mtime means a copy is still running.
     let staleStaging: UploadEntry[] = [];
     try {
       staleStaging = listStaleStagingUploads(this.deps.botIds(), { dirOf: this.deps.dirOf, now: at });
@@ -548,7 +557,7 @@ export class UploadsGc {
       result.error = error instanceof Error ? error.message : String(error);
       log.warn('uploads gc: listing stale staging files failed', error);
     }
-    result.stagingRemoved = this.trashBatch(staleStaging, at, result);
+    result.stagingRemoved = this.trashBatch(staleStaging, at, result, 'staging');
     // The listing changed under the presence index; every bot that lost a file must be re-read.
     invalidateUploadsIndex();
 
@@ -557,7 +566,7 @@ export class UploadsGc {
         `uploads gc: moved ${result.removed} file(s) to the trash (${result.freedBytes} bytes) — ` +
           `${result.byAge} past ${policy.retentionDays} day(s), ${result.byQuota} over the ${policy.quotaMb} MB quota; ` +
           `${plan.keptBytes} bytes kept` +
-          (result.stagingRemoved > 0 ? `; ${result.stagingRemoved} stale .part leftover(s) reaped` : ''),
+          (result.stagingRemoved > 0 ? `; ${result.stagingRemoved} stale .staging/ leftover(s) moved to the trash as fragments` : ''),
       );
     } else {
       log.info(
