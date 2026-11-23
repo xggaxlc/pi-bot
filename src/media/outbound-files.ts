@@ -20,6 +20,7 @@ import {
   type OutboundKind,
   type OutboundSpec,
 } from './outbound-specs.js';
+import { STAGING_UPLOAD_SUFFIX, invalidateUploadsIndex } from './uploads-gc.js';
 
 export * from './outbound-specs.js';
 
@@ -451,9 +452,54 @@ async function readInitialChunkAsync(handle: fs.promises.FileHandle, buf: Buffer
   return filled;
 }
 
+function stagingUploadPath(destination: string): string {
+  return `${destination}${STAGING_UPLOAD_SUFFIX}`;
+}
+
+function publishStagedUploadSync(
+  botId: string,
+  displayName: string,
+  stagingPath: string,
+  destination: string,
+  expectedBytes: number,
+): void {
+  try {
+    fs.renameSync(stagingPath, destination);
+    const stat = fs.lstatSync(destination);
+    if (!stat.isFile() || stat.size !== expectedBytes) {
+      throw new OutboundFileError('disk_error', `投递「${displayName}」落盘校验失败，没有投递。`);
+    }
+    invalidateUploadsIndex(botId);
+  } catch (error) {
+    throw mapCopyDiskError(displayName, error);
+  }
+}
+
+async function publishStagedUploadAsync(
+  botId: string,
+  displayName: string,
+  stagingPath: string,
+  destination: string,
+  expectedBytes: number,
+): Promise<void> {
+  try {
+    await fs.promises.rename(stagingPath, destination);
+    const stat = await fs.promises.lstat(destination);
+    if (!stat.isFile() || stat.size !== expectedBytes) {
+      throw new OutboundFileError('disk_error', `投递「${displayName}」落盘校验失败，没有投递。`);
+    }
+    invalidateUploadsIndex(botId);
+  } catch (error) {
+    throw mapCopyDiskError(displayName, error);
+  }
+}
+
 /**
  * Everything up to (and including) the copy: resolve, validate, quota, then stream-copy the snapshot under uploads
  * through an `O_NOFOLLOW` fd in fixed 1 MB chunks so 1 GB+ files never buffer whole-file in RAM.
+ *
+ * Chunks stream into `<storedName>.part` first and only atomically rename to `<storedName>` after all chunks and
+ * integrity checks finish, so a concurrent `UploadsGc` quota sweep never sweeps an in-progress delivery (#466).
  *
  * Returns a delivery whose `path` the caller must remove if the conversation write then fails — a copy without an
  * entry is an orphan nobody will ever see.
@@ -476,6 +522,7 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
 
   let dstFd: number | undefined;
   let destination = '';
+  let stagingPath = '';
   try {
     const stat = fs.fstatSync(srcFd);
     if (!stat.isFile()) throw new OutboundFileError('not_regular', `「${source.name}」不是普通文件，不能投递。`);
@@ -485,7 +532,7 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
     const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK_BYTES, Math.max(stat.size, HEADER_PROBE_BYTES)));
     const textDecoder = spec.magic ? undefined : new TextDecoder('utf-8', { fatal: true });
 
-    // Read and validate the first chunk once BEFORE creating the destination file, then write those exact bytes.
+    // Read and validate the first chunk once BEFORE creating the staging file, then write those exact bytes.
     const firstLen = readInitialChunkSync(srcFd, chunk);
     assertFileSizeWithinLimit(source.name, firstLen, spec.maxBytes);
     assertRoundQuota(input.round, firstLen, maxRoundBytes);
@@ -497,8 +544,9 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(source.ext);
     destination = path.join(dir, storedName);
+    stagingPath = stagingUploadPath(destination);
     try {
-      dstFd = fs.openSync(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+      dstFd = fs.openSync(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       writeAllSync(dstFd, chunk, firstLen);
     } catch (error) {
       throw mapCopyDiskError(source.name, error);
@@ -530,6 +578,7 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
 
     fs.closeSync(dstFd);
     dstFd = undefined;
+    publishStagedUploadSync(input.botId, source.name, stagingPath, destination, totalCopied);
     return buildDeliveryResult(input.botId, source.name, storedName, spec, totalCopied, destination);
   } catch (error) {
     if (dstFd !== undefined) {
@@ -539,6 +588,7 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
         /* ignore */
       }
     }
+    if (stagingPath) removeQuietly(stagingPath);
     if (destination) removeQuietly(destination);
     throw error;
   } finally {
@@ -568,6 +618,7 @@ export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput):
 
   let dstHandle: fs.promises.FileHandle | undefined;
   let destination = '';
+  let stagingPath = '';
   try {
     const stat = await srcHandle.stat();
     if (!stat.isFile()) throw new OutboundFileError('not_regular', `「${source.name}」不是普通文件，不能投递。`);
@@ -588,8 +639,9 @@ export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput):
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(source.ext);
     destination = path.join(dir, storedName);
+    stagingPath = stagingUploadPath(destination);
     try {
-      dstHandle = await fs.promises.open(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+      dstHandle = await fs.promises.open(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       await writeAllAsync(dstHandle, chunk, firstLen);
     } catch (error) {
       throw mapCopyDiskError(source.name, error);
@@ -621,6 +673,7 @@ export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput):
 
     await dstHandle.close();
     dstHandle = undefined;
+    await publishStagedUploadAsync(input.botId, source.name, stagingPath, destination, totalCopied);
     return buildDeliveryResult(input.botId, source.name, storedName, spec, totalCopied, destination);
   } catch (error) {
     if (dstHandle !== undefined) {
@@ -630,6 +683,7 @@ export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput):
         /* ignore */
       }
     }
+    if (stagingPath) removeQuietly(stagingPath);
     if (destination) removeQuietly(destination);
     throw error;
   } finally {
@@ -689,6 +743,7 @@ export async function prepareRemoteOutboundFileAsync(input: PrepareRemoteOutboun
   const reader = opened.value;
   let dstHandle: fs.promises.FileHandle | undefined;
   let destination = '';
+  let stagingPath = '';
   try {
     const info = await reader.info(input.context);
     if (info.ok === false) {
@@ -733,8 +788,9 @@ export async function prepareRemoteOutboundFileAsync(input: PrepareRemoteOutboun
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(ext);
     destination = path.join(dir, storedName);
+    stagingPath = stagingUploadPath(destination);
     try {
-      dstHandle = await fs.promises.open(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+      dstHandle = await fs.promises.open(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       await writeAllAsync(dstHandle, firstChunk, firstChunk.length);
     } catch (error) {
       throw mapCopyDiskError(name, error);
@@ -768,6 +824,7 @@ export async function prepareRemoteOutboundFileAsync(input: PrepareRemoteOutboun
 
     await dstHandle.close();
     dstHandle = undefined;
+    await publishStagedUploadAsync(input.botId, name, stagingPath, destination, totalCopied);
     return buildDeliveryResult(input.botId, name, storedName, spec, totalCopied, destination);
   } catch (error) {
     if (dstHandle !== undefined) {
@@ -777,6 +834,7 @@ export async function prepareRemoteOutboundFileAsync(input: PrepareRemoteOutboun
         /* ignore */
       }
     }
+    if (stagingPath) removeQuietly(stagingPath);
     if (destination) removeQuietly(destination);
     throw error;
   } finally {
@@ -805,10 +863,13 @@ export function prepareOutboundBytes(input: PrepareOutboundBytesInput): Outbound
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
   const destination = path.join(dir, storedName);
+  const stagingPath = stagingUploadPath(destination);
   try {
-    fs.writeFileSync(destination, source.bytes, { flag: 'wx' });
+    fs.writeFileSync(stagingPath, source.bytes, { flag: 'wx' });
+    publishStagedUploadSync(input.botId, source.name, stagingPath, destination, source.bytes.length);
   } catch (error) {
     // A half-written copy must not stay behind: the caller reports the failure and writes no entry.
+    removeQuietly(stagingPath);
     removeQuietly(destination);
     throw mapCopyDiskError(source.name, error);
   }
@@ -831,9 +892,12 @@ export async function prepareOutboundBytesAsync(input: PrepareOutboundBytesInput
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
   const destination = path.join(dir, storedName);
+  const stagingPath = stagingUploadPath(destination);
   try {
-    await fs.promises.writeFile(destination, source.bytes, { flag: 'wx' });
+    await fs.promises.writeFile(stagingPath, source.bytes, { flag: 'wx' });
+    await publishStagedUploadAsync(input.botId, source.name, stagingPath, destination, source.bytes.length);
   } catch (error) {
+    removeQuietly(stagingPath);
     removeQuietly(destination);
     throw mapCopyDiskError(source.name, error);
   }

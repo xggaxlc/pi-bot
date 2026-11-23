@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { InboxDoc } from '@earendil-works/pi-durable';
@@ -23,7 +24,13 @@ import {
   roundUsage,
 } from '../media/outbound-files.js';
 import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../media/outbound-files.js';
-import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../media/uploads-gc.js';
+import {
+  UploadsGc,
+  invalidateUploadsIndex,
+  markUploadInFlight,
+  parseUploadUrl,
+  uploadsUsage,
+} from '../media/uploads-gc.js';
 import type { UploadsGcResult, UploadsUsage } from '../media/uploads-gc.js';
 import { pruneUploadsTrash } from '../domain/uploads-trash.js';
 import { AppThread } from './docs.js';
@@ -174,27 +181,52 @@ export class UploadsService {
       return { ok: false, code: failure.code, message: failure.message };
     }
 
+    const releaseInFlight = markUploadInFlight(delivery.path);
     try {
-      await conversation.submit(
-        botFileSubmission({ caption: input.caption, delivery, at: Date.now() }),
-        ctx,
-      );
-    } catch (error) {
-      // The copy exists but no entry will ever point at it: drop it instead of leaving an orphan.
-      if (!removeQuietly(delivery.path)) {
-        log.error(
-          `send_file orphan copy bot=${bot.id} conversation=${input.conversationId} stored=${delivery.storedName}: the conversation write failed and the copy could not be removed`,
-        );
+      let publishedStat: fs.Stats | undefined;
+      try {
+        publishedStat = fs.lstatSync(delivery.path);
+      } catch {
+        publishedStat = undefined;
       }
-      this.auditSendFile(input, 'denied', 'conversation_error', delivery);
-      log.warn(
-        `send_file conversation write failed bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'conversation_error', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
-      );
-      return {
-        ok: false,
-        code: 'conversation_error',
-        message: `文件已复制但写入会话失败，没有投递成功（${error instanceof Error ? error.message : String(error)}）。`,
-      };
+      if (!publishedStat?.isFile() || publishedStat.size !== delivery.bytes) {
+        removeQuietly(delivery.path);
+        this.auditSendFile(input, 'denied', 'disk_error', delivery);
+        log.warn(
+          `send_file destination missing before submit bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'disk_error', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
+        );
+        return {
+          ok: false,
+          code: 'disk_error',
+          message: `文件「${delivery.displayName}」在写入会话前已不在上传目录，没有投递成功。`,
+        };
+      }
+
+      try {
+        await conversation.submit(
+          botFileSubmission({ caption: input.caption, delivery, at: Date.now() }),
+          ctx,
+        );
+      } catch (error) {
+        // The copy exists but no entry will ever point at it: drop it instead of leaving an orphan.
+        if (!removeQuietly(delivery.path)) {
+          log.error(
+            `send_file orphan copy bot=${bot.id} conversation=${input.conversationId} stored=${delivery.storedName}: the conversation write failed and the copy could not be removed`,
+          );
+        }
+        invalidateUploadsIndex(bot.id);
+        this.auditSendFile(input, 'denied', 'conversation_error', delivery);
+        log.warn(
+          `send_file conversation write failed bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'conversation_error', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
+        );
+        return {
+          ok: false,
+          code: 'conversation_error',
+          message: `文件已复制但写入会话失败，没有投递成功（${error instanceof Error ? error.message : String(error)}）。`,
+        };
+      }
+    } finally {
+      releaseInFlight();
     }
 
     this.auditSendFile(input, 'allowed', 'ok', delivery);

@@ -60,6 +60,44 @@ export function parseUploadUrl(url: unknown): { botId: string; storedName: strin
   return { botId, storedName };
 }
 
+// --------------------------------------------------------------------- staging & in-flight guards
+
+/**
+ * Unfinished outbound deliveries stream into `<storedName>.part` first and are atomically renamed to
+ * `<storedName>` only after every chunk is validated and flushed to disk (#466).
+ *
+ * Anything ending in `.part` (or starting with `.`) is a staging file: it must never be served as a finished
+ * attachment, never count as present in `isStoredUploadPresent`, and never enter `listBotUploads` / `UploadsGc`
+ * quota or retention candidates while the transfer is still running.
+ */
+export const STAGING_UPLOAD_SUFFIX = '.part';
+
+export function isStagingUploadName(name: string): boolean {
+  if (!name) return false;
+  return name.endsWith(STAGING_UPLOAD_SUFFIX) || name.startsWith('.');
+}
+
+const inFlightUploadPaths = new Set<string>();
+
+/**
+ * Hold a newly-published upload path off the GC candidate list across the window between atomic `rename`
+ * (`<storedName>.part` → `<storedName>`) and `conversation.submit(botFileSubmission(...))` settling (#466).
+ */
+export function markUploadInFlight(filePath: string): () => void {
+  const normalized = path.resolve(filePath);
+  inFlightUploadPaths.add(normalized);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inFlightUploadPaths.delete(normalized);
+  };
+}
+
+export function isUploadInFlight(filePath: string): boolean {
+  return inFlightUploadPaths.has(path.resolve(filePath));
+}
+
 // --------------------------------------------------------------------- presence index
 
 /** How long a bot's uploads listing is trusted before it is read again. */
@@ -88,9 +126,9 @@ function readUploadsNames(dir: string): Set<string> {
     return names;
   }
   for (const entry of entries) {
-    // Symlinks are skipped on purpose: the download route resolves a name to a regular file, and a link is
-    // not something this app wrote.
-    if (entry.isFile()) names.add(entry.name);
+    // Symlinks and in-progress `.part` staging files are skipped on purpose: the download route resolves a
+    // name to a finished regular file.
+    if (entry.isFile() && !isStagingUploadName(entry.name)) names.add(entry.name);
   }
   return names;
 }
@@ -119,6 +157,7 @@ export function isStoredUploadPresent(
   storedName: string,
   options?: { now?: number; dirOf?: (botId: string) => string },
 ): boolean {
+  if (isStagingUploadName(storedName)) return false;
   const now = options?.now ?? Date.now();
   const index = cachedIndex(botId, now, options?.dirOf);
   if (index.names.has(storedName)) return true;
@@ -220,7 +259,7 @@ export function planUploadsCleanup(files: readonly UploadEntry[], options: Clean
 
 // --------------------------------------------------------------------- disk scan
 
-/** Every regular file under one bot's uploads dir. An absent directory yields nothing. */
+/** Every finished regular file under one bot's uploads dir. Staging `.part` files and in-flight commits are excluded (#466). */
 export function listBotUploads(
   botId: string,
   options?: { dirOf?: (botId: string) => string; olderThanMs?: number; now?: number },
@@ -234,8 +273,9 @@ export function listBotUploads(
   }
   const out: UploadEntry[] = [];
   for (const entry of names) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || isStagingUploadName(entry.name)) continue;
     const file = path.join(dir, entry.name);
+    if (isUploadInFlight(file)) continue;
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(file);
