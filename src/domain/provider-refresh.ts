@@ -71,6 +71,13 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
       entry.thinkingLevelMap = buildThinkingLevelMap(levels);
     }
     entry.catalogMetadata = 'unknown';
+    // What this writer itself put into the entry: the only evidence the startup heal accepts before it
+    // drops an entry as "not user authored" (issue #494). Values, not field names — a model the user only
+    // renamed or only re-scoped keeps the thin field set, so only the recorded values tell them apart.
+    entry.catalogBaseline = {
+      name: entry.name,
+      ...(entry.contextWindow === undefined ? {} : { contextWindow: entry.contextWindow }),
+    };
     models.push(entry);
     ids.add(model.id);
     added++;

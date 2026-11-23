@@ -119,11 +119,34 @@ export function providerCatalog(
   return catalog;
 }
 
-/** Keys `refreshProviderCatalog` writes into an ID-only entry; everything else is user intent. */
-const THIN_ENTRY_KEYS = new Set(['id', 'name', 'contextWindow', 'catalogMetadata']);
+/**
+ * Keys `refreshProviderCatalog` writes into an ID-only entry; everything else is user intent.
+ *
+ * `catalogBaseline` is bookkeeping, not user data: it records the values the writer itself put into an
+ * entry, which is the only thing that can prove a thin entry is still untouched (issue #494).
+ */
+const THIN_ENTRY_KEYS = new Set(['id', 'name', 'contextWindow', 'catalogMetadata', 'catalogBaseline']);
 
 /** Capability declarations a user can make. These always win over the catalog. */
 const CAPABILITY_KEYS = ['reasoning', 'thinkingLevels', 'thinkingLevelMap'] as const;
+
+/** Fields of a thin entry a user can set. Their system-written values are kept in `catalogBaseline`. */
+const USER_VALUE_KEYS = ['name', 'contextWindow'] as const;
+
+/**
+ * Whether every user-settable value still is the one `refreshProviderCatalog` wrote.
+ *
+ * Field *names* cannot answer that (issue #494): `name` and `contextWindow` belong to the thin entry
+ * shape, so a user who only renamed a model — or only raised its context window — leaves a field set
+ * that is indistinguishable from the writer's own. Only the recorded baseline can prove the values are
+ * still ours; without one (an entry written by a build that recorded no baseline) the origin is
+ * unknowable, and this heal never guesses about data it cannot attribute.
+ */
+function untouchedSinceWrite(entry: Record<string, unknown>, baseline: unknown): boolean {
+  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) return false;
+  const written = baseline as Record<string, unknown>;
+  return USER_VALUE_KEYS.every((key) => written[key] === entry[key]);
+}
 
 /**
  * Whether a catalog entry can answer for a connection saved with `providerApi`.
@@ -138,7 +161,7 @@ export function apiCompatible(known: CatalogModel, providerApi: string | undefin
 
 export interface HealResult {
   models: Record<string, unknown>[];
-  /** ID-only entries dropped because the catalog answers for them. */
+  /** ID-only entries dropped because the catalog answers for them and no user value would be lost. */
   removed: number;
   /** Entries that kept user fields and received the catalog's capability. */
   filled: number;
@@ -151,9 +174,12 @@ export interface HealResult {
  * capability declaration of their own. An explicit `reasoning` / `thinkingLevels` / `thinkingLevelMap`
  * is never second-guessed — that is precisely what models.json is for.
  *
- * - a verbatim ID-only entry is dropped, so the catalog becomes the single source of truth again;
- * - anything else (a user added cost, input, a context window, …) gets the catalog's capability filled
- *   in instead, because dropping it would throw those edits away.
+ * - an ID-only entry is dropped only when nothing of the user's would be lost — its user-settable
+ *   values are provably still the ones this platform wrote (see `untouchedSinceWrite`) — so the catalog
+ *   becomes the single source of truth again;
+ * - anything else gets the catalog's capability filled in instead: a renamed model, a tuned context
+ *   window, an added cost or input, and also an entry whose origin cannot be attributed (no baseline),
+ *   because dropping any of those would throw edits away that the catalog cannot reproduce.
  */
 export function healCatalogModels(
   models: Record<string, unknown>[],
@@ -174,7 +200,8 @@ export function healCatalogModels(
       kept.push(entry);
       continue;
     }
-    if (Object.keys(entry).every((key) => THIN_ENTRY_KEYS.has(key))) {
+    // A field set that matches the thin shape is not proof of authorship — the recorded baseline is.
+    if (Object.keys(entry).every((key) => THIN_ENTRY_KEYS.has(key)) && untouchedSinceWrite(entry, entry.catalogBaseline)) {
       removed += 1;
       continue;
     }
@@ -186,8 +213,10 @@ export function healCatalogModels(
       kept.push(entry);
       continue;
     }
-    // The entry is no longer "not in the catalog": drop the marker the UI shows as 能力待核实.
+    // The entry is no longer "not in the catalog": drop the marker the UI shows as 能力待核实, and the
+    // baseline that only described the writer's own values.
     delete healed.catalogMetadata;
+    delete healed.catalogBaseline;
     kept.push(healed);
     filled += 1;
   }
