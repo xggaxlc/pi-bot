@@ -26,10 +26,10 @@ const log = createLogger('uploads-gc');
  * Nothing here touches `memory/`, `skills/`, a workspace or the data dir outside `bots/<id>/uploads/`.
  */
 
-/** One regular file found under a bot's uploads directory. */
+/** One regular file found under a bot's uploads directory (or one leftover inside its `.staging/`). */
 export interface UploadEntry {
   botId: string;
-  /** Stored name (`<32 hex><ext>`), i.e. the last URL segment. */
+  /** Stored name (`<32 hex><ext>`, i.e. the last URL segment — or the staged `<storedName>.part` for a leftover). */
   storedName: string;
   /** Absolute path. Never logged. */
   path: string;
@@ -63,36 +63,53 @@ export function parseUploadUrl(url: unknown): { botId: string; storedName: strin
 // --------------------------------------------------------------------- staging & in-flight guards
 
 /**
- * Unfinished outbound deliveries stream into `<storedName>.part` first and are atomically renamed to
- * `<storedName>` only after every chunk is validated and flushed to disk (#466).
+ * Unfinished outbound deliveries stream into `<uploadsDir>/.staging/<storedName>.part` first and are atomically
+ * renamed to `<uploadsDir>/<storedName>` only after every chunk is validated and flushed to disk (#466).
  *
- * A staging file must never be served as a finished attachment, never count as present in `isStoredUploadPresent`,
- * and never enter `listBotUploads` / `UploadsGc` quota or retention candidates while the transfer is still running.
+ * **Isolation is by namespace, not by name shape** (#486). A staging file must never be served as a finished
+ * attachment, never count as present in `isStoredUploadPresent`, and never enter `listBotUploads` / `UploadsGc`
+ * quota or retention candidates while the transfer is still running — a separate directory gives all three for
+ * free, because `resolveUpload` refuses any name carrying a path separator.
  *
- * **The test has to be the exact generated shape, not "looks unfinished"** (#481 follow-up). Outbound copies are
- * named by `randomStoredName` — 32 lowercase hex digits plus an optional `.[a-z0-9]{1,8}` extension — so the only
- * names a delivery can stage are `<32 hex>.part` and `<32 hex>.<ext>.part`. Inbound uploads keep the user's own
- * file name (`uniqueName`), which really can be `.env` (stored as `.env.txt`) or `notes.part`; the earlier rule
- * (`endsWith('.part') || startsWith('.')`) hid those from the download route, `isStoredUploadPresent` and the sweep
- * forever — invisible in the transcript, never counted, never collected.
+ * #481/#484 instead *recognised* the staging name (`<32 hex>[.<ext>].part`, the shape `randomStoredName` produces).
+ * That test can never be complete: inbound uploads keep the user's own file name (`uniqueName`), so a user may send
+ * a file that legitimately *is* `<32 hex>.part` — it would 404 on download, be missing from
+ * `isStoredUploadPresent`, and the sweep would eventually move it to the trash as a "stale leftover". A directory
+ * cannot be mistaken for a file name, so no such file can be misjudged again.
+ *
+ * The `.part` suffix stays on staged names only because it makes a stray file self-describing while debugging; it
+ * carries no meaning any more — the directory does.
  */
 export const STAGING_UPLOAD_SUFFIX = '.part';
 
-/** `<32 hex>` + optional `.<ext>` + `.part`: the only names `stagingUploadPath()` can produce. */
-const STAGING_UPLOAD_RE = /^[0-9a-f]{32}(\.[a-z0-9]{1,8})?\.part$/;
+/** The one subdirectory of `uploads/` that holds unfinished deliveries. Never a published attachment. */
+export const STAGING_DIRNAME = '.staging';
 
 /** A staging file older than this is a crash leftover: no copy takes a day. */
 export const STAGING_UPLOAD_STALE_MS = 24 * 60 * 60 * 1000;
 
-export function isStagingUploadName(name: string): boolean {
-  return typeof name === 'string' && STAGING_UPLOAD_RE.test(name);
+/** `<uploadsDir>/.staging` — the only place a half-written delivery may sit. */
+export function stagingDirOf(uploadsDir: string): string {
+  return path.join(uploadsDir, STAGING_DIRNAME);
+}
+
+/**
+ * Is this name reserved for the staging namespace itself (`resolveUpload` must refuse it)?
+ *
+ * Belt and braces: the staging entry is a *directory*, so `entry.isFile()` already filters it out everywhere, and
+ * no inbound upload can be named exactly `.staging` (`uniqueName` always appends an extension). Reserving the name
+ * keeps a hand-placed file from ever standing in for the directory.
+ */
+export function isReservedUploadName(name: string): boolean {
+  return name === STAGING_DIRNAME;
 }
 
 const inFlightUploadPaths = new Set<string>();
 
 /**
  * Hold a newly-published upload path off the GC candidate list across the window between atomic `rename`
- * (`<storedName>.part` → `<storedName>`) and `conversation.submit(botFileSubmission(...))` settling (#466).
+ * (`<uploadsDir>/.staging/<storedName>.part` → `<uploadsDir>/<storedName>`) and
+ * `conversation.submit(botFileSubmission(...))` settling (#466).
  */
 export function markUploadInFlight(filePath: string): () => void {
   const normalized = path.resolve(filePath);
@@ -137,9 +154,9 @@ function readUploadsNames(dir: string): Set<string> {
     return names;
   }
   for (const entry of entries) {
-    // Symlinks and in-progress `.part` staging files are skipped on purpose: the download route resolves a
-    // name to a finished regular file.
-    if (entry.isFile() && !isStagingUploadName(entry.name)) names.add(entry.name);
+    // Only regular files: symlinks are not servable, and `.staging/` (a directory — in-progress copies live in
+    // there) is not a published attachment, so the download route sees neither.
+    if (entry.isFile() && !isReservedUploadName(entry.name)) names.add(entry.name);
   }
   return names;
 }
@@ -168,7 +185,7 @@ export function isStoredUploadPresent(
   storedName: string,
   options?: { now?: number; dirOf?: (botId: string) => string },
 ): boolean {
-  if (isStagingUploadName(storedName)) return false;
+  if (isReservedUploadName(storedName)) return false;
   const now = options?.now ?? Date.now();
   const index = cachedIndex(botId, now, options?.dirOf);
   if (index.names.has(storedName)) return true;
@@ -270,7 +287,10 @@ export function planUploadsCleanup(files: readonly UploadEntry[], options: Clean
 
 // --------------------------------------------------------------------- disk scan
 
-/** Every finished regular file under one bot's uploads dir. Staging `.part` files and in-flight commits are excluded (#466). */
+/**
+ * Every finished regular file under one bot's uploads dir. The `.staging/` subdirectory (in-progress copies, #486) and
+ * in-flight commits are excluded (#466).
+ */
 export function listBotUploads(
   botId: string,
   options?: { dirOf?: (botId: string) => string; olderThanMs?: number; now?: number },
@@ -284,7 +304,8 @@ export function listBotUploads(
   }
   const out: UploadEntry[] = [];
   for (const entry of names) {
-    if (!entry.isFile() || isStagingUploadName(entry.name)) continue;
+    // `entry.isDirectory()` is what drops `.staging/`; a reserved name would be a file standing in for it.
+    if (!entry.isFile() || isReservedUploadName(entry.name)) continue;
     const file = path.join(dir, entry.name);
     if (isUploadInFlight(file)) continue;
     let stat: fs.Stats;
@@ -305,12 +326,15 @@ export function listAllUploads(botIds: readonly string[], dirOf?: (botId: string
 }
 
 /**
- * Staging files nobody is writing any more.
+ * Staging files nobody is writing any more — **inside `.staging/` only** (#486).
  *
- * A `.part` normally lives for the length of one copy — but a killed process (a restart mid-delivery) leaves the
- * half-written file behind, and `listBotUploads` skips staging names **by design**, so it would sit in `uploads/`
- * forever: invisible, uncounted, never swept. Age is the only signal there is — a copy in progress has a fresh
- * mtime, a leftover from a crash a day ago does not.
+ * A staged copy normally lives for the length of one delivery — but a killed process (a restart mid-delivery)
+ * leaves the half-written file behind, and `listBotUploads` never looks into `.staging/` **by design**, so it would
+ * sit there forever: invisible, uncounted, never swept. Age is the only signal there is — a copy in progress has a
+ * fresh mtime, a leftover from a crash a day ago does not.
+ *
+ * Published attachments are deliberately out of reach here: no file at the top of `uploads/` is judged by its name
+ * any more (a user's own `<32 hex>.part` is an ordinary attachment, #486).
  */
 export function listStaleStagingUploads(
   botIds: readonly string[],
@@ -320,7 +344,7 @@ export function listStaleStagingUploads(
   const staleMs = options.staleMs ?? STAGING_UPLOAD_STALE_MS;
   const out: UploadEntry[] = [];
   for (const botId of botIds) {
-    const dir = uploadsDirOf(botId, options.dirOf);
+    const dir = stagingDirOf(uploadsDirOf(botId, options.dirOf));
     let names: fs.Dirent[];
     try {
       names = fs.readdirSync(dir, { withFileTypes: true });
@@ -328,7 +352,7 @@ export function listStaleStagingUploads(
       continue;
     }
     for (const entry of names) {
-      if (!entry.isFile() || !isStagingUploadName(entry.name)) continue;
+      if (!entry.isFile()) continue;
       const file = path.join(dir, entry.name);
       let stat: fs.Stats;
       try {
@@ -392,7 +416,7 @@ export interface UploadsGcResult {
   failed: number;
   byAge: number;
   byQuota: number;
-  /** How many of `removed` were stale `.part` leftovers rather than finished uploads. */
+  /** How many of `removed` were stale `.staging/` leftovers rather than finished uploads. */
   stagingRemoved: number;
   /** `quotaMb` at the time of the run, echoed for the log line. */
   quotaMb: number;
@@ -513,7 +537,7 @@ export class UploadsGc {
     result.byQuota = plan.byQuota;
     const at = this.deps.now ? this.deps.now() : Date.now();
     this.trashBatch(plan.remove, at, result);
-    // Crash leftovers are not part of the plan (`listBotUploads` never sees a staging name), so they are reaped
+    // Crash leftovers are not part of the plan (`listBotUploads` never looks inside `.staging/`), so they are reaped
     // separately — same route out, same reversibility, and a fresh mtime means a copy is still running.
     let staleStaging: UploadEntry[] = [];
     try {

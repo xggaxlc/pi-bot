@@ -20,7 +20,7 @@ import {
   type OutboundKind,
   type OutboundSpec,
 } from './outbound-specs.js';
-import { STAGING_UPLOAD_SUFFIX, invalidateUploadsIndex } from './uploads-gc.js';
+import { STAGING_DIRNAME, STAGING_UPLOAD_SUFFIX, invalidateUploadsIndex } from './uploads-gc.js';
 
 export * from './outbound-specs.js';
 
@@ -452,8 +452,23 @@ async function readInitialChunkAsync(handle: fs.promises.FileHandle, buf: Buffer
   return filled;
 }
 
+/**
+ * Where an unfinished copy lives while it streams: `<uploadsDir>/.staging/<storedName>.part` (#486).
+ *
+ * The **directory** is what keeps an in-progress copy out of the published set, not the name: an inbound upload may
+ * legitimately be called `<32 hex>.part`, so no name-shaped rule is sound (#484 follow-up). `destination` is always
+ * the parent of this path's parent, so publishing stays a single `rename` inside one filesystem.
+ */
 function stagingUploadPath(destination: string): string {
-  return `${destination}${STAGING_UPLOAD_SUFFIX}`;
+  return path.join(path.dirname(destination), STAGING_DIRNAME, `${path.basename(destination)}${STAGING_UPLOAD_SUFFIX}`);
+}
+
+/** The published path and the staging path for one delivery, with `.staging/` created before the first write. */
+function stagingTargets(uploadsDir: string, storedName: string): { destination: string; stagingPath: string } {
+  const destination = path.join(uploadsDir, storedName);
+  const stagingPath = stagingUploadPath(destination);
+  ensureDir(path.dirname(stagingPath));
+  return { destination, stagingPath };
 }
 
 function publishStagedUploadSync(
@@ -498,8 +513,10 @@ async function publishStagedUploadAsync(
  * Everything up to (and including) the copy: resolve, validate, quota, then stream-copy the snapshot under uploads
  * through an `O_NOFOLLOW` fd in fixed 1 MB chunks so 1 GB+ files never buffer whole-file in RAM.
  *
- * Chunks stream into `<storedName>.part` first and only atomically rename to `<storedName>` after all chunks and
- * integrity checks finish, so a concurrent `UploadsGc` quota sweep never sweeps an in-progress delivery (#466).
+ * Chunks stream into `<uploadsDir>/.staging/<storedName>.part` first and only atomically rename to `<storedName>` after
+ * all chunks and integrity checks finish, so a concurrent `UploadsGc` quota sweep never sweeps an in-progress delivery
+ * (#466). The subdirectory is what marks the copy as unfinished — a published attachment can never be named like one
+ * (#486).
  *
  * Returns a delivery whose `path` the caller must remove if the conversation write then fails — a copy without an
  * entry is an orphan nobody will ever see.
@@ -543,8 +560,9 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
 
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(source.ext);
-    destination = path.join(dir, storedName);
-    stagingPath = stagingUploadPath(destination);
+    const staged = stagingTargets(dir, storedName);
+    destination = staged.destination;
+    stagingPath = staged.stagingPath;
     try {
       dstFd = fs.openSync(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       writeAllSync(dstFd, chunk, firstLen);
@@ -638,8 +656,9 @@ export async function prepareOutboundFileAsync(input: PrepareOutboundFileInput):
 
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(source.ext);
-    destination = path.join(dir, storedName);
-    stagingPath = stagingUploadPath(destination);
+    const staged = stagingTargets(dir, storedName);
+    destination = staged.destination;
+    stagingPath = staged.stagingPath;
     try {
       dstHandle = await fs.promises.open(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       await writeAllAsync(dstHandle, chunk, firstLen);
@@ -787,8 +806,9 @@ export async function prepareRemoteOutboundFileAsync(input: PrepareRemoteOutboun
 
     const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
     const storedName = randomStoredName(ext);
-    destination = path.join(dir, storedName);
-    stagingPath = stagingUploadPath(destination);
+    const staged = stagingTargets(dir, storedName);
+    destination = staged.destination;
+    stagingPath = staged.stagingPath;
     try {
       dstHandle = await fs.promises.open(stagingPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
       await writeAllAsync(dstHandle, firstChunk, firstChunk.length);
@@ -862,8 +882,7 @@ export function prepareOutboundBytes(input: PrepareOutboundBytesInput): Outbound
 
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
-  const destination = path.join(dir, storedName);
-  const stagingPath = stagingUploadPath(destination);
+  const { destination, stagingPath } = stagingTargets(dir, storedName);
   try {
     fs.writeFileSync(stagingPath, source.bytes, { flag: 'wx' });
     publishStagedUploadSync(input.botId, source.name, stagingPath, destination, source.bytes.length);
@@ -891,8 +910,7 @@ export async function prepareOutboundBytesAsync(input: PrepareOutboundBytesInput
 
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
-  const destination = path.join(dir, storedName);
-  const stagingPath = stagingUploadPath(destination);
+  const { destination, stagingPath } = stagingTargets(dir, storedName);
   try {
     await fs.promises.writeFile(stagingPath, source.bytes, { flag: 'wx' });
     await publishStagedUploadAsync(input.botId, source.name, stagingPath, destination, source.bytes.length);
