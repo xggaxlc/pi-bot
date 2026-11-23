@@ -149,6 +149,23 @@ test('a page that brings nothing (all records filtered out) leaves the loaded li
   assert.equal(next.olderCursor, null, '游标只认服务端给的那个：null 就是翻到头了');
 });
 
+test('an empty first screen with a server cursor can still load earlier visible steps (#473)', () => {
+  const emptyFirstScreen = { entries: [] as Entry[], olderCursor: 'cursor-after-10000' as string | null };
+  const afterOnePage = applyEarlierPage(emptyFirstScreen, {
+    entries: [
+      entry({ id: 's1', role: 'assistant', text: '早期可见步骤 1' }),
+      entry({ id: 's2', role: 'assistant', text: '早期可见步骤 2' }),
+    ],
+    nextCursor: null,
+  });
+  assert.deepEqual(
+    afterOnePage.entries.map((e) => e.text),
+    ['早期可见步骤 1', '早期可见步骤 2'],
+    '空首屏带游标时，点「加载更早的步骤」能把更早页合并进来',
+  );
+  assert.equal(afterOnePage.olderCursor, null);
+});
+
 test('the poll path clears the Spec card when the server has no instruction', () => {
   // 首屏写 `res?.specEntry ?? null`，轮询那条读口原先只在有值时才写：服务端说「没有」（会话重置、切 target 之后）
   // 时旧任务的指令会留在卡上。两条读口必须同口径。

@@ -208,9 +208,9 @@ export class ThreadQuery {
   async transcriptWindow(
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
-  ): Promise<{ entries: ThreadEntry[]; truncated: boolean }> {
+  ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
     const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { entries: [], truncated: false };
+    if (!conversation) return { entries: [], truncated: false, resumeCursor: null };
 
     // Scan **newest first**: the window is the current topic, so the newest page either contains the last reset
     // (topic found, stop) or is entirely inside the topic. Reading from the head instead would walk the whole
@@ -219,6 +219,7 @@ export class ThreadQuery {
     let cursor: Cursor | undefined;
     let boundaryFound = false;
     let reachedStart = false;
+    let resume: Cursor | null = null;
     // 累计的可显示条数：**只算新进来的这一页**。每轮重扫一遍已累计的数组（`countDisplayable(newestFirst)`）
     // 在稀疏记录下是平方级的（50 轮 × 最多 1 万条 → 每请求几十万次 `toThreadEntry`）。
     let displayable = 0;
@@ -227,7 +228,7 @@ export class ThreadQuery {
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
       // 会话不在库里了（见 `entriesPage` 的注释）：没有正文可返回。
-      if (!chunk) return { entries: [], truncated: false };
+      if (!chunk) return { entries: [], truncated: false, resumeCursor: null };
       const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
       // The reset starts this topic and belongs to it; everything older is another topic.
       const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
@@ -235,13 +236,16 @@ export class ThreadQuery {
       displayable += this.countDisplayable(take);
       if (resetAt >= 0) {
         boundaryFound = true;
+        resume = null;
         break;
       }
       cursor = chunk.next;
       if (!cursor) {
         reachedStart = true;
+        resume = null;
         break;
       }
+      resume = cursor;
       // Enough to fill the window and no boundary in sight: everything older would be cut anyway, so stop.
       if (displayable >= limit) break;
     }
@@ -268,7 +272,11 @@ export class ThreadQuery {
     const ordered = orderEntries(entries);
 
     const truncated = ordered.length > limit || (!boundaryFound && !reachedStart);
-    return { entries: truncated ? ordered.slice(-limit) : ordered, truncated };
+    return {
+      entries: truncated ? ordered.slice(-limit) : ordered,
+      truncated,
+      resumeCursor: boundaryFound || reachedStart ? null : resume,
+    };
   }
 
   /**
