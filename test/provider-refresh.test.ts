@@ -89,7 +89,13 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     const models = after.providers!.fixture.models as any[];
     assert.deepEqual(models.slice(0, 2), before.providers!.fixture.models);
     const unknown = models.find((m) => m.id === 'future-unlisted-model');
-    assert.deepEqual(unknown, { id: 'future-unlisted-model', name: 'future-unlisted-model', catalogMetadata: 'unknown' });
+    assert.deepEqual(unknown, {
+      id: 'future-unlisted-model',
+      name: 'future-unlisted-model',
+      catalogMetadata: 'unknown',
+      // Bookkeeping for the startup heal (issue #494): the values this writer itself put there.
+      catalogBaseline: { name: 'future-unlisted-model' },
+    });
     const known = models.find((m) => m.id === 'declared-levels');
     assert.deepEqual(known.thinkingLevels, ['low', 'high']);
     assert.equal(known.thinkingLevelMap.max, null);

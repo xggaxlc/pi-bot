@@ -319,6 +319,8 @@ export function saveProvider(
       }
       if (m.catalogMetadata === null) {
         delete modelObj.catalogMetadata;
+        // The baseline only describes the unverified entry; once the user asserts the facts it is noise.
+        delete modelObj.catalogBaseline;
       }
 
       // 深度合并保留未显式传入的 input、cost 与 compat
