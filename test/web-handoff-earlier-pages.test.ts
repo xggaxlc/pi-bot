@@ -86,12 +86,33 @@ test('the real first instruction wins over a later one that happens to be in the
   assert.deepEqual(view.trace.map((e) => e.id), ['s501', 's502', 's503', 's504']);
 });
 
-test('no specEntry: fall back to the window (unchanged behaviour)', () => {
+test('omitted specEntry (undefined): fall back to the window (unchanged behaviour for legacy callers)', () => {
   const withInstruction = [SPEC, ...windowTail()];
-  const view = selectExecutionView(withInstruction, {}, null);
+  const view = selectExecutionView(withInstruction, {});
   assert.equal(view.spec, SPEC.text);
   assert.equal(view.handoffId, 'spec');
   assert.deepEqual(view.trace.map((e) => e.id), ['s501', 's502', 's503']);
+});
+
+test('explicit null specEntry: keep Spec missing and preserve instructions inside the trace (#471)', () => {
+  const otherTaskInstruction = entry({
+    id: 'other-req',
+    seq: 1,
+    role: 'bot-message',
+    direction: 'request',
+    text: '【别的工单】不属于当前任务的派活指令',
+  });
+  const midRunAddendum = entry({ id: 's504', seq: 504, role: 'user', text: '中途追加的一句提示' });
+  const withInstructions = [otherTaskInstruction, ...windowTail(), midRunAddendum];
+
+  const view = selectExecutionView(withInstructions, {}, null);
+  assert.equal(view.spec, '', '后端明确返回 specEntry: null 时，不能从窗口里借一条指令冒充执行目标');
+  assert.equal(view.handoffId, null);
+  assert.deepEqual(
+    view.trace.map((e) => e.id),
+    ['other-req', 's501', 's502', 's503', 's504'],
+    '未被认作 Spec 的原始指令必须保留在执行轨迹里，不能被静默吞掉',
+  );
 });
 
 test('a refresh merges the newest page into what is already loaded', () => {
