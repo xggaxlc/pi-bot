@@ -23,6 +23,9 @@ const log = createLogger('agents-md');
 /** 注入上限：主文件渲染结果 + `AGENTS.local.md`，含 `（来自 …）` 标签和空行分隔。 */
 export const AGENTS_PROMPT_LIMIT = 8_000;
 
+/** 实例规则有独立预算，不挤占工作目录的 8,000 字符。 */
+export const INSTANCE_AGENTS_PROMPT_LIMIT = 2_000;
+
 /** 章节标记：标题行里有它就算红线。 */
 export const REQUIRED_MARK = '【必读】';
 
@@ -164,6 +167,7 @@ const joinBlocks = (blocks: readonly string[]) => blocks.join('\n\n');
 export function renderWorkspacePrompt(
   main: { name: string; parsed: ParsedAgents },
   local?: { name: string; text: string },
+  limit = AGENTS_PROMPT_LIMIT,
 ): WorkspacePrompt {
   const sections = renderSections(main.parsed, true);
   const mainBlock = `${fileLabel(main.name)}\n${sections}`;
@@ -172,7 +176,7 @@ export function renderWorkspacePrompt(
     files: local ? [main.name, local.name] : [main.name],
     fullChars: full.length,
   };
-  if (full.length <= AGENTS_PROMPT_LIMIT) {
+  if (full.length <= limit) {
     return { ...base, text: full, sectionsChars: sections.length, totalChars: full.length, degraded: 'none' };
   }
 
@@ -181,12 +185,12 @@ export function renderWorkspacePrompt(
   // 1：只留导语 + 红线 全文 + 省略说明。
   const redsOnly = `${fileLabel(main.name)}\n${renderSections(main.parsed, false)}`;
   const levelOne = joinBlocks([redsOnly, note]);
-  if (levelOne.length <= AGENTS_PROMPT_LIMIT) {
+  if (levelOne.length <= limit) {
     return { ...base, text: levelOne, totalChars: levelOne.length, degraded: 'no-extras' };
   }
 
   // 2：按顺序保红线，再保导语，最后标题。
-  const budget = AGENTS_PROMPT_LIMIT - note.length - 2; // 留出末尾的空行分隔
+  const budget = limit - note.length - 2; // 留出末尾的空行分隔
   let used = 0;
   const take = (block: string): boolean => {
     const need = block.length + (used > 0 ? 2 : 0);
@@ -219,15 +223,16 @@ export function renderWorkspacePrompt(
   }
   blocks.push(...keptReds, note);
   let text = joinBlocks(blocks);
-  if (text.length > AGENTS_PROMPT_LIMIT) text = text.slice(0, AGENTS_PROMPT_LIMIT);
+  if (text.length > limit) text = text.slice(0, limit);
   return { ...base, text, totalChars: text.length, degraded: 'truncated' };
 }
 
 interface FileEntry {
   /** 上次决定这个条目是否有效的时间（毫秒；测试注入时钟）。 */
   checkedAt: number;
-  /** `mtimeMs:size`，或 `absent`。 */
+  /** 文件身份及时间戳，或 `absent`。 */
   stamp: string;
+  identity?: string;
   /** 文件内容（已 trim）；不存在或空文件是 undefined。 */
   text?: string;
   /** `text` 的解析结果，读文件时算一次。 */
@@ -244,25 +249,24 @@ export interface AgentsPromptCacheOptions {
   now?: () => number;
 }
 
-/** `mtimeMs:size`，或 `absent`（不存在 / 读不到 stat）。 */
-function stampOf(file: string): string {
+function statFile(file: string, instance: boolean): fs.Stats | undefined {
   try {
-    const stat = fs.statSync(file, { throwIfNoEntry: false });
-    return stat ? `${stat.mtimeMs}:${stat.size}` : 'absent';
+    // 实例规则会进每个 Bot 的上下文，只接受实际文件，不跟随文件本身的软链。
+    const stat = (instance ? fs.lstatSync : fs.statSync)(file, { throwIfNoEntry: false });
+    return stat?.isFile() ? stat : undefined;
   } catch {
-    return 'absent';
+    return undefined;
   }
 }
 
 /**
- * 规则文件的缓存（按 `mtime + size`，仓库根与 local 各自一条）。两种状态都缓存：
+ * 规则文件的缓存（按文件身份、`mtime`、`ctime` 和大小）。两种状态都缓存：
  *
  *   - 命中（窗口外、stamp 没变）：只发一次 `statSync`，**不读文件**；
  *   - 缺失：也缓存成「空」。窗口一过就重新 stat，所以新建 `AGENTS.local.md` 最迟 `windowMs` 就能读到 ——
  *     缺文件不会被记成「永久缺失」。
  *
- * 已知边界：`mtime` 精度取决于文件系统（网络盘常常 1s），「改内容但 mtime 和 size 都没变」会漏一次，
- * 下一个窗口自然恢复。不用 `fs.watch`：语义各平台不同，而这个缓存只需要对，不需要实时。
+ * 时间戳精度取决于文件系统；建议用原子替换（新 inode）更新实例规则。不用 `fs.watch`，各平台语义不同。
  */
 export class AgentsPromptCache {
   private readonly files = new Map<string, FileEntry>();
@@ -280,21 +284,39 @@ export class AgentsPromptCache {
 
   /** 工作目录 → `workspace-rules` 段文本；目录里没有任何规则文件时 undefined（该段整个不出现）。 */
   promptFor(root: string): WorkspacePrompt | undefined {
-    let main: { name: string; parsed: ParsedAgents } | undefined;
-    for (const name of MAIN_FILES) {
-      const entry = this.load(path.join(root, name));
-      if (entry.parsed) {
-        main = { name, parsed: entry.parsed };
-        break;
-      }
-    }
+    const main = this.workspaceMain(root);
     if (!main) return undefined;
 
     const localEntry = this.load(path.join(root, LOCAL_FILE));
     const local = localEntry.text ? { name: LOCAL_FILE, text: localEntry.text } : undefined;
     const prompt = renderWorkspacePrompt(main, local);
-    if (prompt.degraded !== 'none') this.warnOnce(root, main.name, prompt);
+    this.warnOnce(`workspace:${root}`, `${main.name}|${main.stamp}|${localEntry.stamp}`,
+      '工作目录规则', main.name, prompt, AGENTS_PROMPT_LIMIT);
     return prompt;
+  }
+
+  /** 只读实例根的 AGENTS.md。工作目录已加载同一个文件时，保留它的工作目录渲染（含 local）。 */
+  instancePromptFor(dataDir: string, workspaceRoot?: string): string | undefined {
+    const file = path.join(dataDir, 'AGENTS.md');
+    const entry = this.load(file, true);
+    if (!entry.parsed) return undefined;
+    const main = workspaceRoot ? this.workspaceMain(workspaceRoot) : undefined;
+    if (main && (main.file === file || (entry.identity && entry.identity === main.identity))) return undefined;
+
+    const preamble = renderPrompt('kernel/instance-rules');
+    const limit = INSTANCE_AGENTS_PROMPT_LIMIT - preamble.length - 2;
+    const prompt = renderWorkspacePrompt({ name: '$PI_BOT_DATA/AGENTS.md', parsed: entry.parsed }, undefined, limit);
+    this.warnOnce(`instance:${dataDir}`, entry.stamp, '实例规则', 'AGENTS.md', prompt, limit);
+    return joinBlocks([preamble, prompt.text]);
+  }
+
+  private workspaceMain(root: string) {
+    for (const name of MAIN_FILES) {
+      const file = path.join(root, name);
+      const entry = this.load(file);
+      if (entry.parsed) return { name, file, parsed: entry.parsed, identity: entry.identity, stamp: entry.stamp };
+    }
+    return undefined;
   }
 
   /** Drop every cached entry. Tests use it; production has no need (the stamp self-heals). */
@@ -313,47 +335,48 @@ export class AgentsPromptCache {
     return this.stats;
   }
 
-  private load(file: string): FileEntry {
+  private load(file: string, instance = false): FileEntry {
+    const key = instance ? `instance:${file}` : file;
     const now = this.now();
-    const cached = this.files.get(file);
+    const cached = this.files.get(key);
     if (cached && now - cached.checkedAt < this.windowMs) return cached;
 
     this.stats += 1;
-    const stamp = stampOf(file);
+    const stat = statFile(file, instance);
+    const identity = stat?.ino ? `${stat.dev}:${stat.ino}` : undefined;
+    const stamp = stat ? `${identity}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : 'absent';
     if (cached && cached.stamp === stamp) {
       cached.checkedAt = now; // 目录里什么都没变：只更新探测时间，不读文件
       return cached;
     }
 
-    const entry: FileEntry = { checkedAt: now, stamp };
+    const entry: FileEntry = { checkedAt: now, stamp, identity };
     if (stamp !== 'absent') {
       this.reads += 1;
       try {
-        entry.text = fs.readFileSync(file, 'utf-8').trim() || undefined;
+        const flag = instance ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : 'r';
+        entry.text = fs.readFileSync(file, { encoding: 'utf-8', flag }).trim() || undefined;
       } catch {
         entry.text = undefined; // 读不到（权限 / 是个目录）：当成空文件，不打断这一轮请求
       }
       if (entry.text) entry.parsed = parseAgentsDoc(entry.text);
     }
-    this.files.set(file, entry);
+    this.files.set(key, entry);
     return entry;
   }
 
-  private warnOnce(root: string, mainName: string, prompt: WorkspacePrompt): void {
-    const signature = `${mainName}|${this.files.get(path.join(root, mainName))?.stamp}|${this.files.get(
-      path.join(root, LOCAL_FILE),
-    )?.stamp}`;
-    if (this.warned.get(root) === signature) return;
-    this.warned.set(root, signature);
+  private warnOnce(source: string, stamp: string, label: string, name: string, prompt: WorkspacePrompt, limit: number): void {
+    if (prompt.degraded === 'none' || this.warned.get(source) === stamp) return;
+    this.warned.set(source, stamp);
     log.warn(
-      `工作目录规则 ${prompt.fullChars} 字符，超过 ${AGENTS_PROMPT_LIMIT} 上限：降级为 ${prompt.degraded}` +
-        `（实际注入 ${prompt.totalChars} 字符，${root}）。压缩 ${mainName} 或删掉冗余章节，别只调上限。`,
+      `${label} ${prompt.fullChars} 字符，超过 ${limit} 上限：降级为 ${prompt.degraded}` +
+        `（实际注入 ${prompt.totalChars} 字符，${source}）。压缩 ${name} 或删掉冗余章节，别只调上限。`,
     );
   }
 }
 
 /**
- * 一个共享实例：`identity` 插件的 `workspace-rules` 段走它。模块级单例（同 `skillIndexCache`），
+ * `identity` 插件的实例规则和工作目录规则共用此缓存。模块级单例（同 `skillIndexCache`），
  * 所以多个 Bot 挂同一个工作目录时共用一份解析结果。
  */
 export const agentsPromptCache = new AgentsPromptCache();

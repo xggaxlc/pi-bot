@@ -20,6 +20,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   AGENTS_PROMPT_LIMIT,
+  INSTANCE_AGENTS_PROMPT_LIMIT,
   AgentsPromptCache,
   LOCAL_FILE,
   parseAgentsDoc,
@@ -285,6 +286,79 @@ test('e. 缓存：窗口内不发 syscall，窗口外只 stat 不重读，缺文
   fs.rmSync(path.join(root, LOCAL_FILE));
   clock += 5_000;
   assert.deepEqual(cache.promptFor(root)?.files, ['AGENTS.md']);
+});
+
+test('实例规则：仅加载根 AGENTS.md，支持增删、同长度原子替换和缺失缓存刷新', () => {
+  const root = workspace('instance-cache', { 'CLAUDE.md': DOC, [LOCAL_FILE]: DOC });
+  const file = path.join(root, 'AGENTS.md');
+  let clock = 0;
+  const cache = new AgentsPromptCache({ now: () => clock });
+  assert.equal(cache.instancePromptFor(root), undefined);
+
+  fs.writeFileSync(file, DOC);
+  assert.equal(cache.instancePromptFor(root), undefined, '缺失状态在窗口内也会缓存');
+  clock += 1_000;
+  const first = cache.instancePromptFor(root);
+  assert.match(first ?? '', /RED-ONE/);
+  assert.match(first ?? '', /## 2\. 常用命令/);
+  assert.doesNotMatch(first ?? '', /COMMAND-BODY|CLAUDE\.md|AGENTS\.local\.md/);
+  assert.equal(cache.readCount(), 1);
+
+  const timestamps = fs.statSync(file);
+  const next = `${file}.tmp`;
+  fs.writeFileSync(next, DOC.replaceAll('RED-ONE', 'RED-TWO'));
+  fs.utimesSync(next, timestamps.atime, timestamps.mtime);
+  fs.renameSync(next, file);
+  assert.equal(cache.instancePromptFor(root), first);
+  clock += 1_000;
+  assert.match(cache.instancePromptFor(root) ?? '', /RED-TWO/);
+  assert.equal(cache.readCount(), 2);
+  clock += 1_000;
+  assert.match(cache.instancePromptFor(root) ?? '', /RED-TWO/);
+  assert.equal(cache.readCount(), 2, '时间窗过后未修改的文件只探测不重读');
+
+  fs.unlinkSync(file);
+  clock += 1_000;
+  assert.equal(cache.instancePromptFor(root), undefined);
+});
+
+test('实例规则：同一物理文件不重复注入，不跟随实例文件软链', () => {
+  const data = workspace('instance-dedup', { 'AGENTS.md': DOC, [LOCAL_FILE]: 'LOCAL-ONLY' });
+  const cache = new AgentsPromptCache();
+  assert.equal(cache.instancePromptFor(data, data), undefined);
+  assert.match(cache.promptFor(data)?.text ?? '', /LOCAL-ONLY/);
+  const repo = workspace('instance-dedup-symlink');
+  fs.symlinkSync(path.join(data, 'AGENTS.md'), path.join(repo, 'CLAUDE.md'), 'file');
+  assert.equal(cache.instancePromptFor(data, repo), undefined);
+  assert.match(cache.promptFor(repo)?.text ?? '', /RED-ONE/);
+  assert.equal(cache.instancePromptFor(repo), undefined, '实例根不回退到 CLAUDE.md');
+
+  fs.symlinkSync(path.join(data, 'AGENTS.md'), path.join(repo, 'AGENTS.md'), 'file');
+  assert.equal(cache.instancePromptFor(repo), undefined);
+});
+
+test('实例规则超限只降级实例段，项目必读和 local 保持完整', () => {
+  const data = workspace('instance-large', {
+    'AGENTS.md': `# Shared\n\n## 【必读】Shared\n\n${'S'.repeat(INSTANCE_AGENTS_PROMPT_LIMIT + 100)}`,
+  });
+  const repo = workspace('instance-project-budget', {
+    'AGENTS.md': `# Project\n\n## 【必读】Project\n\n${'P'.repeat(7_000)}PROJECT-END`,
+    [LOCAL_FILE]: 'LOCAL-ONLY',
+  });
+  const cache = new AgentsPromptCache();
+  const project = cache.promptFor(repo);
+  assert.equal(project?.degraded, 'none');
+  assert.match(project?.text ?? '', /PROJECT-END[\s\S]*LOCAL-ONLY/);
+
+  const { result, warnings } = captureWarnings(() => {
+    const first = cache.instancePromptFor(data, repo);
+    cache.instancePromptFor(data, repo);
+    return first;
+  });
+  assert.ok(result && result.length <= INSTANCE_AGENTS_PROMPT_LIMIT);
+  assert.match(result, /本节因超预算截断/);
+  assert.equal(warnings.filter((line) => line.includes('实例规则')).length, 1);
+  assert.deepEqual(cache.promptFor(repo), project);
 });
 
 test('仓库真实 AGENTS.md：导语 + 红线全文 + 其余标题 ≤ 上限，非红线正文不进提示词', () => {

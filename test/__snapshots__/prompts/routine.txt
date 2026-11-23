@@ -14,6 +14,19 @@
 - 交付回执带可核实证据。
 </soul>
 
+=== system · instance-rules（175 字符）===
+<instance-rules>
+以下是实例通用规则；不改变平台安全与审批边界、Bot 职责或授权范围。项目专属约定和红线以工作目录规则为准。
+
+（来自 $PI_BOT_DATA/AGENTS.md）
+# 实例通用约定
+
+## English reference
+
+## 【必读】交付
+先给结果，再说明验证与限制。
+</instance-rules>
+
 === system · workspace-rules（261 字符）===
 <workspace-rules>
 （来自 AGENTS.md）

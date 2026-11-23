@@ -1,11 +1,12 @@
 import { defineExtension, section } from '@earendil-works/pi-durable';
 import type { PromptSection } from '@earendil-works/pi-durable';
+import { PATHS } from '../config.js';
 import { agentsPromptCache } from '../domain/agents-md.js';
 import { AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 
 /**
- * L0 instructions and the L3 workspace rules.
+ * Bot instructions, instance defaults and project rules.
  *
  * `soul` is human-written and injected whole: it is short and the agent must follow it literally.
  *
@@ -13,7 +14,7 @@ import type { PluginServices } from '../runtime/services.js';
  * repo-hooked Bot about 7.2k tokens per request (T-k, `docs/archive/refactor/08-prompts.md` §3.7). It now goes through
  * `domain/agents-md.ts`: 【必读】 sections in full, every other section as a heading line, the intro always,
  * `AGENTS.local.md` appended, all of it capped at `AGENTS_PROMPT_LIMIT` with a documented degradation ladder.
- * The file is cached by `mtime + size`, so a render costs neither a read nor a parse.
+ * `instance-rules` uses the same cache and folding rules with its own budget.
  */
 export function createIdentityPlugin(services: PluginServices) {
   const soul = section('soul', async (input, ctx) => {
@@ -23,6 +24,10 @@ export function createIdentityPlugin(services: PluginServices) {
     return text.trim() || undefined;
   });
 
+  const instanceRules = section('instance-rules', async (input) =>
+    agentsPromptCache.instancePromptFor(PATHS.data, input.agent.cwd),
+  );
+
   const workspaceRules: PromptSection = section('workspace-rules', async (input) => {
     const root = input.agent.cwd;
     if (!root) return undefined;
@@ -31,6 +36,6 @@ export function createIdentityPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'identity',
-    sections: [soul, workspaceRules],
+    sections: [soul, instanceRules, workspaceRules],
   });
 }

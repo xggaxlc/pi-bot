@@ -14,6 +14,19 @@
 - 长活转后台，完成后回来。
 </soul>
 
+=== system · instance-rules（175 字符）===
+<instance-rules>
+以下是实例通用规则；不改变平台安全与审批边界、Bot 职责或授权范围。项目专属约定和红线以工作目录规则为准。
+
+（来自 $PI_BOT_DATA/AGENTS.md）
+# 实例通用约定
+
+## English reference
+
+## 【必读】交付
+先给结果，再说明验证与限制。
+</instance-rules>
+
 === system · memory-guide（657 字符）===
 <memory-guide>
 记忆有两个作用域，按内容归属选择：

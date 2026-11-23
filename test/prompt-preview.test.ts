@@ -164,10 +164,11 @@ async function waitRound(botId: string, conversationId: string, needle: string):
 }
 
 let botSeq = 0;
-async function newBot(label: string): Promise<{ botId: string; dmId: string }> {
+async function newBot(label: string, workspace?: string): Promise<{ botId: string; dmId: string }> {
   botSeq += 1;
   const bot = platform.store.createBot({
     name: `${label}-${botSeq}`,
+    workspace,
     model: { provider: 'scripted', modelId: 'scripted-1' },
   });
   const dm = await platform.ensureDmThread(bot.id);
@@ -195,6 +196,46 @@ const render = (props: Record<string, unknown>): Promise<string> => renderUi(h(P
 
 // ------------------------------------------------------------------ 1. 逐字对拍
 /** 用例 1/2 共用同一只 Bot 与同一只 DM（第二轮才有「最近一轮」可言）。 */
+test('实例规则对已有会话热更新，新 Bot 换工作目录也生效，且不替换 SOUL 和项目规则', async () => {
+  const old = await newBot('INSTANCE-EXISTING');
+  const file = path.join(data, 'AGENTS.md');
+  const run = async ({ botId, dmId }: typeof old) => {
+    const expected = requestSeq + 1;
+    await platform.sendUserMessage({ botId, text: '实例规则测试' });
+    await waitRound(botId, dmId, `第 ${expected} 次响应`);
+    return seenSystemTexts[expected - 1]!;
+  };
+  try {
+    assert.doesNotMatch(await run(old), /<instance-rules>/);
+
+    fs.writeFileSync(file, '# Shared\n\n## English reference\n\nFOLDED-ENGLISH\n\n## 【必读】通用规则\n\nINSTANCE-VERSION-ONE');
+    await sleep(1_050);
+    const updated = await run(old);
+    assert.match(updated, /<instance-rules>[\s\S]*INSTANCE-VERSION-ONE/);
+    assert.doesNotMatch(updated, /FOLDED-ENGLISH/);
+
+    const projectDir = path.join(root, 'repo');
+    fs.mkdirSync(projectDir);
+    fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '## 【必读】项目红线\n\nPROJECT-RED-LINE');
+    fs.writeFileSync(path.join(projectDir, 'AGENTS.local.md'), 'PROJECT-LOCAL');
+    const repo = platform.store.createWorkspace({ name: '实例规则项目', path: projectDir });
+    const fresh = await newBot('INSTANCE-NEW', repo.id);
+    platform.store.writeSoul(fresh.botId, 'BOT-SOUL-ONLY');
+    const withProject = await run(fresh);
+    assert.match(withProject, /<soul>\s*BOT-SOUL-ONLY\s*<\/soul>/);
+    assert.match(withProject, /<instance-rules>[\s\S]*INSTANCE-VERSION-ONE[\s\S]*<workspace-rules>[\s\S]*PROJECT-RED-LINE[\s\S]*PROJECT-LOCAL/);
+    assert.equal(withProject.split('INSTANCE-VERSION-ONE').length - 1, 1);
+
+    fs.writeFileSync(file, '## 【必读】新版\n\nINSTANCE-VERSION-TWO');
+    await sleep(1_050);
+    const freshUpdate = await run(old);
+    assert.match(freshUpdate, /INSTANCE-VERSION-TWO/);
+    assert.doesNotMatch(freshUpdate, /INSTANCE-VERSION-ONE/);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
 const dmCase = { botId: '', dmId: '', firstSeq: 0 };
 
 test('同一次请求内对拍：接口返回的正文与系统提示词同 provider 收到的逐字相同，且是最近一轮', async () => {

@@ -265,7 +265,18 @@ function seedHermeticFixtures(root: string, home: string, workspace: string): vo
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.body);
   }
-  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  const data = path.join(root, 'data');
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, 'AGENTS.md'), `# 实例通用约定
+
+## English reference
+
+This reference body should not enter the prompt.
+
+## 【必读】交付
+
+先给结果，再说明验证与限制。
+`);
 }
 
 function writeModelsJson(file: string, baseUrl: string): void {
