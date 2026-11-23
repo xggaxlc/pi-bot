@@ -104,7 +104,7 @@ const PLATFORM_PUBLIC = [
   'settleTasksOfDeletedBot', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
   'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork',
   'subscribe', 'sweepReceiptsOnce', 'taskConversationId', 'tasks', 'thread',
-  'threadService', 'topics', 'transcript', 'transcriptForTask', 'transcriptPage',
+  'threadService', 'topicStartSeq', 'topics', 'transcript', 'transcriptForTask', 'transcriptPage',
   'transcriptWindow', 'triggerScheduledTaskNow', 'unsubscribe', 'updateScheduledTask',
   'updateTaskProgress', 'updateTodos', 'uploadsUsage', 'whoIs',
 ];

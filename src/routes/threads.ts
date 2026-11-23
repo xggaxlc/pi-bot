@@ -106,10 +106,11 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
       platform.thread(conversationId),
     ]);
-    // 执行控制台（`?taskId=`）除了窗口，还要两样跟窗口大小无关的东西：这条执行收到的首条指令（Spec 卡），
-    // 以及「比窗口最老一条更早」的游标（`entriesCursor`，`null` = 窗口已经到这条执行的第一条记录）。
-    // 长执行里首条指令必然被挤出窗口，Spec 卡不能靠 `entries` 里找。
-    let execution: { specEntry?: ThreadEntry | null; entriesCursor?: string | null } = {};
+    // 执行控制台（`?taskId=`）除了窗口，还要三样跟窗口大小无关的东西：这条执行收到的首条指令（Spec 卡）、
+    // 「比窗口最老一条更早」的游标（`entriesCursor`，`null` = 窗口已经到这条执行的第一条记录），以及当前
+    // 话题的稳定标识（`topicSeq`）。长执行里首条指令必然被挤出窗口，Spec 卡不能靠 `entries` 里找；话题超过
+    // 一屏之后 `pi.reset` 分隔线同样会滑出窗口，客户端也不能靠「窗口里有没有分隔线」判断换没换话题（#485）。
+    let execution: { specEntry?: ThreadEntry | null; entriesCursor?: string | null; topicSeq?: number | null } = {};
     if (taskId) {
       // 窗口最老的那一条：按 `seq` 取，不取数组首项 —— 显示序（`orderEntries`）会把压缩分隔线按 `anchorSeq`
       // 前移，让页首出现 seq 更大的记录。
@@ -131,7 +132,10 @@ export function registerThreads(app: Hono, platform: Platform): void {
             ? Promise.resolve(transcript.resumeCursor ?? null)
             : platform.cursorBefore(target, String(oldest.seq)),
       ]);
-      execution = { specEntry, entriesCursor: encodeHistoryCursor(older) };
+      // 话题标识在窗口**之后**读（窗口在上面的 `Promise.all` 里已经取完）：这样它只可能比窗口新，绝不会让
+      // 一条旧话题的窗口顶着新话题的标识下发，客户端据此只会**丢页**、不会混话题（#485）。
+      const topicSeq = await platform.topicStartSeq(target);
+      execution = { specEntry, entriesCursor: encodeHistoryCursor(older), topicSeq };
     }
     return c.json({
       thread,
@@ -192,6 +196,10 @@ export function registerThreads(app: Hono, platform: Platform): void {
    * lets the console show a trace with no size limit: the first page is the newest one, and `nextCursor`
    * walks back to the very beginning (`null` = this page holds the first entry). `prevCursor` is always
    * `null` here — the newest page is re-read from `GET /api/threads/:cid?taskId=`, never paged forward.
+   *
+   * `topicSeq` is the topic identity this page belongs to (same contract as the console's first screen): a
+   * page carrying a `topicSeq` the client no longer recognises is a late page from another topic and must be
+   * dropped instead of merged (#485).
    */
   app.get('/api/threads/:conversationId/entries', async (c) => {
     const conversationId = c.req.param('conversationId');
@@ -228,10 +236,14 @@ export function registerThreads(app: Hono, platform: Platform): void {
       if (paged.ok === false) {
         return c.json({ error: `会话不存在: ${target}`, code: 'conversation_not_found' }, 404);
       }
+      // 话题标识在这一页**之后**读，理由同首屏路由：它只可能比这一页新，客户端拿到不一致的标识只会丢掉这一
+      // 页（并等下一次轮询把新话题带回来），不会把别的执行拼进当前轨迹（#485）。
+      const topicSeq = await platform.topicStartSeq(target);
       return c.json({
         entries: paged.page.entries,
         nextCursor: encodeHistoryCursor(paged.page.nextCursor),
         prevCursor: null,
+        topicSeq,
       });
     }
 

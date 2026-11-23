@@ -727,6 +727,16 @@ export class ConversationService {
     return this.deps.threadQuery.transcriptPage(conversationId, options);
   }
 
+  /**
+   * 当前话题的**稳定标识**（话题起点那条 `pi.reset` 的 seq，`0` = 会话没重置过，`null` = 未知）。
+   *
+   * 执行控制台的两个读口（首屏 / 更早一页）都带上它：`entries` 窗口只有 200 条，重置分隔线滑出窗口之后，
+   * 客户端拿不到任何「换了话题」的证据（#485）。见 `ThreadQuery.topicStartSeq`。
+   */
+  async topicStartSeq(conversationId: string): Promise<number | null> {
+    return await this.deps.threadQuery.topicStartSeq(conversationId);
+  }
+
   /** The first instruction an execution received, read independently of any window (the Spec card). */
   /**
    * The first instruction an execution received, read independently of any window (the Spec card).
