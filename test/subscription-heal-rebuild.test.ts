@@ -134,14 +134,25 @@ async function connectSubscription(manager: InstanceType<typeof ModelManager>): 
   return slugs;
 }
 
+/** Forget any catalog a previous test persisted, so `init()` really has no idea what the id is. */
+function clearCatalog(): void {
+  fs.rmSync(defaultCatalogStorePath(), { force: true });
+}
+
 test('the self-heal leaves the ChatGPT subscription catalog untouched', async () => {
   // An upgraded instance: the ID-only card is on disk, and the catalog the last refresh persisted does not
   // know the id yet. No account connected, so `init()` has no reason to touch the network.
   fs.rmSync(directAuth, { force: true });
+  clearCatalog();
   seedThinCards([{ id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, catalogMetadata: 'unknown' }]);
   const manager = new ModelManager();
   await manager.init();
   assert.equal(manager.models.getModel('openai', KNOWN_MODEL.id)?.reasoning, false, 'the thin card degrades the model');
+  assert.deepEqual(
+    manager.supportedThinkingLevels({ provider: 'openai', modelId: KNOWN_MODEL.id }),
+    ['off'],
+    'the thin card left the model with no thinking levels to offer',
+  );
 
   const slugs = await connectSubscription(manager);
   const before = subscriptionIds(manager);
@@ -150,9 +161,14 @@ test('the self-heal leaves the ChatGPT subscription catalog untouched', async ()
   writeCatalog([KNOWN_MODEL]);
   await manager.syncRemoteCatalogs();
 
-  // The heal really ran: the ID-only card is gone and the rebuilt runtime serves the catalog's capability.
-  assert.deepEqual(configuredModels(), []);
+  // The heal really ran — and under the #496 rules the card is not dropped: an entry without a recorded
+  // baseline cannot be attributed to this build, so it keeps its fields and only gains the capability.
+  assert.deepEqual(configuredModels(), [
+    { id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, reasoning: true, thinkingLevelMap: THINKING_MAP },
+  ]);
+  // The rebuilt runtime serves the healed file: the model grew from `['off']` to the catalog's five levels.
   assert.equal(manager.models.getModel('openai', KNOWN_MODEL.id)?.reasoning, true);
+  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: KNOWN_MODEL.id }), CATALOG_LEVELS);
   // …and the models.json side is the *only* side that was rebuilt: the account catalog survives it (#495).
   assert.deepEqual(subscriptionIds(manager), before);
   assert.deepEqual(subscriptionIds(manager).sort(), [...slugs].sort());
@@ -163,7 +179,8 @@ test('the self-heal leaves the ChatGPT subscription catalog untouched', async ()
 test('the same refresh still heals an ID-only card and backfills a user entry', async () => {
   fs.rmSync(directAuth, { force: true });
   seedThinCards([
-    // Verbatim ID-only card: dropped, the catalog answers for it.
+    // No baseline recorded, so it is kept and backfilled rather than dropped (#496 moved the drop path onto
+    // `catalogBaseline`; catalog-capability.test.ts owns that half of the rule).
     { id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, catalogMetadata: 'unknown' },
     // Carries user fields: kept, only the capability is backfilled.
     { id: 'gpt-6.2-astra-mini', name: 'My label', input: ['text', 'image'], catalogMetadata: 'unknown' },
@@ -175,6 +192,7 @@ test('the same refresh still heals an ID-only card and backfills a user entry', 
   await manager.syncRemoteCatalogs();
 
   assert.deepEqual(configuredModels(), [
+    { id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, reasoning: true, thinkingLevelMap: THINKING_MAP },
     { id: 'gpt-6.2-astra-mini', name: 'My label', input: ['text', 'image'], reasoning: true, thinkingLevelMap: THINKING_MAP },
   ]);
   // The rebuilt runtime reads the healed file, not the one it was built from.
