@@ -384,6 +384,23 @@ export class ThreadQuery {
   }
 
   /**
+   * 当前话题的**稳定标识**：这条话题起点那条 `pi.reset` 的 seq（`0` = 整个会话没有重置过）。
+   *
+   * 为什么不从可见窗口里找：`transcriptWindow` 只给最新 200 条，话题长起来之后那条分隔线就滑出窗口，客户端
+   * 再没有依据判断「这是另一个话题」，于是把上一个话题的轨迹并进同一条执行（#485）。这里复用 {@link topicMark}
+   * 的水位，与窗口大小无关；会话读不到时 `null`（未知，调用方不要拿它判等）。
+   *
+   * 上限同 `topicMark`：分隔线落在最新 10,000 条原始记录之外时答 `0` —— 那种长度的话题里，客户端翻得到的
+   * 窗口本来也全在当前话题之内。
+   */
+  async topicStartSeq(conversationId: string): Promise<number | null> {
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return null;
+    const mark = await this.topicMark(conversation, conversationId);
+    return mark === null ? null : mark.newestReset;
+  }
+
+  /**
    * The **first instruction this execution received** — what the console's Spec card shows, independent of any
    * window.
    *

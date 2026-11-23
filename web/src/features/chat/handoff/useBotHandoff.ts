@@ -21,11 +21,18 @@ interface ThreadDetailResponse {
   specEntry?: ThreadEntry | null;
   /** 比 `entries` 最老一条更早一页的游标；`null` = 窗口已经到这条执行的第一条记录。 */
   entriesCursor?: string | null;
+  /**
+   * 当前话题的**稳定标识**：这条话题起点那条 `pi.reset` 的 seq，`0` = 会话没有重置过，缺失/`null` = 未知。
+   * 与可见窗口无关 —— 话题超过一屏之后分隔线就滑出窗口，它是唯一还能认出「换了话题」的依据（#485）。
+   */
+  topicSeq?: number | null;
 }
 
 interface EntriesPageResponse {
   entries?: ThreadEntry[];
   nextCursor?: string | null;
+  /** 这一页属于哪个话题，契约同 `ThreadDetailResponse.topicSeq`。 */
+  topicSeq?: number | null;
 }
 
 function maxTopicResetSeq(entries: readonly ThreadEntry[]): number | null {
@@ -59,13 +66,32 @@ function maxEntrySeq(entries: readonly ThreadEntry[]): number | null {
 }
 
 /**
- * 首屏 / 轮询拿到的窗口怎么落到本地 entries：**同一话题内并集**，一旦跨过新的 `pi.reset` 话题边界则清掉旧话题。
+ * `topicSeq` 归一化：只有非负整数算「已知的话题标识」。`null` / 缺失 / 脏值一律当未知 —— 这时退回 #472 的
+ * 启发式（宁可合并，也不能因为一个坏字段把整条执行的轨迹抹掉）。
+ */
+function normalizeTopicSeq(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * 首屏 / 轮询拿到的窗口怎么落到本地 entries：**同一话题内并集**，一旦跨过话题边界则清掉旧话题。
  *
  * - 同一话题内：弹窗会翻更早的步骤，轮询每 POLL_INTERVAL_MS 一次都拿「最新一页」回来，一旦整表替换，已翻到的前几步会消失；
- * - 共享会话切到新话题（#472）：若最新窗口（或已加载列表）包含更新的 `pi.reset` 边界，`seq < topicStartSeq` 的旧话题条目
- *   一律裁掉，绝不把两个话题合并到同一条执行轨迹里。
+ * - 换了话题（#472 / #485）：**优先按服务端给的稳定标识** `topicSeq` 裁 —— `seq < topicSeq` 的条目都属于上一个话题，
+ *   分隔线在不在窗口里都一样；标识未知时才退回「窗口里有没有更新的 `pi.reset`」这条启发式（#472 的旧路径）。
  */
-export function applyExecutionWindow(loaded: ThreadEntry[], incoming: ThreadEntry[]): ThreadEntry[] {
+export function applyExecutionWindow(
+  loaded: ThreadEntry[],
+  incoming: ThreadEntry[],
+  topicSeq?: number | null,
+): ThreadEntry[] {
+  const known = normalizeTopicSeq(topicSeq);
+  if (known !== null && known > 0) {
+    return mergeEntries(
+      loaded.filter((entry) => entry.seq >= known),
+      incoming.filter((entry) => entry.seq >= known),
+    );
+  }
   const loadedReset = maxTopicResetSeq(loaded);
   const incomingReset = maxTopicResetSeq(incoming);
   const topicStartSeq =
@@ -83,49 +109,90 @@ export function applyExecutionWindow(loaded: ThreadEntry[], incoming: ThreadEntr
 
 /**
  * 「加载更早」一页落地：同一话题内并集 + 服务端给的新游标（`null` = 已经翻到这条执行的第一条记录）。
- * 若当前窗口已经切到更新的 `pi.reset` 话题起点，迟到的旧话题分页直接丢弃并收口游标为 `null`（#472）。
+ *
+ * 服务端在这一页上带了 `topicSeq`（这一页属于哪个话题）：与本地不一致就说明请求是发在旧话题上的，**整份丢掉**
+ * —— 条目与游标都不动，等下一次轮询把当前话题带回来（#485）。`/entries?taskId=` 会拒绝越过话题起点的游标，但那
+ * 只能收口游标：已经把旧条目合进界面的画面，只能靠这一层挡在合并之前（#472 复审指出的边界）。
+ *
+ * 标识未知时，退回 #472 的两条启发式：出现更新的 `pi.reset` 起点就丢弃这一页并收口游标。
  */
 export function applyEarlierPage(
-  state: { entries: ThreadEntry[]; olderCursor: string | null },
-  page: { entries?: ThreadEntry[]; nextCursor?: string | null },
-): { entries: ThreadEntry[]; olderCursor: string | null } {
+  state: { entries: ThreadEntry[]; olderCursor: string | null; topicSeq?: number | null },
+  page: { entries?: ThreadEntry[]; nextCursor?: string | null; topicSeq?: number | null },
+): { entries: ThreadEntry[]; olderCursor: string | null; topicSeq: number | null } {
+  const localTopic = normalizeTopicSeq(state.topicSeq);
+  const pageTopic = normalizeTopicSeq(page.topicSeq);
+  if (localTopic !== null && pageTopic !== null && pageTopic !== localTopic) {
+    return { entries: state.entries, olderCursor: state.olderCursor, topicSeq: localTopic };
+  }
   const incoming = page.entries ?? [];
   const loadedReset = maxTopicResetSeq(state.entries);
   if (loadedReset !== null && incoming.length > 0 && incoming.every((entry) => entry.seq < loadedReset)) {
-    return { entries: state.entries, olderCursor: null };
+    return { entries: state.entries, olderCursor: null, topicSeq: localTopic ?? pageTopic };
   }
-  const entries = applyExecutionWindow(state.entries, incoming);
+  const topicSeq = localTopic ?? pageTopic;
+  const entries = applyExecutionWindow(state.entries, incoming, topicSeq);
   const atTopicStart = maxTopicResetSeq(entries) !== null;
   return {
     entries,
     olderCursor: atTopicStart ? null : (page.nextCursor ?? null),
+    topicSeq,
   };
 }
 
 /**
- * 轮询拿到的最新窗口 + 游标 + Spec 统一落地：
- * - 若目标会话切到了新话题（出现更新的 `pi.reset`、服务端声明已到话题起点但旧轨迹比它更早、或既有 `specEntry` 失效/变化），
- *   清掉旧话题轨迹并以新话题的 `entriesCursor` 重置分页游标；
- * - 若仍处同一话题：保留已加载的更早分页，仅在尚未翻过更早页时跟随最新 `entriesCursor`。
+ * 轮询拿到的最新窗口 + 游标 + Spec 统一落地。判据按可靠性排序：
+ *
+ * 1. 这轮响应是**发给旧话题**的（`requestedTopicSeq` 与当前话题标识不一致 → 发出去之后话题变过）：整份丢弃，
+ *    一个字段都不写 —— 否则迟到的旧响应会把当前窗口或 Spec 改回旧状态（#485）；
+ * 2. 响应里的 `topicSeq` 与本地不一致：确实换了话题 —— 轨迹整份换成新话题的窗口，游标与 Spec 一起换掉，不合并；
+ * 3. 同一话题（或标识未知）：保留已加载的更早分页，仅在尚未翻过更早页时跟随最新 `entriesCursor`；标识未知时
+ *    退回 #472 的启发式（出现更新的 `pi.reset`、服务端声明已到话题起点但旧轨迹更早、既有 `specEntry` 失效）。
  */
 export function applyExecutionPoll(
   state: {
     entries: ThreadEntry[];
     olderCursor: string | null;
     specEntry?: ThreadEntry | null;
+    topicSeq?: number | null;
   },
   poll: {
     entries?: ThreadEntry[];
     entriesCursor?: string | null;
     specEntry?: ThreadEntry | null;
+    topicSeq?: number | null;
   },
+  options?: { requestedTopicSeq?: number | null },
 ): {
   entries: ThreadEntry[];
   olderCursor: string | null;
   specEntry: ThreadEntry | null;
+  topicSeq: number | null;
 } {
+  const localTopic = normalizeTopicSeq(state.topicSeq);
+  const unchanged = {
+    entries: state.entries,
+    olderCursor: state.olderCursor,
+    specEntry: state.specEntry ?? null,
+    topicSeq: localTopic,
+  };
+  if (options && 'requestedTopicSeq' in options && normalizeTopicSeq(options.requestedTopicSeq) !== localTopic) {
+    return unchanged;
+  }
   const incoming = poll.entries ?? [];
   const nextSpec = 'specEntry' in poll ? (poll.specEntry ?? null) : (state.specEntry ?? null);
+  const incomingTopic = normalizeTopicSeq(poll.topicSeq);
+  if (localTopic !== null && incomingTopic !== null && incomingTopic !== localTopic) {
+    const entries = applyExecutionWindow([], incoming, incomingTopic);
+    const atTopicStart = maxTopicResetSeq(entries) !== null;
+    return {
+      entries,
+      olderCursor: atTopicStart ? null : (poll.entriesCursor ?? null),
+      specEntry: nextSpec,
+      topicSeq: incomingTopic,
+    };
+  }
+  const topicSeq = localTopic ?? incomingTopic;
   const loadedReset = maxTopicResetSeq(state.entries);
   const incomingReset = maxTopicResetSeq(incoming);
   const loadedMin = minEntrySeq(state.entries);
@@ -145,16 +212,17 @@ export function applyExecutionPoll(
     state.specEntry != null && 'specEntry' in poll && (nextSpec === null || nextSpec.id !== state.specEntry.id);
 
   if (resetMoved || windowStartsAfterLoaded || specChanged) {
-    const entries = applyExecutionWindow([], incoming);
+    const entries = applyExecutionWindow([], incoming, topicSeq);
     const atTopicStart = maxTopicResetSeq(entries) !== null;
     return {
       entries,
       olderCursor: atTopicStart ? null : (poll.entriesCursor ?? null),
       specEntry: nextSpec,
+      topicSeq,
     };
   }
 
-  const entries = poll.entries ? applyExecutionWindow(state.entries, incoming) : state.entries;
+  const entries = poll.entries ? applyExecutionWindow(state.entries, incoming, topicSeq) : state.entries;
   const atTopicStart = maxTopicResetSeq(entries) !== null;
   const nextMin = minEntrySeq(entries);
   const hasOlderLoaded = nextMin !== null && incomingMin !== null && nextMin < incomingMin;
@@ -168,6 +236,7 @@ export function applyExecutionPoll(
     entries,
     olderCursor,
     specEntry: nextSpec,
+    topicSeq,
   };
 }
 
@@ -194,6 +263,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  /** 当前话题的稳定标识（见 `applyExecutionPoll`）；`null` = 还没读到（首屏未回来或服务端没给）。 */
+  const [topicSeq, setTopicSeq] = useState<number | null>(null);
   const [liveTask, setLiveTask] = useState<HandoffTask | null>(null);
   const [subagentRuntime, setSubagentRuntime] = useState<{ model?: ModelRef; thinkingLevel?: ThinkingLevel } | null>(null);
 
@@ -211,6 +282,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   olderCursorRef.current = olderCursor;
   const specEntryRef = useRef<ThreadEntry | null>(specEntry);
   specEntryRef.current = specEntry;
+  const topicSeqRef = useRef<number | null>(topicSeq);
+  topicSeqRef.current = topicSeq;
 
   const current = liveTask ?? task;
   // 会话目标：任务专用会话优先，否则执行方 dm。私有分身的会话写在 taskConversationId 上。`task.spec` 不读。
@@ -240,6 +313,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setEntries([]);
     setSpecEntry(null);
     setOlderCursor(null);
+    setTopicSeq(null);
+    topicSeqRef.current = null;
     setLoadingEarlier(false);
     setQueue([]);
     setFollowUps([]);
@@ -258,6 +333,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   // 拉取条目与实时队列
   const fetchEntries = useCallback(async (convId: string, taskId: string, allowQueue: boolean) => {
     const requestKey = `${taskId}:${convId}`;
+    // 这次请求是**发给哪个话题**的：回来时本地话题已经变了，就说明它过期了，整份丢掉（#485）。
+    const requestedTopicSeq = topicSeqRef.current;
     try {
       const res = await api<ThreadDetailResponse>(
         `/api/threads/${encodeURIComponent(convId)}?taskId=${encodeURIComponent(taskId)}`,
@@ -269,14 +346,18 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
             entries: entriesRef.current,
             olderCursor: olderCursorRef.current,
             specEntry: specEntryRef.current,
+            topicSeq: topicSeqRef.current,
           },
           res,
+          { requestedTopicSeq },
         );
         entriesRef.current = next.entries;
         olderCursorRef.current = next.olderCursor;
         specEntryRef.current = next.specEntry;
+        topicSeqRef.current = next.topicSeq;
         setEntries(next.entries);
         setOlderCursor(next.olderCursor);
+        setTopicSeq(next.topicSeq);
         // 与首屏（下面的 `?? null`）同口径：服务端说没有就是没有，不能只在有值时才写 —— 会话重置或切 target 后
         // 旧任务的指令会残留在 Spec 卡上。`applyExecutionPoll` 已经把「本次有没有 specEntry」算进去了（拿不准时
         // 保持本地值），这里只落它算出来的那一个，不再用 `res.specEntry` 重算一遍。
@@ -332,15 +413,20 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     )
       .then((res) => {
         if (cancelled || activeTargetRef.current !== key) return;
+        const initialTopic = normalizeTopicSeq(res?.topicSeq);
+        // 首屏也可能是过期的：轮询已经先一步认出新话题时，再用旧话题的首屏覆盖回去，等于把刚丢掉的旧轨迹装回来。
+        if (topicSeqRef.current !== null && initialTopic !== null && initialTopic !== topicSeqRef.current) return;
         const initialEntries = res?.entries ?? [];
         const initialSpec = res?.specEntry ?? null;
         const initialCursor = res?.entriesCursor ?? null;
         entriesRef.current = initialEntries;
         specEntryRef.current = initialSpec;
         olderCursorRef.current = initialCursor;
+        topicSeqRef.current = initialTopic ?? topicSeqRef.current;
         setEntries(initialEntries);
         setSpecEntry(res?.specEntry ?? null);
         setOlderCursor(initialCursor);
+        setTopicSeq(topicSeqRef.current);
         setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
         setFollowUps(canReadTaskQueue ? res?.live?.followUps ?? [] : []);
         if (canReadTaskQueue && subagent && (res?.live?.model || res?.live?.thinkingLevel)) {
@@ -453,19 +539,32 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     if (!convId || !taskId || !olderCursor || loadingEarlier) return;
     const requestKey = `${taskId}:${convId}`;
     const cursor = olderCursor;
+    const requestTopicSeq = topicSeqRef.current;
     setLoadingEarlier(true);
     try {
       const page: EntriesPageResponse = await api<EntriesPageResponse>(
         `/api/threads/${encodeURIComponent(convId)}/entries?taskId=${encodeURIComponent(taskId)}` +
           `&limit=${EARLIER_PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
       );
-      if (activeTargetRef.current !== requestKey || olderCursorRef.current !== cursor) return;
-      const next = applyEarlierPage({ entries: entriesRef.current, olderCursor: cursor }, page ?? {});
+      // 话题已经换过（轮询先一步认出新话题）：这一页属于旧话题，整份丢掉，别把游标和标识一起退回去。
+      if (
+        activeTargetRef.current !== requestKey ||
+        olderCursorRef.current !== cursor ||
+        topicSeqRef.current !== requestTopicSeq
+      ) {
+        return;
+      }
+      const next = applyEarlierPage(
+        { entries: entriesRef.current, olderCursor: cursor, topicSeq: requestTopicSeq },
+        page ?? {},
+      );
       entriesRef.current = next.entries;
       olderCursorRef.current = next.olderCursor;
+      topicSeqRef.current = next.topicSeq;
       setEntries(next.entries);
       // 游标只认服务端给的那一个：它已经是「比本页最老一条更早」的位置，自己拼一个会漏页或重页。
       setOlderCursor(next.olderCursor);
+      setTopicSeq(next.topicSeq);
     } catch {
       // 容错忽略：游标未动，可以再点一次
     } finally {
