@@ -377,3 +377,44 @@ test('an empty first screen after 50 pages of non-displayable records still issu
   assert.equal(next.nextCursor, null, '已翻到话题开头，末页游标收口为 null');
 });
 
+test('switching a shared executor DM to a new topic invalidates cached specEntry and rejects stale older-topic cursors (#472)', async () => {
+  const dm = await newDm('SharedTopicSwitch');
+  const task = boardRow(dm, { taskConversationId: null });
+  platform.db.upsertTask(task);
+
+  // 旧话题：超过一页（210 条），首屏命中并缓存 `specEntry`，且发放指向旧话题更早记录的 `entriesCursor`。
+  await addRequest(dm, { text: '【旧话题】本工单在旧话题里的派活指令', taskId: task.id });
+  await platform.harnessInstance.commit(async (tx) => {
+    for (let step = 0; step < 210; step += 1) {
+      await tx.appendEntry(dm, {
+        kind: 'app.chat',
+        model: [{ role: 'assistant', content: [{ type: 'text', text: `旧话题步骤 ${step}` }] }],
+        data: { text: `旧话题步骤 ${step}`, author: 'bot', at: Date.now() },
+      } as never);
+    }
+  }, BACKGROUND_CONTEXT);
+
+  const beforeReset = await detail(String(dm), task.id);
+  assert.equal(beforeReset.specEntry?.text, '【旧话题】本工单在旧话题里的派活指令');
+  assert.equal(typeof beforeReset.entriesCursor, 'string', '旧话题超过 200 条时存在分页游标');
+  const staleCursor = beforeReset.entriesCursor ?? null;
+
+  // 共享会话切到新话题：新话题里只有无关对话，没有本工单指令。
+  await resetThread(dm);
+  await addChat(dm, '新话题里的普通进展', 'assistant');
+
+  const afterReset = await detail(String(dm), task.id);
+  assert.equal(
+    afterReset.specEntry ?? null,
+    null,
+    '会话切到新话题后，已缓存的旧话题 specEntry 必须按新话题边界失效',
+  );
+  assert.equal(afterReset.entries[0]?.kind, 'pi.reset', '新窗口从新话题起点 pi.reset 开始');
+  assert.equal(afterReset.entriesCursor, null, '新话题起点处不再提供旧话题游标');
+
+  // 即便客户端拿着重置前残留的旧游标请求 `/entries?taskId=`，服务端也拒绝越过新话题边界返回旧话题步骤。
+  const fromStaleCursor = await page(String(dm), task.id, staleCursor);
+  assert.deepEqual(fromStaleCursor.entries, [], '旧话题游标不能翻出新话题边界之前的记录');
+  assert.equal(fromStaleCursor.nextCursor, null);
+});
+

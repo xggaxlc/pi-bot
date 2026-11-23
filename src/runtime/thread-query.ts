@@ -159,7 +159,7 @@ export class ThreadQuery {
    * 往回扫完。缓存把「每次都扫」变成「第一次才扫」。上限裁到 {@link SPEC_CACHE_MAX}，避免长跑的进程给每个会话
    * 留一条。只缓存命中，不缓存 `null`：会话开头还没有指令时（刚建好会话）下一次得能重新找。
    */
-  private readonly specCache = new Map<string, ThreadEntry>();
+  private readonly specCache = new Map<string, { entry: ThreadEntry; checkedSeq: number }>();
   private static readonly SPEC_CACHE_MAX = 512;
 
   /**
@@ -301,6 +301,17 @@ export class ThreadQuery {
     const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return { ok: false, reason: 'conversation' };
 
+    const cursorAfter =
+      options.cursor && typeof options.cursor.after === 'number' && Number.isFinite(options.cursor.after)
+        ? Math.trunc(options.cursor.after)
+        : null;
+    if (cursorAfter !== null && cursorAfter > 0) {
+      const sinceCursor = await this.hasResetSince(conversation, cursorAfter);
+      if (sinceCursor.reset) {
+        return { ok: true, page: { entries: [], nextCursor: null } };
+      }
+    }
+
     const limit = Math.min(Math.max(1, Math.trunc(options.limit) || TRANSCRIPT_PAGE), TRANSCRIPT_PAGE_MAX);
     const scanned: EntryRecord[] = [];
     let cursor = options.cursor;
@@ -389,16 +400,32 @@ export class ThreadQuery {
     requestedConversationId?: string,
   ): Promise<ThreadEntry | null> {
     const cacheKey = `${conversationId}\u0000${boardTaskId ?? ''}`;
-    const cached = this.specCache.get(cacheKey);
-    if (cached) return cached;
     const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return null;
+    if (!conversation) {
+      this.evictSpecCacheForConversation(conversationId);
+      return null;
+    }
+    const cached = this.specCache.get(cacheKey);
+    if (cached) {
+      const delta = await this.hasResetSince(conversation, cached.checkedSeq + 1);
+      if (!delta.reset) {
+        if (delta.latestSeq > cached.checkedSeq) {
+          cached.checkedSeq = delta.latestSeq;
+        }
+        return cached.entry;
+      }
+      this.evictSpecCacheForConversation(conversationId);
+    }
     let candidate: ThreadEntry | null = null;
     let own: ThreadEntry | null = null;
     let cursor: Cursor | undefined;
+    let latestSeq = 0;
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
       if (!chunk) return null;
+      if (page === 0 && chunk.items[0]) {
+        latestSeq = Number(chunk.items[0].id) || 0;
+      }
       const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
       for (const record of resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items) {
         if (!isInstructionRecord(record)) continue;
@@ -425,7 +452,7 @@ export class ThreadQuery {
           requestedConversationId !== undefined &&
           requestedConversationId !== conversationId;
         const found = own ?? (claimedByOther || fellBack ? null : candidate);
-        if (found) this.rememberSpec(cacheKey, found);
+        if (found) this.rememberSpec(cacheKey, found, Math.max(latestSeq, found.seq));
         return found;
       }
       cursor = chunk.next;
@@ -434,9 +461,48 @@ export class ThreadQuery {
     return null;
   }
 
-  private rememberSpec(cacheKey: string, entry: ThreadEntry): void {
+  /**
+   * Check whether any `pi.reset` record exists in `conversation` at or after `minSeq`.
+   * Used both to invalidate cached `specEntry` results after a shared conversation switches to a new topic
+   * and to reject stale pagination cursors from an older topic (#472).
+   */
+  private async hasResetSince(
+    conversation: Conversation,
+    minSeq: number,
+  ): Promise<{ reset: boolean; latestSeq: number }> {
+    const startSeq = Math.max(1, Math.trunc(minSeq));
+    let cursor: Cursor | undefined;
+    let latestSeq = startSeq - 1;
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await this.entriesPage(
+        conversation,
+        { order: 'descending', minEntryId: entryIdOf(String(startSeq)) },
+        TRANSCRIPT_PAGE,
+        cursor,
+      );
+      if (!chunk) return { reset: true, latestSeq };
+      if (page === 0 && chunk.items[0]) {
+        latestSeq = Math.max(latestSeq, Number(chunk.items[0].id) || 0);
+      }
+      if (chunk.items.some((record) => record.kind === 'pi.reset')) {
+        return { reset: true, latestSeq };
+      }
+      cursor = chunk.next;
+      if (!cursor) return { reset: false, latestSeq };
+    }
+    return { reset: true, latestSeq };
+  }
+
+  private evictSpecCacheForConversation(conversationId: string): void {
+    const prefix = `${conversationId}\u0000`;
+    for (const key of this.specCache.keys()) {
+      if (key.startsWith(prefix)) this.specCache.delete(key);
+    }
+  }
+
+  private rememberSpec(cacheKey: string, entry: ThreadEntry, checkedSeq: number): void {
     if (this.specCache.size >= ThreadQuery.SPEC_CACHE_MAX) this.specCache.clear();
-    this.specCache.set(cacheKey, entry);
+    this.specCache.set(cacheKey, { entry, checkedSeq });
   }
 
   /** The cursor that continues **older** than `entryId`, for starting the page before a known window. */
