@@ -274,14 +274,13 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         );
         entriesRef.current = next.entries;
         olderCursorRef.current = next.olderCursor;
+        specEntryRef.current = next.specEntry;
         setEntries(next.entries);
         setOlderCursor(next.olderCursor);
-      }
-      // 与首屏（下面的 `?? null`）同口径：服务端说没有就是没有，不能只在有值时才写 —— 会话重置或切 target 后
-      // 旧任务的指令会残留在 Spec 卡上。
-      if (res && 'specEntry' in res) {
-        specEntryRef.current = res.specEntry ?? null;
-        setSpecEntry(res.specEntry ?? null);
+        // 与首屏（下面的 `?? null`）同口径：服务端说没有就是没有，不能只在有值时才写 —— 会话重置或切 target 后
+        // 旧任务的指令会残留在 Spec 卡上。`applyExecutionPoll` 已经把「本次有没有 specEntry」算进去了（拿不准时
+        // 保持本地值），这里只落它算出来的那一个，不再用 `res.specEntry` 重算一遍。
+        if ('specEntry' in res) setSpecEntry(next.specEntry ?? null);
       }
       if (allowQueue && isSubagentId(taskId) && (res?.live?.model || res?.live?.thinkingLevel)) {
         setSubagentRuntime((prev) => ({

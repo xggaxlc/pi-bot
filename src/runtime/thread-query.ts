@@ -138,6 +138,13 @@ export type HistoryPage = {
 };
 
 /**
+ * 一个会话的 `pi.reset` 水位，见 `ThreadQuery.topicMark`：
+ * `[floor, scannedTo]` 是已经连续扫过的区间，`newestReset` 是这段区间里（也就是整个历史里）最新一条
+ * `pi.reset` 的 seq（`0` = 没有）。
+ */
+type TopicMark = { readonly scannedTo: number; readonly floor: number; readonly newestReset: number };
+
+/**
  * The read half of the thread model (D127): the current topic window, raw-history paging and the topic list.
  *
  * Built by `Platform` with the same `live` view it uses, and with a lazy `harness` getter because the harness
@@ -161,6 +168,10 @@ export class ThreadQuery {
    */
   private readonly specCache = new Map<string, { entry: ThreadEntry; checkedSeq: number }>();
   private static readonly SPEC_CACHE_MAX = 512;
+
+  /** {@link topicMark} 的缓存：一个会话的 `pi.reset` 水位，见 `TopicMark`。 */
+  private readonly topicMarks = new Map<string, TopicMark>();
+  private static readonly TOPIC_MARK_MAX = 512;
 
   /**
    * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
@@ -306,8 +317,10 @@ export class ThreadQuery {
         ? Math.trunc(options.cursor.after)
         : null;
     if (cursorAfter !== null && cursorAfter > 0) {
-      const sinceCursor = await this.hasResetSince(conversation, cursorAfter);
-      if (sinceCursor.reset) {
+      const mark = await this.topicMark(conversation, conversationId);
+      // 会话已删（`null`）：沿用旧行为，不给更早的页。拿不准（水位没扫到游标那么深）时**放行** —— 见
+      // {@link topicMark}：宁可让一次迟到的旧游标多翻一页，也不能把合法游标判成过期把历史锁死。
+      if (mark === null || this.resetsSince(mark, cursorAfter) === 'yes') {
         return { ok: true, page: { entries: [], nextCursor: null } };
       }
     }
@@ -407,11 +420,11 @@ export class ThreadQuery {
     }
     const cached = this.specCache.get(cacheKey);
     if (cached) {
-      const delta = await this.hasResetSince(conversation, cached.checkedSeq + 1);
-      if (!delta.reset) {
-        if (delta.latestSeq > cached.checkedSeq) {
-          cached.checkedSeq = delta.latestSeq;
-        }
+      const mark = await this.topicMark(conversation, conversationId);
+      // 只有**确知**游标之后没有新的 `pi.reset` 才认缓存；拿不准时按「重置过」处理 —— 重扫一遍能给出当前话题的
+      // 正确首条指令，比留一张旧话题的 Spec 卡安全。
+      if (mark !== null && this.resetsSince(mark, cached.checkedSeq + 1) === 'no') {
+        if (mark.scannedTo > cached.checkedSeq) cached.checkedSeq = mark.scannedTo;
         return cached.entry;
       }
       this.evictSpecCacheForConversation(conversationId);
@@ -462,35 +475,87 @@ export class ThreadQuery {
   }
 
   /**
-   * Check whether any `pi.reset` record exists in `conversation` at or after `minSeq`.
-   * Used both to invalidate cached `specEntry` results after a shared conversation switches to a new topic
-   * and to reject stale pagination cursors from an older topic (#472).
+   * “这条会话在 `minSeq` 之后出现过 `pi.reset` 吗”的三态回答（见 {@link topicMark}）：
+   * - `yes`：确定有 —— 游标已过期；
+   * - `no`：确定没有（`[from, 最新]` 这段扫过且干净）；
+   * - `unknown`：这段水位没扫到，不知道。
+   *
+   * 两个调用方拿不准时的取舍相反：`transcriptPage` 当成 `no`（不能让一个合法游标把历史锁死），
+   * `specEntry` 当成 `yes`（宁可重扫一遍，也不留一张旧话题的 Spec 卡）。
    */
-  private async hasResetSince(
-    conversation: Conversation,
-    minSeq: number,
-  ): Promise<{ reset: boolean; latestSeq: number }> {
-    const startSeq = Math.max(1, Math.trunc(minSeq));
+  private resetsSince(mark: TopicMark, minSeq: number): 'yes' | 'no' | 'unknown' {
+    const from = Math.max(1, Math.trunc(minSeq));
+    if (mark.newestReset >= from) return 'yes';
+    if (from >= mark.floor) return 'no';
+    return 'unknown';
+  }
+
+  /**
+   * 一个会话的话题水位：最新一条 `pi.reset` 的 seq（`0` = 还没见到）、已经**连续**扫到的下界 `floor`
+   * （`[floor, 最新]` 全部扫过），以及扫到的最高 seq `scannedTo`。
+   *
+   * 为什么要缓存：`transcriptPage` 每收到一个游标都要问「这条游标之后重置过吗」，而答案在游标**上方** ——
+   * 每次从最新往回扫到游标是 O(距离)，一条执行翻 10 页就是二次量级。这里按会话增量维护：第一次扫一遍，之后
+   * 每次只扫「上次扫到的位置到现在」这一小段（没有新记录时只读最新一条就返回）。
+   *
+   * 扫描上限仍是 `TRANSCRIPT_MAX_PAGES` 页（10,000 条），**够不到底就不下否定结论**（`floor` 只摘到真正扫过
+   * 的位置）：一个离最新超过 10,000 条的**合法**游标不能被判成「过期游标」，否则客户端拿到 `entries: []` +
+   * `nextCursor: null`，更早的历史从此翻不到、按钮消失（#478 复审阻塞项；#473 的稀疏会话正是这个形状）。
+   * 安全性不靠这一处：`transcriptPage` 自己往更早扫时遇到 `pi.reset` 会停，客户端的 `applyEarlierPage` 也会
+   * 丢弃早于话题起点的迟到分页。
+   */
+  private async topicMark(conversation: Conversation, conversationId: string): Promise<TopicMark | null> {
+    const cached = this.topicMarks.get(conversationId);
+    // 只读最新一条：两次轮询之间没有新记录时，这就是全部代价。
+    const head = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
+    if (!head) return null;
+    const headSeq = Number(head.items[0]?.id) || 0;
+    let scannedTo = cached?.scannedTo ?? 0;
+    let floor = cached?.floor ?? 1;
+    let newestReset = cached?.newestReset ?? 0;
+    if (headSeq <= scannedTo) return { scannedTo, floor, newestReset };
     let cursor: Cursor | undefined;
-    let latestSeq = startSeq - 1;
+    let reachedFloor = false;
+    let foundReset = 0;
+    let lowest = scannedTo + 1;
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await this.entriesPage(
         conversation,
-        { order: 'descending', minEntryId: entryIdOf(String(startSeq)) },
+        { order: 'descending', minEntryId: entryIdOf(String(scannedTo + 1)) },
         TRANSCRIPT_PAGE,
         cursor,
       );
-      if (!chunk) return { reset: true, latestSeq };
-      if (page === 0 && chunk.items[0]) {
-        latestSeq = Math.max(latestSeq, Number(chunk.items[0].id) || 0);
+      if (!chunk) return null;
+      // 降序读：第一条命中的 `pi.reset` 就是最新那条，比它更早的重置不是「最新」，不用再往下扫。
+      for (const record of chunk.items) {
+        if (record.kind !== 'pi.reset') continue;
+        const seq = Number(record.id) || 0;
+        if (seq > foundReset) foundReset = seq;
       }
-      if (chunk.items.some((record) => record.kind === 'pi.reset')) {
-        return { reset: true, latestSeq };
-      }
+      const last = chunk.items[chunk.items.length - 1];
+      if (last) lowest = Number(last.id) || lowest;
       cursor = chunk.next;
-      if (!cursor) return { reset: false, latestSeq };
+      if (foundReset > 0) break;
+      if (!cursor) {
+        reachedFloor = true;
+        break;
+      }
     }
-    return { reset: true, latestSeq };
+    // 找到边界：`floor` 最少能上提到它（更早的历史与「有没有更新的重置」无关）。
+    if (foundReset > 0) {
+      newestReset = Math.max(newestReset, foundReset);
+      floor = Math.min(floor, foundReset);
+    } else if (!reachedFloor) {
+      // 被 cap 截断：只摘到真正扫过的位置，更往下「不知道」（`resetsSince` 会答 `unknown`）。
+      floor = Math.max(floor, lowest);
+      log.warn(
+        `topic-boundary scan hit its ${TRANSCRIPT_MAX_PAGES}-page cap in ${conversationId}; ` +
+          'the region below it is left unscanned, so no new topic boundary is assumed there',
+      );
+    }
+    this.topicMarks.set(conversationId, { scannedTo: headSeq, floor, newestReset });
+    if (this.topicMarks.size > ThreadQuery.TOPIC_MARK_MAX) this.topicMarks.clear();
+    return { scannedTo: headSeq, floor, newestReset };
   }
 
   private evictSpecCacheForConversation(conversationId: string): void {
