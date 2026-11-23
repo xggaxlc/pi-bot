@@ -147,9 +147,12 @@ export interface ExecutionView {
  *
  * `specEntry` is the backend's own read of that instruction (`GET /api/threads/:cid?taskId=` → `specEntry`). It wins
  * over whatever the loaded window happens to hold: the console pages its trace, so a long execution's first
- * instruction is not in the newest page at all — without this the Spec card went blank halfway through a run. An
- * id-keyed exclusion (not object identity) matters here: `specEntry` and the same entry inside `entries` are two
- * objects, so identity would leave it in the trace and render the goal twice.
+ * instruction is not in the newest page at all — without this the Spec card went blank halfway through a run. When the
+ * backend explicitly answers `null` (the only instruction in sight belongs to another task, the read fell back across
+ * conversations, or the scan hit its page cap), the Spec card stays empty and the trace keeps every instruction as-is;
+ * only an omitted `specEntry` (`undefined`) falls back to scanning `entries`. An id-keyed exclusion (not object
+ * identity) matters here: `specEntry` and the same entry inside `entries` are two objects, so identity would leave it
+ * in the trace and render the goal twice.
  */
 export function selectExecutionView(
   entries: ThreadEntry[] | null | undefined,
@@ -157,7 +160,8 @@ export function selectExecutionView(
   specEntry?: ThreadEntry | null,
 ): ExecutionView {
   const list = entries ?? [];
-  const handoff = specEntry ?? list.find((entry) => isInstructionEntry(entry)) ?? null;
+  const handoff =
+    specEntry === undefined ? (list.find((entry) => isInstructionEntry(entry)) ?? null) : specEntry;
   const handoffId = handoff?.id ?? null;
   const trace = alignSendFileEntries(
     list.filter((entry) => {
