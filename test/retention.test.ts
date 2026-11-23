@@ -14,6 +14,7 @@ const { botUploadsDir } = await import('../src/config.js');
 const { listTrashedUploads, moveUploadsToTrash, uploadsTrashRoot } = await import(
   '../src/domain/uploads-trash.js'
 );
+const { listBotUploads, stagingDirOf } = await import('../src/media/uploads-gc.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { MaintenanceService } = await import('../src/runtime/maintenance.js');
 
@@ -728,4 +729,69 @@ test('P-e 11: 每日那一轮里 uploads 保留排在备份之后 —— 备份�
   } finally {
     fs.rmSync(maintData, { recursive: true, force: true });
   }
+});
+
+test('P-e 12: 回收站里的投递残片不能恢复成正式附件（#490）', async () => {
+  writeGlobalSettings({ 'uploads.retentionDays': 30, 'uploads.quotaMb': 2048 });
+  const bot = platform.store.createBot({ name: 'P-e fragment' });
+  const uploadsDir = botUploadsDir(bot.id);
+  const staging = stagingDirOf(uploadsDir);
+  fs.mkdirSync(staging, { recursive: true });
+  const fragment = `${uploadName('pe-fragment')}.part`;
+  const staged = path.join(staging, fragment);
+  fs.writeFileSync(staged, U_PNG);
+  const stamp = new Date(Date.now() - 3 * U_DAY); // 三天前被杀掉的那次投递留下的半成品
+  fs.utimesSync(staged, stamp, stamp);
+
+  const sweep = platform.runUploadsGcNow();
+  assert.ok(sweep.stagingRemoved >= 1, `暂存清扫把它搬进回收站：${JSON.stringify(sweep)}`);
+  assert.equal(fs.existsSync(staged), false, '原路径不再存在');
+
+  // 列：来源是残片，前端据此禁用按钮（不是等 409）。
+  const listed = await app.request('/api/trash/uploads');
+  assert.equal(listed.status, 200);
+  const body = (await listed.json()) as {
+    entries: Array<{
+      bucket: string;
+      botId: string;
+      storedName: string;
+      origin: string;
+      restorable: boolean;
+      taken: boolean;
+    }>;
+    retentionDays: number;
+  };
+  const entry = body.entries.find((item) => item.botId === bot.id && item.storedName === fragment);
+  assert.ok(entry, '残片在回收站列表里');
+  assert.equal(entry!.origin, 'staging');
+  assert.equal(entry!.restorable, false, '残片标为不可恢复');
+  assert.equal(entry!.taken, false);
+  assert.equal(JSON.stringify(body).includes(uploadsTrashRoot()), false, '接口不返回绝对路径');
+
+  // 恢复：409 + 稳定 code，不是 200。
+  const refused = await app.request('/api/trash/uploads/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket: entry!.bucket, botId: bot.id, storedName: fragment }),
+  });
+  const refusedText = await refused.text();
+  assert.equal(refused.status, 409, refusedText);
+  const payload = JSON.parse(refusedText) as { error: string; code?: string };
+  assert.equal(payload.code, 'uploads.trash.fragment');
+  assert.match(payload.error, /残片/);
+
+  // 拒绝之后：uploads/ 里没有它、不可引用、不计配额，回收站里那份还在。
+  assert.equal(fs.existsSync(path.join(uploadsDir, fragment)), false, '没有变成正式附件');
+  assert.equal(
+    listBotUploads(bot.id).some((file) => file.storedName === fragment),
+    false,
+    '不在可引用的附件列表里',
+  );
+  const usage = platform.uploadsUsage();
+  assert.equal(usage.bots.find((row) => row.botId === bot.id)?.files ?? 0, 0, '不计配额');
+  assert.equal(
+    listTrashedUploads().some((item) => item.botId === bot.id && item.origin === 'staging'),
+    true,
+    '残片留在回收站里等 7 天物理删',
+  );
 });

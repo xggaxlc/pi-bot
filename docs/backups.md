@@ -102,13 +102,17 @@ bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类
 
 保留期 / 配额清出来的附件不 `unlink`：`UploadsGc` 把它们 **rename** 进 `trash/uploads/<日期>/<botId>/<storedName>`，
 满 7 天才物理删。同一个 `trash/` 目录下，但和 Bot 回收站是两套（`pruneUploadsTrash` 只删过期的文件，不碰 `bots--*`）。
+暂存清扫（`uploads/.staging/` 里 24 小时前的半成品）走同一个回收站，但多一层：`trash/uploads/<日期>/<botId>/.staging/<storedName>`。
 
 - 只搬不拷：`rename` 在同一个文件系统里是原子的；搬失败文件留在 `uploads/`（安全的那一边），**没有** copy-then-delete。
 - `uploads.quotaMb` 是**在线 `uploads/` 目录的清理目标**，而非整机磁盘硬上限：被移入 `trash/uploads/` 的文件在 7 天保留期满前仍占用磁盘空间。
 - 还在流式写入中的出站文件先落在 `<storedName>.part` 暂存名下，全部写完并通过校验后才原子 `rename` 为 `<storedName>`，并在 `app.bot-file` 卡片落库前挂在途保护；`*.part` 暂存文件与在途提交不进入 `UploadsGc` 清理候选，也不会被下载路由暴露（#466）。
 - 启动剪枝只搬不删；物理删在每日那一轮里、**排在备份成功之后** —— 备份失败的一轮一个文件都不会删。
-- 列 / 恢复：`GET /api/trash/uploads`（`bucket` / `botId` / `storedName` / `bytes` / `trashedAt` / `taken`，无路径）、
+- 列 / 恢复：`GET /api/trash/uploads`（`bucket` / `botId` / `storedName` / `bytes` / `trashedAt` / `origin` / `restorable` / `taken`，无路径）、
   `POST /api/trash/uploads/restore`（同名 409 不覆盖）。
+- **投递残片不能恢复**（#490）：`origin: 'staging'` 的条目 `restorable: false`，强行 POST → 409 + `code: 'uploads.trash.fragment'`，
+  文件留在回收站里等 7 天物理删。它从没被发布过，搬回 `uploads/` 就是凭空造出一个可下载、计配额的附件。
+  来源靠 `.staging/` 那一层目录判断，**不靠名字**（用户自己的 `<32 hex>.part` 是普通附件）。
 - 把 `uploads.retentionDays` 调小且没带 `confirm=1` → 409，正文带「将多移出多少个文件」；自动扫不走这条。
 - 设置页的「回收站 N 个文件」= `GET /api/uploads/usage` 的 `trashFiles`，与 `listTrashedUploads()` 同源。
 

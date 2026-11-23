@@ -12,6 +12,7 @@ import {
 import {
   UPLOADS_TRASH_RETENTION_DAYS,
   UploadsTrashEntryNotFoundError,
+  UploadsTrashFragmentError,
   UploadsTrashRestoreConflictError,
   listTrashedUploads,
   restoreTrashedUpload,
@@ -50,7 +51,8 @@ export function registerTrash(app: Hono, platform: Platform): void {
    * 上传文件的回收站（P-e 后半，D180）：列出 `trash/uploads/` 里的文件，能一个个移回。
    *
    * 与 Bot 回收站保持同一形：只给 id / 名字 / 大小 / 时间，**不给绝对路径**。`bucket` 是「进回收站的时间」
-   * 目录名，恢复时原样传回来（前端不拼路径）。
+   * 目录名，恢复时原样传回来（前端不拼路径）。`origin` / `restorable` 说出这个条目是什么、能不能恢复：
+   * 未完成投递的残片不能（#490）。
    */
   app.get('/api/trash/uploads', (c) => {
     const entries = listTrashedUploads().map((entry) => ({
@@ -59,15 +61,23 @@ export function registerTrash(app: Hono, platform: Platform): void {
       storedName: entry.storedName,
       bytes: entry.bytes,
       trashedAt: entry.trashedAt,
+      /**
+       * `published` = 正式附件；`staging` = 未完成投递的残片（`uploads/.staging/` 里的半成品，#490）。
+       * 前端不用自己猜：名字不可信（用户自己的 `<32 hex>.part` 是普通附件）。
+       */
+      origin: entry.origin,
+      /** 能不能恢复；残片永远是 `false`，前端据此禁用按钮而不是等 409。 */
+      restorable: entry.origin === 'published',
       /** 目标已经有一份同名文件：真则不能恢复，前端据此禁用按钮而不是等 409。 */
-      taken: isStoredUploadPresent(entry.botId, entry.storedName),
+      taken: entry.origin === 'published' && isStoredUploadPresent(entry.botId, entry.storedName),
     }));
     return c.json({ entries, retentionDays: UPLOADS_TRASH_RETENTION_DAYS });
   });
 
   /**
    * 把一个上传文件从回收站移回 `bots/<botId>/uploads/`（物理删之前都能这么做）。
-   * 目标已有同名文件 → 409（绝不覆盖）；参数不合法或文件已不在 → 404；搬失败 → 500 且两边都不动。
+   * 目标已有同名文件 → 409（绝不覆盖）；投递残片 → 409 并拒绝恢复（#490：它从没被发布过，搬回去就是凭空造附件）；
+   * 参数不合法或文件已不在 → 404；搬失败 → 500 且两边都不动。
    */
   app.post('/api/trash/uploads/restore', async (c) => {
     const body = await parseJsonBody(c, restoreUploadSchema, { fallback: {} });
@@ -85,6 +95,10 @@ export function registerTrash(app: Hono, platform: Platform): void {
       return c.json({ ok: true, botId: restored.botId, storedName: restored.storedName });
     } catch (error) {
       if (error instanceof UploadsTrashEntryNotFoundError) return c.json({ error: error.message }, 404);
+      if (error instanceof UploadsTrashFragmentError) {
+        // 残片不是「冲突一下就能重试」的状态：给出稳定的 code，前端 / CLI 不用去 match 中文。
+        return c.json({ error: error.message, code: 'uploads.trash.fragment' }, 409);
+      }
       if (error instanceof UploadsTrashRestoreConflictError) return c.json({ error: error.message }, 409);
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: `恢复失败，回收站里的文件没有改动：${message}` }, 500);
