@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { botUploadsDir, ensureDir } from '../config.js';
-import { isStagingUploadName } from './uploads-gc.js';
+import { isReservedUploadName } from './uploads-gc.js';
 import {
   ImageProcessError,
   MAX_IMAGE_BYTES,
@@ -203,15 +203,18 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
 }
 
 /**
- * Basename only. `..`, nested paths, and unfinished staging files are refused.
+ * Basename only: no separators, no `.`/`..`, nothing that escapes the uploads dir, and never the reserved staging
+ * directory name.
  *
- * "Unfinished" means the exact generated shape (`<32 hex>[.<ext>].part`, see `isStagingUploadName`), never "ends in
- * `.part` or starts with a dot": an inbound upload keeps the user's own file name, so `.env.txt` and `notes.part` are
- * ordinary attachments and must resolve (#481 follow-up).
+ * There is deliberately **no "unfinished" name rule here** (#486). Outbound deliveries stage under
+ * `<uploadsDir>/.staging/` — a directory, so an unfinished copy is unreachable by name and no published attachment
+ * can be named like one — while an inbound upload keeps the user's own file name (`uniqueName`) and is therefore free
+ * to legitimately be `<32 hex>.part`, `.env.txt` or `notes.part`. #481/#484 guarded that with a name-shaped pattern,
+ * which could only guess: a user's `<32 hex>.part` came back 404 and was eventually swept as a stale leftover.
  */
 export function resolveUpload(botId: string, rawName: string): string | undefined {
   if (!rawName || rawName === '.' || rawName === '..' || rawName !== path.basename(rawName)) return undefined;
-  if (isStagingUploadName(rawName)) return undefined;
+  if (isReservedUploadName(rawName)) return undefined;
   const root = path.resolve(botUploadsDir(botId));
   const file = path.resolve(root, rawName);
   if (file !== path.join(root, rawName)) return undefined;

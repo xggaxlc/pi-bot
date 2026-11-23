@@ -184,6 +184,8 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 其他代码不要 unlink 这个目录，也不要把它当缓存。渲染必须过存在性检查，不要假设文件永久在。出站不要走 `storeAttachments` / `modelContent`（那是入站，图片会 base64 进上下文，`uniqueName` 还会沿用原名）。
 
+**`bots/<id>/uploads/.staging/` 是出站的暂存命名空间（#486），不是已发布附件。** 出站投递先流式写到 `.staging/<storedName>.part`，校验完再 `rename` 到 `uploads/<storedName>`（同一个文件系统，原子；#466）。**未完成与否由目录决定，不看文件名**：入站上传沿用用户原名，`<32 hex>.part` 是合法附件名，任何按名字猜「未完成」的规则都会把真实附件判成暂存（#481/#484 都在这上面返工过）。于是：`resolveUpload` 只拒分隔符、`.`/`..` 和保留名 `.staging`（子目录里的东西没有 URL）；`listBotUploads` / 存在性索引只看普通文件，天然漏掉该目录；`listStaleStagingUploads` 只在 `.staging/` 里按 mtime 收 24 小时前的残片，已发布附件永不被当残片。升级兼容：v0.38.0 及更早版本写在 `uploads/` 根目录的 `<32hex>.part` 残片一律按**已发布附件**对待（可下载、计入配额、受保留期约束），不再被任何名字规则清扫。
+
 ## `bot.yaml` 的 `workspace`
 
 存的是工作目录 **id**，不是路径（D142）。
