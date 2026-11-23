@@ -18,6 +18,7 @@ import type { IncomingFile } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
+import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -93,10 +94,12 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const conversationId = c.req.param('conversationId');
     // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
     const taskId = c.req.query('taskId');
+    // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
+    const target = taskId ? platform.taskConversationId(conversationId, taskId) : conversationId;
     const [transcript, live, thread] = await Promise.all([
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
-        ? platform.transcriptForTask(conversationId, taskId).then((entries) => ({ entries, truncated: false }))
+        ? platform.transcriptWindow(target, TRANSCRIPT_PAGE).then((win) => ({ ...win, truncated: false }))
         : platform.transcriptWindow(conversationId),
       platform.liveState(conversationId),
       // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
@@ -108,8 +111,6 @@ export function registerThreads(app: Hono, platform: Platform): void {
     // 长执行里首条指令必然被挤出窗口，Spec 卡不能靠 `entries` 里找。
     let execution: { specEntry?: ThreadEntry | null; entriesCursor?: string | null } = {};
     if (taskId) {
-      // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
-      const target = platform.taskConversationId(conversationId, taskId);
       // 窗口最老的那一条：按 `seq` 取，不取数组首项 —— 显示序（`orderEntries`）会把压缩分隔线按 `anchorSeq`
       // 前移，让页首出现 seq 更大的记录。
       const oldest = transcript.entries.reduce<ThreadEntry | null>(
@@ -119,12 +120,16 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 窗口最老一条**就是 topic 起点**（`pi.reset` 分隔线）时，「加载更早」已经到头了：再往前一页只会翻进
       // 上一个话题（D25）。这种形状出现在回退到执行方 dm 的路径上（会话有重置、当前话题又短于窗口时，窗口
       // 首条恰是那条分隔线），实现在 `transcriptPage` 里停 reset 是停不住的 —— 游标是这一层发的。
+      // 若首屏扫描撞了 50 页原始记录上限仍未凑满一页（含 0 条可见记录的空首屏，#473），本批扫描并未裁掉任何
+      // 可见条目，直接沿用扫描停下的原始记录边界游标（`resumeCursor`）往更早继续翻页。
       const atTopicStart = oldest?.kind === 'pi.reset';
       const [specEntry, older] = await Promise.all([
         platform.specEntry(target, taskId, conversationId),
-        oldest === null || atTopicStart
+        atTopicStart
           ? Promise.resolve(null)
-          : platform.cursorBefore(target, String(oldest.seq)),
+          : oldest === null || transcript.entries.length < TRANSCRIPT_PAGE
+            ? Promise.resolve(transcript.resumeCursor ?? null)
+            : platform.cursorBefore(target, String(oldest.seq)),
       ]);
       execution = { specEntry, entriesCursor: encodeHistoryCursor(older) };
     }

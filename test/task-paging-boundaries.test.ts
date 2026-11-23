@@ -343,3 +343,37 @@ test('the spec card never borrows another task instruction when the read fell ba
   const owned = await detail(dmD, ownTask.id);
   assert.equal(owned.specEntry?.text, '【本任务】我自己的指令');
 });
+
+test('an empty first screen after 50 pages of non-displayable records still issues entriesCursor to reach older visible steps (#473)', async () => {
+  const dm = await newDm('SparseFirstScreen');
+  const task = boardRow(dm, { taskConversationId: null });
+  platform.db.upsertTask(task);
+
+  // 先写本话题开头的可见指令与执行步骤，再追加 50 × 200 = 10,000 条不可显示记录把首屏扫描上限塞满。
+  await addRequest(dm, { text: '【稀疏工单】开头指令', taskId: task.id });
+  await addChat(dm, '早期可见步骤 1', 'assistant');
+  await addChat(dm, '早期可见步骤 2', 'assistant');
+  const nonDisplayableCount = 50 * 200;
+  await platform.harnessInstance.commit(async (tx) => {
+    for (let i = 0; i < nonDisplayableCount; i += 1) {
+      await tx.appendEntry(dm, { kind: 'app.chat', model: [], data: { at: Date.now() } } as never);
+    }
+  }, BACKGROUND_CONTEXT);
+
+  const first = await detail(dm, task.id);
+  assert.deepEqual(first.entries, [], '最新 10,000 条原始记录均不可显示，首屏 entries 为空');
+  assert.equal(
+    typeof first.entriesCursor,
+    'string',
+    '未到话题起点且更早仍有记录时，空首屏也必须给出 entriesCursor 供继续翻页',
+  );
+
+  const next = await page(dm, task.id, first.entriesCursor ?? null);
+  assert.deepEqual(
+    next.entries.map((entry) => entry.text),
+    ['【稀疏工单】开头指令', '早期可见步骤 1', '早期可见步骤 2'],
+    '从空首屏的 entriesCursor 翻一页即可读到更早的可见步骤',
+  );
+  assert.equal(next.nextCursor, null, '已翻到话题开头，末页游标收口为 null');
+});
+
