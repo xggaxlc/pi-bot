@@ -10,6 +10,9 @@ const {
   UNREAD_DIVIDER_TOP_PADDING,
   isValidEntrySeq,
   maxUnreadEntrySeq,
+  maxLoadedEntrySeq,
+  resolveConfirmableReadSeq,
+  isTranscriptBehindUnread,
   countUnreadEntries,
   isUserIdle,
   isResumeGraceActive,
@@ -66,6 +69,23 @@ test('countsAsUnread 与 maxUnreadEntrySeq / countUnreadEntries 共享同一未�
   assert.equal(isValidEntrySeq(0), false);
 
   assert.equal(maxUnreadEntrySeq(entries), 6);
+  assert.equal(maxLoadedEntrySeq(entries), 6);
+  // 正文尚未加载（entries 为空）时，可确认水线为 0，且判定落后于服务端未读快照（#467）
+  assert.equal(resolveConfirmableReadSeq([], 14), 0);
+  assert.equal(isTranscriptBehindUnread([], 14), true);
+  assert.equal(isTranscriptBehindUnread([], 0), false);
+  // 正文只加载到 seq=6，服务端最新未读到了 10：可确认水线不越过 6，且判定仍在追赶
+  assert.equal(resolveConfirmableReadSeq(entries, 10), 6);
+  assert.equal(isTranscriptBehindUnread(entries, 10), true);
+  assert.equal(isTranscriptBehindUnread(entries, 6), false);
+  // /reset 后新话题只有 pi.reset 分隔条（seq=15），旧话题最后一条未读为 14：可确认到 14 且不越界到 15
+  const resetOnly: ThreadEntry[] = [
+    makeEntry({ id: 'r15', seq: 15, role: 'system', kind: 'pi.reset', text: '' }),
+  ];
+  assert.equal(resolveConfirmableReadSeq(resetOnly, 14), 14);
+  assert.equal(isTranscriptBehindUnread(resetOnly, 14), false);
+  assert.equal(isTranscriptBehindUnread(resetOnly, 18), true);
+
   assert.equal(countUnreadEntries(entries, 4), 2);
   assert.equal(countUnreadEntries(entries, 6), 0);
   assert.equal(countUnreadEntries(entries, 0), 3);
@@ -75,7 +95,7 @@ test('countsAsUnread 与 maxUnreadEntrySeq / countUnreadEntries 共享同一未�
 
 // ------------------------------------------------------------------ 2. 多端活跃度门控与唤醒保护窗（注入时钟，零真钟依赖）
 
-test('canAutoMarkRead 要求六条件同时满足：可见 + 聚焦 + 非挂机 + 在底 + 已初始定位 + 不在唤醒补拉窗', () => {
+test('canAutoMarkRead 要求六条件同时满足：可见 + 聚焦 + 非挂机 + 在底 + 已初始定位 + 不在唤醒补拉窗（含正文追赶期）', () => {
   const t0 = 1_000_000;
   const base = {
     visible: true,
@@ -85,6 +105,7 @@ test('canAutoMarkRead 要求六条件同时满足：可见 + 聚焦 + 非挂机 
     atBottom: true,
     initialized: true,
     resumeGraceActive: false,
+    transcriptLagging: false,
   };
 
   assert.equal(canAutoMarkRead(base), true);
@@ -102,11 +123,21 @@ test('canAutoMarkRead 要求六条件同时满足：可见 + 聚焦 + 非挂机 
     false,
     '唤醒补拉保护窗内绝不提前开闸（防 /api/unread 早于 catchUpTranscript 吞未读）',
   );
+  assert.equal(
+    canAutoMarkRead({ ...base, transcriptLagging: true }),
+    false,
+    '本地已加载正文尚落后于服务端最新未读 seq 时绝不自动开闸（#467）',
+  );
 
   const grace = { anchorSeq: 10, until: t0 + RESUME_CATCHUP_GRACE_MS, allowAutoPosition: true };
   assert.equal(isResumeGraceActive(grace, t0 + RESUME_CATCHUP_GRACE_MS - 1), true);
   assert.equal(isResumeGraceActive(grace, t0 + RESUME_CATCHUP_GRACE_MS), false);
-  assert.equal(isResumeGraceActive(null, t0), false);
+  assert.equal(
+    isResumeGraceActive(grace, t0 + RESUME_CATCHUP_GRACE_MS + 5_000, { transcriptLagging: true }),
+    true,
+    '慢网重连超过 1.5s 但正文尚未追平服务端未读时，唤醒保护窗保持生效（#467）',
+  );
+  assert.equal(isResumeGraceActive(null, t0, { transcriptLagging: true }), false);
 });
 
 test('shouldFreezeAutoScroll：退后台与挂机冻结贴底，桌面分屏未挂机时保持流式跟底', () => {

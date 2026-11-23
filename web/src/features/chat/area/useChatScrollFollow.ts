@@ -8,9 +8,11 @@ import {
   countUnreadEntries,
   isResumeGraceActive,
   isStaleBotSwitchFrame,
+  isTranscriptBehindUnread,
   isUserIdle,
   maxUnreadEntrySeq,
   resolveAwayAnchorSeq,
+  resolveConfirmableReadSeq,
   resolveRemoteReadDividerAnchor,
   shouldFreezeAutoScroll,
 } from '../../../lib/unreadAnchor';
@@ -34,7 +36,7 @@ const PROGRAMMATIC_ANCHOR_LOCK_MS = 120;
  * - 永远使用瞬时定位（`behavior: 'auto'`），禁用动画滚动；
  * - 退后台（`visibilityState === 'hidden'`）或挂机闲置（30s 无交互）期间冻结自动贴底与已读水线；
  * - 切入有未读的 Bot 或后台回来有新未读时，停在「以下为未读消息」分割线顶部（超一屏）或一屏内自动看完；
- * - 仅在「页面可见 + 窗口聚焦 + 非挂机 + 视口在底 + 完成初始定位 + 不在唤醒补拉保护窗」时自动推进共享已读水线。
+ * - 仅在「页面可见 + 窗口聚焦 + 非挂机 + 视口在底 + 完成初始定位 + 不在唤醒补拉保护窗 + 正文已追上服务端未读」时自动推进共享已读水线。
  */
 export function useChatScrollFollow(params: {
   entries: ThreadEntry[];
@@ -93,6 +95,8 @@ export function useChatScrollFollow(params: {
   activeBotIdRef.current = activeBotId ?? null;
   const unreadHydratedRef = useRef(unreadHydrated);
   unreadHydratedRef.current = unreadHydrated;
+  const transcriptLoadingRef = useRef(transcriptLoading);
+  transcriptLoadingRef.current = transcriptLoading;
 
   const visibleRef = useRef(typeof document === 'undefined' ? true : document.visibilityState === 'visible');
   const focusedRef = useRef(
@@ -122,7 +126,14 @@ export function useChatScrollFollow(params: {
 
   const syncAutoReadGate = useCallback((): boolean => {
     const now = Date.now();
-    const graceActive = isResumeGraceActive(resumeGraceRef.current, now);
+    const botId = activeBotIdRef.current;
+    const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
+    const transcriptLagging = isTranscriptBehindUnread(
+      entriesRef.current,
+      serverLatestSeq,
+      transcriptLoadingRef.current,
+    );
+    const graceActive = isResumeGraceActive(resumeGraceRef.current, now, { transcriptLagging });
     if (!graceActive && resumeGraceRef.current) {
       clearResumeGrace();
     }
@@ -136,6 +147,7 @@ export function useChatScrollFollow(params: {
         atBottom: followingRef.current,
         initialized: initialPositionedRef.current,
         resumeGraceActive: graceActive,
+        transcriptLagging,
       });
     setActiveBotAutoReadAllowed(allowed);
     return allowed;
@@ -168,21 +180,23 @@ export function useChatScrollFollow(params: {
     (forceExplicit = false) => {
       const botId = activeBotIdRef.current;
       if (!botId) return;
+      const serverLatestSeq = store.get().unread.rows[botId]?.latestSeq ?? 0;
+      const confirmableSeq = resolveConfirmableReadSeq(entriesRef.current, serverLatestSeq);
       if (forceExplicit) {
         idleActiveRef.current = false;
         lastInteractionAtRef.current = Date.now();
         armIdleTimer();
-        const renderedMaxSeq = maxUnreadEntrySeq(entriesRef.current);
-        const confirmed = markActiveBotRead(renderedMaxSeq > 0 ? renderedMaxSeq : undefined);
-        if (typeof confirmed === 'number') {
-          lastSelfConfirmedMarkRef.current = Math.max(lastSelfConfirmedMarkRef.current, confirmed);
+        if (confirmableSeq > 0) {
+          const confirmed = markActiveBotRead(confirmableSeq);
+          if (typeof confirmed === 'number') {
+            lastSelfConfirmedMarkRef.current = Math.max(lastSelfConfirmedMarkRef.current, confirmed);
+          }
         }
         syncAutoReadGate();
         return;
       }
-      if (syncAutoReadGate()) {
-        const renderedMaxSeq = maxUnreadEntrySeq(entriesRef.current);
-        const confirmed = markActiveBotRead(renderedMaxSeq > 0 ? renderedMaxSeq : undefined);
+      if (syncAutoReadGate() && confirmableSeq > 0) {
+        const confirmed = markActiveBotRead(confirmableSeq);
         if (typeof confirmed === 'number') {
           lastSelfConfirmedMarkRef.current = Math.max(lastSelfConfirmedMarkRef.current, confirmed);
         }
@@ -203,6 +217,12 @@ export function useChatScrollFollow(params: {
       if (typeof window === 'undefined') return;
       resumeGraceTimerRef.current = setTimeout(() => {
         resumeGraceTimerRef.current = undefined;
+        const botId = activeBotIdRef.current;
+        const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
+        if (isTranscriptBehindUnread(entriesRef.current, serverLatestSeq, transcriptLoadingRef.current)) {
+          // 正文补拉尚未追上服务端最新未读序号：保留保护窗直到 entries 补拉落地（#467）。
+          return;
+        }
         resumeGraceRef.current = null;
         if (visibleRef.current && followingRef.current && initialPositionedRef.current) {
           confirmReadIfAllowed(false);
@@ -628,7 +648,9 @@ export function useChatScrollFollow(params: {
 
     const grace = resumeGraceRef.current;
     if (grace) {
-      if (!isResumeGraceActive(grace, Date.now())) {
+      const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
+      const transcriptLagging = isTranscriptBehindUnread(entries, serverLatestSeq, transcriptLoading);
+      if (!isResumeGraceActive(grace, Date.now(), { transcriptLagging })) {
         clearResumeGrace();
       } else if (entriesChanged && currentMaxUnreadSeq > grace.anchorSeq) {
         const currentMark = botId ? store.get().unread.marks[botId] : undefined;

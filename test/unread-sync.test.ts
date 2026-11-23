@@ -310,22 +310,58 @@ test('fail-closed 默认关闭自动已读，防止密码登录/后台/挂机/�
   assert.equal(store.get().unread.marks.a, 16);
   assert.equal(store.get().unread.byBotId.a, 0);
 
-  // 本端收到新回复 18 后，传 undefined（如新话题空窗口）可推进到 rows.latestSeq，传 seq=19 则推进到 19
+  // 本端收到新回复 18，但正文尚未加载（entries 为空或停留在旧话题 seq=16）：
+  // 无论 markActiveBotRead() 还是开启 autoRead + applyUnreadRows，都绝不把已读推过本地已加载正文
   applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 18, recentSeqs: [18, 16] }], {
     replaceAll: false,
   });
   assert.equal(store.get().unread.marks.a, 16);
   assert.equal(store.get().unread.byBotId.a, 1);
 
+  assert.equal(markActiveBotRead(), 16);
+  assert.equal(store.get().unread.marks.a, 16);
+  assert.equal(store.get().unread.byBotId.a, 1);
+  assert.deepEqual(pendingReadSyncs(store.get().unread.rows, store.get().unread.marks, getServerReadMarks()), []);
+
+  setActiveBotAutoReadAllowed(true);
+  applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 18, recentSeqs: [18, 16] }], {
+    replaceAll: false,
+  });
+  assert.equal(store.get().unread.marks.a, 16);
+  assert.equal(store.get().unread.byBotId.a, 1);
+
+  // /reset 后新话题只加载了 pi.reset 分隔条（seq=19，计入未读的列表为空，但已加载最大 seq=19 >= latestSeq=18）：
+  // 此时 markActiveBotRead() 可安全确认到 18，而不会越界写成 19
+  actions.threads((slice) => ({
+    ...slice,
+    entries: [
+      { id: 'r-19', conversationId: '1', seq: 19, kind: 'pi.reset', role: 'system', text: '', ts: 19_000 },
+    ],
+  }));
   assert.equal(markActiveBotRead(), 18);
   assert.equal(store.get().unread.marks.a, 18);
   assert.equal(store.get().unread.byBotId.a, 0);
 
-  setActiveBotAutoReadAllowed(true);
+  // 新回复 20 的 unread 快照先到，而 entries 仍停在 seq=19：即使 autoRead 开启也不提前吞掉 20，水线维持在 18
+  applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 20, recentSeqs: [20, 18] }], {
+    replaceAll: false,
+  });
+  assert.equal(store.get().unread.marks.a, 18);
+  assert.equal(store.get().unread.byBotId.a, 1);
+
+  // 正文补齐到 seq=20 后，再收到 unread 快照或显式确认才推进到 20
+  actions.threads((slice) => ({
+    ...slice,
+    entries: [
+      ...slice.entries,
+      { id: 'm-20', conversationId: '1', seq: 20, kind: 'pi.message', role: 'assistant', text: '新回复', ts: 20_000 },
+    ],
+  }));
   applyUnreadRows([{ botId: 'a', conversationId: '1', latestSeq: 20, recentSeqs: [20, 18] }], {
     replaceAll: false,
   });
   assert.equal(store.get().unread.marks.a, 20);
   assert.equal(store.get().unread.byBotId.a, 0);
 });
+
 

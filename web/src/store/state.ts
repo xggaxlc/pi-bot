@@ -26,6 +26,7 @@ import {
   type UnreadRow,
   type UnreadState,
 } from '../lib/unread';
+import { resolveConfirmableReadSeq } from '../lib/unreadAnchor';
 import type {
   ApprovalRequest,
   BoardTask,
@@ -326,10 +327,26 @@ export function hydrateUnread(storage?: Storage): void {
   persistMarks(before);
 }
 
+function activeConfirmableReadSeq(state: AppState, incomingRows?: readonly UnreadRow[]): number {
+  const activeBotId = state.session.activeBotId;
+  if (!activeBotId || state.threads.transcript.loading) return 0;
+  const incomingRow = incomingRows?.find((row) => row.botId === activeBotId);
+  const activeRow = incomingRow ?? state.unread.rows[activeBotId];
+  if (
+    activeRow?.conversationId &&
+    state.threads.conversationId &&
+    state.threads.conversationId !== activeRow.conversationId
+  ) {
+    return 0;
+  }
+  return resolveConfirmableReadSeq(state.threads.entries, activeRow?.latestSeq ?? 0);
+}
+
 /**
  * 收到一批未读行：**替换行 + 合并服务端/本地水线并重算**（`foldUnread()`），然后把水线缓存写回 `localStorage`。
  *
  * `replaceAll: true` = 整表（`GET /api/unread`）；`false` = 只替换 `rows` 里出现的这些 Bot（`activity` 事件）。
+ * 自动已读开启时，水线推进上限严格受当前窗口已实际加载的正文（`activeLoadedSeq`）约束，绝不越过尚未拉取的回复（#467）。
  */
 export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAll?: boolean } = {}): void {
   for (const row of rows) {
@@ -343,6 +360,7 @@ export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAl
       replaceAll: options.replaceAll ?? false,
       activeBotId: state.session.activeBotId,
       autoMarkActiveRead: activeBotAutoReadAllowed,
+      activeLoadedSeq: activeConfirmableReadSeq(state, rows),
     });
     return sameUnread(state.unread, unread) ? state : { ...state, unread };
   });
@@ -361,7 +379,7 @@ export function applyReadWatermark(botId: string, readSeq: number): void {
       botId,
       readSeq,
       state.session.activeBotId,
-      activeBotAutoReadAllowed,
+      false,
     );
     return unread === state.unread ? state : { ...state, unread };
   });
@@ -369,10 +387,11 @@ export function applyReadWatermark(botId: string, readSeq: number): void {
 }
 
 /**
- * 用户显式确认已读（滚到底部 / 点底部胶囊 / 发消息 / 进会话且一屏看完）：
- * - 传入有效的 `seqOverride`（当前已渲染 `entries` 的最大有效未读 seq）时，**只推进到 `seqOverride`**，
- *   绝不越过尚未拉取到本地窗口的 `rows[activeBotId].latestSeq`（防断网补拉竞态误标未读）；
- * - 未传 `seqOverride` 时（如新话题 `/reset` 后当前窗口无未读条目），推进到 `rows[activeBotId].latestSeq`。
+ * 用户显式或自动确认已读（滚到底部 / 点底部胶囊 / 发消息 / 进会话且一屏看完）：
+ * - 传入有效的 `seqOverride` 时，推进到该序号（若当前窗口已加载正文，同时受已加载正文上限保护）；
+ * - 未传 `seqOverride` 时，按当前已加载正文可确认的最大序号（`activeConfirmableReadSeq`）推进：
+ *   - 若新话题（如 `/reset` 后已加载 `pi.reset`）确实无新未读条目，可推进到 `min(maxLoadedSeq, latestSeq)` 清掉旧话题未读；
+ *   - 若正文尚未加载（空窗口或补拉未到），保持原有水线不动，绝不按服务端 `latestSeq` 盲目吞未读（#467）。
  * 返回推进后的水线 seq（若无活跃 Bot 返回 `undefined`）。
  */
 export function markActiveBotRead(seqOverride?: number): number | undefined {
@@ -388,20 +407,20 @@ export function markActiveBotRead(seqOverride?: number): number | undefined {
   store.set((state) => {
     const activeBotId = state.session.activeBotId;
     if (!activeBotId) return state;
-    if (validOverride !== undefined) {
-      const unread = applyReadMark(state.unread, activeBotId, validOverride, activeBotId, false);
-      resultSeq = unread.marks[activeBotId];
-      return unread === state.unread ? state : { ...state, unread };
+    const loadedSeq = activeConfirmableReadSeq(state);
+    const targetSeq =
+      validOverride !== undefined
+        ? loadedSeq > 0
+          ? Math.min(validOverride, loadedSeq)
+          : validOverride
+        : loadedSeq;
+    if (targetSeq <= 0) {
+      resultSeq = state.unread.marks[activeBotId];
+      return state;
     }
-    const unread = foldUnread({
-      ...state.unread,
-      incoming: [],
-      replaceAll: false,
-      activeBotId,
-      autoMarkActiveRead: true,
-    });
+    const unread = applyReadMark(state.unread, activeBotId, targetSeq, activeBotId, false);
     resultSeq = unread.marks[activeBotId];
-    return sameUnread(state.unread, unread) ? state : { ...state, unread };
+    return unread === state.unread ? state : { ...state, unread };
   });
   persistMarks(before);
   return resultSeq;
