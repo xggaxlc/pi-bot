@@ -10,6 +10,7 @@ import type { Api, AuthInteraction, AuthType, LoginOptions, AuthOperationOptions
 import { THINKING_LEVELS } from '../domain/types.js';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { readGlobalSettings } from '../domain/settings.js';
+import { pruneCatalogBackedModels } from '../domain/catalog-coverage.js';
 import { resolveModelsJsonPath } from '../domain/providers.js';
 import { createLogger } from '../log.js';
 
@@ -227,6 +228,9 @@ export class ModelManager {
       if (this.runtime !== runtime) return;
       await runtime.refresh({ allowNetwork: true, signal: AbortSignal.timeout(5000) });
       await this.synchronizeAuth(runtime);
+      // The catalog this refresh just persisted may now describe models an older build degraded into
+      // ID-only entries (#487): heal the file and pick it up without waiting for a restart.
+      if (this.healCatalogThinModels() > 0) await this.rebuildRuntime();
     }).catch((error) => {
       log.warn('background remote catalog refresh failed', error);
     });
@@ -258,6 +262,8 @@ export class ModelManager {
       if (this.canUseRemoteCatalog && this.directStatus.connected && this.directConnection?.status === 'stale') {
         throw new Error('ChatGPT 订阅账号模型目录刷新失败，已保留原目录');
       }
+      // Same healing as the background refresh: a manual sync must also repair an upgraded instance.
+      if (this.healCatalogThinModels() > 0) await this.rebuildRuntime();
       return { modelCount: this.list().length };
     });
   }
@@ -435,6 +441,35 @@ export class ModelManager {
     return connectModels(base, this.directConnection);
   }
 
+  /**
+   * Heals models.json for instances upgraded from a build that stored ID-only catalog entries (#487).
+   *
+   * A dropped entry is answered by the catalog itself; a backfilled one keeps the fields the user put
+   * there and only gains the capability the catalog declares. Best effort on purpose: an unreadable or
+   * read-only models.json must never block startup.
+   */
+  private healCatalogThinModels(): number {
+    try {
+      const { removed, filled } = pruneCatalogBackedModels();
+      if (removed === 0 && filled === 0) return 0;
+      this.modelsJsonCache = null;
+      log.info(`healed catalog-backed model entries: dropped ${removed}, backfilled ${filled}`);
+      return removed + filled;
+    } catch (error) {
+      log.warn('could not heal catalog-backed model entries', error);
+      return 0;
+    }
+  }
+
+  /** Rebuilds the runtime after models.json changed underneath it (persisted catalogs are restored). */
+  private async rebuildRuntime(): Promise<void> {
+    const replacement = await this.createRuntime(resolveModelsJsonPath());
+    this.runtime = replacement;
+    this.authenticatedModels = await this.authenticatedCatalog(replacement);
+    this.modelsJsonCache = null;
+    this._catalogVersion += 1;
+  }
+
   init(): Promise<void> {
     return this.update(() => this.initialize());
   }
@@ -442,6 +477,9 @@ export class ModelManager {
   private async initialize(): Promise<void> {
     if (this.initialized) return;
     const modelsPath = resolveModelsJsonPath();
+    // Before the runtime reads models.json: an upgraded instance must not keep showing the capability an
+    // earlier build erased (#487), and the runtime has to be built from the healed file.
+    this.healCatalogThinModels();
     try {
       this.runtime = await this.createRuntime(modelsPath);
       log.info(`loaded ${this.list().length} models`);
@@ -467,6 +505,7 @@ export class ModelManager {
   reload(): Promise<void> {
     return this.update(async () => {
       const modelsPath = resolveModelsJsonPath();
+      this.healCatalogThinModels();
       const newRuntime = await this.createRuntime(modelsPath);
       const available = await this.authenticatedCatalog(newRuntime);
       this.runtime = newRuntime;
