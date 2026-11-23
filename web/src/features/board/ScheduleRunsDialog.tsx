@@ -5,6 +5,10 @@ import {
   BellRing,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clock,
   Play,
   RefreshCw,
@@ -14,7 +18,15 @@ import {
 import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../../types';
 import { getScheduleRunEntries, listScheduleRuns } from '../../lib/api';
 import { skipReasonLabel } from '../../lib/scheduleRun';
-import { formatRunDateTime, formatRunDuration } from '../../lib/scheduleRunsView';
+import {
+  formatRunDateTime,
+  formatRunDuration,
+  reconcileMobilePaneAfterLoad,
+  resolveInitialMobilePane,
+  stepRunSelection,
+  type ScheduleRunsMobilePane,
+} from '../../lib/scheduleRunsView';
+import { cn } from '../../lib/utils';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Button } from '../../ui/Button';
 import { MessageRenderer } from '../chat/MessageRenderer';
@@ -29,6 +41,9 @@ interface ScheduleRunsDialogProps {
   showThinking?: boolean;
   onSelectBot?: (botId: string) => void;
   onRunNow?: (scheduleId: string) => Promise<void>;
+  /** 可选初始运行列表与移动端视图（用于静态渲染单测；正常运行时由接口加载）。 */
+  initialRuns?: ScheduledTaskRun[];
+  initialMobilePane?: ScheduleRunsMobilePane;
 }
 
 function runStatusBadge(status: ScheduledRunStatus) {
@@ -87,11 +102,18 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
   showThinking = true,
   onSelectBot,
   onRunNow,
+  initialRuns,
+  initialMobilePane,
 }) => {
-  const [runs, setRuns] = useState<ScheduledTaskRun[]>([]);
+  const [runs, setRuns] = useState<ScheduledTaskRun[]>(() => initialRuns ?? []);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [runsError, setRunsError] = useState('');
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(
+    () => initialRunId ?? initialRuns?.[0]?.id ?? null,
+  );
+  const [mobilePane, setMobilePane] = useState<ScheduleRunsMobilePane>(
+    () => initialMobilePane ?? resolveInitialMobilePane(initialRunId),
+  );
   const [workerEntries, setWorkerEntries] = useState<ThreadEntry[]>([]);
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [entriesError, setEntriesError] = useState('');
@@ -116,9 +138,11 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
         if (prev && list.some((r) => r.id === prev)) return prev;
         return list[0]?.id ?? null;
       });
+      setMobilePane((prev) => reconcileMobilePaneAfterLoad(prev, list.length > 0, false));
     } catch (err) {
       setRuns([]);
       setRunsError(err instanceof Error ? err.message : '加载执行记录失败');
+      setMobilePane((prev) => reconcileMobilePaneAfterLoad(prev, false, true));
     } finally {
       setLoadingRuns(false);
     }
@@ -134,6 +158,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
       loadedScheduleKeyRef.current = scheduleKey;
       setRuns([]);
       setSelectedRunId(initialRunId ?? null);
+      setMobilePane(resolveInitialMobilePane(initialRunId));
       setWorkerEntries([]);
       setEntriesError('');
       loadedRunKeyRef.current = null;
@@ -141,7 +166,8 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
     void loadRuns();
   }, [open, scheduleId, initialRunId, schedule?.lastRunAt, schedule?.runningRunId, loadRuns]);
 
-  const selectedRun = runs.find((r) => r.id === selectedRunId) || null;
+  const selectedRunIndex = selectedRunId ? runs.findIndex((r) => r.id === selectedRunId) : -1;
+  const selectedRun = selectedRunIndex >= 0 ? runs[selectedRunIndex] : null;
   const selectedRunStatus = selectedRun?.status ?? null;
   const selectedRunCompletedAt = selectedRun?.completedAt ?? null;
 
@@ -203,14 +229,24 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
     if (selectedRunId) void loadSelectedRunEntries();
   };
 
+  const handleSelectRun = (runId: string) => {
+    setSelectedRunId(runId);
+    setMobilePane('detail');
+  };
+
+  const handleStepRun = (delta: -1 | 1) => {
+    const targetId = stepRunSelection(runs, selectedRunId, delta);
+    if (targetId) setSelectedRunId(targetId);
+  };
+
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] max-w-4xl h-[86dvh] max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden animate-dialog-in focus:outline-none">
+        <Dialog.Content className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[95vw] sm:max-w-4xl sm:h-[86dvh] sm:max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] sm:border sm:border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain animate-dialog-in focus:outline-none">
           {/* Header */}
-          <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3.5 pb-3 sm:pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
               {ownerBot ? (
                 <BotAvatarIcon avatar={ownerBot.avatar} name={ownerBot.name} size="md" />
               ) : (
@@ -230,17 +266,20 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {schedule && onRunNow && !schedule.runningRunId && (
                 <Button
                   type="button"
                   variant="primary"
                   size="sm"
+                  aria-label="立即运行"
                   loading={triggering}
                   onClick={() => void handleRunNow()}
+                  className="px-2.5 sm:px-3"
                 >
                   <Play className="w-3 h-3 shrink-0" />
-                  <span>立即运行</span>
+                  <span className="sm:hidden">运行</span>
+                  <span className="hidden sm:inline">立即运行</span>
                 </Button>
               )}
               <button
@@ -263,10 +302,20 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
             </div>
           </div>
 
-          {/* Body: master-detail */}
-          <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
+          {/* Body: 桌面端左右分栏；移动端单栏在「记录列表」与「执行详情」间切换，不再上下堆叠 */}
+          <div
+            data-schedule-runs-body=""
+            data-mobile-pane={mobilePane}
+            className="flex-1 flex min-h-0 overflow-hidden"
+          >
             {/* Left list of runs */}
-            <div className="w-full sm:w-64 border-b sm:border-b-0 sm:border-r border-[var(--border-subtle)] overflow-y-auto overscroll-contain p-2.5 space-y-1.5 max-h-44 sm:max-h-none flex-shrink-0 bg-[var(--bg-surface)]">
+            <div
+              data-schedule-runs-list=""
+              className={cn(
+                'w-full sm:w-64 sm:flex-none sm:border-r border-[var(--border-subtle)] overflow-y-auto overscroll-contain p-3 sm:p-2.5 pb-[calc(1rem_+_env(safe-area-inset-bottom,0px))] sm:pb-2.5 space-y-2 sm:space-y-1.5 bg-[var(--bg-surface)]',
+                mobilePane === 'list' ? 'flex-1 block' : 'hidden sm:block',
+              )}
+            >
               {runsError && !loadingRuns ? (
                 <div className="py-6 px-3 text-center space-y-2">
                   <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 break-words">
@@ -280,169 +329,236 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               ) : runs.length === 0 && !loadingRuns ? (
                 <div className="py-8 text-center text-xs text-[var(--text-muted)]">暂无执行记录</div>
               ) : (
-                runs.map((run) => {
-                  const active = run.id === selectedRunId;
-                  return (
-                    <button
-                      key={run.id}
-                      type="button"
-                      onClick={() => setSelectedRunId(run.id)}
-                      className={`w-full text-left p-2.5 rounded-[var(--radius-lg)] border transition-colors cursor-pointer space-y-1.5 ${
-                        active
-                          ? 'bg-[var(--bg-elevated)] border-[var(--accent-brand)]/45 ring-1 ring-[var(--accent-brand)]/15 shadow-[var(--shadow-xs)]'
-                          : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        {runStatusBadge(run.status)}
-                        <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
-                          {run.status === 'skipped' ? '—' : formatRunDuration(run.startedAt, run.completedAt)}
-                        </span>
-                      </div>
-                      {/* 优先显示「这一档该跑的时间」：停机补跑时它和 startedAt 可能差很远。 */}
-                      <div className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums">
-                        {formatRunDateTime(run.scheduledAt ?? run.startedAt, timezone)}
-                      </div>
-                      {run.status === 'skipped' && (
-                        <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">
-                          {skipReasonLabel(run.skipReason)}
-                        </div>
-                      )}
-                      {(run.status === 'failed' || run.status === 'timeout') && run.error && (
-                        <div className="text-[10.5px] text-rose-600 dark:text-rose-400 line-clamp-1 leading-snug">
-                          {run.error}
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between gap-1 text-[10.5px] text-[var(--text-muted)]">
-                        <span className="tabular-nums truncate">
-                          {run.trigger === 'manual' ? '手动触发' : '计划触发'}
-                          {run.turns ? ` · ${run.turns} 轮` : ''}
-                        </span>
-                        {run.notifiedAt && (
-                          <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
-                            <BellRing className="w-2.5 h-2.5" />
-                            <span>已通知 Bot</span>
-                          </span>
+                <>
+                  {runs.length > 0 && (
+                    <div className="sm:hidden flex items-center justify-between px-1 pb-0.5 text-[11px] text-[var(--text-muted)]">
+                      <span className="tabular-nums">执行记录（共 {runs.length} 条）</span>
+                      <span>点击查看详情</span>
+                    </div>
+                  )}
+                  {runs.map((run) => {
+                    const active = run.id === selectedRunId;
+                    return (
+                      <button
+                        key={run.id}
+                        type="button"
+                        onClick={() => handleSelectRun(run.id)}
+                        className={cn(
+                          'w-full text-left p-3 sm:p-2.5 rounded-[var(--radius-lg)] border transition-colors cursor-pointer space-y-1.5',
+                          active
+                            ? 'bg-[var(--bg-elevated)] border-[var(--accent-brand)]/45 ring-1 ring-[var(--accent-brand)]/15 shadow-[var(--shadow-xs)]'
+                            : 'bg-[var(--bg-elevated)]/70 sm:bg-transparent border-[var(--border-subtle)]/80 sm:border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]',
                         )}
-                      </div>
-                    </button>
-                  );
-                })
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          {runStatusBadge(run.status)}
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                              {run.status === 'skipped' ? '—' : formatRunDuration(run.startedAt, run.completedAt)}
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]/70 sm:hidden shrink-0" />
+                          </div>
+                        </div>
+                        {/* 优先显示「这一档该跑的时间」：停机补跑时它和 startedAt 可能差很远。 */}
+                        <div className="text-[12px] font-medium text-[var(--text-primary)] tabular-nums">
+                          {formatRunDateTime(run.scheduledAt ?? run.startedAt, timezone)}
+                        </div>
+                        {run.status === 'skipped' && (
+                          <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">
+                            {skipReasonLabel(run.skipReason)}
+                          </div>
+                        )}
+                        {(run.status === 'failed' || run.status === 'timeout') && run.error && (
+                          <div className="text-[10.5px] text-rose-600 dark:text-rose-400 line-clamp-1 leading-snug">
+                            {run.error}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-1 text-[10.5px] text-[var(--text-muted)]">
+                          <span className="tabular-nums truncate">
+                            {run.trigger === 'manual' ? '手动触发' : '计划触发'}
+                            {run.turns ? ` · ${run.turns} 轮` : ''}
+                          </span>
+                          {run.notifiedAt && (
+                            <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
+                              <BellRing className="w-2.5 h-2.5" />
+                              <span>已通知 Bot</span>
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </>
               )}
             </div>
 
             {/* Right detail & worker transcript */}
-            <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 bg-[var(--bg-canvas)]/55">
-              {!selectedRun ? (
-                <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-                  选择左侧一条运行记录查看详情与后台会话日志
-                </div>
-              ) : (
-                <>
-                  {/* Run summary card */}
-                  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-2xs space-y-2.5 min-w-0">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        {runStatusBadge(selectedRun.status)}
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium">
-                          {selectedRun.trigger === 'manual' ? '手动触发' : '计划触发'}
-                        </span>
-                        <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-                          {selectedRun.status === 'skipped'
-                            ? `计划于 ${formatRunDateTime(selectedRun.scheduledAt ?? selectedRun.startedAt, timezone)}`
-                            : `开始于 ${formatRunDateTime(selectedRun.startedAt, timezone)}`}
-                        </span>
-                        {selectedRun.status !== 'skipped' && (
-                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                            · 耗时 {formatRunDuration(selectedRun.startedAt, selectedRun.completedAt)}
+            <div
+              data-schedule-runs-detail=""
+              className={cn(
+                'flex-1 min-w-0 min-h-0 flex-col bg-[var(--bg-canvas)]/55',
+                mobilePane === 'detail' ? 'flex' : 'hidden sm:flex',
+              )}
+            >
+              {/* Mobile-only navigation bar pinned above detail scroll area */}
+              <div
+                data-schedule-runs-mobile-bar=""
+                className="sm:hidden flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0"
+              >
+                <button
+                  type="button"
+                  data-schedule-runs-back=""
+                  onClick={() => setMobilePane('list')}
+                  className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4 shrink-0" />
+                  <span>全部记录</span>
+                  {runs.length > 0 && (
+                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums">({runs.length})</span>
+                  )}
+                </button>
+
+                {selectedRunIndex >= 0 && runs.length > 1 && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums mr-1">
+                      {selectedRunIndex + 1} / {runs.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="上一条记录"
+                      disabled={selectedRunIndex <= 0}
+                      onClick={() => handleStepRun(-1)}
+                      className="w-7 h-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="下一条记录"
+                      disabled={selectedRunIndex >= runs.length - 1}
+                      onClick={() => handleStepRun(1)}
+                      className="w-7 h-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 pb-[calc(1rem_+_env(safe-area-inset-bottom,0px))] sm:pb-5 space-y-4">
+                {!selectedRun ? (
+                  <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
+                    {loadingRuns ? '正在加载执行记录…' : '选择左侧一条运行记录查看详情与后台会话日志'}
+                  </div>
+                ) : (
+                  <>
+                    {/* Run summary card */}
+                    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 sm:p-3.5 shadow-2xs space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
+                          {runStatusBadge(selectedRun.status)}
+                          <span className="text-[10.5px] px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium">
+                            {selectedRun.trigger === 'manual' ? '手动触发' : '计划触发'}
                           </span>
-                        )}
-                        {selectedRun.turns ? (
-                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                            · {selectedRun.turns} 轮
+                          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+                            {selectedRun.status === 'skipped'
+                              ? `计划于 ${formatRunDateTime(selectedRun.scheduledAt ?? selectedRun.startedAt, timezone)}`
+                              : `开始于 ${formatRunDateTime(selectedRun.startedAt, timezone)}`}
+                          </span>
+                          {selectedRun.status !== 'skipped' && (
+                            <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                              <span aria-hidden="true" className="hidden sm:inline">· </span>
+                              耗时 {formatRunDuration(selectedRun.startedAt, selectedRun.completedAt)}
+                            </span>
+                          )}
+                          {selectedRun.turns ? (
+                            <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                              <span aria-hidden="true" className="hidden sm:inline">· </span>
+                              {selectedRun.turns} 轮
+                            </span>
+                          ) : null}
+                        </div>
+                        {selectedRun.notifiedAt ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap shrink-0">
+                            <BellRing className="w-3 h-3 shrink-0" />
+                            <span>已于 {formatRunDateTime(selectedRun.notifiedAt, timezone)} 通知主对话</span>
+                          </span>
+                        ) : selectedRun.status !== 'skipped' ? (
+                          <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                            {selectedRun.status === 'running' ? '完成后将自动通知主对话' : '未发送通知'}
                           </span>
                         ) : null}
                       </div>
-                      {selectedRun.notifiedAt ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap shrink-0">
-                          <BellRing className="w-3 h-3 shrink-0" />
-                          <span>已于 {formatRunDateTime(selectedRun.notifiedAt, timezone)} 通知主对话</span>
-                        </span>
-                      ) : selectedRun.status !== 'skipped' ? (
-                        <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                          {selectedRun.status === 'running' ? '完成后将自动通知主对话' : '未发送通知'}
-                        </span>
-                      ) : null}
-                    </div>
 
-                    {selectedRun.status === 'skipped' && (
-                      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                        {skipReasonLabel(selectedRun.skipReason)}
-                      </div>
-                    )}
-
-                    {selectedRun.error && (
-                      <div className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-words">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                        <span className="min-w-0">{selectedRun.error}</span>
-                      </div>
-                    )}
-
-                    {selectedRun.result?.trim() && (
-                      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs text-[var(--text-primary)] min-w-0">
-                        <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1.5">结果摘要</div>
-                        <Suspense fallback={<div className="py-1 text-xs text-[var(--text-muted)]">正在渲染摘要…</div>}>
-                          <MessageRenderer
-                            content={selectedRun.result}
-                            allBots={allBots}
-                            showThinking={false}
-                            onSelectBot={onSelectBot}
-                          />
-                        </Suspense>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Worker Session Transcript */}
-                  {selectedRun.status === 'skipped' ? null : (
-                    <div className="space-y-2.5 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                          <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                          <span>独立工作会话执行过程</span>
+                      {selectedRun.status === 'skipped' && (
+                        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                          {skipReasonLabel(selectedRun.skipReason)}
                         </div>
-                      </div>
+                      )}
 
-                      {loadingEntries ? (
-                        <div className="space-y-2.5" aria-label="正在加载会话记录">
-                          <div className="h-9 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
-                          <div className="h-20 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
+                      {selectedRun.error && (
+                        <div className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-words">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span className="min-w-0">{selectedRun.error}</span>
                         </div>
-                      ) : entriesError ? (
-                        <div className="flex items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-                          <span className="min-w-0 break-words">{entriesError}</span>
-                          <Button type="button" variant="outline" size="xs" onClick={() => void loadSelectedRunEntries()}>
-                            <RefreshCw className="w-3 h-3" />
-                            <span>重试</span>
-                          </Button>
+                      )}
+
+                      {selectedRun.result?.trim() && (
+                        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs text-[var(--text-primary)] min-w-0">
+                          <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1.5">结果摘要</div>
+                          <Suspense fallback={<div className="py-1 text-xs text-[var(--text-muted)]">正在渲染摘要…</div>}>
+                            <MessageRenderer
+                              content={selectedRun.result}
+                              allBots={allBots}
+                              showThinking={false}
+                              onSelectBot={onSelectBot}
+                            />
+                          </Suspense>
                         </div>
-                      ) : (
-                        <Suspense fallback={<div className="py-6 text-center text-xs text-[var(--text-muted)]">正在加载内容…</div>}>
-                          <ScheduleRunTranscript
-                            entries={workerEntries}
-                            ownerBot={ownerBot}
-                            allBots={allBots}
-                            timezone={timezone}
-                            showThinking={showThinking}
-                            promptPreview={schedule?.prompt}
-                            onSelectBot={onSelectBot}
-                          />
-                        </Suspense>
                       )}
                     </div>
-                  )}
-                </>
-              )}
+
+                    {/* Worker Session Transcript */}
+                    {selectedRun.status === 'skipped' ? null : (
+                      <div className="space-y-2.5 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                            <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                            <span>独立工作会话执行过程</span>
+                          </div>
+                        </div>
+
+                        {loadingEntries ? (
+                          <div className="space-y-2.5" aria-label="正在加载会话记录">
+                            <div className="h-9 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
+                            <div className="h-20 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
+                          </div>
+                        ) : entriesError ? (
+                          <div className="flex items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                            <span className="min-w-0 break-words">{entriesError}</span>
+                            <Button type="button" variant="outline" size="xs" onClick={() => void loadSelectedRunEntries()}>
+                              <RefreshCw className="w-3 h-3" />
+                              <span>重试</span>
+                            </Button>
+                          </div>
+                        ) : (
+                          <Suspense fallback={<div className="py-6 text-center text-xs text-[var(--text-muted)]">正在加载内容…</div>}>
+                            <ScheduleRunTranscript
+                              entries={workerEntries}
+                              ownerBot={ownerBot}
+                              allBots={allBots}
+                              timezone={timezone}
+                              showThinking={showThinking}
+                              promptPreview={schedule?.prompt}
+                              onSelectBot={onSelectBot}
+                            />
+                          </Suspense>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </Dialog.Content>

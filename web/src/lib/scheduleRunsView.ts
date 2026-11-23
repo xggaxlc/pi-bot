@@ -138,3 +138,43 @@ export function isLongTriggerPrompt(text: string): boolean {
   if (!trimmed) return false;
   return trimmed.includes('\n') || trimmed.length > 96;
 }
+
+export type ScheduleRunsMobilePane = 'list' | 'detail';
+
+/**
+ * 计算定时任务运行记录弹窗打开时的移动端默认视图：
+ * - 带 `initialRunId`（如从对话里的定时汇报卡点进某次运行）时直达详情；
+ * - 否则默认先看记录列表，避免小屏把列表与详情上下硬劈成两段。
+ */
+export function resolveInitialMobilePane(
+  initialRunId: string | null | undefined,
+): ScheduleRunsMobilePane {
+  return initialRunId ? 'detail' : 'list';
+}
+
+/**
+ * 运行记录加载完成或出错后兜底移动端视图：无记录或报错时退回列表页，避免停在空详情。
+ */
+export function reconcileMobilePaneAfterLoad(
+  current: ScheduleRunsMobilePane,
+  hasRuns: boolean,
+  hasError: boolean,
+): ScheduleRunsMobilePane {
+  if (hasError || !hasRuns) return 'list';
+  return current;
+}
+
+/**
+ * 在详情页按偏移量（-1 上一条 / +1 下一条）切换运行记录；越界返回 null。
+ */
+export function stepRunSelection<T extends { id: string }>(
+  runs: readonly T[],
+  selectedRunId: string | null,
+  delta: -1 | 1,
+): string | null {
+  if (!selectedRunId || runs.length === 0) return null;
+  const index = runs.findIndex((r) => r.id === selectedRunId);
+  if (index < 0) return null;
+  const target = runs[index + delta];
+  return target ? target.id : null;
+}
