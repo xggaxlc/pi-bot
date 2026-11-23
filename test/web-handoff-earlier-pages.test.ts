@@ -20,18 +20,23 @@ const { selectExecutionView } = await importWeb<{
   ) => { spec: string; handoffId: string | null; trace: Entry[] };
 }>('lib/taskExecutionView');
 
-const { applyExecutionWindow, applyEarlierPage } = await importWeb<{
+const { applyExecutionWindow, applyEarlierPage, applyExecutionPoll } = await importWeb<{
   applyExecutionWindow: (loaded: Entry[], incoming: Entry[]) => Entry[];
   applyEarlierPage: (
     state: { entries: Entry[]; olderCursor: string | null },
     page: { entries?: Entry[]; nextCursor?: string | null },
   ) => { entries: Entry[]; olderCursor: string | null };
+  applyExecutionPoll: (
+    state: { entries: Entry[]; olderCursor: string | null; specEntry?: Entry | null },
+    poll: { entries?: Entry[]; entriesCursor?: string | null; specEntry?: Entry | null },
+  ) => { entries: Entry[]; olderCursor: string | null; specEntry: Entry | null };
 }>('features/chat/handoff/useBotHandoff');
 
 interface Entry {
   id: string;
   seq: number;
   role: string;
+  kind?: string;
   text: string;
   ts: number;
   direction?: 'request' | 'reply';
@@ -199,3 +204,47 @@ test('the poll path clears the Spec card when the server has no instruction', ()
     assert.match(text, /\?\?\s*null$/, `服务端给 null 时必须落成 null：${text}`);
   }
 });
+
+test('switching to a new topic while the console is open drops old-topic trace, cursor, and late pages (#472)', () => {
+  const oldTopicLoaded = [
+    entry({ id: 's10', seq: 10, role: 'bot-message', direction: 'request', text: '【旧话题】派活指令' }),
+    entry({ id: 's11', seq: 11, role: 'assistant', text: '旧话题步骤 1' }),
+    entry({ id: 's12', seq: 12, role: 'assistant', text: '旧话题步骤 2' }),
+  ];
+
+  const resetDivider = entry({ id: 's20', seq: 20, role: 'divider', kind: 'pi.reset', text: '' });
+  const newTopicStep = entry({ id: 's21', seq: 21, role: 'assistant', text: '新话题步骤 1' });
+
+  // 1. 控制台开着时轮询收到带新 `pi.reset` 的窗口：旧话题轨迹与旧分页游标一并清理，不混展两个话题。
+  const polled = applyExecutionPoll(
+    {
+      entries: oldTopicLoaded,
+      olderCursor: 'cursor-from-old-topic',
+      specEntry: oldTopicLoaded[0],
+    },
+    {
+      entries: [resetDivider, newTopicStep],
+      entriesCursor: null,
+      specEntry: null,
+    },
+  );
+  assert.deepEqual(
+    polled.entries.map((e) => e.id),
+    ['s20', 's21'],
+    '切到新话题后，旧话题的 s10..s12 不能残留在当前轨迹中',
+  );
+  assert.equal(polled.olderCursor, null, '旧话题的分页游标必须失效');
+  assert.equal(polled.specEntry, null, '旧话题的 Spec 必须按新话题结果清空');
+
+  // 2. 即便在切话题前已发出的「加载更早」旧请求迟到返回，也不会把旧话题记录拼回新话题或恢复旧游标。
+  const afterLatePage = applyEarlierPage(
+    { entries: polled.entries, olderCursor: polled.olderCursor },
+    {
+      entries: [entry({ id: 's1', seq: 1, role: 'assistant', text: '旧话题更早步骤' })],
+      nextCursor: 'stale-older-cursor',
+    },
+  );
+  assert.deepEqual(afterLatePage.entries.map((e) => e.id), ['s20', 's21']);
+  assert.equal(afterLatePage.olderCursor, null);
+});
+
