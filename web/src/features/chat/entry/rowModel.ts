@@ -17,6 +17,8 @@ import {
 import {
   alignSendFileEntries,
   buildProcessGroupLayout,
+  computeProcessGroupDurationMs,
+  type ProcessGroupItem,
   type ProcessGroupLayout,
   type ProcessGroupView,
 } from '../../../lib/processGroup';
@@ -220,17 +222,35 @@ export function buildChatEntryRows(params: {
         !row.entry.error
       ) {
         const prevGroup = prevProcessRow.processGroup;
+        const trailingDurationMs =
+          typeof row.entry.telemetry?.thinkingDurationMs === 'number' &&
+          Number.isFinite(row.entry.telemetry.thinkingDurationMs) &&
+          row.entry.telemetry.thinkingDurationMs >= 0
+            ? row.entry.telemetry.thinkingDurationMs
+            : undefined;
+        const trailingStartedAt =
+          trailingDurationMs !== undefined &&
+          typeof row.entry.startedAt === 'number' &&
+          Number.isFinite(row.entry.startedAt) &&
+          row.entry.startedAt > 0
+            ? row.entry.startedAt
+            : undefined;
+        const nextItems: ProcessGroupItem[] = [
+          ...prevGroup.items,
+          {
+            key: `${row.rowKey}-trailing-thinking`,
+            kind: 'thinking',
+            text: row.entry.thinking,
+            ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
+            ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
+          },
+        ];
+        const durationMs = computeProcessGroupDurationMs(nextItems);
         prevProcessRow.processGroup = {
           ...prevGroup,
           thinkingCount: prevGroup.thinkingCount + 1,
-          items: [
-            ...prevGroup.items,
-            {
-              key: `${row.rowKey}-trailing-thinking`,
-              kind: 'thinking',
-              text: row.entry.thinking,
-            },
-          ],
+          items: nextItems,
+          ...(durationMs !== undefined ? { durationMs } : {}),
         };
         row.thinkingFolded = true;
       }
@@ -494,10 +514,10 @@ export function shouldRenderChatEntry(
 }
 
 /** 时间线的时钟：60 秒内「刚刚」，当天「今天 HH:mm」，更早「M月D日 HH:mm」。 */
-export function formatEntryTimestamp(ts: number): string {
+export function formatEntryTimestamp(ts: number, nowMs: number = Date.now()): string {
   if (!ts || ts <= 0) return '';
   const date = new Date(ts);
-  const now = new Date();
+  const now = new Date(nowMs);
   const diffMs = now.getTime() - date.getTime();
   // 只有真正 60 秒以内发出的消息才显示「刚刚」
   if (diffMs >= 0 && diffMs < 60_000) return '刚刚';

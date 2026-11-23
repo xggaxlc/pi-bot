@@ -3,6 +3,7 @@ import type { Components } from 'react-markdown';
 // markdown / 高亮的重库**不在这里静态 import**：它们经 `lib/markdownRuntime` 按需加载（首屏瘦身），拿不到时按
 // `React.lazy` 语义挂起，绝不先画纯文本再替换（替换那一下高度会跳，打断滚动跟随）。见 `lib/markdownRuntime.ts`。
 import { readMarkdownRuntime } from '../../lib/markdownRuntime';
+import { formatProcessDuration } from '../../lib/processGroup';
 import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotConfig } from '../../types';
@@ -20,6 +21,8 @@ export interface MessageRendererProps {
    * 优先于正文里的 `<think>` 标签；历史消息只有标签，所以两条路径都留着。
    */
   thinking?: string;
+  /** 思考阶段耗时（毫秒，可选）。 */
+  thinkingDurationMs?: number;
   /** 是否把正文开头的 `<think>` 当作思考块解析；纯 Markdown 文档预览传 `false` 原样渲染。默认 `true`。 */
   parseThink?: boolean;
 }
@@ -118,6 +121,7 @@ export function messageRendererPropsEqual(
   return (
     prev.content === next.content &&
     (prev.thinking ?? '') === (next.thinking ?? '') &&
+    prev.thinkingDurationMs === next.thinkingDurationMs &&
     (prev.showThinking ?? true) === (next.showThinking ?? true) &&
     (prev.parseThink ?? true) === (next.parseThink ?? true) &&
     (prev.isStreaming ?? false) === (next.isStreaming ?? false) &&
@@ -132,6 +136,7 @@ function MessageRendererImpl({
   onSelectBot,
   showThinking = true,
   thinking,
+  thinkingDurationMs,
   parseThink = true,
 }: MessageRendererProps) {
   // 先取库再用任何 hook：没加载完就在这里挂起（throw promise），不会出现「hooks 只跑了一半」。
@@ -173,6 +178,8 @@ function MessageRendererImpl({
   // 第一行抽成一张「[B] 标题」徽标卡（05-web 的一个未落地草案），`enhanceBotMentions` 是个直返空操作。
   // 两个都没接进 JSX：前者是「把模型自由文本当结构化指令」，也正是本批要禁的东西，直接删掉；
   // 模型想表达结构就走工具 / 结构化字段（entry.taskId、通知…），纯文本一律当显示内容。
+  const thinkingStreaming = isStreaming && !mainContent;
+  const thinkingDurationLabel = !thinkingStreaming ? formatProcessDuration(thinkingDurationMs) : '';
 
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)] select-text">
@@ -184,8 +191,13 @@ function MessageRendererImpl({
             onClick={() => setThinkOpen(!thinkOpen)}
             className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
           >
-            <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
-            <span className="font-medium">{isStreaming && !mainContent ? '正在深度思考…' : '已完成深度思考'}</span>
+            <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${thinkingStreaming ? 'animate-spin' : ''}`} />
+            <span className="font-medium">{thinkingStreaming ? '正在深度思考…' : '已完成深度思考'}</span>
+            {thinkingDurationLabel && (
+              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                · {thinkingDurationLabel}
+              </span>
+            )}
             {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
           </button>
           {thinkOpen && (

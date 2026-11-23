@@ -6,8 +6,8 @@ import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
 import { AlertCircle, ChevronDown, ChevronUp, Reply } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
+import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
-import { formatEntryTimestamp } from './rowModel';
 
 const USER_COLLAPSE_MAX_LINES = 6;
 const USER_COLLAPSE_MAX_CHARS = 280;
@@ -59,7 +59,6 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出内容：否则思考卡片没处渲染。
   // showThinking=false 时不为此破例。
   const hasThinking = !isUser && showThinking && Boolean(entry.thinking);
-  const formattedTs = displayTs > 0 ? formatEntryTimestamp(displayTs) : '刚刚';
 
   if (isUser) {
     const collapsible = Boolean(displayText && isLongUserText(displayText));
@@ -69,7 +68,9 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
           <span className="font-medium text-[var(--text-secondary)]">你</span>
           <span className="text-[10px]">·</span>
-          <span className="tabular-nums">{formattedTs}</span>
+          <span className="tabular-nums">
+            <EntryTimestamp ts={displayTs} fallback="刚刚" />
+          </span>
         </div>
 
         {entry.reply && (
@@ -155,7 +156,9 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               {activeBot?.name || '智能体'}
             </span>
             <span className="text-[10px]">·</span>
-            <span className="tabular-nums">{formattedTs}</span>
+            <span className="tabular-nums">
+              <EntryTimestamp ts={displayTs} fallback="刚刚" />
+            </span>
           </div>
         )}
 
@@ -194,6 +197,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               <MessageRenderer
                 content={entry.text}
                 thinking={entry.thinking}
+                thinkingDurationMs={showThinking ? entry.telemetry?.thinkingDurationMs : undefined}
                 allBots={allBots}
                 onSelectBot={onSelectBot}
                 showThinking={showThinking}

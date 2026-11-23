@@ -145,15 +145,19 @@ export class ExtensionsDb {
         ttft_ms REAL,
         tokens_per_second REAL,
         duration_ms REAL,
+        thinking_duration_ms REAL,
         tool_call_count INTEGER,
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_entry_telemetry_conv ON entry_telemetry (conversation_id);
     `);
-    // Idempotent column migration for existing `extensions.db` files created before `duration_ms`.
+    // Idempotent column migration for existing `extensions.db` files created before `duration_ms` / `thinking_duration_ms`.
     const telemetryCols = this.db.prepare('PRAGMA table_info(entry_telemetry)').all() as Array<{ name: string }>;
     if (!telemetryCols.some((col) => col.name === 'duration_ms')) {
       this.db.exec('ALTER TABLE entry_telemetry ADD COLUMN duration_ms REAL');
+    }
+    if (!telemetryCols.some((col) => col.name === 'thinking_duration_ms')) {
+      this.db.exec('ALTER TABLE entry_telemetry ADD COLUMN thinking_duration_ms REAL');
     }
   }
 
@@ -705,18 +709,20 @@ export class ExtensionsDb {
     ttftMs?: number;
     tokensPerSecond?: number;
     durationMs?: number;
+    thinkingDurationMs?: number;
     toolCallCount?: number;
     now?: number;
   }): void {
     const now = input.now ?? Date.now();
     this.db
       .prepare(
-        `INSERT INTO entry_telemetry (entry_id, conversation_id, ttft_ms, tokens_per_second, duration_ms, tool_call_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO entry_telemetry (entry_id, conversation_id, ttft_ms, tokens_per_second, duration_ms, thinking_duration_ms, tool_call_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(entry_id) DO UPDATE SET
            ttft_ms = COALESCE(excluded.ttft_ms, entry_telemetry.ttft_ms),
            tokens_per_second = COALESCE(excluded.tokens_per_second, entry_telemetry.tokens_per_second),
            duration_ms = COALESCE(excluded.duration_ms, entry_telemetry.duration_ms),
+           thinking_duration_ms = COALESCE(excluded.thinking_duration_ms, entry_telemetry.thinking_duration_ms),
            tool_call_count = COALESCE(excluded.tool_call_count, entry_telemetry.tool_call_count)`,
       )
       .run(
@@ -725,6 +731,9 @@ export class ExtensionsDb {
         typeof input.ttftMs === 'number' && Number.isFinite(input.ttftMs) ? input.ttftMs : null,
         typeof input.tokensPerSecond === 'number' && Number.isFinite(input.tokensPerSecond) ? input.tokensPerSecond : null,
         typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) ? input.durationMs : null,
+        typeof input.thinkingDurationMs === 'number' && Number.isFinite(input.thinkingDurationMs)
+          ? input.thinkingDurationMs
+          : null,
         typeof input.toolCallCount === 'number' && Number.isFinite(input.toolCallCount) ? input.toolCallCount : null,
         now,
       );
@@ -732,22 +741,29 @@ export class ExtensionsDb {
 
   getEntryTelemetry(
     entryId: string,
-  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined {
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined {
     const row = this.db
-      .prepare('SELECT ttft_ms, tokens_per_second, duration_ms, tool_call_count FROM entry_telemetry WHERE entry_id = ?')
+      .prepare(
+        'SELECT ttft_ms, tokens_per_second, duration_ms, thinking_duration_ms, tool_call_count FROM entry_telemetry WHERE entry_id = ?',
+      )
       .get(entryId) as
       | {
           ttft_ms: number | null;
           tokens_per_second: number | null;
           duration_ms: number | null;
+          thinking_duration_ms: number | null;
           tool_call_count: number | null;
         }
       | undefined;
     if (!row) return undefined;
-    const out: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> = {};
+    const out: Pick<
+      EntryTelemetry,
+      'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'
+    > = {};
     if (typeof row.ttft_ms === 'number') out.ttftMs = row.ttft_ms;
     if (typeof row.tokens_per_second === 'number') out.tokensPerSecond = row.tokens_per_second;
     if (typeof row.duration_ms === 'number') out.durationMs = row.duration_ms;
+    if (typeof row.thinking_duration_ms === 'number') out.thinkingDurationMs = row.thinking_duration_ms;
     if (typeof row.tool_call_count === 'number') out.toolCallCount = row.tool_call_count;
     return out;
   }

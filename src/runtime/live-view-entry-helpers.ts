@@ -77,7 +77,7 @@ export function formatExtCardEntry(
 
 export function extractEntryTelemetry(
   message: AssistantMessageLike & { content?: unknown; model?: unknown; provider?: unknown },
-  persisted?: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'>,
+  persisted?: Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'>,
   decodeTiming?: DecodeTimingResolver,
 ): EntryTelemetry | undefined {
   const out: EntryTelemetry = {};
@@ -114,6 +114,27 @@ export function extractEntryTelemetry(
         : persisted?.durationMs;
   if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
     out.durationMs = Math.round(durationMs);
+  }
+  const hasThinkingBlock =
+    Array.isArray(message.content) &&
+    (message.content as Array<{ type?: unknown; thinking?: unknown }>).some(
+      (b) => b?.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim().length > 0,
+    );
+  const firstTextMs =
+    resolvedTiming && typeof resolvedTiming === 'object' && typeof resolvedTiming.firstTextMs === 'number'
+      ? resolvedTiming.firstTextMs
+      : undefined;
+  const rawThinkingDurationMs =
+    hasThinkingBlock && typeof firstTextMs === 'number' && Number.isFinite(firstTextMs) && firstTextMs > 0
+      ? firstTextMs
+      : persisted?.thinkingDurationMs;
+  if (
+    typeof rawThinkingDurationMs === 'number' &&
+    Number.isFinite(rawThinkingDurationMs) &&
+    rawThinkingDurationMs > 0
+  ) {
+    out.thinkingDurationMs =
+      out.durationMs !== undefined ? Math.min(Math.round(rawThinkingDurationMs), out.durationMs) : Math.round(rawThinkingDurationMs);
   }
   if (typeof message.model === 'string' && message.model.trim()) {
     out.model = message.model.trim();
@@ -241,6 +262,8 @@ export function formatToolResultEntry(
   // guess "failed" from the absence of something else (see D44).
   const result = message as {
     isError?: boolean;
+    durationMs?: unknown;
+    timestamp?: unknown;
     details?: { taskId?: unknown; to?: unknown; title?: unknown; calls?: unknown } | null;
   };
   const details = result.details ?? {};
@@ -249,6 +272,18 @@ export function formatToolResultEntry(
   const taskId = typeof details.taskId === 'string' && details.taskId ? details.taskId : undefined;
   const to = typeof details.to === 'string' && details.to ? details.to : undefined;
   const title = typeof details.title === 'string' && details.title ? details.title : undefined;
+  const durationMs =
+    typeof result.durationMs === 'number' && Number.isFinite(result.durationMs) && result.durationMs >= 0
+      ? Math.round(result.durationMs)
+      : undefined;
+  const startedAt =
+    durationMs !== undefined &&
+    typeof result.timestamp === 'number' &&
+    Number.isFinite(result.timestamp) &&
+    result.timestamp > 0 &&
+    result.timestamp <= Date.now() + 24 * 60 * 60 * 1000
+      ? Math.max(1, Math.round(result.timestamp - durationMs))
+      : undefined;
   const nestedCalls: ThreadNestedCall[] | undefined = Array.isArray(details.calls)
     ? details.calls
         .filter(
@@ -287,6 +322,8 @@ export function formatToolResultEntry(
     taskId,
     to,
     title,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
     ...(nestedCalls && nestedCalls.length > 0 ? { nestedCalls } : {}),
   };
 }

@@ -133,13 +133,14 @@ export interface LiveViewDeps {
   extCardOf?(cardId: string): ExtCardView | undefined;
   entryTelemetryOf?(
     entryId: string,
-  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'toolCallCount'> | undefined;
+  ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
   recordEntryTelemetry?(input: {
     entryId: string;
     conversationId: string;
     ttftMs?: number;
     tokensPerSecond?: number;
     durationMs?: number;
+    thinkingDurationMs?: number;
     toolCallCount?: number;
   }): void;
   /** Resolves measured decode duration (ms) for completed assistant messages when tracked on this runtime. */
@@ -508,11 +509,12 @@ export function createLiveView(deps: LiveViewDeps) {
     indexEntry(conversationId: string, record: EntryRecord): void {
       const entry = this.toThreadEntry(record);
       if (entry?.role === 'assistant' && entry.telemetry && deps.recordEntryTelemetry) {
-        const { ttftMs, tokensPerSecond, durationMs, toolCallCount } = entry.telemetry;
+        const { ttftMs, tokensPerSecond, durationMs, thinkingDurationMs, toolCallCount } = entry.telemetry;
         if (
           ttftMs !== undefined ||
           tokensPerSecond !== undefined ||
           durationMs !== undefined ||
+          thinkingDurationMs !== undefined ||
           toolCallCount !== undefined
         ) {
           try {
@@ -522,6 +524,7 @@ export function createLiveView(deps: LiveViewDeps) {
               ttftMs,
               tokensPerSecond,
               durationMs,
+              thinkingDurationMs,
               toolCallCount,
             });
           } catch (error) {

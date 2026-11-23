@@ -25,9 +25,9 @@ import {
   ChatEntryRow,
   buildChatEntryRows,
   findTrailingProcessRowIndex,
-  formatEntryTimestamp,
   type ChatEntryRowModel,
 } from './ChatEntryRow';
+import { EntryTimestamp } from '../../components/EntryTimestamp';
 import { legacyTaskRefId } from '../../lib/legacyTaskRef';
 import { Hint } from '../../components/Tooltip';
 import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint';
@@ -355,7 +355,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     <StatusBadge status={task.status} />
                     <span className="flex-1 min-w-0 truncate text-[var(--text-primary)]">{task.title}</span>
                     <span className="flex-shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
-                      {formatEntryTimestamp(task.createdAt)}
+                      <EntryTimestamp ts={task.createdAt} />
                     </span>
                   </button>
                 </Hint>

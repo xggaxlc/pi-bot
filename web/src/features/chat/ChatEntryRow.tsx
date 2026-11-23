@@ -191,6 +191,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
           showTurnHeader
             ? {
                 activeBot,
+                timestamp: displayTs,
                 timestampLabel: formatEntryTimestamp(displayTs),
                 streaming: turnStreaming,
               }

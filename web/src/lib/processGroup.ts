@@ -109,6 +109,10 @@ export interface ProcessGroupItem {
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
+  /** 该步骤的耗时（毫秒，单调时钟测量）。 */
+  durationMs?: number;
+  /** 该步骤的开始墙钟时间戳（毫秒，仅用于合并并行调用的重叠区间）。 */
+  startedAt?: number;
   /** `codemode` 等容器工具内部的嵌套工具调用步骤。 */
   nestedTools?: readonly ProcessNestedToolItem[];
 }
@@ -123,6 +127,65 @@ export interface ProcessGroupView {
   toolLabels: string[];
   /** 当前组是否仍处于未出正文/仍在执行的活跃回合中。 */
   live?: boolean;
+  /** 过程组内已完成步骤的合并耗时（毫秒，并行重叠区间已去重）。 */
+  durationMs?: number;
+}
+
+/** 格式化过程步骤耗时：`320ms` / `4.7s` / `1m 23s` / `1h 2m`。 */
+export function formatProcessDuration(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+/**
+ * 汇总过程组内各步骤的耗时：带 `startedAt` 的步骤按时间区间求并集（避免并行工具重复叠加、
+ * 同时跳过人工审批等待或重启间隙），无 `startedAt` 的步骤直接累加 `durationMs`。
+ */
+export function computeProcessGroupDurationMs(items: readonly ProcessGroupItem[]): number | undefined {
+  const intervals: Array<[number, number]> = [];
+  let unplacedMs = 0;
+  let hasAny = false;
+
+  for (const item of items) {
+    const d = item.durationMs;
+    if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) continue;
+    hasAny = true;
+    if (typeof item.startedAt === 'number' && Number.isFinite(item.startedAt) && item.startedAt > 0) {
+      intervals.push([item.startedAt, item.startedAt + d]);
+    } else {
+      unplacedMs += d;
+    }
+  }
+
+  if (!hasAny) return undefined;
+
+  let mergedMs = 0;
+  if (intervals.length > 0) {
+    intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let [curStart, curEnd] = intervals[0]!;
+    for (let i = 1; i < intervals.length; i += 1) {
+      const [nextStart, nextEnd] = intervals[i]!;
+      if (nextStart <= curEnd) {
+        if (nextEnd > curEnd) curEnd = nextEnd;
+      } else {
+        mergedMs += curEnd - curStart;
+        curStart = nextStart;
+        curEnd = nextEnd;
+      }
+    }
+    mergedMs += curEnd - curStart;
+  }
+
+  return Math.round(mergedMs + unplacedMs);
 }
 
 export interface LiveToolProgress {
@@ -297,20 +360,38 @@ function mapPersistedNestedCalls(
 
 function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
   const key = entry.id ? `${entry.id}:${entry.seq ?? index}` : `proc-${index}`;
+  const startedAt =
+    typeof entry.startedAt === 'number' && Number.isFinite(entry.startedAt) && entry.startedAt > 0
+      ? entry.startedAt
+      : undefined;
   if (entry.role === 'tool') {
+    const durationMs =
+      typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0
+        ? entry.durationMs
+        : undefined;
     return {
       key,
       kind: 'tool',
       toolName: entry.toolName,
       text: entry.text,
       failed: entry.failed,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
       nestedTools: mapPersistedNestedCalls(key, entry.nestedCalls),
     };
   }
+  const durationMs =
+    typeof entry.telemetry?.durationMs === 'number' &&
+    Number.isFinite(entry.telemetry.durationMs) &&
+    entry.telemetry.durationMs >= 0
+      ? entry.telemetry.durationMs
+      : undefined;
   return {
     key,
     kind: 'thinking',
     text: (entry.thinking ?? '').trim(),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
   };
 }
 
@@ -351,6 +432,7 @@ export function buildProcessGroupLayout(
       }
     }
 
+    const durationMs = computeProcessGroupDurationMs(runItems);
     anchors.set(runStart, {
       id: runItems[0].key,
       items: runItems,
@@ -358,6 +440,7 @@ export function buildProcessGroupLayout(
       toolCount,
       failedCount,
       toolLabels: Array.from(labelSet),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     });
 
     runStart = -1;
@@ -401,6 +484,7 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
     a.thinkingCount !== b.thinkingCount ||
     a.toolCount !== b.toolCount ||
     a.failedCount !== b.failedCount ||
+    a.durationMs !== b.durationMs ||
     Boolean(a.live) !== Boolean(b.live)
   ) {
     return false;
@@ -415,6 +499,8 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.text !== y.text ||
       x.failed !== y.failed ||
       x.status !== y.status ||
+      x.durationMs !== y.durationMs ||
+      x.startedAt !== y.startedAt ||
       (x.nestedTools?.length ?? 0) !== (y.nestedTools?.length ?? 0)
     ) {
       return false;
@@ -539,6 +625,7 @@ export function mergeLiveProcessGroup(params: {
   }
 
   const hasActiveItem = items.some((i) => i.status === 'running' || i.status === 'pending');
+  const durationMs = computeProcessGroupDurationMs(items);
 
   return {
     id: trailingGroup?.id ?? 'live-process',
@@ -548,6 +635,7 @@ export function mergeLiveProcessGroup(params: {
     failedCount,
     toolLabels: Array.from(labelSet),
     live: hasActiveItem || !hasMainContent,
+    ...(durationMs !== undefined ? { durationMs } : {}),
   };
 }
 
@@ -580,17 +668,35 @@ export function buildFoldedProcessLayout(
     ) {
       const prevGroup = layout.anchors.get(prevAnchorIndex);
       if (prevGroup) {
+        const trailingDurationMs =
+          typeof e.telemetry?.thinkingDurationMs === 'number' &&
+          Number.isFinite(e.telemetry.thinkingDurationMs) &&
+          e.telemetry.thinkingDurationMs >= 0
+            ? e.telemetry.thinkingDurationMs
+            : undefined;
+        const trailingStartedAt =
+          trailingDurationMs !== undefined &&
+          typeof e.startedAt === 'number' &&
+          Number.isFinite(e.startedAt) &&
+          e.startedAt > 0
+            ? e.startedAt
+            : undefined;
+        const nextItems: ProcessGroupItem[] = [
+          ...prevGroup.items,
+          {
+            key: `${e.id || `entry-${i}`}-trailing-thinking`,
+            kind: 'thinking',
+            text: e.thinking,
+            ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
+            ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
+          },
+        ];
+        const durationMs = computeProcessGroupDurationMs(nextItems);
         layout.anchors.set(prevAnchorIndex, {
           ...prevGroup,
           thinkingCount: prevGroup.thinkingCount + 1,
-          items: [
-            ...prevGroup.items,
-            {
-              key: `${e.id || `entry-${i}`}-trailing-thinking`,
-              kind: 'thinking',
-              text: e.thinking,
-            },
-          ],
+          items: nextItems,
+          ...(durationMs !== undefined ? { durationMs } : {}),
         });
         thinkingFolded.add(i);
       }

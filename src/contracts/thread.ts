@@ -103,8 +103,20 @@ export interface ThreadEntry {
   failed?: boolean;
   /** `tool` / `app.scheduled-report`: dispatched task or schedule title, from structured fields (never parsed from text). */
   title?: string;
-  /** `tool` only (e.g. `codemode`): nested tool calls executed inside this call. */
+  /**
+   * `tool` only: nested tool calls executed inside this call (`codemode`).
+   */
   nestedCalls?: ThreadNestedCall[];
+  /**
+   * `tool` only: tool execution duration in ms from `ToolResultMessage.durationMs`.
+   */
+  durationMs?: number;
+  /**
+   * `assistant` / `tool` only: execution start wall-clock timestamp in ms (from `AssistantMessage.timestamp`
+   * or `ToolResultMessage.timestamp - durationMs`). Used strictly to deduplicate overlapping parallel intervals
+   * in process summaries; display timestamps still use `ts` (`data.at`, D28).
+   */
+  startedAt?: number;
   /**
    * `app.compaction` only: the `seq` of the first entry the compaction **kept** (`record.head`). A compaction
    * summary is appended at the tail but describes a boundary further up, so the UI sorts it by this key to draw
