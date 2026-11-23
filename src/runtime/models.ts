@@ -423,13 +423,15 @@ export class ModelManager {
     return this._catalogVersion;
   }
 
-  /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI. */
-  private async createRuntime(modelsPath: string | null): Promise<ModelRuntime> {
-    const base = await ModelRuntime.create({
-      modelsPath,
-      authPath: path.join(DATA_DIR, 'model-runtime', 'auth.json'),
-      modelsStorePath: path.join(DATA_DIR, 'model-runtime', 'models-store.json'),
-    });
+  /**
+   * The subscription side of the runtime.
+   *
+   * Its own models.json is `{}`: the account catalog exists in memory only (the slugs
+   * `api.openai.com/v1/models` returned, mapped onto the native catalog), and only `login`/`logout` own its
+   * lifecycle (`clear()` + `refresh()`). Anything that rebuilds the models.json runtime therefore has to keep
+   * this instance — see `rebuildRuntime` (#495).
+   */
+  private async createDirectConnection(): Promise<DirectConnection> {
     const dir = path.join(DATA_DIR, 'model-runtime', 'direct');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const config = path.join(dir, 'models.json');
@@ -437,7 +439,20 @@ export class ModelManager {
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     const direct = await ModelRuntime.create({ modelsPath: config,
       authPath: path.join(dir, 'auth.json'), modelsStorePath: path.join(dir, 'models-store.json') });
-    this.directConnection = new DirectConnection(direct);
+    return new DirectConnection(direct);
+  }
+
+  /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI.
+   *
+   * `connection` reuses a subscription runtime the caller already owns instead of building a new one.
+   */
+  private async createRuntime(modelsPath: string | null, connection?: DirectConnection): Promise<ModelRuntime> {
+    const base = await ModelRuntime.create({
+      modelsPath,
+      authPath: path.join(DATA_DIR, 'model-runtime', 'auth.json'),
+      modelsStorePath: path.join(DATA_DIR, 'model-runtime', 'models-store.json'),
+    });
+    this.directConnection = connection ?? await this.createDirectConnection();
     return connectModels(base, this.directConnection);
   }
 
@@ -461,9 +476,16 @@ export class ModelManager {
     }
   }
 
-  /** Rebuilds the runtime after models.json changed underneath it (persisted catalogs are restored). */
+  /**
+   * Rebuilds the runtime after models.json changed underneath it (persisted catalogs are restored).
+   *
+   * Only the models.json side is rebuilt. The subscription runtime never reads that file, and its account
+   * catalog lives in memory: a replacement would publish an empty `chatgpt-subscription` group until the next
+   * catalog refresh, which a heal does not schedule (#495). The caller's connection is reused and the swap is
+   * one assignment, so no model set is empty in between.
+   */
   private async rebuildRuntime(): Promise<void> {
-    const replacement = await this.createRuntime(resolveModelsJsonPath());
+    const replacement = await this.createRuntime(resolveModelsJsonPath(), this.directConnection);
     this.runtime = replacement;
     this.authenticatedModels = await this.authenticatedCatalog(replacement);
     this.modelsJsonCache = null;
