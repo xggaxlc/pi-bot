@@ -210,3 +210,141 @@ test('GET /api/uploads/usage：只读占用统计，带配额与保留天数', a
   assert.ok(Array.isArray(body.bots) && body.bots.length >= 1);
   assert.ok(body.totalFiles >= 1, 'the fresh upload from the earlier test is counted');
 });
+
+test('大附件流式投递期间触发 UploadsGc 配额清扫（远端分块与本机分块）：在途文件不被移进回收站，投递完成后可直接下载（#466）', async () => {
+  const { resolveUpload } = await import('../src/media/inbound-attachments.js');
+  const { prepareOutboundFileAsync } = await import('../src/media/outbound-files.js');
+
+  // 1. `.part` 暂存文件既不被下载路由解析，也不被 isStoredUploadPresent 当成已就绪附件
+  const uploadsDir = botUploadsDir(bot.id);
+  const fakePartName = `${storedName('stagingpart')}.part`;
+  const fakePartPath = path.join(uploadsDir, fakePartName);
+  fs.writeFileSync(fakePartPath, PNG);
+  assert.equal(resolveUpload(bot.id, fakePartName), undefined, '.part staging name must not resolve for download');
+  assert.equal(isStoredUploadPresent(bot.id, fakePartName), false, '.part staging name must not count as present');
+  const partResp = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/uploads/${encodeURIComponent(fakePartName)}`);
+  assert.equal(partResp.status, 404, 'GET /api/bots/:id/uploads/:name must reject .part staging files');
+  fs.unlinkSync(fakePartPath);
+
+  // 2. 远端多块流式投递进行到中途时触发极低配额 GC：旧已完成文件被移入回收站，在途 .part 文件安然无恙，最终卡片可下载
+  const tightGc = new UploadsGc({
+    botIds: () => [bot.id],
+    policy: () => ({ retentionDays: 30, quotaMb: 0.0001 }), // ~104 bytes quota
+  });
+  const oldCompleted = plant(uploadsDir, storedName('oldcompleted'), 2, Buffer.alloc(600, 7));
+
+  const remotePayload = Buffer.concat([PNG, Buffer.alloc(2048, 0x41)]);
+  let sweptMidRemote = false;
+  let midRemotePartFiles: string[] = [];
+  const remoteEnv = {
+    async canonicalPath(p: string) {
+      return { ok: true as const, value: p };
+    },
+    async fileInfo() {
+      return { ok: true as const, value: { kind: 'file' as const, size: remotePayload.length, mtimeMs: Date.now() } };
+    },
+    async readBinaryFile() {
+      throw new Error('must stream via openBinaryReader');
+    },
+    async openBinaryReader() {
+      return {
+        ok: true as const,
+        value: {
+          async info() {
+            return {
+              ok: true as const,
+              value: { kind: 'file' as const, size: remotePayload.length, mtimeMs: Date.now() },
+            };
+          },
+          async read(offset: number, length: number) {
+            if (offset > 0 && !sweptMidRemote) {
+              sweptMidRemote = true;
+              midRemotePartFiles = fs.readdirSync(uploadsDir).filter((n) => n.endsWith('.part'));
+              // Mid-stream quota sweep while the first chunk is already on disk under `<storedName>.part`
+              const midGc = tightGc.runOnce();
+              assert.equal(midGc.ok, true);
+            }
+            if (offset >= remotePayload.length) return { ok: true as const, value: new Uint8Array(0) };
+            const slice = remotePayload.subarray(offset, Math.min(offset + Math.min(length, 700), remotePayload.length));
+            return { ok: true as const, value: new Uint8Array(slice) };
+          },
+          async close() {
+            return { ok: true as const, value: undefined };
+          },
+        },
+      };
+    },
+  };
+
+  const remoteSent = await platform.sendFile({
+    botId: bot.id,
+    conversationId,
+    rawPath: 'chart.png',
+    caption: '远端大图',
+    remote: { env: remoteEnv as never, root: '/srv/work', context: BACKGROUND_CONTEXT },
+  });
+  assert.equal(remoteSent.ok, true, remoteSent.message);
+  assert.equal(sweptMidRemote, true, 'GC ran mid-stream during remote delivery');
+  assert.equal(midRemotePartFiles.length, 1, 'in-progress remote file lived under .part during streaming');
+  assert.equal(fs.existsSync(oldCompleted), false, 'older completed file was swept by quota');
+  assert.equal(
+    fs.readdirSync(uploadsDir).filter((n) => n.endsWith('.part')).length,
+    0,
+    'no .part files remain after delivery finishes',
+  );
+
+  const remoteEntries = (await platform.transcriptWindow(conversationId, 200)).entries.filter(
+    (e) => e.role === 'bot-file' && e.text === '远端大图',
+  );
+  assert.equal(remoteEntries.length, 1, 'delivered remote bot-file card is visible in transcript');
+  const remoteUrl = remoteEntries[0]!.attachments?.[0]?.url;
+  assert.ok(remoteUrl);
+  const downloadRemote = await app.request(remoteUrl!);
+  assert.equal(downloadRemote.status, 200, 'delivered remote attachment downloads cleanly with 200');
+  assert.equal(Buffer.from(await downloadRemote.arrayBuffer()).length, remotePayload.length);
+
+  // 3. 本机多块流式复制（> 1 MB 触发多次 read）中途跑 GC：同样不会把在途文件移走
+  const localRoot = platform.ensureHome(bot.id);
+  const localLargePayload = Buffer.concat([PNG, Buffer.alloc(1500 * 1024, 0x5a)]);
+  const localSource = path.join(localRoot, 'local-large.png');
+  fs.writeFileSync(localSource, localLargePayload);
+
+  const origOpen = fs.promises.open;
+  let sweptMidLocal = false;
+  let midLocalPartFiles: string[] = [];
+  fs.promises.open = (async (...args: Parameters<typeof fs.promises.open>) => {
+    const handle = await origOpen(...args);
+    if (String(args[0]) === localSource) {
+      const origRead = handle.read.bind(handle);
+      let reads = 0;
+      handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+        reads += 1;
+        if (reads === 2 && !sweptMidLocal) {
+          sweptMidLocal = true;
+          midLocalPartFiles = fs.readdirSync(uploadsDir).filter((n) => n.endsWith('.part'));
+          const midGc = tightGc.runOnce();
+          assert.equal(midGc.ok, true);
+        }
+        return await origRead(...readArgs);
+      }) as typeof handle.read;
+    }
+    return handle;
+  }) as typeof fs.promises.open;
+
+  try {
+    const localDelivery = await prepareOutboundFileAsync({
+      botId: bot.id,
+      root: localRoot,
+      rawPath: localSource,
+      archived: false,
+      round: { count: 0, bytes: 0 },
+    });
+    assert.equal(sweptMidLocal, true, 'GC ran mid-stream during local multi-chunk copy');
+    assert.equal(midLocalPartFiles.length, 1, 'in-progress local file lived under .part during streaming');
+    assert.equal(fs.existsSync(localDelivery.path), true, 'published local delivery exists on disk');
+    assert.equal(fs.statSync(localDelivery.path).size, localLargePayload.length);
+  } finally {
+    fs.promises.open = origOpen;
+  }
+});
+

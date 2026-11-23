@@ -201,9 +201,10 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
   return saved;
 }
 
-/** Basename only. `..` and nested paths are refused. */
+/** Basename only. `..`, nested paths, and unfinished `.part` staging files are refused. */
 export function resolveUpload(botId: string, rawName: string): string | undefined {
   if (!rawName || rawName === '.' || rawName === '..' || rawName !== path.basename(rawName)) return undefined;
+  if (rawName.endsWith('.part') || rawName.startsWith('.')) return undefined;
   const root = path.resolve(botUploadsDir(botId));
   const file = path.resolve(root, rawName);
   if (file !== path.join(root, rawName)) return undefined;

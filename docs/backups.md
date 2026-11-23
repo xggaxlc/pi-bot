@@ -104,6 +104,8 @@ bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类
 满 7 天才物理删。同一个 `trash/` 目录下，但和 Bot 回收站是两套（`pruneUploadsTrash` 只删过期的文件，不碰 `bots--*`）。
 
 - 只搬不拷：`rename` 在同一个文件系统里是原子的；搬失败文件留在 `uploads/`（安全的那一边），**没有** copy-then-delete。
+- `uploads.quotaMb` 是**在线 `uploads/` 目录的清理目标**，而非整机磁盘硬上限：被移入 `trash/uploads/` 的文件在 7 天保留期满前仍占用磁盘空间。
+- 还在流式写入中的出站文件先落在 `<storedName>.part` 暂存名下，全部写完并通过校验后才原子 `rename` 为 `<storedName>`，并在 `app.bot-file` 卡片落库前挂在途保护；`*.part` 暂存文件与在途提交不进入 `UploadsGc` 清理候选，也不会被下载路由暴露（#466）。
 - 启动剪枝只搬不删；物理删在每日那一轮里、**排在备份成功之后** —— 备份失败的一轮一个文件都不会删。
 - 列 / 恢复：`GET /api/trash/uploads`（`bucket` / `botId` / `storedName` / `bytes` / `trashedAt` / `taken`，无路径）、
   `POST /api/trash/uploads/restore`（同名 409 不覆盖）。
