@@ -13,7 +13,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { botDir, botUploadsDir } = await import('../src/config.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { UploadsGc, invalidateUploadsIndex, isStoredUploadPresent, parseUploadUrl, planUploadsCleanup } =
+const { UploadsGc, invalidateUploadsIndex, isStoredUploadPresent, listBotUploads, parseUploadUrl, planUploadsCleanup } =
   await import('../src/media/uploads-gc.js');
 
 /**
@@ -58,6 +58,10 @@ function plant(dir: string, name: string, ageDays: number, bytes = PNG): string 
 }
 
 const storedName = (tag: string): string => `${tag.padEnd(32, '0')}.png`;
+
+/** A name in the shape `randomStoredName` really produces: 32 lowercase hex digits + an optional extension. */
+const HEX = '0123456789abcdef'.repeat(2);
+const hexName = (ext = ''): string => `${HEX}${ext}`;
 
 // ------------------------------------------------------------------ planning (pure)
 
@@ -217,7 +221,7 @@ test('大附件流式投递期间触发 UploadsGc 配额清扫（远端分块与
 
   // 1. `.part` 暂存文件既不被下载路由解析，也不被 isStoredUploadPresent 当成已就绪附件
   const uploadsDir = botUploadsDir(bot.id);
-  const fakePartName = `${storedName('stagingpart')}.part`;
+  const fakePartName = `${hexName('.png')}.part`;
   const fakePartPath = path.join(uploadsDir, fakePartName);
   fs.writeFileSync(fakePartPath, PNG);
   assert.equal(resolveUpload(bot.id, fakePartName), undefined, '.part staging name must not resolve for download');
@@ -348,3 +352,99 @@ test('大附件流式投递期间触发 UploadsGc 配额清扫（远端分块与
   }
 });
 
+
+// ------------------------------------------------------------------ staging names vs. the user's own file names
+// #481 staged outbound copies as `<storedName>.part` and skipped "anything ending in .part or starting with ." —
+// which also matched real attachments, because an inbound upload keeps the user's file name. `.env.txt` and
+// `notes.part` became invisible (resolveUpload → undefined, isStoredUploadPresent → false) and were never collected.
+
+test('暂存名判定：只有 `<32hex>[.<ext>].part` 算暂存，`.env` / `notes.part` 这类真实文件名不算', async () => {
+  const { isStagingUploadName } = await import('../src/media/uploads-gc.js');
+  for (const name of [`${hexName()}.part`, `${hexName('.mp4')}.part`, `${hexName('.zip')}.part`]) {
+    assert.equal(isStagingUploadName(name), true, `staged: ${name}`);
+  }
+  for (const name of [
+    '.env',
+    '.env.txt',
+    'notes.part',
+    '报告.part',
+    'readme.md',
+    'a.txt',
+    hexName('.png'),
+    hexName(),
+    '',
+    '.',
+  ]) {
+    assert.equal(isStagingUploadName(name), false, `a real file name: ${JSON.stringify(name)}`);
+  }
+});
+
+test('resolveUpload：`.env` / `.env.txt` / `notes.part` 能解析并下载，暂存名照旧拒绝（#481 回归）', async () => {
+  const { resolveUpload, storeAttachments } = await import('../src/media/inbound-attachments.js');
+  const uploads = botUploadsDir(bot.id);
+
+  // The real path: whatever the user sends is what `storeAttachments` writes, and what the route must serve.
+  const savedEnv = await storeAttachments(bot.id, [
+    { name: '.env', mime: 'text/plain', bytes: Buffer.from('API_KEY=1\n') },
+  ]);
+  assert.equal(savedEnv[0]!.storedName, '.env.txt', 'a dot file lands as .env.txt');
+  const savedPart = await storeAttachments(bot.id, [
+    { name: 'notes.part', mime: 'application/octet-stream', bytes: Buffer.from('hello\n') },
+  ]);
+  assert.equal(savedPart[0]!.storedName, 'notes.part', 'a user file may legitimately end in .part');
+
+  for (const saved of [savedEnv[0]!, savedPart[0]!]) {
+    assert.equal(resolveUpload(bot.id, saved.storedName), saved.path, `resolvable: ${saved.storedName}`);
+    assert.equal(isStoredUploadPresent(bot.id, saved.storedName), true, `visible in the transcript: ${saved.storedName}`);
+    assert.equal(
+      listBotUploads(bot.id).some((file) => file.storedName === saved.storedName),
+      true,
+      `the sweep can see it (so it can also expire): ${saved.storedName}`,
+    );
+    const response = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/uploads/${encodeURIComponent(saved.storedName)}`);
+    assert.equal(response.status, 200, `the download route serves it: ${saved.storedName}`);
+  }
+
+  // Staging shapes are still refused: never resolvable, never "present".
+  assert.ok(fs.existsSync(uploads));
+  for (const name of [`${hexName()}.part`, `${hexName('.mp4')}.part`]) {
+    assert.equal(resolveUpload(bot.id, name), undefined, `staged: ${name}`);
+    assert.equal(isStoredUploadPresent(bot.id, name), false, `staged: ${name}`);
+    const response = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/uploads/${encodeURIComponent(name)}`);
+    assert.equal(response.status, 404, `the download route refuses it: ${name}`);
+  }
+});
+
+test('清理：崩溃留下的过期 `.part` 被收走，正在写的和用户自己的 `.part` 都留着', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-gc-staging-'));
+  const stale = plant(dir, `${hexName()}.part`, 3);
+  const staleWithExt = plant(dir, `${hexName('.mp4')}.part`, 30);
+  const inProgress = plant(dir, `${hexName('.png')}.part`, 1 / (24 * 60)); // one minute old
+  const userPart = plant(dir, 'notes.part', 3);
+  const userEnv = plant(dir, '.env.txt', 3);
+  const finished = plant(dir, hexName('.png'), 3);
+
+  // Retention is effectively off: only the staging rule can remove anything here.
+  const gc = new UploadsGc({
+    botIds: () => ['staging-bot'],
+    dirOf: () => dir,
+    policy: () => ({ retentionDays: 36500, quotaMb: 2048 }),
+  });
+  const result = gc.runOnce();
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.stagingRemoved, 2, `only the stale staging files went: ${JSON.stringify(result)}`);
+  assert.equal(result.removed, 2);
+  assert.equal(fs.existsSync(stale), false, 'a .part from a crashed delivery is reaped');
+  assert.equal(fs.existsSync(staleWithExt), false, 'the <32hex>.<ext>.part shape too');
+  assert.equal(fs.existsSync(inProgress), true, 'a fresh .part may be a copy that is still running');
+  assert.equal(fs.existsSync(userPart), true, "the user's own notes.part is a real attachment");
+  assert.equal(fs.existsSync(userEnv), true, '.env.txt is a real attachment');
+  assert.equal(fs.existsSync(finished), true, 'a finished upload is untouched by the staging rule');
+
+  // And the reaped file is in the trash, not unlinked: the same reversibility as every other sweep (D180).
+  const trashed = fs.existsSync(path.join(data, 'trash', 'uploads'));
+  assert.equal(trashed, true, 'reaped staging files go to the trash');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

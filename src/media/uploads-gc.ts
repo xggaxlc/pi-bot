@@ -66,15 +66,26 @@ export function parseUploadUrl(url: unknown): { botId: string; storedName: strin
  * Unfinished outbound deliveries stream into `<storedName>.part` first and are atomically renamed to
  * `<storedName>` only after every chunk is validated and flushed to disk (#466).
  *
- * Anything ending in `.part` (or starting with `.`) is a staging file: it must never be served as a finished
- * attachment, never count as present in `isStoredUploadPresent`, and never enter `listBotUploads` / `UploadsGc`
- * quota or retention candidates while the transfer is still running.
+ * A staging file must never be served as a finished attachment, never count as present in `isStoredUploadPresent`,
+ * and never enter `listBotUploads` / `UploadsGc` quota or retention candidates while the transfer is still running.
+ *
+ * **The test has to be the exact generated shape, not "looks unfinished"** (#481 follow-up). Outbound copies are
+ * named by `randomStoredName` — 32 lowercase hex digits plus an optional `.[a-z0-9]{1,8}` extension — so the only
+ * names a delivery can stage are `<32 hex>.part` and `<32 hex>.<ext>.part`. Inbound uploads keep the user's own
+ * file name (`uniqueName`), which really can be `.env` (stored as `.env.txt`) or `notes.part`; the earlier rule
+ * (`endsWith('.part') || startsWith('.')`) hid those from the download route, `isStoredUploadPresent` and the sweep
+ * forever — invisible in the transcript, never counted, never collected.
  */
 export const STAGING_UPLOAD_SUFFIX = '.part';
 
+/** `<32 hex>` + optional `.<ext>` + `.part`: the only names `stagingUploadPath()` can produce. */
+const STAGING_UPLOAD_RE = /^[0-9a-f]{32}(\.[a-z0-9]{1,8})?\.part$/;
+
+/** A staging file older than this is a crash leftover: no copy takes a day. */
+export const STAGING_UPLOAD_STALE_MS = 24 * 60 * 60 * 1000;
+
 export function isStagingUploadName(name: string): boolean {
-  if (!name) return false;
-  return name.endsWith(STAGING_UPLOAD_SUFFIX) || name.startsWith('.');
+  return typeof name === 'string' && STAGING_UPLOAD_RE.test(name);
 }
 
 const inFlightUploadPaths = new Set<string>();
@@ -293,6 +304,45 @@ export function listAllUploads(botIds: readonly string[], dirOf?: (botId: string
   return botIds.flatMap((botId) => listBotUploads(botId, { dirOf }));
 }
 
+/**
+ * Staging files nobody is writing any more.
+ *
+ * A `.part` normally lives for the length of one copy — but a killed process (a restart mid-delivery) leaves the
+ * half-written file behind, and `listBotUploads` skips staging names **by design**, so it would sit in `uploads/`
+ * forever: invisible, uncounted, never swept. Age is the only signal there is — a copy in progress has a fresh
+ * mtime, a leftover from a crash a day ago does not.
+ */
+export function listStaleStagingUploads(
+  botIds: readonly string[],
+  options: { dirOf?: (botId: string) => string; now?: number; staleMs?: number } = {},
+): UploadEntry[] {
+  const now = options.now ?? Date.now();
+  const staleMs = options.staleMs ?? STAGING_UPLOAD_STALE_MS;
+  const out: UploadEntry[] = [];
+  for (const botId of botIds) {
+    const dir = uploadsDirOf(botId, options.dirOf);
+    let names: fs.Dirent[];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of names) {
+      if (!entry.isFile() || !isStagingUploadName(entry.name)) continue;
+      const file = path.join(dir, entry.name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(file);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || now - stat.mtimeMs <= staleMs) continue;
+      out.push({ botId, storedName: entry.name, path: file, bytes: stat.size, mtimeMs: stat.mtimeMs });
+    }
+  }
+  return out;
+}
+
 export interface UploadsUsage {
   bots: Array<{ botId: string; files: number; bytes: number }>;
   totalFiles: number;
@@ -342,6 +392,8 @@ export interface UploadsGcResult {
   failed: number;
   byAge: number;
   byQuota: number;
+  /** How many of `removed` were stale `.part` leftovers rather than finished uploads. */
+  stagingRemoved: number;
   /** `quotaMb` at the time of the run, echoed for the log line. */
   quotaMb: number;
   retentionDays: number;
@@ -403,6 +455,29 @@ export class UploadsGc {
     this.timer.unref?.();
   }
 
+  /**
+   * Move one batch out of `uploads/` into the trash, folding the outcome into `result`, and return how many files
+   * actually moved.
+   *
+   * **Never `unlink`** (D180): the file is renamed into `<data>/trash/uploads/<stamp>/<bot>/` and only the trash
+   * purge deletes it, 7 days later. A move that fails leaves the file where it was (the safe side).
+   */
+  private trashBatch(files: readonly UploadEntry[], at: number, result: UploadsGcResult): number {
+    if (files.length === 0) return 0;
+    const move =
+      this.deps.trash?.(files, at) ?? moveUploadsToTrash(files, { dataDir: this.deps.dataDir, now: at });
+    for (const entry of move.moved) {
+      result.removed += 1;
+      result.freedBytes += Math.max(0, entry.bytes);
+    }
+    // ENOENT (someone else removed it — a delete endpoint, a repeated sweep) is not a failure; anything else is.
+    for (const entry of move.failed) {
+      result.failed += 1;
+      log.warn(`uploads gc: moving ${entry.storedName} of bot ${entry.botId} to the trash failed (${entry.error})`);
+    }
+    return move.moved.length;
+  }
+
   /** One sweep. Returns what it did; never throws, and never lets a failure stop the timer chain. */
   runOnce(): UploadsGcResult {
     const policy = (this.deps.policy ?? uploadsGcPolicy)();
@@ -413,6 +488,7 @@ export class UploadsGc {
       failed: 0,
       byAge: 0,
       byQuota: 0,
+      stagingRemoved: 0,
       quotaMb: policy.quotaMb,
       retentionDays: policy.retentionDays,
     };
@@ -435,31 +511,29 @@ export class UploadsGc {
 
     result.byAge = plan.byAge;
     result.byQuota = plan.byQuota;
-    // **Never `unlink` an original path** (D180): the file is renamed into `<data>/trash/uploads/<stamp>/<bot>/` and
-    // only the trash purge deletes it, 7 days later. A move that fails leaves the file where it was (the safe side).
-    if (plan.remove.length > 0) {
-      const at = this.deps.now ? this.deps.now() : Date.now();
-      const move =
-        this.deps.trash?.(plan.remove, at) ??
-        moveUploadsToTrash(plan.remove, { dataDir: this.deps.dataDir, now: at });
-      for (const entry of move.moved) {
-        result.removed += 1;
-        result.freedBytes += Math.max(0, entry.bytes);
-      }
-      // ENOENT (someone else removed it — a delete endpoint, a repeated sweep) is not a failure; anything else is.
-      for (const entry of move.failed) {
-        result.failed += 1;
-        log.warn(`uploads gc: moving ${entry.storedName} of bot ${entry.botId} to the trash failed (${entry.error})`);
-      }
+    const at = this.deps.now ? this.deps.now() : Date.now();
+    this.trashBatch(plan.remove, at, result);
+    // Crash leftovers are not part of the plan (`listBotUploads` never sees a staging name), so they are reaped
+    // separately — same route out, same reversibility, and a fresh mtime means a copy is still running.
+    let staleStaging: UploadEntry[] = [];
+    try {
+      staleStaging = listStaleStagingUploads(this.deps.botIds(), { dirOf: this.deps.dirOf, now: at });
+    } catch (error) {
+      // Same rule as planning: a directory we cannot read must not take the sweep down.
+      result.ok = false;
+      result.error = error instanceof Error ? error.message : String(error);
+      log.warn('uploads gc: listing stale staging files failed', error);
     }
+    result.stagingRemoved = this.trashBatch(staleStaging, at, result);
     // The listing changed under the presence index; every bot that lost a file must be re-read.
     invalidateUploadsIndex();
 
     if (result.removed > 0) {
       log.info(
-        `uploads gc: moved ${result.removed} file(s) to the trash (${plan.freedBytes} bytes) — ` +
+        `uploads gc: moved ${result.removed} file(s) to the trash (${result.freedBytes} bytes) — ` +
           `${result.byAge} past ${policy.retentionDays} day(s), ${result.byQuota} over the ${policy.quotaMb} MB quota; ` +
-          `${plan.keptBytes} bytes kept`,
+          `${plan.keptBytes} bytes kept` +
+          (result.stagingRemoved > 0 ? `; ${result.stagingRemoved} stale .part leftover(s) reaped` : ''),
       );
     } else {
       log.info(
