@@ -123,6 +123,11 @@ function parseMeta(meta: unknown): Record<string, unknown> {
  * `now` 只用来夹「放弃过的行还值不值得看」：过了观察窗口（{@link RECEIPT_ROLLBACK_WATCH_MS}）就不再是候选，
  * 否则一堆收尾过的行会永远每 15 分钟读一次不存在的记录。生产行（2026-11-24）就在窗口内，升级后第一次扫描
  * 就会把 `delivered_at` 补上。
+ *
+ * **共享证据从整条回执的所有行取，不限于候选行**（#508）：副本与 `:re` 只记在**一行**上，而「有没有送达」是整条回执
+ * 的事。从 v0.38.4 升级上来的批里，旧版按行盖章——拿着副本证据的那一行已经 `delivered_at` 非空、早就不是候选；
+ * 只从候选行取并集等于把这份证据一起滤掉，剩下的行会读到原 id 已死，在「副本早已落地」的时候把整批写成
+ * `exhausted`，再念一条「没能送到」。同理，已盖章的成员本身就是「这条回执已送达」的证据（{@link PendingReceipt.settledAt}）。
  */
 export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly PendingReceipt[] {
   const rows = db
@@ -160,31 +165,72 @@ export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly Pe
       copies: state.receiptCopies,
     });
   }
-  // 同一条回执可能有好几行（一批共用一个 `receipt_id`）：副本记在其中的一行上，但「副本还活着没有」是**整条回执**
-  // 的事。按 `retryBaseOf(receipt_id)` 取并集，同 id 的每一行看到同一份副本表——否则同批的其它行会先判死，
-  // 顺手把「还在排队、真能送达」的那份副本清掉（#502 就是这个形状）。
-  const copiesByReceipt = new Map<string, string[]>();
-  for (const entry of pending) {
-    if (entry.receiptId === undefined || entry.copies.length === 0) continue;
-    const base = retryBaseOf(entry.receiptId);
-    const merged = copiesByReceipt.get(base) ?? [];
-    for (const copy of entry.copies) if (!merged.includes(copy)) merged.push(copy);
-    copiesByReceipt.set(base, merged);
-  }
-  // 换过的那把 `:re` 也只挂在**一行**的 `receipt_id` 上（`claimReceipt` 是单行 CAS）：和副本一样按 `retryBaseOf` 取
-  // 并集。否则拿着原 id 的那些行读不到「`:re` 还在排队」，会在它活着的时候把整批判死（#506）。
-  const retryByReceipt = new Map<string, string>();
-  for (const entry of pending) {
-    if (entry.receiptId === undefined || !isReceiptRetryRequest(entry.receiptId)) continue;
-    retryByReceipt.set(retryBaseOf(entry.receiptId), entry.receiptId);
-  }
+  // 同一条回执可能有好几行（一批共用一个 `receipt_id`）：副本 / `:re` 记在其中的一行上，但「副本还活着没有」是
+  // **整条回执**的事。按 `retryBaseOf(receipt_id)` 从**所有**行取并集（包括已经盖章的成员行），同 id 的每一行看到
+  // 同一份证据——否则同批的其它行会先判死，顺手把「还在排队、真能送达」的那份副本清掉（#502 / #508）。
+  const bases = new Set<string>();
+  for (const entry of pending) if (entry.receiptId !== undefined) bases.add(retryBaseOf(entry.receiptId));
+  const evidence = readReceiptEvidence(db, [...bases]);
   return pending.map(({ row, receiptId }) => {
     const base = receiptId === undefined ? undefined : retryBaseOf(receiptId);
-    const copies = base === undefined ? [] : copiesByReceipt.get(base) ?? [];
-    const retryId = base === undefined ? undefined : retryByReceipt.get(base);
-    const withCopies = copies.length === 0 ? row : { ...row, copies };
-    return retryId === undefined || retryId === receiptId ? withCopies : { ...withCopies, retryId };
+    const shared = base === undefined ? undefined : evidence.get(base);
+    const copies = shared?.copies ?? [];
+    const retryId = shared?.retryId;
+    const settledAt = shared?.deliveredAt;
+    let next: PendingReceipt = row;
+    if (copies.length > 0) next = { ...next, copies };
+    if (retryId !== undefined && retryId !== receiptId) next = { ...next, retryId };
+    if (settledAt !== undefined) next = { ...next, settledAt };
+    return next;
   });
+}
+
+/** 一条回执的共享证据（与行无关：整条回执所有行取并集）。 */
+interface ReceiptEvidence {
+  /** `meta.receipt_copies` 的并集（按写入顺序，不重复）。 */
+  readonly copies: string[];
+  /** 换过的那把 `:re`（某行的 `receipt_id` 就是它）。 */
+  retryId?: string;
+  /** 已经有成员盖过章（`delivered_at`）；值是最早的那一次。 */
+  deliveredAt?: number;
+}
+
+/** `receipt_id IN (base, base:re)` 的所有行（**不设 `delivered_at` 条件**）→ 按 `retryBaseOf` 合并的证据。 */
+function readReceiptEvidence(db: DatabaseSync, bases: readonly string[]): ReadonlyMap<string, ReceiptEvidence> {
+  const evidence = new Map<string, ReceiptEvidence>();
+  if (bases.length === 0) return evidence;
+  const ids = bases.flatMap((base) => [base, `${base}:re`]);
+  const marks = ids.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT delivered_at, meta
+         FROM work_items
+        WHERE json_extract(meta, '$.receipt_id') IN (${marks})
+        ORDER BY completed_at ASC, id ASC`,
+    )
+    .all(...ids) as unknown as { delivered_at: unknown; meta: unknown }[];
+  for (const row of rows) {
+    const state = receiptStateOf(row.meta);
+    if (state.receiptId === undefined) continue;
+    const base = retryBaseOf(state.receiptId);
+    const slot: ReceiptEvidence = evidence.get(base) ?? { copies: [] };
+    for (const copy of state.receiptCopies) if (!slot.copies.includes(copy)) slot.copies.push(copy);
+    if (isReceiptRetryRequest(state.receiptId)) slot.retryId = state.receiptId;
+    const deliveredAt = typeof row.delivered_at === 'number' ? row.delivered_at : Number(row.delivered_at);
+    if (row.delivered_at !== null && Number.isFinite(deliveredAt)) {
+      slot.deliveredAt = slot.deliveredAt === undefined ? deliveredAt : Math.min(slot.deliveredAt, deliveredAt);
+    }
+    evidence.set(base, slot);
+  }
+  return evidence;
+}
+
+/**
+ * 账本此刻记着的副本 id（整条回执的并集，含已盖章的成员行）。清场（`supersedeQueuedReceiptCopies`）用它：
+ * **读取器**交给清场，而不是快照——快照会把「登记 → 清场」之间那段异步窗口重新打开（#508）。
+ */
+export function registeredReceiptCopies(db: DatabaseSync, requestId: string): readonly string[] {
+  return readReceiptEvidence(db, [retryBaseOf(requestId)]).get(retryBaseOf(requestId))?.copies ?? [];
 }
 
 /**
@@ -193,6 +239,11 @@ export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly Pe
  * 条件三条：`receipt='required'`、`receipt_attempts` 是 0 或缺失、`receipt_id` 还是 `expectedReceiptId`
  * （`undefined` = 必须还没有）。赢了才把 `receipt_id` 换成这次的 id 并把 `receipt_attempts` 写成 1；
  * 输了的那个**不提交**——两个巡检同时补同一条回执时，只有这一个能交。
+ *
+ * 一个例外（#508）：`expectedReceiptId` 与 `requestId` **是同一把 `:re`**（这一行上写着的 id 已经它就是这次要交的）
+ * 时重新允许。那是「`claim` 赢了、`submit` 没跑」（进程在两者之间被杀）的唯一形状；同一个 id 再交一次是 D42 幂等的，
+ * 所以重新允许不破坏「两个巡检只有一个 `:re`」——想换 key 的那一方仍然过不去（`receipt_id` 不等于它的 requestId）。
+ * 少了这一条，那个窗口里的 `:re` 永远没人交（巡检每次都在这里被自己的 CAS 挡住）。
  *
  * 不写 `updated_at`：运行行的 `updated_at` 是派生的（`COALESCE(completed_at, started_at)`），账本只写自己那四
  * 个键与 `delivered_at`。
@@ -205,6 +256,13 @@ export function claimReceipt(
     input.expectedReceiptId === undefined
       ? "json_extract(meta, '$.receipt_id') IS NULL"
       : "json_extract(meta, '$.receipt_id') = ?";
+  // 「这一行上写着的 id 已经就是这次要交的那把 `:re`」= 只可能发生在 `claim` 赢了、`submit` 没跑的那一瞬（#508）。
+  // 这一种允许重新认领（同一个 id 再交一次是 D42 幂等的，不影响唯一性）；其余情况仍要 `receipt_attempts = 0`——
+  // 那一条计数就是「两个巡检只有一个能交」的保证。
+  const reentry = input.expectedReceiptId === input.requestId && isReceiptRetryRequest(input.requestId);
+  const attemptsGuard = reentry
+    ? '1 = 1'
+    : "COALESCE(json_extract(meta, '$.receipt_attempts'), 0) = 0";
   const params: string[] = [input.requestId, input.workId];
   if (input.expectedReceiptId !== undefined) params.push(input.expectedReceiptId);
   const result = db
@@ -215,7 +273,7 @@ export function claimReceipt(
           AND delivered_at IS NULL
           AND completed_at IS NOT NULL
           AND json_extract(meta, '$.receipt') = 'required'
-          AND COALESCE(json_extract(meta, '$.receipt_attempts'), 0) = 0
+          AND ${attemptsGuard}
           AND ${expected}`,
     )
     .run(...params);

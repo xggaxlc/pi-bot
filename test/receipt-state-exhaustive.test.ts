@@ -1,15 +1,16 @@
 /**
- * #506 回执状态机穷举器：把「一条回执 + 它的副本 + 它换过的那把 `:re` + 账本四键」的所有可达形态，用长度 ≤ N 的
- * 事件序列压一遍，每一步都调用**实现自己的判定函数**，断言 6 条不变量。
+ * #506 / #508 回执状态机穷举器：把「一条回执 + 它的副本 + 它换过的那把 `:re` + 同批的成员行 + 账本四键」的所有可达
+ * 形态，用长度 ≤ N 的事件序列压一遍，每一步都调用**实现自己的判定函数**，断言 9 条不变量。
  *
- * 真货 vs 适配层（适配层只有三处，见 {@link Model} 的头注）：
+ * 真货 vs 适配层（适配层只有五处，见 {@link Model} 的头注）：
  *
  * | 环节 | 这里用的 |
  * |---|---|
  * | 判定 | 真 `confirmSharedReceipt`（`confirmReceipt` 就是它） |
  * | 巡检 | 真 `createReceiptSweep`（内部真 `planReceiptStep`）+ 真账本端口 `createDeliveryLedger(...).sweep`（`claim` / `delivered` / `nextCheck` / `exhaust` 全是生产实现） |
  * | 账本 | 真 `node:sqlite` + 真 `work_items` DDL + 真 `receiptStateOf`，四个写口一个都不伪造 |
- * | 底座（`submissions`） | 内存 Map（判定只读 `type` / `status` / `entry` 三列，见 `ReceiptRecord`） |
+ * | 清场 | 真 `supersedeQueuedReceiptCopies`（「放弃之后的清场」），只有它脚下的 harness 四口是内存假实现 |
+ * | 底座（`submissions`） | 内存 Map（判定只读 `type` / `status` / `entry` 三列，见 `ReceiptRecord`）+ 一张「记录 key → 实际队列 id」表 |
  * | 「没能送到」note 的落点 | 内存数组（真实现要过 harness 才写得进父会话；写不写由真 `exhaustReceiptsByRequestId` 的返回值决定——它与 note 同一个写者、同一个条件） |
  * | 巡检的 `pending` | 先把 `meta.next_check_at` 拨到「已到点」（生产 60 秒一拍，退避档迟早到点；本穷举器只关心到点那一拍。拨动只改值、不增删键） |
  *
@@ -19,6 +20,10 @@
  * - 副本维度 `copies`：`none` / `someQueued`（至少一条副本还在排队）/ `allDead`（有副本，但都不排队了）
  * - 是否换过 key `re`：`no` / `yes`
  * - 账本态 `ledger`：`required` / `exhausted` / `delivered`
+ * - **成员维度 `mate`**：同批的另一行——`absent`（还没拿到共享 `receipt_id`）/ `stamped`（旧版按行盖章，副本证据挂在它
+ *   身上）。一条回执可以摊在好几行上，副本 / `:re` / 盖章都可能只挂在**其中一行**（#506 / #508）
+ * - **队列维度**：副本 id 里的 token 是**被撤那一条**的提交 id，而重投出来的那一条拿到的是**新的**队列 id——两者分开
+ *   建模，否则「清场会不会收掉一份还能送达的副本」这件事根本问不出来（#508-3）
  *
  * 事件语义见 {@link EVENT_DOC}。
  */
@@ -40,10 +45,12 @@ const { createReceiptSweep, RECEIPT_GIVE_UP_MS, SWEEP_INTERVAL_MS } = await impo
 const { confirmSharedReceipt } = await import('../src/runtime/delivery-confirm.js');
 const ledger = await import('../src/runtime/delivery-ledger.js');
 const workIds = await import('../src/runtime/work-ids.js');
+const { supersedeQueuedReceiptCopies } = await import('../src/runtime/receipt-queue.js');
 
 type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
 type ReceiptVerdict = import('../src/runtime/delivery-confirm.js').ReceiptVerdict;
 type ReceiptStateOfRow = import('../src/runtime/delivery-ledger.js').ReceiptStateOfRow;
+type SupersedeInput = Parameters<typeof supersedeQueuedReceiptCopies>[0];
 
 after(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -55,10 +62,16 @@ after(() => {
 
 /** 这条回执的终态时刻（账本的 `completed_at`；退避档与放弃时刻都从它算）。 */
 const T0 = 1_700_000_000_000;
+/** 主行：穷举器读它、断言它的形态。 */
 const WORK = 'sa-exhaustive-506';
+/** 同批的另一个成员行：一批共用一个 `receipt_id`，副本 / 盖章可能只挂在它身上（#508-2 的升级遗留形状）。 */
+const MATE = 'sa-exhaustive-506-m';
+const ROWS = [WORK, MATE] as const;
 /** 这条回执真正交出去的 id（首交用的就是它；`:re` 是唯一的重交 key）。 */
 const BASE = workIds.subagentReportRequestId(WORK);
 const RETRY = workIds.receiptRetryRequestId(BASE);
+/** 回执落在哪个会话（清场只拿它取 inbox 与提交记录，适配层不解析它）。 */
+const CONVERSATION = '1';
 
 type RecordState = 'absent' | 'queued' | 'placed' | 'dead';
 type CopiesState = 'none' | 'someQueued' | 'allDead';
@@ -78,6 +91,10 @@ type LedgerState = 'required' | 'exhausted' | 'delivered';
  * | `deadline15m` | 时钟推到 `completed_at + 15 分钟` 那一刻（账本一个字都不写；下一步巡检才落定） |
  * | `retryRe` | 巡检换 key：真 `claimReceipt` 赢了才把 `:re` 交出去（只一次） |
  * | `batchPartialPlace` | 一批里**别的行 / 副本**那条先落地：只有副本有 `entry`，原 id 还没有（#506 的共享证据路径） |
+ * | `claimThenInterrupt` | 巡检赢了 `:re` 的认领（`receipt_attempts` 1、`receipt_id` 换成 `:re`），进程在 `submit` 之前被杀：底座里**没有** `:re` 的记录（#508-1） |
+ * | `memberSettled` | 升级遗留的按行盖章：成员行拿到共享 `receipt_id` + 一份**已落地**的副本证据并盖了章，主行还是 `required`（#508-2） |
+ * | `exhaustBegin` | 巡检这一拍按**扫描时看到的副本快照**放弃落定（真 `exhaustReceiptsByRequestId` 的条件更新），清场还没跑 |
+ * | `exhaustCleanup` | 放弃之后的清场（真 `supersedeQueuedReceiptCopies`）：收掉队列里同一条回执的重复副本 |
  */
 const EVENTS = [
   'submit',
@@ -89,6 +106,10 @@ const EVENTS = [
   'deadline15m',
   'retryRe',
   'batchPartialPlace',
+  'claimThenInterrupt',
+  'memberSettled',
+  'exhaustBegin',
+  'exhaustCleanup',
 ] as const;
 type Event = (typeof EVENTS)[number];
 
@@ -102,21 +123,29 @@ const EVENT_DOC: Record<Event, string> = {
   deadline15m: '时钟推到 completed_at + 15 分钟',
   retryRe: '真 claimReceipt 换 key，交 :re',
   batchPartialPlace: '批里另一条（副本）先落地',
+  claimThenInterrupt: '认领了 :re，submit 之前被杀',
+  memberSettled: '成员行盖章（副本证据挂在它身上）',
+  exhaustBegin: '放弃落定（带扫描时的副本快照）',
+  exhaustCleanup: '放弃之后的清场（真 supersede）',
 };
 
 /**
  * 一条序列的模型。
  *
- * 适配层就三处：底座是内存 Map（`records`）、note 落点是内存数组（`notes`）、巡检 `pending` 拨一下到期日。
- * 其余（账本四键、`delivered_at`、判定、巡检、放弃的条件更新）全在真实现里。
+ * 适配层就五处：底座是内存 Map（`records`）、队列 id 表（`submissionIds`）、note 落点是内存数组（`notes`）、巡检
+ * `pending` 拨一下到期日、清场脚下的 harness 四口。其余（账本四键、`delivered_at`、判定、巡检、放弃的条件更新、
+ * 清场自己的取舍）全在真实现里。
  */
 interface Model {
   /** 注入的墙钟。 */
   now: number;
   /** 底座里的提交记录：`requestId → ReceiptRecord`（没有 = 底座从没收到过这条提交）。 */
   readonly records: Map<string, ReceiptRecord>;
-  /** 记录 key → 副本 token（真实现里是「被撤那一条的 submission id」；同一 token 得同一个副本 id）。 */
-  readonly tokens: Map<string, string>;
+  /**
+   * 记录 key → 它在底座里的**实际提交 id**（队列 id）。副本 id 里的 token 是**被撤那一条**的提交 id，两者不相等
+   * （#508-3）；清场要认副本，只能拿这个 id 去比 inbox 项。
+   */
+  readonly submissionIds: Map<string, number>;
   /** 最近一次被 `stop` 撤掉的那条记录（`requeue` 的 token 来源）。 */
   withdrawn?: string;
   /** 写过的 `report-exhausted:` note id（同一 id 写两次会被 D42 吃掉，据此断言 note 幂等）。 */
@@ -125,6 +154,12 @@ interface Model {
   exhaustWhileQueued: boolean;
   /** 上一次巡检之后又落了地的 `entry`（此时账本还没机会回滚，属于合法窗口）。 */
   landingSinceSweep: boolean;
+  /** 清场收走了「账本记着、还排着队」的副本 → 不变量 9 的证据。 */
+  readonly droppedRegisteredCopies: string[];
+  /** 上一次巡检读到的那一拍副本快照（放弃的条件更新就着它写；「读」与「写」之间的窗口靠它表达）。 */
+  scannedCopies?: readonly string[];
+  /** 放弃已落定、清场还没跑（`exhaustBegin` → `exhaustCleanup` 之间的在途）。 */
+  exhaustPending?: { readonly requestId: string; readonly snapshot: readonly string[] };
   /** 这条序列的巡检（与生产同一次 `start()` 之后复用同一个实例一样）。 */
   sweep?: ReturnType<typeof createReceiptSweep>;
 }
@@ -134,7 +169,6 @@ interface Model {
 // ---------------------------------------------------------------------------------------------------------------
 
 let db: DatabaseSync;
-let stmtRow: StatementSync;
 let stmtRawRow: StatementSync;
 let stmtRestore: StatementSync;
 let stmtDelete: StatementSync;
@@ -152,22 +186,25 @@ function freshDb(): DatabaseSync {
 /** 一条 `subagent` 工单行终态那一刻的形状：`status='completed'` + `meta.receipt='required'` + 没盖章。 */
 function newModel(): Model {
   stmtDelete.run();
-  stmtInsert.run(
-    WORK,
-    `分身 ${WORK}`,
-    '穷举器：一条回执的全部形态。',
-    T0,
-    T0,
-    T0,
-    JSON.stringify({ [ledger.RECEIPT_META_KEY]: 'required' }),
-  );
+  for (const workId of ROWS) {
+    stmtInsert.run(
+      workId,
+      `分身 ${workId}`,
+      '穷举器：一条回执的全部形态。',
+      T0,
+      T0,
+      T0,
+      JSON.stringify({ [ledger.RECEIPT_META_KEY]: 'required' }),
+    );
+  }
   return {
     now: T0,
     records: new Map(),
-    tokens: new Map(),
+    submissionIds: new Map(),
     notes: [],
     exhaustWhileQueued: false,
     landingSinceSweep: false,
+    droppedRegisteredCopies: [],
   };
 }
 
@@ -178,8 +215,8 @@ interface RowView {
   readonly state: ReceiptStateOfRow;
 }
 
-function rowView(): RowView {
-  const row = stmtRow.get(WORK) as unknown as { delivered_at: number | null; meta: string };
+function rowView(workId: string = WORK): RowView {
+  const row = stmtRawRow.get(workId) as unknown as { delivered_at: number | null; meta: string };
   const parsed: unknown = JSON.parse(row.meta);
   const meta = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
@@ -192,6 +229,53 @@ function ledgerStateOf(view: RowView): LedgerState {
   return view.state.receipt === 'exhausted' ? 'exhausted' : 'required';
 }
 
+/**
+ * 整条回执的共享证据：**所有成员行**取并集（副本 / `:re` / 盖章），与 `pendingReceipts` 同一个口径（#508）。
+ *
+ * 为什么不能只看一行：一批回执共用**一个** `receipt_id`，而副本与 `:re` 只记在**其中一行**上；旧版还按行盖章，
+ * 所以「拿着副本证据的那一行」早就不是巡检的候选了——只从候选行取并集等于把这份证据一起滤掉（#508-2）。
+ */
+interface ReceiptUnion {
+  readonly copies: readonly string[];
+  readonly retryId?: string;
+  /** 已经有成员行盖过章（`delivered_at`）；值是最早的那一次。 */
+  readonly settledAt?: number;
+}
+
+function receiptUnion(): ReceiptUnion {
+  const copies: string[] = [];
+  let retryId: string | undefined;
+  let settledAt: number | undefined;
+  for (const workId of ROWS) {
+    const row = rowView(workId);
+    for (const copy of row.state.receiptCopies) if (!copies.includes(copy)) copies.push(copy);
+    if (row.state.receiptId === RETRY) retryId = RETRY;
+    if (row.deliveredAt !== null) {
+      settledAt = settledAt === undefined ? row.deliveredAt : Math.min(settledAt, row.deliveredAt);
+    }
+  }
+  return {
+    copies,
+    ...(retryId === undefined ? {} : { retryId }),
+    ...(settledAt === undefined ? {} : { settledAt }),
+  };
+}
+
+/** 「另一个成员行已经盖过章」的时刻（不变量 8 用）；`undefined` = 整批还没人盖过。 */
+function settledAtOfOtherMembers(): number | undefined {
+  for (const workId of ROWS) {
+    if (workId === WORK) continue;
+    const row = rowView(workId);
+    if (row.deliveredAt !== null) return row.deliveredAt;
+  }
+  return undefined;
+}
+
+/** 账本此刻记着的副本（整条回执的并集，含已盖章的成员行）——清场该拿到的就是这一份。 */
+function registeredCopiesNow(): readonly string[] {
+  return receiptUnion().copies;
+}
+
 function recordStateOf(model: Model, requestId: string): RecordState {
   const record = model.records.get(requestId);
   if (record === undefined) return 'absent';
@@ -199,22 +283,22 @@ function recordStateOf(model: Model, requestId: string): RecordState {
   return record.status === 'queued' ? 'queued' : 'dead';
 }
 
-function copiesStateOf(model: Model, view: RowView): CopiesState {
-  const copies = view.state.receiptCopies;
-  if (copies.length === 0) return 'none';
-  return copies.some((copy) => model.records.get(copy)?.status === 'queued') ? 'someQueued' : 'allDead';
+function copiesStateOf(model: Model, union: ReceiptUnion): CopiesState {
+  if (union.copies.length === 0) return 'none';
+  return union.copies.some((copy) => model.records.get(copy)?.status === 'queued') ? 'someQueued' : 'allDead';
 }
 
-/** 第三个维度：账本里已经换过那把 `:re`（`receipt_id` 是 `:re`，或底座里有它的记录）。 */
-function usedReOf(model: Model, view: RowView): 'no' | 'yes' {
-  return view.state.receiptId === RETRY || model.records.has(RETRY) ? 'yes' : 'no';
+/** 第三个维度：账本里已经换过那把 `:re`（某行的 `receipt_id` 是 `:re`，或底座里有它的记录）。 */
+function usedReOf(model: Model, union: ReceiptUnion, requestId: string): 'no' | 'yes' {
+  return union.retryId !== undefined || requestId === RETRY || model.records.has(RETRY) ? 'yes' : 'no';
 }
 
-/** 这一行的形态（报告与转移表用的标签）。 */
+/** 这一行的形态（报告与转移表用的标签；`copies` / `re` 取整条回执的并集）。 */
 function labelOf(model: Model, view: RowView): string {
+  const union = receiptUnion();
   const requestId = view.state.receiptId ?? BASE;
-  return `record=${recordStateOf(model, requestId)} copies=${copiesStateOf(model, view)}`
-    + ` re=${usedReOf(model, view)} ledger=${ledgerStateOf(view)}`;
+  return `record=${recordStateOf(model, requestId)} copies=${copiesStateOf(model, union)}`
+    + ` re=${usedReOf(model, union, requestId)} ledger=${ledgerStateOf(view)}`;
 }
 
 /**
@@ -222,15 +306,19 @@ function labelOf(model: Model, view: RowView): string {
  *
  * `verdict` 是**真判定**：`confirmSharedReceipt` 拿到同一份证据给的答案。不变量 1 / 2 在这一层断言。
  */
-function evidenceOf(model: Model, view: RowView) {
+function evidenceOf(model: Model, workId: string = WORK) {
+  const view = rowView(workId);
+  const union = receiptUnion();
   const requestId = view.state.receiptId ?? BASE;
   const record = model.records.get(requestId);
-  const copies = view.state.receiptCopies;
+  const copies = union.copies;
   const copyRecords = copies.map((copy) => model.records.get(copy));
-  const retryRecord = model.records.get(RETRY);
+  const retryRecord = union.retryId === undefined ? undefined : model.records.get(union.retryId);
   // 自己就是那把 `:re` 时「换过 key」的信息没有意义（与 `confirmSharedReceipt` 同一个口径）。
   const retry =
-    requestId === RETRY || retryRecord === undefined ? undefined : { requestId: RETRY, record: retryRecord };
+    union.retryId === undefined || union.retryId === requestId
+      ? undefined
+      : { requestId: union.retryId, record: retryRecord };
   const verdict: ReceiptVerdict = confirmSharedReceipt({
     requestId,
     record,
@@ -246,7 +334,7 @@ function evidenceOf(model: Model, view: RowView) {
     record?.status === 'queued' ||
     retry?.record?.status === 'queued' ||
     copyRecords.some((copy) => copy?.status === 'queued');
-  return { requestId, record, copies, copyRecords, retry, verdict, hasEntry, hasQueued };
+  return { requestId, record, union, copies, copyRecords, retry, verdict, hasEntry, hasQueued };
 }
 
 function describeEvidence(evidence: ReturnType<typeof evidenceOf>): string {
@@ -281,12 +369,22 @@ function deadRecord(record: ReceiptRecord): ReceiptRecord {
   return { type: record.type, status: 'unanswered', reason: 'aborted' };
 }
 
-function tokenFor(model: Model, requestId: string): string {
-  const existing = model.tokens.get(requestId);
+/**
+ * 队列 id（submission id）的稳定分配：同一个 requestId 在整个测试里永远同一个 id。
+ *
+ * 为什么要「稳定」而不是每条序列一个计数器：BFS 按**状态**去重，计数器会把两条走法本来相同的状态打散，状态空间
+ * 白白翻倍（而且会让 `exhaustBegin` 之后的节点挤不进上限）。id 只要彼此不同就够了——副本 id 里的 token 用的是
+ * **被撤那一条**的 id，与重投那一条的 id 不是一回事（#508-3）。
+ */
+const SUBMISSION_IDS = new Map<string, number>();
+let nextSubmissionNumber = 100;
+
+function submissionIdOf(requestId: string): number {
+  const existing = SUBMISSION_IDS.get(requestId);
   if (existing !== undefined) return existing;
-  const token = `c${model.tokens.size + 1}`;
-  model.tokens.set(requestId, token);
-  return token;
+  nextSubmissionNumber += 1;
+  SUBMISSION_IDS.set(requestId, nextSubmissionNumber);
+  return nextSubmissionNumber;
 }
 
 /** 让底座里的这一条进转录。只对 `queued` 生效（`placed` / `dead` 的记录不会再进转录）。 */
@@ -300,7 +398,7 @@ function land(model: Model, requestId: string): boolean {
 
 /** 「先原 id，再最新副本」——巡检与底座都按这条优先级处理一条回执。 */
 function targetsOf(model: Model, view: RowView): string[] {
-  return [view.state.receiptId ?? BASE, ...[...view.state.receiptCopies].reverse()];
+  return [view.state.receiptId ?? BASE, ...[...receiptUnion().copies].reverse()];
 }
 
 /**
@@ -333,20 +431,16 @@ function sweepFor(model: Model): ReturnType<typeof createReceiptSweep> {
     // 巡检的真重交（`WorkReceipts.resubmitReceipt`）要过 harness；这里只落「底座多了一条 queued 记录」这一半，
     // 另一半（行的形状、来源会话）不是本穷举器的判定对象。
     resubmit: async (input) => {
-      if (!model.records.has(input.requestId)) model.records.set(input.requestId, queuedRecord());
+      if (model.records.has(input.requestId)) return;
+      model.records.set(input.requestId, queuedRecord());
+      model.submissionIds.set(input.requestId, submissionIdOf(input.requestId));
     },
     exhaust: async (input) => {
-      const exhaustedWorkIds = ledger.exhaustReceiptsByRequestId(db, input.requestId, input.expectedCopies);
+      const exhaustedWorkIds = exhaustReceipt(model, input);
       if (exhaustedWorkIds.length === 0) return;
       // 放弃落定了：这一刻账本里可不许还有「排着队的副本」（那样它还能送达）。
       const copies = ledger.readReceiptState(db, WORK)?.receiptCopies ?? [];
       if (copies.some((copy) => model.records.get(copy)?.status === 'queued')) model.exhaustWhileQueued = true;
-      // note 的落点：真实现用 `report-exhausted:<workId>`（批 ≥2 行用批 id），同 id 重放被 D42 吃掉。
-      const noteId =
-        exhaustedWorkIds.length >= 2
-          ? workIds.reportExhaustedRequestId(ledger.retryBaseOf(input.requestId))
-          : workIds.reportExhaustedRequestId(input.workId);
-      if (!model.notes.includes(noteId)) model.notes.push(noteId);
     },
     log: (message, error) => {
       throw error instanceof Error ? error : new Error(message);
@@ -356,8 +450,8 @@ function sweepFor(model: Model): ReturnType<typeof createReceiptSweep> {
     ...ledgerApi.sweep,
     now: () => model.now,
     pending: async () => {
-      // 适配层：把这一行的到期日拨到「已到点」（生产 60 秒一拍，退避档迟早到点）。只改值、不增删键。
-      stmtSetDue.run(model.now - 1, WORK);
+      // 适配层：把每一行的到期日拨到「已到点」（生产 60 秒一拍，退避档迟早到点）。只改值、不增删键。
+      stmtSetDue.run(model.now - 1);
       return ledger.pendingReceipts(db, model.now);
     },
     setTimer: () => undefined,
@@ -371,12 +465,96 @@ function sweepFor(model: Model): ReturnType<typeof createReceiptSweep> {
   return sweep;
 }
 
+/**
+ * 放弃落定：真 `exhaustReceiptsByRequestId`（基于最新状态的条件更新，带这一拍巡检看到的副本快照）+ note 落点。
+ *
+ * note 与条件更新是同一个写者、同一个条件（`report-exhausted:<workId>`，批 ≥2 行用批 id，同 id 重放被 D42 吃掉）。
+ */
+function exhaustReceipt(
+  model: Model,
+  input: { readonly workId: string; readonly requestId: string; readonly expectedCopies?: readonly string[] },
+): readonly string[] {
+  const exhaustedWorkIds = ledger.exhaustReceiptsByRequestId(db, input.requestId, input.expectedCopies);
+  if (exhaustedWorkIds.length === 0) return exhaustedWorkIds;
+  const noteId =
+    exhaustedWorkIds.length >= 2
+      ? workIds.reportExhaustedRequestId(ledger.retryBaseOf(input.requestId))
+      : workIds.reportExhaustedRequestId(input.workId);
+  if (!model.notes.includes(noteId)) model.notes.push(noteId);
+  return exhaustedWorkIds;
+}
+
+/**
+ * inbox：底座里现在排着队的那些提交。队列项的 id 是**实际提交 id**，不是副本 id 里的 token（#508-3）。
+ *
+ * 真实现读的是 `InboxDoc`；这里从 `records` 派生（只算 `queued`），所以清场 `settleSubmission` 之后那一条会自动从
+ * 「队列」里消失——与生产同一个口径。
+ */
+function inboxItems(model: Model): Array<{ id: number; entry: { kind: string; data: { taskId: string } } }> {
+  const items: Array<{ id: number; entry: { kind: string; data: { taskId: string } } }> = [];
+  for (const [requestId, record] of model.records) {
+    if (record.status !== 'queued') continue;
+    const id = model.submissionIds.get(requestId);
+    if (id === undefined) continue;
+    items.push({ id, entry: { kind: 'app.bot-message', data: { taskId: WORK } } });
+  }
+  return items;
+}
+
+/**
+ * 清场脚下的 harness 四口（适配层）：`commit` / `doc(InboxDoc)` / `submissionByRequest` / `settleSubmission`。
+ *
+ * `submissionByRequest` 是修好之后才用得到的那一口：副本 id 里的 token 是**被撤那一条**的 id，清场要靠它换出重投那一条
+ * 的**实际队列 id**，才认得出 inbox 里哪一条是账本记着的副本（#508-3）。
+ */
+function fakeHarness(model: Model): SupersedeInput['harness'] {
+  const tx = {
+    doc: async () => ({ items: inboxItems(model) }),
+    submissionByRequest: async (_conversationId: number, requestId: string) => {
+      const id = model.submissionIds.get(requestId);
+      return id === undefined ? undefined : { id };
+    },
+    settleSubmission: (id: number, change: { readonly status: string; readonly reason?: string }) => {
+      for (const [requestId, record] of model.records) {
+        if (model.submissionIds.get(requestId) !== id) continue;
+        model.records.set(requestId, {
+          type: record.type,
+          status: change.status as ReceiptRecord['status'],
+          ...(change.reason === undefined ? {} : { reason: change.reason }),
+        });
+        return;
+      }
+    },
+  };
+  return { commit: async (run: (tx: unknown) => unknown) => run(tx) } as unknown as SupersedeInput['harness'];
+}
+
+/**
+ * 交给清场的「账本此刻记着的副本」：**既是数组（放弃落定那一瞬的快照）又是函数（清场那一瞬现读）**。
+ *
+ * 为什么得这样：修好之前调用方交的是 `registered` 快照（`await` 之前拍的），清场再从 id 字符串里推 token；修好之后交
+ * 的是读取器（`() => registeredReceiptCopies(db, base)`），清场现读、并用**实际队列 id** 认副本。穷举器要在同一份
+ * 测试上把两种语义都跑出来，于是给一个「可迭代的函数」：`for…of` 拿到快照（旧语义），`()` 拿到现读（新语义）。
+ * 这是适配层，不影响被测行为。
+ */
+function registeredCopiesHandoff(snapshot: readonly string[]): () => readonly string[] {
+  const handoff = (() => registeredCopiesNow()) as unknown as {
+    (): readonly string[];
+    [Symbol.iterator](): Iterator<string>;
+  };
+  handoff[Symbol.iterator] = function* () {
+    yield* snapshot;
+  };
+  return handoff;
+}
+
 async function applyEvent(model: Model, event: Event): Promise<void> {
   switch (event) {
     case 'submit': {
       if (model.records.has(BASE)) return; // D42：同一个 id 再交，底座交回第一条
       if (!ledger.setReceiptId(db, WORK, BASE)) return; // 账本不再追这一行（已盖章 / 已 waive）
       model.records.set(BASE, queuedRecord()); // 父会话忙 → 底座记一条排队
+      model.submissionIds.set(BASE, submissionIdOf(BASE));
       return;
     }
     case 'queue': {
@@ -388,7 +566,7 @@ async function applyEvent(model: Model, event: Event): Promise<void> {
       return;
     }
     case 'batchPartialPlace': {
-      for (const requestId of [...rowView().state.receiptCopies].reverse()) if (land(model, requestId)) return;
+      for (const requestId of [...receiptUnion().copies].reverse()) if (land(model, requestId)) return;
       return;
     }
     case 'stop': {
@@ -405,14 +583,20 @@ async function applyEvent(model: Model, event: Event): Promise<void> {
     case 'requeue': {
       const withdrawn = model.withdrawn;
       if (withdrawn === undefined) return;
-      const copyId = ledger.requeuedReceiptCopyId(db, { workId: WORK, token: tokenFor(model, withdrawn) });
+      // token 是**被撤那一条的提交 id**；重投出来的这一条拿到的是**新的**队列 id——两者不相等（#508-3）。
+      const token = model.submissionIds.get(withdrawn);
+      if (token === undefined) return;
+      const copyId = ledger.requeuedReceiptCopyId(db, { workId: WORK, token: String(token) });
       if (copyId === undefined) return; // 账本不再追这一行：队列恢复投普通消息，不带 id
       assert.equal(
         ledger.addReceiptCopy(db, { workId: WORK, requestId: copyId }),
         true,
         `账本还在追的行必须记下副本 ${copyId}`,
       );
-      if (!model.records.has(copyId)) model.records.set(copyId, queuedRecord());
+      if (!model.records.has(copyId)) {
+        model.records.set(copyId, queuedRecord());
+        model.submissionIds.set(copyId, submissionIdOf(copyId));
+      }
       return;
     }
     case 'retryRe': {
@@ -423,10 +607,76 @@ async function applyEvent(model: Model, event: Event): Promise<void> {
       // 适配层：换 key 在生产里**只由判定发起**（`planReceiptStep` 的 `submit` + `claimReceipt`）。这里同样要求判定
       // 说 `retry`——否则会造出「原 id 已经有 entry、账本却把 `receipt_id` 换成 `:re`」这种实现永远不产生的对账
       // 错位状态，把不变量判成违规（穷举器自己制造的假反例）。
-      if (evidenceOf(model, view).verdict.action !== 'retry') return;
+      if (evidenceOf(model).verdict.action !== 'retry') return;
       // 真 CAS：抢不到（`receipt_attempts` 已 1、或行已盖章、或回执已放弃）就不交。
       if (!ledger.claimReceipt(db, { workId: WORK, expectedReceiptId: receiptId, requestId: RETRY })) return;
       model.records.set(RETRY, queuedRecord());
+      model.submissionIds.set(RETRY, submissionIdOf(RETRY));
+      return;
+    }
+    case 'claimThenInterrupt': {
+      // #508-1：巡检赢了 `:re` 的认领，进程在 `submit` 之前被杀——底座里**没有** `:re` 的记录。
+      const view = rowView();
+      const receiptId = view.state.receiptId;
+      if (receiptId === undefined || receiptId === RETRY) return; // 换 key 只从原 id 出发（`:re` 只一次）
+      if (model.records.has(RETRY)) return;
+      // 与 `retryRe` 同一个适配层约定：换 key 在生产里只由判定发起。
+      if (evidenceOf(model).verdict.action !== 'retry') return;
+      // 真 CAS：赢了才把 `receipt_id` 换成 `:re`（`receipt_attempts` 0→1）。之后的 `submit` 没跑。
+      if (!ledger.claimReceipt(db, { workId: WORK, expectedReceiptId: receiptId, requestId: RETRY })) return;
+      return;
+    }
+    case 'memberSettled': {
+      // #508-2 的升级遗留形状：旧版按行盖章——副本证据挂在**已盖章**的成员行上，同批另一行还是 `required`。
+      const view = rowView();
+      const shared = view.state.receiptId;
+      if (shared === undefined) return; // 批还没刷过：没有共享的 `receipt_id`
+      const base = ledger.retryBaseOf(shared);
+      if (!ledger.setReceiptId(db, MATE, base)) return; // 成员行拿到共享 id（只一次）
+      const copyId = workIds.receiptCopyRequestId(base, String(submissionIdOf(`${MATE}:copy`)));
+      assert.equal(
+        ledger.addReceiptCopy(db, { workId: MATE, requestId: copyId }),
+        true,
+        `账本还在追的行必须记下副本 ${copyId}`,
+      );
+      model.records.set(copyId, placedRecord(queuedRecord())); // 副本早已进转录
+      model.submissionIds.set(copyId, submissionIdOf(copyId));
+      assert.equal(ledger.stampDelivered(db, MATE, T0 + 1), true, '旧版只盖被处理到的那一行');
+      // 这份证据是在上一拍巡检之后才被看到的（升级上来就是这么一张形状）：账本还没机会补盖章，属于合法窗口。
+      // 下一拍巡检必须把剩下的成员一起盖上（不变量 8 就是在这一拍上判的）。
+      model.landingSinceSweep = true;
+      return;
+    }
+    case 'exhaustBegin': {
+      // 放弃落定：巡检这一拍拿的是**扫描时**看到的副本快照（`scannedCopies`）；清场还没跑。
+      const view = rowView();
+      if (view.state.receiptId === undefined) return;
+      if (view.deliveredAt !== null) return; // 盖过章的行不会被放弃
+      if (model.exhaustPending !== undefined) return; // 上一次的放弃还没清场
+      if (model.now < T0 + RECEIPT_GIVE_UP_MS) return; // 15 分钟之前不放弃
+      const verdict = evidenceOf(model).verdict.action;
+      if (verdict === 'observe' || verdict === 'stamp') return; // 这一拍巡检不会走到放弃
+      const snapshot = model.scannedCopies ?? [];
+      if (exhaustReceipt(model, { workId: WORK, requestId: view.state.receiptId, expectedCopies: snapshot }).length === 0) return;
+      model.exhaustPending = { requestId: view.state.receiptId, snapshot };
+      return;
+    }
+    case 'exhaustCleanup': {
+      const pending = model.exhaustPending;
+      if (pending === undefined) return;
+      model.exhaustPending = undefined;
+      // 账本此刻记着、且还排着队的副本：清场一条都不许收（那一份还能送达）。
+      const alive = registeredCopiesNow().filter((copy) => model.records.get(copy)?.status === 'queued');
+      await supersedeQueuedReceiptCopies({
+        harness: fakeHarness(model),
+        conversationId: CONVERSATION,
+        workId: WORK,
+        registeredCopies: registeredCopiesHandoff(pending.snapshot) as never,
+      });
+      for (const copy of alive) {
+        if (model.records.get(copy)?.status === 'queued') continue;
+        model.droppedRegisteredCopies.push(copy);
+      }
       return;
     }
     case 'deadline15m': {
@@ -434,6 +684,8 @@ async function applyEvent(model: Model, event: Event): Promise<void> {
       return;
     }
     case 'sweepTick': {
+      // 这一拍巡检看到的副本快照（放弃的条件更新就着它写；「读」与「写」之间的那段窗口靠它表达）。
+      model.scannedCopies = registeredCopiesNow();
       await sweepFor(model).scanOnce();
       model.landingSinceSweep = false;
       return;
@@ -460,7 +712,7 @@ function report(violation: Violation): void {
 }
 
 /**
- * 6 条不变量，每一步都查一遍。
+ * 9 条不变量，每一步都查一遍。
  *
  * | # | 不变量 | 查在哪一层 |
  * |---|---|---|
@@ -470,6 +722,9 @@ function report(violation: Violation): void {
  * | 4 | 同一 workId 上送达与放弃不能同时生效 | 账本层每一步 |
  * | 5 | `meta` 的 `receipt` / `receipt_id` / `receipt_copies` / `next_check_at` 不被任何路径吃掉 | 键与值每一步 |
  * | 6 | 同一序列重复执行不改变终态 | 序列末尾整段重放 |
+ * | 7 | 认领了 `:re` 却没交出去（崩在 `submit` 之前）不许是死胡同：只要还在 `required`、还没过放弃时刻，下一拍巡检必须把它补交 | 巡检之后每一步（#508-1） |
+ * | 8 | 同一条回执已经有一个成员盖过章 → 剩下的成员必须补盖章，绝不许掉进任何别的分支 | 巡检之后每一步（#508-2） |
+ * | 9 | 放弃之后的清场不许收走账本记着、还排着队的副本 | 清场那一步（#508-3） |
  */
 function checkAfterEvent(
   model: Model,
@@ -479,7 +734,7 @@ function checkAfterEvent(
   events: readonly Event[],
   steps: readonly string[],
 ): void {
-  const evidence = evidenceOf(model, view);
+  const evidence = evidenceOf(model);
   const fail = (invariant: string, detail: string): void => report({ invariant, detail, events, steps });
   const ledgerState = ledgerStateOf(view);
 
@@ -532,6 +787,37 @@ function checkAfterEvent(
   if (receiptId !== undefined && receiptId !== BASE && receiptId !== RETRY) {
     fail('5', `receipt_id 变成了 ${receiptId}（只允许 ${BASE} 或它的 :re）`);
   }
+
+  // 7 认领了 `:re` 却没交出去（崩在 `submit` 之前）不许是死胡同（#508-1）。
+  if (
+    event === 'sweepTick' &&
+    ledgerState === 'required' &&
+    model.now < T0 + RECEIPT_GIVE_UP_MS &&
+    evidence.requestId === RETRY &&
+    !model.records.has(RETRY) &&
+    (evidence.verdict.action === 'submit' || evidence.verdict.action === 'retry')
+  ) {
+    fail(
+      '7',
+      `认领过的那把 \`:re\` 这一拍没补交（底座里还是没有 ${RETRY}；${describeEvidence(evidence)}）`,
+    );
+  }
+
+  // 8 同一条回执已经有一个成员盖过章：剩下的成员必须补盖章（#508-2）。
+  const otherSettledAt = settledAtOfOtherMembers();
+  if (event === 'sweepTick' && otherSettledAt !== undefined && view.deliveredAt === null) {
+    fail(
+      '8',
+      `同批成员已经盖过章（delivered_at=${otherSettledAt}，此前 note=${model.notes.length} 条），这一行这一拍却没补上`
+        + `（ledger=${ledgerState}）`,
+    );
+  }
+
+  // 9 放弃之后的清场不许收走账本记着、还排着队的副本（#508-3）。
+  if (model.droppedRegisteredCopies.length > 0) {
+    const dropped = model.droppedRegisteredCopies.splice(0);
+    fail('9', `清场把账本记着的副本 ${dropped.join(', ')} 结算成 unanswered（那一份还能送达）`);
+  }
 }
 
 /** 账本终态：不变量 6 比较的就是这几项（回执侧的收口；底座侧允许继续变化）。 */
@@ -554,33 +840,43 @@ interface RowSnapshot {
   readonly deliveredAt: number | null;
 }
 
-function snapshotRow(): RowSnapshot {
-  const row = stmtRawRow.get(WORK) as unknown as { delivered_at: number | null; meta: string };
-  return { meta: row.meta, deliveredAt: row.delivered_at };
+/** 两张表的快照（主行 + 成员行）：BFS 的节点靠它来回切。 */
+function snapshotRow(): readonly RowSnapshot[] {
+  return ROWS.map((workId) => {
+    const row = stmtRawRow.get(workId) as unknown as { delivered_at: number | null; meta: string };
+    return { meta: row.meta, deliveredAt: row.delivered_at };
+  });
 }
 
-function restoreRow(snapshot: RowSnapshot): void {
-  stmtRestore.run(snapshot.meta, snapshot.deliveredAt, WORK);
+function restoreRow(snapshot: readonly RowSnapshot[]): void {
+  snapshot.forEach((row, index) => stmtRestore.run(row.meta, row.deliveredAt, ROWS[index]!));
 }
 
 function cloneModel(source: Model): Model {
   return {
     now: source.now,
     records: new Map(source.records),
-    tokens: new Map(source.tokens),
+    submissionIds: new Map(source.submissionIds),
     ...(source.withdrawn === undefined ? {} : { withdrawn: source.withdrawn }),
     notes: [...source.notes],
     exhaustWhileQueued: false,
     landingSinceSweep: source.landingSinceSweep,
+    droppedRegisteredCopies: [],
+    ...(source.scannedCopies === undefined ? {} : { scannedCopies: [...source.scannedCopies] }),
+    ...(source.exhaustPending === undefined ? {} : { exhaustPending: { ...source.exhaustPending } }),
   };
 }
 
 /**
  * 状态的规范形式（BFS 去重用）。`next_check_at` 只记「在不在」：它的值由 `completed_at` 与 `now` 推出来、每拍都被
  * 巡检重写，不构成新的行为分支。时钟只记「有没有跨过放弃时刻」——同样只通过那一个比较影响判定。
+ *
+ * 成员行、巡检读到的副本快照、在途的放弃也必须进来：它们都会改变下一拍的行为（成员行的盖章决定「整批算不算送达」，
+ * 快照决定放弃能不能落定，在途的放弃决定清场要不要跑）。
  */
 function stateKey(model: Model): string {
   const view = rowView();
+  const mate = rowView(MATE);
   return JSON.stringify({
     phase: model.now >= T0 + RECEIPT_GIVE_UP_MS ? 'past15' : 'pre15',
     ledger: ledgerStateOf(view),
@@ -588,11 +884,18 @@ function stateKey(model: Model): string {
     receiptId: view.state.receiptId ?? null,
     nextCheck: view.state.nextCheckAt !== undefined,
     copies: view.state.receiptCopies,
+    mate: {
+      deliveredAt: mate.deliveredAt,
+      receipt: mate.state.receipt ?? null,
+      receiptId: mate.state.receiptId ?? null,
+      copies: mate.state.receiptCopies,
+    },
     records: [...model.records.keys()].sort().map((id) => `${id}=${recordStateOf(model, id)}`),
-    tokens: [...model.tokens.entries()].sort(),
     withdrawn: model.withdrawn ?? null,
     notes: model.notes,
     landingSinceSweep: model.landingSinceSweep,
+    scannedCopies: model.scannedCopies ?? null,
+    exhaustPending: model.exhaustPending ?? null,
   });
 }
 
@@ -601,7 +904,7 @@ function stateKey(model: Model): string {
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * 走到这一步之后的收口检查（每一步都查的 6 条之外）：
+ * 走到这一步之后的收口检查（每一步都查的 9 条之外）：
  *
  * - 不变量 1 的账本侧：有 `entry` 就绝不许停在 `exhausted`（落地之后还没扫过的那一拍是合法窗口，见不变量 3）。
  * - 不变量 6：终态是吸收态时，把这条走法整段重放一遍，回执侧的收口（`delivered_at` / `receipt` / `receipt_id` /
@@ -611,7 +914,7 @@ async function checkTerminal(model: Model, events: readonly Event[], steps: read
   const snapshot = snapshotRow();
   try {
     const view = rowView();
-    const evidence = evidenceOf(model, view);
+    const evidence = evidenceOf(model);
     const ledgerState = ledgerStateOf(view);
     if (evidence.hasEntry && !model.landingSinceSweep && ledgerState !== 'delivered') {
       report({
@@ -630,7 +933,7 @@ async function checkTerminal(model: Model, events: readonly Event[], steps: read
     const probe = cloneModel(model);
     for (const event of events) await applyEvent(probe, event);
     const tupleAfter = ledgerTuple(probe);
-    const hasEntryAfter = evidenceOf(probe, rowView()).hasEntry;
+    const hasEntryAfter = evidenceOf(probe).hasEntry;
     if (ledgerState === 'delivered' && tupleAfter !== tupleBefore) {
       report({ invariant: '6', detail: `重放改变了送达终态：${tupleBefore} → ${tupleAfter}`, events, steps });
     }
@@ -646,15 +949,17 @@ async function checkTerminal(model: Model, events: readonly Event[], steps: read
 // 跑
 // ---------------------------------------------------------------------------------------------------------------
 
-/** 序列穷举的长度上限（9 个事件的 4 次方 = 6561 条，加上更短的共 7380 条，跑得动）。 */
+/** 序列穷举的长度上限（13 个事件的 4 次方 = 28561 条，加上更短的共 30940 条，跑得动）。 */
 const MAX_LENGTH = 4;
 /**
  * 状态图穷举的上限。为什么还要第二条腿：有些形态**走 4 步到不了**——`ledger=exhausted` 只在「停掉 → 跨过 15 分钟
- * → 巡检放弃」之后才出现（4 步），它之后的转移（迟到落地 → 回滚）在第 5 步以后。所以序列穷举之外再按**状态**做一次
- * BFS：同一个状态只展开一次，深度不再受组合数约束。
+ * → 巡检放弃」之后才出现（4 步），它之后的转移（迟到落地 → 回滚）在第 5 步以后；#508 的两条新形状更长：
+ * 「`claim` 了 `:re` 却没交 → 下一拍补交」要 4 步，「放弃落定 → 重新入队登记 → 清场」要 6 步。所以序列穷举之外再
+ * 按**状态**做一次 BFS：同一个状态只展开一次，深度不再受组合数约束。
  */
-const MAX_DEPTH = 14;
-const MAX_STATES = 4000;
+const MAX_DEPTH = 10;
+/** 状态数上限：深度 10 的图大约 2600 个状态，12000 只是保险（真到了也说明该往回看状态定义了）。 */
+const MAX_STATES = 12000;
 const INITIAL_LABEL = 'record=absent copies=none re=no ledger=required';
 
 const transitions = new Set<string>();
@@ -699,7 +1004,7 @@ async function runSequence(events: readonly Event[]): Promise<void> {
       if (after === before.label) identityQueue += 1;
       else observations.add(`queue 事件改变了状态：${before.label} → ${after}`);
     }
-    if (ledgerStateOf(afterView) === 'exhausted' && evidenceOf(model, afterView).hasQueued) {
+    if (ledgerStateOf(afterView) === 'exhausted' && evidenceOf(model).hasQueued) {
       observations.add(
         '可达状态：账本已 exhausted、仍有副本在排队（设计上接受：CAS 挡住「先登记后放弃」，副本落地时按 rollback 翻回送达）',
       );
@@ -811,7 +1116,7 @@ function printTransitions(skip: ReadonlySet<string> = new Set()): void {
 }
 
 function printInvariantsAndAssert(): void {
-  for (const invariant of ['1', '2', '3', '4', '5', '6']) {
+  for (const invariant of ['1', '2', '3', '4', '5', '6', '7', '8', '9']) {
     const bucket = violations.get(invariant);
     if (bucket === undefined) {
       console.log(`[穷举器] 不变量 ${invariant}：成立（0 条违规）`);
@@ -835,7 +1140,6 @@ function printInvariantsAndAssert(): void {
 function initDb(): void {
   db = freshDb();
   stmtRawRow = db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?');
-  stmtRow = stmtRawRow;
   stmtDelete = db.prepare('DELETE FROM work_items');
   stmtInsert = db.prepare(
     `INSERT INTO work_items (
@@ -847,7 +1151,7 @@ function initDb(): void {
   stmtRestore = db.prepare('UPDATE work_items SET meta = ?, delivered_at = ? WHERE id = ?');
   stmtSetDue = db.prepare(
     `UPDATE work_items SET meta = json_set(meta, '$.${ledger.NEXT_CHECK_AT_META_KEY}', ?)
-      WHERE id = ? AND json_extract(meta, '$.${ledger.NEXT_CHECK_AT_META_KEY}') IS NOT NULL`,
+      WHERE json_extract(meta, '$.${ledger.NEXT_CHECK_AT_META_KEY}') IS NOT NULL`,
   );
 }
 
@@ -870,6 +1174,7 @@ test(`回执状态机穷举（1/2）：长度 ≤ ${MAX_LENGTH} 的所有事件�
   printHeader([
     `状态集合：record 4（absent/queued/placed/dead）× copies 3（none/someQueued/allDead）`
       + ` × re 2（no/yes）× ledger 3（required/exhausted/delivered）= 名义 ${4 * 3 * 2 * 3} 态，`
+      + `再叠上成员行（未登记 / 已盖章带副本）与「放弃已落定、清场还没跑」的在途态，`
       + `这些序列实际走到 ${reachable.size} 态`,
     `事件集合：${EVENTS.map((event) => `${event}（${EVENT_DOC[event]}）`).join('；')}`,
     `序列长度上限 ${MAX_LENGTH}，组合数 ${combinations}（${perLength.join(' + ')}），实际跑了 ${sequences} 条，`

@@ -30,7 +30,7 @@ import {
   flushRowsByReceiptId,
   markReceiptExhausted,
   originConversationOfWork,
-  readReceiptState,
+  registeredReceiptCopies,
   retryBaseOf,
   toReceiptRecord,
   waiveReceipts,
@@ -198,7 +198,8 @@ export class WorkReceipts {
   private async supersedeQueuedCopies(
     input: { readonly rows: readonly BatchFlushRow[]; readonly originConversationId?: string },
     keepSubmissionId?: number,
-    registeredCopies?: readonly string[],
+    /** 账本此刻记着的副本（**读取器**：清场在事务里现读，见 `receipt-queue.ts` 的顺序说明）。 */
+    registeredCopies?: () => readonly string[],
   ): Promise<void> {
     const origin = input.originConversationId;
     if (origin === undefined || origin === '') return;
@@ -351,16 +352,13 @@ export class WorkReceipts {
     // 在界面上，而且父 Bot 要多跑一轮。与 note 在同一个写者里：`exhausted` 一落定，这条回执的每一条副本都不许
     // 再落定，这条回执的每一条副本都不许再落地。
     //
-    // 条件更新赢了之后，**再读一次**最新的副本表：刚好在这次扫描之后登记进来的那一条已经可送达，清场不许收它
-    // （#506 的第二层：CAS 关掉了「先登记后放弃」，这一层关掉「放弃与清理之间」）。
-    const registered = new Set<string>();
-    for (const row of rows) {
-      for (const copy of readReceiptState(this.deps.db.db, row.workId)?.receiptCopies ?? []) registered.add(copy);
-    }
+    // 条件更新赢了之后**不再拍快照**：清场自己去账本现读（#508）。扫描期间「停止 → 重新入队」登记进来的那一条
+    // 已经可送达，必须留在队列里——它是这条回执还能送达的唯一路径。清场同时会用 substrate 里的**实际队列 id**
+    // 认副本（副本 id 里的 token 是被撤那一条的 id，不是重投出来那条的队列 id）。
     await this.supersedeQueuedCopies(
       { rows, ...(origin === undefined ? {} : { originConversationId: origin }) },
       undefined,
-      [...registered],
+      () => registeredReceiptCopies(this.deps.db.db, base),
     );
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
     // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是
