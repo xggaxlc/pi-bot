@@ -30,6 +30,7 @@ import {
   flushRowsByReceiptId,
   markReceiptExhausted,
   originConversationOfWork,
+  readReceiptState,
   retryBaseOf,
   toReceiptRecord,
   waiveReceipts,
@@ -197,6 +198,7 @@ export class WorkReceipts {
   private async supersedeQueuedCopies(
     input: { readonly rows: readonly BatchFlushRow[]; readonly originConversationId?: string },
     keepSubmissionId?: number,
+    registeredCopies?: readonly string[],
   ): Promise<void> {
     const origin = input.originConversationId;
     if (origin === undefined || origin === '') return;
@@ -207,6 +209,7 @@ export class WorkReceipts {
           conversationId: origin,
           workId: row.workId,
           ...(keepSubmissionId === undefined ? {} : { keepSubmissionId }),
+          ...(registeredCopies === undefined ? {} : { registeredCopies }),
         });
       } catch (error) {
         log.warn(`clearing queued duplicates of the receipt for ${row.workId} failed`, error);
@@ -319,22 +322,46 @@ export class WorkReceipts {
    * 两条以上的入口共用它：巡检到 15 分钟（`why` 缺省）与**来源会话拿不到**（`resubmitReceipt` 当场收口，
    * `why` 写清原因）。后者父会话不在，note 改投主人 dm（见下面 `parent ?? receiptOwnerDm`）。
    */
-  async exhaustReceipt(workId: string, requestId: string, why = '15 分钟内没有落地'): Promise<void> {
+  async exhaustReceipt(
+    workId: string,
+    requestId: string,
+    why = '15 分钟内没有落地',
+    expectedCopies?: readonly string[],
+  ): Promise<void> {
     const base = retryBaseOf(requestId);
     if (base.startsWith(SCHED_REPORT_PREFIX) || base.startsWith(SCHED_NOTIFY_PREFIX)) {
       await this.exhaustRoutineReceipt(workId, requestId);
       return;
     }
     const rows = flushRowsByReceiptId(this.deps.db.db, base);
-    const workIds = exhaustReceiptsByRequestId(this.deps.db.db, base);
+    // 放弃是一次**基于最新状态的条件更新**（#506）：`expectedCopies` 是这一拍巡检看到的副本快照。扫描期间「停止 →
+    // 重新入队」登记了新副本（`meta.receipt_copies`）就说明这一行还能送达 —— 一个字都不写，下一拍按最新的账本重判。
+    // 反过来（这一刀先落定、副本随后才登记）不会丢回执：`addReceiptCopy` 对 `exhausted` 的行照记，副本落地之后
+    // 巡检按 `rollback` 把它改回送达态。
+    const workIds = exhaustReceiptsByRequestId(this.deps.db.db, base, expectedCopies);
+    if (workIds.length === 0) {
+      log.info(`任务 / 分身的回执（${requestId}）${why}，但账本在扫描期间变了（副本已登记 / 已送达），这一拍不放弃`);
+      return;
+    }
     log.warn(`任务 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
     // 放弃 = 这条回执再没有任何交付路径。账本看得见的副本到不了这里：只要还有一条在排队，`planReceiptStep` 就只写
     // `next_check_at` 等它（#502）。所以这一刀针对的是账本**看不见**的副本——老版本 `requeueWithdrawn()` 重投出来、
     // `meta.receipt_copies` 里没有记的匿名那条：它会在父会话下一个边界上跑一整轮，让「没能送到」与回执正文同时
     // 在界面上，而且父 Bot 要多跑一轮。与 note 在同一个写者里：`exhausted` 一落定，这条回执的每一条副本都不许
-    // 再落地。
-    await this.supersedeQueuedCopies({ rows, ...(origin === undefined ? {} : { originConversationId: origin }) });
+    // 再落定，这条回执的每一条副本都不许再落地。
+    //
+    // 条件更新赢了之后，**再读一次**最新的副本表：刚好在这次扫描之后登记进来的那一条已经可送达，清场不许收它
+    // （#506 的第二层：CAS 关掉了「先登记后放弃」，这一层关掉「放弃与清理之间」）。
+    const registered = new Set<string>();
+    for (const row of rows) {
+      for (const copy of readReceiptState(this.deps.db.db, row.workId)?.receiptCopies ?? []) registered.add(copy);
+    }
+    await this.supersedeQueuedCopies(
+      { rows, ...(origin === undefined ? {} : { originConversationId: origin }) },
+      undefined,
+      [...registered],
+    );
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
     // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是
     // 父会话还收得到的时候；父会话不在时主人 dm 是「有一条回执没送到」还看得见的唯一地方（`exhaustRoutineReceipt`

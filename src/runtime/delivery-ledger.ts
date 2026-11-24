@@ -34,7 +34,7 @@ import type { ScheduledRunStatus } from '../domain/types.js';
 import type { BatchFlushRow } from './delivery-batch-flush.js';
 import { isMergeable } from './delivery-batch.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
-import { receiptCopyRequestId } from './work-ids.js';
+import { isReceiptRetryRequest, receiptCopyRequestId } from './work-ids.js';
 import { RECEIPT_ROLLBACK_WATCH_MS } from './delivery-sweep.js';
 import type { PendingReceipt, ReceiptSweepPorts } from './delivery-sweep.js';
 import { applyWorkStatus, type WorkStatusOutcome, type WorkStatusTransition } from './work-status.js';
@@ -171,9 +171,19 @@ export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly Pe
     for (const copy of entry.copies) if (!merged.includes(copy)) merged.push(copy);
     copiesByReceipt.set(base, merged);
   }
+  // 换过的那把 `:re` 也只挂在**一行**的 `receipt_id` 上（`claimReceipt` 是单行 CAS）：和副本一样按 `retryBaseOf` 取
+  // 并集。否则拿着原 id 的那些行读不到「`:re` 还在排队」，会在它活着的时候把整批判死（#506）。
+  const retryByReceipt = new Map<string, string>();
+  for (const entry of pending) {
+    if (entry.receiptId === undefined || !isReceiptRetryRequest(entry.receiptId)) continue;
+    retryByReceipt.set(retryBaseOf(entry.receiptId), entry.receiptId);
+  }
   return pending.map(({ row, receiptId }) => {
-    const copies = receiptId === undefined ? [] : copiesByReceipt.get(retryBaseOf(receiptId)) ?? [];
-    return copies.length === 0 ? row : { ...row, copies };
+    const base = receiptId === undefined ? undefined : retryBaseOf(receiptId);
+    const copies = base === undefined ? [] : copiesByReceipt.get(base) ?? [];
+    const retryId = base === undefined ? undefined : retryByReceipt.get(base);
+    const withCopies = copies.length === 0 ? row : { ...row, copies };
+    return retryId === undefined || retryId === receiptId ? withCopies : { ...withCopies, retryId };
   });
 }
 
@@ -241,6 +251,27 @@ export function stampDelivered(db: DatabaseSync, workId: string, at: number): bo
 }
 
 /**
+ * 整张回执一起盖章（#506）：`receipt_id` 相同（含它的 `:re`）的每一行都写同一个 `delivered_at`。
+ *
+ * 为什么按回执而不按行：一批回执是**一个** input（多行共用一个 id），送达与否对整批是同一个答案。只盖被巡检处理
+ * 到的那一行，剩下的行下一拍就失去了「已经送达」这份共享证据（副本 / `:re` 挂在已经盖章的那一行上），于是被判
+ * `exhausted` 并写一条「本窗口 N 项回执没能送到」——整批其实早就送达了。
+ */
+export function stampReceiptDelivered(db: DatabaseSync, requestId: string, at: number): number {
+  if (!Number.isFinite(at)) throw new Error(`stampReceiptDelivered: at 不是有限数（${String(at)}）`);
+  const base = retryBaseOf(requestId);
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET delivered_at = ?
+        WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
+          AND delivered_at IS NULL`,
+    )
+    .run(at, base, `${base}:re`);
+  return Number(result.changes ?? 0);
+}
+
+/**
  * 回滚：一条被判过 `exhausted` 的回执，后来**真的进了转录**。
  *
  * 两条写必须是**同一条 SQL**：只写 `delivered_at` 会把 `receipt='exhausted'` 留在行上——那正是生产现场的假状态
@@ -262,6 +293,25 @@ export function rollbackExhaustedReceipt(db: DatabaseSync, workId: string, at: n
     )
     .run(at, workId);
   return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * 整张回执一起回滚（#506）：批里任何一条迟到落地，同 `receipt_id` 的行都要回到送达态。少了这一步，同一批的其它行
+ * 会留在 `exhausted` 上——界面上「没能送到」与回执正文同时挂着（#499 的形状，只是换成了按行回滚）。
+ */
+export function rollbackExhaustedReceipts(db: DatabaseSync, requestId: string, at: number): number {
+  if (!Number.isFinite(at)) throw new Error(`rollbackExhaustedReceipts: at 不是有限数（${String(at)}）`);
+  const base = retryBaseOf(requestId);
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET delivered_at = ?, meta = json_set(COALESCE(meta, '{}'), '$.receipt', 'required')
+        WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
+          AND delivered_at IS NULL
+          AND json_extract(meta, '$.receipt') = 'exhausted'`,
+    )
+    .run(at, base, `${base}:re`);
+  return Number(result.changes ?? 0);
 }
 
 /** 写 `meta.next_check_at`（巡检的退避）。 */
@@ -525,23 +575,75 @@ export function waiveReceipts(db: DatabaseSync, workIds: readonly string[]): num
  * 共享一个 `receipt_id` 的行一起放弃（§3.2 的建议）：某一行到了 `completed_at + 15 分钟` 仍无 entry，同 id 且仍是
  * `required` 的行全部改成 `exhausted`，display-only note **只写一条**。
  *
- * 返回被放弃的那些 `workId`（调用方据此决定 note 的 id 与 `n`）。不改回 `required`。
+ * 返回被放弃的那些 `workId`（调用方据此决定 note 的 id 与 `n`）。**什么都没改成时返回空数组**。
+ *
+ * 这是一次**基于最新状态的条件更新**（#506）：调用方把这一拍巡检看到的副本快照（`expectedCopies`）交进来，写之前
+ * 在一个 `BEGIN IMMEDIATE` 里重读一次最新状态——只要有一行上多出了一条快照里没有的副本（扫描期间「停止 → 重新
+ * 入队」登记进来的），就**整批不动**、返回空。反过来的顺序（这一刀先落定、副本随后才登记）不丢回执：
+ * `addReceiptCopy` 对 `exhausted` 的行照记，副本落地之后巡检按 `rollback` 把它改回送达态。
+ *
+ * 为什么是条件更新而不是「与重新入队登记串行化」：登记副本在 `ConversationService` 那条 async 链上（要过 harness
+ * 的 `commit`），放弃这边也要过 harness 才能写 note；把两者塞进同一把锁就得横跨 await 持锁，进程里其它写者会等在
+ * 一个不受自己控制的时间上。而账本的状态只在 SQLite 里，**写之前重读 + 带条件的 UPDATE** 就够：单写者语义下
+ * 「读到的状态」与「写下去的状态」之间没有别人能插进来（`BEGIN IMMEDIATE`）。
  */
-export function exhaustReceiptsByRequestId(db: DatabaseSync, requestId: string): readonly string[] {
+export function exhaustReceiptsByRequestId(
+  db: DatabaseSync,
+  requestId: string,
+  expectedCopies?: readonly string[],
+): readonly string[] {
   const base = retryBaseOf(requestId);
-  const rows = db
-    .prepare(
-      `SELECT id
-         FROM work_items
-        WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
-          AND delivered_at IS NULL
-          AND json_extract(meta, '$.receipt') = 'required'
-        ORDER BY completed_at ASC, id ASC`,
-    )
-    .all(base, `${base}:re`) as unknown as { id: unknown }[];
-  const ids = rows.map((row) => String(row.id));
-  for (const workId of ids) markReceiptExhausted(db, workId);
-  return ids;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, meta
+           FROM work_items
+          WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
+            AND delivered_at IS NULL
+            AND json_extract(meta, '$.receipt') = 'required'
+          ORDER BY completed_at ASC, id ASC`,
+      )
+      .all(base, `${base}:re`) as unknown as { id: unknown; meta: unknown }[];
+    if (rows.length === 0) {
+      db.exec('ROLLBACK');
+      return [];
+    }
+    if (expectedCopies !== undefined) {
+      const snapshot = new Set(expectedCopies);
+      const moved = rows.some((row) =>
+        receiptStateOf(row.meta).receiptCopies.some((copy) => !snapshot.has(copy)),
+      );
+      if (moved) {
+        db.exec('ROLLBACK');
+        return [];
+      }
+    }
+    const ids = rows.map((row) => String(row.id));
+    const marks = ids.map(() => '?').join(', ');
+    const result = db
+      .prepare(
+        `UPDATE work_items
+            SET meta = json_set(COALESCE(meta, '{}'), '$.receipt', 'exhausted')
+          WHERE id IN (${marks})
+            AND delivered_at IS NULL
+            AND json_extract(meta, '$.receipt') = 'required'`,
+      )
+      .run(...ids);
+    if (Number(result.changes ?? 0) !== ids.length) {
+      db.exec('ROLLBACK');
+      return [];
+    }
+    db.exec('COMMIT');
+    return ids;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // 连接已经死了：往上抛的必须是第一个错。
+    }
+    throw error;
+  }
 }
 
 /** 一行读出来的样子（候选 / 按 id 读都走这两列集合，免得两处 SELECT 漂移）。 */
@@ -685,8 +787,12 @@ export interface DeliveryLedgerWiring {
   readonly recordById: (requestId: string) => Promise<ReceiptRecord | undefined>;
   /** 巡检重交：按工作项重建同一条回执（id 不变 → D42 不会插第二条）。 */
   readonly resubmit: (input: { readonly workId: string; readonly requestId: string }) => Promise<void>;
-  /** 放弃时那条 display-only note（`report-exhausted:<id>`）。 */
-  readonly exhaust: (input: { readonly workId: string; readonly requestId: string }) => Promise<void>;
+  /** 放弃时那条 display-only note（`report-exhausted:<id>`）。`expectedCopies` 见 `ReceiptSweepPorts.exhaust`。 */
+  readonly exhaust: (input: {
+    readonly workId: string;
+    readonly requestId: string;
+    readonly expectedCopies?: readonly string[];
+  }) => Promise<void>;
   /** 异常日志输出。 */
   readonly log?: (message: string, error?: unknown) => void;
 }
@@ -725,7 +831,8 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
       setReceiptId(wiring.db, delivery.workId, resolved.requestId);
       const record = await wiring.record({ conversationId: resolved.conversationId, requestId: resolved.requestId });
       const verdict = confirmReceipt({ requestId: resolved.requestId, record, now: wiring.now() });
-      if (verdict.action === 'stamp') stampDelivered(wiring.db, delivery.workId, verdict.deliveredAt);
+      // 按回执整批盖章（#506）：一批是一个 input，送达对整批是同一个答案。
+      if (verdict.action === 'stamp') stampReceiptDelivered(wiring.db, resolved.requestId, verdict.deliveredAt);
     } catch (error) {
       wiring.log?.(`确认回执交付状态失败 work=${delivery.workId}`, error);
     }
@@ -774,6 +881,14 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
       submit: (input) => wiring.resubmit(input),
       delivered: async (workId, at, rollback) => {
         // 放弃过的那一行迟到落地：`delivered_at` 与 `receipt` 必须同一次写（见 `rollbackExhaustedReceipt`）。
+        // 同一张回执（`receipt_id` 相同，含 `:re`）的行**一起**写（#506）：一批是一个 input，送达对整批是同一个答案，
+        // 只写被处理到的那一行会让剩下的行失去共享证据、下一拍被判死。
+        const receiptId = readReceiptState(wiring.db, workId)?.receiptId;
+        if (receiptId !== undefined) {
+          if (rollback === true) rollbackExhaustedReceipts(wiring.db, receiptId, at);
+          else stampReceiptDelivered(wiring.db, receiptId, at);
+          return;
+        }
         if (rollback === true) rollbackExhaustedReceipt(wiring.db, workId, at);
         else stampDelivered(wiring.db, workId, at);
       },

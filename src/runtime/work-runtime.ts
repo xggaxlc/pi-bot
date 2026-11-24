@@ -170,7 +170,9 @@ export class WorkRuntime {
         submission: (conversationId, requestId) => this.receipts.submissionRecordOf(conversationId, requestId),
       }),
       resubmit: ({ workId, requestId }) => this.receipts.resubmitReceipt(workId, requestId),
-      exhaust: ({ workId, requestId }) => this.receipts.exhaustReceipt(workId, requestId),
+      // 放弃是条件更新：把这一拍巡检看到的副本快照带进去（扫描期间登记了新副本就不许放弃，#506）。
+      exhaust: ({ workId, requestId, expectedCopies }) =>
+        this.receipts.exhaustReceipt(workId, requestId, undefined, expectedCopies),
       log: (message, error) => log.warn(message, error),
     }));
     // 交付三件套：完成即直投，不再等待合批窗口；外面包一层账本确认与巡检防丢。
