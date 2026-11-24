@@ -261,7 +261,7 @@ export function createLiveView(deps: LiveViewDeps) {
           id: unknown;
           mode?: string;
           content?: unknown;
-          entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown } };
+          entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown; to?: unknown; notice?: unknown } };
         }>;
       } | undefined;
       const threadDoc = conversationView.docs['app.thread'] as ThreadDoc | undefined;
@@ -321,6 +321,17 @@ export function createLiveView(deps: LiveViewDeps) {
           };
           const from = item.entry?.data?.from;
           if (queued.origin === 'bot' && typeof from === 'string' && from) queued.from = from;
+          const to = item.entry?.data?.to;
+          if (queued.origin === 'bot' && typeof to === 'string' && to) queued.to = to;
+          // A queued subagent receipt / merged window / round-end notice is not a message anyone sent: it has to
+          // stay recognisable **while it waits**, otherwise the queue row reads 「收到 <这只 Bot> 的消息（排队中）」
+          // — the bot messaging itself (生产现场 2026-11-24，关见 会话 494)。同一个白名单，同一份判据（D123）。
+          if (item.entry?.kind === 'app.bot-message') {
+            const notice = item.entry.data?.notice;
+            if (notice === 'worker-round' || notice === 'subagent-done' || notice === 'work-batch') {
+              queued.notice = notice;
+            }
+          }
           const attachments = queuedAttachments(threadBotId, item);
           if (attachments) queued.attachments = attachments;
           return queued;

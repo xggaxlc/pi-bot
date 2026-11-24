@@ -13,6 +13,32 @@ import type { ThreadEntry } from '../types';
  */
 export type BotMessageKind = 'worker-round' | 'subagent-done' | 'work-batch' | 'task-reply' | 'chat';
 
+/** The `notice` values this build knows (`contracts/thread.ts` 的白名单，两处必须一致）。 */
+export type BotMessageNotice = 'worker-round' | 'subagent-done' | 'work-batch';
+
+/**
+ * 一条**还在队列里**的 input 的抬头（`QueuedSubmission.notice`）。
+ *
+ * 与落地行同一个判据（`classifyBotMessage`）：分身回执、后台回合结束、合并回执窗口都是**平台自己写的通知**，
+ * 自投递（`from === to`）。不给它们一个名字，界面就只剩通用分支「收到 <这只 Bot> 的消息」——用户读成这只 Bot
+ * 在给自己发消息（生产现场 2026-11-24，豆见 会话 494：分身回执排队十五分钟，界面上就是这么一行）。
+ *
+ * `undefined` = 没有结构化标记（普通消息 / 旧快照）：调用方退回「收到 X 的消息」。
+ */
+export function queuedNoticeLead(notice?: BotMessageNotice): string | undefined {
+  switch (notice) {
+    case 'subagent-done':
+      return SUBAGENT_DONE_LEAD;
+    case 'worker-round':
+      return WORKER_ROUND_LEAD;
+    case 'work-batch':
+      // 批窗口在队列里只有正文（`[本窗口 N 项回执]` 在提示词里，不在预览文本上）：不数数，不编数字。
+      return workBatchLead(undefined);
+    default:
+      return undefined;
+  }
+}
+
 export function classifyBotMessage(entry: ThreadEntry): BotMessageKind {
   // The batch goes first on purpose: `batchReceiptInput` never writes a `taskId` (one would fold the row into a single
   // work card and hide the rest of the window), but if a writer ever did, `task-reply`'s wording —「交付给 X 的任务
@@ -22,6 +48,29 @@ export function classifyBotMessage(entry: ThreadEntry): BotMessageKind {
   if (entry.notice === 'subagent-done') return 'subagent-done';
   if (entry.taskId && entry.direction === 'reply') return 'task-reply';
   return 'chat';
+}
+
+/**
+ * 一条还在队列里的 input 的**整行抬头**（含普通消息那一支）。
+ *
+ * 与落地行同一套判据（`describeBotMessage`）：带 `notice` 的按种类给名字，自投递给「平台通知」，其余才是
+ * 「收到 X 的消息」。写在这里而不是 JSX 里，是为了让措辞能被 Node 侧的用例钉住（`test/queued-receipt-wording`）。
+ */
+export function queuedRowLead(
+  item: { notice?: BotMessageNotice; from?: string; to?: string },
+  fromName: string,
+): string {
+  const lead = queuedNoticeLead(item.notice);
+  if (lead !== undefined) return lead;
+  return isSelfAddressed(item.from, item.to) ? PLATFORM_NOTICE_LEAD : `收到 ${fromName} 的消息`;
+}
+
+/**
+ * 自投递：`from === to`。`send_message` 明确拒绝发给自己的消息，所以一条自己的 bot-message 只可能是平台写的通知
+ * （D222）。空 id 是「不知道对方是谁」，不是「自己」。
+ */
+export function isSelfAddressed(from?: string, to?: string): boolean {
+  return typeof from === 'string' && from !== '' && from === to;
 }
 
 /**

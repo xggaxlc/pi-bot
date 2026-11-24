@@ -247,6 +247,15 @@ export interface QueuedSubmission {
   origin?: 'user' | 'bot' | 'system';
   /** Sender bot id when `origin === 'bot'`. */
   from?: string;
+  /** Recipient bot id when `origin === 'bot'` (a platform notice is self-addressed: `from === to`). */
+  to?: string;
+  /**
+   * `app.bot-message` only, and only the kinds this build knows: what the row **is** while it still waits in the
+   * queue. Without it a queued subagent receipt renders as an ordinary message (「收到 <这只 Bot> 的消息」) — the
+   * bot talking to itself. Same whitelist as the landed entry (`live-view-entries.ts`), same reason (D123: classify
+   * on structured fields, never on copy).
+   */
+  notice?: 'worker-round' | 'subagent-done' | 'work-batch';
   /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
   attachments?: ThreadAttachment[];
 }

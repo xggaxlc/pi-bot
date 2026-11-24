@@ -36,6 +36,7 @@ const { pendingReceipts, receiptStateOf } = await import('../src/runtime/deliver
 const { reportBatchRequestId, reportExhaustedRequestId, reportRequestId } = await import(
   '../src/runtime/work-ids.js'
 );
+const { RECEIPT_ROLLBACK_WATCH_MS } = await import('../src/runtime/delivery-sweep.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 type ThreadEntry = import('../src/runtime/live-view.js').ThreadEntry;
 
@@ -143,10 +144,20 @@ test('1. 批已交、来源会话列为空：一次巡检收口成 exhausted 并
   assert.ok(record, 'note 的 requestId 是 report-exhausted:<批 id>');
   assert.equal(record.type, 'write', 'display-only：不是 input，不叫醒模型');
 
+  // 收口之后**不再重交**：候选里只剩「等它迟到落地」的观察行（`exhausted` 且没盖章）。那是回滚那一臂
+  // （生产 2026-11-24：放弃之后 `:re` 才进转录，`delivered_at` 永远是 NULL），它只读记录、不提交、不写 note。
+  const watching = pendingReceipts(platform.db.db).filter((row) => row.workId.startsWith('orphan-'));
   assert.deepEqual(
-    pendingReceipts(platform.db.db).filter((row) => row.workId.startsWith('orphan-')),
+    watching.map((row) => row.exhausted),
+    [true, true],
+    '收口之后不再是「重交」候选，只剩观察（回滚）这一种',
+  );
+  assert.deepEqual(
+    pendingReceipts(platform.db.db, Date.now() + RECEIPT_ROLLBACK_WATCH_MS + 1).filter((row) =>
+      row.workId.startsWith('orphan-'),
+    ),
     [],
-    '收口之后不再是巡检候选（这就是「不再每 60 秒重复记日志」的判据）',
+    '观察窗口之外这一行彻底退出扫描（不会永远每 15 分钟读一次不存在的记录）',
   );
 
   // 再扫一次：一个字符都不变（不改回 required、不多一条 note）。

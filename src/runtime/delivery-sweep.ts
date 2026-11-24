@@ -17,10 +17,15 @@
  *
  * - **巡检从不发第一条回执。** 行上没有 `receipt_id` 就跳过：第一条由终态那一刻（H4 的 `deliverTerminal`）发。
  *   巡检只补两种提交：底座里根本没这条记录（`submit` 原 id，幂等）与死过一次（`:re`，只一次）。
- * - **排队中的 input 只观察。** `queued` 一律不提交，只写 `next_check_at`——点一次停止就把它撤了，提前判死等于
- *   自己把回执吞掉。
+ * - **排队中的 input 只观察，永远不判死。** `queued` 一律不提交、也**不放弃**，只写 `next_check_at`——排队不是
+ *   「死了」，只是「还没轮到它」：它以 `placed` 进转录，或者被人撤掉（那时记录变成 `unanswered` 才算死）。
+ *   15 分钟的放弃时刻只管**已经死了的记录**（见 {@link planReceiptStep}）。
  * - **交接是 `claim` 之后的 `submit`，不是 `submit` 之后记一笔。** 反过来的话，两个巡检（重启重叠、双进程）
  *   会各交一次 `:re`，父会话里同一条回执两段模型回合。
+ *
+ * 放弃之后这一行仍然被扫（`meta.receipt='exhausted'` + 有 `receipt_id`），但只做一件事：那条记录**后来真的进了
+ * 转录**就把账本改回送达（{@link SweepStep} 的 `delivered` + `rollback`）。生产现场（2026-11-24）就是放弃之后
+ * 那条 `:re` 才落地：`delivered_at` 永远是 NULL、`receipt` 永远 `exhausted`，界面上「没能送到」和回执正文同时在。
  *
  * 本模块**零行为**：没人 import 它（H4 才接线），合进来对在跑的会话和定时任务没有任何影响。
  */
@@ -40,6 +45,12 @@ export const RECEIPT_BACKOFF_CAP_MS = 15 * 60_000;
  * 放弃之后写一条 display-only（`report-exhausted:<id>`），**失败也不再试**，而且不改回 `required`。
  */
 export const RECEIPT_GIVE_UP_MS = 15 * 60_000;
+/**
+ * 放弃之后还盯多久（{@link planReceiptStep} 的 `rollback`）：这一臂只给「已经写坏的旧行」收尾——一条进了转录的
+ * 回执，账本却写着 `exhausted` + `delivered_at` 为空（生产 2026-11-24）。终态的记录不会再进转录，所以过了这个
+ * 窗口就彻底退出扫描，免得一堆放弃过的行永远每 15 分钟读一次不存在的记录。
+ */
+export const RECEIPT_ROLLBACK_WATCH_MS = 24 * 60 * 60_000;
 
 /** 退避的累计阶梯：60s、180s、420s、900s 之后再往后的档就不再翻倍了（封顶 15 分钟兜着）。 */
 const BACKOFF_STEPS_MS: readonly number[] = [60_000, 180_000, 420_000, RECEIPT_BACKOFF_CAP_MS];
@@ -78,6 +89,11 @@ export interface PendingReceipt {
   readonly workId: string;
   /** `meta.receipt_id`：真正交出去的那个 id。没有 = 第一条还没发，巡检不管。 */
   readonly receiptId?: string;
+  /**
+   * 这一行已经放弃过（`meta.receipt='exhausted'`）。只可能被「那条记录后来真的落地」翻回来：不再交、不再换 key、
+   * 不再写第二条「没能送到」。
+   */
+  readonly exhausted?: boolean;
   /** `meta.next_check_at`：还没到就整行跳过（不看库，省一次读）。 */
   readonly nextCheckAt?: number;
   /** `completed_at`：放弃时刻与退避档都从它算。 */
@@ -89,7 +105,8 @@ export interface PendingReceipt {
  *
  * - `skip`：还没到点，或者第一条回执还没发（没有 `receipt_id`）。
  * - `wait`：还排队 / 已进转录但没结算，写 `next_check_at` 再看——**不提交**。
- * - `delivered`：进转录了，写 `delivered_at = deliveredAt`。
+ * - `delivered`：进转录了，写 `delivered_at = deliveredAt`；`rollback` = 这一行曾经被判过 `exhausted`，那一次的判断
+ *   是错的，账本要连同 `meta.receipt` 一起改回送达态。
  * - `submit`：`requestId` 就是这一扫要交的 id（原 id 或它的 `:re`）；调 `claim({workId, expectedReceiptId:
  *   row.receiptId, requestId})` **赢了才** `submit`。
  * - `exhausted`：放弃，写 display-only 的 `report-exhausted:`；此后不再提交、不再改回 `required`。
@@ -97,15 +114,21 @@ export interface PendingReceipt {
 export type SweepStep =
   | { readonly action: 'skip' }
   | { readonly action: 'wait'; readonly nextCheckAt: number }
-  | { readonly action: 'delivered'; readonly deliveredAt: number }
+  | { readonly action: 'delivered'; readonly deliveredAt: number; readonly rollback?: true }
   | { readonly action: 'submit'; readonly expectedReceiptId?: string; readonly requestId: string }
   | { readonly action: 'exhausted'; readonly requestId: string };
 
 /**
  * 一行 + 它那条提交记录 + 现在几点 → 下一步。纯函数：不读库、不读时钟、不改任何东西。
  *
- * 顺序是刻意的：**先盖章、再放弃、最后才谈再交**。已经进转录的那条永远算送达——哪怕这一扫正好落在 15 分钟
- * 之后，也不能把一条用户已经看见的回执改成 `exhausted` 再补一条「没送到」。
+ * 顺序是刻意的：**先盖章、再看排队、再放弃、最后才谈再交**。
+ *
+ * 1. 已经进转录的那条永远算送达——哪怕这一扫正好落在 15 分钟之后，也不能把一条用户已经看见的回执改成
+ *    `exhausted` 再补一条「没送到」。已经放弃过的行走到这里要 `rollback`（连 `meta.receipt` 一起改回送达态）。
+ * 2. 还在排队：等它。生产现场（`samwupnaf3qqc3`）就是这一条写反了：15 分钟那一刻 `:re` 还排在父会话的队列里，
+ *    旧代码先命中放弃分支，写了「回执没能送到」；十几秒后那条 `:re` 进了转录，账本再也不看这一行（巡检只认
+ *    `receipt='required'`），`delivered_at` 永远是 NULL。排队中的回执不是「死了」，它只是还没轮到。
+ * 3. 死了（终态且从没进过转录）且等满 15 分钟才放弃。
  */
 export function planReceiptStep(input: {
   readonly row: PendingReceipt;
@@ -122,13 +145,26 @@ export function planReceiptStep(input: {
   if (row.nextCheckAt !== undefined && row.nextCheckAt > now) return { action: 'skip' };
   if (row.receiptId === undefined) return { action: 'skip' };
   const verdict = confirmReceipt({ requestId: row.receiptId, record, now });
-  // 撤不回来的那一条优先：它已经进了父会话的时间线，账本只是还没记上。
-  if (verdict.action === 'stamp') return { action: 'delivered', deliveredAt: verdict.deliveredAt };
-  // 15 分钟还没有 entry：放弃。排队中 / 记录不见了 / 死过一次都走这里，不再区分——再等下去只是空扫。
-  if (now >= row.completedAt + RECEIPT_GIVE_UP_MS) return { action: 'exhausted', requestId: row.receiptId };
-  if (verdict.action === 'observe') {
-    return { action: 'wait', nextCheckAt: nextReceiptCheckAt({ completedAt: row.completedAt, now }) };
+  // 撤不回来的那一条优先：它已经进了父会话的时间线，账本只是还没记上。放弃过的行到这里要回滚（那一判是错的）。
+  if (verdict.action === 'stamp') {
+    return row.exhausted === true
+      ? { action: 'delivered', deliveredAt: verdict.deliveredAt, rollback: true }
+      : { action: 'delivered', deliveredAt: verdict.deliveredAt };
   }
+  // 放弃过的行只等「那条记录后来真的落地」：不再交、不再换 key、不再写第二条「没能送到」。
+  if (row.exhausted === true) {
+    // 盯满一天就放手：那一天之外「这条回执迟到落地」不可能再发生（终态记录不会再进转录）。
+    if (now > row.completedAt + RECEIPT_ROLLBACK_WATCH_MS) return { action: 'skip' };
+    return { action: 'wait', nextCheckAt: now + RECEIPT_BACKOFF_CAP_MS };
+  }
+  // 还在排队：等它落地（或被人撤掉之后变成「死了」）。**到点也不判死**，见文件头第 2 条。
+  if (verdict.action === 'observe') {
+    const clamped = nextReceiptCheckAt({ completedAt: row.completedAt, now });
+    // 过了放弃时刻就不再往 `completed_at + 15 分钟` 上夹：那个时刻在过去，写下去等于每分钟空扫一次。
+    return { action: 'wait', nextCheckAt: clamped > now ? clamped : now + receiptBackoffMs(now - row.completedAt) };
+  }
+  // 到这里记录是死的（终态且从没进过转录）或底座里根本没有：等满 15 分钟就放弃，不再空扫。
+  if (now >= row.completedAt + RECEIPT_GIVE_UP_MS) return { action: 'exhausted', requestId: row.receiptId };
   // 原 id 还活着时不许 `:re`；这里是「底座里没有这条记录」——同一 id 再交一次，幂等。
   if (verdict.action === 'submit') {
     return { action: 'submit', expectedReceiptId: row.receiptId, requestId: row.receiptId };
@@ -162,8 +198,11 @@ export interface ReceiptSweepPorts {
   claim(request: { workId: string; expectedReceiptId?: string; requestId: string }): Promise<boolean>;
   /** 真正提交（原 id 或 `:re`）。 */
   submit(request: { workId: string; requestId: string }): Promise<void>;
-  /** 写 `delivered_at`。 */
-  delivered(workId: string, at: number): Promise<void>;
+  /**
+   * 写 `delivered_at`。`rollback` = 这一行曾经被判成 `exhausted`：连同 `meta.receipt` 一起改回送达态，否则库里会留着一个
+   * 「放弃过」的假状态。
+   */
+  delivered(workId: string, at: number, rollback?: boolean): Promise<void>;
   /** 写 `meta.next_check_at`。 */
   nextCheck(workId: string, at: number): Promise<void>;
   /** 放弃：`receipt=exhausted` + display-only 的 `report-exhausted:<id>`，失败也不再试。 */
@@ -207,7 +246,7 @@ export function createReceiptSweep(ports: ReceiptSweepPorts): ReceiptSweep {
           const step = planReceiptStep({ row, record, now });
           if (step.action === 'skip') continue;
           if (step.action === 'delivered') {
-            await ports.delivered(row.workId, step.deliveredAt);
+            await ports.delivered(row.workId, step.deliveredAt, step.rollback === true);
             continue;
           }
           if (step.action === 'wait') {
