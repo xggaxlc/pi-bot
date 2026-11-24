@@ -199,7 +199,7 @@ test('assignTask：fromTool=true 时不在派单方追加重复 model 上下文�
   );
 });
 
-test('get_task：返回裁剪后的说明，仅对执行方透出执行会话与 session_read 按需提示，兼容空 api', async () => {
+test('get_task：任务书（说明）只对参与者与用户 DM 可见，仅执行方透出执行会话，兼容空 api 与身份解析失败', async () => {
   const tools = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions.get(
     'bot-comm',
   )!.tools!;
@@ -213,6 +213,7 @@ test('get_task：返回裁剪后的说明，仅对执行方透出执行会话与
 
   const taskId = 't_get_task_test';
   const workerConvId = '987654';
+  // 「甲」只出现在 spec 里：它一露面就是任务书泄漏，比逐段比对更死。
   const longSpec = '甲'.repeat(2100);
   platform.db.upsertTask({
     id: taskId,
@@ -242,17 +243,41 @@ test('get_task：返回裁剪后的说明，仅对执行方透出执行会话与
   assert.match(execText, /执行会话: 987654（仅在需要查看具体执行过程时再用 session_read 读取）/);
   assert.match(execText, /结果:\n最终结果/);
 
-  // 2) 派单方 / 第三方 Bot 调用：有说明，但绝不透出不属于它的执行会话 id
+  // 2) 派单方调用：有说明，但绝不透出不属于它的执行会话 id
   const asBoss = await getTask.execute({ taskId }, { conversationId: conversationIdOf(bossDm) }, ctx);
   assert.match(asBoss.output[0]!.text, /说明:/);
   assert.equal(asBoss.output[0]!.text.includes('执行会话:'), false);
 
-  const asObserver = await getTask.execute({ taskId }, { conversationId: conversationIdOf(observerDm) }, ctx);
-  assert.equal(asObserver.output[0]!.text.includes('执行会话:'), false);
+  // 3) 无关第三方 Bot 在自己的任务会话（非 DM）里调用：说明整段隐去，一个字符都不泄漏
+  const thirdParty = await platform.assignTask({
+    fromConversationId: bossDm,
+    toBotId: observer.id,
+    title: '第三方任务会话',
+    spec: '第三方任务自己的说明（与本用例的 spec 无关）',
+    fromTool: true,
+  });
+  assert.equal(thirdParty.ok, true, thirdParty.message);
+  const thirdPartyConvId = (await waitForTaskSettled(thirdParty.task!.id)).taskConversationId;
+  assert.ok(thirdPartyConvId, '第三方 Bot 的任务会话应已建立');
+  const asThirdParty = await getTask.execute({ taskId }, { conversationId: conversationIdOf(thirdPartyConvId) }, ctx);
+  const thirdPartyText = asThirdParty.output[0]!.text;
+  assert.equal(thirdPartyText.includes('说明:'), false, '非参与者的任务会话里不输出说明整段');
+  assert.equal(thirdPartyText.includes('甲'), false, 'spec 一个字符都不能漏');
+  assert.match(thirdPartyText, /说明仅参与者可见/);
+  assert.equal(thirdPartyText.includes('执行会话:'), false);
 
-  // 3) 兼容单测传空 api（{}）而不报错
+  // 4) 用户 DM（主对话）里调用：排障不退化，仍看得到说明全文
+  const asUserDm = await getTask.execute({ taskId }, { conversationId: conversationIdOf(observerDm) }, ctx);
+  assert.match(asUserDm.output[0]!.text, /说明:\n甲{2000}/);
+  assert.equal(asUserDm.output[0]!.text.includes('执行会话:'), false);
+
+  // 5) 空 api / 身份解析不出来：不报错、也不泄漏（fail-closed）
   const withEmptyApi = await getTask.execute({ taskId }, {}, ctx);
   assert.match(withEmptyApi.output[0]!.text, /#t_get_task_test 详细规格查看测试 \[completed\]/);
-  assert.match(withEmptyApi.output[0]!.text, /说明:/);
-  assert.equal(withEmptyApi.output[0]!.text.includes('执行会话:'), false);
+  assert.equal(withEmptyApi.output[0]!.text.includes('甲'), false, '空 api 时不泄漏任务书');
+  assert.equal(withEmptyApi.isError, undefined);
+
+  const unknownConv = await getTask.execute({ taskId }, { conversationId: conversationIdOf('999999999') }, ctx);
+  assert.equal(unknownConv.output[0]!.text.includes('甲'), false, '身份解析不出来时不泄漏任务书');
+  assert.equal(unknownConv.isError, undefined);
 });
