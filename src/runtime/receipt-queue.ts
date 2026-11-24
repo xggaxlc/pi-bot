@@ -29,6 +29,7 @@ import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
 import { InboxDoc } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { conversationIdOf } from './ids.js';
+import { receiptCopyTokenOf } from './work-ids.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -47,6 +48,11 @@ export interface SupersedeQueuedReceiptCopiesInput {
   workId: string;
   /** 这一次刚交出去的那条：留着不动（它可能就是这次排队中的那一行）。 */
   keepSubmissionId?: number;
+  /**
+   * 账本现在**记着**的副本 id（`meta.receipt_copies`）。它们已经可送达，清场不许收：放弃是条件更新，但从判定到
+   * 清场之间还有一个 `await`，刚好在这中间登记进来的那一条只能在这里挡住（#506）。
+   */
+  registeredCopies?: readonly string[];
 }
 
 /**
@@ -57,6 +63,13 @@ export interface SupersedeQueuedReceiptCopiesInput {
  */
 export async function supersedeQueuedReceiptCopies(input: SupersedeQueuedReceiptCopiesInput): Promise<number> {
   const keep = input.keepSubmissionId === undefined ? undefined : String(input.keepSubmissionId);
+  // 副本 id 里的 token 就是被撤那一条的 submission id：账本记着的副本，对应的队列项**不许**清。集合在这里先算好；
+  // 下面那段循环里一次 await 都没有，所以「读账本 → 清队列」之间不会再被登记插进来。
+  const keepTokens = new Set<string>();
+  for (const requestId of input.registeredCopies ?? []) {
+    const token = receiptCopyTokenOf(requestId);
+    if (token !== undefined) keepTokens.add(token);
+  }
   const removed = await input.harness.commit(async (tx) => {
     const inbox = await tx.doc(InboxDoc, conversationIdOf(input.conversationId));
     const items = inbox.items as unknown as InboxItemLike[];
@@ -66,6 +79,7 @@ export async function supersedeQueuedReceiptCopies(input: SupersedeQueuedReceipt
       if (item.entry?.kind !== 'app.bot-message') continue;
       if (String(item.entry.data?.taskId ?? '') !== input.workId) continue;
       if (keep !== undefined && String(item.id) === keep) continue;
+      if (keepTokens.has(String(item.id))) continue;
       tx.settleSubmission(item.id as SubmissionId, { status: 'unanswered', reason: 'superseded' });
       items.splice(index, 1);
       dropped.push(item.id);

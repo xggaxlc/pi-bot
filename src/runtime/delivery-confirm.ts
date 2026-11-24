@@ -20,6 +20,9 @@
  *    （`receipt-copy:<workId>:<token>`，D42 不给复用原 id），账本把它的 id 记在 `meta.receipt_copies`。只看原
  *    id 就会把「副本还在排队」读成「这条回执死了」——放弃 + 清副本，把一份实际还能送达的回执删掉（#502）。
  *    优先级与单条记录一致：**任何一条进了转录**就算送达，**任何一条还在排队**就只观察。
+ * 5. **整张回执一起判，别按行判。** 一批回执共用**一个** `receipt_id`（多行），而副本与 `:re` 只记在**其中一行**
+ *    上。按行判就会在那一行盖章 / 换 key 之后丢掉共享证据：剩下的行把「已经送达」读成「死了」（#506）。所以证据
+ *    取**并集**（{@link confirmSharedReceipt}：原 id + `:re` + 副本），盖章与放弃也按 `receipt_id` 整批写。
  *
  * 本模块**零行为**：纯函数，不连 harness、不读库、不读时钟。
  */
@@ -57,10 +60,23 @@ export type ReceiptVerdict =
   | { readonly action: 'exhausted' };
 
 /**
+ * 同一张回执换过的那把 key（`:re`）与它的记录。由**同一批**里持有 `:re` 的那一行提供（`pendingReceipts` 按
+ * `retryBaseOf` 取并集）：批的每一行看同一份证据，才不会一行判死、另一行还在等。
+ */
+export interface ReceiptRetryState {
+  /** `:re` 的 id（就是 `receiptRetryRequestId(原 id)`）。 */
+  readonly requestId: string;
+  /** 底座里那条记录；`undefined` = claim 过但还没交出去（崩在中间）。 */
+  readonly record?: ReceiptRecord;
+}
+
+/**
  * 一条回执的下一步。纯函数：同样的 `(requestId, record, copies, now)` 永远同一个答案，不读时钟、不读库。
  *
  * 「15 分钟还没有 entry」这条**不在这里**：它要看行上的 `completed_at` 与轮次，属于巡检的退避（H3）。
  * 这里只回答「凭这几条记录，现在能不能算送到了」。
+ *
+ * 单条形状（只有原 id 与副本）；一批共享 `receipt_id` 的多行走 {@link confirmSharedReceipt}，证据取并集。
  */
 export function confirmReceipt(input: {
   /** 这条回执真正提交用的 requestId（原 id 或它的 `:re`）。 */
@@ -75,18 +91,53 @@ export function confirmReceipt(input: {
   /** 写 `delivered_at` 用的当前时刻，由调用方给。 */
   readonly now: number;
 }): ReceiptVerdict {
+  return confirmSharedReceipt(input);
+}
+
+/**
+ * **整张回执**的下一步：原 id、它换过的那把 `:re`、以及「停止 → 重新入队」重投的副本，证据合起来判一次。
+ *
+ * 为什么必须一起判（#506）：一批回执共用**一个** `receipt_id`，但账本的行是**多行**（一行一件工作）。只看自己
+ * 这一行就会出两种错：
+ *
+ * - 副本只记在批的第一行上（`meta.receipt_copies` 挂在被撤的那一行）。那一行先盖章之后就从巡检的候选里消失了，
+ *   剩下的行再也看不到「副本已经落地」这份证据，于是被判 `exhausted`，还写一条「本窗口 N 项回执没能送到」——
+ *   可整批其实早就送达了。
+ * - 重交的 `:re` 也只记在**一行**的 `receipt_id` 上（`claimReceipt` 是单行 CAS）。剩下的行读到原 id 还死着，
+ *   就在 `:re` 还排着队的时候把整批判死，顺手把活着的 `:re` 行也改成 `exhausted`。
+ *
+ * 判定顺序与单条一致，只是证据取**并集**：任何一条进了转录 → 送达；任何一条还在排队 → 只观察；都死了才谈再交与
+ * 放弃。`retry` 缺省时行为与 {@link confirmReceipt} 完全一样。
+ */
+export function confirmSharedReceipt(input: {
+  readonly requestId: string;
+  readonly record: ReceiptRecord | undefined;
+  /** 同一张回执换过的那把 `:re`（`requestId` 自己就是 `:re` 时忽略）。 */
+  readonly retry?: ReceiptRetryState;
+  readonly copies?: readonly (ReceiptRecord | undefined)[];
+  readonly now: number;
+}): ReceiptVerdict {
   const { requestId, record, copies = [], now } = input;
-  // 撤不回来的那一条最优先：**任何一条**（原 id 或它的副本）进了转录，用户就已经看见了，这一条不许再判死。
+  // 自己就是那把 `:re` 时「换过 key」的信息没有意义（不然会自己指向自己）。
+  const retry = input.retry?.requestId === requestId ? undefined : input.retry;
+  // 撤不回来的那一条最优先：**任何一条**（原 id、它的 `:re`、它的副本）进了转录，用户就已经看见了，这一条不许再判死。
   // `unanswered` 的 input 保留 `entry`（`applySubmissionChange()`），所以判「进没进转录」看 `entry`，不看 `status`。
-  if (record?.entry !== undefined) return { action: 'stamp', deliveredAt: now };
+  if (record?.entry !== undefined || retry?.record?.entry !== undefined) return { action: 'stamp', deliveredAt: now };
   if (copies.some((copy) => copy?.entry !== undefined)) return { action: 'stamp', deliveredAt: now };
-  // 还在排队：停止会把它撤掉，所以现在既不算送达、也不再交第二条。副本排着也一样——那是「还没轮到」。
-  if (record?.status === 'queued') return { action: 'observe' };
+  // 还在排队：停止会把它撤掉，所以现在既不算送达、也不再交第二条。副本 / `:re` 排着也一样——那是「还没轮到」。
+  if (record?.status === 'queued' || retry?.record?.status === 'queued') return { action: 'observe' };
   if (copies.some((copy) => copy?.status === 'queued')) return { action: 'observe' };
   // 记录不存在：底座从没收到过这条提交（崩在 submit 之前）。原 id 再交一次——幂等键没变，不会多一条。
   if (record === undefined) return { action: 'submit', requestId };
+  // 换过 key：`claim` 赢了但 `submit` 没跑（`:re` 没有记录）→ 把 `:re` 交掉；交过了还是死的 → 放弃。
+  // 这一步不能只看 `requestId` 是不是 `:re`：拿着原 id 的那一行同样要知道「这张回执已经换过 key 了」，否则它会
+  // 再换一次（D42 只允许一次），或者更糟——在 `:re` 还活着的时候把整批判死（#506）。
+  if (retry !== undefined) {
+    return retry.record === undefined
+      ? { action: 'submit', requestId: retry.requestId }
+      : { action: 'exhausted' };
+  }
   // 到这里 = 终态且从未进过转录（queued 被撤、或 write 判 stale）：这条 id 死了，永远交回同一条死记录。
-  // 副本也全都死了才会走到这里（还在排队的那条上面已经 `observe` 了）。
   if (isReceiptRetryRequest(requestId)) return { action: 'exhausted' };
   return { action: 'retry', requestId: receiptRetryRequestId(requestId) };
 }

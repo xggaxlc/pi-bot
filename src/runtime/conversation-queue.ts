@@ -196,6 +196,16 @@ export class ConversationQueue {
     context: Context,
   ): Promise<void> {
     const copy = this.receiptCopyOf(item);
+    // 先把副本登记进账本，**再**把它放回队列（#506）：反过来的话，巡检在登记之前拍下的旧快照仍然会按旧状态放弃，
+    // 顺手把刚入队的这条副本清掉。正着写最坏只留下一个「账本记着、底座里没有」的副本 id：它没有记录，既不挡放弃，
+    // 也不会被当成排队中的那一条。
+    if (copy !== undefined) {
+      try {
+        this.deps.receiptCopies?.record({ workId: copy.workId, requestId: copy.requestId });
+      } catch (error) {
+        log.warn(`recording the requeued receipt copy for ${copy.workId} failed`, error);
+      }
+    }
     await conversation.submit(
       {
         type: 'input',
@@ -209,13 +219,6 @@ export class ConversationQueue {
       },
       context,
     );
-    if (copy === undefined) return;
-    try {
-      this.deps.receiptCopies?.record({ workId: copy.workId, requestId: copy.requestId });
-    } catch (error) {
-      // 记不上不等于回执丢了：副本已经在底座里，只是巡检暂时看不见它（下一次交付/巡检仍走正常路径）。
-      log.warn(`recording the requeued receipt copy for ${copy.workId} failed`, error);
-    }
   }
 
   /**

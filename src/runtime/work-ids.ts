@@ -112,6 +112,14 @@ export const RECEIPT_COPY_PREFIX = 'receipt-copy:';
 /** `receipt-copy:<workId>:<token>` — one requeued copy of a receipt (token = the withdrawn submission id). */
 export const receiptCopyRequestId = (workId: string, token: string): string =>
   `${RECEIPT_COPY_PREFIX}${workId}:${token}`;
+/** `receipt-copy:<workId>:<token>` → `<token>`（那一次被撤掉的 submission id）；不是副本就是 `undefined`。 */
+export function receiptCopyTokenOf(requestId: string): string | undefined {
+  const workId = receiptCopyWorkIdOf(requestId);
+  if (workId === undefined) return undefined;
+  const prefix = `${RECEIPT_COPY_PREFIX}${workId}:`;
+  return requestId.startsWith(prefix) ? requestId.slice(prefix.length) : undefined;
+}
+
 /** Whether this id is a requeued copy of a receipt — never a ledger `receipt_id`, never a retry target. */
 export function isReceiptCopyRequest(requestId: string | undefined): boolean {
   return requestId !== undefined && requestId.startsWith(RECEIPT_COPY_PREFIX);

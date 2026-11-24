@@ -32,7 +32,7 @@
  *
  * 本模块**零行为**：没人 import 它（H4 才接线），合进来对在跑的会话和定时任务没有任何影响。
  */
-import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
+import { confirmSharedReceipt, type ReceiptRecord } from './delivery-confirm.js';
 
 /** `listen` 之后第一次扫描等多久（账本 §3.2）。给启动期的其它对账让路。 */
 export const SWEEP_FIRST_DELAY_MS = 30_000;
@@ -93,6 +93,11 @@ export interface PendingReceipt {
   /** `meta.receipt_id`：真正交出去的那个 id。没有 = 第一条还没发，巡检不管。 */
   readonly receiptId?: string;
   /**
+   * 同一张回执换过的那把 `:re`（`pendingReceipts` 按 `retryBaseOf` 从同批的其它行取来）。批的每一行看同一份
+   * 证据：`:re` 还排着队就只等、它进了转录就算送达——否则拿着原 id 的那一行会在 `:re` 活着的时候把整批判死（#506）。
+   */
+  readonly retryId?: string;
+  /**
    * 这一行已经放弃过（`meta.receipt='exhausted'`）。只可能被「那条记录后来真的落地」翻回来：不再交、不再换 key、
    * 不再写第二条「没能送到」。
    */
@@ -117,7 +122,8 @@ export interface PendingReceipt {
  *   是错的，账本要连同 `meta.receipt` 一起改回送达态。
  * - `submit`：`requestId` 就是这一扫要交的 id（原 id 或它的 `:re`）；调 `claim({workId, expectedReceiptId:
  *   row.receiptId, requestId})` **赢了才** `submit`。
- * - `exhausted`：放弃，写 display-only 的 `report-exhausted:`；此后不再提交、不再改回 `required`。
+ * - `exhausted`：放弃，写 display-only 的 `report-exhausted:`；此后不再提交、不再改回 `required`。放弃是一次
+ *   基于**最新状态**的条件更新（端口带着这一行的副本快照，见 {@link ReceiptSweepPorts.exhaust}）。
  */
 export type SweepStep =
   | { readonly action: 'skip' }
@@ -144,6 +150,8 @@ export function planReceiptStep(input: {
   readonly record: ReceiptRecord | undefined;
   /** `row.copies` 各自的记录，与 `row.copies` 一一对应（没有副本就是空）。 */
   readonly copyRecords?: readonly (ReceiptRecord | undefined)[];
+  /** `row.retryId` 那条记录（换过 key 的 `:re`）；没换过 key 就是 `undefined`。 */
+  readonly retryRecord?: ReceiptRecord | undefined;
   readonly now: number;
 }): SweepStep {
   const { row, record, now } = input;
@@ -154,9 +162,11 @@ export function planReceiptStep(input: {
   }
   if (row.nextCheckAt !== undefined && row.nextCheckAt > now) return { action: 'skip' };
   if (row.receiptId === undefined) return { action: 'skip' };
-  const verdict = confirmReceipt({
+  // 证据取整张回执的并集（原 id + `:re` + 副本）：批的每一行都看同一份，才不会有「一行判死、另一行还在等」（#506）。
+  const verdict = confirmSharedReceipt({
     requestId: row.receiptId,
     record,
+    ...(row.retryId === undefined ? {} : { retry: { requestId: row.retryId, record: input.retryRecord } }),
     ...(input.copyRecords === undefined ? {} : { copies: input.copyRecords }),
     now,
   });
@@ -220,8 +230,17 @@ export interface ReceiptSweepPorts {
   delivered(workId: string, at: number, rollback?: boolean): Promise<void>;
   /** 写 `meta.next_check_at`。 */
   nextCheck(workId: string, at: number): Promise<void>;
-  /** 放弃：`receipt=exhausted` + display-only 的 `report-exhausted:<id>`，失败也不再试。 */
-  exhaust(request: { workId: string; requestId: string }): Promise<void>;
+  /**
+   * 放弃：`receipt=exhausted` + display-only 的 `report-exhausted:<id>`，失败也不再试。
+   *
+   * `expectedCopies` 是这一拍巡检看到的副本快照（`meta.receipt_copies`）。放弃必须是**基于最新状态的条件更新**：
+   * 扫描期间「停止 → 重新入队」登记了新副本就说明这一行还能送达，这一刀不许落（#506）。
+   */
+  exhaust(request: {
+    workId: string;
+    requestId: string;
+    expectedCopies?: readonly string[];
+  }): Promise<void>;
   /** 一个进程内 timer。回调可能返回 promise（测试直接 await 它），实现方不必依赖这个返回值。 */
   setTimer(callback: () => void | Promise<void>, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
@@ -258,10 +277,17 @@ export function createReceiptSweep(ports: ReceiptSweepPorts): ReceiptSweep {
       for (const row of rows) {
         try {
           const record = row.receiptId === undefined ? undefined : await ports.record(row.receiptId);
+          const retryRecord = row.retryId === undefined ? undefined : await ports.record(row.retryId);
           // 副本一个一个读：端口背后是 harness 的一次 commit（并发读同一条会话没有必要，也排不上队）。
           const copyRecords: Array<ReceiptRecord | undefined> = [];
           for (const copy of row.copies ?? []) copyRecords.push(await ports.record(copy));
-          const step = planReceiptStep({ row, record, ...(row.copies === undefined ? {} : { copyRecords }), now });
+          const step = planReceiptStep({
+            row,
+            record,
+            ...(row.retryId === undefined ? {} : { retryRecord }),
+            ...(row.copies === undefined ? {} : { copyRecords }),
+            now,
+          });
           if (step.action === 'skip') continue;
           if (step.action === 'delivered') {
             await ports.delivered(row.workId, step.deliveredAt, step.rollback === true);
@@ -272,7 +298,9 @@ export function createReceiptSweep(ports: ReceiptSweepPorts): ReceiptSweep {
             continue;
           }
           if (step.action === 'exhausted') {
-            await ports.exhaust({ workId: row.workId, requestId: step.requestId });
+            // 带上这一行的**副本快照**：放弃是条件更新（扫描期间登记了新副本就不许放弃，否则会把一份刚恢复、
+            // 还能送达的回执连副本一起清掉，#506）。
+            await ports.exhaust({ workId: row.workId, requestId: step.requestId, expectedCopies: row.copies ?? [] });
             continue;
           }
           // 先抢后交：抢不到就不交（另一个巡检正在交同一条）。
