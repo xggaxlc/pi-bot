@@ -15,7 +15,13 @@ import { displayMessage, modelContent, storeAttachments } from '../media/inbound
 import type { IncomingFile, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';
+import {
+  THINKING_LEVELS,
+  type BoardTask,
+  type BotConfig,
+  type ModelRef,
+  type ThinkingLevel,
+} from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
@@ -31,7 +37,7 @@ import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { countsAsUnread } from './live-view.js';
+import { countsAsUnread, lastEntryUsage, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import type { DmActivity } from './events.js';
@@ -102,6 +108,13 @@ export interface ConversationServiceDeps {
   onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean) => void;
   /** Called after `pi.reset` to clear per-conversation extension reminders & conversation-scoped state. */
   onConversationReset?: (conversationId: string) => void;
+  /** Called when an entry commit carries prompt token usage for a conversation. */
+  onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
+  /** Called when `pi.agent` changes for a conversation (e.g. fallback model or reconfigure). */
+  onConversationAgentConfig?: (
+    conversationId: string,
+    config: { model?: ModelRef; thinkingLevel?: ThinkingLevel },
+  ) => void;
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
@@ -176,6 +189,26 @@ export class ConversationService {
                     this.observedRunning.delete(cid);
                     this.deps.onLiveRunningChange?.(cid, botId, false);
                   }
+                } else if (change.record?.kind === 'pi.agent' && change.kind === 'change') {
+                  const agentVal = change.value as { model?: unknown; thinkingLevel?: unknown } | undefined;
+                  const rawModel = agentVal?.model as { provider?: unknown; modelId?: unknown } | undefined;
+                  const model: ModelRef | undefined =
+                    rawModel &&
+                    typeof rawModel === 'object' &&
+                    typeof rawModel.provider === 'string' &&
+                    rawModel.provider &&
+                    typeof rawModel.modelId === 'string' &&
+                    rawModel.modelId
+                      ? { provider: rawModel.provider, modelId: rawModel.modelId }
+                      : undefined;
+                  const rawThinking = agentVal?.thinkingLevel;
+                  const thinkingLevel: ThinkingLevel | undefined =
+                    typeof rawThinking === 'string' && (THINKING_LEVELS as readonly string[]).includes(rawThinking)
+                      ? (rawThinking as ThinkingLevel)
+                      : undefined;
+                  if (model || thinkingLevel) {
+                    this.deps.onConversationAgentConfig?.(cid, { model, thinkingLevel });
+                  }
                 }
                 continue;
               }
@@ -183,6 +216,10 @@ export class ConversationService {
                 const record = change.value;
                 const cid = conversationKey(record.conversationId);
                 this.indexEntry(cid, record);
+                const tokens = promptTokensOf(lastEntryUsage([record]));
+                if (tokens > 0) {
+                  this.deps.onConversationContextTokens?.(cid, tokens);
+                }
                 const entry = this.deps.live.toThreadEntry(record);
                 if (entry && countsAsUnread(entry)) {
                   this.deps.onUnreadAppended(cid);

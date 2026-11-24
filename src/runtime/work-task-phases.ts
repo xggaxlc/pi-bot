@@ -53,6 +53,7 @@ import type {
   WorkTaskInput,
   WorkTerminalStatus,
 } from './work-task-types.js';
+import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
@@ -318,6 +319,7 @@ async function openAssignment(
   try {
     const dm = await runtime.conversation(conversationIdOf(dmConversationId), ctx);
     if (!dm) return;
+    const at = now();
     await dm.submit(
       {
         type: 'write',
@@ -331,8 +333,18 @@ async function openAssignment(
             title: input.title,
             status: 'running',
             direction: 'inbound',
-            at: now(),
+            at,
           },
+          model: taskCardModelMessage({
+            direction: 'inbound',
+            phase: 'open',
+            taskId: workId,
+            title: input.title,
+            peerBotId: fromBotId,
+            peerBotName: deps.botNameOf?.(fromBotId),
+            status: 'running',
+            at,
+          }),
         },
       },
       ctx,

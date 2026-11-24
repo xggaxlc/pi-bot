@@ -9,9 +9,11 @@
  * 状态文案与颜色分别来自 `copy/status.ts` 与 `ui/StatusBadge`，不在这里另写一套。
  */
 import React from 'react';
-import { ChevronDown, ChevronRight, Bot } from 'lucide-react';
-import type { BoardTask, BotConfig } from '../../types';
+import { ChevronDown, ChevronRight, Bot, Cpu, Sparkles, Gauge } from 'lucide-react';
+import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { useSlice } from '../../store/useStore';
+import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../../ui/StatusBadge';
@@ -19,11 +21,21 @@ import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
 import type { WorkCardView } from '../../lib/workCard';
 import { splitGestureLabel, workAffordance } from '../../lib/workGesture';
 import { cardStopAffordance } from '../../lib/workStop';
+import {
+  formatWorkContext,
+  resolveWorkContextWindow,
+  resolveWorkModelLabel,
+  workContextBadgeToneClass,
+} from '../chat/handoff/handoffDescribe';
 
 export interface WorkCardProps {
   card: WorkCardView;
   /** 看板行：有的话「打开详情」打开真工单，标题与状态也以它为准（`lib/workCard` 已处理）。 */
   task?: BoardTask;
+  /** 私有分身运行行：提供模型、思考等级与上下文大小展示；不改变详情打开路径。 */
+  subagentRun?: SubagentRun;
+  /** 可选模型目录，缺省读全局 store。 */
+  availableModels?: ModelInfo[];
   /** 对方 Bot（派给谁 / 谁派来的），用来显示名字与头像。 */
   peerBot?: BotConfig;
   allBots?: BotConfig[];
@@ -80,6 +92,8 @@ function clock(at: number): string {
 export const WorkCard: React.FC<WorkCardProps> = ({
   card,
   task,
+  subagentRun,
+  availableModels,
   peerBot,
   allBots,
   onSelectBot,
@@ -99,7 +113,16 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   decisionPending,
   decisionNotices,
 }) => {
+  const storeModels = useSlice((state) => state.session.models);
+  const catalogModels = availableModels ?? storeModels;
   const subagent = card.direction === 'subagent';
+  const runtimeMeta = task ?? subagentRun;
+  const modelLabel = resolveWorkModelLabel(runtimeMeta?.model, catalogModels);
+  const contextView = formatWorkContext(
+    runtimeMeta?.contextTokens,
+    resolveWorkContextWindow(runtimeMeta?.model, runtimeMeta?.contextWindow, catalogModels),
+  );
+  const hasRuntimeMeta = Boolean((modelLabel && runtimeMeta?.model) || runtimeMeta?.thinkingLevel || contextView);
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
   // 「插话 / 继续交代」的**唯一来源**是 `continueAffordance()`（D190 / R-06）：这里只把回调接上，
@@ -173,6 +196,40 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               card.title
             )}
           </div>
+          {hasRuntimeMeta ? (
+            <div className="flex items-center flex-wrap gap-1.5 mb-1 min-w-0">
+              {modelLabel && runtimeMeta?.model ? (
+                <span
+                  data-testid="work-card-model-badge"
+                  title={`${runtimeMeta.model.provider}/${runtimeMeta.model.modelId}`}
+                  className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 min-w-0 max-w-[180px]"
+                >
+                  <Cpu className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                  <span className="truncate">{modelLabel}</span>
+                </span>
+              ) : null}
+              {runtimeMeta?.thinkingLevel ? (
+                <span
+                  data-testid="work-card-thinking-badge"
+                  title={`思考等级：${THINKING_LABELS[runtimeMeta.thinkingLevel] ?? runtimeMeta.thinkingLevel}`}
+                  className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                  <span>{formatThinkingLabel(runtimeMeta.thinkingLevel)}</span>
+                </span>
+              ) : null}
+              {contextView ? (
+                <span
+                  data-testid="work-card-context-badge"
+                  title={contextView.title}
+                  className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium border inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
+                >
+                  <Gauge className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <span>{contextView.label}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {card.latest ? <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 mb-1">{card.latest}</p> : null}
           {failureText ? (
             <p className="text-[11px] text-rose-600 dark:text-rose-400 line-clamp-3 break-words mb-1" data-work-failure="">

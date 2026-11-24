@@ -77,6 +77,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/routine-wake',
   // Bot 之间的单向传话（原先内联在 collab-service.ts 的 sendBotMessage）：标记带发送方显示名与 id
   'events/bot-message',
+  // 主对话内 `app.task-card` 写入模型上下文的被动知情事件
+  'events/task-card-context',
   // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）
   'memory/distill-system',
   // 提示词抽离收尾：distill.ts 的会话（DM）记忆提炼器 system 提示（M-e），逐字搬运

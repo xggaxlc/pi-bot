@@ -1,5 +1,5 @@
 import React from 'react';
-import type { BoardTask, BotConfig, ThreadEntry } from '../../../types';
+import type { BoardTask, BotConfig, SubagentRun, ThreadEntry } from '../../../types';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
 import type { WorkCardView } from '../../../lib/workCard';
 import { WorkCard } from '../../board/WorkCard';
@@ -9,6 +9,7 @@ export interface WorkCardRowProps {
   workCard: WorkCardView;
   entry: ThreadEntry;
   task?: BoardTask;
+  subagentRun?: SubagentRun;
   activeBot: BotConfig | null;
   allBots: BotConfig[];
   showThinking: boolean;
@@ -36,6 +37,7 @@ export const WorkCardRow: React.FC<WorkCardRowProps> = ({
   workCard,
   entry,
   task,
+  subagentRun,
   activeBot,
   allBots,
   showThinking,
@@ -73,6 +75,7 @@ export const WorkCardRow: React.FC<WorkCardRowProps> = ({
     <WorkCard
       card={workCard}
       task={task}
+      subagentRun={subagentRun}
       peerBot={cardPeerBot}
       allBots={allBots}
       onSelectBot={onSelectBot}

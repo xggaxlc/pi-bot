@@ -37,7 +37,7 @@ import {
 } from './delivery-ledger.js';
 import { createBatchFlusher, type BatchFlusher } from './delivery-batch-flush.js';
 import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
-import { setWorkItemProgress } from './work-items-mutate.js';
+import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
 import { createWorkDeliveryPorts } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { WorkReceipts } from './work-receipts.js';
@@ -154,6 +154,7 @@ export class WorkRuntime {
       scheduleTaskMemoryDistill: (taskId) => this.deps.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.deps.appendJournal(input),
       setProgress: (workId, progress, now) => this.noteWorkProgress(workId, progress, now),
+      botNameOf: (botId) => this.deps.store.getBot(botId)?.name,
       routine: (work) => this.deliverRoutineWork(work),
     });
     const ledger = (this.ledger = createDeliveryLedger({
@@ -178,6 +179,9 @@ export class WorkRuntime {
       // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
       cancel: async (work) => {
         await this.deps.usagePost(work.workerConversationId);
+        await this.syncWorkerRuntimeMeta(work.workId, work.workerConversationId, {
+          publish: work.kind === 'subagent',
+        });
         await ledger.ports.cancel(work);
       },
       routine: (work) => ledger.ports.routine(work),
@@ -271,6 +275,7 @@ export class WorkRuntime {
         const dm = await this.deps.ensureDmThread(botId);
         return { conversationId: String(dm.id) };
       },
+      botNameOf: (botId) => this.deps.store.getBot(botId)?.name,
       abortWorker: async (conversationId, abortCtx) => {
         const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), abortCtx);
         if (!conversation) return;
@@ -314,12 +319,22 @@ export class WorkRuntime {
         // D187：`queued→running` 不写事件（账本 §2.2），所以由这里把它推给已连接的窗口——否则工单卡片的徽标
         // 一直停在派发那一刻的「排队中」，直到整页刷新（`/api/tasks` 早就已经是 running 了，只是没人问它）。
         const board = this.deps.db.getTask(workId);
-        if (board) this.deps.events.publish({ type: 'task', data: board });
+        if (board) {
+          this.deps.events.publish({ type: 'task', data: board });
+          if (board.taskConversationId) {
+            void this.syncWorkerRuntimeMeta(workId, board.taskConversationId, { publish: true });
+          }
+        }
       },
       ensureSubagentRunning: (runId, runtimeTaskId, subagentConversationId) => {
         if (ensureSubagentRunning(this.deps.db, runId, runtimeTaskId, subagentConversationId)) {
           const subagent = this.deps.db.getSubagent(runId);
-          if (subagent) this.deps.events.publish({ type: 'subagent', data: subagent });
+          if (subagent) {
+            this.deps.events.publish({ type: 'subagent', data: subagent });
+            if (subagent.subagentConversationId) {
+              void this.syncWorkerRuntimeMeta(runId, subagent.subagentConversationId, { publish: true });
+            }
+          }
         }
       },
       driver: (conversationId, workId, registered) => {
@@ -351,12 +366,73 @@ export class WorkRuntime {
   }
 
   /**
+   * 兜底同步工单 / 分身工作会话的真实模型、思考等级与上下文用量（备用模型切换、最后一轮用量或未命中实时观察时）。
+   */
+  private async syncWorkerRuntimeMeta(
+    workId: string,
+    workerConversationId: string | undefined,
+    options?: { readonly publish?: boolean },
+  ): Promise<void> {
+    if (!workerConversationId) return;
+    try {
+      const task = this.deps.db.getTask(workId);
+      const subagent = task ? undefined : this.deps.db.getSubagent(workId);
+      const existing = task ?? subagent;
+      if (!existing) return;
+
+      const live = await this.deps.liveState(workerConversationId);
+      const patch: WorkRuntimeMetaPatch = {};
+      if (
+        live.model &&
+        (live.model.provider !== existing.model?.provider || live.model.modelId !== existing.model?.modelId)
+      ) {
+        patch.model = live.model;
+      }
+      if (live.thinkingLevel && live.thinkingLevel !== existing.thinkingLevel) {
+        patch.thinkingLevel = live.thinkingLevel;
+      }
+      if (
+        typeof live.contextTokens === 'number' &&
+        Number.isFinite(live.contextTokens) &&
+        live.contextTokens >= 0
+      ) {
+        const roundedTokens = Math.round(live.contextTokens);
+        if (roundedTokens !== existing.contextTokens) patch.contextTokens = roundedTokens;
+      }
+      if (
+        typeof live.contextWindow === 'number' &&
+        Number.isFinite(live.contextWindow) &&
+        live.contextWindow > 0
+      ) {
+        const roundedWindow = Math.round(live.contextWindow);
+        if (roundedWindow !== existing.contextWindow) patch.contextWindow = roundedWindow;
+      }
+      if (Object.keys(patch).length === 0) return;
+      if (!patchWorkRuntimeMeta(this.deps.db.db, workId, patch, Date.now())) return;
+      if (options?.publish === false) return;
+      if (task) {
+        const updated = this.deps.db.getTask(workId);
+        if (updated) this.deps.events.publish({ type: 'task', data: updated });
+      } else {
+        const updated = this.deps.db.getSubagent(workId);
+        if (updated) this.deps.events.publish({ type: 'subagent', data: updated });
+      }
+    } catch (error) {
+      log.warn(`syncWorkerRuntimeMeta(${workId}) failed`, error);
+    }
+  }
+
+  /**
    * `app.work` 的终态交付：先补记用量，再统一走账本立即投递。
    */
   private async deliverTerminalWork(delivery: WorkDelivery, ledger: DeliveryLedger): Promise<void> {
     // G-7 的工单 / 分身挂点：`afterRun` 只覆盖「正常答完」的一轮，失败 / 撞轮次上限 / 模型报错的那一轮靠这里补记
     // （否则会话不再跑，那段花费就永远不入账）。重放安全：游标是幂等键。
     await this.deps.usagePost(delivery.workerConversationId);
+    // 终态投递紧接着会调 `setProgress` 发布 `task`/`subagent` 事件，这里静默落库即可避免重复广播。
+    if (delivery.kind === 'assignment' || delivery.kind === 'subagent') {
+      await this.syncWorkerRuntimeMeta(delivery.workId, delivery.workerConversationId, { publish: false });
+    }
     await ledger.ports.terminal(delivery);
   }
 

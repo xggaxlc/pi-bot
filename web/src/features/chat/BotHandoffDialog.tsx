@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Loader2, Clock, Target, ChevronDown, ChevronUp, Cpu, Sparkles } from 'lucide-react';
+import { X, Loader2, Clock, Target, ChevronDown, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
@@ -10,7 +10,15 @@ import { ProcessStepGroup } from './ProcessStepGroup';
 import { buildFoldedProcessLayout } from '../../lib/processGroup';
 import { describeSpecPanel, selectExecutionView } from '../../lib/taskExecutionView';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
-import { formatTime, type HandoffTask, resolveExecutor, resolveSubagentModelLabel } from './handoff/handoffDescribe';
+import {
+  formatTime,
+  formatWorkContext,
+  type HandoffTask,
+  resolveExecutor,
+  resolveWorkContextWindow,
+  resolveWorkModelLabel,
+  workContextBadgeToneClass,
+} from './handoff/handoffDescribe';
 import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
 import { HandoffTraceItem } from './handoff/HandoffTraceItem';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
@@ -81,8 +89,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     current,
     target,
     subagent,
-    subagentModel,
-    subagentThinking,
+    workModel,
+    workThinking,
+    workContextTokens,
+    workContextWindow,
     executionConvId,
     isActive,
     canAppend,
@@ -154,7 +164,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
-  const subagentModelLabel = subagent ? resolveSubagentModelLabel(subagentModel, catalogModels) : '';
+  const workModelLabel = resolveWorkModelLabel(workModel, catalogModels);
+  const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
+  const workContext = formatWorkContext(workContextTokens, resolvedContextWindow);
 
   // worker 视角切片：Spec = 实际收到的首条指令（后端单独查，不受窗口大小影响），轨迹从它之后开始（按 id 排除）。
   const view = selectExecutionView(entries, { showThinking, showTools }, specEntry);  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
@@ -190,26 +202,36 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     {executorName} · 任务执行
                   </span>
                   <HandoffStatusBadge status={current.status} />
-                  {subagent && (subagentModelLabel || subagentThinking) && (
-                    <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-                      {subagentModelLabel && subagentModel && (
+                  {((workModelLabel && workModel) || workThinking || workContext) && (
+                    <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full flex-wrap">
+                      {workModelLabel && workModel && (
                         <span
-                          data-testid="subagent-model-badge"
-                          title={`${subagentModel.provider}/${subagentModel.modelId}`}
+                          data-testid="handoff-model-badge"
+                          title={`${workModel.provider}/${workModel.modelId}`}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] max-w-[180px] sm:max-w-[240px]"
                         >
                           <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                          <span className="truncate">{subagentModelLabel}</span>
+                          <span className="truncate">{workModelLabel}</span>
                         </span>
                       )}
-                      {subagentThinking && (
+                      {workThinking && (
                         <span
-                          data-testid="subagent-thinking-badge"
-                          title={`思考等级：${THINKING_LABELS[subagentThinking] ?? subagentThinking}`}
+                          data-testid="handoff-thinking-badge"
+                          title={`思考等级：${THINKING_LABELS[workThinking] ?? workThinking}`}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] shrink-0"
                         >
                           <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
-                          <span>{formatThinkingLabel(subagentThinking)}</span>
+                          <span>{formatThinkingLabel(workThinking)}</span>
+                        </span>
+                      )}
+                      {workContext && (
+                        <span
+                          data-testid="handoff-context-badge"
+                          title={workContext.title}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border tabular-nums shrink-0 ${workContextBadgeToneClass(workContext.tone)}`}
+                        >
+                          <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{workContext.label}</span>
                         </span>
                       )}
                     </div>

@@ -7,20 +7,30 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Cpu,
   ExternalLink,
+  Gauge,
   Sparkles,
 } from 'lucide-react';
-import type { BoardTask, BotConfig } from '../../types';
+import type { BoardTask, BotConfig, ModelInfo } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
-import { meaningfulProgress } from '../chat/handoff/handoffDescribe';
+import {
+  formatWorkContext,
+  meaningfulProgress,
+  resolveWorkContextWindow,
+  resolveWorkModelLabel,
+  workContextBadgeToneClass,
+} from '../chat/handoff/handoffDescribe';
 import { InspectorSection } from './InspectorSection';
 
 export interface CollaborationsSectionProps {
   tasks: BoardTask[];
   allBots: BotConfig[];
   activeBot: BotConfig | null;
+  availableModels?: ModelInfo[];
   onSelectTask: (task: BoardTask) => void;
   defaultOpen?: boolean;
 }
@@ -29,11 +39,14 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   tasks,
   allBots,
   activeBot,
+  availableModels,
   onSelectTask,
   defaultOpen = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
   const tasksError = useSlice((state) => state.board.tasksError);
+  const storeModels = useSlice((state) => state.session.models);
+  const catalogModels = availableModels ?? storeModels;
 
   // 跨 Bot 工单：当前 Bot 是发起方或执行方。私有分身不在这张表里。
   const collaborationTasks = useMemo(() => {
@@ -126,6 +139,12 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   const renderCollabCard = (task: BoardTask, isArchive = false) => {
     const fromBot = allBots.find((b) => b.id === task.fromBotId);
     const toBot = allBots.find((b) => b.id === task.toBotId);
+    const modelLabel = resolveWorkModelLabel(task.model, catalogModels);
+    const contextView = formatWorkContext(
+      task.contextTokens,
+      resolveWorkContextWindow(task.model, task.contextWindow, catalogModels),
+    );
+    const hasRuntimeMeta = Boolean((modelLabel && task.model) || task.thinkingLevel || contextView);
 
     return (
       <div
@@ -161,6 +180,44 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
 
           <span className="text-[var(--text-muted)] ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
         </div>
+
+        {/* 执行模型、思考等级与上下文用量 */}
+        {hasRuntimeMeta && (
+          <div className="flex items-center flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
+            {modelLabel && task.model ? (
+              <span
+                data-testid="collab-card-model-badge"
+                title={`${task.model.provider}/${task.model.modelId}`}
+                className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 min-w-0"
+              >
+                <Cpu className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                <span className="truncate">{modelLabel}</span>
+              </span>
+            ) : null}
+
+            {task.thinkingLevel ? (
+              <span
+                data-testid="collab-card-thinking-badge"
+                title={`思考等级：${THINKING_LABELS[task.thinkingLevel] ?? task.thinkingLevel}`}
+                className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                <span>{formatThinkingLabel(task.thinkingLevel)}</span>
+              </span>
+            ) : null}
+
+            {contextView ? (
+              <span
+                data-testid="collab-card-context-badge"
+                title={contextView.title}
+                className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium border inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
+              >
+                <Gauge className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span>{contextView.label}</span>
+              </span>
+            ) : null}
+          </div>
+        )}
 
         {/* 当前执行步骤或进展 */}
         {renderProgressContent(task)}

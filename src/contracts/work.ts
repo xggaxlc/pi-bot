@@ -52,6 +52,14 @@ export interface BoardTask {
    * round's `task-continue:` / `report:` / `report-copy:` request ids.
    */
   resumeRound?: number;
+  /** Resolved model ref used by this task's execution session, when recorded. */
+  model?: ModelRef;
+  /** Clamped thinking level used by this task's execution session, when recorded. */
+  thinkingLevel?: ThinkingLevel;
+  /** Prompt tokens of the last model response in this execution session ≈ context in use. */
+  contextTokens?: number;
+  /** Context window of the model used by this execution session, when known. */
+  contextWindow?: number;
 }
 
 /**
@@ -100,6 +108,10 @@ export interface SubagentRun {
   model?: ModelRef;
   /** Clamped thinking level used by this subagent run, when recorded. */
   thinkingLevel?: ThinkingLevel;
+  /** Prompt tokens of the last model response in this subagent session ≈ context in use. */
+  contextTokens?: number;
+  /** Context window of the model used by this subagent session, when known. */
+  contextWindow?: number;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;

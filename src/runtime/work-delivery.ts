@@ -27,6 +27,7 @@ import { supersedeQueuedReceiptCopies } from './receipt-queue.js';
 import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, failureCopy, type FailureReason } from './turn-limit.js';
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
+import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('work-delivery');
@@ -42,6 +43,8 @@ export interface WorkDeliveryWiring {
   appendJournal?: (input: { botId: string; text: string; src: string; onceKey?: string }) => boolean;
   /** 只改 `progress` 的窄写（`work-items-mutate.ts` 的 `setWorkItemProgress`）。 */
   setProgress: (workId: string, progress: string, now: number) => void;
+  /** 按 Bot id 查询展示名（`app.task-card` 被动上下文标注用）。 */
+  botNameOf?: (botId: string) => string | undefined;
   /** 定时运行的收尾：平台注入（`settleRoutine` + 现有通知），本文件不实现。 */
   routine: (delivery: WorkDelivery) => Promise<void>;
 }
@@ -249,6 +252,8 @@ async function assignmentSides(wiring: WorkDeliveryWiring, delivery: WorkDeliver
   // 执行方 dm 拿一张 display card（`type:'write'`），不叫醒它：工作已经在工单会话里做完了。
   const dm = await parentOf(wiring, delivery.dmConversationId);
   if (dm) {
+    const at = Date.now();
+    const peerBotId = delivery.fromBotId ?? '';
     try {
       await dm.submit(
         {
@@ -258,15 +263,25 @@ async function assignmentSides(wiring: WorkDeliveryWiring, delivery: WorkDeliver
             kind: 'app.task-card',
             data: {
               taskId: delivery.workId,
-              from: delivery.fromBotId ?? '',
+              from: peerBotId,
               to: task?.toBotId ?? '',
               title: delivery.title,
               status: delivery.status,
               direction: 'inbound',
               phase: 'delivered',
               summary: body.slice(0, 500),
-              at: Date.now(),
+              at,
             },
+            model: taskCardModelMessage({
+              direction: 'inbound',
+              phase: 'delivered',
+              taskId: delivery.workId,
+              title: delivery.title,
+              peerBotId,
+              peerBotName: peerBotId ? wiring.botNameOf?.(peerBotId) : undefined,
+              status: delivery.status,
+              at,
+            }),
           },
         },
         ctx,

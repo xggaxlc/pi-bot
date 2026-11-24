@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -6,6 +6,7 @@ import {
   ExtCardView,
   ExtensionView,
   ScheduledTask,
+  SubagentRun,
   ThreadAttachment,
   ThreadEntry,
 } from '../../types';
@@ -16,7 +17,9 @@ import { buildWorkCardLayout } from '../../lib/workCard';
 import { stackScheduledReports } from '../../lib/scheduled-report-stack';
 import { alignSendFileEntries, buildProcessGroupLayout } from '../../lib/processGroup';
 import { applyDecisionPatches } from '../../lib/decisionAnswer';
-import { continueTask } from '../../lib/api';
+import { api, continueTask } from '../../lib/api';
+import { syncSubagentRuns } from '../../store/state';
+import { useSlice } from '../../store/useStore';
 import { useDecisionAnswers, type DecisionAnswersController } from './useDecisionAnswers';
 import { runWorkStop } from '../../lib/workStop';
 import { createWorkGestureGate } from '../../lib/workGesture';
@@ -218,6 +221,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   }, []);
 
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const activeBotId = activeBot?.id ?? null;
+  const subagentRuns = useSlice((state) => (activeBotId ? state.subagents.runsByBotId[activeBotId] : undefined));
+  const subagentRunMap = useMemo(
+    () => new Map((subagentRuns ?? []).map((run) => [run.id, run])),
+    [subagentRuns],
+  );
+  const fetchedSubagentsRef = useRef<Set<string>>(new Set());
   const scheduleMap = useMemo(() => new Map(schedules.map((s) => [s.id, s])), [schedules]);
 
   const activeBotPendingApprovals = useMemo(
@@ -236,6 +246,30 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
   // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
   const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks]);
+  // 右侧栏分身区尚未打开过且时间线里已有分身卡时，单次补拉该 Bot 的分身运行快照，确保卡片能显示模型/思考等级/上下文大小。
+  useEffect(() => {
+    if (!activeBotId || subagentRuns !== undefined || fetchedSubagentsRef.current.has(activeBotId)) return;
+    let hasSubagentCard = false;
+    for (const card of workCards.anchors.values()) {
+      if (card.direction === 'subagent') {
+        hasSubagentCard = true;
+        break;
+      }
+    }
+    if (!hasSubagentCard) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(activeBotId)}`)
+      .then((list) => {
+        if (cancelled) return;
+        fetchedSubagentsRef.current.add(activeBotId);
+        syncSubagentRuns(activeBotId, Array.isArray(list) ? list : [], startedAt);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBotId, subagentRuns, workCards]);
   /**
    * 定时汇报的归并（S-a §2.1）：同一 `scheduleId` 的连续汇报，中间只隔着工具卡 / 分隔线，收成一叠。
    * 纯函数只给「哪条画卡、哪些跳过」，entries 不动 —— 未读计数与分页仍按原始 entry 算。
@@ -411,6 +445,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
             // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。
             task={row.workCard ? taskMap.get(row.workCard.taskId) : findTaskForEntry(row.entry)}
+            subagentRun={row.workCard?.direction === 'subagent' ? subagentRunMap.get(row.workCard.taskId) : undefined}
             schedule={row.entry.scheduleId ? scheduleMap.get(row.entry.scheduleId) : undefined}
             activeBot={activeBot}
             allBots={allBots}

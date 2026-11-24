@@ -74,6 +74,7 @@ export interface PluginServices {
     title: string;
     spec: string;
     priority?: BoardTask['priority'];
+    fromTool?: boolean;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
   messageTask(input: {
     taskId: string;

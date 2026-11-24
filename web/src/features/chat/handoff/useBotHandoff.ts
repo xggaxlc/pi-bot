@@ -16,7 +16,14 @@ export const EARLIER_PAGE_SIZE = 200;
 
 interface ThreadDetailResponse {
   entries?: ThreadEntry[];
-  live?: { queue?: QueuedSubmission[]; followUps?: FollowUpView[]; model?: ModelRef; thinkingLevel?: ThinkingLevel };
+  live?: {
+    queue?: QueuedSubmission[];
+    followUps?: FollowUpView[];
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
+    contextTokens?: number;
+    contextWindow?: number;
+  };
   /** 这条执行收到的首条指令，与窗口大小无关（`?taskId=` 才有）；Spec 卡用它，不靠在窗口里找。 */
   specEntry?: ThreadEntry | null;
   /** 比 `entries` 最老一条更早一页的游标；`null` = 窗口已经到这条执行的第一条记录。 */
@@ -266,7 +273,12 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   /** 当前话题的稳定标识（见 `applyExecutionPoll`）；`null` = 还没读到（首屏未回来或服务端没给）。 */
   const [topicSeq, setTopicSeq] = useState<number | null>(null);
   const [liveTask, setLiveTask] = useState<HandoffTask | null>(null);
-  const [subagentRuntime, setSubagentRuntime] = useState<{ model?: ModelRef; thinkingLevel?: ThinkingLevel } | null>(null);
+  const [sessionRuntime, setSessionRuntime] = useState<{
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
+    contextTokens?: number;
+    contextWindow?: number;
+  } | null>(null);
 
   const [instructionText, setInstructionText] = useState('');
   const [sending, setSending] = useState(false);
@@ -305,6 +317,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   useEffect(() => {
     if (!open) {
       setLoadedKey(null);
+      setSessionRuntime(null);
       setSending(false);
       setCancelling(false);
       initialScrolledKeyRef.current = null;
@@ -320,7 +333,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setFollowUps([]);
     setQueueExpanded(false);
     setLiveTask(null);
-    setSubagentRuntime(null);
+    setSessionRuntime(null);
     setInstructionText('');
     setSending(false);
     setCancelling(false);
@@ -363,10 +376,25 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         // 保持本地值），这里只落它算出来的那一个，不再用 `res.specEntry` 重算一遍。
         if ('specEntry' in res) setSpecEntry(next.specEntry ?? null);
       }
-      if (allowQueue && isSubagentId(taskId) && (res?.live?.model || res?.live?.thinkingLevel)) {
-        setSubagentRuntime((prev) => ({
+      if (
+        allowQueue &&
+        res?.live &&
+        (res.live.model ||
+          res.live.thinkingLevel ||
+          typeof res.live.contextTokens === 'number' ||
+          typeof res.live.contextWindow === 'number')
+      ) {
+        setSessionRuntime((prev) => ({
           model: res.live?.model ?? prev?.model,
           thinkingLevel: res.live?.thinkingLevel ?? prev?.thinkingLevel,
+          contextTokens:
+            typeof res.live?.contextTokens === 'number' && Number.isFinite(res.live.contextTokens)
+              ? res.live.contextTokens
+              : prev?.contextTokens,
+          contextWindow:
+            typeof res.live?.contextWindow === 'number' && Number.isFinite(res.live.contextWindow)
+              ? res.live.contextWindow
+              : prev?.contextWindow,
         }));
       }
       if (allowQueue && res?.live) {
@@ -429,10 +457,25 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         setTopicSeq(topicSeqRef.current);
         setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
         setFollowUps(canReadTaskQueue ? res?.live?.followUps ?? [] : []);
-        if (canReadTaskQueue && subagent && (res?.live?.model || res?.live?.thinkingLevel)) {
-          setSubagentRuntime((prev) => ({
+        if (
+          canReadTaskQueue &&
+          res?.live &&
+          (res.live.model ||
+            res.live.thinkingLevel ||
+            typeof res.live.contextTokens === 'number' ||
+            typeof res.live.contextWindow === 'number')
+        ) {
+          setSessionRuntime((prev) => ({
             model: res.live?.model ?? prev?.model,
             thinkingLevel: res.live?.thinkingLevel ?? prev?.thinkingLevel,
+            contextTokens:
+              typeof res.live?.contextTokens === 'number' && Number.isFinite(res.live.contextTokens)
+                ? res.live.contextTokens
+                : prev?.contextTokens,
+            contextWindow:
+              typeof res.live?.contextWindow === 'number' && Number.isFinite(res.live.contextWindow)
+                ? res.live.contextWindow
+                : prev?.contextWindow,
           }));
         }
       })
@@ -454,20 +497,23 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     };
   }, [open, task?.id, executionConvId, canReadTaskQueue, subagent]);
 
-  // 终态分身从时间线卡片打开且尚未携带模型/等级时，补查一次该轮分身元数据（避免被父会话或后续续用轮次覆盖）。
+  // 终态分身/任务从时间线卡片打开且尚未携带完整模型或上下文元数据时，补查一次持久化快照。
   useEffect(() => {
-    if (!open || !task || !subagent || !TERMINAL_STATUSES.includes(task.status)) return;
-    if (task.model) return;
+    if (!open || !task || !TERMINAL_STATUSES.includes(task.status)) return;
+    if (task.model && task.contextTokens !== undefined) return;
     let cancelled = false;
-    void api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`)
-      .then((run) => {
-        if (!cancelled) setLiveTask(subagentAsTask(run));
+    const req = subagent
+      ? api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`).then(subagentAsTask)
+      : api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`);
+    void req
+      .then((updated) => {
+        if (!cancelled) setLiveTask(updated);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, task?.status, task?.model, subagent]);
+  }, [open, task?.id, task?.status, task?.model, task?.contextTokens, subagent]);
 
   const entriesReady = Boolean(open && task && (!executionConvId || (loadedKey === targetKey && !loading)));
 
@@ -691,16 +737,18 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     }
   };
 
-  const subagentModel = subagent
-    ? isActive
-      ? (subagentRuntime?.model ?? current?.model)
-      : (current?.model ?? subagentRuntime?.model)
-    : undefined;
-  const subagentThinking = subagent
-    ? isActive
-      ? (subagentRuntime?.thinkingLevel ?? current?.thinkingLevel)
-      : (current?.thinkingLevel ?? subagentRuntime?.thinkingLevel)
-    : undefined;
+  const workModel = isActive
+    ? (sessionRuntime?.model ?? current?.model)
+    : (current?.model ?? sessionRuntime?.model);
+  const workThinking = isActive
+    ? (sessionRuntime?.thinkingLevel ?? current?.thinkingLevel)
+    : (current?.thinkingLevel ?? sessionRuntime?.thinkingLevel);
+  const workContextTokens = isActive
+    ? (sessionRuntime?.contextTokens ?? current?.contextTokens)
+    : (current?.contextTokens ?? sessionRuntime?.contextTokens);
+  const workContextWindow = isActive
+    ? (sessionRuntime?.contextWindow ?? current?.contextWindow)
+    : (current?.contextWindow ?? sessionRuntime?.contextWindow);
 
   return {
     entries,
@@ -718,8 +766,10 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     current,
     target,
     subagent,
-    subagentModel,
-    subagentThinking,
+    workModel,
+    workThinking,
+    workContextTokens,
+    workContextWindow,
     executionConvId,
     isActive,
     canAppend,

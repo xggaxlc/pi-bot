@@ -1,10 +1,8 @@
-import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
+import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun } from '../../../types';
+import { formatTokens } from '../../../components/ContextRing';
 import { modelKey, modelLabel } from '../../../lib/modelIdentity';
 
-export type HandoffTask = BoardTask & {
-  model?: ModelRef;
-  thinkingLevel?: ThinkingLevel;
-};
+export type HandoffTask = BoardTask;
 
 /** 任务状态刷新间隔：只用来更新状态标签与执行条目。 */
 export const POLL_INTERVAL_MS = 1500;
@@ -55,17 +53,94 @@ export function subagentAsTask(run: SubagentRun): HandoffTask {
     cost: run.cost,
     ...(run.model ? { model: run.model } : {}),
     ...(run.thinkingLevel ? { thinkingLevel: run.thinkingLevel } : {}),
+    ...(run.contextTokens !== undefined ? { contextTokens: run.contextTokens } : {}),
+    ...(run.contextWindow !== undefined ? { contextWindow: run.contextWindow } : {}),
   };
 }
 
-/** 从模型目录里解析分身模型的展示名，未命中目录时退回 `modelId`。 */
-export function resolveSubagentModelLabel(model: ModelRef | undefined, availableModels: readonly ModelInfo[]): string {
-  if (!model) return '';
+function matchCatalogModel(
+  model: ModelRef | undefined,
+  availableModels: readonly ModelInfo[],
+): ModelInfo | undefined {
+  if (!model) return undefined;
   const targetKey = modelKey({ provider: model.provider, id: model.modelId });
-  const matched =
+  return (
     availableModels.find((entry) => modelKey(entry) === targetKey) ??
-    availableModels.find((entry) => entry.id === model.modelId);
+    availableModels.find((entry) => entry.id === model.modelId)
+  );
+}
+
+/** 从模型目录里解析执行模型的展示名，未命中目录时退回 `modelId`。 */
+export function resolveWorkModelLabel(model: ModelRef | undefined, availableModels: readonly ModelInfo[]): string {
+  if (!model) return '';
+  const matched = matchCatalogModel(model, availableModels);
   return matched ? modelLabel(matched) : model.modelId;
+}
+
+export const resolveSubagentModelLabel = resolveWorkModelLabel;
+
+/** 解析上下文窗口上限（优先记录值，其次回落模型目录）。 */
+export function resolveWorkContextWindow(
+  model: ModelRef | undefined,
+  explicitWindow: number | undefined,
+  availableModels: readonly ModelInfo[],
+): number | undefined {
+  if (typeof explicitWindow === 'number' && Number.isFinite(explicitWindow) && explicitWindow > 0) {
+    return Math.round(explicitWindow);
+  }
+  const matched = matchCatalogModel(model, availableModels);
+  if (
+    matched &&
+    typeof matched.contextWindow === 'number' &&
+    Number.isFinite(matched.contextWindow) &&
+    matched.contextWindow > 0
+  ) {
+    return Math.round(matched.contextWindow);
+  }
+  return undefined;
+}
+
+export interface WorkContextView {
+  label: string;
+  title: string;
+  tone: 'neutral' | 'warn' | 'danger';
+}
+
+/** 格式化分身或任务执行上下文用量；0 或未知时返回 `null`。 */
+export function formatWorkContext(
+  contextTokens: number | undefined,
+  contextWindow: number | undefined,
+): WorkContextView | null {
+  if (typeof contextTokens !== 'number' || !Number.isFinite(contextTokens) || contextTokens <= 0) {
+    return null;
+  }
+  const tokensText = formatTokens(contextTokens);
+  if (typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
+    const windowText = formatTokens(contextWindow);
+    const ratio = contextTokens / contextWindow;
+    const percent = Math.round(ratio * 100);
+    const tone: WorkContextView['tone'] = ratio > 0.85 ? 'danger' : ratio >= 0.6 ? 'warn' : 'neutral';
+    return {
+      label: `${tokensText} / ${windowText}`,
+      title: `上下文已用 ${tokensText} / ${windowText}（${percent}%）`,
+      tone,
+    };
+  }
+  return {
+    label: tokensText,
+    title: `上下文已用 ${tokensText} tokens`,
+    tone: 'neutral',
+  };
+}
+
+export function workContextBadgeToneClass(tone: WorkContextView['tone']): string {
+  if (tone === 'danger') {
+    return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25';
+  }
+  if (tone === 'warn') {
+    return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25';
+  }
+  return 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
 }
 
 /** 格式化时间戳 */

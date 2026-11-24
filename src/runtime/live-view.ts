@@ -87,6 +87,7 @@ export {
   lastEntryUsage,
   promptOriginOf,
   promptPreviewOf,
+  promptTokensOf,
   QUEUED_FILE_LINE,
   queuedAttachments,
   reasoningTokensOf,
