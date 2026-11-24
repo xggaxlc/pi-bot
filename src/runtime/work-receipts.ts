@@ -17,6 +17,7 @@ import { conversationIdOf } from './ids.js';
 import type { PluginServices } from './services.js';
 import type { SchedulerService } from './scheduler.js';
 import {
+  receiptCopyWorkIdOf,
   reportExhaustedRequestId,
   reportRequestId,
   scheduledReportRequestId,
@@ -28,6 +29,7 @@ import {
   exhaustReceiptsByRequestId,
   flushRowsByReceiptId,
   markReceiptExhausted,
+  originConversationOfWork,
   retryBaseOf,
   toReceiptRecord,
   waiveReceipts,
@@ -108,6 +110,9 @@ export class WorkReceipts {
    * `fromConversationId`、分身的 `parentConversationId`）。
    */
   async receiptConversationOf(requestId: string): Promise<string | undefined> {
+    // 队列恢复重投的副本（#502）：id 里带的是这一行的 workId（`receipt-copy:<workId>:<token>`），会话从行上取。
+    const copyWorkId = receiptCopyWorkIdOf(requestId);
+    if (copyWorkId !== undefined) return originConversationOfWork(this.deps.db.db, copyWorkId);
     const base = retryBaseOf(requestId);
     if (base.startsWith(SCHED_REPORT_PREFIX)) {
       const run = this.deps.db.getScheduledTaskRun(base.slice(SCHED_REPORT_PREFIX.length));
@@ -324,9 +329,11 @@ export class WorkReceipts {
     const workIds = exhaustReceiptsByRequestId(this.deps.db.db, base);
     log.warn(`任务 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
-    // 放弃 = 这条回执再没有任何交付路径：队列里同 taskId 的匿名副本也要一起收掉（`requeueWithdrawn()` 重投的那条，
-    // 生产现场：它会在父会话下一个边界上跑一整轮）。不收就会「没能送到」与回执正文同时在界面上，而且父 Bot
-    // 要多跑一轮。与 note 在同一个写者里：`exhausted` 一落定，这条回执的每一条副本都不许再落地。
+    // 放弃 = 这条回执再没有任何交付路径。账本看得见的副本到不了这里：只要还有一条在排队，`planReceiptStep` 就只写
+    // `next_check_at` 等它（#502）。所以这一刀针对的是账本**看不见**的副本——老版本 `requeueWithdrawn()` 重投出来、
+    // `meta.receipt_copies` 里没有记的匿名那条：它会在父会话下一个边界上跑一整轮，让「没能送到」与回执正文同时
+    // 在界面上，而且父 Bot 要多跑一轮。与 note 在同一个写者里：`exhausted` 一落定，这条回执的每一条副本都不许
+    // 再落地。
     await this.supersedeQueuedCopies({ rows, ...(origin === undefined ? {} : { originConversationId: origin }) });
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
     // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是

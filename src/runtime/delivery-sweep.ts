@@ -20,8 +20,11 @@
  * - **排队中的 input 只观察，永远不判死。** `queued` 一律不提交、也**不放弃**，只写 `next_check_at`——排队不是
  *   「死了」，只是「还没轮到它」：它以 `placed` 进转录，或者被人撤掉（那时记录变成 `unanswered` 才算死）。
  *   15 分钟的放弃时刻只管**已经死了的记录**（见 {@link planReceiptStep}）。
+ * - **副本算同一条回执。**「停止 → 重新入队」重投的那份拿着自己的 id（`receipt-copy:<workId>:<token>`，原 id
+ *   已被 D42 占掉），账本把它记在 `meta.receipt_copies`。这一行上**任何一条**进了转录就算送达，**任何一条**还在
+ *   排队就只等——否则「副本还排着队」会被读成「回执死了」，放弃时再把它清掉（#502）。
  * - **交接是 `claim` 之后的 `submit`，不是 `submit` 之后记一笔。** 反过来的话，两个巡检（重启重叠、双进程）
- *   会各交一次 `:re`，父会话里同一条回执两段模型回合。
+ *   会各自交一次 `:re`，父会话里同一条回执两段模型回合。
  *
  * 放弃之后这一行仍然被扫（`meta.receipt='exhausted'` + 有 `receipt_id`），但只做一件事：那条记录**后来真的进了
  * 转录**就把账本改回送达（{@link SweepStep} 的 `delivered` + `rollback`）。生产现场（2026-11-24）就是放弃之后
@@ -96,6 +99,11 @@ export interface PendingReceipt {
   readonly exhausted?: boolean;
   /** `meta.next_check_at`：还没到就整行跳过（不看库，省一次读）。 */
   readonly nextCheckAt?: number;
+  /**
+   * `meta.receipt_copies`：这条回执的副本 id（「停止 → 重新入队」重投的那条），同 id 的行取并集（见
+   * `pendingReceipts`）。它们的记录与 `receiptId` 那条一样参与判定：有一条进了转录就算送达，有一条还在排队就只等。
+   */
+  readonly copies?: readonly string[];
   /** `completed_at`：放弃时刻与退避档都从它算。 */
   readonly completedAt: number;
 }
@@ -134,6 +142,8 @@ export function planReceiptStep(input: {
   readonly row: PendingReceipt;
   /** 底座里 `row.receiptId` 那条记录；没有就是 `undefined`（端口负责把「不存在」变成 `undefined`）。 */
   readonly record: ReceiptRecord | undefined;
+  /** `row.copies` 各自的记录，与 `row.copies` 一一对应（没有副本就是空）。 */
+  readonly copyRecords?: readonly (ReceiptRecord | undefined)[];
   readonly now: number;
 }): SweepStep {
   const { row, record, now } = input;
@@ -144,7 +154,12 @@ export function planReceiptStep(input: {
   }
   if (row.nextCheckAt !== undefined && row.nextCheckAt > now) return { action: 'skip' };
   if (row.receiptId === undefined) return { action: 'skip' };
-  const verdict = confirmReceipt({ requestId: row.receiptId, record, now });
+  const verdict = confirmReceipt({
+    requestId: row.receiptId,
+    record,
+    ...(input.copyRecords === undefined ? {} : { copies: input.copyRecords }),
+    now,
+  });
   // 撤不回来的那一条优先：它已经进了父会话的时间线，账本只是还没记上。放弃过的行到这里要回滚（那一判是错的）。
   if (verdict.action === 'stamp') {
     return row.exhausted === true
@@ -243,7 +258,10 @@ export function createReceiptSweep(ports: ReceiptSweepPorts): ReceiptSweep {
       for (const row of rows) {
         try {
           const record = row.receiptId === undefined ? undefined : await ports.record(row.receiptId);
-          const step = planReceiptStep({ row, record, now });
+          // 副本一个一个读：端口背后是 harness 的一次 commit（并发读同一条会话没有必要，也排不上队）。
+          const copyRecords: Array<ReceiptRecord | undefined> = [];
+          for (const copy of row.copies ?? []) copyRecords.push(await ports.record(copy));
+          const step = planReceiptStep({ row, record, ...(row.copies === undefined ? {} : { copyRecords }), now });
           if (step.action === 'skip') continue;
           if (step.action === 'delivered') {
             await ports.delivered(row.workId, step.deliveredAt, step.rollback === true);

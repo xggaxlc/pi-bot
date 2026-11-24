@@ -4,8 +4,8 @@
  * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.3 / §2.4；规格：
  * [账本 §3](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块只做三件事：
  *
- * 1. **`meta` 的四个键**（§2.3）：`receipt` / `receipt_id` / `receipt_attempts` / `next_check_at` 的窄读窄写。
- *    `work_items` 上不加列、不加表、不加迁移——`delivered_at` 早就在 DDL 里。
+ * 1. **`meta` 的五个键**（§2.3）：`receipt` / `receipt_id` / `receipt_attempts` / `next_check_at` 与 #502 的
+ *    `receipt_copies` 的窄读窄写。`work_items` 上不加列、不加表、不加迁移——`delivered_at` 早就在 DDL 里。
  * 2. **终态写与 `receipt` 键同一次写**（{@link applyWithReceipt}）：CAS 与 `json_set(meta,'$.receipt',…)` 在同一个
  *    `SAVEPOINT` 里。分成两次提交的话，进程死在中间就是「行已终态、`receipt` 键没有」——而巡检只扫
  *    `receipt='required'`，漏写的行**永远不会被巡检**，回执就此丢掉。
@@ -18,6 +18,9 @@
  *   0/缺失 → 1）。反过来的话两个巡检（重启重叠、双进程）各交一次 `:re`，父会话里同一条回执两段模型回合。
  * - **`delivered_at` 只在记录进转录之后写**：排队中的 input 点一次停止就撤了。
  * - **同一条回执只有一个 id**：第一次交付写下 `receipt_id`，此后重交都用它（死过一次才换一次 `:re`，D42）。
+ * - **副本也要记在账上**（#502）：停止之后「重新入队」的那条投稿拿的是一张自己的 id（原 id 已被 D42 占掉），
+ *   它必须被写进 `meta.receipt_copies`。不记的话巡检只看 `receipt_id`，就会把「副本还在排队」读成「死了」，
+ *   放弃 + 清副本——一份实际还能送达的回执就这么没了。
  *
  * 本单的边界（写在这里，别在评审时才问）：H4 只给 `routine_run` 写键（卡片 / 叫醒）。工单 / 分身的可合并终态从
  * **H4b（D172）** 起也写 `required`，但第一交不由 `report` 相位发：由 `delivery-batch-flush.ts` 的刷桶器按「来源
@@ -31,17 +34,28 @@ import type { ScheduledRunStatus } from '../domain/types.js';
 import type { BatchFlushRow } from './delivery-batch-flush.js';
 import { isMergeable } from './delivery-batch.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
+import { receiptCopyRequestId } from './work-ids.js';
 import { RECEIPT_ROLLBACK_WATCH_MS } from './delivery-sweep.js';
 import type { PendingReceipt, ReceiptSweepPorts } from './delivery-sweep.js';
 import { applyWorkStatus, type WorkStatusOutcome, type WorkStatusTransition } from './work-status.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkDelivery, WorkDeliveryPorts } from './work-task.js';
 
-/** `meta` 的四个键（§2.3）。巡检只认第一个：`receipt='required'`。 */
+/** `meta` 的五个键（§2.3）。巡检只认第一个：`receipt='required'`。 */
 export const RECEIPT_META_KEY = 'receipt';
 export const RECEIPT_ID_META_KEY = 'receipt_id';
 export const RECEIPT_ATTEMPTS_META_KEY = 'receipt_attempts';
 export const NEXT_CHECK_AT_META_KEY = 'next_check_at';
+/**
+ * `meta.receipt_copies`：这条回执的**副本 id**（「停止 → 重新入队」重投的那条，`receipt-copy:<workId>:<token>`）。
+ *
+ * 一个数组而不是一个值：副本可以不止一条（连续几次停止），而且旧的那些不一定已经结算完。最新的一条在最后，
+ * 超过 {@link RECEIPT_COPY_LIMIT} 条时丢掉最旧的——真到那个数，前面那些早就死了（一条活着的副本会挡住下一次
+ * 放弃，见 `planReceiptStep`）。
+ */
+export const RECEIPT_COPIES_META_KEY = 'receipt_copies';
+/** 一行最多记住几条副本。 */
+export const RECEIPT_COPY_LIMIT = 8;
 
 /**
  * 一条终态回执的取舍（§2.3）。只有 `required` 会被巡检捞；其余三种都是「不必再送」的不同理由，分开记是为了
@@ -51,13 +65,15 @@ export type ReceiptState = 'required' | 'silent' | 'waived' | 'exhausted';
 
 const RECEIPT_STATES: ReadonlySet<string> = new Set<ReceiptState>(['required', 'silent', 'waived', 'exhausted']);
 
-/** 一行上的四个键读出来的样子（缺的键就是 `undefined` / 0，不编默认值）。 */
+/** 一行上的五个键读出来的样子（缺的键就是 `undefined` / 0 / 空数组，不编默认值）。 */
 export interface ReceiptStateOfRow {
   readonly receipt?: ReceiptState;
   readonly receiptId?: string;
   /** `0` = 巡检还没重交过（第一交不算在这里）。 */
   readonly receiptAttempts: number;
   readonly nextCheckAt?: number;
+  /** 这条回执的副本 id（队列恢复重投的那些），按写入顺序。 */
+  readonly receiptCopies: readonly string[];
 }
 
 /** 解析 `work_items.meta`。坏 JSON / 不是对象都当「没有这些键」——不能因为一行脏元数据让整次扫描抛。 */
@@ -67,11 +83,15 @@ export function receiptStateOf(meta: unknown): ReceiptStateOfRow {
   const receiptId = parsed[RECEIPT_ID_META_KEY];
   const attempts = parsed[RECEIPT_ATTEMPTS_META_KEY];
   const nextCheckAt = parsed[NEXT_CHECK_AT_META_KEY];
+  const copies = parsed[RECEIPT_COPIES_META_KEY];
   return {
     ...(typeof receipt === 'string' && RECEIPT_STATES.has(receipt) ? { receipt: receipt as ReceiptState } : {}),
     ...(typeof receiptId === 'string' && receiptId !== '' ? { receiptId } : {}),
     receiptAttempts: typeof attempts === 'number' && Number.isFinite(attempts) ? attempts : 0,
     ...(typeof nextCheckAt === 'number' && Number.isFinite(nextCheckAt) ? { nextCheckAt } : {}),
+    receiptCopies: Array.isArray(copies)
+      ? copies.filter((copy): copy is string => typeof copy === 'string' && copy !== '')
+      : [],
   };
 }
 
@@ -117,7 +137,11 @@ export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly Pe
         ORDER BY completed_at ASC, id ASC`,
     )
     .all() as unknown as { id: unknown; completed_at: unknown; meta: unknown }[];
-  const pending: PendingReceipt[] = [];
+  const pending: Array<{
+    readonly row: PendingReceipt;
+    readonly receiptId?: string;
+    readonly copies: readonly string[];
+  }> = [];
   for (const row of rows) {
     const completedAt = typeof row.completed_at === 'number' ? row.completed_at : Number(row.completed_at);
     if (!Number.isFinite(completedAt)) continue;
@@ -125,14 +149,32 @@ export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly Pe
     // 放弃过的行只在观察窗口内还算候选（{@link RECEIPT_ROLLBACK_WATCH_MS}）：过了就是「已经收尾的旧行」。
     if (state.receipt === 'exhausted' && completedAt + RECEIPT_ROLLBACK_WATCH_MS < now) continue;
     pending.push({
-      workId: String(row.id),
-      completedAt,
+      row: {
+        workId: String(row.id),
+        completedAt,
+        ...(state.receiptId === undefined ? {} : { receiptId: state.receiptId }),
+        ...(state.nextCheckAt === undefined ? {} : { nextCheckAt: state.nextCheckAt }),
+        ...(state.receipt === 'exhausted' ? { exhausted: true } : {}),
+      },
       ...(state.receiptId === undefined ? {} : { receiptId: state.receiptId }),
-      ...(state.nextCheckAt === undefined ? {} : { nextCheckAt: state.nextCheckAt }),
-      ...(state.receipt === 'exhausted' ? { exhausted: true } : {}),
+      copies: state.receiptCopies,
     });
   }
-  return pending;
+  // 同一条回执可能有好几行（一批共用一个 `receipt_id`）：副本记在其中的一行上，但「副本还活着没有」是**整条回执**
+  // 的事。按 `retryBaseOf(receipt_id)` 取并集，同 id 的每一行看到同一份副本表——否则同批的其它行会先判死，
+  // 顺手把「还在排队、真能送达」的那份副本清掉（#502 就是这个形状）。
+  const copiesByReceipt = new Map<string, string[]>();
+  for (const entry of pending) {
+    if (entry.receiptId === undefined || entry.copies.length === 0) continue;
+    const base = retryBaseOf(entry.receiptId);
+    const merged = copiesByReceipt.get(base) ?? [];
+    for (const copy of entry.copies) if (!merged.includes(copy)) merged.push(copy);
+    copiesByReceipt.set(base, merged);
+  }
+  return pending.map(({ row, receiptId }) => {
+    const copies = receiptId === undefined ? [] : copiesByReceipt.get(retryBaseOf(receiptId)) ?? [];
+    return copies.length === 0 ? row : { ...row, copies };
+  });
 }
 
 /**
@@ -266,6 +308,74 @@ export function readReceiptState(db: DatabaseSync, workId: string): ReceiptState
     | undefined;
   if (row === undefined) return undefined;
   return receiptStateOf(row.meta);
+}
+
+/** 这一行还归账本追吗（没盖章、回执状态是 `required` / `exhausted`）。副本的两个写入口共用它。 */
+function trackedReceiptRow(
+  db: DatabaseSync,
+  workId: string,
+): { readonly state: ReceiptStateOfRow } | undefined {
+  const row = db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get(workId) as
+    | { delivered_at: unknown; meta: unknown }
+    | undefined;
+  if (row === undefined || row.delivered_at !== null) return undefined;
+  const state = receiptStateOf(row.meta);
+  if (state.receipt !== 'required' && state.receipt !== 'exhausted') return undefined;
+  return { state };
+}
+
+/**
+ * 这次「重新入队」要用的 requestId——只有账本还在追这一行时才给（#502）。
+ *
+ * 返回 `receipt-copy:<workId>:<token>`，token 由调用方给（被撤那一条的 submission id）：同一次撤回重放得到
+ * 同一个 id（D42），而每一次新的撤回都是一个新的 submission id，所以副本永远不会被上一次的死记录吃掉。
+ *
+ * 不在追的行（已经送达、`waived` / `silent`、或根本不是账本里的工作）返回 `undefined`：队列恢复照旧当普通
+ * 消息重投，不带 id。
+ */
+export function requeuedReceiptCopyId(
+  db: DatabaseSync,
+  input: { readonly workId: string; readonly token: string },
+): string | undefined {
+  if (trackedReceiptRow(db, input.workId) === undefined) return undefined;
+  return receiptCopyRequestId(input.workId, input.token);
+}
+
+/**
+ * 把一条「重新入队」的副本记进这一行的账本（`meta.receipt_copies`）：巡检据此知道「还有一条副本活着」。
+ *
+ * 与 {@link requeuedReceiptCopyId} 同一组条件（行在、没盖章、`required` / `exhausted`），不满足就什么都不写。
+ * 重复 id 不重复记；最长 {@link RECEIPT_COPY_LIMIT} 条，最旧的先丢。
+ */
+export function addReceiptCopy(
+  db: DatabaseSync,
+  input: { readonly workId: string; readonly requestId: string },
+): boolean {
+  const tracked = trackedReceiptRow(db, input.workId);
+  if (tracked === undefined) return false;
+  const copies = [...tracked.state.receiptCopies.filter((id) => id !== input.requestId), input.requestId].slice(
+    -RECEIPT_COPY_LIMIT,
+  );
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET meta = json_set(COALESCE(meta, '{}'), '$.receipt_copies', json(?))
+        WHERE id = ?`,
+    )
+    .run(JSON.stringify(copies), input.workId);
+  return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * 一行回执落在哪个会话。副本 id（`receipt-copy:<workId>:<token>`）不像 `report:` / `report-batch:` 那样能把会话
+ * 从账本行反查出来，所以巡检读副本记录时走这里。
+ */
+export function originConversationOfWork(db: DatabaseSync, workId: string): string | undefined {
+  const row = db.prepare('SELECT origin_conversation_id FROM work_items WHERE id = ?').get(workId) as
+    | { origin_conversation_id?: unknown }
+    | undefined;
+  const origin = row?.origin_conversation_id;
+  return typeof origin === 'string' && origin !== '' ? origin : undefined;
 }
 
 /**

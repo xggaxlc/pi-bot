@@ -15,6 +15,7 @@
  * | 7 | `record()` 不存在的 id | `undefined`，不抛 |
  * | 8 | 重放 / 重启再扫（已送达） | `pending` 空，一次提交都没有（不产生第二条卡片 / 第二次叫醒） |
  * | 9 | 交付之后确认 | 记录进转录才写 `delivered_at`；排队中不写；不带 `receipt` 键的行不写 |
+ * | 10 | 副本的账本键（#502） | `requeuedReceiptCopyId` 只给归账本追的行；`addReceiptCopy` 写进 `meta.receipt_copies`（去重、最多 8 条）；`pendingReceipts` 按 `receipt_id` 取并集，同批的每一行都看得见 |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,16 +33,19 @@ const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.
 const { createWorkItemEventsSchema, applyWorkStatus } = await import('../src/runtime/work-status.js');
 const { createReceiptSweep } = await import('../src/runtime/delivery-sweep.js');
 const {
+  addReceiptCopy,
   applyWithReceipt,
   claimReceipt,
   createDeliveryLedger,
   createReceiptRecordLookup,
+  originConversationOfWork,
   pendingReceipts,
   receiptForTransition,
   receiptStateOf,
+  requeuedReceiptCopyId,
   toReceiptRecord,
 } = await import('../src/runtime/delivery-ledger.js');
-const { scheduledReportRequestId } = await import('../src/runtime/work-ids.js');
+const { receiptCopyRequestId, scheduledReportRequestId } = await import('../src/runtime/work-ids.js');
 type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
 type WorkDeliveryPorts = import('../src/runtime/work-task.js').WorkDeliveryPorts;
@@ -366,3 +370,53 @@ test('claim 的期望值：receipt_id 已经变了就抢不到', () => {
 
 // `ReceiptRecord` 的类型在 H1 那边；这份用例只用它的两个字段，声明一次免得每个地方都 `as`。
 type _KeepTypeImports = ReceiptRecord;
+
+test('10. 副本的账本键：记进 `meta.receipt_copies`，同 `receipt_id` 的行取并集（#502）', () => {
+  const db = freshDb();
+  const batch = 'report-batch:7:1700000000000';
+  // 一批两行共用一个 `receipt_id`：副本只会记在其中一行上。
+  for (const [id, completedAt] of [
+    ['a1', T0],
+    ['b1', T0 + 1],
+  ] as const) {
+    seedRun(db, {
+      id,
+      kind: 'subagent',
+      status: 'completed',
+      completed_at: completedAt,
+      origin_conversation_id: '7',
+      meta: JSON.stringify({ receipt: 'required', receipt_id: batch }),
+    });
+  }
+  const copy = requeuedReceiptCopyId(db, { workId: 'a1', token: '12' });
+  assert.equal(copy, receiptCopyRequestId('a1', '12'), '副本 id 与那一行同源');
+  assert.equal(addReceiptCopy(db, { workId: 'a1', requestId: copy! }), true);
+
+  // 同一条回执的每一行都看得见这份副本：否则同批的另一行会先判死，顺手把「还在排队」的副本清掉。
+  const pending = pendingReceipts(db, T0 + 2 * S);
+  assert.equal(pending.length, 2);
+  for (const row of pending) assert.deepEqual(row.copies, [copy]);
+
+  // 重复记不重复入账；最多 8 条，最旧的先丢。
+  assert.equal(addReceiptCopy(db, { workId: 'a1', requestId: copy! }), true);
+  assert.deepEqual([...receiptStateOf(rowOf(db, 'a1').meta).receiptCopies], [copy]);
+  for (let index = 0; index < 10; index += 1) {
+    addReceiptCopy(db, { workId: 'a1', requestId: receiptCopyRequestId('a1', `n${index}`) });
+  }
+  const copies = receiptStateOf(rowOf(db, 'a1').meta).receiptCopies;
+  assert.equal(copies.length, 8, '封顶 8 条');
+  assert.equal(copies.at(-1), receiptCopyRequestId('a1', 'n9'), '最新的在最后');
+
+  // 已送达的行不再追：不给副本 id，也不记副本。
+  db.prepare('UPDATE work_items SET delivered_at = ? WHERE id = ?').run(T0 + 3 * S, 'b1');
+  assert.equal(requeuedReceiptCopyId(db, { workId: 'b1', token: '12' }), undefined);
+  assert.equal(addReceiptCopy(db, { workId: 'b1', requestId: receiptCopyRequestId('b1', '12') }), false);
+
+  // 不归账本管的行（`waived`）同样不记。
+  db.prepare("UPDATE work_items SET delivered_at = NULL, meta = json_set(meta, '$.receipt', 'waived') WHERE id = 'b1'").run();
+  assert.equal(requeuedReceiptCopyId(db, { workId: 'b1', token: '13' }), undefined);
+  assert.equal(addReceiptCopy(db, { workId: 'b1', requestId: receiptCopyRequestId('b1', '13') }), false);
+
+  // 逐行找账本行：副本 id 里的 workId 靠它找到会话（巡检读副本记录时走这个）。
+  assert.equal(originConversationOfWork(db, 'a1'), '7');
+});

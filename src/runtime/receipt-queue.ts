@@ -3,10 +3,10 @@
  *
  * 现场：分身完成 → 回执 `subagent-report:<runId>` 投进父会话，父会话正忙所以它排队；用户点了一次停止，
  * 排队项被 `withdrawQueuedInputs()` 结算成 `unanswered` 并从 inbox 移出，但「恢复队列」又把它当成普通消息重投了
- * 一遍（`requeueWithdrawn()`，那条路会丢掉 requestId —— 这是 D118 的决定，**不改**：回执必须让派单方知道任务
- * 结束了）。之后账本按巡检用唯一的 `:re` 把回执重交成功——于是一份回执有了两条记录：真正送达的那条，和那条
- * **匿名副本**。副本在账本里查不到（没有 requestId），谁也不会去收它，界面上它就是一行永远「收到 X 的消息
- * （排队中）」。
+ * 一遍（`requeueWithdrawn()`：#502 之前不带 requestId，之后带一张与回执同源的 `receipt-copy:<workId>:<token>` 并
+ * 记进账本；回执必须让派单方知道任务结束了，D118 不变）。之后账本按巡检用唯一的 `:re` 把回执重交成功——于是
+ * 一份回执有了两条记录：真正送达的那条，和那条副本（旧版本里它是**匿名**的，账本查不到，谁也不会去收它，界面
+ * 上就是一行永远「收到 X 的消息（排队中）」）。
  *
  * 所以这里不是「源头堵」，是**送达之后清场**：`WorkReceipts.submitWorkReceipt()`（刷桶器与巡检 `:re` 重交共用
  * 的唯一提交口）交完回执之后调这个函数，把队列里**同一个 `taskId` 的其它 input 副本**结算成
@@ -19,6 +19,10 @@
  * ⚠️ 挂点写错就等于没修：`completed` / `timeout` 的分身写的是 `meta.receipt='required'`，回执由**刷桶器**
  * （`work-runtime.ts` 的 `hold` → `batchFlush` → `submitWorkReceipt`）交，`deliverTerminal` 那条路根本走不到。
  * 改动这个文件时先看 `test/receipt-queue-real-path.test.ts`：它跑的是真 Platform + 真刷桶器。
+ *
+ * ⚠️ 「账本看得见的副本」不靠这里清：`meta.receipt_copies` 里记着的副本只要还排着队，巡检就不会走到放弃那一步
+ * （`planReceiptStep` 只 `wait`），所以它根本不会念到 `exhaustReceipt` 里的这次清场——清场面对的是旧版本留下的
+ * 匿名副本与同一工单的重复副本。
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';

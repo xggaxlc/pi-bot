@@ -95,6 +95,35 @@ export function isReceiptRetryRequest(requestId: string): boolean {
   return requestId.endsWith(RECEIPT_RETRY_SUFFIX);
 }
 /**
+ * Prefix of the **copy** a withdrawn receipt takes when the stop path puts it back into the queue (D118, #502).
+ *
+ * Why a third id family instead of reusing the receipt's own id: a request id is an idempotency key, and the base
+ * answers a known one with its first submission, a withdrawn one included (D42). Requeueing `report:<id>` after
+ * the stop would therefore be swallowed — the copy would never enter the inbox and the receipt would be lost. Nor
+ * can the copy take the one `:re` (already spent, or about to be): the retry must stay reachable for a receipt
+ * whose copy dies too.
+ *
+ * So the copy takes an id of its own that is still **derived from the receipt** — `receipt-copy:<workId>:<token>`,
+ * the token being the withdrawn submission's own id, which makes a replay of the same withdrawal idempotent. The
+ * ledger records that id on the receipt's row (`meta.receipt_copies`), which is what lets the sweep see the copy as
+ * "still in the queue, wait" instead of "the receipt is dead, give up" (#502).
+ */
+export const RECEIPT_COPY_PREFIX = 'receipt-copy:';
+/** `receipt-copy:<workId>:<token>` — one requeued copy of a receipt (token = the withdrawn submission id). */
+export const receiptCopyRequestId = (workId: string, token: string): string =>
+  `${RECEIPT_COPY_PREFIX}${workId}:${token}`;
+/** Whether this id is a requeued copy of a receipt — never a ledger `receipt_id`, never a retry target. */
+export function isReceiptCopyRequest(requestId: string | undefined): boolean {
+  return requestId !== undefined && requestId.startsWith(RECEIPT_COPY_PREFIX);
+}
+/** `receipt-copy:<workId>:<token>` → `<workId>`；不是副本就是 `undefined`（token 在最后一段）。 */
+export function receiptCopyWorkIdOf(requestId: string): string | undefined {
+  if (!isReceiptCopyRequest(requestId)) return undefined;
+  const rest = requestId.slice(RECEIPT_COPY_PREFIX.length);
+  const at = rest.lastIndexOf(':');
+  return at > 0 ? rest.slice(0, at) : undefined;
+}
+/**
  * `task-continue:<boardTaskId>:<round>` — the `type:'continue'` submission that resumes a task stopped at its
  * tool-round cap (D146). Round 0 is the first resume, i.e. `resume_round` after the claim increments it.
  *

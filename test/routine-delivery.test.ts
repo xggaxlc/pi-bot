@@ -8,7 +8,7 @@
  * |---|---|---|
  * | 1 | 卡片落下 + `wake` | `notified_at` 与 `delivered_at` 同值（同一列），`woken_at` 也在确认之后写上 |
  * | 2 | 再跑一次 `deliverRunResult`（重放 / 巡检重交） | 卡片与叫醒都还是**一条**，`woken_at` 不被更晚的时刻盖掉 |
- * | 3 | 叫醒还排在队列里 | 卡片照写；`woken_at` 留 null（停止还会撤），**不**当已叫醒 |
+ * | 3 | 叫醒还排在队列里（`queued` 的 input 没有 entry） | 卡片照写；`woken_at` 留 null（停止还会撤），**不**当已叫醒 |
  * | 4 | 原 id 已被撤掉（死） | 换一次 `:re`，进转录之后才盖章；不产生第二条原 id |
  */
 import assert from 'node:assert/strict';
@@ -124,8 +124,13 @@ function fakeDm(options: { wakeStatus?: 'queued' | 'placed' } = {}) {
       submitted.push({ requestId, type: draft.type });
       seq += 1;
       // 卡片是 display-only，一交就进时间线；叫醒按用例设定的状态（默认已进转录）。
+      // `queued` 的 input **没有 entry**（`entry` 由 `placeSubmission` 写）：adapter 的 `submissionByRequest` 交回的
+      // 就是那个形状，假底座也照这个形状造——否则「排队」与「已进转录」两种判定在夹具里同时为真，测不出东西。
+      const wakeStatus = options.wakeStatus ?? 'placed';
       const made =
-        draft.type === 'write' ? record('write', 'done', seq) : record('input', options.wakeStatus ?? 'placed', seq + 100);
+        draft.type === 'write'
+          ? record('write', 'done', seq)
+          : record('input', wakeStatus, wakeStatus === 'queued' ? undefined : seq + 100);
       records.set(requestId, made);
       return submissionOf(made);
     },
