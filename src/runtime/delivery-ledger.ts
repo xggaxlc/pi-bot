@@ -31,6 +31,7 @@ import type { ScheduledRunStatus } from '../domain/types.js';
 import type { BatchFlushRow } from './delivery-batch-flush.js';
 import { isMergeable } from './delivery-batch.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
+import { RECEIPT_ROLLBACK_WATCH_MS } from './delivery-sweep.js';
 import type { PendingReceipt, ReceiptSweepPorts } from './delivery-sweep.js';
 import { applyWorkStatus, type WorkStatusOutcome, type WorkStatusTransition } from './work-status.js';
 import type { FailureReason } from './turn-limit.js';
@@ -88,21 +89,31 @@ function parseMeta(meta: unknown): Record<string, unknown> {
 }
 
 /**
- * 巡检谓词（§2.4）：`delivered_at IS NULL AND json_extract(meta,'$.receipt')='required'`。
+ * 巡检谓词（§2.4）：`delivered_at IS NULL AND json_extract(meta,'$.receipt')='required'`，**加上放弃过的行**。
+ *
+ * 放弃过的行（`receipt='exhausted'` 且有 `receipt_id`）也要扫：那条记录可能在我们放弃之后才进转录（生产
+ * 2026-11-24：`:re` 一直排队，15 分钟那一刻被判死，十几秒后它落地了）。这一臂只用来把账本改回送达
+ * （`planReceiptStep` 对 `exhausted` 的行只允许 `delivered`），不会重交、也不会写第二条「没能送到」。
  *
  * `completed_at` 的过滤是必要的守卫：退避档与放弃时刻都从它算（`planReceiptStep` 对非有限数直接抛），而没有
  * `completed_at` 的 `required` 行本该不存在（键是终态那次写落的）。把坏行挡在扫描之外，而不是让它每 60 秒抛一次。
  *
  * 顺序按 `completed_at` 升序：最老的先补，与 §3.2 的「先欠先还」一致。`id` 只用来给同刻的行定先后。
+ *
+ * `now` 只用来夹「放弃过的行还值不值得看」：过了观察窗口（{@link RECEIPT_ROLLBACK_WATCH_MS}）就不再是候选，
+ * 否则一堆收尾过的行会永远每 15 分钟读一次不存在的记录。生产行（2026-11-24）就在窗口内，升级后第一次扫描
+ * 就会把 `delivered_at` 补上。
  */
-export function pendingReceipts(db: DatabaseSync): readonly PendingReceipt[] {
+export function pendingReceipts(db: DatabaseSync, now = Date.now()): readonly PendingReceipt[] {
   const rows = db
     .prepare(
       `SELECT id, completed_at, meta
          FROM work_items
         WHERE delivered_at IS NULL
           AND completed_at IS NOT NULL
-          AND json_extract(meta, '$.receipt') = 'required'
+          AND (json_extract(meta, '$.receipt') = 'required'
+               OR (json_extract(meta, '$.receipt') = 'exhausted'
+                   AND json_extract(meta, '$.receipt_id') IS NOT NULL))
         ORDER BY completed_at ASC, id ASC`,
     )
     .all() as unknown as { id: unknown; completed_at: unknown; meta: unknown }[];
@@ -111,11 +122,14 @@ export function pendingReceipts(db: DatabaseSync): readonly PendingReceipt[] {
     const completedAt = typeof row.completed_at === 'number' ? row.completed_at : Number(row.completed_at);
     if (!Number.isFinite(completedAt)) continue;
     const state = receiptStateOf(row.meta);
+    // 放弃过的行只在观察窗口内还算候选（{@link RECEIPT_ROLLBACK_WATCH_MS}）：过了就是「已经收尾的旧行」。
+    if (state.receipt === 'exhausted' && completedAt + RECEIPT_ROLLBACK_WATCH_MS < now) continue;
     pending.push({
       workId: String(row.id),
       completedAt,
       ...(state.receiptId === undefined ? {} : { receiptId: state.receiptId }),
       ...(state.nextCheckAt === undefined ? {} : { nextCheckAt: state.nextCheckAt }),
+      ...(state.receipt === 'exhausted' ? { exhausted: true } : {}),
     });
   }
   return pending;
@@ -180,6 +194,30 @@ export function stampDelivered(db: DatabaseSync, workId: string, at: number): bo
   if (!Number.isFinite(at)) throw new Error(`stampDelivered: at 不是有限数（${String(at)}）`);
   const result = db
     .prepare('UPDATE work_items SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL')
+    .run(at, workId);
+  return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * 回滚：一条被判过 `exhausted` 的回执，后来**真的进了转录**。
+ *
+ * 两条写必须是**同一条 SQL**：只写 `delivered_at` 会把 `receipt='exhausted'` 留在行上——那正是生产现场的假状态
+ * （一条已经送达、库里却写着「放弃」）。改回 `required` 是刻意的：库里每一条正常送达的行都是这个形状
+ * （`receipt='required'` + `delivered_at` 非空，见 `receiptForMerge` 的写入方），而「送没送到」的唯一真相是
+ * `delivered_at`。
+ *
+ * 只改 `exhausted` 且没盖过章的行：`waived` / `silent` 是「本就不发」，不是「发丢了」，没有回滚这回事。
+ */
+export function rollbackExhaustedReceipt(db: DatabaseSync, workId: string, at: number): boolean {
+  if (!Number.isFinite(at)) throw new Error(`rollbackExhaustedReceipt: at 不是有限数（${String(at)}）`);
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET delivered_at = ?, meta = json_set(COALESCE(meta, '{}'), '$.receipt', 'required')
+        WHERE id = ?
+          AND delivered_at IS NULL
+          AND json_extract(meta, '$.receipt') = 'exhausted'`,
+    )
     .run(at, workId);
   return Number(result.changes ?? 0) > 0;
 }
@@ -619,13 +657,15 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
       },
     },
     sweep: {
-      pending: async () => pendingReceipts(wiring.db),
+      pending: async () => pendingReceipts(wiring.db, wiring.now()),
       record: (requestId) => wiring.recordById(requestId),
       claim: async ({ workId, expectedReceiptId, requestId }) =>
         claimReceipt(wiring.db, { workId, expectedReceiptId, requestId }),
       submit: (input) => wiring.resubmit(input),
-      delivered: async (workId, at) => {
-        stampDelivered(wiring.db, workId, at);
+      delivered: async (workId, at, rollback) => {
+        // 放弃过的那一行迟到落地：`delivered_at` 与 `receipt` 必须同一次写（见 `rollbackExhaustedReceipt`）。
+        if (rollback === true) rollbackExhaustedReceipt(wiring.db, workId, at);
+        else stampDelivered(wiring.db, workId, at);
       },
       nextCheck: async (workId, at) => {
         setNextReceiptCheck(wiring.db, workId, at);

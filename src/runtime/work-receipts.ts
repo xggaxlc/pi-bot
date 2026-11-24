@@ -190,16 +190,18 @@ export class WorkReceipts {
    * 失败只记 `warn`：回执已经交出去了，清副本是收尾，不能反过来把一次成功的交付判成失败。
    */
   private async supersedeQueuedCopies(
-    request: BatchSubmitRequest,
+    input: { readonly rows: readonly BatchFlushRow[]; readonly originConversationId?: string },
     keepSubmissionId?: number,
   ): Promise<void> {
-    for (const row of request.rows) {
+    const origin = input.originConversationId;
+    if (origin === undefined || origin === '') return;
+    for (const row of input.rows) {
       try {
         await supersedeQueuedReceiptCopies({
           harness: this.deps.harness(),
-          conversationId: request.originConversationId,
+          conversationId: origin,
           workId: row.workId,
-          keepSubmissionId,
+          ...(keepSubmissionId === undefined ? {} : { keepSubmissionId }),
         });
       } catch (error) {
         log.warn(`clearing queued duplicates of the receipt for ${row.workId} failed`, error);
@@ -322,6 +324,10 @@ export class WorkReceipts {
     const workIds = exhaustReceiptsByRequestId(this.deps.db.db, base);
     log.warn(`任务 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
+    // 放弃 = 这条回执再没有任何交付路径：队列里同 taskId 的匿名副本也要一起收掉（`requeueWithdrawn()` 重投的那条，
+    // 生产现场：它会在父会话下一个边界上跑一整轮）。不收就会「没能送到」与回执正文同时在界面上，而且父 Bot
+    // 要多跑一轮。与 note 在同一个写者里：`exhausted` 一落定，这条回执的每一条副本都不许再落地。
+    await this.supersedeQueuedCopies({ rows, ...(origin === undefined ? {} : { originConversationId: origin }) });
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
     // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是
     // 父会话还收得到的时候；父会话不在时主人 dm 是「有一条回执没送到」还看得见的唯一地方（`exhaustRoutineReceipt`

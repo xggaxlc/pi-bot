@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../types';
 import { Clock, Pencil, X, Zap } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
+import { queuedRowLead } from '../../lib/botMessageKind';
 
 export interface QueuedMessageRowProps {
   item: QueuedSubmission;
@@ -204,6 +205,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   );
   const shownImages = queueImages.slice(0, 3);
   const extraImageCount = queueImages.length - shownImages.length;
+  // 抬头与落地行同一套判据（D123 / D222）：带 `notice` 的就是平台自己的通知（分身回执 / 后台回合结束 / 合并回执），
+  // 自投递（`from === to`）也是。两者都不许画成「收到 <这只 Bot> 的消息」——那读起来是它在给自己发消息。
+  const queueLead = queuedRowLead(item, fromName);
 
   const row = (
     <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs">
@@ -243,7 +247,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
 
       {origin === 'bot' && (
         <span className="shrink-0 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-          收到 {fromName} 的消息{isSteerMode || allowBotQueueActions ? '' : '（排队中）'}
+          {queueLead}{isSteerMode || allowBotQueueActions ? '' : '（排队中）'}
         </span>
       )}
 

@@ -18,7 +18,8 @@
  * | 9 | 已进转录（placed / done / 有 entry 的 unanswered） | `delivered`，写当前时刻 |
  * | 10 | 原 id 死了 | `submit` 一次 `:re`，期望值仍是原 id |
  * | 11 | `:re` 也死了 | `exhausted`，不再换 key |
- * | 12 | 15 分钟到（排队 / 记录不见） | `exhausted`；但已进转录的那条仍然 `delivered` |
+ * | 12 | 15 分钟到：还排队 | **`wait`**（排队不是死，等它落地；过了放弃时刻也照等）；记录不见 / 已死才 `exhausted`；已进转录的那条仍然 `delivered` |
+ * | 12b | 放弃过的行（`meta.receipt='exhausted'`）迟到落地 | `delivered` + `rollback`（连 `meta.receipt` 一起改回送达态）；没落地就只 `wait`，绝不再交、不再写第二条 note |
  * | 13 | 两个巡检同一行、原提交已死（§6 第 9 条） | `claim` 只赢一次 → 只有一个 `:re` 提交；`attempts` 0→1 一次 |
  * | 14 | 单行读记录抛错 | 记一笔日志，同一次扫描的其它行照走 |
  * | 15 | 源码 | 不 import `platform.ts` / harness / sqlite，不读时钟，不自己 `setTimeout` |
@@ -30,6 +31,7 @@ import test from 'node:test';
 const {
   RECEIPT_BACKOFF_CAP_MS,
   RECEIPT_GIVE_UP_MS,
+  RECEIPT_ROLLBACK_WATCH_MS,
   SWEEP_FIRST_DELAY_MS,
   SWEEP_INTERVAL_MS,
   createReceiptSweep,
@@ -337,17 +339,24 @@ test('11. `:re` 也死了：exhausted，不再换 key', () => {
   });
 });
 
-test('12. 15 分钟到：排队 / 记录不见都放弃，但已进转录的仍然算送达', () => {
+test('12. 15 分钟到：排队中的照等（不判死），记录不见 / 已死的才放弃', () => {
   const at = T0 + RECEIPT_GIVE_UP_MS;
   const row: PendingReceipt = { workId: WORK, receiptId: ID, completedAt: T0 };
+  // 排队中：它还会落地（或者被人撤掉之后才成「死」）。判死就等于「先说没送到、随后它又送到」（生产现场）。
   assert.deepEqual(planReceiptStep({ row, record: { type: 'input', status: 'queued' }, now: at }), {
-    action: 'exhausted',
-    requestId: ID,
+    action: 'wait',
+    nextCheckAt: at + RECEIPT_BACKOFF_CAP_MS,
+  });
+  // 过了放弃时刻还在排队：继续往后排（不往 `completed_at + 15 分钟` 上夹，那个时刻在过去）。
+  assert.deepEqual(planReceiptStep({ row, record: { type: 'input', status: 'queued' }, now: at + 3_600_000 }), {
+    action: 'wait',
+    nextCheckAt: at + 3_600_000 + RECEIPT_BACKOFF_CAP_MS,
   });
   assert.deepEqual(planReceiptStep({ row, record: undefined, now: at }), {
     action: 'exhausted',
     requestId: ID,
   });
+  assert.deepEqual(planReceiptStep({ row, record: withdrawn, now: at }), { action: 'exhausted', requestId: ID });
   assert.deepEqual(planReceiptStep({ row, record: placed, now: at }), { action: 'delivered', deliveredAt: at });
   // 差一毫秒还没到：仍然按排队观察。
   assert.deepEqual(planReceiptStep({ row, record: { type: 'input', status: 'queued' }, now: at - 1 }), {
@@ -358,6 +367,34 @@ test('12. 15 分钟到：排队 / 记录不见都放弃，但已进转录的仍�
   assert.throws(
     () => planReceiptStep({ row: { ...row, completedAt: Number.NaN }, record: placed, now: T0 }),
     /completedAt 不是有限数/,
+  );
+});
+
+test('12b. 放弃过的行：迟到落地 → delivered + rollback；没落地就只等，绝不再交', () => {
+  const at = T0 + 2 * RECEIPT_GIVE_UP_MS;
+  const row: PendingReceipt = { workId: WORK, receiptId: RETRY, completedAt: T0, exhausted: true };
+  // 已经放弃，那条 `:re` 后来真的进了转录：这一判是错的，账本得自己改回来（`delivered_at` + `meta.receipt`）。
+  assert.deepEqual(planReceiptStep({ row, record: placed, now: at }), {
+    action: 'delivered',
+    deliveredAt: at,
+    rollback: true,
+  });
+  // 还没落地：只等。不交原 id、不交 `:re`、也不再写一条「没能送到」。
+  for (const record of [undefined, withdrawn, { type: 'input', status: 'queued' } as ReceiptRecord]) {
+    assert.deepEqual(planReceiptStep({ row, record, now: at }), {
+      action: 'wait',
+      nextCheckAt: at + RECEIPT_BACKOFF_CAP_MS,
+    });
+  }
+  // 放弃过的行没有「再往后退」这一说：过了 15 分钟也是同一档，不再往 future 之外滚。
+  assert.deepEqual(planReceiptStep({ row, record: withdrawn, now: at + 10 * RECEIPT_GIVE_UP_MS }), {
+    action: 'wait',
+    nextCheckAt: at + 10 * RECEIPT_GIVE_UP_MS + RECEIPT_BACKOFF_CAP_MS,
+  });
+  // 观察窗口之外：彻底放手（`skip`），连记录都不必再读。
+  assert.deepEqual(
+    planReceiptStep({ row, record: withdrawn, now: T0 + RECEIPT_ROLLBACK_WATCH_MS + 1 }),
+    { action: 'skip' },
   );
 });
 
