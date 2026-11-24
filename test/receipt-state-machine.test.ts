@@ -16,6 +16,9 @@
  * | 2 | 已经 `exhausted` 的行（线上那一行的状态）：那条 `:re` 后来才进转录 | 巡检回滚成已送达：写 `delivered_at`、`receipt` 回到 `required`、不重交、不写第二条 note |
  * | 3 | `exhausted` 且记录是死的 | 一次都不再交（提交数不变）、不写 note、状态不动 |
  * | 4 | 放弃时队列里还挂着同 taskId 的匿名副本（`requeueWithdrawn()` 重投那条） | 放弃与清场同一步：副本 settle 成 `superseded` 并移出队列，诱饵与用户消息不动；此后不再交、不再写 note |
+ * | 5 | 停止 → 队列恢复 → 16 分钟 → 副本落地（#502） | 恢复入队的那条拿的是与原回执同源的 id（`receipt-copy:<workId>:<token>`）并记进账本；副本还排队时**不判死、不清副本、不换 `:re`**；它进了转录 → `delivered_at` 落库、`receipt` 仍是 `required`、没有多余的 exhausted note |
+ * | 6 | 恢复入队后连副本也死了（#502） | 正常 `exhausted`：副本不是免死金牌；note 只写一条，之后不再交 |
+ * | 7 | 已经送达的行：队列里又冒出一条同 taskId 的旧副本，再停止一次（#502） | 不记新副本（账本不回头追已送达的行），重投只当普通消息；队列里别人的副本与用户消息一条不动 |
  */
 
 import assert from 'node:assert/strict';
@@ -164,7 +167,7 @@ function exhaustedNotes(fx: Fixture): string[] {
     .filter((requestId) => requestId.startsWith('report-exhausted:'));
 }
 
-/** 队列恢复（`requeueWithdrawn()`）的形状：同一条回执再投一遍，但**丢掉 requestId**。 */
+/** 队列恢复（`requeueWithdrawn()`）的形状：同一条回执再投一遍，但**丢掉 requestId**（旧版本的名副其实 Anonymous）。 */
 async function queueAnonymousCopy(fx: Fixture, workId: string, text = `【匿名副本】${workId} 的旧回执，本该被清掉`): Promise<void> {
   const conversation = await platform.harnessInstance.conversation(fx.dmId as never, ctx);
   await conversation!.submit(
@@ -247,6 +250,14 @@ async function landQueued(fx: Fixture, requestId: string, workId: string): Promi
   }, ctx);
   // `placeSubmission`：input 落地是 `placed`（`done` 是 write 的终态）。
   assert.equal(submissionOf(fx, requestId)?.status, 'placed', '落地之后记录是 placed（进了转录）');
+}
+
+/** 队列恢复重投出来的「回执副本」id（#502）：`receipt-copy:<workId>:<token>`。 */
+function copyRequestIdsOf(fx: Fixture, workId: string): string[] {
+  const prefix = `receipt-copy:${workId}:`;
+  return submissionsOf(fx)
+    .map((submission) => submission.requestId ?? '')
+    .filter((requestId) => requestId.startsWith(prefix));
 }
 
 /** 父会话当前的排队项（用户看到的「排队中」那几行）。 */
@@ -426,4 +437,128 @@ test('4. 放弃时队列里还挂着同 taskId 的匿名副本：与 note 同一
   await platform.sweepReceiptsOnce();
   assert.equal(submissionsOf(fx).length, after, '放弃之后一条新提交都没有');
   assert.equal(exhaustedNotes(fx).length, 1, 'note 只有那一条');
+});
+
+test('5. 停止 → 重新入队 → 后续送达：副本受同一账本追踪，不判死、不清副本、最终盖章', async () => {
+  const fx = await fixture('ReceiptRequeueDelivered');
+  const workId = 'sa-requeue-delivered';
+  await fakeRunning(fx.dmId);
+  seedCompletedSubagent(fx, workId, Date.now() - 60_000);
+
+  // 第一次交付：父会话忙，回执进队列；账本记下原 id，还没有副本。
+  await platform.flushReceiptBatches({ now: Date.now() });
+  assert.ok(submissionIdOf(fx, `subagent-report:${workId}`) !== undefined, '第一次交付进了队列');
+  assert.deepEqual(stateOf(workId).receiptCopies, [], '还没停止过，没有副本');
+
+  // 用户点了一次停止：原 id 被撤（`unanswered` / `aborted`），队列恢复把同一条回执重新入队。
+  await platform.abortThread(fx.dmKey);
+  assert.equal(submissionOf(fx, `subagent-report:${workId}`)?.status, 'unanswered', '原 id 被停止撤掉');
+  const copies = copyRequestIdsOf(fx, workId);
+  assert.equal(copies.length, 1, '恢复入队的那条用的是与原回执同源的 id（不是匿名副本）');
+  assert.deepEqual([...stateOf(workId).receiptCopies], copies, '账本记下了这条副本');
+  assert.equal(rowOf(workId).delivered_at, null, '只是排队，不盖章');
+  assert.equal((await queueTexts(fx)).filter((text) => text.includes('真实路径：分身跑完了')).length, 1, '队列里只有这一份');
+
+  // 16 分钟：原 id 已经死了，但副本还在队列里排着 —— 这一行不许判死，也不许把副本清掉。
+  ageRow(workId, 16);
+  await platform.sweepReceiptsOnce();
+  assert.equal(stateOf(workId).receipt, 'required', '副本还在排队 ⇒ 不许判 exhausted');
+  assert.equal(rowOf(workId).delivered_at, null, '还没落地就不盖章');
+  assert.equal(stateOf(workId).receiptAttempts, 0, '副本排队时不换 `:re`（不许影子重交）');
+  assert.deepEqual(exhaustedNotes(fx), [], '没有写「回执没能送到」的 note');
+  assert.ok(
+    (await queueTexts(fx)).some((text) => text.includes('真实路径：分身跑完了')),
+    '那份副本还在队列里：放弃那一刻不许把它清掉',
+  );
+
+  // 父会话空下来，副本被边界放进转录 —— 到这里才算真的送达。
+  await landQueued(fx, copies[0]!, workId);
+  ageRow(workId, 16);
+  await platform.sweepReceiptsOnce();
+  const delivered = rowOf(workId);
+  assert.ok(delivered.delivered_at !== null && delivered.delivered_at > 0, '副本进了转录也算送达：盖 delivered_at');
+  assert.equal(receiptStateOf(delivered.meta).receipt, 'required', '送达态（exhausted 从没落定过）');
+  assert.deepEqual(exhaustedNotes(fx), [], '全程没有「没送到」的 note');
+
+  // 再扫一次：盖章只写一次，队列里也不会再多出一条回执。
+  const stampedAt = delivered.delivered_at;
+  await platform.sweepReceiptsOnce();
+  assert.equal(rowOf(workId).delivered_at, stampedAt, '盖章只写一次');
+  assert.deepEqual(await queueTexts(fx), [], '副本落地后队列是空的（没有留下第二条）');
+});
+
+test('6. 恢复入队后连副本也死了：正常判 exhausted，副本不是免死金牌', async () => {
+  const fx = await fixture('ReceiptRequeueExhausted');
+  const workId = 'sa-requeue-exhausted';
+  await fakeRunning(fx.dmId);
+  seedCompletedSubagent(fx, workId, Date.now() - 60_000);
+  await platform.flushReceiptBatches({ now: Date.now() });
+  await platform.abortThread(fx.dmKey);
+
+  const copies = copyRequestIdsOf(fx, workId);
+  assert.equal(copies.length, 1, '恢复入队的那条带着同源 id');
+  // 这条副本也被人撤掉、这次不再放回去：账本认识的每一条都死了。
+  const copySubmissionId = submissionIdOf(fx, copies[0]!);
+  assert.ok(copySubmissionId !== undefined, '副本是一条真提交');
+  await platform.harnessInstance.abortSubmission(copySubmissionId as never, ctx, fx.dmId);
+  assert.equal(submissionOf(fx, copies[0]!)?.status, 'unanswered', '副本也死了');
+
+  ageRow(workId, 16);
+  await platform.sweepReceiptsOnce();
+  const row = rowOf(workId);
+  assert.equal(receiptStateOf(row.meta).receipt, 'exhausted', '副本也死了就该正常放弃');
+  assert.equal(row.delivered_at, null);
+  assert.equal(exhaustedNotes(fx).length, 1, '写了一条「没能送到」');
+
+  // 放弃之后不再交、不再写第二条 note。
+  const after = submissionsOf(fx).length;
+  await platform.sweepReceiptsOnce();
+  await platform.sweepReceiptsOnce();
+  assert.equal(submissionsOf(fx).length, after, '放弃之后一条新提交都没有');
+  assert.equal(exhaustedNotes(fx).length, 1, 'note 只有那一条');
+});
+
+test('7. 已经送达的行不再记副本：旧副本重投只当普通消息，别人的副本与用户消息一条不动', async () => {
+  const fx = await fixture('ReceiptRequeueAfterDelivery');
+  const workId = 'sa-requeue-after-delivery';
+  const decoyText = '【匿名副本】sa-requeue-after-decoy 的旧回执，一条都不许动';
+  await fakeRunning(fx.dmId);
+  seedCompletedSubagent(fx, workId, Date.now() - 60_000);
+  await platform.flushReceiptBatches({ now: Date.now() });
+  await platform.abortThread(fx.dmKey);
+  const copies = copyRequestIdsOf(fx, workId);
+  await landQueued(fx, copies[0]!, workId);
+  ageRow(workId, 16);
+  await platform.sweepReceiptsOnce();
+  const stampedAt = rowOf(workId).delivered_at;
+  assert.ok(stampedAt !== null, '先送到（走副本落地这条路）');
+  const tracked = [...stateOf(workId).receiptCopies];
+
+  // 送达之后队列里又冒出一条同 taskId 的旧副本，旁边还排着别的回执与用户自己的话。
+  await fakeRunning(fx.dmId);
+  await queueAnonymousCopy(fx, workId, '【匿名副本】已经送达的那份回执的旧副本');
+  await queueAnonymousCopy(fx, 'sa-requeue-after-decoy', decoyText);
+  const conversation = await platform.harnessInstance.conversation(fx.dmId as never, ctx);
+  await conversation!.submit(
+    {
+      type: 'input',
+      content: [{ type: 'text', text: '用户自己还没发出去的那句话' }],
+      whenBusy: 'followUp',
+      entry: { kind: 'app.chat', data: { author: 'user' } } as never,
+    },
+    ctx,
+  );
+
+  // 再停止一次：账本已经不再追这一行（盖章了），重投只当普通消息 —— 不记副本、不动账本。
+  await platform.abortThread(fx.dmKey);
+  assert.deepEqual([...stateOf(workId).receiptCopies], tracked, '已经送达的行不记新副本');
+  assert.equal(copyRequestIdsOf(fx, workId).length, tracked.length, '也没有多出一条 `receipt-copy:` 提交');
+  assert.equal(rowOf(workId).delivered_at, stampedAt, '送达之后的重投不改账本');
+  const queuedNow = await queueTexts(fx);
+  assert.ok(
+    queuedNow.some((text) => text.includes('已经送达的那份回执的旧副本')),
+    '旧副本照旧被放回队列（它已经是普通消息了）',
+  );
+  assert.ok(queuedNow.some((text) => text.includes(decoyText)), '别的回执的副本一条不动');
+  assert.ok(queuedNow.includes('用户自己还没发出去的那句话'), '用户自己的排队消息一条不动');
 });

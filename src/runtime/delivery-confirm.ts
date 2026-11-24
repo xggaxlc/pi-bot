@@ -16,8 +16,12 @@
  *    不看 `status` 是不是 `done`——否则父 Bot 中途被停会把一条已经在时间线里的回执判成「死了」，再投一条。
  * 3. **`:re` 只一次，且原 id 还活着时不许 `:re`。** 底座对已知 requestId 交回第一条（含已死的），所以要换新
  *    key；但只能换一次，第二次就得放弃（`exhausted`），否则同一条回执会在父会话里越滚越多。
+ * 4. **同一条回执的副本也要看。** 「停止 → 重新入队」把回执放回队列时用的是一张自己的 id
+ *    （`receipt-copy:<workId>:<token>`，D42 不给复用原 id），账本把它的 id 记在 `meta.receipt_copies`。只看原
+ *    id 就会把「副本还在排队」读成「这条回执死了」——放弃 + 清副本，把一份实际还能送达的回执删掉（#502）。
+ *    优先级与单条记录一致：**任何一条进了转录**就算送达，**任何一条还在排队**就只观察。
  *
- * 本模块**零行为**：没人 import 它（H4 才接线），所以合进来对在跑的会话和定时任务没有任何影响。
+ * 本模块**零行为**：纯函数，不连 harness、不读库、不读时钟。
  */
 import { isReceiptRetryRequest, receiptRetryRequestId } from './work-ids.js';
 
@@ -40,7 +44,7 @@ export interface ReceiptRecord {
  * 账本这一步该做什么。四个判定 + 一个「再试」的 kebab：
  *
  * - `submit`：底座里没有这条记录 → 用**原 id** 再交一次（同一 id 幂等，D42；不必也不该换成 `:re`）。
- * - `observe`：还排着队 → 只观察，不提交、不写 `delivered_at`（停止还会撤）。
+ * - `observe`：还排着队（或它的副本还排着队）→ 只观察，不提交、不写 `delivered_at`（停止还会撤）。
  * - `stamp`：进了转录 → 写 `delivered_at = now`（`now` 由调用方给，本模块不读时钟）。
  * - `retry`：记录已死且还没换过 key → 用一次 `:re` 交（原 id 已死，换 key 不是重复投递）。
  * - `exhausted`：`:re` 也死了 → 放弃，改投 display-only 的 `report-exhausted:`，不再试。
@@ -53,27 +57,36 @@ export type ReceiptVerdict =
   | { readonly action: 'exhausted' };
 
 /**
- * 一条回执的下一步。纯函数：同样的 `(requestId, record, now)` 永远同一个答案，不读时钟、不读库。
+ * 一条回执的下一步。纯函数：同样的 `(requestId, record, copies, now)` 永远同一个答案，不读时钟、不读库。
  *
  * 「15 分钟还没有 entry」这条**不在这里**：它要看行上的 `completed_at` 与轮次，属于巡检的退避（H3）。
- * 这里只回答「凭这条记录本身，现在能不能算送到了」。
+ * 这里只回答「凭这几条记录，现在能不能算送到了」。
  */
 export function confirmReceipt(input: {
   /** 这条回执真正提交用的 requestId（原 id 或它的 `:re`）。 */
   readonly requestId: string;
   /** 底座里这个 id 的记录；没有就是 `undefined`（从不读第二个 id）。 */
   readonly record: ReceiptRecord | undefined;
+  /**
+   * 同一条回执的其它副本（「停止 → 重新入队」重投的那条，见 `work-ids.ts` 的 `receipt-copy:`）的记录。
+   * 顺序无关：只要有一条进了转录就算送达、只要有一条还在排队就只观察。`undefined` = 这条回执没有副本。
+   */
+  readonly copies?: readonly (ReceiptRecord | undefined)[];
   /** 写 `delivered_at` 用的当前时刻，由调用方给。 */
   readonly now: number;
 }): ReceiptVerdict {
-  const { requestId, record, now } = input;
+  const { requestId, record, copies = [], now } = input;
+  // 撤不回来的那一条最优先：**任何一条**（原 id 或它的副本）进了转录，用户就已经看见了，这一条不许再判死。
+  // `unanswered` 的 input 保留 `entry`（`applySubmissionChange()`），所以判「进没进转录」看 `entry`，不看 `status`。
+  if (record?.entry !== undefined) return { action: 'stamp', deliveredAt: now };
+  if (copies.some((copy) => copy?.entry !== undefined)) return { action: 'stamp', deliveredAt: now };
+  // 还在排队：停止会把它撤掉，所以现在既不算送达、也不再交第二条。副本排着也一样——那是「还没轮到」。
+  if (record?.status === 'queued') return { action: 'observe' };
+  if (copies.some((copy) => copy?.status === 'queued')) return { action: 'observe' };
   // 记录不存在：底座从没收到过这条提交（崩在 submit 之前）。原 id 再交一次——幂等键没变，不会多一条。
   if (record === undefined) return { action: 'submit', requestId };
-  // 还在排队：停止会把它撤掉，所以现在既不算送达、也不再交第二条。
-  if (record.status === 'queued') return { action: 'observe' };
-  // 进了转录（placed / done，或 placed 之后被结算的 unanswered）：这一条撤不回来了，账本可以盖章。
-  if (record.entry !== undefined) return { action: 'stamp', deliveredAt: now };
   // 到这里 = 终态且从未进过转录（queued 被撤、或 write 判 stale）：这条 id 死了，永远交回同一条死记录。
+  // 副本也全都死了才会走到这里（还在排队的那条上面已经 `observe` 了）。
   if (isReceiptRetryRequest(requestId)) return { action: 'exhausted' };
   return { action: 'retry', requestId: receiptRetryRequestId(requestId) };
 }

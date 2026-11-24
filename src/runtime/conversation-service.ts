@@ -32,7 +32,7 @@ import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
-import type { QueuedInput } from './conversation-queue.js';
+import type { QueuedInput, QueuedReceiptCopyPorts } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
@@ -99,6 +99,11 @@ export interface ConversationServiceDeps {
   releaseApprovals: (conversationId: string) => void;
   queuedHandoffs: (conversationId: string) => Promise<Array<{ row: BoardTask; submissionId: number }>>;
   markInterruptedHandoffs: (pending: Array<{ row: BoardTask; submissionId: number }>) => Promise<BoardTask[]>;
+  /**
+   * 「停止 → 重新入队」的回执副本（#502）：给重投的那条一个与原回执同源的 id，并记进账本。
+   * 不给就是旧行为（匿名副本，巡检看不见它）。
+   */
+  receiptCopies?: QueuedReceiptCopyPorts;
   /**
    * R-07（D198）：一条**算未读**的 entry 落到了这个会话上。平台据此推 `activity`，前端就不用轮询
    * `/api/unread`。只在追加时叫，回填/续读历史不会（`subscribe` 的 seed 段不经过这里）。
@@ -280,6 +285,7 @@ export class ConversationService {
       releaseApprovals: deps.releaseApprovals,
       queuedHandoffs: deps.queuedHandoffs,
       markInterruptedHandoffs: deps.markInterruptedHandoffs,
+      ...(deps.receiptCopies === undefined ? {} : { receiptCopies: deps.receiptCopies }),
     });
   }
 

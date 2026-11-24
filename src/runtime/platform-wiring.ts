@@ -15,6 +15,7 @@ import { createApprovals, type ApprovalsController } from './approvals.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
 import { ConversationService, type ThreadSubscription } from './conversation-service.js';
+import { addReceiptCopy, requeuedReceiptCopyId } from './delivery-ledger.js';
 import type { ThreadDoc } from './docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
@@ -263,6 +264,14 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     releaseApprovals: host.releaseApprovals,
     queuedHandoffs: (conversationId) => collab.queuedHandoffs(conversationId),
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
+    // 「停止 → 重新入队」的回执副本（#502）：id 与那一行同源（`receipt-copy:<workId>:<token>`）并记进账本，
+    // 否则巡检按原 id 判死，放弃时再把这份还能送达的副本清掉。
+    receiptCopies: {
+      requestIdOf: ({ workId, token }) => requeuedReceiptCopyId(host.db.db, { workId, token }),
+      record: ({ workId, requestId }) => {
+        addReceiptCopy(host.db.db, { workId, requestId });
+      },
+    },
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: host.handleLiveRunningChange,
     onConversationReset: host.onConversationReset,

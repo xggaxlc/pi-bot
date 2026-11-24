@@ -20,6 +20,7 @@
  * | 11 | `:re` 也死了 | `exhausted`，不再换 key |
  * | 12 | 15 分钟到：还排队 | **`wait`**（排队不是死，等它落地；过了放弃时刻也照等）；记录不见 / 已死才 `exhausted`；已进转录的那条仍然 `delivered` |
  * | 12b | 放弃过的行（`meta.receipt='exhausted'`）迟到落地 | `delivered` + `rollback`（连 `meta.receipt` 一起改回送达态）；没落地就只 `wait`，绝不再交、不再写第二条 note |
+ * | 12c | 副本（`receipt-copy:`）的记录（#502） | 副本还排队：过了 15 分钟也是 `wait`（原 id 死了也不判死、不换 `:re`）；副本进转录：`delivered`（放弃过的行要 `rollback`）；副本也死了才回到原规则 |
  * | 13 | 两个巡检同一行、原提交已死（§6 第 9 条） | `claim` 只赢一次 → 只有一个 `:re` 提交；`attempts` 0→1 一次 |
  * | 14 | 单行读记录抛错 | 记一笔日志，同一次扫描的其它行照走 |
  * | 15 | 源码 | 不 import `platform.ts` / harness / sqlite，不读时钟，不自己 `setTimeout` |
@@ -42,7 +43,7 @@ const {
 type PendingReceipt = import('../src/runtime/delivery-sweep.js').PendingReceipt;
 type ReceiptSweepPorts = import('../src/runtime/delivery-sweep.js').ReceiptSweepPorts;
 type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
-const { receiptRetryRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
+const { receiptCopyRequestId, receiptRetryRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
 
 const T0 = 1_700_000_000_000;
 const S = 1_000;
@@ -395,6 +396,51 @@ test('12b. 放弃过的行：迟到落地 → delivered + rollback；没落地�
   assert.deepEqual(
     planReceiptStep({ row, record: withdrawn, now: T0 + RECEIPT_ROLLBACK_WATCH_MS + 1 }),
     { action: 'skip' },
+  );
+});
+
+test('12c. 副本的记录也参与判定：副本还在排队就不判死，副本落地就算送达（#502）', () => {
+  const at = T0 + RECEIPT_GIVE_UP_MS;
+  const COPY = receiptCopyRequestId(WORK, '12');
+  const row: PendingReceipt = { workId: WORK, receiptId: ID, copies: [COPY], completedAt: T0 };
+  // 原 id 被停止撤掉（死），副本还在队列里：排队不是死，到 15 分钟也一样。
+  assert.deepEqual(
+    planReceiptStep({ row, record: withdrawn, copyRecords: [{ type: 'input', status: 'queued' }], now: at }),
+    { action: 'wait', nextCheckAt: at + RECEIPT_BACKOFF_CAP_MS },
+  );
+  // 副本进了转录：用户已经看见的那条回执，盖章。
+  assert.deepEqual(
+    planReceiptStep({
+      row,
+      record: withdrawn,
+      copyRecords: [undefined, { type: 'input', status: 'placed', entry: 7 }],
+      now: at,
+    }),
+    { action: 'delivered', deliveredAt: at },
+  );
+  // 放弃过的行也一样：副本迟到落地要回滚成送达（#499 的规则对副本一样成立）。
+  assert.deepEqual(
+    planReceiptStep({
+      row: { ...row, exhausted: true },
+      record: withdrawn,
+      copyRecords: [{ type: 'input', status: 'placed', entry: 7 }],
+      now: at,
+    }),
+    { action: 'delivered', deliveredAt: at, rollback: true },
+  );
+  // 副本也死了：回到原规则（原 id 死了 → 一次 `:re`；`:re` 也死了 → 放弃）。
+  assert.deepEqual(
+    planReceiptStep({ row, record: withdrawn, copyRecords: [{ type: 'input', status: 'unanswered' }], now: T0 + 3 * S }),
+    { action: 'submit', expectedReceiptId: ID, requestId: RETRY },
+  );
+  assert.deepEqual(
+    planReceiptStep({ row, record: withdrawn, copyRecords: [{ type: 'input', status: 'unanswered' }], now: at }),
+    { action: 'exhausted', requestId: ID },
+  );
+  // 副本记录不存在（提交前崩了）：与「底座里没有这条」同待遇，原 id 幂等重交、不换 key。
+  assert.deepEqual(
+    planReceiptStep({ row, record: withdrawn, copyRecords: [undefined], now: T0 + 3 * S }),
+    { action: 'submit', expectedReceiptId: ID, requestId: RETRY },
   );
 });
 

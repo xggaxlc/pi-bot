@@ -21,6 +21,8 @@
  * | 11 | `:re` 也死了 | `exhausted`：不再换 key（不许 `:re2`） |
  * | 12 | write 的两种终态 | `done` 盖章、`unanswered` 走 `:re`（卡片 / note 没有 placed 态） |
  * | 13 | 同一输入调两次 | 深比较相同；换 `now` 只改 `deliveredAt` |
+ * | 13b | 同一条回执的副本（`copies`，队列恢复重投的那条） | 任何一条进转录就算送达（放弃过的行也一样）；任何一条还排队就只观察；副本都死了才回到原规则（#502） |
+ * | 13c | `receipt-copy:` 副本 id | 与回执 id 同源（`receipt-copy:<workId>:<token>`）；解析回 workId；既不是 `:re` 也不是回执 id |
  * | 14 | 源码 | 不读时钟、不连库、不碰 harness / `platform.ts`，只 import `work-ids` |
  */
 import assert from 'node:assert/strict';
@@ -30,7 +32,10 @@ import test from 'node:test';
 const { confirmReceipt } = await import('../src/runtime/delivery-confirm.js');
 type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
 const {
+  isReceiptCopyRequest,
   isReceiptRetryRequest,
+  receiptCopyRequestId,
+  receiptCopyWorkIdOf,
   receiptRetryRequestId,
   reportBatchRequestId,
   reportCancelRequestId,
@@ -84,7 +89,15 @@ test('3. 前缀互不冲突：同一 workId 的四条回执 id 两两不同', ()
   ];
   assert.equal(new Set(ids).size, ids.length, `撞 id 就是两条回执共用一条记录：${ids.join(' / ')}`);
   // 前缀之间也不许互为前缀：否则 `startsWith` 判定（`isHandoffRequest` 那种）会误伤。
-  const prefixes = ['assign:', 'report:', 'report-copy:', 'report-cancel:', 'report-batch:', 'report-exhausted:'];
+  const prefixes = [
+    'assign:',
+    'report:',
+    'report-copy:',
+    'report-cancel:',
+    'report-batch:',
+    'report-exhausted:',
+    'receipt-copy:',
+  ];
   for (const a of prefixes) {
     for (const b of prefixes) {
       if (a === b) continue;
@@ -188,6 +201,55 @@ test('13. 同一输入调两次结果相同；换 now 只动 deliveredAt', () =>
       confirmReceipt({ requestId: reportRequestId(WORK), record, now: T0 + 3_600_000 }),
     );
   }
+});
+
+test('13b. 副本：任何一条进转录就算送达；任何一条还排队就只观察（#502）', () => {
+  const requestId = reportRequestId(WORK);
+  const copyQueued: ReceiptRecord = { type: 'input', status: 'queued' };
+  const copyPlaced: ReceiptRecord = { type: 'input', status: 'placed', entry: 202 };
+  // 原 id 被停止撤掉（死），副本还在队列里：这不是「死」而是「还没轮到」，不许换 `:re`、更不许放弃。
+  assert.deepEqual(confirmReceipt({ requestId, record: withdrawn, copies: [copyQueued], now: T0 }), {
+    action: 'observe',
+  });
+  // 副本进了转录：用户已经看见了，盖章。
+  assert.deepEqual(confirmReceipt({ requestId, record: withdrawn, copies: [undefined, copyPlaced], now: T0 }), {
+    action: 'stamp',
+    deliveredAt: T0,
+  });
+  // 副本死了、原 id 也死了：回到原规则（换一次 `:re`）。
+  assert.deepEqual(confirmReceipt({ requestId, record: withdrawn, copies: [withdrawn], now: T0 }), {
+    action: 'retry',
+    requestId: `${requestId}:re`,
+  });
+  // 副本甚至不存在（提交前崩了）：原 id 幂等重交，不换 key。
+  assert.deepEqual(confirmReceipt({ requestId, record: undefined, copies: [undefined], now: T0 }), {
+    action: 'submit',
+    requestId,
+  });
+  // `:re` 也死了、副本也死了：放弃。
+  const retried = receiptRetryRequestId(requestId);
+  assert.deepEqual(confirmReceipt({ requestId: retried, record: withdrawn, copies: [withdrawn], now: T0 }), {
+    action: 'exhausted',
+  });
+  // 没有副本时与单记录完全同值（#499 的四条规则一个字不改）。
+  for (const record of [undefined, queued, placed, withdrawn] as const) {
+    assert.deepEqual(
+      confirmReceipt({ requestId, record, copies: [], now: T0 }),
+      confirmReceipt({ requestId, record, now: T0 }),
+    );
+  }
+});
+
+test('13c. `receipt-copy:` 副本 id：与回执同源，解析回 workId，不是 `:re`', () => {
+  const copy = receiptCopyRequestId(WORK, '12');
+  assert.equal(copy, `receipt-copy:${WORK}:12`);
+  assert.equal(receiptCopyWorkIdOf(copy), WORK);
+  assert.equal(isReceiptCopyRequest(copy), true);
+  assert.equal(isReceiptCopyRequest(reportRequestId(WORK)), false);
+  assert.equal(receiptCopyWorkIdOf(reportRequestId(WORK)), undefined);
+  assert.equal(isReceiptRetryRequest(copy), false, '副本不是 `:re`，不会被当最后一次机会');
+  // 每一次撤回都是一个新的 submission id ⇒ 副本 id 不会互相吃掉（D42）。
+  assert.notEqual(receiptCopyRequestId(WORK, '12'), receiptCopyRequestId(WORK, '13'));
 });
 
 test('14. 源码：不读时钟、不连库、不碰 harness / platform.ts', () => {
