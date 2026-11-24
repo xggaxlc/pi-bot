@@ -37,6 +37,8 @@ import { createUsagePost, type UsagePost } from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
+import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
+import { workRuntimeMetaOf } from './work-items-read.js';
 import { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
 
@@ -188,6 +190,64 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     live,
     entryOf: host.entryOf,
   });
+  let workItemBySessionStmt: ReturnType<typeof host.db.db.prepare> | undefined;
+  const syncWorkSessionMeta = (
+    conversationId: string,
+    next: { model?: ModelRef; thinkingLevel?: ThinkingLevel; contextTokens?: number },
+  ): void => {
+    workItemBySessionStmt ??= host.db.db.prepare(
+      `SELECT id, kind, meta FROM work_items
+        WHERE session_conversation_id = ? AND kind IN ('assignment', 'subagent')
+        ORDER BY created_at DESC, COALESCE(round, 1) DESC, rowid DESC
+        LIMIT 1`,
+    );
+    const row = workItemBySessionStmt.get(conversationId) as
+      | { id: unknown; kind: unknown; meta: unknown }
+      | undefined;
+    if (!row) return;
+    const workId = String(row.id);
+    const kind = String(row.kind);
+    const existing = workRuntimeMetaOf(row.meta);
+    const patch: WorkRuntimeMetaPatch = {};
+
+    const nextModel = next.model ?? existing.model;
+    if (
+      next.model &&
+      (next.model.provider !== existing.model?.provider || next.model.modelId !== existing.model?.modelId)
+    ) {
+      patch.model = next.model;
+    }
+    if (next.thinkingLevel && next.thinkingLevel !== existing.thinkingLevel) {
+      patch.thinkingLevel = next.thinkingLevel;
+    }
+    if (next.contextTokens !== undefined) {
+      const roundedTokens = Math.round(next.contextTokens);
+      if (Number.isFinite(roundedTokens) && roundedTokens >= 0 && roundedTokens !== existing.contextTokens) {
+        patch.contextTokens = roundedTokens;
+      }
+    }
+    const modelChanged = patch.model !== undefined;
+    if (nextModel && (modelChanged || existing.contextWindow === undefined)) {
+      const rawWindow = host.models.contextWindow(nextModel);
+      if (typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0) {
+        const roundedWindow = Math.round(rawWindow);
+        if (roundedWindow !== existing.contextWindow) {
+          patch.contextWindow = roundedWindow;
+        }
+      }
+    }
+
+    if (Object.keys(patch).length === 0) return;
+    if (!patchWorkRuntimeMeta(host.db.db, workId, patch, Date.now())) return;
+    if (kind === 'assignment') {
+      const task = host.db.getTask(workId);
+      if (task) host.events.publish({ type: 'task', data: task });
+    } else if (kind === 'subagent') {
+      const subagent = host.db.getSubagent(workId);
+      if (subagent) host.events.publish({ type: 'subagent', data: subagent });
+    }
+  };
+
   const conversations = new ConversationService({
     db: host.db,
     store: host.store,
@@ -206,6 +266,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: host.handleLiveRunningChange,
     onConversationReset: host.onConversationReset,
+    onConversationContextTokens: (conversationId, contextTokens) =>
+      syncWorkSessionMeta(conversationId, { contextTokens }),
+    onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
   });
   activityFeed = new ActivityFeed({
     db: host.db,

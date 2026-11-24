@@ -21,7 +21,7 @@
  * 类型只从 `work-items-read.ts` **import type**（`WorkItemRow`）：写路径不产生对读模块的运行依赖。
  */
 import type { DatabaseSync } from 'node:sqlite';
-import type { BoardTask, ScheduledTaskRun, SubagentRun } from '../domain/types.js';
+import type { BoardTask, ModelRef, ScheduledTaskRun, SubagentRun, ThinkingLevel } from '../domain/types.js';
 import type { WorkItemRow } from './work-items-read.js';
 
 /**
@@ -113,8 +113,9 @@ function assignmentParent(db: DatabaseSync, id: string, origin: string | null): 
  * - `continue_of`：工单没有「继续」的来源（§4），这一行永远是 NULL。
  * - `pending_change_id`：归 `setPendingChange` 所有（D55 一个会话一个令牌）。upsert 的入参里没有它，
  *   若在这里覆盖就会把用户还没确认的改向令牌抹掉。
- * - 定时运行专有的 `schedule_id` / `started_at` / `deadline_at` / `delivered_at` / `meta` / `scheduled_at` /
+ * - 定时运行专有的 `schedule_id` / `started_at` / `deadline_at` / `delivered_at` / `scheduled_at` /
  *   `skip_reason` / `woken_at`：工单这一行不带它们，INSERT 用列默认值（NULL / `'{}'`），UPDATE 不碰。
+ * - `meta`：INSERT 写入初始模型/思考等级/上下文窗口，UPDATE 不碰（避免抹掉投递账本与实时修补的用量）。
  */
 export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
   const origin = textOrNull(task.fromConversationId);
@@ -123,9 +124,9 @@ export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, parent_work_id, origin_conversation_id, executor_dm_id,
        session_conversation_id, runtime_task_id, status, continue_of, title, spec, progress, result, error,
-       turns, cost, priority, created_at, updated_at, completed_at, failure_reason, resume_round
+       turns, cost, priority, created_at, updated_at, completed_at, failure_reason, resume_round, meta
      ) VALUES (
-       ?, 'assignment', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       ?, 'assignment', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
      )
      ON CONFLICT(id) DO UPDATE SET
        parent_work_id = excluded.parent_work_id,
@@ -168,6 +169,7 @@ export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
     intOrNull(task.completedAt),
     task.failureReason ?? '',
     intOrNull(task.resumeRound) ?? 0,
+    workRuntimeMetaJson(task),
   );
 }
 
@@ -188,22 +190,87 @@ export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: 
   return Number(result.changes ?? 0) > 0;
 }
 
-/** 分身行的 `meta` JSON：只在创建时记录指定/解析出的 `model` 与 `thinkingLevel`；缺席留 `{}`。 */
-function subagentMetaJson(run: SubagentRun): string {
-  const payload: Record<string, unknown> = {};
+export interface WorkRuntimeMetaPatch {
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+  contextTokens?: number;
+  contextWindow?: number;
+}
+
+function validModelRef(model: ModelRef | undefined): ModelRef | undefined {
   if (
-    run.model &&
-    typeof run.model.provider === 'string' &&
-    run.model.provider &&
-    typeof run.model.modelId === 'string' &&
-    run.model.modelId
+    model &&
+    typeof model.provider === 'string' &&
+    model.provider &&
+    typeof model.modelId === 'string' &&
+    model.modelId
   ) {
-    payload.model = { provider: run.model.provider, modelId: run.model.modelId };
+    return { provider: model.provider, modelId: model.modelId };
   }
-  if (run.thinkingLevel) {
-    payload.thinkingLevel = run.thinkingLevel;
+  return undefined;
+}
+
+/** 工作项行的 `meta` JSON：只在创建时记录 `model` / `thinkingLevel` / `contextTokens` / `contextWindow`；缺席留 `{}`。 */
+function workRuntimeMetaJson(item: WorkRuntimeMetaPatch): string {
+  const payload: Record<string, unknown> = {};
+  const model = validModelRef(item.model);
+  if (model) payload.model = model;
+  if (item.thinkingLevel) payload.thinkingLevel = item.thinkingLevel;
+  if (typeof item.contextTokens === 'number' && Number.isFinite(item.contextTokens) && item.contextTokens >= 0) {
+    payload.contextTokens = Math.round(item.contextTokens);
+  }
+  if (typeof item.contextWindow === 'number' && Number.isFinite(item.contextWindow) && item.contextWindow > 0) {
+    payload.contextWindow = Math.round(item.contextWindow);
   }
   return JSON.stringify(payload);
+}
+
+/**
+ * 窄修补工作项 `meta` 里的运行时配置与上下文用量（仅更新显式传入的键，不动 `receipt` / `notify` / `trigger` 等）。
+ * 同步用 `MAX(updated_at, now)` 推进更新时间，避免前端 SSE 乱序保护丢弃更新。
+ */
+export function patchWorkRuntimeMeta(
+  db: DatabaseSync,
+  workId: string,
+  patch: WorkRuntimeMetaPatch,
+  now: number,
+): boolean {
+  const assignments: string[] = [];
+  const params: (string | number)[] = [];
+
+  const model = validModelRef(patch.model);
+  if (model) {
+    assignments.push("'$.model', json(?)");
+    params.push(JSON.stringify(model));
+  }
+  if (patch.thinkingLevel) {
+    assignments.push("'$.thinkingLevel', ?");
+    params.push(patch.thinkingLevel);
+  }
+  if (typeof patch.contextTokens === 'number' && Number.isFinite(patch.contextTokens) && patch.contextTokens >= 0) {
+    assignments.push("'$.contextTokens', ?");
+    params.push(Math.round(patch.contextTokens));
+  }
+  if (typeof patch.contextWindow === 'number' && Number.isFinite(patch.contextWindow) && patch.contextWindow > 0) {
+    assignments.push("'$.contextWindow', ?");
+    params.push(Math.round(patch.contextWindow));
+  }
+  if (assignments.length === 0) return false;
+
+  const ts = typeof now === 'number' && Number.isFinite(now) ? Math.trunc(now) : 0;
+  params.push(ts, workId);
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET meta = json_set(
+                CASE WHEN json_valid(meta) AND json_type(meta) = 'object' THEN meta ELSE '{}' END,
+                ${assignments.join(', ')}
+              ),
+              updated_at = MAX(updated_at, ?)
+        WHERE id = ?`,
+    )
+    .run(...params);
+  return Number(result.changes ?? 0) > 0;
 }
 
 /**
@@ -257,7 +324,7 @@ export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
     intOrNull(run.createdAt),
     intOrNull(run.updatedAt),
     intOrNull(run.completedAt),
-    subagentMetaJson(run),
+    workRuntimeMetaJson(run),
   );
 }
 

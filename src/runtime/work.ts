@@ -7,7 +7,7 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb, TaskQuery } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, SubagentRun, TaskStatus } from '../domain/types.js';
+import { THINKING_LEVELS, type BoardTask, type BotConfig, type ModelRef, type SubagentRun, type TaskStatus, type ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
@@ -17,6 +17,7 @@ import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
+import { effectiveThinkingLevel } from './thread-instructions.js';
 import type { ThreadService } from './threads.js';
 import { TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
@@ -51,6 +52,7 @@ import {
 } from './work-stop-all.js';
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
 import type { WorkTask, WorkTaskInput } from './work-task.js';
+import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 export type {
@@ -164,6 +166,7 @@ export class WorkService {
     title: string;
     spec: string;
     priority?: BoardTask['priority'];
+    fromTool?: boolean;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     const { bot: fromBot, thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
     // D230 (supersedes D121's allowance): a routine run's worker session (`sched:` — the main run and the `watch`
@@ -211,6 +214,20 @@ export class WorkService {
     const fromConversationId = input.fromConversationId;
     const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const now = Date.now();
+    const models = this.deps.models;
+    const effectiveModel = target.model ?? models?.defaultModelRef();
+    const supported = models
+      ? (ref: ModelRef | string | undefined) => models.supportedThinkingLevels(ref)
+      : () => [...THINKING_LEVELS];
+    const clamp = models
+      ? (ref: ModelRef | string | undefined, level: ThinkingLevel) => models.clampThinkingLevel(ref, level)
+      : (_ref: ModelRef | string | undefined, level: ThinkingLevel) => level;
+    const thinkingLevel = effectiveThinkingLevel(target, effectiveModel, supported, clamp);
+    const rawContextWindow = effectiveModel ? models?.contextWindow(effectiveModel) : undefined;
+    const contextWindow =
+      typeof rawContextWindow === 'number' && Number.isFinite(rawContextWindow) && rawContextWindow > 0
+        ? Math.round(rawContextWindow)
+        : undefined;
     const board: BoardTask = {
       id: taskId,
       title: input.title,
@@ -228,6 +245,9 @@ export class WorkService {
       progress: '排队中',
       result: '',
       error: '',
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      thinkingLevel,
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
       createdAt: now,
       updatedAt: now,
       completedAt: null,
@@ -273,6 +293,8 @@ export class WorkService {
     }
 
     const delegator = await this.deps.harness().conversation(conversationIdOf(fromConversationId), ctx);
+    const cardAt = Date.now();
+    const cardStatus = this.deps.db.getTask(taskId)?.status ?? 'queued';
     await delegator?.submit(
       {
         type: 'write',
@@ -283,10 +305,23 @@ export class WorkService {
             from: fromBot.id,
             to: target.id,
             title: input.title,
-            status: this.deps.db.getTask(taskId)?.status ?? 'queued',
+            status: cardStatus,
             direction: 'outbound',
-            at: Date.now(),
+            at: cardAt,
           },
+          ...(input.fromTool !== true
+            ? {
+                model: taskCardModelMessage({
+                  direction: 'outbound',
+                  taskId,
+                  title: input.title,
+                  peerBotId: target.id,
+                  peerBotName: target.name,
+                  status: cardStatus,
+                  at: cardAt,
+                }),
+              }
+            : {}),
         },
       },
       ctx,

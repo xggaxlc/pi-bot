@@ -93,6 +93,8 @@
 - 内容：`title`、`spec`、`progress`、`result`、`error`、`turns`、`cost`、`priority`、`meta`（JSON，`CHECK json_valid`）
 - 时间：`started_at`、`deadline_at`、`delivered_at`、`created_at`、`updated_at`、`completed_at`
 
+`work_items.meta`（JSON 对象）除送达账本（`receipt` / `receipt_id` 等）外，还承载 `assignment` / `subagent` 行的可选运行时元数据：`model`（`ModelRef`）、`thinkingLevel`、`contextTokens`、`contextWindow`。增量更新走 `patchWorkRuntimeMeta()` 的 SQLite `json_set`（单调推进 `updated_at = MAX(updated_at, now)`），避免覆盖同一 `meta` 里的回执或定时通知字段。
+
 `status` 七态（含 `skipped`）：`queued`、`running`、`completed`、`failed`、`cancelled`、`timeout`、`skipped`。定时运行没有 `queued`；`skipped` 只由定时运行（`overlap` / `restart-miss`，D151）写入，工单与分身永远不会是 `skipped`。
 
 **`session_conversation_id` 可以为 NULL**，三种来路：
@@ -154,7 +156,7 @@
 | `app.work-progress` | `work-progress` | `report_to_user` 的结构化进展（只显示，`type:'write'`、无 `model`）：`{ workId?, kind: 'progress'\|'result'\|'decision'\|'blocked'\|'plan_change', text, at, sourceConversationId, options?, allowCustom?, multiSelect?, questions? }`（`options` 项含 `{ id, label, description?, recommended? }`；多题 `questions` 项含 `{ id, prompt, options, multiSelect?, allowCustom? }`）。`workId` 为空 = 主会话里的普通进展；`dm:<会话 id>` = 主会话里的决定卡（D148） |
 | `app.work-answer` | （不投影） | 用户对决定卡的回答，作为一条 input 写进**提问的会话**：`{ progressId, workId, optionId?, optionIds?, text?, answers?, at }`（多题时 `answers` 项含 `{ questionId, optionId?, optionIds?, text? }`）。`toThreadEntry` 返回 `undefined`：回答只改卡片投影，不在父时间线插气泡（D140 / D148） |
 | `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
-| `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
+| `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要。以 `type: 'write'` 写入（永不叫醒会话）：执行方 DM（`inbound` 开单与交付）以及非工具触发（`fromTool !== true`，如 UI/API 手动派单）的 `outbound` 卡会附带一条极简被动的 `<event kind="task_card" sender="system">` `model` 消息供主对话按需知情（不改变 UI 卡片投影与未读计数） |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'video'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
 | `pi.reset` | `divider` | 上下文重置分隔线 |

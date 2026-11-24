@@ -339,6 +339,7 @@ export class CollabService {
     title: string;
     spec: string;
     priority?: BoardTask['priority'];
+    fromTool?: boolean;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     return this.deps.work.assignTask(input);
   }

@@ -4,6 +4,7 @@ import type {
   ExtCardView,
   ExtensionView,
   ScheduledTask,
+  SubagentRun,
   ThreadAttachment,
   ThreadEntry,
 } from '../../../types';
@@ -86,6 +87,8 @@ export interface ChatEntryRowProps {
   displayTs?: number;
   /** 看板上这一行的工单（`entry.taskId` 对上的那条，或旧数据从表头认出来的）。 */
   task?: BoardTask;
+  /** 私有分身运行行（`workCard.direction === 'subagent'` 时按 `workCard.taskId` 匹配）。 */
+  subagentRun?: SubagentRun;
   /** 定时任务行对应的计划（只用它的时区）。 */
   schedule?: ScheduledTask;
 

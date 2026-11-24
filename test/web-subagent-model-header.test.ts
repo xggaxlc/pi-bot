@@ -1,8 +1,9 @@
 /**
- * 分身详情顶部（`BotHandoffDialog`）模型与思考等级展示测试：
- * 1. `subagentAsTask` 保留分身的 `model` / `thinkingLevel`（缺失时安全省略）；
- * 2. `resolveSubagentModelLabel` 优先按模型目录格式化名称，未命中目录时退回 `modelId`；
- * 3. `BotHandoffDialog` 顶部在分身场景渲染模型名与思考等级胶囊，非分身工单与缺失元数据历史行不误画。
+ * 分身与跨 Bot 任务卡片的模型、思考等级与上下文大小展示测试：
+ * 1. `subagentAsTask` 保留分身的 `model` / `thinkingLevel` / `contextTokens` / `contextWindow`（缺失时安全省略）；
+ * 2. `resolveWorkModelLabel`（`resolveSubagentModelLabel`）/ `resolveWorkContextWindow` / `formatWorkContext` 正确解析目录、窗口与配色档位；
+ * 3. `BotHandoffDialog` 顶部对分身与跨 Bot 任务统一渲染模型名、思考等级与上下文胶囊（无元数据历史行不误画）；
+ * 4. `SubagentsSection`、`CollaborationsSection` 与时间线 `WorkCard`（跨 Bot 任务与分身）统一渲染对应元信息胶囊。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -12,10 +13,26 @@ installSsrDialogPortal();
 
 const { BotHandoffDialog } = await importWeb<{ BotHandoffDialog: any }>('features/chat/BotHandoffDialog');
 const { SubagentsSection } = await importWeb<{ SubagentsSection: any }>('features/inspector/SubagentsSection');
+const { CollaborationsSection } = await importWeb<{ CollaborationsSection: any }>('features/inspector/CollaborationsSection');
+const { WorkCard } = await importWeb<{ WorkCard: any }>('features/board/WorkCard');
 const { setSubagentRuns } = await importWeb<{ setSubagentRuns: (botId: string, runs: any[]) => void }>('store/state');
-const { subagentAsTask, resolveSubagentModelLabel, meaningfulProgress } = await importWeb<{
+const {
+  subagentAsTask,
+  resolveSubagentModelLabel,
+  resolveWorkModelLabel,
+  resolveWorkContextWindow,
+  formatWorkContext,
+  meaningfulProgress,
+} = await importWeb<{
   subagentAsTask: (run: any) => any;
   resolveSubagentModelLabel: (model: any, availableModels: any[]) => string;
+  resolveWorkModelLabel: (model: any, availableModels: any[]) => string;
+  resolveWorkContextWindow: (model: any, explicitWindow: number | undefined, availableModels: any[]) => number | undefined;
+  formatWorkContext: (contextTokens: number | undefined, contextWindow: number | undefined) => {
+    label: string;
+    title: string;
+    tone: 'neutral' | 'warn' | 'danger';
+  } | null;
   meaningfulProgress: (progress?: string | null) => string;
 }>('features/chat/handoff/handoffDescribe');
 
@@ -26,12 +43,19 @@ const BOT = {
   title: '开发',
   avatar: { color: '#3b82f6' },
 };
+const PEER = {
+  id: 'bot-ops',
+  name: '运维工程师',
+  title: '运维',
+  avatar: { color: '#10b981' },
+};
 
 const CATALOG = [
   {
     id: 'cpa/gpt-5.4',
     name: 'GPT-5.4',
     provider: 'magpie',
+    contextWindow: 128_000,
     thinkingLevels: ['low', 'medium', 'high'],
   },
 ];
@@ -56,33 +80,90 @@ const baseSubagentRun = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-test('subagentAsTask 与 resolveSubagentModelLabel：透传模型配置并格式化显示名', () => {
+const baseBoardTask = (over: Record<string, unknown> = {}) => ({
+  id: 't_board_task_1',
+  title: '核对线上监控阈值',
+  spec: '检查告警指标与阈值配置',
+  priority: 'normal',
+  status: 'running',
+  fromBotId: BOT.id,
+  fromConversationId: '1',
+  toBotId: PEER.id,
+  conversationId: '2',
+  taskConversationId: '3',
+  runtimeTaskId: '12',
+  depth: 1,
+  progress: '正在检查配置文件',
+  result: '',
+  error: '',
+  createdAt: T0,
+  updatedAt: T0,
+  completedAt: null,
+  ...over,
+});
+
+test('subagentAsTask 与元数据解析辅助函数：保留模型/等级/上下文并正确计算档位', () => {
   const plain = subagentAsTask(baseSubagentRun());
   assert.equal('model' in plain, false);
   assert.equal('thinkingLevel' in plain, false);
+  assert.equal('contextTokens' in plain, false);
+  assert.equal('contextWindow' in plain, false);
 
   const enriched = subagentAsTask(
     baseSubagentRun({
       model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
+      contextTokens: 24_500,
+      contextWindow: 128_000,
     }),
   );
   assert.deepEqual(enriched.model, { provider: 'magpie', modelId: 'cpa/gpt-5.4' });
   assert.equal(enriched.thinkingLevel, 'high');
+  assert.equal(enriched.contextTokens, 24_500);
+  assert.equal(enriched.contextWindow, 128_000);
 
+  assert.equal(resolveWorkModelLabel(enriched.model, CATALOG), 'GPT-5.4（cpa）');
   assert.equal(resolveSubagentModelLabel(enriched.model, CATALOG), 'GPT-5.4（cpa）');
   assert.equal(
-    resolveSubagentModelLabel({ provider: 'custom', modelId: 'local-qwen-32b' }, CATALOG),
+    resolveWorkModelLabel({ provider: 'custom', modelId: 'local-qwen-32b' }, CATALOG),
     'local-qwen-32b',
   );
-  assert.equal(resolveSubagentModelLabel(undefined, CATALOG), '');
+  assert.equal(resolveWorkModelLabel(undefined, CATALOG), '');
+
+  assert.equal(resolveWorkContextWindow(enriched.model, undefined, CATALOG), 128_000);
+  assert.equal(resolveWorkContextWindow(enriched.model, 64_000, CATALOG), 64_000);
+
+  assert.equal(formatWorkContext(undefined, 128_000), null);
+  assert.equal(formatWorkContext(0, 128_000), null);
+  assert.deepEqual(formatWorkContext(24_500, 128_000), {
+    label: '24.5k / 128k',
+    title: '上下文已用 24.5k / 128k（19%）',
+    tone: 'neutral',
+  });
+  assert.deepEqual(formatWorkContext(80_000, 100_000), {
+    label: '80.0k / 100k',
+    title: '上下文已用 80.0k / 100k（80%）',
+    tone: 'warn',
+  });
+  assert.deepEqual(formatWorkContext(90_000, 100_000), {
+    label: '90.0k / 100k',
+    title: '上下文已用 90.0k / 100k（90%）',
+    tone: 'danger',
+  });
+  assert.deepEqual(formatWorkContext(12_300, undefined), {
+    label: '12.3k',
+    title: '上下文已用 12.3k tokens',
+    tone: 'neutral',
+  });
 });
 
-test('BotHandoffDialog：分身详情顶部展示当前模型与思考等级；非分身与历史无元数据行不显示', async () => {
+test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思考等级与上下文大小；历史无元数据行不显示', async () => {
   const subagentTask = subagentAsTask(
     baseSubagentRun({
       model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
+      contextTokens: 24_500,
+      contextWindow: 128_000,
     }),
   );
 
@@ -99,11 +180,37 @@ test('BotHandoffDialog：分身详情顶部展示当前模型与思考等级；�
   );
 
   assert.match(html, /role="dialog"/);
-  assert.match(html, /data-testid="subagent-model-badge"/);
+  assert.match(html, /data-testid="handoff-model-badge"/);
   assert.match(html, /title="magpie\/cpa\/gpt-5\.4"/);
   assert.match(html, /GPT-5\.4（cpa）/);
-  assert.match(html, /data-testid="subagent-thinking-badge"/);
+  assert.match(html, /data-testid="handoff-thinking-badge"/);
   assert.match(html, />High</);
+  assert.match(html, /data-testid="handoff-context-badge"/);
+  assert.match(html, />24\.5k \/ 128k</);
+
+  const assignmentHtml = await renderUi(
+    h(BotHandoffDialog, {
+      open: true,
+      onOpenChange: () => {},
+      task: baseBoardTask({
+        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        thinkingLevel: 'medium',
+        contextTokens: 90_000,
+        contextWindow: 100_000,
+      }),
+      fromBot: BOT,
+      toBot: PEER,
+      allBots: [BOT, PEER],
+      availableModels: CATALOG,
+    }),
+  );
+  assert.match(assignmentHtml, /data-testid="handoff-model-badge"/);
+  assert.match(assignmentHtml, /GPT-5\.4（cpa）/);
+  assert.match(assignmentHtml, /data-testid="handoff-thinking-badge"/);
+  assert.match(assignmentHtml, />Medium</);
+  assert.match(assignmentHtml, /data-testid="handoff-context-badge"/);
+  assert.match(assignmentHtml, />90\.0k \/ 100k</);
+  assert.match(assignmentHtml, /text-rose-700/, '>85% 使用高危红色档位');
 
   const legacyHtml = await renderUi(
     h(BotHandoffDialog, {
@@ -116,28 +223,27 @@ test('BotHandoffDialog：分身详情顶部展示当前模型与思考等级；�
       availableModels: CATALOG,
     }),
   );
-  assert.equal(legacyHtml.includes('data-testid="subagent-model-badge"'), false);
-  assert.equal(legacyHtml.includes('data-testid="subagent-thinking-badge"'), false);
+  assert.equal(legacyHtml.includes('data-testid="handoff-model-badge"'), false);
+  assert.equal(legacyHtml.includes('data-testid="handoff-thinking-badge"'), false);
+  assert.equal(legacyHtml.includes('data-testid="handoff-context-badge"'), false);
 
-  const assignmentHtml = await renderUi(
+  const legacyAssignmentHtml = await renderUi(
     h(BotHandoffDialog, {
       open: true,
       onOpenChange: () => {},
-      task: {
-        ...subagentTask,
-        id: 't_board_task_1',
-      },
+      task: baseBoardTask(),
       fromBot: BOT,
-      toBot: BOT,
-      allBots: [BOT],
+      toBot: PEER,
+      allBots: [BOT, PEER],
       availableModels: CATALOG,
     }),
   );
-  assert.equal(assignmentHtml.includes('data-testid="subagent-model-badge"'), false);
-  assert.equal(assignmentHtml.includes('data-testid="subagent-thinking-badge"'), false);
+  assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-model-badge"'), false);
+  assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-thinking-badge"'), false);
+  assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-context-badge"'), false);
 });
 
-test('SubagentsSection：分身卡片展示执行模型与思考等级，不再重复渲染「私有分身」与当前 Bot 名', async () => {
+test('SubagentsSection：分身卡片展示执行模型、思考等级与上下文大小，不再重复渲染「私有分身」与当前 Bot 名', async () => {
   setSubagentRuns(BOT.id, [
     baseSubagentRun({
       id: 'sa_card_0001',
@@ -145,6 +251,7 @@ test('SubagentsSection：分身卡片展示执行模型与思考等级，不再�
       progress: '正在检查构建输出',
       model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
+      contextTokens: 24_500,
     }),
     baseSubagentRun({
       id: 'sa_card_0002',
@@ -174,11 +281,118 @@ test('SubagentsSection：分身卡片展示执行模型与思考等级，不再�
     assert.match(html, /GPT-5\.4（cpa）/);
     assert.equal((html.match(/data-testid="subagent-card-thinking-badge"/g) ?? []).length, 1);
     assert.match(html, />High</);
+    assert.equal((html.match(/data-testid="subagent-card-context-badge"/g) ?? []).length, 1);
+    assert.match(html, />24\.5k \/ 128k</, '缺 contextWindow 时应回落模型目录 128k');
     assert.ok(html.includes('#0001'));
     assert.ok(html.includes('#0002'));
   } finally {
     setSubagentRuns(BOT.id, []);
   }
+});
+
+test('CollaborationsSection：跨智能体协作卡片展示模型、思考等级与上下文大小；历史无元数据行不渲染', async () => {
+  const html = await renderUi(
+    h(CollaborationsSection, {
+      tasks: [
+        baseBoardTask({
+          id: 't_collab_meta_1',
+          model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+          thinkingLevel: 'medium',
+          contextTokens: 78_000,
+          contextWindow: 128_000,
+        }),
+        baseBoardTask({
+          id: 't_collab_legacy_2',
+          title: '历史任务',
+        }),
+      ],
+      allBots: [BOT, PEER],
+      activeBot: BOT,
+      availableModels: CATALOG,
+      defaultOpen: true,
+      onSelectTask: () => {},
+    }),
+  );
+
+  assert.equal((html.match(/data-testid="collab-card-model-badge"/g) ?? []).length, 1);
+  assert.match(html, /GPT-5\.4（cpa）/);
+  assert.equal((html.match(/data-testid="collab-card-thinking-badge"/g) ?? []).length, 1);
+  assert.match(html, />Medium</);
+  assert.equal((html.match(/data-testid="collab-card-context-badge"/g) ?? []).length, 1);
+  assert.match(html, />78\.0k \/ 128k</);
+  assert.match(html, /text-amber-700/, '60%-85% 应使用琥珀色预警档位');
+});
+
+test('WorkCard：时间线卡片在跨 Bot 任务与分身场景分别展示模型、思考等级与上下文大小', async () => {
+  const crossCard = {
+    taskId: 't_board_task_1',
+    direction: 'inbound',
+    peerBotId: BOT.id,
+    title: '核对线上监控阈值',
+    status: 'running',
+    latest: '正在检查配置文件',
+    stages: [],
+  };
+  const crossHtml = await renderUi(
+    h(WorkCard, {
+      card: crossCard,
+      task: baseBoardTask({
+        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        thinkingLevel: 'high',
+        contextTokens: 32_000,
+        contextWindow: 128_000,
+      }),
+      peerBot: BOT,
+      allBots: [BOT, PEER],
+      availableModels: CATALOG,
+    }),
+  );
+  assert.match(crossHtml, /data-testid="work-card-model-badge"/);
+  assert.match(crossHtml, /GPT-5\.4（cpa）/);
+  assert.match(crossHtml, /data-testid="work-card-thinking-badge"/);
+  assert.match(crossHtml, />High</);
+  assert.match(crossHtml, /data-testid="work-card-context-badge"/);
+  assert.match(crossHtml, />32\.0k \/ 128k</);
+
+  const subagentCard = {
+    taskId: 'sa_header_001',
+    direction: 'subagent',
+    title: '排查 subagent 模型透传',
+    status: 'completed',
+    latest: '完成',
+    stages: [],
+  };
+  const subHtml = await renderUi(
+    h(WorkCard, {
+      card: subagentCard,
+      subagentRun: baseSubagentRun({
+        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        thinkingLevel: 'low',
+        contextTokens: 16_000,
+        contextWindow: 128_000,
+      }),
+      allBots: [BOT, PEER],
+      availableModels: CATALOG,
+    }),
+  );
+  assert.match(subHtml, /data-testid="work-card-model-badge"/);
+  assert.match(subHtml, /data-testid="work-card-thinking-badge"/);
+  assert.match(subHtml, />Low</);
+  assert.match(subHtml, /data-testid="work-card-context-badge"/);
+  assert.match(subHtml, />16\.0k \/ 128k</);
+
+  const legacyHtml = await renderUi(
+    h(WorkCard, {
+      card: crossCard,
+      task: baseBoardTask(),
+      peerBot: BOT,
+      allBots: [BOT, PEER],
+      availableModels: CATALOG,
+    }),
+  );
+  assert.equal(legacyHtml.includes('data-testid="work-card-model-badge"'), false);
+  assert.equal(legacyHtml.includes('data-testid="work-card-thinking-badge"'), false);
+  assert.equal(legacyHtml.includes('data-testid="work-card-context-badge"'), false);
 });
 
 test('SubagentsSection：默认折叠但标题栏仍展示当前运行中的分身与进行中徽标', async () => {

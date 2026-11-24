@@ -7,6 +7,7 @@ import {
   Clock,
   Cpu,
   ExternalLink,
+  Gauge,
   Sparkles,
 } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
@@ -17,10 +18,13 @@ import { syncSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
 import {
+  formatWorkContext,
   type HandoffTask,
   meaningfulProgress,
-  resolveSubagentModelLabel,
+  resolveWorkContextWindow,
+  resolveWorkModelLabel,
   subagentAsTask,
+  workContextBadgeToneClass,
 } from '../chat/handoff/handoffDescribe';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 
@@ -243,7 +247,11 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   };
 
   const renderSubagentCard = (task: HandoffTask, isArchive = false) => {
-    const modelLabel = resolveSubagentModelLabel(task.model, catalogModels);
+    const modelLabel = resolveWorkModelLabel(task.model, catalogModels);
+    const contextView = formatWorkContext(
+      task.contextTokens,
+      resolveWorkContextWindow(task.model, task.contextWindow, catalogModels),
+    );
 
     return (
       <div
@@ -263,8 +271,8 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           <div className="shrink-0"><StatusBadge status={task.status} /></div>
         </div>
 
-        {/* 执行模型、思考等级与分身编号 */}
-        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
+        {/* 执行模型、思考等级、上下文与分身编号 */}
+        <div className="flex items-center flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
           {modelLabel && task.model ? (
             <span
               data-testid="subagent-card-model-badge"
@@ -284,6 +292,17 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             >
               <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
               <span>{formatThinkingLabel(task.thinkingLevel)}</span>
+            </span>
+          ) : null}
+
+          {contextView ? (
+            <span
+              data-testid="subagent-card-context-badge"
+              title={contextView.title}
+              className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium border inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
+            >
+              <Gauge className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span>{contextView.label}</span>
             </span>
           ) : null}
 

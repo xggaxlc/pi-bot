@@ -204,6 +204,8 @@ export interface WorkTaskDeps {
   }): Promise<void>;
   /** 工单 `open` 的执行方 dm：inbound 卡投在这里，checkpoint 也存它。 */
   ensureDm?(botId: string): Promise<{ conversationId: string }>;
+  /** 按 Bot id 查询展示名（`app.task-card` 被动上下文标注用）。 */
+  botNameOf?(botId: string): string | undefined;
   /** 中止执行会话（`Platform.abortConversation`：先放审批，再 abort）。 */
   abortWorker(conversationId: string, ctx: Context): Promise<void>;
   /** 读执行会话的转录：`entryId` / `range` / `limit` 三种查询方式。 */

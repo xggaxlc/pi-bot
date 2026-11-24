@@ -107,6 +107,7 @@ function resolveSubagentModelAndThinking(params: {
       ok: true;
       model?: ModelRef;
       thinkingLevel: ThinkingLevel;
+      contextWindow?: number;
       sessionModel?: ModelRef;
       sessionThinkingLevel?: ThinkingLevel;
     }
@@ -136,10 +137,16 @@ function resolveSubagentModelAndThinking(params: {
     clamp,
     thinkingParsed.value ?? inheritedThinking,
   );
+  const rawContextWindow = effectiveModel ? models?.contextWindow(effectiveModel) : undefined;
+  const contextWindow =
+    typeof rawContextWindow === 'number' && Number.isFinite(rawContextWindow) && rawContextWindow > 0
+      ? Math.round(rawContextWindow)
+      : undefined;
   return {
     ok: true,
     ...(effectiveModel ? { model: effectiveModel } : {}),
     thinkingLevel,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(explicitModel ? { sessionModel: explicitModel } : {}),
     ...(thinkingParsed.value !== undefined || explicitModel ? { sessionThinkingLevel: thinkingLevel } : {}),
   };
@@ -167,6 +174,7 @@ async function startSubagentRun(
     reusedConversationId?: string | null;
     model?: ModelRef;
     thinkingLevel?: ThinkingLevel;
+    contextWindow?: number;
     sessionModel?: ModelRef;
     sessionThinkingLevel?: ThinkingLevel;
   },
@@ -188,6 +196,7 @@ async function startSubagentRun(
     error: '',
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+    ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
     createdAt: now,
     updatedAt: now,
     completedAt: null,
@@ -436,6 +445,7 @@ export async function spawnSubagentRun(
       round: 1,
       model: resolved.model,
       thinkingLevel: resolved.thinkingLevel,
+      contextWindow: resolved.contextWindow,
       sessionModel: resolved.sessionModel,
       sessionThinkingLevel: resolved.sessionThinkingLevel,
     });
@@ -522,6 +532,7 @@ export async function spawnSubagentRun(
     reusedConversationId: prev.subagentConversationId,
     model: resolved.model,
     thinkingLevel: resolved.thinkingLevel,
+    contextWindow: resolved.contextWindow,
     sessionModel: resolved.sessionModel,
     sessionThinkingLevel: resolved.sessionThinkingLevel,
   });

@@ -31,6 +31,7 @@ export function createBotCommPlugin(services: PluginServices) {
         title: (args.title ?? '').trim(),
         spec: (args.spec ?? '').trim(),
         priority: args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal',
+        fromTool: true,
       });
       return {
         output: [{ type: 'text' as const, text: result.message }],
@@ -239,17 +240,35 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'get_task',
     description: renderPrompt('tools/get_task'),
     parameters: obj({ taskId: str({ description: '任务 id。' }) }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string };
       const task = services.getTask((args.taskId ?? '').trim());
       if (!task) return { output: [{ type: 'text' as const, text: `没有任务 ${args.taskId}` }], isError: true };
+      let callerBotId: string | undefined;
+      if (api?.conversationId !== undefined) {
+        const cid = conversationKey(api.conversationId);
+        callerBotId = services.botIdOf?.(cid);
+        if (!callerBotId && services.whoIs) {
+          callerBotId = (await services.whoIs(cid).catch(() => undefined))?.bot?.id;
+        }
+      }
+      const SPEC_MAX = 2000;
+      const trimmedSpec = (task.spec ?? '').trim();
+      const clippedSpec =
+        trimmedSpec.length > SPEC_MAX
+          ? `${trimmedSpec.slice(0, SPEC_MAX)}…（已截断，完整内容在执行会话中）`
+          : trimmedSpec;
       const text = [
         `#${task.id} ${task.title} [${task.status}]`,
         `发起: ${task.fromBotId} → 执行: ${task.toBotId}`,
         `优先级: ${task.priority} · 深度: ${task.depth}`,
+        clippedSpec ? `说明:\n${clippedSpec}` : '',
         task.progress ? `进度: ${task.progress}` : '',
         task.result ? `结果:\n${task.result}` : '',
         task.error ? `错误: ${task.error}` : '',
+        task.taskConversationId && callerBotId === task.toBotId
+          ? `执行会话: ${task.taskConversationId}（仅在需要查看具体执行过程时再用 session_read 读取）`
+          : '',
         `创建: ${new Date(task.createdAt).toLocaleString()}`,
       ]
         .filter(Boolean)

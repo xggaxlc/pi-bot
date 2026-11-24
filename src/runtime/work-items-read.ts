@@ -217,6 +217,7 @@ export function assignmentDepth(
  * - `failureReason` / `resumeRound`：A 未合时列不在，读成 `''` / `0`（= 「没被继续过」）。
  */
 export function readAssignment(row: WorkItemRow): BoardTask {
+  const { model, thinkingLevel, contextTokens, contextWindow } = workRuntimeMetaOf(row.meta);
   return {
     id: textOf(row.id),
     title: textOf(row.title),
@@ -240,6 +241,10 @@ export function readAssignment(row: WorkItemRow): BoardTask {
     cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
     failureReason: textOf(row.failure_reason),
     resumeRound: intOr(row.resume_round, 0),
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }
 
@@ -260,7 +265,7 @@ function resolvedDepth(row: WorkItemRow): number {
  * （第一轮），**不**把历史行抬成 2。
  */
 export function readSubagent(row: WorkItemRow): SubagentRun {
-  const { model, thinkingLevel } = subagentMetaOf(row.meta);
+  const { model, thinkingLevel, contextTokens, contextWindow } = workRuntimeMetaOf(row.meta);
   return {
     id: textOf(row.id),
     botId: textOf(row.owner_bot_id),
@@ -279,6 +284,8 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
     cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
     createdAt: intOr(row.created_at, 0),
     updatedAt: intOr(row.updated_at, 0),
     completedAt: optionalInt(row.completed_at),
@@ -358,8 +365,15 @@ const VALID_THINKING_LEVELS = {
   max: true,
 } as const satisfies Record<ThinkingLevel, true>;
 
-/** 分身 `meta` 里的 `model` / `thinkingLevel`（缺省或不合法的字段静默省略，兼容历史 `{}` 行）。 */
-function subagentMetaOf(meta: unknown): { model?: ModelRef; thinkingLevel?: ThinkingLevel } {
+export interface WorkRuntimeMeta {
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+  contextTokens?: number;
+  contextWindow?: number;
+}
+
+/** 工作项 `meta` 里的运行时配置与上下文用量（缺省或不合法的字段静默省略，兼容历史 `{}` 行）。 */
+export function workRuntimeMetaOf(meta: unknown): WorkRuntimeMeta {
   const obj = parseMetaObject(meta);
   if (!obj) return {};
   const rawModel = obj.model;
@@ -375,9 +389,21 @@ function subagentMetaOf(meta: unknown): { model?: ModelRef; thinkingLevel?: Thin
     typeof rawThinking === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, rawThinking)
       ? (rawThinking as ThinkingLevel)
       : undefined;
+  const rawTokens = obj.contextTokens;
+  const contextTokens =
+    typeof rawTokens === 'number' && Number.isFinite(rawTokens) && rawTokens >= 0
+      ? Math.round(rawTokens)
+      : undefined;
+  const rawWindow = obj.contextWindow;
+  const contextWindow =
+    typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0
+      ? Math.round(rawWindow)
+      : undefined;
   return {
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }
 

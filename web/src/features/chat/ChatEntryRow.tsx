@@ -74,6 +74,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.thinkingFolded === next.thinkingFolded &&
     prev.displayTs === next.displayTs &&
     prev.task === next.task &&
+    prev.subagentRun === next.subagentRun &&
     prev.schedule === next.schedule &&
     prev.activeBot === next.activeBot &&
     prev.showThinking === next.showThinking &&
@@ -121,6 +122,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   thinkingFolded = false,
   displayTs = 0,
   task,
+  subagentRun,
   schedule,
   activeBot,
   allBots,
@@ -158,6 +160,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         workCard={workCard}
         entry={entry}
         task={task}
+        subagentRun={subagentRun}
         activeBot={activeBot}
         allBots={allBots}
         showThinking={showThinking}
