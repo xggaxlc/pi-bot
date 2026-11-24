@@ -7,6 +7,7 @@ import {
   HandoffTask,
   isSubagentId,
   POLL_INTERVAL_MS,
+  resolveWorkRuntimeMeta,
   subagentAsTask,
   TERMINAL_STATUSES,
 } from './handoffDescribe';
@@ -737,18 +738,13 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     }
   };
 
-  const workModel = isActive
-    ? (sessionRuntime?.model ?? current?.model)
-    : (current?.model ?? sessionRuntime?.model);
-  const workThinking = isActive
-    ? (sessionRuntime?.thinkingLevel ?? current?.thinkingLevel)
-    : (current?.thinkingLevel ?? sessionRuntime?.thinkingLevel);
-  const workContextTokens = isActive
-    ? (sessionRuntime?.contextTokens ?? current?.contextTokens)
-    : (current?.contextTokens ?? sessionRuntime?.contextTokens);
-  const workContextWindow = isActive
-    ? (sessionRuntime?.contextWindow ?? current?.contextWindow)
-    : (current?.contextWindow ?? sessionRuntime?.contextWindow);
+  // 模型 / 思考等级 / 上下文用量：运行中看会话实时值，终态只看这张卡自己的快照（#501：终态借会话当前值会把后续轮次的
+  // 数字写在旧卡上 —— 共享会话会被继续分身复用）。口径集中在 `resolveWorkRuntimeMeta` 里，四个字段不再各写一遍。
+  const runtimeMeta = resolveWorkRuntimeMeta(current, sessionRuntime, isActive);
+  const workModel = runtimeMeta.model;
+  const workThinking = runtimeMeta.thinkingLevel;
+  const workContextTokens = runtimeMeta.contextTokens;
+  const workContextWindow = runtimeMeta.contextWindow;
 
   return {
     entries,

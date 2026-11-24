@@ -1,4 +1,4 @@
-import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun } from '../../../types';
+import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
 import { formatTokens } from '../../../components/ContextRing';
 import { modelKey, modelLabel } from '../../../lib/modelIdentity';
 
@@ -130,6 +130,38 @@ export function formatWorkContext(
     label: tokensText,
     title: `上下文已用 ${tokensText} tokens`,
     tone: 'neutral',
+  };
+}
+
+/** 一份运行时元数据快照：模型、思考等级、上下文用量。既可以来自**这张卡自己**的持久化快照，也可以来自会话实时值。 */
+export interface WorkRuntimeMeta {
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+  contextTokens?: number;
+  contextWindow?: number;
+}
+
+/**
+ * 这张卡此刻该显示哪一份运行时元数据（模型 / 思考等级 / 上下文用量）。
+ *
+ * - **运行中**（`isActive`）：会话实时值优先 —— 这一轮正在跑，会话当前值就是这一轮的值；缺失时才退回开单落下的快照。
+ * - **终态**：**只认这张卡自己的快照**，缺失就当没有。
+ *
+ * 终态不许借会话当前值（#501）：共享会话会被后续轮次复用（继续分身沿用同一个会话），会话里的 live 值属于**后面那一轮**，
+ * 借过来就会把后续轮次的用量 / 模型写在旧卡上。终态快照由服务端持久化（#500 的 runtime meta）负责补拉，不靠会话兜底。
+ * 四个字段同一口径 —— 只给用量开口子，模型与窗口就会和用量错配（拿新轮的窗口去除旧轮的 tokens，比例照样是错的）。
+ */
+export function resolveWorkRuntimeMeta(
+  snapshot: WorkRuntimeMeta | null | undefined,
+  sessionRuntime: WorkRuntimeMeta | null | undefined,
+  isActive: boolean,
+): WorkRuntimeMeta {
+  const live = isActive ? sessionRuntime : null;
+  return {
+    model: live?.model ?? snapshot?.model,
+    thinkingLevel: live?.thinkingLevel ?? snapshot?.thinkingLevel,
+    contextTokens: live?.contextTokens ?? snapshot?.contextTokens,
+    contextWindow: live?.contextWindow ?? snapshot?.contextWindow,
   };
 }
 
