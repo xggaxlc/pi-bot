@@ -244,14 +244,28 @@ export function createBotCommPlugin(services: PluginServices) {
       const args = rawArgs as { taskId?: string };
       const task = services.getTask((args.taskId ?? '').trim());
       if (!task) return { output: [{ type: 'text' as const, text: `没有任务 ${args.taskId}` }], isError: true };
+      const callerConversationId = api?.conversationId !== undefined ? conversationKey(api.conversationId) : undefined;
       let callerBotId: string | undefined;
-      if (api?.conversationId !== undefined) {
-        const cid = conversationKey(api.conversationId);
-        callerBotId = services.botIdOf?.(cid);
+      if (callerConversationId !== undefined) {
+        callerBotId = services.botIdOf?.(callerConversationId);
         if (!callerBotId && services.whoIs) {
-          callerBotId = (await services.whoIs(cid).catch(() => undefined))?.bot?.id;
+          callerBotId = (await services.whoIs(callerConversationId).catch(() => undefined))?.bot?.id;
         }
       }
+      // 任务书（spec）里常有路径、凭据名、验收口径，而 `list_tasks` 的 scope:'all' 让任何 Bot 都能枚举 taskId：
+      // 不设门就等于全平台可读（#500 审稿）。只对「参与者」和「用户 DM」放行 —— 后者的记录归用户本人，
+      // 不进其他 Bot 的上下文，所以主对话里排障照旧看得到全文；身份解析不出来时 fail-closed。
+      const isParticipant =
+        callerBotId !== undefined && (callerBotId === task.toBotId || callerBotId === task.fromBotId);
+      let isUserDm = false;
+      if (!isParticipant && callerBotId !== undefined && callerConversationId !== undefined) {
+        try {
+          isUserDm = await services.isBotDm(callerBotId, callerConversationId);
+        } catch {
+          isUserDm = false;
+        }
+      }
+      const specVisible = isParticipant || isUserDm;
       const SPEC_MAX = 2000;
       const trimmedSpec = (task.spec ?? '').trim();
       const clippedSpec =
@@ -262,7 +276,8 @@ export function createBotCommPlugin(services: PluginServices) {
         `#${task.id} ${task.title} [${task.status}]`,
         `发起: ${task.fromBotId} → 执行: ${task.toBotId}`,
         `优先级: ${task.priority} · 深度: ${task.depth}`,
-        clippedSpec ? `说明:\n${clippedSpec}` : '',
+        specVisible && clippedSpec ? `说明:\n${clippedSpec}` : '',
+        !specVisible && clippedSpec ? '说明仅参与者可见' : '',
         task.progress ? `进度: ${task.progress}` : '',
         task.result ? `结果:\n${task.result}` : '',
         task.error ? `错误: ${task.error}` : '',
