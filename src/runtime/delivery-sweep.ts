@@ -25,6 +25,9 @@
  *   排队就只等——否则「副本还排着队」会被读成「回执死了」，放弃时再把它清掉（#502）。
  * - **交接是 `claim` 之后的 `submit`，不是 `submit` 之后记一笔。** 反过来的话，两个巡检（重启重叠、双进程）
  *   会各自交一次 `:re`，父会话里同一条回执两段模型回合。
+ * - **重交交的是判定选定的 id，不是这一行的 `receipt_id`。** 一批共用一个 `receipt_id`，而 `:re` 只记在抢到它的
+ *   那一行上（`claimReceipt` 是单行 CAS）。拿着原 id 的行读到「`:re` 已认领、还没交出去」时，交的必须是那把 `:re`；
+ *   换成原 id 再交一次只会撞回同一条死记录（D42），这条重试就永远没入队（#508）。
  *
  * 放弃之后这一行仍然被扫（`meta.receipt='exhausted'` + 有 `receipt_id`），但只做一件事：那条记录**后来真的进了
  * 转录**就把账本改回送达（{@link SweepStep} 的 `delivered` + `rollback`）。生产现场（2026-11-24）就是放弃之后
@@ -107,8 +110,16 @@ export interface PendingReceipt {
   /**
    * `meta.receipt_copies`：这条回执的副本 id（「停止 → 重新入队」重投的那条），同 id 的行取并集（见
    * `pendingReceipts`）。它们的记录与 `receiptId` 那条一样参与判定：有一条进了转录就算送达，有一条还在排队就只等。
+   *
+   * **并集不限于候选行**（#508）：副本挂在**已经盖章**的成员行上时也要算（旧版按行盖章的升级遗留批），
+   * 否则剩下的行读到原 id 已死，会在「副本早已落地」的时候把整批写成 `exhausted`。
    */
   readonly copies?: readonly string[];
+  /**
+   * 同一条回执的**另一个成员行已经盖过章**（`delivered_at` 非空，升级遗留的按行盖章 / 迁移）。它那一刻的值就是
+   * 这条回执真正的送达时刻：整批是一个 input，「送没送到」对整批是同一个答案（#508）。
+   */
+  readonly settledAt?: number;
   /** `completed_at`：放弃时刻与退避档都从它算。 */
   readonly completedAt: number;
 }
@@ -162,6 +173,13 @@ export function planReceiptStep(input: {
   }
   if (row.nextCheckAt !== undefined && row.nextCheckAt > now) return { action: 'skip' };
   if (row.receiptId === undefined) return { action: 'skip' };
+  // 同一条回执已经有一个成员盖过章：整条回执早就送达了（升级遗留的按行盖章）。这一行只差补盖章——
+  // 判死的分支一个都不许走：那会写一条「没能送到」，而回执正文早就在时间线里了（#508）。
+  if (row.settledAt !== undefined) {
+    return row.exhausted === true
+      ? { action: 'delivered', deliveredAt: row.settledAt, rollback: true }
+      : { action: 'delivered', deliveredAt: row.settledAt };
+  }
   // 证据取整张回执的并集（原 id + `:re` + 副本）：批的每一行都看同一份，才不会有「一行判死、另一行还在等」（#506）。
   const verdict = confirmSharedReceipt({
     requestId: row.receiptId,
@@ -190,11 +208,10 @@ export function planReceiptStep(input: {
   }
   // 到这里记录是死的（终态且从没进过转录）或底座里根本没有：等满 15 分钟就放弃，不再空扫。
   if (now >= row.completedAt + RECEIPT_GIVE_UP_MS) return { action: 'exhausted', requestId: row.receiptId };
-  // 原 id 还活着时不许 `:re`；这里是「底座里没有这条记录」——同一 id 再交一次，幂等。
-  if (verdict.action === 'submit') {
-    return { action: 'submit', expectedReceiptId: row.receiptId, requestId: row.receiptId };
-  }
-  if (verdict.action === 'retry') {
+  // 交的是**判定选定的那个 id**：`submit` 是原 id（底座里没有这条记录 → 同一 id 再交一次，幂等），`retry` /
+  // 「claim 赢了但没交」是那把 `:re`。在这一层重新推一遍（拿 `row.receiptId` 当 requestId）会把一批里另一行认领的
+  // `:re` 换成原 id 再交一次：原 id 已死、D42 又交回同一条死记录，这次重试就永远没入队（#508）。
+  if (verdict.action === 'submit' || verdict.action === 'retry') {
     return { action: 'submit', expectedReceiptId: row.receiptId, requestId: verdict.requestId };
   }
   return { action: 'exhausted', requestId: row.receiptId };
