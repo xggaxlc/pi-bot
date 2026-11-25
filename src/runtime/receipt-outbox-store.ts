@@ -13,6 +13,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   RECEIPT_RETRY_SUFFIX,
+  receiptAttemptRequestId,
   receiptBaseIdOf,
   receiptRetryRequestId,
   reportBatchRequestId,
@@ -38,6 +39,13 @@ export interface ReceiptOutboxRow {
   readonly activeRequestId: string;
   readonly activeSubmissionId: number | null;
   readonly failureRetries: number;
+  /**
+   * 「Stop 已经（或马上要）撤掉这一行的活跃提交」的可持久化意图（#512-1）；`null` = 没有。
+   *
+   * 只表达意图，真值永远读底座：那条记录还在排队就当撤回没发生（清掉标记），已经死了 / 进了转录就按
+   * `stop_recovery` / `delivered` 处理。见 `receipt-outbox.ts` 的 `decideReceiptStep`。
+   */
+  readonly withdrawnAt: number | null;
   readonly nextCheckAt: number | null;
   readonly createdAt: number;
   readonly deliveredAt: number | null;
@@ -86,6 +94,7 @@ const RECEIPTS_DDL = `
     active_request_id TEXT NOT NULL,
     active_submission_id INTEGER,
     failure_retries INTEGER NOT NULL DEFAULT 0,
+    withdrawn_at INTEGER,
     next_check_at INTEGER,
     created_at INTEGER NOT NULL,
     delivered_at INTEGER,
@@ -112,7 +121,24 @@ const OUTBOX_INDEXES: readonly string[] = [
 export function createReceiptOutboxSchema(db: DatabaseSync): void {
   db.exec(RECEIPTS_DDL);
   db.exec(RECEIPT_WORK_ITEMS_DDL);
+  ensureReceiptWithdrawnColumn(db);
   for (const sql of OUTBOX_INDEXES) db.exec(sql);
+}
+
+/**
+ * 旧 `receipts` 表补 `withdrawn_at` 列（#512-1）。
+ *
+ * 为什么不靠「内存里的恢复窗口」：`isConversationRecovering` 只是一个进程内计数，Stop 把排队提交撤掉之后、
+ * 恢复意图（`recoverWithdrawn`）跑起来之前进程退出，重启后的巡检只看得到「一条死了的提交 + 早已超过 15 分钟」，
+ * 于是判死并彻底退出扫描——恢复再也不会看它第二眼，回执就这么丢了。这一列把「撤回意图」落库，重启后
+ * 巡检能把它认成 `stop_recovery`。
+ */
+function ensureReceiptWithdrawnColumn(db: DatabaseSync): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(receipts)').all() as { name: unknown }[]).map((column) => String(column.name)),
+  );
+  if (columns.has('withdrawn_at')) return;
+  db.exec('ALTER TABLE receipts ADD COLUMN withdrawn_at INTEGER');
 }
 
 /** 在 `SAVEPOINT` 内跑一段同步数据库操作，支持嵌套进外层事务或 `SAVEPOINT`。 */
@@ -156,6 +182,7 @@ interface RawReceiptRow {
   active_request_id: unknown;
   active_submission_id: unknown;
   failure_retries: unknown;
+  withdrawn_at: unknown;
   next_check_at: unknown;
   created_at: unknown;
   delivered_at: unknown;
@@ -168,6 +195,7 @@ function mapReceiptRow(row: RawReceiptRow, workIds: readonly string[]): ReceiptO
   const subId = row.active_submission_id;
   const nextCheck = row.next_check_at;
   const delivered = row.delivered_at;
+  const withdrawn = row.withdrawn_at;
   return {
     id: String(row.id),
     kind: String(row.kind) as ReceiptKind,
@@ -177,6 +205,7 @@ function mapReceiptRow(row: RawReceiptRow, workIds: readonly string[]): ReceiptO
     activeRequestId: String(row.active_request_id),
     activeSubmissionId: subId === null || subId === undefined ? null : Number(subId),
     failureRetries: Number(row.failure_retries ?? 0),
+    withdrawnAt: withdrawn === null || withdrawn === undefined ? null : Number(withdrawn),
     nextCheckAt: nextCheck === null || nextCheck === undefined ? null : Number(nextCheck),
     createdAt: Number(row.created_at),
     deliveredAt: delivered === null || delivered === undefined ? null : Number(delivered),
@@ -280,6 +309,22 @@ export function findReceiptIdByRequestId(db: DatabaseSync, requestId: string): s
   const baseId = receiptBaseIdOf(requestId);
   const byId = db.prepare('SELECT id FROM receipts WHERE id = ?').get(baseId) as { id?: unknown } | undefined;
   return typeof byId?.id === 'string' && byId.id !== '' ? byId.id : undefined;
+}
+
+/**
+ * 一条回执**完整历史**里所有可能已经落地的提交 id，按 attempt 顺序（首交 = 逻辑 id，其后 `:re` / `:a<k>`，
+ * 最后是升级收编来的旧 `receipt-copy:`）。启动对账必须按这个顺序看全（#512-2）：只看 `active_request_id`
+ * 会在「原请求已经进了转录、账本上的 active 却已经是 `:re`」时漏认，于是照样补投 `:re` —— 重复送达。
+ */
+export function receiptRequestHistory(row: ReceiptOutboxRow): readonly string[] {
+  const ids: string[] = [row.id];
+  const push = (id: string) => {
+    if (id !== '' && !ids.includes(id)) ids.push(id);
+  };
+  for (let seq = 1; seq <= row.attemptSeq; seq += 1) push(receiptAttemptRequestId(row.id, seq));
+  push(row.activeRequestId);
+  for (const copyId of row.legacyCopies?.copies ?? []) push(copyId);
+  return ids;
 }
 
 export interface DueReceiptsQuery {
@@ -437,6 +482,51 @@ export function listExpiredLateLandingReceipts(
   return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
 }
 
+/**
+ * 给一条已经 `exhausted`、还没收窗的行点亮运行期迟到落地观察窗口（#514 的同一套机制，不另起一套）。
+ *
+ * 启动对账里的历史 `exhausted` 行以前靠 `legacy_copies_json` 做 24h 核对；一旦对账「没查到 entry」就把标记
+ * 清掉，那条记录之后再落地就永远补不上章了（#512-2 第 3 点）。改成在这里顺势点亮 `next_check_at`：
+ * 窗口内的每一拍都会按完整历史复查一遍，命中就 `allowFromExhausted` 回滚成 `delivered`。
+ */
+export function armLateLandingWatch(
+  db: DatabaseSync,
+  receiptId: string,
+  now = Date.now(),
+  windowMs = RECEIPT_LATE_LANDING_WATCH_MS,
+): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET next_check_at = ?, updated_at = ?
+        WHERE id = ?
+          AND status = 'exhausted'
+          AND next_check_at IS NULL`,
+    )
+    .run(now + windowMs, now, receiptId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/**
+ * 启动对账给 `exhausted` 行的收尾（#512-2 第 3 点）：
+ *
+ * - 迁移时的 24h 观察窗口还没过 → 点亮运行期观察窗口（{@link armLateLandingWatch}）并**保留**
+ *   `legacy_copies_json`（下次启动还要按完整历史再核对一遍），返回 `watching`；
+ * - 窗口早就过了 → 清掉旧副本标记，返回 `cleared`（宁可不复活：这是有界扫描的取舍）。
+ */
+export function settleExhaustedLegacyWatch(
+  db: DatabaseSync,
+  receipt: ReceiptOutboxRow,
+  now = Date.now(),
+): 'watching' | 'cleared' {
+  if (receipt.createdAt + LEGACY_ROLLBACK_WATCH_MS >= now) {
+    armLateLandingWatch(db, receipt.id, now);
+    return 'watching';
+  }
+  clearLegacyCopies(db, receipt.id, now);
+  return 'cleared';
+}
+
 /** 收窗：清掉 `next_check_at`，这行从此彻底退出巡检扫描（`updated_at` 保留判死时刻，不改）。 */
 export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): boolean {
   const res = db
@@ -451,10 +541,21 @@ export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): bool
   return Number(res.changes ?? 0) > 0;
 }
 
-/** 启动后一次性检查：仍带 `legacy_copies_json`（升级前旧副本或近期 `exhausted` 待迟到落地确认）的回执。 */
+/**
+ * 启动后一次性检查的回执行：
+ * - 仍带 `legacy_copies_json`（升级前旧副本、或近期 `exhausted` 待迟到落地确认）；
+ * - 以及**换过 key 的 `pending` 历史批**（`attempt_seq > 0`）：迁移可能直接把 active 定成 `:re`（#512-2），
+ *   而首交是否已经进转录只有能读底座的这里才查得到。只补 `pending`：`exhausted` 行继续受 24h / 10 分钟的
+ *   有界观察窗口约束（#514），不在这里无限期复活。
+ */
 export function listLegacyReconcileReceipts(db: DatabaseSync): readonly ReceiptOutboxRow[] {
   const rows = db
-    .prepare('SELECT * FROM receipts WHERE legacy_copies_json IS NOT NULL ORDER BY created_at ASC, id ASC')
+    .prepare(
+      `SELECT * FROM receipts
+        WHERE legacy_copies_json IS NOT NULL
+           OR (status = 'pending' AND attempt_seq > 0)
+        ORDER BY created_at ASC, id ASC`,
+    )
     .all() as unknown as RawReceiptRow[];
   const ids = rows.map((row) => String(row.id));
   const workMap = loadWorkIdsByReceiptIds(db, ids);
@@ -480,6 +581,7 @@ export function markReceiptDelivered(
             SET status = 'delivered',
                 delivered_at = ?,
                 next_check_at = NULL,
+                withdrawn_at = NULL,
                 legacy_copies_json = NULL,
                 updated_at = ?
           WHERE id = ?
@@ -495,6 +597,40 @@ export function markReceiptDelivered(
     ).run(at, receiptId);
     return true;
   });
+}
+
+/**
+ * 记下撤回意图（#512-1）：`active_request_id = ?` 的那条排队提交已经被（或马上要被）Stop 撤掉。
+ *
+ * 与 `recoverWithdrawn` 的「先撤回、再恢复」是同一个可持久化状态转换的两端：写在这里的意图由巡检在锁内
+ * 按底座裁决（还在排队 → 清标记当无事；已经死了 → 按 `stop_recovery` 无损推进），所以**提前于 abort 写**
+ * 也是安全的——这正是「撤回已落盘、恢复意图未写入就退出」那个窗口的堵口。
+ */
+export function markReceiptWithdrawn(db: DatabaseSync, requestId: string, now = Date.now()): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET withdrawn_at = COALESCE(withdrawn_at, ?),
+              next_check_at = NULL,
+              updated_at = ?
+        WHERE active_request_id = ?
+          AND status = 'pending'`,
+    )
+    .run(now, now, requestId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/** 撤回没有真的发生（那条排队项活下来了 / 已经落地）：撤掉意图，一切照常。 */
+export function clearReceiptWithdrawn(db: DatabaseSync, requestId: string, now = Date.now()): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET withdrawn_at = NULL, updated_at = ?
+        WHERE active_request_id = ?
+          AND withdrawn_at IS NOT NULL`,
+    )
+    .run(now, requestId);
+  return Number(res.changes ?? 0) > 0;
 }
 
 export function markReceiptWaiting(
@@ -575,6 +711,7 @@ export function advanceReceiptAttempt(
               active_request_id = ?,
               active_submission_id = NULL,
               next_check_at = NULL,
+              withdrawn_at = NULL,
               legacy_copies_json = NULL,
               failure_retries = failure_retries + ?,
               updated_at = ?
@@ -601,6 +738,7 @@ export function adoptLegacyActiveAttempt(
     readonly requestId: string;
     readonly submissionId: number | null;
     readonly nextAttemptSeq: number;
+    readonly conversationId?: string | null;
     readonly now: number;
   },
 ): boolean {
@@ -610,11 +748,20 @@ export function adoptLegacyActiveAttempt(
           SET active_request_id = ?,
               active_submission_id = ?,
               attempt_seq = ?,
+              conversation_id = COALESCE(conversation_id, ?),
+              withdrawn_at = NULL,
               legacy_copies_json = NULL,
               updated_at = ?
         WHERE id = ? AND status = 'pending'`,
     )
-    .run(input.requestId, input.submissionId, input.nextAttemptSeq, input.now, input.receiptId);
+    .run(
+      input.requestId,
+      input.submissionId,
+      input.nextAttemptSeq,
+      input.conversationId ?? null,
+      input.now,
+      input.receiptId,
+    );
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -630,6 +777,10 @@ export function clearLegacyCopies(db: DatabaseSync, receiptId: string, now = Dat
  * `delivered`），到点由巡检收窗（置 NULL）并补写唯一一条「没能送到」。
  *
  * 只有「已经确定没有任何地方可以迟到落地」的路径才关窗：`target_missing`（连目标会话都不在，没有底座记录可读）。
+ *
+ * `withdrawn_at IS NULL` 是 #512-1 的原子护栏：巡检可能在**读过行之后**才遇到 Stop 的撤回意图写入，
+ * 那样它手里的快照还写着「没有撤回」。把这条要求写进 `WHERE` 里，判死就无法越过撤回意图落地——
+ * CAS 失败 = 这一拍什么都不做，下一拍按 `stop_recovery` 补齐。
  */
 export function markReceiptExhausted(
   db: DatabaseSync,
@@ -644,11 +795,14 @@ export function markReceiptExhausted(
       `UPDATE receipts
           SET status = 'exhausted',
               next_check_at = ?,
+              withdrawn_at = NULL,
               legacy_copies_json = NULL,
               updated_at = ?
         WHERE id = ?
           AND status = 'pending'
-          AND attempt_seq = ?`,
+          AND attempt_seq = ?
+          AND withdrawn_at IS NULL
+      `,
     )
     .run(watchUntil, now, receiptId, expectedAttemptSeq);
   return Number(res.changes ?? 0) > 0;
@@ -660,6 +814,7 @@ export function markReceiptWaived(db: DatabaseSync, receiptId: string, now = Dat
       `UPDATE receipts
           SET status = 'waived',
               next_check_at = NULL,
+              withdrawn_at = NULL,
               legacy_copies_json = NULL,
               updated_at = ?
         WHERE id = ?

@@ -40,6 +40,13 @@ export interface ConversationQueueDeps {
   markInterruptedHandoffs: (pending: Array<{ row: BoardTask; submissionId: number }>) => Promise<BoardTask[]>;
   /** 停止 → 恢复被撤回的排队回执（D258）：由 `ReceiptOutbox.recoverWithdrawn` 接管。 */
   recoverWithdrawnReceipt?: (requestId: string) => Promise<'handled' | 'not_receipt'>;
+  /**
+   * 撤回意图（#512-1）：Stop 在 abort **之前**把「这条排队回执即将被撤回」写进账本。
+   * 只写意图不作判定——巡检/恢复永远以底座记录为准，所以提前写也安全（记录还在排队就清掉标记）。
+   */
+  markWithdrawnReceipt?: (requestId: string) => void;
+  /** abort 之后，把没被真正撤掉的（这一刻已经跑起来 / 已落地）意图撤掉。 */
+  clearWithdrawnReceipt?: (requestId: string) => void;
 }
 
 /** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
@@ -152,6 +159,12 @@ export class ConversationQueue {
     const live = await this.deps.liveState(conversationId);
     // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
     const queued = options.queued ?? (await this.snapshotQueuedInputs(conversationId));
+    // 撤回意图先落库（#512-1），**在 abort 之前**：`isConversationRecovering` 只是进程内计数，Stop 撤掉排队提交
+    // 之后、恢复意图（`recoverWithdrawn`）跑起来之前进程退出，重启的巡检就只看得到「一条死提交 + 早已超时」，
+    // 于是判死并彻底退出扫描——回执就此永久丢失。提前写不会误重交：账本只把这一列当**意图**，真值永远读底座。
+    for (const item of queued) {
+      if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
+    }
     // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
     // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
     const pendingHandoffs = await this.deps.queuedHandoffs(conversationId);
@@ -160,7 +173,14 @@ export class ConversationQueue {
     this.deps.releaseApprovals(conversationId);
     await stopping;
     const interrupted = await this.deps.markInterruptedHandoffs(pendingHandoffs);
-    return { interrupted, withdrawn: await this.withdrawnQueuedItems(queued) };
+    const withdrawn = await this.withdrawnQueuedItems(queued);
+    // 没被真正撤掉的（这一瞬间已经跑起来 / 已经落地）：意图作废，一切照常。
+    for (const item of queued) {
+      if (item.requestId === undefined || item.requestId === '') continue;
+      if (withdrawn.includes(item)) continue;
+      this.deps.clearWithdrawnReceipt?.(item.requestId);
+    }
+    return { interrupted, withdrawn };
   }
 
   /**

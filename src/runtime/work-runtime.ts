@@ -35,7 +35,11 @@ import {
   type LegacyReconcileReport,
   type ReceiptOutbox,
 } from './receipt-outbox.js';
-import { getReceiptForWork } from './receipt-outbox-store.js';
+import {
+  clearReceiptWithdrawn,
+  getReceiptForWork,
+  markReceiptWithdrawn,
+} from './receipt-outbox-store.js';
 import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
 import { createWorkDeliveryPorts, deliverTerminalSides, type WorkDeliveryWiring } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
@@ -140,6 +144,19 @@ export class WorkRuntime {
   /** Stop 撤回恢复入口（D258）：由 `ConversationQueue.requeueWithdrawn` / `interruptQueueItem` 调用。 */
   async recoverWithdrawnReceipt(requestId: string): Promise<'handled' | 'not_receipt'> {
     return this.outbox.recoverWithdrawn(requestId);
+  }
+
+  /**
+   * 撤回意图（#512-1）：`ConversationQueue` 在 abort **之前**调用，把「这条排队回执即将被撤回」写进账本。
+   * 走的是 store 直连（不是 Outbox），因为它必须早于 abort 落盘、且绝不能等回执锁。
+   */
+  markWithdrawnReceipt(requestId: string): void {
+    markReceiptWithdrawn(this.deps.db.db, requestId, this.deps.now?.() ?? Date.now());
+  }
+
+  /** abort 之后把没成真的撤回意图撤掉（那条排队项活下来了）。 */
+  clearWithdrawnReceipt(requestId: string): void {
+    clearReceiptWithdrawn(this.deps.db.db, requestId, this.deps.now?.() ?? Date.now());
   }
 
   /** 启动一次性对账：检查升级遗留 `legacy_copies_json` 里的旧副本与 24h 内 `exhausted` 迟到落地（D258）。 */

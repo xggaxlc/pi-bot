@@ -264,6 +264,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     queuedHandoffs: (conversationId) => collab.queuedHandoffs(conversationId),
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
     recoverWithdrawnReceipt: (requestId) => workRuntime.recoverWithdrawnReceipt(requestId),
+    markWithdrawnReceipt: (requestId) => workRuntime.markWithdrawnReceipt(requestId),
+    clearWithdrawnReceipt: (requestId) => workRuntime.clearWithdrawnReceipt(requestId),
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: host.handleLiveRunningChange,
     onConversationReset: host.onConversationReset,

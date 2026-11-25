@@ -101,6 +101,10 @@ export interface ConversationServiceDeps {
   markInterruptedHandoffs: (pending: Array<{ row: BoardTask; submissionId: number }>) => Promise<BoardTask[]>;
   /** 停止 → 恢复被撤回的排队回执（D258）：由 `ReceiptOutbox.recoverWithdrawn` 接管。 */
   recoverWithdrawnReceipt?: (requestId: string) => Promise<'handled' | 'not_receipt'>;
+  /** 撤回意图（#512-1）：abort 之前先把「这条排队回执即将被撤回」写进账本。 */
+  markWithdrawnReceipt?: (requestId: string) => void;
+  /** abort 之后把没成真的意图撤掉。 */
+  clearWithdrawnReceipt?: (requestId: string) => void;
   /**
    * R-07（D198）：一条**算未读**的 entry 落到了这个会话上。平台据此推 `activity`，前端就不用轮询
    * `/api/unread`。只在追加时叫，回填/续读历史不会（`subscribe` 的 seed 段不经过这里）。
@@ -285,6 +289,8 @@ export class ConversationService {
       ...(deps.recoverWithdrawnReceipt === undefined
         ? {}
         : { recoverWithdrawnReceipt: deps.recoverWithdrawnReceipt }),
+      ...(deps.markWithdrawnReceipt === undefined ? {} : { markWithdrawnReceipt: deps.markWithdrawnReceipt }),
+      ...(deps.clearWithdrawnReceipt === undefined ? {} : { clearWithdrawnReceipt: deps.clearWithdrawnReceipt }),
     });
   }
 
