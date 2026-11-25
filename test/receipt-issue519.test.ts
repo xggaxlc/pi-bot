@@ -315,6 +315,31 @@ test('2. #519-3：运行期判死保留没撤回成功的旧副本 ID，交给�
   assert.equal(submissionOf(fx, copyId)?.status, 'queued', '副本还在排队，抹掉 ID 就等于放弃防重');
 });
 
+for (const ageHours of [25, 1]) {
+  test(`#522: ${ageHours}h exhausted cleanup never loses a queued copy or reopens observation`, async () => {
+    const fx = await fixture(`cleanup${ageHours}`);
+    const workId = `sa-522-${ageHours}`;
+    const id = await seedReceipt(fx, workId, Date.now() - ageHours * 3600_000);
+    const copy = `receipt-copy:${workId}:1`;
+    await queueBotMessage(fx, { requestId: copy, workId, text: '副本' });
+    assert.equal(await platform.harnessInstance.abortSubmission(submissionOf(fx, id)!.id as never, ctx), 'aborted');
+    setLegacyCopies(platform.db.db, id, { checkLateLanding: false, copies: [copy] });
+    makeDue(id);
+    await outbox().sweepDueOnce();
+    platform.db.db.prepare('UPDATE receipts SET next_check_at = 0 WHERE id = ?').run(id);
+    await outbox().sweepDueOnce();
+    assert.equal(receiptRow(id)?.status, 'exhausted');
+    assert.equal(receiptRow(id)?.nextCheckAt, null);
+    assert.equal(exhaustedNotes(fx).length, 1);
+    await reconcileLegacy();
+    assert.equal(receiptRow(id)?.nextCheckAt, null, 'cleanup cannot reopen observation');
+    assert.notEqual(submissionOf(fx, copy)?.status, 'queued', 'no surviving queued copy after successful cleanup');
+    assert.equal(persistedLegacyCopies(id), null);
+    await reconcileLegacy();
+    assert.equal(exhaustedNotes(fx).length, 1);
+  });
+}
+
 test('3. #519-4：未接 withdrawSubmission 端口时 failed 照实计数、副本 ID 保留', async () => {
   const db = new DatabaseSync(':memory:');
   try {

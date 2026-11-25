@@ -93,7 +93,9 @@ export class WorkReceipts {
       writeExhaustedNote: (row, reason) => this.writeExhaustedNote(row, reason),
       // 启动对账只允许留一条在途提交（#512-2）：多出来的排队项在底座里当场撤回。
       withdrawSubmission: async (conversationId, submissionId) => {
-        await this.deps.harness().abortSubmission(submissionId as never, ctx, conversationIdOf(conversationId));
+        const result = await this.deps.harness().abortSubmission(submissionId as never, ctx, conversationIdOf(conversationId));
+        // 读到 queued 后可能已落地；不能把「没撤成」提交为已清理，下次按最新 entry 对账。
+        if (result !== 'aborted') throw new Error(`abortSubmission: ${result}`);
       },
     };
   }
