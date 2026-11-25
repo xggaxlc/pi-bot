@@ -163,7 +163,7 @@ export function useUnreadAndTasks(params: {
   );
 
   const activeShowTools = useMemo(
-    () => resolveBotDisplayFlag(activeBot, globalSettingsValues, 'ui.showTools', false),
+    () => resolveBotDisplayFlag(activeBot, globalSettingsValues, 'ui.showTools', true),
     [activeBot, globalSettingsValues],
   );
 
