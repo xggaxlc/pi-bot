@@ -3,6 +3,7 @@ import { createLogger } from '../log.js';
 import { createWorkItemTrashSchema } from '../runtime/retention-trash.js';
 import { createThreadIndexSchema } from '../runtime/thread-index.js';
 import { createUsageSchema } from '../runtime/usage-ledger.js';
+import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 
 const log = createLogger('db');
 
@@ -26,8 +27,9 @@ const log = createLogger('db');
  *   approval columns and grant lookup indexes on `approvals`.
  * - 6: add partial index `idx_work_decisions_parent_open` on `work_decisions(parent_conversation_id)`
  *   for open decisions queried on every user message.
+ * - 7: add `receipts` and `receipt_work_items` single-writer receipt outbox tables (D258).
  */
-export const BOT_DB_SCHEMA_VERSION = 6;
+export const BOT_DB_SCHEMA_VERSION = 7;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -293,6 +295,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
   // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
   createUsageSchema(db);
+  createReceiptOutboxSchema(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }

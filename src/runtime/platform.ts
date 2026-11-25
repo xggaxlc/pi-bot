@@ -364,6 +364,7 @@ export class Platform {
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();
+    await this.workRuntime.reconcileLegacyReceipts();
     this.workRuntime.startClocks();
     this.startUploadsGc();
 

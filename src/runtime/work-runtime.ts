@@ -25,23 +25,29 @@ import type { UsagePost } from './usage-post.js';
 import type { WorkService } from './work.js';
 import { stampOpenColumns } from './work-status.js';
 import {
-  batchFlushCandidates,
-  claimFirstDelivery,
   createDeliveryLedger,
-  createReceiptRecordLookup,
   receiptForMerge,
-  setNextReceiptCheck,
-  stampDelivered,
-  waiveReceipts,
   type DeliveryLedger,
 } from './delivery-ledger.js';
-import { createBatchFlusher, type BatchFlusher } from './delivery-batch-flush.js';
-import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
+import { createReceiptSweep, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
+import {
+  createReceiptOutbox,
+  type LegacyReconcileReport,
+  type ReceiptOutbox,
+} from './receipt-outbox.js';
+import { getReceiptForWork } from './receipt-outbox-store.js';
 import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
-import { createWorkDeliveryPorts } from './work-delivery.js';
+import { createWorkDeliveryPorts, deliverTerminalSides, type WorkDeliveryWiring } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { WorkReceipts } from './work-receipts.js';
 import { ensureSubagentRunning } from './work-subagent.js';
+
+function readPositiveMsEnv(name: string): number | undefined {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
@@ -83,6 +89,8 @@ export interface WorkRuntimeDeps {
   noteWorkActivity(workId: string): void;
   /** 任意工作项（工单 / 分身 / 定时运行）状态经 CAS 落库变更时通知平台同步 Bot 状态。 */
   onWorkStatusChange?(workId: string): void;
+  /** 会话正在执行 abort → 队列恢复窗口内：巡检应跳过该会话的回执，避免与 `recoverWithdrawn` 竞态（D258）。 */
+  isConversationRecovering?(conversationId: string): boolean;
   /**
    * `app.work` 的墙钟（定时任务执行的超时判定、各相位落的时间戳）。不给 = `Date.now()`。
    * 调用时才取，测试可以在跑到一半时把钟往前拨（`Platform` 的 `workClock`），不用真等一分钟。
@@ -93,14 +101,15 @@ export interface WorkRuntimeDeps {
 export class WorkRuntime {
   private readonly receipts: WorkReceipts;
   /**
-   * H4 的送达账本：`app.work` 的 `apply`（终态写 + `receipt` 键同一次写）与交付三件套的确认，
-   * 以及回执巡检的库端口。`buildWorkTask()` 里建一次。
+   * H4 / D258 的送达账本：`app.work` 的 `apply`（终态写 + Outbox 原子入队）。
    */
   private ledger!: DeliveryLedger;
-  /** 回执巡检（H3 的 `createReceiptSweep`）：`Platform.start()` 起、`stop()` 停。 */
+  /** 单写者回执 Outbox 执行器（`receipt-outbox.ts`）：接管初始派送、Stop 恢复、后台巡检与清仓。 */
+  private outbox!: ReceiptOutbox;
+  /** 回执巡检定时器（`createReceiptSweep`）：`Platform.start()` 起、`stop()` 停。 */
   private receiptSweep!: ReceiptSweep;
-  /** 刷桶器：D249 起正常路径不再入桶延迟，仅用于启动清理升级前遗留的未抢 id 行与 legacy 兼容钩子。 */
-  private batchFlush!: BatchFlusher;
+  private deliveryWiring!: WorkDeliveryWiring;
+  private deliveryShape!: WorkDeliveryPorts;
 
   constructor(private readonly deps: WorkRuntimeDeps) {
     this.receipts = new WorkReceipts({
@@ -115,40 +124,31 @@ export class WorkRuntime {
   }
 
   /**
-   * H4 回执巡检（30 秒首扫，其后 60 秒一次）。与 `scheduler.start()` 同一段：都是「启动之后才有的钟」。
-   *
-   * 若升级前仍有未抢 id 的旧合批遗留行（`receipt='required' AND receipt_id IS NULL`），启动时立即无等待清一遍。
+   * H4 / D258 回执巡检（默认 30 秒首扫，其后 60 秒一次），并在启动时立即清扫尚未投递的历史/未决 `pending` 回执。
    */
   startClocks(): void {
     this.receiptSweep.start();
-    this.batchFlush.start();
-    void this.batchFlush
-      .scanOnce({ force: true })
+    void this.outbox
+      .flushPendingOnce()
       .catch((error) => log.warn('启动清理历史未投递回执失败', error));
   }
 
   stopClocks(): void {
     this.receiptSweep.stop();
-    this.batchFlush.stop();
   }
 
-  /**
-   * `app.work`（C1-g G3 的定义）的依赖表。
-   *
-   * **G4b-wire 起五个 `createTask` 都指向它**：工单首轮 / 工单续跑 / 分身 / 定时运行（三处 `work.ts` +
-   * `scheduler.ts`）。方案：[c1g-g4b-plan.md](../../docs/archive/refactor/c1g-g4b-plan.md) §1.5 的三张对照表、§2 的
-   * settle 口。四个旧定义仍在注册表里，只服务在途旧任务（删定义不在 0.5.0）。
-   *
-   * 这张表里**没有一行是新逻辑**，全部是现有方法的转调：
-   *
-   * - `apply` / `stampOpenColumns`：G1 的 CAS 写口与 `open` 的四列落列（都不写事件）。
-   * - `createWorker` / `ensureDm` / `abortWorker` / `transcript` / `liveFailure` / `runStartedAt` / `session` /
-   *   `maxTurnsOf` / `driver`：`Platform` 与 `WorkService` 已有能力的直连。
-   * - `delivery.*`：`work-delivery.ts` 的薄适配器（工单 / 分身沿用旧回执形状）+ 定时运行的 settle / 现有通知。
-   *   三条口外面包了一层 H4 的送达账本（`createDeliveryLedger`）：形状不变，交付之后按 H1 确认一次。
-   */
+  /** Stop 撤回恢复入口（D258）：由 `ConversationQueue.requeueWithdrawn` / `interruptQueueItem` 调用。 */
+  async recoverWithdrawnReceipt(requestId: string): Promise<'handled' | 'not_receipt'> {
+    return this.outbox.recoverWithdrawn(requestId);
+  }
+
+  /** 启动一次性对账：检查升级遗留 `legacy_copies_json` 里的旧副本与 24h 内 `exhausted` 迟到落地（D258）。 */
+  async reconcileLegacyReceipts(): Promise<LegacyReconcileReport> {
+    return this.outbox.reconcileLegacyReceipts();
+  }
+
   buildWorkTask(): WorkTask {
-    const shape = createWorkDeliveryPorts({
+    const wiring: WorkDeliveryWiring = (this.deliveryWiring = {
       db: this.deps.db,
       harness: () => this.deps.harness(),
       scheduleTaskMemoryDistill: (taskId) => this.deps.scheduleTaskMemoryDistill(taskId),
@@ -157,75 +157,40 @@ export class WorkRuntime {
       botNameOf: (botId) => this.deps.store.getBot(botId)?.name,
       routine: (work) => this.deliverRoutineWork(work),
     });
+    const shape = (this.deliveryShape = createWorkDeliveryPorts(wiring));
     const ledger = (this.ledger = createDeliveryLedger({
       db: this.deps.db.db,
-      now: () => Date.now(),
-      shape,
-      // 工单 / 分身与 `routine_run` 共用 H4 账本：先落 `required` 并立即交付，再由账本确认与巡检兜底。
       receiptOf: (change, kind) => receiptForMerge(change, kind, shouldDeliverRunResult),
-      ticketOf: (delivery) => this.receipts.receiptTicketOf(delivery),
-      record: ({ conversationId, requestId }) => this.receipts.submissionRecordOf(conversationId, requestId),
-      recordById: createReceiptRecordLookup({
-        conversationFor: (requestId) => this.receipts.receiptConversationOf(requestId),
-        submission: (conversationId, requestId) => this.receipts.submissionRecordOf(conversationId, requestId),
-      }),
-      resubmit: ({ workId, requestId }) => this.receipts.resubmitReceipt(workId, requestId),
-      // 放弃是条件更新：把这一拍巡检看到的副本快照带进去（扫描期间登记了新副本就不许放弃，#506）。
-      exhaust: ({ workId, requestId, expectedCopies }) =>
-        this.receipts.exhaustReceipt(workId, requestId, undefined, expectedCopies),
-      log: (message, error) => log.warn(message, error),
     }));
-    // 交付三件套：完成即直投，不再等待合批窗口；外面包一层账本确认与巡检防丢。
+    const outbox = (this.outbox = createReceiptOutbox(
+      this.receipts.toOutboxPorts({
+        now: () => this.deps.now?.() ?? Date.now(),
+        isConversationRecovering: (conversationId) => this.deps.isConversationRecovering?.(conversationId) ?? false,
+      }),
+    ));
     const delivery: WorkDeliveryPorts = {
-      terminal: (work) => this.deliverTerminalWork(work, ledger),
+      terminal: (work) => this.deliverTerminalWork(work),
       // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
       cancel: async (work) => {
         await this.deps.usagePost(work.workerConversationId);
         await this.syncWorkerRuntimeMeta(work.workId, work.workerConversationId, {
           publish: work.kind === 'subagent',
         });
-        await ledger.ports.cancel(work);
+        await shape.cancel(work);
       },
-      routine: (work) => ledger.ports.routine(work),
+      routine: (work) => shape.routine(work),
     };
     this.receiptSweep = createReceiptSweep({
-      ...ledger.sweep,
-      now: () => Date.now(),
-      setTimer: (callback, delayMs) => {
-        const timer = setTimeout(() => void callback(), delayMs);
-        // “定时器不会被这一个人拖住服务退出”：与 `scheduler` 的 timer 同一条（进程退出时由 `stop()` 清）。
-        timer.unref?.();
-        return timer;
-      },
-      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log: (message, error) => log.warn(message, error),
-    });
-    this.batchFlush = createBatchFlusher({
-      now: () => Date.now(),
-      candidates: async () => batchFlushCandidates(this.deps.db.db),
-      textOf: (row) => this.receipts.batchReceiptTextOf(row),
-      claim: ({ workIds, requestId }) => claimFirstDelivery(this.deps.db.db, { workIds, requestId }),
-      submit: (request) => this.receipts.submitWorkReceipt(request),
-      record: (requestId) => this.receipts.receiptRecordOf(requestId),
-      stamp: (workIds, at) => {
-        for (const workId of workIds) stampDelivered(this.deps.db.db, workId, at);
-      },
-      nextCheck: (rows, now) => {
-        for (const row of rows) {
-          setNextReceiptCheck(this.deps.db.db, row.workId, nextReceiptCheckAt({ completedAt: row.completedAt, now }));
-        }
-      },
-      waive: (workIds) => {
-        waiveReceipts(this.deps.db.db, workIds);
-      },
+      scanOnce: () => outbox.sweepDueOnce(),
       setTimer: (callback, delayMs) => {
         const timer = setTimeout(() => void callback(), delayMs);
         timer.unref?.();
         return timer;
       },
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      firstDelayMs: readPositiveMsEnv('PI_RECEIPT_SWEEP_FIRST_DELAY_MS'),
+      intervalMs: readPositiveMsEnv('PI_RECEIPT_SWEEP_INTERVAL_MS'),
       log: (message, error) => log.warn(message, error),
-      info: (message) => log.info(message),
     });
     return defineWorkTask({
       now: () => (this.deps.now ? this.deps.now() : Date.now()),
@@ -349,12 +314,10 @@ export class WorkRuntime {
   }
 
   /**
-   * 清掉尚未抢 `receipt_id` 的历史合批遗留行（`receipt='required' AND receipt_id IS NULL`）。
-   *
-   * D249 起正常路径完成即直投、不再等合批窗口，保留此钩子用于启动清理升级前遗留行与测试手动对账。
+   * 立即强制扫一遍所有 `pending` 回执（测试与「启动/手工强制清仓」用；D258 收口到 Outbox `flushPendingOnce`）。
    */
-  async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> {
-    await this.batchFlush.scanOnce(options?.now === undefined ? { force: true } : options);
+  async flushReceiptBatches(_options?: { readonly now?: number }): Promise<void> {
+    await this.outbox.flushPendingOnce();
   }
 
   /**
@@ -425,17 +388,20 @@ export class WorkRuntime {
   }
 
   /**
-   * `app.work` 的终态交付：先补记用量，再统一走账本立即投递。
+   * `app.work` 的终态交付：先补记用量，再统一走单写者 Outbox 立即投递（未入队种类直接走 `deliveryShape`）。
    */
-  private async deliverTerminalWork(delivery: WorkDelivery, ledger: DeliveryLedger): Promise<void> {
-    // G-7 的工单 / 分身挂点：`afterRun` 只覆盖「正常答完」的一轮，失败 / 撞轮次上限 / 模型报错的那一轮靠这里补记
-    // （否则会话不再跑，那段花费就永远不入账）。重放安全：游标是幂等键。
+  private async deliverTerminalWork(delivery: WorkDelivery): Promise<void> {
     await this.deps.usagePost(delivery.workerConversationId);
-    // 终态投递紧接着会调 `setProgress` 发布 `task`/`subagent` 事件，这里静默落库即可避免重复广播。
     if (delivery.kind === 'assignment' || delivery.kind === 'subagent') {
       await this.syncWorkerRuntimeMeta(delivery.workId, delivery.workerConversationId, { publish: false });
     }
-    await ledger.ports.terminal(delivery);
+    const receipt = getReceiptForWork(this.deps.db.db, delivery.workId);
+    if (receipt === undefined) {
+      await this.deliveryShape.terminal(delivery);
+      return;
+    }
+    await this.outbox.reconcile(receipt.id, 'initial');
+    await deliverTerminalSides(this.deliveryWiring, delivery);
   }
 
   /** 只改 `progress` 的窄写（终态已经是 `apply` 写的，这里不能再 `upsertTask` 整行写一遍）。 */
@@ -451,16 +417,9 @@ export class WorkRuntime {
   }
 
   /**
-   * 定时运行的交付（`delivery.routine`）：**先结算，再通知**。
-   *
-   * 两段都是 `SchedulerService` 的薄口，本方法不实现任何一样：
-   * 1. `settleWorkRun(...)` → `settleRoutine`（计划表那几列 + 归档 + `armTimer`）。`apply` 已经在 `report`
-   *    里把运行行写成终态，**这一段自带 `BEGIN IMMEDIATE`，不能包在任何事务里**——所以在 `report` 的
-   *    `apply` 之后调，而不是嵌进它。`retry`（运行行还是 `running`）往上抛，让 harness 重走 `report`。
-   * 2. `deliverRunResult(...)` → 静默判定 + `notifyOwningBot`（卡片 / 叫醒）+ journal 一句。
+   * 定时运行的交付（`delivery.routine`）：**先结算，再通知**，并在 Outbox 互斥锁内防并发重投。
    */
   private async deliverRoutineWork(work: WorkDelivery): Promise<void> {
-    // G-7 的定时运行挂点：completed / failed / cancelled 都经过这里（`afterRun` 不覆盖失败与中止）。
     await this.deps.usagePost(work.workerConversationId);
     const info: ScheduledRunDelivery = {
       scheduleId: work.scheduleId ?? '',
@@ -487,11 +446,9 @@ export class WorkRuntime {
         workerConversationId: info.workerConversationId,
       });
       if (settled.retry) {
-        // 坑还握着本 run、运行行却仍是 `running`：账一个数不动，让 harness 重走 `report`（§2.3 第 4 条）。
         throw new Error(`定时任务执行 ${info.runId} 的运行行还没到终态，结算推迟`);
       }
     } else if (work.kind === 'routine_run') {
-      // 取消：清坑不 +1（取消不是「这一格跑完了」）。
       await this.deps.scheduler.settleWorkRun({
         scheduleId: info.scheduleId,
         runId: info.runId,
@@ -502,6 +459,18 @@ export class WorkRuntime {
         workerConversationId: info.workerConversationId,
         countRun: false,
       });
+    }
+    const receipt = getReceiptForWork(this.deps.db.db, info.runId);
+    if (receipt !== undefined) {
+      await this.outbox.withReceiptLock(receipt.id, () => this.deps.scheduler.deliverRunResult(info));
+      const fresh = getReceiptForWork(this.deps.db.db, info.runId);
+      if (fresh?.status === 'pending') {
+        const dm = await this.receipts.receiptOwnerDm(work.botId);
+        if (dm) {
+          await this.outbox.confirmRoutineDelivery(fresh.id, String(dm.id));
+        }
+      }
+      return;
     }
     await this.deps.scheduler.deliverRunResult(info);
   }

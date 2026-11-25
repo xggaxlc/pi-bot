@@ -118,6 +118,7 @@ const { app, platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const outcome = await import('../src/runtime/routine-outcome.js');
 const { pumpRoutines } = await import('./helpers/routine.js');
+const { getReceiptForWork } = await import('../src/runtime/receipt-outbox-store.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
@@ -192,12 +193,7 @@ async function cardsFor(dmId: string, runId: string) {
   ) as { deliver?: string; text?: string }[];
 }
 
-const receiptOf = (runId: string): unknown => {
-  const row = platform.db.db.prepare(`SELECT json_extract(meta, '$.receipt') AS receipt FROM work_items WHERE id = ?`).get(runId) as
-    | { receipt?: unknown }
-    | undefined;
-  return row?.receipt ?? null;
-};
+const receiptOf = (runId: string): unknown => getReceiptForWork(platform.db.db, runId)?.status ?? 'silent';
 
 const wakesFor = (scheduleId: string) =>
   requests.filter((request) => request.lastUser.startsWith('<event kind="routine_wake"') && request.lastUser.includes(scheduleId));

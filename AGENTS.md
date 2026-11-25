@@ -109,7 +109,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 终态工单 & `uploads` 两级回收站（D176 / D180） | 终态白名单 + `inspect()` 失败整轮跳过，进 `work_items_trash`；`uploads` 调小天数未带 `confirm=1` 回 409，只移不直接删 | `pitfalls.md` / `backups.md` |
 | 每日备份 & `/health` & 崩溃退出（D152 / D153 / D156 / D229） | 每日备份子进程 `VACUUM INTO` + `*.tar.tmp` 原子改名；`/health` 永远 200（`?deep=1` 才 503），崩溃退 1 | `pitfalls.md` / `backups.md` |
 | 手工回滚 / 陈旧行告警（G-29–31） | 回滚前先停服务再跑 `npm run upgrade:rollback-check`（退 2 不可回）；`stale-work.ts` 监控挂起行 | `pitfalls.md` / `dev-workflow.md` |
-| 回执判死与迟到落地 / 排队中判死 / 停止后重新入队（2026-11-24，#499 / #502） | `queued` 永不判死（只 `wait`）；`exhausted` 落定后只有「记录进了转录 → `delivered` + `rollback`」一条出路，绝不重交、不写第二条 note；「停止 → 重新入队」的副本必须拿 `receipt-copy:<workId>:<token>` 并记进 `meta.receipt_copies`（原 id 已被 D42 占掉），否则巡检会判死并把它清掉 | `pitfalls.md` |
+| 回执判死与迟到落地 / 排队中判死 / 停止后恢复（D258，#499–#510） | 已由单写者 Outbox（`receipts` + `receipt_work_items`）取代 `meta.receipt*` 与 `receipt-copy:`：`queued` 永不判死、`stop_recovery` 推进 `:re`/`:a<k>` 且不耗故障配额，全路径经 `receipt-outbox.ts` 按 `receiptId` 互斥，批量查按 500 分块 | `pitfalls.md` / `data-model.md` |
 | `< v0.6.0` 旧三表与 `work_items` 读写（D161 / D232） | 旧迁移 CLI 已在 D232 移除；`work_items` 七态含 `skipped`，读写走 `work-items-read/mutate`，测试先建账本与真实父链 | `pitfalls.md` |
 | `app.work` / `applyWorkStatus` / 回执送达（D162 / D172） | 终态与事件同一 savepoint；`await` 用 `sleepUntil` 切片不靠 `setTimer`；回执先 `claim` 后 `submit`，来源会话缺失收口 `exhausted` + note | `pitfalls.md` |
 | 撞 `turn_limit` 与供应商错误文案（D146） | 判 `settled.reason`，不数 `pi.generation`；仅 `turn_limit` 允许 `continue`（`type:continue`），`provider_error` 带原文 | `pitfalls.md` |

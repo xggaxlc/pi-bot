@@ -16,10 +16,8 @@ import { QUEUED_FILE_LINE } from './live-view.js';
 import type { LiveStateView, ThreadAttachment } from './live-view.js';
 import { replyContext } from './message-reply.js';
 import type { MessageReply } from '../contracts/thread.js';
-import { createLogger } from '../log.js';
 import { isHandoffRequest } from './work-ids.js';
 
-const log = createLogger('conversation');
 const ctx: Context = BACKGROUND_CONTEXT;
 
 /**
@@ -34,29 +32,14 @@ export interface QueuedInput {
   requestId?: string;
 }
 
-/**
- * 「停止 → 重新入队」的一条回执副本（#502）。由接线方提供（它手里有账本）：
- *
- * - `requestIdOf`：这一行还归账本追（`required` / `exhausted` 且没盖章）→ 这次重投要用的 id
- *   （`receipt-copy:<workId>:<token>`）；不是回执 / 已经送达 / 不归账本管 → `undefined`（当普通消息重投）。
- * - `record`：提交成功之后把这个 id 记到那一行的账本上（`meta.receipt_copies`），巡检据此知道「还有一条活着」。
- *
- * 为何不能沿用原 requestId：底座把 request id 当幂等键，已知的 id 直接交回第一条（含已撤的，D42）——
- * 重投会被吞掉，副本根本进不了 inbox，回执就真丢了。
- */
-export interface QueuedReceiptCopyPorts {
-  requestIdOf(input: { workId: string; token: string }): string | undefined;
-  record(input: { workId: string; requestId: string }): void;
-}
-
 export interface ConversationQueueDeps {
   harness: () => Harness;
   liveState: (conversationId: string) => Promise<LiveStateView>;
   releaseApprovals: (conversationId: string) => void;
   queuedHandoffs: (conversationId: string) => Promise<Array<{ row: BoardTask; submissionId: number }>>;
   markInterruptedHandoffs: (pending: Array<{ row: BoardTask; submissionId: number }>) => Promise<BoardTask[]>;
-  /** 回执副本的账本口；测试用假实现时可以不给。 */
-  receiptCopies?: QueuedReceiptCopyPorts;
+  /** 停止 → 恢复被撤回的排队回执（D258）：由 `ReceiptOutbox.recoverWithdrawn` 接管。 */
+  recoverWithdrawnReceipt?: (requestId: string) => Promise<'handled' | 'not_receipt'>;
 }
 
 /** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
@@ -68,16 +51,38 @@ export class ConversationQueue {
    */
   private readonly activeInterrupts = new Map<string, number>();
 
+  /** 正在执行「abort → 队列撤回恢复」的会话计数：保护窗口内巡检跳过该会话，防止并发误判 exhausted（D258）。 */
+  private readonly activeRecoveries = new Map<string, number>();
+
   constructor(private readonly deps: ConversationQueueDeps) {}
 
   isInterrupting(conversationId: string): boolean {
     return (this.activeInterrupts.get(conversationId) ?? 0) > 0;
   }
 
+  isRecovering(conversationId: string): boolean {
+    return (this.activeRecoveries.get(conversationId) ?? 0) > 0;
+  }
+
+  async runWithRecovery<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+    this.bumpRecovery(conversationId, 1);
+    try {
+      return await fn();
+    } finally {
+      this.bumpRecovery(conversationId, -1);
+    }
+  }
+
   private bumpInterrupt(conversationId: string, delta: 1 | -1): void {
     const next = (this.activeInterrupts.get(conversationId) ?? 0) + delta;
     if (next <= 0) this.activeInterrupts.delete(conversationId);
     else this.activeInterrupts.set(conversationId, next);
+  }
+
+  private bumpRecovery(conversationId: string, delta: 1 | -1): void {
+    const next = (this.activeRecoveries.get(conversationId) ?? 0) + delta;
+    if (next <= 0) this.activeRecoveries.delete(conversationId);
+    else this.activeRecoveries.set(conversationId, next);
   }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
@@ -186,8 +191,8 @@ export class ConversationQueue {
   }
 
   /**
-   * 把一条被撤掉的排队项放回队列。回执副本带上与那一行同源的 id 并记进账本（#502）：少了这一步，巡检只看得见
-   * 已经被撤掉的原 id，就会把这一行判死、顺手把副本清掉——一份实际还能送达的回执就这么没了。
+   * 把一条被撤掉的排队项放回队列。若该项是 Outbox 管理的回执提交，交由 `recoverWithdrawnReceipt` 原子推进并重交（D258）；
+   * 否则按原 mode/content 放回队列。
    */
   private async submitRequeued(
     conversation: Conversation,
@@ -195,23 +200,15 @@ export class ConversationQueue {
     whenBusy: 'steer' | 'followUp',
     context: Context,
   ): Promise<void> {
-    const copy = this.receiptCopyOf(item);
-    // 先把副本登记进账本，**再**把它放回队列（#506）：反过来的话，巡检在登记之前拍下的旧快照仍然会按旧状态放弃，
-    // 顺手把刚入队的这条副本清掉。正着写最坏只留下一个「账本记着、底座里没有」的副本 id：它没有记录，既不挡放弃，
-    // 也不会被当成排队中的那一条。
-    if (copy !== undefined) {
-      try {
-        this.deps.receiptCopies?.record({ workId: copy.workId, requestId: copy.requestId });
-      } catch (error) {
-        log.warn(`recording the requeued receipt copy for ${copy.workId} failed`, error);
-      }
+    if (item.requestId && this.deps.recoverWithdrawnReceipt) {
+      const outcome = await this.deps.recoverWithdrawnReceipt(item.requestId);
+      if (outcome === 'handled') return;
     }
     await conversation.submit(
       {
         type: 'input',
         content: item.content,
         whenBusy,
-        ...(copy === undefined ? {} : { requestId: copy.requestId }),
         entry: {
           kind: item.entry?.kind ?? 'app.chat',
           data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
@@ -219,20 +216,6 @@ export class ConversationQueue {
       },
       context,
     );
-  }
-
-  /**
-   * 这一条排队项是不是「一条回执的副本」：`app.bot-message`，且 `entry.data.taskId`（批是 `batch.items[0].workId`）
-   * 指向一行还归账本追的回执。是 → 这次重投要用的 id。
-   */
-  private receiptCopyOf(item: QueuedInput): { workId: string; requestId: string } | undefined {
-    const ports = this.deps.receiptCopies;
-    if (ports === undefined) return undefined;
-    if (item.entry?.kind !== 'app.bot-message') return undefined;
-    const workId = workIdOfBotMessage(item.entry.data);
-    if (workId === undefined) return undefined;
-    const requestId = ports.requestIdOf({ workId, token: item.id });
-    return requestId === undefined ? undefined : { workId, requestId };
   }
 
   /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
@@ -301,28 +284,30 @@ export class ConversationQueue {
     // is found in the same id space that gets withdrawn.
     this.bumpInterrupt(conversationId, 1);
     try {
-      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
+      return await this.runWithRecovery(conversationId, async () => {
+        const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
 
-      const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
-      if (!targetWithdrawn) {
-        // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
-        await this.requeueWithdrawn(conversation, withdrawn, ctx);
+        const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
+        if (!targetWithdrawn) {
+          // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
+          await this.requeueWithdrawn(conversation, withdrawn, ctx);
+          await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+          return false;
+        }
+
+        // Submit target item first so it executes immediately as a followUp
+        await this.submitRequeued(conversation, targetWithdrawn, 'followUp', ctx);
+
+        // Replay remaining withdrawn items behind the target
+        await this.requeueWithdrawn(
+          conversation,
+          withdrawn.filter((item) => String(item.id) !== String(submissionId)),
+          ctx,
+        );
+
         await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-        return false;
-      }
-
-      // Submit target item first so it executes immediately as a followUp
-      await this.submitRequeued(conversation, targetWithdrawn, 'followUp', ctx);
-
-      // Replay remaining withdrawn items behind the target
-      await this.requeueWithdrawn(
-        conversation,
-        withdrawn.filter((item) => String(item.id) !== String(submissionId)),
-        ctx,
-      );
-
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return true;
+        return true;
+      });
     } finally {
       this.bumpInterrupt(conversationId, -1);
     }
@@ -502,25 +487,6 @@ export class ConversationQueue {
 function isEmptyContent(content: UserContent): boolean {
   if (typeof content === 'string') return content.trim().length === 0;
   return content.length === 0;
-}
-
-/**
- * 一条 `app.bot-message` 属于哪一项工作：单条回执写 `data.taskId`；批（`notice: 'work-batch'`）**不写** `taskId`
- * （写了会把同窗其它项折进一张工作卡，账本 §3.3），它的工作项在 `batch.items[].workId` 里。
- *
- * 只读 `entry.data`，不看 `notice` / `direction`：队列项的结构是它们唯一的依据，多一个白名单只会多一处漂移。
- */
-function workIdOfBotMessage(data: unknown): string | undefined {
-  if (data === null || typeof data !== 'object') return undefined;
-  const record = data as { taskId?: unknown; batch?: { items?: unknown } };
-  if (typeof record.taskId === 'string' && record.taskId !== '') return record.taskId;
-  const items = record.batch?.items;
-  if (!Array.isArray(items)) return undefined;
-  for (const item of items) {
-    const workId = (item as { workId?: unknown } | undefined)?.workId;
-    if (typeof workId === 'string' && workId !== '') return workId;
-  }
-  return undefined;
 }
 
 /** The bubble shows the short text. The path note after the mark stays for the model. */

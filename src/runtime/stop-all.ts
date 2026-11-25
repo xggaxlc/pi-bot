@@ -92,94 +92,119 @@ export class StopAll {
 
     // 1. The current round. From the round's own tool (G-60) this cannot be an abort — see the doc comment; the round
     // ends through the tool result's `control.terminate` instead, and the queue is never touched.
-    let interrupted: BoardTask[] = [];
-    let withdrawn: QueuedInput[] = [];
-    if (options.fromOwnRun) {
-      this.deps.releaseApprovals(conversationId);
-    } else {
-      // The ordinary abort (never `background`), keeping the withdrawn queue in hand: it is replayed at the end, in
-      // the original order (D118), so a stop still never eats a message.
-      ({ interrupted, withdrawn } = await this.deps.conversations.abortWithQueueRecovery(conversation, conversationId));
-    }
+    const executeStop = async (): Promise<{
+      interrupted: BoardTask[];
+      first: ReturnType<WorkService['listInitiated']>;
+      second: ReturnType<WorkService['listInitiated']>;
+      final: ReturnType<WorkService['listInitiated']>;
+      failed: StopAllFailure[];
+      truncated: boolean;
+      stoppedTaskRows: BoardTask[];
+      stoppedSubagentRows: SubagentRun[];
+      progress: { requeuedUserMessages: number; requeueFailed: boolean };
+    }> => {
+      let interrupted: BoardTask[] = [];
+      let withdrawn: QueuedInput[] = [];
+      if (options.fromOwnRun) {
+        this.deps.releaseApprovals(conversationId);
+      } else {
+        // The ordinary abort (never `background`), keeping the withdrawn queue in hand: it is replayed at the end, in
+        // the original order (D118), so a stop still never eats a message.
+        ({ interrupted, withdrawn } = await this.deps.conversations.abortWithQueueRecovery(conversation, conversationId));
+      }
 
-    const seen = new Set<string>();
-    const seenSubagents = new Set<string>();
-    const failed: StopAllFailure[] = [];
-    let truncated = false;
+      const seen = new Set<string>();
+      const seenSubagents = new Set<string>();
+      const failed: StopAllFailure[] = [];
+      let truncated = false;
 
-    // 2+3. The roots dispatched straight from an origin, and the subagents spawned on one. Downstream work is
-    // cancelled by `cancelTask` itself (same `seen`, so nothing is attempted twice); a subagent hanging on the dm
-    // is **not** in `cancelOwnedWork`'s reach (it sweeps work-order sessions), which is why step 3 exists.
-    const first = this.deps.work.listInitiated(botId, conversationId);
-    truncated = truncated || first.truncated;
-    failed.push(
-      ...(
-        await this.deps.work.stopInitiated({
-          botId,
-          reason,
-          tasks: first.roots,
-          subagents: first.subagents,
-          seen,
-          seenSubagents,
-        })
-      ).failed,
-    );
+      // 2+3. The roots dispatched straight from an origin, and the subagents spawned on one. Downstream work is
+      // cancelled by `cancelTask` itself (same `seen`, so nothing is attempted twice); a subagent hanging on the dm
+      // is **not** in `cancelOwnedWork`'s reach (it sweeps work-order sessions), which is why step 3 exists.
+      const first = this.deps.work.listInitiated(botId, conversationId);
+      truncated = truncated || first.truncated;
+      failed.push(
+        ...(
+          await this.deps.work.stopInitiated({
+            botId,
+            reason,
+            tasks: first.roots,
+            subagents: first.subagents,
+            seen,
+            seenSubagents,
+          })
+        ).failed,
+      );
 
-    // 4. One more scan: anything created while the stop was running is cancelled too. Work that appears *during*
-    // this pass is reported in `left` instead of triggering a third round.
-    await options.beforeRescan?.();
-    const second = this.deps.work.listInitiated(botId, conversationId);
-    truncated = truncated || second.truncated;
-    failed.push(
-      ...(
-        await this.deps.work.stopInitiated({
-          botId,
-          reason,
-          tasks: second.roots.filter((task) => !seen.has(task.id)),
-          subagents: second.subagents.filter((run) => !seenSubagents.has(run.id)),
-          seen,
-          seenSubagents,
-        })
-      ).failed,
-    );
-    const final = this.deps.work.listInitiated(botId, conversationId);
+      // 4. One more scan: anything created while the stop was running is cancelled too. Work that appears *during*
+      // this pass is reported in `left` instead of triggering a third round.
+      await options.beforeRescan?.();
+      const second = this.deps.work.listInitiated(botId, conversationId);
+      truncated = truncated || second.truncated;
+      failed.push(
+        ...(
+          await this.deps.work.stopInitiated({
+            botId,
+            reason,
+            tasks: second.roots.filter((task) => !seen.has(task.id)),
+            subagents: second.subagents.filter((run) => !seenSubagents.has(run.id)),
+            seen,
+            seenSubagents,
+          })
+        ).failed,
+      );
+      const final = this.deps.work.listInitiated(botId, conversationId);
+
+      // What actually ended up terminal, read back from the rows rather than guessed from the calls: a downstream
+      // work order is cancelled inside `cancelTask`'s recursion and never appears in a pass's own return value, yet
+      // the note and the counters must include it. D42's `failed` verdict on a withdrawn hand-off is kept as-is.
+      const stoppedTasks = new Map<string, BoardTask>();
+      const stoppedSubagents = new Map<string, SubagentRun>();
+      for (const row of interrupted) stoppedTasks.set(row.id, row);
+      for (const initiated of [first, second]) {
+        for (const task of initiated.tasks) {
+          if (stoppedTasks.has(task.id)) continue;
+          const fresh = this.deps.db.getTask(task.id);
+          if (fresh?.status === 'cancelled') stoppedTasks.set(fresh.id, fresh);
+        }
+        for (const run of initiated.subagents) {
+          if (stoppedSubagents.has(run.id)) continue;
+          const fresh = this.deps.db.getSubagent(run.id);
+          if (fresh?.status === 'cancelled') stoppedSubagents.set(fresh.id, fresh);
+        }
+      }
+
+      // 5. Replay the queue and say what happened. A replay that throws halfway keeps what it already put back and
+      // reports `requeueFailed` — the withdrawn list lives in memory, so retrying cannot recover the rest (§4).
+      const progress = { requeuedUserMessages: 0, requeueFailed: false };
+      try {
+        await this.deps.conversations.requeueWithdrawn(conversation, withdrawn, ctx, progress);
+      } catch (error) {
+        progress.requeueFailed = true;
+        log.warn(`stop-all could not put every withdrawn input back into ${conversationId}`, error);
+      }
+      await this.deps.conversations.noteInterruptedHandoffs(conversation, interrupted, ctx);
+      return {
+        interrupted,
+        first,
+        second,
+        final,
+        failed,
+        truncated,
+        stoppedTaskRows: [...stoppedTasks.values()],
+        stoppedSubagentRows: [...stoppedSubagents.values()],
+        progress,
+      };
+    };
+
+    const { final, failed, truncated, stoppedTaskRows, stoppedSubagentRows, progress } = options.fromOwnRun
+      ? await executeStop()
+      : await this.deps.conversations.runWithRecovery(conversationId, executeStop);
+
     const left: StopAllLeft[] = [
       ...final.tasks.map((task) => ({ id: task.id, kind: 'task' as const, title: task.title })),
       ...final.subagents.map((run) => ({ id: run.id, kind: 'subagent' as const, title: run.title })),
     ];
-
-    // What actually ended up terminal, read back from the rows rather than guessed from the calls: a downstream
-    // work order is cancelled inside `cancelTask`'s recursion and never appears in a pass's own return value, yet
-    // the note and the counters must include it. D42's `failed` verdict on a withdrawn hand-off is kept as-is.
-    const stoppedTasks = new Map<string, BoardTask>();
-    const stoppedSubagents = new Map<string, SubagentRun>();
-    for (const row of interrupted) stoppedTasks.set(row.id, row);
-    for (const initiated of [first, second]) {
-      for (const task of initiated.tasks) {
-        if (stoppedTasks.has(task.id)) continue;
-        const fresh = this.deps.db.getTask(task.id);
-        if (fresh?.status === 'cancelled') stoppedTasks.set(fresh.id, fresh);
-      }
-      for (const run of initiated.subagents) {
-        if (stoppedSubagents.has(run.id)) continue;
-        const fresh = this.deps.db.getSubagent(run.id);
-        if (fresh?.status === 'cancelled') stoppedSubagents.set(fresh.id, fresh);
-      }
-    }
-
-    // 5. Replay the queue and say what happened. A replay that throws halfway keeps what it already put back and
-    // reports `requeueFailed` — the withdrawn list lives in memory, so retrying cannot recover the rest (§4).
-    const progress = { requeuedUserMessages: 0, requeueFailed: false };
-    try {
-      await this.deps.conversations.requeueWithdrawn(conversation, withdrawn, ctx, progress);
-    } catch (error) {
-      progress.requeueFailed = true;
-      log.warn(`stop-all could not put every withdrawn input back into ${conversationId}`, error);
-    }
-    await this.deps.conversations.noteInterruptedHandoffs(conversation, interrupted, ctx);
-
-    const stoppedTaskRows = [...stoppedTasks.values()];
-    const stoppedSubagentRows = [...stoppedSubagents.values()];
     if (this.deps.cancelFollowUpsForConversation) {
       await this.deps.cancelFollowUpsForConversation(conversationId);
       for (const task of stoppedTaskRows) {

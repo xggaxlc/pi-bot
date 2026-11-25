@@ -10,7 +10,11 @@
  *   （回填已经做完）才清理残留旧三表并置 `'cleaned'`；其它 phase（或没有 meta）一律 exit 5，不 DROP 有行的旧表。
  * - 其余：幂等初始化空账本（`work_items`、`work_item_events`、`work_ledger_meta` 置 `phase='cleaned'`）。
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { openDb } from '../util/db.js';
+import { createReceiptOutboxSchema, migrateLegacyReceiptsToOutbox } from './receipt-outbox-store.js';
 import { createWorkItemsSchema, ensureWorkItemFiveColumns } from './work-items-write.js';
 import { createWorkItemEventsSchema } from './work-status.js';
 
@@ -41,7 +45,59 @@ export interface WorkItemsBootOptions {
 export interface WorkItemsBootReport {
   action: 'empty-ledger' | 'noop-cleaned' | 'cleaned-legacy';
   phase: 'cleaned';
-  backupPath: null;
+  backupPath: string | null;
+}
+
+let backupSeq = 0;
+
+function backupBeforeReceiptMigration(db: DatabaseSync, dataDir: string, ts: number): string {
+  backupSeq += 1;
+  const backupDir = path.join(
+    dataDir,
+    'backups',
+    `receipt-outbox-migration-${ts}-${process.pid}-${backupSeq}`,
+  );
+  fs.mkdirSync(backupDir, { recursive: true });
+  const backupFile = path.join(backupDir, 'bot.db');
+  db.exec(`VACUUM INTO '${backupFile.replace(/'/g, "''")}'`);
+  const verify = openDb(backupFile, { readOnly: true });
+  try {
+    const row = verify.prepare('PRAGMA integrity_check').get() as { integrity_check?: unknown } | undefined;
+    if (String(row?.integrity_check ?? '').toLowerCase() !== 'ok') {
+      throw new Error(`回执迁移前备份校验失败：${String(row?.integrity_check ?? 'unknown')}`);
+    }
+  } finally {
+    verify.close();
+  }
+  return backupFile;
+}
+
+function finalizeReceiptOutbox(
+  db: DatabaseSync,
+  opts: WorkItemsBootOptions,
+  now: () => number,
+  say: (line: string) => void,
+  report: Omit<WorkItemsBootReport, 'backupPath'>,
+): WorkItemsBootReport {
+  createReceiptOutboxSchema(db);
+  let backupPath: string | null = null;
+  const ts = now();
+  const mig = migrateLegacyReceiptsToOutbox(db, {
+    now: ts,
+    beforeWriteBackup: () => {
+      if (!opts.dataDir) return;
+      const sourceDb = path.join(opts.dataDir, 'bot.db');
+      if (!fs.existsSync(sourceDb)) return;
+      backupPath = backupBeforeReceiptMigration(db, opts.dataDir, ts);
+    },
+  });
+  if (mig.migratedWorkItems > 0) {
+    say(
+      `[c1f2] 已迁 ${mig.migratedWorkItems} 条旧回执到 Outbox（receipt=${mig.createdReceipts}，自愈=${mig.healedMembers}）` +
+        (backupPath ? `；备份=${backupPath}` : ''),
+    );
+  }
+  return { ...report, backupPath };
 }
 
 function tableExists(db: DatabaseSync, name: string): boolean {
@@ -71,10 +127,11 @@ function legacyRowCount(db: DatabaseSync): number {
   return total;
 }
 
-/** 建空账本的三张表与 meta 行（不开事务，由调用方包）。 */
+/** 建空账本的四张表与 meta 行（不开事务，由调用方包）。 */
 function writeEmptyLedger(db: DatabaseSync, now: number): void {
   createWorkItemsSchema(db);
   createWorkItemEventsSchema(db);
+  createReceiptOutboxSchema(db);
   db.prepare(
     `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
      VALUES (1, 'cleaned', 0, 0, 0, ?)
@@ -132,7 +189,10 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions = {})
     if (legacyRows === 0) {
       dropLegacyTables(db, () => writeEmptyLedger(db, now()));
       say('[c1f2] 旧三表无行；已建空 work_items 账本并删除空的旧三表，phase=cleaned');
-      return { action: hasWorkItems ? 'cleaned-legacy' : 'empty-ledger', phase: 'cleaned', backupPath: null };
+      return finalizeReceiptOutbox(db, opts, now, say, {
+        action: hasWorkItems ? 'cleaned-legacy' : 'empty-ledger',
+        phase: 'cleaned',
+      });
     }
 
     if (!hasWorkItems) {
@@ -154,7 +214,10 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions = {})
 
     dropLegacyTables(db, () => ensureWorkItemFiveColumns(db));
     say('[c1f2] 已清理残留旧三表；phase=cleaned');
-    return { action: 'cleaned-legacy', phase: 'cleaned', backupPath: null };
+    return finalizeReceiptOutbox(db, opts, now, say, {
+      action: 'cleaned-legacy',
+      phase: 'cleaned',
+    });
   }
 
   const alreadyCleaned = hasWorkItems && readMetaPhase(db) === 'cleaned';
@@ -163,9 +226,8 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions = {})
     db.prepare("UPDATE work_ledger_meta SET phase = 'cleaned' WHERE id = 1").run();
   }
   say(alreadyCleaned ? '[c1f2] phase=cleaned；跳过建表' : '[c1f2] 新装：已初始化空 work_items 账本，phase=cleaned');
-  return {
+  return finalizeReceiptOutbox(db, opts, now, say, {
     action: alreadyCleaned ? 'noop-cleaned' : 'empty-ledger',
     phase: 'cleaned',
-    backupPath: null,
-  };
+  });
 }

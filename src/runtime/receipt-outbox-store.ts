@@ -1,0 +1,855 @@
+/**
+ * 回执 Outbox 持久化层（D258）：用一等表 `receipts` + `receipt_work_items` 替代分散在 `work_items.meta` 上的五个 JSON 键。
+ *
+ * 设计约束：
+ * 1. **唯一状态真值**：每条逻辑回执在 `receipts` 中只有一行与一个 `status`（`pending`/`delivered`/`exhausted`/`waived`），
+ *    结构上消灭 `delivered_at != NULL` 与 `exhausted` 并存的状态分裂（#499 / #506 / #508 / #510-2）。
+ * 2. **无 SQLite 参数上限**：批量按 `receipt_id` 查 `receipt_work_items` 一律按 {@link OUTBOX_QUERY_CHUNK_SIZE}（500）分块；
+ *    `markReceiptDelivered` 通过子查询联动更新 `work_items.delivered_at`，零 `IN (...)` 变量绑定（#510-1）。
+ * 3. **不新增 `idx_work_items_*` 索引**：索引只建在 `receipts` 与 `receipt_work_items` 上，不碰 `work_items` 既有索引命名空间。
+ * 4. **一次性历史迁移**：{@link migrateLegacyReceiptsToOutbox} 在检测到 `work_items.meta` 存在旧 `$.receipt` 键时先触发
+ *    `VACUUM INTO` 备份（由调用方注入），然后在单一 `BEGIN IMMEDIATE` 事务中归并并清除旧键。
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  RECEIPT_RETRY_SUFFIX,
+  receiptBaseIdOf,
+  receiptRetryRequestId,
+  reportBatchRequestId,
+  reportRequestId,
+  scheduledReportRequestId,
+  subagentReportRequestId,
+} from './work-ids.js';
+
+export type ReceiptKind = 'assignment' | 'subagent' | 'routine_run' | 'batch';
+export type ReceiptOutboxStatus = 'pending' | 'delivered' | 'exhausted' | 'waived';
+
+export interface LegacyCopiesPayload {
+  readonly checkLateLanding: boolean;
+  readonly copies: readonly string[];
+}
+
+export interface ReceiptOutboxRow {
+  readonly id: string;
+  readonly kind: ReceiptKind;
+  readonly conversationId: string | null;
+  readonly status: ReceiptOutboxStatus;
+  readonly attemptSeq: number;
+  readonly activeRequestId: string;
+  readonly activeSubmissionId: number | null;
+  readonly failureRetries: number;
+  readonly nextCheckAt: number | null;
+  readonly createdAt: number;
+  readonly deliveredAt: number | null;
+  readonly updatedAt: number;
+  readonly legacyCopies: LegacyCopiesPayload | null;
+  readonly workIds: readonly string[];
+}
+
+export interface EnqueueReceiptInput {
+  readonly id: string;
+  readonly kind: ReceiptKind;
+  readonly conversationId: string | null;
+  readonly workIds: readonly string[];
+  readonly createdAt: number;
+  readonly now: number;
+}
+
+/** 批量 `IN (...)` 查询分块大小，远低于 SQLite 32,766 参数上限（#510-1）。 */
+export const OUTBOX_QUERY_CHUNK_SIZE = 500;
+
+/** 迁移时保留给旧 `exhausted` 行做一次迟到落地核对的观察窗口（24 小时）。 */
+const LEGACY_ROLLBACK_WATCH_MS = 24 * 60 * 60_000;
+
+const RECEIPTS_DDL = `
+  CREATE TABLE IF NOT EXISTS receipts (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('assignment', 'subagent', 'routine_run', 'batch')),
+    conversation_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'exhausted', 'waived')),
+    attempt_seq INTEGER NOT NULL DEFAULT 0,
+    active_request_id TEXT NOT NULL,
+    active_submission_id INTEGER,
+    failure_retries INTEGER NOT NULL DEFAULT 0,
+    next_check_at INTEGER,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    legacy_copies_json TEXT
+  )`;
+
+const RECEIPT_WORK_ITEMS_DDL = `
+  CREATE TABLE IF NOT EXISTS receipt_work_items (
+    receipt_id TEXT NOT NULL,
+    work_id TEXT NOT NULL,
+    PRIMARY KEY (receipt_id, work_id)
+  )`;
+
+const OUTBOX_INDEXES: readonly string[] = [
+  "CREATE INDEX IF NOT EXISTS idx_receipts_pending ON receipts(status, next_check_at) WHERE status = 'pending'",
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_active_req ON receipts(active_request_id)',
+  'CREATE INDEX IF NOT EXISTS idx_receipt_work_items_work ON receipt_work_items(work_id)',
+];
+
+/** 幂等建表与建索引。可在 `migrateBotDb`、`bootWorkItems` 与单元测试夹具中安全重复调用。 */
+export function createReceiptOutboxSchema(db: DatabaseSync): void {
+  db.exec(RECEIPTS_DDL);
+  db.exec(RECEIPT_WORK_ITEMS_DDL);
+  for (const sql of OUTBOX_INDEXES) db.exec(sql);
+}
+
+/** 在 `SAVEPOINT` 内跑一段同步数据库操作，支持嵌套进外层事务或 `SAVEPOINT`。 */
+function withSavepoint<T>(db: DatabaseSync, name: string, fn: () => T): T {
+  db.exec(`SAVEPOINT ${name}`);
+  try {
+    const result = fn();
+    db.exec(`RELEASE ${name}`);
+    return result;
+  } catch (error) {
+    try {
+      db.exec(`ROLLBACK TO ${name}`);
+      db.exec(`RELEASE ${name}`);
+    } catch {
+      // 连接已断开时保留第一个原始异常。
+    }
+    throw error;
+  }
+}
+
+function parseLegacyCopies(raw: unknown): LegacyCopiesPayload | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  try {
+    const parsed = JSON.parse(raw) as { checkLateLanding?: unknown; copies?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+    const copies = Array.isArray(parsed.copies)
+      ? parsed.copies.filter((item): item is string => typeof item === 'string' && item !== '')
+      : [];
+    return { checkLateLanding: parsed.checkLateLanding === true, copies };
+  } catch {
+    return null;
+  }
+}
+
+interface RawReceiptRow {
+  id: unknown;
+  kind: unknown;
+  conversation_id: unknown;
+  status: unknown;
+  attempt_seq: unknown;
+  active_request_id: unknown;
+  active_submission_id: unknown;
+  failure_retries: unknown;
+  next_check_at: unknown;
+  created_at: unknown;
+  delivered_at: unknown;
+  updated_at: unknown;
+  legacy_copies_json: unknown;
+}
+
+function mapReceiptRow(row: RawReceiptRow, workIds: readonly string[]): ReceiptOutboxRow {
+  const conv = row.conversation_id;
+  const subId = row.active_submission_id;
+  const nextCheck = row.next_check_at;
+  const delivered = row.delivered_at;
+  return {
+    id: String(row.id),
+    kind: String(row.kind) as ReceiptKind,
+    conversationId: typeof conv === 'string' && conv !== '' ? conv : null,
+    status: String(row.status) as ReceiptOutboxStatus,
+    attemptSeq: Number(row.attempt_seq ?? 0),
+    activeRequestId: String(row.active_request_id),
+    activeSubmissionId: subId === null || subId === undefined ? null : Number(subId),
+    failureRetries: Number(row.failure_retries ?? 0),
+    nextCheckAt: nextCheck === null || nextCheck === undefined ? null : Number(nextCheck),
+    createdAt: Number(row.created_at),
+    deliveredAt: delivered === null || delivered === undefined ? null : Number(delivered),
+    updatedAt: Number(row.updated_at),
+    legacyCopies: parseLegacyCopies(row.legacy_copies_json),
+    workIds,
+  };
+}
+
+/** 按 `OUTBOX_QUERY_CHUNK_SIZE` 分块批量加载 `receipt_work_items`，避免触及 SQLite 参数上限。 */
+function loadWorkIdsByReceiptIds(db: DatabaseSync, receiptIds: readonly string[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  if (receiptIds.length === 0) return map;
+  for (let offset = 0; offset < receiptIds.length; offset += OUTBOX_QUERY_CHUNK_SIZE) {
+    const chunk = receiptIds.slice(offset, offset + OUTBOX_QUERY_CHUNK_SIZE);
+    const marks = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT receipt_id, work_id
+           FROM receipt_work_items
+          WHERE receipt_id IN (${marks})
+          ORDER BY work_id ASC`,
+      )
+      .all(...chunk) as unknown as Array<{ receipt_id: unknown; work_id: unknown }>;
+    for (const row of rows) {
+      const rid = String(row.receipt_id);
+      const wid = String(row.work_id);
+      const bucket = map.get(rid);
+      if (bucket === undefined) map.set(rid, [wid]);
+      else bucket.push(wid);
+    }
+  }
+  return map;
+}
+
+/** 幂等入队一条回执记录与其关联的工作项；可安全嵌套在 `applyWithReceipt` 的 `SAVEPOINT` 中。 */
+export function enqueueReceipt(db: DatabaseSync, input: EnqueueReceiptInput): boolean {
+  if (input.workIds.length === 0) return false;
+  return withSavepoint(db, 'receipt_enqueue', () => {
+    const inserted = db
+      .prepare(
+        `INSERT INTO receipts (
+           id, kind, conversation_id, status, attempt_seq, active_request_id,
+           active_submission_id, failure_retries, next_check_at, created_at, delivered_at, updated_at, legacy_copies_json
+         ) VALUES (?, ?, ?, 'pending', 0, ?, NULL, 0, NULL, ?, NULL, ?, NULL)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(input.id, input.kind, input.conversationId, input.id, input.createdAt, input.now);
+    const linkStmt = db.prepare(
+      'INSERT INTO receipt_work_items (receipt_id, work_id) VALUES (?, ?) ON CONFLICT(receipt_id, work_id) DO NOTHING',
+    );
+    for (const workId of input.workIds) {
+      linkStmt.run(input.id, workId);
+    }
+    return Number(inserted.changes ?? 0) > 0;
+  });
+}
+
+export function getReceipt(db: DatabaseSync, receiptId: string): ReceiptOutboxRow | undefined {
+  const row = db.prepare('SELECT * FROM receipts WHERE id = ?').get(receiptId) as RawReceiptRow | undefined;
+  if (row === undefined) return undefined;
+  const workIds = (
+    db
+      .prepare('SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC')
+      .all(receiptId) as unknown as Array<{ work_id: unknown }>
+  ).map((item) => String(item.work_id));
+  return mapReceiptRow(row, workIds);
+}
+
+/** 按工作项 id 查其对应的回执行（优先返回仍在 `pending` 且最新创建的那一条）。 */
+export function getReceiptForWork(db: DatabaseSync, workId: string): ReceiptOutboxRow | undefined {
+  const row = db
+    .prepare(
+      `SELECT r.*
+         FROM receipts r
+         JOIN receipt_work_items w ON w.receipt_id = r.id
+        WHERE w.work_id = ?
+        ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC, r.rowid DESC
+        LIMIT 1`,
+    )
+    .get(workId) as RawReceiptRow | undefined;
+  if (row === undefined) return undefined;
+  const receiptId = String(row.id);
+  const workIds = (
+    db
+      .prepare('SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC')
+      .all(receiptId) as unknown as Array<{ work_id: unknown }>
+  ).map((item) => String(item.work_id));
+  return mapReceiptRow(row, workIds);
+}
+
+/**
+ * 通过排队提交携带的 `requestId` 精确反查所属的逻辑回执 id：
+ * 先走唯一索引 `active_request_id = ?`（含升级收编来的旧 `receipt-copy:`），再剥去 `:re` / `:a<k>` 回查 `id = ?`。
+ */
+export function findReceiptIdByRequestId(db: DatabaseSync, requestId: string): string | undefined {
+  const byActive = db.prepare('SELECT id FROM receipts WHERE active_request_id = ?').get(requestId) as
+    | { id?: unknown }
+    | undefined;
+  if (typeof byActive?.id === 'string' && byActive.id !== '') return byActive.id;
+  const baseId = receiptBaseIdOf(requestId);
+  const byId = db.prepare('SELECT id FROM receipts WHERE id = ?').get(baseId) as { id?: unknown } | undefined;
+  return typeof byId?.id === 'string' && byId.id !== '' ? byId.id : undefined;
+}
+
+export interface DueReceiptsQuery {
+  readonly limit?: number;
+  readonly after?: { readonly createdAt: number; readonly id: string };
+}
+
+/** 查询到期待巡检的 `pending` 回执（走部分索引，支持游标分页）。 */
+export function listDueReceipts(
+  db: DatabaseSync,
+  now: number,
+  options: DueReceiptsQuery = {},
+): readonly ReceiptOutboxRow[] {
+  const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
+  const rows = (
+    options.after === undefined
+      ? db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'pending'
+                AND (next_check_at IS NULL OR next_check_at <= ?)
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(now, limit)
+      : db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'pending'
+                AND (next_check_at IS NULL OR next_check_at <= ?)
+                AND (created_at > ? OR (created_at = ? AND id > ?))
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(now, options.after.createdAt, options.after.createdAt, options.after.id, limit)
+  ) as unknown as RawReceiptRow[];
+  const ids = rows.map((row) => String(row.id));
+  const workMap = loadWorkIdsByReceiptIds(db, ids);
+  return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
+}
+
+/** 列出全部 `pending` 回执（忽略 `next_check_at`，供强制清仓与测试调用）。 */
+export function listAllPendingReceipts(
+  db: DatabaseSync,
+  options: DueReceiptsQuery = {},
+): readonly ReceiptOutboxRow[] {
+  const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
+  const rows = (
+    options.after === undefined
+      ? db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'pending'
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(limit)
+      : db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'pending'
+                AND (created_at > ? OR (created_at = ? AND id > ?))
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(options.after.createdAt, options.after.createdAt, options.after.id, limit)
+  ) as unknown as RawReceiptRow[];
+  const ids = rows.map((row) => String(row.id));
+  const workMap = loadWorkIdsByReceiptIds(db, ids);
+  return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
+}
+
+/** 启动后一次性检查：仍带 `legacy_copies_json`（升级前旧副本或近期 `exhausted` 待迟到落地确认）的回执。 */
+export function listLegacyReconcileReceipts(db: DatabaseSync): readonly ReceiptOutboxRow[] {
+  const rows = db
+    .prepare('SELECT * FROM receipts WHERE legacy_copies_json IS NOT NULL ORDER BY created_at ASC, id ASC')
+    .all() as unknown as RawReceiptRow[];
+  const ids = rows.map((row) => String(row.id));
+  const workMap = loadWorkIdsByReceiptIds(db, ids);
+  return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
+}
+
+/**
+ * 原子盖章送达：同一个 `SAVEPOINT` 内将 `receipts.status` 置为 `'delivered'` 并同步补全所有关联 `work_items.delivered_at`。
+ */
+export function markReceiptDelivered(
+  db: DatabaseSync,
+  receiptId: string,
+  at: number,
+  options?: { readonly allowFromExhausted?: boolean; readonly now?: number },
+): boolean {
+  if (!Number.isFinite(at)) throw new Error(`markReceiptDelivered: at 不是有限数（${String(at)}）`);
+  const updatedAt = options?.now ?? at;
+  const statusFilter = options?.allowFromExhausted ? "('pending', 'exhausted')" : "('pending')";
+  return withSavepoint(db, 'receipt_deliver', () => {
+    const res = db
+      .prepare(
+        `UPDATE receipts
+            SET status = 'delivered',
+                delivered_at = ?,
+                next_check_at = NULL,
+                legacy_copies_json = NULL,
+                updated_at = ?
+          WHERE id = ?
+            AND status IN ${statusFilter}`,
+      )
+      .run(at, updatedAt, receiptId);
+    if (Number(res.changes ?? 0) === 0) return false;
+    db.prepare(
+      `UPDATE work_items
+          SET delivered_at = ?
+        WHERE id IN (SELECT work_id FROM receipt_work_items WHERE receipt_id = ?)
+          AND delivered_at IS NULL`,
+    ).run(at, receiptId);
+    return true;
+  });
+}
+
+export function markReceiptWaiting(
+  db: DatabaseSync,
+  receiptId: string,
+  nextCheckAt: number,
+  submissionId?: number | null,
+  now = Date.now(),
+): boolean {
+  if (!Number.isFinite(nextCheckAt)) throw new Error(`markReceiptWaiting: nextCheckAt 不是有限数（${String(nextCheckAt)}）`);
+  const res =
+    submissionId === undefined
+      ? db
+          .prepare(
+            `UPDATE receipts
+                SET next_check_at = ?, updated_at = ?
+              WHERE id = ? AND status = 'pending'`,
+          )
+          .run(nextCheckAt, now, receiptId)
+      : db
+          .prepare(
+            `UPDATE receipts
+                SET next_check_at = ?, active_submission_id = ?, updated_at = ?
+              WHERE id = ? AND status = 'pending'`,
+          )
+          .run(nextCheckAt, submissionId, now, receiptId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function recordReceiptSubmission(
+  db: DatabaseSync,
+  receiptId: string,
+  attemptSeq: number,
+  submissionId: number | null,
+  conversationId?: string | null,
+  now = Date.now(),
+): boolean {
+  const res =
+    conversationId === undefined || conversationId === null
+      ? db
+          .prepare(
+            `UPDATE receipts
+                SET active_submission_id = ?, updated_at = ?
+              WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
+          )
+          .run(submissionId, now, receiptId, attemptSeq)
+      : db
+          .prepare(
+            `UPDATE receipts
+                SET active_submission_id = ?,
+                    conversation_id = COALESCE(conversation_id, ?),
+                    updated_at = ?
+              WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
+          )
+          .run(submissionId, conversationId, now, receiptId, attemptSeq);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/**
+ * CAS 推进尝试序号与 `active_request_id`（必须先确认前一个活跃提交已死亡且无 entry）。
+ */
+export function advanceReceiptAttempt(
+  db: DatabaseSync,
+  input: {
+    readonly receiptId: string;
+    readonly expectedAttemptSeq: number;
+    readonly nextAttemptSeq: number;
+    readonly nextRequestId: string;
+    readonly incrementFailureRetry: boolean;
+    readonly now: number;
+  },
+): boolean {
+  const delta = input.incrementFailureRetry ? 1 : 0;
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET attempt_seq = ?,
+              active_request_id = ?,
+              active_submission_id = NULL,
+              next_check_at = NULL,
+              legacy_copies_json = NULL,
+              failure_retries = failure_retries + ?,
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'pending'
+          AND attempt_seq = ?`,
+    )
+    .run(
+      input.nextAttemptSeq,
+      input.nextRequestId,
+      delta,
+      input.now,
+      input.receiptId,
+      input.expectedAttemptSeq,
+    );
+  return Number(res.changes ?? 0) > 0;
+}
+
+/** 启动一次性收编：将升级前队列里还在排队的旧 `receipt-copy:` 正式接管为唯一 `active_request_id`。 */
+export function adoptLegacyActiveAttempt(
+  db: DatabaseSync,
+  input: {
+    readonly receiptId: string;
+    readonly requestId: string;
+    readonly submissionId: number | null;
+    readonly nextAttemptSeq: number;
+    readonly now: number;
+  },
+): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET active_request_id = ?,
+              active_submission_id = ?,
+              attempt_seq = ?,
+              legacy_copies_json = NULL,
+              updated_at = ?
+        WHERE id = ? AND status = 'pending'`,
+    )
+    .run(input.requestId, input.submissionId, input.nextAttemptSeq, input.now, input.receiptId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function clearLegacyCopies(db: DatabaseSync, receiptId: string, now = Date.now()): void {
+  db.prepare('UPDATE receipts SET legacy_copies_json = NULL, updated_at = ? WHERE id = ?').run(now, receiptId);
+}
+
+export function markReceiptExhausted(
+  db: DatabaseSync,
+  receiptId: string,
+  expectedAttemptSeq: number,
+  now = Date.now(),
+): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET status = 'exhausted',
+              next_check_at = NULL,
+              legacy_copies_json = NULL,
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'pending'
+          AND attempt_seq = ?`,
+    )
+    .run(now, receiptId, expectedAttemptSeq);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function markReceiptWaived(db: DatabaseSync, receiptId: string, now = Date.now()): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET status = 'waived',
+              next_check_at = NULL,
+              legacy_copies_json = NULL,
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'pending'`,
+    )
+    .run(now, receiptId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/** 按工作项 id 将仍在 `pending` 的回执置为 `waived`（例如定时任务跟进被抑制）。 */
+export function waiveReceiptForWork(db: DatabaseSync, workId: string, now = Date.now()): number {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET status = 'waived',
+              next_check_at = NULL,
+              legacy_copies_json = NULL,
+              updated_at = ?
+        WHERE status = 'pending'
+          AND id IN (SELECT receipt_id FROM receipt_work_items WHERE work_id = ?)`,
+    )
+    .run(now, workId);
+  return Number(res.changes ?? 0);
+}
+
+/** 构造一条工作项对应的逻辑回执 id。 */
+export function receiptIdForWorkItem(input: {
+  readonly workId: string;
+  readonly kind: string;
+  readonly resumeRound?: number;
+}): string | undefined {
+  if (input.kind === 'routine_run') return scheduledReportRequestId(input.workId);
+  if (input.kind === 'assignment') return reportRequestId(input.workId, input.resumeRound ?? 0);
+  if (input.kind === 'subagent') return subagentReportRequestId(input.workId);
+  return undefined;
+}
+
+/** 读取升级前遗留 `work_items.meta` 中曾写过的回执键（仅一次性迁移函数使用）。 */
+interface LegacyMetaKeys {
+  readonly receipt?: 'required' | 'silent' | 'waived' | 'exhausted';
+  readonly receiptId?: string;
+  readonly receiptAttempts: number;
+  readonly nextCheckAt?: number;
+  readonly receiptCopies: readonly string[];
+}
+
+function parseLegacyMetaKeys(meta: unknown): LegacyMetaKeys {
+  if (typeof meta !== 'string' || meta.trim() === '') return { receiptAttempts: 0, receiptCopies: [] };
+  try {
+    const parsed = JSON.parse(meta) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { receiptAttempts: 0, receiptCopies: [] };
+    }
+    const receipt = parsed.receipt;
+    const validReceipt =
+      receipt === 'required' || receipt === 'silent' || receipt === 'waived' || receipt === 'exhausted'
+        ? receipt
+        : undefined;
+    const receiptId = typeof parsed.receipt_id === 'string' && parsed.receipt_id !== '' ? parsed.receipt_id : undefined;
+    const attempts =
+      typeof parsed.receipt_attempts === 'number' && Number.isFinite(parsed.receipt_attempts)
+        ? Math.max(0, Math.trunc(parsed.receipt_attempts))
+        : 0;
+    const nextCheckAt =
+      typeof parsed.next_check_at === 'number' && Number.isFinite(parsed.next_check_at)
+        ? parsed.next_check_at
+        : undefined;
+    const copies = Array.isArray(parsed.receipt_copies)
+      ? parsed.receipt_copies.filter((item): item is string => typeof item === 'string' && item !== '')
+      : [];
+    return {
+      ...(validReceipt === undefined ? {} : { receipt: validReceipt }),
+      ...(receiptId === undefined ? {} : { receiptId }),
+      receiptAttempts: attempts,
+      ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
+      receiptCopies: copies,
+    };
+  } catch {
+    return { receiptAttempts: 0, receiptCopies: [] };
+  }
+}
+
+function stripLegacyRetrySuffix(requestId: string): string {
+  return requestId.endsWith(RECEIPT_RETRY_SUFFIX) ? requestId.slice(0, -RECEIPT_RETRY_SUFFIX.length) : requestId;
+}
+
+export interface LegacyMigrationResult {
+  readonly migratedWorkItems: number;
+  readonly createdReceipts: number;
+  readonly healedMembers: number;
+}
+
+/**
+ * 一次性把旧版 `work_items.meta.receipt*` 迁入 `receipts` + `receipt_work_items` 并清掉旧 JSON 键（D24 / D258）。
+ *
+ * - 先只读探测是否命中旧行；0 行时不触发备份也不开写事务（幂等）。
+ * - 命中旧行时先调用 `options.beforeWriteBackup()`（由启动闸门用 `VACUUM INTO` 备份），备份成功后才开事务落库。
+ * - 自动自愈 #508-2 与 #510-2 历史遗留混态批：只要同批任意成员已有 `delivered_at`，整批落为 `delivered` 并补齐所有成员。
+ */
+export function migrateLegacyReceiptsToOutbox(
+  db: DatabaseSync,
+  options: { readonly now?: number; readonly beforeWriteBackup?: () => void } = {},
+): LegacyMigrationResult {
+  const hasWorkItems = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_items'")
+    .get();
+  if (hasWorkItems === undefined) return { migratedWorkItems: 0, createdReceipts: 0, healedMembers: 0 };
+
+  const probe = db
+    .prepare("SELECT 1 FROM work_items WHERE json_extract(meta, '$.receipt') IS NOT NULL LIMIT 1")
+    .get();
+  if (probe === undefined) return { migratedWorkItems: 0, createdReceipts: 0, healedMembers: 0 };
+
+  createReceiptOutboxSchema(db);
+  options.beforeWriteBackup?.();
+
+  const now = options.now ?? Date.now();
+  const rows = db
+    .prepare(
+      `SELECT id, kind, origin_conversation_id, resume_round, created_at, completed_at, delivered_at, meta
+         FROM work_items
+        WHERE json_extract(meta, '$.receipt') IS NOT NULL
+        ORDER BY COALESCE(completed_at, created_at) ASC, id ASC`,
+    )
+    .all() as unknown as Array<{
+    id: unknown;
+    kind: unknown;
+    origin_conversation_id: unknown;
+    resume_round: unknown;
+    created_at: unknown;
+    completed_at: unknown;
+    delivered_at: unknown;
+    meta: unknown;
+  }>;
+
+  if (rows.length === 0) return { migratedWorkItems: 0, createdReceipts: 0, healedMembers: 0 };
+
+  interface LegacyMember {
+    readonly workId: string;
+    readonly kind: string;
+    readonly originConversationId: string | null;
+    readonly createdAt: number;
+    readonly completedAt: number | null;
+    readonly deliveredAt: number | null;
+    readonly keys: LegacyMetaKeys;
+  }
+
+  const groups = new Map<string, LegacyMember[]>();
+  const allWorkIds: string[] = [];
+
+  for (const row of rows) {
+    const workId = String(row.id);
+    allWorkIds.push(workId);
+    const kind = String(row.kind);
+    const origin =
+      typeof row.origin_conversation_id === 'string' && row.origin_conversation_id !== ''
+        ? row.origin_conversation_id
+        : null;
+    const resumeRound = typeof row.resume_round === 'number' ? row.resume_round : Number(row.resume_round ?? 0);
+    const createdAt = Number(row.created_at ?? now);
+    const completedAt =
+      row.completed_at !== null && row.completed_at !== undefined && Number.isFinite(Number(row.completed_at))
+        ? Number(row.completed_at)
+        : null;
+    const deliveredAt =
+      row.delivered_at !== null && row.delivered_at !== undefined && Number.isFinite(Number(row.delivered_at))
+        ? Number(row.delivered_at)
+        : null;
+    const keys = parseLegacyMetaKeys(row.meta);
+    const groupKey =
+      keys.receiptId !== undefined
+        ? stripLegacyRetrySuffix(keys.receiptId)
+        : receiptIdForWorkItem({ workId, kind, resumeRound }) ??
+          reportBatchRequestId(origin ?? 'unknown', completedAt ?? createdAt);
+
+    const member: LegacyMember = {
+      workId,
+      kind,
+      originConversationId: origin,
+      createdAt,
+      completedAt,
+      deliveredAt,
+      keys,
+    };
+    const bucket = groups.get(groupKey);
+    if (bucket === undefined) groups.set(groupKey, [member]);
+    else bucket.push(member);
+  }
+
+  let createdReceipts = 0;
+  let healedMembers = 0;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const insertReceiptStmt = db.prepare(
+      `INSERT INTO receipts (
+         id, kind, conversation_id, status, attempt_seq, active_request_id,
+         active_submission_id, failure_retries, next_check_at, created_at, delivered_at, updated_at, legacy_copies_json
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
+    );
+    const insertLinkStmt = db.prepare(
+      'INSERT INTO receipt_work_items (receipt_id, work_id) VALUES (?, ?) ON CONFLICT(receipt_id, work_id) DO NOTHING',
+    );
+    const healDeliveredStmt = db.prepare(
+      'UPDATE work_items SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL',
+    );
+    const stripMetaStmt = db.prepare(
+      `UPDATE work_items
+          SET meta = json_remove(
+                COALESCE(meta, '{}'),
+                '$.receipt',
+                '$.receipt_id',
+                '$.receipt_attempts',
+                '$.next_check_at',
+                '$.receipt_copies'
+              )
+        WHERE id = ?`,
+    );
+
+    for (const [groupKey, members] of groups) {
+      const states = members.map((m) => m.keys.receipt);
+      // 全为 silent：无需进入 Outbox，清掉旧键即可。
+      if (states.every((s) => s === 'silent')) continue;
+
+      const isBatch = members.length > 1 || groupKey.startsWith('report-batch:');
+      const kind: ReceiptKind = isBatch
+        ? 'batch'
+        : members[0]!.kind === 'routine_run'
+          ? 'routine_run'
+          : members[0]!.kind === 'subagent'
+            ? 'subagent'
+            : 'assignment';
+      const conversationId = members.find((m) => m.originConversationId !== null)?.originConversationId ?? null;
+      const hasRetry = members.some((m) => m.keys.receiptId?.endsWith(RECEIPT_RETRY_SUFFIX) === true);
+      const attemptSeq = hasRetry ? 1 : 0;
+      const activeRequestId = hasRetry ? receiptRetryRequestId(groupKey) : groupKey;
+      const failureRetries = Math.max(
+        attemptSeq,
+        ...members.map((m) => m.keys.receiptAttempts),
+      );
+      const minCreatedAt = Math.min(...members.map((m) => m.completedAt ?? m.createdAt));
+
+      const copies: string[] = [];
+      for (const member of members) {
+        for (const copy of member.keys.receiptCopies) {
+          if (!copies.includes(copy)) copies.push(copy);
+        }
+      }
+
+      const deliveredAts = members.map((m) => m.deliveredAt).filter((v): v is number => v !== null);
+      let status: ReceiptOutboxStatus;
+      let deliveredAt: number | null = null;
+      let nextCheckAt: number | null = null;
+      let legacyCopiesJson: string | null = null;
+
+      if (deliveredAts.length > 0) {
+        status = 'delivered';
+        deliveredAt = Math.min(...deliveredAts);
+      } else if (states.some((s) => s === 'required')) {
+        status = 'pending';
+        const checks = members.map((m) => m.keys.nextCheckAt).filter((v): v is number => v !== undefined);
+        nextCheckAt = checks.length > 0 ? Math.min(...checks) : null;
+        if (copies.length > 0) {
+          legacyCopiesJson = JSON.stringify({ checkLateLanding: false, copies } satisfies LegacyCopiesPayload);
+        }
+      } else if (states.some((s) => s === 'exhausted')) {
+        status = 'exhausted';
+        const hadSubmission = members.some((m) => m.keys.receiptId !== undefined);
+        if (hadSubmission && minCreatedAt + LEGACY_ROLLBACK_WATCH_MS >= now) {
+          legacyCopiesJson = JSON.stringify({ checkLateLanding: true, copies } satisfies LegacyCopiesPayload);
+        }
+      } else {
+        status = 'waived';
+      }
+
+      const inserted = insertReceiptStmt.run(
+        groupKey,
+        kind,
+        conversationId,
+        status,
+        attemptSeq,
+        activeRequestId,
+        failureRetries,
+        nextCheckAt,
+        minCreatedAt,
+        deliveredAt,
+        now,
+        legacyCopiesJson,
+      );
+      if (Number(inserted.changes ?? 0) > 0) createdReceipts += 1;
+
+      for (const member of members) {
+        insertLinkStmt.run(groupKey, member.workId);
+        if (deliveredAt !== null && member.deliveredAt === null) {
+          healedMembers += Number(healDeliveredStmt.run(deliveredAt, member.workId).changes ?? 0);
+        }
+      }
+    }
+
+    for (const workId of allWorkIds) {
+      stripMetaStmt.run(workId);
+    }
+
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // 连接已断开时保留第一个原始异常。
+    }
+    throw error;
+  }
+
+  return { migratedWorkItems: allWorkIds.length, createdReceipts, healedMembers };
+}

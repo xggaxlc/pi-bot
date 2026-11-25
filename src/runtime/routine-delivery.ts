@@ -19,6 +19,7 @@ import { createLogger } from '../log.js';
 import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
 import { toReceiptRecord } from './delivery-ledger.js';
+import { waiveReceiptForWork } from './receipt-outbox-store.js';
 import type { RoutineSettleInput, RoutineSettleResult, RoutineSettleStatus } from './routine-settle.js';
 import {
   followUpInFlight,
@@ -64,6 +65,8 @@ export interface ScheduledRunDelivery {
    * 失败 / 超时 / 取消不看它（一律投递）。
    */
   notify?: boolean;
+  /** Outbox 重试 / 恢复时覆盖写卡的 `requestId`（D258），默认为 `scheduledReportRequestId(runId)`。 */
+  reportRequestId?: string;
 }
 
 /** `deliver` 里哪两档会叫醒主对话（`card` 只写卡片）。 */
@@ -183,7 +186,7 @@ export class RoutineDelivery {
       const submission = await dm.submit(
         {
           type: 'write',
-          requestId: scheduledReportRequestId(info.runId),
+          requestId: info.reportRequestId ?? scheduledReportRequestId(info.runId),
           entry: {
             kind: 'app.scheduled-report',
             data: {
@@ -312,10 +315,7 @@ export class RoutineDelivery {
           SET meta = json_set(COALESCE(meta, '{}'), '$.followup_suppressed_by', ?, '$.followup_suppressed_reason', ?)
         WHERE id = ? AND kind = 'routine_run'`,
     ).run(previousRunId, reason, runId);
-    db.prepare(
-      `UPDATE work_items SET meta = json_set(meta, '$.receipt', 'waived')
-        WHERE id = ? AND kind = 'routine_run' AND delivered_at IS NULL AND json_extract(meta, '$.receipt') = 'required'`,
-    ).run(runId);
+    waiveReceiptForWork(db, runId, this.deps.now());
   }
 
   /**

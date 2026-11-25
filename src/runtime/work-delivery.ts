@@ -23,8 +23,15 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf } from './ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
-import { supersedeQueuedReceiptCopies } from './receipt-queue.js';
-import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, failureCopy, type FailureReason } from './turn-limit.js';
+import {
+  PROVIDER_ERROR_EMPTY,
+  PROVIDER_ERROR_PREFIX,
+  PROVIDER_ERROR_REASON,
+  TURN_LIMIT_NO_TEXT,
+  TURN_LIMIT_REASON,
+  failureCopy,
+  type FailureReason,
+} from './turn-limit.js';
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
@@ -76,6 +83,23 @@ export interface ReceiptCopyInput {
   readonly errorText?: string;
 }
 
+function receiptFailureCopyOf(input: ReceiptCopyInput): ReturnType<typeof failureCopy> | undefined {
+  if (input.status !== 'failed') return undefined;
+  if (input.failureReason === PROVIDER_ERROR_REASON && input.errorText === undefined) {
+    const stored = (input.error ?? '').trim();
+    if (stored.startsWith(PROVIDER_ERROR_PREFIX) || stored === PROVIDER_ERROR_EMPTY) {
+      return { error: stored, progress: '模型服务出错' };
+    }
+    return failureCopy({ failureReason: input.failureReason, errorText: stored || undefined });
+  }
+  return failureCopy({
+    failureReason: input.failureReason,
+    turns: input.turns,
+    maxTurns: input.maxTurns,
+    errorText: input.errorText,
+  });
+}
+
 /**
  * 回执正文：标题句 + 正文，**不含页脚**（页脚三种回执共用一句，见 `receiptFooter`）。
  *
@@ -95,15 +119,7 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
     const body = neutralizeIdentityPrefixes(input.result.trim()) || renderPrompt('events/subagent-empty');
     return `${header}\n\n${body}`;
   }
-  const failure =
-    input.status === 'failed'
-      ? failureCopy({
-          failureReason: input.failureReason,
-          turns: input.turns,
-          maxTurns: input.maxTurns,
-          errorText: input.errorText,
-        })
-      : undefined;
+  const failure = receiptFailureCopyOf(input);
   const header =
     input.status === 'completed'
       ? renderPrompt('events/task-header-completed', { task: { id: input.workId, title } })
@@ -156,6 +172,21 @@ async function deliverTerminal(wiring: WorkDeliveryWiring, delivery: WorkDeliver
 }
 
 /**
+ * 终态交付里「父会话回执 input 之外」的副作用（执行方 DM 卡 / 记忆蒸馏 / journal / 进度文案），
+ * 由 ReceiptOutbox 完成单条受控派发后调用，避免二次向父会话提交 `input`。
+ */
+export async function deliverTerminalSides(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
+  if (delivery.kind === 'assignment') {
+    const copy = receiptCopyOf(copyInputOf(delivery));
+    await assignmentSides(wiring, delivery, copy);
+    return;
+  }
+  if (delivery.kind === 'subagent') {
+    await subagentSides(wiring, delivery);
+  }
+}
+
+/**
  * 取消回执：display-only，不叫醒模型。
  *
  * - 工单：派单方会话一条 `app.note`（与旧 `abort` 同一句、同一个形状——它本来就没有 requestId）。
@@ -193,7 +224,7 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
   const parent = await parentOf(wiring, delivery.originConversationId);
   if (parent && delivery.originConversationId) {
     try {
-      const submission = await parent.submit(
+      await parent.submit(
         {
           type: 'input',
           content: renderPrompt('events/work-receipt', {
@@ -221,16 +252,6 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
         },
         ctx,
       );
-      try {
-        await supersedeQueuedReceiptCopies({
-          harness: wiring.harness(),
-          conversationId: delivery.originConversationId,
-          workId: delivery.workId,
-          keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
-        });
-      } catch (error) {
-        log.warn(`clearing queued duplicates of the assignment receipt ${delivery.workId} failed`, error);
-      }
     } catch (error) {
       log.warn(`submitting assignment receipt ${delivery.workId} to origin conversation failed`, error);
     }
@@ -314,7 +335,7 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
     if (parent && parentCid) {
       const copy = receiptCopyOf(copyInputOf(delivery));
       try {
-        const submission = await parent.submit(
+        await parent.submit(
           {
             type: 'input',
             content: renderPrompt('events/work-receipt', {
@@ -344,18 +365,6 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
           },
           ctx,
         );
-        // 同一份回执可能还有别的排队副本（旧版本 `requeueWithdrawn` 重投出来的匿名那条）。这次已经交出去了，
-        // 副本再多交一遍就是第二条回执，排着不动就是一行永远「排队中」——结算成 superseded 并移出队列。
-        try {
-          await supersedeQueuedReceiptCopies({
-            harness: wiring.harness(),
-            conversationId: parentCid,
-            workId: delivery.workId,
-            keepSubmissionId: submission?.id === undefined ? undefined : Number(submission.id),
-          });
-        } catch (error) {
-          log.warn(`clearing queued duplicates of the subagent receipt ${delivery.workId} failed`, error);
-        }
       } catch (error) {
         log.warn(`submitting subagent receipt ${delivery.workId} to parent conversation failed`, error);
       }

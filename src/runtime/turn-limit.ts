@@ -87,6 +87,9 @@ export function truncateFailureText(text: string): string {
   return clean.length <= FAILURE_TEXT_LIMIT ? clean : `${clean.slice(0, FAILURE_TEXT_LIMIT)}…`;
 }
 
+export const PROVIDER_ERROR_PREFIX = '模型服务出错：';
+export const PROVIDER_ERROR_EMPTY = '模型服务出错（供应商没有给出原因）';
+
 /**
  * `failure_reason` → 两句文案（D146）。空串 / 不认识的取值返回 `undefined`，调用方保留原有兑底。
  *
@@ -103,7 +106,7 @@ export function failureCopy(input: {
   if (input.failureReason === PROVIDER_ERROR_REASON) {
     const text = (input.errorText ?? '').trim();
     return {
-      error: text ? `模型服务出错：${truncateFailureText(text)}` : '模型服务出错（供应商没有给出原因）',
+      error: text ? `${PROVIDER_ERROR_PREFIX}${truncateFailureText(text)}` : PROVIDER_ERROR_EMPTY,
       progress: '模型服务出错',
     };
   }
