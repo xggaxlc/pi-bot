@@ -30,8 +30,10 @@ const log = createLogger('db');
  * - 7: add `receipts` and `receipt_work_items` single-writer receipt outbox tables (D258).
  * - 8: add partial index `idx_receipts_late_landing` on `receipts(next_check_at) WHERE status = 'exhausted'`
  *   for the late-landing watch window swept every 60 s (#499).
+ * - 9: add `receipts.withdrawn_at` — the durable Stop-withdrawal intent (#512-1) that keeps a receipt from being
+ *   given up when the process dies between the withdrawal and `recoverWithdrawn`.
  */
-export const BOT_DB_SCHEMA_VERSION = 8;
+export const BOT_DB_SCHEMA_VERSION = 9;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。

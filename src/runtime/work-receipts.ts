@@ -91,6 +91,10 @@ export class WorkReceipts {
       readRecord: (conversationId, requestId) => this.readRecord(conversationId, requestId),
       submit: (target, requestId, row) => this.submit(target, requestId, row),
       writeExhaustedNote: (row, reason) => this.writeExhaustedNote(row, reason),
+      // 启动对账只允许留一条在途提交（#512-2）：多出来的排队项在底座里当场撤回。
+      withdrawSubmission: async (conversationId, submissionId) => {
+        await this.deps.harness().abortSubmission(submissionId as never, ctx, conversationIdOf(conversationId));
+      },
     };
   }
 
