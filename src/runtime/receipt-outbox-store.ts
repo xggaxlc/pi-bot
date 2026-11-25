@@ -10,6 +10,7 @@
  * 4. **一次性历史迁移**：{@link migrateLegacyReceiptsToOutbox} 在检测到 `work_items.meta` 存在旧 `$.receipt` 键时先触发
  *    `VACUUM INTO` 备份（由调用方注入），然后在单一 `BEGIN IMMEDIATE` 事务中归并并清除旧键。
  */
+import { migrationWatchEligible } from './receipt-lifecycle.js';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   RECEIPT_RETRY_SUFFIX,
@@ -67,13 +68,12 @@ export interface EnqueueReceiptInput {
 /** 批量 `IN (...)` 查询分块大小，远低于 SQLite 32,766 参数上限（#510-1）。 */
 export const OUTBOX_QUERY_CHUNK_SIZE = 500;
 
-/** 迁移时保留给旧 `exhausted` 行做一次迟到落地核对的观察窗口（24 小时）。 */
-const LEGACY_ROLLBACK_WATCH_MS = 24 * 60 * 60_000;
+
 
 /**
  * **运行期**判死（`exhausted`）之后保留的「迟到落地」观察窗口（10 分钟）。
  *
- * 迁移期的 24 小时窗口（{@link LEGACY_ROLLBACK_WATCH_MS}）解决的是**跨天**场景：升级前判死的行可能第二天开机
+ * 迁移期的 24 小时窗口（{@link migrationWatchEligible}）解决的是**跨天**场景：升级前判死的行可能第二天开机
  * 才补上一次核对。#511 重构把这个窗口只留在迁移路径上，运行期新判死的行一 `exhausted` 就彻底退出扫描——
  * 而「判死十几秒之后那条记录才进转录」恰恰是 #499 的现场，一旦发生就是不可纠正的假失败（「回执没能送到」的
  * 提示与真实送达的回执同时在时间线里）。
@@ -508,32 +508,16 @@ export function armLateLandingWatch(
   return Number(res.changes ?? 0) > 0;
 }
 
-/**
- * 启动对账给 `exhausted` 行的收尾（#512-2 第 3 点）：
- *
- * - 迁移时的 24h 观察窗口还没过 → 点亮运行期观察窗口（{@link armLateLandingWatch}）并**保留**
- *   `legacy_copies_json`（下次启动还要按完整历史再核对一遍），返回 `watching`；
- * - 窗口早就过了 → 清掉旧副本标记，返回 `cleared`（宁可不复活：这是有界扫描的取舍）。
- */
-export function settleExhaustedLegacyWatch(
-  db: DatabaseSync,
-  receipt: ReceiptOutboxRow,
-  now = Date.now(),
-): 'watching' | 'cleared' {
-  if (receipt.createdAt + LEGACY_ROLLBACK_WATCH_MS >= now) {
-    armLateLandingWatch(db, receipt.id, now);
-    return 'watching';
-  }
-  clearLegacyCopies(db, receipt.id, now);
-  return 'cleared';
-}
-
 /** 收窗：清掉 `next_check_at`，这行从此彻底退出巡检扫描（`updated_at` 保留判死时刻，不改）。 */
 export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): boolean {
   const res = db
     .prepare(
       `UPDATE receipts
-          SET next_check_at = NULL
+          SET next_check_at = NULL,
+              legacy_copies_json = CASE
+                WHEN json_array_length(legacy_copies_json, '$.copies') > 0
+                  THEN json_set(legacy_copies_json, '$.checkLateLanding', json('false'))
+                ELSE NULL END
         WHERE id = ?
           AND status = 'exhausted'
           AND next_check_at IS NOT NULL`,
@@ -758,7 +742,7 @@ export function adoptLegacyActiveAttempt(
               active_submission_id = ?,
               attempt_seq = ?,
               conversation_id = COALESCE(conversation_id, ?),
-              withdrawn_at = NULL,
+              withdrawn_at = CASE WHEN active_request_id = ? THEN withdrawn_at ELSE NULL END,
               updated_at = ?
         WHERE id = ? AND status = 'pending'`,
     )
@@ -767,6 +751,7 @@ export function adoptLegacyActiveAttempt(
       input.submissionId,
       input.nextAttemptSeq,
       input.conversationId ?? null,
+      input.requestId,
       input.now,
       input.receiptId,
     );
@@ -862,7 +847,7 @@ export function waiveReceiptForWork(db: DatabaseSync, workId: string, now = Date
       `UPDATE receipts
           SET status = 'waived',
               next_check_at = NULL,
-              legacy_copies_json = NULL,
+              withdrawn_at = NULL,
               updated_at = ?
         WHERE status = 'pending'
           AND id IN (SELECT receipt_id FROM receipt_work_items WHERE work_id = ?)`,
@@ -1100,30 +1085,23 @@ export function migrateLegacyReceiptsToOutbox(
       let status: ReceiptOutboxStatus;
       let deliveredAt: number | null = null;
       let nextCheckAt: number | null = null;
-      let legacyCopiesJson: string | null = null;
-
+      let checkLateLanding = false;
       if (deliveredAts.length > 0) {
         status = 'delivered';
         deliveredAt = Math.min(...deliveredAts);
-        if (copies.length > 0) {
-          legacyCopiesJson = JSON.stringify({ checkLateLanding: false, copies } satisfies LegacyCopiesPayload);
-        }
       } else if (states.some((s) => s === 'required')) {
         status = 'pending';
         const checks = members.map((m) => m.keys.nextCheckAt).filter((v): v is number => v !== undefined);
         nextCheckAt = checks.length > 0 ? Math.min(...checks) : null;
-        if (copies.length > 0) {
-          legacyCopiesJson = JSON.stringify({ checkLateLanding: false, copies } satisfies LegacyCopiesPayload);
-        }
       } else if (states.some((s) => s === 'exhausted')) {
         status = 'exhausted';
-        const hadSubmission = members.some((m) => m.keys.receiptId !== undefined);
-        if (hadSubmission && minCreatedAt + LEGACY_ROLLBACK_WATCH_MS >= now) {
-          legacyCopiesJson = JSON.stringify({ checkLateLanding: true, copies } satisfies LegacyCopiesPayload);
-        }
+        checkLateLanding = members.some(m => m.keys.receiptId !== undefined) && migrationWatchEligible(minCreatedAt, now);
       } else {
         status = 'waived';
       }
+      const legacyCopiesJson = checkLateLanding || copies.length > 0
+        ? JSON.stringify({ checkLateLanding, copies } satisfies LegacyCopiesPayload)
+        : null;
 
       const inserted = insertReceiptStmt.run(
         groupKey,
