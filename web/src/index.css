@@ -183,11 +183,30 @@
   color: var(--text-secondary);
   margin: 0.75rem 0;
 }
-.prose pre {
+/*
+ * 裸 `<pre>` 才自己画框：必须用**直接子级**（`>`），不能是后代选择器。
+ *
+ * 聊天里的代码块由 `features/chat/MessageRenderer.tsx` 的 `CodeBlock` 接管：它自带圆角外框 + header，
+ * 内部 `SyntaxHighlighter` / 纯文本兜底还会渲染一个 `<pre>`。后代选择器会连内层这个 `pre` 一起命中，
+ * 于是在深色代码区里再画一圈边框（双层边框）；`DecisionMarkdown` 这类没接管 `code` 的 markdown 正文里，
+ * `<pre>` 仍是 `.prose` 的直接子级，这条规则照常生效。
+ */
+.prose > pre {
   margin: 0.75rem 0;
   border-radius: var(--radius-md);
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
+}
+/*
+ * react-markdown 会把块级 `code` 包进一层 `<pre>`，而那层 `<pre>` 正是 `.prose` 的直接子级：它套在
+ * `CodeBlock` 外面就是第二圈边框，`margin` 还撑出一圈缝。`CodeBlock` 根节点带 `data-code-block`，
+ * 命中这条即把它还原成透明容器（`overflow: visible` 让 `CodeBlock` 自己的 `overflow-hidden` 圆角生效）。
+ */
+.prose > pre:has(> [data-code-block]) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
 }
 .prose code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
