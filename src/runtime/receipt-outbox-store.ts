@@ -42,8 +42,9 @@ export interface ReceiptOutboxRow {
   /**
    * 「Stop 已经（或马上要）撤掉这一行的活跃提交」的可持久化意图（#512-1）；`null` = 没有。
    *
-   * 只表达意图，真值永远读底座：那条记录还在排队就当撤回没发生（清掉标记），已经死了 / 进了转录就按
-   * `stop_recovery` / `delivered` 处理。见 `receipt-outbox.ts` 的 `decideReceiptStep`。
+   * 只表达意图，真值永远读底座：已进转录直接盖章、已经死了按 `stop_recovery` 推进；**巡检读到 `queued` 不得
+   * 清掉它**（#518-1，防止 Stop 在写标记之后、abort 之前遇到并发巡检把跨重启证据擦掉），只有 Stop 确认
+   * 该项未被撤回或 `advanceReceiptAttempt` / 终态转换落定后才清掉。见 `receipt-outbox.ts` 的 `decideReceiptStep`。
    */
   readonly withdrawnAt: number | null;
   readonly nextCheckAt: number | null;
@@ -569,11 +570,16 @@ export function markReceiptDelivered(
   db: DatabaseSync,
   receiptId: string,
   at: number,
-  options?: { readonly allowFromExhausted?: boolean; readonly now?: number },
+  options?: {
+    readonly allowFromExhausted?: boolean;
+    readonly preserveLegacyCopies?: boolean;
+    readonly now?: number;
+  },
 ): boolean {
   if (!Number.isFinite(at)) throw new Error(`markReceiptDelivered: at 不是有限数（${String(at)}）`);
   const updatedAt = options?.now ?? at;
   const statusFilter = options?.allowFromExhausted ? "('pending', 'exhausted')" : "('pending')";
+  const clearCopiesSql = options?.preserveLegacyCopies === true ? '' : 'legacy_copies_json = NULL,';
   return withSavepoint(db, 'receipt_deliver', () => {
     const res = db
       .prepare(
@@ -582,7 +588,7 @@ export function markReceiptDelivered(
                 delivered_at = ?,
                 next_check_at = NULL,
                 withdrawn_at = NULL,
-                legacy_copies_json = NULL,
+                ${clearCopiesSql}
                 updated_at = ?
           WHERE id = ?
             AND status IN ${statusFilter}`,
@@ -603,8 +609,9 @@ export function markReceiptDelivered(
  * 记下撤回意图（#512-1）：`active_request_id = ?` 的那条排队提交已经被（或马上要被）Stop 撤掉。
  *
  * 与 `recoverWithdrawn` 的「先撤回、再恢复」是同一个可持久化状态转换的两端：写在这里的意图由巡检在锁内
- * 按底座裁决（还在排队 → 清标记当无事；已经死了 → 按 `stop_recovery` 无损推进），所以**提前于 abort 写**
- * 也是安全的——这正是「撤回已落盘、恢复意图未写入就退出」那个窗口的堵口。
+ * 按底座裁决（已经死了 → 按 `stop_recovery` 无损推进；还在排队 → 保留意图并继续等），所以**提前于 abort 写**
+ * 也是安全的——这正是「撤回已落盘、恢复意图未写入就退出」那个窗口的堵口；巡检看到 `queued` 不清标记（#518-1），
+ * 只由 `abortWithQueueRecovery` 在确认未被撤回时清掉。
  */
 export function markReceiptWithdrawn(db: DatabaseSync, requestId: string, now = Date.now()): boolean {
   const res = db
@@ -646,14 +653,17 @@ export function markReceiptWaiting(
       ? db
           .prepare(
             `UPDATE receipts
-                SET next_check_at = ?, updated_at = ?
+                SET next_check_at = CASE WHEN withdrawn_at IS NOT NULL THEN NULL ELSE ? END,
+                    updated_at = ?
               WHERE id = ? AND status = 'pending'`,
           )
           .run(nextCheckAt, now, receiptId)
       : db
           .prepare(
             `UPDATE receipts
-                SET next_check_at = ?, active_submission_id = ?, updated_at = ?
+                SET next_check_at = CASE WHEN withdrawn_at IS NOT NULL THEN NULL ELSE ? END,
+                    active_submission_id = ?,
+                    updated_at = ?
               WHERE id = ? AND status = 'pending'`,
           )
           .run(nextCheckAt, submissionId, now, receiptId);
@@ -712,7 +722,6 @@ export function advanceReceiptAttempt(
               active_submission_id = NULL,
               next_check_at = NULL,
               withdrawn_at = NULL,
-              legacy_copies_json = NULL,
               failure_retries = failure_retries + ?,
               updated_at = ?
         WHERE id = ?
@@ -750,7 +759,6 @@ export function adoptLegacyActiveAttempt(
               attempt_seq = ?,
               conversation_id = COALESCE(conversation_id, ?),
               withdrawn_at = NULL,
-              legacy_copies_json = NULL,
               updated_at = ?
         WHERE id = ? AND status = 'pending'`,
     )
@@ -763,6 +771,19 @@ export function adoptLegacyActiveAttempt(
       input.receiptId,
     );
   return Number(res.changes ?? 0) > 0;
+}
+
+export function setLegacyCopies(
+  db: DatabaseSync,
+  receiptId: string,
+  payload: LegacyCopiesPayload,
+  now = Date.now(),
+): void {
+  db.prepare('UPDATE receipts SET legacy_copies_json = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(payload),
+    now,
+    receiptId,
+  );
 }
 
 export function clearLegacyCopies(db: DatabaseSync, receiptId: string, now = Date.now()): void {
@@ -1074,6 +1095,9 @@ export function migrateLegacyReceiptsToOutbox(
       if (deliveredAts.length > 0) {
         status = 'delivered';
         deliveredAt = Math.min(...deliveredAts);
+        if (copies.length > 0) {
+          legacyCopiesJson = JSON.stringify({ checkLateLanding: false, copies } satisfies LegacyCopiesPayload);
+        }
       } else if (states.some((s) => s === 'required')) {
         status = 'pending';
         const checks = members.map((m) => m.keys.nextCheckAt).filter((v): v is number => v !== undefined);

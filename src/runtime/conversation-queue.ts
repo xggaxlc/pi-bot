@@ -159,11 +159,14 @@ export class ConversationQueue {
     const live = await this.deps.liveState(conversationId);
     // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
     const queued = options.queued ?? (await this.snapshotQueuedInputs(conversationId));
-    // 撤回意图先落库（#512-1），**在 abort 之前**：`isConversationRecovering` 只是进程内计数，Stop 撤掉排队提交
-    // 之后、恢复意图（`recoverWithdrawn`）跑起来之前进程退出，重启的巡检就只看得到「一条死提交 + 早已超时」，
-    // 于是判死并彻底退出扫描——回执就此永久丢失。提前写不会误重交：账本只把这一列当**意图**，真值永远读底座。
-    for (const item of queued) {
-      if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
+    // 撤回意图先落库（#512-1），**在 abort 之前**（仅当会话正在跑、确实将调 `abort()` 时）：`isConversationRecovering`
+    // 只是进程内计数，Stop 撤掉排队提交之后、恢复意图（`recoverWithdrawn`）跑起来之前进程退出，重启的巡检就只看得到
+    // 「一条死提交 + 早已超时」，于是判死并彻底退出扫描——回执就此永久丢失。提前写不会误重交：账本只把这一列当
+    // **意图**，真值永远读底座。
+    if (live.running) {
+      for (const item of queued) {
+        if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
+      }
     }
     // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
     // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.

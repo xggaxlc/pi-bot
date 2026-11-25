@@ -71,6 +71,8 @@ interface SimHarness {
   targetMissing: boolean;
   /** 上一次 sweep 之后又落了地：巡检还没机会治它，属于合法窗口（不变量 6 的边界）。 */
   landingSinceSweep: boolean;
+  /** entry 是否在观察窗口关闭（`exhausted` 且 `next_check_at === null`）之前就已经落地（#518-4）。 */
+  landedBeforeWindowClosed: boolean;
 }
 
 interface Ctx {
@@ -125,6 +127,7 @@ function setup(isBatch: boolean): Ctx {
     recovering: false,
     targetMissing: false,
     landingSinceSweep: false,
+    landedBeforeWindowClosed: false,
   };
 
   const outbox = createReceiptOutbox({
@@ -169,6 +172,7 @@ function cloneSim(sim: SimHarness): SimHarness {
     recovering: sim.recovering,
     targetMissing: sim.targetMissing,
     landingSinceSweep: sim.landingSinceSweep,
+    landedBeforeWindowClosed: sim.landedBeforeWindowClosed,
   };
 }
 
@@ -181,6 +185,7 @@ function restoreSim(sim: SimHarness, snapshot: SimHarness): void {
   sim.recovering = snapshot.recovering;
   sim.targetMissing = snapshot.targetMissing;
   sim.landingSinceSweep = snapshot.landingSinceSweep;
+  sim.landedBeforeWindowClosed = snapshot.landedBeforeWindowClosed;
 }
 
 function memberStamps(memberIds: readonly string[]): Array<number | null> {
@@ -225,8 +230,11 @@ function checkInvariants(ctx: Ctx): ReceiptOutboxRow {
     }
   }
 
-  // Inv 5：至多一条 note；窗口内 0 条，收窗后 1 条
+  // Inv 5：至多一条 note；窗口内 0 条，收窗后 1 条；关窗前已落地绝不许再写 note（#518-4）
   assert.ok(sim.notes.length <= 1, `写了多条「没能送到」: ${sim.notes.join(' / ')}`);
+  if (sim.landedBeforeWindowClosed && !sim.targetMissing) {
+    assert.equal(sim.notes.length, 0, `真实回执已在关窗前落地，绝不许写「没能送到」（序列 ${seqLabel()}）`);
+  }
   if (row.status === 'exhausted') {
     if (row.nextCheckAt === null) {
       assert.equal(sim.notes.length, 1, `收窗后必须写过唯一一条 note（receipt=${receiptId}）`);
@@ -238,9 +246,14 @@ function checkInvariants(ctx: Ctx): ReceiptOutboxRow {
   }
 
   // Inv 6：迟到落地自愈 —— entry 已经进了转录且之后扫过一拍，就不许停在 exhausted（#499）。
-  // 窗口已收（`exhausted` 且 `next_check_at === null`）是唯一豁免：那之后的落地不再复查（扫描有界）。
+  // 只有「关窗之后才落地」才豁免；关窗之前已落地的必须被收窗前的锁内终检治愈（#518-4）。
   const windowClosed = row.status === 'exhausted' && row.nextCheckAt === null;
-  if (sim.entries.length > 0 && !sim.landingSinceSweep && !windowClosed) {
+  if (
+    sim.entries.length > 0 &&
+    !sim.landingSinceSweep &&
+    !sim.targetMissing &&
+    (!windowClosed || sim.landedBeforeWindowClosed)
+  ) {
     assert.equal(
       row.status,
       'delivered',
@@ -311,6 +324,10 @@ const ACTION_DOC: Record<Action, string> = {
 };
 
 function landEntry(ctx: Ctx, requestId: string, submissionId: number): void {
+  const current = getReceipt(db, ctx.receiptId);
+  if (!current || current.status !== 'exhausted' || current.nextCheckAt !== null) {
+    ctx.sim.landedBeforeWindowClosed = true;
+  }
   ctx.sim.entries.push(requestId);
   ctx.sim.landingSinceSweep = true;
   ctx.sim.submissions.set(requestId, {
@@ -438,6 +455,7 @@ function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
     recovering: sim.recovering,
     targetMissing: sim.targetMissing,
     landingSinceSweep: sim.landingSinceSweep,
+    landedBeforeWindowClosed: sim.landedBeforeWindowClosed,
     records: [...sim.submissions.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([id, rec]) => `${id}=${rec.status}${rec.entry === undefined ? '' : '+entry'}`),

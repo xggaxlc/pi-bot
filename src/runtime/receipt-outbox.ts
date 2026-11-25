@@ -39,7 +39,6 @@ import {
   adoptLegacyActiveAttempt,
   clearLateLandingWatch,
   clearLegacyCopies,
-  clearReceiptWithdrawn,
   findReceiptIdByRequestId,
   getReceipt,
   listAllPendingReceipts,
@@ -53,6 +52,7 @@ import {
   markReceiptWaiting,
   receiptRequestHistory,
   recordReceiptSubmission,
+  setLegacyCopies,
   settleExhaustedLegacyWatch,
 } from './receipt-outbox-store.js';
 import { receiptAttemptRequestId, receiptBaseIdOf } from './work-ids.js';
@@ -348,7 +348,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
     if (!row || row.status !== 'pending') return 'noop';
 
     const now = ports.now();
-    if (trigger === 'sweep' && row.nextCheckAt !== null && row.nextCheckAt > now) {
+    if (trigger === 'sweep' && row.withdrawnAt === null && row.nextCheckAt !== null && row.nextCheckAt > now) {
       return 'noop';
     }
 
@@ -382,19 +382,23 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
         return 'delivered';
       }
     }
+    // await 期间可能有无锁的 Stop 写入了 `withdrawn_at`（#512-1 / #518-1），在裁决前重读行拿最新意图。
+    const freshRow = getReceipt(ports.db, receiptId);
+    if (!freshRow || freshRow.status !== 'pending' || freshRow.attemptSeq !== row.attemptSeq) return 'noop';
     const stepNow = ports.now();
     // 两个判据都在**锁内**取（#512-1）：进锁前那次预检只是省一次锁，不是判据——巡检通过预检之后 Stop 才命中
     // 的那一拍，正好落在预检与这里之间。
-    const recovering = row.conversationId !== null && ports.isConversationRecovering?.(row.conversationId) === true;
+    const recovering =
+      freshRow.conversationId !== null && ports.isConversationRecovering?.(freshRow.conversationId) === true;
     const decision = decideReceiptStep({
-      row,
+      row: freshRow,
       trigger,
       record,
       now: stepNow,
       maxFailureRetries,
       giveUpMs,
       recovering,
-      withdrawn: row.withdrawnAt !== null,
+      withdrawn: freshRow.withdrawnAt !== null,
     });
 
     switch (decision.kind) {
@@ -402,14 +406,16 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
         return 'noop';
 
       case 'deliver': {
-        markReceiptDelivered(ports.db, row.id, decision.at, { now: decision.at });
+        markReceiptDelivered(ports.db, freshRow.id, decision.at, { now: decision.at });
         return 'delivered';
       }
 
       case 'wait': {
-        // 底座里那条还在排队 → 撤回没成真（或排队项已经活下来），把意图撤掉，一切照常。
-        if (row.withdrawnAt !== null) clearReceiptWithdrawn(ports.db, row.activeRequestId, stepNow);
-        markReceiptWaiting(ports.db, row.id, decision.nextCheckAt, decision.submissionId, stepNow);
+        // #518-1：Stop 先写 `withdrawn_at` 再调 `abort()`；如果通过预检的巡检在此窗口读到 `queued` 就把
+        // `withdrawn_at` 清掉，随后的 abort → 进程崩溃会让重启巡检丢失跨重启撤回证据并误判超时。因此巡检
+        // 看到 `queued` 只保底等待、绝不清 `withdrawn_at`（`markReceiptWaiting` 亦保持 `next_check_at = NULL`），
+        // 仅由 `abortWithQueueRecovery` 在确认未被撤回时清除或由 `advanceReceiptAttempt` 完成恢复后清除。
+        markReceiptWaiting(ports.db, freshRow.id, decision.nextCheckAt, decision.submissionId, stepNow);
         return 'waited';
       }
 
@@ -417,29 +423,29 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
         // 判死落定就进短观察窗口（`next_check_at` = 窗口截止时刻）。**note 不在这里写**：窗口内那条记录真
         // 进了转录，这一判就是错的，写了就变成 #499（提示与真实送达的回执同时在时间线里）且无法撤回。
         // 收窗那一拍（{@link sweepLateLandingOnce}）才写唯一一条。
-        if (markReceiptExhausted(ports.db, row.id, row.attemptSeq, stepNow)) {
-          log.warn(`回执判死（${decision.reason}），进入迟到落地观察窗口：receipt=${row.id}`);
+        if (markReceiptExhausted(ports.db, freshRow.id, freshRow.attemptSeq, stepNow)) {
+          log.warn(`回执判死（${decision.reason}），进入迟到落地观察窗口：receipt=${freshRow.id}`);
           return 'exhausted';
         }
         return 'noop';
       }
 
       case 'submit': {
-        const outcome = await submitAndConfirm(row, target, decision.requestId, decision.attemptSeq);
+        const outcome = await submitAndConfirm(freshRow, target, decision.requestId, decision.attemptSeq);
         return outcome === 'delivered' ? 'delivered' : trigger === 'initial' ? 'waited' : 'submitted';
       }
 
       case 'advance_and_submit': {
         const advanced = advanceReceiptAttempt(ports.db, {
-          receiptId: row.id,
-          expectedAttemptSeq: row.attemptSeq,
+          receiptId: freshRow.id,
+          expectedAttemptSeq: freshRow.attemptSeq,
           nextAttemptSeq: decision.nextAttemptSeq,
           nextRequestId: decision.nextRequestId,
           incrementFailureRetry: decision.incrementFailureRetry,
           now: stepNow,
         });
         if (!advanced) return 'noop';
-        const updated = getReceipt(ports.db, row.id);
+        const updated = getReceipt(ports.db, freshRow.id);
         if (!updated || updated.status !== 'pending') return 'noop';
         await submitAndConfirm(updated, target, decision.nextRequestId, decision.nextAttemptSeq);
         return 'retried';
@@ -544,44 +550,101 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
               markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, { watchLateLanding: false })
             ) {
               await ports.writeExhaustedNote(row, 'target_missing');
+            } else if (hasCopies) {
+              clearLegacyCopies(ports.db, row.id, now);
+              cleared += 1;
             }
             return;
           }
 
-          // 1) 完整历史读一遍（首交 → `:re` → `:a<k>` → 旧副本），任何一条进了转录就盖章。
+          // 1) 完整历史读一遍（首交 → `:re` → `:a<k>` → 旧副本），任何一条进了转录就盖章，同时收集还在排队的副本。
           const history = receiptRequestHistory(row);
           const records = new Map<string, ReceiptRecord | undefined>();
           for (const cid of history) {
             records.set(cid, await ports.readRecord(conversationId, cid));
           }
           const landed = history.find((cid) => records.get(cid)?.entry !== undefined);
-          if (landed !== undefined) {
-            const marked = markReceiptDelivered(ports.db, row.id, now, {
-              allowFromExhausted: row.status === 'exhausted',
-              now,
-            });
-            if (marked) delivered += 1;
-            if (landed !== row.activeRequestId) {
-              log.warn(`升级对账：回执更早一次提交已进转录，直接盖章送达（receipt=${row.id}, entry 在 ${landed}）`);
+          const inFlight = history.filter((cid) => records.get(cid)?.status === 'queued');
+
+          let rowWithdrawFailed = false;
+          const withdrawRedundant = async (redundantIds: readonly string[]): Promise<string[]> => {
+            const remaining: string[] = [];
+            for (const cid of redundantIds) {
+              const submissionId = records.get(cid)?.submissionId;
+              if (submissionId === undefined || submissionId === null) continue;
+              if (ports.withdrawSubmission === undefined) {
+                log.warn(`升级对账：有重复在途提交但未接底座撤回端口（receipt=${row.id}, req=${cid}）`);
+                remaining.push(cid);
+                continue;
+              }
+              try {
+                await ports.withdrawSubmission(conversationId, submissionId);
+                voided += 1;
+                log.warn(`升级对账：作废多余的排队提交（receipt=${row.id}, req=${cid}）`);
+              } catch (error) {
+                rowWithdrawFailed = true;
+                remaining.push(cid);
+                log.warn(`升级对账：作废排队提交失败，留待下次启动重试（${cid}）: ${errorMessage(error)}`);
+              }
+            }
+            return remaining;
+          };
+
+          if (row.status === 'delivered' || landed !== undefined) {
+            // #518-2：原件已进转录但旧副本仍在排队时，盖章送达后仍须撤回多余在途副本（#518-3：撤回失败保留记录待下次启动重试）。
+            if (row.status !== 'delivered') {
+              const marked = markReceiptDelivered(ports.db, row.id, now, {
+                allowFromExhausted: row.status === 'exhausted',
+                preserveLegacyCopies: true,
+                now,
+              });
+              if (marked) delivered += 1;
+              if (landed !== undefined && landed !== row.activeRequestId) {
+                log.warn(`升级对账：回执更早一次提交已进转录，直接盖章送达（receipt=${row.id}, entry 在 ${landed}）`);
+              }
+            }
+            const remaining = await withdrawRedundant(inFlight);
+            if (remaining.length > 0) {
+              setLegacyCopies(ports.db, row.id, { checkLateLanding: false, copies: remaining }, now);
+              if (rowWithdrawFailed) failed += 1;
+              return;
+            }
+            if (hasCopies) {
+              clearLegacyCopies(ports.db, row.id, now);
+              cleared += 1;
             }
             return;
           }
 
           if (row.status === 'exhausted') {
+            const remaining = await withdrawRedundant(inFlight.slice(1));
+            if (rowWithdrawFailed) failed += 1;
             // 3) 24h 迁移窗口内：不在这里清标记，改成点亮 #514 的运行期观察窗口（同一套机制，不另起一套）。
-            if (settleExhaustedLegacyWatch(ports.db, row, now) === 'watching') watching += 1;
-            else cleared += 1;
+            if (settleExhaustedLegacyWatch(ports.db, row, now) === 'watching') {
+              watching += 1;
+              return;
+            }
+            if (remaining.length > 0) {
+              setLegacyCopies(ports.db, row.id, { checkLateLanding: false, copies: remaining }, now);
+              return;
+            }
+            cleared += 1;
             return;
           }
 
           if (row.status !== 'pending') {
+            const remaining = await withdrawRedundant(inFlight);
+            if (remaining.length > 0) {
+              setLegacyCopies(ports.db, row.id, { checkLateLanding: false, copies: remaining }, now);
+              if (rowWithdrawFailed) failed += 1;
+              return;
+            }
             clearLegacyCopies(ports.db, row.id, now);
             cleared += 1;
             return;
           }
 
-          // 2) 还排队的提交：只留最早的一条收编成唯一 active，其余当场作废。
-          const inFlight = history.filter((cid) => records.get(cid)?.status === 'queued');
+          // 2) 还排队的提交：只留最早的一条收编成唯一 active，其余当场作废；撤回失败时保留待清理 ID（#518-3）。
           const keep = inFlight[0];
           if (keep !== undefined) {
             const keepRecord = records.get(keep);
@@ -597,21 +660,11 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
             });
             if (didAdopt) adopted += 1;
           }
-          for (const cid of inFlight) {
-            if (cid === keep) continue;
-            const submissionId = records.get(cid)?.submissionId;
-            if (submissionId === undefined || submissionId === null) continue;
-            if (ports.withdrawSubmission === undefined) {
-              log.warn(`升级对账：有重复在途提交但未接底座撤回端口（receipt=${row.id}, req=${cid}）`);
-              continue;
-            }
-            try {
-              await ports.withdrawSubmission(conversationId, submissionId);
-              voided += 1;
-              log.warn(`升级对账：作废多余的排队提交（receipt=${row.id}, req=${cid}）`);
-            } catch (error) {
-              log.warn(`升级对账：作废排队提交失败，留待下次启动重试（${cid}）: ${errorMessage(error)}`);
-            }
+          const remaining = await withdrawRedundant(inFlight.slice(1));
+          if (remaining.length > 0) {
+            setLegacyCopies(ports.db, row.id, { checkLateLanding: false, copies: remaining }, now);
+            if (rowWithdrawFailed) failed += 1;
+            return;
           }
 
           clearLegacyCopies(ports.db, row.id, now);
@@ -745,15 +798,28 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
       for (const row of page) {
         if (recovering(row)) continue;
         try {
-          const expired = await withReceiptLock(row.id, async () => {
+          const outcome = await withReceiptLock(row.id, async (): Promise<'noop' | 'delivered' | 'expired'> => {
             const fresh = getReceipt(ports.db, row.id);
-            if (!fresh || fresh.status !== 'exhausted' || fresh.nextCheckAt === null) return false;
-            if (fresh.nextCheckAt > ports.now()) return false;
-            await ports.writeExhaustedNote(fresh, 'late_landing_watch_expired');
-            clearLateLandingWatch(ports.db, fresh.id);
-            return true;
+            if (!fresh || fresh.status !== 'exhausted' || fresh.nextCheckAt === null) return 'noop';
+            if (recovering(fresh)) return 'noop';
+            const checkAt = ports.now();
+            if (fresh.nextCheckAt > checkAt) return 'noop';
+            // #518-4：收窗写「没能送到」之前在锁内做最后一次落地复核，覆盖「最后一次巡检之后、截止之前落地」的窗口。
+            const finalLanding = await lateLandingStep(fresh, checkAt);
+            if (finalLanding === 'delivered') return 'delivered';
+            if (recovering(fresh)) return 'noop';
+            const latest = getReceipt(ports.db, row.id);
+            if (!latest || latest.status !== 'exhausted' || latest.nextCheckAt === null) return 'noop';
+            await ports.writeExhaustedNote(latest, 'late_landing_watch_expired');
+            clearLateLandingWatch(ports.db, latest.id);
+            return 'expired';
           });
-          if (expired) lateExpired += 1;
+          if (outcome === 'delivered') {
+            lateChecked += 1;
+            lateLanded += 1;
+          } else if (outcome === 'expired') {
+            lateExpired += 1;
+          }
         } catch (error) {
           failed += 1;
           log.warn(`回执收窗失败，留待下一拍重试（${row.id}）: ${errorMessage(error)}`);
