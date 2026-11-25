@@ -23,9 +23,14 @@
  *    提交之后、恢复意图跑起来之前进程退出，重启的巡检就只会看到「一条死提交 + 早已超时」并判死——回执永久丢失。
  *    撤回意图落进 `receipts.withdrawn_at`，判死那条 CAS 带 `withdrawn_at IS NULL`，恢复路径（`stop_recovery`）
  *    与它共享同一把锁：谁先到都只有一条路，绝不会「撤回恢复」输给「超时判死」。
+ *    唯一的例外是**意图永远兑现不了**的时候（#519-1）：没有目标会话就永远重投不了，那时判死与清意图必须
+ *    一起落定，否则那一行会永久 `pending` 并每拍重扫（见 `reconcileLocked` 的 `target_missing` 分支）。
  * 8. **启动对账按完整历史看**（#512-2）：首交、每一次 `:re` / `:a<k>`、旧 `receipt-copy:` 全查一遍（只看
  *    `active_request_id` 会在「原请求已进转录、active 却是 `:re`」时补投重复回执）；还排队的提交只留一条在途，
  *    其余当场作废；`exhausted` 行的观察窗口与 #514 的 `RECEIPT_LATE_LANDING_WATCH_MS` 是同一套机制。
+ *    判死 / 盖章 / 置 `waived` 都不碰「没撤回成功的旧副本 ID」（#519-3 / #520）：那是唯一还记得「这条副本还可能
+ *    在底座里落地」的地方，抹掉就等于提前放弃防重。这一列只由清理成功路径收缩（`setLegacyCopies(剩余)` /
+ *    `clearLegacyCopies()`），别再用「默认清空 + 请调用方记得传 preserve」那种默认危险的开关。
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
@@ -278,8 +283,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
   const maxFailureRetries = ports.maxFailureRetries ?? 1;
   const giveUpMs = ports.giveUpMs ?? RECEIPT_GIVE_UP_MS;
 
-  async function withReceiptLock<T>(receiptId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = chains.get(receiptId) ?? Promise.resolve();
+  async function withReceiptLock<T>(receiptId: string, fn: () => Promise<T>): Promise<T> {    const prev = chains.get(receiptId) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(fn);
     chains.set(receiptId, next);
     try {
@@ -359,7 +363,18 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
     }
     if (!target || !target.conversationId) {
       // 目标会话都解析不出来：没有任何底座记录可读，迟到落地不可能发生 → 关窗、当场写 note。
-      if (markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, { watchLateLanding: false })) {
+      // #519-1：撤回意图唯一的出路是「按 `stop_recovery` 重投一次」，而没有目标会话时重投永远不可能发生。
+      // 不把它和判死一起落定（`clearWithdrawnIntent` 同时清标记、去掉 `withdrawn_at IS NULL` 护栏），
+      // 判死 CAS 就每次都失败：行永久 `pending`、标记永不清、每 60 秒重扫一次。
+      if (
+        markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, {
+          watchLateLanding: false,
+          clearWithdrawnIntent: true,
+        })
+      ) {
+        if (row.withdrawnAt !== null) {
+          log.warn(`目标会话不存在，撤回意图永远兑现不了，连同判死一并清除：receipt=${row.id}`);
+        }
         await ports.writeExhaustedNote(row, 'target_missing');
         return 'exhausted';
       }
@@ -382,9 +397,19 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
         return 'delivered';
       }
     }
-    // await 期间可能有无锁的 Stop 写入了 `withdrawn_at`（#512-1 / #518-1），在裁决前重读行拿最新意图。
+    // await 期间可能有无锁的 Stop 写入了 `withdrawn_at`（#512-1 / #518-1），也可能有升级对账把 active 收编到
+    // 别的提交上，在裁决前重读行拿最新意图。`activeRequestId` 一并比：上面那次 `readRecord` 读的是**旧** active
+    // 的底座记录，active 一旦前进（对账收编 / 别处推进），手里这条 `record` 就不再代表这一行的活口——按它裁决
+    // 会拿旧 id 当 `submit` 的目标再投一次（#519-5）。
     const freshRow = getReceipt(ports.db, receiptId);
-    if (!freshRow || freshRow.status !== 'pending' || freshRow.attemptSeq !== row.attemptSeq) return 'noop';
+    if (
+      !freshRow ||
+      freshRow.status !== 'pending' ||
+      freshRow.attemptSeq !== row.attemptSeq ||
+      freshRow.activeRequestId !== row.activeRequestId
+    ) {
+      return 'noop';
+    }
     const stepNow = ports.now();
     // 两个判据都在**锁内**取（#512-1）：进锁前那次预检只是省一次锁，不是判据——巡检通过预检之后 Stop 才命中
     // 的那一拍，正好落在预检与这里之间。
@@ -423,6 +448,8 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
         // 判死落定就进短观察窗口（`next_check_at` = 窗口截止时刻）。**note 不在这里写**：窗口内那条记录真
         // 进了转录，这一判就是错的，写了就变成 #499（提示与真实送达的回执同时在时间线里）且无法撤回。
         // 收窗那一拍（{@link sweepLateLandingOnce}）才写唯一一条。
+        // #519-3 / #520：判死不清 `legacy_copies_json`（那是「没撤回成功的旧副本 ID」的唯一线索），
+        // 交给下次启动继续撤（24h 迁移窗口过后由 `settleExhaustedLegacyWatch` 收口）。
         if (markReceiptExhausted(ports.db, freshRow.id, freshRow.attemptSeq, stepNow)) {
           log.warn(`回执判死（${decision.reason}），进入迟到落地观察窗口：receipt=${freshRow.id}`);
           return 'exhausted';
@@ -547,7 +574,10 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
               cleared += 1;
             } else if (
               row.status === 'pending' &&
-              markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, { watchLateLanding: false })
+              markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, {
+                watchLateLanding: false,
+                clearWithdrawnIntent: true,
+              })
             ) {
               await ports.writeExhaustedNote(row, 'target_missing');
             } else if (hasCopies) {
@@ -573,6 +603,8 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
               const submissionId = records.get(cid)?.submissionId;
               if (submissionId === undefined || submissionId === null) continue;
               if (ports.withdrawSubmission === undefined) {
+                // #519-4：没接线也是「这一条没撤成」，必须计入 `failed`，否则报告里看起来一切正常。
+                rowWithdrawFailed = true;
                 log.warn(`升级对账：有重复在途提交但未接底座撤回端口（receipt=${row.id}, req=${cid}）`);
                 remaining.push(cid);
                 continue;
@@ -595,7 +627,6 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
             if (row.status !== 'delivered') {
               const marked = markReceiptDelivered(ports.db, row.id, now, {
                 allowFromExhausted: row.status === 'exhausted',
-                preserveLegacyCopies: true,
                 now,
               });
               if (marked) delivered += 1;
