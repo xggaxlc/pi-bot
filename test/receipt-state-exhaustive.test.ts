@@ -2,7 +2,7 @@
  * Outbox 回执状态机穷举验证（13 条不变量，D258 + #499 判死后迟到落地 + #518 / #519 撤回意图与遗留副本）。
  *
  * 两腿一起跑：
- * 1. **序列穷举**：19 个世界事件、长度 1–4 的全序（19 + 361 + 6859 + 130321 = 137560 条）。单条与双条批交替，
+ * 1. **序列穷举**：21 个世界事件、长度 1–4 的全序（21 + 441 + 9261 + 194481 = 204204 条）。单条与双条批交替，
  *    每条序列一个干净的回执。
  * 2. **状态图 BFS**：同一个状态只展开一次（`MAX_DEPTH` 深），把「走 4 步到不了」的形态补上——期望那条路
  *    （判死 → 短观察窗口 → 记录才落地 → 回滚 `delivered`）本身就要 6 步，4 步的枚举只到得了「刚判死」；
@@ -28,7 +28,7 @@
  *
  * 模型边界（都是「本 PR 不改」的已知洞，写在这里免得下一个人以为覆盖到了）：
  * 1. **窗口之外**才落地的那条路账本不会再看第二眼——那是有界扫描的取舍（要么无穷期复查所有 `exhausted` 行，
- *    要么接受极小概率的残留假失败，这里选后者）。把它塞进模型等于要求实现永不收窗。
+ *    要么接受极小概率的残留假失败，这里选后者）。模型允许窗外落地，但禁止因它撤销已公布的失败。
  * 2. **旧 id 与排队项同时落地**：D258 之后运行期没有「撤掉排队副本」的动作（只有启动对账会撤），所以模型不在
  *    「active 还在排队」时构造旧 id 落地——那是重复回执的另一个洞（要运行期撤回端口才治得了），不在这批里。
  * 3. **世界注入的旧副本**（`legacy_copy`）只注入一条，且只在会话还在时注入：旧副本是升级前遗留在底座队列里的
@@ -37,15 +37,13 @@
  *    一刻的一次性动作，那时的队列还没有任何在途 Stop；让它和「意图已落库、abort 还没跑」抢跑，构造出的是
  *    「对账帮着清掉意图、abort 才落地」这种生产里不存在的中断顺序。
  *
- * 不变量 6 的窗口边界说清楚：模型只构造**窗口内**的迟到落地（`land_after_exhaust` 在 `next_check_at` 已为 NULL 时
- * 不落地）。窗口之外还落地的那条路，账本不会再看第二眼——理由同模型边界 1。
- *
  * 为什么 `target_missing` 下豁免 inv5 的「不许与真实回执并存」/ inv6 / inv12 / inv13 不算稀释：`resolveTarget` 返回 `undefined` 意味着**没有任何底座
  * 可以读**（`readRecord` 在生产里按会话读，会话都没了就什么都读不到）。模型手里的那几条底座记录此时只剩
  * 「世界事件留下的壳子」，既不表示真在途，也不可能被账本复查到——断言它反而是在要求实现去读一张不存在的会话。
  * 豁免只针对这一种「账本根本无路可走」的世界状态，且被豁免的仍受 inv5 / inv7（必须收口成 `exhausted` + 唯一一条 note）约束。
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test, { after } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -62,7 +60,7 @@ const {
 } = await import('../src/runtime/receipt-outbox-store.js');
 type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
 const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
-const { receiptAttemptRequestId, reportBatchRequestId, reportRequestId } = await import(
+const { reportBatchRequestId, reportRequestId } = await import(
   '../src/runtime/work-ids.js'
 );
 type ReceiptOutbox = import('../src/runtime/receipt-outbox.js').ReceiptOutbox;
@@ -93,6 +91,7 @@ interface SimHarness {
   /** entry 是否在观察窗口关闭（`exhausted` 且 `next_check_at === null`）之前就已经落地（#518-4）。 */
   landedBeforeWindowClosed: boolean;
   /** 世界注入的旧副本 id（`legacy_copies_json` + 底座里那条排队项）；`null` = 还没有。 */
+  migrated: boolean;
   legacyCopyId: string | null;
   /** 底座撤回端口这次是否抛错（#518-3：撤不掉就必须留着 ID 下次启动重试）。 */
   withdrawFails: boolean;
@@ -162,6 +161,7 @@ function setup(isBatch: boolean): Ctx {
     targetMissing: false,
     landingSinceSweep: false,
     landedBeforeWindowClosed: false,
+    migrated: false,
     legacyCopyId: null,
     withdrawFails: false,
     stopAborted: null,
@@ -224,6 +224,7 @@ function cloneSim(sim: SimHarness): SimHarness {
     targetMissing: sim.targetMissing,
     landingSinceSweep: sim.landingSinceSweep,
     landedBeforeWindowClosed: sim.landedBeforeWindowClosed,
+    migrated: sim.migrated,
     legacyCopyId: sim.legacyCopyId,
     withdrawFails: sim.withdrawFails,
     stopAborted: sim.stopAborted === null ? null : { ...sim.stopAborted },
@@ -237,6 +238,7 @@ function restoreSim(sim: SimHarness, snapshot: SimHarness): void {
   sim.notes = snapshot.notes;
   sim.nextSubId = snapshot.nextSubId;
   sim.now = snapshot.now;
+  sim.migrated = snapshot.migrated;
   sim.recovering = snapshot.recovering;
   sim.targetMissing = snapshot.targetMissing;
   sim.landingSinceSweep = snapshot.landingSinceSweep;
@@ -327,13 +329,16 @@ function checkInvariants(
       );
     }
   }
-  if (row.status === 'exhausted' && row.nextCheckAt === null) {
+  if (sim.notes.length) {
+    assert.ok(row.status === 'exhausted' && row.nextCheckAt === null, `closed receipt resurrected after failure note: ${seqLabel()}`);
+  }
+  if (!sim.migrated && row.status === 'exhausted' && row.nextCheckAt === null) {
     assert.equal(sim.notes.length, 1, `收口后必须写过唯一一条 note（receipt=${receiptId}）`);
   }
 
   // Inv 6：迟到落地自愈 —— entry 已经进了转录、之后又扫过一拍，就不许停在 `exhausted`（#499）。
   // 「还没说过放弃」是前提：一旦 note 已经写下（等于对外宣告失败），之后在迁移窗口里被复查治愈成 `delivered`
-  // 就是 note 与回执并存的状态，那一句提示收不回来——这不是本模型要禁止的事，要禁止的是「先说失败、拒不改」。
+  // 会和已公布的失败矛盾，由上面的收窗不变量禁止。
   // `targetMissing` 的豁免理由见文件头（没有任何底座可读，账本无路可走）。
   const windowClosed = row.status === 'exhausted' && row.nextCheckAt === null;
   if (
@@ -403,6 +408,8 @@ type Action =
   | 'land_active'
   | 'land_stale_attempt'
   | 'land_after_exhaust'
+  | 'legacy_copy_observing'
+  | 'advance_25h'
   | 'advance_5m'
   | 'advance_16m'
   | 'advance_20m'
@@ -413,7 +420,7 @@ type Action =
   | 'toggle_withdraw_failure';
 
 /**
- * 19 个世界事件（不是账本的判定），语义见下面 {@link ACTION_DOC}。
+ * 21 个世界事件（不是账本的判定），语义见下面 {@link ACTION_DOC}。
  *
  * `land_after_exhaust` 与 `land_stale_attempt` 是 #511 重构时**被删掉**的那条覆盖：旧字母表里 `land_active` 只在
  * `queued` 时生效，而 `exhausted` 的前提正是「那条记录已经不是 `queued`」，所以新字母表**根本构造不出**
@@ -436,6 +443,8 @@ const ACTIONS: readonly Action[] = [
   'land_active',
   'land_stale_attempt',
   'land_after_exhaust',
+  'legacy_copy_observing',
+  'advance_25h',
   'advance_5m',
   'advance_16m',
   'advance_20m',
@@ -457,7 +466,9 @@ const ACTION_DOC: Record<Action, string> = {
   die_active: '当前提交死掉（终态且没有 entry）',
   land_active: '当前提交进转录（queued → done + entry）',
   land_stale_attempt: '更早一次 attempt / 升级遗留副本的 id 进转录（entry 挂在旧 id 上，active 已不在排队）',
-  land_after_exhaust: '已判死且窗口还开着时，entry 才落地（#499）',
+  land_after_exhaust: '判死后才落地，包括已经收窗',
+  advance_25h: '跨过 24h 迁移期限',
+  legacy_copy_observing: '从升级前的 exhausted 行导入迁移观察及唯一排队旧副本',
   advance_5m: '时钟 +5 分钟',
   advance_16m: '时钟跨过 15 分钟放弃时刻',
   advance_20m: '时钟跨过迟到落地观察窗口',
@@ -595,8 +606,8 @@ async function runAction(ctx: Ctx, action: Action): Promise<void> {
     }
     case 'land_after_exhaust': {
       if (!canLand(ctx)) break;
-      // 只在观察窗口还开着时构造迟到落地（窗口外的落地属于有界扫描接受的残留，见文件头）。
-      if (row.status !== 'exhausted' || row.nextCheckAt === null) break;
+      // 底座落地不受账本窗口控制，包括已经写了失败提示之后。
+      if (row.status !== 'exhausted') break;
       if (active?.status === 'queued') break;
       landEntry(ctx, row.activeRequestId, active?.submissionId ?? ctx.sim.nextSubId++);
       break;
@@ -616,13 +627,23 @@ async function runAction(ctx: Ctx, action: Action): Promise<void> {
     case 'lose_target':
       ctx.sim.targetMissing = true;
       break;
+    case 'advance_25h':
+      ctx.sim.now += 25 * 3600_000;
+      break;
+    case 'legacy_copy_observing':
     case 'legacy_copy': {
       // 升级遗留：底座队列里还有一条旧 `receipt-copy:`（会话必须还在，见文件头模型边界 3），账本记着它的 ID。
       if (ctx.sim.targetMissing || ctx.sim.legacyCopyId !== null || row.status === 'waived') break;
+      const observing = action === 'legacy_copy_observing';
+      if (observing) {
+        if (row.status !== 'pending' || ctx.sim.submissions.size || row.withdrawnAt !== null) break;
+        db.prepare("UPDATE receipts SET status = 'exhausted', next_check_at = NULL WHERE id = ?").run(row.id);
+        ctx.sim.migrated = true;
+      }
       const copyId = `${LEGACY_COPY_PREFIX}${ctx.receiptId}:1`;
       ctx.sim.legacyCopyId = copyId;
       ctx.sim.submissions.set(copyId, { type: 'input', status: 'queued', submissionId: ctx.sim.nextSubId++ });
-      setLegacyCopies(db, ctx.receiptId, { checkLateLanding: false, copies: [copyId] }, ctx.sim.now);
+      setLegacyCopies(db, ctx.receiptId, { checkLateLanding: observing, copies: [copyId] }, ctx.sim.now);
       break;
     }
     case 'reconcile_legacy':
@@ -645,6 +666,10 @@ function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
   const window = row.nextCheckAt === null ? 'none' : sim.now >= row.nextCheckAt ? 'past' : 'open';
   return JSON.stringify({
     status: row.status,
+    migrated: sim.migrated,
+    migrationWatch: row.legacyCopies?.checkLateLanding === true,
+    over24h: sim.now - row.createdAt > 24 * 3600_000,
+    active: row.activeRequestId,
     attempt: row.attemptSeq,
     retries: row.failureRetries,
     window,
@@ -689,17 +714,17 @@ async function checkAbsorbing(ctx: Ctx): Promise<void> {
   assert.equal(ctx.sim.notes.length, notesBefore, '终态吸收：不许再写 note');
 }
 
-/** 19 个事件、长度 1–4 的全序条数（钉住规模，防止悄悄缩水）。 */
+/** 21 个事件、长度 1–4 的全序条数（钉住规模，防止悄悄缩水）。 */
 const SEQUENCE_COUNT = ACTIONS.length + ACTIONS.length ** 2 + ACTIONS.length ** 3 + ACTIONS.length ** 4;
 
-test('1. 序列穷举：19 个事件、长度 1–4 共 137560 条（前缀树，单条 / 双条批都跑到）+ 状态图去重穷举，13 条不变量全程成立', async (t) => {
+test('1. 序列穷举：21 个事件、长度 1–4 共 204204 条（前缀树，单条 / 双条批都跑到）+ 状态图去重穷举，13 条不变量全程成立', async (t) => {
   let sequences = 0;
   const path: Action[] = [];
 
   /**
    * 前缀树遍历：走一条「世界事件」的长前缀，边上的每一个节点本身也是一条序列（长度 1–4 的全体）。
    *
-   * 父子序列共享同一份状态（`SAVEPOINT` + {@link cloneSim} 回滚），所以 13 万条序列只跑 13 万步而不是 52 万步。
+   * 父子序列共享同一份状态（`SAVEPOINT` + {@link cloneSim} 回滚），每个前缀只执行一次。
    * 回执形状（单条 / 批）由**首动作**决定（单条 / 批交替），这样每棵子树内部形状一致、前缀才能共享。
    */
   async function branch(ctx: Ctx): Promise<void> {
@@ -735,7 +760,7 @@ test('1. 序列穷举：19 个事件、长度 1–4 共 137560 条（前缀树�
     await branch(ctx);
     path.pop();
   }
-  assert.equal(SEQUENCE_COUNT, 137_560, '字母表规模变了就同步改这条常量与文件头');
+  assert.equal(SEQUENCE_COUNT, 204_204, '字母表规模变了就同步改这条常量与文件头');
   assert.equal(sequences, SEQUENCE_COUNT, '序列规模不许悄悄缩水（19 + 361 + 6859 + 130321）');
   t.diagnostic(`序列穷举 ${sequences} 条：${Date.now() - seqStartedAt}ms`);
 
@@ -774,11 +799,11 @@ test('1. 序列穷举：19 个事件、长度 1–4 共 137560 条（前缀树�
   }
 
   await expand(root, 0);
-  // 精确值钉住：状态数掉下去 = 探索没展开（或字母表/建模退化了），涨上去 = 有新的可达状态，都得有人看一眼。
+  // 按状态集合而非基数核对，等量状态替换不能抵消。
   assert.equal(
-    states,
-    9070, // cleanup-only 不再复活已关闭的观察。
-    `状态图可达状态数变了（现在是 ${states} 个）：先确认不是建模退化（事件 / 建模缩水）或新增了可达状态，再改这条常量`,
+    createHash('sha256').update([...seen].sort().join('\n')).digest('hex'),
+    '7cec28e1698dfdaca017690affbd7d49e43ea82e2fb7df19f6468db4dd30f014',
+    `可达状态集合变化（${states} 个）：检查具体状态与不变量，不要只更新摘要`,
   );
   t.diagnostic(`状态图去重穷举：${states} 个可达状态，${Date.now() - bfsStartedAt}ms`);
 });

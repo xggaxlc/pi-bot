@@ -340,6 +340,65 @@ for (const ageHours of [25, 1]) {
   });
 }
 
+test('收窗容忍坏 JSON，只写一次失败提示', async () => {
+  const fx = await fixture('bad-json');
+  const id = await seedReceipt(fx, 'sa-bad-json', Date.now());
+  await platform.harnessInstance.abortSubmission(submissionOf(fx, id)!.id as never, ctx);
+  platform.db.db.prepare("UPDATE receipts SET status = 'exhausted', next_check_at = 0, legacy_copies_json = '{bad' WHERE id = ?").run(id);
+  const first = await outbox().sweepDueOnce();
+  assert.equal(first.failed, 0);
+  assert.equal(first.lateExpired, 1);
+  assert.equal(receiptRow(id)?.nextCheckAt, null);
+  assert.equal((await outbox().sweepDueOnce()).lateExpired, 0);
+  assert.equal(exhaustedNotes(fx).length, 1);
+});
+
+test('无目标：24h 内保留重试，过期只停止自动扫描，恢复会话引用仍能撤回', async () => {
+  const fx = await fixture('orphan');
+  const id = await seedReceipt(fx, 'sa-orphan', Date.now());
+  const copy = 'receipt-copy:orphan';
+  await queueBotMessage(fx, { requestId: copy, workId: 'sa-orphan', text: 'copy' });
+  const db = platform.db.db;
+  db.prepare("UPDATE receipts SET status = 'delivered', conversation_id = NULL WHERE id = ?").run(id);
+  db.prepare("UPDATE work_items SET origin_conversation_id = NULL WHERE id = 'sa-orphan'").run();
+  setLegacyCopies(db, id, { checkLateLanding: false, copies: [copy] });
+  assert.ok((await outbox().reconcileLegacyReceipts()).failed > 0);
+  assert.equal(receiptRow(id)?.legacyCopies?.orphaned, undefined);
+  db.prepare('UPDATE receipts SET created_at = ? WHERE id = ?').run(Date.now() - 25 * 3600_000, id);
+  assert.ok((await outbox().reconcileLegacyReceipts()).failed > 0);
+  assert.deepEqual(persistedLegacyCopies(id), [copy]);
+  assert.equal(receiptRow(id)?.legacyCopies?.orphaned, true);
+  const { listLegacyReconcileReceipts } = await import('../src/runtime/receipt-outbox-store.js');
+  assert.ok(!listLegacyReconcileReceipts(db).some(r => r.id === id));
+  db.prepare('UPDATE receipts SET conversation_id = ? WHERE id = ?').run(fx.dmKey, id);
+  await reconcileLegacy();
+  assert.notEqual(submissionOf(fx, copy)?.status, 'queued');
+  assert.equal(persistedLegacyCopies(id), null);
+});
+
+test('清理时底座返回 not_found 表示已无排队项，不保留重试 ID', async () => {
+  const fx = await fixture('not-found');
+  const id = await seedReceipt(fx, 'sa-not-found', Date.now());
+  await land(fx, submissionOf(fx, id)!.id, 'sa-not-found');
+  const copy = 'receipt-copy:not-found';
+  await queueBotMessage(fx, { requestId: copy, workId: 'sa-not-found', text: 'copy' });
+  setLegacyCopies(platform.db.db, id, { checkLateLanding: false, copies: [copy] });
+  const harness = platform.harnessInstance;
+  const abort = harness.abortSubmission;
+  harness.abortSubmission = async (...args) => {
+    await abort.apply(harness, args);
+    return 'not_found'; // 读 queued 到撤回请求之间，另一清理者已移走该项。
+  };
+  try {
+    const report = await outbox().reconcileLegacyReceipts();
+    assert.equal(report.failed, 0);
+    assert.equal(persistedLegacyCopies(id), null);
+    assert.notEqual(submissionOf(fx, copy)?.status, 'queued');
+  } finally {
+    harness.abortSubmission = abort;
+  }
+});
+
 test('3. #519-4：未接 withdrawSubmission 端口时 failed 照实计数、副本 ID 保留', async () => {
   const db = new DatabaseSync(':memory:');
   try {

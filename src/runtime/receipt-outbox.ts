@@ -60,7 +60,7 @@ import {
   setLegacyCopies,
   armLateLandingWatch,
 } from './receipt-outbox-store.js';
-import { decideReceiptStep, landingTransition, observationStep, receiptPhase, reconcilePlan, type ReceiptTrigger } from './receipt-lifecycle.js';
+import { decideReceiptStep, landingTransition, migrationWatchEligible, observationStep, receiptPhase, reconcilePlan, type ReceiptTrigger } from './receipt-lifecycle.js';
 import { receiptBaseIdOf } from './work-ids.js';
 
 const log = createLogger('receipt-outbox');
@@ -436,6 +436,14 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
               clearLegacyCopies(ports.db, row.id, now);
               cleared += 1;
             }
+            if (row.status !== 'pending' && row.legacyCopies?.copies.length) {
+              failed += 1;
+              const expired = !migrationWatchEligible(row.createdAt, now);
+              log.warn(`升级对账：回执 ${row.id} 缺少目标会话，${row.legacyCopies.copies.length} 条副本未确认清理；${expired ? '停止自动重试，保留 ID 供核查' : '下次启动重试'}`);
+              if (expired) setLegacyCopies(ports.db, row.id, {
+                orphaned: true, checkLateLanding: false, copies: row.legacyCopies.copies,
+              }, now);
+            }
             if (row.status === 'pending' && markReceiptExhausted(ports.db, row.id, row.attemptSeq, now, {
               watchLateLanding: false, clearWithdrawnIntent: true,
             })) await ports.writeExhaustedNote(row, 'target_missing');
@@ -481,7 +489,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
           if (plan.withdraw.length > 0) {
             setLegacyCopies(ports.db, row.id, {
               checkLateLanding: plan.watching,
-              copies: [...new Set([...(row.legacyCopies?.copies ?? []), ...inFlight])],
+              copies: [...new Set([...(row.legacyCopies?.copies ?? []), ...plan.withdraw])],
             }, now);
           }
           if (plan.delivery === 'deliver' && markReceiptDelivered(ports.db, row.id, now, {
