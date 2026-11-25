@@ -27,6 +27,7 @@ export type ReceiptKind = 'assignment' | 'subagent' | 'routine_run' | 'batch';
 export type ReceiptOutboxStatus = 'pending' | 'delivered' | 'exhausted' | 'waived';
 
 export interface LegacyCopiesPayload {
+  readonly orphaned?: true; // 无目标且已过重试期：保留证据，不再自动重试。
   readonly checkLateLanding: boolean;
   readonly copies: readonly string[];
 }
@@ -163,12 +164,12 @@ function withSavepoint<T>(db: DatabaseSync, name: string, fn: () => T): T {
 function parseLegacyCopies(raw: unknown): LegacyCopiesPayload | null {
   if (typeof raw !== 'string' || raw.trim() === '') return null;
   try {
-    const parsed = JSON.parse(raw) as { checkLateLanding?: unknown; copies?: unknown };
+    const parsed = JSON.parse(raw) as { checkLateLanding?: unknown; copies?: unknown; orphaned?: unknown };
     if (!parsed || typeof parsed !== 'object') return null;
     const copies = Array.isArray(parsed.copies)
       ? parsed.copies.filter((item): item is string => typeof item === 'string' && item !== '')
       : [];
-    return { checkLateLanding: parsed.checkLateLanding === true, copies };
+    return { checkLateLanding: parsed.checkLateLanding === true, copies, ...(parsed.orphaned === true ? { orphaned: true } : {}) };
   } catch {
     return null;
   }
@@ -515,6 +516,7 @@ export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): bool
       `UPDATE receipts
           SET next_check_at = NULL,
               legacy_copies_json = CASE
+                WHEN NOT json_valid(legacy_copies_json) THEN NULL
                 WHEN json_array_length(legacy_copies_json, '$.copies') > 0
                   THEN json_set(legacy_copies_json, '$.checkLateLanding', json('false'))
                 ELSE NULL END
@@ -537,7 +539,8 @@ export function listLegacyReconcileReceipts(db: DatabaseSync): readonly ReceiptO
   const rows = db
     .prepare(
       `SELECT * FROM receipts
-        WHERE legacy_copies_json IS NOT NULL
+        WHERE (legacy_copies_json IS NOT NULL AND (conversation_id IS NOT NULL OR status = 'pending'
+               OR CASE WHEN json_valid(legacy_copies_json) THEN json_extract(legacy_copies_json, '$.orphaned') END IS NOT 1))
            OR (status = 'pending' AND attempt_seq > 0)
         ORDER BY created_at ASC, id ASC`,
     )

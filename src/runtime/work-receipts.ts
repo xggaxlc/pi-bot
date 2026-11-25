@@ -95,7 +95,7 @@ export class WorkReceipts {
       withdrawSubmission: async (conversationId, submissionId) => {
         const result = await this.deps.harness().abortSubmission(submissionId as never, ctx, conversationIdOf(conversationId));
         // 读到 queued 后可能已落地；不能把「没撤成」提交为已清理，下次按最新 entry 对账。
-        if (result !== 'aborted') throw new Error(`abortSubmission: ${result}`);
+        if (result !== 'aborted' && result !== 'not_found') throw new Error(`abortSubmission: ${result}`);
       },
     };
   }
