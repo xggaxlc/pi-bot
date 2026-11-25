@@ -42,7 +42,7 @@ export const SETTINGS: SettingSpec[] = [
   // Empty = follow the system timezone (`resolveDefaultTimezone()`); read through `resolveInstanceTimezone()`.
   { key: 'locale.timezone', group: 'general', label: '时区', hint: '例如 Asia/Shanghai、UTC、America/New_York。用于确定 Bot 感知的当前时间；留空则跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
   { key: 'ui.showThinking', group: 'general', label: '展示思考过程', hint: '是否在聊天中展示模型的思考过程。关闭后仅展示最终正文回复。', type: 'boolean', default: true, overridable: true },
-  { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中显示工具执行的详细过程。关闭后界面更清爽，仅展示最终回复。', type: 'boolean', default: false, overridable: true },
+  { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中显示工具执行的详细过程。关闭后界面更清爽，仅展示最终回复。', type: 'boolean', default: true, overridable: true },
   { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具调用上限', hint: '防止模型反复执行陷入死循环的安全上限；达到上限后会暂停并提示你确认是否继续。', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单个任务最长运行时间', hint: '任务超过该时间后会自动停止，防止长时间卡死（默认 180 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
   { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
