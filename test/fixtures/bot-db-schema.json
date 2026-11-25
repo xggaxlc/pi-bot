@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -7,7 +7,8 @@
     "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60",
     "5": "0edda96f6152342ad44cffe255baec24c5d727607abd33128fae98041f2523bf",
     "6": "53773c55d8c11f3843655d4fd1e42eafae877b5200ad4888eb624ccd6eb919c2",
-    "7": "560d6c54eb48da6cb06f5b920096043035271e70beeb959f35547645bfd511c5"
+    "7": "560d6c54eb48da6cb06f5b920096043035271e70beeb959f35547645bfd511c5",
+    "8": "3d2fd7125ec31713ec4f339799922a42620557614149f9870615039177e78daf"
   },
   "shape": [
     {
@@ -532,6 +533,15 @@
             "active_request_id"
           ],
           "where": null
+        },
+        {
+          "name": "idx_receipts_late_landing",
+          "unique": 0,
+          "partial": 1,
+          "columns": [
+            "next_check_at"
+          ],
+          "where": "WHERE status = 'exhausted'"
         },
         {
           "name": "idx_receipts_pending",

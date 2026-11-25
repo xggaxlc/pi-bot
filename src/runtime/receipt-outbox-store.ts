@@ -61,6 +61,21 @@ export const OUTBOX_QUERY_CHUNK_SIZE = 500;
 /** 迁移时保留给旧 `exhausted` 行做一次迟到落地核对的观察窗口（24 小时）。 */
 const LEGACY_ROLLBACK_WATCH_MS = 24 * 60 * 60_000;
 
+/**
+ * **运行期**判死（`exhausted`）之后保留的「迟到落地」观察窗口（10 分钟）。
+ *
+ * 迁移期的 24 小时窗口（{@link LEGACY_ROLLBACK_WATCH_MS}）解决的是**跨天**场景：升级前判死的行可能第二天开机
+ * 才补上一次核对。#511 重构把这个窗口只留在迁移路径上，运行期新判死的行一 `exhausted` 就彻底退出扫描——
+ * 而「判死十几秒之后那条记录才进转录」恰恰是 #499 的现场，一旦发生就是不可纠正的假失败（「回执没能送到」的
+ * 提示与真实送达的回执同时在时间线里）。
+ *
+ * 为什么是 10 分钟：运行期的迟到落地只有一种成因——**同一会话生命周期内的读 / 写可见性竞态**（底座提交已经
+ * 成功但巡检那一拍读到的是「没有 / 已死」，或旧 attempt 的记录晚一拍才落进转录），时间尺度是秒级。巡检一拍
+ * 60 秒，10 分钟给 10 拍、约 600 倍余量，足够覆盖；再长只是把「没能送到」的提示往后拖（note 只在收窗时才写，见
+ * `receipt-outbox.ts` 的 `sweepLateLandingOnce`），而 24 小时那种「隔夜复查」在运行期没有对应成因。
+ */
+export const RECEIPT_LATE_LANDING_WATCH_MS = 10 * 60_000;
+
 const RECEIPTS_DDL = `
   CREATE TABLE IF NOT EXISTS receipts (
     id TEXT PRIMARY KEY,
@@ -88,6 +103,8 @@ const RECEIPT_WORK_ITEMS_DDL = `
 const OUTBOX_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS idx_receipts_pending ON receipts(status, next_check_at) WHERE status = 'pending'",
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_active_req ON receipts(active_request_id)',
+  // 迟到落地观察窗口：`exhausted` 行的 `next_check_at` 兼作「窗口截止时刻」，到点由 sweep 收窗（置回 NULL）。
+  "CREATE INDEX IF NOT EXISTS idx_receipts_late_landing ON receipts(next_check_at) WHERE status = 'exhausted'",
   'CREATE INDEX IF NOT EXISTS idx_receipt_work_items_work ON receipt_work_items(work_id)',
 ];
 
@@ -339,6 +356,101 @@ export function listAllPendingReceipts(
   return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
 }
 
+/**
+ * 观察窗口内仍要复查「是不是迟到落地了」的 `exhausted` 回执（`next_check_at` 非空即仍在窗口内）。
+ *
+ * 走部分索引 `idx_receipts_late_landing`（`WHERE status = 'exhausted'`），游标分页与 `pending` 扫描同形：
+ * 一批评死几百条时也不许饿死排在后面的行。
+ */
+export function listLateLandingReceipts(
+  db: DatabaseSync,
+  options: DueReceiptsQuery = {},
+): readonly ReceiptOutboxRow[] {
+  const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
+  const rows = (
+    options.after === undefined
+      ? db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'exhausted'
+                AND next_check_at IS NOT NULL
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(limit)
+      : db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'exhausted'
+                AND next_check_at IS NOT NULL
+                AND (created_at > ? OR (created_at = ? AND id > ?))
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(options.after.createdAt, options.after.createdAt, options.after.id, limit)
+  ) as unknown as RawReceiptRow[];
+  const ids = rows.map((row) => String(row.id));
+  const workMap = loadWorkIdsByReceiptIds(db, ids);
+  return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
+}
+
+/**
+ * 观察窗口已到点、还没收窗的 `exhausted` 回执。收窗 = 清 `next_check_at` + 补写唯一一条「没能送到」，
+ * 之后这行彻底退出巡检（不会每分钟再读一次它的底座记录）。
+ */
+export function listExpiredLateLandingReceipts(
+  db: DatabaseSync,
+  now: number,
+  options: DueReceiptsQuery = {},
+): readonly ReceiptOutboxRow[] {
+  const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
+  const rows = (
+    options.after === undefined
+      ? db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'exhausted'
+                AND next_check_at IS NOT NULL
+                AND next_check_at <= ?
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(now, limit)
+      : db
+          .prepare(
+            `SELECT *
+               FROM receipts
+              WHERE status = 'exhausted'
+                AND next_check_at IS NOT NULL
+                AND next_check_at <= ?
+                AND (created_at > ? OR (created_at = ? AND id > ?))
+              ORDER BY created_at ASC, id ASC
+              LIMIT ?`,
+          )
+          .all(now, options.after.createdAt, options.after.createdAt, options.after.id, limit)
+  ) as unknown as RawReceiptRow[];
+  const ids = rows.map((row) => String(row.id));
+  const workMap = loadWorkIdsByReceiptIds(db, ids);
+  return rows.map((row) => mapReceiptRow(row, workMap.get(String(row.id)) ?? []));
+}
+
+/** 收窗：清掉 `next_check_at`，这行从此彻底退出巡检扫描（`updated_at` 保留判死时刻，不改）。 */
+export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): boolean {
+  const res = db
+    .prepare(
+      `UPDATE receipts
+          SET next_check_at = NULL
+        WHERE id = ?
+          AND status = 'exhausted'
+          AND next_check_at IS NOT NULL`,
+    )
+    .run(receiptId);
+  return Number(res.changes ?? 0) > 0;
+}
+
 /** 启动后一次性检查：仍带 `legacy_copies_json`（升级前旧副本或近期 `exhausted` 待迟到落地确认）的回执。 */
 export function listLegacyReconcileReceipts(db: DatabaseSync): readonly ReceiptOutboxRow[] {
   const rows = db
@@ -510,24 +622,35 @@ export function clearLegacyCopies(db: DatabaseSync, receiptId: string, now = Dat
   db.prepare('UPDATE receipts SET legacy_copies_json = NULL, updated_at = ? WHERE id = ?').run(now, receiptId);
 }
 
+/**
+ * 判死落定（`pending` → `exhausted`）。
+ *
+ * `options.watchLateLanding` 默认为真：给运行期新判死的行留一个短观察窗口（{@link RECEIPT_LATE_LANDING_WATCH_MS}），
+ * `next_check_at` 兼作窗口截止时刻，供巡检在窗口内做**一次** entry 复查（命中就 `allowFromExhausted` 回滚成
+ * `delivered`），到点由巡检收窗（置 NULL）并补写唯一一条「没能送到」。
+ *
+ * 只有「已经确定没有任何地方可以迟到落地」的路径才关窗：`target_missing`（连目标会话都不在，没有底座记录可读）。
+ */
 export function markReceiptExhausted(
   db: DatabaseSync,
   receiptId: string,
   expectedAttemptSeq: number,
   now = Date.now(),
+  options?: { readonly watchLateLanding?: boolean },
 ): boolean {
+  const watchUntil = options?.watchLateLanding === false ? null : now + RECEIPT_LATE_LANDING_WATCH_MS;
   const res = db
     .prepare(
       `UPDATE receipts
           SET status = 'exhausted',
-              next_check_at = NULL,
+              next_check_at = ?,
               legacy_copies_json = NULL,
               updated_at = ?
         WHERE id = ?
           AND status = 'pending'
           AND attempt_seq = ?`,
     )
-    .run(now, receiptId, expectedAttemptSeq);
+    .run(watchUntil, now, receiptId, expectedAttemptSeq);
   return Number(res.changes ?? 0) > 0;
 }
 

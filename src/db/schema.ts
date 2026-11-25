@@ -28,8 +28,10 @@ const log = createLogger('db');
  * - 6: add partial index `idx_work_decisions_parent_open` on `work_decisions(parent_conversation_id)`
  *   for open decisions queried on every user message.
  * - 7: add `receipts` and `receipt_work_items` single-writer receipt outbox tables (D258).
+ * - 8: add partial index `idx_receipts_late_landing` on `receipts(next_check_at) WHERE status = 'exhausted'`
+ *   for the late-landing watch window swept every 60 s (#499).
  */
-export const BOT_DB_SCHEMA_VERSION = 7;
+export const BOT_DB_SCHEMA_VERSION = 8;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。

@@ -115,6 +115,13 @@ function ageReceipt(receiptId: string, minutesAgo: number): void {
     .run(ts, Date.now() - 1, receiptId);
 }
 
+/** 把 `exhausted` 行的迟到落地观察窗口推到已到点（收窗那一拍由下一次巡检做）。 */
+function expireLateLandingWatch(receiptId: string): void {
+  platform.db.db
+    .prepare("UPDATE receipts SET next_check_at = ? WHERE id = ? AND status = 'exhausted'")
+    .run(Date.now() - 1, receiptId);
+}
+
 function deliveredAtOf(workId: string): number | null {
   const row = platform.db.db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get(workId) as {
     delivered_at: unknown;
@@ -308,7 +315,7 @@ test('3. `exhausted` 一旦落定就不再重交也不多写 note', async () => 
   assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'exhausted');
 });
 
-test('4. 非恢复死于 `:re`（failure_retries=1）：满 15 分钟判 exhausted 且写唯一一条 note，别人消息不动', async () => {
+test('4. 非恢复死于 `:re`（failure_retries=1）：满 15 分钟判 exhausted，收窗时才写唯一一条 note，别人消息不动', async () => {
   const fx = await fixture('ReceiptStateExhausted');
   const workId = 'sa-state-ex';
   await fakeRunning(fx.dmId);
@@ -325,13 +332,31 @@ test('4. 非恢复死于 `:re`（failure_retries=1）：满 15 分钟判 exhaust
   await platform.harnessInstance.abortSubmission(retrySubId as never, ctx, fx.dmId);
 
   await platform.sweepReceiptsOnce();
-  assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'exhausted');
-  assert.equal(exhaustedNotes(fx).length, 1);
+  const judged = getReceipt(platform.db.db, receiptId)!;
+  assert.equal(judged.status, 'exhausted');
+  // 判死那一拍**不写** note：先进迟到落地观察窗口。那几拍里那条记录真进了转录，这一判就是错的，
+  // 写了就变成 #499（提示与真实送达的回执同时在时间线里）且撤不回来。
+  assert.deepEqual(exhaustedNotes(fx), []);
+  assert.ok((judged.nextCheckAt ?? 0) > Date.now(), '判死即进迟到落地观察窗口');
   assert.ok((await queueTexts(fx)).includes('用户自己还没发出去的那句话'));
 
   const after = submissionsOf(fx).length;
   await platform.sweepReceiptsOnce();
-  assert.equal(submissionsOf(fx).length, after);
+  assert.equal(submissionsOf(fx).length, after, '窗口内只读底座、不重交');
+  assert.deepEqual(exhaustedNotes(fx), []);
+
+  // 收窗：窗口到点且确实没落地 → 写唯一一条「没能送到」，并彻底退出扫描。
+  expireLateLandingWatch(receiptId);
+  await platform.sweepReceiptsOnce();
+  assert.equal(exhaustedNotes(fx).length, 1);
+  assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'exhausted');
+  assert.equal(getReceipt(platform.db.db, receiptId)?.nextCheckAt, null, '收窗后彻底退出扫描');
+
+  // 再扫几拍：不重交、不再写第二条（扫描有界，收过窗的行不会再被读一次底座）。
+  const settled = submissionsOf(fx).length;
+  await platform.sweepReceiptsOnce();
+  await platform.sweepReceiptsOnce();
+  assert.equal(submissionsOf(fx).length, settled);
   assert.equal(exhaustedNotes(fx).length, 1);
 });
 
@@ -391,7 +416,10 @@ test('6. Stop 恢复出来的新提交也遭无恢复死亡且重交也死 → �
 
   assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'exhausted');
   assert.equal(deliveredAtOf(workId), null);
-  assert.equal(exhaustedNotes(fx).length, 1);
+  assert.deepEqual(exhaustedNotes(fx), [], '判死那一拍不写 note（先进迟到落地观察窗口）');
+  expireLateLandingWatch(receiptId);
+  await platform.sweepReceiptsOnce();
+  assert.equal(exhaustedNotes(fx).length, 1, '收窗时才写唯一一条「没能送到」');
 });
 
 test('7. 已经 delivered 的回执不受后续用户 Stop 或队列消息干扰', async () => {
@@ -502,5 +530,40 @@ test('11. Sibling 4：16 分钟 stop_recovery（即使 createdAt 超 15m）也�
   assert.equal(r.attemptSeq, 1);
   assert.equal(r.failureRetries, 0);
   assert.equal(r.activeRequestId, `${receiptId}:re`);
+  assert.deepEqual(exhaustedNotes(fx), []);
+});
+
+test('12. 运行期判死后迟到落地（#499 现场）：窗口内 entry 进转录 → 下一拍 sweep 回滚成 delivered，不重交也不写「没能送到」', async () => {
+  const fx = await fixture('ReceiptLateLanding');
+  const workId = 'sa-late-landing';
+  await fakeRunning(fx.dmId);
+  const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 20 * 60_000);
+
+  // 判死那一拍底座里读不到这条记录（读 / 写可见性竞态）→ 满 15 分钟走 timeout 判 exhausted
+  ageReceipt(receiptId, 20);
+  await platform.sweepReceiptsOnce();
+  const judged = getReceipt(platform.db.db, receiptId)!;
+  assert.equal(judged.status, 'exhausted');
+  assert.ok((judged.nextCheckAt ?? 0) > Date.now(), '判死即进观察窗口');
+  assert.deepEqual(exhaustedNotes(fx), [], '判死那一拍不写「没能送到」');
+  assert.equal(deliveredAtOf(workId), null);
+
+  // 十几秒之后那条记录才真的进转录（原 id 上出现 entry）：账本还停在 exhausted
+  await queueTracked(fx, receiptId, workId);
+  await landQueued(fx, receiptId, workId);
+
+  // 下一拍 sweep：窗口内复查命中 entry → 回滚成 delivered（成员一并盖章），note 一个字都不写
+  await platform.sweepReceiptsOnce();
+  assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'delivered');
+  assert.ok((deliveredAtOf(workId) ?? 0) > 0, '回滚时成员行一并盖章');
+  assert.deepEqual(exhaustedNotes(fx), [], '回滚后不许残留「没能送到」');
+
+  // 终态吸收：再扫、再把窗口拨到过期也翻不动它，也不重交
+  const settled = submissionsOf(fx).length;
+  expireLateLandingWatch(receiptId);
+  await platform.sweepReceiptsOnce();
+  await platform.sweepReceiptsOnce();
+  assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'delivered');
+  assert.equal(submissionsOf(fx).length, settled);
   assert.deepEqual(exhaustedNotes(fx), []);
 });
