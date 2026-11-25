@@ -10,9 +10,13 @@
  *      **不消耗 `failure_retries`**，也不受 15 分钟巡检超时上限影响（#508-1 / 无限次 Stop 安全）。
  *    - `sweep` / `initial` / `flush` 遇到无 entry 且非 `queued` 的死亡提交时，才消耗 `failure_retries` 并受 15 分钟上限约束。
  * 4. **排队永不判死**：底座里 `status === 'queued'` 时永远 `wait`，绝不 `exhaust` 或重投（#499）。
+ * 5. **单行失败不拖累整拍、更不阻断启动**：巡检（{@link ReceiptOutbox.sweepDueOnce} / `flushPendingOnce`）
+ *    与升级对账（{@link ReceiptOutbox.reconcileLegacyReceipts}）都逐行 `try`/`catch` + `warn`：一条毒行
+ *    既不会让同拍其它回执停止投递，也不会把异常冒到 `Platform.start()` 让升级首启起不来。
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
+import { errorMessage } from './errors.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
 import { RECEIPT_GIVE_UP_MS, nextReceiptCheckAt } from './delivery-sweep.js';
 import {
@@ -81,6 +85,8 @@ export interface OutboxSweepStats {
   readonly retried: number;
   readonly exhausted: number;
   readonly skipped: number;
+  /** 单行抛错被兜住（跳过继续）的行数。为 0 才说明这一拍全量处理成功。 */
+  readonly failed: number;
 }
 
 export interface LegacyReconcileReport {
@@ -88,6 +94,8 @@ export interface LegacyReconcileReport {
   readonly delivered: number;
   readonly adopted: number;
   readonly cleared: number;
+  /** 单行抛错被兜住（留待下次启动重试）的行数。 */
+  readonly failed: number;
 }
 
 export interface ReceiptOutbox {
@@ -387,73 +395,81 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
     let delivered = 0;
     let adopted = 0;
     let cleared = 0;
+    let failed = 0;
 
     for (const staleSnapshot of legacyRows) {
       checked += 1;
-      await withReceiptLock(staleSnapshot.id, async () => {
-        const row = getReceipt(ports.db, staleSnapshot.id);
-        if (!row || row.legacyCopies === null) return;
-        const now = ports.now();
-        const target =
-          row.conversationId !== null ? { conversationId: row.conversationId } : await ports.resolveTarget(row);
-        const conversationId = target?.conversationId;
-        if (!conversationId) {
-          if (row.status === 'exhausted') {
-            clearLegacyCopies(ports.db, row.id, now);
-            cleared += 1;
-          } else if (row.status === 'pending' && markReceiptExhausted(ports.db, row.id, row.attemptSeq, now)) {
-            await ports.writeExhaustedNote(row, 'target_missing');
-          }
-          return;
-        }
-
-        const candidateIds: string[] = [];
-        const addCandidate = (id: string) => {
-          if (id !== '' && !candidateIds.includes(id)) candidateIds.push(id);
-        };
-        addCandidate(row.activeRequestId);
-        addCandidate(receiptRetryRequestId(row.id));
-        for (const copyId of row.legacyCopies.copies) addCandidate(copyId);
-
-        const records = new Map<string, ReceiptRecord | undefined>();
-        for (const cid of candidateIds) {
-          const rec = await ports.readRecord(conversationId, cid);
-          records.set(cid, rec);
-          if (rec?.entry !== undefined) {
-            const marked = markReceiptDelivered(ports.db, row.id, now, {
-              allowFromExhausted: row.status === 'exhausted',
-              now,
-            });
-            if (marked) delivered += 1;
+      // 单行失败不得冒到 `Platform.start()`：抛出去就是「不 listen、`/health` 挂」，升级首启整个起不来。
+      // 逐行兜住并记日志，剩余行留给下次启动（`legacy_copies_json` 还在，下次仍会进这张表）。
+      try {
+        await withReceiptLock(staleSnapshot.id, async () => {
+          const row = getReceipt(ports.db, staleSnapshot.id);
+          if (!row || row.legacyCopies === null) return;
+          const now = ports.now();
+          const target =
+            row.conversationId !== null ? { conversationId: row.conversationId } : await ports.resolveTarget(row);
+          const conversationId = target?.conversationId;
+          if (!conversationId) {
+            if (row.status === 'exhausted') {
+              clearLegacyCopies(ports.db, row.id, now);
+              cleared += 1;
+            } else if (row.status === 'pending' && markReceiptExhausted(ports.db, row.id, row.attemptSeq, now)) {
+              await ports.writeExhaustedNote(row, 'target_missing');
+            }
             return;
           }
-        }
 
-        if (row.status === 'pending') {
-          for (const copyId of [...row.legacyCopies.copies].reverse()) {
-            const rec = records.get(copyId);
-            if (rec?.status === 'queued') {
-              const didAdopt = adoptLegacyActiveAttempt(ports.db, {
-                receiptId: row.id,
-                requestId: copyId,
-                submissionId: rec.submissionId ?? null,
-                nextAttemptSeq: Math.max(row.attemptSeq, 1),
+          const candidateIds: string[] = [];
+          const addCandidate = (id: string) => {
+            if (id !== '' && !candidateIds.includes(id)) candidateIds.push(id);
+          };
+          addCandidate(row.activeRequestId);
+          addCandidate(receiptRetryRequestId(row.id));
+          for (const copyId of row.legacyCopies.copies) addCandidate(copyId);
+
+          const records = new Map<string, ReceiptRecord | undefined>();
+          for (const cid of candidateIds) {
+            const rec = await ports.readRecord(conversationId, cid);
+            records.set(cid, rec);
+            if (rec?.entry !== undefined) {
+              const marked = markReceiptDelivered(ports.db, row.id, now, {
+                allowFromExhausted: row.status === 'exhausted',
                 now,
               });
-              if (didAdopt) {
-                adopted += 1;
-                return;
+              if (marked) delivered += 1;
+              return;
+            }
+          }
+
+          if (row.status === 'pending') {
+            for (const copyId of [...row.legacyCopies.copies].reverse()) {
+              const rec = records.get(copyId);
+              if (rec?.status === 'queued') {
+                const didAdopt = adoptLegacyActiveAttempt(ports.db, {
+                  receiptId: row.id,
+                  requestId: copyId,
+                  submissionId: rec.submissionId ?? null,
+                  nextAttemptSeq: Math.max(row.attemptSeq, 1),
+                  now,
+                });
+                if (didAdopt) {
+                  adopted += 1;
+                  return;
+                }
               }
             }
           }
-        }
 
-        clearLegacyCopies(ports.db, row.id, now);
-        cleared += 1;
-      });
+          clearLegacyCopies(ports.db, row.id, now);
+          cleared += 1;
+        });
+      } catch (error) {
+        failed += 1;
+        log.warn(`升级遗留回执对账单行失败，留待下次启动重试（${staleSnapshot.id}）: ${errorMessage(error)}`);
+      }
     }
 
-    return { checked, delivered, adopted, cleared };
+    return { checked, delivered, adopted, cleared, failed };
   }
 
   async function scanPage(
@@ -466,6 +482,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
     let retried = 0;
     let exhausted = 0;
     let skipped = 0;
+    let failed = 0;
     let after: { readonly createdAt: number; readonly id: string } | undefined;
 
     for (;;) {
@@ -478,12 +495,21 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
           skipped += 1;
           continue;
         }
-        const outcome = await reconcile(row.id, trigger);
-        if (outcome === 'delivered') delivered += 1;
-        else if (outcome === 'waited' || outcome === 'submitted') waited += 1;
-        else if (outcome === 'retried') retried += 1;
-        else if (outcome === 'exhausted') exhausted += 1;
-        else skipped += 1;
+        // 单行失败不拖累同一次扫描（旧 `delivery-sweep` 的护栏，重构时连测试一起删了）：
+        // `readRecord` / `resolveTarget` / `submit` 都可能抛（底座连接已关、目标会话不在…）。扫描按
+        // `created_at ASC` 推进，最老一条持久性失败若冒到外层，本页其余行这一拍全不处理且没有任何报错
+        // ——全平台回执投递就这么静默停摆。逐行兜住记日志，cursor 照常前进。
+        try {
+          const outcome = await reconcile(row.id, trigger);
+          if (outcome === 'delivered') delivered += 1;
+          else if (outcome === 'waited' || outcome === 'submitted') waited += 1;
+          else if (outcome === 'retried') retried += 1;
+          else if (outcome === 'exhausted') exhausted += 1;
+          else skipped += 1;
+        } catch (error) {
+          failed += 1;
+          log.warn(`回执巡检单行失败，跳过继续（${trigger} / ${row.id}）: ${errorMessage(error)}`);
+        }
       }
 
       if (page.length < OUTBOX_QUERY_CHUNK_SIZE) break;
@@ -491,7 +517,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
       after = { createdAt: last.createdAt, id: last.id };
     }
 
-    return { scanned, delivered, waited, retried, exhausted, skipped };
+    return { scanned, delivered, waited, retried, exhausted, skipped, failed };
   }
 
   async function sweepDueOnce(): Promise<OutboxSweepStats> {
