@@ -276,7 +276,13 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
   };
 
   return (
-    <div className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[#191816] text-stone-200 text-xs shadow-xs">
+    // `data-code-block`：给 CSS 的锚点。react-markdown 会在块级 `code` 外面再套一层 `<pre>`，那是 `.prose`
+    // 的直接子级、会被当作「裸 pre」画上边框与 `margin`（双层边框 + 一圈缝）；`index.css` 里靠这个标记把它
+    // 还原成透明容器。改这里等于改代码块外框，先看 `.prose > pre:has(> [data-code-block])`。
+    <div
+      data-code-block=""
+      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[#191816] text-stone-200 text-xs shadow-xs"
+    >
       <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#22201d] border-b border-stone-800/80 text-stone-400 select-none">
         <span className="text-[11px] font-mono tracking-wider lowercase text-stone-400 flex items-center gap-1.5">
           <FileCode className="w-3.5 h-3.5 text-stone-500" />
