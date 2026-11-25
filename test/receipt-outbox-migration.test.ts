@@ -281,6 +281,94 @@ test('4. #510-1 两万条 pending 遗留行迁移、游标分页巡检与清仓�
   assert.equal(deliveredCount, count);
 });
 
+test('6. #511 巡检毒行：最老一条 readRecord 抛错只算 failed，同拍其余回执照投，下一拍照常推进', async () => {
+  const db = new DatabaseSync(':memory:');
+  preparePreOutboxDb(db);
+  for (const [index, id] of ['poison', 'healthy-1', 'healthy-2'].entries()) {
+    seedLegacyWorkItem(db, {
+      id,
+      createdAt: T0 + index * 1_000,
+      meta: { receipt: 'required', receipt_id: `report:${id}` },
+    });
+  }
+  bootWorkItems(db, { now: () => T0 + 10_000 });
+
+  let now = T0 + 20_000;
+  const submits: string[] = [];
+  const outbox = createReceiptOutbox({
+    db,
+    now: () => now,
+    resolveTarget: () => ({ conversationId: 'dm-1' }),
+    readRecord: async (_conversationId, requestId) => {
+      // 门禁里真实出现过的形态：底座连接已关 / SQLite 句柄失效。
+      if (requestId.startsWith('report:poison')) throw new Error('database is not open');
+      return { type: 'input', status: 'done', entry: { ok: true }, submissionId: 7 };
+    },
+    submit: async (_target, requestId) => {
+      submits.push(requestId);
+      return { submissionId: 7 };
+    },
+    writeExhaustedNote: async () => undefined,
+  });
+
+  const first = await outbox.sweepDueOnce();
+  assert.equal(first.scanned, 3);
+  assert.equal(first.failed, 1, '毒行必须被逐行兜住并计数');
+  assert.equal(first.delivered, 2, '同一次扫描里其余两条照常投递');
+  assert.deepEqual(submits, [], '已落进转录的回执直接盖章，不需要重交');
+  assert.equal(getReceipt(db, 'report:poison')?.status, 'pending', '毒行不误判送达也不误判放弃');
+  assert.equal(getReceipt(db, 'report:healthy-1')?.status, 'delivered');
+  assert.equal(getReceipt(db, 'report:healthy-2')?.status, 'delivered');
+
+  now += 60_000;
+  const second = await outbox.sweepDueOnce();
+  assert.equal(second.scanned, 1, '下一拍照常推进：只剩毒行还在 pending');
+  assert.equal(second.failed, 1, '毒行每拍重试一次，不吞异常也不静默停摆');
+  assert.equal(second.delivered, 0);
+  assert.equal(second.retried + second.exhausted, 0);
+});
+
+test('7. #511 迁移把旧 `receipt_attempts=1` 只当「已认领」：故障重试从 0 起，仍留一次 `:re` 重交', async () => {
+  const db = new DatabaseSync(':memory:');
+  preparePreOutboxDb(db);
+  seedLegacyWorkItem(db, {
+    id: 'claimed-once',
+    createdAt: T0,
+    meta: { receipt: 'required', receipt_id: 'report:claimed-once', receipt_attempts: 1 },
+  });
+  bootWorkItems(db, { now: () => T0 + 5_000 });
+
+  const migrated = getReceipt(db, 'report:claimed-once')!;
+  assert.equal(migrated.status, 'pending');
+  assert.equal(migrated.attemptSeq, 0, '没有 `:re` 后缀 = 没换过 key');
+  assert.equal(migrated.failureRetries, 0, '旧 `receipt_attempts=1` 只是「已认领」，不算一次故障重试');
+
+  const submits: string[] = [];
+  const outbox = createReceiptOutbox({
+    db,
+    now: () => T0 + 10 * 60_000,
+    resolveTarget: () => ({ conversationId: 'dm-1' }),
+    // 升级前已经交过一次，那次提交死了、也不在队列里 → 正是「该给唯一一次 `:re`」的形态
+    readRecord: async () => ({ type: 'input', status: 'unanswered' }),
+    submit: async (_target, requestId) => {
+      submits.push(requestId);
+      return { submissionId: 9 };
+    },
+    writeExhaustedNote: async () => undefined,
+  });
+
+  const stats = await outbox.sweepDueOnce();
+  assert.equal(stats.exhausted, 0, '升级前在途的回执不能一升级就判死');
+  assert.equal(stats.retried, 1, '唯一一次故障重交必须还在');
+  assert.deepEqual(submits, ['report:claimed-once:re']);
+
+  const after = getReceipt(db, 'report:claimed-once')!;
+  assert.equal(after.status, 'pending');
+  assert.equal(after.attemptSeq, 1);
+  assert.equal(after.activeRequestId, 'report:claimed-once:re');
+  assert.equal(after.failureRetries, 1, '这一次真的用掉了故障重试额度');
+});
+
 test('5. 二次启动完全幂等：noop-cleaned、零新备份、Outbox 状态保持原样', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-mig-idempotent-'));
   const db = openDb(path.join(dataDir, 'bot.db'));

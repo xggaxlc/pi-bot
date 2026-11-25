@@ -364,7 +364,13 @@ export class Platform {
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();
-    await this.workRuntime.reconcileLegacyReceipts();
+    // 升级首启的最后一道保险：这里抛出去就是「不 listen、`/health` 挂」。对账内部已逐行兜住，
+    // 外面再包一层，保证任何异常都只是日志 + 下次启动重试，绝不影响启动。
+    try {
+      await this.workRuntime.reconcileLegacyReceipts();
+    } catch (error) {
+      log.warn('升级遗留回执对账失败，剩余行留待下次启动重试', error);
+    }
     this.workRuntime.startClocks();
     this.startUploadsGc();
 

@@ -774,10 +774,10 @@ export function migrateLegacyReceiptsToOutbox(
       const hasRetry = members.some((m) => m.keys.receiptId?.endsWith(RECEIPT_RETRY_SUFFIX) === true);
       const attemptSeq = hasRetry ? 1 : 0;
       const activeRequestId = hasRetry ? receiptRetryRequestId(groupKey) : groupKey;
-      const failureRetries = Math.max(
-        attemptSeq,
-        ...members.map((m) => m.keys.receiptAttempts),
-      );
+      // 旧语义里 `meta.receipt_attempts` 只是「已认领过」（`claimReceipt` 的 0→1 CAS），**不是**失败次数：
+      // 把它折进 `failure_retries` 会让升级前在途、已交过一次的回执一上来就满额，丢掉唯一一次 `:re` 重交，
+      // 一死就 `exhausted`。「换过 key」这件事由 `attempt_seq` 单独表达，故障重试计数从 0 起。
+      const failureRetries = 0;
       const minCreatedAt = Math.min(...members.map((m) => m.completedAt ?? m.createdAt));
 
       const copies: string[] = [];
