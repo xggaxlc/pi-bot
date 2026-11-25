@@ -15,6 +15,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { MessageRenderer } from '../chat/MessageRenderer';
+import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../../ui/StatusBadge';
 import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
@@ -230,7 +231,13 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               ) : null}
             </div>
           ) : null}
-          {card.latest ? <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 mb-1">{card.latest}</p> : null}
+          {/* 最新一条是**单行预览**：走行内模式（段落不隔块），`line-clamp-2` 才能按行数截；内容里的 markdown
+              照样渲染，不再把 `**` / 反引号原样喷在折叠卡上。 */}
+          {card.latest ? (
+            <div className="mb-1 text-[11px] text-[var(--text-secondary)] line-clamp-2">
+              <InlineMarkdown text={card.latest} inline />
+            </div>
+          ) : null}
           {failureText ? (
             <p className="text-[11px] text-rose-600 dark:text-rose-400 line-clamp-3 break-words mb-1" data-work-failure="">
               {failureText}
@@ -323,9 +330,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                       />
                     </div>
                   ) : (
-                    <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-words line-clamp-6">
-                      {stage.text}
-                    </p>
+                    <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap line-clamp-6 break-words [overflow-wrap:anywhere]">
+                      <InlineMarkdown text={stage.text} />
+                    </div>
                   )
                 ) : null}
               </li>
