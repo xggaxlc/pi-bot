@@ -24,6 +24,7 @@ import {
   resolveWorkContextWindow,
   resolveWorkModelLabel,
   subagentAsTask,
+  workCardTimeLabel,
   workContextBadgeToneClass,
 } from '../chat/handoff/handoffDescribe';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
@@ -178,15 +179,6 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     [subagentTasks],
   );
 
-  const formatRelativeTime = (ts?: number) => {
-    if (!ts) return '';
-    const diffSec = Math.floor((Date.now() - ts) / 1000);
-    if (diffSec < 60) return '刚刚';
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-    return new Date(ts).toLocaleDateString([], { month: 'numeric', day: 'numeric' });
-  };
-
   const renderProgressContent = (task: BoardTask) => {
     const progress = meaningfulProgress(task.progress);
 
@@ -312,10 +304,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
         {/* 当前执行步骤或进展 */}
         {renderProgressContent(task)}
 
-        {/* 底部查看提示与更新时间 */}
+        {/* 底部查看提示与时间：绝对时间（运行中＝开始时刻，归档＝结束时刻），不用「刚刚」 */}
         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] group-hover:text-[var(--accent-brand)] transition-colors pt-0.5">
-          <span className="text-[9.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-            {formatRelativeTime(task.updatedAt || task.createdAt)}
+          <span
+            data-testid="subagent-card-time"
+            className="text-[9.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums"
+          >
+            {workCardTimeLabel(task)}
           </span>
           <span className="inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0">
             查看执行过程 <ExternalLink className="w-2.5 h-2.5 shrink-0" />

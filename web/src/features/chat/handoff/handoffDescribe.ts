@@ -189,6 +189,26 @@ export const formatTime = (ts?: number): string => {
   return sameDay ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
 };
 
+/**
+ * 工作台卡片（后台分身 / 跨 Bot 协作）底部那个时间：一律**绝对时间**（`formatTime`：今天 HH:mm / M月D日 HH:mm）。
+ *
+ * 为什么不用「刚刚 / N 分钟前」：卡片是长驻的，而运行中每来一次 progress 都会刷新 `updatedAt`，
+ * 相对表述于是永远显示「刚刚」——既像坏了，也读不出这活是什么时候开的（2026-11 修）。
+ *
+ * 取哪个时间戳，看卡片此刻要回答的问题：
+ * - 排队中 / 执行中 → `createdAt`（何时开始）：用 `updatedAt` 只会随进度抖动，读不出意义；
+ * - 已归档 → `completedAt`（何时结束），缺失时退回 `updatedAt`（最后一次活动即收尾时刻）。
+ *
+ * 聊天消息时间线的「刚刚」是另一套语义（有 liveClock 驱动），不要改用这里。
+ */
+export function workCardTimeLabel(
+  task: Pick<HandoffTask, 'status' | 'createdAt' | 'updatedAt' | 'completedAt'>,
+): string {
+  const active = task.status === 'running' || task.status === 'queued';
+  const timestamp = active ? task.createdAt : task.completedAt || task.updatedAt || task.createdAt;
+  return formatTime(timestamp || undefined);
+}
+
 /** 计算执行耗时 */
 export const formatDuration = (start?: number, end?: number | null): string => {
   if (!start) return '';
