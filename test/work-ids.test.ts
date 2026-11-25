@@ -6,8 +6,16 @@ import {
   REPORT_PREFIX,
   assignRequestId,
   isHandoffRequest,
+  isManagedReceiptRequestId,
+  receiptAttemptRequestId,
+  receiptBaseIdOf,
+  reportBatchRequestId,
+  reportCancelRequestId,
   reportCopyRequestId,
+  reportExhaustedRequestId,
   reportRequestId,
+  scheduledReportRequestId,
+  subagentReportRequestId,
 } from '../src/runtime/work-ids.js';
 
 // （已删掉一条：「扫 `src/` 里有没有手写 `assign:` / `report:` 前缀」。它不是行为断言而是全仓文本 lint：
@@ -34,4 +42,30 @@ test('only a hand-off is a hand-off: report: and report-copy: must never match',
   assert.equal(isHandoffRequest(undefined), false, 'a submission without a request id is not a hand-off');
   assert.equal(isHandoffRequest('report-copy:tabc'), false, 'a copy is not a hand-off either');
   assert.equal(isHandoffRequest('assign'), false, 'a bare prefix without the colon is not an id');
+});
+
+test('D258 receipt attempt ids are monotonic and strip back cleanly to base receipt id', () => {
+  const base = reportRequestId('t1', 2);
+  assert.equal(base, 'report:t1:2');
+  assert.equal(receiptAttemptRequestId(base, 0), 'report:t1:2');
+  assert.equal(receiptAttemptRequestId(base, 1), 'report:t1:2:re');
+  assert.equal(receiptAttemptRequestId(base, 2), 'report:t1:2:a2');
+  assert.equal(receiptAttemptRequestId(base, 10), 'report:t1:2:a10');
+
+  assert.equal(receiptBaseIdOf('report:t1:2'), 'report:t1:2');
+  assert.equal(receiptBaseIdOf('report:t1:2:re'), 'report:t1:2');
+  assert.equal(receiptBaseIdOf('report:t1:2:a2'), 'report:t1:2');
+  assert.equal(receiptBaseIdOf('report:t1:2:a10'), 'report:t1:2');
+  // `:a0` / `:a1` are never emitted attempt suffixes and must not match ATTEMPT_SUFFIX_RE.
+  assert.equal(receiptBaseIdOf('report:t1:a1'), 'report:t1:a1');
+  assert.equal(receiptBaseIdOf('report:t1:1'), 'report:t1:1');
+
+  assert.equal(isManagedReceiptRequestId(reportRequestId('t1')), true);
+  assert.equal(isManagedReceiptRequestId(subagentReportRequestId('sa1')), true);
+  assert.equal(isManagedReceiptRequestId(reportBatchRequestId('dm1', 123)), true);
+  assert.equal(isManagedReceiptRequestId(scheduledReportRequestId('run1')), true);
+  assert.equal(isManagedReceiptRequestId(reportCopyRequestId('t1')), false);
+  assert.equal(isManagedReceiptRequestId(reportCancelRequestId('t1')), false);
+  assert.equal(isManagedReceiptRequestId(reportExhaustedRequestId('t1')), false);
+  assert.equal(isManagedReceiptRequestId(undefined), false);
 });

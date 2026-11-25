@@ -93,7 +93,7 @@
 - 内容：`title`、`spec`、`progress`、`result`、`error`、`turns`、`cost`、`priority`、`meta`（JSON，`CHECK json_valid`）
 - 时间：`started_at`、`deadline_at`、`delivered_at`、`created_at`、`updated_at`、`completed_at`
 
-`work_items.meta`（JSON 对象）除送达账本（`receipt` / `receipt_id` 等）外，还承载 `assignment` / `subagent` 行的可选运行时元数据：`model`（`ModelRef`）、`thinkingLevel`、`contextTokens`、`contextWindow`。增量更新走 `patchWorkRuntimeMeta()` 的 SQLite `json_set`（单调推进 `updated_at = MAX(updated_at, now)`），避免覆盖同一 `meta` 里的回执或定时通知字段。
+`work_items.meta`（JSON 对象）承载可选运行时元数据：`model`（`ModelRef`）、`thinkingLevel`、`contextTokens`、`contextWindow`，以及 `routine_run` 的 `trigger` / `notify` / `wake_requested_at` / `followup_suppressed_*`。旧版五个送达键值（`receipt` / `receipt_id` / `receipt_attempts` / `next_check_at` / `receipt_copies`）已于 Schema v7（D258）迁出至独立 Outbox 表并在启动时一次清净；增量更新走 `patchWorkRuntimeMeta()` 的 SQLite `json_set`（单调推进 `updated_at = MAX(updated_at, now)`）。
 
 `status` 七态（含 `skipped`）：`queued`、`running`、`completed`、`failed`、`cancelled`、`timeout`、`skipped`。定时运行没有 `queued`；`skipped` 只由定时运行（`overlap` / `restart-miss`，D151）写入，工单与分身永远不会是 `skipped`。
 
@@ -121,6 +121,13 @@
 - 残留旧三表有行且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
 
 `BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
+
+### `receipts` 与 `receipt_work_items`（单写者回执 Outbox，Schema v7，D258）
+
+[`src/runtime/receipt-outbox-store.ts`](../../src/runtime/receipt-outbox-store.ts) 与 [`src/runtime/receipt-outbox.ts`](../../src/runtime/receipt-outbox.ts) 将原本分散在 `work_items.meta` 上的五个回执键收口到独立 Outbox 两表（由 `migrateBotDb()` 与 `bootWorkItems()`/`createEmptyLedger()` 幂等创建；`bootWorkItems()` 在检测到旧 `$.receipt` 键时先以 `VACUUM INTO` 备份，随后单事务迁移与自愈并清掉旧键）：
+
+- **`receipts`**：主键 `id`（逻辑回执基 id：`report:<id>[:round]` / `subagent-report:<runId>` / `sched-report:<runId>` / 历史 `report-batch:<origin>:<ts>`）、`kind`（`'assignment' | 'subagent' | 'routine_run' | 'batch'`）、`conversation_id`、`status`（`'pending' | 'delivered' | 'exhausted' | 'waived'`）、`attempt_seq`（从 0 起单调递增）、全局唯一 `active_request_id`（唯一索引 `idx_receipts_active_req`：`0 → id`、`1 → :re`、`>=2 → :a<k>`，另含启动收编来的在途旧 `receipt-copy:`）、`active_submission_id`、`failure_retries`（仅故障重试消耗，Stop 撤回恢复不加）、`next_check_at`（部分索引 `idx_receipts_pending`：`WHERE status = 'pending'`）、`created_at`、`delivered_at`、`updated_at`、`legacy_copies_json`（仅升级过渡一轮使用，`reconcileLegacyReceipts()` 后清空）。
+- **`receipt_work_items`**：联合主键 `(receipt_id, work_id)` 与辅助索引 `idx_receipt_work_items_work(work_id)`；所有批量 `IN (...)` 查询按 500 条分块，`markReceiptDelivered()` 在同一个 `SAVEPOINT` 内同步补全全部关联 `work_items.delivered_at`。
 
 ## `memory.db` 表
 

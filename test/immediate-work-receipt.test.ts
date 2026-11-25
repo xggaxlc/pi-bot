@@ -1,20 +1,20 @@
 /**
- * D249：工单 / 分身终态回执取消 60s 合批延迟，完成即直投；保留送达账本（`delivery-ledger`）与回执巡检（`ReceiptSweep`）。
+ * D249 / D258：工单 / 分身终态回执取消 60s 合批延迟，完成即通过单写者 Outbox 直投 + 巡检兜底。
  *
  * | # | 场景 | 期望 |
  * |---|---|---|
- * | 1 | 账本单测：assignment / subagent terminal | 先写 `receipt_id` 再立即交付；已落盘时盖 `delivered_at` |
- * | 2 | 账本单测：ticketOf 返回 undefined（缺来源 / 父工单终态） | `meta.receipt` 置为 `waived`，不留脏 `required` |
- * | 3 | 账本单测：ReceiptSweep 重交 assignment | 以 `report:<id>:re` 重交 |
- * | 4 | 真 Platform：单个分身完成 | 不调用 `flushReceiptBatches`，立即收到 `subagent-done`，`receipt_id` 与 `delivered_at` 落库 |
+ * | 1 | Outbox 单测：assignment / subagent initial 派发 | 在 Outbox 内原子登记并直投；落地即盖 `delivered_at` 与 `status='delivered'` |
+ * | 2 | Outbox 单测：`resolveTarget` 返回 `waive: true` | `receipts.status` 置为 `waived`，退出待巡检队列 |
+ * | 3 | Outbox 单测：`ReceiptSweep` + `sweepDueOnce` 重交 | 缺失记录按原 id、已死记录按 `:re` 重交 |
+ * | 4 | 真 Platform：单个分身完成 | 不调用 `flushReceiptBatches`，立即收到 `subagent-done`，Outbox `delivered` 与 `delivered_at` 落库 |
  * | 5 | 真 Platform：并发两个分身同时完成 | 各自立即收到 `subagent-done`，零 `work-batch` / `report-batch:` 合批 |
- * | 6 | 真 Platform：工单完成 | 不调用 `flushReceiptBatches`，立即收到 `report:<id>`，`receipt_id` 与 `delivered_at` 落库 |
- * | 7 | 真 Platform：父工单已终态下的分身完成 | `meta.receipt = 'waived'`，不向已终态工单会话投递回执 |
- * | 8 | 真 Platform：升级前遗留 `receipt='required'` 且无 `receipt_id` 行 | `flushReceiptBatches()` 无需 60s 等待立即清仓补投 |
- * | 9 | 真 Platform：巡检重交分身时父工单已终态 | `sweepReceiptsOnce()` 将其置为 `waived` 并停止重投 |
- * | 10 | 真 Platform：父 DM 忙碌时分身直投 | 真回执入队，同 taskId 匿名旧副本 settle 成 superseded |
- * | 11 | 真 Platform：运行期孤儿行兜底 | 无需重启或手动 flush，由 60s 周期兜底时钟自动交付 |
- * | 12 | 真 Platform：端到端只投一次计数 | 同一分身在多次重试/重入下严格只投递 1 次（计数 = 1） |
+ * | 6 | 真 Platform：工单完成 | 不调用 `flushReceiptBatches`，立即收到 `report:<id>`，Outbox `delivered` 与 `delivered_at` 落库 |
+ * | 7 | 真 Platform：父工单已终态下的分身完成 | Outbox 置为 `waived`，不向已终态工单会话投递回执 |
+ * | 8 | 真 Platform：历史/未决 pending 行 | `flushReceiptBatches()` 无等待立即清仓补投 |
+ * | 9 | 真 Platform：巡检重交分身时父工单已终态 | `sweepReceiptsOnce()` 将其置为 `waived` |
+ * | 10 | 真 Platform：父 DM 忙碌时分身直投 + Stop 撤回 | 队列仅有一条回执，Stop 后原位推进 `:re`，`failure_retries` 为 0 |
+ * | 11 | 真 Platform：运行期 pending 孤儿回执兜底 | 无需手动 flush，由 `PI_RECEIPT_SWEEP_*` 周期巡检时钟自动交付 |
+ * | 12 | 真 Platform：端到端只投一次计数 | `deliverTerminalWork` 重放严格只投递 1 次（计数 = 1），零重复排队 |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,8 +31,8 @@ const modelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-imm-receipt-mode
 process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
-process.env.PI_BATCH_FLUSH_FIRST_DELAY_MS = '50';
-process.env.PI_BATCH_FLUSH_INTERVAL_MS = '50';
+process.env.PI_RECEIPT_SWEEP_FIRST_DELAY_MS = '50';
+process.env.PI_RECEIPT_SWEEP_INTERVAL_MS = '50';
 
 const held = new Map<string, http.ServerResponse>();
 
@@ -90,17 +90,18 @@ fs.writeFileSync(
 process.env.PI_MODELS_PATH = modelsFile;
 
 const { platform } = await import('../src/server.js');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
-const { createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
+const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 const { createReceiptSweep } = await import('../src/runtime/delivery-sweep.js');
+const { createDeliveryLedger, receiptForMerge } = await import('../src/runtime/delivery-ledger.js');
+const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
 const {
-  createDeliveryLedger,
-  createReceiptRecordLookup,
-  readReceiptState,
-  receiptForMerge,
-  receiptStateOf,
-} = await import('../src/runtime/delivery-ledger.js');
+  enqueueReceipt,
+  getReceipt,
+  getReceiptForWork,
+  listAllPendingReceipts,
+} = await import('../src/runtime/receipt-outbox-store.js');
 const { reportRequestId, subagentReportRequestId } = await import('../src/runtime/work-ids.js');
+type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
 
 const ctx = BACKGROUND_CONTEXT;
@@ -126,8 +127,7 @@ let unitSeq = 0;
 function freshUnitDb(): DatabaseSync {
   unitSeq += 1;
   const db = new DatabaseSync(path.join(data, `imm-unit-${unitSeq}.db`));
-  createWorkItemsSchema(db);
-  createWorkItemEventsSchema(db);
+  createEmptyLedger(db, 1_700_000_000_000);
   return db;
 }
 
@@ -141,9 +141,9 @@ after(async () => {
   fs.rmSync(modelsDir, { recursive: true, force: true });
 });
 
-// ------------------------------------------------------------------ 1-3: 账本直投单元不变量
+// ------------------------------------------------------------------ 1-3: Outbox 直投单元不变量
 
-test('1. ledger.ports.terminal 先记下 receipt_id 再立即交付并盖 delivered_at（assignment / subagent）', async () => {
+test('1. Outbox initial reconcile 登记 active_request_id 并立即提交，落地后原子盖 delivered_at（assignment / subagent）', async () => {
   const db = freshUnitDb();
   const T0 = 1_700_000_000_000;
   for (const [id, kind] of [
@@ -156,81 +156,46 @@ test('1. ledger.ports.terminal 先记下 receipt_id 再立即交付并盖 delive
     ).run(id, kind, id, T0, T0);
   }
 
-  const seenDuringShape: { workId: string; receiptId?: string }[] = [];
+  const submitted: string[] = [];
   const ledger = createDeliveryLedger({
     db,
-    now: () => T0 + 10_000,
-    shape: {
-      terminal: async (delivery) => {
-        seenDuringShape.push({
-          workId: delivery.workId,
-          receiptId: readReceiptState(db, delivery.workId)?.receiptId,
-        });
-      },
-      cancel: async () => undefined,
-      routine: async () => undefined,
-    },
     receiptOf: (change, kind) => receiptForMerge(change, kind, () => true),
-    ticketOf: async (delivery) => ({
-      requestId:
-        delivery.kind === 'assignment' ? reportRequestId(delivery.workId, 0) : subagentReportRequestId(delivery.workId),
-      conversationId: '101',
-    }),
-    record: async ({ requestId }) => ({ type: 'input', status: 'done', entry: 12, requestId } as never),
-    recordById: async () => undefined,
-    resubmit: async () => undefined,
-    exhaust: async () => undefined,
   });
-
-  const woDelivery: WorkDelivery = {
-    workId: 'wo-u1',
-    kind: 'assignment',
-    botId: 'b1',
-    title: 'wo-u1',
-    status: 'completed',
-    result: 'done',
-    error: '',
-    workerConversationId: '201',
-    originConversationId: '101',
-  };
-  const saDelivery: WorkDelivery = {
-    workId: 'sa-u1',
-    kind: 'subagent',
-    botId: 'b1',
-    title: 'sa-u1',
-    status: 'completed',
-    result: 'done',
-    error: '',
-    workerConversationId: '202',
-    parentConversationId: '101',
-  };
+  const outbox = createReceiptOutbox({
+    db,
+    now: () => T0 + 10_000,
+    resolveTarget: () => ({ conversationId: '101' }),
+    readRecord: async () => undefined,
+    submit: async (_target, requestId) => {
+      submitted.push(requestId);
+      const record: ReceiptRecord = { type: 'input', status: 'done', entry: 12, submissionId: submitted.length };
+      return { submissionId: submitted.length, record };
+    },
+    writeExhaustedNote: async () => undefined,
+  });
 
   assert.equal(ledger.apply({ workId: 'wo-u1', from: 'running', to: 'completed', now: T0 + 1_000 }).applied, true);
   assert.equal(ledger.apply({ workId: 'sa-u1', from: 'running', to: 'completed', now: T0 + 1_000 }).applied, true);
 
-  await ledger.ports.terminal(woDelivery);
-  await ledger.ports.terminal(saDelivery);
+  await outbox.reconcile(reportRequestId('wo-u1'), 'initial');
+  await outbox.reconcile(subagentReportRequestId('sa-u1'), 'initial');
 
-  assert.deepEqual(seenDuringShape, [
-    { workId: 'wo-u1', receiptId: 'report:wo-u1' },
-    { workId: 'sa-u1', receiptId: 'subagent-report:sa-u1' },
-  ]);
+  assert.deepEqual(submitted, ['report:wo-u1', 'subagent-report:sa-u1']);
 
-  const woRow = db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get('wo-u1') as {
-    delivered_at: number | null;
-    meta: string;
-  };
-  const saRow = db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get('sa-u1') as {
-    delivered_at: number | null;
-    meta: string;
-  };
+  const woOut = getReceiptForWork(db, 'wo-u1')!;
+  const saOut = getReceiptForWork(db, 'sa-u1')!;
+  assert.equal(woOut.status, 'delivered');
+  assert.equal(woOut.activeRequestId, 'report:wo-u1');
+  assert.equal(saOut.status, 'delivered');
+  assert.equal(saOut.activeRequestId, 'subagent-report:sa-u1');
+
+  const woRow = db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get('wo-u1') as { delivered_at: number | null };
+  const saRow = db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get('sa-u1') as { delivered_at: number | null };
   assert.equal(woRow.delivered_at, T0 + 10_000);
   assert.equal(saRow.delivered_at, T0 + 10_000);
-  assert.equal(receiptStateOf(woRow.meta).receiptId, 'report:wo-u1');
-  assert.equal(receiptStateOf(saRow.meta).receiptId, 'subagent-report:sa-u1');
 });
 
-test('2. ticketOf 返回 undefined 时将 receipt 标为 waived，不留悬挂 required', async () => {
+test('2. resolveTarget 返回 waive: true 时将 Outbox 标为 waived，不留悬挂 pending', async () => {
   const db = freshUnitDb();
   const T0 = 1_700_000_000_000;
   db.prepare(
@@ -238,43 +203,29 @@ test('2. ticketOf 返回 undefined 时将 receipt 标为 waived，不留悬挂 r
      VALUES ('sa-waive', 'subagent', 'b1', 'b1', '101', 'running', 'sa-waive', ?, ?)`,
   ).run(T0, T0);
 
-  let shapeCalled = 0;
+  let submits = 0;
   const ledger = createDeliveryLedger({
     db,
-    now: () => T0 + 5_000,
-    shape: {
-      terminal: async () => {
-        shapeCalled += 1;
-      },
-      cancel: async () => undefined,
-      routine: async () => undefined,
-    },
     receiptOf: (change, kind) => receiptForMerge(change, kind, () => true),
-    ticketOf: async () => undefined,
-    record: async () => undefined,
-    recordById: async () => undefined,
-    resubmit: async () => undefined,
-    exhaust: async () => undefined,
+  });
+  const outbox = createReceiptOutbox({
+    db,
+    now: () => T0 + 5_000,
+    resolveTarget: () => ({ conversationId: '101', waive: true }),
+    readRecord: async () => undefined,
+    submit: async () => {
+      submits += 1;
+      return { submissionId: 1 };
+    },
+    writeExhaustedNote: async () => undefined,
   });
 
   ledger.apply({ workId: 'sa-waive', from: 'running', to: 'completed', now: T0 + 1_000 });
-  await ledger.ports.terminal({
-    workId: 'sa-waive',
-    kind: 'subagent',
-    botId: 'b1',
-    title: 'sa-waive',
-    status: 'completed',
-    result: 'done',
-    error: '',
-    workerConversationId: '202',
-    parentConversationId: '101',
-  });
+  await outbox.reconcile(subagentReportRequestId('sa-waive'), 'initial');
 
-  assert.equal(shapeCalled, 1);
-  const state = readReceiptState(db, 'sa-waive');
-  assert.equal(state?.receipt, 'waived');
-  assert.equal(state?.receiptId, undefined);
-  assert.deepEqual(await ledger.sweep.pending(), []);
+  assert.equal(submits, 0);
+  assert.equal(getReceiptForWork(db, 'sa-waive')?.status, 'waived');
+  assert.deepEqual(listAllPendingReceipts(db), []);
 });
 
 test('3. 直投阶段提交缺失（原 id）或死亡（:re）时 ReceiptSweep 分别按原 id 与 :re 重交', async () => {
@@ -287,54 +238,34 @@ test('3. 直投阶段提交缺失（原 id）或死亡（:re）时 ReceiptSweep 
     ).run(id, id, T0, T0);
   }
 
-  const resubmitted: { workId: string; requestId: string }[] = [];
   const ledger = createDeliveryLedger({
     db,
-    now: () => T0 + 90_000,
-    shape: {
-      terminal: async () => {
-        // 模拟第一次直接投递中断或死在队列里
-      },
-      cancel: async () => undefined,
-      routine: async () => undefined,
-    },
     receiptOf: (change, kind) => receiptForMerge(change, kind, () => true),
-    ticketOf: async (delivery) => ({ requestId: reportRequestId(delivery.workId, 0), conversationId: '101' }),
-    record: async () => undefined,
-    recordById: createReceiptRecordLookup({
-      conversationFor: async () => '101',
-      submission: async (_cid, requestId) =>
-        requestId === 'report:wo-sweep-dead'
-          ? ({ type: 'input', status: 'unanswered', reason: 'aborted' } as never)
-          : undefined,
-    }),
-    resubmit: async (input) => {
-      resubmitted.push(input);
+  });
+  ledger.apply({ workId: 'wo-sweep-missing', from: 'running', to: 'completed', now: T0 + 1_000 });
+  ledger.apply({ workId: 'wo-sweep-dead', from: 'running', to: 'completed', now: T0 + 1_000 });
+
+  const resubmitted: Array<{ workId: string; requestId: string }> = [];
+  const outbox = createReceiptOutbox({
+    db,
+    now: () => T0 + 90_000,
+    resolveTarget: () => ({ conversationId: '101' }),
+    readRecord: async (_cid, requestId) =>
+      requestId === 'report:wo-sweep-dead'
+        ? { type: 'input', status: 'unanswered', reason: 'aborted' }
+        : undefined,
+    submit: async (_target, requestId, row) => {
+      resubmitted.push({ workId: row.workIds[0]!, requestId });
+      return {
+        submissionId: resubmitted.length,
+        record: { type: 'input', status: 'queued', submissionId: resubmitted.length },
+      };
     },
-    exhaust: async () => undefined,
+    writeExhaustedNote: async () => undefined,
   });
 
-  for (const id of ['wo-sweep-missing', 'wo-sweep-dead']) {
-    ledger.apply({ workId: id, from: 'running', to: 'completed', now: T0 + 1_000 });
-    await ledger.ports.terminal({
-      workId: id,
-      kind: 'assignment',
-      botId: 'b1',
-      title: id,
-      status: 'completed',
-      result: 'done',
-      error: '',
-      workerConversationId: '201',
-      originConversationId: '101',
-    });
-  }
-
-  assert.equal(readReceiptState(db, 'wo-sweep-missing')?.receiptId, 'report:wo-sweep-missing');
-  assert.equal(readReceiptState(db, 'wo-sweep-dead')?.receiptId, 'report:wo-sweep-dead');
-
   const sweep = createReceiptSweep({
-    ...ledger.sweep,
-    now: () => T0 + 90_000,
+    scanOnce: () => outbox.sweepDueOnce(),
     setTimer: () => 0,
     clearTimer: () => undefined,
   });
@@ -367,14 +298,14 @@ test('4. 真 Platform：单个分身完成后立即收到 subagent-done，不等
   );
 
   const row = platform.db.db
-    .prepare('SELECT status, progress, delivered_at, meta FROM work_items WHERE id = ?')
-    .get(runId) as { status: string; progress: string; delivered_at: number | null; meta: string };
+    .prepare('SELECT status, progress, delivered_at FROM work_items WHERE id = ?')
+    .get(runId) as { status: string; progress: string; delivered_at: number | null };
   assert.equal(row.status, 'completed');
   assert.equal(row.progress, '已完成');
-  const state = receiptStateOf(row.meta);
-  assert.equal(state.receipt, 'required');
-  assert.equal(state.receiptId, `subagent-report:${runId}`);
-  assert.ok(typeof row.delivered_at === 'number' && row.delivered_at > 0, '回执进入转录后即盖 delivered_at');
+  assert.ok(typeof row.delivered_at === 'number' && row.delivered_at > 0);
+  const out = getReceiptForWork(platform.db.db, runId)!;
+  assert.equal(out.status, 'delivered');
+  assert.equal(out.activeRequestId, `subagent-report:${runId}`);
 });
 
 test('5. 真 Platform：并发两个分身各自立即投递 subagent-done，零 work-batch 合批', async () => {
@@ -399,9 +330,12 @@ test('5. 真 Platform：并发两个分身各自立即投递 subagent-done，零
     false,
     '不再合成 work-batch 批量回执',
   );
+  // 若其中一条入队时父会话正在处理上一条，等它进转录后清扫即可同步落 delivered（绝不重交）
+  await platform.flushReceiptBatches();
   for (const runId of [a.runId!, b.runId!]) {
-    const row = platform.db.db.prepare('SELECT meta FROM work_items WHERE id = ?').get(runId) as { meta: string };
-    assert.equal(receiptStateOf(row.meta).receiptId, `subagent-report:${runId}`);
+    const out = getReceiptForWork(platform.db.db, runId)!;
+    assert.equal(out.activeRequestId, `subagent-report:${runId}`);
+    assert.equal(out.status, 'delivered');
   }
 });
 
@@ -423,13 +357,13 @@ test('6. 真 Platform：工单完成后立即交付到派单方 DM，不调用 f
   );
 
   const row = platform.db.db
-    .prepare('SELECT status, delivered_at, meta FROM work_items WHERE id = ?')
-    .get(taskId) as { status: string; delivered_at: number | null; meta: string };
+    .prepare('SELECT status, delivered_at FROM work_items WHERE id = ?')
+    .get(taskId) as { status: string; delivered_at: number | null };
   assert.equal(row.status, 'completed');
-  const state = receiptStateOf(row.meta);
-  assert.equal(state.receipt, 'required');
-  assert.equal(state.receiptId, `report:${taskId}`);
   assert.ok(typeof row.delivered_at === 'number' && row.delivered_at > 0);
+  const out = getReceiptForWork(platform.db.db, taskId)!;
+  assert.equal(out.status, 'delivered');
+  assert.equal(out.activeRequestId, `report:${taskId}`);
 });
 
 test('7. 真 Platform：父工单已终态下的分身完成后立即标为 waived，不向工单会话投回执', async () => {
@@ -467,10 +401,7 @@ test('7. 真 Platform：父工单已终态下的分身完成后立即标为 waiv
     'subagent settled after terminal parent work order',
   );
 
-  const raw = platform.db.db.prepare('SELECT meta FROM work_items WHERE id = ?').get(runId) as { meta: string };
-  const state = receiptStateOf(raw.meta);
-  assert.equal(state.receipt, 'waived');
-  assert.equal(state.receiptId, undefined);
+  assert.equal(getReceiptForWork(platform.db.db, runId)?.status, 'waived');
   const woEntries = await platform.transcript(woSession);
   assert.equal(
     woEntries.some((entry) => entry.notice === 'subagent-done' && entry.taskId === runId),
@@ -479,7 +410,7 @@ test('7. 真 Platform：父工单已终态下的分身完成后立即标为 waiv
   );
 });
 
-test('8. 升级前遗留行（receipt=required 且无 receipt_id）：flushReceiptBatches() 默认无等待立即清仓', async () => {
+test('8. pending 未决行：flushReceiptBatches() 默认无等待立即清仓', async () => {
   const bot = await newBot();
   const now = Date.now();
   const legacyId = 'sa-legacy-unclaimed';
@@ -489,19 +420,25 @@ test('8. 升级前遗留行（receipt=required 且无 receipt_id）：flushRecei
          id, kind, owner_bot_id, executor_bot_id, origin_conversation_id,
          status, title, result, error, turns, resume_round,
          created_at, updated_at, completed_at, delivered_at, meta
-       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '遗留分身', '升级前未出桶的结论', '', 1, 0, ?, ?, ?, NULL, ?)`,
+       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '遗留分身', '升级前未出桶的结论', '', 1, 0, ?, ?, ?, NULL, '{}')`,
     )
-    .run(legacyId, bot.id, bot.id, bot.dm, now, now, now, JSON.stringify({ receipt: 'required' }));
+    .run(legacyId, bot.id, bot.id, bot.dm, now, now, now);
+  const receiptId = subagentReportRequestId(legacyId);
+  enqueueReceipt(platform.db.db, {
+    id: receiptId,
+    kind: 'subagent',
+    conversationId: bot.dm,
+    workIds: [legacyId],
+    createdAt: now,
+    now,
+  });
 
-  // 即使 completed_at === now（刚发生、未满 60s），无参 flushReceiptBatches()（以及启动清仓）也立即交付
   await platform.flushReceiptBatches();
 
-  const row = platform.db.db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get(legacyId) as {
+  const row = platform.db.db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get(legacyId) as {
     delivered_at: number | null;
-    meta: string;
   };
-  assert.equal(receiptStateOf(row.meta).receiptId, `subagent-report:${legacyId}`);
-  // 即便立即清仓，delivered_at 也是真实时间戳（不会被 MAX_SAFE_INTEGER 污染）
+  assert.equal(getReceipt(platform.db.db, receiptId)?.activeRequestId, receiptId);
   assert.ok(row.delivered_at === null || row.delivered_at < now + 60_000);
 
   await waitFor(
@@ -509,7 +446,7 @@ test('8. 升级前遗留行（receipt=required 且无 receipt_id）：flushRecei
       (await platform.transcript(bot.dm)).some(
         (entry) => entry.taskId === legacyId && entry.text.includes('升级前未出桶的结论'),
       ),
-    'legacy unclaimed row drained immediately without waiting 60s',
+    'legacy pending row drained immediately without waiting 60s',
   );
 });
 
@@ -535,26 +472,23 @@ test('9. 巡检重交时若分身的父工单已变为终态：sweepReceiptsOnce
          id, kind, owner_bot_id, executor_bot_id, origin_conversation_id,
          status, title, result, error, turns, resume_round,
          created_at, updated_at, completed_at, delivered_at, meta
-       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '迟到重交分身', '结果', '', 1, 0, ?, ?, ?, NULL, ?)`,
+       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '迟到重交分身', '结果', '', 1, 0, ?, ?, ?, NULL, '{}')`,
     )
-    .run(
-      runId,
-      worker.id,
-      worker.id,
-      woSession,
-      old,
-      old,
-      old,
-      JSON.stringify({ receipt: 'required', receipt_id: `subagent-report:${runId}` }),
-    );
+    .run(runId, worker.id, worker.id, woSession, old, old, old);
+  enqueueReceipt(platform.db.db, {
+    id: subagentReportRequestId(runId),
+    kind: 'subagent',
+    conversationId: woSession,
+    workIds: [runId],
+    createdAt: old,
+    now: old,
+  });
 
   await platform.sweepReceiptsOnce();
-
-  const row = platform.db.db.prepare('SELECT meta FROM work_items WHERE id = ?').get(runId) as { meta: string };
-  assert.equal(receiptStateOf(row.meta).receipt, 'waived');
+  assert.equal(getReceiptForWork(platform.db.db, runId)?.status, 'waived');
 });
 
-test('10. 父 DM 忙碌时分身完成直投：真回执入队，同 taskId 匿名旧副本立即被 settle 成 superseded', async () => {
+test('10. 父 DM 忙碌时分身直投排队 + 用户 Stop 撤回：仅有一条活跃回执并无损推进 `:re`', async () => {
   const bot = await newBot();
   const dmId = Number(bot.dm);
   const { LiveDoc } = await import('@earendil-works/pi-durable');
@@ -569,50 +503,33 @@ test('10. 父 DM 忙碌时分身完成直投：真回执入队，同 taskId 匿�
 
   await waitFor(() => held.has('queue_busy'), 'subagent running');
 
-  // 模拟父 DM 正在跑另一轮，且队列里已经有一条同 taskId 的匿名旧副本
   await platform.harnessInstance.commit(async (tx) => {
     const live = await tx.doc(LiveDoc, dmId);
     (live as never as { run?: unknown }).run = { taskId: 888_888, inputs: [], turns: 0 };
   }, ctx);
 
-  const conversation = await platform.harnessInstance.conversation(dmId, ctx);
-  const stale = await conversation!.submit(
-    {
-      type: 'input',
-      content: [{ type: 'text', text: `[分身 #${runId} 完成] 旧副本` }],
-      whenBusy: 'followUp',
-      entry: {
-        kind: 'app.bot-message',
-        data: { taskId: runId, direction: 'reply', notice: 'subagent-done', from: bot.id, to: bot.id, at: Date.now() },
-      } as never,
-    },
-    ctx,
-  );
-  const staleId = Number(stale.id);
-
-  // 放行分身响应：直投入口 immediately 提交真回执并清掉旧副本，无需调用 flushReceiptBatches
   sendSseReply(held.get('queue_busy')!, 'IMM-Q-BUSY-DONE');
   held.delete('queue_busy');
 
   await waitFor(() => platform.db.getSubagent(runId)?.progress === '已完成', 'subagent finished direct delivery');
 
-  const live = await platform.liveState(bot.dm);
-  assert.equal(
-    live.queue.some((item) => item.text.includes('旧副本')),
-    false,
-    '旧副本从队列消失',
-  );
-  assert.ok(
-    live.queue.some((item) => item.text.includes('IMM-Q-BUSY-DONE')),
-    '真回执已立即进入父会话队列',
-  );
+  const beforeStop = getReceiptForWork(platform.db.db, runId)!;
+  assert.equal(beforeStop.status, 'pending');
+  assert.equal(beforeStop.activeRequestId, subagentReportRequestId(runId));
+  let live = await platform.liveState(bot.dm);
+  assert.equal(live.queue.filter((item) => item.text.includes('IMM-Q-BUSY-DONE')).length, 1);
 
-  const staleHandle = await platform.harnessInstance.submission(staleId, ctx);
-  const staleStatus = (await staleHandle?.status(ctx)) as { status?: string; reason?: string } | undefined;
-  assert.equal(staleStatus?.status, 'unanswered');
-  assert.equal(staleStatus?.reason, 'superseded');
+  // Stop 撤回后由 Outbox 原位推进到 `:re`，不耗故障配额，仍保持单条排队
+  await platform.abortThread(bot.dm);
+  const afterStop = getReceiptForWork(platform.db.db, runId)!;
+  assert.equal(afterStop.status, 'pending');
+  assert.equal(afterStop.attemptSeq, 1);
+  assert.equal(afterStop.failureRetries, 0);
+  assert.equal(afterStop.activeRequestId, `${subagentReportRequestId(runId)}:re`);
+  live = await platform.liveState(bot.dm);
+  assert.equal(live.queue.filter((item) => item.text.includes('IMM-Q-BUSY-DONE')).length, 1);
 
-  // 清理测试夹具（清掉虚假 run 与残留排队项）
+  // 清理测试夹具
   await platform.harnessInstance.commit(async (tx) => {
     const liveDoc = await tx.doc(LiveDoc, dmId);
     delete (liveDoc as never as { run?: unknown }).run;
@@ -625,7 +542,7 @@ test('10. 父 DM 忙碌时分身完成直投：真回执入队，同 taskId 匿�
   }
 });
 
-test('11. 运行期兜底：receipt=required 且无 receipt_id 的孤儿行在无需重启或手动 flush 下由周期兜底时钟自动交付', async () => {
+test('11. 运行期兜底：pending 未投递孤儿回执在无需重启或手动 flush 下由周期巡检时钟自动交付', async () => {
   const bot = await newBot();
   const now = Date.now();
   const orphanId = 'sa-runtime-orphan';
@@ -635,11 +552,19 @@ test('11. 运行期兜底：receipt=required 且无 receipt_id 的孤儿行在�
          id, kind, owner_bot_id, executor_bot_id, origin_conversation_id,
          status, title, result, error, turns, resume_round,
          created_at, updated_at, completed_at, delivered_at, meta
-       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '孤儿分身', '运行期异常中断留下的孤儿回执', '', 1, 0, ?, ?, ?, NULL, ?)`,
+       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', '孤儿分身', '运行期异常中断留下的孤儿回执', '', 1, 0, ?, ?, ?, NULL, '{}')`,
     )
-    .run(orphanId, bot.id, bot.id, bot.dm, now, now, now, JSON.stringify({ receipt: 'required' }));
+    .run(orphanId, bot.id, bot.id, bot.dm, now, now, now);
+  const receiptId = subagentReportRequestId(orphanId);
+  enqueueReceipt(platform.db.db, {
+    id: receiptId,
+    kind: 'subagent',
+    conversationId: bot.dm,
+    workIds: [orphanId],
+    createdAt: now,
+    now,
+  });
 
-  // 不调用 platform.flushReceiptBatches()，也不重启进程，等待兜底周期自动投递（超时 2 秒）
   await waitFor(
     async () =>
       (await platform.transcript(bot.dm)).some(
@@ -649,15 +574,14 @@ test('11. 运行期兜底：receipt=required 且无 receipt_id 的孤儿行在�
     2_000,
   );
 
-  const row = platform.db.db.prepare('SELECT delivered_at, meta FROM work_items WHERE id = ?').get(orphanId) as {
+  const row = platform.db.db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get(orphanId) as {
     delivered_at: number | null;
-    meta: string;
   };
-  assert.equal(receiptStateOf(row.meta).receiptId, `subagent-report:${orphanId}`);
+  assert.equal(getReceipt(platform.db.db, receiptId)?.status, 'delivered');
   assert.ok(row.delivered_at !== null && row.delivered_at > 0);
 });
 
-test('12. 端到端计数：同一分身回执在多次投递/重试推进下严格只投一次（计数 = 1）', async () => {
+test('12. 端到端计数：同一分身回执在多次 deliverTerminalWork 重放下严格只投一次（计数 = 1）', async () => {
   const bot = await newBot();
   const spawned = await platform.work.spawnSubagent({
     conversationId: bot.dm,
@@ -675,10 +599,9 @@ test('12. 端到端计数：同一分身回执在多次投递/重试推进下严
     'receipt arrived in parent DM',
   );
 
-  // 模拟同一任务再次触发终态直投交付（例如重试、重入或并发重复交付）
-  const delivery = {
+  const delivery: WorkDelivery = {
     workId: runId,
-    kind: 'subagent' as const,
+    kind: 'subagent',
     botId: bot.id,
     parentConversationId: bot.dm,
     workerConversationId: bot.dm,
@@ -687,17 +610,18 @@ test('12. 端到端计数：同一分身回执在多次投递/重试推进下严
     result: 'TAG:EXACTLY_ONCE 重试交付',
     error: '',
   };
-  const workRuntime = (platform as unknown as { workRuntime: { deliverTerminalWork(d: unknown, l: unknown): Promise<void>; ledger: unknown } }).workRuntime;
-  await workRuntime.deliverTerminalWork(delivery, workRuntime.ledger);
+  const workRuntime = (platform as unknown as {
+    workRuntime: { deliverTerminalWork(d: WorkDelivery): Promise<void> };
+  }).workRuntime;
+  await workRuntime.deliverTerminalWork(delivery);
 
-  // 校验去重键防御：父会话中绝不产生第二条排队副本，转录与队列中的回执总数严格为 1
   const live = await platform.liveState(bot.dm);
   const queuedDuplicates = live.queue.filter((item) => item.text.includes(runId));
-  assert.equal(queuedDuplicates.length, 0, `去重键生效：重复交付不得进入排队队列，实际排队 ${queuedDuplicates.length} 条`);
+  assert.equal(queuedDuplicates.length, 0);
 
   const entries = await platform.transcript(bot.dm);
   const receiptEntries = entries.filter(
     (entry) => entry.taskId === runId && (entry.notice === 'subagent-done' || entry.text.includes('IMM-DONE-EXACTLY_ONCE')),
   );
-  assert.equal(receiptEntries.length, 1, `回执必须严格只投递 1 次，实际收到 ${receiptEntries.length} 条`);
+  assert.equal(receiptEntries.length, 1);
 });

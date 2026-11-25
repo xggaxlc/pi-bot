@@ -1,21 +1,14 @@
 /**
- * 分身回执送达之后，队列里那条同 `taskId` 的旧副本必须消失 —— 真 Platform `submitWorkReceipt` / `:re` 巡检路径。
- *
- * D249 起正常路径在终态直接通过 `deliverSubagent` / `deliverAssignment` 立即交付并清理副本（见
- * `test/immediate-work-receipt.test.ts` #10）；本用例继续锁定升级前遗留行清仓（`flushReceiptBatches()` →
- * `WorkReceipts.submitWorkReceipt()`）与巡检 `:re` 重交路径上 `supersedeQueuedReceiptCopies` 的行为与幂等性。
- *
- * | # | 场景 | 期望 |
- * |---|---|---|
- * | 1 | 分身 completed 行 `receipt='required'`（无 `receipt_id` 遗留行）+ 队列里已有同 taskId 的匿名副本 | 清仓一次后：回执进队列、**副本消失**（settle 成 `unanswered/superseded`）、别的分身回执与用户消息一条不动 |
- * | 2 | 同上，再扫一次巡检 | 回执那条不被误清（幂等） |
+ * 真 Platform 路径（D258）：分身回执经 Outbox 入队后，在父 DM 忙碌队列中经历 Stop（`abortThread`）撤回与重放，
+ * 由 `ConversationQueue.requeueWithdrawn → Outbox.recoverWithdrawn` 原子推进到 `:re` / `:a<k>`，
+ * `failure_retries` 保持为 0，队列中始终至多一条活跃回执，不伤害其它工作与用户排队消息。
  */
-
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 import './helpers/hermetic-models.js';
@@ -28,6 +21,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { LiveDoc } = await import('@earendil-works/pi-durable');
+const { enqueueReceipt, getReceipt } = await import('../src/runtime/receipt-outbox-store.js');
+const { subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 
 type QueuedSubmission = import('../src/contracts/thread.js').QueuedSubmission;
 
@@ -40,7 +35,6 @@ after(async () => {
 const MODEL = { provider: 'pi-test', modelId: 'test-plain' };
 const RUN_ID = 'sa-real-path';
 const OTHER_RUN_ID = 'sa-decoy';
-const STALE_TEXT = '［分身 #sa-real-path 完成] 旧副本：这条本该被清掉';
 
 interface Fixture {
   botId: string;
@@ -48,23 +42,18 @@ interface Fixture {
   dmId: number;
 }
 
-/** 一只开着待读的 dm：Bot + 它的主会话。 */
 async function fixture(name: string): Promise<Fixture> {
   const bot = platform.store.createBot({ name, model: MODEL });
   const dm = await platform.ensureDmThread(bot.id);
   return { botId: bot.id, dmKey: String(dm.id), dmId: Number(dm.id) };
 }
 
-/**
- * 让 dm 看起来正在跑一轮：这样刷桶器交回执时它会**排队**（用户现场就是父会话忙），
- * 而且队列里的副本不会在边界那一刻被顺手放进转录（那样就测不到清理了）。
- */
 async function fakeRunning(dmId: number): Promise<void> {
   await platform.harnessInstance.commit(async (tx) => {
     const live = await tx.doc(LiveDoc, dmId);
     (live as never as { run?: unknown }).run = { taskId: 999_999, inputs: [], turns: 0 };
   }, BACKGROUND_CONTEXT);
-  assert.equal((await platform.liveState(String(dmId))).running, true, 'dm 现在是「忙」的');
+  assert.equal((await platform.liveState(String(dmId))).running, true);
 }
 
 async function clearRunning(dmId: number): Promise<void> {
@@ -74,7 +63,6 @@ async function clearRunning(dmId: number): Promise<void> {
   }, BACKGROUND_CONTEXT);
 }
 
-/** 排队一条 input（harness 铸 id，不是手写）。`requestId` 给 `null` = 那条丢掉身份的匿名副本。 */
 async function queueInput(
   fx: Fixture,
   input: { requestId: string | null; text: string; kind?: string; data?: Record<string, unknown> },
@@ -93,15 +81,14 @@ async function queueInput(
   return Number(submission.id);
 }
 
-/** 一行「分身跑完了、账本要一条回执」的工作项（正常路径由 `app.work` 的终态写落这些列）。 */
-function seedCompletedSubagent(fx: Fixture, workId: string, completedAt: number): void {
+function seedCompletedSubagent(fx: Fixture, workId: string, completedAt: number): string {
   platform.db.db
     .prepare(
       `INSERT INTO work_items (
          id, kind, owner_bot_id, executor_bot_id, origin_conversation_id,
          status, title, result, error, turns, resume_round,
          created_at, updated_at, completed_at, delivered_at, meta
-       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', ?, ?, '', 3, 0, ?, ?, ?, NULL, ?)`,
+       ) VALUES (?, 'subagent', ?, ?, ?, 'completed', ?, ?, '', 3, 0, ?, ?, ?, NULL, '{}')`,
     )
     .run(
       workId,
@@ -109,26 +96,46 @@ function seedCompletedSubagent(fx: Fixture, workId: string, completedAt: number)
       fx.botId,
       fx.dmKey,
       `分身 ${workId}`,
-      '真实路径：分身跑完了，回执该进父会话。',
+      `真实路径：分身 ${workId} 跑完了。`,
       completedAt,
       completedAt,
       completedAt,
-      JSON.stringify({ receipt: 'required' }),
     );
+  const receiptId = subagentReportRequestId(workId);
+  enqueueReceipt(platform.db.db, {
+    id: receiptId,
+    kind: 'subagent',
+    conversationId: fx.dmKey,
+    workIds: [workId],
+    createdAt: completedAt,
+    now: completedAt,
+  });
+  return receiptId;
 }
 
-/** 父会话当前的排队项（用户看到的「排队中」那几行）。 */
 async function queue(fx: Fixture): Promise<QueuedSubmission[]> {
   const live = await platform.liveState(fx.dmKey);
   return live.queue;
 }
 
-async function submissionOf(id: number): Promise<{ status?: string; reason?: string } | undefined> {
-  const handle = await platform.harnessInstance.submission(id, BACKGROUND_CONTEXT);
-  return (await handle?.status(BACKGROUND_CONTEXT)) as { status?: string; reason?: string } | undefined;
+function submissionsOf(fx: Fixture): Array<{ id: number; requestId?: string; status?: string }> {
+  const db = new DatabaseSync(path.join(data, 'runtime.db'));
+  try {
+    const rows = db
+      .prepare(
+        "SELECT id, json_extract(request_id, '$') AS requestId, status FROM submissions WHERE conversation_id = ? ORDER BY id",
+      )
+      .all(fx.dmId) as unknown as Array<{ id: number; requestId: string | null; status: string }>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      ...(row.requestId === null || row.requestId === '' ? {} : { requestId: String(row.requestId) }),
+      status: row.status,
+    }));
+  } finally {
+    db.close();
+  }
 }
 
-/** 把测试留下的排队项收干净，别让它们在 `platform.stop()` 时被放出去跑一轮。 */
 async function drain(fx: Fixture): Promise<void> {
   await clearRunning(fx.dmId);
   const inspection = await platform.harnessInstance.inspect(BACKGROUND_CONTEXT);
@@ -138,91 +145,80 @@ async function drain(fx: Fixture): Promise<void> {
   }
 }
 
-const texts = (items: QueuedSubmission[]): string[] => items.map((item) => item.text);
-
-test('分身 completed 走刷桶器交付：同 taskId 的旧副本被 settle 成 superseded 并移出队列', async () => {
-  const fx = await fixture('RealPath');
+test('1. 分身回执进队列后遭 abortThread 撤回 → Outbox 原子推进到 :re、不伤害其它消息、sweep 只等不重交', async () => {
+  const fx = await fixture('RealPathOutboxStop');
   const now = Date.now();
   await fakeRunning(fx.dmId);
 
-  // 队列现状：一条旧副本（匿名，无 requestId）、一条别的分身的回执、一条用户消息。
-  const staleId = await queueInput(fx, {
-    requestId: null,
-    text: STALE_TEXT,
-    kind: 'app.bot-message',
-    data: { taskId: RUN_ID, direction: 'reply', notice: 'subagent-done', from: fx.botId, to: fx.botId },
-  });
   const decoyId = await queueInput(fx, {
     requestId: null,
     text: '［分身 #sa-decoy 完成] 这是另一项工作，别动我',
     kind: 'app.bot-message',
     data: { taskId: OTHER_RUN_ID, direction: 'reply', notice: 'subagent-done', from: fx.botId, to: fx.botId },
   });
-  const userMessageId = await queueInput(fx, {
+  const userMsgId = await queueInput(fx, {
     requestId: null,
     text: '用户自己还没发出去的那句话',
     data: { author: 'user' },
   });
 
-  assert.equal((await queue(fx)).length, 3, '三行都在队列里（夹具就位）');
+  const receiptId = seedCompletedSubagent(fx, RUN_ID, now - 120_000);
+  await platform.flushReceiptBatches();
 
-  // 分身 completed + receipt='required'：刷桶器在窗口到点后把回执交给父会话。
-  seedCompletedSubagent(fx, RUN_ID, now - 120_000);
-  await platform.flushReceiptBatches({ now });
+  let queued = await queue(fx);
+  assert.equal(queued.length, 3, 'decoy + 用户消息 + 真回执共 3 项');
+  assert.equal(getReceipt(platform.db.db, receiptId)?.activeRequestId, receiptId);
 
-  const after = await queue(fx);
-  const flat = texts(after);
-  assert.equal(flat.includes(STALE_TEXT), false, '旧副本必须从队列里消失（用户现场那行「排队中」）');
-  assert.ok(
-    flat.some((text) => text.includes('真实路径：分身跑完了')),
-    '真回执进了队列（证明刷桶器 / submitWorkReceipt 这条路真的跑到了）',
-  );
-  assert.ok(flat.includes('［分身 #sa-decoy 完成] 这是另一项工作，别动我'), '别的分身的回执一条不动');
-  assert.ok(flat.includes('用户自己还没发出去的那句话'), '用户自己的排队消息一条不动');
+  // Stop 当前轮：三条都被撤回，其中受 Outbox 管理的回执走 recoverWithdrawnReceipt 原位推进到 :re
+  await platform.abortThread(fx.dmKey);
 
-  const stale = await submissionOf(staleId);
-  assert.equal(stale?.status, 'unanswered', '副本的提交记录被结算');
-  assert.equal(stale?.reason, 'superseded', '原因是 superseded（不是 aborted，也不是伪造的 done）');
+  const afterStop = getReceipt(platform.db.db, receiptId)!;
+  assert.equal(afterStop.status, 'pending');
+  assert.equal(afterStop.attemptSeq, 1);
+  assert.equal(afterStop.activeRequestId, `${receiptId}:re`);
+  assert.equal(afterStop.failureRetries, 0, 'Stop 撤回恢复绝不消耗 failureRetries');
 
-  const decoy = await submissionOf(decoyId);
-  assert.equal(decoy?.status, 'queued', '别的分身那条还在排队');
-  assert.equal((await submissionOf(userMessageId))?.status, 'queued', '用户消息还在排队');
+  const subsAfterStop = submissionsOf(fx);
+  const original = subsAfterStop.find((s) => s.requestId === receiptId);
+  const retried = subsAfterStop.find((s) => s.requestId === `${receiptId}:re`);
+  assert.equal(original?.status, 'unanswered');
+  assert.equal(retried?.status, 'queued', ':re 已作为唯一活跃提交入队');
 
-  const row = platform.db.db.prepare('SELECT meta FROM work_items WHERE id = ?').get(RUN_ID) as { meta: string };
-  assert.equal(
-    JSON.parse(row.meta).receipt_id,
-    `subagent-report:${RUN_ID}`,
-    '账本记下了这条回执的 id（下一步巡检 `:re` 用它）',
-  );
+  queued = await queue(fx);
+  assert.equal(queued.filter((item) => item.text.includes(`分身 ${RUN_ID} 跑完了`)).length, 1);
+  assert.ok(queued.some((item) => item.text.includes('这是另一项工作，别动我')));
+  assert.ok(queued.some((item) => item.text.includes('用户自己还没发出去的那句话')));
+  assert.notEqual(decoyId, 0);
+  assert.notEqual(userMsgId, 0);
+
+  // 再扫一次巡检：`:re` 还在排队中，只能等，绝不再交第三条
+  await platform.sweepReceiptsOnce();
+  assert.equal(getReceipt(platform.db.db, receiptId)?.attemptSeq, 1);
+  assert.equal((await queue(fx)).filter((item) => item.text.includes(`分身 ${RUN_ID} 跑完了`)).length, 1);
 
   await drain(fx);
 });
 
-test('再扫一次巡检：真回执那条不会被误清（清理只认「同一 taskId 的其它副本」）', async () => {
-  const fx = await fixture('RealPathIdempotent');
+test('2. 连续 Stop 五次：attemptSeq 顺滑推进到 5（:a5），failureRetries 保持为 0，队列恒为单条', async () => {
+  const fx = await fixture('RealPathMultiStop');
   const now = Date.now();
-  // 工作项 id 是全库唯一的（`work_items` 主键），第二个用例换一个。
-  const runId = `${RUN_ID}-2`;
+  const runId = `${RUN_ID}-multi`;
   await fakeRunning(fx.dmId);
 
-  await queueInput(fx, {
-    requestId: null,
-    text: `［分身 #${runId} 完成] 又一条旧副本`,
-    kind: 'app.bot-message',
-    data: { taskId: runId, direction: 'reply', notice: 'subagent-done', from: fx.botId, to: fx.botId },
-  });
-  seedCompletedSubagent(fx, runId, now - 120_000);
-  await platform.flushReceiptBatches({ now });
+  const receiptId = seedCompletedSubagent(fx, runId, now - 60_000);
+  await platform.flushReceiptBatches();
 
-  const flushed = await queue(fx);
-  assert.equal(flushed.length, 1, '旧副本清掉，只剩真回执');
-  assert.ok(flushed[0].text.includes('真实路径：分身跑完了'));
-
-  // 巡检（`:re` 重交那条路也走 submitWorkReceipt）再跑一次：没有副本可清，真回执也不能被清掉。
-  await platform.sweepReceiptsOnce();
-  const swept = await queue(fx);
-  assert.equal(swept.length, 1, '真回执还在队列里');
-  assert.ok(swept[0].text.includes('真实路径：分身跑完了'));
-
+  for (let round = 1; round <= 5; round += 1) {
+    await platform.abortThread(fx.dmKey);
+    const r = getReceipt(platform.db.db, receiptId)!;
+    assert.equal(r.attemptSeq, round);
+    assert.equal(r.failureRetries, 0);
+    assert.equal(
+      (await queue(fx)).filter((item) => item.text.includes(`分身 ${runId} 跑完了`)).length,
+      1,
+      `第 ${round} 次 Stop 后队列里仍只有一条回执`,
+    );
+  }
+  assert.equal(getReceipt(platform.db.db, receiptId)?.activeRequestId, `${receiptId}:a5`);
   await drain(fx);
 });

@@ -81,55 +81,52 @@ export const REPORT_EXHAUSTED_PREFIX = 'report-exhausted:';
 /** `report-exhausted:<workId>` — the display-only "we stopped trying" note. */
 export const reportExhaustedRequestId = (workId: string): string => `${REPORT_EXHAUSTED_PREFIX}${workId}`;
 /**
- * The one retry suffix a receipt may take (ledger §3.1).
+ * The one retry suffix a receipt's first retry takes (ledger §3.1).
  *
  * A dead request id stays dead: the base answers it with the first submission, a withdrawn one included, so the
- * retry needs a **new** key. Exactly one — `:re2` does not exist — and only while the original is already dead;
- * a live original must never be shadowed by its retry.
+ * next attempt needs a **new** key (D42). Attempt 0 uses the logical receipt id itself, attempt 1 uses `:re`, and
+ * attempts >= 2 use `:a<k>` (monotonically increasing, never colliding with `:<round>` or `:<openedAt>`).
  */
 export const RECEIPT_RETRY_SUFFIX = ':re';
-/** `report:<…>:re` / `report-cancel:<id>:re` / `report-batch:<…>:re` — the single retry of a dead receipt. */
+/** `report:<…>:re` / `report-cancel:<id>:re` / `report-batch:<…>:re` — attempt 1 of a dead receipt. */
 export const receiptRetryRequestId = (requestId: string): string => `${requestId}${RECEIPT_RETRY_SUFFIX}`;
-/** Whether this id is already the one retry of another (`…:re`), i.e. the last chance a receipt has. */
+/** Whether this id is already the `:re` attempt (`attempt_seq === 1`). */
 export function isReceiptRetryRequest(requestId: string): boolean {
   return requestId.endsWith(RECEIPT_RETRY_SUFFIX);
 }
+
+const ATTEMPT_SUFFIX_RE = /:a([2-9]\d*|1\d+)$/;
+
 /**
- * Prefix of the **copy** a withdrawn receipt takes when the stop path puts it back into the queue (D118, #502).
- *
- * Why a third id family instead of reusing the receipt's own id: a request id is an idempotency key, and the base
- * answers a known one with its first submission, a withdrawn one included (D42). Requeueing `report:<id>` after
- * the stop would therefore be swallowed — the copy would never enter the inbox and the receipt would be lost. Nor
- * can the copy take the one `:re` (already spent, or about to be): the retry must stay reachable for a receipt
- * whose copy dies too.
- *
- * So the copy takes an id of its own that is still **derived from the receipt** — `receipt-copy:<workId>:<token>`,
- * the token being the withdrawn submission's own id, which makes a replay of the same withdrawal idempotent. The
- * ledger records that id on the receipt's row (`meta.receipt_copies`), which is what lets the sweep see the copy as
- * "still in the queue, wait" instead of "the receipt is dead, give up" (#502).
+ * Derive the deterministic request id for a receipt's `attemptSeq`-th submission:
+ * - `0` → `baseId` (original id)
+ * - `1` → `${baseId}:re` (keeps `:re` for the first retry)
+ * - `>= 2` → `${baseId}:a${attemptSeq}` (monotonic sequence for repeated stop/recovery or retries)
  */
-export const RECEIPT_COPY_PREFIX = 'receipt-copy:';
-/** `receipt-copy:<workId>:<token>` — one requeued copy of a receipt (token = the withdrawn submission id). */
-export const receiptCopyRequestId = (workId: string, token: string): string =>
-  `${RECEIPT_COPY_PREFIX}${workId}:${token}`;
-/** `receipt-copy:<workId>:<token>` → `<token>`（那一次被撤掉的 submission id）；不是副本就是 `undefined`。 */
-export function receiptCopyTokenOf(requestId: string): string | undefined {
-  const workId = receiptCopyWorkIdOf(requestId);
-  if (workId === undefined) return undefined;
-  const prefix = `${RECEIPT_COPY_PREFIX}${workId}:`;
-  return requestId.startsWith(prefix) ? requestId.slice(prefix.length) : undefined;
+export function receiptAttemptRequestId(baseId: string, attemptSeq: number): string {
+  if (!Number.isInteger(attemptSeq) || attemptSeq <= 0) return baseId;
+  if (attemptSeq === 1) return receiptRetryRequestId(baseId);
+  return `${baseId}:a${attemptSeq}`;
 }
 
-/** Whether this id is a requeued copy of a receipt — never a ledger `receipt_id`, never a retry target. */
-export function isReceiptCopyRequest(requestId: string | undefined): boolean {
-  return requestId !== undefined && requestId.startsWith(RECEIPT_COPY_PREFIX);
+/** Strip `:re` or `:a<k>` (`k >= 2`) from an attempt request id to recover the logical receipt id. */
+export function receiptBaseIdOf(requestId: string): string {
+  if (requestId.endsWith(RECEIPT_RETRY_SUFFIX)) {
+    return requestId.slice(0, -RECEIPT_RETRY_SUFFIX.length);
+  }
+  const match = ATTEMPT_SUFFIX_RE.exec(requestId);
+  return match ? requestId.slice(0, match.index) : requestId;
 }
-/** `receipt-copy:<workId>:<token>` → `<workId>`；不是副本就是 `undefined`（token 在最后一段）。 */
-export function receiptCopyWorkIdOf(requestId: string): string | undefined {
-  if (!isReceiptCopyRequest(requestId)) return undefined;
-  const rest = requestId.slice(RECEIPT_COPY_PREFIX.length);
-  const at = rest.lastIndexOf(':');
-  return at > 0 ? rest.slice(0, at) : undefined;
+
+/** Whether `requestId` belongs to a receipt managed by `ReceiptOutbox` (excluding `report-copy:` / `report-cancel:` / `report-exhausted:`). */
+export function isManagedReceiptRequestId(requestId: string | undefined): boolean {
+  if (requestId === undefined) return false;
+  return (
+    requestId.startsWith(REPORT_PREFIX) ||
+    requestId.startsWith(SUBAGENT_REPORT_PREFIX) ||
+    requestId.startsWith(REPORT_BATCH_PREFIX) ||
+    requestId.startsWith(SCHED_REPORT_PREFIX)
+  );
 }
 /**
  * `task-continue:<boardTaskId>:<round>` — the `type:'continue'` submission that resumes a task stopped at its

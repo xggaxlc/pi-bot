@@ -5080,3 +5080,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 负对照（逐条去掉修法后重跑，均变红）：去掉「标识变化 → 整份替换」分支 → 场景 1 红；去掉「迟到响应整份丢弃」守卫 → 场景 2 红；去掉「更早一页话题不一致丢弃」守卫 → 跨话题分页用例红；
   - 门禁：`npm run check`、`npm run test:empty-home`、`npm run prompt:snapshot`（jp-arm worktree，flock 串行）。
 - **回滚**：revert 对应提交即可。`topicSeq` 是新增只读字段，前端在标识缺失 / `null` 时退回 D178 的启发式，回滚前后没有 schema 变更与数据迁移。
+
+### D258. 单写者回执 Outbox（`receipts` + `receipt_work_items`）替代分散的 `work_items.meta.receipt*` 与副本扫描
+
+- **日期**：2026-11-25
+- **状态**：已落地
+- **背景**：
+  1. 自 `#499 → #502 → #505 → #506 → #507 → #508 → #509 → #510` 以来，回执系统反复出现竞态与状态撕裂：同一条逻辑回执被拆成多行 `work_items.meta` 上的五个 JSON 键（`receipt` / `receipt_id` / `receipt_attempts` / `next_check_at` / `receipt_copies`），同时又有 `deliverTerminal`、`requeueWithdrawn`（匿名或 `receipt-copy:` 副本）、`ReceiptSweep`、`BatchFlusher` 与 24 小时 rollback watch 五个并发写入者；
+  2. 多行/多副本状态分裂导致：同一批出现 `delivered_at != NULL` 与 `required` / `exhausted` 混存（`#508-2` / `#510-2`）、2 万条未送达回执在 `IN (...)` 中触发 SQLite 32,766 参数上限（`#510-1`）、`work-batch` 被 Stop 撤回无法恢复、超过 8 次 Stop 被截断、16 分钟用户主动 Stop 被并发巡检误杀 `exhausted` 等一族同构问题。
+- **决定**：
+  1. **一等 Outbox 表与单写者状态机（Schema v7）**：
+     - 新增 `receipts` 与 `receipt_work_items` 两张表，每条逻辑回执（单条 `assignment` / `subagent` / `routine_run` 或历史 `batch`）拥有唯一状态行（`pending | delivered | exhausted | waived`）、单调 `attempt_seq`、全局唯一 `active_request_id`（`0 → baseId`、`1 → :re`、`>=2 → :a<k>`）与独立 `failure_retries`；`markReceiptDelivered` 在同一个 `SAVEPOINT` 内同步补全全部关联 `work_items.delivered_at`。
+     - 收口为唯一单写者执行器 `src/runtime/receipt-outbox.ts`（按 `receiptId` 串行 Async Mutex + SQLite `attempt_seq` CAS + 单活提交不变量）：`deliverTerminalWork`、`recoverWithdrawn`（接管全部 4 个 abort+recovery 入口且受 `isConversationRecovering` 保护）、`sweepDueOnce` 与 `flushPendingOnce` 全部串行通过同一状态机；`stop_recovery` 递增 `attempt_seq` 且不消耗 `failure_retries`、不受 15 分钟超时阈值限制，队列 `queued` 永远只等不判死。
+  2. **按 D24 删除冗余复杂度，不做兼容层**：
+     - 彻底移除 `src/runtime/receipt-queue.ts`、`receipt-copy:` 副本家族、`meta.receipt*` 运行时读写、`confirmSharedReceipt`、`readReceiptEvidence`、rollback-watch 以及 `delivery-batch-flush.ts` 中的后台 `BatchFlusher` 定时器，所有批量 SQL 查询严格按 500 条分块与游标分页。
+  3. **一次性安全迁移与混态自愈**：
+     - `bootWorkItems()` 在检测到旧 `work_items.meta.receipt` 键时先执行 `VACUUM INTO` + 只读 `PRAGMA integrity_check` 备份到 `<dataDir>/backups/receipt-outbox-migration-*/bot.db`，然后在单事务中迁入 `receipts` + `receipt_work_items`、自愈 `#508-2` / `#510-2` 混态批、清掉五个旧 JSON 键，并在 `Platform.start()` 时通过 `reconcileLegacyReceipts()` 一次性收编升级前在途 `receipt-copy:` 与 24 小时内迟到落地的旧 `exhausted` 记录。
+- **验证**：
+  - `test/receipt-outbox-migration.test.ts`（`VACUUM INTO` 校验、`#510-2` 三态混杂批与 `#508-2` 自愈、在途 `receipt-copy:` 收编、2 万条 `#510-1` 压测、幂等二次启动）；
+  - `test/receipt-state-exhaustive.test.ts`（基于真 Outbox SQLite 的 1,296 条交互序列与 7 条不变量验证、12 次连续 Stop 与并发交错）；
+  - `test/receipt-state-machine.test.ts`、`test/receipt-issue506.test.ts`、`test/receipt-issue508.test.ts`、`test/receipt-orphan.test.ts`、`test/receipt-queue-real-path.test.ts`、`test/immediate-work-receipt.test.ts` 及 5 类潜伏 Bug 回归；
+  - `npm run check`、`npm run db:schema-snapshot`、`npm run test:empty-home` 与 `node scripts/decisions-index.mjs --check`。
+- **回滚**：`receipts` 与 `receipt_work_items` 为独立新增表（未修改 `work_items` 列与既有索引），回滚前应先使用迁移前自动生成的 `VACUUM INTO` 备份还原 `bot.db`。

@@ -1,12 +1,13 @@
 {
-  "version": 6,
+  "version": 7,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
     "3": "dcb8de9c7224872c4051c185a67a008a70e00c6300932e5f361ec8abe43e9ad3",
     "4": "5255ecfab14d685348e282b860e50decb66afccdc93dee697f497e40c79bfa60",
     "5": "0edda96f6152342ad44cffe255baec24c5d727607abd33128fae98041f2523bf",
-    "6": "53773c55d8c11f3843655d4fd1e42eafae877b5200ad4888eb624ccd6eb919c2"
+    "6": "53773c55d8c11f3843655d4fd1e42eafae877b5200ad4888eb624ccd6eb919c2",
+    "7": "560d6c54eb48da6cb06f5b920096043035271e70beeb959f35547645bfd511c5"
   },
   "shape": [
     {
@@ -394,6 +395,153 @@
             "fire_at"
           ],
           "where": null
+        }
+      ]
+    },
+    {
+      "name": "receipt_work_items",
+      "columns": [
+        {
+          "name": "receipt_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "work_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_receipt_work_items_work",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "work_id"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "receipts",
+      "columns": [
+        {
+          "name": "active_request_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "active_submission_id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "attempt_seq",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "delivered_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "failure_retries",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "legacy_copies_json",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "next_check_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_receipts_active_req",
+          "unique": 1,
+          "partial": 0,
+          "columns": [
+            "active_request_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_receipts_pending",
+          "unique": 0,
+          "partial": 1,
+          "columns": [
+            "status",
+            "next_check_at"
+          ],
+          "where": "WHERE status = 'pending'"
         }
       ]
     },
