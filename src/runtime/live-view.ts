@@ -113,6 +113,10 @@ export interface ThreadListener {
 
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
+const INDEX_FLUSH_DELAY_MS = 50;
+const INDEX_FLUSH_CONTINUE_MS = 10;
+const INDEX_DRAIN_BATCH_LIMIT = 25;
+const INDEX_DRAIN_BUDGET_MS = 25;
 
 /** What the view builder reads from the rest of the app; nothing else is passed in. */
 export interface LiveViewDeps {
@@ -518,7 +522,7 @@ export function createLiveView(deps: LiveViewDeps) {
       });
     },
 
-    indexEntry(conversationId: string, record: EntryRecord): void {
+    indexEntry(conversationId: string, record: EntryRecord): boolean {
       const entry = this.toThreadEntry(record);
       if (entry?.role === 'assistant' && entry.telemetry && deps.recordEntryTelemetry) {
         const { ttftMs, tokensPerSecond, durationMs, thinkingDurationMs, toolCallCount } = entry.telemetry;
@@ -544,11 +548,11 @@ export function createLiveView(deps: LiveViewDeps) {
           }
         }
       }
-      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return;
+      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return false;
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;
-      if (!text.trim()) return;
+      if (text.trim().length < 3) return false;
       // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
       const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
       const botId = this.botIdOf(conversationId);
@@ -565,6 +569,7 @@ export function createLiveView(deps: LiveViewDeps) {
         text,
       });
       this.flushIndexQueue();
+      return true;
     },
 
     /**
@@ -595,20 +600,30 @@ export function createLiveView(deps: LiveViewDeps) {
     flushTimer: undefined as ReturnType<typeof setTimeout> | undefined,
 
     /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
-    flushIndexQueue(): void {
+    flushIndexQueue(delayMs = INDEX_FLUSH_DELAY_MS): void {
       if (this.flushScheduled) return;
       this.flushScheduled = true;
       this.flushTimer = setTimeout(() => {
         this.flushScheduled = false;
         this.flushTimer = undefined;
-        this.drainIndexQueue();
-      }, 50);
+        this.drainIndexQueue({ maxItems: INDEX_DRAIN_BATCH_LIMIT, budgetMs: INDEX_DRAIN_BUDGET_MS });
+        if (this.memoryIndexQueue.length > 0) {
+          this.flushIndexQueue(INDEX_FLUSH_CONTINUE_MS);
+        }
+      }, delayMs);
+      this.flushTimer.unref?.();
     },
 
-    /** Write every queued chunk now. The single writer for both the timer and the shutdown path. */
-    drainIndexQueue(): void {
-      const batch = this.memoryIndexQueue.splice(0, this.memoryIndexQueue.length);
-      for (const chunk of batch) {
+    /** Write queued chunks (`limit` slices timer flushes so `/health` stays responsive; shutdown drains all). */
+    drainIndexQueue(limit?: { maxItems?: number; budgetMs?: number }): void {
+      const maxItems = limit?.maxItems ?? Number.POSITIVE_INFINITY;
+      const budgetMs = limit?.budgetMs ?? Number.POSITIVE_INFINITY;
+      const started = limit ? performance.now() : 0;
+      let processed = 0;
+      while (this.memoryIndexQueue.length > 0 && processed < maxItems) {
+        if (limit && processed > 0 && performance.now() - started >= budgetMs) break;
+        const chunk = this.memoryIndexQueue.shift()!;
+        processed += 1;
         try {
           if (!chunk.botId) chunk.botId = this.botIdOf(chunk.conversationId);
           this.memoryDb.indexChunk(chunk);

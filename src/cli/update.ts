@@ -79,7 +79,7 @@ export interface RunUpgradeOptions {
   skipBackup?: boolean;
   /** Backup sets to keep, this one included. */
   keepBackups?: number;
-  /** How long the post-restart health probe may take; defaults to 30s (`G-3`). */
+  /** How long the post-restart health probe may take; defaults to 300s (5m, `G-3`). */
   probeTimeoutMs?: number;
   /** Delay between health probe attempts; defaults to 1s. */
   probeIntervalMs?: number;
@@ -93,6 +93,34 @@ export interface RunUpgradeOptions {
   now?: () => number;
   /** Write `upgrade-status.json` so the web dialog can follow a detached upgrade; on by default. */
   writeStatus?: boolean;
+}
+
+export const DEFAULT_PROBE_TIMEOUT_MS = 300_000;
+export const MIN_PROBE_TIMEOUT_MS = 1_000;
+export const MAX_PROBE_TIMEOUT_MS = 3_600_000;
+
+/**
+ * Parse `--probe-timeout` / `PI_BOT_UPGRADE_PROBE_TIMEOUT` into milliseconds.
+ * Bare numbers are treated as seconds (matching the CLI `--probe-timeout <seconds>` help);
+ * optional `s` or `ms` suffixes are accepted as well.
+ */
+export function parseProbeTimeoutMs(raw: string): number {
+  const trimmed = raw.trim();
+  const match = /^(\d+(?:\.\d+)?)(ms|s)?$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `--probe-timeout 需要 1–3600 秒之间的正数（例如 --probe-timeout 180 或 --probe-timeout 180s），收到: "${raw}"`,
+    );
+  }
+  const value = Number(match[1]);
+  const unit = (match[2] ?? 's').toLowerCase();
+  const ms = unit === 'ms' ? Math.round(value) : Math.round(value * 1000);
+  if (!Number.isFinite(ms) || ms < MIN_PROBE_TIMEOUT_MS || ms > MAX_PROBE_TIMEOUT_MS) {
+    throw new Error(
+      `--probe-timeout 需要 1–3600 秒之间的正数（例如 --probe-timeout 180 或 --probe-timeout 180s），收到: "${raw}"`,
+    );
+  }
+  return ms;
 }
 
 /**
@@ -142,7 +170,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // （`Platform.reindexThreads`）跑在端口监听之前——生产 196 个 thread 的库实测要 60–97 秒，
   // 90 秒窗口正好卡在边界，表现为「探活失败 → 自动回滚」的假失败。放到 5 分钟留足余量；
   // 根治（索引重建挪到监听之后 / probe-timeout 可配）另单跟进。
-  const probeTimeoutMs = options.probeTimeoutMs ?? 300000;
+  const rawEnvProbeTimeout = process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT?.trim();
+  const envProbeTimeoutMs = rawEnvProbeTimeout ? parseProbeTimeoutMs(rawEnvProbeTimeout) : undefined;
+  const probeTimeoutMs = options.probeTimeoutMs ?? envProbeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
   const totalSteps = UPGRADE_STEPS.length;
 
@@ -206,6 +236,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         dataDir,
         remote: updateTarget.remote,
         branch: updateTarget.branch,
+        ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       });
 
       const scopeInfo = launched.usedSystemdScope ? ' (systemd transient scope)' : '';

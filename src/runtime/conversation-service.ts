@@ -36,7 +36,7 @@ import type { QueuedInput } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { countsAsUnread, lastEntryUsage, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
@@ -259,21 +259,54 @@ export class ConversationService {
 
   /**
    * One-shot recall index seeding for a single conversation (used at boot by `reindexThreads()`).
-   * Reads the newest 200 entries without opening a persistent `conversation.watch()` handle.
+   * Reads only entries newer than the persisted `recallSeedHead` watermark (or the newest 200 on first seed)
+   * without opening a persistent `conversation.watch()` handle.
    */
-  async seedThreadIndex(conversationId: string, alreadyIndexed?: ReadonlySet<string>): Promise<void> {
+  async seedThreadIndex(
+    conversationId: string,
+    memoryDb: {
+      indexedEntries(conversationId: string): ReadonlySet<string>;
+      recallSeedHead(conversationId: string): number | undefined;
+      setRecallSeedHead(conversationId: string, entryId: number): void;
+    },
+  ): Promise<'scanned' | 'skipped'> {
     try {
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) return;
-      const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
-      for (const record of page.items) {
-        if (alreadyIndexed?.has(String(record.id))) continue;
-        this.indexEntry(conversationId, record);
+      if (!conversation) return 'skipped';
+      const seedHead = memoryDb.recallSeedHead(conversationId);
+      const page =
+        seedHead !== undefined
+          ? await conversation.entries(
+              { order: 'descending', minEntryId: entryIdOf(String(seedHead + 1)) },
+              200,
+              undefined,
+              ctx,
+            )
+          : await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+      if (page.items.length === 0) {
+        if (seedHead === undefined) memoryDb.setRecallSeedHead(conversationId, 0);
+        return seedHead !== undefined ? 'skipped' : 'scanned';
       }
+      const alreadyIndexed = memoryDb.indexedEntries(conversationId);
+      let queued = 0;
+      for (const record of page.items) {
+        if (alreadyIndexed.has(String(record.id))) continue;
+        if (this.indexEntry(conversationId, record)) queued += 1;
+      }
+      // Advance the watermark only when every indexable entry up to the newest one is already persisted in `chunks`,
+      // so a crash before `memoryIndexQueue` flushes never causes missing recall chunks on the next boot.
+      if (queued === 0) {
+        const newestId = Number(page.items[0]!.id);
+        if (Number.isSafeInteger(newestId) && newestId >= 0) {
+          memoryDb.setRecallSeedHead(conversationId, newestId);
+        }
+      }
+      return 'scanned';
     } catch (error) {
       if (!isUnknownConversation(error)) {
         log.warn(`seeding recall index failed for ${conversationId}`, error);
       }
+      return 'skipped';
     }
   }
 
@@ -1085,7 +1118,7 @@ export class ConversationService {
     return this.deps.live.liveFrom(view, todosDoc);
   }
 
-  private indexEntry(conversationId: string, record: EntryRecord): void {
-    this.deps.live.indexEntry(conversationId, record);
+  private indexEntry(conversationId: string, record: EntryRecord): boolean {
+    return this.deps.live.indexEntry(conversationId, record);
   }
 }

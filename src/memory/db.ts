@@ -8,6 +8,7 @@ const log = createLogger('memory-db');
 
 /** Retention (D43): a conversation keeps this many of its newest chunks; older ones are derived data. */
 export const CHUNKS_PER_CONVERSATION = 2000;
+const RECALL_SEED_HEAD_PREFIX = 'recall_seed_head:';
 
 /**
  * The memory index lives in its own SQLite file, separate from pi-durable's `runtime.db` (which the
@@ -544,7 +545,22 @@ export class MemoryDb {
         dropIndex.run(row.id, row.text);
       }
       this.db.prepare('DELETE FROM chunks WHERE conversation_id = ?').run(conversationId);
+      this.db.prepare('DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
     });
+  }
+
+  /** Highest entry id already confirmed seeded in `chunks` for a conversation (`index_state`). */
+  recallSeedHead(conversationId: string): number | undefined {
+    const raw = this.state(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
+    if (raw === undefined) return undefined;
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+
+  /** Record that entries up to `entryId` are confirmed present in `chunks`. */
+  setRecallSeedHead(conversationId: string, entryId: number): void {
+    if (!Number.isSafeInteger(entryId) || entryId < 0) return;
+    this.setState(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`, String(entryId));
   }
 
   state(key: string): string | undefined {

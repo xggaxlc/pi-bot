@@ -104,6 +104,7 @@ export interface DetachedUpgradeLaunchInput {
   dataDir: string;
   remote: string;
   branch: string;
+  probeTimeoutMs?: number;
 }
 
 export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput): {
@@ -119,6 +120,13 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
   const logFd = fs.openSync(logFile, 'a');
   const binScript = path.join(input.targetDir, 'bin/pi-bot.mjs');
   const targetArgs = ['--remote', input.remote, '--branch', input.branch];
+  if (input.probeTimeoutMs !== undefined) {
+    const formatted =
+      input.probeTimeoutMs % 1000 === 0
+        ? String(input.probeTimeoutMs / 1000)
+        : `${input.probeTimeoutMs}ms`;
+    targetArgs.push('--probe-timeout', formatted);
+  }
   let child: child_process.ChildProcess | undefined;
   let usedSystemdScope = false;
 
