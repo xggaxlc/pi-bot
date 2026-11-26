@@ -138,9 +138,11 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const restartService = options.restartService ?? ((config: { dataDir: string }) => restartDaemon(config));
   const stopService = options.stopService ?? ((config: { dataDir: string }) => stopDaemon(config));
   const notify = options.onProgress ?? (() => {});
-  // 探活窗口要能覆盖「服务真的启动完」：启动耗时随存量数据增长（生产在 558 个 thread、
-  // 215MB memory.db 时约 31 秒），30 秒窗口会卡在边界，表现为「探活失败 → 自动回滚」的假失败。
-  const probeTimeoutMs = options.probeTimeoutMs ?? 90000;
+  // 探活窗口要能覆盖「服务真的启动完」：启动耗时随存量数据增长，且召回索引重建
+  // （`Platform.reindexThreads`）跑在端口监听之前——生产 196 个 thread 的库实测要 60–97 秒，
+  // 90 秒窗口正好卡在边界，表现为「探活失败 → 自动回滚」的假失败。放到 5 分钟留足余量；
+  // 根治（索引重建挪到监听之后 / probe-timeout 可配）另单跟进。
+  const probeTimeoutMs = options.probeTimeoutMs ?? 300000;
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
   const totalSteps = UPGRADE_STEPS.length;
 
