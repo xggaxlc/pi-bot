@@ -10,6 +10,7 @@
  * 4. **一次性历史迁移**：{@link migrateLegacyReceiptsToOutbox} 在检测到 `work_items.meta` 存在旧 `$.receipt` 键时先触发
  *    `VACUUM INTO` 备份（由调用方注入），然后在单一 `BEGIN IMMEDIATE` 事务中归并并清除旧键。
  */
+import { createLogger } from '../log.js';
 import { migrationWatchEligible } from './receipt-lifecycle.js';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -509,14 +510,22 @@ export function armLateLandingWatch(
   return Number(res.changes ?? 0) > 0;
 }
 
+/** 已损坏的 JSON 无法解码为副本 ID。只处理当前行，记录标识而不打印原始载荷。 */
+export function discardMalformedLegacyCopies(db: DatabaseSync, receiptId: string): void {
+  const { changes } = db.prepare(
+    'UPDATE receipts SET legacy_copies_json = NULL WHERE id = ? AND legacy_copies_json IS NOT NULL AND NOT json_valid(legacy_copies_json)',
+  ).run(receiptId);
+  if (changes) createLogger('receipt-outbox').warn(`回执副本标记 JSON 损坏，已清除：receipt=${receiptId}`);
+}
+
 /** 收窗：清掉 `next_check_at`，这行从此彻底退出巡检扫描（`updated_at` 保留判死时刻，不改）。 */
 export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): boolean {
+  discardMalformedLegacyCopies(db, receiptId);
   const res = db
     .prepare(
       `UPDATE receipts
           SET next_check_at = NULL,
               legacy_copies_json = CASE
-                WHEN NOT json_valid(legacy_copies_json) THEN NULL
                 WHEN json_array_length(legacy_copies_json, '$.copies') > 0
                   THEN json_set(legacy_copies_json, '$.checkLateLanding', json('false'))
                 ELSE NULL END
