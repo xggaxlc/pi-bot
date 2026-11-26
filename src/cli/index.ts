@@ -4,7 +4,7 @@ import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
-import { checkUpdate, runUpgrade, validateUpdateRef } from './update.js';
+import { checkUpdate, parseProbeTimeoutMs, runUpgrade, validateUpdateRef } from './update.js';
 import { runBotCli } from './bot.js';
 import { runDesktopCli } from './desktop.js';
 
@@ -35,7 +35,8 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                          --remote <name> --branch <name>  显式更新目标（upgrade 同样适用）
   upgrade [options]    执行原生全自动平滑升级流水线
                        选项:
-                         --detach         脱钩在后台执行升级（不阻塞当前进程）
+                         --detach                   脱钩在后台执行升级（不阻塞当前进程）
+                         --probe-timeout <seconds>  重启后 /health 探活超时秒数（默认: 300）
   bot <subcommand>     智能体管理 (list, create)
   desktop [subcommand] 内置远程桌面管理 (status, setup, primary, start, stop)
 
@@ -65,6 +66,7 @@ export async function main(
   const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
   const port = Number(process.env.PI_BOT_PORT ?? 3210);
   const updateTarget: { remote?: string; branch?: string } = {};
+  let probeTimeoutMs: number | undefined;
   if (cmd === 'update' || cmd === 'upgrade') {
     for (const key of ['remote', 'branch'] as const) {
       const index = args.indexOf(`--${key}`);
@@ -76,6 +78,21 @@ export async function main(
       const invalid = validateUpdateRef(key, value);
       if (invalid) throw new Error(invalid);
       updateTarget[key] = value;
+    }
+  }
+  if (cmd === 'upgrade') {
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg === '--probe-timeout') {
+        const value = args[i + 1];
+        if (!value || value.startsWith('-')) throw new Error('--probe-timeout requires a value');
+        probeTimeoutMs = parseProbeTimeoutMs(value);
+        i += 1;
+      } else if (arg.startsWith('--probe-timeout=')) {
+        const value = arg.slice('--probe-timeout='.length);
+        if (!value) throw new Error('--probe-timeout requires a value');
+        probeTimeoutMs = parseProbeTimeoutMs(value);
+      }
     }
   }
 
@@ -247,10 +264,11 @@ export async function main(
     case 'upgrade': {
       const isDetach = args.includes('--detach');
       const isForeground = args.includes('--foreground');
+      const timeoutOpt = probeTimeoutMs !== undefined ? { probeTimeoutMs } : {};
 
       if (isDetach && !isForeground) {
         console.log('--- pi-bot 脱钩平滑升级 ---');
-        const res = await execUpgrade({ detach: true, ...updateTarget });
+        const res = await execUpgrade({ detach: true, ...updateTarget, ...timeoutOpt });
         if (res.inFlight?.error) {
           console.warn(`⚠️  在途检查未能读取 runtime.db（${res.inFlight.error}），已按无在途工作继续并依赖备份兜底`);
         }
@@ -267,6 +285,7 @@ export async function main(
       const res = await execUpgrade({
         detach: false,
         ...updateTarget,
+        ...timeoutOpt,
         onProgress: (step, total, msg) => {
           console.log(`[${step}/${total}] ${msg}`);
         },

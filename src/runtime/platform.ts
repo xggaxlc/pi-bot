@@ -113,6 +113,13 @@ export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+// Background recall seeding runs after startup listen() and yields across macrotasks because
+// NodeSqliteStorage settles reads synchronously via resolved promises (microtasks only).
+const REINDEX_INITIAL_DELAY_MS = 50;
+const REINDEX_THREAD_PAUSE_MS = 10;
+const REINDEX_SKIP_YIELD_COUNT = 16;
+const REINDEX_SKIP_BUDGET_MS = 15;
+
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
   readonly store: DomainStore;
@@ -163,6 +170,7 @@ export class Platform {
   private readonly runningConversations = new Map<string, string>();
   private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy'>();
   private stopping = false;
+  private reindexCancel?: () => void;
   private eventsUnsub?: () => void;
   private globalRevision = 0;
 
@@ -386,6 +394,8 @@ export class Platform {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.reindexCancel?.();
+    this.reindexCancel = undefined;
     this.eventsUnsub?.();
     this.eventsUnsub = undefined;
     this.runningConversations.clear();
@@ -497,25 +507,67 @@ export class Platform {
   subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined { return this.live.toThreadEntry(record); }
 
+  private waitForReindexSlot(delayMs: number): Promise<boolean> {
+    if (this.stopping) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cancel = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
+        resolve(false);
+      };
+      this.reindexCancel = cancel;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
+        resolve(!this.stopping);
+      }, delayMs);
+      timer.unref?.();
+    });
+  }
+
   private async reindexThreads(): Promise<void> {
-    this.conversations.startCommitObserver();
-    const threads = await this.threads.threads();
-    for (const thread of threads) {
-      this.live.rememberBot(thread.conversationId, thread.botId);
+    try {
+      this.conversations.startCommitObserver();
+      const threads = await this.threads.threads();
+      for (const thread of threads) {
+        this.live.rememberBot(thread.conversationId, thread.botId);
+      }
+      // Yield via macrotask before scanning threads so httpServer.listen() and /health are never starved.
+      if (!(await this.waitForReindexSlot(REINDEX_INITIAL_DELAY_MS))) return;
+      let scanned = 0;
+      let skipped = 0;
+      let skippedSinceYield = 0;
+      let sliceStart = performance.now();
+      for (let i = 0; i < threads.length && !this.stopping; i += 1) {
+        const outcome = await this.conversations.seedThreadIndex(threads[i]!.conversationId, this.memoryDb);
+        if (outcome === 'scanned') scanned += 1;
+        else skipped += 1;
+        if (i + 1 >= threads.length) break;
+        if (outcome === 'scanned') {
+          if (!(await this.waitForReindexSlot(REINDEX_THREAD_PAUSE_MS))) return;
+          skippedSinceYield = 0;
+          sliceStart = performance.now();
+        } else {
+          skippedSinceYield += 1;
+          if (skippedSinceYield >= REINDEX_SKIP_YIELD_COUNT || performance.now() - sliceStart >= REINDEX_SKIP_BUDGET_MS) {
+            if (!(await this.waitForReindexSlot(0))) return;
+            skippedSinceYield = 0;
+            sliceStart = performance.now();
+          }
+        }
+      }
+      if (!this.stopping) {
+        log.info(
+          `seeded recall index for ${threads.length} thread(s) (scanned=${scanned}, unchanged=${skipped}, on-demand subscriptions active)`,
+        );
+      }
+    } catch (error) {
+      if (!this.stopping) log.warn('background recall index seeding failed', error);
     }
-    // P-b: Seed missing recall chunks in bounded batches without opening permanent per-thread watches.
-    const CONCURRENCY = 8;
-    for (let i = 0; i < threads.length && !this.stopping; i += CONCURRENCY) {
-      const batch = threads.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        batch.map((thread) => {
-          if (this.stopping) return Promise.resolve();
-          const alreadyIndexed = this.memoryDb.indexedEntries(thread.conversationId);
-          return this.conversations.seedThreadIndex(thread.conversationId, alreadyIndexed);
-        }),
-      );
-    }
-    log.info(`seeded recall index for ${threads.length} thread(s) (on-demand subscriptions active)`);
   }
 
   // ------------------------- collaboration (`work.ts` & `collab-service.ts`)
