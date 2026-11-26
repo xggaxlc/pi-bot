@@ -134,7 +134,7 @@
 
 `memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。
 
-`index_state` 的键（都是幂等用途，不是数据）：`distilled:<taskId>`（工单蒸馏，D61）、`distilled:dm:<conversationId>:<headEntryId>`（DM 蒸馏，D158）、`journaled:task|subagent|routine:<id>`（journal 行只写一次，D158）。
+`index_state` 的键（都是幂等用途，不是数据）：`distilled:<taskId>`（工单蒸馏，D61）、`distilled:dm:<conversationId>:<headEntryId>`（DM 蒸馏，D158）、`journaled:task|subagent|routine:<id>`（journal 行只写一次，D158）、`recall_seed_head:<conversationId>`（召回增量种子的水位线：已确认落进 `chunks` 的最大 entry id，启动时只从它往后扫；只有「到该 id 为止所有可索引 entry 都已在 `chunks`」时才推进，空白消息与卡片这类永不出 chunk 的 entry 不挡它，而 1–2 字的短消息**是**可索引的、必须等它落盘；`forgetConversation()` 与它一起清）。
 
 ## 记忆文件（D158）
 

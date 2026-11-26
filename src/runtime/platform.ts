@@ -93,6 +93,7 @@ import type { WorkDecisions } from './work-decisions.js';
 import { bootWorkItems } from './work-items-boot.js';
 import type { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
+import { INDEX_QUEUE_BACKPRESSURE } from './live-view.js';
 
 export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type {
@@ -119,6 +120,10 @@ const REINDEX_INITIAL_DELAY_MS = 50;
 const REINDEX_THREAD_PAUSE_MS = 10;
 const REINDEX_SKIP_YIELD_COUNT = 16;
 const REINDEX_SKIP_BUDGET_MS = 15;
+/** How long the seeder waits for the chunk queue to drain before resuming (per thread, bounded on purpose). */
+const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
+/** Backpressure ping interval while waiting for the queue to drain. */
+const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
 
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
@@ -410,6 +415,9 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
+    // 10s deadline (override `PI_BOT_INDEX_STOP_FLUSH_MS`): an unbounded flush made `stop()` itself the outage —
+    // a 35k-chunk backlog took 112s, so a restart or a second upgrade in that window hit `TimeoutStopSec`.
+    // Leftovers stay queued *and* un-watermarked, so the next boot re-seeds them; nothing is lost.
     try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
     try { await this.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
     try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
@@ -529,6 +537,22 @@ export class Platform {
     });
   }
 
+  /**
+   * Keep the chunk queue under its cap while seeding: without this the cold reindex enqueues ~30k entries faster
+   * than the 25-chunks-per-tick drain retires them (941MB RSS peak), and `INDEX_QUEUE_MAX` starts dropping.
+   */
+  private async drainIndexQueueBeforeSeeding(): Promise<void> {
+    if (this.live.indexQueueStats().pending <= INDEX_QUEUE_BACKPRESSURE) return;
+    const started = Date.now();
+    while (
+      !this.stopping &&
+      this.live.indexQueueStats().pending > INDEX_QUEUE_BACKPRESSURE &&
+      Date.now() - started < REINDEX_QUEUE_DRAIN_TIMEOUT_MS
+    ) {
+      if (!(await this.waitForReindexSlot(REINDEX_QUEUE_DRAIN_POLL_MS))) return;
+    }
+  }
+
   private async reindexThreads(): Promise<void> {
     try {
       this.conversations.startCommitObserver();
@@ -548,6 +572,7 @@ export class Platform {
         else skipped += 1;
         if (i + 1 >= threads.length) break;
         if (outcome === 'scanned') {
+          await this.drainIndexQueueBeforeSeeding();
           if (!(await this.waitForReindexSlot(REINDEX_THREAD_PAUSE_MS))) return;
           skippedSinceYield = 0;
           sliceStart = performance.now();

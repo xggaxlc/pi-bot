@@ -83,6 +83,8 @@ export interface RunUpgradeOptions {
   probeTimeoutMs?: number;
   /** Delay between health probe attempts; defaults to 1s. */
   probeIntervalMs?: number;
+  /** Where a degraded-input warning goes (bad `PI_BOT_UPGRADE_PROBE_TIMEOUT`); stderr by default. */
+  onWarning?: (message: string) => void;
   // ---- Seams. Production uses the defaults; tests inject fakes so nothing touches a real service. ----
   execGit?: typeof execGit;
   runCommand?: typeof runCommand;
@@ -121,6 +123,34 @@ export function parseProbeTimeoutMs(raw: string): number {
     );
   }
   return ms;
+}
+
+const defaultWarn = (message: string): void => console.warn(message);
+
+/**
+ * Resolve the post-restart health probe window: `--probe-timeout` > `PI_BOT_UPGRADE_PROBE_TIMEOUT` > 300s.
+ *
+ * The env var is only consulted when the CLI did **not** give a value, and a malformed env var degrades to the
+ * default with a warning instead of throwing. Both halves are deliberate: an unconditional parse used to make
+ * `PI_BOT_UPGRADE_PROBE_TIMEOUT=garbage pi-bot upgrade --probe-timeout 45` **fail the upgrade** — the operator
+ * passed a valid flag and an unrelated environment variable killed the run.
+ */
+export function resolveProbeTimeoutMs(
+  cliValue: number | undefined,
+  rawEnv: string | undefined,
+  warn: (message: string) => void = defaultWarn,
+): number {
+  if (cliValue !== undefined) return cliValue;
+  const raw = rawEnv?.trim();
+  if (!raw) return DEFAULT_PROBE_TIMEOUT_MS;
+  try {
+    return parseProbeTimeoutMs(raw);
+  } catch (error) {
+    warn(
+      `⚠️ 忽略非法的 PI_BOT_UPGRADE_PROBE_TIMEOUT="${raw}"（${messageOf(error)}）；改用默认 ${DEFAULT_PROBE_TIMEOUT_MS / 1000} 秒探活超时`,
+    );
+    return DEFAULT_PROBE_TIMEOUT_MS;
+  }
 }
 
 /**
@@ -170,9 +200,13 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // （`Platform.reindexThreads`）跑在端口监听之前——生产 196 个 thread 的库实测要 60–97 秒，
   // 90 秒窗口正好卡在边界，表现为「探活失败 → 自动回滚」的假失败。放到 5 分钟留足余量；
   // 根治（索引重建挪到监听之后 / probe-timeout 可配）另单跟进。
-  const rawEnvProbeTimeout = process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT?.trim();
-  const envProbeTimeoutMs = rawEnvProbeTimeout ? parseProbeTimeoutMs(rawEnvProbeTimeout) : undefined;
-  const probeTimeoutMs = options.probeTimeoutMs ?? envProbeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  // 优先级：`--probe-timeout` > `PI_BOT_UPGRADE_PROBE_TIMEOUT` > 300s，且 env 只在没有 CLI 参数时才解析
+  // ——见 `resolveProbeTimeoutMs`：非法 env 只降级告警，绝不让它否掉一条合法的 CLI 参数。
+  const probeTimeoutMs = resolveProbeTimeoutMs(
+    options.probeTimeoutMs,
+    process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT,
+    options.onWarning ?? defaultWarn,
+  );
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
   const totalSteps = UPGRADE_STEPS.length;
 

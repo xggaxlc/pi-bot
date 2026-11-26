@@ -361,7 +361,9 @@ export class MemoryDb {
     text: string;
   }): void {
     const text = chunk.text.trim();
-    if (text.length < 3) return;
+    // Only **blank** text is unindexable. A 1–2 character message (「好」「收到」「可以」) is a real message and
+    // must stay searchable; the old `length < 3` gate silently dropped exactly the most common Chinese replies.
+    if (!text) return;
     this.inTransaction(() => {
       const existing = this.db
         .prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?')
@@ -507,15 +509,36 @@ export class MemoryDb {
       .all(keepPerConversation) as { id: number; text: string; conversationId: string }[];
     if (victims.length === 0) return { removed: 0, conversations: 0 };
 
-    const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
-    const dropRow = this.db.prepare('DELETE FROM chunks WHERE id = ?');
     this.inTransaction(() => {
-      for (const row of victims) {
-        dropIndex.run(row.id, row.text);
-        dropRow.run(row.id);
-      }
+      this.dropChunkRows(victims);
     });
     return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
+  }
+
+  /**
+   * The one place chunks are removed. `chunks_fts` is external-content without triggers, so a delete that forgets
+   * the index row leaves a phantom hit behind (see `pruneChunks`). Every caller goes through here — adding a
+   * "delete one conversation" path later cannot forget the index or the `recall_seed_head` watermark.
+   */
+  private dropChunkRows(rows: readonly { id: number; text: string }[]): void {
+    if (rows.length === 0) return;
+    const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
+    const dropRow = this.db.prepare('DELETE FROM chunks WHERE id = ?');
+    for (const row of rows) {
+      dropIndex.run(row.id, row.text);
+      dropRow.run(row.id);
+    }
+  }
+
+  /** Remove every chunk of a conversation (plus its watermark and index rows); used when a thread is forgotten. */
+  private dropConversationChunks(conversationId: string): void {
+    this.dropChunkRows(
+      this.db.prepare('SELECT id, text FROM chunks WHERE conversation_id = ?').all(conversationId) as {
+        id: number;
+        text: string;
+      }[],
+    );
+    this.db.prepare('DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
   }
 
   /**
@@ -537,15 +560,7 @@ export class MemoryDb {
 
   forgetConversation(conversationId: string): void {
     this.inTransaction(() => {
-      const rows = this.db
-        .prepare('SELECT id, text FROM chunks WHERE conversation_id = ?')
-        .all(conversationId) as { id: number; text: string }[];
-      const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
-      for (const row of rows) {
-        dropIndex.run(row.id, row.text);
-      }
-      this.db.prepare('DELETE FROM chunks WHERE conversation_id = ?').run(conversationId);
-      this.db.prepare('DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
+      this.dropConversationChunks(conversationId);
     });
   }
 

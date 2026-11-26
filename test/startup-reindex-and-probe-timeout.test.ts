@@ -17,7 +17,7 @@ const { MemoryDb } = await import('../src/memory/db.js');
 const { DomainStore } = await import('../src/domain/store.js');
 const { ModelManager } = await import('../src/runtime/models.js');
 const { ConversationService } = await import('../src/runtime/conversation-service.js');
-const { parseProbeTimeoutMs, runUpgrade } = await import('../src/cli/update.js');
+const { parseProbeTimeoutMs, resolveProbeTimeoutMs, runUpgrade } = await import('../src/cli/update.js');
 const { main } = await import('../src/cli/index.js');
 
 const MODEL = { provider: 'pi-test', modelId: 'test-plain' };
@@ -109,7 +109,7 @@ test('startup reindex yields via macrotasks so start() and event loop are not bl
   activePlatform = undefined;
 });
 
-test('incremental recall_seed_head watermark skips unchanged threads, advances past short entries, and resets on forgetConversation', async () => {
+test('incremental recall_seed_head watermark skips unchanged threads, keeps short messages indexable, and resets on forgetConversation', async () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-seed-watermark-'));
   const memDb = new MemoryDb(path.join(scratch, 'memory.db'));
   try {
@@ -125,7 +125,7 @@ test('incremental recall_seed_head watermark skips unchanged threads, advances p
       decisionOf: () => undefined,
     });
 
-    const entryCalls: Array<{ minEntryId?: number }> = [];
+    const entryCalls: Array<{ minEntryId?: number; order?: 'ascending' | 'descending' }> = [];
     const entries: Array<{ id: number; conversationId: number; kind: string; model: unknown[]; data: Record<string, unknown> }> = [
       {
         id: 1,
@@ -146,9 +146,10 @@ test('incremental recall_seed_head watermark skips unchanged threads, advances p
     const fakeHarness = {
       conversation: async () => ({
         entries: async (query: { order: 'ascending' | 'descending'; minEntryId?: number }) => {
-          entryCalls.push({ minEntryId: query.minEntryId });
+          entryCalls.push({ minEntryId: query.minEntryId, order: query.order });
           const minId = query.minEntryId ?? 0;
-          const filtered = entries.filter((item) => item.id >= minId).sort((a, b) => b.id - a.id);
+          const filtered = entries.filter((item) => item.id >= minId);
+          filtered.sort((a, b) => (query.order === 'ascending' ? a.id - b.id : b.id - a.id));
           return { items: filtered, next: undefined };
         },
       }),
@@ -195,32 +196,57 @@ test('incremental recall_seed_head watermark skips unchanged threads, advances p
     assert.equal(entryCalls.at(-1)?.minEntryId, 3);
     assert.equal(indexedEntriesLookups, 2, 'skipped thread must not scan chunks');
 
-    // 4. Short 1-2 char entry ("ok") is non-indexable; seedThreadIndex still advances watermark past it.
+    // 4. A 1–2 char message is indexable (P2-2): it must reach `chunks`, and until it does the watermark must
+    //    NOT move past it — 1,000 「好」 in a row used to be silently dropped from recall by a `length < 3` gate.
     entries.push({
       id: 3,
       conversationId: 42,
       kind: 'pi.user',
-      model: [{ role: 'user', content: 'ok' }],
-      data: { text: 'ok' },
+      model: [{ role: 'user', content: '好' }],
+      data: { text: '好' },
     });
+    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('42'), 2, 'a queued short message must hold the watermark back');
+    assert.equal(live.indexQueueStats().pending, 1);
+    live.flushIndexNow();
+    assert.equal(origIndexedEntries('42').has('3'), true, 'the 1-char message must be persisted as a chunk');
+    assert.deepEqual(
+      memDb.searchChunks('好', ['bot-1'], 5).map((hit) => hit.text),
+      ['好'],
+      'the 1-char message must be recallable',
+    );
     assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
     assert.equal(memDb.recallSeedHead('42'), 3);
     assert.equal(await service.seedThreadIndex('42', memDb), 'skipped');
     assert.equal(entryCalls.at(-1)?.minEntryId, 4);
 
-    // 5. New indexable entry advances watermark once flushed and confirmed.
+    // 4b. A whitespace-only entry can never produce a chunk, so it must not stall the watermark (推进不能卡住).
     entries.push({
       id: 4,
       conversationId: 42,
       kind: 'pi.user',
-      model: [{ role: 'user', content: 'fourth searchable line' }],
-      data: { text: 'fourth searchable line' },
+      model: [{ role: 'user', content: '   ' }],
+      data: { text: '   ' },
     });
     assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
-    assert.equal(memDb.recallSeedHead('42'), 3);
-    live.flushIndexNow();
+    assert.equal(origIndexedEntries('42').has('4'), false, 'blank text must not be indexed');
+    assert.equal(memDb.recallSeedHead('42'), 4, 'blank entries must still advance the watermark');
+
+    // 5. New indexable entry advances watermark once flushed and confirmed.
+    entries.push({
+      id: 5,
+      conversationId: 42,
+      kind: 'pi.user',
+      model: [{ role: 'user', content: 'fifth searchable line' }],
+      data: { text: 'fifth searchable line' },
+    });
     assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
     assert.equal(memDb.recallSeedHead('42'), 4);
+    live.flushIndexNow();
+    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('42'), 5);
+    // 换行扫读：watermark 之后按 ascending 分页，绝不因为只看到「最新一页」就把中间那批跳过。
+    assert.equal(entryCalls.at(-1)?.order, 'ascending');
 
     // 6. forgetConversation clears the watermark.
     memDb.forgetConversation('42');
@@ -255,7 +281,7 @@ test('live-view drainIndexQueue slices timer flushes and flushIndexNow drains ev
         model: [{ role: 'user', content: text }],
         data: { text },
       } as never);
-      assert.equal(queued, true);
+      assert.equal(queued, 'queued');
     }
 
     // First timer tick (50ms) processes at most 25 items, leaving >0 items for continuation ticks.
@@ -320,6 +346,9 @@ test('parseProbeTimeoutMs, CLI --probe-timeout, PI_BOT_UPGRADE_PROBE_TIMEOUT, an
   await assert.rejects(main(['upgrade', '--probe-timeout', '--detach'], { runUpgrade: rejectSpy }), /requires a value/);
   await assert.rejects(main(['upgrade', '--probe-timeout='], { runUpgrade: rejectSpy }), /requires a value/);
   await assert.rejects(main(['upgrade', '--probe-timeout', '0'], { runUpgrade: rejectSpy }), /--probe-timeout/);
+  // A negative number is out of range, not a missing value: the old code reported "requires a value" for `-1`
+  // because it treated every leading dash as "next token is a flag".
+  await assert.rejects(main(['upgrade', '--probe-timeout', '-1'], { runUpgrade: rejectSpy }), /1–3600/);
   assert.equal(calledOnError, 0);
 
   // 3. --detach spawns detached child with --probe-timeout forwarded
@@ -389,5 +418,308 @@ test('parseProbeTimeoutMs, CLI --probe-timeout, PI_BOT_UPGRADE_PROBE_TIMEOUT, an
     if (origEnv === undefined) delete process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT;
     else process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT = origEnv;
     fs.rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
+test('probe timeout precedence: CLI > env > 300s, and a malformed env only warns (P2-1)', async () => {
+  // --- resolver matrix ------------------------------------------------------------------------------
+  assert.equal(resolveProbeTimeoutMs(45_000, '120'), 45_000, 'CLI beats a valid env');
+  assert.equal(resolveProbeTimeoutMs(45_000, 'garbage'), 45_000, 'CLI beats a malformed env');
+  const warnings: string[] = [];
+  const warn = (message: string) => warnings.push(message);
+  assert.equal(resolveProbeTimeoutMs(undefined, '120', warn), 120_000, 'env is used when the CLI is silent');
+  assert.equal(warnings.length, 0);
+  assert.equal(resolveProbeTimeoutMs(undefined, 'garbage', warn), 300_000, 'malformed env degrades to 300s');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /PI_BOT_UPGRADE_PROBE_TIMEOUT/);
+  assert.equal(resolveProbeTimeoutMs(undefined, '   ', warn), 300_000, 'blank env counts as unset');
+  assert.equal(warnings.length, 1, 'blank/absent env must not warn');
+  assert.equal(resolveProbeTimeoutMs(undefined, undefined, warn), 300_000);
+
+  // --- end to end through runUpgrade ----------------------------------------------------------------
+  const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-probe-matrix-'));
+  const origEnv = process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT;
+  try {
+    fs.mkdirSync(path.join(tempRepo, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(tempRepo, 'package.json'), JSON.stringify({ name: 'mock', version: '1.0.0' }), 'utf8');
+    const runOnce = async (options: { probeTimeoutMs?: number }) => {
+      const progress: string[] = [];
+      const warned: string[] = [];
+      const result = await runUpgrade({
+        targetDir: tempRepo,
+        dataDir: path.join(tempRepo, 'data'),
+        skipPreflight: true,
+        skipBackup: true,
+        skipPull: true,
+        skipTypecheck: true,
+        skipBuild: true,
+        skipRestart: true,
+        writeStatus: false,
+        ...options,
+        probeHealth: async () => ({ ok: true, version: '1.0.0' }),
+        onProgress: (_step, _total, message) => progress.push(message),
+        onWarning: (message) => warned.push(message),
+      });
+      return { result, progress, warned };
+    };
+
+    // 1. The regression itself: `PI_BOT_UPGRADE_PROBE_TIMEOUT=garbage pi-bot upgrade --probe-timeout 45`
+    //    used to throw and fail the upgrade. It must now succeed with the CLI value.
+    process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT = 'garbage';
+    const withCli = await runOnce({ probeTimeoutMs: 45_000 });
+    assert.equal(withCli.result.ok, true, 'a valid CLI flag must survive a garbage env var');
+    assert.ok(withCli.progress.some((m) => m.includes('最多等待 45 秒')), JSON.stringify(withCli.progress));
+    assert.equal(withCli.warned.length, 0, 'nothing to warn about when the CLI value wins outright');
+
+    // 2. env alone and malformed: warn + default 300s, upgrade still runs.
+    const envOnly = await runOnce({});
+    assert.equal(envOnly.result.ok, true);
+    assert.ok(envOnly.progress.some((m) => m.includes('最多等待 300 秒')), JSON.stringify(envOnly.progress));
+    assert.equal(envOnly.warned.length, 1);
+    assert.match(envOnly.warned[0]!, /garbage/);
+
+    // 3. env alone and valid is honoured.
+    process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT = '120';
+    const envValid = await runOnce({});
+    assert.ok(envValid.progress.some((m) => m.includes('最多等待 120 秒')), JSON.stringify(envValid.progress));
+
+    // 4. env and CLI both valid: CLI wins.
+    const bothValid = await runOnce({ probeTimeoutMs: 60_000 });
+    assert.ok(bothValid.progress.some((m) => m.includes('最多等待 60 秒')), JSON.stringify(bothValid.progress));
+    assert.equal(bothValid.warned.length, 0);
+  } finally {
+    if (origEnv === undefined) delete process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT;
+    else process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT = origEnv;
+    fs.rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
+test('indexEntry reports queued vs skipped so 1-2 char messages stay recallable (P2-2)', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-short-entry-'));
+  const memDb = new MemoryDb(path.join(scratch, 'memory.db'));
+  try {
+    const store = new DomainStore();
+    const models = new ModelManager();
+    await models.init();
+    const live = createLiveView({
+      store,
+      models,
+      threads: { botIdOf: () => 'bot-1' },
+      memoryDb: memDb,
+      decisionOf: () => undefined,
+    });
+    const userEntry = (id: number, text: string) =>
+      ({ id, conversationId: 77, kind: 'pi.user', model: [{ role: 'user', content: text }], data: { text } }) as never;
+
+    assert.equal(live.indexEntry('77', userEntry(1, '好')), 'queued');
+    assert.equal(live.indexEntry('77', userEntry(2, '收到')), 'queued');
+    assert.equal(live.indexEntry('77', userEntry(3, '可以')), 'queued');
+    assert.equal(live.indexEntry('77', userEntry(4, '   \n\t ')), 'skipped', 'blank text is never indexable');
+    assert.equal(live.indexEntry('77', userEntry(5, '')), 'skipped');
+
+    live.flushIndexNow();
+    assert.deepEqual(
+      [...memDb.indexedEntries('77')].sort(),
+      ['1', '2', '3'],
+      'short messages are chunked, blank entries are not',
+    );
+    // Real recall (LIKE fallback covers queries shorter than one trigram): the acknowledgement is findable.
+    assert.deepEqual(
+      memDb.searchChunks('好', ['bot-1'], 5).map((hit) => hit.text),
+      ['好'],
+    );
+    assert.deepEqual(
+      memDb.searchChunks('收到', ['bot-1'], 5).map((hit) => hit.text),
+      ['收到'],
+    );
+  } finally {
+    memDb.close();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('recall index queue is bounded: the cap drops the oldest chunk and counts it (P2-3)', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-queue-cap-'));
+  const memDb = new MemoryDb(path.join(scratch, 'memory.db'));
+  try {
+    const store = new DomainStore();
+    const models = new ModelManager();
+    await models.init();
+    const live = createLiveView({
+      store,
+      models,
+      threads: { botIdOf: () => 'bot-1' },
+      memoryDb: memDb,
+      decisionOf: () => undefined,
+    });
+    const cap = live.indexQueueStats().max;
+    assert.ok(cap > 0 && cap <= 20_000, `unexpected queue cap ${cap}`);
+    assert.deepEqual(live.indexQueueStats(), { pending: 0, dropped: 0, max: cap });
+
+    // Synchronous burst: the 50ms timer cannot fire mid-loop, so the queue really has to hold the overflow.
+    const overflow = 250;
+    for (let i = 1; i <= cap + overflow; i += 1) {
+      const text = `burst chunk ${i}`;
+      live.indexEntry('88', {
+        id: i as never,
+        conversationId: 88 as never,
+        kind: 'pi.user',
+        model: [{ role: 'user', content: text }],
+        data: { text },
+      } as never);
+    }
+    const stats = live.indexQueueStats();
+    assert.equal(stats.pending, cap, 'the queue must never exceed its cap');
+    assert.equal(stats.dropped, overflow, 'every overflow is counted, never silently swallowed');
+    // Oldest dropped, newest kept: the freshest messages survive a flood.
+    assert.equal(live.memoryIndexQueue.at(-1)?.entryId, String(cap + overflow));
+
+    // Do not let the background timer chew through 10k rows in teardown.
+    live.memoryIndexQueue.length = 0;
+    live.flushIndexNow(0);
+  } finally {
+    memDb.close();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('flushIndexNow honours its deadline, leaves the rest queued and never advances the watermark (P2-3)', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-flush-deadline-'));
+  const memDb = new MemoryDb(path.join(scratch, 'memory.db'));
+  try {
+    const store = new DomainStore();
+    const models = new ModelManager();
+    await models.init();
+    const live = createLiveView({
+      store,
+      models,
+      threads: { botIdOf: () => 'bot-1' },
+      memoryDb: memDb,
+      decisionOf: () => undefined,
+    });
+
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      id: index + 1,
+      conversationId: 99,
+      kind: 'pi.user',
+      model: [{ role: 'user', content: `queued line ${index + 1}` }],
+      data: { text: `queued line ${index + 1}` },
+    }));
+    const fakeHarness = {
+      conversation: async () => ({
+        entries: async (query: { order: 'ascending' | 'descending'; minEntryId?: number }) => {
+          const minId = query.minEntryId ?? 0;
+          const filtered = entries.filter((item) => item.id >= minId).slice(0, 200);
+          filtered.sort((a, b) => (query.order === 'ascending' ? a.id - b.id : b.id - a.id));
+          return { items: filtered, next: undefined };
+        },
+      }),
+    };
+    const service = new ConversationService({
+      db: {} as never,
+      store,
+      models,
+      harness: () => fakeHarness as never,
+      threads: { botIdOf: () => 'bot-1' } as never,
+      live,
+      threadQuery: {} as never,
+      subscriptions: new Map(),
+      enqueueDmDistill: async () => {},
+      releaseApprovals: () => {},
+      queuedHandoffs: async () => [],
+      markInterruptedHandoffs: async () => [],
+      onUnreadAppended: () => {},
+    });
+
+    // Watermark 0 already exists, so this seeds **ascending** from entry 1 (see the P3 note in
+    // `seedThreadIndex`): a full 200-entry page must never push the head over entries it never looked at.
+    memDb.setRecallSeedHead('99', 0);
+    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(live.indexQueueStats().pending, 200);
+    assert.equal(memDb.recallSeedHead('99'), 0, 'a pending queue must not be watermarked');
+
+    // A deadline of 0 still writes one chunk (guaranteed progress), then stops.
+    const cut = live.flushIndexNow(0);
+    assert.equal(cut.timedOut, true, 'the deadline must actually bite');
+    assert.equal(cut.drained, 1);
+    assert.equal(cut.pending, 199);
+    assert.equal(live.indexQueueStats().pending, 199);
+    // Nothing was watermarked, so the leftover is still the seed's job: this is why no data is lost.
+    assert.equal(memDb.recallSeedHead('99'), 0);
+
+    // "Restart": the next boot re-reads from the watermark and finishes the job.
+    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    const full = live.flushIndexNow();
+    assert.equal(full.timedOut, false);
+    assert.equal(full.pending, 0);
+    assert.equal(memDb.indexedEntries('99').size, 200);
+    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('99'), 200, 'the first page is fully stored, so the head moves to its newest id');
+    // Page two (201..400) is queued but not yet written: the head must stay at 200 until it lands.
+    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('99'), 200, 'a full second page must not be skipped over');
+    assert.equal(live.indexQueueStats().pending, 200);
+    live.flushIndexNow();
+    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('99'), 400, 'ascending paging walks the whole backlog instead of skipping it');
+    assert.equal(memDb.indexedEntries('99').size, 400);
+  } finally {
+    memDb.close();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('Platform.stop() is bounded by the index flush deadline instead of a 112s synchronous drain (P2-3)', async () => {
+  const prevDeadline = process.env.PI_BOT_INDEX_STOP_FLUSH_MS;
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stop-deadline-'));
+  const dataBackup = process.env.PI_BOT_DATA;
+  process.env.PI_BOT_DATA = scratch;
+  process.env.PI_BOT_NO_SERVE = '1';
+  process.env.PI_BOT_INDEX_STOP_FLUSH_MS = '50';
+  let platform: TestPlatform | undefined;
+  try {
+    platform = new Platform();
+    activePlatform = platform;
+    await platform.start();
+
+    // Slow chunks: 400 × 20ms is 8s of work, far beyond the 50ms deadline under test.
+    const origIndexChunk = platform.memoryDb.indexChunk.bind(platform.memoryDb);
+    let writes = 0;
+    platform.memoryDb.indexChunk = (chunk) => {
+      const until = Date.now() + 20;
+      while (Date.now() < until) {
+        /* simulate an expensive fts5 insert */
+      }
+      writes += 1;
+      origIndexChunk(chunk);
+    };
+
+    const live = (platform as unknown as { live: { indexEntry(cid: string, record: unknown): string } }).live;
+    for (let i = 1; i <= 400; i += 1) {
+      const text = `stop deadline chunk ${i}`;
+      live.indexEntry('55', {
+        id: i as never,
+        conversationId: 55 as never,
+        kind: 'pi.user',
+        model: [{ role: 'user', content: text }],
+        data: { text },
+      } as never);
+    }
+
+    const started = performance.now();
+    await platform.stop();
+    const elapsedMs = performance.now() - started;
+    activePlatform = undefined;
+    assert.ok(elapsedMs < 2_000, `stop() must not synchronously flush 400 slow chunks, took ${Math.round(elapsedMs)}ms`);
+    assert.ok(writes < 400, `expected the flush to be cut short, wrote ${writes}/400`);
+  } finally {
+    if (platform && activePlatform) {
+      activePlatform = undefined;
+    }
+    if (prevDeadline === undefined) delete process.env.PI_BOT_INDEX_STOP_FLUSH_MS;
+    else process.env.PI_BOT_INDEX_STOP_FLUSH_MS = prevDeadline;
+    if (dataBackup === undefined) delete process.env.PI_BOT_DATA;
+    else process.env.PI_BOT_DATA = dataBackup;
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
