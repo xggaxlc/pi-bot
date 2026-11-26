@@ -111,12 +111,56 @@ export interface ThreadListener {
   onLive(state: LiveStateView): void;
 }
 
+/**
+ * What `indexEntry` did with one entry. A boolean cannot say the two things callers need to tell apart:
+ *
+ * - `'queued'` — indexable and now sitting in `memoryIndexQueue`; the recall watermark must **not** move past it
+ *   until the chunk is really in `chunks`.
+ * - `'skipped'` — deliberately not indexed (blank text, secret-request / ext cards, unformattable record). It can
+ *   never produce a chunk, so it must not hold the watermark back forever.
+ *
+ * Getting this wrong is what made 「好」 unsearchable: the old code folded "short" into "not indexable", so the
+ * seed loop treated a real message as absent and happily advanced the watermark past it.
+ */
+export type IndexEntryOutcome = 'queued' | 'skipped';
+
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
 const INDEX_FLUSH_DELAY_MS = 50;
 const INDEX_FLUSH_CONTINUE_MS = 10;
 const INDEX_DRAIN_BATCH_LIMIT = 25;
 const INDEX_DRAIN_BUDGET_MS = 25;
+/**
+ * Per-tick work is bounded by **bytes** as well as item count: 25 items is fine for chat messages and a
+ * multi-second stall for 25 × 12KB tool results (each one is an fts5 insert). 1MB per tick keeps a single
+ * slice around a few milliseconds.
+ */
+const INDEX_DRAIN_BUDGET_BYTES = 1_000_000;
+/**
+ * Hard cap on the in-memory chunk queue.
+ *
+ * The queue used to be unbounded: a cold recall reindex of 196 threads enqueued ~30k entries (941MB RSS peak)
+ * faster than the 25-items-per-tick drain could retire them. Over the cap the **oldest** entries are dropped
+ * and counted — never silently: `indexQueueStats().dropped` and one warning per `INDEX_QUEUE_DROP_LOG_EVERY`.
+ * A drop is safe because the caller only advances `recall_seed_head` for entries that actually reached
+ * `chunks`, so a dropped entry is simply re-queued on the next boot instead of being skipped forever.
+ */
+const INDEX_QUEUE_MAX = 10_000;
+const INDEX_QUEUE_DROP_LOG_EVERY = 1_000;
+/** `reindexThreads` pauses while the queue sits above this, so the cap is a safety net, not the normal path. */
+export const INDEX_QUEUE_BACKPRESSURE = 2_000;
+/** How long `stop()` may spend flushing chunks before giving up; leftovers stay un-watermarked and re-seed. */
+const INDEX_STOP_FLUSH_DEADLINE_MS = 10_000;
+
+/**
+ * Deadline for the shutdown flush. Read per call so a test (or an operator with a slow disk) can shorten it
+ * without re-importing the module; a non-numeric value falls back to 10s.
+ */
+function stopFlushDeadlineMs(): number {
+  const raw = process.env.PI_BOT_INDEX_STOP_FLUSH_MS;
+  const parsed = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : INDEX_STOP_FLUSH_DEADLINE_MS;
+}
 
 /** What the view builder reads from the rest of the app; nothing else is passed in. */
 export interface LiveViewDeps {
@@ -522,7 +566,7 @@ export function createLiveView(deps: LiveViewDeps) {
       });
     },
 
-    indexEntry(conversationId: string, record: EntryRecord): boolean {
+    indexEntry(conversationId: string, record: EntryRecord): IndexEntryOutcome {
       const entry = this.toThreadEntry(record);
       if (entry?.role === 'assistant' && entry.telemetry && deps.recordEntryTelemetry) {
         const { ttftMs, tokensPerSecond, durationMs, thinkingDurationMs, toolCallCount } = entry.telemetry;
@@ -548,15 +592,20 @@ export function createLiveView(deps: LiveViewDeps) {
           }
         }
       }
-      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return false;
+      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return 'skipped';
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;
-      if (text.trim().length < 3) return false;
+      // Only **blank** entries are unindexable. A 1–2 character message used to be dropped here (and inside
+      // `MemoryDb.indexChunk`), which permanently removed the most common Chinese acknowledgements — 「好」
+      // 「收到」「可以」 — from recall. Short is not empty: a two-character chunk is still reachable through the
+      // LIKE fallback in `MemoryDb.searchChunks` (the trigram index needs three characters), and a longer query
+      // that contains the short text matches it too.
+      if (!text.trim()) return 'skipped';
       // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
       const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
       const botId = this.botIdOf(conversationId);
-      this.memoryIndexQueue.push({
+      this.pushIndexChunk({
         conversationId,
         entryId: String(record.id),
         botId,
@@ -568,8 +617,29 @@ export function createLiveView(deps: LiveViewDeps) {
         ts: entry.ts || Date.now(),
         text,
       });
+      return 'queued';
+    },
+
+    /**
+     * Enqueue one chunk, enforcing `INDEX_QUEUE_MAX`: at the cap the **oldest** entries are dropped and counted.
+     * Dropping is safe (nothing was watermarked, the next boot re-reads them from the seed head) but never silent —
+     * `indexQueueStats().dropped` plus one warning per `INDEX_QUEUE_DROP_LOG_EVERY` entries.
+     */
+    pushIndexChunk(chunk: { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }): void {
+      const overflow = this.memoryIndexQueue.length - INDEX_QUEUE_MAX + 1;
+      if (overflow > 0) {
+        this.memoryIndexQueue.splice(0, overflow);
+        this.indexDropped += overflow;
+        if (this.indexDropped >= this.nextDropLogAt) {
+          this.nextDropLogAt = this.indexDropped + INDEX_QUEUE_DROP_LOG_EVERY;
+          log.warn(
+            `recall index queue at its ${INDEX_QUEUE_MAX} cap: dropped ${this.indexDropped} oldest chunk(s) so far; ` +
+              'they stay un-watermarked and get re-queued on the next boot',
+          );
+        }
+      }
+      this.memoryIndexQueue.push(chunk);
       this.flushIndexQueue();
-      return true;
     },
 
     /**
@@ -596,8 +666,16 @@ export function createLiveView(deps: LiveViewDeps) {
     threadCache: new Map<string, { botId: string }>(),
     warnedNoBot: new Set<string>(),
     memoryIndexQueue: [] as { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }[],
+    /** Chunks the queue cap discarded; never reset, it is a lifetime counter (see `indexQueueStats`). */
+    indexDropped: 0,
+    nextDropLogAt: INDEX_QUEUE_DROP_LOG_EVERY,
     flushScheduled: false,
     flushTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+
+    /** Queue depth, lifetime drop count and the cap, for `/health`-style diagnostics and tests. */
+    indexQueueStats(): { pending: number; dropped: number; max: number } {
+      return { pending: this.memoryIndexQueue.length, dropped: this.indexDropped, max: INDEX_QUEUE_MAX };
+    },
 
     /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
     flushIndexQueue(delayMs = INDEX_FLUSH_DELAY_MS): void {
@@ -606,7 +684,11 @@ export function createLiveView(deps: LiveViewDeps) {
       this.flushTimer = setTimeout(() => {
         this.flushScheduled = false;
         this.flushTimer = undefined;
-        this.drainIndexQueue({ maxItems: INDEX_DRAIN_BATCH_LIMIT, budgetMs: INDEX_DRAIN_BUDGET_MS });
+        this.drainIndexQueue({
+          maxItems: INDEX_DRAIN_BATCH_LIMIT,
+          budgetMs: INDEX_DRAIN_BUDGET_MS,
+          maxBytes: INDEX_DRAIN_BUDGET_BYTES,
+        });
         if (this.memoryIndexQueue.length > 0) {
           this.flushIndexQueue(INDEX_FLUSH_CONTINUE_MS);
         }
@@ -614,16 +696,32 @@ export function createLiveView(deps: LiveViewDeps) {
       this.flushTimer.unref?.();
     },
 
-    /** Write queued chunks (`limit` slices timer flushes so `/health` stays responsive; shutdown drains all). */
-    drainIndexQueue(limit?: { maxItems?: number; budgetMs?: number }): void {
+    /**
+     * Write queued chunks. Every bound is optional and independent:
+     *
+     * - `maxItems` / `maxBytes` — how much one slice may cover (timer flushes slice so `/health` stays responsive);
+     * - `budgetMs` — wall clock for one slice, counted from the first chunk;
+     * - `until` — an absolute `performance.now()` deadline. Unlike `budgetMs` it also stops a slice that has not
+     *   started yet (drain returns immediately), which is what makes `flushIndexNow(deadline)` a real deadline.
+     *
+     * Returns how many chunks were written.
+     */
+    drainIndexQueue(limit?: { maxItems?: number; budgetMs?: number; maxBytes?: number; until?: number }): number {
       const maxItems = limit?.maxItems ?? Number.POSITIVE_INFINITY;
       const budgetMs = limit?.budgetMs ?? Number.POSITIVE_INFINITY;
+      const maxBytes = limit?.maxBytes ?? Number.POSITIVE_INFINITY;
+      const until = limit?.until ?? Number.POSITIVE_INFINITY;
       const started = limit ? performance.now() : 0;
       let processed = 0;
-      while (this.memoryIndexQueue.length > 0 && processed < maxItems) {
-        if (limit && processed > 0 && performance.now() - started >= budgetMs) break;
+      let bytes = 0;
+      while (this.memoryIndexQueue.length > 0 && processed < maxItems && bytes < maxBytes) {
+        if (limit && processed > 0) {
+          const now = performance.now();
+          if (now - started >= budgetMs || now >= until) break;
+        }
         const chunk = this.memoryIndexQueue.shift()!;
         processed += 1;
+        bytes += chunk.text.length;
         try {
           if (!chunk.botId) chunk.botId = this.botIdOf(chunk.conversationId);
           this.memoryDb.indexChunk(chunk);
@@ -631,23 +729,41 @@ export function createLiveView(deps: LiveViewDeps) {
           log.warn('index failed', error);
         }
       }
+      return processed;
     },
 
     /**
      * Shutdown: the queue is written by a 50ms timer, and `db.close()` has no ordering against it, so the batch
      * still waiting would be lost (or throw after the database closed). Called before anything is closed.
+     *
+     * It takes a **deadline**, because the old unbounded version made `stop()` itself the outage: a 35k-chunk
+     * backlog took 112 seconds to flush, and a restart or a second upgrade in that window hits the systemd
+     * `TimeoutStopSec`. Whatever does not fit stays in the queue (and out of `chunks`), which is safe by design:
+     * the recall watermark only moves for entries already persisted, so the next boot re-seeds the leftovers.
      */
-    flushIndexNow(): void {
+    flushIndexNow(deadlineMs: number = stopFlushDeadlineMs()): { drained: number; pending: number; timedOut: boolean } {
       if (this.flushTimer !== undefined) {
         clearTimeout(this.flushTimer);
         this.flushTimer = undefined;
       }
       this.flushScheduled = false;
+      const waitMs = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs) : Number.POSITIVE_INFINITY;
+      const before = this.memoryIndexQueue.length;
+      let drained = 0;
       try {
-        this.drainIndexQueue();
+        drained = this.drainIndexQueue({ until: performance.now() + waitMs });
       } catch (error) {
         log.warn('flushing the index on shutdown failed', error);
       }
+      const pending = this.memoryIndexQueue.length;
+      const timedOut = pending > 0;
+      if (timedOut && before > 0) {
+        log.warn(
+          `recall index flush stopped at its ${Math.round(waitMs)}ms deadline: ${drained}/${before} chunk(s) written, ` +
+            `${pending} left queued but not watermarked (the next boot re-seeds them)`,
+        );
+      }
+      return { drained, pending, timedOut };
     },
 
     rememberBot(conversationId: string, botId: string): void {

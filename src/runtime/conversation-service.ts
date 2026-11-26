@@ -39,7 +39,7 @@ import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { countsAsUnread, lastEntryUsage, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
-import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
+import type { IndexEntryOutcome, LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import type { DmActivity } from './events.js';
 import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
@@ -64,6 +64,8 @@ const ctx: Context = BACKGROUND_CONTEXT;
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
+/** One boot-seed page: the first seed reads the newest page, later seeds page up from the watermark. */
+const SEED_PAGE_SIZE = 200;
 
 /**
  * `conversation-service.ts` 的依赖（C1-i 第二刀）。
@@ -259,7 +261,7 @@ export class ConversationService {
 
   /**
    * One-shot recall index seeding for a single conversation (used at boot by `reindexThreads()`).
-   * Reads only entries newer than the persisted `recallSeedHead` watermark (or the newest 200 on first seed)
+   * Reads only entries newer than the persisted `recallSeedHead` watermark (or the newest page on first seed)
    * without opening a persistent `conversation.watch()` handle.
    */
   async seedThreadIndex(
@@ -274,32 +276,38 @@ export class ConversationService {
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
       if (!conversation) return 'skipped';
       const seedHead = memoryDb.recallSeedHead(conversationId);
+      // First seed: the newest page is what recall should start with, older history is out of scope on purpose.
+      // After that: page **ascending** from the watermark. A descending page only ever sees the newest entries
+      // above the head, so a backlog larger than one page would advance the head over entries that were never
+      // even looked at — the P3 hole (`queued === 0` on the newest page used to skip everything older in between).
       const page =
         seedHead !== undefined
           ? await conversation.entries(
-              { order: 'descending', minEntryId: entryIdOf(String(seedHead + 1)) },
-              200,
+              { order: 'ascending', minEntryId: entryIdOf(String(seedHead + 1)) },
+              SEED_PAGE_SIZE,
               undefined,
               ctx,
             )
-          : await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+          : await conversation.entries({ order: 'descending' }, SEED_PAGE_SIZE, undefined, ctx);
       if (page.items.length === 0) {
         if (seedHead === undefined) memoryDb.setRecallSeedHead(conversationId, 0);
         return seedHead !== undefined ? 'skipped' : 'scanned';
       }
       const alreadyIndexed = memoryDb.indexedEntries(conversationId);
       let queued = 0;
+      let newestId = Number.NEGATIVE_INFINITY;
       for (const record of page.items) {
+        const id = Number(record.id);
+        if (Number.isSafeInteger(id) && id > newestId) newestId = id;
         if (alreadyIndexed.has(String(record.id))) continue;
-        if (this.indexEntry(conversationId, record)) queued += 1;
+        if (this.indexEntry(conversationId, record) === 'queued') queued += 1;
       }
-      // Advance the watermark only when every indexable entry up to the newest one is already persisted in `chunks`,
-      // so a crash before `memoryIndexQueue` flushes never causes missing recall chunks on the next boot.
-      if (queued === 0) {
-        const newestId = Number(page.items[0]!.id);
-        if (Number.isSafeInteger(newestId) && newestId >= 0) {
-          memoryDb.setRecallSeedHead(conversationId, newestId);
-        }
+      // Advance the watermark only when every indexable entry up to the newest one in this page is already
+      // persisted in `chunks`, so a crash before `memoryIndexQueue` flushes never causes missing recall chunks on
+      // the next boot. `'skipped'` entries (blank / card) can never produce a chunk, so they must not hold it back
+      // — that is exactly why `indexEntry` reports them as `'skipped'` instead of a bare `false` (P2-2).
+      if (queued === 0 && Number.isSafeInteger(newestId) && newestId >= 0) {
+        memoryDb.setRecallSeedHead(conversationId, newestId);
       }
       return 'scanned';
     } catch (error) {
@@ -1118,7 +1126,7 @@ export class ConversationService {
     return this.deps.live.liveFrom(view, todosDoc);
   }
 
-  private indexEntry(conversationId: string, record: EntryRecord): boolean {
+  private indexEntry(conversationId: string, record: EntryRecord): IndexEntryOutcome {
     return this.deps.live.indexEntry(conversationId, record);
   }
 }

@@ -37,6 +37,10 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                        选项:
                          --detach                   脱钩在后台执行升级（不阻塞当前进程）
                          --probe-timeout <seconds>  重启后 /health 探活超时秒数（默认: 300）
+                         --remote <name> --branch <name>  显式更新目标（update 同样适用）
+                       环境变量 PI_BOT_UPGRADE_PROBE_TIMEOUT 同义（秒或 ms），优先级：
+                         --probe-timeout > PI_BOT_UPGRADE_PROBE_TIMEOUT > 300s；
+                         环境变量非法时只告警并回退 300s，不会中止升级
   bot <subcommand>     智能体管理 (list, create)
   desktop [subcommand] 内置远程桌面管理 (status, setup, primary, start, stop)
 
@@ -85,7 +89,11 @@ export async function main(
       const arg = args[i]!;
       if (arg === '--probe-timeout') {
         const value = args[i + 1];
-        if (!value || value.startsWith('-')) throw new Error('--probe-timeout requires a value');
+        // 缺值只有两种：什么都没了，或下一个又是选项。负值（`-1`）交给 parseProbeTimeoutMs 报越界——
+        // 把一个数值越界的错报成「requires a value」只会让人去查参数个数。
+        if (value === undefined || value === '' || value.startsWith('--')) {
+          throw new Error('--probe-timeout requires a value');
+        }
         probeTimeoutMs = parseProbeTimeoutMs(value);
         i += 1;
       } else if (arg.startsWith('--probe-timeout=')) {
