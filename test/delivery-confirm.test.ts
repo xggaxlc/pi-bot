@@ -160,6 +160,7 @@ test('13b. D258 Outbox 判定：queued 携带 submissionId；stop_recovery 与�
     status: 'pending' as const,
     attemptSeq: 0,
     activeRequestId: BASE,
+    legacyCopies: null,
     failureRetries: 0,
     nextCheckAt: null,
     createdAt: T0,

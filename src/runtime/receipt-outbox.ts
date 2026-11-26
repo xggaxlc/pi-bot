@@ -43,6 +43,7 @@ import {
   advanceReceiptAttempt,
   adoptLegacyActiveAttempt,
   clearLateLandingWatch,
+  discardMalformedLegacyCopies,
   clearLegacyCopies,
   findReceiptIdByRequestId,
   getReceipt,
@@ -123,7 +124,9 @@ export interface LegacyReconcileReport {
   readonly voided: number;
   /** `exhausted` 行被点亮运行期迟到落地观察窗口的条数（#512-2 第 3 点）。 */
   readonly watching: number;
-  /** 单行抛错被兜住（留待下次启动重试）的行数。 */
+  /** 缺少目标且本轮超期停扫，保留副本 ID 的行数。 */
+  readonly orphaned: number;
+  /** 未完成对账、留待重试的行数（含端口不可用或单行异常）。 */
   readonly failed: number;
 }
 
@@ -412,6 +415,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
     let cleared = 0;
     let voided = 0;
     let watching = 0;
+    let orphaned = 0;
     let failed = 0;
 
     for (const staleSnapshot of legacyRows) {
@@ -423,6 +427,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
           const row = getReceipt(ports.db, staleSnapshot.id);
           if (!row) return;
           const hasCopies = row.legacyCopies !== null;
+          if (!hasCopies) discardMalformedLegacyCopies(ports.db, row.id);
           // 列表里也可能是「换过 key 的 pending 行」：没有旧副本、也不是 pending 就没什么可对的。
           if (!hasCopies && !(row.status === 'pending' && row.attemptSeq > 0)) return;
           const now = ports.now();
@@ -437,9 +442,10 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
               cleared += 1;
             }
             if (row.status !== 'pending' && row.legacyCopies?.copies.length) {
-              failed += 1;
               const expired = !migrationWatchEligible(row.createdAt, now);
-              log.warn(`升级对账：回执 ${row.id} 缺少目标会话，${row.legacyCopies.copies.length} 条副本未确认清理；${expired ? '停止自动重试，保留 ID 供核查' : '下次启动重试'}`);
+              if (expired) orphaned += 1;
+              else failed += 1;
+              log.warn(`升级对账：回执 ${row.id} 缺少目标会话，${row.legacyCopies.copies.length} 条副本未确认清理；${expired ? '停止自动重试，保留 ID 供核查' : '下次启动重试'}`, { workIds: row.workIds, copyIds: row.legacyCopies.copies });
               if (expired) setLegacyCopies(ports.db, row.id, {
                 orphaned: true, checkLateLanding: false, copies: row.legacyCopies.copies,
               }, now);
@@ -494,7 +500,10 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
           }
           if (plan.delivery === 'deliver' && markReceiptDelivered(ports.db, row.id, now, {
             allowFromExhausted: row.status === 'exhausted', now,
-          })) delivered += 1;
+          })) {
+            delivered += 1;
+            if (landed !== row.activeRequestId) log.warn(`升级对账：更早的提交已送达，receipt=${row.id}, landed=${landed}, active=${row.activeRequestId}`);
+          }
           if (plan.watching) {
             armLateLandingWatch(ports.db, row.id, now);
             watching += 1;
@@ -530,7 +539,7 @@ export function createReceiptOutbox(ports: ReceiptOutboxPorts): ReceiptOutbox {
       }
     }
 
-    return { checked, delivered, adopted, cleared, voided, watching, failed };
+    return { checked, delivered, adopted, cleared, voided, watching, orphaned, failed };
   }
 
   async function scanPage(

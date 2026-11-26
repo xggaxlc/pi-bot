@@ -43,7 +43,8 @@
  * 豁免只针对这一种「账本根本无路可走」的世界状态，且被豁免的仍受 inv5 / inv7（必须收口成 `exhausted` + 唯一一条 note）约束。
  */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import test, { after } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -663,33 +664,75 @@ async function runAction(ctx: Ctx, action: Action): Promise<void> {
 /** 状态规范形式（BFS 去重用）：只留会影响下一步判定的自由度。 */
 function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
   const { sim } = ctx;
+  // 首交身份固定；其余按世界产生提交的先后编号，不按字符串格式排序。
+  const ids = new Map<string, number>([[ctx.receiptId, 0]]);
+  const identity = (id: string) => {
+    if (!ids.has(id)) ids.set(id, ids.size);
+    return ids.get(id)!;
+  };
+  for (const id of sim.submissions.keys()) identity(id);
   const window = row.nextCheckAt === null ? 'none' : sim.now >= row.nextCheckAt ? 'past' : 'open';
   return JSON.stringify({
     status: row.status,
     migrated: sim.migrated,
     migrationWatch: row.legacyCopies?.checkLateLanding === true,
     over24h: sim.now - row.createdAt > 24 * 3600_000,
-    active: row.activeRequestId,
+    active: identity(row.activeRequestId),
     attempt: row.attemptSeq,
     retries: row.failureRetries,
     window,
     withdrawn: row.withdrawnAt !== null,
-    copies: row.legacyCopies?.copies ?? null,
-    entries: sim.entries,
+    copies: row.legacyCopies?.copies.map(identity) ?? null,
+    entries: sim.entries.map(identity),
     notes: sim.notes.length,
     recovering: sim.recovering,
     targetMissing: sim.targetMissing,
     landingSinceSweep: sim.landingSinceSweep,
     landedBeforeWindowClosed: sim.landedBeforeWindowClosed,
-    legacyCopyId: sim.legacyCopyId,
+    legacyCopyId: sim.legacyCopyId === null ? null : identity(sim.legacyCopyId),
     withdrawFails: sim.withdrawFails,
-    stopAborted: sim.stopAborted,
+    stopAborted: sim.stopAborted && [sim.stopAborted.attemptSeq, identity(sim.stopAborted.requestId)],
     stopPendingAt: sim.stopPendingAt,
     records: [...sim.submissions.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([id, rec]) => `${id}=${rec.status}${rec.entry === undefined ? '' : '+entry'}`),
+      .map(([id, rec]) => [identity(id), rec.status, rec.entry !== undefined]),
   });
 }
+
+/** 等量替换也要报出两侧的语义状态；限制示例数而不是截断总数。 */
+function assertStateSet(expected: Set<string>, actual: Set<string>): void {
+  const diff = (a: Set<string>, b: Set<string>) => [...a].filter(k => !b.has(k)).sort();
+  const added = diff(actual, expected);
+  const removed = diff(expected, actual);
+  if (added.length || removed.length) assert.fail([
+    `可达状态集合变化：+${added.length} -${removed.length}`,
+    ...added.slice(0, 20).map(s => '+ ' + s),
+    ...removed.slice(0, 20).map(s => '- ' + s),
+  ].join('\n'));
+}
+
+test('状态集合诊断展示等量替换的两侧', () => {
+  assert.throws(() => assertStateSet(new Set(['closed']), new Set(['delivered'])), /\+ delivered\n- closed/);
+});
+
+test('状态键保留身份关系，不依赖请求 ID 格式', async () => {
+  const ctx = setup(false);
+  await runAction(ctx, 'initial');
+  await runAction(ctx, 'stop_withdraw_active');
+  await runAction(ctx, 'legacy_copy');
+  const row = getReceipt(db, ctx.receiptId)!;
+  const sim = ctx.sim;
+  const key = stateKey(ctx, row);
+  const rename = (id: string) => [...id].reverse().join('') + '@';
+  const renamed = { ...ctx, receiptId: rename(ctx.receiptId), sim: {
+    ...sim, submissions: new Map([...sim.submissions].map(([id, rec]) => [rename(id), rec])),
+    entries: sim.entries.map(rename), legacyCopyId: rename(sim.legacyCopyId!),
+    stopAborted: { ...sim.stopAborted!, requestId: rename(sim.stopAborted!.requestId) },
+  } };
+  assert.equal(stateKey(renamed, { ...row, activeRequestId: rename(row.activeRequestId),
+    legacyCopies: { ...row.legacyCopies!, copies: row.legacyCopies!.copies.map(rename) },
+  }), key);
+  assert.notEqual(stateKey(ctx, { ...row, activeRequestId: ctx.receiptId }), key);
+});
 
 /** Inv 8：终态吸收 —— `delivered` 之后灌任何动作都不改终态、不新增提交 / entry / note。 */
 async function checkAbsorbing(ctx: Ctx): Promise<void> {
@@ -799,12 +842,13 @@ test('1. 序列穷举：21 个事件、长度 1–4 共 204204 条（前缀树�
   }
 
   await expand(root, 0);
-  // 按状态集合而非基数核对，等量状态替换不能抵消。
-  assert.equal(
-    createHash('sha256').update([...seen].sort().join('\n')).digest('hex'),
-    '7cec28e1698dfdaca017690affbd7d49e43ea82e2fb7df19f6468db4dd30f014',
-    `可达状态集合变化（${states} 个）：检查具体状态与不变量，不要只更新摘要`,
-  );
+  // 有意改变模型时先查看默认报错中的增删项，确认后用 UPDATE_RECEIPT_STATES=1 更新夹具。
+  const fixture = new URL('./fixtures/receipt-states.jsonl.gz', import.meta.url);
+  const sorted = [...seen].sort();
+  if (process.env.UPDATE_RECEIPT_STATES === '1') {
+    writeFileSync(fixture, gzipSync(sorted.join('\n') + '\n'));
+  }
+  assertStateSet(new Set(gunzipSync(readFileSync(fixture)).toString().trimEnd().split('\n')), seen);
   t.diagnostic(`状态图去重穷举：${states} 个可达状态，${Date.now() - bfsStartedAt}ms`);
 });
 

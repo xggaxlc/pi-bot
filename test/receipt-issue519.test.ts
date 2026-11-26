@@ -340,6 +340,60 @@ for (const ageHours of [25, 1]) {
   });
 }
 
+for (const status of ['pending', 'delivered'] as const) {
+  test(`撤回端口读独立连接上的预存清单：${status}`, async () => {
+    const fx = await fixture(status);
+    const workId = `sa-prewrite-${status}`;
+    const id = await seedReceipt(fx, workId, Date.now());
+    const copy = `receipt-copy:${workId}`;
+    await queueBotMessage(fx, { requestId: copy, workId, text: 'copy' });
+    if (status === 'delivered') platform.db.db.prepare("UPDATE receipts SET status = 'delivered' WHERE id = ?").run(id);
+    setLegacyCopies(platform.db.db, id, { checkLateLanding: false, copies: [copy] });
+    const harness = platform.harnessInstance;
+    const abort = harness.abortSubmission;
+    const snapshots: (string[] | null)[] = [];
+    harness.abortSubmission = async (...args) => {
+      if (args[2] === fx.dmId) snapshots.push(persistedLegacyCopies(id));
+      return abort.apply(harness, args);
+    };
+    try {
+      await reconcileLegacy();
+    } finally {
+      harness.abortSubmission = abort;
+    }
+    const expected = status === 'pending' ? [copy] : [copy, id];
+    assert.deepEqual(snapshots.map(ids => ids?.sort()), Array.from({ length: expected.length }, () => [...expected].sort()));
+  });
+}
+
+test('迁移观察保留唯一排队副本，随后落地仍可盖章', async () => {
+  const fx = await fixture('migration-watch');
+  const workId = 'sa-migration-watch';
+  const id = await seedReceipt(fx, workId, Date.now());
+  await platform.harnessInstance.abortSubmission(submissionOf(fx, id)!.id as never, ctx);
+  const copy = `receipt-copy:${workId}`;
+  const sub = await queueBotMessage(fx, { requestId: copy, workId, text: 'copy' });
+  platform.db.db.prepare("UPDATE receipts SET status = 'exhausted', next_check_at = NULL WHERE id = ?").run(id);
+  setLegacyCopies(platform.db.db, id, { checkLateLanding: true, copies: [copy] });
+  const report = await outbox().reconcileLegacyReceipts();
+  assert.equal(report.watching, 1);
+  assert.notEqual(receiptRow(id)?.nextCheckAt, null);
+  assert.equal(submissionOf(fx, copy)?.status, 'queued');
+  await land(fx, sub, workId);
+  await outbox().sweepDueOnce();
+  assert.equal(receiptRow(id)?.status, 'delivered');
+});
+
+test('启动清除无法解码的副本标记，不再重复扫描该终态行', async () => {
+  const fx = await fixture('boot-bad-json');
+  const id = await seedReceipt(fx, 'sa-boot-bad-json', Date.now());
+  platform.db.db.prepare("UPDATE receipts SET status = 'waived', legacy_copies_json = '{bad' WHERE id = ?").run(id);
+  const { listLegacyReconcileReceipts } = await import('../src/runtime/receipt-outbox-store.js');
+  assert.ok(listLegacyReconcileReceipts(platform.db.db).some(r => r.id === id));
+  await reconcileLegacy();
+  assert.ok(!listLegacyReconcileReceipts(platform.db.db).some(r => r.id === id));
+});
+
 test('收窗容忍坏 JSON，只写一次失败提示', async () => {
   const fx = await fixture('bad-json');
   const id = await seedReceipt(fx, 'sa-bad-json', Date.now());
@@ -365,7 +419,9 @@ test('无目标：24h 内保留重试，过期只停止自动扫描，恢复会�
   assert.ok((await outbox().reconcileLegacyReceipts()).failed > 0);
   assert.equal(receiptRow(id)?.legacyCopies?.orphaned, undefined);
   db.prepare('UPDATE receipts SET created_at = ? WHERE id = ?').run(Date.now() - 25 * 3600_000, id);
-  assert.ok((await outbox().reconcileLegacyReceipts()).failed > 0);
+  const report = await outbox().reconcileLegacyReceipts();
+  assert.equal(report.orphaned, 1);
+  assert.equal(report.failed, 0);
   assert.deepEqual(persistedLegacyCopies(id), [copy]);
   assert.equal(receiptRow(id)?.legacyCopies?.orphaned, true);
   const { listLegacyReconcileReceipts } = await import('../src/runtime/receipt-outbox-store.js');
