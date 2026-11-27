@@ -2,7 +2,16 @@ import React from 'react';
 import { AlertCircle, CheckCircle2, Clock, Loader2, StopCircle } from 'lucide-react';
 import { BoardTask, BotConfig } from '../../../types';
 import { MessageRenderer } from '../MessageRenderer';
-import { formatDuration, formatTime, meaningfulProgress } from './handoffDescribe';
+import { formatDuration, formatTime, meaningfulProgress, resolveWorkTimestamps } from './handoffDescribe';
+
+/**
+ * 结论卡耗时：分秒格式沿用 `formatDuration`，起点改走 `startedAt`（缺失再退 `createdAt`）。
+ * 算不出时长时调用方仍应显示完成时刻 `completedAt`。
+ */
+function outcomeDuration(task: BoardTask): string {
+  const { start, end } = resolveWorkTimestamps(task);
+  return formatDuration(start ?? undefined, end);
+}
 
 /** 正在排队等待接单卡片 */
 export const HandoffQueuedCard: React.FC = () => (
@@ -49,9 +58,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
             <span className="truncate">任务执行结论</span>
           </div>
           <div className="flex items-center gap-2 text-[10.5px] text-emerald-700/80 dark:text-emerald-400/80 shrink-0 tabular-nums">
-            {formatDuration(current.createdAt, current.completedAt) && (
-              <span>耗时 {formatDuration(current.createdAt, current.completedAt)}</span>
-            )}
+            {outcomeDuration(current) ? <span>耗时 {outcomeDuration(current)}</span> : null}
             <span>{formatTime(current.completedAt || undefined)}</span>
           </div>
         </div>

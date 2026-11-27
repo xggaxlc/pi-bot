@@ -163,9 +163,11 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   }, [entries, loadingEarlier]);
 
   const elapsedSource = current ?? task;
+  const elapsedActive = elapsedSource?.status === 'running' || elapsedSource?.status === 'queued';
   const elapsedLabel = useWorkElapsedLabel({
     status: elapsedSource?.status,
     createdAt: elapsedSource?.createdAt,
+    startedAt: elapsedSource?.startedAt,
     updatedAt: elapsedSource?.updatedAt,
     completedAt: elapsedSource?.completedAt,
   });
@@ -251,7 +253,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     任务 #{current.id.slice(0, 12)}
                     {current.title ? ` · ${current.title}` : ''}
                   </span>
-                  {elapsedLabel ? (
+                  {elapsedActive && elapsedLabel ? (
                     <span data-testid="work-detail-elapsed" className="tabular-nums whitespace-nowrap">
                       {' · '}
                       {elapsedLabel}

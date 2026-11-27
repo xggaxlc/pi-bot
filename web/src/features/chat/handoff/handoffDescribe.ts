@@ -49,6 +49,7 @@ export function subagentAsTask(run: SubagentRun): HandoffTask {
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     completedAt: run.completedAt,
+    startedAt: run.startedAt,
     turns: run.turns,
     cost: run.cost,
     ...(run.model ? { model: run.model } : {}),
@@ -246,18 +247,47 @@ export function formatWorkDurationParts(ms: number): string {
 export interface WorkElapsedInput {
   status?: string;
   createdAt?: number | null;
+  /** 本轮实际开始跑的墙钟起点；进行中与终态耗时优先用它，缺了再退 `createdAt`。 */
+  startedAt?: number | null;
   updatedAt?: number | null;
   completedAt?: number | null;
   now?: number;
+}
+
+export interface WorkTimestamps {
+  start: number | null;
+  end: number | null;
+  active: boolean;
+  ended: boolean;
+}
+
+/**
+ * 耗时口径的起点 / 终点（与检查器卡片 `workCardTimeLabel` 不是同一套：那边 active 仍用 `createdAt`，不要改）。
+ *
+ * - 排队中：「已等待」从 `createdAt` 起算。
+ * - 进行中与终态：从 `startedAt` 起算，缺了再退 `createdAt`（旧行可能没写起点）。
+ * - 终态终点：`completedAt`，缺失时退回 `updatedAt`。
+ */
+export function resolveWorkTimestamps(input: Pick<WorkElapsedInput, 'status' | 'createdAt' | 'startedAt' | 'updatedAt' | 'completedAt'>): WorkTimestamps {
+  const status = input.status ?? '';
+  const active = status === 'running' || status === 'queued';
+  const ended = TERMINAL_STATUS_SET.has(status);
+  const createdAt = validWorkTs(input.createdAt);
+  const startedAt = validWorkTs(input.startedAt);
+  const start = status === 'queued' ? createdAt : (startedAt ?? createdAt);
+  const end = ended ? validWorkTs(input.completedAt) ?? validWorkTs(input.updatedAt) : null;
+  return { start, end, active, ended };
 }
 
 /**
  * 聊天工作卡 / 详情头上的耗时文案。
  *
  * - 进行中：`已进行 8 分钟`；排队中：`已等待 8 分钟`。不满 1 分钟写「不到 1 分钟」，不写「0 分钟」。
- * - 已结束：`耗时 12 分钟 · 今天 14:32`（结束时间用 `completedAt`，缺失时退回 `updatedAt`）。
- * - 没有可靠起点（缺 `createdAt` / 非正数，或起点在未来）→ 空串，不胡编。
- * - 已结束但算不出终点，或状态未知 → 只显示起点的绝对时间。
+ * - 已结束（工作卡）：`耗时 12 分钟 · 今天 14:32`（结束时间用 `completedAt`，缺失时退回 `updatedAt`）。
+ *   详情弹窗头部终态不再显示这条，改由结论卡用 `formatDuration` 展示分秒。
+ * - 没有可靠起点（缺起点 / 非正数，或进行中起点在未来）→ 空串，不胡编。
+ * - 已结束但算不出时长（缺起点，或终点早于起点）：至少显示完成时刻 `completedAt`；再没有才退回起点绝对时间。
+ * - 状态未知 → 只显示起点的绝对时间。
  */
 
 function joinVerbAndDuration(verb: string, ms: number): string {
@@ -266,36 +296,37 @@ function joinVerbAndDuration(verb: string, ms: number): string {
 }
 
 export function formatWorkElapsedLabel(input: WorkElapsedInput): string {
-  const start = validWorkTs(input.createdAt);
-  if (start === null) return '';
-  const status = input.status ?? '';
-  const active = status === 'running' || status === 'queued';
-  const ended = TERMINAL_STATUS_SET.has(status);
+  const { start, end, active, ended } = resolveWorkTimestamps(input);
   const now = input.now ?? Date.now();
 
   if (active) {
-    if (start > now) return '';
-    const verb = status === 'queued' ? '已等待' : '已进行';
+    if (start === null || start > now) return '';
+    const verb = input.status === 'queued' ? '已等待' : '已进行';
     return joinVerbAndDuration(verb, now - start);
   }
 
   if (ended) {
-    const end = validWorkTs(input.completedAt) ?? validWorkTs(input.updatedAt);
+    // 缺起点时算不出时长，至少还要显示完成时刻；有起点但终点缺失或早于起点，沿用起点绝对时间。
+    if (start === null) return formatTime(validWorkTs(input.completedAt) ?? undefined);
     if (end === null || end < start) return formatTime(start);
     const duration = joinVerbAndDuration('耗时', end - start);
     const endedAt = formatTime(end);
     return endedAt ? `${duration} · ${endedAt}` : duration;
   }
 
-  return formatTime(start);
+  return start !== null ? formatTime(start) : '';
 }
 
-/** 看板行优先，否则用阶段里最早的一条时间（时间线卡还没有看板行时的兜底）。 */
+/** 看板行优先（排队用 `createdAt`，进行中/终态用 `startedAt` ?? `createdAt`），否则用阶段里最早的一条时间（时间线卡还没有看板行时的兜底）。 */
 export function resolveWorkElapsedStart(
-  row?: { createdAt?: number | null } | null,
+  row?: { status?: string; createdAt?: number | null; startedAt?: number | null } | null,
   stageTimes?: readonly number[],
 ): number | undefined {
-  const fromRow = validWorkTs(row?.createdAt ?? null);
+  const fromRow = resolveWorkTimestamps({
+    status: row?.status,
+    createdAt: row?.createdAt,
+    startedAt: row?.startedAt,
+  }).start;
   if (fromRow !== null) return fromRow;
   let earliest = 0;
   for (const at of stageTimes ?? []) {

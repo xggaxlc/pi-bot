@@ -11,17 +11,28 @@ import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js
 
 installSsrDialogPortal();
 
-const { formatTime, formatWorkDurationParts, formatWorkElapsedLabel, resolveWorkElapsedStart } = await importWeb<{
+const { formatTime, formatWorkDurationParts, formatWorkElapsedLabel, resolveWorkElapsedStart, resolveWorkTimestamps } = await importWeb<{
   formatTime: (ts?: number) => string;
   formatWorkDurationParts: (ms: number) => string;
   formatWorkElapsedLabel: (input: {
     status?: string;
     createdAt?: number | null;
+    startedAt?: number | null;
     updatedAt?: number | null;
     completedAt?: number | null;
     now?: number;
   }) => string;
-  resolveWorkElapsedStart: (row?: { createdAt?: number | null } | null, stageTimes?: readonly number[]) => number | undefined;
+  resolveWorkElapsedStart: (
+    row?: { status?: string; createdAt?: number | null; startedAt?: number | null } | null,
+    stageTimes?: readonly number[],
+  ) => number | undefined;
+  resolveWorkTimestamps: (input: {
+    status?: string;
+    createdAt?: number | null;
+    startedAt?: number | null;
+    updatedAt?: number | null;
+    completedAt?: number | null;
+  }) => { start: number | null; end: number | null; active: boolean; ended: boolean };
 }>('features/chat/handoff/handoffDescribe');
 
 const { WorkCard } = await importWeb<{ WorkCard: any }>('features/board/WorkCard');
@@ -124,13 +135,68 @@ test('formatWorkElapsedLabel：进行中 / 排队 / 已结束 / 缺字段', () =
     formatWorkElapsedLabel({ status: undefined, createdAt: started, now: NOW }),
     formatTime(started),
   );
+
+  // 进行中 / 终态优先 startedAt；排队仍用 createdAt（继续一轮后不应把排队等待算成已进行 25 小时）。
+  assert.equal(
+    formatWorkElapsedLabel({
+      status: 'running',
+      createdAt: NOW - 25 * 60 * 60 * 1000,
+      startedAt: NOW - 2 * 60 * 1000,
+      now: NOW,
+    }),
+    '已进行 2 分钟',
+  );
+  assert.equal(
+    formatWorkElapsedLabel({
+      status: 'queued',
+      createdAt: NOW - 3 * 60 * 1000,
+      startedAt: NOW - 2 * 60 * 1000,
+      now: NOW,
+    }),
+    '已等待 3 分钟',
+  );
+  assert.equal(
+    formatWorkElapsedLabel({
+      status: 'completed',
+      createdAt: NOW - 25 * 60 * 60 * 1000,
+      startedAt: started,
+      completedAt: ended,
+      now: NOW + 60_000,
+    }),
+    `耗时 12 分钟 · ${formatTime(ended)}`,
+  );
+  // 缺起点时至少显示完成时刻，不丢 completedAt。
+  assert.equal(
+    formatWorkElapsedLabel({ status: 'completed', createdAt: 0, startedAt: null, completedAt: ended, now: NOW }),
+    formatTime(ended),
+  );
 });
 
-test('resolveWorkElapsedStart：看板行优先，否则用最早的阶段时间', () => {
+test('resolveWorkElapsedStart / resolveWorkTimestamps：排队用 createdAt，进行中/终态用 startedAt', () => {
   assert.equal(resolveWorkElapsedStart({ createdAt: 100 }, [50, 80]), 100);
   assert.equal(resolveWorkElapsedStart({ createdAt: 0 }, [80, 50]), 50);
   assert.equal(resolveWorkElapsedStart(undefined, [0, -1]), undefined);
   assert.equal(resolveWorkElapsedStart(null, []), undefined);
+  assert.equal(resolveWorkElapsedStart({ status: 'running', createdAt: 100, startedAt: 200 }, [50]), 200);
+  assert.equal(resolveWorkElapsedStart({ status: 'queued', createdAt: 100, startedAt: 200 }, [50]), 100);
+  assert.equal(resolveWorkElapsedStart({ status: 'completed', createdAt: 100, startedAt: null }, []), 100);
+
+  assert.deepEqual(resolveWorkTimestamps({ status: 'queued', createdAt: 100, startedAt: 200 }), {
+    start: 100,
+    end: null,
+    active: true,
+    ended: false,
+  });
+  assert.deepEqual(resolveWorkTimestamps({ status: 'running', createdAt: 100, startedAt: 200 }), {
+    start: 200,
+    end: null,
+    active: true,
+    ended: false,
+  });
+  assert.deepEqual(
+    resolveWorkTimestamps({ status: 'failed', createdAt: 100, startedAt: 200, completedAt: 300, updatedAt: 290 }),
+    { start: 200, end: 300, active: false, ended: true },
+  );
 });
 
 test('工作卡进行中显示已进行时长，已结束显示总耗时', async () => {
@@ -206,4 +272,48 @@ test('详情头与卡片使用同一套耗时文案', async () => {
   );
   assert.match(live, /data-testid="work-detail-elapsed"/);
   assert.match(live, /已进行 8 分钟/);
+});
+
+test('继续一轮后工作卡从 startedAt 起算，不把中间停着的时间算进去', async () => {
+  const html = await renderUi(
+    h(WorkCard, {
+      card: workCard(),
+      task: boardTask({
+        createdAt: NOW - 25 * 60 * 60 * 1000,
+        startedAt: NOW - 2 * 60 * 1000,
+      }),
+      peerBot: PEER,
+      allBots: [BOT, PEER],
+      nowMs: NOW,
+    }),
+  );
+  assert.match(html, /已进行 2 分钟/);
+  assert.equal(html.includes('25 小时') || html.includes('已进行 25'), false);
+});
+
+test('详情头终态不再显示耗时，结论卡用 startedAt 显示分秒，并保留完成时刻', async () => {
+  const createdAt = NOW - 25 * 60 * 60 * 1000;
+  const startedAt = NOW - 11 * 60 * 1000;
+  const completedAt = NOW;
+  const html = await renderUi(
+    h(BotHandoffDialog, {
+      open: true,
+      onOpenChange: () => {},
+      task: boardTask({
+        status: 'completed',
+        createdAt,
+        startedAt,
+        completedAt,
+        updatedAt: completedAt,
+        result: '已交付',
+      }),
+      fromBot: PEER,
+      toBot: BOT,
+      allBots: [BOT, PEER],
+    }),
+  );
+  assert.equal(html.includes('data-testid="work-detail-elapsed"'), false, '头部终态不再重复耗时');
+  assert.match(html, /任务执行结论/);
+  assert.match(html, /耗时 11分0秒/);
+  assert.match(html, new RegExp(formatTime(completedAt).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });

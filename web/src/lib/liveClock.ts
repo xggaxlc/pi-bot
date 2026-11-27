@@ -1,8 +1,9 @@
 /**
- * Shared lightweight clock for relative entry timestamps (`刚刚` → `今天 HH:mm` → `M月D日 HH:mm`).
+ * Shared lightweight clock for relative entry timestamps (`刚刚` → `今天 HH:mm` → `M月D日 HH:mm`)
+ * and for work-card elapsed labels (minute-boundary ticks).
  *
  * Uses at most a single `setTimeout` scheduled for the earliest upcoming transition across all
- * mounted timestamp subscribers, plus `visibilitychange` / `focus` wake-ups for mobile/backgrounded tabs.
+ * mounted subscribers, plus `visibilitychange` / `focus` wake-ups for mobile/backgrounded tabs.
  *
  * 订阅 / 退订都是 O(1)：只有「还没有定时器」或「这条的触发点早于已排的那个」时才重排（全量重算 O(N)）。
  * 一个时间戳一个组件，长会话里几百个订阅者会连着挂载、连着卸载（切话题 = 整表重挂），
@@ -11,6 +12,7 @@
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const JUST_NOW_WINDOW_MS = 60_000;
+const MINUTE_MS = 60_000;
 const TIMER_SAFETY_BUFFER_MS = 50;
 
 export function nextTimestampTransitionMs(ts: number, nowMs: number = Date.now()): number | null {
@@ -31,13 +33,39 @@ export function nextTimestampTransitionMs(ts: number, nowMs: number = Date.now()
   return null;
 }
 
-interface TimestampSubscriber {
+/**
+ * 下一分钟刻度的绝对时间点（`armTimer` 还会再加 50ms 缓冲，
+ * 所以实际 delay 是 `60_000 - elapsed % 60_000 + 50`）。
+ * 起点无效或在未来（elapsed < 0）时返回 null，调用方不要排定时器。
+ */
+export function nextElapsedMinuteTickMs(start: number, nowMs: number = Date.now()): number | null {
+  if (!start || start <= 0 || !Number.isFinite(start) || !Number.isFinite(nowMs)) return null;
+  const elapsed = nowMs - start;
+  if (elapsed < 0) return null;
+  return nowMs + (MINUTE_MS - (elapsed % MINUTE_MS));
+}
+
+/** 距下一分钟刻度的 delay（含 50ms 缓冲）。无法排定时器时返回 null。 */
+export function elapsedMinuteTickDelayMs(start: number, nowMs: number = Date.now()): number | null {
+  const nextAt = nextElapsedMinuteTickMs(start, nowMs);
+  if (nextAt === null) return null;
+  return nextAt - nowMs + TIMER_SAFETY_BUFFER_MS;
+}
+
+type TickKind = 'timestamp' | 'elapsed-minute';
+
+interface ClockSubscriber {
+  kind: TickKind;
   ts: number;
   nextAt: number | null;
   onTick: () => void;
 }
 
-const subscribers = new Set<TimestampSubscriber>();
+function nextAtFor(sub: ClockSubscriber, now: number): number | null {
+  return sub.kind === 'elapsed-minute' ? nextElapsedMinuteTickMs(sub.ts, now) : nextTimestampTransitionMs(sub.ts, now);
+}
+
+const subscribers = new Set<ClockSubscriber>();
 let activeTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前这个定时器瞄的绝对时间点（ms）；`null` = 没排上定时器。 */
 let scheduledAt: number | null = null;
@@ -64,14 +92,14 @@ function flushDueSubscribers(): void {
   if (subscribers.size === 0) return;
 
   const now = Date.now();
-  const due: TimestampSubscriber[] = [];
+  const due: ClockSubscriber[] = [];
   for (const sub of subscribers) {
     if (sub.nextAt !== null && sub.nextAt <= now) {
       due.push(sub);
     }
   }
   for (const sub of due) {
-    sub.nextAt = nextTimestampTransitionMs(sub.ts, now);
+    sub.nextAt = nextAtFor(sub, now);
     try {
       sub.onTick();
     } catch {
@@ -88,7 +116,7 @@ function scheduleNextTick(now: number = Date.now()): void {
 
   let earliest = Infinity;
   for (const sub of subscribers) {
-    sub.nextAt = nextTimestampTransitionMs(sub.ts, now);
+    sub.nextAt = nextAtFor(sub, now);
     if (sub.nextAt !== null && sub.nextAt < earliest) {
       earliest = sub.nextAt;
     }
@@ -137,7 +165,7 @@ export function subscribeTimestampTick(ts: number, onTick: () => void): () => vo
     return () => {};
   }
 
-  const sub: TimestampSubscriber = { ts, nextAt, onTick };
+  const sub: ClockSubscriber = { kind: 'timestamp', ts, nextAt, onTick };
   const wasEmpty = subscribers.size === 0;
   subscribers.add(sub);
   if (wasEmpty) bindDomListeners();
@@ -160,3 +188,32 @@ export function subscribeTimestampTick(ts: number, onTick: () => void): () => vo
     }
   };
 }
+
+export function subscribeElapsedMinuteTick(start: number, onTick: () => void): () => void {
+  const now = Date.now();
+  const nextAt = nextElapsedMinuteTickMs(start, now);
+  if (nextAt === null) {
+    return () => {};
+  }
+
+  const sub: ClockSubscriber = { kind: 'elapsed-minute', ts: start, nextAt, onTick };
+  const wasEmpty = subscribers.size === 0;
+  subscribers.add(sub);
+  if (wasEmpty) bindDomListeners();
+  if (activeTimer === null || scheduledAt === null || nextAt < scheduledAt) {
+    armTimer(nextAt, now);
+  }
+
+  return () => {
+    if (!subscribers.delete(sub)) return;
+    if (subscribers.size === 0) {
+      clearActiveTimer();
+      unbindDomListeners();
+      return;
+    }
+    if (scheduledAt !== null && sub.nextAt !== null && sub.nextAt < scheduledAt) {
+      scheduleNextTick();
+    }
+  };
+}
+

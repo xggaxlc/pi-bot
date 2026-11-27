@@ -237,6 +237,7 @@ export function readAssignment(row: WorkItemRow): BoardTask {
     createdAt: intOr(row.created_at, 0),
     updatedAt: intOr(row.updated_at, 0),
     completedAt: optionalInt(row.completed_at),
+    startedAt: optionalInt(row.started_at),
     turns: optionalInt(row.turns) ?? undefined,
     cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
     failureReason: textOf(row.failure_reason),
@@ -289,6 +290,7 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
     createdAt: intOr(row.created_at, 0),
     updatedAt: intOr(row.updated_at, 0),
     completedAt: optionalInt(row.completed_at),
+    startedAt: optionalInt(row.started_at),
   };
 }
 

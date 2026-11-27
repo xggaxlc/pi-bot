@@ -136,6 +136,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const elapsedLabel = useWorkElapsedLabel({
     status: card.status ?? runtimeMeta?.status,
     createdAt: elapsedStart,
+    startedAt: runtimeMeta?.startedAt,
     updatedAt: runtimeMeta?.updatedAt,
     completedAt: runtimeMeta?.completedAt,
     now: nowMs,
