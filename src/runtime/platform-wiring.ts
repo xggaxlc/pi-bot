@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, EntryRecord, Harness, TaskId } from '@earendil-works/pi-durable';
+import type { Conversation, EntryRecord, Harness, SubmissionDraft, TaskId } from '@earendil-works/pi-durable';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
@@ -67,7 +67,7 @@ export interface PlatformWiringHost {
   ensureHome(botId: string): string;
   enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
   releaseApprovals(conversationId: string): void;
-  handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean): void;
+  handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean): void;
   refreshMemory(conversationId: string): Promise<void>;
   toThreadEntry(record: EntryRecord): ThreadEntry | undefined;
   subscribe(conversationId: string): () => void;
@@ -105,6 +105,8 @@ export interface PlatformWiringHost {
     thinkingDurationMs?: number;
     toolCallCount?: number;
   }) => void;
+  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
+  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
 }
 
 export interface PlatformCollaborators {
@@ -142,6 +144,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     whoIs: host.whoIs,
     extensionToolRisk: host.extensionToolRisk,
+    withCardHoldDelivery: host.withCardHoldDelivery,
+    submitPriorityInput: host.submitPriorityInput,
   });
   const riskClassifier = new RiskClassifier({
     autoClassifier: createModelRiskClassifier(host.models, host.store),
@@ -284,12 +288,16 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     events: host.events,
     harness: host.harness,
     entryOf: host.entryOf,
+    withCardHoldDelivery: host.withCardHoldDelivery,
+    submitPriorityInput: host.submitPriorityInput,
   });
   secretRequests = new SecretRequests({
     db: host.db,
     store: host.store,
     events: host.events,
     harness: host.harness,
+    withCardHoldDelivery: host.withCardHoldDelivery,
+    submitPriorityInput: host.submitPriorityInput,
   });
   const followUps = new FollowUpService({
     db: host.db,

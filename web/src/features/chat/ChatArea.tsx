@@ -263,7 +263,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const listLiveState = useMemo(() => narrowChatLiveBanner(liveState), [liveBannerKey]);
   const blockingCompaction = pickCompactionHint(listLiveState)?.blocking === true;
   const liveTurnTail = useMemo(() => {
-    if (!liveState?.running || blockingCompaction) {
+    if (!liveState?.running || liveState.waitingForUser || blockingCompaction) {
       return { trailingProcessGroup: null, hideHeader: false };
     }
     return resolveTrailingLiveTurn({
@@ -272,7 +272,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       showThinking,
       showTools,
     });
-  }, [liveState?.running, blockingCompaction, entries, tasks, showThinking, showTools]);
+  }, [liveState?.running, liveState?.waitingForUser, blockingCompaction, entries, tasks, showThinking, showTools]);
 
   const markdownRuntimeError = markdownRuntime.status === 'error' && !transcriptError;
   const transcriptView = resolveTranscriptView({
@@ -524,6 +524,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     />
                     <LiveBubble
                       running={Boolean(liveState?.running)}
+                      waitingForUser={liveState?.waitingForUser}
                       partial={liveState?.partial ?? ''}
                       partialThinking={liveState?.partialThinking}
                       tools={liveState?.tools}
@@ -623,8 +624,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onSendMessage={handleSendReply}
                 inputRef={composerInputRef}
                 reply={reply}
-                running={Boolean(liveState?.running)}
-                onAbort={ctrl.handleAbort}
+                running={Boolean(liveState?.running && !liveState.waitingForUser)}
+                onAbort={liveState?.waitingForUser ? undefined : ctrl.handleAbort}
                 onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
                 onOpenProviders={onOpenProviders}
                 onBeforeSend={scroll.snapToBottomForSend}

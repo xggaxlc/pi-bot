@@ -1,4 +1,4 @@
-import type { EntryRecord, ConversationView } from '@earendil-works/pi-durable';
+import type { EntryRecord, ConversationView, LiveRun } from '@earendil-works/pi-durable';
 import type { DomainStore } from '../domain/store.js';
 import {
   THINKING_LEVELS,
@@ -254,7 +254,7 @@ export function createLiveView(deps: LiveViewDeps) {
     liveFrom(conversationView: ConversationView, explicitTodosDoc?: TodosDoc): LiveStateView {
       const live = conversationView.docs['pi.live'] as
         | {
-            run?: unknown;
+            run?: LiveRun;
             generation?: { message?: { content?: unknown } };
             tools?: { callId: string; name: string; status: string; output?: string }[];
             nestedTools?: {
@@ -418,6 +418,7 @@ export function createLiveView(deps: LiveViewDeps) {
       return {
         conversationId: conversationKey(conversationView.conversation.id),
         running: live?.run !== undefined,
+        ...(live?.run?.afterRun !== undefined ? { waitingForUser: true } : {}),
         failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
         partial: extractText(partialContent),
         // Reasoning arrives before the body: without this the card has nothing to show while the model thinks.

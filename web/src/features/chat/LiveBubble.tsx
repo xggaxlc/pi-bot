@@ -21,6 +21,7 @@ import { ProcessStepGroup } from './ProcessStepGroup';
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
   running: boolean;
+  waitingForUser?: boolean;
   /** 流式正文（`liveState.partial`）。 */
   partial: string;
   /** 流式思考（`liveState.partialThinking`）。 */
@@ -48,6 +49,7 @@ export interface LiveBubbleProps {
  */
 export const LiveBubble = React.memo(function LiveBubble({
   running,
+  waitingForUser,
   partial,
   partialThinking,
   tools,
@@ -62,6 +64,7 @@ export const LiveBubble = React.memo(function LiveBubble({
   onSelectBot,
 }: LiveBubbleProps) {
   if (!running || blockingCompaction) return null;
+  if (waitingForUser) return <div role="status" className="pl-11 text-sm text-[var(--text-muted)]">等待你的答复</div>;
 
   const { mainContent, reasoningText } = parseMessageContent(partial, partialThinking);
   const hasMainContent = mainContent.trim().length > 0;

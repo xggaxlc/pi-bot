@@ -1,5 +1,5 @@
 {
-  "version": 9,
+  "version": 10,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -9,7 +9,8 @@
     "6": "53773c55d8c11f3843655d4fd1e42eafae877b5200ad4888eb624ccd6eb919c2",
     "7": "560d6c54eb48da6cb06f5b920096043035271e70beeb959f35547645bfd511c5",
     "8": "3d2fd7125ec31713ec4f339799922a42620557614149f9870615039177e78daf",
-    "9": "f2f376ce6e7d0b486519dc488c7ff24d2009b5c67820163b741ec5aec4944ba4"
+    "9": "f2f376ce6e7d0b486519dc488c7ff24d2009b5c67820163b741ec5aec4944ba4",
+    "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864"
   },
   "shape": [
     {
@@ -277,6 +278,26 @@
         },
         {
           "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "card_hold_releases",
+      "columns": [
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "released_at",
           "type": "INTEGER",
           "notnull": 1,
           "dflt": null,

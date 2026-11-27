@@ -293,6 +293,11 @@ export interface TodoItemView {
 export interface LiveStateView {
   conversationId: string;
   running: boolean;
+  /**
+   * 主对话弹出决定卡 / 凭据卡 / 审批卡后，本轮已 terminate，但 afterRun hold 还在等用户：
+   * 会话仍 busy，`pi.inbox` 里的排队不会被接走。
+   */
+  waitingForUser?: boolean;
   partial: string;
   /**
    * Reasoning blocks of the in-flight generation, same extraction and same redaction rule as

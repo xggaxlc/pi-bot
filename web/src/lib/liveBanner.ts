@@ -47,7 +47,7 @@ export function chatLiveBannerKey(live: LiveStateView | null | undefined): strin
   if (!live) return '';
   const failure = live.compactionFailure;
   return [
-    live.running === true ? 'run' : 'idle',
+    live.running === true && !live.waitingForUser ? 'run' : 'idle',
     (live.compactions ?? []).map(compactionKey).join('\u0001'),
     failure ? [failure.id ?? '', failure.trigger ?? '', failure.error ?? ''].join('\u0000') : '',
   ].join('\u0002');
@@ -62,7 +62,7 @@ export function chatLiveBannerKey(live: LiveStateView | null | undefined): strin
 export function narrowChatLiveBanner(live: LiveStateView | null | undefined): ChatLiveBanner | null {
   if (!live) return null;
   return {
-    running: live.running === true,
+    running: live.running === true && !live.waitingForUser,
     compactions: live.compactions ?? [],
     compactionFailure: live.compactionFailure ?? null,
   };

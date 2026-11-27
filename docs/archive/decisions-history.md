@@ -5102,3 +5102,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `test/receipt-state-machine.test.ts`、`test/receipt-issue506.test.ts`、`test/receipt-issue508.test.ts`、`test/receipt-orphan.test.ts`、`test/receipt-queue-real-path.test.ts`、`test/immediate-work-receipt.test.ts` 及 5 类潜伏 Bug 回归；
   - `npm run check`、`npm run db:schema-snapshot`、`npm run test:empty-home` 与 `node scripts/decisions-index.mjs --check`。
 - **回滚**：`receipts` 与 `receipt_work_items` 为独立新增表（未修改 `work_items` 列与既有索引），回滚前应先使用迁移前自动生成的 `VACUUM INTO` 备份还原 `bot.db`。
+
+### D259. 主对话弹出决定卡 / 凭据卡 / 审批卡后先不接走 inbox 队列，答案优先于弹卡前已排队的对话
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **背景**：PR #429 在主对话弹出决定卡（`report_to_user(kind: 'decision')`）或凭据卡（`request_secret`）后设 `control.terminate`，避免模型再补一句。本轮结束被底座当成「最终边界」（D41），`pi.inbox` 里已排队的 followUp 会立刻被 place 并开新一轮。用户再提交卡片答案时，答案也是 `whenBusy: 'followUp'`，只能排在那条弹卡前的对话后面。审批卡（挂起审批）走同一条「弹卡 terminate + 答案 followUp」路径，语义相同。
+- **决定**：
+  1. **保留 `control.terminate`**（PR #429 的目标不变）。主对话在 terminate / 正常收尾后，若该会话仍有未回答的主对话决定卡（`work_id` 以 `dm:` 开头）、未处理的凭据卡或挂起的审批，则 `generation.afterRun` 请求一个 `app.card_hold` 子任务：会话保持 busy（`live.waitingForUser`），inbox 里的 followUp（含回执、webhook 等系统条目）先不 place。
+  2. **只 hold 主对话**。分身向上级挂决定卡本来就不 terminate，分身会话不受影响。普通 `progress` 汇报也不 terminate，不误伤。
+  3. **放开 drain 的时机**：用户提交决定卡答案、提供或拒绝凭据、处理完审批，或走 `POST /api/bots/:id/messages` 把决定卡关掉（D239 `answered_by_text`）且该会话已没有其余待处理卡。底座按 submission id 顺序 place，所以放开前要把优先 input 撤掉旧队列后先提交、再按原序重交旧条目。
+  4. **优先顺序**：卡片答案 / 凭据回执 / 审批恢复排在最前；D239 用来关卡的那句新消息也排在弹卡前已排队的对话前面（它就是关卡并续跑的那句）。
+- **验证**：`test/card-turn-terminate.test.ts` 覆盖：弹决定卡后等待用户且已排队对话不被接走；提交答案后先跑答案再跑原队列；凭据卡同样；D239 新消息关卡时新消息优于旧队列；分身挂卡仍不 terminate。门禁 `npm run check` 与 `node scripts/decisions-index.mjs --check`。
+- **回滚**：revert 对应提交。无表结构变更；回滚后弹卡仍 terminate，队列恢复为「本轮一结束就接走」。
+
+#### D259 补充：撤队走回执保护、失败必放回、同会话串行 promote，以及重启后仍走优先投递
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **决定**：
+  1. **撤队不走 `abortWithQueueRecovery`**：hold 期间 `live.running === true`，整段 abort 会拆掉 hold 并 `releaseApprovals`。promote 只对要让路的 inbox 条目 `abortSubmission`，整段包在 `runWithRecovery` 里；带 `requestId` 的条目 abort 前 `markWithdrawnReceipt`，abort 后对未被真正撤回的条目 `clearWithdrawnReceipt`，再 `requeueWithdrawn`（走已有 `recoverWithdrawnReceipt`）。不 abort 整个会话，不 releaseApprovals，不误 markInterruptedHandoffs（工单交接项留在队内、不撤）。
+  2. **提交失败必须把已撤回且未成功重交的条目放回**（try/finally，按条从剩余列表里去掉）。已提交的用户消息不撤回，仅撤回并重交需要让路的旧条目。排序失败记录 warn 并追加会话通知，恢复 drain；已提交的用户消息或卡片回执不会被误报为发送失败。未提交的回执仍按原路径处理失败。
+  3. **同一会话的 withDelivery / promote 串行**（可重入互斥）。后答只撤弹卡时已在 inbox 里的旧条目（指纹记在 hold 任务 checkpoint 与内存里），已在队内的优先答案（`app.work-answer` / `app.secret-answer` / `app.approval-resume`，以及已经提到队前的关卡消息）不整队再撤，避免顺序颠倒。
+  4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理且尚未放行的卡，或本轮 delivery 开始时已判定要 promote 时，提交答案走 promote。重启后优先级仍有效；决定卡由文字关掉后，凭据与审批不阻挡新用户消息。未处理卡超过 15 分钟也放行；持久化放行水线使旧卡不会在后续轮次或重启后重新 hold。放行不更改卡的答案、凭据库或审批授权。前端时间线和侧栏显示「等待你的答复」，不展示停止生成按钮。
+- **验证**：`test/card-hold-promote.test.ts` 与 `test/card-turn-terminate.test.ts` / `test/deferred-approval.test.ts` 覆盖回执保护、失败放回、串行与先答不被后答颠倒、审批卡带旧队列、重启后作答仍优先。

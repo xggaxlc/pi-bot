@@ -71,6 +71,9 @@ function publicMembers(relativePath: string): string[] {
  *
  * D239 加了 `closeDecisionsAnsweredByText`：用户自己发消息后关闭该会话里还 open 的决定卡（只由发消息路由调）。
  *
+ * D259 加了 `finalizeUserMessageCards`（发消息后关卡并把关卡的那句提到队列最前）与
+ * `submitSecretRequest`（HTTP 提交凭据走同一套 hold / 优先投递）。
+ *
  * todo UX 升级加了 `updateTodos`：给 `PATCH /api/threads/:conversationId/todos` 转调 `ConversationService.updateTodos`。
  *
  * `messageSubagent`：弹窗 / HTTP 路径向运行中的分身追加指示（`POST /api/subagents/:id/message`）。
@@ -88,7 +91,7 @@ const PLATFORM_PUBLIC = [
   'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
   'editQueueItem', 'enqueueDmDistill', 'ensureDmThread', 'ensureHome',
-  'evaluateCall', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
+  'evaluateCall', 'finalizeUserMessageCards', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
   'getScheduledTask', 'getScheduledTaskRun', 'harnessInstance', 'historyPage',
   'initThread', 'interruptQueueItem', 'isBotDm', 'lastUserMessage',
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
@@ -102,7 +105,7 @@ const PLATFORM_PUBLIC = [
   'saveUserProfile', 'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
   'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
   'settleTasksOfDeletedBot', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
-  'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork',
+  'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork', 'submitSecretRequest',
   'subscribe', 'sweepReceiptsOnce', 'taskConversationId', 'tasks', 'thread',
   'threadService', 'topicStartSeq', 'topics', 'transcript', 'transcriptForTask', 'transcriptPage',
   'transcriptWindow', 'triggerScheduledTaskNow', 'unsubscribe', 'updateScheduledTask',

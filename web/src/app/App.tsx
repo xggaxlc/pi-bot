@@ -77,7 +77,7 @@ export default function App() {
   const entries = useSlice((state) => state.threads.entries);
   const transcriptTruncated = useSlice((state) => state.threads.truncated);
   const transcript = useSlice((state) => state.threads.transcript);
-  const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running));
+  const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running && !state.threads.live.waitingForUser));
   const liveConversationId = useSlice((state) => state.threads.live?.conversationId ?? null);
   const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
   const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);

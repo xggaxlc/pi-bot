@@ -271,3 +271,15 @@ export function markProgressAt(db: DatabaseSync, bucket: string, at: number): vo
      ON CONFLICT(bucket) DO UPDATE SET last_at = excluded.last_at`,
   ).run(bucket, at);
 }
+
+/** 主对话上还有未回答、未关闭的决定卡（只认 `work_id` 以 `dm:` 开头的卡，避免把已结束工单留下的卡算进来）。 */
+export function hasOpenDmDecisionOnConversation(db: DatabaseSync, parentConversationId: string, after = -1): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 FROM work_decisions
+       WHERE parent_conversation_id = ? AND work_id LIKE 'dm:%' AND answered_at IS NULL AND closed_reason = '' AND created_at > ?
+       LIMIT 1`,
+    )
+    .get(parentConversationId, after) as Record<string, unknown> | undefined;
+  return row !== undefined;
+}
