@@ -84,7 +84,7 @@
 
 - **决定**：
   - **Task Session（工单执行间）**：代表接单 Bot B **本人**为处理这张特定工单而开启的工作上下文（挂载 B 的 `SOUL.md`、B 的记忆、B 的目录与权限）。派单方调 `message_task` 改需求、以及人类在任务弹窗发指示，**统一直接 `steer` 进该 Task Session**；`cancel_task` 直接 `abortTask` 级联秒停。
-  - **Subagent Session（私有分身）**：代表某个 Bot 在自身会话（DM 或 Task Session）内，为了**前台脱身**或**并行拆解（Fan-out）**而自主派生的内部辅助线程。它对其他 Bot 完全不可见、不可寻址，严格归父会话私有。
+  - **Subagent Session（私有分身）**：代表某个 Bot 在**主对话**内，为了**前台脱身**或**并行拆解（Fan-out）**而自主派生的内部辅助线程（D260：工单会话与分身会话不能再开分身）。它对其他 Bot 完全不可见、不可寻址，严格归父会话私有。
 - **理由**：真正践行 D58 的自治精神，同时砍掉“DM 大模型当传声筒二传手”与 `audience: 'bot' | 'worker'` 的双轨补丁。
 
 ### 裁决 3：`send_message` 保持「单向轻通知 + 双方对称留痕」，严禁自动回执
@@ -116,7 +116,7 @@ flowchart LR
     end
 
     subgraph L3["第三层：私有算力分身 (Subagent)"]
-        P["任意父会话 (DM 或 Task Session)"] -->|"spawn_subagent (一对多并行/脱身)"| SUB["私有子会话 (Subagent Session)"]
+        P["主对话 (DM)"] -->|"spawn_subagent (一对多并行/脱身)"| SUB["私有子会话 (Subagent Session)"]
         SUB -->|"回合结束自动回投父会话"| P
     end
 ```
@@ -174,12 +174,12 @@ sequenceDiagram
 | 类别 | 工具名 | 参数 | 语义与变化说明 |
 |---|---|---|---|
 | **传话** | `send_message` | `(to, text, mode?)` | 往对方 DM 发即时消息；双方 DM 均写结构化 `app.bot-message`；不自动回传 |
-| **工单协作** | `assign_task` | `(to, title, spec, priority?)` | 跨 Bot 派发正式工单；**直接在独立 Task Session 启动**，结果自动回投当前会话（**定时执行会话 `scheduled:<botId>:<scheduleId>` 等 `sched:` 前缀会话代码级禁止调用**：D230 已取代 D121 的放行，需跨 Bot 协作或后续处理应写入 `routine_complete` 的 summary 并在 `notify: true` 时交由主对话，或由各自专门的定时任务独立运行） |
-| **工单协作** | `message_task` | `(taskId, text, mode?)` | 向运行中的工单追加/修改要求；**直接打入该工单的 Task Session**（支持 `foldChange` 折叠排队旧指令；`sched:` 定时执行会话同样禁止调用，见 D231） |
+| **工单协作** | `assign_task` | `(to, title, spec, priority?)` | 跨 Bot 派发正式工单；**直接在独立 Task Session 启动**，结果自动回投当前会话（**只能从主对话调用**。工单会话与分身会话代码级禁止调用，见 D260；**定时执行会话 `scheduled:<botId>:<scheduleId>` 等 `sched:` 前缀会话同样禁止**：D230 已取代 D121 的放行，需跨 Bot 协作或后续处理应写入 `routine_complete` 的 summary 并在 `notify: true` 时交由主对话，或由各自专门的定时任务独立运行） |
+| **工单协作** | `message_task` | `(taskId, text, mode?)` | 向运行中的工单追加/修改要求；**直接打入该工单的 Task Session**（支持 `foldChange` 折叠排队旧指令；调用方必须是主对话：工单会话与分身会话禁止调用，见 D260；`sched:` 定时执行会话同样禁止调用，见 D231） |
 | **工单协作** | `cancel_task` | `(taskId, reason?)` | 中止工单；因 Task Session 归属 `app.assignment`，调用 `abortTask` **真正毫秒级中断执行** |
 > **停止的两档（R-12 / D203）**：工作卡上的「停止这一条」走 `POST /api/tasks/:id/cancel`，**只影响目标行**（以及它自己工单会话里派出去的下游，D131）——同一个会话里别的 `running` 工单一行都不碰，**不级联**；要一次停掉这个 Bot 发起的全部工作（含下游与分身）是「全部停止」（`stop_all_work`，D147）。
 
-| **私有分身** | `spawn_subagent` | `(title, spec, done?)` | *(替代原 `continue_in_background`)* 在当前 Bot 名下开启独立后台子会话执行耗时或并行子工作，跑完自动回投父会话；可从主对话或 Task Session 派生（`sched:` 定时执行会话禁止调用，见 [`scheduled-tasks.md`](scheduled-tasks.md) §2.2 / D227 / D230）。（可选保留 `cancel_subagent(id)` 供主动叫停分身） |
+| **私有分身** | `spawn_subagent` | `(title, spec, done?)` | *(替代原 `continue_in_background`)* 在当前 Bot 名下开启独立后台子会话执行耗时或并行子工作，跑完自动回投父会话；只能从主对话派生（工单会话、分身会话禁止调用，见 D260；`sched:` 定时执行会话禁止调用，见 [`scheduled-tasks.md`](scheduled-tasks.md) §2.2 / D227 / D230）。（可选保留 `cancel_subagent(id)` 供主动叫停分身） |
 
 > **直接下线的冗余工具**：
 > - `finish_task`（Task Session 回合结束即自动交付，彻底消灭漏调挂死）
@@ -206,7 +206,7 @@ sequenceDiagram
 不再往 `tasks` 表里塞 `fromBotId === toBotId` 的假工单，独立建轻量表（天然支持同一会话并行开 N 个分身）：
 - `id`: 分身运行 ID（`sa_...`）
 - `botId`: 所属 Bot ID
-- `parentConversationId`: 唤起它的父会话 ID（可以是 DM，也可以是某个 Task Session）
+- `parentConversationId`: 唤起它的父会话 ID（D260 之后新开的分身只能是主对话；历史行可能仍指向工单会话）
 - `subagentConversationId`: 该分身自己的执行会话 ID（`ownership: { kind: 'task', taskId: runtimeTaskId }`）
 - `runtimeTaskId`: `app.subagent_run`（原 `app.self_run` 泛化）的 Harness Task ID
 - `title` / `spec` / `status` / `progress` / `result` / `error` / `turns` / `cost` / 时间戳
@@ -261,7 +261,7 @@ sequenceDiagram
 3. **直达通信与真取消**：`message_task` 直接指向 `taskConversationId`；`cancel_task` 直接 `abortTask` 中断执行子树；`transcriptForTask` 直接读 `taskConversationId` 并迁入 `ThreadQuery`。
 
 ### Phase 2：私有分身（`Subagent`）独立成表与工具箱瘦身
-1. **新增 `subagent_runs` 表与 `app.subagent_run` 任务**：将原 `createSelfRunTask` 升级为通用私有分身机制（支持在 DM 及 Task Session 内调用，支持同一会话并行开多个分身）。
+1. **新增 `subagent_runs` 表与 `app.subagent_run` 任务**：将原 `createSelfRunTask` 升级为通用私有分身机制（D260 之后只允许从主对话调用；支持同一会话并行开多个分身）。
 2. **工具收敛**：上线 `spawn_subagent`（及可选 `cancel_subagent`），移除 `continue_in_background`、`message_worker`、`cancel_worker`、`finish_task`；同步更新 `capabilities.ts` 与 `threads.ts` 系统提示词。
 3. **补齐 `send_message` 对称记录与回复提示**。
 

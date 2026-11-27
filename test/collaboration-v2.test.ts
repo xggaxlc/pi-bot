@@ -256,7 +256,7 @@ test('cancel_task stops child work orders and subagents of that session', async 
   await platform.work.cancelSubagent({ runId: 'sa-unrelated', fromBotId: alpha.id });
 });
 
-test('a subagent does not wake a work-order session that is already terminal', async () => {
+test('a work-order session cannot spawn a subagent (D260)', async () => {
   const assigned = await platform.assignTask({
     fromConversationId: alphaDm,
     toBotId: beta.id,
@@ -266,33 +266,22 @@ test('a subagent does not wake a work-order session that is already terminal', a
   assert.equal(assigned.ok, true, assigned.message);
   const taskId = assigned.task!.id;
   let row = platform.db.getTask(taskId)!;
-  for (let i = 0; i < 80 && (!row.taskConversationId || row.status === 'queued' || row.status === 'running'); i += 1) {
+  for (let i = 0; i < 80 && !row.taskConversationId; i += 1) {
     await sleep(50);
     row = platform.db.getTask(taskId)!;
   }
   assert.ok(row.taskConversationId, 'the work-order session was recorded');
-  assert.equal(row.status === 'queued' || row.status === 'running', false, `parent stayed ${row.status}`);
   const session = row.taskConversationId;
+  const before = platform.db.listSubagents({ botId: beta.id, limit: 1000 }).length;
 
   const spawned = await platform.work.spawnSubagent({
     conversationId: session,
     spec: 'FOLLOWUP-SHOULD-DROP',
     title: '晚到的分身',
   });
-  assert.equal(spawned.ok, true, spawned.message);
-  let run = platform.db.getSubagent(spawned.runId!)!;
-  for (let i = 0; i < 80 && (run.status === 'queued' || run.status === 'running'); i += 1) {
-    await sleep(50);
-    run = platform.db.getSubagent(spawned.runId!)!;
-  }
-  assert.equal(run.status === 'queued' || run.status === 'running', false, `subagent stayed ${run.status}`);
-  const entries = await platform.transcript(session);
-  assert.equal(
-    entries.some((entry) => entry.notice === 'subagent-done'),
-    false,
-    'a terminal work order must not receive the follow-up',
-  );
-  assert.equal(entries.some((entry) => entry.text.includes('晚到的分身')), false);
+  assert.equal(spawned.ok, false);
+  assert.match(spawned.message, /任务会话里不能开分身/);
+  assert.equal(platform.db.listSubagents({ botId: beta.id, limit: 1000 }).length, before, '不建分身行');
 });
 
 test('the dm prompt no longer carries the recent work digest (D134 / D168)', async () => {

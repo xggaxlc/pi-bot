@@ -20,6 +20,13 @@ import { markStarted } from './work-status.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import {
+  ASSIGNMENT_SPAWN_REFUSAL,
+  SUBAGENT_SPAWN_REFUSAL,
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+} from './session-kind.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -379,8 +386,9 @@ export async function messageSubagentRun(
  * Open a private subagent of the bot speaking in `conversationId` (D131), or — with `continueId` — continue one this
  * conversation already opened (D149).
  *
- * Allowed from a dm and from a work-order session. Refused from a subagent session (`sa…`) and from a cron
- * worker (`sched:`): a subagent must not fan out further, and a cron worker has no parent window to report to.
+ * Allowed from a dm only (D260). Refused from a work-order session, a subagent session (`sa…`), and a cron
+ * worker (`sched:`): the work-order or subagent must finish the work itself; a subagent must not fan out further;
+ * a cron worker has no parent window to report to.
  * The count is separate from board tasks and uses the same `runtime.concurrency` number.
  *
  * `continueId` has two meanings, chosen by the tip's status and never by the caller (D149 §1): a **finished** run
@@ -406,15 +414,18 @@ export async function spawnSubagentRun(
   if (!spec) return { ok: false, message: 'spec 不能为空：写清目标、已经做了什么、还剩什么、相关文件路径。' };
   const { bot, thread } = await deps.whoIs(input.conversationId);
   const taskId = thread?.taskId ?? '';
-  if (taskId.startsWith('sched:')) {
+  if (isRoutineWorkerSession({ taskId })) {
     return {
       ok: false,
       message:
         '定时任务的执行会话里不能开分身。执行类的活在这一轮做完能做的；做不完的、要修的，写进 routine_complete 的 summary（notify: true）交给主对话。',
     };
   }
-  if (taskId.startsWith('sa')) {
-    return { ok: false, message: '分身会话里不能再开分身。把结论写在最后一条回复里即可。' };
+  if (isAssignmentSession({ taskId })) {
+    return { ok: false, message: ASSIGNMENT_SPAWN_REFUSAL };
+  }
+  if (isSubagentSession({ taskId })) {
+    return { ok: false, message: SUBAGENT_SPAWN_REFUSAL };
   }
 
   const settings = resolveSettings(bot.id).values;

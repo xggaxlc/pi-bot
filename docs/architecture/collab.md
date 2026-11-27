@@ -13,12 +13,13 @@
 
 ## 传话与停止
 
-- **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。
+- **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。调用方必须是主对话：工单会话和分身会话里不能调（D260），定时会话按 D231 拒绝。
 - **`cancel_task`** 先撤回该会话里排队的 `assign:`，再 `abortTask`。停的是这张工单，不是别人的私有分身。
+- **工单会话和分身会话里不能协作转出**（D260）：运行时拒绝 `assign_task`、`spawn_subagent`、`send_message`、`message_task`，能力清单不列这些工具。主对话仍可派单、开分身、发消息；定时会话仍按 D230 / D231。
 
 ## 私有分身
 
-分身不是看板行。`spawn_subagent` 写入 `subagent_runs`，id 以 `sa` 开头。父会话可以是 DM 或工单会话，不能是分身会话，也不能是 `sched:` 定时执行会话。跑完以 `app.bot-message` + `notice: 'subagent-done'` 回投父会话。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用同一个数字上限。
+分身不是看板行。`spawn_subagent` 写入 `subagent_runs`，id 以 `sa` 开头。父会话只能是主对话，不能是工单会话、分身会话或 `sched:` 定时执行会话（D260；分身不能再分身仍是 D131）。跑完以 `app.bot-message` + `notice: 'subagent-done'` 回投父会话。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用同一个数字上限。
 
 **续用与插话（D149）**：`spawn_subagent` 的可选 `continueId` 不新增工具，语义由**尖端那一行的状态**决定，调用方不选：
 

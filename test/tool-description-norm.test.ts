@@ -14,7 +14,7 @@ import { renderPrompt } from '../src/prompts/render.js';
  *
  * 判据只描述**文字本身**的性质，不看实现：
  *   1. 每个描述不超过 `LIMITS` 里的字数。`≤ 90` 是这一段的硬目标；`spawn_subagent` 是唯一例外（§2.4 定稿
- *      121 字）—— 它必须同时装下「什么时候用」「分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一
+ *      108 字）—— 它必须同时装下「什么时候用」「任务会话 / 分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一
  *      被允许的行为句（「说完就停」），压到 90 就得删掉规格要求保留的内容。
  *   2. 是中文：没有英文散文。工具名、参数名、`mode` 枚举值仍是英文标识符，所以只拦常用虚词。
  *   3. 不复述参数：路径 / 类型 / 大小这类约束交给 schema 的参数 description（段 2 补齐），描述里最多留一句
@@ -24,7 +24,7 @@ import { renderPrompt } from '../src/prompts/render.js';
  */
 const LIMITS: Record<string, number> = {
   send_file: 90,
-  spawn_subagent: 121,
+  spawn_subagent: 108,
   message_task: 90,
   report_to_user: 90,
   cancel_task: 90,
@@ -38,9 +38,9 @@ const GLOBAL_LIMIT = 90;
 
 const OVER_LIMIT: Record<string, { limit: number; reason: string }> = {
   spawn_subagent: {
-    limit: 121,
+    limit: 108,
     reason:
-      '规格 §2.4 定稿的 121：要同时装下「什么时候用」「分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一被允许的行为句（说完就停）；压到 90 必须删掉规格要求保留的一条',
+      '规格 §2.4 在 D260 后实为 108：要同时装下「什么时候用」「任务会话 / 分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一被允许的行为句（说完就停）；压到 90 必须删掉规格要求保留的一条',
   },
   codemode: {
     limit: 2445,
@@ -75,7 +75,7 @@ test('send_file：安全约束没为了短丢掉，参数清单也没搬回描�
 
 test('spawn_subagent：必须保留的边界与唯一被允许的行为句都还在', () => {
   const text = renderPrompt('tools/spawn_subagent');
-  for (const must of ['assign_task', 'spec 必须自包含', '定时任务', '已转到后台，完成后会回来']) {
+  for (const must of ['任务会话', '分身会话', 'spec 必须自包含', '定时任务', '已转到后台，完成后会回来']) {
     assert.ok(text.includes(must), `spawn_subagent 的描述里少了「${must}」：${text}`);
   }
   // C1-e 的 `continueId` 不写进描述（§2.4），改由参数说明承载。
@@ -170,7 +170,7 @@ function missingParameterDescriptions(properties: Record<string, SchemaNode> | u
   return out;
 }
 
-test('每个工具描述都不超过 90 字（唯一例外 spawn_subagent / 121，见 OVER_LIMIT）', () => {
+test('每个工具描述都不超过 90 字（唯一例外 spawn_subagent / 108，见 OVER_LIMIT）', () => {
   const rows = registeredTools();
   assert.ok(rows.length >= 40, `注册表看起来没读到（只有 ${rows.length} 个工具）`);
   const over: string[] = [];

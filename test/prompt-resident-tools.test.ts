@@ -114,7 +114,9 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
 });
 
 test('延迟的那一档不在快照的请求体里（25 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
-  const { ROUTINE_SESSION_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
+  const { ROUTINE_SESSION_CAPABILITY_VIEW, TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW } = await import(
+    '../src/runtime/capabilities.js'
+  );
   const deferred = [
     'routine_create',
     'routine_update',
@@ -162,12 +164,17 @@ test('延迟的那一档不在快照的请求体里（25 个），常驻的那�
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);
     const cleanSystem = stripDeferredToolsIndex(system);
-    const omitted = scenario === 'routine' ? ROUTINE_SESSION_CAPABILITY_VIEW.omit : undefined;
+    const omitted =
+      scenario === 'routine'
+        ? ROUTINE_SESSION_CAPABILITY_VIEW.omit
+        : scenario === 'work-order' || scenario === 'subagent'
+          ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit
+          : undefined;
     for (const name of deferred) {
       assert.equal(offered.has(name), false, `${scenario}: ${name} 不该出现在请求体里`);
       assert.equal(mentions(cleanSystem, name), false, `${scenario}: ${name} 也不该在延迟索引之外被提示词点名`);
       if (omitted?.has(name)) {
-        assert.equal(mentions(system, name), false, `${scenario}: 被当前会话禁用的 ${name} 不该进延迟索引（D227/D231）`);
+        assert.equal(mentions(system, name), false, `${scenario}: 被当前会话禁用的 ${name} 不该进延迟索引（D227/D231/D260）`);
       } else {
         assert.ok(mentions(system, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
       }
