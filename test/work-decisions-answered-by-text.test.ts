@@ -219,10 +219,23 @@ test('只发附件、不发文字也算一条用户消息', async () => {
   const { owner, ownerDm } = await freshBots('FILES');
   const progressId = await postCard(owner.id, ownerDm, '附件里是方案，选哪个？');
 
-  const form = new FormData();
-  form.set('text', '');
-  form.set('file', new File(['方案 A：蓝绿发布\n方案 B：停机更新\n'], 'plan.txt', { type: 'text/plain' }));
-  const response = await app.request(`/api/bots/${owner.id}/messages`, { method: 'POST', body: form });
+  const stageRes = await app.request(`/api/bots/${owner.id}/uploads/stage`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-upload-filename': encodeURIComponent('plan.txt'),
+      'x-upload-mime': 'text/plain',
+    },
+    body: Buffer.from('方案 A：蓝绿发布\n方案 B：停机更新\n', 'utf8'),
+  });
+  assert.equal(stageRes.status, 200);
+  const { stageId } = (await stageRes.json()) as { stageId: string };
+
+  const response = await app.request(`/api/bots/${owner.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '', stagedUploads: [stageId] }),
+  });
   assert.equal(response.status, 200);
 
   assert.equal(platform.decisionOf(progressId)?.closedReason, 'answered_by_text');

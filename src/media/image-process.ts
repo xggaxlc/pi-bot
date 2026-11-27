@@ -11,9 +11,14 @@ function base64Length(byteLength: number): number {
   return Math.ceil(byteLength / 3) * 4;
 }
 
-export const MAX_IMAGE_EDGE = 2000;
+export const MAX_IMAGE_EDGE = 1568;
 export const MAX_IMAGE_BASE64_CHARS = DEFAULT_IMAGE_LIMITS.maxBytes;
 export const MAX_IMAGE_BYTES = Math.floor(MAX_IMAGE_BASE64_CHARS / 4) * 3;
+export const INBOUND_IMAGE_LIMITS: ImageLimits = {
+  maxWidth: MAX_IMAGE_EDGE,
+  maxHeight: MAX_IMAGE_EDGE,
+  maxBytes: MAX_IMAGE_BASE64_CHARS,
+};
 
 export const INLINE_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',

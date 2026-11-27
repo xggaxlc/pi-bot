@@ -284,14 +284,27 @@ test('POST /api/bots/:id/messages：模型侧展开 /skill:<name>，聊天条目
     assert.ok(modelText.includes('react hooks'));
     assert.equal(item.entry?.data?.text, '/skill:find-skills react hooks');
 
-    // multipart/form-data 附带文件 + `/skill:<name>` 同样展开模型正文并保留原始展示文本
-    const form = new FormData();
-    form.set('text', '/SKILL:code-review check attachment');
-    form.set('mode', 'followUp');
-    form.append('file', new File(['console.log(1)\n'], 'note.txt', { type: 'text/plain' }));
+    // stagedUploads 附带文件 + `/skill:<name>` 同样展开模型正文并保留原始展示文本
+    const stageRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/uploads/stage`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-upload-filename': encodeURIComponent('note.txt'),
+        'x-upload-mime': 'text/plain',
+      },
+      body: Buffer.from('console.log(1)\n', 'utf8'),
+    });
+    assert.equal(stageRes.status, 200);
+    const { stageId } = (await stageRes.json()) as { stageId: string };
+
     const multiRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
       method: 'POST',
-      body: form,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: '/SKILL:code-review check attachment',
+        mode: 'followUp',
+        stagedUploads: [stageId],
+      }),
     });
     assert.equal(multiRes.status, 200);
 

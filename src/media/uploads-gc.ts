@@ -85,8 +85,10 @@ export const STAGING_UPLOAD_SUFFIX = '.part';
 /** The one subdirectory of `uploads/` that holds unfinished deliveries. Never a published attachment. */
 export const STAGING_DIRNAME = '.staging';
 
-/** A staging file older than this is a crash leftover: no copy takes a day. */
-export const STAGING_UPLOAD_STALE_MS = 24 * 60 * 60 * 1000;
+/** A staging file older than this is a crash/orphan leftover: abandoned uploads expire after 2 hours. */
+export const STAGING_UPLOAD_STALE_MS = 2 * 60 * 60 * 1000;
+/** Periodic sweep cadence for `.staging/` orphans so abandoned staged files do not sit until tomorrow's GC. */
+export const STAGING_SWEEP_INTERVAL_MS = 30 * 60 * 1000;
 
 /** `<uploadsDir>/.staging` — the only place a half-written delivery may sit. */
 export function stagingDirOf(uploadsDir: string): string {
@@ -404,7 +406,7 @@ export function uploadsGcPolicy(): UploadsGcPolicy {
   const quota = Number(values['uploads.quotaMb']);
   return {
     retentionDays: Number.isFinite(days) && days > 0 ? days : 30,
-    quotaMb: Number.isFinite(quota) && quota > 0 ? quota : 2048,
+    quotaMb: Number.isFinite(quota) && quota > 0 ? quota : 10240,
   };
 }
 
@@ -446,16 +448,18 @@ export interface UploadsGcDeps {
  */
 export class UploadsGc {
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private stagingTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private stopped = false;
 
   constructor(private readonly deps: UploadsGcDeps) {}
 
-  start(firstDelayMs = GC_FIRST_DELAY_MS, intervalMs = GC_INTERVAL_MS): void {
+  start(firstDelayMs = GC_FIRST_DELAY_MS, intervalMs = GC_INTERVAL_MS, stagingIntervalMs = STAGING_SWEEP_INTERVAL_MS): void {
     if (this.running) return;
     this.running = true;
     this.stopped = false;
     this.arm(firstDelayMs, intervalMs);
+    this.armStaging(stagingIntervalMs, stagingIntervalMs);
   }
 
   stop(): void {
@@ -464,6 +468,10 @@ export class UploadsGc {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.stagingTimer) {
+      clearTimeout(this.stagingTimer);
+      this.stagingTimer = null;
     }
   }
 
@@ -477,6 +485,48 @@ export class UploadsGc {
       this.arm(intervalMs, intervalMs);
     }, Math.max(0, delayMs));
     this.timer.unref?.();
+  }
+
+  private armStaging(delayMs: number, intervalMs: number): void {
+    if (!this.running) return;
+    if (this.stagingTimer) clearTimeout(this.stagingTimer);
+    this.stagingTimer = setTimeout(() => {
+      this.stagingTimer = null;
+      this.sweepStaleStagingOnce();
+      if (this.stopped) return;
+      this.armStaging(intervalMs, intervalMs);
+    }, Math.max(0, delayMs));
+    this.stagingTimer.unref?.();
+  }
+
+  /** Periodic `.staging/` orphan sweep (runs more frequently than the 24h full GC). Never throws. */
+  sweepStaleStagingOnce(): number {
+    const at = this.deps.now ? this.deps.now() : Date.now();
+    let staleStaging: UploadEntry[] = [];
+    try {
+      staleStaging = listStaleStagingUploads(this.deps.botIds(), { dirOf: this.deps.dirOf, now: at });
+    } catch (error) {
+      log.warn('uploads gc: periodic stale staging listing failed', error);
+      return 0;
+    }
+    if (staleStaging.length === 0) return 0;
+    const dummy: UploadsGcResult = {
+      ok: true,
+      removed: 0,
+      freedBytes: 0,
+      failed: 0,
+      byAge: 0,
+      byQuota: 0,
+      stagingRemoved: 0,
+      quotaMb: 0,
+      retentionDays: 0,
+    };
+    const moved = this.trashBatch(staleStaging, at, dummy, 'staging');
+    if (moved > 0) {
+      invalidateUploadsIndex();
+      log.info(`uploads gc: swept ${moved} stale .staging/ leftover(s) to trash (${dummy.freedBytes} bytes)`);
+    }
+    return moved;
   }
 
   /**

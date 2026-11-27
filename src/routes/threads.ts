@@ -2,19 +2,21 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import type { Cursor } from '@earendil-works/pi-durable';
 import {
   AttachmentError,
+  AttachmentQuotaError,
   buildUploadContentDisposition,
+  deleteStagedUpload,
+  isValidStageId,
   parseByteRange,
   resolveUpload,
+  stageUploadStream,
   uploadContentType,
 } from '../media/inbound-attachments.js';
-import type { IncomingFile } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
@@ -23,7 +25,7 @@ import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
 import { InvalidMessageReplyError } from '../runtime/conversation-service.js';
-import { CodedHttpException, parseJsonBody } from './http.js';
+import { parseJsonBody } from './http.js';
 
 const editQueueItemSchema = obj({
   text: opt(str()),
@@ -45,6 +47,7 @@ const sendMessageSchema = obj({
   mode: opt(oneOf(['steer', 'followUp', 'interrupt'] as const)),
   threadId: opt(str()),
   replyToEntryId: opt(str()),
+  stagedUploads: opt(arr(str())),
 });
 
 const markReadSchema = obj({
@@ -501,19 +504,81 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
   });
 
+  /** Stream one inbound attachment into `.staging/` without buffering large payloads in RAM. */
+  app.post('/api/bots/:id/uploads/stage', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const rawHeaderName = c.req.header('x-upload-filename');
+    let name = c.req.query('filename') ?? 'file';
+    if (rawHeaderName !== undefined) {
+      try {
+        name = decodeURIComponent(rawHeaderName);
+      } catch {
+        return c.json({ error: '文件名编码无效', code: 'invalid_filename' }, 400);
+      }
+    }
+    const mime = c.req.header('x-upload-mime') ?? '';
+    const rawLength = c.req.header('content-length');
+    const parsedLength = rawLength !== undefined && rawLength.trim() !== '' ? Number(rawLength) : undefined;
+    const contentLength = parsedLength !== undefined && Number.isFinite(parsedLength) ? parsedLength : undefined;
+
+    try {
+      const staged = await stageUploadStream({
+        botId,
+        name: name || 'file',
+        mime,
+        contentLength,
+        stream: c.req.raw.body,
+        botIds: () => platform.store.listBots().map((b) => b.id),
+      });
+      return c.json({
+        stageId: staged.stageId,
+        name: staged.name,
+        kind: staged.kind,
+        mime: staged.mime,
+        bytes: staged.bytes,
+      });
+    } catch (error) {
+      if (error instanceof AttachmentQuotaError) {
+        return c.json({ error: error.message, code: error.code }, 507);
+      }
+      if (error instanceof AttachmentError) {
+        return c.json({ error: error.message, code: 'attachment_error' }, 400);
+      }
+      throw error;
+    }
+  });
+
+  app.delete('/api/bots/:id/uploads/stage/:stageId', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const stageId = c.req.param('stageId');
+    if (!isValidStageId(stageId)) {
+      return c.json({ error: '无效的暂存标识', code: 'invalid_stage_id' }, 400);
+    }
+    if (!deleteStagedUpload(botId, stageId)) {
+      return c.json({ error: '暂存文件不存在或不属于当前 Bot', code: 'staged_not_found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
   /** Submit user input. Returns immediately: the answer arrives through `/api/events`. */
   app.post('/api/bots/:id/messages', async (c) => {
     const botId = c.req.param('id');
     if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
     try {
-      const body = await readMessagePayload(c);
-      if (!body.text.trim() && body.files.length === 0) return c.json({ error: '请输入文字或添加文件' }, 400);
+      const body = await parseJsonBody(c, sendMessageSchema);
+      const text = body.text ?? '';
+      const stagedUploads = body.stagedUploads ?? [];
+      if (!text.trim() && stagedUploads.length === 0) {
+        return c.json({ error: '请输入文字或添加文件' }, 400);
+      }
       const result = await platform.sendUserMessage({
         botId,
-        text: body.text,
+        text,
         mode: body.mode,
         threadId: body.threadId,
-        files: body.files,
+        stagedUploads,
         replyToEntryId: body.replyToEntryId,
       });
       // D239：用户自己发了消息时关决定卡；D259：若正在等待答复，则优先处理这句新消息。
@@ -530,39 +595,4 @@ export function registerThreads(app: Hono, platform: Platform): void {
       return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
     }
   });
-
-  async function readMessagePayload(c: Context): Promise<{
-    text: string;
-    mode?: 'steer' | 'followUp' | 'interrupt';
-    threadId?: string;
-    replyToEntryId?: string;
-    files: IncomingFile[];
-  }> {
-    const type = c.req.header('content-type') ?? '';
-    if (type.includes('multipart/form-data')) {
-      const body = await c.req.parseBody({ all: true });
-      const text = typeof body.text === 'string' ? body.text : '';
-      const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
-      const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
-      const replyToEntryId = body.replyToEntryId;
-      if (replyToEntryId !== undefined && typeof replyToEntryId !== 'string') {
-        throw new CodedHttpException(400, '引用条目 id 格式无效', 'invalid_reply');
-      }
-      const raw = body.file;
-      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      const files: IncomingFile[] = [];
-      for (const item of list) {
-        if (!(item instanceof File)) continue;
-        files.push({
-          name: item.name || 'file',
-          mime: item.type || '',
-          bytes: Buffer.from(await item.arrayBuffer()),
-        });
-      }
-      return { text, mode, threadId, replyToEntryId, files };
-    }
-    const body = await parseJsonBody(c, sendMessageSchema);
-    const mode = body.mode;
-    return { text: body.text ?? '', mode, threadId: body.threadId, replyToEntryId: body.replyToEntryId, files: [] };
-  }
 }

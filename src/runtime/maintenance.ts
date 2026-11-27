@@ -40,11 +40,12 @@ export const DAILY_RETRY_MS = HOUR;
  */
 export const MAINTENANCE_FIRST_DELAY_MS = 30_000;
 /**
- * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb`.
- * Above it the archive carries metadata only (D152): seven full copies of the attachments is how a backup
- * fills the disk it is supposed to protect.
+ * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb` AND below
+ * `UPLOADS_ARCHIVE_MAX_BYTES`. Above either limit the archive carries metadata only (D152): seven full copies
+ * of multi-gigabyte attachments would fill the disk the backup is supposed to protect.
  */
 export const UPLOADS_ARCHIVE_MAX_RATIO = 0.8;
+export const UPLOADS_ARCHIVE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /**
  * An unfinished `*.tar.tmp` older than this is certainly abandoned (G-35), not a `tar` that is still writing.
@@ -70,6 +71,8 @@ export const LEGACY_DAILY_STATE_FILE = 'last.json';
  */
 export const DISK_FREE_MULTIPLIER = 2;
 
+export type UploadsOmittedReason = 'quota' | 'archive_cap' | 'degraded';
+
 export interface DailyBackupState {
   /** Epoch ms of the last **successful** backup; `null` when none ever succeeded. */
   at: number | null;
@@ -81,14 +84,17 @@ export interface DailyBackupState {
   note?: string;
   /** Whether `bots/` in the newest archive contains `uploads/`. */
   includesUploads?: boolean;
+  /** Why `uploads/` was omitted when `includesUploads === false`. */
+  uploadsOmittedReason?: UploadsOmittedReason;
 }
 
 export interface BotsArchive {
   file: string;
   bytes: number;
   includesUploads: boolean;
-  /** Why uploads were left out (over quota), for the log and `daily-state.json`. */
+  /** Why uploads were left out (over quota / archive cap / degraded), for the log and `daily-state.json`. */
   reason?: string;
+  uploadsOmittedReason?: UploadsOmittedReason;
 }
 
 export interface DailyBackupResult {
@@ -155,6 +161,8 @@ export interface MaintenanceDeps {
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
+  /** Override absolute cap for including `uploads/` in daily `bots-*.tar` (defaults to `UPLOADS_ARCHIVE_MAX_BYTES`). */
+  uploadsArchiveMaxBytes?: number;
 }
 
 /** A `tar` invocation that failed, with the tool's own stderr (the reason a user needs). */
@@ -297,6 +305,10 @@ export class MaintenanceService {
 
   constructor(private readonly deps: MaintenanceDeps = {}) {}
 
+  private get uploadsArchiveMaxBytes(): number {
+    return this.deps.uploadsArchiveMaxBytes ?? UPLOADS_ARCHIVE_MAX_BYTES;
+  }
+
   private get dataDir(): string {
     return this.deps.dataDir ?? PATHS.data;
   }
@@ -330,12 +342,19 @@ export class MaintenanceService {
     const file = fs.existsSync(this.stateFile()) ? this.stateFile() : this.legacyStateFile();
     const raw = readJson<Partial<DailyBackupState> | null>(file, null);
     if (!raw || typeof raw !== 'object') return null;
+    const omitted =
+      raw.uploadsOmittedReason === 'quota' ||
+      raw.uploadsOmittedReason === 'archive_cap' ||
+      raw.uploadsOmittedReason === 'degraded'
+        ? raw.uploadsOmittedReason
+        : undefined;
     return {
       at: typeof raw.at === 'number' ? raw.at : null,
       ok: raw.ok === true,
       attemptAt: typeof raw.attemptAt === 'number' ? raw.attemptAt : null,
       note: typeof raw.note === 'string' ? raw.note : undefined,
       includesUploads: raw.includesUploads === true,
+      ...(omitted ? { uploadsOmittedReason: omitted } : {}),
     };
   }
 
@@ -565,6 +584,7 @@ export class MaintenanceService {
         attemptAt: now,
         note: result.bots?.reason,
         includesUploads: result.bots?.includesUploads === true,
+        ...(result.bots?.uploadsOmittedReason ? { uploadsOmittedReason: result.bots.uploadsOmittedReason } : {}),
       });
       return result;
     } catch (error) {
@@ -611,6 +631,7 @@ export class MaintenanceService {
         attemptAt: now,
         note: `备份失败：${message}`.slice(0, 300),
         includesUploads: state?.includesUploads,
+        ...(state?.uploadsOmittedReason ? { uploadsOmittedReason: state.uploadsOmittedReason } : {}),
       });
       return result;
     } finally {
@@ -668,7 +689,9 @@ export class MaintenanceService {
     const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
     const sizes = await this.measureBots();
     const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
-    const overQuota = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
+    const overUploadsCap = usage.totalBytes > this.uploadsArchiveMaxBytes;
+    const overRatio = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
+    const overQuota = overRatio || overUploadsCap;
     const includesUploads = !overQuota;
     // G-37: second tier. Even without uploads the tree may be too big or the disk too tight: metadata only.
     const estimated = includesUploads ? sizes.total : sizes.withoutUploads;
@@ -730,16 +753,27 @@ export class MaintenanceService {
       if (listDir) fs.rmSync(listDir, { recursive: true, force: true });
     }
     const bytes = fs.statSync(file).size;
+    const uploadsOmittedReason: UploadsOmittedReason | undefined = metadataOnly
+      ? 'degraded'
+      : overRatio
+        ? 'quota'
+        : overUploadsCap
+          ? 'archive_cap'
+          : undefined;
     const reason = metadataOnly
       ? `${degraded}，本次仅备份元数据，不含上传文件，也不含 home/`
       : overQuota
-      ? ratio > UPLOADS_ARCHIVE_MAX_RATIO
-        ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
-            UPLOADS_ARCHIVE_MAX_RATIO * 100,
-          )}%），本次只备元数据，不含上传文件`
-        : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
-            botsRatio * 100,
-          )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
+      ? overRatio
+        ? ratio > UPLOADS_ARCHIVE_MAX_RATIO
+          ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
+              UPLOADS_ARCHIVE_MAX_RATIO * 100,
+            )}%），本次只备元数据，不含上传文件`
+          : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+              botsRatio * 100,
+            )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
+        : `本次备份不包含上传文件（uploads 合计 ${usage.totalBytes} 字节，超过 ${Math.round(
+            this.uploadsArchiveMaxBytes / (1024 * 1024),
+          )} MB 归档上限），这些文件没有其他备份`
       : undefined;
     if (reason) log.warn(`每日备份：${reason}`);
     else if (usage.totalBytes > 0) {
@@ -749,7 +783,13 @@ export class MaintenanceService {
         )}%）`,
       );
     }
-    return { file: name, bytes, includesUploads: archiveUploads, reason };
+    return {
+      file: name,
+      bytes,
+      includesUploads: archiveUploads,
+      reason,
+      ...(uploadsOmittedReason ? { uploadsOmittedReason } : {}),
+    };
   }
 
   /**

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -12,8 +13,15 @@ import type {
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
-import { displayMessage, modelContent, storeAttachments } from '../media/inbound-attachments.js';
-import type { IncomingFile, UserContent } from '../media/inbound-attachments.js';
+import {
+  AttachmentError,
+  MAX_ATTACHMENTS,
+  commitStagedUploads,
+  displayMessage,
+  modelContent,
+  storeAttachments,
+} from '../media/inbound-attachments.js';
+import type { IncomingFile, SavedAttachment, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import {
@@ -571,6 +579,7 @@ export class ConversationService {
     mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
     files?: IncomingFile[];
+    stagedUploads?: string[];
     replyToEntryId?: string;
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
     // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
@@ -612,7 +621,13 @@ export class ConversationService {
         // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
         // drops anything still queued, so those items are put back behind the new message.
         // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-        const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? [], reply);
+        const prepared = await this.prepareUserInput(
+          input.botId,
+          input.text,
+          input.files ?? [],
+          reply,
+          input.stagedUploads ?? [],
+        );
 
         if (input.mode === 'interrupt') {
           // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
@@ -648,8 +663,34 @@ export class ConversationService {
     });
   }
 
-  private async prepareUserInput(botId: string, text: string, files: IncomingFile[], reply?: MessageReply): Promise<{ content: UserContent; entry: JsonValue }> {
-    const saved = await storeAttachments(botId, files);
+  private async prepareUserInput(
+    botId: string,
+    text: string,
+    files: IncomingFile[],
+    reply?: MessageReply,
+    stagedUploads: readonly string[] = [],
+  ): Promise<{ content: UserContent; entry: JsonValue }> {
+    if (files.length + stagedUploads.length > MAX_ATTACHMENTS) {
+      throw new AttachmentError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
+    }
+    const savedDirect = files.length > 0 ? await storeAttachments(botId, files) : [];
+    const directBytes = savedDirect.reduce((sum, item) => sum + item.bytes, 0);
+    let savedStaged: SavedAttachment[] = [];
+    try {
+      savedStaged =
+        stagedUploads.length > 0
+          ? await commitStagedUploads(botId, stagedUploads, {
+              extraCount: savedDirect.length,
+              extraBytes: directBytes,
+            })
+          : [];
+    } catch (error) {
+      for (const item of savedDirect) {
+        fs.rmSync(item.path, { force: true });
+      }
+      throw error;
+    }
+    const saved = [...savedDirect, ...savedStaged];
     // `/skill:<name> ...` 在发给模型前展开为技能全文；聊天记录里仍保留用户原始输入。
     // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
     const expandedText = parseSkillCommand(text) ? expandSkillCommand(skillIndexCache.indexFor(botId), text) : text;

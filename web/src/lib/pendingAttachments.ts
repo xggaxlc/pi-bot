@@ -88,3 +88,11 @@ export function removeAttachment<T extends { id: string }>(
   const rest = current.filter((item) => item.id !== id);
   return { buckets: writeAttachments(buckets, botId, rest), removed, items: rest };
 }
+
+/**
+ * 浏览器触发 `pagehide` 且页面被放进往返缓存（bfcache，如移动 Safari 切后台/前进后退）时，
+ * DOM 和已暂存的附件状态都会保留，此时不能删除服务端 `.staging/` 文件，否则恢复后发送会报过期。
+ */
+export function shouldCleanupStagedOnPageHide(event: Pick<PageTransitionEvent, 'persisted'>): boolean {
+  return !event.persisted;
+}

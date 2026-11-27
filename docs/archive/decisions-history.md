@@ -5145,3 +5145,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **测试**：`test/collab-session-ban.test.ts` 覆盖从工单会话和分身会话调用上述四件工具均拒绝且不写库，以及主对话负对照、定时会话原有拒绝不回归。改掉按「工单可以开分身」来写的测试（`runtime-hardening.test.ts` 注释、`collaboration-v2.test.ts` 终态工单上 spawn 再丢回投改为拒绝 spawn）。`capability-prompt.test.ts` / `prompt-resident-tools.test.ts` 与提示词快照同步。
 - **回滚**：revert。无数据、配置迁移。历史分身行若父会话仍是已终态工单，回投丢弃的既有逻辑保留。
 
+### D261. 入站附件两阶段流式上传、500MB/1GB/10GB 限额、2GB 归档上限与 1568px/20MB 图片策略
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：原先通过 `POST /api/bots/:id/messages` 的 `multipart/form-data` 整包解析上传附件，大文件会把请求体和文件字节压进 Node 内存；同时图片沿用 2000px 上限、普通附件上限偏紧、默认总配额仅 2048 MB。将入站附件调大到单文件 500 MB 后，如果沿用「先写盘再等定期 GC 清理」或「80% 配额下整份塞进每日备份」，会在上传阶段写满磁盘或生成十几 GB 的每日归档包。
+- **决定**：
+  1. **两阶段流式上传取代发消息 multipart 路径（更新 D132.3）**：
+     - 新增 `POST /api/bots/:id/uploads/stage`（`application/octet-stream` 原始流式直传）与 `DELETE /api/bots/:id/uploads/stage/:stageId`；`POST /api/bots/:id/messages` 彻底删除 `multipart/form-data` 分支，只收 JSON（以 `stagedUploads` 引用已暂存的 `stageId`）。
+     - D132.3 原「发消息接口收 multipart」的写闸门例外改为：`MULTIPART_ROUTES` 仅保留 `POST /api/extensions/import`，新增 `STREAM_UPLOAD_ROUTES` 放行 `POST /api/bots/:id/uploads/stage`；其余带体写请求一律必须为 `application/json`。`src/server.ts` 仅对 `/api/bots/:id/uploads/stage` 将 HTTP 请求超时放宽至 30 分钟。跨 Bot 或不存在的 `DELETE /uploads/stage/:stageId` 返回 404（`staged_not_found`）。
+     - `stageUploadStream` 分块写盘到 `bots/<id>/uploads/.staging/in-<id>.part`（+ `.meta.json`），仅对前 64 KB（`TEXT_PROBE_BYTES`）做 UTF-8/二进制嗅探，不把整文件拉入内存；`commitStagedUploads` 校验无重复、未过期、归属匹配与总批大小后原子迁入 `uploads/`（跨分区仅在必要时复制）。
+  2. **`.staging/` 暂存生命周期与统一进回收站（补充 D180）**：
+     - 每 Bot 在 `.staging/` 最多保留 8 个待发文件，TTL 为 2 小时（`STAGING_UPLOAD_STALE_MS`）。`UploadsGc` 启动时由 `Platform.start()` 立即清扫一次，之后每 30 分钟后台清扫；`reapExpiredInboundStaging` 与 `UploadsGc` 统一通过 `moveUploadsToTrash(..., { origin: 'staging' })` 把过期暂存搬进 `<data>/trash/uploads/<日期>/<botId>/.staging/`（7 天后物理删，不直接 `unlink`/`rmSync`）。
+     - 前端 `ChatInputBar` 在 `pagehide` 且 `!event.persisted` 时用 `keepalive: true` 发送 `DELETE` 清理未发送暂存；`event.persisted === true`（进入浏览器往返缓存 bfcache）时跳过清理，避免恢复页面后发送报错。未选中 Bot 时拦截添加附件，避免制造无 `stageId` 的孤儿条目。
+  3. **入站文件大小与图片上限（取代 D10 中的 2000px 口径）**：
+     - 非图片/普通入站附件单文件上限设为 **500 MB**，单次发送总上限设为 **1 GB**（大附件不把全文塞入模型上下文，Bot 通过路径按需读取）。
+     - 入站图片原图上限设为 **20 MB**，长边上限由 2000px 收紧为 **1568px**（对齐 Anthropic 视觉模型推荐尺寸，压缩后上下文占用可控）。静态图由客户端与服务端 `sharp` 自动缩放到 1568px 盒内；**GIF 维持超长边直接拒绝（不静默丢帧）**，因此 1569–2000px 的动图会被拒绝发送。
+  4. **全局配额默认值升级为 10 GB 与准入硬拒（更新 D116）**：
+     - `uploads.quotaMb` 默认值由 `2048`（2048 MB）升为 **`10240`（10 GB）**；未在 `settings.yaml` 显式写过该键的实例升级后默认采用 10 GB。
+     - 与 D116「超了先删最旧、不拒绝新文件」不同：`stageUploadStream` 在开流前与每块写入前校验「已落盘 `uploads/` + 其他 `.staging/` + 进行中写入字节」，超配额直接拒绝并回 **507** `quota_exceeded`，防止 500 MB 级大文件并发写入瞬间打满磁盘；既有 `UploadsGc` 按保留期/配额回收旧文件的机制保留。
+  5. **每日备份 2 GB `uploads/` 归档上限与省略归因（补充 D152.4 / D229.1）**：
+     - `uploads/` 进入每日备份包除了原有「不超过 `uploads.quotaMb` 80%」之外，新增绝对上限 **`UPLOADS_ARCHIVE_MAX_BYTES = 2 GB`**：任一条件超出即从归档中排除 `uploads/`（仍保留 `home/` 与数据库，除非磁盘余量等触发仅元数据降级），避免 10 GB 默认配额 × 7 份备份拖垮磁盘。
+     - 同步在 `daily-state.json`、`GET /api/system/backup`、`/health.backup` 与设置页数据面板暴露 `uploadsOmittedReason`（`'quota' | 'archive_cap' | 'degraded'`）及清晰中文说明。
+- **验证**：`test/streaming-uploads.test.ts`、`test/pending-attachments.test.ts`、`test/write-guard.test.ts`、`test/backup-maintenance.test.ts` 与全量 `npm run check`、`npm run test:empty-home` 通过；`node scripts/decisions-index.mjs --check` 通过。
+- **回滚**：revert 对应提交。无数据库 schema 变更；若已写入 `settings.yaml` 的 10240 默认值未显式保存，回退代码即恢复 2048 MB。
+
+

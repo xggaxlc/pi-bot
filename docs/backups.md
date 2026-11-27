@@ -34,8 +34,9 @@ pi-durable，用只读连接读，不写。
   `bots-<stamp>.tar.tmp`，`tar -tf` 自检通过后 `rename` 成最终名**：同目录内 `rename` 是原子的，所以最终
   文件名只指向完整归档。tar 中途失败时 tmp 与最终名都删掉，进程被杀留下的 `*.tar.tmp` 由下一轮清（mtime
   超过 1 小时才动，避免断正在写的那份）。G-35 修的就是“失败留下 5,242,880 字节半成品”。
-- `daily-state.json` —— `{ at, ok, attemptAt, note, includesUploads }`。`at` 是最后一次**成功**的时间（毫秒），
-  `ok` 是最近一次尝试的结果，`note` 是一句人话（超配额 / 失败原因）。**不写路径。**
+- `daily-state.json` —— `{ at, ok, attemptAt, note, includesUploads, uploadsOmittedReason }`。`at` 是最后一次**成功**的时间（毫秒），
+  `ok` 是最近一次尝试的结果，`note` 是一句人话（超配额 / 超过 2 GB 归档上限 / 失败原因），`uploadsOmittedReason` 为
+  `'quota' | 'archive_cap' | 'degraded'`（未省略时为 `undefined`）。**不写路径。**
 
 `<stamp>` 是 `2026-11-12T03-00-00-000Z`（UTC，冒号换成 `-`，见 `util/files.ts` 的 `fsStamp`）。一个
 stamp 下的所有文件算一「份」：删就整份删，只删一半会留下一个没人配得上的归档。
@@ -43,11 +44,10 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 删除写在日志里，带原因：`每日备份：删除 bot-<stamp>.db（超过保留份数 7 份）` /
 `（超过保留天数 7 天）`。
 
-## `uploads/` 的 80% 规则
+## `uploads/` 的 80% 与 2 GB 规则（D152 / D261）
 
-`uploads/` 只在**没超配额 80%** 时进归档。超过 `uploads.quotaMb` 的 80%：归档只带元数据，日志、`daily-state.json`
-的 `note`、`GET /api/system/backup` 都写明「本次只备元数据，不含上传文件」。理由：附件本来就在磁盘上，
-七份副本会先把备份要保护的空间吃掉。
+`uploads/` 只在**同时满足**「没超配额（`uploads.quotaMb`）的 80%」且「总大小未超过 2 GB（`UPLOADS_ARCHIVE_MAX_BYTES`）」时进归档。
+任一超线时从每日备份包里排除 `uploads/`（若此时整棵 `bots/` 仍满足其余空间条件，仅排除 `uploads/` 并置 `uploadsOmittedReason` 为 `'quota'` 或 `'archive_cap'`；空间不足时再整包降级为仅元数据，`uploadsOmittedReason: 'degraded'`），日志、`daily-state.json` 的 `note`、`GET /api/system/backup` 都写明原因。理由：默认配额已升至 10 GB（D261），附件本来就在磁盘上，七份多 GB 副本会先把备份要保护的空间吃掉。
 
 **排除只针对每个 Bot 顶层的 `uploads/` / `home/`**（D229）：不用 `--exclude` 通配（GNU tar 不锚定、`*` 跨 `/`，
 bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类同名子目录一起丢掉），而是把要保留的
@@ -75,7 +75,7 @@ bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类
 - 不放进 Bot 的 `Scheduler`：定时任务要 Bot 和模型，而首用时没有模型（G-14 说的就是这个状态），备份却必须跑。
 
 可观测的三个出口：日志（`maintenance` scope）、`daily-state.json`、`GET /api/system/backup`
-（`{ at, ok, attemptAt, includesUploads, note, retention }`，没有绝对路径）；`/health` 的
+（`{ at, ok, attemptAt, includesUploads, uploadsOmittedReason, note, retention }`，没有绝对路径）；`/health` 的
 `backup` 字段是同一份数据。
 
 失败路径的取舍：`backupDatabases({ cleanupOnFailure: true })` 只用在每日路径 —— 校验不过的新文件删掉，

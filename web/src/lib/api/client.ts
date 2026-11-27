@@ -1,4 +1,5 @@
 import type { FollowUpView, MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
+import type { AttachmentKind } from '../attachments';
 import { markAuthRequired } from '../auth';
 import { continuePath } from '../continue';
 
@@ -23,37 +24,115 @@ export function withErrorCode(error: Error, body: unknown, status?: number): Err
   return error;
 }
 
+export interface StagedUploadResult {
+  stageId: string;
+  name: string;
+  kind: AttachmentKind;
+  mime: string;
+  bytes: number;
+}
+
+export function stageUpload(
+  botId: string,
+  file: File,
+  options?: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal },
+): Promise<StagedUploadResult> {
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    const url = `/api/bots/${encodeURIComponent(botId)}/uploads/stage`;
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Upload-Filename', encodeURIComponent(file.name || 'file'));
+    if (file.type) {
+      xhr.setRequestHeader('X-Upload-Mime', file.type);
+    }
+
+    const cleanupSignal = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      xhr.abort();
+    };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.upload.onprogress = (event) => {
+      if (!options?.onProgress) return;
+      const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
+      options.onProgress(event.loaded, total);
+    };
+
+    xhr.onabort = () => {
+      cleanupSignal();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    xhr.onerror = () => {
+      cleanupSignal();
+      reject(new Error('网络错误，附件上传失败'));
+    };
+
+    xhr.onload = () => {
+      cleanupSignal();
+      let parsed: unknown = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(parsed as StagedUploadResult);
+        return;
+      }
+      const errMessage =
+        (parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+          ? (parsed as { error: string }).error
+          : '') || `HTTP ${xhr.status}`;
+      reject(withErrorCode(new Error(errMessage), parsed, xhr.status));
+    };
+
+    xhr.send(file);
+  });
+}
+
+export async function deleteStagedUpload(
+  botId: string,
+  stageId: string,
+  options?: { keepalive?: boolean },
+): Promise<void> {
+  const endpoint = `/api/bots/${encodeURIComponent(botId)}/uploads/stage/${encodeURIComponent(stageId)}`;
+  if (options?.keepalive) {
+    await fetch(endpoint, { method: 'DELETE', keepalive: true });
+    return;
+  }
+  await api(endpoint, { method: 'DELETE' });
+}
+
 export async function postMessage(
   botId: string,
-  input: { text: string; mode?: string; threadId?: string; files?: File[]; replyToEntryId?: string },
+  input: {
+    text: string;
+    mode?: string;
+    threadId?: string;
+    stagedUploads?: string[];
+    replyToEntryId?: string;
+  },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
-  const files = input.files ?? [];
-  if (files.length === 0) {
-    return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
-      method: 'POST',
-      body: { text: input.text, mode: input.mode, threadId: input.threadId, replyToEntryId: input.replyToEntryId },
-    });
-  }
-  const form = new FormData();
-  form.set('text', input.text);
-  if (input.mode) form.set('mode', input.mode);
-  if (input.threadId) form.set('threadId', input.threadId);
-  if (input.replyToEntryId) form.set('replyToEntryId', input.replyToEntryId);
-  for (const file of files) form.append('file', file, file.name);
-  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/messages`, { method: 'POST', body: form });
-  if (!res.ok) {
-    let errMessage = `HTTP ${res.status}`;
-    let errBody: unknown;
-    try {
-      const data = await res.json();
-      errBody = data;
-      if (data?.error) errMessage = data.error;
-    } catch {
-      // ignore
-    }
-    throw withErrorCode(new Error(errMessage), errBody, res.status);
-  }
-  return res.json();
+  const stagedUploads = input.stagedUploads ?? [];
+  return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
+    method: 'POST',
+    body: {
+      text: input.text,
+      mode: input.mode,
+      threadId: input.threadId,
+      replyToEntryId: input.replyToEntryId,
+      ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
+    },
+  });
 }
 
 /** Rename a group. Only `name` changes; the groupId and its bot membership stay untouched. */
