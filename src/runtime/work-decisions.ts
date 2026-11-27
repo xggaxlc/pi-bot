@@ -153,7 +153,7 @@ export class WorkDecisions {
   }
 
   /**
-   * `POST /api/bots/:id/messages`（用户自己发的那条消息，D238）：把这个**会话**里还 open 的决定卡一律标成
+   * `POST /api/bots/:id/messages`（用户自己发的那条消息，D239）：把这个**会话**里还 open 的决定卡一律标成
    * 「已经用文字回复了」。
    *
    * 只由用户消息路径触发 —— 系统注入、审批恢复、定时任务、别的 Bot 发来的消息都不走那里。关掉之后逐张广播
