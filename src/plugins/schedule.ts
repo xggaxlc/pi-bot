@@ -6,6 +6,7 @@ import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { renderPrompt } from '../prompts/render.js';
+import { isRoutineWorkerSession } from '../runtime/session-kind.js';
 
 function formatTs(ts: number | null | undefined, tz?: string): string {
   if (!ts) return '—';
@@ -126,8 +127,7 @@ async function refuseInRoutineWorker(
 ): Promise<ToolResult | null> {
   if (READ_ONLY_IN_ROUTINE_WORKER.has(toolName)) return null;
   const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-  const inScheduledWorker =
-    thread?.kind === 'task' && typeof thread.taskId === 'string' && thread.taskId.startsWith('sched:');
+  const inScheduledWorker = thread?.kind === 'task' && isRoutineWorkerSession(thread);
   if (!inScheduledWorker) return null;
   return { output: [{ type: 'text' as const, text: WORKER_REFUSAL }], isError: true };
 }

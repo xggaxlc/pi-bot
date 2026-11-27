@@ -5,6 +5,7 @@ import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
 
 function formatTs(ts: number | null): string {
   if (!ts) return '—';
@@ -34,8 +35,7 @@ async function resolveFollowUpSession(
   ctx: Parameters<Parameters<typeof defineTool>[0]['execute']>[2],
 ): Promise<{ ok: true; botId: string } | { ok: false; message: string }> {
   const doc = await api.snapshot(AppThread, api.conversationId, ctx);
-  const taskId = typeof doc?.taskId === 'string' ? doc.taskId : '';
-  if (doc?.kind === 'task' && (taskId.startsWith('sched:') || taskId.startsWith('sa'))) {
+  if (doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc))) {
     return { ok: false, message: '分身或定时任务会话不支持设置跟进提醒，请在主对话或任务会话中使用。' };
   }
   const thread = await services.whoIs(conversationId);

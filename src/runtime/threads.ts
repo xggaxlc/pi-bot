@@ -24,6 +24,7 @@ import { loadEnvironments } from '../domain/environments.js';
 import { loadMcpConfig } from '../domain/mcp-config.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
+import { isRoutineWorkerSession } from './session-kind.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
 import { MODEL_ERROR_REASON } from './turn-limit.js';
 import {
@@ -229,7 +230,7 @@ export class ThreadService {
    */
   extensionsForThread(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[] {
     const extensions = this.extensionsFor(bot);
-    if (thread.kind !== 'task' || !thread.taskId?.startsWith('sched:')) return extensions;
+    if (thread.kind !== 'task' || !isRoutineWorkerSession(thread)) return extensions;
     const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
     return routineWorker ? [...extensions, routineWorker] : extensions;
   }
