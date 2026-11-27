@@ -16,6 +16,8 @@
 - **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。调用方必须是主对话：工单会话和分身会话里不能调（D260），定时会话按 D231 拒绝。
 - **`cancel_task`** 先撤回该会话里排队的 `assign:`，再 `abortTask`。停的是这张工单，不是别人的私有分身。
 - **工单会话和分身会话里不能协作转出**（D260）：运行时拒绝 `assign_task`、`spawn_subagent`、`send_message`、`message_task`，能力清单不列这些工具。主对话仍可派单、开分身、发消息；定时会话仍按 D230 / D231。
+  八条拒绝文案（工单 / 分身 × 四个工具）末尾都指 `report_to_user` 这条出路：子会话写进上一级工作卡、`kind: 'decision'` 还能发决定卡要人拍板。这是这两种会话唯一的对外出口，改文案时不许漏（`test/collab-session-ban.test.ts` 逐条断言）。
+  会话种类只认一处判据：`src/runtime/session-kind.ts` 的 `isRoutineWorkerSession` / `isSubagentSession` / `isAssignmentSession`，`src/` 别处不再自带 `sched:` / `sa` 前缀判断（`test/session-kind.test.ts` 扫源码守这条）。
 
 ## 私有分身
 

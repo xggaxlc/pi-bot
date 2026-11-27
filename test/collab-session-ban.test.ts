@@ -27,6 +27,7 @@ const {
   SUBAGENT_SPAWN_REFUSAL,
 } = await import('../src/runtime/session-kind.js');
 const { ROUTINE_ASSIGN_REFUSAL, ROUTINE_MESSAGE_TASK_REFUSAL } = await import('../src/runtime/work.js');
+const { renderSkillLine, SKILL_INDEX_DESCRIPTION_LIMIT } = await import('../src/domain/skills-index.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const noModel = { provider: 'nope', modelId: 'nope' };
@@ -82,6 +83,33 @@ function countSubagents(): number {
 
 async function botMessageCount(conversationId: string): Promise<number> {
   return (await platform.transcript(conversationId)).filter((entry) => entry.kind === 'app.bot-message').length;
+}
+
+async function openSteerableTarget(): Promise<string> {
+  const session = await openSession(`ban-target-${Date.now().toString(36)}`, '可补话的任务会话');
+  const id = `ban-steer-${Date.now().toString(36)}`;
+  const now = Date.now();
+  platform.db.upsertTask({
+    id,
+    title: '可被补话的目标',
+    spec: 'spec',
+    priority: 'normal',
+    status: 'running',
+    fromBotId: alpha.id,
+    fromConversationId: alphaDm,
+    toBotId: alpha.id,
+    conversationId: session,
+    taskConversationId: session,
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '运行中',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+  return id;
 }
 
 async function upsertRunningTarget(): Promise<string> {
@@ -222,6 +250,42 @@ test('分身会话调用 spawn_subagent / assign_task / send_message / message_t
   assert.equal(afterTarget.updatedAt, beforeTarget.updatedAt, '不改已有任务');
 });
 
+test('八条拒绝文案都指出 report_to_user 这条出路', () => {
+  // 工单会话与分身会话里唯一的对外出口就是 report_to_user（写上一级工作卡，decision 还能发决定卡）。
+  // 文案进模型上下文，改文案时漏掉这一句，模型就只会干巴巴收尾。
+  const texts: Record<string, string> = {
+    ASSIGNMENT_SPAWN_REFUSAL,
+    ASSIGNMENT_ASSIGN_REFUSAL,
+    ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+    ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+    SUBAGENT_SPAWN_REFUSAL,
+    SUBAGENT_ASSIGN_REFUSAL,
+    SUBAGENT_SEND_MESSAGE_REFUSAL,
+    SUBAGENT_MESSAGE_TASK_REFUSAL,
+  };
+  assert.equal(Object.keys(texts).length, 8);
+  for (const [name, text] of Object.entries(texts)) {
+    assert.match(text, /report_to_user/, `${name} 没告诉模型出口是 report_to_user：${text}`);
+    // 术语保持「任务会话 / 分身会话」（D228 术语表），别引入新叫法。
+    assert.match(text, /^(任务会话|分身会话)里/, `${name} 的会话叫法漂了：${text}`);
+  }
+});
+
+test('subagent-coding 的技能索引行写明只在主对话可用', () => {
+  const skill = platform.listSkills(alpha.id).find((row) => row.name === 'subagent-coding');
+  assert.ok(skill, '仓库内置技能应对每个 Bot 可见');
+  // 索引里那一行是模型实际读到的文本：描述会被截到 SKILL_INDEX_DESCRIPTION_LIMIT，所以按截断后的行断言。
+  assert.match(
+    renderSkillLine(skill, SKILL_INDEX_DESCRIPTION_LIMIT),
+    /只在主对话可用/,
+    '索引行必须写明只在主对话可用，否则工单会话的模型会拿它当选项',
+  );
+  const body = platform.readSkill(alpha.id, 'subagent-coding');
+  assert.equal(body.ok, true);
+  assert.match(body.ok ? body.text : '', /本技能只在主对话可用/);
+  assert.match(body.ok ? body.text : '', /report_to_user/);
+});
+
 function completeRunningFor(botId: string): void {
   for (const row of platform.db.listTasks({ limit: 1000 })) {
     if (row.toBotId !== botId) continue;
@@ -265,6 +329,18 @@ test('主对话仍能派单、开分身、发消息（负对照）', async () =>
   });
   assert.equal(sent.ok, true, sent.message);
   assert.equal(await botMessageCount(betaDm), beforeMessages + 1);
+
+  // 工具层（带 fromConversationId）的这一格：UI / 人类那条不带会话的路径在 worker-conversation 里另有覆盖，
+  // 这里要证的是「判据认 DM 为主对话」。
+  const targetId = await openSteerableTarget();
+  const steered = await platform.messageTask({
+    taskId: targetId,
+    text: 'BAN-DM-MESSAGE 负对照',
+    mode: 'steer',
+    fromBotId: alpha.id,
+    fromConversationId: alphaDm,
+  });
+  assert.equal(steered.ok, true, steered.message);
 });
 
 test('定时会话原有拒绝不回归，send_message 仍可发', async () => {

@@ -15,6 +15,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { isLocalEnvId } from './conversation-env.js';
+import { isRoutineWorkerSession } from './session-kind.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 
@@ -71,7 +72,7 @@ export class SecretRequests {
     if (!this.deps.store.getBot(input.botId)) {
       return { ok: false, error: `找不到 Bot「${input.botId}」` };
     }
-    if (input.taskId?.startsWith('sched:')) {
+    if (isRoutineWorkerSession(input)) {
       return {
         ok: false,
         error: '定时任务的一次执行不支持等待交互式凭据输入，请在 Bot 设置的凭据库中提前配置该凭据。',

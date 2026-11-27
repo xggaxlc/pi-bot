@@ -11,7 +11,7 @@ import {
   renderCapabilityPrompt,
   rigidBehaviorGuidelines,
 } from './capabilities.js';
-import { isRoutineWorkerSession, isTaskOrSubagentSession } from './session-kind.js';
+import { isRoutineWorkerSession, isSubagentSession, isTaskOrSubagentSession } from './session-kind.js';
 
 /**
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, configured
@@ -119,9 +119,9 @@ export function buildThreadInstructions(params: {
   const roleParts: string[] = [];
   if (thread.kind === 'task') {
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
-    if (thread.taskId?.startsWith('sched:')) {
+    if (isRoutineWorkerSession(thread)) {
       roleParts.push(renderPrompt('thread/routine', threadVars));
-    } else if (thread.taskId?.startsWith('sa')) {
+    } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {
       roleParts.push(renderPrompt('thread/task', threadVars));
