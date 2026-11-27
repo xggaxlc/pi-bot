@@ -538,8 +538,9 @@ test('out-of-band decision closure drains the held inbox within one poll interva
   const closedAt = performance.now();
   assert.equal(platform.db.closeOpenDecisionsAnsweredByText(convId).length, 1);
   // 2000ms polling + 50ms durable checkpoint scheduling + 250ms scheduling/provider allowance.
-  await waitFor(() => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'old queue starts following out-of-band closure', 2300);
-  assert.ok(performance.now() - closedAt < 2300, 'out-of-band closure must drain within one poll plus scheduling allowance');
+  await waitFor(() => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'old queue starts following out-of-band closure', 2600);
+  // 2s 轮询 + 判断余量。实测 drain 2041–2089ms，阈值压到 2300 只剩 ~200ms 余量，load 高时会假红；放到 2600 留够。
+  assert.ok(performance.now() - closedAt < 2600, 'out-of-band closure must drain within one poll plus scheduling allowance');
   await waitFor(async () => !(await platform.liveState(convId)).running, 'old queue finishes');
   assert.equal((await platform.liveState(convId)).waitingForUser, undefined);
   assert.equal(answeredUserTurns.filter((text) => text.includes('QUEUED_FOLLOWUP')).length, 1);
