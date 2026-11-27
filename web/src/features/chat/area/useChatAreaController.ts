@@ -25,7 +25,13 @@ export interface UseChatAreaControllerParams {
   tasks: BoardTask[];
   schedules: ScheduledTask[];
   topicsPanel?: TopicsPanelData;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
+  onSendMessage: (
+    text: string,
+    mode?: SendMode,
+    files?: File[],
+    reply?: MessageReply,
+    stagedUploads?: string[],
+  ) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
   snapToBottomForSend: () => void;
@@ -103,9 +109,15 @@ export function useChatAreaController({
     return pick(fromQueue?.attachments);
   }, [lightbox, entries, liveState?.queue]);
 
-  const handleSendMessage = useCallback(async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
+  const handleSendMessage = useCallback(async (
+    text: string,
+    mode?: SendMode,
+    files?: File[],
+    reply?: MessageReply,
+    stagedUploads?: string[],
+  ) => {
     snapToBottomForSend();
-    await onSendMessage(text, mode, files, reply);
+    await onSendMessage(text, mode, files, reply, stagedUploads);
   }, [onSendMessage, snapToBottomForSend]);
 
   const handleAbort = useCallback(async () => {

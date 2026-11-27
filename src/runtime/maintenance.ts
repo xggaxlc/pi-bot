@@ -40,11 +40,12 @@ export const DAILY_RETRY_MS = HOUR;
  */
 export const MAINTENANCE_FIRST_DELAY_MS = 30_000;
 /**
- * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb`.
- * Above it the archive carries metadata only (D152): seven full copies of the attachments is how a backup
- * fills the disk it is supposed to protect.
+ * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb` AND below
+ * `UPLOADS_ARCHIVE_MAX_BYTES`. Above either limit the archive carries metadata only (D152): seven full copies
+ * of multi-gigabyte attachments would fill the disk the backup is supposed to protect.
  */
 export const UPLOADS_ARCHIVE_MAX_RATIO = 0.8;
+export const UPLOADS_ARCHIVE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /**
  * An unfinished `*.tar.tmp` older than this is certainly abandoned (G-35), not a `tar` that is still writing.
@@ -155,6 +156,8 @@ export interface MaintenanceDeps {
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
+  /** Override absolute cap for including `uploads/` in daily `bots-*.tar` (defaults to `UPLOADS_ARCHIVE_MAX_BYTES`). */
+  uploadsArchiveMaxBytes?: number;
 }
 
 /** A `tar` invocation that failed, with the tool's own stderr (the reason a user needs). */
@@ -296,6 +299,10 @@ export class MaintenanceService {
   private lastResult: DailyBackupResult | null = null;
 
   constructor(private readonly deps: MaintenanceDeps = {}) {}
+
+  private get uploadsArchiveMaxBytes(): number {
+    return this.deps.uploadsArchiveMaxBytes ?? UPLOADS_ARCHIVE_MAX_BYTES;
+  }
 
   private get dataDir(): string {
     return this.deps.dataDir ?? PATHS.data;
@@ -668,7 +675,9 @@ export class MaintenanceService {
     const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
     const sizes = await this.measureBots();
     const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
-    const overQuota = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
+    const overUploadsCap = usage.totalBytes > this.uploadsArchiveMaxBytes;
+    const overRatio = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
+    const overQuota = overRatio || overUploadsCap;
     const includesUploads = !overQuota;
     // G-37: second tier. Even without uploads the tree may be too big or the disk too tight: metadata only.
     const estimated = includesUploads ? sizes.total : sizes.withoutUploads;
@@ -733,13 +742,17 @@ export class MaintenanceService {
     const reason = metadataOnly
       ? `${degraded}，本次仅备份元数据，不含上传文件，也不含 home/`
       : overQuota
-      ? ratio > UPLOADS_ARCHIVE_MAX_RATIO
-        ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
-            UPLOADS_ARCHIVE_MAX_RATIO * 100,
-          )}%），本次只备元数据，不含上传文件`
-        : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
-            botsRatio * 100,
-          )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
+      ? overRatio
+        ? ratio > UPLOADS_ARCHIVE_MAX_RATIO
+          ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
+              UPLOADS_ARCHIVE_MAX_RATIO * 100,
+            )}%），本次只备元数据，不含上传文件`
+          : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+              botsRatio * 100,
+            )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
+        : `uploads 合计 ${usage.totalBytes} 字节，超过每日归档上限 ${Math.round(
+            this.uploadsArchiveMaxBytes / (1024 * 1024),
+          )} MB，本次只备元数据，不含上传文件`
       : undefined;
     if (reason) log.warn(`每日备份：${reason}`);
     else if (usage.totalBytes > 0) {

@@ -109,7 +109,13 @@ export interface ChatAreaProps {
   extCommandRequest?: { seq: number; command: ResolvedExtensionCommand } | null;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
+  onSendMessage: (
+    text: string,
+    mode?: SendMode,
+    files?: File[],
+    reply?: MessageReply,
+    stagedUploads?: string[],
+  ) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
   onSelectBot: (botId: string) => void;
@@ -297,8 +303,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setReplyTarget(entry);
     composerInputRef.current?.focus({ preventScroll: true });
   }, []);
-  const handleSendReply = useCallback(async (text: string, mode?: SendMode, files?: File[], submittedReply?: MessageReply) => {
-    await ctrl.handleSendMessage(text, mode, files, submittedReply);
+  const handleSendReply = useCallback(async (
+    text: string,
+    mode?: SendMode,
+    files?: File[],
+    submittedReply?: MessageReply,
+    stagedUploads?: string[],
+  ) => {
+    await ctrl.handleSendMessage(text, mode, files, submittedReply, stagedUploads);
     if (submittedReply) {
       setReplyTarget((current) => current?.id === submittedReply.entryId ? null : current);
     }

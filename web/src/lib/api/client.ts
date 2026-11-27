@@ -1,4 +1,5 @@
 import type { FollowUpView, MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
+import type { AttachmentKind } from '../attachments';
 import { markAuthRequired } from '../auth';
 import { continuePath } from '../continue';
 
@@ -23,15 +24,110 @@ export function withErrorCode(error: Error, body: unknown, status?: number): Err
   return error;
 }
 
+export interface StagedUploadResult {
+  stageId: string;
+  name: string;
+  kind: AttachmentKind;
+  mime: string;
+  bytes: number;
+}
+
+export function stageUpload(
+  botId: string,
+  file: File,
+  options?: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal },
+): Promise<StagedUploadResult> {
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    const url = `/api/bots/${encodeURIComponent(botId)}/uploads/stage`;
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Upload-Filename', encodeURIComponent(file.name || 'file'));
+    if (file.type) {
+      xhr.setRequestHeader('X-Upload-Mime', file.type);
+    }
+
+    const cleanupSignal = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      xhr.abort();
+    };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.upload.onprogress = (event) => {
+      if (!options?.onProgress) return;
+      const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
+      options.onProgress(event.loaded, total);
+    };
+
+    xhr.onabort = () => {
+      cleanupSignal();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    xhr.onerror = () => {
+      cleanupSignal();
+      reject(new Error('网络错误，附件上传失败'));
+    };
+
+    xhr.onload = () => {
+      cleanupSignal();
+      let parsed: unknown = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(parsed as StagedUploadResult);
+        return;
+      }
+      const errMessage =
+        (parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+          ? (parsed as { error: string }).error
+          : '') || `HTTP ${xhr.status}`;
+      reject(withErrorCode(new Error(errMessage), parsed, xhr.status));
+    };
+
+    xhr.send(file);
+  });
+}
+
+export async function deleteStagedUpload(botId: string, stageId: string): Promise<void> {
+  await api(`/api/bots/${encodeURIComponent(botId)}/uploads/stage/${encodeURIComponent(stageId)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function postMessage(
   botId: string,
-  input: { text: string; mode?: string; threadId?: string; files?: File[]; replyToEntryId?: string },
+  input: {
+    text: string;
+    mode?: string;
+    threadId?: string;
+    files?: File[];
+    stagedUploads?: string[];
+    replyToEntryId?: string;
+  },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
   const files = input.files ?? [];
+  const stagedUploads = input.stagedUploads ?? [];
   if (files.length === 0) {
     return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
       method: 'POST',
-      body: { text: input.text, mode: input.mode, threadId: input.threadId, replyToEntryId: input.replyToEntryId },
+      body: {
+        text: input.text,
+        mode: input.mode,
+        threadId: input.threadId,
+        replyToEntryId: input.replyToEntryId,
+        ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
+      },
     });
   }
   const form = new FormData();

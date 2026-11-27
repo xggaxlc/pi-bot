@@ -50,7 +50,7 @@ test('设置项已注册：类型 / 默认值 / 范围 / 分组', () => {
   const quota = getSpec('uploads.quotaMb');
   assert.ok(quota, 'uploads.quotaMb is registered');
   assert.equal(quota!.type, 'int');
-  assert.equal(quota!.default, 2048);
+  assert.equal(quota!.default, 10240);
   assert.equal(quota!.min, 100);
   assert.equal(quota!.max, 102400);
   assert.equal(quota!.group, 'data');
@@ -71,10 +71,10 @@ test('设置项已注册：类型 / 默认值 / 范围 / 分组', () => {
   assert.ok(SETTINGS.some((spec) => spec.key === 'runtime.maxTurns' && spec.outOfRange === undefined));
 });
 
-test('默认值：什么都没配时是 30 天 / 2048 MB / 1024 MB（1 GB）', () => {
+test('默认值：什么都没配时是 30 天 / 10240 MB（10 GB） / 1024 MB（1 GB）', () => {
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 30);
-  assert.equal(values['uploads.quotaMb'], 2048);
+  assert.equal(values['uploads.quotaMb'], 10240);
   assert.equal(values['uploads.botMaxFileMb'], 1024);
   assert.equal(resolveBotMaxAttachmentBytes(), 1024 * 1024 * 1024);
 });
@@ -87,7 +87,7 @@ test('老 settings.yaml 缺字段：缺失即默认，未知 key 依旧被忽略
   );
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 7, 'a present value wins');
-  assert.equal(values['uploads.quotaMb'], 2048, 'a missing value falls back to the default');
+  assert.equal(values['uploads.quotaMb'], 10240, 'a missing value falls back to the default');
   assert.equal(values['uploads.botMaxFileMb'], 1024, 'missing botMaxFileMb falls back to 1 GB');
   assert.equal(values['runtime.maxTurns'], 120, 'other keys keep working');
 
@@ -96,7 +96,7 @@ test('老 settings.yaml 缺字段：缺失即默认，未知 key 依旧被忽略
   const afterLegacy = resolveSettings().values;
   assert.equal(afterLegacy['compaction.enabled'], false, 'the legacy block still maps');
   assert.equal(afterLegacy['uploads.retentionDays'], 30);
-  assert.equal(afterLegacy['uploads.quotaMb'], 2048);
+  assert.equal(afterLegacy['uploads.quotaMb'], 10240);
   assert.equal(afterLegacy['uploads.botMaxFileMb'], 1024);
 });
 
@@ -139,7 +139,7 @@ test('PUT /api/settings：越界与非法值返回 400，且不落盘', async ()
   }
   const values = resolveSettings().values;
   assert.equal(values['uploads.retentionDays'], 30, 'a refused value changes nothing');
-  assert.equal(values['uploads.quotaMb'], 2048);
+  assert.equal(values['uploads.quotaMb'], 10240);
   assert.equal(values['uploads.botMaxFileMb'], 1024);
   assert.equal(fs.existsSync(PATHS.settings), false, 'nothing was written');
 });

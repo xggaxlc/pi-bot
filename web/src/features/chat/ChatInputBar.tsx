@@ -3,8 +3,8 @@ import { BotConfig, MessageReply, ModelInfo, SendMode, SkillCatalog, SkillEntry,
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
-import { FileText, Image as ImageIcon, X } from 'lucide-react';
-import { api } from '../../lib/api';
+import { FileText, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
+import { api, deleteStagedUpload, stageUpload } from '../../lib/api';
 import { activeSkillsFromCatalog } from '../../lib/slashCommands';
 import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
 import { prepareAttachments } from '../../lib/prepareAttachments';
@@ -32,13 +32,23 @@ interface PendingAttachment {
   kind: AttachmentKind;
   previewUrl?: string;
   shrunk?: boolean;
+  uploadStatus: 'uploading' | 'ready' | 'error';
+  progress: number;
+  stageId?: string;
+  uploadError?: string;
 }
 
 export interface ChatInputBarProps {
   activeBot: BotConfig | null;
   availableModels: ModelInfo[];
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
-  onSendMessage: (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => Promise<void>;
+  onSendMessage: (
+    text: string,
+    mode?: SendMode,
+    files?: File[],
+    reply?: MessageReply,
+    stagedUploads?: string[],
+  ) => Promise<void>;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
   reply?: MessageReply;
   running?: boolean;
@@ -102,6 +112,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const inFlightRef = useRef<Set<string>>(new Set());
   const activeBotIdRef = useRef(activeBot?.id);
   activeBotIdRef.current = activeBot?.id;
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const loadBotSkills = useCallback(async (botId: string, showLoading: boolean) => {
     if (inFlightRef.current.has(botId)) return;
@@ -191,6 +202,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   // 卸载才回收：切走时**不能** revoke（切回来预览还得能用），但组件都没了就没处显示，
   // 留着只会泄漏 blob。老实现完全没有这一步，等于每次切会话/退出都漏一批 Object URL。
   useEffect(() => () => {
+    for (const ctrl of uploadControllersRef.current.values()) {
+      ctrl.abort();
+    }
+    uploadControllersRef.current.clear();
     for (const items of bucketsRef.current.values()) {
       for (const item of items) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -198,6 +213,61 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     }
     bucketsRef.current.clear();
   }, []);
+
+  const updatePendingItem = useCallback(
+    (botId: string | undefined, itemId: string, patch: Partial<PendingAttachment>): boolean => {
+      const current = readAttachments(bucketsRef.current, botId);
+      const idx = current.findIndex((item) => item.id === itemId);
+      if (idx < 0) return false;
+      const updated = current.map((item, i) => (i === idx ? { ...item, ...patch } : item));
+      bucketsRef.current = writeAttachments(bucketsRef.current, botId, updated);
+      if (currentBotIdRef.current === botId) setPendingFiles(updated);
+      return true;
+    },
+    [],
+  );
+
+  const startStageUpload = useCallback(
+    async (botId: string, itemId: string, file: File) => {
+      uploadControllersRef.current.get(itemId)?.abort();
+      const ctrl = new AbortController();
+      uploadControllersRef.current.set(itemId, ctrl);
+      let lastPct = -1;
+
+      try {
+        const res = await stageUpload(botId, file, {
+          signal: ctrl.signal,
+          onProgress: (loaded, total) => {
+            const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+            if (pct === lastPct) return;
+            lastPct = pct;
+            updatePendingItem(botId, itemId, { progress: pct });
+          },
+        });
+        const stillExists = updatePendingItem(botId, itemId, {
+          uploadStatus: 'ready',
+          progress: 100,
+          stageId: res.stageId,
+          uploadError: undefined,
+        });
+        if (!stillExists) {
+          void deleteStagedUpload(botId, res.stageId).catch(() => undefined);
+        }
+      } catch (error) {
+        if (ctrl.signal.aborted) return;
+        const message = sendErrorMessage(error);
+        updatePendingItem(botId, itemId, {
+          uploadStatus: 'error',
+          uploadError: message,
+        });
+      } finally {
+        if (uploadControllersRef.current.get(itemId) === ctrl) {
+          uploadControllersRef.current.delete(itemId);
+        }
+      }
+    },
+    [updatePendingItem],
+  );
 
   const addFiles = useCallback(async (list: File[], directories: string[] = []) => {
     if (list.length === 0 && directories.length === 0) return;
@@ -220,36 +290,76 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     }
 
     if (prepared.length > 0) {
-      const next = [...existing];
+      const latest = readAttachments(bucketsRef.current, botId);
+      const next = [...latest];
+      const added: PendingAttachment[] = [];
       for (const item of prepared) {
-        next.push({
-          id: `${Date.now()}-${next.length}-${item.file.name}`,
+        const entry: PendingAttachment = {
+          id: `${Date.now()}-${next.length}-${Math.random().toString(36).slice(2, 7)}`,
           file: item.file,
           kind: item.kind,
           shrunk: item.shrunk,
           previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
-        });
+          uploadStatus: botId ? 'uploading' : 'ready',
+          progress: botId ? 0 : 100,
+        };
+        next.push(entry);
+        added.push(entry);
       }
       bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
       if (isCurrent()) setPendingFiles(next);
+      if (botId) {
+        for (const entry of added) {
+          void startStageUpload(botId, entry.id, entry.file);
+        }
+      }
     }
-  }, [activeBot?.id]);
+  }, [activeBot?.id, startStageUpload]);
 
   const removePending = useCallback((id: string) => {
     const botId = currentBotIdRef.current;
+    const activeCtrl = uploadControllersRef.current.get(id);
+    if (activeCtrl) {
+      activeCtrl.abort();
+      uploadControllersRef.current.delete(id);
+    }
     const { buckets, removed, items } = removeAttachment(bucketsRef.current, botId, id);
     bucketsRef.current = buckets;
     // 只有这里（用户显式移除）和「发送成功」「组件卸载」回收 Object URL。去重：从桶里摘掉后
     // 它就再也不会被 revoke 第二次，别在这里之外再对同一份 previewUrl 调 revoke。
     if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    if (removed?.stageId && botId) {
+      void deleteStagedUpload(botId, removed.stageId).catch(() => undefined);
+    }
     if (currentBotIdRef.current === botId) setPendingFiles(items);
   }, []);
+
+  const retryUpload = useCallback(
+    (id: string) => {
+      const botId = currentBotIdRef.current;
+      if (!botId) return;
+      const item = readAttachments(bucketsRef.current, botId).find((entry) => entry.id === id);
+      if (!item) return;
+      setAttachError('');
+      updatePendingItem(botId, id, { uploadStatus: 'uploading', progress: 0, uploadError: undefined });
+      void startStageUpload(botId, id, item.file);
+    },
+    [startStageUpload, updatePendingItem],
+  );
 
   const handleSendText = useCallback(async (text: string, forcedMode?: SendMode) => {
     // 发送目标在按下 Enter 那一刻定死：await 期间用户可能已经切到别的 Bot。
     const botId = activeBot?.id;
     const files = pendingFiles.map((item) => item.file);
     if ((!text && files.length === 0) || sending || !activeBot) return;
+    if (pendingFiles.some((item) => item.uploadStatus === 'uploading')) {
+      setAttachError('附件仍在上传中，请稍候再发送。');
+      return;
+    }
+    if (pendingFiles.some((item) => item.uploadStatus === 'error')) {
+      setAttachError('有附件上传失败，请重试或移除后再发送。');
+      return;
+    }
 
     onBeforeSend?.();
 
@@ -257,12 +367,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     const taken = takeAttachments(bucketsRef.current, botId);
     bucketsRef.current = taken.buckets;
     const snapshot = taken.taken;
+    const stagedUploads = snapshot.map((item) => item.stageId).filter((id): id is string => Boolean(id));
     if (currentBotIdRef.current === botId) setPendingFiles([]);
     setAttachError('');
 
     setSending(true);
     try {
-      await onSendMessage(text, forcedMode, files, reply);
+      await onSendMessage(text, forcedMode, files, reply, stagedUploads.length > 0 ? stagedUploads : undefined);
       for (const item of snapshot) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
@@ -338,6 +449,30 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
                   </span>
                 </Hint>
               )}
+              {item.uploadStatus === 'uploading' && (
+                <span className="shrink-0 rounded-full bg-[var(--bg-hover)] px-1.5 text-[10px] leading-4 tabular-nums text-[var(--text-muted)]">
+                  {item.progress}%
+                </span>
+              )}
+              {item.uploadStatus === 'error' && (
+                <>
+                  <Hint label={item.uploadError || '上传失败'}>
+                    <span className="shrink-0 rounded-full bg-rose-500/12 px-1.5 text-[10px] leading-4 text-rose-600 dark:text-rose-400">
+                      失败
+                    </span>
+                  </Hint>
+                  <Hint label="重试上传">
+                    <button
+                      type="button"
+                      onClick={() => retryUpload(item.id)}
+                      className="w-5 h-5 rounded-full flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      aria-label={`重试上传 ${item.file.name}`}
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  </Hint>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => removePending(item.id)}
@@ -351,7 +486,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         })}
       </ul>
     );
-  }, [pendingFiles, brokenPreviews, imagePendingFiles, onOpenLightbox, removePending]);
+  }, [pendingFiles, brokenPreviews, imagePendingFiles, onOpenLightbox, removePending, retryUpload]);
 
   const handleRunExtensionCommand = useCallback(
     async (command: ResolvedExtensionCommand, args: string) => {

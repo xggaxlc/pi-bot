@@ -178,6 +178,43 @@ test('multipart 只在发消息接口放行', async () => {
   assert.equal(elsewhere.status, 415);
 });
 
+test('application/octet-stream 只在流式暂存上传接口放行，仍守 Origin 闸门', async () => {
+  const bot = platform.store.createBot({ name: 'StreamUploader' });
+  const sameOrigin = {
+    origin: 'http://192.0.2.10:3210',
+    host: '192.0.2.10:3210',
+    'content-type': 'application/octet-stream',
+    'x-upload-filename': encodeURIComponent('empty.txt'),
+  };
+  // 过了 writeGuard 闸门，进到路由自己的校验（空内容 → 400，而不是 415）
+  const allowedRes = await app.request(`http://pi-bot.test/api/bots/${bot.id}/uploads/stage`, {
+    method: 'POST',
+    headers: sameOrigin,
+    body: new Uint8Array(0),
+  });
+  assert.equal(allowedRes.status, 400);
+
+  // 跨站 Origin 仍然 403
+  const evilRes = await app.request(`http://pi-bot.test/api/bots/${bot.id}/uploads/stage`, {
+    method: 'POST',
+    headers: {
+      origin: 'https://evil.example',
+      host: '192.0.2.10:3210',
+      'content-type': 'application/octet-stream',
+    },
+    body: 'hello',
+  });
+  assert.equal(evilRes.status, 403);
+
+  // 其他写接口发 application/octet-stream 仍然 415
+  const otherRes = await app.request('http://pi-bot.test/api/bots', {
+    method: 'POST',
+    headers: sameOrigin,
+    body: 'hello',
+  });
+  assert.equal(otherRes.status, 415);
+});
+
 test('GET / HEAD / OPTIONS 与 SSE 不受影响，即使是跨站 Origin', async () => {
   const headers = { origin: 'https://evil.example', host: '192.0.2.10:3210', 'content-type': 'text/plain' };
   assert.equal((await app.request('http://pi-bot.test/api/bots', { headers })).status, 200);

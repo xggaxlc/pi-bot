@@ -116,9 +116,9 @@ export function registerSettings(app: Hono, platform: Platform): void {
     const trash = trashedUploadsUsage();
     return c.json({
       ...usage,
-      quotaMb: Number(values['uploads.quotaMb']) || 2048,
+      quotaMb: Number(values['uploads.quotaMb']) || 10240,
       retentionDays: Number(values['uploads.retentionDays']) || 30,
-      quotaBytes: (Number(values['uploads.quotaMb']) || 2048) * 1024 * 1024,
+      quotaBytes: (Number(values['uploads.quotaMb']) || 10240) * 1024 * 1024,
       /** 回收站（D180）：设置页只显示条数，不给文件名与路径。 */
       trashFiles: trash.files,
       trashBytes: trash.bytes,

@@ -10,14 +10,14 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-attachments-sharp-'))
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { AttachmentError, storeAttachments } = await import('../src/media/inbound-attachments.js');
+const { AttachmentError, MAX_IMAGE_INPUT_BYTES, storeAttachments } = await import('../src/media/inbound-attachments.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-test('downsamples image > 2000px down to fit inside 2000x2000 box', async () => {
-  // 3000x1500 PNG should downscale to 2000x1000
+test('downsamples image > 1568px down to fit inside 1568x1568 box', async () => {
+  // 3000x1500 PNG should downscale to 1568x784
   const original = await sharp({
     create: {
       width: 3000,
@@ -40,8 +40,8 @@ test('downsamples image > 2000px down to fit inside 2000x2000 box', async () => 
 
   // Verify the downscaled dimensions on disk
   const onDiskMeta = await sharp(item.path).metadata();
-  assert.equal(onDiskMeta.width, 2000);
-  assert.equal(onDiskMeta.height, 1000);
+  assert.equal(onDiskMeta.width, 1568);
+  assert.equal(onDiskMeta.height, 784);
 
   // Inlined base64 data must match stored file
   const onDiskBuffer = fs.readFileSync(item.path);
@@ -90,7 +90,7 @@ test('rejects corrupted image file with AttachmentError', async () => {
   );
 });
 
-test('rejects GIF > 2000px per D10 rule (no silent frame dropping)', async () => {
+test('rejects GIF > 1568px per D10 rule (no silent frame dropping)', async () => {
   const bigGif = await sharp({
     create: {
       width: 2400,
@@ -108,7 +108,7 @@ test('rejects GIF > 2000px per D10 rule (no silent frame dropping)', async () =>
     },
     (err: unknown) => {
       assert.ok(err instanceof AttachmentError);
-      assert.match((err as Error).message, /尺寸超过 2000×2000/);
+      assert.match((err as Error).message, /尺寸超过 1568×1568/);
       return true;
     },
   );
@@ -230,7 +230,7 @@ test('rejects corrupted BMP with AttachmentError', async () => {
   );
 });
 
-test('transcodes TIFF opaque -> JPEG and TIFF with alpha -> WebP, downscaling > 2000px', async () => {
+test('transcodes TIFF opaque -> JPEG and TIFF with alpha -> WebP, downscaling > 1568px', async () => {
   const opaqueTiff = await sharp({
     create: { width: 2400, height: 1200, channels: 3, background: { r: 20, g: 120, b: 220 } },
   }).tiff().toBuffer();
@@ -250,8 +250,8 @@ test('transcodes TIFF opaque -> JPEG and TIFF with alpha -> WebP, downscaling > 
   assert.equal(saved[0].mime, 'image/jpeg');
   assert.ok(saved[0].storedName.endsWith('.jpg'));
   const scanMeta = await sharp(saved[0].path).metadata();
-  assert.equal(scanMeta.width, 2000);
-  assert.equal(scanMeta.height, 1000);
+  assert.equal(scanMeta.width, 1568);
+  assert.equal(scanMeta.height, 784);
 
   assert.equal(saved[1].mime, 'image/webp');
   assert.ok(saved[1].storedName.endsWith('.webp'));
@@ -282,8 +282,8 @@ test('transcodes AVIF when sharp supports heif/avif in this environment', async 
   assert.equal(meta.height, 90);
 });
 
-test('applies EXIF orientation before checking 2000px bounds', async () => {
-  // 2400x1200 with EXIF orientation 6 (rotated 90deg CW -> effective 1200x2400 -> downscales to 1000x2000)
+test('applies EXIF orientation before checking 1568px bounds', async () => {
+  // 2400x1200 with EXIF orientation 6 (rotated 90deg CW -> effective 1200x2400 -> downscales to 784x1568)
   const rotated = await sharp({
     create: { width: 2400, height: 1200, channels: 3, background: { r: 30, g: 60, b: 90 } },
   }).withMetadata({ orientation: 6 }).jpeg().toBuffer();
@@ -294,6 +294,23 @@ test('applies EXIF orientation before checking 2000px bounds', async () => {
 
   assert.equal(saved.length, 1);
   const meta = await sharp(saved[0].path).metadata();
-  assert.equal(meta.width, 1000);
-  assert.equal(meta.height, 2000);
+  assert.equal(meta.width, 784);
+  assert.equal(meta.height, 1568);
+});
+
+test('image pre-compression limit is 20MB and rejects oversized input cleanly', async () => {
+  assert.equal(MAX_IMAGE_INPUT_BYTES, 20 * 1024 * 1024);
+  const png = await sharp({
+    create: { width: 40, height: 40, channels: 3, background: { r: 10, g: 20, b: 30 } },
+  }).png().toBuffer();
+
+  await assert.rejects(
+    () =>
+      storeAttachments(
+        'bot-test',
+        [{ name: 'huge.png', mime: 'image/png', bytes: png }],
+        { maxImageInputBytes: 10 },
+      ),
+    (err: unknown) => err instanceof AttachmentError && /超过/.test(err.message),
+  );
 });

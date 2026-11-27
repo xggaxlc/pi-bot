@@ -23,6 +23,11 @@ const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/extensions\/import$/ },
 ];
 
+/** 收流式二进制直传（application/octet-stream）的写接口。 */
+const STREAM_UPLOAD_ROUTES: Array<{ method: string; path: RegExp }> = [
+  { method: 'POST', path: /^\/api\/bots\/[^/]+\/uploads\/stage$/ },
+];
+
 export interface WriteGuardOptions {
   /** 额外允许的来源（完整 origin，如 `https://bot-host.example.ts.net`），默认空。 */
   allowedOrigins?: readonly string[];
@@ -111,7 +116,10 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
       const type = mediaType(c.req.header('content-type'));
       const multipartOk =
         type === 'multipart/form-data' && MULTIPART_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
-      if (type !== 'application/json' && !multipartOk) {
+      const streamOk =
+        type === 'application/octet-stream' &&
+        STREAM_UPLOAD_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
+      if (type !== 'application/json' && !multipartOk && !streamOk) {
         return c.json({ error: '写接口只接受 Content-Type: application/json', code: 'unsupported_media_type' }, 415);
       }
     }

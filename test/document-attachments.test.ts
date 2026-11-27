@@ -12,6 +12,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 const {
   AttachmentError,
   MAX_DOCUMENT_BYTES,
+  MAX_TEXT_BYTES,
+  MAX_TOTAL_ATTACHMENTS_BYTES,
   modelContent,
   storeAttachments,
   uploadContentType,
@@ -79,19 +81,25 @@ test('common document and archive formats (PPTX, DOCX, XLSX, ZIP) are stored on 
   assert.ok(fs.existsSync(zip.path));
 });
 
-test('document exceeding 30MB is rejected with informative error', async () => {
-  // Create a buffer just over 30MB
-  const oversizedBytes = Buffer.alloc(MAX_DOCUMENT_BYTES + 1024);
+test('document and text limits are 500MB and oversized document is rejected with informative error', async () => {
+  assert.equal(MAX_DOCUMENT_BYTES, 500 * 1024 * 1024);
+  assert.equal(MAX_TEXT_BYTES, 500 * 1024 * 1024);
+  assert.equal(MAX_TOTAL_ATTACHMENTS_BYTES, 1024 * 1024 * 1024);
 
+  const over1Mb = Buffer.alloc(1024 * 1024 + 1024);
   await assert.rejects(
     async () => {
-      await storeAttachments('bot-doc-test', [
-        { name: 'huge-data.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: oversizedBytes },
-      ]);
+      await storeAttachments(
+        'bot-doc-test',
+        [
+          { name: 'huge-data.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: over1Mb },
+        ],
+        { maxDocumentBytes: 1024 * 1024 },
+      );
     },
     (err: unknown) => {
       assert.ok(err instanceof AttachmentError);
-      assert.match(err.message, /超过 30MB，请缩小后再发。/);
+      assert.match(err.message, /超过 1MB，请缩小后再发。/);
       return true;
     },
   );

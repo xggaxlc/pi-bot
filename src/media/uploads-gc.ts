@@ -404,7 +404,7 @@ export function uploadsGcPolicy(): UploadsGcPolicy {
   const quota = Number(values['uploads.quotaMb']);
   return {
     retentionDays: Number.isFinite(days) && days > 0 ? days : 30,
-    quotaMb: Number.isFinite(quota) && quota > 0 ? quota : 2048,
+    quotaMb: Number.isFinite(quota) && quota > 0 ? quota : 10240,
   };
 }
 

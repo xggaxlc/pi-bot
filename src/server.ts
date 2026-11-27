@@ -668,6 +668,10 @@ if (!process.env.PI_BOT_NO_SERVE) {
   const httpServer = serve({ fetch: app.fetch, port }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
   });
+  // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout cutting them off.
+  if ('requestTimeout' in httpServer) {
+    httpServer.requestTimeout = 30 * 60 * 1000;
+  }
   desktopWs = attachDesktopWebSocket(httpServer, desktopService, {
     allowedHosts: extraAllowedHosts,
     allowedOrigins,

@@ -10,8 +10,11 @@ import type { Cursor } from '@earendil-works/pi-durable';
 import {
   AttachmentError,
   buildUploadContentDisposition,
+  deleteStagedUpload,
+  isValidStageId,
   parseByteRange,
   resolveUpload,
+  stageUploadStream,
   uploadContentType,
 } from '../media/inbound-attachments.js';
 import type { IncomingFile } from '../media/inbound-attachments.js';
@@ -45,6 +48,7 @@ const sendMessageSchema = obj({
   mode: opt(oneOf(['steer', 'followUp', 'interrupt'] as const)),
   threadId: opt(str()),
   replyToEntryId: opt(str()),
+  stagedUploads: opt(arr(str())),
 });
 
 const markReadSchema = obj({
@@ -501,19 +505,74 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
   });
 
+  /** Stream one inbound attachment into `.staging/` without buffering large payloads in RAM. */
+  app.post('/api/bots/:id/uploads/stage', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const rawHeaderName = c.req.header('x-upload-filename');
+    let name = c.req.query('filename') ?? 'file';
+    if (rawHeaderName !== undefined) {
+      try {
+        name = decodeURIComponent(rawHeaderName);
+      } catch {
+        return c.json({ error: '文件名编码无效', code: 'invalid_filename' }, 400);
+      }
+    }
+    const mime = c.req.header('x-upload-mime') ?? '';
+    const rawLength = c.req.header('content-length');
+    const parsedLength = rawLength !== undefined && rawLength.trim() !== '' ? Number(rawLength) : undefined;
+    const contentLength = parsedLength !== undefined && Number.isFinite(parsedLength) ? parsedLength : undefined;
+
+    try {
+      const staged = await stageUploadStream({
+        botId,
+        name: name || 'file',
+        mime,
+        contentLength,
+        stream: c.req.raw.body,
+      });
+      return c.json({
+        stageId: staged.stageId,
+        name: staged.name,
+        kind: staged.kind,
+        mime: staged.mime,
+        bytes: staged.bytes,
+      });
+    } catch (error) {
+      if (error instanceof AttachmentError) {
+        return c.json({ error: error.message, code: 'attachment_error' }, 400);
+      }
+      throw error;
+    }
+  });
+
+  app.delete('/api/bots/:id/uploads/stage/:stageId', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const stageId = c.req.param('stageId');
+    if (!isValidStageId(stageId)) {
+      return c.json({ error: '无效的暂存标识', code: 'invalid_stage_id' }, 400);
+    }
+    deleteStagedUpload(botId, stageId);
+    return c.json({ ok: true });
+  });
+
   /** Submit user input. Returns immediately: the answer arrives through `/api/events`. */
   app.post('/api/bots/:id/messages', async (c) => {
     const botId = c.req.param('id');
     if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
     try {
       const body = await readMessagePayload(c);
-      if (!body.text.trim() && body.files.length === 0) return c.json({ error: '请输入文字或添加文件' }, 400);
+      if (!body.text.trim() && body.files.length === 0 && (body.stagedUploads?.length ?? 0) === 0) {
+        return c.json({ error: '请输入文字或添加文件' }, 400);
+      }
       const result = await platform.sendUserMessage({
         botId,
         text: body.text,
         mode: body.mode,
         threadId: body.threadId,
         files: body.files,
+        stagedUploads: body.stagedUploads,
         replyToEntryId: body.replyToEntryId,
       });
       // D239：用户自己发了消息时关决定卡；D259：若正在等待答复，则优先处理这句新消息。
@@ -537,6 +596,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     threadId?: string;
     replyToEntryId?: string;
     files: IncomingFile[];
+    stagedUploads?: string[];
   }> {
     const type = c.req.header('content-type') ?? '';
     if (type.includes('multipart/form-data')) {
@@ -563,6 +623,13 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
     const body = await parseJsonBody(c, sendMessageSchema);
     const mode = body.mode;
-    return { text: body.text ?? '', mode, threadId: body.threadId, replyToEntryId: body.replyToEntryId, files: [] };
+    return {
+      text: body.text ?? '',
+      mode,
+      threadId: body.threadId,
+      replyToEntryId: body.replyToEntryId,
+      files: [],
+      stagedUploads: body.stagedUploads,
+    };
   }
 }

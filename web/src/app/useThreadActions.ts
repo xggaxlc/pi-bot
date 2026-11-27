@@ -24,7 +24,7 @@ export function useThreadActions(params: {
   const { activeBotId, conversationId, loadTopics } = params;
 
   const handleSendMessage = useCallback(
-    async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply) => {
+    async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply, stagedUploads?: string[]) => {
       if (!activeBotId) return;
 
       const currentLive = store.get().threads.live;
@@ -77,7 +77,8 @@ export function useThreadActions(params: {
           text,
           mode: chosenMode,
           threadId: conversationId || undefined,
-          files,
+          files: stagedUploads && stagedUploads.length > 0 ? undefined : files,
+          stagedUploads,
           replyToEntryId: reply?.entryId,
         });
 
