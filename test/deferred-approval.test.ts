@@ -130,6 +130,19 @@ const provider = http.createServer((req, res) => {
           writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } }]);
           return;
         }
+        const runawayUser = [...messages]
+          .reverse()
+          .find((m) => m.role === 'user' && messageText(m).includes('RUNAWAY_MIXED_BASH:'));
+        if (runawayUser && text.includes('操作需要用户审批，已挂起等待确认')) {
+          const runawayMatch = messageText(runawayUser).match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+          if (runawayMatch) {
+            writeSseToolCalls(res, [
+              { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+              { id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayMatch[2].trim() } },
+            ]);
+            return;
+          }
+        }
         if (text.includes('操作需要用户审批，已挂起等待确认')) {
           writeSseText(res, '操作已挂起等待您的审批。');
           return;
@@ -168,7 +181,8 @@ const provider = http.createServer((req, res) => {
               m.role === 'user' &&
               (messageText(m).includes('RUN_BASH:') ||
                 messageText(m).includes('PARALLEL_BASH:') ||
-                messageText(m).includes('BUSY_MIXED_BASH:')),
+                messageText(m).includes('BUSY_MIXED_BASH:') ||
+                messageText(m).includes('RUNAWAY_MIXED_BASH:')),
           );
         const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
         const parallelMatch = priorText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
@@ -191,6 +205,26 @@ const provider = http.createServer((req, res) => {
           writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: cmdMatch[1].trim() } }]);
           return;
         }
+        const runawayResumeMatch = priorText.match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+        if (runawayResumeMatch) {
+          writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayResumeMatch[1].trim() } }]);
+          return;
+        }
+      }
+
+      if (userText.includes('NEW_TURN_LIST_DIR')) {
+        answeredUserTurns.push(userText);
+        writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } }]);
+        return;
+      }
+
+      const runawayPromptMatch = userText.match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+      if (runawayPromptMatch) {
+        writeSseToolCalls(res, [
+          { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+          { id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayPromptMatch[1].trim() } },
+        ]);
+        return;
       }
 
       const parallelMatch = userText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
@@ -773,6 +807,95 @@ test('aborting a busy conversation does not replay queued app.approval-resume wh
     gate.release();
     activeBusyGate = undefined;
   }
+});
+
+test('mixed round with unresolved pending approval hard-brakes subsequent tool rounds without duplicate approvals', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'RunawayHardBrakeBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker1 = path.join(data, 'marker-runaway-1.txt');
+  const marker2 = path.join(data, 'marker-runaway-2.txt');
+  const reqBefore = llmRequests;
+
+  await platform.sendUserMessage({
+    botId: bot.id,
+    text: `RUNAWAY_MIXED_BASH:printf primary > ${JSON.stringify(marker1)}|printf runaway > ${JSON.stringify(marker2)}`,
+  });
+
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'runaway mixed round pending approval',
+  );
+  await waitUntilWaitingForUser(platform, convId, 'hard brake terminates runaway tool round into card hold');
+
+  assert.equal(
+    platform.listApprovals('pending').filter((a) => a.conversationId === convId).length,
+    1,
+    'blocked subsequent round must not create duplicate approval cards',
+  );
+  assert.equal(fs.existsSync(marker1), false);
+  assert.equal(fs.existsSync(marker2), false);
+  assert.equal(
+    llmRequests - reqBefore,
+    2,
+    'run must stop after Round 1 + intercepted Round 2 without entering Round 3',
+  );
+
+  const decided = await platform.decideApproval(pending.id, 'allow');
+  assert.equal(decided?.status, 'allowed');
+  await waitFor(() => fs.existsSync(marker1), 'approved primary command executed after hard-brake release');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed run idle after hard-brake');
+  assert.equal(fs.readFileSync(marker1, 'utf8'), 'primary');
+  assert.equal(fs.existsSync(marker2), false, 'disobedient Round 2 command must remain unexecuted');
+});
+
+test('new user message after hard brake starts a fresh run and executes tools normally while leaving old approval pending', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'NewTurnAfterBrakeBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const markerHeld = path.join(data, 'marker-brake-held.txt');
+  const markerBlocked = path.join(data, 'marker-brake-blocked.txt');
+  await platform.sendUserMessage({
+    botId: bot.id,
+    text: `RUNAWAY_MIXED_BASH:printf held > ${JSON.stringify(markerHeld)}|printf blocked > ${JSON.stringify(markerBlocked)}`,
+  });
+
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'held pending approval before new user turn',
+  );
+  await waitUntilWaitingForUser(platform, convId, 'hard-braked turn parked in waitingForUser');
+
+  const hono = new Hono();
+  registerThreads(hono, platform);
+  answeredUserTurns.length = 0;
+
+  const posted = await hono.request(`/api/bots/${bot.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'NEW_TURN_LIST_DIR' }),
+  });
+  assert.equal(posted.status, 200);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    const entries = await platform.transcript(convId);
+    return entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('工具执行完毕：'))
+      ? entries
+      : false;
+  }, 'new user turn executed list_dir without being blocked by prior run pause');
+
+  assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
+  assert.equal(fs.existsSync(markerHeld), false);
+  assert.equal(fs.existsSync(markerBlocked), false);
+
+  await platform.abortThread(convId);
+  assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
 });
 
 test('BotDb migrates legacy v4 approvals table to v5 without dropping rows', () => {
