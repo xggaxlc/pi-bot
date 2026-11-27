@@ -78,6 +78,8 @@ function writeSseToolCalls(
 }
 
 let llmRequests = 0;
+/** 嵌套 codemode 场景：让模型在拿到挂起结果后「继续调工具」，用来验证刹车有没有终结本轮。 */
+let nestedCodemodeRun = false;
 let callCounter = 0;
 const answeredUserTurns: string[] = [];
 
@@ -114,6 +116,10 @@ const provider = http.createServer((req, res) => {
 
       if (last?.role === 'tool') {
         const text = messageText(last);
+        if (nestedCodemodeRun && text.includes('已挂起等待确认')) {
+          writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: 'printf nested-round2' } }]);
+          return;
+        }
         const busyMixedUser = [...messages]
           .reverse()
           .find((m) => m.role === 'user' && messageText(m).includes('BUSY_MIXED_BASH:'));
@@ -218,6 +224,20 @@ const provider = http.createServer((req, res) => {
         return;
       }
 
+      const nestedCodeMatch = userText.match(/NESTED_CODEMODE_BASH:([^\n]+)/);
+      if (nestedCodeMatch) {
+        writeSseToolCalls(res, [
+          {
+            id: `tc_${++callCounter}`,
+            name: 'codemode',
+            args: {
+              code: `const r = await tools.bash({ command: ${JSON.stringify(nestedCodeMatch[1].trim())} });\nreturn r;`,
+            },
+          },
+        ]);
+        return;
+      }
+
       const runawayPromptMatch = userText.match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
       if (runawayPromptMatch) {
         writeSseToolCalls(res, [
@@ -280,6 +300,7 @@ const { registerApprovals } = await import('../src/routes/approvals.js');
 const { registerThreads } = await import('../src/routes/threads.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
 const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../src/db.js');
+const { brakeDecision } = await import('../src/plugins/security.js');
 
 saveSecurityPolicy({ preset: 'standard' });
 
@@ -939,4 +960,65 @@ test('BotDb migrates legacy v4 approvals table to v5 without dropping rows', () 
   } finally {
     fs.rmSync(legacyDir, { recursive: true, force: true });
   }
+});
+
+test('codemode 脚本里被挂起的审批把刹车冒泡到父调用：本轮就停，不多要一轮模型请求', async () => {
+  const platform = activePlatform!;
+  const created = createAskShellBot(platform, 'CodemodeBrakeBot');
+  const bot = platform.store.saveBot({ ...created, plugins: { add: ['codemode'] } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-codemode-nested.txt');
+  const reqBefore = llmRequests;
+  nestedCodemodeRun = true;
+  try {
+    await platform.sendUserMessage({
+      botId: bot.id,
+      text: `NESTED_CODEMODE_BASH:printf nested > ${JSON.stringify(marker)}`,
+    });
+
+    const pending = await waitFor(
+      () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+      'nested codemode pending approval',
+    );
+    await waitUntilWaitingForUser(platform, convId, 'nested approval terminates the round into card hold');
+
+    // 嵌套调用的结果带不了 control（底座 nestedResult 丢掉），必须由最外层 codemode 调用承载 terminate；
+    // 没有冒泡时这里会是 2：codemode 照常完成，模型被多要一轮。
+    assert.equal(
+      llmRequests - reqBefore,
+      1,
+      'nested deferral must end its own round: exactly one model request',
+    );
+    assert.equal(fs.existsSync(marker), false, 'command waiting for approval must not execute');
+    assert.equal(
+      platform.listApprovals('pending').filter((a) => a.conversationId === convId).length,
+      1,
+      'nested deferral must not create duplicate approvals',
+    );
+
+    const entries = await platform.transcript(convId);
+    const codemodeEntry = entries.find((e) => e.role === 'tool' && e.toolName === 'codemode');
+    assert.ok(codemodeEntry, 'codemode call should appear in the timeline');
+    const codemodeText = String(codemodeEntry.text ?? '');
+    assert.ok(codemodeText.includes('已挂起等待确认'), `parent result should explain the suspension: ${codemodeText}`);
+    assert.ok(codemodeText.includes(pending.id), 'parent result should carry the approval id');
+  } finally {
+    nestedCodemodeRun = false;
+  }
+});
+
+test('brakeDecision 不依赖 run.turns 单调：同一个 run 的计数重来（onYield / continue）仍要拦住', () => {
+  const paused = { runFirst: 12, pausedAtTurn: 3 };
+  // 常态：轮次往前走一格 → 拦。
+  assert.deepEqual(brakeDecision(paused, 12, 4), { block: true, restart: false });
+  // onYield 续跑 / 失败后 continue 会把 turns 归零而 run.first 不变：旧判据（turns > pausedAtTurn）在此放行，
+  // 等于审批未决时让工具真跑起来，而且 first 没变、状态也永远不清理。
+  assert.deepEqual(brakeDecision(paused, 12, 0), { block: true, restart: true });
+  assert.deepEqual(brakeDecision(paused, 12, 3), { block: true, restart: true });
+  // 换了 run（用户新消息）：解除。
+  assert.deepEqual(brakeDecision(paused, 13, 1), { block: false, restart: false });
+  // 读不到轮次：宁可刹住（fail-safe），不能当成「没暂停」。
+  assert.deepEqual(brakeDecision(paused, 12, undefined), { block: true, restart: true });
 });

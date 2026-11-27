@@ -177,6 +177,13 @@
 
 工作卡怎么把这些 entry 折到一起，见 [`collab.md`](collab.md)。
 
+## 工具审批的挂起、恢复与硬刹车（#538 / #540）
+
+- **挂起即刹车**：一轮工具调用里出现「等用户审批」的调用之后，同一 run 的后续轮次不再执行工具 —— `src/plugins/security.ts` 记下 `run.first` 与当时的轮次，下一轮 `beforeTool` 全部拦下，`afterTool` 回 `control: { terminate: true }` 结束本轮。审批被决定/释放，或者用户发来新消息（换了 run）才解除。**嵌套在 codemode 脚本里的调用自己带不了 `control`**（底座 `nestedResult()` 只给模型发起的调用），所以要把 terminate 冒泡到最外层那个调用上：否则父调用（codemode）照常完成，模型多跑一轮、审批卡晚一轮才弹（实测同一场景 2 轮 → 冒泡后 1 轮，`test/deferred-approval.test.ts` 的 codemode 用例守着）。
+- **轮次计数不单调**：`live.run.turns` 在 `onYield` 续跑、以及失败后的 `continue`（沿用 `run.first`）里会从 0 重新计数。刹车判据不能写成 `turns > pausedAtTurn`——那一刻它会放行，等于审批未决时让工具真跑起来，而且 `first` 没变、状态也永远不会被清理。按「计数没往前走 = 同一次 run 的计数重来」重新锚定（`brakeDecision()`，纯函数，单测覆盖）。
+- **批准的结论怎么送回去**：轮次已经结束（card-hold，`live.waitingForUser`）时用 `followUp` 排在队尾，等卡片答完再跑；轮次还在跑（工具正在执行，例如并行的另一个调用）时用 `steer` 在下一个 `postTools` 边界即时生效，不排队、也不出现在 `live.queue`。
+- **abort 时不重放 `app.approval-resume`**：停止按钮先 `releaseApprovals`（未决审批置 `denied`、未消费的 grant 置 `consumed`），再 abort，重放它等于拿被吊销的授权去叫醒已停的会话。代价是「已批准但还没消费」的那一次审批一并作废，下次遇到同样的调用要重新问一遍；好处是不留悬挂的授权行。
+
 ## 历史 entry 不可改写
 
 durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠「文件已不在」，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了让界面消失去改 `data.attachments`：没有编辑 API，硬改 sqlite 会破坏重放。
