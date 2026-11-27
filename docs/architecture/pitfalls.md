@@ -116,6 +116,11 @@
 ## 平台与智能体安全
 
 - **工具创建的 Bot 默认不继承 security**：工具创建的 Bot 不继承 security（`inheritSecurity:false`），与 API 路径默认继承不同，属刻意的收紧（防提权）。
+- **`control` 只对模型发起的调用生效，嵌套调用上的 `control` 会被底座丢掉**：
+  - **现象**：想在「嵌套调用」上结束轮次（例如 codemode 脚本里的 `tools.bash()` 被审批拦住后想让本轮停下）时，把 `control: { terminate: true }` 挂在嵌套结果上没有任何效果——脚本照常往下跑、父调用照常完成，模型被多要一轮。
+  - **原因**：pi-durable 的 `nestedResult()` 明确「without `control`, which only model-issued calls apply」，`settle()` 也只在 `input.kind !== 'nested'` 时把 `control` 写进 `settled`。
+  - **正确做法**：把意图冒泡到最外层那个模型发起的调用（`src/plugins/security.ts` 的 `nestedDeferrals`：`beforeTool` 按父调用 id 归档，`afterTool` 逐级上抛，顶层调用再返回带 `terminate` 的结果）。同一个坑也适用于任何「想让 codemode 里的某个子调用结束整轮」的新逻辑。
+  - **门禁**：`test/deferred-approval.test.ts` 的 codemode 用例断言「嵌套挂起只花掉 1 次模型请求」——去掉冒泡立刻变红（实测 2 次）。
 
 
 ## 前端与附件交互

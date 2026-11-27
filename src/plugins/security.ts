@@ -1,7 +1,10 @@
 import { GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type JsonObject, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import type { ApprovalRequest } from '../contracts/work.js';
+import { createLogger } from '../log.js';
 import { deferApprovalForPlatform } from '../runtime/approvals.js';
 import type { PluginServices } from '../runtime/services.js';
+
+const log = createLogger('security');
 
 function approvalPauseResult(
   call: { parent?: unknown },
@@ -15,6 +18,9 @@ function approvalPauseResult(
     isError: Boolean(call.parent),
     details,
     diagnostics: call.parent ? [{ severity: 'error', code: 'approval_pending', message }] : [],
+    // 底座只认模型发起的调用上的 `control`：`nestedResult()` 显式丢掉嵌套调用的 `control`（"without `control`,
+    // which only model-issued calls apply"），所以挂在嵌套调用上的 terminate 到不了轮次边界，必须由最外层顶层
+    // 调用承载（见 `afterTool` 里的冒泡）。
     ...(call.parent ? {} : { control: { terminate: true } }),
   };
 }
@@ -23,18 +29,80 @@ function deferKey(conversationId: unknown, taskId: unknown, callId: string): str
   return `${String(conversationId)}:${String(taskId)}:${callId}`;
 }
 
+/** `nestedDeferrals` 的 key：某次调用内部（codemode 脚本）产生的审批，按父调用 id 归档。 */
+function nestedKey(conversationId: unknown, parentCallId: string): string {
+  return `${String(conversationId)}:${parentCallId}`;
+}
+
+/** 嵌套调用的父调用 id；顶层调用没有 `parent`。 */
+function parentCallIdOf(call: { parent?: { callId?: string } }): string | undefined {
+  return typeof call.parent?.callId === 'string' ? call.parent.callId : undefined;
+}
+
+/** 一次被刹车暂停的 run。`runFirst` 相同即同一次 run（用户的新消息会换 `first`）。 */
+export interface PausedRun {
+  runFirst: number;
+  pausedAtTurn: number;
+  approvalIds: Set<string>;
+}
+
+export interface BrakeDecision {
+  /** 本次调用要不要拦下。 */
+  block: boolean;
+  /** 轮次计数是否「重来」了：是则调用方要重新锚定 `pausedAtTurn`。 */
+  restart: boolean;
+}
+
+/**
+ * 一次工具调用是否该被「挂起审批」的硬刹车拦住（`brakeDecision` 是纯函数，便于单测）。
+ *
+ * 同一次 run 用 `run.first` 认，轮次用 `run.turns` 认。但 `turns` **不**单调：`onYield` 续跑、以及失败后
+ * 的 `continue`（它沿用 `run.first`）都会让 `LiveRun.turns` 从 0 重新计数。所以计数「没往前走」只可能意味着
+ * 同一个 run 的计数重来，不可能是「还停在挂起那一轮」——挂起是在那一轮的 `afterTools` 里记下的，那一刻起
+ * 该轮的调用都已结束。此时必须仍然拦住并把 `pausedAtTurn` 重新锚到「当前轮 - 1」，否则刹车会静默失效
+ * （后 N 轮全部放行，且 `first` 没变所以状态也永远不会被清理）。
+ */
+export function brakeDecision(
+  paused: Pick<PausedRun, 'runFirst' | 'pausedAtTurn'>,
+  currentFirst: number | undefined,
+  currentTurns: number | undefined,
+): BrakeDecision {
+  if (currentFirst !== paused.runFirst) return { block: false, restart: false };
+  // 读不到轮次（底座没给 `run.turns`）：按「计数重来」处理，宁可刹住——放行等于在有待决审批时让工具真跑起来。
+  if (typeof currentTurns !== 'number') return { block: true, restart: true };
+  if (currentTurns <= paused.pausedAtTurn) return { block: true, restart: true };
+  return { block: true, restart: false };
+}
+
+const BRAKE_MESSAGE = (ids: readonly string[]): string =>
+  `已有待处理审批（${ids.join('、')}），本轮已暂停`;
+
+const PAUSE_MESSAGE = (ids: readonly string[]): string =>
+  `当前对话仍有待用户处理的工具审批（审批编号：${ids.join('、')}），本轮已自动暂停。` +
+  `请等待用户完成审批后再继续，不要尝试调用其他工具或绕过审批。`;
+
+const NESTED_PAUSE_MESSAGE = (ids: readonly string[]): string =>
+  `操作需要用户审批，已挂起等待确认（审批编号：${ids.join('、')}）。` +
+  `请不要重试该操作或尝试绕过，只需简短告知用户正在等待审批即可。`;
+
 export function createSecurityPlugin(services: PluginServices) {
   const pendingDeferrals = new Map<string, ApprovalRequest>();
   /** Approval IDs deferred during the current tool round, drained at `GenerationTask.afterTools`. */
   const roundDeferrals = new Map<string, Set<string>>();
   /**
    * Run-scoped hard brake: once a tool round ends with unresolved pending approvals, any subsequent tool round
-   * within the SAME run (`live.run.first === runFirst && live.run.turns > pausedAtTurn`) is blocked and terminated
-   * until those approvals leave `pending` (decided/released) or a new run starts (e.g. D259 user message).
+   * within the SAME run (`live.run.first === runFirst`, the round count ahead of `pausedAtTurn`) is blocked and
+   * terminated until those approvals leave `pending` (decided/released) or a new run starts (e.g. D259 user message).
    */
-  const pausedRuns = new Map<string, { runFirst: number; pausedAtTurn: number; approvalIds: Set<string> }>();
+  const pausedRuns = new Map<string, PausedRun>();
   /** Calls blocked by `pausedRuns` in `beforeTool`, so `afterTool` sets `control: { terminate: true }`. */
   const blockedByPendingApproval = new Map<string, string[]>();
+  /**
+   * 嵌套调用（codemode 脚本里的 `tools.bash()` 等）产生的审批，按**父调用**归档。嵌套调用的结果带不了
+   * `control`，所以轮次要靠 `afterTool` 把它冒泡到最外层顶层调用上才能停下来——否则父调用照常完成，
+   * 模型多跑一轮、审批卡要多等一轮才弹出。
+   */
+  const nestedDeferrals = new Map<string, Set<string>>();
 
   const stillPendingIdsOf = (ids: Iterable<string>): string[] => {
     const getApproval = services.db?.getApproval?.bind(services.db);
@@ -44,6 +112,24 @@ export function createSecurityPlugin(services: PluginServices) {
       if (getApproval(id)?.status === 'pending') out.push(id);
     }
     return out;
+  };
+
+  const takeNestedDeferrals = (conversationId: unknown, callId: string): string[] => {
+    const key = nestedKey(conversationId, callId);
+    const ids = nestedDeferrals.get(key);
+    if (!ids) return [];
+    nestedDeferrals.delete(key);
+    return [...ids];
+  };
+
+  const addNestedDeferrals = (conversationId: unknown, callId: string, ids: Iterable<string>): void => {
+    const key = nestedKey(conversationId, callId);
+    const existing = nestedDeferrals.get(key);
+    if (existing) {
+      for (const id of ids) existing.add(id);
+      return;
+    }
+    nestedDeferrals.set(key, new Set(ids));
   };
 
   return defineExtension({
@@ -60,19 +146,26 @@ export function createSecurityPlugin(services: PluginServices) {
             } else {
               const live =
                 typeof api.snapshot === 'function'
-                  ? await api.snapshot(LiveDoc, api.conversationId, context).catch(() => undefined)
+                  ? await api.snapshot(LiveDoc, api.conversationId, context).catch((error: unknown) => {
+                      // fail-open 是有意的：快照抖动不该把会话卡死（fail-closed 会让一次读失败永久堵住对话）。
+                      // 但静默清刹车同样不行——那等于审批未决时放行工具，所以留一条 warn 便于事后追因。
+                      log.warn('brake: 读取 live 快照失败，本次按未暂停放行（fail-open）', {
+                        conversationId,
+                        approvals: [...paused.approvalIds],
+                        error,
+                      });
+                      return undefined;
+                    })
                   : undefined;
               const currentFirst = typeof live?.run?.first === 'number' ? live.run.first : undefined;
-              const currentTurns = typeof live?.run?.turns === 'number' ? live.run.turns : 0;
-              if (currentFirst === paused.runFirst && currentTurns > paused.pausedAtTurn) {
+              const currentTurns = typeof live?.run?.turns === 'number' ? live.run.turns : undefined;
+              const decision = brakeDecision(paused, currentFirst, currentTurns);
+              if (decision.block) {
+                if (decision.restart) paused.pausedAtTurn = (currentTurns ?? 0) - 1;
                 blockedByPendingApproval.set(deferKey(api.conversationId, api.taskId, call.id), stillPending);
-                return {
-                  block: `已有待处理审批（${stillPending.join('、')}），本轮已暂停`,
-                };
+                return { block: BRAKE_MESSAGE(stillPending) };
               }
-              if (currentFirst !== paused.runFirst) {
-                pausedRuns.delete(conversationId);
-              }
+              pausedRuns.delete(conversationId);
             }
           }
           const taskId = String(api.taskId);
@@ -109,21 +202,42 @@ export function createSecurityPlugin(services: PluginServices) {
             roundDeferrals.set(conversationId, roundIds);
           }
           roundIds.add(outcome.approval.id);
+          // 嵌套调用（codemode 脚本）自己带不了 `control`：记在父调用名下，由父调用的 `afterTool` 结束本轮。
+          const parentCallId = parentCallIdOf(call);
+          if (parentCallId) addNestedDeferrals(api.conversationId, parentCallId, [outcome.approval.id]);
           return {
             block: `等待用户审批（${outcome.approval.id}，${outcome.approval.capability}）：${outcome.approval.reason}`,
           };
         },
         afterTool: async (call, result, api) => {
+          const parentCallId = parentCallIdOf(call);
+          const inherited = takeNestedDeferrals(api.conversationId, call.id);
+          if (inherited.length > 0) {
+            const stillPending = stillPendingIdsOf(inherited);
+            if (stillPending.length > 0) {
+              if (parentCallId) {
+                // 再往上冒泡一级；最外层那个模型发起的调用才承载得住 terminate。
+                addNestedDeferrals(api.conversationId, parentCallId, stillPending);
+              } else if (result.isError === true) {
+                // 脚本没接住这条审批拒绝（父调用直接失败）：和顶层挂起一样，本轮就地停下，不再为一句
+                // 「等待审批」多要一轮模型请求。
+                return approvalPauseResult(call, NESTED_PAUSE_MESSAGE(stillPending), {
+                  pausedByNestedApprovals: stillPending,
+                });
+              }
+              // 父调用正常返回（脚本 catch 住了嵌套拒绝、把结果带回来了）：不抢它的输出，也不在这里
+              // 终结本轮——脚本自己处理审批拒绝是 codemode 的既有契约（test/codemode.test.ts 守着）。
+              // 刹车仍在下一轮生效：那时任何工具调用都会被 `beforeTool` 拦下并 terminate。
+            }
+          }
+
           const key = deferKey(api.conversationId, api.taskId, call.id);
           const pausedIds = blockedByPendingApproval.get(key);
           if (pausedIds) {
             blockedByPendingApproval.delete(key);
             const isBlocked = result.diagnostics?.some((diag) => diag.code === 'blocked') ?? false;
             if (!isBlocked) return result;
-            const message =
-              `当前对话仍有待用户处理的工具审批（审批编号：${pausedIds.join('、')}），本轮已自动暂停。` +
-              `请等待用户完成审批后再继续，不要尝试调用其他工具或绕过审批。`;
-            return approvalPauseResult(call, message, { pausedByPendingApprovals: pausedIds });
+            return approvalPauseResult(call, PAUSE_MESSAGE(pausedIds), { pausedByPendingApprovals: pausedIds });
           }
 
           const deferred = pendingDeferrals.get(key);
@@ -150,6 +264,10 @@ export function createSecurityPlugin(services: PluginServices) {
       hook(GenerationTask, {
         afterTools: async (_assistant, _results, api, context) => {
           const conversationId = String(api.conversationId);
+          // 本轮结束：任何还没被父调用取走的嵌套归档都是没人会再来接的（父调用被中断等），直接丢掉。
+          for (const key of [...nestedDeferrals.keys()]) {
+            if (key.startsWith(`${conversationId}:`)) nestedDeferrals.delete(key);
+          }
           const deferredIds = roundDeferrals.get(conversationId);
           if (!deferredIds || deferredIds.size === 0) return;
           roundDeferrals.delete(conversationId);

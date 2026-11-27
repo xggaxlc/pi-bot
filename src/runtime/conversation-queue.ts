@@ -258,8 +258,11 @@ export class ConversationQueue {
   ): Promise<void> {
     for (const item of items) {
       if (isHandoffRequest(item.requestId)) continue;
-      // `abortWithQueueRecovery` already called `releaseApprovals`, invalidating unused grants for the aborted run;
-      // replaying a stale approval resume would wake a stopped conversation with a revoked grant.
+      // 审批恢复（`app.approval-resume`）在这里**无条件**丢掉，包括「用户已经批准、但这一轮还来不及消费」的那条。
+      // `abortWithQueueRecovery` 先调 `releaseApprovals`（未决审批置 `denied`、`status='allowed' AND consumed_at
+      // IS NULL` 的 grant 一并置已消费）再 `abort()`，所以重放它等于拿被吊销的授权去叫醒一个刚被停下的会话。
+      // 取舍：用户按了停止就是要停，宁可下次遇到同样的调用重新弹一次审批，也不在停止之后悄悄补跑一条他自己
+      // 叫停的工具调用；授权行本身没有遗留（`releaseApprovals` 已经把它们消费掉），所以这里不需要额外清理。
       if (item.entry?.kind === 'app.approval-resume') continue;
       if (isEmptyContent(item.content)) continue;
       await this.submitRequeued(conversation, item, item.mode, context);
