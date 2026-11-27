@@ -6,6 +6,27 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.38.13 — 2026-11-27
+
+### 用户可见
+
+- **任务卡片显示时间**：聊天时间线的工作卡和执行详情头现在会显示「已进行 8 分钟」「已等待 3 分钟」，结束后显示「耗时 12 分钟 · 今天 14:32」；不满一分钟说「不到 1 分钟」，跨天任务显示「1 天」而不是堆分钟数。没有任何可靠起点的卡不显示时间，不会写「0 分钟」。
+- **「继续交代」没开起来的任务，耗时不再显示成 0**：以前点继续但这一轮没真正跑起来、回退成失败后，卡片耗时会被算成本轮起点到现在（≈0）；现在回到「创建到结束」的整段。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **实例 runtime 凭据独立**：只存在于 Pi CLI `~/.pi/agent/auth.json` 的登录**不再被 pi-bot 隐式使用**，订阅/登录需要在 pi-bot 里重新授权；`models.json` 里配的 `apiKey` 不受影响。（这条是 #402 起的行为，一直没写进升级须知，本版补上。）
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #533：`BoardTask` / `SubagentRun` 新增 `startedAt`，从 `work_items.started_at` 映射；`failed → running` 的继续轮写新起点、排队不计入；前端 `resolveWorkTimestamps()` 统一取时间戳（running 用 `startedAt ?? createdAt`、queued 用 `createdAt`、终态用 `completedAt ?? updatedAt`）；时长格式化共用 `formatWorkElapsedLabel`；执行详情终态不再重复显示耗时；每分钟刷新改走 `web/src/lib/liveClock.ts` 的 `subscribeElapsedMinuteTick`，不再每卡一个定时器。
+- #535：`applyWorkStatus` 的 `running → failed` 支持 `startedAt` 字段（传 `null` 表示清空），`revertContinueRow` 传 `null`；「不许自建定时器」的 AST 扫描从 `web/src/app/` 扩到 `web/src/features/`，6 条既有轮询逐条登记理由，耗时文案相关文件硬钉零定时器 / 零自带 `visibilitychange` 并正向断言订阅了共享时钟。`.gitignore` 补 `web/tsconfig.tsbuildinfo`。
+- #534：文档清理，无行为改动。
+- 门禁：见第 4 步实测数字。
+
 ## v0.38.12 — 2026-11-26
 
 ### 用户可见
