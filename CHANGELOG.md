@@ -6,6 +6,29 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.38.16 — 2026-11-27
+
+### 用户可见
+
+- **大文件可以直接传了，还能看进度**：选完文件就开始传到服务端的暂存区，界面上有每个文件的百分比、失败能重试、移除会立刻清理服务端暂存；点发送时才把这些文件正式收进会话。上传中断（切后台、刷新）不会留下半截文件——服务端 2 小时内自动清掉。
+- **单文件上限提到 500MB，单次发送最多 1GB**：总存储配额默认从 2GB 提到 10GB。
+- **图片长边默认压到 1568px**（原图可以到 20MB）：这是主流视觉模型的推荐尺寸，2x retina 截图不受影响。**代价是 1920 宽以上的动图现在会被拒**（以前 2000px 能发），屏幕录制类动图需要先裁剪。
+- **上传中的附件不能急着发**：会提示「附件仍在上传中，请稍候再发送」。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移。
+- **`POST /api/bots/:id/messages` 不再接受 `multipart/form-data`（破坏性变更）**：只收 `application/json` + `stagedUploads`。**升级后请强制刷新前端**（`Ctrl+Shift+R`）；仍在跑旧前端的标签页/手机会在上传时收到 415，需要刷新页面才能上传附件。自建脚本或外部集成如果直接往这个端点发 multipart，也要改成先 `POST .../uploads/stage` 再带 `stagedUploads` 提交。扩展导入（`/api/extensions/import`）仍走 multipart，不受影响。
+- **附件总配额默认值 2GB → 10GB**：只对没有显式设置过 `uploads.quotaMb` 的实例生效；你已经手动改过的值不受影响。磁盘空间要留够。
+- **每日备份有 2GB 归档上限**：`uploads/` 超过 2GB 时，**整份附件不进备份**（不是跳过超出部分），界面上会明确提示「这些文件没有其他备份」。重要文件请自行另存。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #541：`uploads/stage` 段流式落 `<data>/bots/<id>/uploads/.staging/<stageId>.part`（`stageId` = `in-` + 16 字节随机 hex，文件名只进 meta 并在转正时 `path.basename` + 白名单字符 + 80 字符截断）；提交时同目录 `renameSync` 原子转正。配额准入用 `activeStagingBytes` / `activeStagingCountByBot` / `storageGeneration` 做并发安全的实时扣减，开流前与每块写入前各校验一次（超限 507 并删除半截文件）；`STAGING_UPLOAD_STALE_MS` 24h → 2h，`sweepStaleStagingOnce` 由 `UploadsGc.armStaging` 每 30 分钟跑一轮，`runOnce` 里既有的 staging 清扫在 `Platform.start()` → `applyRetention()` → `runUploadsGcNow()` 链上启动即生效。文本 UTF-8 嗅探改 64KB 头部切片（`TEXT_PROBE_BYTES`，切片边界正确裁剪多字节字符）。备份侧 `UPLOADS_ARCHIVE_MAX_BYTES` + `uploadsOmittedReason` 三值（`quota` / `archive_cap` / `degraded`）。
+- 门禁：2610 pass / 0 fail（pre-commit 全量 typecheck + lint + npm test，330.7s；`npm run test:empty-home` 2610 pass / 0 fail，316.4s；`npm run prompt:snapshot` 5 个场景与快照一致，全部在预算内）。
+
 ## v0.38.15 — 2026-11-27
 
 ### 用户可见
