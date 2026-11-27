@@ -25,9 +25,11 @@ import { cardStopAffordance } from '../../lib/workStop';
 import {
   formatWorkContext,
   resolveWorkContextWindow,
+  resolveWorkElapsedStart,
   resolveWorkModelLabel,
   workContextBadgeToneClass,
 } from '../chat/handoff/handoffDescribe';
+import { useWorkElapsedLabel } from '../chat/handoff/useWorkElapsedLabel';
 
 export interface WorkCardProps {
   card: WorkCardView;
@@ -81,6 +83,8 @@ export interface WorkCardProps {
   decisionPending?: Record<string, boolean>;
   /** 决定卡上的结果话（`progressId → 一行字`）：409「已经回答过」/「没送出」（G-27）。 */
   decisionNotices?: Record<string, string>;
+  /** 测试用：锁住「已进行 / 耗时」的计算时刻；生产不传，按墙钟刷新。 */
+  nowMs?: number;
 }
 
 /** 时钟：卡片里的阶段时间只到分钟（同 ChatMessageList 的格式，等 `copy/time.ts` 统一）。 */
@@ -113,6 +117,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   onAnswerDecision,
   decisionPending,
   decisionNotices,
+  nowMs,
 }) => {
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
@@ -124,6 +129,17 @@ export const WorkCard: React.FC<WorkCardProps> = ({
     resolveWorkContextWindow(runtimeMeta?.model, runtimeMeta?.contextWindow, catalogModels),
   );
   const hasRuntimeMeta = Boolean((modelLabel && runtimeMeta?.model) || runtimeMeta?.thinkingLevel || contextView);
+  const elapsedStart = resolveWorkElapsedStart(
+    runtimeMeta,
+    card.stages.map((stage) => stage.at),
+  );
+  const elapsedLabel = useWorkElapsedLabel({
+    status: card.status ?? runtimeMeta?.status,
+    createdAt: elapsedStart,
+    updatedAt: runtimeMeta?.updatedAt,
+    completedAt: runtimeMeta?.completedAt,
+    now: nowMs,
+  });
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
   // 「插话 / 继续交代」的**唯一来源**是 `continueAffordance()`（D190 / R-06）：这里只把回调接上，
@@ -244,16 +260,23 @@ export const WorkCard: React.FC<WorkCardProps> = ({
             </p>
           ) : null}
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <button
-              type="button"
-              onClick={onToggle}
-              aria-expanded={expanded}
-              className="flex items-center gap-0.5 hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-            >
-              {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-              <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
-            </button>
+          <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-[var(--text-muted)]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={onToggle}
+                aria-expanded={expanded}
+                className="flex items-center gap-0.5 hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+              >
+                {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
+              </button>
+              {elapsedLabel ? (
+                <span data-testid="work-card-elapsed" className="tabular-nums whitespace-nowrap">
+                  · {elapsedLabel}
+                </span>
+              ) : null}
+            </div>
 
             <span className="flex items-center gap-1.5 min-w-0">
               {showId ? <span className="truncate text-[var(--text-muted)] font-mono">#{card.taskId}</span> : null}

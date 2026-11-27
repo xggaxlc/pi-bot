@@ -19,6 +19,7 @@ import {
   resolveWorkModelLabel,
   workContextBadgeToneClass,
 } from './handoff/handoffDescribe';
+import { useWorkElapsedLabel } from './handoff/useWorkElapsedLabel';
 import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
 import { HandoffTraceItem } from './handoff/HandoffTraceItem';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
@@ -161,6 +162,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     if (delta > 0) element.scrollTop += delta;
   }, [entries, loadingEarlier]);
 
+  const elapsedSource = current ?? task;
+  const elapsedLabel = useWorkElapsedLabel({
+    status: elapsedSource?.status,
+    createdAt: elapsedSource?.createdAt,
+    updatedAt: elapsedSource?.updatedAt,
+    completedAt: elapsedSource?.completedAt,
+  });
+
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
@@ -237,9 +246,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     </div>
                   )}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  任务 #{current.id.slice(0, 12)}
-                  {current.title ? ` · ${current.title}` : ''}
+                <div className="text-[11px] text-[var(--text-muted)] min-w-0">
+                  <span className="truncate inline-block max-w-full align-bottom">
+                    任务 #{current.id.slice(0, 12)}
+                    {current.title ? ` · ${current.title}` : ''}
+                  </span>
+                  {elapsedLabel ? (
+                    <span data-testid="work-detail-elapsed" className="tabular-nums whitespace-nowrap">
+                      {' · '}
+                      {elapsedLabel}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             </div>

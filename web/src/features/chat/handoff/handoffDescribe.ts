@@ -220,6 +220,92 @@ export const formatDuration = (start?: number, end?: number | null): string => {
   return `${minutes}分${remainingSec}秒`;
 };
 
+const TERMINAL_STATUS_SET = new Set<string>(TERMINAL_STATUSES);
+
+function validWorkTs(value?: number | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * 把毫秒时长收成分钟级中文（「不到 1 分钟」/「8 分钟」/「1 小时 8 分钟」/「2 天 3 小时」）。
+ * 给任务卡的进行中刷新用：不落到秒，避免每秒闪动。
+ */
+export function formatWorkDurationParts(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return '不到 1 分钟';
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin} 分钟`;
+  const hours = Math.floor(totalMin / 60);
+  const minutes = totalMin % 60;
+  if (hours < 24) return minutes === 0 ? `${hours} 小时` : `${hours} 小时 ${minutes} 分钟`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours === 0 ? `${days} 天` : `${days} 天 ${remHours} 小时`;
+}
+
+export interface WorkElapsedInput {
+  status?: string;
+  createdAt?: number | null;
+  updatedAt?: number | null;
+  completedAt?: number | null;
+  now?: number;
+}
+
+/**
+ * 聊天工作卡 / 详情头上的耗时文案。
+ *
+ * - 进行中：`已进行 8 分钟`；排队中：`已等待 8 分钟`。不满 1 分钟写「不到 1 分钟」，不写「0 分钟」。
+ * - 已结束：`耗时 12 分钟 · 今天 14:32`（结束时间用 `completedAt`，缺失时退回 `updatedAt`）。
+ * - 没有可靠起点（缺 `createdAt` / 非正数，或起点在未来）→ 空串，不胡编。
+ * - 已结束但算不出终点，或状态未知 → 只显示起点的绝对时间。
+ */
+
+function joinVerbAndDuration(verb: string, ms: number): string {
+  const parts = formatWorkDurationParts(ms);
+  return parts.startsWith('不到') ? `${verb}${parts}` : `${verb} ${parts}`;
+}
+
+export function formatWorkElapsedLabel(input: WorkElapsedInput): string {
+  const start = validWorkTs(input.createdAt);
+  if (start === null) return '';
+  const status = input.status ?? '';
+  const active = status === 'running' || status === 'queued';
+  const ended = TERMINAL_STATUS_SET.has(status);
+  const now = input.now ?? Date.now();
+
+  if (active) {
+    if (start > now) return '';
+    const verb = status === 'queued' ? '已等待' : '已进行';
+    return joinVerbAndDuration(verb, now - start);
+  }
+
+  if (ended) {
+    const end = validWorkTs(input.completedAt) ?? validWorkTs(input.updatedAt);
+    if (end === null || end < start) return formatTime(start);
+    const duration = joinVerbAndDuration('耗时', end - start);
+    const endedAt = formatTime(end);
+    return endedAt ? `${duration} · ${endedAt}` : duration;
+  }
+
+  return formatTime(start);
+}
+
+/** 看板行优先，否则用阶段里最早的一条时间（时间线卡还没有看板行时的兜底）。 */
+export function resolveWorkElapsedStart(
+  row?: { createdAt?: number | null } | null,
+  stageTimes?: readonly number[],
+): number | undefined {
+  const fromRow = validWorkTs(row?.createdAt ?? null);
+  if (fromRow !== null) return fromRow;
+  let earliest = 0;
+  for (const at of stageTimes ?? []) {
+    if (typeof at === 'number' && Number.isFinite(at) && at > 0 && (earliest === 0 || at < earliest)) {
+      earliest = at;
+    }
+  }
+  return earliest > 0 ? earliest : undefined;
+}
+
 /** 解析执行主体 Bot 与显示名 */
 export function resolveExecutor(
   current: BoardTask | null,
