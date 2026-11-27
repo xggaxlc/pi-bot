@@ -32,6 +32,11 @@ export interface BoardTask {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * 本轮实际开始跑的墙钟起点（`work_items.started_at`）。
+   * `queued→running` / `failed→running`（继续一轮）时写入；旧行可能为空，展示耗时再退 `createdAt`。
+   */
+  startedAt?: number | null;
   /** Turns used and spend reported by the runtime, when known. */
   turns?: number;
   cost?: number;
@@ -115,6 +120,8 @@ export interface SubagentRun {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /** 本轮实际开始跑的墙钟起点（`work_items.started_at`）；旧行可能为空。 */
+  startedAt?: number | null;
 }
 
 /**

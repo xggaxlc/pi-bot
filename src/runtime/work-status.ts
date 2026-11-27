@@ -92,7 +92,7 @@ const FIELDS_BY_TRANSITION: Record<string, readonly WorkStatusField[]> = {
   'running->failed': ['progress', 'error', 'failureReason'],
   'running->timeout': ['progress', 'result', 'error'],
   'running->cancelled': ['progress'],
-  'failed->running': ['progress', 'runtimeTaskId'],
+  'failed->running': ['progress', 'runtimeTaskId', 'startedAt'],
 };
 
 /** 会被上面那张表检查的字段（顺序即报错顺序）。 */
@@ -139,7 +139,7 @@ export interface WorkStatusTransition {
   sessionConversationId?: string | null;
   /** `queued->running` 写、`failed->running` 清的 harness 任务 id（`failed->running` 不传 = 清空）。 */
   runtimeTaskId?: string | null;
-  /** `queued->running` 的墙钟起点（与 checkpoint 的 `startedAt` 同一绝对时间）。 */
+  /** `queued->running` / `failed->running` 的墙钟起点。续跑不传则用 `now`（本轮起点，不改 `created_at`）。 */
   startedAt?: number | null;
   /** `queued->running` 的墙钟终点（与 checkpoint 的 `deadlineAt` 同一绝对时间）。 */
   deadlineAt?: number | null;
@@ -321,7 +321,7 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed[:<round>]` |
  * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed[:<round>]` |
  * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout[:<round>]` |
- * | failed→running | `resume_round+1`、`completed_at=NULL`、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中（第 N 轮）」 | `continue:<round>` |
+ * | failed→running | `resume_round+1`、`completed_at=NULL`、`started_at`（传入的 `startedAt`，否则 `now`）、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中（第 N 轮）」 | `continue:<round>` |
  *
  * `[:<round>]`：行的 `resume_round > 0`（续跑过）时事件名带 `:<resume_round>` 后缀，否则不带——同一行第二轮的
  * 终态 / 取消不会撞上第一轮的幂等键（见 `eventKeyOf`）。
@@ -390,6 +390,11 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       progress(CONTINUE_PROGRESS_SQL);
       set('resume_round = COALESCE(resume_round, 0) + 1');
       set('completed_at = NULL');
+      // 本轮墙钟起点：传入的 `startedAt` 优先，否则用 `now`。不碰 `created_at`。
+      set(
+        'started_at = ?',
+        typeof input.startedAt === 'number' && Number.isFinite(input.startedAt) ? input.startedAt : input.now,
+      );
       set('runtime_task_id = ?', textOrNull(input.runtimeTaskId ?? null));
       break;
     default:

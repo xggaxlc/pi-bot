@@ -220,7 +220,21 @@ test('2. readAssignment：无工单会话时 taskConversationId 不下发，conv
   assert.equal(task.turns, 3);
   assert.equal(task.cost, 0.5);
   assert.equal(task.completedAt, T0 + 60_000);
+  assert.equal(task.startedAt, null, '默认 workItem 的 started_at 是 null，原样映到 BoardTask');
   assert.equal(task.runtimeTaskId, 'rt-1');
+});
+
+test('readAssignment / readSubagent 把 started_at 映到 startedAt', () => {
+  const started = T0 + 5_000;
+  const assignment = readAssignment(asRow(workItem({ status: 'running', started_at: started, completed_at: null })));
+  assert.equal(assignment.startedAt, started);
+  assert.equal(assignment.createdAt, T0);
+
+  const subagent = readSubagent(
+    asRow(workItem({ kind: 'subagent', status: 'running', started_at: started, completed_at: null, continue_of: null, round: 1 })),
+  );
+  assert.equal(subagent.startedAt, started);
+  assert.equal(subagent.createdAt, T0);
 });
 
 test('3. 专属工单会话 + 三代父链：depth 由 parent_work_id 数出来，SQL 与 assignmentDepth 一致', () => {
@@ -338,6 +352,7 @@ test('6. 分身：continue_of / round 原样，subagentListSql 只命中 kind=su
   assert.equal(first.botId, 'pi-bot-2', 'owner 与 executor 都是 bot_id');
   assert.equal(first.parentConversationId, '2725');
   assert.equal(first.subagentConversationId, '4001');
+  assert.equal(first.startedAt, null);
 
   const second = readSubagent(asRow(rows[0]));
   assert.equal(second.continueOf, 'sa1', 'D149 的链原样读回');

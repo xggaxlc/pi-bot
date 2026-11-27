@@ -53,6 +53,7 @@ const boardRow = (overrides: Partial<Row> = {}): Row => ({
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
   completedAt: null,
+  startedAt: null,
   // The two continuation columns (D146). `toTask()` always returns them, so the expected literals carry them too.
   failureReason: '',
   resumeRound: 0,

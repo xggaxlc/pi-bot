@@ -41,9 +41,18 @@ const { buildChatEntryRows, formatEntryTimestamp } = await importWeb<{
 const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
 const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('features/chat/MessageRenderer');
 const { EntryTimestamp } = await importWeb<{ EntryTimestamp: any }>('components/EntryTimestamp');
-const { nextTimestampTransitionMs, subscribeTimestampTick } = await importWeb<{
+const {
+  nextTimestampTransitionMs,
+  nextElapsedMinuteTickMs,
+  elapsedMinuteTickDelayMs,
+  subscribeTimestampTick,
+  subscribeElapsedMinuteTick,
+} = await importWeb<{
   nextTimestampTransitionMs: (ts: number, nowMs?: number) => number | null;
+  nextElapsedMinuteTickMs: (start: number, nowMs?: number) => number | null;
+  elapsedMinuteTickDelayMs: (start: number, nowMs?: number) => number | null;
   subscribeTimestampTick: (ts: number, onTick: () => void) => () => void;
+  subscribeElapsedMinuteTick: (start: number, onTick: () => void) => () => void;
 }>('lib/liveClock');
 
 const BOT = { id: 'bot-a', name: '平台维护' };
@@ -470,4 +479,50 @@ test('liveClock schedules exact transition from 刚刚 to 今天 HH:mm and clean
   assert.equal(ssrJustNow, '刚刚');
   const ssrFallback = await renderUi(h(EntryTimestamp, { ts: 0, fallback: '刚刚' }));
   assert.equal(ssrFallback, '刚刚');
+});
+
+test('nextElapsedMinuteTickMs / elapsedMinuteTickDelayMs：分钟刻度与负 elapsed 不排定时器', () => {
+  const start = 1_700_000_000_000;
+  const now = start + 8 * 60_000 + 12_000; // 8 分 12 秒
+  assert.equal(nextElapsedMinuteTickMs(start, now), now + (60_000 - 12_000));
+  assert.equal(elapsedMinuteTickDelayMs(start, now), 60_000 - 12_000 + 50);
+
+  // 恰好落在分钟边界：下一刻度是再过 60s（delay = 60_000 + 50）。
+  assert.equal(nextElapsedMinuteTickMs(start, start + 8 * 60_000), start + 9 * 60_000);
+  assert.equal(elapsedMinuteTickDelayMs(start, start + 8 * 60_000), 60_000 + 50);
+
+  assert.equal(nextElapsedMinuteTickMs(start, start - 1), null, '起点在未来');
+  assert.equal(elapsedMinuteTickDelayMs(start, start - 1), null);
+  assert.equal(nextElapsedMinuteTickMs(0, now), null);
+  assert.equal(nextElapsedMinuteTickMs(Number.NaN, now), null);
+  assert.equal(elapsedMinuteTickDelayMs(-1, now), null);
+});
+
+test('liveClock 分钟刻度与相对时间戳共享一个定时器；未来起点不排定时器', () => {
+  const probe = installClockProbes();
+  const unsubs: Array<() => void> = [];
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  try {
+    unsubs.push(subscribeTimestampTick(todayStart.getTime() + 60_000, () => {}));
+    unsubs.push(subscribeElapsedMinuteTick(Date.now() - 90_000, () => {}));
+    unsubs.push(subscribeElapsedMinuteTick(Date.now() - 30_000, () => {}));
+    assert.equal(probe.pending(), 1, '两类订阅仍只挂 1 个定时器');
+    assert.equal(probe.armCalls() <= 2, true, '后挂的若不是更早触发点，不应每次都重排');
+
+    const before = probe.pending();
+    const futureUnsub = subscribeElapsedMinuteTick(Date.now() + 60_000, () => {});
+    assert.equal(probe.pending(), before, '起点在未来不排定时器');
+    futureUnsub();
+
+    const invalidUnsub = subscribeElapsedMinuteTick(0, () => {});
+    assert.equal(probe.pending(), before, '没有可靠起点不排定时器');
+    invalidUnsub();
+
+    for (const unsub of unsubs.splice(0)) unsub();
+    assert.equal(probe.pending(), 0, '全部退订后不残留定时器');
+  } finally {
+    for (const unsub of unsubs.splice(0)) unsub();
+    probe.restore();
+  }
 });
