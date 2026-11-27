@@ -125,6 +125,20 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
 };
 
 /**
+ * 工单会话与分身会话的能力清单（D260）：只去掉**代码里确实会拒**的协作工具，别的不动。
+ *
+ * 清单省略不等于从请求体移除，调用仍必被拒（与定时会话同一取舍，见 D230.3）。
+ *
+ * - `spawn_subagent` / `assign_task` / `send_message` / `message_task`：工单与分身里一律拒；
+ * - `stop_all_work`：已在非主对话拒绝（`bot-comm.ts`）。
+ *
+ * 仍保留 `report_to_user`、只读的 `list_tasks` / `get_task` / `list_bots`、取消类、`send_file`、`request_secret`。
+ */
+export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
+  omit: new Set(['spawn_subagent', 'assign_task', 'send_message', 'message_task', 'stop_all_work']),
+};
+
+/**
  * Generate structured capability prompt lines based on available extensions and tools.
  * Neutral, objective, and automatically splits resident vs deferred tools from the single source table.
  */

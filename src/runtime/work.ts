@@ -54,6 +54,15 @@ import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentR
 import type { WorkTask, WorkTaskInput } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import {
+  ASSIGNMENT_ASSIGN_REFUSAL,
+  ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+  SUBAGENT_ASSIGN_REFUSAL,
+  SUBAGENT_MESSAGE_TASK_REFUSAL,
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+} from './session-kind.js';
 
 export type {
   StopAllFailure,
@@ -174,8 +183,16 @@ export class WorkService {
     // would outlive the run and overlap the next trigger. Same gate and same wording as `spawnSubagentRun`.
     // Refused before anything is written. Rows an older version dispatched from a routine already carry the DM as
     // `fromConversationId`, so their receipts still land there without any routing here.
-    if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+    if (isRoutineWorkerSession(fromThread)) {
       return { ok: false, message: ROUTINE_ASSIGN_REFUSAL };
+    }
+    // D260: a work-order session and a subagent session must finish the work themselves.
+    // Refused before anything is written — no board row, no child session, no concurrency slot.
+    if (isAssignmentSession(fromThread)) {
+      return { ok: false, message: ASSIGNMENT_ASSIGN_REFUSAL };
+    }
+    if (isSubagentSession(fromThread)) {
+      return { ok: false, message: SUBAGENT_ASSIGN_REFUSAL };
     }
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) {
@@ -350,8 +367,14 @@ export class WorkService {
     // task is even looked up, so nothing is written. The DM a routine wakes is not `sched:` and is unaffected.
     if (input.fromConversationId) {
       const { thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
-      if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+      if (isRoutineWorkerSession(fromThread)) {
         return { ok: false, message: ROUTINE_MESSAGE_TASK_REFUSAL };
+      }
+      if (isAssignmentSession(fromThread)) {
+        return { ok: false, message: ASSIGNMENT_MESSAGE_TASK_REFUSAL };
+      }
+      if (isSubagentSession(fromThread)) {
+        return { ok: false, message: SUBAGENT_MESSAGE_TASK_REFUSAL };
       }
     }
     const task = this.deps.db.getTask(input.taskId);

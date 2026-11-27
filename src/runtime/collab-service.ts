@@ -23,6 +23,12 @@ import type { StaleRunningReport } from './stale-work.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
 import { assignRequestId } from './work-ids.js';
 import type { WorkService } from './work.js';
+import {
+  ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+  SUBAGENT_SEND_MESSAGE_REFUSAL,
+  isAssignmentSession,
+  isSubagentSession,
+} from './session-kind.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
 
 const log = createLogger('collab');
@@ -498,9 +504,26 @@ export class CollabService {
   }
 
   async sendBotMessage(
-    input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' },
+    input: {
+      fromBotId: string;
+      toBotId: string;
+      text: string;
+      mode: 'steer' | 'followUp';
+      /** The calling session, when the call comes from a tool. Absent for tests / non-session entry points. */
+      fromConversationId?: string;
+    },
     options: { now?: number } = {},
   ): Promise<{ ok: boolean; message: string }> {
+    // D260: refuse from a work-order or subagent session before any write or streak bump.
+    if (input.fromConversationId) {
+      const { thread } = await this.deps.whoIs(input.fromConversationId);
+      if (isAssignmentSession(thread)) {
+        return { ok: false, message: ASSIGNMENT_SEND_MESSAGE_REFUSAL };
+      }
+      if (isSubagentSession(thread)) {
+        return { ok: false, message: SUBAGENT_SEND_MESSAGE_REFUSAL };
+      }
+    }
     const now = options.now ?? Date.now();
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };

@@ -8,6 +8,7 @@ import {
   extractToolSummary,
   renderCapabilityPrompt,
   ROUTINE_SESSION_CAPABILITY_VIEW,
+  TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
 } from '../src/runtime/capabilities.js';
 import { createCodingPlugin } from '../src/plugins/coding.js';
 import { createWebPlugin } from '../src/plugins/web.js';
@@ -294,6 +295,45 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   assert.ok(ROUTINE_SESSION_CAPABILITY_VIEW.omit?.has('message_task'));
   assert.ok(routine.includes('get_task/list_tasks（'));
   assert.ok(routine.includes('巡检类') && routine.includes('执行类'));
+});
+
+test('工单会话和分身会话的能力清单不列会被拒的协作工具（D260）', () => {
+  const bot = platform.store.createBot({ name: 'TaskCapBot' });
+  const config = platform.store.getBot(bot.id)!;
+  const workOrder = String(
+    platform.threadService.agentChangeFor(config, {
+      kind: 'task',
+      taskId: 'task-cap-1',
+      title: '能力清单工单',
+      depth: 1,
+    }).instructions,
+  );
+  const subagent = String(
+    platform.threadService.agentChangeFor(config, {
+      kind: 'task',
+      taskId: 'sacap1',
+      title: '能力清单分身',
+      depth: 1,
+    }).instructions,
+  );
+  const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
+
+  for (const refused of ['spawn_subagent（', 'assign_task（', 'send_message（', 'stop_all_work（']) {
+    assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
+    assert.equal(workOrder.includes(refused), false, `工单会话不列 ${refused}`);
+    assert.equal(subagent.includes(refused), false, `分身会话不列 ${refused}`);
+  }
+  assert.equal(workOrder.includes('message_task（'), false);
+  assert.equal(subagent.includes('message_task（'), false);
+  assert.ok(TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit?.has('message_task'));
+  assert.ok(TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit?.has('send_message'));
+  // 只读与汇报仍在；不要开分身 / 不要派单的角色提示也在。
+  assert.ok(workOrder.includes('get_task/list_tasks（'));
+  assert.ok(workOrder.includes('report_to_user（'));
+  assert.match(workOrder, /不要开分身/);
+  assert.match(workOrder, /不要向其他 Bot 派单或发消息/);
+  assert.match(subagent, /不要再开分身/);
+  assert.match(subagent, /不要向其他 Bot 派单或发消息/);
 });
 
 test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代码上限常量同步', async () => {

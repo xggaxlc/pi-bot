@@ -149,9 +149,9 @@ export interface PluginServices {
   conversationBusy?(conversationId: string): Promise<boolean>;
 
   /**
-   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a subagent session and from
-   * a cron worker. The run is not a board task. With `continueId`, continue (or steer) the run this conversation
-   * already opened (D149).
+   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a work-order session (D260),
+   * a subagent session, and a cron worker. The run is not a board task. With `continueId`, continue (or steer) the
+   * run this conversation already opened (D149).
    */
   spawnSubagent(input: {
     conversationId: string;
@@ -170,6 +170,7 @@ export interface PluginServices {
     toBotId: string;
     text: string;
     mode: 'steer' | 'followUp';
+    fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }>;
   /**
    * `report_to_user` (C1-d / D148): one display-only `app.work-progress` entry, written where the user can see it.

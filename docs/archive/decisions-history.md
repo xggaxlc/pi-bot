@@ -2458,6 +2458,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D131. 协作三层正交隔离：传话、工单会话、私有分身
 
+> ⚠️ 已被 2026-11-27 D260 部分取代：第 3 条里「父会话可以是 DM 或工单会话」的工单部分，以及 `task.md` 鼓励工单开分身的现行口径。分身不能再分身、不能以 `sched:` 为父会话仍有效；本条其余部分不变。下面保留原文。
+
 - **日期**：2026-11-10
 - **背景**：四条执行路径叠在同一张 `tasks` 表和执行方的共享 DM 上（DM 直跑、半途 `continue_in_background`、自建 `app.self_run`、单向 `send_message`）。由此长出 `awaiting` 轮询、手动 `finish_task`、`audience`、多 worker 领号与回执补发。方案见 `docs/bot-collaboration-v2.md`。
 - **决定**：协作收成三层，工具只留 `send_message`、`assign_task`、`message_task`、`cancel_task`、`spawn_subagent`、`cancel_subagent`。删掉 `continue_in_background`、`message_worker`、`cancel_worker`、`finish_task`，以及 `audience` / `TaskAudience` / `taskAudience()`。
@@ -5126,3 +5128,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. **同一会话的 withDelivery / promote 串行**（可重入互斥）。后答只撤弹卡时已在 inbox 里的旧条目（指纹记在 hold 任务 checkpoint 与内存里），已在队内的优先答案（`app.work-answer` / `app.secret-answer` / `app.approval-resume`，以及已经提到队前的关卡消息）不整队再撤，避免顺序颠倒。
   4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理且尚未放行的卡，或本轮 delivery 开始时已判定要 promote 时，提交答案走 promote。重启后优先级仍有效；决定卡由文字关掉后，凭据与审批不阻挡新用户消息。未处理卡超过 15 分钟也放行；持久化放行水线使旧卡不会在后续轮次或重启后重新 hold。放行不更改卡的答案、凭据库或审批授权。前端时间线和侧栏显示「等待你的答复」，不展示停止生成按钮。
 - **验证**：`test/card-hold-promote.test.ts` 与 `test/card-turn-terminate.test.ts` / `test/deferred-approval.test.ts` 覆盖回执保护、失败放回、串行与先答不被后答颠倒、审批卡带旧队列、重启后作答仍优先。
+
+### D260. 工单会话和分身会话里禁止派单、开分身、向其他 Bot 传话
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **背景**：工单会话（`taskConversationId`，角色提示 `task.md`）当时按 D131 允许开分身，提示词还鼓励把耗时子工作交给 `spawn_subagent`。工具说明要求模型调用后说「已转到后台」然后停，工单又规定「回合结束即交付」，交付内容就是最后那句回复。收口只看工单自己的会话是不是空闲，并不等它拉起的分身跑完，于是派单方收到的回执只是「转分身了」，分身真正做完时工单已经结束，回投被丢掉。工单里再派给其他 Bot、给其他 Bot 发消息、给其他任务补话，以及分身里派单 / 发消息，运行时同样没挡。用户否决了「工单里仍允许开分身、只修收口等子分身」的方案，要求一刀切禁止。
+- **决定**：
+  1. **工单会话和分身会话里，运行时硬拒绝** `assign_task`、`spawn_subagent`、`send_message`、`message_task`。判据看 `thread.taskId`：分身以 `sa` 开头；其余非空且不是 `sched:` 的是工单（任务）会话。拒绝发生在任何写入之前：不建分身行、不建子工单、不发消息、不给其他任务补话。分身不能再开分身仍是 D131 的硬限制，本条把它扩到工单也不能开，并且两类会话都不能派单或传话。
+  2. **拒绝文案**（模型可见，术语按 D228，用「任务」不用「工单」）：任务会话写「任务会话里不能开分身 / 再派任务 / 给其他 Bot 发消息 / 给其他任务补话。把当前任务自己做完，把结论写在最后一条回复里。」分身会话写「分身会话里不能再开分身 / 派任务 / 给其他 Bot 发消息 / 给其他任务补话。把结论写在最后一条回复里即可。」
+  3. **能力清单不列会被拒的工具**：新增 `TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW`，omit `assign_task`、`spawn_subagent`、`send_message`、`message_task`，以及已经在非主对话拒绝的 `stop_all_work`。清单省略不等于从请求体移除，调用仍必被拒（与定时会话同一取舍，见 D230.3）。
+  4. **提示词同步**：`prompts/thread/task.md` 删掉「耗时或可并行的子工作用 spawn_subagent」等鼓励转交的句子，改为明确：这个任务会话里不要开分身、不要向其他 Bot 派单或发消息，自己把任务做完，结论写在最后一条回复里。`prompts/thread/subagent.md` 在已有「不要再开分身、不要派给自己」之外，补上不要向其他 Bot 派单或发消息。`spawn_subagent` / `assign_task` / `send_message` / `message_task` 的工具描述写明工单会话和分身会话里不能调用（口径与定时会话拒绝声明一致）。
+  5. **不拦、也不改**：`report_to_user`（向用户 / 派单方汇报，不是同伴传话）、只读的 `list_tasks` / `get_task` / `list_bots`、取消类（`cancel_task` / `cancel_subagent`）、`send_file`（写入当前会话）、`request_secret`。`stop_all_work` 已在非主对话拒绝，本条不扩大到 bash 等普通工具。「回合结束即交付」本身不变，也不做「drain 等待子分身」——要的是禁止，不是修收口。
+  6. **主对话和定时会话保持现有规则**：主对话仍可派单、开分身、发消息、给任务补话。定时会话仍按 D230 / D231 拒绝派单、开分身和 `message_task`，`send_message` 仍不拦。
+  7. D131 原文不改；它第 3 条里「父会话可以是 DM 或工单会话」的工单部分，以及 `task.md` 鼓励工单开分身的口径，由本条取代。分身不能再分身、不能以 `sched:` 为父会话仍有效。
+- **测试**：`test/collab-session-ban.test.ts` 覆盖从工单会话和分身会话调用上述四件工具均拒绝且不写库，以及主对话负对照、定时会话原有拒绝不回归。改掉按「工单可以开分身」来写的测试（`runtime-hardening.test.ts` 注释、`collaboration-v2.test.ts` 终态工单上 spawn 再丢回投改为拒绝 spawn）。`capability-prompt.test.ts` / `prompt-resident-tools.test.ts` 与提示词快照同步。
+- **回滚**：revert。无数据、配置迁移。历史分身行若父会话仍是已终态工单，回投丢弃的既有逻辑保留。
+

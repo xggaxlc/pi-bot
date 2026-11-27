@@ -70,7 +70,8 @@ export function createBotCommPlugin(services: PluginServices) {
         text: (args.text ?? '').trim(),
         mode,
         fromBotId: thread.bot.id,
-        // The calling session: a routine worker (`sched:`) is refused in `work.ts` (D231).
+        // The calling session: a routine worker (`sched:`) is refused in `work.ts` (D231);
+        // a work-order or subagent session is refused there too (D260).
         fromConversationId: conversationId,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
@@ -323,12 +324,14 @@ export function createBotCommPlugin(services: PluginServices) {
     }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { to?: string; text?: string; mode?: string };
-      const thread = await services.whoIs(conversationKey(api.conversationId));
+      const conversationId = conversationKey(api.conversationId);
+      const thread = await services.whoIs(conversationId);
       const result = await services.sendBotMessage({
         fromBotId: thread.bot.id,
         toBotId: (args.to ?? '').trim(),
         text: (args.text ?? '').trim(),
         mode: args.mode === 'followUp' ? 'followUp' : 'steer',
+        fromConversationId: conversationId,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },

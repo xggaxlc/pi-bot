@@ -397,7 +397,7 @@ test('插话提交撞上 ConversationBusy：改发 followUp，文案说明已排
 });
 
 // ------------------------------------------------------------------ 5. terminal parent work order
-test('父会话是已终态的工单：拒绝续用，也不写新行', async () => {
+test('父会话是工单会话：直接拒绝开分身，也不写新行（D260）', async () => {
   const alpha = bot('WORKORDER-ALPHA');
   const beta = bot('WORKORDER-BETA');
   const alphaDm = await dmOf(alpha.id);
@@ -409,19 +409,11 @@ test('父会话是已终态的工单：拒绝续用，也不写新行', async ()
   const session = String(platform.db.getTask(taskId)!.taskConversationId);
   await waitTerminalTask(taskId);
 
+  const rowsBefore = platform.db.listSubagents({ botId: beta.id, limit: 100 }).length;
   const spawned = await spawn(session, 'WO-R1 HOLD:wo-r1');
-  assert.equal(spawned.ok, true, spawned.message);
-  await waitFor('分身在建会话', () => held.has('wo-r1'));
-  release('wo-r1', 'WO-R1-ANSWER 第一轮');
-  await waitTerminal(spawned.runId!);
-
-  const rowsBefore = platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length;
-  const refused = await continueRun(session, spawned.runId!, 'WO-R2 应该被拒');
-  assert.equal(refused.ok, false);
-  assert.match(refused.message, /任务已经结束/);
-  assert.equal(platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length, rowsBefore, '没有新行');
-  const sessionEntries = await transcript(String(runOf(spawned.runId!).subagentConversationId));
-  assert.equal(sessionEntries.some((entry) => entry.text.includes('WO-R2')), false, '子会话没有新 input');
+  assert.equal(spawned.ok, false);
+  assert.match(spawned.message, /任务会话里不能开分身/);
+  assert.equal(platform.db.listSubagents({ botId: beta.id, limit: 100 }).length, rowsBefore, '没有新行');
 });
 
 async function waitTerminalTask(taskId: string): Promise<void> {
@@ -526,13 +518,14 @@ test('别的会话、别的 Bot、工单 id 来续用：各自命中对应文案
   assert.match(refusedWorkOrder.message, /这是任务/);
 
   // A conversation of the same bot that did not open this run: a work order executed by alpha.
+  // D260 之后工单会话在所有权检查之前就被拒绝，不能再走到「只有开出分身」那句。
   const inbound = await platform.assignTask({ fromConversationId: otherDm, toBotId: alpha.id, title: '给 alpha 的工单', spec: 'PERM-IN' });
   assert.equal(inbound.ok, true, inbound.message);
   await waitFor('入站工单记下会话', () => Boolean(platform.db.getTask(inbound.task!.id)?.taskConversationId));
   const inboundSession = String(platform.db.getTask(inbound.task!.id)!.taskConversationId);
   const refusedSameBotOtherConversation = await continueRun(inboundSession, runId, 'PERM-R7 同 Bot 另一个会话');
   assert.equal(refusedSameBotOtherConversation.ok, false);
-  assert.match(refusedSameBotOtherConversation.message, /只有开出分身/);
+  assert.match(refusedSameBotOtherConversation.message, /任务会话里不能开分身/);
 
   const refusedMissing = await continueRun(alphaDm, 'sa-does-not-exist', 'PERM-R6 不存在');
   assert.equal(refusedMissing.ok, false);
@@ -679,7 +672,7 @@ test('message_task 收到分身 runId 或会话 id 时按归属引导：原会�
   assert.match(otherBot.message, /属于其他 Bot 或其他会话的私有分身/);
   assert.equal(otherBot.message.includes('continueId='), false);
 
-  // 同一 Bot 的其他会话调用（例如 alpha 执行一张入站工单）：同样不能引导
+  // 同一 Bot 的工单会话调用（alpha 执行一张入站工单）：D260 直接拒绝补话，不再走到分身归属引导。
   const inbound = await platform.assignTask({
     fromConversationId: betaDm,
     toBotId: alpha.id,
@@ -698,7 +691,7 @@ test('message_task 收到分身 runId 或会话 id 时按归属引导：原会�
     fromConversationId: inboundSession,
   });
   assert.equal(sameBotOtherConv.ok, false);
-  assert.match(sameBotOtherConv.message, /属于其他 Bot 或其他会话的私有分身/);
+  assert.match(sameBotOtherConv.message, /任务会话里不能给其他任务补话/);
   assert.equal(sameBotOtherConv.message.includes('continueId='), false);
 });
 

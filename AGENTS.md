@@ -28,7 +28,8 @@
 
 - `conversationId` 永远是执行方 DM。`taskConversationId` 才是工单会话。拿执行会话只用 `executionConversationId(task)`。
 - `message_task` 只打工单会话；会话没有就拒绝，不去打 DM。`cancel_task` 只停这张工单，不杀别人的分身。
-- 分身不是看板行，id 以 `sa` 开头。父会话不能是分身或 `sched:`。跑完以 `notice: subagent-done` 回投父会话。DM 上的停止不杀工单会话和分身（`background: true`）。
+- 分身不是看板行，id 以 `sa` 开头。父会话只能是主对话，不能是分身、工单会话或 `sched:`（D260）。跑完以 `notice: subagent-done` 回投父会话。DM 上的停止不杀工单会话和分身（`background: true`）。
+- 任务会话和分身会话里不能派单、不能开分身、不能 `send_message` / `message_task`（D260）。主对话不受影响；定时会话仍按 D230 / D231。
 - `taskConversationId` 缺省是 `undefined` 不是 `null`，用 `if (!x)` 判断。定时任务的 `workerConversationId` 不要加回 `BoardTask`。不要恢复 `claimWorkerRound` / `awaiting` / `finish_task`（D131 已废除）。
 - 弹窗优先读 `taskConversationId`，空则 `conversationId`。深度用 `WorkService.dispatchDepth`，不要再加 `driverTask()`。
 - 不变量：`docs/architecture/collab.md`。全文：`docs/bot-collaboration-v2.md`。

@@ -89,7 +89,7 @@ export function executionConversationId(task: {
 export interface SubagentRun {
   id: string;
   botId: string;
-  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  /** The conversation that called `spawn_subagent` — a dm (D260); historical rows may still point at a work-order session. */
   parentConversationId: string;
   /** The subagent's own session. Empty until `open` creates it. */
   subagentConversationId: string | null;
