@@ -258,6 +258,9 @@ export class ConversationQueue {
   ): Promise<void> {
     for (const item of items) {
       if (isHandoffRequest(item.requestId)) continue;
+      // `abortWithQueueRecovery` already called `releaseApprovals`, invalidating unused grants for the aborted run;
+      // replaying a stale approval resume would wake a stopped conversation with a revoked grant.
+      if (item.entry?.kind === 'app.approval-resume') continue;
       if (isEmptyContent(item.content)) continue;
       await this.submitRequeued(conversation, item, item.mode, context);
       if (progress && (item.entry?.kind ?? 'app.chat') === 'app.chat') progress.requeuedUserMessages += 1;

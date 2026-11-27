@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
+import { LiveDoc, type Conversation, type Harness, type SubmissionDraft } from '@earendil-works/pi-durable';
 import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
@@ -287,10 +287,20 @@ export function createApprovals(deps: ApprovalsDeps) {
           ? `approval:${batch[0].id}`
           : `approval-batch:${batch.map((item) => item.id).join(',')}`;
       const content = formatApprovalResumePrompt(batch);
+      const liveDoc =
+        harness && typeof harness.snapshot === 'function'
+          ? await harness.snapshot(LiveDoc, conversationIdOf(existing.conversationId), ctx).catch(() => undefined)
+          : undefined;
+      // Steer only while an active model/tool turn is running (e.g. mixed parallel round, codemode, or multi-tool loop)
+      // so the decision lands at the next `postTools` boundary instead of piling up behind dozens of tool rounds.
+      // When idle or parked in D259 `afterRun` card-hold (`live.run.afterRun !== undefined`), keep `followUp` so
+      // `applyBoundary('final')` runs the promoted approval resume alone ahead of pre-card queued `followUp`s.
+      const whenBusy: 'steer' | 'followUp' =
+        liveDoc?.run !== undefined && liveDoc.run.afterRun === undefined ? 'steer' : 'followUp';
       const draft = {
         type: 'input' as const,
         requestId,
-        whenBusy: 'followUp' as const,
+        whenBusy,
         content,
         entry: {
           kind: 'app.approval-resume',
