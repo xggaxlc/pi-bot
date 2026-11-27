@@ -19,7 +19,7 @@
 7. **历史 entry 不可改写**。删除附件靠追加 `app.bot-file-removed`，读取时过滤；不要改 `data.attachments`。sqlite 只经 `openDb()` 打开（`runtime.db` 例外）；备份用 `VACUUM INTO`，禁止 `copyFileSync`。
 8. **`bot.yaml` 的 `workspace` 是目录 id，不是路径**（D142）。`migrate:workspace-refs` 默认 dry-run，`--apply` 前备份，启动时不跑。
 9. **不留兼容层**（D24）：旧字段直接删，旧数据一次性迁移且**先备份**，不写 fallback。不主动删用户数据。废弃设置（如 `bot.primary`）静默忽略：不迁移、不删除、不写回、不告警，保存其他设置也不得抹掉。
-10. **写请求闸门**（D132）：跨站 Origin → 403；带体但不是 JSON → 415。multipart 必须登记 `MULTIPART_ROUTES`；前端写走 `api()`。一域一文件，不改路径 / 方法 / 状态码 / 形状 / 文案；路由模块不 import `server.ts`。拆分史见 D129。
+10. **写请求闸门**（D132 / D261）：跨站 Origin → 403；带体但非 JSON → 415。multipart 登记 `MULTIPART_ROUTES`，流式直传登记 `STREAM_UPLOAD_ROUTES`，发消息只收 JSON；前端写走 `api()`。一域一文件，不改路径 / 方法 / 状态码 / 形状 / 文案；路由模块不 import `server.ts`。拆分史见 D129。
 11. **Entry 认 kind，不认正文**（`platform.toThreadEntry`）：`app.chat` 用户；`app.note` 通知；`app.bot-message`（`direction`、`notice: subagent-done`；旧 `worker-round` 只认字段，D123）；`app.task-card`（outbound/inbound，`phase: delivered`）；`app.scheduled-report`；`app.bot-file`；`pi.reset` / `pi.compaction` 分隔。禁止用正则推断发给谁。工作卡不得折入 `role:user`；`app.note` 不能自己建卡。`ThreadQuery` 不读 `taskConversationId`。字段表见 `docs/architecture/data-model.md`。
 12. 设置只有 global → bot → 运行时，**没有 team**。新增设置只加 `SETTINGS` 一条 spec。`BOT_FIELDS` 必须含 `overrides`，否则保存 Bot 抹掉覆盖。压缩阈值 Bot 级不覆盖；`modelCompaction` 与 `keys` 平级。
 13. 底座 API 不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。

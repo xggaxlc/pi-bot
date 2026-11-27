@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { botUploadsDir, ensureDir } from '../config.js';
+import { moveUploadsToTrash, type UploadForTrash } from '../domain/uploads-trash.js';
 import {
   STAGING_UPLOAD_STALE_MS,
   invalidateUploadsIndex,
@@ -337,8 +338,12 @@ function measureStoredBytesExcludingActive(botIds: readonly string[]): number {
   return total;
 }
 
-function reapExpiredInboundStaging(botIds: readonly string[], now = Date.now()): void {
-  let changed = false;
+/**
+ * 清扫各 Bot `.staging/` 里超时的入站暂存（`.part` / `.meta.json`）。
+ * 统一经 {@link moveUploadsToTrash}（`origin: 'staging'`）移入两级回收站，避免与 `UploadsGc` 出现一删一移两条口径（D180 / D261）。
+ */
+export function reapExpiredInboundStaging(botIds: readonly string[], now = Date.now()): number {
+  const batch: UploadForTrash[] = [];
   for (const id of botIds) {
     const stageDir = stagingDirOf(botUploadsDir(id));
     let entries: fs.Dirent[];
@@ -354,14 +359,24 @@ function reapExpiredInboundStaging(botIds: readonly string[], now = Date.now()):
       try {
         const stat = fs.lstatSync(full);
         if (!stat.isFile() || now - stat.mtimeMs <= STAGING_UPLOAD_STALE_MS) continue;
-        fs.rmSync(full, { force: true });
-        changed = true;
+        batch.push({
+          botId: id,
+          storedName: entry.name,
+          path: full,
+          bytes: stat.size,
+          origin: 'staging',
+        });
       } catch {
         // ignore
       }
     }
   }
-  if (changed) storageGeneration += 1;
+  if (batch.length === 0) return 0;
+  const { moved } = moveUploadsToTrash(batch, { now });
+  if (moved.length > 0) {
+    storageGeneration += 1;
+  }
+  return moved.length;
 }
 
 function countBotStagedMeta(botId: string): number {

@@ -17,10 +17,12 @@ const {
   AttachmentQuotaError,
   TEXT_PROBE_BYTES,
   commitStagedUploads,
+  reapExpiredInboundStaging,
   stageUploadStream,
 } = await import('../src/media/inbound-attachments.js');
+const { uploadsTrashRoot } = await import('../src/domain/uploads-trash.js');
 const { STAGING_UPLOAD_STALE_MS, UploadsGc, stagingDirOf } = await import('../src/media/uploads-gc.js');
-const { readWebSource } = await import('./helpers/web.js');
+const { importWeb, readWebSource } = await import('./helpers/web.js');
 
 after(async () => {
   await platform.stop();
@@ -446,12 +448,59 @@ test('staging TTL is 2 hours and sweepStaleStagingOnce moves >2h orphans while k
   assert.equal(fs.existsSync(freshPart), true);
 });
 
-test('frontend unloads staged attachments with pagehide and keepalive DELETE', () => {
+test('frontend unloads staged attachments on non-persisted pagehide, skips bfcache, and guards missing botId', async () => {
+  const { shouldCleanupStagedOnPageHide } = await importWeb<typeof import('../web/src/lib/pendingAttachments.js')>(
+    'lib/pendingAttachments.ts',
+  );
+  assert.equal(shouldCleanupStagedOnPageHide({ persisted: false }), true);
+  assert.equal(shouldCleanupStagedOnPageHide({ persisted: true }), false);
+
   const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
   assert.ok(inputBarSrc.includes("'pagehide'"));
+  assert.ok(inputBarSrc.includes('shouldCleanupStagedOnPageHide'));
+  assert.ok(inputBarSrc.includes('请先选择一个 Bot 再添加附件'));
   assert.ok(inputBarSrc.includes('keepalive: true'));
   const clientSrc = readWebSource('lib/api/client.ts');
   assert.ok(clientSrc.includes('keepalive: true'));
+});
+
+test('reapExpiredInboundStaging moves >2h staging orphans into uploads trash instead of unlinking', () => {
+  const bot = platform.store.createBot({ name: 'TrashReapBot' });
+  const stageDir = stagingDirOf(botUploadsDir(bot.id));
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const now = Date.now();
+  const oldPartName = 'in-cccccccccccccccccccccccccccccccc.part';
+  const oldMetaName = 'in-cccccccccccccccccccccccccccccccc.meta.json';
+  const freshPartName = 'in-dddddddddddddddddddddddddddddddd.part';
+  const oldPart = path.join(stageDir, oldPartName);
+  const oldMeta = path.join(stageDir, oldMetaName);
+  const freshPart = path.join(stageDir, freshPartName);
+
+  fs.writeFileSync(oldPart, 'stale-part');
+  fs.writeFileSync(oldMeta, '{"name":"stale.txt"}');
+  fs.writeFileSync(freshPart, 'fresh-part');
+
+  const oldDate = new Date(now - 2.5 * 60 * 60 * 1000);
+  const freshDate = new Date(now - 30 * 60 * 1000);
+  fs.utimesSync(oldPart, oldDate, oldDate);
+  fs.utimesSync(oldMeta, oldDate, oldDate);
+  fs.utimesSync(freshPart, freshDate, freshDate);
+
+  const moved = reapExpiredInboundStaging([bot.id], now);
+  assert.equal(moved, 2);
+  assert.equal(fs.existsSync(oldPart), false);
+  assert.equal(fs.existsSync(oldMeta), false);
+  assert.equal(fs.existsSync(freshPart), true);
+
+  const trashBuckets = fs.readdirSync(uploadsTrashRoot());
+  assert.ok(trashBuckets.length >= 1);
+  const trashedNames = trashBuckets.flatMap((bucket) => {
+    const dir = path.join(uploadsTrashRoot(), bucket, bot.id, '.staging');
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  });
+  assert.ok(trashedNames.includes(oldPartName));
+  assert.ok(trashedNames.includes(oldMetaName));
 });
 
 test('commitStagedUploads rejects expired, duplicate, cross-bot, and batch-oversized stageIds', async () => {

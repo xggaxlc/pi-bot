@@ -19,6 +19,7 @@ import {
   NO_BOT_BUCKET,
   readAttachments,
   removeAttachment,
+  shouldCleanupStagedOnPageHide,
   takeAttachments,
   writeAttachments,
   type AttachmentBuckets,
@@ -215,9 +216,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     }
   }, []);
 
-  // 页面刷新或关闭标签页时，尽力用 keepalive DELETE 清理已暂存但未发送的附件，避免产生孤儿文件。
+  // 页面关闭或非 bfcache 离开时，尽力用 keepalive DELETE 清理已暂存但未发送的附件；
+  // `persisted === true` 代表进入往返缓存，恢复后附件仍在界面上，不能删除服务端暂存。
   useEffect(() => {
-    const onPageHide = () => {
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!shouldCleanupStagedOnPageHide(event)) return;
       cleanupAllStaged();
     };
     window.addEventListener('pagehide', onPageHide);
@@ -298,6 +301,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 读文件/压缩图片，期间用户可能已经切走，
     // 不能让别的 Bot 的输入框长出这批附件来。
     const botId = activeBot?.id;
+    if (!botId) {
+      setAttachError('请先选择一个 Bot 再添加附件');
+      return;
+    }
     const isCurrent = () => currentBotIdRef.current === botId;
     setAttachError('');
 
@@ -324,18 +331,16 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
           kind: item.kind,
           shrunk: item.shrunk,
           previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
-          uploadStatus: botId ? 'uploading' : 'ready',
-          progress: botId ? 0 : 100,
+          uploadStatus: 'uploading',
+          progress: 0,
         };
         next.push(entry);
         added.push(entry);
       }
       bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
       if (isCurrent()) setPendingFiles(next);
-      if (botId) {
-        for (const entry of added) {
-          void startStageUpload(botId, entry.id, entry.file);
-        }
+      for (const entry of added) {
+        void startStageUpload(botId, entry.id, entry.file);
       }
     }
   }, [activeBot?.id, startStageUpload]);
