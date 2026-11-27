@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, Harness } from '@earendil-works/pi-durable';
+import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
 import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
@@ -114,6 +114,9 @@ export interface ApprovalsDeps {
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
+  /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
+  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
+  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
 }
 
 /** A conversation's non-local machine, resolved for the approval prompt. `cwd` is unknown when the id names nothing. */
@@ -259,6 +262,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
     }
 
+    const finish = async (): Promise<DecideApprovalOutcome> => {
     const now = Date.now();
     const claimed = this.db.claimApprovalDecision(id, {
       status: targetStatus,
@@ -283,30 +287,29 @@ export function createApprovals(deps: ApprovalsDeps) {
           ? `approval:${batch[0].id}`
           : `approval-batch:${batch.map((item) => item.id).join(',')}`;
       const content = formatApprovalResumePrompt(batch);
-      try {
-        await conversation.submit(
-          {
-            type: 'input',
-            requestId,
-            whenBusy: 'followUp',
-            content,
-            entry: {
-              kind: 'app.approval-resume',
-              data: {
-                approvalIds: batch.map((item) => item.id),
-                decisions: batch.map((item) => ({
-                  id: item.id,
-                  tool: item.tool,
-                  capability: item.capability,
-                  status: item.status,
-                  remember: Boolean(item.remember),
-                })),
-                at: now,
-              },
-            },
+      const draft = {
+        type: 'input' as const,
+        requestId,
+        whenBusy: 'followUp' as const,
+        content,
+        entry: {
+          kind: 'app.approval-resume',
+          data: {
+            approvalIds: batch.map((item) => item.id),
+            decisions: batch.map((item) => ({
+              id: item.id,
+              tool: item.tool,
+              capability: item.capability,
+              status: item.status,
+              remember: Boolean(item.remember),
+            })),
+            at: now,
           },
-          ctx,
-        );
+        },
+      };
+      try {
+        if (deps.submitPriorityInput) await deps.submitPriorityInput(conversation, draft);
+        else await conversation.submit(draft, ctx);
       } catch (error) {
         log.warn(`approval ${id} resume input could not be delivered`, error);
         try {
@@ -336,6 +339,16 @@ export function createApprovals(deps: ApprovalsDeps) {
 
     this.events.publish({ type: 'approval_resolved', data: { id, status: claimed.approval.status } });
     return { status: 200, approval: claimed.approval };
+    };
+
+    if (deps.withCardHoldDelivery) {
+      let result: DecideApprovalOutcome | undefined;
+      await deps.withCardHoldDelivery(existing.conversationId, async () => {
+        result = await finish();
+      });
+      return result ?? { status: 500, error: '通知对话失败，请稍后重试' };
+    }
+    return finish();
   },
 
   async decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> {

@@ -746,6 +746,21 @@ export class ConversationService {
     return this.queue.runWithRecovery(conversationId, fn);
   }
 
+  async promoteThenSubmit(conversationId: string, submitPriority: () => Promise<void>): Promise<void> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) {
+      await submitPriority();
+      return;
+    }
+    await this.queue.promoteThenSubmit(conversation, conversationId, submitPriority);
+  }
+
+  async promoteExistingSubmission(conversationId: string, submissionId: string): Promise<void> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return;
+    await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId);
+  }
+
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
     return this.queue.steerQueueItem(conversationId, submissionId);
   }

@@ -8,7 +8,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { Conversation, EntryRecord, Harness } from '@earendil-works/pi-durable';
+import type { Conversation, EntryRecord, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { sameDecisionAnswer } from '../db/decisions.js';
 import type { ClosedByTextDecision } from '../db/decisions.js';
@@ -34,6 +34,9 @@ export interface WorkDecisionsDeps {
   /** `start()` 之后才有：取值函数。 */
   harness(): Harness;
   entryOf(conversation: Conversation, entryId: string): Promise<EntryRecord | undefined>;
+  /** D259：主对话卡片 hold 期间，答案要插到队列最前再放开 drain。 */
+  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
+  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
 }
 
 interface RawDecisionOption {
@@ -278,22 +281,23 @@ export class WorkDecisions {
     if (closed) return { status: 409, body: { error: '已关闭', closedReason: closed } };
 
     const answer: WorkDecisionAnswer = { ...candidateAnswer, at: now };
-    const claimed = this.deps.db.answerWorkDecision(input.progressId, answer);
-    if (!claimed) return { status: 404, body: { error: '决定卡不存在' } };
-    if (claimed.status === 'other') return { status: 409, body: { error: '已经回答过', answer: claimed.answer } };
-
     const isDm = row.workId.startsWith('dm:');
     const status = isDm ? undefined : this.workStatusOf(row.workId);
     const deliverable = isDm || status === 'queued' || status === 'running';
-    if (claimed.status === 'inserted' && deliverable) {
-      try {
-        const asker = await this.deps.harness().conversation(conversationIdOf(row.askerConversationId), ctx);
-        if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
-        await asker.submit(
-          {
-            type: 'input',
+
+    const commitAndDeliver = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const claimed = this.deps.db.answerWorkDecision(input.progressId, answer);
+      if (!claimed) return { status: 404, body: { error: '决定卡不存在' } };
+      if (claimed.status === 'other') return { status: 409, body: { error: '已经回答过', answer: claimed.answer } };
+
+      if (claimed.status === 'inserted' && deliverable) {
+        try {
+          const asker = await this.deps.harness().conversation(conversationIdOf(row.askerConversationId), ctx);
+          if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
+          const draft = {
+            type: 'input' as const,
             requestId: `decision:${input.progressId}`,
-            whenBusy: 'followUp',
+            whenBusy: 'followUp' as const,
             content: deliveryContent,
             entry: {
               kind: 'app.work-answer',
@@ -304,34 +308,44 @@ export class WorkDecisions {
                 at: now,
               } as unknown as JsonValue,
             },
-          },
-          ctx,
-        );
-      } catch (error) {
-        // Nothing was delivered, so reset the answer columns and keep the card row for retries. A retry reuses
-        // the same request id, so it cannot deliver twice; sqlite and pi-durable are deliberately not in one tx.
-        log.warn(`decision ${input.progressId} could not be delivered`, error);
-        try {
-          this.deps.db.clearWorkDecisionAnswer(input.progressId);
-        } catch (rollbackError) {
-          log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
+          };
+          if (this.deps.submitPriorityInput) await this.deps.submitPriorityInput(asker, draft);
+          else await asker.submit(draft, ctx);
+        } catch (error) {
+          // Nothing was delivered, so reset the answer columns and keep the card row for retries. A retry reuses
+          // the same request id, so it cannot deliver twice; sqlite and pi-durable are deliberately not in one tx.
+          log.warn(`decision ${input.progressId} could not be delivered`, error);
+          try {
+            this.deps.db.clearWorkDecisionAnswer(input.progressId);
+          } catch (rollbackError) {
+            log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
+          }
+          return { status: 500, body: { error: '没送出' } };
         }
-        return { status: 500, body: { error: '没送出' } };
       }
-    }
 
-    if (claimed.status === 'inserted') {
-      this.deps.events.publish({
-        type: 'decision_resolved',
-        data: {
-          conversationId: row.parentConversationId,
-          workId: row.workId,
-          progressId: input.progressId,
-          answer: claimed.answer ?? answer,
-        },
+      if (claimed.status === 'inserted') {
+        this.deps.events.publish({
+          type: 'decision_resolved',
+          data: {
+            conversationId: row.parentConversationId,
+            workId: row.workId,
+            progressId: input.progressId,
+            answer: claimed.answer ?? answer,
+          },
+        });
+      }
+
+      return { status: 200, body: { answer: claimed.answer } };
+    };
+
+    if (this.deps.withCardHoldDelivery) {
+      let result: { status: number; body: Record<string, unknown> } = { status: 500, body: { error: '没送出' } };
+      await this.deps.withCardHoldDelivery(row.askerConversationId, async () => {
+        result = await commitAndDeliver();
       });
+      return result;
     }
-
-    return { status: 200, body: { answer: claimed.answer } };
+    return commitAndDeliver();
   }
 }

@@ -36,6 +36,7 @@ import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { FollowUpService } from './followups.js';
+import { CardHoldService } from './card-hold.js';
 import { entryIdOf } from './ids.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
 import type { createLiveView } from './live-view.js';
@@ -138,6 +139,7 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
+  private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
 
@@ -238,6 +240,8 @@ export class Platform {
       extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
       entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
       recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),
+      withCardHoldDelivery: (conversationId, fn) => this.cardHold.withDelivery(conversationId, fn),
+      submitPriorityInput: (conversation, draft) => this.cardHold.submitPriorityInput(conversation, draft),
     });
 
     this.usagePost = c.usagePost;
@@ -249,6 +253,10 @@ export class Platform {
     this.work = c.work;
     this.uploads = c.uploads;
     this.conversations = c.conversations;
+    this.cardHold = new CardHoldService({
+      db: this.db,
+      conversations: () => this.conversations,
+    });
     this.activityFeed = c.activityFeed;
     this.decisions = c.decisions;
     this.secretRequests = c.secretRequests;
@@ -317,6 +325,7 @@ export class Platform {
       this.dmDistillTask,
       this.workTask,
       this.scheduler.routineTask,
+      this.cardHold.task,
     ]);
     installFollowUpTask(this.registry, this.followUps.followUpTask);
 
@@ -617,6 +626,20 @@ export class Platform {
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
+  async submitSecretRequest(input: Parameters<SecretRequests['submitSecretRequest']>[0]) { return await this.secretRequests.submitSecretRequest(input); }
+  /**
+   * 用户消息已经写入之后（D239）：关卡并（若本轮因此可以结束 hold）把这句新消息提到队列最前。
+   * 必须在 `withDelivery` 里关卡，避免 hold 任务在答案入队前把旧队列接走。
+   */
+  async finalizeUserMessageCards(conversationId: string, submissionId: string): Promise<number> {
+    let closed = 0;
+    await this.cardHold.withDelivery(conversationId, async () => {
+      closed = this.closeDecisionsAnsweredByText(conversationId);
+      this.extensionHost.closeCardsOnUserMessage(conversationId);
+      await this.cardHold.afterUserMessage(conversationId, submissionId);
+    });
+    return closed;
+  }
   closeDecisionsAnsweredByText(conversationId: string): number { return this.decisions.closeAnsweredByText(conversationId); }
 
   // -------------------------------------- uploads (`uploads-service.ts`)

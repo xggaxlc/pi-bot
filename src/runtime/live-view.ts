@@ -418,6 +418,7 @@ export function createLiveView(deps: LiveViewDeps) {
       return {
         conversationId: conversationKey(conversationView.conversation.id),
         running: live?.run !== undefined,
+        ...((live?.run as { afterRun?: unknown } | undefined)?.afterRun !== undefined ? { waitingForUser: true } : {}),
         failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
         partial: extractText(partialContent),
         // Reasoning arrives before the body: without this the card has nothing to show while the model thinks.

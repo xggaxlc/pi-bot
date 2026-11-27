@@ -516,10 +516,9 @@ export function registerThreads(app: Hono, platform: Platform): void {
         files: body.files,
         replyToEntryId: body.replyToEntryId,
       });
-      // D238：用户自己发了消息（只发附件也算）—— 这个会话里还挂着的决定卡一律算「已经用文字回复了」。
+      // D239：关决定卡；D259：若因此结束卡片 hold，把这句新消息提到队列最前再放开 drain。
       // 系统注入 / 审批恢复 / 定时任务的输入不走这条路由，所以不会误关。失败已在里面只记 warn，不影响发送结果。
-      platform.closeDecisionsAnsweredByText(result.conversationId);
-      platform.extensionHost.closeCardsOnUserMessage(result.conversationId);
+      await platform.finalizeUserMessageCards(result.conversationId, result.submissionId);
       return c.json(result);
     } catch (error) {
       if (error instanceof HTTPException) throw error;

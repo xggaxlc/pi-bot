@@ -505,6 +505,51 @@ export class ConversationQueue {
       }, ctx)) ?? false
     );
   }
+
+  /**
+   * D259：在会话仍被卡片 hold 住时，先撤掉当前 inbox 里的 followUp，提交优先 input，再按原序放回。
+   * 底座按 submission id 顺序 place，所以必须重交，不能只调换数组位置。
+   */
+  async promoteThenSubmit(
+    conversation: Conversation,
+    conversationId: string,
+    submitPriority: () => Promise<void>,
+  ): Promise<void> {
+    const withdrawn = await this.withdrawCurrentInbox(conversationId);
+    await submitPriority();
+    await this.requeueWithdrawn(conversation, withdrawn, ctx);
+  }
+
+  /**
+   * D259 / D239：把已经在 inbox 里的那条提交提到最前，其余条目按原序跟在后面。
+   */
+  async promoteExistingSubmission(
+    conversation: Conversation,
+    conversationId: string,
+    submissionId: string,
+  ): Promise<void> {
+    const queued = await this.snapshotQueuedInputs(conversationId);
+    const priority = queued.find((item) => String(item.id) === String(submissionId));
+    if (!priority) return;
+    const others = queued.filter((item) => String(item.id) !== String(submissionId));
+    if (others.length === 0) return;
+    const withdrawn = await this.withdrawCurrentInbox(conversationId, queued);
+    const withdrawnPriority = withdrawn.find((item) => String(item.id) === String(submissionId));
+    const withdrawnOthers = withdrawn.filter((item) => String(item.id) !== String(submissionId));
+    if (withdrawnPriority) await this.submitRequeued(conversation, withdrawnPriority, withdrawnPriority.mode, ctx);
+    await this.requeueWithdrawn(conversation, withdrawnOthers, ctx);
+  }
+
+  private async withdrawCurrentInbox(conversationId: string, queued?: QueuedInput[]): Promise<QueuedInput[]> {
+    const cid = conversationIdOf(conversationId);
+    const items = queued ?? (await this.snapshotQueuedInputs(conversationId));
+    for (const item of items) {
+      const numericId = Number(item.id);
+      if (!Number.isSafeInteger(numericId) || numericId <= 0) continue;
+      await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+    }
+    return this.withdrawnQueuedItems(items);
+  }
 }
 
 function isEmptyContent(content: UserContent): boolean {

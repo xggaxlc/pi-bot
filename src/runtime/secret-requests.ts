@@ -1,7 +1,7 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Harness } from '@earendil-works/pi-durable';
+import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
 import type { SecretRequestRecord, SecretRequestView } from '../contracts/secrets.js';
 import type { BotDb } from '../db.js';
 import {
@@ -26,6 +26,9 @@ export interface SecretRequestsDeps {
   readonly store: DomainStore;
   readonly events: EventBus;
   harness(): Harness;
+  /** D259：主对话卡片 hold 期间，凭据回执要插到队列最前再放开 drain。 */
+  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
+  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
 }
 
 function toView(row: SecretRequestRecord): SecretRequestView {
@@ -178,6 +181,7 @@ export class SecretRequests {
     }
 
     const nextStatus = decline ? 'declined' : 'provided';
+    const finish = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
     const claimed = this.deps.db.resolveSecretRequest(input.id, nextStatus, now);
     if (claimed.kind === 'not_found') {
       return { status: 404, body: { error: '凭据请求不存在' } };
@@ -215,25 +219,27 @@ export class SecretRequests {
       ? `用户已拒绝提供凭据 ${keyCheck.name}。请尊重用户决定，不要继续向用户索取该凭据。`
       : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在本地 bash 中直接通过 $${keyCheck.name} 引用，原文不可查看）。`;
 
-    try {
-      await conversation.submit(
-        {
-          type: 'input',
-          requestId: `secret-req:${input.id}`,
-          whenBusy: 'followUp',
-          content: noticeText,
-          entry: {
-            kind: 'app.secret-answer',
-            data: {
-              requestId: input.id,
-              keyName: keyCheck.name,
-              status: nextStatus,
-              at: now,
-            },
-          },
+    const draft = {
+      type: 'input' as const,
+      requestId: `secret-req:${input.id}`,
+      whenBusy: 'followUp' as const,
+      content: noticeText,
+      entry: {
+        kind: 'app.secret-answer',
+        data: {
+          requestId: input.id,
+          keyName: keyCheck.name,
+          status: nextStatus,
+          at: now,
         },
-        ctx,
-      );
+      },
+    };
+    const deliver = async (): Promise<void> => {
+      if (this.deps.submitPriorityInput) await this.deps.submitPriorityInput(conversation, draft);
+      else await conversation.submit(draft, ctx);
+    };
+    try {
+      await deliver();
     } catch (error) {
       log.warn(`secret request ${input.id} notification failed`, error);
       if (undoVault) {
@@ -265,5 +271,15 @@ export class SecretRequests {
 
     log.info(`secret request resolved id=${input.id} bot=${row.botId} key=${keyCheck.name} status=${nextStatus}`);
     return { status: 200, body: { request: toView(claimed.record) } };
+    };
+
+    if (this.deps.withCardHoldDelivery) {
+      let result: { status: number; body: Record<string, unknown> } | undefined;
+      await this.deps.withCardHoldDelivery(row.conversationId, async () => {
+        result = await finish();
+      });
+      return result ?? { status: 500, body: { error: '通知对话失败，请稍后重试' } };
+    }
+    return finish();
   }
 }

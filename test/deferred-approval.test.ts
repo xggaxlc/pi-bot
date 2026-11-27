@@ -202,6 +202,18 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false> | T | undefin
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+/** D259：弹审批卡后会话仍 busy（waitingForUser），不再等到 running=false。 */
+async function waitUntilWaitingForUser(
+  platform: InstanceType<typeof Platform>,
+  convId: string,
+  label: string,
+): Promise<void> {
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && live.running ? live : false;
+  }, label);
+}
+
 after(async () => {
   await activePlatform?.stop();
   await new Promise<void>((resolve) => provider.close(() => resolve()));
@@ -237,7 +249,7 @@ test('deferred approval: suspend turn via control.terminate, resume on allow, si
     return list[0];
   }, 'pending approval created');
 
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'turn ends cleanly after control.terminate');
+  await waitUntilWaitingForUser(platform, convId, 'approval card held for user after control.terminate');
   assert.equal(llmRequests - reqBefore, 1, 'deferred single tool must end turn with only 1 LLM request');
   assert.equal(fs.existsSync(marker), false, 'blocked command must not execute before approval');
   assert.equal(pending.tool, 'bash');
@@ -334,7 +346,7 @@ test('deferred approval survives process restart and resumes in new Platform ins
   const pending = await waitFor(() => {
     return platform1.listApprovals('pending').find((a) => a.conversationId === convId);
   }, 'pending approval created before restart');
-  await waitFor(async () => !(await platform1.liveState(convId)).running, 'turn settled before restart');
+  await waitUntilWaitingForUser(platform1, convId, 'approval card held for user before restart');
   assert.equal(fs.existsSync(marker), false);
 
   // Simulate process restart
@@ -367,7 +379,7 @@ test('deferred approval: deny skips execution, always remembers rule, and parall
     () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
     'deny pending approval',
   );
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'deny turn idle');
+  await waitUntilWaitingForUser(platform, convId, 'deny approval card held for user');
 
   await platform.decideApproval(denyPending.id, 'deny');
   await waitFor(async () => {
@@ -387,7 +399,7 @@ test('deferred approval: deny skips execution, always remembers rule, and parall
     const rows = platform.listApprovals('pending').filter((a) => a.conversationId === convId);
     return rows.length === 2 ? rows : undefined;
   }, 'two parallel pending approvals');
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'parallel turn settled');
+  await waitUntilWaitingForUser(platform, convId, 'parallel approval cards held for user');
 
   const reqsBeforeBatch = llmRequests;
   await platform.decideApproval(siblingApprovals[0].id, 'allow');
@@ -422,7 +434,7 @@ test('mixed tool round (allowed + ask) terminates cleanly after model explains s
     () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
     'mixed round pending approval',
   );
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'mixed round settled');
+  await waitUntilWaitingForUser(platform, convId, 'mixed-round approval card held for user');
   assert.equal(fs.existsSync(marker), false);
 
   const entries = await platform.transcript(convId);
