@@ -89,7 +89,7 @@ const FIELDS_BY_TRANSITION: Record<string, readonly WorkStatusField[]> = {
   'queued->cancelled': ['progress'],
   // D220：`notify` 只给定时运行的 `routine_complete` 收尾用（写 `meta.notify`），别的迁移带它就是 `unused-field`。
   'running->completed': ['progress', 'result', 'notify'],
-  'running->failed': ['progress', 'error', 'failureReason'],
+  'running->failed': ['progress', 'error', 'failureReason', 'startedAt'],
   'running->timeout': ['progress', 'result', 'error'],
   'running->cancelled': ['progress'],
   'failed->running': ['progress', 'runtimeTaskId', 'startedAt'],
@@ -139,7 +139,10 @@ export interface WorkStatusTransition {
   sessionConversationId?: string | null;
   /** `queued->running` 写、`failed->running` 清的 harness 任务 id（`failed->running` 不传 = 清空）。 */
   runtimeTaskId?: string | null;
-  /** `queued->running` / `failed->running` 的墙钟起点。续跑不传则用 `now`（本轮起点，不改 `created_at`）。 */
+  /**
+   * `queued->running` / `failed->running` 的墙钟起点。续跑不传则用 `now`（本轮起点，不改 `created_at`）。
+   * `running->failed` 也认这一格，但只用于「继续没开起来」的回退：传 `null` 把起点清回去。
+   */
   startedAt?: number | null;
   /** `queued->running` 的墙钟终点（与 checkpoint 的 `deadlineAt` 同一绝对时间）。 */
   deadlineAt?: number | null;
@@ -319,7 +322,7 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * | queued→failed | `error`、`failure_reason`、`completed_at` | `open-failed` |
  * | queued→cancelled / running→cancelled | `failure_reason=''`、`completed_at` | `cancel[:<round>]` |
  * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed[:<round>]` |
- * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed[:<round>]` |
+ * | running→failed | `error`、`failure_reason`、`completed_at`、`started_at`（传了才写；`null` = 清回起点） | `terminal:failed[:<round>]` |
  * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout[:<round>]` |
  * | failed→running | `resume_round+1`、`completed_at=NULL`、`started_at`（传入的 `startedAt`，否则 `now`）、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中（第 N 轮）」 | `continue:<round>` |
  *
@@ -365,6 +368,10 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       set('error = ?', input.error ?? '');
       set('failure_reason = ?', input.failureReason ?? '');
       set('completed_at = ?', input.now);
+      // 只有 `running->failed` 带这一格（`queued->failed` 带它会被 `rejectOf` 拒）：传 `null` = 把本轮起点
+      // 清回去，让「耗时」回落到 `created_at`。用途是「继续没开起来」的回退（`revertContinueRow`）：
+      // 那一轮 `failed→running` 已经把 `started_at` 刷成本次 claim 的时刻，不清就会显示 ≈0 的耗时。
+      if (input.startedAt !== undefined) set('started_at = ?', numberOrNull(input.startedAt));
       break;
     case 'running->completed':
       progress();

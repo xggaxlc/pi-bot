@@ -64,6 +64,8 @@ function staleSubagent(task: { record: { kind?: string }; state: { kind: string 
 export function revertContinueRow(deps: Pick<WorkDeps, 'db' | 'events'>, row: BoardTask): void {
   // `failed→running` 的反向：CAS 写回 `failed`，原因仍是 `turn_limit`（下一轮 report 会盖掉），
   // `resume_round` **不减**（旧 `revertContinue` 就不减）：下一次点击用下一个 round、新的 requestId。
+  // `startedAt: null` 是**反向的一部分**：claim 把 `started_at` 刷成了本次点击的时刻（本轮起点），回退时这一轮
+  // 根本没跑，留着它会让卡片「耗时」变成 ≈0（以前是 created → completed 的整段）。清回 NULL 后前端退 `createdAt`。
   applyWorkStatus(deps.db.db, {
     workId: row.id,
     from: 'running',
@@ -72,6 +74,7 @@ export function revertContinueRow(deps: Pick<WorkDeps, 'db' | 'events'>, row: Bo
     progress: '继续没开起来（任务会话不可用），可以再点一次',
     error: row.error ?? '',
     failureReason: TURN_LIMIT_REASON,
+    startedAt: null,
   });
   const next = deps.db.getTask(row.id);
   if (next) deps.events.publish({ type: 'task', data: next });
