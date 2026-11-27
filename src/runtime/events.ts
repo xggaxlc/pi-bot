@@ -66,7 +66,7 @@ export type PlatformEvent =
    * 一张决定卡的关闭态变了，别的标签页 / 设备要跟着收起。
    *
    * 两种来源：点选回答（带 `answer`）与「用户在对话框里直接用文字回复了」（带 `closedReason: 'answered_by_text'`，
-   * 不带 `answer` —— 文字回答没有结构化答案，D238）。两者至少有一个。
+   * 不带 `answer` —— 文字回答没有结构化答案，D239）。两者至少有一个。
    */
   | {
       type: 'decision_resolved';

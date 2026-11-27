@@ -471,7 +471,7 @@ export function useAppEvents({
           answer?: WorkDecisionAnswer;
           closedReason?: WorkDecisionClosedReason;
         }>(e, 'decision_resolved');
-        // 两种事件共用一个名字（D238）：点选回答带 `answer`，用户直接发文字消息只带 `closedReason`。
+        // 两种事件共用一个名字（D239）：点选回答带 `answer`，用户直接发文字消息只带 `closedReason`。
         if (!patch?.progressId || patch.conversationId !== conversationId) return;
         if (!patch.answer && !patch.closedReason) return;
         setEntries((prev) =>
