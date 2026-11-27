@@ -112,7 +112,7 @@
 </guidelines>
 </instructions>
 
-=== tools（29 个，紧凑 JSON 14152 字符；下面是格式化后的同一份）===
+=== tools（29 个，紧凑 JSON 14205 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -763,7 +763,7 @@
     "type": "function",
     "function": {
       "name": "list_tasks",
-      "description": "列本 Bot 的任务，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
+      "description": "列本 Bot 的任务；传 botId 可查指定 Bot 的（跨 Bot 查询，只在确实需要时用）。按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -771,9 +771,9 @@
             "type": "string",
             "description": "queued / running / completed / failed / cancelled / timeout；省略列全部。"
           },
-          "scope": {
+          "botId": {
             "type": "string",
-            "description": "all 列全部 Bot 的，省略只列自己的。"
+            "description": "要查哪个 Bot 的任务 id；省略就是你自己。填别人的 id 是跨 Bot 查询，只在确实需要时用。"
           }
         },
         "additionalProperties": false
