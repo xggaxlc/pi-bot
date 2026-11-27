@@ -6,6 +6,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.38.15 — 2026-11-27
+
+### 用户可见
+
+- **审批挂起后，模型不会再一边等一边继续干活**：以前同一轮里既有放行工具又有要审批的工具时，模型拿到放行结果常常不停，一边挂着审批一边继续跑几十轮、不断弹新卡。现在这一轮就地停下，等你决定；批准/拒绝后继续，任务照常跑完。
+- **批准后立刻生效**：以前审批结果要等整轮跑完才注入，界面上看到「已批准（排队中）」却迟迟不动。现在活跃轮次里会在下一个工具边界立即生效。
+- **待处理队列不再出现内部提示**：以前队列里会冒出一串「用户已批准/拒绝工具调用审批…（排队中）」的原始指令文本，那是平台内部恢复用的，不该给用户看。现在隐藏，实际投递不受影响。
+- **任务会话和分身会话里不能叫别人帮忙了**：被派去执行任务的 Bot，不能再往下派单、开分身或给其他 Bot 传话——这是用户拍板的一刀切规则，避免无限套娃和失控的副作用。需要你决定或汇报进度时，它会用 `report_to_user` 把信息推给你。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **子会话协作禁令（行为变化，影响 Bot 记忆/自定义提示词）**：任务会话（工单）和分身会话里，`assign_task` / `spawn_subagent` / `send_message` / `message_task` 一律拒绝，能力清单里也不再列出。如果你给某个 Bot 的自定义提示词或记忆里写着「工单里再开分身/派单/传话」，升级后会失败（报错文本会引导它改用 `report_to_user` 或自己做完）。主对话与定时会话的行为不变（定时会话里 `send_message` 仍然可用）。
+- **审批语义变化**：审批挂起后本轮的后续工具调用会被拦截并立即停轮（不再继续跑）；活跃轮次的审批结果改走 `steer` 即时注入，处于 card-hold（弹卡等待）时仍走 `followUp` 保持队列优先顺序；点停止后，**已批准但还没消费的那次授权一并作废**，下次遇到同样的调用会重新问你。
+- **待处理队列不再显示内部恢复提示**（`app.approval-resume` / `app.work-answer` / `app.secret-answer` / `app.ext-action-reply` / 唤醒类定时回执）：这些条目仍在内部投递，只是前端不展示；代价是它们不能在队列面板里单独取消，只能按停止。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #537 / #539：新增 `src/runtime/session-kind.ts` 统一会话种类判据（`isRoutineWorkerSession` / `isSubagentSession` / `isAssignmentSession`），原先散在 `thread-instructions` / `followup` / `secret-requests` / `threads` / `schedule` / `routine-worker` 六处的 `startsWith('sched:')` / `startsWith('sa')` 全部收口，并用源码扫描测试守住；能力清单用 `TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW` 省略会被拒的四件工具（清单省略 ≠ 请求体移除，工具层另做硬拒绝且保证写库之前拒）；八条拒绝文案统一追加 `report_to_user` 指路；`skills/subagent-coding` 注明只在主对话可用。
+- #538：`src/plugins/security.ts` 新增跨轮审批硬刹车（`runFirst` / `pausedAtTurn` / `approvalIds`，`beforeTool` 拦截 + `afterTool` 置 `control:{terminate:true}`）；`approvals.ts` 按 `LiveDoc` 状态选择 `steer` 或 `followUp`；`live-view-entries.ts` 抽出 `isHiddenInternalEntry()` 与 `liveFrom()` 共用（只影响展示，不影响 `conversationBusy()` 与 `snapshotQueuedInputs()`）；`requeueWithdrawn()` 不再重放已失效的审批恢复。
+- #540：`nestedDeferrals` 在 `beforeTool` 按父调用 id 归档、`afterTool` 逐级上抛 `terminate`，只在父调用本身是错误结果时终结本轮（脚本自己 catch 住拒绝的路径保持原契约）；刹车判据抽成纯函数 `brakeDecision()`，轮次计数重来（非单调）时仍拦截并重锚 `pausedAtTurn`；`api.snapshot` 失败保持 fail-open 但记 `log.warn`。
+- 门禁：2595 pass / 0 fail（`npm run check`、`npm run test:empty-home` 各一轮全绿；`npm run prompt:snapshot` 5 个场景与快照一致）。
+
 ## v0.38.14 — 2026-11-27
 
 ### 用户可见
