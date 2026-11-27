@@ -77,6 +77,7 @@ function writeSseToolCalls(
 
 let llmRequests = 0;
 let callCounter = 0;
+const answeredUserTurns: string[] = [];
 
 const provider = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -100,12 +101,20 @@ const provider = http.createServer((req, res) => {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
     const userText = lastUser ? messageText(lastUser) : '';
 
+    if (userText.includes('QUEUED_FOLLOWUP')) {
+      answeredUserTurns.push(userText);
+      writeSseText(res, '开始处理排队对话。');
+      return;
+    }
+
     if (userText.includes('用户已拒绝工具调用审批')) {
+      answeredUserTurns.push(userText);
       writeSseText(res, '用户已拒绝，操作未执行。');
       return;
     }
 
     if (userText.includes('用户已批准工具调用审批') || userText.includes('用户已处理挂起的工具调用审批')) {
+      answeredUserTurns.push(userText);
       const priorRunMsg = [...messages].reverse().find((m) => m.role === 'user' && (messageText(m).includes('RUN_BASH:') || messageText(m).includes('PARALLEL_BASH:')));
       const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
       const parallelMatch = priorText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
@@ -445,6 +454,93 @@ test('mixed tool round (allowed + ask) terminates cleanly after model explains s
   await platform.abortThread(convId);
   assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
 });
+
+
+function queueHas(live: { queue?: Array<{ text?: string }> }, snippet: string): boolean {
+  return Boolean(live.queue?.some((item) => (item.text ?? '').includes(snippet)));
+}
+
+async function queueFollowUpWhileRunning(platform: InstanceType<typeof Platform>, botId: string, convId: string, text: string): Promise<void> {
+  await waitFor(async () => (await platform.liveState(convId)).running, 'turn started so follow-up can queue');
+  await platform.sendUserMessage({ botId, text, mode: 'followUp' });
+}
+
+test('DM approval card holds a pre-queued follow-up until the approval resume runs first (D259)', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'ApprovalHoldQueueBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  answeredUserTurns.length = 0;
+
+  const marker = path.join(data, 'marker-approval-queue.txt');
+  const sending = platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf allowed > ${JSON.stringify(marker)}` });
+  await queueFollowUpWhileRunning(platform, bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+
+  const pending = await waitFor(() => {
+    return platform.listApprovals('pending').find((a) => a.conversationId === convId);
+  }, 'pending approval with queued follow-up');
+  await waitUntilWaitingForUser(platform, convId, 'approval card held with queue');
+  await waitFor(async () => queueHas(await platform.liveState(convId), 'QUEUED_FOLLOWUP'), 'follow-up still queued while approval is pending');
+  assert.equal(
+    answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')),
+    false,
+    'queued follow-up must not start while the approval card is waiting',
+  );
+
+  const decided = await platform.decideApproval(pending.id, 'allow');
+  assert.equal(decided?.status, 'allowed');
+  await waitFor(() => fs.existsSync(marker), 'approved tool executed after resume');
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
+  }, 'queued follow-up ran after approval resume');
+
+  const resumeIdx = answeredUserTurns.findIndex((text) => text.includes('用户已批准工具调用审批') || text.includes('用户已处理挂起的工具调用审批'));
+  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
+  assert.ok(resumeIdx >= 0 && queueIdx > resumeIdx, 'approval resume must run before the pre-card queued message');
+});
+
+test('deferred approval: restart with a pre-card queued follow-up still runs the answer first (D259)', async () => {
+  const platform1 = activePlatform!;
+  const bot = createAskShellBot(platform1, 'RestartQueueBot');
+  const dm = await platform1.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  answeredUserTurns.length = 0;
+
+  const marker = path.join(data, 'marker-restart-queue.txt');
+  const sending = platform1.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf restarted > ${JSON.stringify(marker)}` });
+  await queueFollowUpWhileRunning(platform1, bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+
+  const pending = await waitFor(() => {
+    return platform1.listApprovals('pending').find((a) => a.conversationId === convId);
+  }, 'pending approval before restart with queue');
+  await waitUntilWaitingForUser(platform1, convId, 'approval held before restart with queue');
+  await waitFor(async () => queueHas(await platform1.liveState(convId), 'QUEUED_FOLLOWUP'), 'follow-up still queued before restart');
+
+  await platform1.stop();
+  activePlatform = undefined;
+  const platform2 = await startFreshPlatform();
+  const survived = platform2.listApprovals('pending').find((a) => a.id === pending.id);
+  assert.ok(survived, 'pending approval must survive restart');
+  answeredUserTurns.length = 0;
+
+  const decided = await platform2.decideApproval(pending.id, 'allow');
+  assert.equal(decided?.status, 'allowed');
+  await waitFor(() => fs.existsSync(marker), 'resumed tool executed after restart with queue');
+  await waitFor(async () => {
+    const live = await platform2.liveState(convId);
+    if (live.running) return false;
+    return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
+  }, 'queued follow-up ran after restart resume');
+
+  const resumeIdx = answeredUserTurns.findIndex((text) => text.includes('用户已批准工具调用审批') || text.includes('用户已处理挂起的工具调用审批'));
+  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
+  assert.ok(resumeIdx >= 0 && queueIdx > resumeIdx, 'after restart the approval resume must still run before the pre-card queued message');
+});
+
 
 test('subagent deferred approval holds work item in drain until user decides and then completes', async () => {
   const platform = activePlatform!;

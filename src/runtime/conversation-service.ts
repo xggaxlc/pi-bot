@@ -32,7 +32,7 @@ import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
-import type { QueuedInput } from './conversation-queue.js';
+import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
@@ -746,19 +746,31 @@ export class ConversationService {
     return this.queue.runWithRecovery(conversationId, fn);
   }
 
-  async promoteThenSubmit(conversationId: string, submitPriority: () => Promise<void>): Promise<void> {
+  async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
+    return this.queue.snapshotQueuedInputs(conversationId);
+  }
+
+  async promoteThenSubmit(
+    conversationId: string,
+    submitPriority: () => Promise<void>,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
     const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) {
       await submitPriority();
       return;
     }
-    await this.queue.promoteThenSubmit(conversation, conversationId, submitPriority);
+    await this.queue.promoteThenSubmit(conversation, conversationId, submitPriority, options);
   }
 
-  async promoteExistingSubmission(conversationId: string, submissionId: string): Promise<void> {
+  async promoteExistingSubmission(
+    conversationId: string,
+    submissionId: string,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
     const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return;
-    await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId);
+    await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
   }
 
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {

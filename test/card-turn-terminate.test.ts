@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-card-terminate-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-card-terminate-data-'));
@@ -482,5 +483,173 @@ test('D239 text that closes a DM decision card is processed before the pre-card 
   const textIdx = answeredUserTurns.findIndex((text) => text.includes('TEXT_CLOSES_CARD'));
   const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
   assert.ok(textIdx >= 0 && queueIdx > textIdx, 'the message that closed the card must run before the older queued follow-up');
+});
+
+test('two pending cards answered in sequence keep the first answer ahead of the second, both ahead of the old queue (D259)', async () => {
+  const bot = platform.store.createBot({ name: 'TwoCardOrderBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  answeredUserTurns.length = 0;
+
+  const sending = platform.sendUserMessage({ botId: bot.id, text: 'ASK_DECISION' });
+  await queueFollowUpWhileRunning(bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+
+  const held = await waitFor(async () => {
+    const items = await platform.transcript(convId);
+    const card = items.find((e) => e.role === 'work-progress' && e.progressKind === 'decision');
+    if (!card?.id) return false;
+    const live = await platform.liveState(convId);
+    if (!live.waitingForUser || !queueHas(live, 'QUEUED_FOLLOWUP')) return false;
+    return card;
+  }, 'decision card held with queued follow-up');
+
+  platform.db.insertSecretRequest({
+    id: 'sr-two-card-order',
+    botId: bot.id,
+    conversationId: convId,
+    keyName: 'EXA_API_KEY',
+    label: 'Exa API Key',
+    reason: 'second card for sequential answers',
+    createdAt: Date.now(),
+  });
+
+  const answerRes = await platform.answerWorkDecision({
+    workId: `dm:${convId}`,
+    progressId: held.id,
+    optionId: 'opt-a',
+  });
+  assert.equal(answerRes.status, 200);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && live.running ? live : false;
+  }, 'hold continues because the secret card is still pending');
+  assert.equal(
+    answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')),
+    false,
+    'old queue must still wait while the second card is pending',
+  );
+
+  const secretRes = await platform.submitSecretRequest({
+    id: 'sr-two-card-order',
+    value: 'exa_test_secret_5678',
+  });
+  assert.equal(secretRes.status, 200);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
+  }, 'both answers and the old queue finished');
+
+  const first = answeredUserTurns.findIndex((text) => text.includes('用户选择了「方案 A」'));
+  const second = answeredUserTurns.findIndex((text) => text.includes('用户已安全提供凭据 EXA_API_KEY'));
+  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
+  assert.ok(first >= 0 && second > first && queueIdx > second, 'first answer, then second answer, then the pre-card queue');
+});
+
+test('clicking a decision card and sending a closing message concurrently does not drop the pre-card queue (D259)', async () => {
+  const bot = platform.store.createBot({ name: 'ConcurrentCardMessageBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  answeredUserTurns.length = 0;
+
+  const sending = platform.sendUserMessage({ botId: bot.id, text: 'ASK_DECISION' });
+  await queueFollowUpWhileRunning(bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+
+  const held = await waitFor(async () => {
+    const items = await platform.transcript(convId);
+    const card = items.find((e) => e.role === 'work-progress' && e.progressKind === 'decision');
+    if (!card?.id) return false;
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && queueHas(live, 'QUEUED_FOLLOWUP') ? card : false;
+  }, 'decision card held before concurrent submit');
+
+  const click = platform.answerWorkDecision({
+    workId: `dm:${convId}`,
+    progressId: held.id,
+    optionId: 'opt-a',
+  });
+  const typed = (async () => {
+    const posted = await platform.sendUserMessage({ botId: bot.id, text: 'TEXT_CLOSES_CARD 选方案 A', mode: 'followUp' });
+    await platform.finalizeUserMessageCards(posted.conversationId, posted.submissionId);
+    return posted;
+  })();
+  await Promise.all([click, typed]);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
+  }, 'pre-card queue survived concurrent click and message');
+
+  const hasAnswerOrClose = answeredUserTurns.some((text) => text.includes('用户选择了「方案 A」') || text.includes('TEXT_CLOSES_CARD'));
+  assert.ok(hasAnswerOrClose, 'at least one of the concurrent answers must have been processed');
+  assert.ok(answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'pre-card queued message must not be dropped');
+});
+
+test('a receipt-like followUp already in the inbox stays queued and runs after the card answer (D259)', async () => {
+  const bot = platform.store.createBot({ name: 'ReceiptInInboxBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  answeredUserTurns.length = 0;
+
+  const sending = platform.sendUserMessage({ botId: bot.id, text: 'ASK_DECISION' });
+  await queueFollowUpWhileRunning(bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+
+  const held = await waitFor(async () => {
+    const items = await platform.transcript(convId);
+    const card = items.find((e) => e.role === 'work-progress' && e.progressKind === 'decision');
+    if (!card?.id) return false;
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && queueHas(live, 'QUEUED_FOLLOWUP') ? card : false;
+  }, 'decision card held before injecting receipt follow-up');
+
+  const conversation = await platform.harnessInstance.conversation(Number(convId) as never, BACKGROUND_CONTEXT);
+  assert.ok(conversation);
+  await conversation.submit(
+    {
+      type: 'input',
+      content: 'RECEIPT_WEBHOOK_FOLLOWUP 分身已完成',
+      whenBusy: 'followUp',
+      requestId: 'receipt:card-hold-test',
+      entry: { kind: 'app.bot-message', data: { notice: 'subagent-done', text: 'RECEIPT_WEBHOOK_FOLLOWUP 分身已完成' } },
+    } as never,
+    BACKGROUND_CONTEXT,
+  );
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && queueHas(live, 'RECEIPT_WEBHOOK_FOLLOWUP') ? live : false;
+  }, 'receipt-like follow-up visible in the held inbox');
+
+  const answerRes = await platform.answerWorkDecision({
+    workId: `dm:${convId}`,
+    progressId: held.id,
+    optionId: 'opt-a',
+  });
+  assert.equal(answerRes.status, 200);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    const items = await platform.transcript(convId);
+    const hasAnswer = items.some((e) => e.role === 'assistant' && e.text.includes('好的，按方案 A 继续'));
+    const hasQueue = items.some((e) => e.role === 'assistant' && e.text.includes('开始处理排队对话'));
+    return hasAnswer && hasQueue ? items : false;
+  }, 'answer then original queue finished; receipt follow-up must not have been dropped');
+
+  const liveAfter = await platform.liveState(convId);
+  const stillQueued = queueHas(liveAfter, 'RECEIPT_WEBHOOK_FOLLOWUP');
+  const items = await platform.transcript(convId);
+  const receiptLanded = items.some((e) => JSON.stringify(e).includes('RECEIPT_WEBHOOK_FOLLOWUP'));
+  assert.ok(stillQueued || receiptLanded, 'receipt-like follow-up must still be in the inbox or already landed');
+
+  const answerIdx = answeredUserTurns.findIndex((text) => text.includes('用户选择了「方案 A」'));
+  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
+  assert.ok(answerIdx >= 0 && queueIdx > answerIdx, 'card answer still runs before the pre-card user follow-up');
 });
 

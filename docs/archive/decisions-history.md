@@ -5115,3 +5115,14 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   4. **优先顺序**：卡片答案 / 凭据回执 / 审批恢复排在最前；D239 用来关卡的那句新消息也排在弹卡前已排队的对话前面（它就是关卡并续跑的那句）。
 - **验证**：`test/card-turn-terminate.test.ts` 覆盖：弹决定卡后等待用户且已排队对话不被接走；提交答案后先跑答案再跑原队列；凭据卡同样；D239 新消息关卡时新消息优于旧队列；分身挂卡仍不 terminate。门禁 `npm run check` 与 `node scripts/decisions-index.mjs --check`。
 - **回滚**：revert 对应提交。无表结构变更；回滚后弹卡仍 terminate，队列恢复为「本轮一结束就接走」。
+
+#### D259 补充：撤队走回执保护、失败必放回、同会话串行 promote，以及重启后仍走优先投递
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **决定**：
+  1. **撤队不走 `abortWithQueueRecovery`**：hold 期间 `live.running === true`，整段 abort 会拆掉 hold 并 `releaseApprovals`。promote 只对要让路的 inbox 条目 `abortSubmission`，整段包在 `runWithRecovery` 里；带 `requestId` 的条目 abort 前 `markWithdrawnReceipt`，abort 后对未被真正撤回的条目 `clearWithdrawnReceipt`，再 `requeueWithdrawn`（走已有 `recoverWithdrawnReceipt`）。不 abort 整个会话，不 releaseApprovals，不误 markInterruptedHandoffs（工单交接项留在队内、不撤）。
+  2. **提交失败必须把已撤回且未成功重交的条目放回**（try/finally，按条从剩余列表里去掉）。`afterUserMessage` 不再吞掉 promote 失败。`withDelivery` 只在 `fn` 成功时 release；失败则记下 `blockRelease`，即使卡片已关也不让 hold 自行结束。
+  3. **同一会话的 withDelivery / promote 串行**（可重入互斥）。后答只撤弹卡时已在 inbox 里的旧条目（指纹记在 hold 任务 checkpoint 与内存里），已在队内的优先答案（`app.work-answer` / `app.secret-answer` / `app.approval-resume`，以及已经提到队前的关卡消息）不整队再撤，避免顺序颠倒。
+  4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理卡、本轮 delivery 开始时已判定要 promote、或 `live.waitingForUser`（afterRun hold 还在）时，提交答案都走 promote。重启后、hold 任务把会话加回 set 之前，弹卡前的旧队列仍然排在答案后面。
+- **验证**：`test/card-hold-promote.test.ts` 与 `test/card-turn-terminate.test.ts` / `test/deferred-approval.test.ts` 覆盖回执保护、失败放回、串行与先答不被后答颠倒、审批卡带旧队列、重启后作答仍优先。
