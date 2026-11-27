@@ -1,5 +1,5 @@
 /**
- * 决定卡「用户直接用文字回复了」这条关闭路径（D238）。
+ * 决定卡「用户直接用文字回复了」这条关闭路径（D239）。
  *
  * 报的实锤：Bot 挂了选项卡片，用户没点卡片，直接在对话框里把话说了（PM 读完文字照做），界面却还挂着
  * 「待你选择」和输入框上方的常驻条。根因是 `work_decisions` 的状态机只认「点选」与「工作结束」，
@@ -89,6 +89,15 @@ async function cardOf(conversationId: string, progressId: string) {
   const entries = await platform.transcript(conversationId, 200);
   return entries.find((entry) => entry.id === progressId);
 }
+
+test('用户消息已提交后关卡失败也返回发送成功', async (t) => {
+  const { owner } = await freshBots('POST-COMMIT');
+  t.mock.method(platform.extensionHost, 'closeCardsOnUserMessage', () => { throw new Error('close failed'); });
+  const response = await postUserMessage(owner.id, { text: 'accepted' });
+  assert.equal(response.status, 200);
+  const result = await response.json() as { submissionId?: string };
+  assert.ok(result.submissionId);
+});
 
 test('用户发消息后：该会话的卡变成「已用文字回复」，投影带得出去，SSE 广播一次', async () => {
   const { owner, ownerDm } = await freshBots('BASIC');

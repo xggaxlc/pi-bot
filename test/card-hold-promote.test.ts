@@ -17,7 +17,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 
 const { ConversationQueue } = await import('../src/runtime/conversation-queue.js');
-const { CardHoldService } = await import('../src/runtime/card-hold.js');
+const { CardHoldService, CARD_HOLD_TTL_MS } = await import('../src/runtime/card-hold.js');
+const { BotDb: RealBotDb } = await import('../src/db.js');
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -177,6 +178,27 @@ test('abort that does not actually withdraw a receipt clears the withdrawn inten
   assert.ok(textsOf(world).includes('ANSWER'));
 });
 
+test('a failed withdrawal restores previously withdrawn inputs without retracting the accepted message', async () => {
+  const world = new FakeInbox();
+  world.enqueue('OLD1');
+  const second = world.enqueue('OLD2');
+  const accepted = world.enqueue('USER');
+  const harness = world.harness();
+  const queue = new ConversationQueue({
+    harness: () => ({ ...harness, abortSubmission: async (id: number) => {
+      if (id === second.id) throw new Error('withdrawal failed');
+      return harness.abortSubmission(id);
+    } }) as never,
+    liveState: async () => ({ conversationId: 'c1', running: true, partial: '', tools: [] }),
+    releaseApprovals: () => { throw new Error('must not release approvals'); },
+    queuedHandoffs: async () => [],
+    markInterruptedHandoffs: async () => [],
+  });
+  await assert.rejects(() => queue.promoteExistingSubmission(world.conversation(), 'c1', String(accepted.id)), /withdrawal failed/);
+  assert.deepEqual(textsOf(world).sort(), ['OLD1', 'OLD2', 'USER']);
+  assert.ok(!world.aborted.includes(accepted.id));
+});
+
 test('promoteThenSubmit puts withdrawn items back when submitPriority throws, and does not drop the old queue', async () => {
   const world = new FakeInbox();
   world.enqueue('QUEUED_FOLLOWUP');
@@ -234,15 +256,64 @@ test('concurrent promoteThenSubmit on the same conversation never overlaps withd
   assert.equal(world.items.length, 3);
 });
 
-test('CardHoldService: failed promote does not release hold even after the card is already closed', async () => {
+test('promoting a committed user submission never withdraws that submission', async () => {
+  const world = new FakeInbox();
+  world.enqueue('OLD');
+  const accepted = world.enqueue('USER');
+  const queue = world.queue();
+  await queue.promoteExistingSubmission(world.conversation(), 'c1', String(accepted.id));
+  assert.deepEqual(textsOf(world), ['USER', 'OLD']);
+  assert.ok(!world.aborted.includes(accepted.id));
+});
+
+test('card hold TTL releases the queue while leaving the secret and approval pending across restart', async () => {
+  const db = new RealBotDb(path.join(data, 'ttl.db'));
+  let now = 1000;
+  const warnings: string[] = [];
+  const deps = {
+    db,
+    conversations: () => ({ snapshotQueuedInputs: async () => [] }) as unknown as ConversationService,
+    now: () => now,
+    onWarning: async (_id: string, message: string) => { warnings.push(message); },
+  };
+  try {
+    db.db.prepare("INSERT INTO thread_index(conversation_id, bot_id, kind, created_at) VALUES ('c1', 'b', 'dm', ?)").run(now);
+    db.insertSecretRequest({ id: 'sr', botId: 'b', conversationId: 'c1', keyName: 'TEST_KEY', label: 'test', reason: 'test', createdAt: now });
+    db.createApproval({ id: 'ap', botId: 'b', conversationId: 'c1', taskId: null, tool: 'bash', capability: 'shell', args: {}, reason: 'test', status: 'pending', remember: false, createdAt: now });
+    const svc = new CardHoldService(deps, { bindHook: false });
+    assert.equal(svc.shouldHold('c1'), true);
+    now += CARD_HOLD_TTL_MS;
+    let completed = false;
+    await svc.task.definition.phases.wait(
+      { input: { conversationId: 'c1' }, state: { checkpoint: { phase: 'wait' } } } as never,
+      { commit: async () => { completed = true; } } as never, ctx,
+    );
+    assert.equal(completed, true);
+    assert.equal(warnings.length, 1);
+    assert.equal(db.getSecretRequest('sr')?.status, 'pending');
+    assert.equal(db.getApproval('ap')?.status, 'pending');
+    const restarted = new CardHoldService(deps, { bindHook: false });
+    assert.equal(restarted.shouldHold('c1'), false);
+    assert.equal(restarted.shouldPromote('c1'), false);
+    db.insertSecretRequest({ id: 'new', botId: 'b', conversationId: 'c1', keyName: 'NEW_KEY', label: 'test', reason: 'test', createdAt: ++now });
+    assert.equal(restarted.shouldHold('c1'), true);
+  } finally { db.close(); }
+});
+
+test('CardHoldService: failed promote releases the hold and reports a warning without failing an accepted message', async () => {
   const promoteCalls: string[] = [];
+  const warnings: string[] = [];
+  let releasedAt = -1;
+  let open = true;
   const svc = new CardHoldService(
     {
       db: {
         isDmThread: () => true,
-        hasOpenDmDecisionOnConversation: () => false,
+        hasOpenDmDecisionOnConversation: () => open,
         hasPendingSecretRequestOnConversation: () => false,
         hasPendingApprovalsForConversation: () => false,
+        cardHoldReleasedAt: () => releasedAt,
+        markCardHoldReleased: (_id: string, at: number) => { releasedAt = at; },
       } as unknown as BotDb,
       conversations: () =>
         ({
@@ -258,16 +329,19 @@ test('CardHoldService: failed promote does not release hold even after the card 
             throw new Error('promote failed');
           },
         }) as unknown as ConversationService,
+      onWarning: async (_id, message) => { warnings.push(message); },
     },
     { bindHook: false },
   );
 
-  await assert.rejects(
-    () => svc.withDelivery('c1', async () => svc.afterUserMessage('c1', '99')),
-    /promote failed/,
-  );
+  await svc.withDelivery('c1', async () => {
+    open = false;
+    await svc.afterUserMessage('c1', '99');
+  });
   assert.deepEqual(promoteCalls, ['existing']);
-  assert.equal(svc.isAutoCompleteBlocked('c1'), true);
+  assert.equal(warnings.length, 1);
+  assert.ok(releasedAt >= 0);
+  assert.equal(svc.shouldHold('c1'), false);
 });
 
 test('CardHoldService: after restart, shouldPromote is true while a DM card is still pending even if activeHolds is empty', async () => {
@@ -280,6 +354,7 @@ test('CardHoldService: after restart, shouldPromote is true while a DM card is s
         hasOpenDmDecisionOnConversation: () => open,
         hasPendingSecretRequestOnConversation: () => false,
         hasPendingApprovalsForConversation: () => false,
+        cardHoldReleasedAt: () => -1,
       } as unknown as BotDb,
       conversations: () =>
         ({

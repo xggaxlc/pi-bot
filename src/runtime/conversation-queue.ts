@@ -573,7 +573,7 @@ export class ConversationQueue {
       const queued = await this.snapshotQueuedInputs(conversationId);
       const shouldWithdraw = options.shouldWithdraw ?? ((item) => !isPriorityAnswerItem(item));
       const toWithdraw = queued.filter((item) => shouldWithdraw(item) && !isHandoffRequest(item.requestId));
-      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversationId, toWithdraw) : [];
+      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
       let submitError: unknown;
       try {
         await submitPriority();
@@ -609,18 +609,13 @@ export class ConversationQueue {
       const desiredIndex = keep.length;
       const currentIndex = queued.findIndex((item) => String(item.id) === String(submissionId));
       if (currentIndex === desiredIndex) return;
+      // The user message is already accepted. Leave its submission intact; only older background items need new ids.
       const toWithdraw = queued.filter(
-        (item) =>
-          (String(item.id) === String(submissionId) || shouldWithdraw(item)) && !isHandoffRequest(item.requestId),
+        (item) => String(item.id) !== String(submissionId) && shouldWithdraw(item) && !isHandoffRequest(item.requestId),
       );
-      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversationId, toWithdraw) : [];
+      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
       let submitError: unknown;
       try {
-        const priorityItem = leftover.find((item) => String(item.id) === String(submissionId));
-        if (priorityItem) {
-          await this.submitRequeued(conversation, priorityItem, priorityItem.mode, ctx);
-          leftover.splice(leftover.indexOf(priorityItem), 1);
-        }
         await this.requeueWithdrawnTracked(conversation, leftover, ctx);
       } catch (error) {
         submitError = error;
@@ -639,23 +634,36 @@ export class ConversationQueue {
    * 带 requestId 的条目在 abort 前写撤回意图、abort 后对未被真正撤回的条目清掉意图（D258 / #512-1）。
    * 整段包在 `runWithRecovery` 里，避免巡检在崩溃窗口把回执判死。
    */
-  private async withdrawCurrentInbox(conversationId: string, items: QueuedInput[]): Promise<QueuedInput[]> {
+  private async withdrawCurrentInbox(conversation: Conversation, conversationId: string, items: QueuedInput[]): Promise<QueuedInput[]> {
     if (items.length === 0) return [];
     return this.runWithRecovery(conversationId, async () => {
       const cid = conversationIdOf(conversationId);
       for (const item of items) {
         if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
       }
-      for (const item of items) {
-        const numericId = Number(item.id);
-        if (!Number.isSafeInteger(numericId) || numericId <= 0) continue;
-        await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+      let abortError: unknown;
+      try {
+        for (const item of items) {
+          const numericId = Number(item.id);
+          if (!Number.isSafeInteger(numericId) || numericId <= 0) continue;
+          await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+        }
+      } catch (error) {
+        abortError = error;
       }
       const withdrawn = await this.withdrawnQueuedItems(items);
       for (const item of items) {
         if (item.requestId === undefined || item.requestId === '') continue;
         if (withdrawn.includes(item)) continue;
         this.deps.clearWithdrawnReceipt?.(item.requestId);
+      }
+      if (abortError !== undefined) {
+        try {
+          await this.requeueWithdrawnTracked(conversation, withdrawn, ctx);
+        } catch (error) {
+          log.warn(`requeue after partial withdrawal failed in ${conversationId}`, error);
+        }
+        throw abortError;
       }
       return withdrawn;
     });

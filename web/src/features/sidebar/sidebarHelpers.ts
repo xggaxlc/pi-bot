@@ -25,13 +25,14 @@ export const sumUnread = (
 ): number => bots.reduce((total, bot) => total + unreadOfBot(bot.id, unreadByBot, activeBotId), 0);
 
 /** 侧栏每只 Bot 的状态（R-08 / W-n）：需要你处理 > 运行中 > 空闲。 */
-export type BotStatus = 'idle' | 'running' | 'needs-you';
+export type BotStatus = 'idle' | 'running' | 'needs-you' | 'waiting';
 
 /** 三种状态的徽标文案。运行中由头像绿色状态点表示，不再额外显示「在跑」二字。 */
 export const BOT_STATUS_LABEL: Record<BotStatus, string> = {
   idle: '空闲',
   running: '',
   'needs-you': '需要你处理',
+  waiting: '等待你的答复',
 };
 
 /** 徽标配色（文案在 `BOT_STATUS_LABEL`；颜色只是加速辨认，不是判据）。 */
@@ -39,6 +40,7 @@ export const BOT_STATUS_CLASS: Record<BotStatus, string> = {
   idle: 'text-[var(--text-muted)]',
   running: 'text-emerald-600 dark:text-emerald-400 font-medium',
   'needs-you': 'text-rose-600 dark:text-rose-400 font-medium',
+  waiting: 'text-amber-600 dark:text-amber-400 font-medium',
 };
 
 /**
@@ -49,7 +51,8 @@ export const BOT_STATUS_CLASS: Record<BotStatus, string> = {
  *
  * 「需要你处理」优先于「running」：一只 Bot 可以同时在执行又有未读，这时先让人看未读。
  */
-export function botStatusOf(unread: number, running: boolean): BotStatus {
+export function botStatusOf(unread: number, running: boolean, waiting = false): BotStatus {
+  if (waiting && !running) return 'waiting';
   if (unread > 0) return 'needs-you';
   return running ? 'running' : 'idle';
 }
@@ -60,7 +63,7 @@ export const botStatusHint = (status: BotStatus, unread: number): string =>
     ? `需要你处理：${formatUnreadCount(unread)} 条未读`
     : status === 'running'
       ? '正在思考与执行工作中'
-      : '空闲：没有未读，也没有正在执行的工作';
+      : status === 'waiting' ? '等待你的答复' : '空闲：没有未读，也没有正在执行的工作';
 
 /** 分组排序：置顶分组排在前面，组内保持原顺序。 */
 export function sortSidebarGroups(groups: BotGroup[]): BotGroup[] {

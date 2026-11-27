@@ -18,6 +18,7 @@ interface SidebarBotRowProps {
   bot: BotConfig;
   isActive: boolean;
   running: boolean;
+  waitingForUser?: boolean;
   unread: number;
   pendingApprovalsCount: number;
   botSchedules: ScheduledTask[];
@@ -31,6 +32,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   bot,
   isActive,
   running,
+  waitingForUser,
   unread,
   pendingApprovalsCount,
   botSchedules,
@@ -39,7 +41,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   menuContent,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
-  const status = botStatusOf(unread, running);
+  const status = botStatusOf(unread, running, waitingForUser);
   const unreadLabel = `${formatUnreadCount(unread)} 条未读`;
   const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
   const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;

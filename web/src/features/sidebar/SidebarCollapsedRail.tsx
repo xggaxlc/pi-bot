@@ -35,9 +35,9 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
         botStatuses,
       );
       const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
-      const status = botStatusOf(unread, running);
+      const status = botStatusOf(unread, running, botStatuses[bot.id] === 'waiting');
       return (
-        <Hint key={bot.id} label={bot.name} side="right">
+        <Hint key={bot.id} label={status === 'waiting' ? `${bot.name} · 等待你的答复` : bot.name} side="right">
           <button
             type="button"
             onClick={() => onSelectBot(bot.id)}

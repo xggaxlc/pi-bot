@@ -69,7 +69,7 @@ function publicMembers(relativePath: string): string[] {
  *
  * R-17 段 2（D204）加了两个：`purgeBotConversations`（删 Bot 的级联）与 `applyTrashRetention`（回收站过期清理接库行）。
  *
- * D238 加了 `closeDecisionsAnsweredByText`：用户自己发消息后关闭该会话里还 open 的决定卡（只由发消息路由调）。
+ * D239 加了 `closeDecisionsAnsweredByText`：用户自己发消息后关闭该会话里还 open 的决定卡（只由发消息路由调）。
  *
  * D259 加了 `finalizeUserMessageCards`（发消息后关卡并把关卡的那句提到队列最前）与
  * `submitSecretRequest`（HTTP 提交凭据走同一套 hold / 优先投递）。

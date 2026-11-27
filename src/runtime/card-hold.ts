@@ -33,6 +33,7 @@ const heldConversations = new AsyncLocalStorage<Set<string>>();
 
 /** afterRun 子任务轮询等待用户的间隔：事件会立刻唤醒，这个只是崩溃恢复和丢事件时的兜底。 */
 const HOLD_POLL_MS = 2_000;
+export const CARD_HOLD_TTL_MS = 15 * 60_000;
 
 export const CARD_HOLD_TASK_NAME = 'app.card_hold';
 
@@ -51,6 +52,8 @@ export type CardHoldTask = Task<CardHoldTaskInput, CardHoldTaskCheckpoint, objec
 export interface CardHoldDeps {
   db: BotDb;
   conversations: () => ConversationService;
+  onWarning?: (conversationId: string, message: string) => Promise<void>;
+  now?: () => number;
 }
 
 let installed: CardHoldService | undefined;
@@ -98,8 +101,6 @@ export class CardHoldService {
   private readonly delivering = new Map<string, number>();
   /** 本轮 withDelivery 开始时已确定需要 promote（重启后内存 set 为空时也要走撤队重交）。 */
   private readonly deliveryPromote = new Map<string, number>();
-  /** 投递失败后禁止 auto-complete：卡片可能已关，但队列还没恢复或答案没入队。 */
-  private readonly blockRelease = new Set<string>();
   private readonly waiters = new Map<string, Set<() => void>>();
   /** 弹卡时已在 inbox 里的条目指纹。 */
   private readonly background = new Map<string, Set<string>>();
@@ -123,17 +124,25 @@ export class CardHoldService {
   }
 
   /** 主对话上还有未处理的决定卡、凭据卡或审批卡。 */
-  hasPendingInteractive(conversationId: string): boolean {
+  hasPendingInteractive(conversationId: string, after = -1): boolean {
     if (!conversationId) return false;
     return (
-      this.deps.db.hasOpenDmDecisionOnConversation(conversationId) ||
-      this.deps.db.hasPendingSecretRequestOnConversation(conversationId) ||
-      this.deps.db.hasPendingApprovalsForConversation(conversationId)
+      this.deps.db.hasOpenDmDecisionOnConversation(conversationId, after) ||
+      this.deps.db.hasPendingSecretRequestOnConversation(conversationId, after) ||
+      this.deps.db.hasPendingApprovalsForConversation(conversationId, after)
     );
   }
 
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
+
+  private pendingAfterRelease(conversationId: string): boolean {
+    return this.hasPendingInteractive(conversationId, this.deps.db.cardHoldReleasedAt(conversationId));
+  }
+
   shouldHold(conversationId: string): boolean {
-    return this.deps.db.isDmThread(conversationId) && this.hasPendingInteractive(conversationId);
+    return this.deps.db.isDmThread(conversationId) && this.hasPendingInteractive(
+      conversationId, Math.max(this.deps.db.cardHoldReleasedAt(conversationId), this.now() - CARD_HOLD_TTL_MS),
+    );
   }
 
   isHolding(conversationId: string): boolean {
@@ -142,11 +151,10 @@ export class CardHoldService {
 
   /**
    * 答案要不要走 promote：不能只看内存 set。
-   * 重启后 activeHolds 为空，但主对话仍有未处理卡、或 afterRun hold 还在、或本轮 delivery 开始时已经判定要 promote。
+   * 以持久化放行水线和卡片创建时间判断；已经放行的旧卡后答不再插队。
    */
   shouldPromote(conversationId: string): boolean {
     return (
-      this.isHolding(conversationId) ||
       this.shouldHold(conversationId) ||
       (this.deliveryPromote.get(conversationId) ?? 0) > 0
     );
@@ -154,24 +162,17 @@ export class CardHoldService {
 
   /**
    * 在「写卡状态 + 投递回复」期间禁止 hold 任务因 pending 消失而提前结束，避免旧队列在答案入队前被接走。
-   * 同一会话的关卡 / 撤队重交串行执行。投递失败不 release，也不让 hold 自行结束。
+   * 同一会话的关卡 / 撤队重交串行执行。不能在投递或失败回滚仍在进行时放开 drain。
    */
   async withDelivery<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
     return this.mutex.run(conversationId, async () => {
-      const needsPromote =
-        this.isHolding(conversationId) ||
-        this.shouldHold(conversationId) ||
-        (await this.hasHoldRun(conversationId));
-      if (needsPromote) await this.rememberBackground(conversationId);
+      const needsPromote = this.shouldPromote(conversationId);
       this.beginDeliver(conversationId, needsPromote);
       try {
+        if (needsPromote) await this.rememberBackground(conversationId);
         const result = await fn();
-        this.blockRelease.delete(conversationId);
-        if (!this.hasPendingInteractive(conversationId)) this.release(conversationId);
+        if (!this.pendingAfterRelease(conversationId)) this.release(conversationId);
         return result;
-      } catch (error) {
-        this.blockRelease.add(conversationId);
-        throw error;
       } finally {
         this.endDeliver(conversationId, needsPromote);
       }
@@ -185,41 +186,51 @@ export class CardHoldService {
   async submitPriorityInput(conversation: Conversation, draft: SubmissionDraft): Promise<void> {
     const conversationId = conversationKey(conversation.id);
     await this.mutex.run(conversationId, async () => {
-      if (!this.shouldPromote(conversationId) && !(await this.hasHoldRun(conversationId))) {
+      if (!this.shouldPromote(conversationId)) {
         await conversation.submit(draft, ctx);
         return;
       }
       await this.rememberBackground(conversationId);
-      await this.deps.conversations().promoteThenSubmit(
-        conversationId,
-        async () => {
-          await conversation.submit(draft, ctx);
-        },
-        { shouldWithdraw: (item) => this.isHeldBackground(conversationId, item) },
-      );
+      let submitted = false;
+      try {
+        await this.deps.conversations().promoteThenSubmit(
+          conversationId,
+          async () => {
+            await conversation.submit(draft, ctx);
+            submitted = true;
+          },
+          { shouldWithdraw: (item) => this.isHeldBackground(conversationId, item) },
+        );
+      } catch (error) {
+        await this.releaseWithWarning(conversationId, '卡片回复投递或队列排序失败，已恢复处理队列。审批和凭据仍以卡片状态为准。', error);
+        // 已提交的回执不能再被调用方当作未投递而回滚授权或凭据状态。
+        if (!submitted) throw error;
+      }
     });
   }
 
   /**
-   * D239：用户新消息已经入队并关掉了决定卡。若没有其余待处理卡，把这句新消息提到旧队列之前。
-   * 失败向上抛，不让 withDelivery 误以为成功而 release。
+   * 用户新消息已经提交且 D239 已关卡：提到旧队列之前，放开 secret/approval 等待（不更改其状态）。
    */
   async afterUserMessage(conversationId: string, submissionId: string): Promise<void> {
     await this.mutex.run(conversationId, async () => {
-      if (!this.shouldPromote(conversationId) && !(await this.hasHoldRun(conversationId))) return;
-      if (this.hasPendingInteractive(conversationId)) return;
-      await this.rememberBackground(conversationId);
-      await this.deps.conversations().promoteExistingSubmission(conversationId, submissionId, {
-        shouldWithdraw: (item) =>
-          String(item.id) === String(submissionId) || this.isHeldBackground(conversationId, item),
-      });
+      if (!this.shouldPromote(conversationId)) return;
+      if (this.deps.db.hasOpenDmDecisionOnConversation(conversationId, this.deps.db.cardHoldReleasedAt(conversationId))) return;
+      try {
+        await this.rememberBackground(conversationId);
+        await this.deps.conversations().promoteExistingSubmission(conversationId, submissionId, {
+          shouldWithdraw: (item) => this.isHeldBackground(conversationId, item),
+        });
+        this.deps.db.markCardHoldReleased(conversationId, this.now());
+      } catch (error) {
+        await this.releaseWithWarning(conversationId, '消息已发送，但队列优先排序失败，已恢复处理队列。', error);
+      }
     });
   }
 
   release(conversationId: string): void {
     const waiters = this.waiters.get(conversationId);
     this.waiters.delete(conversationId);
-    this.blockRelease.delete(conversationId);
     this.background.delete(conversationId);
     if (waiters) {
       for (const wake of waiters) wake();
@@ -242,27 +253,27 @@ export class CardHoldService {
     }
   }
 
-  /** 测试用：投递失败后 hold 是否禁止自行结束。 */
-  isAutoCompleteBlocked(conversationId: string): boolean {
-    return this.blockRelease.has(conversationId);
-  }
-
-  private canAutoComplete(conversationId: string): boolean {
-    return (
-      !this.hasPendingInteractive(conversationId) &&
-      (this.delivering.get(conversationId) ?? 0) === 0 &&
-      !this.blockRelease.has(conversationId)
-    );
-  }
-
-  private async hasHoldRun(conversationId: string): Promise<boolean> {
+  async releaseWithWarning(conversationId: string, message: string, error?: unknown): Promise<void> {
+    log.warn(`card hold ${conversationId}: ${message}`, error);
     try {
-      const live = await this.deps.conversations().liveState(conversationId);
-      return live.waitingForUser === true;
-    } catch (error) {
-      log.warn(`reading live state for ${conversationId} failed`, error);
-      return false;
+      this.deps.db.markCardHoldReleased(conversationId, this.now());
+    } catch (releaseError) {
+      log.warn(`recording card hold release for ${conversationId} failed`, releaseError);
     }
+    this.release(conversationId);
+    try {
+      await this.deps.onWarning?.(conversationId, message);
+    } catch (noticeError) {
+      log.warn(`publishing card hold warning for ${conversationId} failed`, noticeError);
+    }
+  }
+
+  private async canAutoComplete(conversationId: string): Promise<boolean> {
+    if ((this.delivering.get(conversationId) ?? 0) > 0) return false;
+    if (!this.pendingAfterRelease(conversationId)) return true;
+    if (this.shouldHold(conversationId)) return false;
+    await this.releaseWithWarning(conversationId, '等待答复超时，已恢复处理队列。未处理的卡片仍可答复；超时不代表授权。');
+    return true;
   }
 
   private async rememberBackground(conversationId: string): Promise<void> {
@@ -325,14 +336,14 @@ export class CardHoldService {
           this.activeHolds.add(conversationId);
           this.adoptBackground(conversationId, task.state.checkpoint.background);
           if (!this.background.has(conversationId)) await this.rememberBackground(conversationId);
-          if (this.canAutoComplete(conversationId)) {
+          if (await this.canAutoComplete(conversationId)) {
             this.activeHolds.delete(conversationId);
             this.background.delete(conversationId);
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), context);
             return;
           }
-          const released = await this.waitForRelease(conversationId, HOLD_POLL_MS);
-          if (released || this.canAutoComplete(conversationId)) {
+          await this.waitForRelease(conversationId, HOLD_POLL_MS);
+          if (await this.canAutoComplete(conversationId)) {
             this.activeHolds.delete(conversationId);
             this.background.delete(conversationId);
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), context);

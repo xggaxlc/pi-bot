@@ -145,10 +145,10 @@ export function useChatAreaController({
             botId: activeBot.id,
             conversationId: stopAllConversationId,
             tasks,
-            turn: Boolean(liveState?.running),
+            turn: Boolean(liveState?.running && !liveState.waitingForUser),
           })
         : 0,
-    [activeBot, stopAllConversationId, tasks, liveState?.running],
+    [activeBot, stopAllConversationId, tasks, liveState?.running, liveState?.waitingForUser],
   );
 
   const lastResetSeqRef = useRef(openResetSeq);

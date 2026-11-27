@@ -516,7 +516,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
         files: body.files,
         replyToEntryId: body.replyToEntryId,
       });
-      // D239：关决定卡；D259：若因此结束卡片 hold，把这句新消息提到队列最前再放开 drain。
+      // D239：用户自己发了消息时关决定卡；D259：若正在等待答复，则优先处理这句新消息。
       // 系统注入 / 审批恢复 / 定时任务的输入不走这条路由，所以不会误关。失败已在里面只记 warn，不影响发送结果。
       await platform.finalizeUserMessageCards(result.conversationId, result.submissionId);
       return c.json(result);

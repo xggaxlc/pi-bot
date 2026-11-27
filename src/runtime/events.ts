@@ -66,7 +66,7 @@ export type PlatformEvent =
    * 一张决定卡的关闭态变了，别的标签页 / 设备要跟着收起。
    *
    * 两种来源：点选回答（带 `answer`）与「用户在对话框里直接用文字回复了」（带 `closedReason: 'answered_by_text'`，
-   * 不带 `answer` —— 文字回答没有结构化答案，D238）。两者至少有一个。
+   * 不带 `answer` —— 文字回答没有结构化答案，D239）。两者至少有一个。
    */
   | {
       type: 'decision_resolved';
@@ -86,7 +86,7 @@ export type PlatformEvent =
   /** 跨端已读水线推进：别的标签页/设备读到最新 seq，通知其余客户端实时清零徽标。 */
   | { type: 'read'; data: ReadWatermarkEvent }
   /** 某个 Bot 在全局视角下进入/离开工作态（覆盖 DM 对话、工单、分身与定时运行），用于切换 Bot 后保持侧栏状态同步。 */
-  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } }
+  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' | 'waiting' } }
   /** Feature extension controlled state update pushed to clients. */
   | { type: 'ext_state'; data: ExtensionStateEventPayload }
   /** Feature extension interactive card projection update pushed to clients. */

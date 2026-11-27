@@ -67,7 +67,7 @@ export interface PlatformWiringHost {
   ensureHome(botId: string): string;
   enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
   releaseApprovals(conversationId: string): void;
-  handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean): void;
+  handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean): void;
   refreshMemory(conversationId: string): Promise<void>;
   toThreadEntry(record: EntryRecord): ThreadEntry | undefined;
   subscribe(conversationId: string): () => void;

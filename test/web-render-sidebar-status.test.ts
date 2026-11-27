@@ -20,7 +20,7 @@ import { findCalls, findAll, listWebSources, parseWebSource, textOf } from './he
 
 const { Sidebar, botStatusOf, BOT_STATUS_LABEL } = await importWeb<{
   Sidebar: any;
-  botStatusOf: (unread: number, running: boolean) => 'idle' | 'running' | 'needs-you';
+  botStatusOf: (unread: number, running: boolean, waiting?: boolean) => 'idle' | 'running' | 'needs-you' | 'waiting';
   BOT_STATUS_LABEL: Record<string, string>;
 }>('features/sidebar/Sidebar');
 const { isBotCurrentlyActive } = await importWeb<{
@@ -157,13 +157,21 @@ test('侧栏三只 Bot：空闲 / 绿点运行中（无「在跑」文字）/ �
   assert.equal(countOf(html, 'data-bot-status='), 3);
 });
 
+test('waiting bot renders a reply-needed status without a running animation', async () => {
+  const html = await renderSidebar({ runningBotIds: new Set(), unreadByBot: {}, botStatuses: { 'bot-idle': 'waiting' } });
+  assert.equal(countOf(html, 'data-bot-status="waiting"'), 1);
+  assert.equal(countOf(html, '>等待你的答复<'), 1);
+  assert.equal(countOf(html, 'bg-emerald-400 opacity-75'), 0);
+});
+
 test('徽标判据：有未读优先于运行中，两者都不满足才是空闲；切走后仍以 botStatuses 显示忙碌态', () => {
   assert.equal(botStatusOf(0, false), 'idle');
   assert.equal(botStatusOf(0, true), 'running');
   assert.equal(botStatusOf(3, false), 'needs-you');
   // 同时运行又有未读 → 需要你处理（未读优先）
   assert.equal(botStatusOf(3, true), 'needs-you');
-  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '', 'needs-you': '需要你处理' });
+  assert.equal(botStatusOf(0, false, true), 'waiting');
+  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '', 'needs-you': '需要你处理', waiting: '等待你的答复' });
 
   // 切到别的 Bot（activeBotId = bot-b）时，bot-a 仅靠 botStatuses === 'busy' 也必须判为运行中
   assert.equal(isBotCurrentlyActive('bot-a', 'bot-b', false, new Set(), { 'bot-a': 'busy' }), true);

@@ -5122,7 +5122,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **状态**：已落地
 - **决定**：
   1. **撤队不走 `abortWithQueueRecovery`**：hold 期间 `live.running === true`，整段 abort 会拆掉 hold 并 `releaseApprovals`。promote 只对要让路的 inbox 条目 `abortSubmission`，整段包在 `runWithRecovery` 里；带 `requestId` 的条目 abort 前 `markWithdrawnReceipt`，abort 后对未被真正撤回的条目 `clearWithdrawnReceipt`，再 `requeueWithdrawn`（走已有 `recoverWithdrawnReceipt`）。不 abort 整个会话，不 releaseApprovals，不误 markInterruptedHandoffs（工单交接项留在队内、不撤）。
-  2. **提交失败必须把已撤回且未成功重交的条目放回**（try/finally，按条从剩余列表里去掉）。`afterUserMessage` 不再吞掉 promote 失败。`withDelivery` 只在 `fn` 成功时 release；失败则记下 `blockRelease`，即使卡片已关也不让 hold 自行结束。
+  2. **提交失败必须把已撤回且未成功重交的条目放回**（try/finally，按条从剩余列表里去掉）。已提交的用户消息不撤回，仅撤回并重交需要让路的旧条目。排序失败记录 warn 并追加会话通知，恢复 drain；已提交的用户消息或卡片回执不会被误报为发送失败。未提交的回执仍按原路径处理失败。
   3. **同一会话的 withDelivery / promote 串行**（可重入互斥）。后答只撤弹卡时已在 inbox 里的旧条目（指纹记在 hold 任务 checkpoint 与内存里），已在队内的优先答案（`app.work-answer` / `app.secret-answer` / `app.approval-resume`，以及已经提到队前的关卡消息）不整队再撤，避免顺序颠倒。
-  4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理卡、本轮 delivery 开始时已判定要 promote、或 `live.waitingForUser`（afterRun hold 还在）时，提交答案都走 promote。重启后、hold 任务把会话加回 set 之前，弹卡前的旧队列仍然排在答案后面。
+  4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理且尚未放行的卡，或本轮 delivery 开始时已判定要 promote 时，提交答案走 promote。重启后优先级仍有效；决定卡由文字关掉后，凭据与审批不阻挡新用户消息。未处理卡超过 15 分钟也放行；持久化放行水线使旧卡不会在后续轮次或重启后重新 hold。放行不更改卡的答案、凭据库或审批授权。前端时间线和侧栏显示「等待你的答复」，不展示停止生成按钮。
 - **验证**：`test/card-hold-promote.test.ts` 与 `test/card-turn-terminate.test.ts` / `test/deferred-approval.test.ts` 覆盖回执保护、失败放回、串行与先答不被后答颠倒、审批卡带旧队列、重启后作答仍优先。

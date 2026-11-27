@@ -502,6 +502,26 @@ test('DM approval card holds a pre-queued follow-up until the approval resume ru
   assert.ok(resumeIdx >= 0 && queueIdx > resumeIdx, 'approval resume must run before the pre-card queued message');
 });
 
+test('new message releases an approval hold but never grants the pending approval', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'ApprovalContinueBot');
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const marker = path.join(data, 'marker-approval-continue.txt');
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf allowed > ${JSON.stringify(marker)}` });
+  await waitUntilWaitingForUser(platform, convId, 'approval held');
+  const pending = platform.listApprovals('pending').find((a) => a.conversationId === convId);
+  assert.ok(pending);
+  answeredUserTurns.length = 0;
+  const posted = await platform.sendUserMessage({ botId: bot.id, text: 'QUEUED_FOLLOWUP unrelated work' });
+  await platform.finalizeUserMessageCards(posted.conversationId, posted.submissionId);
+  await waitFor(async () => !(await platform.liveState(convId)).running && answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'new user message finishes');
+  assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal((await platform.decideApproval(pending.id, 'deny'))?.status, 'denied');
+  await waitFor(async () => !(await platform.liveState(convId)).running && answeredUserTurns.some((text) => text.includes('用户已拒绝')), 'late denial finishes');
+  assert.equal(fs.existsSync(marker), false);
+});
+
 test('deferred approval: restart with a pre-card queued follow-up still runs the answer first (D259)', async () => {
   const platform1 = activePlatform!;
   const bot = createAskShellBot(platform1, 'RestartQueueBot');

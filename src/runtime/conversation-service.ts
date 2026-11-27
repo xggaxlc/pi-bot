@@ -8,6 +8,7 @@ import type {
   Cursor,
   EntryRecord,
   Harness,
+  LiveState,
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
@@ -113,7 +114,7 @@ export interface ConversationServiceDeps {
    */
   onUnreadAppended: (conversationId: string) => void;
   /** 会话 `live.running` 发生切换或订阅关闭时通知平台，用于实时同步非当前活跃 Bot 的运行状态。 */
-  onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean) => void;
+  onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean) => void;
   /** Called after `pi.reset` to clear per-conversation extension reminders & conversation-scoped state. */
   onConversationReset?: (conversationId: string) => void;
   /** Called when an entry commit carries prompt token usage for a conversation. */
@@ -138,7 +139,7 @@ export function buildUserModelText(
 
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
-  private readonly observedRunning = new Map<string, boolean>();
+  private readonly observedRunning = new Map<string, 'running' | 'waiting'>();
 
   /**
    * P-b: Global persistent commit observer attached once at boot (detached on stop).
@@ -183,15 +184,14 @@ export class ConversationService {
                     sub.onTodosChanged(todosDoc);
                   }
                 } else if (change.record?.kind === 'pi.live') {
-                  const running =
-                    change.kind === 'change' &&
-                    (change.value as { run?: unknown } | undefined)?.run !== undefined;
+                  const run = change.kind === 'change' ? (change.value as LiveState | undefined)?.run : undefined;
                   const botId = this.deps.live.peekBotId(cid);
-                  const prev = this.observedRunning.get(cid) ?? false;
-                  if (running) {
-                    if (botId && !prev) {
-                      this.observedRunning.set(cid, true);
-                      this.deps.onLiveRunningChange?.(cid, botId, true);
+                  const prev = this.observedRunning.get(cid);
+                  if (run) {
+                    const next = run.afterRun ? 'waiting' : 'running';
+                    if (botId && prev !== next) {
+                      this.observedRunning.set(cid, next);
+                      this.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');
                     }
                   } else if (prev) {
                     this.observedRunning.delete(cid);
@@ -972,7 +972,7 @@ export class ConversationService {
     let prunedMaxSeq = 0;
     let stopped = false;
     let watchHandle: { stop: () => Promise<unknown> } | undefined;
-    let lastRunning: boolean | undefined;
+    let lastRunning: 'running' | 'waiting' | 'idle' | undefined;
 
     const markSeen = (id: string): void => {
       seen.add(id);
@@ -997,19 +997,20 @@ export class ConversationService {
       return Number.isSafeInteger(num) && num > 0 && num <= prunedMaxSeq;
     };
 
-    const reportRunning = (running: boolean, view?: ConversationView) => {
-      if (lastRunning === running) return;
+    const reportRunning = (running: boolean, view?: ConversationView, waitingForUser = false) => {
+      const next = running ? (waitingForUser ? 'waiting' : 'running') : 'idle';
+      if (lastRunning === next) return;
       const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
       const docBotId = typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined;
       if (docBotId) this.deps.live.rememberBot(conversationId, docBotId);
       const ownerBotId = docBotId ?? this.deps.live.peekBotId(conversationId);
       if (running && !ownerBotId) return;
-      lastRunning = running;
-      const prevObserved = this.observedRunning.get(conversationId) ?? false;
-      if (running) this.observedRunning.set(conversationId, true);
+      lastRunning = next;
+      const prevObserved = this.observedRunning.get(conversationId) ?? 'idle';
+      if (next !== 'idle') this.observedRunning.set(conversationId, next);
       else this.observedRunning.delete(conversationId);
-      if (prevObserved === running && this.commitObserverDetach) return;
-      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running);
+      if (prevObserved === next && this.commitObserverDetach) return;
+      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waitingForUser);
     };
 
     let currentTodos: TodosDoc | undefined;
@@ -1019,7 +1020,7 @@ export class ConversationService {
     const pushLive = () => {
       if (!lastWatchValue) return;
       const live = this.liveFrom(lastWatchValue, currentTodos);
-      reportRunning(live.running, lastWatchValue);
+      reportRunning(live.running, lastWatchValue, live.waitingForUser);
       for (const target of listeners) {
         try {
           target.onLive(live);

@@ -129,9 +129,9 @@ export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string, crea
   return Number(result.changes ?? 0);
 }
 
-export function hasPendingSecretRequestOnConversation(db: DatabaseSync, conversationId: string): boolean {
+export function hasPendingSecretRequestOnConversation(db: DatabaseSync, conversationId: string, after = -1): boolean {
   const row = db
-    .prepare("SELECT 1 FROM secret_requests WHERE conversation_id = ? AND status = 'pending' LIMIT 1")
-    .get(conversationId) as Record<string, unknown> | undefined;
+    .prepare("SELECT 1 FROM secret_requests WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1")
+    .get(conversationId, after) as Record<string, unknown> | undefined;
   return row !== undefined;
 }

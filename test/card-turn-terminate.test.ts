@@ -451,6 +451,28 @@ test('DM secret card holds the inbox: pre-queued follow-up stays queued until th
   assert.ok(secretIdx >= 0 && queueIdx > secretIdx, 'secret reply must run before the pre-card queued message');
 });
 
+test('new user message releases a secret hold without resolving the secret, and the later answer does not overtake it', async () => {
+  const bot = platform.store.createBot({ name: 'SecretContinueBot', model: fakeModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  answeredUserTurns.length = 0;
+  await platform.sendUserMessage({ botId: bot.id, text: 'ASK_SECRET' });
+  const card = await waitFor(async () => {
+    if (!(await platform.liveState(convId)).waitingForUser) return false;
+    return (await platform.transcript(convId)).find((e) => e.role === 'secret-request')?.secretRequest;
+  }, 'secret pending');
+  await waitFor(() => platform.botStatuses()[bot.id] === 'waiting', 'sidebar waiting status');
+  const posted = await platform.sendUserMessage({ botId: bot.id, text: 'TEXT_CLOSES_CARD continue other work' });
+  await platform.finalizeUserMessageCards(posted.conversationId, posted.submissionId);
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'new message finishes despite pending secret');
+  assert.equal(platform.db.getSecretRequest(card.id)?.status, 'pending');
+  assert.equal(platform.botStatuses()[bot.id], 'idle');
+  assert.ok(answeredUserTurns.some((text) => text.includes('TEXT_CLOSES_CARD')));
+  const reply = await platform.submitSecretRequest({ id: card.id, value: 'exa_test_secret_later' });
+  assert.equal(reply.status, 200);
+  await waitFor(async () => !(await platform.liveState(convId)).running && answeredUserTurns.some((text) => text.includes('用户已安全提供凭据')), 'late secret reply finishes');
+  assert.ok(answeredUserTurns.findIndex((text) => text.includes('TEXT_CLOSES_CARD')) < answeredUserTurns.findIndex((text) => text.includes('用户已安全提供凭据')));
+});
+
 test('D239 text that closes a DM decision card is processed before the pre-card queued follow-up (D259)', async () => {
   const bot = platform.store.createBot({ name: 'DecisionTextCloseQueueBot', model: fakeModel });
   const dm = await platform.ensureDmThread(bot.id);
