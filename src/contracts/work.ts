@@ -165,7 +165,7 @@ export interface WorkDecisionAnswer {
  * 决定卡为什么不能再答。
  *
  * `superseded` 与 `answered_by_text` 是行上的持久字段（前者：同一项工作又挂了一张新卡；后者：用户在卡片所在
- * 会话里直接用文字回复了，D238）；其余四种按工作当前状态**现算**，所以工作后来变回可答时不用回写数据库。
+ * 会话里直接用文字回复了，D239）；其余四种按工作当前状态**现算**，所以工作后来变回可答时不用回写数据库。
  * 已回答的卡永远不关闭（留痕优先）。
  */
 export type WorkDecisionClosedReason =
@@ -180,7 +180,7 @@ export type WorkDecisionClosedReason =
  * 会真的写进 `work_decisions.closed_reason` 的两种原因（其余四种读时现算，见 `WorkDecisionClosedReason`）。
  *
  * `superseded` 与 `answered_by_text` 不能合并成一种：前者说「这张卡被同一项工作的新卡顶掉了」，后者说
- * 「这张卡还算数，只是用户换了种回答方式」。前端文案、排查口径和「谁该被提醒」都不一样（D238）。
+ * 「这张卡还算数，只是用户换了种回答方式」。前端文案、排查口径和「谁该被提醒」都不一样（D239）。
  */
 export type StoredWorkDecisionClosedReason = 'superseded' | 'answered_by_text';
 

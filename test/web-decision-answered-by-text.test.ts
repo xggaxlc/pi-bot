@@ -1,5 +1,5 @@
 /**
- * 决定卡「已用文字回复」在界面上的表现（D238，零 DOM：`react-dom/server` 静态渲染 + 纯函数）。
+ * 决定卡「已用文字回复」在界面上的表现（D239，零 DOM：`react-dom/server` 静态渲染 + 纯函数）。
  *
  * 卡片已经能拿到 `closedReason: 'answered_by_text'`（后端 `work_decisions.closed_reason`，见
  * `test/work-decisions-answered-by-text.test.ts`），这里守三件前端的事：
