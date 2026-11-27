@@ -23,6 +23,7 @@ import type {
   BackupVerifyResult,
   VacuumCopy,
 } from './upgrade-backup.js';
+import type { UpgradeNotes } from './changelog-notes.js';
 
 export {
   BACKUP_KEEP,
@@ -135,17 +136,14 @@ export interface LockfileFingerprints {
   files: Record<string, string | null>;
 }
 
-export interface UpgradeNotes {
-  version: string;
-  /** False when `CHANGELOG.md` has no section for that version. */
-  found: boolean;
-  /** 「用户可见」段落原文（Markdown 列表）。 */
-  user: string[];
-  /** 「升级须知」段落原文，升级对话框与 CLI 输出直接展示这一段。 */
-  upgrade: string[];
-  /** 「内部」段落原文。 */
-  internal: string[];
-}
+export type { UpgradeNotes } from './changelog-notes.js';
+export {
+  flattenUserVisible,
+  parseChangelog,
+  readUpgradeNotes,
+  readUpgradeNotesFromText,
+  readUpgradeNotesRange,
+} from './changelog-notes.js';
 
 export interface UpgradeReportStep {
   /** Stable id so the web dialog can map a step to its own row. */
@@ -606,43 +604,6 @@ export function changedLockfiles(before: LockfileFingerprints, after: LockfileFi
   return changed;
 }
 
-/**
- * The 「升级须知」 section for a version, out of `CHANGELOG.md`.
- *
- * That section is the only part of the changelog a user must read *before* upgrading (it says what will
- * break or need attention), so the pipeline prints it and the dialog shows it instead of a commit list.
- */
-export function readUpgradeNotes(repoDir: string, version: string): UpgradeNotes {
-  const file = path.join(repoDir, 'CHANGELOG.md');
-  const notes: UpgradeNotes = { version, found: false, user: [], upgrade: [], internal: [] };
-  if (!fs.existsSync(file)) return notes;
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
-  const wanted = version.replace(/^v/, '');
-  let inside = false;
-  let section: 'user' | 'upgrade' | 'internal' | null = null;
-  const buckets = { user: notes.user, upgrade: notes.upgrade, internal: notes.internal };
-  for (const line of lines) {
-    const heading = /^##\s+(.+?)\s*$/.exec(line);
-    if (heading) {
-      const current = /^v?(\d+\.\d+\.\d+[^\s]*)/.exec(heading[1]!)?.[1];
-      inside = current === wanted;
-      if (inside) notes.found = true;
-      section = null;
-      continue;
-    }
-    if (!inside) continue;
-    const sub = /^###\s+(.+?)\s*$/.exec(line);
-    if (sub) {
-      const title = sub[1]!;
-      section = title.includes('用户可见') ? 'user' : title.includes('升级须知') ? 'upgrade' : title.includes('内部') ? 'internal' : null;
-      continue;
-    }
-    if (!section) continue;
-    const text = line.trim();
-    if (text) buckets[section].push(text.replace(/^[-*]\s*/, ''));
-  }
-  return notes;
-}
 
 function reportPath(dataDir: string): string {
   return path.join(resolveDataDir(dataDir), UPGRADE_REPORT_FILE);

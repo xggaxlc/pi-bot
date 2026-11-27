@@ -118,7 +118,8 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
               )}
             </div>
             <p className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
-              有 {updateResult?.commitsBehind ?? 0} 项新更新可供安装
+              可更新到稳定发版 v{updateResult?.latestVersion}
+              {updateResult?.commitsBehind ? `（${updateResult.commitsBehind} 个提交）` : ''}
             </p>
           </div>
         </div>
@@ -137,6 +138,9 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
     );
   }
 
+  const latestLabel = updateResult?.latestVersion ? `v${updateResult.latestVersion}` : '';
+  const ahead = Boolean(updateResult?.aheadOfLatestRelease);
+
   return (
     <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
       <div className="flex items-center gap-3">
@@ -146,14 +150,18 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-medium text-[var(--text-primary)]">
-              当前已是最新版本
+              {ahead ? '已是最新发版' : '当前已是最新发版'}
             </span>
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-              已是最新
+              {latestLabel || '已是最新'}
             </span>
           </div>
-          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-            已安装最新版本，无需额外操作。
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5" data-testid="version-up-to-date-detail">
+            {ahead
+              ? `已是最新发版 ${latestLabel}（当前还含未发布提交）`
+              : latestLabel
+                ? `已安装最新发版 ${latestLabel}，无需额外操作。`
+                : '已安装最新发版，无需额外操作。'}
           </p>
         </div>
       </div>

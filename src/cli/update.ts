@@ -26,10 +26,13 @@ import {
   execGit,
   findRepoRoot,
   headCommit,
+  inspectUpdateRef,
+  latestStableReleaseTag,
   packageVersion,
+  resolveUpgradePullTarget,
   resolveUpdateTarget,
-  updateAncestryError,
   validateUpdateRef,
+  validateUpgradeTarget,
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
@@ -51,8 +54,11 @@ export {
   execGit,
   findRepoRoot,
   hasSystemdRun,
+  latestStableReleaseTag,
+  resolveUpgradePullTarget,
   resolveUpdateTarget,
   validateUpdateRef,
+  validateUpgradeTarget,
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
@@ -66,6 +72,8 @@ export interface RunUpgradeOptions {
   skipPull?: boolean;
   remote?: string;
   branch?: string;
+  /** `latest` (default) | `master` | `vMAJOR.MINOR.PATCH`. Ignored when remote/branch is set. */
+  target?: string;
   skipTypecheck?: boolean;
   skipBuild?: boolean;
   skipRestart?: boolean;
@@ -260,16 +268,18 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   if (options.detach) {
     report.version = packageVersion(targetDir);
     try {
-      // Pin the selected target across the detached CLI handoff (do not silently fall back to master).
-      const updateTarget = resolveUpdateTarget(targetDir, options, git);
+      // Pin the selected target across the detached CLI handoff.
+      // Default (latest tag / --target) must NOT be rewritten as --remote/--branch,
+      // or the child would follow the branch tip again.
       const launched = launchDetachedUpgradeProcess({
         targetDir,
         liveDir,
         isSingleDir,
         port,
         dataDir,
-        remote: updateTarget.remote,
-        branch: updateTarget.branch,
+        ...(options.remote || options.branch
+          ? resolveUpdateTarget(targetDir, options, git)
+          : { target: options.target ?? 'latest' }),
         ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       });
 
@@ -359,7 +369,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       return finish(false, '步骤 pull 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull');
     }
 
-    const { remote, branch } = resolveUpdateTarget(targetDir, options, git);
+    const resolved = resolveUpgradePullTarget(targetDir, options, git);
+    if ('error' in resolved) {
+      return finish(false, `步骤 pull 拒绝升级：${resolved.error}`);
+    }
     const dirty = git(['status', '--porcelain'], { cwd: targetDir });
     if (dirty.code !== 0 || dirty.stdout) {
       // 只报前几条脏文件：维护者要知道「去看什么」，不是要读整份 git status。
@@ -369,25 +382,66 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       );
     }
 
-    const fetchRes = git(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
+    const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
-      const failure = describeFetchFailure(fetchRes.stderr || fetchRes.stdout, remote, branch);
-      return finish(false, `步骤 pull 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${failure.message}`);
-    }
-
-    const ancestryError = updateAncestryError(targetDir, remote, branch, git);
-    if (ancestryError) return finish(false, ancestryError);
-
-    const mergeRes = git(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
-    if (mergeRes.code !== 0) {
+      const failure = describeFetchFailure(
+        fetchRes.stderr || fetchRes.stdout,
+        resolved.remote,
+        resolved.branch ?? 'tags',
+      );
       return finish(
         false,
-        `步骤 pull 代码快进合并失败: git merge --ff-only FETCH_HEAD 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+        `步骤 pull 代码拉取失败: git fetch ${resolved.fetchArgs.join(' ')} 未能成功\n${failure.message}`,
       );
     }
-    const headAfter = headCommit(git, targetDir);
-    if (headAfter) report.toCommit = headAfter.slice(0, 7);
-    addStep('pull', true, `代码已快进到 ${report.toCommit ?? 'FETCH_HEAD'}`);
+
+    let mergeRef = resolved.mergeRef;
+    let label = resolved.label;
+    if (resolved.kind === 'latest') {
+      const tag = latestStableReleaseTag(targetDir, git);
+      if (!tag) {
+        return finish(
+          false,
+          '步骤 pull 拒绝升级：未找到稳定发版 tag（vMAJOR.MINOR.PATCH）。已保留当前代码，未执行合并或重启。' +
+            '若要跟踪未发布的 master，请使用 --target master 或 --remote / --branch。',
+        );
+      }
+      mergeRef = tag;
+      label = tag;
+    } else if (resolved.kind === 'tag') {
+      const verify = git(['rev-parse', '--verify', '--quiet', `${mergeRef}^{commit}`], { cwd: targetDir });
+      if (verify.code !== 0) {
+        return finish(false, `步骤 pull 拒绝升级：远端不存在稳定发版 tag ${mergeRef}。已保留当前代码，未执行合并或重启。`);
+      }
+    }
+
+    const inspection = inspectUpdateRef(targetDir, mergeRef, label, packageVersion(targetDir), git);
+    if ('error' in inspection) {
+      return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
+    }
+    if (inspection.equal) {
+      if (inspection.shortCommit) report.toCommit = inspection.shortCommit;
+      addStep('pull', true, `已是目标 ${label}，无需拉取`);
+    } else if (inspection.refIsAncestor && !inspection.headIsAncestor) {
+      // HEAD already contains the target (typically: latest release tag plus unpublished commits).
+      // Never roll back to an older tag; treat this as a no-op success on the stable channel.
+      if (inspection.shortCommit) report.toCommit = headCommit(git, targetDir).slice(0, 7);
+      addStep('pull', true, `已是最新发版 ${label}（当前还含未发布提交），未回退`);
+    } else if (inspection.ancestryError) {
+      return finish(false, inspection.ancestryError);
+    } else {
+      const mergeRes = git(['merge', '--ff-only', mergeRef], { cwd: targetDir });
+      if (mergeRes.code !== 0) {
+        return finish(
+          false,
+          `步骤 pull 代码快进合并失败: git merge --ff-only ${mergeRef} 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+        );
+      }
+      const headAfter = headCommit(git, targetDir);
+      if (headAfter) report.toCommit = headAfter.slice(0, 7);
+      addStep('pull', true, `代码已快进到 ${label}（${report.toCommit ?? mergeRef}）`);
+    }
+
   } else {
     addStep('pull', true, '按参数跳过代码拉取（skipPull）');
   }

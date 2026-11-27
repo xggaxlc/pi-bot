@@ -556,6 +556,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const quietCommand = fakeCommand();
   const quiet = await runUpgrade({
     targetDir: unchanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: quietCommand.fn,
     restartService: fakeService().fn,
@@ -577,6 +578,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const rootCommand = fakeCommand();
   const rootRun = await runUpgrade({
     targetDir: rootChanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: rootCommand.fn,
     restartService: fakeService().fn,
@@ -606,6 +608,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const webCommand = fakeCommand();
   const webRun = await runUpgrade({
     targetDir: webChanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: webCommand.fn,
     restartService: fakeService().fn,
@@ -658,6 +661,7 @@ test('d 探活失败: 自动回滚到旧 commit、恢复备份、再次重启，
 
   const res = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir,
     restartService: restart.fn,
     stopService: stop.fn,
@@ -705,6 +709,7 @@ test('d 兜底: 回滚后探活仍失败 → 不谎报成功，给出可照做�
 
   const res = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir,
     restartService: restart.fn,
     stopService: fakeService().fn,
@@ -807,6 +812,7 @@ test('旧调用方兼容: UpgradeReport 仍然带 ok / message / version，CLI �
   const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.3.0' }) });
   const res: UpgradeReport = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: fakeCommand().fn,
     restartService: fakeService().fn,

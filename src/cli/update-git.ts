@@ -2,12 +2,37 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  flattenUserVisible,
+  isStableReleaseTag,
+  normalizeVersion,
+  readUpgradeNotesFromText,
+  readUpgradeNotesRange,
+  type UpgradeNotes,
+} from './changelog-notes.js';
 
 export interface CheckUpdateOptions {
   timeoutMs?: number;
   targetDir?: string;
   remote?: string;
   branch?: string;
+  /**
+   * Upgrade / check target when `--remote` / `--branch` are not set.
+   * `latest` (default) = newest stable `vMAJOR.MINOR.PATCH` tag;
+   * `master` = `origin/master` (unpublished, advanced);
+   * `vX.Y.Z` = that stable tag.
+   */
+  target?: string;
+}
+
+export interface UnpublishedMasterInfo {
+  /** True only when origin/master is a strict descendant of HEAD (can fast-forward). */
+  available: boolean;
+  commitsBehind: number;
+  commit: string;
+  commitMessage?: string;
+  /** package.json version at the master tip; may equal the current release. */
+  version: string;
 }
 
 export interface UpdateCheckResult {
@@ -22,6 +47,21 @@ export interface UpdateCheckResult {
   changelog: string[];
   isGitRepo?: boolean;
   error?: string;
+  /** `stable` = a release tag; `branch` = explicit `--remote`/`--branch` or `--target master`. */
+  channel?: 'stable' | 'branch';
+  /** Tag (`v0.38.16`) or `origin/master` (or other remote/branch) actually compared. */
+  targetRef?: string;
+  /** Newest stable tag after fetch, when known. */
+  latestTag?: string | null;
+  /**
+   * HEAD already contains the latest stable tag plus unpublished commits.
+   * The stable channel has no update and must not roll back.
+   */
+  aheadOfLatestRelease?: boolean;
+  /** CHANGELOG sections from the target tree, current version → target (left-open, right-closed). */
+  releaseNotes?: UpgradeNotes[];
+  /** Advanced path: unreleased commits on origin/master. Omitted on the explicit branch channel. */
+  unpublishedMaster?: UnpublishedMasterInfo;
 }
 
 /**
@@ -216,12 +256,17 @@ export function validateUpdateRef(kind: 'remote' | 'branch', value: string): str
   return `--${kind} 的值不是合法的${label}：${value}（${rule.why}）`;
 }
 
-export function updateAncestryError(dir: string, remote: string, branch: string, git = execGit): string | undefined {
-  const result = git(['merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD'], { cwd: dir });
+export function updateAncestryError(
+  dir: string,
+  targetLabel: string,
+  git: typeof execGit = execGit,
+  ref = 'FETCH_HEAD',
+): string | undefined {
+  const result = git(['merge-base', '--is-ancestor', 'HEAD', ref], { cwd: dir });
   if (result.code === 0) return undefined;
-  return `无法安全快进更新到 ${remote}/${branch}：当前 HEAD 含目标未包含的提交，或无法确认提交祖先关系。` +
+  return `无法安全快进更新到 ${targetLabel}：当前 HEAD 含目标未包含的提交，或无法确认提交祖先关系。` +
     '已保留当前代码，未执行合并或重启。请维护者核对部署分支及其 upstream，确认包含现有定制的已审核目标；' +
-    'detached HEAD 或无 upstream 时默认检查 origin/master。不要在生产直接 merge、rebase 或 reset。';
+    'detached HEAD 或无 upstream 时默认检查最新稳定发版 tag。不要在生产直接 merge、rebase 或 reset。';
 }
 
 /** Full commit hash of `dir`, or `''` when it is not a git tree. */
@@ -240,25 +285,254 @@ export function packageVersion(dir: string): string {
   }
 }
 
+export type UpgradeTargetKind = 'latest' | 'master' | 'tag' | 'branch';
+
+export interface ResolvedUpgradeTarget {
+  kind: UpgradeTargetKind;
+  /** `origin` (or `--remote`) for fetch. */
+  remote: string;
+  /**
+   * What `git merge --ff-only` should receive: a tag name, or `FETCH_HEAD` for the branch path.
+   */
+  mergeRef: string;
+  /** Human label for errors and reports (`v0.38.16` or `origin/master`). */
+  label: string;
+  /** Branch name when `kind` is `branch` or `master`. */
+  branch?: string;
+  /** Arguments for `git fetch` (timeout is passed separately). */
+  fetchArgs: string[];
+}
+
+const DEFAULT_REMOTE = 'origin';
+const DEFAULT_MASTER_BRANCH = 'master';
+
+/**
+ * Validate `--target` / POST body: only `latest`, `master`, or a stable `vMAJOR.MINOR.PATCH` tag.
+ * Returns a Chinese error, or `undefined` when the value is allowed.
+ */
+export function validateUpgradeTarget(value: string): string | undefined {
+  if (value === 'latest' || value === 'master') return undefined;
+  if (isStableReleaseTag(value)) return undefined;
+  return `升级目标不合法：${value}（只允许 latest、master，或已存在的稳定发版 tag vMAJOR.MINOR.PATCH）`;
+}
+
+function readPackageVersionAtRef(
+  dir: string,
+  ref: string,
+  fallback: string,
+  git: typeof execGit,
+): string {
+  const showPkg = git(['show', `${ref}:package.json`], { cwd: dir });
+  if (showPkg.code !== 0 || !showPkg.stdout) return fallback;
+  try {
+    const parsed = JSON.parse(showPkg.stdout) as { version?: unknown };
+    return typeof parsed.version === 'string' ? parsed.version : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Stable `vMAJOR.MINOR.PATCH` tags, newest first (`--sort=-v:refname`). */
+export function listStableReleaseTags(dir: string, git: typeof execGit = execGit): string[] {
+  const res = git(['tag', '-l', 'v*.*.*', '--sort=-v:refname'], { cwd: dir });
+  if (res.code !== 0 || !res.stdout) return [];
+  return res.stdout.split('\n').map((line) => line.trim()).filter((tag) => isStableReleaseTag(tag));
+}
+
+export function latestStableReleaseTag(dir: string, git: typeof execGit = execGit): string | undefined {
+  return listStableReleaseTags(dir, git)[0];
+}
+
+export interface RefInspection {
+  commit: string;
+  shortCommit: string;
+  commitMessage: string;
+  version: string;
+  commitsBehind: number;
+  commitsAhead: number;
+  equal: boolean;
+  /** HEAD is an ancestor of `ref` (can fast-forward to it). */
+  headIsAncestor: boolean;
+  /** `ref` is an ancestor of HEAD (HEAD is at or ahead of it). */
+  refIsAncestor: boolean;
+  ancestryError?: string;
+}
+
+export function inspectUpdateRef(
+  dir: string,
+  ref: string,
+  label: string,
+  currentVersion: string,
+  git: typeof execGit = execGit,
+): RefInspection | { error: string } {
+  const resolved = git(['rev-parse', ref], { cwd: dir });
+  if (resolved.code !== 0 || !resolved.stdout) {
+    return { error: `找不到升级目标 ${label}` };
+  }
+  const commit = resolved.stdout.trim();
+  const shortRes = git(['rev-parse', '--short', ref], { cwd: dir });
+  const shortCommit = shortRes.code === 0 && shortRes.stdout ? shortRes.stdout : commit.slice(0, 7);
+  const logRes = git(['log', '-1', '--format=%s', ref], { cwd: dir });
+  const commitMessage = logRes.code === 0 ? logRes.stdout : '';
+  const version = readPackageVersionAtRef(dir, ref, currentVersion, git);
+  const behindRes = git(['rev-list', '--count', `HEAD..${ref}`], { cwd: dir });
+  const aheadRes = git(['rev-list', '--count', `${ref}..HEAD`], { cwd: dir });
+  const commitsBehind = behindRes.code === 0 ? parseInt(behindRes.stdout, 10) || 0 : 0;
+  const commitsAhead = aheadRes.code === 0 ? parseInt(aheadRes.stdout, 10) || 0 : 0;
+  const headIsAncestor = git(['merge-base', '--is-ancestor', 'HEAD', ref], { cwd: dir }).code === 0;
+  const refIsAncestor = git(['merge-base', '--is-ancestor', ref, 'HEAD'], { cwd: dir }).code === 0;
+  const equal = commit === headCommit(git, dir) || (commitsBehind === 0 && commitsAhead === 0 && headIsAncestor);
+  const ancestryError = headIsAncestor ? undefined : updateAncestryError(dir, label, git, ref);
+  return {
+    commit,
+    shortCommit,
+    commitMessage,
+    version,
+    commitsBehind,
+    commitsAhead,
+    equal,
+    headIsAncestor,
+    refIsAncestor,
+    ancestryError,
+  };
+}
+
+function changelogFromRef(
+  dir: string,
+  ref: string,
+  currentVersion: string,
+  targetVersion: string,
+  git: typeof execGit,
+): { releaseNotes: UpgradeNotes[]; changelog: string[] } {
+  const shown = git(['show', `${ref}:CHANGELOG.md`], { cwd: dir });
+  if (shown.code !== 0 || !shown.stdout) {
+    return { releaseNotes: [], changelog: [] };
+  }
+  const releaseNotes = readUpgradeNotesRange(shown.stdout, currentVersion, targetVersion);
+  return { releaseNotes, changelog: flattenUserVisible(releaseNotes) };
+}
+
+function fetchTags(dir: string, remote: string, timeoutMs: number, git: typeof execGit) {
+  return git(['fetch', '--tags', '--prune', remote], { cwd: dir, timeout: timeoutMs });
+}
+
+function inspectUnpublishedMaster(
+  dir: string,
+  remote: string,
+  currentVersion: string,
+  git: typeof execGit,
+): UnpublishedMasterInfo | undefined {
+  const ref = `${remote}/${DEFAULT_MASTER_BRANCH}`;
+  const exists = git(['rev-parse', '--verify', '--quiet', ref], { cwd: dir });
+  if (exists.code !== 0) return undefined;
+  const inspection = inspectUpdateRef(dir, ref, ref, currentVersion, git);
+  if ('error' in inspection) return undefined;
+  return {
+    available: !inspection.ancestryError && inspection.headIsAncestor && !inspection.equal && inspection.commitsBehind > 0,
+    commitsBehind: inspection.commitsBehind,
+    commit: inspection.shortCommit,
+    commitMessage: inspection.commitMessage,
+    version: inspection.version,
+  };
+}
+
+/**
+ * Decide what checkUpdate / runUpgrade will fetch and merge.
+ *
+ * Explicit `--remote` / `--branch` keep their old meaning (follow that branch tip via FETCH_HEAD).
+ * Otherwise the default is the latest stable release tag; `--target master` / `--target vX.Y.Z`
+ * select the advanced or pinned-tag paths.
+ */
+export function resolveUpgradePullTarget(
+  dir: string,
+  options: Pick<CheckUpdateOptions, 'remote' | 'branch' | 'target'> = {},
+  git: typeof execGit = execGit,
+): ResolvedUpgradeTarget | { error: string } {
+  if (options.remote || options.branch) {
+    const remote = options.remote || DEFAULT_REMOTE;
+    const branch = options.branch || DEFAULT_MASTER_BRANCH;
+    return {
+      kind: 'branch',
+      remote,
+      branch,
+      mergeRef: 'FETCH_HEAD',
+      label: `${remote}/${branch}`,
+      fetchArgs: [remote, branch],
+    };
+  }
+
+  const remote = DEFAULT_REMOTE;
+  const rawTarget = options.target ?? 'latest';
+  const invalid = validateUpgradeTarget(rawTarget);
+  if (invalid) return { error: invalid };
+
+  if (rawTarget === 'master') {
+    return {
+      kind: 'master',
+      remote,
+      branch: DEFAULT_MASTER_BRANCH,
+      mergeRef: 'FETCH_HEAD',
+      label: `${remote}/${DEFAULT_MASTER_BRANCH}`,
+      fetchArgs: [remote, DEFAULT_MASTER_BRANCH],
+    };
+  }
+
+  if (isStableReleaseTag(rawTarget)) {
+    return {
+      kind: 'tag',
+      remote,
+      mergeRef: rawTarget,
+      label: rawTarget,
+      fetchArgs: ['--tags', '--prune', remote],
+    };
+  }
+
+  return {
+    kind: 'latest',
+    remote,
+    mergeRef: '', // filled in after fetch, when the newest tag is known
+    label: '最新稳定发版 tag',
+    fetchArgs: ['--tags', '--prune', remote],
+  };
+}
+
+function emptyCheck(
+  currentVersion: string,
+  currentCommit: string,
+  currentCommitMessage: string,
+  extra: Partial<UpdateCheckResult>,
+): UpdateCheckResult {
+  return {
+    currentVersion,
+    currentCommit,
+    currentCommitMessage,
+    latestVersion: currentVersion,
+    latestCommit: currentCommit,
+    latestCommitMessage: currentCommitMessage,
+    hasUpdate: false,
+    commitsBehind: 0,
+    changelog: [],
+    isGitRepo: true,
+    ...extra,
+  };
+}
+
 /** Check for updates against the same target used by runUpgrade. */
 export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<UpdateCheckResult> {
   const targetDir = findRepoRoot(options.targetDir);
-  const { remote, branch } = resolveUpdateTarget(targetDir, options);
   const timeoutMs = options.timeoutMs ?? 10000;
 
-  // 1. Current version from local package.json
   let currentVersion = '0.1.0';
   try {
     const pkgPath = path.join(targetDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      if (pkg.version) currentVersion = pkg.version;
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+      if (typeof pkg.version === 'string') currentVersion = pkg.version;
     }
   } catch {
     // ignore
   }
 
-  // 1.1 Check git repository presence
   const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
   if (!isGitRepo) {
     return {
@@ -276,78 +550,140 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     };
   }
 
-  // 2. Local commit hash and log
   const headRev = execGit(['rev-parse', '--short', 'HEAD'], { cwd: targetDir });
   const currentCommit = headRev.code === 0 && headRev.stdout ? headRev.stdout : 'unknown';
   const headLog = execGit(['log', '-1', '--format=%s'], { cwd: targetDir });
   const currentCommitMessage = headLog.code === 0 ? headLog.stdout : '';
 
-  // 3. Fetch remote updates
-  const fetchRes = execGit(['fetch', remote, branch], { cwd: targetDir, timeout: timeoutMs });
+  const resolved = resolveUpgradePullTarget(targetDir, options);
+  if ('error' in resolved) {
+    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, { error: `检查更新失败: ${resolved.error}` });
+  }
+
+  const fetchRes = execGit(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: timeoutMs });
   if (fetchRes.code !== 0) {
-    const failure = describeFetchFailure(fetchRes.stderr || fetchRes.stdout, remote, branch);
+    const failure = describeFetchFailure(
+      fetchRes.stderr || fetchRes.stdout,
+      resolved.remote,
+      resolved.branch ?? (resolved.kind === 'latest' || resolved.kind === 'tag' ? 'tags' : DEFAULT_MASTER_BRANCH),
+    );
+    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
+      channel: resolved.kind === 'branch' || resolved.kind === 'master' ? 'branch' : 'stable',
+      targetRef: resolved.label,
+      error: `检查更新失败: ${failure.message}`,
+    });
+  }
+
+  if (resolved.kind === 'latest' || resolved.kind === 'tag') {
+    const latestTag = latestStableReleaseTag(targetDir);
+    const targetTag = resolved.kind === 'tag' ? resolved.mergeRef : latestTag;
+    if (!targetTag) {
+      return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
+        channel: 'stable',
+        latestTag: null,
+        error:
+          '检查更新失败: 未找到稳定发版 tag（vMAJOR.MINOR.PATCH）。已保留当前代码。' +
+          '若要跟踪未发布的 master，请使用高级选项或 --target master / --branch。',
+      });
+    }
+    if (resolved.kind === 'tag') {
+      const tags = listStableReleaseTags(targetDir);
+      if (!tags.includes(targetTag)) {
+        return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
+          channel: 'stable',
+          latestTag: latestTag ?? null,
+          targetRef: targetTag,
+          error: `检查更新失败: 远端不存在稳定发版 tag ${targetTag}`,
+        });
+      }
+    }
+
+    const inspection = inspectUpdateRef(targetDir, targetTag, targetTag, currentVersion);
+    if ('error' in inspection) {
+      return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
+        channel: 'stable',
+        latestTag: latestTag ?? null,
+        targetRef: targetTag,
+        error: `检查更新失败: ${inspection.error}`,
+      });
+    }
+
+    const aheadOfLatestRelease = inspection.refIsAncestor && !inspection.equal;
+    const targetVersion = normalizeVersion(inspection.version || targetTag);
+    const { releaseNotes, changelog } = changelogFromRef(
+      targetDir,
+      targetTag,
+      currentVersion,
+      targetVersion,
+      execGit,
+    );
+    // Never treat "same version, master has more commits" as an update.
+    const hasUpdate = !inspection.ancestryError && inspection.headIsAncestor && !inspection.equal && inspection.commitsBehind > 0;
+
     return {
       currentVersion,
       currentCommit,
       currentCommitMessage,
-      latestVersion: currentVersion,
-      latestCommit: currentCommit,
-      latestCommitMessage: currentCommitMessage,
-      hasUpdate: false,
-      commitsBehind: 0,
-      changelog: [],
+      latestVersion: targetVersion,
+      latestCommit: inspection.shortCommit,
+      latestCommitMessage: inspection.commitMessage,
+      hasUpdate,
+      error: inspection.ancestryError && !aheadOfLatestRelease ? inspection.ancestryError : undefined,
+      commitsBehind: hasUpdate ? inspection.commitsBehind : 0,
+      changelog: hasUpdate ? changelog : [],
       isGitRepo: true,
-      error: `检查更新失败: ${failure.message}`,
+      channel: 'stable',
+      targetRef: targetTag,
+      latestTag: latestTag ?? null,
+      aheadOfLatestRelease,
+      releaseNotes: hasUpdate ? releaseNotes : [],
+      unpublishedMaster: inspectUnpublishedMaster(targetDir, resolved.remote, currentVersion, execGit),
     };
   }
 
-  // 4. Remote commit hash and log
-  // FETCH_HEAD is the exact ref just fetched, even with a narrow/custom fetch refspec.
+  // Branch / master path: follow FETCH_HEAD (same as the historical lightweight fetch).
   const remoteTarget = 'FETCH_HEAD';
-  const remoteRev = execGit(['rev-parse', '--short', remoteTarget], { cwd: targetDir });
-  const latestCommit = remoteRev.code === 0 && remoteRev.stdout ? remoteRev.stdout : currentCommit;
-  const remoteLog = execGit(['log', '-1', '--format=%s', remoteTarget], { cwd: targetDir });
-  const latestCommitMessage = remoteLog.code === 0 ? remoteLog.stdout : '';
-
-  // 5. Remote package.json version
-  let latestVersion = currentVersion;
-  const showPkg = execGit(['show', `${remoteTarget}:package.json`], { cwd: targetDir });
-  if (showPkg.code === 0 && showPkg.stdout) {
-    try {
-      const parsed = JSON.parse(showPkg.stdout);
-      if (parsed.version) latestVersion = parsed.version;
-    } catch {
-      // ignore
-    }
+  const inspection = inspectUpdateRef(targetDir, remoteTarget, resolved.label, currentVersion);
+  if ('error' in inspection) {
+    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
+      channel: 'branch',
+      targetRef: resolved.label,
+      error: `检查更新失败: ${inspection.error}`,
+    });
   }
-
-  // 6. Commits behind
-  const behindRes = execGit(['rev-list', '--count', `HEAD..${remoteTarget}`], { cwd: targetDir });
-  const commitsBehind = behindRes.code === 0 ? parseInt(behindRes.stdout, 10) || 0 : 0;
-
-  // 7. Changelog
-  let changelog: string[] = [];
-  if (commitsBehind > 0) {
+  const targetVersion = inspection.version;
+  const notes = changelogFromRef(targetDir, remoteTarget, currentVersion, targetVersion, execGit);
+  let changelog = notes.changelog;
+  let releaseNotes = notes.releaseNotes;
+  if (changelog.length === 0 && inspection.commitsBehind > 0) {
     const logRes = execGit(['log', '--format=%h %s', '-n', '20', `HEAD..${remoteTarget}`], { cwd: targetDir });
     if (logRes.code === 0 && logRes.stdout) {
-      changelog = logRes.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+      changelog = logRes.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
     }
   }
-
-  const error = updateAncestryError(targetDir, remote, branch);
-  const hasUpdate = !error && commitsBehind > 0;
-
+  const hasUpdate = !inspection.ancestryError && inspection.commitsBehind > 0;
   return {
     currentVersion,
     currentCommit,
     currentCommitMessage,
-    latestVersion,
-    latestCommit,
-    latestCommitMessage,
+    latestVersion: targetVersion,
+    latestCommit: inspection.shortCommit,
+    latestCommitMessage: inspection.commitMessage,
     hasUpdate,
-    error,
-    commitsBehind,
-    changelog,
+    error: inspection.ancestryError,
+    commitsBehind: inspection.commitsBehind,
+    changelog: hasUpdate ? changelog : [],
     isGitRepo: true,
+    channel: 'branch',
+    targetRef: resolved.label,
+    releaseNotes: hasUpdate ? releaseNotes : [],
   };
 }
+
+export {
+  flattenUserVisible,
+  isStableReleaseTag,
+  normalizeVersion,
+  readUpgradeNotesFromText,
+  readUpgradeNotesRange,
+};

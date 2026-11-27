@@ -10,6 +10,7 @@ import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { ChangelogCard } from './about/ChangelogCard';
 import { SystemVersionGrid } from './about/SystemVersionGrid';
+import { UpgradeConfirmDialog, type UpgradeConfirmTarget } from './about/UpgradeConfirmDialog';
 import { VersionStatusCard, type UpdateStatusKind } from './about/VersionStatusCard';
 import {
   UPGRADE_PHASE_LABELS,
@@ -74,6 +75,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   // 预检读 runtime.db 失败但按 D138 放行继续时的警告（G-15）。
   const [inFlightWarning, setInFlightWarning] = useState<string | null>(initialInFlightWarning);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<UpgradeConfirmTarget | null>(null);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,7 +169,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     }
   };
 
-  const handleStartUpgrade = async () => {
+  const handleStartUpgrade = async (target: UpgradeConfirmTarget = 'latest') => {
+    setConfirmTarget(null);
     clearUpgradeTimers();
     setUpgrading(true);
     setUpgradePhaseText('正在检查当前是否有正在进行的任务…');
@@ -188,7 +191,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       };
       const localTriggeredAt = Date.now();
 
-      const res = await triggerUpgrade();
+      const res = await triggerUpgrade(target === 'latest' ? {} : { target });
       setInFlightWarning(res.inFlight?.error ?? null);
       if (!res.ok) {
         setUpgrading(false);
@@ -312,7 +315,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               版本状态与更新
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              支持自动检查并一键更新到最新版本，更新完成后服务会自动重启并恢复连接。
+              默认检查并更新到最新稳定发版。有升级须知时，会先让你确认再开始。更新完成后服务会自动重启并恢复连接。
             </p>
           </div>
 
@@ -338,13 +341,50 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           checkingUpdate={checkingUpdate}
           upgrading={upgrading}
           onCheckUpdate={() => void handleCheckUpdate()}
-          onStartUpgrade={() => void handleStartUpgrade()}
+          onStartUpgrade={() => setConfirmTarget('latest')}
         />
 
-        {/* 更新内容摘要卡片 */}
-        {statusKind === 'has-update' && Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
-          <ChangelogCard changelog={updateResult.changelog} />
+        {/* 更新内容：来自目标发版的 CHANGELOG「用户可见」+「升级须知」，不再用原始 git log */}
+        {statusKind === 'has-update' && (
+          <ChangelogCard
+            releaseNotes={updateResult?.releaseNotes}
+            changelog={updateResult?.changelog}
+          />
         )}
+
+        {updateResult?.unpublishedMaster?.available && !upgrading && (
+          <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+            <summary className="text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
+              高级选项
+            </summary>
+            <div className="mt-2 space-y-2">
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                可以将代码更新到 master 上尚未发版的提交。这些提交可能仍是同一版本号
+                {updateResult.unpublishedMaster.version ? ` v${updateResult.unpublishedMaster.version}` : ''}
+                ，不是一次正式发版。
+              </p>
+              <button
+                type="button"
+                onClick={() => setConfirmTarget('master')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                更新到 master（未发布）
+              </button>
+            </div>
+          </details>
+        )}
+
+        <UpgradeConfirmDialog
+          open={confirmTarget !== null}
+          target={confirmTarget ?? 'latest'}
+          updateResult={updateResult}
+          onOpenChange={(open) => {
+            if (!open) setConfirmTarget(null);
+          }}
+          onConfirm={() => {
+            if (confirmTarget) void handleStartUpgrade(confirmTarget);
+          }}
+        />
 
         {/* 简洁更新进度指示器 */}
         {upgrading && (

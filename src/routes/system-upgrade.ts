@@ -4,7 +4,7 @@
 // 共用同一条路径），而「拒绝升级」「备份位置」「是否回滚」这些结果要能单独测——不需要起整个 Platform、
 // 也不需要真的升级。这里只做路由注册：真正的准入与回滚在 `src/cli/update.ts` + `src/cli/upgrade-guard.ts`。
 import type { Context, Hono } from 'hono';
-import { runUpgrade } from '../cli/update.js';
+import { runUpgrade, validateUpgradeTarget } from '../cli/update.js';
 import type { RunUpgradeOptions, UpgradeResult } from '../cli/update.js';
 import { readUpgradeReport } from '../cli/upgrade-guard.js';
 import type { UpgradeReport } from '../cli/upgrade-guard.js';
@@ -25,8 +25,38 @@ export interface SystemUpgradeOptions {
  * 拒绝升级不是服务器错误：HTTP 仍然 200，前端看 `ok === false` + `inFlight` 渲染清单。用 4xx 会把
  * 「有在途工作」和「接口坏了」混成同一类，前端没法区分该提示用户取消工作还是提示修服务。
  */
+export async function parseUpgradeRequestTarget(
+  c: Context,
+): Promise<{ target?: string } | { error: string }> {
+  const raw = await c.req.text();
+  if (!raw.trim()) return {};
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return { error: '升级请求正文不是合法 JSON' };
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: '升级请求正文必须是对象' };
+  }
+  const target = (body as { target?: unknown }).target;
+  if (target === undefined || target === null || target === '') return {};
+  if (typeof target !== 'string') {
+    return { error: '升级目标不合法：target 必须是字符串' };
+  }
+  const invalid = validateUpgradeTarget(target);
+  if (invalid) return { error: invalid };
+  return { target };
+}
+
 export function createUpgradeHandler(run: UpgradeRunner = runUpgrade) {
-  return async (c: Context) => c.json(await run({ detach: true }));
+  return async (c: Context) => {
+    const parsed = await parseUpgradeRequestTarget(c);
+    if ('error' in parsed) {
+      return c.json({ ok: false, message: parsed.error, finished: true, steps: [], startedAt: Date.now() }, 400);
+    }
+    return c.json(await run({ detach: true, ...(parsed.target ? { target: parsed.target } : {}) }));
+  };
 }
 
 /**

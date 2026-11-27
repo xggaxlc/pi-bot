@@ -17,6 +17,22 @@ export interface SystemVersionInfo {
   startedAt?: number;
 }
 
+export interface UpgradeNotesView {
+  version: string;
+  found: boolean;
+  user: string[];
+  upgrade: string[];
+  internal: string[];
+}
+
+export interface UnpublishedMasterInfo {
+  available: boolean;
+  commitsBehind: number;
+  commit: string;
+  commitMessage?: string;
+  version: string;
+}
+
 export interface UpdateCheckResult {
   currentVersion: string;
   currentCommit: string;
@@ -29,6 +45,12 @@ export interface UpdateCheckResult {
   changelog: string[];
   isGitRepo?: boolean;
   error?: string;
+  channel?: 'stable' | 'branch';
+  targetRef?: string;
+  latestTag?: string | null;
+  aheadOfLatestRelease?: boolean;
+  releaseNotes?: UpgradeNotesView[];
+  unpublishedMaster?: UnpublishedMasterInfo;
 }
 
 export type InFlightKind = 'task' | 'subagent' | 'schedule' | 'turn' | 'runtime';
