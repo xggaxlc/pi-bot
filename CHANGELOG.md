@@ -25,7 +25,7 @@
 - #533：`BoardTask` / `SubagentRun` 新增 `startedAt`，从 `work_items.started_at` 映射；`failed → running` 的继续轮写新起点、排队不计入；前端 `resolveWorkTimestamps()` 统一取时间戳（running 用 `startedAt ?? createdAt`、queued 用 `createdAt`、终态用 `completedAt ?? updatedAt`）；时长格式化共用 `formatWorkElapsedLabel`；执行详情终态不再重复显示耗时；每分钟刷新改走 `web/src/lib/liveClock.ts` 的 `subscribeElapsedMinuteTick`，不再每卡一个定时器。
 - #535：`applyWorkStatus` 的 `running → failed` 支持 `startedAt` 字段（传 `null` 表示清空），`revertContinueRow` 传 `null`；「不许自建定时器」的 AST 扫描从 `web/src/app/` 扩到 `web/src/features/`，6 条既有轮询逐条登记理由，耗时文案相关文件硬钉零定时器 / 零自带 `visibilitychange` 并正向断言订阅了共享时钟。`.gitignore` 补 `web/tsconfig.tsbuildinfo`。
 - #534：文档清理，无行为改动。
-- 门禁：见第 4 步实测数字。
+- 门禁：2547 pass / 0 fail（pre-commit 全量，即本版 `npm run check`）；`npm run test:empty-home` 当轮有 2 条负载假红（并发门禁把 load 推到 20+，`provider-auth-http` 的 mock lifecycle 超时、`web-ast-helper` 实测 225ms > 200ms），负载降下来后单跑 10/10 通过；`npm run prompt:snapshot` 5 个场景与快照一致。
 
 ## v0.38.12 — 2026-11-26
 
