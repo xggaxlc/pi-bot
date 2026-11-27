@@ -304,6 +304,7 @@ app.get('/api/system/backup', (c) => {
     ok: state?.ok ?? null,
     attemptAt: state?.attemptAt ?? null,
     includesUploads: state?.includesUploads ?? null,
+    uploadsOmittedReason: state?.uploadsOmittedReason ?? null,
     note: state?.note ?? null,
     retention: { keep: DAILY_KEEP, keepDays: DAILY_KEEP_DAYS },
   });
@@ -668,10 +669,32 @@ if (!process.env.PI_BOT_NO_SERVE) {
   const httpServer = serve({ fetch: app.fetch, port }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
   });
-  // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout cutting them off.
+  // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout
+  // cutting off `/api/bots/:id/uploads/stage`, while preserving the 5-minute body timeout for every other route.
   if ('requestTimeout' in httpServer) {
     httpServer.requestTimeout = 30 * 60 * 1000;
   }
+  const DEFAULT_BODY_TIMEOUT_MS = 5 * 60 * 1000;
+  const STAGE_UPLOAD_URL_RE = /^\/api\/bots\/[^/]+\/uploads\/stage(?:[?]|$)/;
+  httpServer.on('request', (req, res) => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+    const url = req.url ?? '';
+    if (method === 'POST' && STAGE_UPLOAD_URL_RE.test(url)) return;
+    const timer = setTimeout(() => {
+      if (!res.headersSent) {
+        res.statusCode = 408;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: '请求体超时', code: 'request_timeout' }));
+      }
+      req.destroy();
+    }, DEFAULT_BODY_TIMEOUT_MS);
+    timer.unref?.();
+    const clear = () => clearTimeout(timer);
+    req.once('end', clear);
+    req.once('close', clear);
+    res.once('close', clear);
+  });
   desktopWs = attachDesktopWebSocket(httpServer, desktopService, {
     allowedHosts: extraAllowedHosts,
     allowedOrigins,

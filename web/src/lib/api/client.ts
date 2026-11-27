@@ -99,10 +99,17 @@ export function stageUpload(
   });
 }
 
-export async function deleteStagedUpload(botId: string, stageId: string): Promise<void> {
-  await api(`/api/bots/${encodeURIComponent(botId)}/uploads/stage/${encodeURIComponent(stageId)}`, {
-    method: 'DELETE',
-  });
+export async function deleteStagedUpload(
+  botId: string,
+  stageId: string,
+  options?: { keepalive?: boolean },
+): Promise<void> {
+  const endpoint = `/api/bots/${encodeURIComponent(botId)}/uploads/stage/${encodeURIComponent(stageId)}`;
+  if (options?.keepalive) {
+    await fetch(endpoint, { method: 'DELETE', keepalive: true });
+    return;
+  }
+  await api(endpoint, { method: 'DELETE' });
 }
 
 export async function postMessage(
@@ -111,45 +118,21 @@ export async function postMessage(
     text: string;
     mode?: string;
     threadId?: string;
-    files?: File[];
     stagedUploads?: string[];
     replyToEntryId?: string;
   },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
-  const files = input.files ?? [];
   const stagedUploads = input.stagedUploads ?? [];
-  if (files.length === 0) {
-    return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
-      method: 'POST',
-      body: {
-        text: input.text,
-        mode: input.mode,
-        threadId: input.threadId,
-        replyToEntryId: input.replyToEntryId,
-        ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
-      },
-    });
-  }
-  const form = new FormData();
-  form.set('text', input.text);
-  if (input.mode) form.set('mode', input.mode);
-  if (input.threadId) form.set('threadId', input.threadId);
-  if (input.replyToEntryId) form.set('replyToEntryId', input.replyToEntryId);
-  for (const file of files) form.append('file', file, file.name);
-  const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/messages`, { method: 'POST', body: form });
-  if (!res.ok) {
-    let errMessage = `HTTP ${res.status}`;
-    let errBody: unknown;
-    try {
-      const data = await res.json();
-      errBody = data;
-      if (data?.error) errMessage = data.error;
-    } catch {
-      // ignore
-    }
-    throw withErrorCode(new Error(errMessage), errBody, res.status);
-  }
-  return res.json();
+  return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
+    method: 'POST',
+    body: {
+      text: input.text,
+      mode: input.mode,
+      threadId: input.threadId,
+      replyToEntryId: input.replyToEntryId,
+      ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
+    },
+  });
 }
 
 /** Rename a group. Only `name` changes; the groupId and its bot membership stay untouched. */

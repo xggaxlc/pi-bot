@@ -1121,4 +1121,60 @@ test('P3: 大文件内存快照降级为切片探测，待发附件总量 1GB �
   assert.match(overflowRes.errorMessage, /incoming-overflow\.pdf/);
 });
 
+test('DataTab distinguishes archive_cap vs quota omission reasons clearly', async () => {
+  const { DataTab } = await importWeb<typeof import('../web/src/features/settings/modal/DataTab.js')>(
+    'features/settings/modal/DataTab',
+  );
+  const baseProps = {
+    specs: [],
+    drafts: {},
+    disabled: false,
+    onDraftChange: () => undefined,
+    uploadsUsage: null,
+    uploadsUsageError: '',
+    onReloadUploadsUsage: () => undefined,
+    backupError: '',
+    trash: null,
+    trashError: '',
+    restoring: '',
+    onReloadMaintenance: () => undefined,
+    onRestoreFromTrash: () => undefined,
+    bots: [],
+  };
+
+  const capHtml = await renderUi(
+    h(DataTab, {
+      ...baseProps,
+      backupState: {
+        at: 1_700_000_000_000,
+        ok: true,
+        attemptAt: 1_700_000_000_000,
+        includesUploads: false,
+        uploadsOmittedReason: 'archive_cap',
+        note: null,
+        retention: { keep: 7, keepDays: 7 },
+      },
+    }),
+  );
+  assert.match(capHtml, /超过 2GB 归档上限/);
+  assert.match(capHtml, /没有其他备份/);
+  assert.doesNotMatch(capHtml, /已超配额/);
+
+  const quotaHtml = await renderUi(
+    h(DataTab, {
+      ...baseProps,
+      backupState: {
+        at: 1_700_000_000_000,
+        ok: true,
+        attemptAt: 1_700_000_000_000,
+        includesUploads: false,
+        uploadsOmittedReason: 'quota',
+        note: null,
+        retention: { keep: 7, keepDays: 7 },
+      },
+    }),
+  );
+  assert.match(quotaHtml, /已超配额/);
+});
+
 

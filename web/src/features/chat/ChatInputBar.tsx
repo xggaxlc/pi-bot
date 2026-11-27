@@ -16,6 +16,7 @@ import {
 import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
+  NO_BOT_BUCKET,
   readAttachments,
   removeAttachment,
   takeAttachments,
@@ -199,20 +200,43 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     setPendingFiles(readAttachments(bucketsRef.current, activeBot?.id));
   }, [activeBot?.id]);
 
-  // 卸载才回收：切走时**不能** revoke（切回来预览还得能用），但组件都没了就没处显示，
-  // 留着只会泄漏 blob。老实现完全没有这一步，等于每次切会话/退出都漏一批 Object URL。
-  useEffect(() => () => {
+  const cleanupAllStaged = useCallback(() => {
     for (const ctrl of uploadControllersRef.current.values()) {
       ctrl.abort();
     }
     uploadControllersRef.current.clear();
+    for (const [bucketBotId, items] of bucketsRef.current.entries()) {
+      if (bucketBotId === NO_BOT_BUCKET) continue;
+      for (const item of items) {
+        if (item.stageId) {
+          void deleteStagedUpload(bucketBotId, item.stageId, { keepalive: true }).catch(() => undefined);
+        }
+      }
+    }
+  }, []);
+
+  // 页面刷新或关闭标签页时，尽力用 keepalive DELETE 清理已暂存但未发送的附件，避免产生孤儿文件。
+  useEffect(() => {
+    const onPageHide = () => {
+      cleanupAllStaged();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [cleanupAllStaged]);
+
+  // 卸载才回收：切走时**不能** revoke（切回来预览还得能用），但组件都没了就没处显示，
+  // 留着只会泄漏 blob。老实现完全没有这一步，等于每次切会话/退出都漏一批 Object URL。
+  useEffect(() => () => {
+    cleanupAllStaged();
     for (const items of bucketsRef.current.values()) {
       for (const item of items) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     }
     bucketsRef.current.clear();
-  }, []);
+  }, [cleanupAllStaged]);
 
   const updatePendingItem = useCallback(
     (botId: string | undefined, itemId: string, patch: Partial<PendingAttachment>): boolean => {

@@ -640,8 +640,13 @@ test('10GB 默认配额下，uploads 低于 80% 但超过每日归档绝对上�
   const result = await service.runOnce({ force: true });
   assert.equal(result.ok, true, result.error);
   assert.equal(result.bots?.includesUploads, false);
-  assert.match(result.bots?.reason ?? '', /超过每日归档上限/);
-  assert.match(result.bots?.reason ?? '', /不含上传文件/);
+  assert.equal(result.bots?.uploadsOmittedReason, 'archive_cap');
+  assert.match(result.bots?.reason ?? '', /归档上限/);
+  assert.match(result.bots?.reason ?? '', /没有其他备份/);
+
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.equal(state.includesUploads, false);
+  assert.equal(state.uploadsOmittedReason, 'archive_cap');
 
   const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
   assert.equal(members.some((m) => /^bots\/b1\/uploads(\/|$)/.test(m)), false);

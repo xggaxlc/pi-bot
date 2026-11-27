@@ -77,7 +77,6 @@ export function useThreadActions(params: {
           text,
           mode: chosenMode,
           threadId: conversationId || undefined,
-          files: stagedUploads && stagedUploads.length > 0 ? undefined : files,
           stagedUploads,
           replyToEntryId: reply?.entryId,
         });

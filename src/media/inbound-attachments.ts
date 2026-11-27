@@ -4,7 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { botUploadsDir, ensureDir } from '../config.js';
-import { invalidateUploadsIndex, isReservedUploadName, stagingDirOf } from './uploads-gc.js';
+import {
+  STAGING_UPLOAD_STALE_MS,
+  invalidateUploadsIndex,
+  isReservedUploadName,
+  stagingDirOf,
+  uploadsGcPolicy,
+  uploadsUsage,
+} from './uploads-gc.js';
 import {
   INBOUND_IMAGE_LIMITS,
   ImageProcessError,
@@ -120,6 +127,11 @@ const DOCUMENT_MIME = new Set<string>([
 
 export class AttachmentError extends Error {}
 
+export class AttachmentQuotaError extends AttachmentError {
+  readonly status = 507 as const;
+  readonly code = 'quota_exceeded' as const;
+}
+
 export interface IncomingFile {
   name: string;
   mime: string;
@@ -148,6 +160,7 @@ export interface StoreAttachmentOptions {
   maxTextBytes?: number;
   maxDocumentBytes?: number;
   maxTotalBytes?: number;
+  quotaBytes?: number;
 }
 
 export interface StagedUploadMeta {
@@ -282,8 +295,90 @@ export async function storeAttachments(
     throw error;
   }
 
-  if (saved.length > 0) invalidateUploadsIndex(botId);
+  if (saved.length > 0) {
+    storageGeneration += 1;
+    invalidateUploadsIndex(botId);
+  }
   return saved;
+}
+
+const activeStagingBytes = new Map<string, number>();
+const activeStagingCountByBot = new Map<string, number>();
+let storageGeneration = 0;
+
+function sumActiveStagingBytes(): number {
+  let total = 0;
+  for (const bytes of activeStagingBytes.values()) total += bytes;
+  return total;
+}
+
+function measureStoredBytesExcludingActive(botIds: readonly string[]): number {
+  let total = uploadsUsage(botIds).totalBytes;
+  for (const id of botIds) {
+    const stageDir = stagingDirOf(botUploadsDir(id));
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(stageDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const full = path.resolve(stageDir, entry.name);
+      if (activeStagingBytes.has(full)) continue;
+      try {
+        const stat = fs.lstatSync(full);
+        if (stat.isFile()) total += stat.size;
+      } catch {
+        // ignore concurrent deletion
+      }
+    }
+  }
+  return total;
+}
+
+function reapExpiredInboundStaging(botIds: readonly string[], now = Date.now()): void {
+  let changed = false;
+  for (const id of botIds) {
+    const stageDir = stagingDirOf(botUploadsDir(id));
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(stageDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith('in-')) continue;
+      const full = path.resolve(stageDir, entry.name);
+      if (activeStagingBytes.has(full)) continue;
+      try {
+        const stat = fs.lstatSync(full);
+        if (!stat.isFile() || now - stat.mtimeMs <= STAGING_UPLOAD_STALE_MS) continue;
+        fs.rmSync(full, { force: true });
+        changed = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (changed) storageGeneration += 1;
+}
+
+function countBotStagedMeta(botId: string): number {
+  const stageDir = stagingDirOf(botUploadsDir(botId));
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(stageDir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.startsWith('in-') && entry.name.endsWith('.meta.json')) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function stagedPaths(botId: string, stageId: string): { partPath: string; metaPath: string } {
@@ -317,7 +412,7 @@ function removeStagedFilesQuietly(partPath: string, metaPath: string): void {
 
 /**
  * Stream one inbound file directly into `<uploads>/.staging/<stageId>.part` without buffering large
- * text/document payloads in RAM, validate type/limits, and write `<stageId>.meta.json`.
+ * text/document payloads in RAM, validate type/limits/quota, and write `<stageId>.meta.json`.
  */
 export async function stageUploadStream(input: {
   botId: string;
@@ -326,6 +421,7 @@ export async function stageUploadStream(input: {
   contentLength?: number;
   stream: ReadableStream<Uint8Array> | null;
   limits?: StoreAttachmentOptions;
+  botIds?: () => readonly string[];
 }): Promise<StagedUploadMeta> {
   const name = input.name || 'file';
   const pre = preClassify(name, input.mime);
@@ -354,11 +450,37 @@ export async function stageUploadStream(input: {
     throw new AttachmentError(emptyAttachmentMessage(name));
   }
 
+  const allBotIds = (() => {
+    const ids = new Set<string>(input.botIds ? input.botIds() : [input.botId]);
+    ids.add(input.botId);
+    return [...ids];
+  })();
+  reapExpiredInboundStaging(allBotIds);
+
+  const activeForBot = activeStagingCountByBot.get(input.botId) ?? 0;
+  if (countBotStagedMeta(input.botId) + activeForBot >= MAX_ATTACHMENTS) {
+    throw new AttachmentError(`暂存附件已达上限（最多 ${MAX_ATTACHMENTS} 个），请先发送或移除已有附件。`);
+  }
+
+  const quotaBytes = input.limits?.quotaBytes ?? uploadsGcPolicy().quotaMb * 1024 * 1024;
   const stageDir = ensureDir(stagingDirOf(botUploadsDir(input.botId)));
   const stageId = `in-${randomBytes(16).toString('hex')}`;
   const partPath = path.join(stageDir, `${stageId}.part`);
+  const resolvedPartPath = path.resolve(partPath);
   const metaPath = path.join(stageDir, `${stageId}.meta.json`);
   const metaTmpPath = path.join(stageDir, `${stageId}.meta.json.tmp`);
+
+  const declaredReservation =
+    input.contentLength !== undefined && Number.isFinite(input.contentLength) ? Math.max(0, input.contentLength) : 0;
+
+  let baseBytes = measureStoredBytesExcludingActive(allBotIds);
+  let cachedGen = storageGeneration;
+  if (quotaBytes > 0 && baseBytes + sumActiveStagingBytes() + declaredReservation > quotaBytes) {
+    throw new AttachmentQuotaError('附件存储空间不足（已达配额上限），请清理旧附件或调大存储上限后再试。');
+  }
+
+  activeStagingBytes.set(resolvedPartPath, declaredReservation);
+  activeStagingCountByBot.set(input.botId, activeForBot + 1);
 
   const ws = fs.createWriteStream(partPath);
   let streamError: Error | undefined;
@@ -381,8 +503,16 @@ export async function stageUploadStream(input: {
 
       bytesWritten += value.byteLength;
       if (bytesWritten > maxBytes) {
-        await reader.cancel().catch(() => undefined);
         throw new AttachmentError(oversizedAttachmentMessage(name, maxBytes));
+      }
+
+      if (cachedGen !== storageGeneration) {
+        baseBytes = measureStoredBytesExcludingActive(allBotIds);
+        cachedGen = storageGeneration;
+      }
+      activeStagingBytes.set(resolvedPartPath, Math.max(declaredReservation, bytesWritten));
+      if (quotaBytes > 0 && baseBytes + sumActiveStagingBytes() > quotaBytes) {
+        throw new AttachmentQuotaError('附件存储空间不足（已达配额上限），请清理旧附件或调大存储上限后再试。');
       }
 
       if (captureHead && headBytes < TEXT_PROBE_BYTES) {
@@ -455,11 +585,24 @@ export async function stageUploadStream(input: {
     };
     fs.writeFileSync(metaTmpPath, JSON.stringify(meta));
     fs.renameSync(metaTmpPath, metaPath);
+    activeStagingBytes.delete(resolvedPartPath);
+    const curCount = activeStagingCountByBot.get(input.botId) ?? 1;
+    if (curCount <= 1) activeStagingCountByBot.delete(input.botId);
+    else activeStagingCountByBot.set(input.botId, curCount - 1);
+    storageGeneration += 1;
     return meta;
   } catch (error) {
+    // Release quota reservation immediately (0), but keep the key in activeStagingBytes until
+    // the file is actually unlinked from disk so concurrent streams never count a dying .part file.
+    activeStagingBytes.set(resolvedPartPath, 0);
     await reader.cancel().catch(() => undefined);
     await closeWriteStream(ws);
     removeStagedFilesQuietly(partPath, metaPath);
+    activeStagingBytes.delete(resolvedPartPath);
+    const curCount = activeStagingCountByBot.get(input.botId) ?? 1;
+    if (curCount <= 1) activeStagingCountByBot.delete(input.botId);
+    else activeStagingCountByBot.set(input.botId, curCount - 1);
+    storageGeneration += 1;
     try {
       fs.rmSync(metaTmpPath, { force: true });
     } catch {
@@ -477,8 +620,10 @@ export async function stageUploadStream(input: {
 export function deleteStagedUpload(botId: string, stageId: string): boolean {
   if (!isValidStageId(stageId)) return false;
   const { partPath, metaPath } = stagedPaths(botId, stageId);
+  const existed = fs.existsSync(partPath) || fs.existsSync(metaPath);
   removeStagedFilesQuietly(partPath, metaPath);
-  return true;
+  if (existed) storageGeneration += 1;
+  return existed;
 }
 
 export async function commitStagedUploads(
@@ -570,6 +715,7 @@ export async function commitStagedUploads(
     throw error;
   }
 
+  storageGeneration += 1;
   invalidateUploadsIndex(botId);
   return committed.map((entry) => entry.saved);
 }

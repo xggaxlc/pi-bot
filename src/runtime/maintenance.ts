@@ -71,6 +71,8 @@ export const LEGACY_DAILY_STATE_FILE = 'last.json';
  */
 export const DISK_FREE_MULTIPLIER = 2;
 
+export type UploadsOmittedReason = 'quota' | 'archive_cap' | 'degraded';
+
 export interface DailyBackupState {
   /** Epoch ms of the last **successful** backup; `null` when none ever succeeded. */
   at: number | null;
@@ -82,14 +84,17 @@ export interface DailyBackupState {
   note?: string;
   /** Whether `bots/` in the newest archive contains `uploads/`. */
   includesUploads?: boolean;
+  /** Why `uploads/` was omitted when `includesUploads === false`. */
+  uploadsOmittedReason?: UploadsOmittedReason;
 }
 
 export interface BotsArchive {
   file: string;
   bytes: number;
   includesUploads: boolean;
-  /** Why uploads were left out (over quota), for the log and `daily-state.json`. */
+  /** Why uploads were left out (over quota / archive cap / degraded), for the log and `daily-state.json`. */
   reason?: string;
+  uploadsOmittedReason?: UploadsOmittedReason;
 }
 
 export interface DailyBackupResult {
@@ -337,12 +342,19 @@ export class MaintenanceService {
     const file = fs.existsSync(this.stateFile()) ? this.stateFile() : this.legacyStateFile();
     const raw = readJson<Partial<DailyBackupState> | null>(file, null);
     if (!raw || typeof raw !== 'object') return null;
+    const omitted =
+      raw.uploadsOmittedReason === 'quota' ||
+      raw.uploadsOmittedReason === 'archive_cap' ||
+      raw.uploadsOmittedReason === 'degraded'
+        ? raw.uploadsOmittedReason
+        : undefined;
     return {
       at: typeof raw.at === 'number' ? raw.at : null,
       ok: raw.ok === true,
       attemptAt: typeof raw.attemptAt === 'number' ? raw.attemptAt : null,
       note: typeof raw.note === 'string' ? raw.note : undefined,
       includesUploads: raw.includesUploads === true,
+      ...(omitted ? { uploadsOmittedReason: omitted } : {}),
     };
   }
 
@@ -572,6 +584,7 @@ export class MaintenanceService {
         attemptAt: now,
         note: result.bots?.reason,
         includesUploads: result.bots?.includesUploads === true,
+        ...(result.bots?.uploadsOmittedReason ? { uploadsOmittedReason: result.bots.uploadsOmittedReason } : {}),
       });
       return result;
     } catch (error) {
@@ -618,6 +631,7 @@ export class MaintenanceService {
         attemptAt: now,
         note: `备份失败：${message}`.slice(0, 300),
         includesUploads: state?.includesUploads,
+        ...(state?.uploadsOmittedReason ? { uploadsOmittedReason: state.uploadsOmittedReason } : {}),
       });
       return result;
     } finally {
@@ -739,6 +753,13 @@ export class MaintenanceService {
       if (listDir) fs.rmSync(listDir, { recursive: true, force: true });
     }
     const bytes = fs.statSync(file).size;
+    const uploadsOmittedReason: UploadsOmittedReason | undefined = metadataOnly
+      ? 'degraded'
+      : overRatio
+        ? 'quota'
+        : overUploadsCap
+          ? 'archive_cap'
+          : undefined;
     const reason = metadataOnly
       ? `${degraded}，本次仅备份元数据，不含上传文件，也不含 home/`
       : overQuota
@@ -750,9 +771,9 @@ export class MaintenanceService {
           : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
               botsRatio * 100,
             )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
-        : `uploads 合计 ${usage.totalBytes} 字节，超过每日归档上限 ${Math.round(
+        : `本次备份不包含上传文件（uploads 合计 ${usage.totalBytes} 字节，超过 ${Math.round(
             this.uploadsArchiveMaxBytes / (1024 * 1024),
-          )} MB，本次只备元数据，不含上传文件`
+          )} MB 归档上限），这些文件没有其他备份`
       : undefined;
     if (reason) log.warn(`每日备份：${reason}`);
     else if (usage.totalBytes > 0) {
@@ -762,7 +783,13 @@ export class MaintenanceService {
         )}%）`,
       );
     }
-    return { file: name, bytes, includesUploads: archiveUploads, reason };
+    return {
+      file: name,
+      bytes,
+      includesUploads: archiveUploads,
+      reason,
+      ...(uploadsOmittedReason ? { uploadsOmittedReason } : {}),
+    };
   }
 
   /**

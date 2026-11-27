@@ -14,11 +14,13 @@ const { app, platform } = await import('../src/server.js');
 const { botUploadsDir } = await import('../src/config.js');
 const {
   AttachmentError,
+  AttachmentQuotaError,
   TEXT_PROBE_BYTES,
   commitStagedUploads,
   stageUploadStream,
 } = await import('../src/media/inbound-attachments.js');
-const { stagingDirOf } = await import('../src/media/uploads-gc.js');
+const { STAGING_UPLOAD_STALE_MS, UploadsGc, stagingDirOf } = await import('../src/media/uploads-gc.js');
+const { readWebSource } = await import('./helpers/web.js');
 
 after(async () => {
   await platform.stop();
@@ -236,8 +238,9 @@ test('streaming stage rejects empty, binary, invalid UTF-8, Content-Length overs
   assert.deepEqual(leftovers, []);
 });
 
-test('DELETE /api/bots/:id/uploads/stage/:stageId deletes staged files and is idempotent', async () => {
+test('DELETE /api/bots/:id/uploads/stage/:stageId deletes staged files and returns 404 when missing or cross-bot', async () => {
   const bot = platform.store.createBot({ name: 'DeleteStageBot' });
+  const otherBot = platform.store.createBot({ name: 'OtherStageBot' });
   const stagingDir = stagingDirOf(botUploadsDir(bot.id));
 
   const stageRes = await app.request(`/api/bots/${bot.id}/uploads/stage`, {
@@ -252,16 +255,203 @@ test('DELETE /api/bots/:id/uploads/stage/:stageId deletes staged files and is id
   const { stageId } = (await stageRes.json()) as { stageId: string };
   assert.ok(fs.existsSync(path.join(stagingDir, `${stageId}.part`)));
 
+  // Cross-bot delete must return 404 and leave the owner's staged file intact
+  const crossDel = await app.request(`/api/bots/${otherBot.id}/uploads/stage/${stageId}`, { method: 'DELETE' });
+  assert.equal(crossDel.status, 404);
+  assert.ok(fs.existsSync(path.join(stagingDir, `${stageId}.part`)));
+
   const del1 = await app.request(`/api/bots/${bot.id}/uploads/stage/${stageId}`, { method: 'DELETE' });
   assert.equal(del1.status, 200);
   assert.equal(fs.existsSync(path.join(stagingDir, `${stageId}.part`)), false);
   assert.equal(fs.existsSync(path.join(stagingDir, `${stageId}.meta.json`)), false);
 
   const del2 = await app.request(`/api/bots/${bot.id}/uploads/stage/${stageId}`, { method: 'DELETE' });
-  assert.equal(del2.status, 200);
+  assert.equal(del2.status, 404);
 
   const badDel = await app.request(`/api/bots/${bot.id}/uploads/stage/not-a-valid-id`, { method: 'DELETE' });
   assert.equal(badDel.status, 400);
+});
+
+test('concurrent staging respects quotaBytes without oversubscribing disk and rejects HTTP stage with 507', async () => {
+  const bot = platform.store.createBot({ name: 'QuotaStageBot' });
+  const stagingDir = stagingDirOf(botUploadsDir(bot.id));
+  const quotaBytes = 100 * 1024;
+  const payload = Buffer.alloc(60 * 1024, 0x61);
+
+  // 1. Concurrent chunked streams (no contentLength declared): 4 x 60KB against 100KB quota.
+  const results = await Promise.allSettled(
+    Array.from({ length: 4 }, (_, i) =>
+      stageUploadStream({
+        botId: bot.id,
+        name: `chunk-${i}.txt`,
+        mime: 'text/plain',
+        stream: bytesToStream(payload, 15 * 1024),
+        limits: { quotaBytes },
+      }),
+    ),
+  );
+  const succeeded = results.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof stageUploadStream>>> => r.status === 'fulfilled');
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(succeeded.length, 1, `only 1 x 60KB fits in 100KB quota, got ${succeeded.length}`);
+  assert.equal(rejected.length, 3);
+  for (const r of rejected) {
+    assert.ok(r.reason instanceof AttachmentQuotaError);
+  }
+  const diskFiles = fs.readdirSync(stagingDir);
+  assert.equal(diskFiles.filter((n) => n.endsWith('.part')).length, 1);
+
+  // Clean up staged file
+  for (const s of succeeded) {
+    await app.request(`/api/bots/${bot.id}/uploads/stage/${s.value.stageId}`, { method: 'DELETE' });
+  }
+
+  // 2. Concurrent streams WITH contentLength declared: rejected immediately before writing any .part
+  const declaredResults = await Promise.allSettled(
+    Array.from({ length: 4 }, (_, i) =>
+      stageUploadStream({
+        botId: bot.id,
+        name: `decl-${i}.txt`,
+        mime: 'text/plain',
+        contentLength: payload.length,
+        stream: bytesToStream(payload, 15 * 1024),
+        limits: { quotaBytes },
+      }),
+    ),
+  );
+  assert.equal(declaredResults.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(declaredResults.filter((r) => r.status === 'rejected').length, 3);
+
+  // Clean up
+  for (const r of declaredResults) {
+    if (r.status === 'fulfilled') {
+      await app.request(`/api/bots/${bot.id}/uploads/stage/${r.value.stageId}`, { method: 'DELETE' });
+    }
+  }
+
+  // 3. HTTP endpoint returns 507 when global quota is exceeded
+  const putRes = await app.request('/api/settings', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ values: { 'uploads.quotaMb': 100 } }),
+  });
+  assert.equal(putRes.status, 200);
+  try {
+    // Plant 100 MB + 1 KB finished file in uploads so quota (100 MB) is exhausted
+    const big = path.join(botUploadsDir(bot.id), 'already-full.bin');
+    fs.writeFileSync(big, Buffer.alloc(1));
+    fs.truncateSync(big, 100 * 1024 * 1024 + 1024);
+    try {
+      const http507 = await app.request(`/api/bots/${bot.id}/uploads/stage`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-upload-filename': encodeURIComponent('over-quota.txt'),
+        },
+        body: 'hello',
+      });
+      assert.equal(http507.status, 507);
+      const body = (await http507.json()) as { code?: string };
+      assert.equal(body.code, 'quota_exceeded');
+    } finally {
+      fs.rmSync(big, { force: true });
+    }
+  } finally {
+    await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ values: { 'uploads.quotaMb': 10240 } }),
+    });
+  }
+});
+
+test('staging rejects 9th staged file per bot and commitStagedUploads catches tampered meta.botId', async () => {
+  const botA = platform.store.createBot({ name: 'CapBotA' });
+  const botB = platform.store.createBot({ name: 'CapBotB' });
+  const stagedIds: string[] = [];
+
+  for (let i = 0; i < 8; i++) {
+    const res = await app.request(`/api/bots/${botA.id}/uploads/stage`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-upload-filename': encodeURIComponent(`f-${i}.txt`),
+      },
+      body: `file-${i}`,
+    });
+    assert.equal(res.status, 200);
+    stagedIds.push(((await res.json()) as { stageId: string }).stageId);
+  }
+
+  const ninth = await app.request(`/api/bots/${botA.id}/uploads/stage`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-upload-filename': encodeURIComponent('ninth.txt'),
+    },
+    body: 'overflow',
+  });
+  assert.equal(ninth.status, 400);
+  assert.match(((await ninth.json()) as { error: string }).error, /最多 8 个/);
+
+  // Clean up botA
+  for (const id of stagedIds) {
+    await app.request(`/api/bots/${botA.id}/uploads/stage/${id}`, { method: 'DELETE' });
+  }
+
+  // Plant a staged pair inside botB's .staging/ whose meta.botId belongs to botA (defense-in-depth check)
+  const fakeStageId = 'in-0123456789abcdef0123456789abcdef';
+  const stageDirB = stagingDirOf(botUploadsDir(botB.id));
+  fs.mkdirSync(stageDirB, { recursive: true });
+  fs.writeFileSync(path.join(stageDirB, `${fakeStageId}.part`), 'payload');
+  fs.writeFileSync(
+    path.join(stageDirB, `${fakeStageId}.meta.json`),
+    JSON.stringify({
+      stageId: fakeStageId,
+      botId: botA.id,
+      name: 'tampered.txt',
+      kind: 'text',
+      mime: 'text/plain',
+      ext: '.txt',
+      bytes: 7,
+      createdAt: Date.now(),
+    }),
+  );
+  await assert.rejects(
+    () => commitStagedUploads(botB.id, [fakeStageId]),
+    (err: unknown) => err instanceof AttachmentError && /过期或已损坏/.test(err.message),
+  );
+});
+
+test('staging TTL is 2 hours and sweepStaleStagingOnce moves >2h orphans while keeping 1h files', async () => {
+  assert.equal(STAGING_UPLOAD_STALE_MS, 2 * 60 * 60 * 1000);
+  const bot = platform.store.createBot({ name: 'TtlStageBot' });
+  const stageDir = stagingDirOf(botUploadsDir(bot.id));
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const now = Date.now();
+  const oldPart = path.join(stageDir, 'in-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.part');
+  const freshPart = path.join(stageDir, 'in-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.part');
+  fs.writeFileSync(oldPart, 'old');
+  fs.writeFileSync(freshPart, 'fresh');
+
+  const oldDate = new Date(now - 2.5 * 60 * 60 * 1000);
+  const freshDate = new Date(now - 60 * 60 * 1000);
+  fs.utimesSync(oldPart, oldDate, oldDate);
+  fs.utimesSync(freshPart, freshDate, freshDate);
+
+  const gc = new UploadsGc({ botIds: () => [bot.id], now: () => now });
+  const moved = gc.sweepStaleStagingOnce();
+  assert.equal(moved, 1);
+  assert.equal(fs.existsSync(oldPart), false);
+  assert.equal(fs.existsSync(freshPart), true);
+});
+
+test('frontend unloads staged attachments with pagehide and keepalive DELETE', () => {
+  const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.ok(inputBarSrc.includes("'pagehide'"));
+  assert.ok(inputBarSrc.includes('keepalive: true'));
+  const clientSrc = readWebSource('lib/api/client.ts');
+  assert.ok(clientSrc.includes('keepalive: true'));
 });
 
 test('commitStagedUploads rejects expired, duplicate, cross-bot, and batch-oversized stageIds', async () => {
