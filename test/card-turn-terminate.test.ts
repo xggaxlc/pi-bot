@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { Hono } from 'hono';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-card-terminate-home-'));
@@ -193,6 +194,8 @@ fs.writeFileSync(
 );
 
 const { Platform } = await import('../src/runtime/platform.js');
+const { registerThreads } = await import('../src/routes/threads.js');
+const { listBotSecrets } = await import('../src/domain/secrets.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
 
 saveSecurityPolicy({ preset: 'standard' });
@@ -461,10 +464,21 @@ test('new user message releases a secret hold without resolving the secret, and 
     return (await platform.transcript(convId)).find((e) => e.role === 'secret-request')?.secretRequest;
   }, 'secret pending');
   await waitFor(() => platform.botStatuses()[bot.id] === 'waiting', 'sidebar waiting status');
-  const posted = await platform.sendUserMessage({ botId: bot.id, text: 'TEXT_CLOSES_CARD continue other work' });
-  await platform.finalizeUserMessageCards(posted.conversationId, posted.submissionId);
+  const hono = new Hono();
+  registerThreads(hono, platform);
+  const secretsBefore = listBotSecrets(bot.id);
+  const startedAt = performance.now();
+  const posted = await hono.request(`/api/bots/${bot.id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'TEXT_CLOSES_CARD continue other work' }),
+  });
+  assert.equal(posted.status, 200);
+  // The fake provider records the actual new model request, not merely that the API accepted the message.
+  await waitFor(() => answeredUserTurns.some((text) => text.includes('TEXT_CLOSES_CARD')), 'new model request despite pending secret', Math.max(0, 2000 - (performance.now() - startedAt)));
+  assert.ok(performance.now() - startedAt < 2000, 'POST must start the new turn in under 2 seconds');
   await waitFor(async () => !(await platform.liveState(convId)).running, 'new message finishes despite pending secret');
   assert.equal(platform.db.getSecretRequest(card.id)?.status, 'pending');
+  assert.deepEqual(listBotSecrets(bot.id), secretsBefore, 'sending text must not write any secret');
   assert.equal(platform.botStatuses()[bot.id], 'idle');
   assert.ok(answeredUserTurns.some((text) => text.includes('TEXT_CLOSES_CARD')));
   const reply = await platform.submitSecretRequest({ id: card.id, value: 'exa_test_secret_later' });
@@ -505,6 +519,30 @@ test('D239 text that closes a DM decision card is processed before the pre-card 
   const textIdx = answeredUserTurns.findIndex((text) => text.includes('TEXT_CLOSES_CARD'));
   const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
   assert.ok(textIdx >= 0 && queueIdx > textIdx, 'the message that closed the card must run before the older queued follow-up');
+});
+
+test('out-of-band decision closure drains the held inbox within one poll interval', async () => {
+  const bot = platform.store.createBot({ name: 'DecisionExternalCloseBot', model: fakeModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  answeredUserTurns.length = 0;
+  const sending = platform.sendUserMessage({ botId: bot.id, text: 'ASK_DECISION' });
+  await queueFollowUpWhileRunning(bot.id, convId, 'QUEUED_FOLLOWUP');
+  await sending;
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    return live.waitingForUser && queueHas(live, 'QUEUED_FOLLOWUP');
+  }, 'decision held with old queue');
+  assert.equal(answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), false);
+
+  // Change the durable card state directly, without going through withDelivery or sending any wake-up input.
+  const closedAt = performance.now();
+  assert.equal(platform.db.closeOpenDecisionsAnsweredByText(convId).length, 1);
+  // 2000ms polling + 50ms durable checkpoint scheduling + 250ms scheduling/provider allowance.
+  await waitFor(() => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'old queue starts following out-of-band closure', 2300);
+  assert.ok(performance.now() - closedAt < 2300, 'out-of-band closure must drain within one poll plus scheduling allowance');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'old queue finishes');
+  assert.equal((await platform.liveState(convId)).waitingForUser, undefined);
+  assert.equal(answeredUserTurns.filter((text) => text.includes('QUEUED_FOLLOWUP')).length, 1);
 });
 
 test('two pending cards answered in sequence keep the first answer ahead of the second, both ahead of the old queue (D259)', async () => {

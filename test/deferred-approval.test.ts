@@ -187,6 +187,7 @@ fs.writeFileSync(
 
 const { Platform } = await import('../src/runtime/platform.js');
 const { registerApprovals } = await import('../src/routes/approvals.js');
+const { registerThreads } = await import('../src/routes/threads.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
 const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../src/db.js');
 
@@ -512,9 +513,17 @@ test('new message releases an approval hold but never grants the pending approva
   const pending = platform.listApprovals('pending').find((a) => a.conversationId === convId);
   assert.ok(pending);
   answeredUserTurns.length = 0;
-  const posted = await platform.sendUserMessage({ botId: bot.id, text: 'QUEUED_FOLLOWUP unrelated work' });
-  await platform.finalizeUserMessageCards(posted.conversationId, posted.submissionId);
-  await waitFor(async () => !(await platform.liveState(convId)).running && answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'new user message finishes');
+  const hono = new Hono();
+  registerThreads(hono, platform);
+  const startedAt = performance.now();
+  const posted = await hono.request(`/api/bots/${bot.id}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'QUEUED_FOLLOWUP unrelated work' }),
+  });
+  assert.equal(posted.status, 200);
+  await waitFor(() => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'new model request despite pending approval', Math.max(0, 2000 - (performance.now() - startedAt)));
+  assert.ok(performance.now() - startedAt < 2000, 'POST must start the new turn in under 2 seconds');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'new user message finishes');
   assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
   assert.equal(fs.existsSync(marker), false);
   assert.equal((await platform.decideApproval(pending.id, 'deny'))?.status, 'denied');

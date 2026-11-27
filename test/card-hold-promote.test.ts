@@ -300,6 +300,68 @@ test('card hold TTL releases the queue while leaving the secret and approval pen
   } finally { db.close(); }
 });
 
+test('card hold cannot auto-complete at TTL while delivering a card reply', async (t) => {
+  const db = new RealBotDb(path.join(data, 'ttl-delivering.db'));
+  let now = 1000;
+  const warnings: string[] = [];
+  const world = new FakeInbox();
+  world.enqueue('OLD');
+  const svc = new CardHoldService({
+    db,
+    conversations: () => ({ snapshotQueuedInputs: async () => world.items }) as unknown as ConversationService,
+    now: () => now,
+    onWarning: async (_id, message) => { warnings.push(message); },
+  }, { bindHook: false });
+  let finishDelivery!: () => void;
+  const result = new Promise<void>((resolve) => { finishDelivery = resolve; });
+  let deliveryStarted!: () => void;
+  const started = new Promise<void>((resolve) => { deliveryStarted = resolve; });
+  let delivery: Promise<void> | undefined;
+  try {
+    db.db.prepare("INSERT INTO thread_index(conversation_id, bot_id, kind, created_at) VALUES ('c1', 'b', 'dm', ?)").run(now);
+    db.insertSecretRequest({ id: 'sr', botId: 'b', conversationId: 'c1', keyName: 'TEST_KEY', label: 'test', reason: 'test', createdAt: now });
+    assert.equal(svc.shouldHold('c1'), true);
+    delivery = svc.withDelivery('c1', async () => {
+      deliveryStarted();
+      await result;
+      db.resolveSecretRequest('sr', 'declined', now);
+    });
+    await started;
+    now += CARD_HOLD_TTL_MS;
+    assert.equal(svc.shouldHold('c1'), false, 'the card has reached TTL');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let completed = false;
+    let slept = false;
+    const task = { input: { conversationId: 'c1' }, state: { checkpoint: { phase: 'wait' } } } as never;
+    const runtime = {
+      commit: async () => { completed = true; },
+      sleepUntil: async () => { slept = true; },
+    } as never;
+    const polling = svc.task.definition.phases.wait(task, runtime, ctx);
+    // Let the hold phase register its timer before advancing the controlled poll interval.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(2000);
+    await polling;
+    assert.equal(completed, false, 'TTL must not terminate a hold during delivery');
+    assert.equal(slept, true, 'hold must wait for another poll');
+    assert.equal(svc.isHolding('c1'), true);
+    assert.equal(db.cardHoldReleasedAt('c1'), -1);
+    assert.deepEqual(warnings, []);
+    assert.equal(db.getSecretRequest('sr')?.status, 'pending');
+
+    finishDelivery();
+    await delivery;
+    await svc.task.definition.phases.wait(task, runtime, ctx);
+    assert.equal(completed, true, 'delivery completion permits drain');
+    assert.equal(svc.isHolding('c1'), false);
+    assert.equal(db.getSecretRequest('sr')?.status, 'declined');
+  } finally {
+    finishDelivery();
+    await delivery;
+    db.close();
+  }
+});
+
 test('CardHoldService: failed promote releases the hold and reports a warning without failing an accepted message', async () => {
   const promoteCalls: string[] = [];
   const warnings: string[] = [];
