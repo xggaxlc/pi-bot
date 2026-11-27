@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { InboxDoc } from '@earendil-works/pi-durable';
 import { Hono } from 'hono';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-deferred-approval-home-'));
@@ -79,91 +81,178 @@ let llmRequests = 0;
 let callCounter = 0;
 const answeredUserTurns: string[] = [];
 
+interface BusyMixedGate {
+  entered: Promise<void>;
+  markEntered: () => void;
+  release: () => void;
+  wait: Promise<void>;
+}
+
+let activeBusyGate: BusyMixedGate | undefined;
+
+function createBusyMixedGate(): BusyMixedGate {
+  let markEntered!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { entered, markEntered, release, wait };
+}
+
 const provider = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on('data', (chunk: Buffer) => chunks.push(chunk));
   req.on('end', () => {
-    llmRequests += 1;
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages?: OpenAiMessage[] };
-    const messages = body.messages ?? [];
-    const last = messages.at(-1);
+    void (async () => {
+      llmRequests += 1;
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages?: OpenAiMessage[] };
+      const messages = body.messages ?? [];
+      const last = messages.at(-1);
 
-    if (last?.role === 'tool') {
-      const text = messageText(last);
-      if (text.includes('操作需要用户审批，已挂起等待确认')) {
-        writeSseText(res, '操作已挂起等待您的审批。');
-        return;
-      }
-      writeSseText(res, `工具执行完毕：${text.trim()}`);
-      return;
-    }
-
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    const userText = lastUser ? messageText(lastUser) : '';
-
-    if (userText.includes('QUEUED_FOLLOWUP')) {
-      answeredUserTurns.push(userText);
-      writeSseText(res, '开始处理排队对话。');
-      return;
-    }
-
-    if (userText.includes('用户已拒绝工具调用审批')) {
-      answeredUserTurns.push(userText);
-      writeSseText(res, '用户已拒绝，操作未执行。');
-      return;
-    }
-
-    if (userText.includes('用户已批准工具调用审批') || userText.includes('用户已处理挂起的工具调用审批')) {
-      answeredUserTurns.push(userText);
-      const priorRunMsg = [...messages].reverse().find((m) => m.role === 'user' && (messageText(m).includes('RUN_BASH:') || messageText(m).includes('PARALLEL_BASH:')));
-      const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
-      const parallelMatch = priorText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
-      if (parallelMatch) {
-        const calls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
-        if (!userText.includes('已拒绝') || userText.indexOf('已批准') >= 0) {
-          // Replay whichever commands were approved; in our parallel test both are approved unless noted.
-          if (userText.includes('已批准')) {
-            calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } });
-            calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } });
+      if (last?.role === 'tool') {
+        const text = messageText(last);
+        const busyMixedUser = [...messages]
+          .reverse()
+          .find((m) => m.role === 'user' && messageText(m).includes('BUSY_MIXED_BASH:'));
+        if (busyMixedUser && text.includes('操作需要用户审批，已挂起等待确认') && activeBusyGate) {
+          const gate = activeBusyGate;
+          let closed = false;
+          res.on('close', () => {
+            closed = true;
+            gate.release();
+          });
+          gate.markEntered();
+          await gate.wait;
+          if (closed || res.writableEnded) return;
+          writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } }]);
+          return;
+        }
+        const runawayUser = [...messages]
+          .reverse()
+          .find((m) => m.role === 'user' && messageText(m).includes('RUNAWAY_MIXED_BASH:'));
+        if (runawayUser && text.includes('操作需要用户审批，已挂起等待确认')) {
+          const runawayMatch = messageText(runawayUser).match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+          if (runawayMatch) {
+            writeSseToolCalls(res, [
+              { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+              { id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayMatch[2].trim() } },
+            ]);
+            return;
           }
         }
-        if (calls.length > 0) {
-          writeSseToolCalls(res, calls);
+        if (text.includes('操作需要用户审批，已挂起等待确认')) {
+          writeSseText(res, '操作已挂起等待您的审批。');
+          return;
+        }
+        writeSseText(res, `工具执行完毕：${text.trim()}`);
+        return;
+      }
+
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+      const userText = lastUser ? messageText(lastUser) : '';
+
+      if (userText.includes('USER_AFTER_ABORT')) {
+        answeredUserTurns.push(userText);
+        writeSseText(res, '中止后新消息已处理。');
+        return;
+      }
+
+      if (userText.includes('QUEUED_FOLLOWUP')) {
+        answeredUserTurns.push(userText);
+        writeSseText(res, '开始处理排队对话。');
+        return;
+      }
+
+      if (userText.includes('用户已拒绝工具调用审批')) {
+        answeredUserTurns.push(userText);
+        writeSseText(res, '用户已拒绝，操作未执行。');
+        return;
+      }
+
+      if (userText.includes('用户已批准工具调用审批') || userText.includes('用户已处理挂起的工具调用审批')) {
+        answeredUserTurns.push(userText);
+        const priorRunMsg = [...messages]
+          .reverse()
+          .find(
+            (m) =>
+              m.role === 'user' &&
+              (messageText(m).includes('RUN_BASH:') ||
+                messageText(m).includes('PARALLEL_BASH:') ||
+                messageText(m).includes('BUSY_MIXED_BASH:') ||
+                messageText(m).includes('RUNAWAY_MIXED_BASH:')),
+          );
+        const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
+        const parallelMatch = priorText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
+        if (parallelMatch) {
+          const calls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+          if (!userText.includes('已拒绝') || userText.indexOf('已批准') >= 0) {
+            // Replay whichever commands were approved; in our parallel test both are approved unless noted.
+            if (userText.includes('已批准')) {
+              calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } });
+              calls.push({ id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } });
+            }
+          }
+          if (calls.length > 0) {
+            writeSseToolCalls(res, calls);
+            return;
+          }
+        }
+        const cmdMatch = priorText.match(/(?:RUN_BASH|BUSY_MIXED_BASH):([^\n]+)/);
+        if (cmdMatch) {
+          writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: cmdMatch[1].trim() } }]);
+          return;
+        }
+        const runawayResumeMatch = priorText.match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+        if (runawayResumeMatch) {
+          writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayResumeMatch[1].trim() } }]);
           return;
         }
       }
-      const cmdMatch = priorText.match(/RUN_BASH:([^\n]+)/);
-      if (cmdMatch) {
-        writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: cmdMatch[1].trim() } }]);
+
+      if (userText.includes('NEW_TURN_LIST_DIR')) {
+        answeredUserTurns.push(userText);
+        writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } }]);
         return;
       }
-    }
 
-    const parallelMatch = userText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
-    if (parallelMatch) {
-      writeSseToolCalls(res, [
-        { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } },
-        { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } },
-      ]);
-      return;
-    }
+      const runawayPromptMatch = userText.match(/RUNAWAY_MIXED_BASH:([^\n|]+)\|([^\n]+)/);
+      if (runawayPromptMatch) {
+        writeSseToolCalls(res, [
+          { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+          { id: `tc_${++callCounter}`, name: 'bash', args: { command: runawayPromptMatch[1].trim() } },
+        ]);
+        return;
+      }
 
-    const mixedMatch = userText.match(/MIXED_BASH:([^\n]+)/);
-    if (mixedMatch) {
-      writeSseToolCalls(res, [
-        { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
-        { id: `tc_${++callCounter}`, name: 'bash', args: { command: mixedMatch[1].trim() } },
-      ]);
-      return;
-    }
+      const parallelMatch = userText.match(/PARALLEL_BASH:([^\n|]+)\|([^\n]+)/);
+      if (parallelMatch) {
+        writeSseToolCalls(res, [
+          { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[1].trim() } },
+          { id: `tc_${++callCounter}`, name: 'bash', args: { command: parallelMatch[2].trim() } },
+        ]);
+        return;
+      }
 
-    const runMatch = userText.match(/RUN_BASH:([^\n]+)/);
-    if (runMatch) {
-      writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: runMatch[1].trim() } }]);
-      return;
-    }
+      const mixedMatch = userText.match(/(?:MIXED_BASH|BUSY_MIXED_BASH):([^\n]+)/);
+      if (mixedMatch) {
+        writeSseToolCalls(res, [
+          { id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } },
+          { id: `tc_${++callCounter}`, name: 'bash', args: { command: mixedMatch[1].trim() } },
+        ]);
+        return;
+      }
 
-    writeSseText(res, '收到。');
+      const runMatch = userText.match(/RUN_BASH:([^\n]+)/);
+      if (runMatch) {
+        writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: runMatch[1].trim() } }]);
+        return;
+      }
+
+      writeSseText(res, '收到。');
+    })();
   });
 });
 
@@ -186,6 +275,7 @@ fs.writeFileSync(
 );
 
 const { Platform } = await import('../src/runtime/platform.js');
+const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { registerApprovals } = await import('../src/routes/approvals.js');
 const { registerThreads } = await import('../src/routes/threads.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
@@ -609,6 +699,203 @@ test('subagent deferred approval holds work item in drain until user decides and
     return row?.status === 'completed' ? row : undefined;
   }, 'worker task completed after deferred approval resume');
   assert.equal(doneTask.status, 'completed');
+});
+
+test('busy mixed tool round delivers approval resume via steer at next postTools boundary and hides it from live.queue', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'BusySteerBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-busy-steer.txt');
+  const gate = createBusyMixedGate();
+  activeBusyGate = gate;
+  try {
+    await platform.sendUserMessage({ botId: bot.id, text: `BUSY_MIXED_BASH:printf busy-steered > ${JSON.stringify(marker)}` });
+
+    const pending = await waitFor(
+      () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+      'busy mixed round pending approval',
+    );
+    await gate.entered;
+
+    const liveBeforeDecide = await platform.liveState(convId);
+    assert.equal(liveBeforeDecide.running, true);
+    assert.equal(liveBeforeDecide.waitingForUser, undefined, 'active tool round must not be in afterRun card-hold');
+
+    const decided = await platform.decideApproval(pending.id, 'allow');
+    assert.equal(decided?.status, 'allowed');
+
+    const liveAfterDecide = await platform.liveState(convId);
+    assert.equal((liveAfterDecide.queue ?? []).length, 0, 'approval resume must not be exposed in live.queue');
+
+    const inbox = await platform.harnessInstance.snapshot(InboxDoc, conversationIdOf(convId), BACKGROUND_CONTEXT);
+    const resumeItem = inbox?.items.find((item) => item.entry?.kind === 'app.approval-resume');
+    assert.ok(resumeItem, 'raw InboxDoc should hold queued app.approval-resume while turn is busy');
+    assert.equal(resumeItem.mode, 'steer', 'active turn approval resume must use steer mode');
+
+    gate.release();
+
+    await waitFor(() => fs.existsSync(marker), 'steered approval resume executed bash before run ended');
+    await waitFor(async () => !(await platform.liveState(convId)).running, 'busy steered run returned idle');
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'busy-steered');
+
+    const transcript = await platform.transcript(convId);
+    assert.equal(
+      transcript.some((entry) => String(entry.text ?? '').includes('用户已批准工具调用审批')),
+      false,
+      'app.approval-resume must remain hidden from transcript',
+    );
+  } finally {
+    gate.release();
+    activeBusyGate = undefined;
+  }
+});
+
+test('aborting a busy conversation does not replay queued app.approval-resume while keeping user queued app.chat', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'BusyAbortBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-busy-abort.txt');
+  const gate = createBusyMixedGate();
+  activeBusyGate = gate;
+  answeredUserTurns.length = 0;
+  try {
+    await platform.sendUserMessage({ botId: bot.id, text: `BUSY_MIXED_BASH:printf never-run > ${JSON.stringify(marker)}` });
+
+    const pending = await waitFor(
+      () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+      'busy abort pending approval',
+    );
+    await gate.entered;
+
+    const decided = await platform.decideApproval(pending.id, 'allow');
+    assert.equal(decided?.status, 'allowed');
+
+    await platform.sendUserMessage({ botId: bot.id, text: 'USER_AFTER_ABORT', mode: 'followUp' });
+
+    const liveQueued = await platform.liveState(convId);
+    assert.equal(liveQueued.queue?.length, 1, 'live.queue should only show the user message, not app.approval-resume');
+    assert.ok(liveQueued.queue?.[0]?.text.includes('USER_AFTER_ABORT'));
+
+    const conv = await platform.harnessInstance.conversation(conversationIdOf(convId), BACKGROUND_CONTEXT);
+    assert.ok(conv);
+    const beforeAbortEntries = await conv.entries({ order: 'ascending' }, 200, undefined, BACKGROUND_CONTEXT);
+    const maxSeqBeforeAbort = Math.max(0, ...beforeAbortEntries.items.map((e) => Number(e.id)));
+
+    const aborting = platform.abortThread(convId);
+    gate.release();
+    await aborting;
+
+    await waitFor(
+      async () =>
+        !(await platform.liveState(convId)).running &&
+        answeredUserTurns.some((text) => text.includes('USER_AFTER_ABORT')),
+      'recovered user follow-up ran and settled after abort',
+    );
+
+    assert.equal(fs.existsSync(marker), false, 'revoked approval grant must not execute after abort');
+
+    const afterAbortEntries = await conv.entries({ order: 'ascending' }, 200, undefined, BACKGROUND_CONTEXT);
+    const replayedResume = afterAbortEntries.items.some(
+      (e) => Number(e.id) > maxSeqBeforeAbort && e.kind === 'app.approval-resume',
+    );
+    assert.equal(replayedResume, false, 'withdrawn app.approval-resume must not be replayed after abort');
+  } finally {
+    gate.release();
+    activeBusyGate = undefined;
+  }
+});
+
+test('mixed round with unresolved pending approval hard-brakes subsequent tool rounds without duplicate approvals', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'RunawayHardBrakeBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker1 = path.join(data, 'marker-runaway-1.txt');
+  const marker2 = path.join(data, 'marker-runaway-2.txt');
+  const reqBefore = llmRequests;
+
+  await platform.sendUserMessage({
+    botId: bot.id,
+    text: `RUNAWAY_MIXED_BASH:printf primary > ${JSON.stringify(marker1)}|printf runaway > ${JSON.stringify(marker2)}`,
+  });
+
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'runaway mixed round pending approval',
+  );
+  await waitUntilWaitingForUser(platform, convId, 'hard brake terminates runaway tool round into card hold');
+
+  assert.equal(
+    platform.listApprovals('pending').filter((a) => a.conversationId === convId).length,
+    1,
+    'blocked subsequent round must not create duplicate approval cards',
+  );
+  assert.equal(fs.existsSync(marker1), false);
+  assert.equal(fs.existsSync(marker2), false);
+  assert.equal(
+    llmRequests - reqBefore,
+    2,
+    'run must stop after Round 1 + intercepted Round 2 without entering Round 3',
+  );
+
+  const decided = await platform.decideApproval(pending.id, 'allow');
+  assert.equal(decided?.status, 'allowed');
+  await waitFor(() => fs.existsSync(marker1), 'approved primary command executed after hard-brake release');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed run idle after hard-brake');
+  assert.equal(fs.readFileSync(marker1, 'utf8'), 'primary');
+  assert.equal(fs.existsSync(marker2), false, 'disobedient Round 2 command must remain unexecuted');
+});
+
+test('new user message after hard brake starts a fresh run and executes tools normally while leaving old approval pending', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'NewTurnAfterBrakeBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const markerHeld = path.join(data, 'marker-brake-held.txt');
+  const markerBlocked = path.join(data, 'marker-brake-blocked.txt');
+  await platform.sendUserMessage({
+    botId: bot.id,
+    text: `RUNAWAY_MIXED_BASH:printf held > ${JSON.stringify(markerHeld)}|printf blocked > ${JSON.stringify(markerBlocked)}`,
+  });
+
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'held pending approval before new user turn',
+  );
+  await waitUntilWaitingForUser(platform, convId, 'hard-braked turn parked in waitingForUser');
+
+  const hono = new Hono();
+  registerThreads(hono, platform);
+  answeredUserTurns.length = 0;
+
+  const posted = await hono.request(`/api/bots/${bot.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'NEW_TURN_LIST_DIR' }),
+  });
+  assert.equal(posted.status, 200);
+
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
+    const entries = await platform.transcript(convId);
+    return entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('工具执行完毕：'))
+      ? entries
+      : false;
+  }, 'new user turn executed list_dir without being blocked by prior run pause');
+
+  assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
+  assert.equal(fs.existsSync(markerHeld), false);
+  assert.equal(fs.existsSync(markerBlocked), false);
+
+  await platform.abortThread(convId);
+  assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
 });
 
 test('BotDb migrates legacy v4 approvals table to v5 without dropping rows', () => {

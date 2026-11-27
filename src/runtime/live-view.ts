@@ -41,6 +41,7 @@ import {
   extractText,
   extractThinking,
   formatThreadEntry,
+  isHiddenInternalEntry,
   lastEntryTokensPerSecond,
   lastEntryTtftMs,
   lastEntryUsage,
@@ -82,6 +83,7 @@ export {
   decodeOf,
   decodeWindowOf,
   effectiveOutputTokens,
+  isHiddenInternalEntry,
   lastEntryTokensPerSecond,
   lastEntryTtftMs,
   lastEntryUsage,
@@ -310,7 +312,7 @@ export function createLiveView(deps: LiveViewDeps) {
           id: unknown;
           mode?: string;
           content?: unknown;
-          entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown; to?: unknown; notice?: unknown } };
+          entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown; to?: unknown; notice?: unknown; wake?: unknown } };
         }>;
       } | undefined;
       const threadDoc = conversationView.docs['app.thread'] as ThreadDoc | undefined;
@@ -353,7 +355,13 @@ export function createLiveView(deps: LiveViewDeps) {
       }
       const contextWindow = effectiveModel ? this.models.contextWindow(effectiveModel) : undefined;
       const queue: QueuedSubmission[] = (inbox?.items ?? [])
-        .filter((item) => item && typeof item === 'object' && 'content' in item)
+        .filter(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            'content' in item &&
+            !isHiddenInternalEntry(item.entry),
+        )
         .map((item) => {
           // The inbox item keeps the entry it will be placed as, so the origin survives queueing: without it
           // the UI cannot tell a bot's receipt from something the user typed.
