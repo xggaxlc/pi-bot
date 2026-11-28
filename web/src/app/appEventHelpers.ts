@@ -139,7 +139,9 @@ export function applySnapshotEntries(
 export function ingestTranscriptEntries(incoming: ThreadEntry[]): void {
   if (incoming.length === 0) return;
   actions.threads((threads) => {
-    const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming, topicSeq: threads.topicSeq }, Date.now());
+    // 增量 entries 不带话题标识：不要把本地 topicSeq 写进 incoming，否则
+    // resolveIncomingTopic 会当成「双方已知且相等」而看不见这次 pi.reset。
+    const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming }, Date.now());
     for (const item of absorbed.dropped) releaseTempMedia(item);
     const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
       ? threads.entries

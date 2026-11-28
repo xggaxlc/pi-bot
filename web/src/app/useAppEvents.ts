@@ -13,7 +13,6 @@ import {
 } from '../lib/sseHealth';
 import {
   CATCH_UP_MAX_PAGES,
-  applyTranscriptEntries,
   applyTranscriptTopicWindow,
   catchUpPath,
   transcriptWatermark,
@@ -141,16 +140,20 @@ export function useAppEvents({
         const incoming = result?.entries ?? [];
         if (incoming.length > 0) {
           seedSeenEntries(incoming);
-          const threads = store.get().threads;
-          const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming, topicSeq: threads.topicSeq }, Date.now());
-          for (const item of absorbed.dropped) releaseTempMedia(item);
-          actions.threads((current) => ({
-            ...current,
-            entries: absorbed.window.entries,
-            truncated: absorbed.window.truncated,
-            entriesCursor: absorbed.window.entriesCursor ?? current.entriesCursor,
-            topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
-          }));
+          // 在 action 里对最新 current 再裁一次：await 之后窗口可能已被 snapshot 裁过，
+          // 不得把基于过期 threads 算好的 absorbed 整份写回去。也不要把本地 topicSeq 伪装成 incoming。
+          actions.threads((current) => {
+            if (current.conversationId !== cid) return current;
+            const absorbed = applyTranscriptTopicWindow(current, { entries: incoming }, Date.now());
+            for (const item of absorbed.dropped) releaseTempMedia(item);
+            return {
+              ...current,
+              entries: absorbed.window.entries,
+              truncated: absorbed.window.truncated,
+              entriesCursor: absorbed.window.entriesCursor ?? current.entriesCursor,
+              topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
+            };
+          });
         }
         if (!result?.prevCursor || incoming.length === 0) return;
         path = catchUpPath(cid, 0, result.prevCursor);

@@ -6,6 +6,7 @@ const {
   applyTranscriptTopicWindow,
   applyEarlierTranscriptPage,
   applyTranscriptLoad,
+  nextTopicSeqAfterLocalReset,
 } = await importWeb<any>('lib/transcriptSync');
 
 const { mergeEntries } = await importWeb<any>('lib/entryOrder');
@@ -183,4 +184,84 @@ test('本地点 Reset 必须清掉 entriesCursor（避免过期游标被 hasOlde
   const block = src.slice(resetAt, resetAt + 1800);
   assert.ok(block.includes('setEntriesCursor(null)'), '点 Reset 时必须清 entriesCursor');
   assert.ok(block.includes('setTranscriptTruncated(false)'), '点 Reset 时必须清 truncated');
+  assert.ok(block.includes('nextTopicSeqAfterLocalReset('), '点 Reset 不得在窗口还没有新 pi.reset 时用 null 覆盖更大 topicSeq');
+});
+
+test('增量 entries 带新 pi.reset、incoming 不带或误带本地 topicSeq 时必须裁掉上一话题', () => {
+  const oldA = entry({ id: '10', seq: 10, text: '旧话题' });
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const current = {
+    entries: [oldA],
+    truncated: true,
+    live: null,
+    entriesCursor: 'old-cursor',
+    topicSeq: 0,
+  };
+
+  const omitted = applyTranscriptTopicWindow(current, { entries: [reset] }, 1000).window;
+  assert.equal(ids(omitted).includes('10'), false, '不传 incoming.topicSeq 时也必须裁掉上一话题');
+  assert.equal(omitted.topicSeq, 20);
+  assert.equal(omitted.entriesCursor, null, '换话题后必须清掉过期游标');
+  assert.ok(ids(omitted).includes('20'));
+
+  const mistaken = applyTranscriptTopicWindow(current, { entries: [reset], topicSeq: 0 }, 1000).window;
+  assert.equal(ids(mistaken).includes('10'), false, '误把本地 topicSeq: 0 写入 incoming 时仍须裁掉上一话题');
+  assert.equal(mistaken.topicSeq, 20);
+  assert.equal(mistaken.entriesCursor, null);
+});
+
+test('nextTopicSeqAfterLocalReset：窗口里还没有新 pi.reset 时不要用 null 覆盖更大标识', () => {
+  const newer = entry({ id: '21', seq: 21, text: '新话题用户' });
+  assert.equal(nextTopicSeqAfterLocalReset(20, [newer]), 20);
+  assert.equal(nextTopicSeqAfterLocalReset(0, []), 0);
+  assert.equal(nextTopicSeqAfterLocalReset(null, [newer]), null);
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  assert.equal(nextTopicSeqAfterLocalReset(0, [reset, newer]), 20);
+  assert.equal(nextTopicSeqAfterLocalReset(null, [reset]), 20);
+  assert.equal(nextTopicSeqAfterLocalReset(20, [reset, newer]), 20);
+});
+
+test('在途 catch-up 必须对最新 current 再裁，不能写回基于过期窗口算出的结果', () => {
+  const oldA = entry({ id: '10', seq: 10, text: '旧' });
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const user = entry({ id: '21', seq: 21, text: '新用户' });
+  const reply = entry({ id: '22', seq: 22, role: 'assistant', kind: 'pi.assistant', text: '新回复' });
+  const staleBase = { entries: [oldA], truncated: true, live: null, entriesCursor: 'old', topicSeq: 0 };
+  const incoming = [oldA, reset, user];
+  const staleAbsorbed = applyTranscriptTopicWindow(staleBase, { entries: incoming, topicSeq: 0 }, 1000).window;
+  const afterSnapshot = {
+    entries: [reset, user, reply],
+    truncated: false,
+    live: null,
+    entriesCursor: null,
+    topicSeq: 20,
+  };
+  const correct = applyTranscriptTopicWindow(afterSnapshot, { entries: incoming }, 2000).window;
+  assert.equal(ids(correct).includes('10'), false, '对当前窗口再裁不得把旧话题写回');
+  assert.ok(ids(correct).includes('22'), 'snapshot 已经并上的新回复必须留下');
+  assert.equal(correct.topicSeq, 20);
+  assert.equal(ids(staleAbsorbed).includes('22'), false, '过期计算结果里没有后来才到达的回复');
+});
+
+test('ingestTranscriptEntries / catchUpTranscript 不得把本地 topicSeq 写进 incoming', () => {
+  const helpers = readWebSource('app/appEventHelpers.ts');
+  const ingestAt = helpers.indexOf('export function ingestTranscriptEntries');
+  assert.ok(ingestAt >= 0);
+  const ingestBlock = helpers.slice(ingestAt, ingestAt + 900);
+  assert.equal(
+    ingestBlock.includes('topicSeq: threads.topicSeq'),
+    false,
+    'ingest 不得把本地 topicSeq 伪装成 incoming 的话题声明',
+  );
+  assert.ok(ingestBlock.includes('applyTranscriptTopicWindow(threads, { entries: incoming }'), 'ingest 只应传入 entries');
+
+  const events = readWebSource('app/useAppEvents.ts');
+  const catchAt = events.indexOf('const catchUpTranscript');
+  assert.ok(catchAt >= 0);
+  const catchBlock = events.slice(catchAt, events.indexOf('const catchUpTranscriptRef'));
+  assert.equal(catchBlock.includes('topicSeq: threads.topicSeq'), false, 'catch-up 不得把本地 topicSeq 写入 incoming');
+  assert.ok(
+    catchBlock.includes('applyTranscriptTopicWindow(current, { entries: incoming }'),
+    'catch-up 必须在 action 里对最新 current 再跑 applyTranscriptTopicWindow',
+  );
 });

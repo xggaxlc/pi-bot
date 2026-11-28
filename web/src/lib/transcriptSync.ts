@@ -148,6 +148,22 @@ export function maxTopicResetSeq(entries: readonly ThreadEntry[]): number | null
   return max;
 }
 
+/**
+ * 本地点 Reset 之后要写回的 topicSeq：窗口里还没有新的 `pi.reset` 时，不要用 `null` 覆盖
+ * 已经更大的标识（否则一份不带 topicSeq、也没有分隔线的旧 snapshot 会把旧消息重新并回来）。
+ */
+export function nextTopicSeqAfterLocalReset(
+  currentTopicSeq: number | null | undefined,
+  entries: readonly ThreadEntry[],
+): number | null {
+  const resetSeq = maxTopicResetSeq(entries);
+  const current = normalizeTopicSeq(currentTopicSeq);
+  if (resetSeq === null) return current;
+  if (current === null || resetSeq >= current) return resetSeq;
+  return current;
+}
+
+
 function isRealSeq(seq: unknown): seq is number {
   return typeof seq === 'number' && Number.isFinite(seq) && seq < Number.MAX_SAFE_INTEGER;
 }
@@ -177,7 +193,12 @@ export type TranscriptIncomingWindow = {
  * 判断一份进来的窗口相对本地是「过期的旧话题」还是「按这个话题起点落地」。
  *
  * 优先用服务端稳定标识 `topicSeq`：incoming < local 视为迟到的旧话题（整份丢弃，保住当前窗口与游标）；
- * incoming >= local 则按 incoming 的起点裁。标识未知时退回窗口里的 `pi.reset` 启发式。
+ * incoming >= local 则按 incoming 的起点裁。但窗口里若已有更新的 `pi.reset`，以分隔线为准 ——
+ * 增量 entries / catch-up 往往不带 topicSeq，调用方也不得把本地旧标识伪装成 incoming 的话题声明
+ * （否则会走进「双方相等」分支，看不见这次 reset）。
+ *
+ * 双方都没有标识、窗口里也没有 `pi.reset` 的升级瞬间旧 payload：无法判断话题是否已换，保持并集
+ * （不在这里做额外猜测）。
  */
 export function resolveIncomingTopic(
   current: { entries: readonly ThreadEntry[]; topicSeq?: number | null },
@@ -185,13 +206,20 @@ export function resolveIncomingTopic(
 ): { kind: 'stale' } | { kind: 'apply'; topicSeq: number | null } {
   const localTopic = normalizeTopicSeq(current.topicSeq);
   const incomingTopic = normalizeTopicSeq(incoming.topicSeq);
-  if (localTopic !== null && incomingTopic !== null) {
-    if (incomingTopic < localTopic) return { kind: 'stale' };
-    return { kind: 'apply', topicSeq: incomingTopic };
-  }
-
   const loadedReset = maxTopicResetSeq(current.entries);
   const incomingReset = maxTopicResetSeq(incoming.entries);
+  const observedReset =
+    loadedReset !== null && incomingReset !== null
+      ? Math.max(loadedReset, incomingReset)
+      : (incomingReset ?? loadedReset);
+
+  if (localTopic !== null && incomingTopic !== null) {
+    if (incomingTopic < localTopic) return { kind: 'stale' };
+    const start =
+      observedReset !== null && observedReset > incomingTopic ? observedReset : incomingTopic;
+    return { kind: 'apply', topicSeq: start };
+  }
+
   const incomingReals = incoming.entries.filter((entry) => isRealSeq(entry.seq));
   if (loadedReset !== null && incomingReals.length > 0 && incomingReals.every((entry) => entry.seq < loadedReset)) {
     return { kind: 'stale' };
