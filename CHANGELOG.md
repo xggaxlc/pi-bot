@@ -5,22 +5,38 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
-## 未发布
+## v0.38.18 — 2026-11-28
 
 ### 用户可见
 
-- **聊天记录打开更快**：主窗口先加载当前话题最近约 100 条消息；切 Bot 时优先展示会话内内存缓存并只拉增量，同时工具输出、压缩摘要与思考过程均改为点开再加载，历史话题改为展开时才加载，外网高延迟下首屏显著提速。需要更早的内容时，往上滚动（或点击顶部「加载更早的消息」）就会继续加载，到本段对话开头会提示「没有更早的消息了」。不会翻进上一段已重置的话题。
-- **思考与过程详情按需加载**：折叠的思考、工具执行详情与压缩摘要仍保留入口，点开后才拉取正文，首屏不再整段下发；加载失败支持直接点击「重试」。
+- **聊天打开快了很多**：主窗口只先加载当前话题最近约 100 条消息，往上翻（或点顶部「加载更早的消息」）再按话题继续加载，到本段对话开头会提示「没有更早的消息了」，不会翻进上一段已重置的话题。真实数据实测首屏响应体从 943KB 降到 99KB（最重的会话 1412 条），打开到可见从 1302ms 降到 526ms，慢网络（slow4g）下从 12448ms 降到 8363ms。
+- **断线重连变成增量补**：网络抖动或服务重启后只补断线期间的新消息，不再整屏重拉（实测从 241KB 降到 1KB 量级）。
+- **长回复的过程不再拖慢整屏**：思考过程、工具输出、压缩摘要的正文都改成展开时才加载，列表里只显示字数；点开才拉正文，加载失败可以直接点「重试」。
+- **修了一个历史记录断层**：很长的话题往上翻时，「上下文被压缩」的分隔提示以前会永久消失，现在会正常出现（真实数据 6 个会话共 12 条验证）。
+- **执行控制台里展开思考不再 404**。
+- **输入框上方那条「待你选择」提示条去掉了**：决策卡只在聊天流里展示和作答，单选 / 多选 / 多题 / 自定义作答全部保留，不再在输入框上方重复一遍。
+- **贴图 / 附件请求变省**：图片带上 ETag，没变过的图不再重复下载。
 
 ### 升级须知
 
-- 无数据库结构变更、无数据迁移、无配置迁移。升级后旧会话按新的首屏窗口与按需思考接口读取即可。
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：首屏窗口、SSE 增量、懒加载正文都是前后端配套改动，旧页面配新服务端会出现消息显示异常。
+- **首屏只加载最近约 100 条**（产品行为变化）：更早的消息要往上滚动加载，以前首屏就铺满 500 条的体验不再有。
+- **输入框上方的「待你选择」提示条已移除**（UI 行为变化）：未回答的决策卡只在聊天流里出现，需要往上翻才能看到。「用户在该会话发文字消息即自动关闭未决卡」的机制没有变。
+- 新增两个只读接口 `GET /api/threads/:cid/entries/:entryId/thinking` 与 `GET /api/threads/:cid/entries/:entryId/content`（按需拉正文）；旧的整窗接口仍然可用，只是不再返回思考与工具输出正文。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需要额外一份数据库大小的磁盘空间；回滚到 v0.38.7 之前必须用这份备份还原 `bot.db`。
 
 ### 内部
 
-- D264：主窗 `GET /api/threads/:cid` 与 SSE `snapshot` 回退对齐为 `TRANSCRIPT_WINDOW_DEFAULT = 100`；DM 首屏发 `entriesCursor`；`GET /api/threads/:cid/entries?withinTopic=1` 走 `transcriptPage` 停在 `pi.reset`。`resolveSseConnectUrl` 在已有真实水位时首次建连也带 `sinceSeq`；EventSource `error` 立刻 `close()`，由应用侧按当前水位重连；`connected` 非首连不再 `refreshTranscript`。`applySnapshotEntries` 改为并集。列表 / 窗口 / SSE 投影以 `thinkingChars` 代替思考正文，展开走 `GET /api/threads/:cid/entries/:entryId/thinking`。`TRANSCRIPT_LIMIT = 500` 仍供内部 `transcript()` 使用。
-- D264 补充：SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`；客户端并集前按话题边界裁剪（迟到的旧话题窗口整份丢弃）。本地点 Reset 清 `entriesCursor`。已展开思考正文不被后续 `thinkingChars` 投影覆盖。增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 话题声明；窗口里的新 `pi.reset` 优先于这份旧标识。ingest / catch-up 写回 `entriesCursor` 时不得用 `??` 把 `null` 顶回旧游标。
-- D264 补充 2（缺陷修复与外网加载深化）：修复 `transcriptWindow` / `transcriptPage` 先按 `anchorSeq` 排序再切片导致跨页上下文压缩分隔条（`app.compaction`）永久漏条的问题（改为先按原始 `seq` 切片再重排显示序）；修复 `ProcessStepGroup` 单思考分支展开空白、过程组按条目 `conversationId` 拉取与 `patchEntryThinking` 跨会话隔离、`useLoadEarlierMessages` 同会话 Reset 复位 / 落盘前采样滚动位置 / 不足一屏提供「加载更早的消息」按钮、`hasActiveTurnHeader` 识别 `thinkingChars` 与 `applyTranscriptTopicWindow` 边界；新增 `/api/bootstrap` 带 `dmConversationIds`（跳过切 Bot 串行 `listThreads`、延后非首屏 `tasks/approvals` 避开连接槽争抢）、`GET /api/threads/:cid?sinceSeq=` 增量端点 + 会话内内存 L1 LRU 缓存（锁屏/登出立即清空，不写入 IndexedDB / `localStorage`；回退 `delta: false` 完整窗口时清掉更早缓存与旧附件版本）、非派单 `tool` 输出与 `app.compaction` 摘要按需加载（`textChars` + `/entries/:entryId/content`，失败提供重试）、`/topics` 展开懒加载、`/api/bots/:id/uploads/:name` 保留 `private, max-age=3600` 并新增 `ETag` / `304`。
+- D264：首屏 `TRANSCRIPT_LIMIT = 500` 不变但主窗口只取 100；`GET /api/threads/:cid/entries?withinTopic=1` 分页停在 `pi.reset`；`entriesCursor` / `topicSeq` 四周写回（快照 / refresh / ingest / catch-up）统一 `absorbed.window.entriesCursor ?? null`，不得用 `??` 把清空的游标顶回过期值；增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 话题声明，窗口里的新 `pi.reset` 优先。
+- D264：SSE 原生自动重连关闭，改应用侧 `close()` + `connect(true)` 带当前水位；非首次 `connected` 不再全量 `refreshTranscript`，走 catch-up（顺带修掉重连多发一次空 catch-up）。
+- D264：`thread-query.ts` 的 `transcriptPage` / `transcriptWindow` 改为先按原始 `seq` 切、再清越界 anchor、再重排（修 `slice(-limit)` 把 `pi.compaction` 分隔条切掉导致游标永久跳过的问题）。
+- D264：列表 / 窗口 / SSE 投影以 `thinkingChars` 代替思考正文，展开走 `/entries/:entryId/thinking`；非派单 `tool` 输出与 `app.compaction` 摘要按需加载（`textChars` + `/entries/:entryId/content`）；`/topics` 展开懒加载；`/api/bootstrap` 带 `dmConversationIds` 跳过一跳 RTT；uploads 新增 `ETag` + `immutable 304`。
+- D264：会话内 L1 内存缓存（LRU 8 会话 × ≤500 条），`markAuthRequired()` 清 L1 与 DM cid 缓存；IndexedDB / `localStorage` 持久缓存已整体移除，从未发布。
+- 修复：`ProcessStepGroup` 单思考分支展开空白、过程组按条目 `conversationId` 拉取与 `patchEntryThinking` 跨会话隔离、`useLoadEarlierMessages` 同会话 Reset 复位 / 不足一屏提供「加载更早的消息」、`hasActiveTurnHeader` 识别 `thinkingChars`。
+- 去掉输入框上方的「待你选择」提示条：删除 `ActiveDecisionBar` 组件、`findLatestOpenDecision`、`buildDockOptionAnswer`，决策卡只在聊天流展示与作答（未决卡「发文字消息即自动关闭」的 D239 机制不变）。
+- 门禁（jp-arm，`load` 0.14–0.40，五步全绿、无假红）：`npm run typecheck` 干净；`npm run lint` 干净；`npm test` 2693 项全过（325s）；`npm run test:empty-home` 2693 项全过（321s）；`npm run prompt:snapshot` 5 个场景与快照一致且都在预算内。
 
 ## v0.38.17 — 2026-11-28
 
