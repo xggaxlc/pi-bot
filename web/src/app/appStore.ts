@@ -157,6 +157,9 @@ export const setTranscriptTruncated = (next: boolean) =>
 export const setEntriesCursor = (next: string | null) =>
   actions.threads((threads) => (threads.entriesCursor === next ? threads : { ...threads, entriesCursor: next }));
 
+export const setTopicSeq = (next: number | null) =>
+  actions.threads((threads) => (threads.topicSeq === next ? threads : { ...threads, topicSeq: next }));
+
 /** 按需把思考正文补回窗口里的那一条（D264），不碰其它字段。 */
 export const patchEntryThinking = (entryId: string, thinking: string) =>
   actions.threads((threads) => {

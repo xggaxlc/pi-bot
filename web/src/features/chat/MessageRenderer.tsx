@@ -177,6 +177,31 @@ function MessageRendererImpl({
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!thinkOpen) return;
+    if (reasoningText || fetchedThinking) return;
+    if (!thinkingConversationId || !thinkingEntryId) return;
+    let cancelled = false;
+    setThinkingLoading(true);
+    setThinkingError(null);
+    void api<{ thinking?: string }>(thinkingPath(thinkingConversationId, thinkingEntryId))
+      .then((result) => {
+        if (cancelled) return;
+        const text = result?.thinking ?? '';
+        setFetchedThinking(text);
+        patchEntryThinking(thinkingEntryId, text);
+      })
+      .catch(() => {
+        if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');
+      })
+      .finally(() => {
+        if (!cancelled) setThinkingLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [thinkOpen, reasoningText, fetchedThinking, thinkingConversationId, thinkingEntryId]);
+
   // The markdown element map must be **identity stable** across renders (C1/D122) — see `buildMarkdownComponents`.
   //
   // Keyed on `botsSignature` rather than the `allBots` identity: a polling parent hands down a freshly parsed array
@@ -209,33 +234,7 @@ function MessageRendererImpl({
         <div className="min-w-0">
           <button
             type="button"
-            onClick={() => {
-              const next = !thinkOpen;
-              setThinkOpen(next);
-              if (
-                next &&
-                !reasoningText &&
-                !fetchedThinking &&
-                thinkingConversationId &&
-                thinkingEntryId &&
-                !thinkingLoading
-              ) {
-                setThinkingLoading(true);
-                setThinkingError(null);
-                void api<{ thinking?: string }>(thinkingPath(thinkingConversationId, thinkingEntryId))
-                  .then((result) => {
-                    const text = result?.thinking ?? '';
-                    setFetchedThinking(text);
-                    patchEntryThinking(thinkingEntryId, text);
-                  })
-                  .catch(() => {
-                    setThinkingError('思考内容加载失败，请稍后重试');
-                  })
-                  .finally(() => {
-                    setThinkingLoading(false);
-                  });
-              }
-            }}
+            onClick={() => setThinkOpen(!thinkOpen)}
             className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
           >
             <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${thinkingStreaming ? 'animate-spin' : ''}`} />

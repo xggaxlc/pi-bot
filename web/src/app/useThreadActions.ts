@@ -11,7 +11,9 @@ import {
   setCompaction,
   setConversationId,
   setEntries,
+  setEntriesCursor,
   setLiveState,
+  setTopicSeq,
   setTranscriptTruncated,
   writeApprovals,
 } from './appStore';
@@ -219,6 +221,14 @@ export function useThreadActions(params: {
       prev.filter((item) => item.seq > preResetWatermark && item.seq < Number.MAX_SAFE_INTEGER),
     );
     setTranscriptTruncated(false);
+    setEntriesCursor(null);
+    const resetSeq = store.get().threads.entries.reduce<number | null>((max, item) => {
+      if (item.kind !== 'pi.reset') return max;
+      if (typeof item.seq !== 'number' || !Number.isFinite(item.seq)) return max;
+      if (max === null || item.seq > max) return item.seq;
+      return max;
+    }, null);
+    setTopicSeq(resetSeq);
     setLiveState((prev) =>
       prev && prev.conversationId === conversationId && !prev.running
         ? { ...prev, todos: undefined }

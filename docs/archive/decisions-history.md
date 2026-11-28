@@ -5253,3 +5253,4 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **与旧决策的关系**：D25「主窗口不上滚」指的是不跨话题上滚；本决定允许在**当前话题内**往上加载更早，仍以最后一次 `pi.reset` 为界。D39 的窗口上限与「不静默截断」仍成立，只是主窗首屏从 500 改为 100，并用滚动加载替代原来那条静态「更早的消息未加载」横幅。D211 / W-q 的「窗口只增不删」扩展到 SSE snapshot。
 - **验证**：`test/chat-load-first-paint.test.ts`（100 条窗口 + `withinTopic` 停 reset、thinking 省略与按需接口、SSE 快照 100 且无思考正文）、`test/web-entry-thinking.test.ts`、`test/web-sse-resume.test.ts`（首次建连带 `sinceSeq`、error 时 close）、`test/web-lost-reply.test.ts`（旧 snapshot 并集、已加载更早页保留游标）、`npx tsc --noEmit`（根与 web）、`npm run check`、`npm test`。
 - **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。回退后主窗恢复 500 条首屏、首次 SSE 再推整窗 snapshot、思考正文随窗下发。
+- **补充（同一落地，评审后）**：snapshot / 首屏刷新 / 增量 entries / 往上翻页虽走并集，必须先按 `topicSeq`（缺省时退回窗口里的 `pi.reset`）裁掉上一话题；迟到的旧话题 snapshot 不得把旧消息并回来，也不得擦掉当前话题已渲染的更新回复或已加载的更早页。SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`。本地点 Reset 清 `entriesCursor`。已展开的思考正文在后续只有 `thinkingChars` 的投影合并中保留。

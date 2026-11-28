@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { importWeb, readWebSource } from './helpers/web.js';
+
+const {
+  applyTranscriptTopicWindow,
+  applyEarlierTranscriptPage,
+  applyTranscriptLoad,
+} = await importWeb<any>('lib/transcriptSync');
+
+const { mergeEntries } = await importWeb<any>('lib/entryOrder');
+
+const DM = 'c1';
+
+const entry = (over: Record<string, unknown>) => ({
+  conversationId: DM,
+  kind: 'app.chat',
+  role: 'user',
+  text: 'm',
+  ts: 1_700_000_000_000,
+  ...over,
+});
+
+const ids = (window: { entries: Array<{ id: string }> }) => window.entries.map((item) => item.id);
+
+test('话题向前推进：snapshot / 刷新裁掉上一话题，但保住新话题里已渲染的更新回复', () => {
+  const oldA = entry({ id: '10', seq: 10, text: '旧话题' });
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const user = entry({ id: '21', seq: 21, text: '新话题用户' });
+  const reply = entry({ id: '22', seq: 22, role: 'assistant', kind: 'pi.assistant', text: '新回复' });
+  const current = {
+    entries: [oldA, reset, user, reply],
+    truncated: false,
+    live: null,
+    entriesCursor: 'stale-cursor-from-old-topic',
+    topicSeq: 0,
+  };
+  const snapshot = applyTranscriptTopicWindow(
+    current,
+    { entries: [reset, user], truncated: false, entriesCursor: null, topicSeq: 20 },
+    3000,
+  ).window;
+  assert.equal(ids(snapshot).includes('10'), false, '上一话题条目必须裁掉');
+  assert.deepEqual(ids(snapshot), ['20', '21', '22'], '新话题里已经渲染的回复必须留下');
+  assert.equal(snapshot.topicSeq, 20);
+  assert.equal(snapshot.entriesCursor, null, '换话题后不得沿用上一话题的游标');
+});
+
+test('迟到的旧话题 snapshot（水位过期 / 跨 reset 回退）不得把旧消息并回来，也不得擦掉新回复', () => {
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const user = entry({ id: '21', seq: 21, text: '新话题用户' });
+  const reply = entry({ id: '22', seq: 22, role: 'assistant', kind: 'pi.assistant', text: '新回复' });
+  const current = {
+    entries: [reset, user, reply],
+    truncated: false,
+    live: null,
+    entriesCursor: null,
+    topicSeq: 20,
+  };
+  const late = applyTranscriptTopicWindow(
+    current,
+    {
+      entries: [entry({ id: '10', seq: 10, text: '旧话题' }), entry({ id: '11', seq: 11, text: '旧话题-2' })],
+      truncated: true,
+      entriesCursor: 'old-topic-cursor',
+      topicSeq: 0,
+    },
+    4000,
+  ).window;
+  assert.deepEqual(ids(late), ['20', '21', '22']);
+  assert.equal(late.topicSeq, 20);
+  assert.equal(late.entriesCursor, null);
+  assert.equal(late.entries.find((item: { id: string }) => item.id === '22')?.text, '新回复');
+});
+
+test('同一话题的 snapshot（墓碑 / 水位过期回退）保留已加载的更早页与游标', () => {
+  const older = entry({ id: '30', seq: 30, text: '更早' });
+  const newer = entry({ id: '80', seq: 80, text: '窗口内' });
+  const current = {
+    entries: [older, newer],
+    truncated: true,
+    live: null,
+    entriesCursor: 'cursor-keep',
+    topicSeq: 20,
+  };
+  const snapshot = applyTranscriptTopicWindow(
+    current,
+    { entries: [newer], truncated: true, entriesCursor: 'cursor-first-page', topicSeq: 20 },
+    5000,
+  ).window;
+  assert.deepEqual(ids(snapshot), ['30', '80']);
+  assert.equal(snapshot.entriesCursor, 'cursor-keep');
+  assert.equal(snapshot.truncated, true);
+  assert.equal(snapshot.topicSeq, 20);
+});
+
+test('applyTranscriptLoad 同样按话题边界裁剪', () => {
+  const oldA = entry({ id: '10', seq: 10, text: '旧' });
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const user = entry({ id: '21', seq: 21, text: '新' });
+  const window = applyTranscriptLoad(
+    { entries: [oldA], truncated: true, live: null, entriesCursor: 'old', topicSeq: 0 },
+    {
+      conversationId: DM,
+      entries: [reset, user],
+      truncated: false,
+      live: null,
+      entriesCursor: null,
+      topicSeq: 20,
+    },
+    null,
+    1000,
+  );
+  assert.equal(ids(window).includes('10'), false);
+  assert.deepEqual(ids(window), ['20', '21']);
+  assert.equal(window.topicSeq, 20);
+  assert.equal(window.entriesCursor, null);
+});
+
+test('翻页进行中遇到 reset：旧话题那一页整份丢掉，不得并进新窗口', () => {
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const user = entry({ id: '21', seq: 21, text: '新' });
+  const state = {
+    entries: [reset, user],
+    entriesCursor: null as string | null,
+    topicSeq: 20,
+    truncated: false,
+  };
+  const latePage = applyEarlierTranscriptPage(
+    state,
+    {
+      entries: [entry({ id: '10', seq: 10, text: '旧话题更早页' })],
+      nextCursor: 'still-older',
+      topicSeq: 0,
+    },
+    { requestedTopicSeq: 0 },
+  );
+  assert.deepEqual(ids(latePage), ['20', '21']);
+  assert.equal(latePage.entriesCursor, null);
+  assert.equal(latePage.topicSeq, 20);
+});
+
+test('同一话题的更早页可以并进窗口并更新游标', () => {
+  const newer = entry({ id: '80', seq: 80, text: '窗口内' });
+  const older = entry({ id: '30', seq: 30, text: '更早' });
+  const next = applyEarlierTranscriptPage(
+    { entries: [newer], entriesCursor: 'c1', topicSeq: 20, truncated: true },
+    { entries: [older], nextCursor: 'c0', topicSeq: 20 },
+    { requestedTopicSeq: 20 },
+  );
+  assert.deepEqual(ids(next), ['30', '80']);
+  assert.equal(next.entriesCursor, 'c0');
+  assert.equal(next.topicSeq, 20);
+  assert.equal(next.truncated, true);
+});
+
+test('已展开的思考正文在后续只有 thinkingChars 的投影合并中保留', () => {
+  const loaded = {
+    id: 'a1',
+    conversationId: DM,
+    kind: 'pi.assistant',
+    role: 'assistant',
+    text: '可见回复',
+    ts: 1,
+    seq: 8,
+    thinking: '已经展开的思考正文',
+  };
+  const projected = {
+    ...loaded,
+    thinking: undefined,
+    thinkingChars: 9,
+  };
+  const merged = mergeEntries([loaded], [projected]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].thinking, '已经展开的思考正文');
+  assert.equal(merged[0].thinkingChars, undefined);
+});
+
+test('本地点 Reset 必须清掉 entriesCursor（避免过期游标被 hasOlderLoaded 保住）', () => {
+  const src = readWebSource('app/useThreadActions.ts');
+  const resetAt = src.indexOf('handleResetThread');
+  assert.ok(resetAt > 0, '找不到 handleResetThread');
+  const block = src.slice(resetAt, resetAt + 1800);
+  assert.ok(block.includes('setEntriesCursor(null)'), '点 Reset 时必须清 entriesCursor');
+  assert.ok(block.includes('setTranscriptTruncated(false)'), '点 Reset 时必须清 truncated');
+});

@@ -31,7 +31,7 @@ import {
  * 5 次里 2 次，打字几秒的人工踩不到，机器和手快的用户会。
  */
 
-const { transcriptWatermark, catchUpCursor, catchUpPath, applyTranscriptEntries, applyTranscriptLoad, CATCH_UP_LIMIT, earlierPath, EARLIER_PAGE } =
+const { transcriptWatermark, catchUpCursor, catchUpPath, applyTranscriptEntries, applyTranscriptLoad, applyTranscriptTopicWindow, CATCH_UP_LIMIT, earlierPath, EARLIER_PAGE } =
   await importWeb<any>('lib/transcriptSync');
 
 const DM = 'c1';
@@ -244,4 +244,12 @@ test('earlierPath 走 withinTopic=1，页大小与首屏对齐', () => {
   assert.equal(url.searchParams.get('withinTopic'), '1');
   assert.equal(url.searchParams.get('limit'), '100');
   assert.equal(url.searchParams.get('cursor'), 'CUR');
+});
+
+test('迟到的旧 snapshot 经 applyTranscriptTopicWindow 并集，不得擦掉已经渲染的更新回复（D264 / W-q）', () => {
+  let window = emptyWindow();
+  window = applyTranscriptTopicWindow(window, { entries: [userEntry, replyEntry] }, 2000).window;
+  const stale = applyTranscriptTopicWindow(window, { entries: [userEntry], truncated: false, topicSeq: 0 }, 3000).window;
+  assert.deepEqual(ids(stale), ['4', '6'], '同一话题的旧快照必须与已有回复并集');
+  assert.equal(stale.entries.find((item) => item.id === '6')?.text, 'smoke-ok');
 });

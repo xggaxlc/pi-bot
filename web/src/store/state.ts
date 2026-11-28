@@ -76,6 +76,8 @@ export interface ThreadsSlice {
   truncated: boolean;
   /** 主窗往更早翻页的游标；`null` 表示当前话题已经到头（或首屏未截断）。 */
   entriesCursor: string | null;
+  /** 当前话题起点（`pi.reset` 的 seq，`0` = 从未重置）；用于 snapshot / 刷新 / 更早页的边界裁剪。 */
+  topicSeq: number | null;
   live: LiveStateView | null;
   transcript: TranscriptState;
   topics: Topic[];
@@ -150,6 +152,7 @@ export const INITIAL_STATE: AppState = {
     entries: [],
     truncated: false,
     entriesCursor: null,
+    topicSeq: null,
     live: null,
     transcript: INITIAL_TRANSCRIPT_STATE,
     topics: [],

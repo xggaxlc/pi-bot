@@ -290,6 +290,7 @@ test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话
   assert.deepEqual(started.entries, [], '旧 Bot 的消息必须清空 —— 否则界面上挂着上一个 Bot 的对话');
   assert.equal(started.truncated, false, '上一个 Bot 的截断提示不能留在新窗口');
   assert.equal(started.entriesCursor, null, '上一个 Bot 的「往更早翻」游标不能留在新窗口');
+  assert.equal(started.topicSeq, null, '上一个 Bot 的话题标识不能留在新窗口');
   assert.equal(started.live, null, '上一个 Bot 的「正在生成 / 工具轮次 / 队列」不能留在新窗口');
   assert.equal(started.conversationId, null, 'SSE 会话 id 要断掉，否则旧事件写进新窗口');
   assert.deepEqual(started.state, { loading: true, error: null }, '进入 loading，并把上一个 Bot 的报错清掉');

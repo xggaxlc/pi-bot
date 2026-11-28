@@ -142,6 +142,7 @@ test('D264：主窗首屏约 100 条，带 entriesCursor，往上翻页停在 pi
   assert.equal(first.body.truncated, true, '当前话题长于 100 条时首屏必须截断');
   assert.equal(first.body.entries.length, 100, '主窗首屏窗口是 100');
   assert.equal(typeof first.body.entriesCursor, 'string', '截断的首屏必须给出往更早翻的游标');
+  assert.equal(typeof first.body.topicSeq, 'number', '首屏必须带 topicSeq 供客户端裁剪话题边界');
   const firstTexts: string[] = first.body.entries.map((entry: { text: string }) => entry.text);
   assert.ok(firstTexts.every((text) => text.startsWith('topic-2-')), '首屏不得跨过 pi.reset 带上一个话题');
   assert.ok(firstTexts.includes('topic-2-129'), '首屏应包含当前话题最新一条');
@@ -192,6 +193,15 @@ test('D264：列表 / 窗口省略思考正文，展开走 thinking 接口；非
   assert.equal(fetched.status, 200);
   assert.equal(fetched.body.thinking, thinking);
 
+  const padded = await appendAssistantWithThinking(cid, '可见回复2', '  两侧空白的思考  ');
+  const paddedFirst = await getJson(`/api/threads/${encodeURIComponent(cid)}`);
+  const paddedEntry = (paddedFirst.body.entries as Array<any>).find((item) => item.id === padded.id);
+  const paddedFetched = await getJson(
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(padded.id)}/thinking`,
+  );
+  assert.equal(paddedFetched.body.thinking, '两侧空白的思考');
+  assert.equal(paddedEntry.thinkingChars, paddedFetched.body.thinking.length, 'thinkingChars 必须与接口返回的 trim 后正文长度一致');
+
   const missing = await getJson(`/api/threads/${encodeURIComponent(cid)}/entries/no-such-entry/thinking`);
   assert.equal(missing.status, 404);
 
@@ -223,6 +233,9 @@ test('D264：无 sinceSeq 的 SSE 快照也只带 100 条，且不含 thinking �
   assert.ok(snap, '无 sinceSeq 时应有 snapshot');
   const entries = (snap!.data as { entries: Array<any> }).entries;
   assert.equal(entries.length, 100, 'SSE 快照窗口必须与首屏 100 对齐');
+  const snapData = snap!.data as { topicSeq?: number; entriesCursor?: string | null; truncated?: boolean };
+  assert.equal(typeof snapData.topicSeq, 'number', 'SSE 快照必须带 topicSeq');
+  assert.ok('entriesCursor' in snapData, 'SSE 快照必须带 entriesCursor（与首屏同口径）');
   const projected = entries.find((item) => item.id === assistant.id);
   assert.ok(projected, '快照应包含最新助手条目');
   assert.equal(projected.thinking, undefined, '快照不得带 thinking 正文');

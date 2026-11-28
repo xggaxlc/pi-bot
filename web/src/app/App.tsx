@@ -32,6 +32,7 @@ import {
   setSettingsOpen,
   setSettingsTab,
   setEntriesCursor,
+  setTopicSeq,
   setTranscript,
   setTranscriptTruncated,
 } from './appStore';
@@ -133,15 +134,20 @@ export default function App() {
         ),
       ensureThread: (id) => api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(id)}/thread`),
       fetchDetail: (cid) =>
-        api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView; entriesCursor?: string | null }>(
-          `/api/threads/${encodeURIComponent(cid)}`,
-        ),
+        api<{
+          entries: ThreadEntry[];
+          truncated?: boolean;
+          live: LiveStateView;
+          entriesCursor?: string | null;
+          topicSeq?: number | null;
+        }>(`/api/threads/${encodeURIComponent(cid)}`),
       onStart: () => {
         const started = beginTranscriptSwitch();
         setTranscript(started.state);
         setEntries(started.entries);
         setTranscriptTruncated(started.truncated);
         setEntriesCursor(started.entriesCursor);
+        setTopicSeq(started.topicSeq);
         setLiveState(started.live);
         setConversationId(started.conversationId);
       },
@@ -153,6 +159,7 @@ export default function App() {
             truncated: threads.truncated,
             live: threads.live,
             entriesCursor: threads.entriesCursor,
+            topicSeq: threads.topicSeq,
           },
           result,
           sseLiveRef.current,
@@ -162,6 +169,7 @@ export default function App() {
         setEntries(window.entries);
         setTranscriptTruncated(window.truncated);
         setEntriesCursor(window.entriesCursor ?? null);
+        setTopicSeq(window.topicSeq ?? null);
         setLiveState(window.live);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
@@ -170,6 +178,7 @@ export default function App() {
         setEntries([]);
         setTranscriptTruncated(false);
         setEntriesCursor(null);
+        setTopicSeq(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
@@ -178,6 +187,7 @@ export default function App() {
         setEntries([]);
         setTranscriptTruncated(false);
         setEntriesCursor(null);
+        setTopicSeq(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message }));
       },

@@ -22,6 +22,7 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
+import { resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -146,22 +147,11 @@ export function registerThreads(app: Hono, platform: Platform): void {
       };
     }
     // DM 主窗与任务控制台同一份游标口径（D264）：窗口最老一条之前还有当前话题的记录时才发
-    // `entriesCursor`，遇到 `pi.reset` 或已到话题头则为 `null`。主窗用它往上滚动加载更早，不得跨话题。
+    // `entriesCursor`，遇到 `pi.reset` 或已到话题头则为 `null`。同时发 `topicSeq`，供客户端
+    // 在 SSE snapshot / 首屏刷新并集时按话题边界裁剪，不得把上一话题留在新窗口。
     if (!taskId) {
-      const oldest = transcript.entries.reduce<ThreadEntry | null>(
-        (min, entry) => (min === null || entry.seq < min.seq ? entry : min),
-        null,
-      );
-      const atTopicStart = oldest?.kind === 'pi.reset';
-      let older: Awaited<ReturnType<Platform['cursorBefore']>> | null;
-      if (atTopicStart || !transcript.truncated) {
-        older = null;
-      } else if (oldest === null || transcript.entries.length < TRANSCRIPT_WINDOW_DEFAULT) {
-        older = transcript.resumeCursor ?? null;
-      } else {
-        older = await platform.cursorBefore(conversationId, String(oldest.seq));
-      }
-      execution = { ...execution, entriesCursor: encodeHistoryCursor(older) };
+      const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
+      execution = { ...execution, ...meta };
     }
     return c.json({
       thread,
@@ -322,7 +312,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     if (!entry) {
       return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
     }
-    return c.json({ thinking: entry.thinking ?? '' });
+    return c.json({ thinking: (entry.thinking ?? '').trim() });
   });
 
   /**

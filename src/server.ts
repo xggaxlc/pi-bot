@@ -21,6 +21,7 @@ import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { conversationIdOf } from './runtime/ids.js';
 import { projectClientThreadEntries } from './runtime/client-entry.js';
+import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -538,11 +539,15 @@ app.get('/api/events', async (c) => {
               }
               const initLive = pendingLive ?? live;
               pendingLive = undefined;
+              const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
+              if (closed) return;
               await send('snapshot', {
                 conversationId,
                 entries: projectClientThreadEntries(transcript.entries),
                 truncated: transcript.truncated,
                 live: initLive,
+                entriesCursor: meta.entriesCursor,
+                topicSeq: meta.topicSeq,
               });
             }
           }
@@ -559,11 +564,15 @@ app.get('/api/events', async (c) => {
           }
           const initLive = pendingLive ?? live;
           pendingLive = undefined;
+          const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
+          if (closed) return;
           await send('snapshot', {
             conversationId,
             entries: projectClientThreadEntries(transcript.entries),
             truncated: transcript.truncated,
             live: initLive,
+            entriesCursor: meta.entriesCursor,
+            topicSeq: meta.topicSeq,
           });
         }
       }

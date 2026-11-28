@@ -14,6 +14,7 @@ import {
 import {
   CATCH_UP_MAX_PAGES,
   applyTranscriptEntries,
+  applyTranscriptTopicWindow,
   catchUpPath,
   transcriptWatermark,
 } from '../lib/transcriptSync';
@@ -100,31 +101,27 @@ export function useAppEvents({
         truncated?: boolean;
         live: LiveStateView;
         entriesCursor?: string | null;
+        topicSeq?: number | null;
       }>(`/api/threads/${encodeURIComponent(cid)}`);
       if (!isCurrent()) return;
       seedSeenEntries(detail.entries ?? []);
       actions.threads((threads) => {
-        const absorbed = applyTranscriptEntries(threads, detail.entries ?? [], Date.now());
+        const absorbed = applyTranscriptTopicWindow(threads, {
+          entries: detail.entries ?? [],
+          truncated: Boolean(detail.truncated),
+          entriesCursor: detail.entriesCursor ?? null,
+          topicSeq: detail.topicSeq,
+        }, Date.now());
         for (const item of absorbed.dropped) releaseTempMedia(item);
         const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
           ? threads.entries
           : absorbed.window.entries;
-        const incoming = detail.entries ?? [];
-        const incomingIds = new Set(incoming.map((entry) => entry.id));
-        const incomingMinSeq = incoming.reduce((min, entry) => Math.min(min, entry.seq), Number.POSITIVE_INFINITY);
-        const hasOlderLoaded =
-          Boolean(threads.entriesCursor) ||
-          threads.entries.some(
-            (entry) =>
-              !incomingIds.has(entry.id) &&
-              typeof entry.seq === 'number' &&
-              entry.seq < incomingMinSeq,
-          );
         return {
           ...threads,
           entries: nextEntries,
-          truncated: hasOlderLoaded ? threads.truncated : Boolean(detail.truncated),
-          entriesCursor: hasOlderLoaded ? threads.entriesCursor : (detail.entriesCursor ?? null),
+          truncated: absorbed.window.truncated,
+          entriesCursor: absorbed.window.entriesCursor ?? null,
+          topicSeq: absorbed.window.topicSeq ?? null,
           live: mergeLiveState(threads.live, detail.live ?? null),
         };
       });
@@ -144,9 +141,16 @@ export function useAppEvents({
         const incoming = result?.entries ?? [];
         if (incoming.length > 0) {
           seedSeenEntries(incoming);
-          const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
+          const threads = store.get().threads;
+          const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming, topicSeq: threads.topicSeq }, Date.now());
           for (const item of absorbed.dropped) releaseTempMedia(item);
-          setEntries(absorbed.window.entries);
+          actions.threads((current) => ({
+            ...current,
+            entries: absorbed.window.entries,
+            truncated: absorbed.window.truncated,
+            entriesCursor: absorbed.window.entriesCursor ?? current.entriesCursor,
+            topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
+          }));
         }
         if (!result?.prevCursor || incoming.length === 0) return;
         path = catchUpPath(cid, 0, result.prevCursor);
@@ -343,7 +347,10 @@ export function useAppEvents({
             const incoming: ThreadEntry[] = data.entries || [];
             seedSeenEntries(incoming);
             sseLiveRef.current = conversationId;
-            applySnapshotEntries(incoming, Boolean(data.truncated), data.live);
+            applySnapshotEntries(incoming, Boolean(data.truncated), data.live, {
+              entriesCursor: data.entriesCursor,
+              topicSeq: data.topicSeq,
+            });
           }
         } catch (err) {
           console.error('Error parsing snapshot:', err);

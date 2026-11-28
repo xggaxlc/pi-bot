@@ -30,6 +30,8 @@ export interface TranscriptWindow {
   live: LiveStateView | null;
   /** 主窗往更早翻页的游标；`null` = 当前话题已经到头（或首屏未截断）。 */
   entriesCursor?: string | null;
+  /** 当前话题起点（`pi.reset` 的 seq，`0` = 从未重置）。缺失则按窗口里的分隔线启发式判断。 */
+  topicSeq?: number | null;
 }
 
 /**
@@ -98,6 +100,7 @@ export interface TranscriptLoad {
   truncated?: boolean;
   live: LiveStateView | null;
   entriesCursor?: string | null;
+  topicSeq?: number | null;
 }
 
 /**
@@ -122,27 +125,216 @@ export function applyTranscriptLoad(
   sseLiveConversationId: string | null,
   now: number,
 ): TranscriptWindow {
-  const absorbed = applyTranscriptEntries(current, load.entries, now).window;
+  const absorbed = applyTranscriptTopicWindow(current, load, now);
   const superseded = sseLiveConversationId !== null && sseLiveConversationId === load.conversationId;
-  const incomingIds = new Set(load.entries.map((entry) => entry.id));
-  const incomingMinSeq = load.entries.reduce(
-    (min, entry) => Math.min(min, entry.seq),
-    Number.POSITIVE_INFINITY,
-  );
-  const hasOlderLoaded =
-    Boolean(current.entriesCursor) ||
-    current.entries.some(
-      (entry) =>
-        !incomingIds.has(entry.id) &&
-        typeof entry.seq === 'number' &&
-        Number.isFinite(entry.seq) &&
-        entry.seq < Number.MAX_SAFE_INTEGER &&
-        entry.seq < incomingMinSeq,
-    );
   return {
-    entries: absorbed.entries,
-    truncated: hasOlderLoaded ? current.truncated : Boolean(load.truncated),
+    ...absorbed.window,
     live: superseded ? current.live : load.live ?? null,
-    entriesCursor: hasOlderLoaded ? (current.entriesCursor ?? null) : (load.entriesCursor ?? null),
+  };
+}
+
+/** `topicSeq` 归一化：只有非负整数算已知标识。`null` / 缺失 / 脏值一律当未知。 */
+export function normalizeTopicSeq(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function maxTopicResetSeq(entries: readonly ThreadEntry[]): number | null {
+  let max: number | null = null;
+  for (const entry of entries) {
+    if (entry.kind === 'pi.reset' && isRealSeq(entry.seq)) {
+      if (max === null || entry.seq > max) max = entry.seq;
+    }
+  }
+  return max;
+}
+
+function isRealSeq(seq: unknown): seq is number {
+  return typeof seq === 'number' && Number.isFinite(seq) && seq < Number.MAX_SAFE_INTEGER;
+}
+
+function minRealSeq(entries: readonly ThreadEntry[]): number | null {
+  let min: number | null = null;
+  for (const entry of entries) {
+    if (!isRealSeq(entry.seq)) continue;
+    if (min === null || entry.seq < min) min = entry.seq;
+  }
+  return min;
+}
+
+function cropToTopic(entries: readonly ThreadEntry[], topicSeq: number | null): ThreadEntry[] {
+  if (topicSeq === null || topicSeq <= 0) return [...entries];
+  return entries.filter((entry) => !isRealSeq(entry.seq) || entry.seq >= topicSeq);
+}
+
+export type TranscriptIncomingWindow = {
+  entries: readonly ThreadEntry[];
+  truncated?: boolean;
+  entriesCursor?: string | null;
+  topicSeq?: number | null;
+};
+
+/**
+ * 判断一份进来的窗口相对本地是「过期的旧话题」还是「按这个话题起点落地」。
+ *
+ * 优先用服务端稳定标识 `topicSeq`：incoming < local 视为迟到的旧话题（整份丢弃，保住当前窗口与游标）；
+ * incoming >= local 则按 incoming 的起点裁。标识未知时退回窗口里的 `pi.reset` 启发式。
+ */
+export function resolveIncomingTopic(
+  current: { entries: readonly ThreadEntry[]; topicSeq?: number | null },
+  incoming: { entries: readonly ThreadEntry[]; topicSeq?: number | null },
+): { kind: 'stale' } | { kind: 'apply'; topicSeq: number | null } {
+  const localTopic = normalizeTopicSeq(current.topicSeq);
+  const incomingTopic = normalizeTopicSeq(incoming.topicSeq);
+  if (localTopic !== null && incomingTopic !== null) {
+    if (incomingTopic < localTopic) return { kind: 'stale' };
+    return { kind: 'apply', topicSeq: incomingTopic };
+  }
+
+  const loadedReset = maxTopicResetSeq(current.entries);
+  const incomingReset = maxTopicResetSeq(incoming.entries);
+  const incomingReals = incoming.entries.filter((entry) => isRealSeq(entry.seq));
+  if (loadedReset !== null && incomingReals.length > 0 && incomingReals.every((entry) => entry.seq < loadedReset)) {
+    return { kind: 'stale' };
+  }
+  if (localTopic !== null && localTopic > 0) {
+    const incomingMax = incomingReals.reduce((max, entry) => Math.max(max, entry.seq), 0);
+    if (incomingReals.length > 0 && incomingMax < localTopic) return { kind: 'stale' };
+    const start =
+      incomingReset !== null && incomingReset > localTopic
+        ? incomingReset
+        : incomingTopic !== null && incomingTopic > localTopic
+          ? incomingTopic
+          : localTopic;
+    return { kind: 'apply', topicSeq: start };
+  }
+  if (incomingReset !== null && (loadedReset === null || incomingReset > loadedReset)) {
+    return { kind: 'apply', topicSeq: incomingReset };
+  }
+  if (incomingTopic !== null) return { kind: 'apply', topicSeq: incomingTopic };
+  if (loadedReset !== null && incomingReset !== null) {
+    return { kind: 'apply', topicSeq: Math.max(loadedReset, incomingReset) };
+  }
+  if (loadedReset !== null) return { kind: 'apply', topicSeq: loadedReset };
+  return { kind: 'apply', topicSeq: null };
+}
+
+/**
+ * 把首屏 / snapshot / 刷新窗口落到本地：同一话题内并集（W-q），换话题时裁掉上一话题。
+ *
+ * - 迟到的旧话题窗口：一个字段都不写，已渲染的新话题回复与已加载的更早页都保留；
+ * - 话题向前推进：丢掉 `seq < 新 topicSeq` 的旧条目，再与进来的窗口并集（新话题里已经渲染的更新回复仍在）；
+ * - 同一话题：并集，且若本地已经有比窗口更早的页，则保留 `entriesCursor` / `truncated`。
+ */
+export function applyTranscriptTopicWindow(
+  current: TranscriptWindow,
+  incoming: TranscriptIncomingWindow,
+  now: number,
+): { window: TranscriptWindow; dropped: ThreadEntry[] } {
+  const decision = resolveIncomingTopic(current, incoming);
+  if (decision.kind === 'stale') {
+    return { window: current, dropped: [] };
+  }
+
+  const topicSeq = decision.topicSeq;
+  const croppedLocal = cropToTopic(current.entries, topicSeq);
+  const croppedIncoming = cropToTopic(incoming.entries, topicSeq);
+  const topicChanged = croppedLocal.length !== current.entries.length;
+  const croppedCurrent: TranscriptWindow = {
+    ...current,
+    entries: croppedLocal,
+    ...(topicChanged ? { entriesCursor: null, truncated: Boolean(incoming.truncated) } : {}),
+  };
+  const absorbed =
+    croppedIncoming.length === 0
+      ? { window: croppedCurrent, dropped: [] as ThreadEntry[] }
+      : applyTranscriptEntries(croppedCurrent, croppedIncoming, now);
+
+  const incomingMin = minRealSeq(croppedIncoming);
+  const nextMin = minRealSeq(absorbed.window.entries);
+  const hasOlderLoaded =
+    !topicChanged &&
+    (Boolean(current.entriesCursor) ||
+      (nextMin !== null && incomingMin !== null && nextMin < incomingMin));
+
+  const oldest = minRealSeq(absorbed.window.entries);
+  const windowReachedStart =
+    topicSeq !== null &&
+    topicSeq > 0 &&
+    oldest !== null &&
+    oldest <= topicSeq;
+
+  let entriesCursor = current.entriesCursor ?? null;
+  let truncated = current.truncated;
+  if (topicChanged || windowReachedStart) {
+    entriesCursor = windowReachedStart ? null : (incoming.entriesCursor ?? null);
+    truncated = windowReachedStart ? false : Boolean(incoming.truncated);
+  } else if (!hasOlderLoaded && 'entriesCursor' in incoming) {
+    entriesCursor = incoming.entriesCursor ?? null;
+    if (incoming.truncated !== undefined) truncated = Boolean(incoming.truncated);
+  } else if (!hasOlderLoaded && incoming.truncated !== undefined) {
+    truncated = Boolean(incoming.truncated);
+  }
+
+  const croppedAway = current.entries.filter((entry) => !croppedLocal.some((kept) => kept.id === entry.id));
+
+  return {
+    window: {
+      ...absorbed.window,
+      truncated,
+      entriesCursor,
+      topicSeq: topicSeq ?? normalizeTopicSeq(incoming.topicSeq) ?? normalizeTopicSeq(current.topicSeq),
+    },
+    dropped: [...croppedAway, ...absorbed.dropped],
+  };
+}
+
+/**
+ * 主窗「往上加载更早」一页落地。服务端带了与本地不一致的 `topicSeq`，或整页都在本地 `pi.reset` 之前，
+ * 说明请求发出之后话题已经换了：这一页整份丢掉，不得把上一话题重新并进新窗口。
+ */
+export function applyEarlierTranscriptPage(
+  state: { entries: ThreadEntry[]; entriesCursor: string | null; topicSeq?: number | null; truncated?: boolean },
+  page: { entries?: ThreadEntry[]; nextCursor?: string | null; topicSeq?: number | null },
+  options?: { requestedTopicSeq?: number | null },
+  now: number = Date.now(),
+): { entries: ThreadEntry[]; entriesCursor: string | null; topicSeq: number | null; truncated: boolean } {
+  const localTopic = normalizeTopicSeq(state.topicSeq);
+  const unchanged = {
+    entries: state.entries,
+    entriesCursor: state.entriesCursor,
+    topicSeq: localTopic,
+    truncated: Boolean(state.truncated),
+  };
+  if (options && 'requestedTopicSeq' in options && normalizeTopicSeq(options.requestedTopicSeq) !== localTopic) {
+    return unchanged;
+  }
+  const pageTopic = normalizeTopicSeq(page.topicSeq);
+  if (localTopic !== null && pageTopic !== null && pageTopic !== localTopic) {
+    return unchanged;
+  }
+  const incoming = page.entries ?? [];
+  const loadedReset = maxTopicResetSeq(state.entries);
+  if (loadedReset !== null && incoming.length > 0 && incoming.every((entry) => !isRealSeq(entry.seq) || entry.seq < loadedReset)) {
+    return { ...unchanged, entriesCursor: null, truncated: false };
+  }
+  const topicSeq = localTopic ?? pageTopic;
+  const absorbed = applyTranscriptTopicWindow(
+    {
+      entries: state.entries,
+      truncated: Boolean(state.truncated),
+      live: null,
+      entriesCursor: state.entriesCursor,
+      topicSeq,
+    },
+    { entries: incoming, entriesCursor: page.nextCursor ?? null, topicSeq },
+    now,
+  );
+  const atTopicStart = maxTopicResetSeq(absorbed.window.entries) !== null;
+  const nextCursor = atTopicStart ? null : (page.nextCursor ?? null);
+  return {
+    entries: absorbed.window.entries,
+    entriesCursor: nextCursor,
+    topicSeq: absorbed.window.topicSeq ?? topicSeq,
+    truncated: nextCursor === null ? false : true,
   };
 }

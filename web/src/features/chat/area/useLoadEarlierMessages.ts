@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '../../../lib/api';
-import { applyTranscriptEntries, earlierPath } from '../../../lib/transcriptSync';
+import { applyEarlierTranscriptPage, earlierPath } from '../../../lib/transcriptSync';
 import { useSlice } from '../../../store/useStore';
 import { store } from '../../../store/state';
-import { setEntries, setEntriesCursor, setTranscriptTruncated } from '../../../app/appStore';
+import { setEntries, setEntriesCursor, setTopicSeq, setTranscriptTruncated } from '../../../app/appStore';
 import type { ThreadEntry } from '../../../types';
 
 /** 距顶部这么近时触发「加载更早」（D264）。不单独做按钮。 */
@@ -47,6 +47,7 @@ export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElem
     const threads = store.get().threads;
     const cid = threads.conversationId;
     const cursor = threads.entriesCursor;
+    const requestedTopicSeq = threads.topicSeq;
     if (!cid || !cursor || loadingRef.current) return;
     loadingRef.current = true;
     setLoading(true);
@@ -55,19 +56,31 @@ export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElem
       preserveRef.current = { height: container.scrollHeight, top: container.scrollTop };
     }
     try {
-      const result = await api<{ entries?: ThreadEntry[]; nextCursor?: string | null }>(earlierPath(cid, cursor));
-      if (store.get().threads.conversationId !== cid) return;
-      const incoming = result?.entries ?? [];
-      if (incoming.length > 0) {
-        const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
-        setEntries(absorbed.window.entries);
+      const result = await api<{ entries?: ThreadEntry[]; nextCursor?: string | null; topicSeq?: number | null }>(
+        earlierPath(cid, cursor),
+      );
+      const latest = store.get().threads;
+      if (latest.conversationId !== cid) return;
+      const next = applyEarlierTranscriptPage(
+        {
+          entries: latest.entries,
+          entriesCursor: latest.entriesCursor,
+          topicSeq: latest.topicSeq,
+          truncated: latest.truncated,
+        },
+        result ?? {},
+        { requestedTopicSeq },
+      );
+      // 话题已换或这一页属于旧话题：整份丢掉，也不改滚动位置。
+      if (next.entries === latest.entries && next.entriesCursor === latest.entriesCursor) {
+        preserveRef.current = null;
+        return;
       }
-      const nextCursor = result?.nextCursor ?? null;
-      setEntriesCursor(nextCursor);
-      if (!nextCursor) {
-        setTranscriptTruncated(false);
-        setExhausted(true);
-      }
+      setEntries(next.entries);
+      setEntriesCursor(next.entriesCursor);
+      setTopicSeq(next.topicSeq);
+      setTranscriptTruncated(next.truncated);
+      if (!next.entriesCursor) setExhausted(true);
     } catch (err) {
       console.error('Failed to load earlier messages:', err);
       preserveRef.current = null;

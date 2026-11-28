@@ -5,12 +5,12 @@ import {
   markEntryActivitySeen,
   type NotificationPayload,
 } from '../lib/notifications';
-import { applyTranscriptEntries } from '../lib/transcriptSync';
+import { applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { TEMP_ID_PREFIX, normalizeForCompare } from '../store/reducers';
+import { normalizeForCompare } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
-import { releaseTempMedia, setEntries } from './appStore';
+import { releaseTempMedia } from './appStore';
 
 export function mergeLiveState(
   prev: LiveStateView | null,
@@ -107,31 +107,30 @@ export function applySnapshotEntries(
   incoming: ThreadEntry[],
   truncated: boolean,
   live: LiveStateView | null | undefined,
+  meta?: { entriesCursor?: string | null; topicSeq?: number | null },
 ): void {
   actions.threads((threads) => {
-    // 并集，不整表替换（D264 / W-q）：迟到的旧快照不得擦掉已经渲染的更新回复，
-    // 已经往上加载的更早页也不能被 100 条快照冲掉。
-    const absorbed = applyTranscriptEntries(threads, incoming, Date.now());
+    // 同一话题内并集（D264 / W-q），换话题时按 topicSeq / pi.reset 裁掉上一话题。
+    const absorbed = applyTranscriptTopicWindow(
+      threads,
+      {
+        entries: incoming,
+        truncated,
+        ...(meta && 'entriesCursor' in meta ? { entriesCursor: meta.entriesCursor ?? null } : {}),
+        topicSeq: meta?.topicSeq,
+      },
+      Date.now(),
+    );
     for (const item of absorbed.dropped) releaseTempMedia(item);
     const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
       ? threads.entries
       : absorbed.window.entries;
-    const incomingIds = new Set(incoming.map((entry) => entry.id));
-    const incomingMinSeq = incoming.reduce((min, entry) => Math.min(min, entry.seq), Number.POSITIVE_INFINITY);
-    const hasOlderLoaded =
-      Boolean(threads.entriesCursor) ||
-      threads.entries.some(
-        (entry) =>
-          !entry.id.startsWith(TEMP_ID_PREFIX) &&
-          !incomingIds.has(entry.id) &&
-          typeof entry.seq === 'number' &&
-          entry.seq < incomingMinSeq,
-      );
     return {
       ...threads,
       entries: nextEntries,
-      // 游标只由 HTTP 首屏 / 「加载更早」写入；快照不得清掉。
-      truncated: hasOlderLoaded ? threads.truncated : truncated,
+      truncated: absorbed.window.truncated,
+      entriesCursor: absorbed.window.entriesCursor ?? null,
+      topicSeq: absorbed.window.topicSeq ?? null,
       live: mergeLiveState(threads.live, live || null),
     };
   });
@@ -139,9 +138,20 @@ export function applySnapshotEntries(
 
 export function ingestTranscriptEntries(incoming: ThreadEntry[]): void {
   if (incoming.length === 0) return;
-  const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
-  for (const item of absorbed.dropped) releaseTempMedia(item);
-  setEntries(absorbed.window.entries);
+  actions.threads((threads) => {
+    const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming, topicSeq: threads.topicSeq }, Date.now());
+    for (const item of absorbed.dropped) releaseTempMedia(item);
+    const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
+      ? threads.entries
+      : absorbed.window.entries;
+    return {
+      ...threads,
+      entries: nextEntries,
+      truncated: absorbed.window.truncated,
+      entriesCursor: absorbed.window.entriesCursor ?? threads.entriesCursor,
+      topicSeq: absorbed.window.topicSeq ?? threads.topicSeq,
+    };
+  });
 }
 
 export function collectEntriesNotifications(
