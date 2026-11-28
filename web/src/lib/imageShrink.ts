@@ -81,42 +81,123 @@ interface Decoded {
   release: () => void;
 }
 
+/**
+ * 解码超时上限。某些机型/编码上 `createImageBitmap` 与 `<img>` 两条路的 load/error 都可能不触发，
+ * `await` 会永远挂着 —— 界面上就是「永远在处理」。超时后按「解不出来但没坏」放行原图
+ * （见 `shrinkImage`：只有真正解码失败才可能是 `blocked`）。
+ */
+const DEFAULT_DECODE_TIMEOUT_MS = 9000;
+
+export interface ShrinkOptions {
+  /** 解码超时（毫秒），默认 {@link DEFAULT_DECODE_TIMEOUT_MS}；测试注入小值。 */
+  decodeTimeoutMs?: number;
+}
+
+/** `timedOut` 必须和「真失败」分开：超时放行原图，真失败才走 `blocked` / 服务端转码分支。 */
+interface DecodeOutcome {
+  decoded: Decoded | null;
+  timedOut: boolean;
+}
+
 /** createImageBitmap is not everywhere (older Safari); fall back to <img> + objectURL. */
-async function decode(file: File): Promise<Decoded | null> {
+async function decode(file: File, timeoutMs: number): Promise<DecodeOutcome> {
   if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(file);
+    const bitmap = await bitmapWithinTimeout(file, timeoutMs);
+    if (bitmap === 'timeout') return { decoded: null, timedOut: true };
+    if (bitmap) {
       return {
-        source: bitmap,
-        width: bitmap.width,
-        height: bitmap.height,
-        release: () => bitmap.close(),
+        decoded: {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          release: () => bitmap.close(),
+        },
+        timedOut: false,
       };
-    } catch {
-      // Unsupported codec or a broken file — try the <img> path before giving up.
     }
+    // Unsupported codec or a broken file — try the <img> path before giving up.
   }
   let url: string | null = null;
   try {
     url = URL.createObjectURL(file);
     const objectUrl = url;
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error('decode failed'));
-      element.src = objectUrl;
-    });
+    const image = await imageWithinTimeout(objectUrl, timeoutMs);
+    if (image === 'timeout') {
+      // 挂住的解码：立刻回收 Object URL（解不开时的回收在下面的 catch 里）。
+      URL.revokeObjectURL(objectUrl);
+      return { decoded: null, timedOut: true };
+    }
+    if (!image) throw new Error('decode failed');
     return {
-      source: image,
-      width: image.naturalWidth,
-      height: image.naturalHeight,
-      // Safe to revoke once loaded: the element keeps its decoded pixels.
-      release: () => URL.revokeObjectURL(objectUrl),
+      decoded: {
+        source: image,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+        // Safe to revoke once loaded: the element keeps its decoded pixels.
+        release: () => URL.revokeObjectURL(objectUrl),
+      },
+      timedOut: false,
     };
   } catch {
     if (url) URL.revokeObjectURL(url);
-    return null;
+    return { decoded: null, timedOut: false };
   }
+}
+
+/**
+ * 等 `createImageBitmap`，最多 `timeoutMs`。
+ * 超时后迟到的 bitmap 在回调里自己 `close()` —— 手机迟 12 秒才解码完的那张 12MP 原图不能白占内存。
+ */
+function bitmapWithinTimeout(file: File, timeoutMs: number): Promise<ImageBitmap | 'timeout' | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      settled = true;
+      resolve('timeout');
+    }, timeoutMs);
+    createImageBitmap(file).then(
+      (bitmap) => {
+        if (settled) {
+          try {
+            bitmap.close();
+          } catch {
+            // 关不掉也不影响：GC 会收。
+          }
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(bitmap);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+/** `<img>` 同理：onload/onerror 都不来时超时收场，并摘掉事件处理，元素随后可被 GC。 */
+function imageWithinTimeout(objectUrl: string, timeoutMs: number): Promise<HTMLImageElement | 'timeout' | null> {
+  return new Promise((resolve) => {
+    const element = new Image();
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (value: HTMLImageElement | 'timeout' | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      element.onload = null;
+      element.onerror = null;
+      resolve(value);
+    };
+    timer = setTimeout(() => finish('timeout'), timeoutMs);
+    element.onload = () => finish(element);
+    element.onerror = () => finish(null);
+    element.src = objectUrl;
+  });
 }
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -170,7 +251,16 @@ function createCanvas(width: number, height: number): Canvas | null {
  * no 2d context) count as "has alpha": painting white over transparency looks worse than
  * an oversized webp. A jpeg source is never asked — but the probe answers that too.
  */
-function sourceHasAlpha(decoded: Decoded): boolean {
+function isJpegSource(file: File): boolean {
+  const mime = mimeOf(file);
+  if (mime) return mime === 'image/jpeg' || mime === 'image/jpg';
+  const ext = extOf(file);
+  return ext === 'jpg' || ext === 'jpeg';
+}
+
+function sourceHasAlpha(decoded: Decoded, file: File): boolean {
+  // jpeg 根本没有 alpha 通道：跳过 64px 探测（省一次绘制 + getImageData）。探测的结论也一样。
+  if (isJpegSource(file)) return false;
   const width = Math.max(1, Math.min(64, decoded.width));
   const height = Math.max(1, Math.min(64, decoded.height));
   const canvas = createCanvas(width, height);
@@ -191,43 +281,46 @@ function sourceHasAlpha(decoded: Decoded): boolean {
   }
 }
 
-async function encodeScaled(
-  decoded: Decoded,
-  width: number,
-  height: number,
-  mime: string,
-  quality: number,
-): Promise<Blob | null> {
+interface ScaledCanvas {
+  /** 从这一张已经缩好的画布编码一个候选：同画布、不同格式/质量，像素只画一次。 */
+  encode: (format: Format, quality: number) => Promise<Encoded | null>;
+}
+
+/**
+ * 把解码结果**只画一次**到目标尺寸的中间画布，之后所有候选都从这同一张画布编码。
+ *
+ * 老实现每个候选都新建一张 1568px 画布、把整张原图重画一遍（最多 6 次）：手机上就是几秒钟的卡顿。
+ * 行为不变：候选还是 webp/jpeg 竞速取最小、编码失败（浏览器不支持该格式，`blob.type` 会退成 png）
+ * 仍然返回 null 让调用方把该格式从计划里去掉。
+ */
+function createScaledCanvas(decoded: Decoded, width: number, height: number): ScaledCanvas | null {
   const canvas = createCanvas(width, height);
   if (!canvas) return null;
   const { ctx } = canvas;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  if (mime === 'image/jpeg') {
-    // Transparent PNG pixels would otherwise come out black.
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-  }
   ctx.drawImage(decoded.source, 0, 0, width, height);
-  return canvas.encode(mime, quality);
-}
 
-/**
- * Encode one candidate. Returns null when the browser cannot really write the format:
- * a silent fallback to png is detected via blob.type, which lets the caller drop webp
- * from the plan instead of shipping a png that may be bigger than the source.
- */
-async function encodeAs(
-  decoded: Decoded,
-  width: number,
-  height: number,
-  format: Format,
-  quality: number,
-): Promise<Encoded | null> {
-  const mime = format === 'webp' ? 'image/webp' : 'image/jpeg';
-  const blob = await encodeScaled(decoded, width, height, mime, quality);
-  if (!blob || blob.type !== mime) return null;
-  return { blob, mime };
+  let opaqueBackground = false;
+  return {
+    async encode(format, quality) {
+      const mime = format === 'webp' ? 'image/webp' : 'image/jpeg';
+      if (format === 'jpeg' && !opaqueBackground) {
+        // Transparent pixels would otherwise come out black. 画在**下面**（destination-over），
+        // 已经画好的像素不动，后面的候选继续复用同一张画布。
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalCompositeOperation = 'source-over';
+        opaqueBackground = true;
+      }
+      const blob = await canvas.encode(mime, quality);
+      // A silent fallback to png is detected via blob.type, which lets the caller drop the
+      // format instead of shipping a png that may be bigger than the source.
+      if (!blob || blob.type !== mime) return null;
+      return { blob, mime };
+    },
+  };
 }
 
 /** The server classifies by mime/extension, so both have to move together. */
@@ -246,12 +339,15 @@ function toFile(encoded: Encoded, original: File): File {
 
 const ORIGINAL_WINS_NOTE = '原图更小，已保留原图';
 
-export async function shrinkImage(file: File): Promise<ShrinkResult> {
+export async function shrinkImage(file: File, options: ShrinkOptions = {}): Promise<ShrinkResult> {
   const untouched: ShrinkResult = { file, shrunk: false };
   if (classifyFile(file) !== 'image') return untouched;
 
-  const decoded = await decode(file);
+  const outcome = await decode(file, options.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS);
+  const decoded = outcome.decoded;
   if (!decoded) {
+    // 超时 ≠ 坏图：手机解码慢不该变成「拒收」。原样放行，让服务端（sharp）去缩放/转码。
+    if (outcome.timedOut) return untouched;
     // Non-inline / transcodable formats (HEIC, HEIF, BMP, TIFF, AVIF) may lack a browser codec;
     // pass through untouched so the server's sharp pipeline can transcode them.
     if (isServerTranscodedImage(file)) return untouched;
@@ -271,7 +367,10 @@ export async function shrinkImage(file: File): Promise<ShrinkResult> {
     const width = Math.max(1, Math.round(decoded.width * scale));
     const height = Math.max(1, Math.round(decoded.height * scale));
 
-    const opaque = !sourceHasAlpha(decoded);
+    const opaque = !sourceHasAlpha(decoded, file);
+    // 中间画布只画一次；下面每个候选只做一次编码，不再重画原图。
+    const scaled = createScaledCanvas(decoded, width, height);
+    if (!scaled) return untouched;
     let webpUsable = true;
     let webpIndex = 0;
     let jpegIndex = 0;
@@ -300,7 +399,7 @@ export async function shrinkImage(file: File): Promise<ShrinkResult> {
       for (const candidate of round) {
         if (encodes >= MAX_ENCODES) break;
         encodes += 1;
-        const encoded = await encodeAs(decoded, width, height, candidate.format, candidate.quality);
+        const encoded = await scaled.encode(candidate.format, candidate.quality);
         if (!encoded) {
           if (candidate.format === 'webp') webpUsable = false;
           continue;

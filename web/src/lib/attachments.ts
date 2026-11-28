@@ -427,6 +427,37 @@ export function attachmentError(file: File, kind: AttachmentKind | null): string
   return null;
 }
 
+/**
+ * 同步就能断定「`prepareAttachments` 会拒收」的文件 —— 只用来算**名额**，不产出文案。
+ *
+ * 为什么需要它：待发列表是「先入列、后准备」（`stageIncomingFiles` 同步出卡片，异步才校验）。
+ * 如果名额按用户选择顺序截 8 个，一个注定会被拒的文件（21MB 的图、空壳、.exe）就会先占掉一格，
+ * 第 9 个合法文件反而被挤掉——老实现「只有通过校验的才算一个名额」因此被打破。
+ * 所以入列前先过这一道：被点名的文件**不占名额、不出卡片**，但调用方仍把原始 `list` 交给
+ * `prepareAttachments`，提示文案照旧由那边产出（文案只有一处，这里不复制第二份）。
+ *
+ * 只判同步能确定的：
+ * 1. 空壳（`size <= 0`，微信/受保护容器直接拖入的常见形态）；
+ * 2. 图片超过压缩前的输入上限 `MAX_IMAGE_INPUT_BYTES`（`prepareAttachments` 图片分支的第一道闸门）；
+ * 3. 明确的二进制/可执行扩展名（与 `classifyAttachmentWithReadCheck` 里那条同步短路同一张 `BINARY_EXT` 表）；
+ * 4. 已知类型的单文件 500MB 上限（`attachmentError` 本来就同步判得出来）。
+ *
+ * **不判**未知扩展名：`classifyFile` 判不出来的一律先算合法 —— 它是文本还是二进制要靠
+ * `classifyAttachmentWithReadCheck` 的 UTF-8 内容嗅探，同步猜错就会把 `Dockerfile`、`.proto`
+ * 这类文件挡在名额之外，又变成新的倒退。
+ */
+export function isSyncRejectedAttachment(file: File): boolean {
+  if (!file || file.size <= 0) return true;
+  const kind = classifyFile(file);
+  if (kind === 'image') {
+    // 图片只判压缩前的 20MB 闸门：`attachmentError` 的 3.4MB 是**压缩后**的判据，
+    // 5MB 的 jpeg 压完能过，同步按 3.4MB 判会把能发的照片挤掉名额。
+    return file.size > MAX_IMAGE_INPUT_BYTES;
+  }
+  if (kind) return attachmentError(file, kind) !== null;
+  return BINARY_EXT.has(fileExtension(file.name));
+}
+
 /** What the user sees in the bubble. The server stores the same text. */
 export function displayMessage(text: string, _files?: Array<{ name: string; kind: AttachmentKind }>): string {
   return text.trim();

@@ -138,3 +138,8 @@
     1. 拖入提取时通过 `items`（`item.getAsFile()`）与 `webkitGetAsEntry` 兜底，防止直接读 `dataTransfer.files` 遗漏或误把文件夹当文件；
     2. 拖入当下立即探测与校验可读性：`size <= 0` 直接拦截；小文件（<=8MB）通过 `materializeReadableFile` 转为内存 `File` 快照彻底脱离底层沙盒句柄，大文件（>8MB）通过 `probeFileReadable` 切片探查可读性并设置待发总量上限（64MB）；
     3. 给出明确可操作指引：若不可读或为空壳，给出「请先复制到本机（比如桌面）再拖入，或点击左下角「+」按钮选择」文案，绝不能报误导性的「格式不支持」，更不能等到发送时才报错。
+- **待发附件「全部准备完再入列」（D266，手机选图后「点了没反应」）**：
+  - **现象**：手机 H5 点「+」选一张相册照片，输入框几秒到十几秒**没有任何变化**（没有缩略图、没有转圈、没有报错），之后缩略图突然出现；桌面 CPU 快，几乎看不出来。
+  - **原因**：`addFiles()` 先把 `prepareAttachments()` 走完才 `setPendingFiles()`，而准备一张 12MP 照片要「整份读入 → 解码整张原图 → 最多 6 轮重编码」，手机上 3–10 秒。同一条链还有第二个坑：`decode()` 的 `createImageBitmap` / `<img>` 两条路都没有超时，某些机型上两个事件都不触发时 `await` 永久挂住。
+  - **正确做法**：`web/src/lib/attachmentQueue.ts` 两段式——`stageIncomingFiles()` 同步入列（`preparing: true` + 立即 `createObjectURL` 出缩略图），`applyPreparedAttachments()` 按**原始 `File` 引用** FIFO 回填同一 `id`（只换 `file`/`kind`/`shrunk`，`previewUrl` 不动，缩略图不闪）；被拒的摘掉并回收 URL，中途删除的不复活，`botId` 在选文件那一刻定死。发送闸门只有 `pendingAttachmentSendError()` 一处，处理中把发送/排队按钮换成**置灰的「处理中…」**（`data-send-preparing`），别让用户先点一次才知道。名额按「同步能确定合法」算（`isSyncRejectedAttachment()`：空壳 / 图片超 `MAX_IMAGE_INPUT_BYTES` / 明确二进制扩展名 / 已知类型超单文件上限），**不猜**未知扩展名（`Dockerfile`、`.dat` 要靠内容嗅探）；否则一个坏文件会占掉一格、把第 9 个合法文件挤掉。`shrinkImage` 解码后只画一次中间画布，候选格式共用；`decode()` 要有超时（超时是「放行原图交服务端」，不是 `blocked`）。
+  - **钉子**：`test/web-attach-feedback.test.ts`（21 例：即时反馈/闸门/拒绝/中途删除/名额/压缩等价性/解码超时/按钮置灰）。

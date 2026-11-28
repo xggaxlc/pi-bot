@@ -14,6 +14,12 @@ import {
 } from './attachments';
 
 export interface PreparedAttachmentItem {
+  /**
+   * 用户选中的原始文件（压缩/快照之前那个对象）。
+   * 「立刻入列、异步准备」的回填靠它把结果对回同一张卡片：`file` 可能已经被压缩成新的
+   * `File`（甚至改了扩展名），只有 `source` 还和入列时的那一条是同一个引用。
+   */
+  source: File;
   file: File;
   kind: AttachmentKind;
   shrunk: boolean;
@@ -167,7 +173,7 @@ export async function prepareAttachments(
 
     currentTotalBytes += file.size;
     totalCount += 1;
-    prepared.push({ file, kind, shrunk });
+    prepared.push({ source: original, file, kind, shrunk });
   }
 
   const errorMessage = notices.join(' ');
