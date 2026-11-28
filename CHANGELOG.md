@@ -19,7 +19,7 @@
 ### 内部
 
 - D264：主窗 `GET /api/threads/:cid` 与 SSE `snapshot` 回退对齐为 `TRANSCRIPT_WINDOW_DEFAULT = 100`；DM 首屏发 `entriesCursor`；`GET /api/threads/:cid/entries?withinTopic=1` 走 `transcriptPage` 停在 `pi.reset`。`resolveSseConnectUrl` 在已有真实水位时首次建连也带 `sinceSeq`；EventSource `error` 立刻 `close()`，由应用侧按当前水位重连；`connected` 非首连不再 `refreshTranscript`。`applySnapshotEntries` 改为并集。列表 / 窗口 / SSE 投影以 `thinkingChars` 代替思考正文，展开走 `GET /api/threads/:cid/entries/:entryId/thinking`。`TRANSCRIPT_LIMIT = 500` 仍供内部 `transcript()` 使用。
-- D264 补充：SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`；客户端并集前按话题边界裁剪（迟到的旧话题窗口整份丢弃）。本地点 Reset 清 `entriesCursor`。已展开思考正文不被后续 `thinkingChars` 投影覆盖。增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 话题声明；窗口里的新 `pi.reset` 优先于这份旧标识。
+- D264 补充：SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`；客户端并集前按话题边界裁剪（迟到的旧话题窗口整份丢弃）。本地点 Reset 清 `entriesCursor`。已展开思考正文不被后续 `thinkingChars` 投影覆盖。增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 话题声明；窗口里的新 `pi.reset` 优先于这份旧标识。ingest / catch-up 写回 `entriesCursor` 时不得用 `??` 把 `null` 顶回旧游标。
 
 ## v0.38.17 — 2026-11-28
 

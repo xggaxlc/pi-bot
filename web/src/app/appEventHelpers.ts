@@ -150,7 +150,8 @@ export function ingestTranscriptEntries(incoming: ThreadEntry[]): void {
       ...threads,
       entries: nextEntries,
       truncated: absorbed.window.truncated,
-      entriesCursor: absorbed.window.entriesCursor ?? threads.entriesCursor,
+      // 换话题后 window.entriesCursor 会是 null，不得用 ?? 把旧游标顶回去（与 snapshot / refresh 一致）。
+      entriesCursor: absorbed.window.entriesCursor ?? null,
       topicSeq: absorbed.window.topicSeq ?? threads.topicSeq,
     };
   });

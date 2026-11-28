@@ -265,3 +265,55 @@ test('ingestTranscriptEntries / catchUpTranscript 不得把本地 topicSeq 写�
     'catch-up 必须在 action 里对最新 current 再跑 applyTranscriptTopicWindow',
   );
 });
+
+test('ingest / catch-up 写回不得用 ?? 把已清空的 entriesCursor 顶回旧游标', () => {
+  const oldA = entry({ id: '10', seq: 10, text: '旧话题' });
+  const reset = entry({ id: '20', seq: 20, kind: 'pi.reset', role: 'divider', text: '' });
+  const current = {
+    entries: [oldA],
+    truncated: true,
+    live: null,
+    entriesCursor: 'old-cursor',
+    topicSeq: 0,
+  };
+  const absorbed = applyTranscriptTopicWindow(current, { entries: [reset] }, 1000).window;
+  assert.equal(absorbed.entriesCursor, null, 'applyTranscriptTopicWindow 换话题后游标必须是 null');
+  assert.equal(
+    absorbed.entriesCursor ?? current.entriesCursor,
+    'old-cursor',
+    '对照：用 ?? 旧游标会把 null 顶回去，正是 ingest / catch-up 的旧写法',
+  );
+  assert.equal(absorbed.entriesCursor ?? null, null, '写回必须与 snapshot / refresh 一样用 ?? null');
+
+  const ingestBlock = (() => {
+    const src = readWebSource('app/appEventHelpers.ts');
+    const at = src.indexOf('export function ingestTranscriptEntries');
+    assert.ok(at >= 0, '找不到 ingestTranscriptEntries');
+    return src.slice(at, at + 1200);
+  })();
+  assert.ok(
+    ingestBlock.includes('entriesCursor: absorbed.window.entriesCursor ?? null'),
+    'ingest 写回必须用 absorbed.window.entriesCursor ?? null',
+  );
+  assert.equal(
+    ingestBlock.includes('entriesCursor: absorbed.window.entriesCursor ?? threads.entriesCursor'),
+    false,
+    'ingest 不得用 ?? threads.entriesCursor 把 null 顶回去',
+  );
+
+  const catchBlock = (() => {
+    const src = readWebSource('app/useAppEvents.ts');
+    const at = src.indexOf('const catchUpTranscript');
+    assert.ok(at >= 0, '找不到 catchUpTranscript');
+    return src.slice(at, src.indexOf('const catchUpTranscriptRef'));
+  })();
+  assert.ok(
+    catchBlock.includes('entriesCursor: absorbed.window.entriesCursor ?? null'),
+    'catch-up 写回必须用 absorbed.window.entriesCursor ?? null',
+  );
+  assert.equal(
+    catchBlock.includes('entriesCursor: absorbed.window.entriesCursor ?? current.entriesCursor'),
+    false,
+    'catch-up 不得用 ?? current.entriesCursor 把 null 顶回去',
+  );
+});

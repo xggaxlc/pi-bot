@@ -150,7 +150,8 @@ export function useAppEvents({
               ...current,
               entries: absorbed.window.entries,
               truncated: absorbed.window.truncated,
-              entriesCursor: absorbed.window.entriesCursor ?? current.entriesCursor,
+              // 换话题后 window.entriesCursor 会是 null，不得用 ?? 把旧游标顶回去（与 snapshot / refresh 一致）。
+              entriesCursor: absorbed.window.entriesCursor ?? null,
               topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
             };
           });
