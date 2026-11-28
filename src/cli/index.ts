@@ -277,14 +277,17 @@ export async function main(
         console.log(`\n🎉 发现新版本 v${update.latestVersion}（落后 ${update.commitsBehind} 个提交）`);
         printChangelog(update.changelogText, update.changelog);
         console.log('\n运行 "pi-bot upgrade" 或在 Web 端【关于】面板升级。');
-      } else if (update.aheadOfLatestRelease) {
-        console.log(`🟢 已是最新发版 v${update.latestVersion}（当前还含未发布提交）`);
+      } else if (update.notice) {
+        // notice 由 checkUpdate 按通道生成：稳定通道说「已是最新发版」，分支通道说「已是最新 origin/master」。
+        console.log(`🟢 ${update.notice}`);
         if (update.unpublishedMaster?.available) {
           console.log(
             `   另有 ${update.unpublishedMaster.commitsBehind} 个未发布的 master 提交（版本号可能仍是 v${update.unpublishedMaster.version}）。` +
               '如需跟踪，使用 --target master（高级路径）。',
           );
         }
+      } else if (update.channel === 'branch') {
+        console.log(`🟢 当前已是最新 ${update.targetRef ?? 'origin/master'}，无需更新。`);
       } else {
         console.log(`🟢 当前已是最新发版 v${update.latestVersion}，无需更新。`);
       }

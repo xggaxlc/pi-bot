@@ -560,3 +560,181 @@ test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且�
   const versionCard = about.slice(about.indexOf('<VersionStatusCard'), about.indexOf('</VersionStatusCard>') + 20);
   assert.doesNotMatch(versionCard, /更新到 master/);
 });
+
+// ---------------------------------------------------------------- #542 遗留：区间起点与分支通道结论
+
+test('checkUpdate: 区间起点取 HEAD 的最近发版 tag，工作树里改过的版本号不能当起点', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-start-tag-'));
+  try {
+    const { seed, clone } = makeTaggedRepo(root);
+    publishRelease(
+      seed,
+      '1.1.0',
+      { 'feature.txt': 'new' },
+      { user: ['awesome feature'], upgrade: ['read this first'] },
+    );
+    // 带定制提交的部署：工作树 package.json 被改成下一版号（未提交），HEAD 其实还在 v1.0.0 上。
+    fs.writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ version: '1.1.0' }));
+
+    const check = await checkUpdate({ targetDir: clone });
+    assert.equal(check.currentVersion, '1.0.0', '当前版本必须取 HEAD 的最近发版 tag，不是工作树 package.json');
+    assert.equal(check.targetRef, 'v1.1.0');
+    assert.equal(check.hasUpdate, true);
+    assert.ok(
+      check.changelogText?.includes('## v1.1.0 — 2026-01-01'),
+      '起点用错会把整段须知过滤掉，只剩「该版本没有更新说明」',
+    );
+    assert.ok(check.changelogText?.includes('read this first'));
+    assert.equal(check.changelogText?.includes('stop running work'), false, 'v1.0.0 已经包含，不该出现在区间里');
+
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runUpgrade: 升级须知同样从 HEAD 的最近发版 tag 起算，工作树版本号不参与', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-start-tag-pull-'));
+  try {
+    const { seed, clone } = makeTaggedRepo(root);
+    publishRelease(seed, '1.1.0', { 'one.txt': 'one' }, { user: ['feature 1.1'], upgrade: ['note 1.1'] });
+    // 上游在 v1.1.0 之后、发版之前把 package.json 提前 bump 成 1.2.0（未发版提交）。
+    fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ version: '1.2.0' }));
+    gitIn(seed, 'add', '.'); gitIn(seed, 'commit', '-m', 'bump to 1.2.0');
+    gitIn(seed, 'push', 'origin', 'master');
+    gitIn(clone, 'pull', '--ff-only', 'origin', 'master');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(clone, 'package.json'), 'utf8')).version, '1.2.0');
+    // 再过一会儿 1.2.0 才真正发版（tag），部署此刻在 bump 提交上，最近的 tag 仍是 v1.1.0。
+    publishRelease(seed, '1.2.0', { 'two.txt': 'two' }, { user: ['feature 1.2'], upgrade: ['note 1.2'] });
+
+    let shown = '';
+    const res = await runUpgrade(
+      upgradeOptions(clone, {
+        onChangelog: (text) => {
+          shown = text;
+        },
+      }),
+    );
+    assert.equal(res.ok, true, res.message);
+    assert.ok(shown.includes('## v1.2.0 — 2026-01-01'), '工作树版本 1.2.0 当起点会把这一整段须知过滤掉');
+    assert.ok(shown.includes('note 1.2'));
+    assert.equal(shown.includes('note 1.1'), false, 'v1.1.0 已经包含，不该出现在区间里');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkUpdate/runUpgrade: HEAD 超前分支尖时两边结论一致（无更新、不报错）', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-branch-ahead-'));
+  try {
+    const { clone } = makeTaggedRepo(root);
+    // 部署带着本地定制提交，远端分支尖没动：ff-only 无事可做。
+    fs.writeFileSync(path.join(clone, 'custom.txt'), 'local customization');
+    gitIn(clone, 'add', '.');
+    gitIn(clone, 'commit', '-m', 'local customization');
+
+    const check = await checkUpdate({ targetDir: clone, branch: 'master' });
+    assert.equal(check.channel, 'branch');
+    assert.equal(check.hasUpdate, false);
+    assert.equal(check.error, undefined, 'HEAD 超前分支尖不是错误：runUpgrade 在同一输入上返回成功');
+    assert.equal(check.aheadOfTarget, true);
+    assert.equal(check.notice, '已是最新 origin/master（当前还含未发布提交）');
+    assert.equal(check.notice?.includes('发版'), false, '分支不是发版，措辞里不能出现「发版」');
+
+    const before = gitIn(clone, 'rev-parse', 'HEAD');
+    const res = await runUpgrade(upgradeOptions(clone, { branch: 'master' }));
+    assert.equal(res.ok, true, res.message);
+    assert.equal(gitIn(clone, 'rev-parse', 'HEAD'), before, '不能回退到分支尖');
+    const pull = res.steps.find((step) => step.step === 'pull')?.message ?? '';
+    assert.equal(res.ok, !check.error, '同一输入不能一边报错一边说成功');
+    assert.equal(pull, '已是最新 origin/master（当前还含未发布提交），未回退');
+    assert.equal(pull.includes('发版'), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkUpdate/runUpgrade: 真分叉（两边各有独有提交）仍然报「无法安全快进」', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-branch-diverge-'));
+  try {
+    const { seed, clone } = makeTaggedRepo(root);
+    fs.writeFileSync(path.join(clone, 'local.txt'), 'local only');
+    gitIn(clone, 'add', '.'); gitIn(clone, 'commit', '-m', 'local only');
+    fs.writeFileSync(path.join(seed, 'upstream.txt'), 'upstream');
+    gitIn(seed, 'add', '.'); gitIn(seed, 'commit', '-m', 'upstream only');
+    gitIn(seed, 'push', 'origin', 'master');
+
+    const check = await checkUpdate({ targetDir: clone, branch: 'master' });
+    assert.equal(check.hasUpdate, false);
+    assert.match(check.error ?? '', /无法安全快进.*origin\/master/);
+    assert.equal(check.notice, undefined);
+    const res = await runUpgrade(upgradeOptions(clone, { branch: 'master' }));
+    assert.equal(res.ok, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('splitChangelogSections: 围栏里的 `## ` 不是标题，围栏后面的正文不能丢', () => {
+  const markdown = [
+    '## v1.2.0 — 2026-01-01',
+    '',
+    '### 升级须知',
+    '',
+    '- 示例：',
+    '',
+    '```md',
+    '## 这不是段落标题',
+    '### 也不是小标题',
+    '```',
+    '',
+    '- 这一段在围栏后面，必须保留',
+    '',
+    '## v1.1.0 — 2025-12-01',
+    '',
+    '- older note',
+  ].join('\n');
+  const sections = splitChangelogSections(markdown);
+  assert.deepEqual(sections.map((section) => section.version), ['1.2.0', '1.1.0'], '围栏里的 ## 不能切出新段');
+  assert.ok(sections[0]!.raw.includes('## 这不是段落标题'), '围栏里的行是正文，要原文保留');
+  assert.ok(sections[0]!.raw.includes('这一段在围栏后面，必须保留'), '切错段会把围栏后面的正文整段丢掉');
+  assert.ok(joinChangelogRange(markdown, '1.0.0', '1.2.0').includes('older note'), '围栏后的正文还在同一段里');
+});
+
+test('VersionStatusCard: 分支通道无更新时不说「发版」，与服务端的 notice 一字不差', async () => {
+  const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
+    'features/settings/about/VersionStatusCard',
+  );
+  const html = await renderUi(
+    h(VersionStatusCard, {
+      statusKind: 'up-to-date',
+      updateResult: {
+        currentVersion: '1.0.0',
+        currentCommit: 'abc1234',
+        latestVersion: '1.0.0',
+        latestCommit: 'def5678',
+        hasUpdate: false,
+        commitsBehind: 0,
+        changelog: [],
+        channel: 'branch',
+        targetRef: 'origin/master',
+        aheadOfTarget: true,
+        notice: '已是最新 origin/master（当前还含未发布提交）',
+      },
+      checkingUpdate: false,
+      upgrading: false,
+      onCheckUpdate: () => {},
+      onStartUpgrade: () => {},
+    }),
+  );
+  assert.ok(html.includes('已是最新 origin/master（当前还含未发布提交）'));
+  assert.equal(html.includes('发版'), false, '分支通道的卡片里不能出现「发版」');
+  assert.equal(html.includes('立即更新'), false);
+});
+
+test('AboutTab: 升级进度在更新说明之前，长须知不能把进度条挤出视口', () => {
+  const about = readWebSource('features/settings/AboutTab.tsx');
+  const progress = about.indexOf('data-testid="upgrade-progress"');
+  const changelog = about.indexOf('<ChangelogCard');
+  assert.ok(progress >= 0, '必须有升级进度块');
+  assert.ok(changelog > progress, '进度条要排在 ChangelogCard 之前（390 宽度下长须知会顶掉它）');
+});

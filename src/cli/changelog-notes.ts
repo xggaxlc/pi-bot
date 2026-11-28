@@ -74,21 +74,29 @@ export function versionFromChangelogHeading(line: string): string | null {
   return `${match[1]}.${match[2]}.${match[3]}`;
 }
 
-/** Split markdown into `## ` sections. Preamble before the first heading is ignored. */
+/**
+ * Split markdown into `## ` sections. Preamble before the first heading is ignored.
+ *
+ * ``` 围栏里的行一律当正文：段落里贴一段代码、代码注释又是 `## ` 开头的行很常见，
+ * 不跟踪围栏状态就会在那里切段，把该段后面的正文全丢掉。
+ */
 export function splitChangelogSections(markdown: string): ChangelogSection[] {
   const sections: ChangelogSection[] = [];
   let current: { version: string | null; lines: string[] } | null = null;
+  let inFence = false;
   const flush = () => {
     if (!current) return;
     sections.push({ version: current.version, raw: current.lines.join('\n') });
     current = null;
   };
   for (const line of markdown.split('\n')) {
-    if (/^##\s/.test(line)) {
+    const isFence = line.trimStart().startsWith('```');
+    if (!inFence && /^##\s/.test(line)) {
       flush();
       current = { version: versionFromChangelogHeading(line), lines: [line] };
       continue;
     }
+    if (isFence) inFence = !inFence;
     if (current) current.lines.push(line);
   }
   flush();

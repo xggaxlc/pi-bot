@@ -341,38 +341,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           onStartUpgrade={() => void handleStartUpgrade('latest')}
         />
 
-        {/* 更新说明：目标发版 CHANGELOG 对应区间的原文，常驻在版本状态卡片下面，不阻断升级 */}
-        {(statusKind === 'has-update' || upgrading) && (
-          <ChangelogCard
-            changelogText={updateResult?.changelogText}
-            changelog={updateResult?.changelog}
-            hasUpdate={statusKind === 'has-update' || Boolean(updateResult?.hasUpdate)}
-          />
-        )}
-
-        {updateResult?.unpublishedMaster?.available && !upgrading && (
-          <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-            <summary className="text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
-              高级选项
-            </summary>
-            <div className="mt-2 space-y-2">
-              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                可以将代码更新到 master 上尚未发版的提交。这些提交可能仍是同一版本号
-                {updateResult.unpublishedMaster.version ? ` v${updateResult.unpublishedMaster.version}` : ''}
-                ，不是一次正式发版。
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleStartUpgrade('master')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                更新到 master（未发布）
-              </button>
-            </div>
-          </details>
-        )}
-
-        {/* 简洁更新进度指示器。更新说明常驻在上方版本卡片下面，升级过程中仍看得见。 */}
+        {/* 升级进度必须在更新说明之前：390 宽度下长须知会把进度条挤出视口（实测 top≈838/844），
+            用户只看到按钮消失。须知仍然常驻可见，只是不再顶掉进度。 */}
         {upgrading && (
           <div
             data-testid="upgrade-progress"
@@ -406,6 +376,37 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               </>
             )}
           </div>
+        )}
+
+        {/* 更新说明：目标发版 CHANGELOG 对应区间的原文，常驻在版本状态卡片下面，不阻断升级 */}
+        {(statusKind === 'has-update' || upgrading) && (
+          <ChangelogCard
+            changelogText={updateResult?.changelogText}
+            changelog={updateResult?.changelog}
+            hasUpdate={statusKind === 'has-update' || Boolean(updateResult?.hasUpdate)}
+          />
+        )}
+
+        {updateResult?.unpublishedMaster?.available && !upgrading && (
+          <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+            <summary className="text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
+              高级选项
+            </summary>
+            <div className="mt-2 space-y-2">
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                可以将代码更新到 master 上尚未发版的提交。这些提交可能仍是同一版本号
+                {updateResult.unpublishedMaster.version ? ` v${updateResult.unpublishedMaster.version}` : ''}
+                ，不是一次正式发版。
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleStartUpgrade('master')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                更新到 master（未发布）
+              </button>
+            </div>
+          </details>
         )}
 
         {inFlightWarning && (
