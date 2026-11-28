@@ -5,6 +5,23 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.38.19 — 未发布
+
+### 用户可见
+
+- **任务与分身列表大幅瘦身**：看板任务（`/api/tasks`）与分身列表（`/api/subagents`）以及实时推送不再附带整段 `spec` 与 `result` 正文，仅在打开具体执行详情弹窗时按需加载执行结论，大幅降低弱网切 Bot 与冷启动带宽占用；折叠的分身栏会避让聊天首屏并对并发拉取去重。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **列表接口不再返回 `spec` / `result` 正文**（响应体形状变化，外部脚本 / 集成要跟着改）：`GET /api/tasks`、`GET /api/subagents` 以及 SSE 的 `task` / `subagent` 事件里，这两个字段一律变成空字符串，只保留 `specChars` / `resultChars` 两个字数字段。读列表接口拿这两个字段的客户端会拿到空串，要正文请改用单条详情接口 `GET /api/tasks/:id`、`GET /api/subagents/:id`（仍返回完整正文），或者改读 `specChars` / `resultChars`。
+- **`?limit=0` 现在返回 400 `invalid_limit`**（对外行为变化）：以前 `limit` 被忽略、照旧返回全量，现在必须是正整数，`0`、负数、非整数一律 400。不传 `limit` 仍是原默认值；`/api/tasks` 上限 500，`/api/subagents` 上限 200。另外 `/api/subagents` 新增 `?status=`（`queued` / `running` / `active` 等），非法值返回 400 `invalid_status`。
+
+### 内部
+
+- D265：`GET /api/tasks`、`GET /api/subagents` 与 SSE `task` / `subagent` 事件剥离 `spec`/`result` 正文并附带 `specChars`/`resultChars`（单条详情接口 `/api/tasks/:id`、`/api/subagents/:id` 仍返回完整正文）；支持 `?limit=` 与 `/api/subagents?status=active`；`BotHandoffDialog` 终态缺少正文且 `resultChars > 0` 时按需拉取单条详情并支持重试；新增 `fetchSubagentsForBot` 对同 Bot 并发请求去重，`SubagentsSection` 折叠态等待聊天首屏完成后单次拉取。
+
 ## v0.38.18 — 2026-11-28
 
 ### 用户可见

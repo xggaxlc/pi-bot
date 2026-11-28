@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { api } from '../lib/api';
 import { getAuthState } from '../lib/auth';
 import { patchApprovalStatus, upsertApproval, upsertTask } from '../lib/boardUpsert';
+import { fetchSubagentsForBot } from '../lib/subagentsFetch';
 import { attachNotificationClickHandler, dispatchNotification, seedSeenEntries } from '../lib/notifications';
 import {
   SSE_CLOSED,
@@ -19,7 +20,7 @@ import {
 } from '../lib/transcriptSync';
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { reduceScheduleEvent } from '../store/reducers';
-import { actions, applyUnreadRows, store, syncSubagentRuns, upsertSubagent } from '../store/state';
+import { actions, applyUnreadRows, store, upsertSubagent } from '../store/state';
 import type {
   ApprovalRequest,
   BoardTask,
@@ -249,14 +250,9 @@ export function useAppEvents({
       const botId = state.session.activeBotId;
       // 只要有活跃 Bot 即允许重连刷新；折叠态即使首拉失败（runsByBotId 尚为 undefined）也在此重试自愈，不再直接 return
       if (!botId) return;
-      const startedAt = Date.now();
-      try {
-        const list = await api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(botId)}`);
-        if (disposed || store.get().session.activeBotId !== botId) return;
-        syncSubagentRuns(botId, Array.isArray(list) ? list : [], startedAt);
-      } catch {
-        // 瞬时重连同步失败时保留已有缓存 / SSE 状态
-      }
+      await fetchSubagentsForBot(botId, {
+        shouldSkipSync: () => disposed || store.get().session.activeBotId !== botId || getAuthState().required,
+      });
     };
 
     const handleResume = (trigger: SseResumeTrigger, persisted?: boolean) => {

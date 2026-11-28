@@ -65,6 +65,9 @@ export interface BoardTask {
   depth: number;
   progress: string;
   result: string;
+  /** 列表 / SSE 投影省去大段 `spec` / `result` 正文时附带的字符数（详情仍由单条接口返回完整正文）。 */
+  specChars?: number;
+  resultChars?: number;
   error: string;
   createdAt: number;
   updatedAt: number;
@@ -147,6 +150,9 @@ export interface SubagentRun {
   status: TaskStatus;
   progress: string;
   result: string;
+  /** 列表 / SSE 投影省去大段 `spec` / `result` 正文时附带的字符数（详情仍由单条接口返回完整正文）。 */
+  specChars?: number;
+  resultChars?: number;
   error: string;
   turns?: number;
   cost?: number;

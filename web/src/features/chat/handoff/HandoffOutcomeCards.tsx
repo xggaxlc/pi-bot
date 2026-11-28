@@ -25,6 +25,9 @@ interface HandoffOutcomeCardsProps {
   current: BoardTask;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  resultLoading?: boolean;
+  resultError?: boolean;
+  onRetryResult?: () => void;
 }
 
 /** 实时执行中状态提示卡片 + 终态执行结论卡片 */
@@ -32,9 +35,14 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   current,
   allBots,
   onOpenBot,
+  resultLoading = false,
+  resultError = false,
+  onRetryResult,
 }) => {
   // 只有空格 / 换行或通用占位词（「执行中」「后台执行中」）等于没有：顶部已有「进行中」徽标。
   const progress = meaningfulProgress(current.progress);
+  const hasDeferredResult =
+    typeof current.resultChars === 'number' && Number.isFinite(current.resultChars) && current.resultChars > 0;
   return (
   <>
     {/*
@@ -62,7 +70,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
             <span>{formatTime(current.completedAt || undefined)}</span>
           </div>
         </div>
-        {current.result ? (
+        {current.result?.trim() ? (
           <div className="text-xs text-[var(--text-primary)] leading-relaxed min-w-0 break-words overflow-hidden">
             <MessageRenderer
               content={current.result}
@@ -70,6 +78,24 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
               showThinking={false}
               onSelectBot={onOpenBot}
             />
+          </div>
+        ) : resultError ? (
+          <div className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed min-w-0 break-words flex items-center gap-2">
+            <span>执行结论加载失败，请稍后重试。</span>
+            {onRetryResult && (
+              <button
+                type="button"
+                onClick={onRetryResult}
+                className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer shrink-0"
+              >
+                重试
+              </button>
+            )}
+          </div>
+        ) : resultLoading || hasDeferredResult ? (
+          <div className="text-xs text-[var(--text-muted)] leading-relaxed min-w-0 break-words flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>正在加载执行结论…</span>
           </div>
         ) : (
           <div className="text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed min-w-0 break-words">
