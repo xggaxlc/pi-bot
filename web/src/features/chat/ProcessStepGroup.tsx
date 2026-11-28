@@ -124,6 +124,7 @@ function useDeferredEntryField(params: {
   const [fetched, setFetched] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const cid = item.conversationId || store.get().threads.conversationId;
   const inline = mode === 'thinking' ? (item.text ?? '').trim() : item.text ?? '';
   const hasInline = Boolean((item.text ?? '').trim());
@@ -135,6 +136,7 @@ function useDeferredEntryField(params: {
     setFetched(null);
     setError(null);
     setLoading(false);
+    setRetryNonce(0);
   }, [item.entryId, cid, mode]);
 
   useEffect(() => {
@@ -171,9 +173,14 @@ function useDeferredEntryField(params: {
     return () => {
       cancelled = true;
     };
-  }, [open, enabled, mode, item.status, hasInline, fetched, canFetchText, item.entryId, cid]);
+  }, [open, enabled, mode, item.status, hasInline, fetched, canFetchText, item.entryId, cid, retryNonce]);
 
-  return { resolvedText, loading, error };
+  const retry = () => {
+    setError(null);
+    setRetryNonce((n) => n + 1);
+  };
+
+  return { resolvedText, loading, error, retry };
 }
 
 function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
@@ -185,7 +192,7 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const canToggleDetail = hasDetail;
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
-  const { resolvedText, loading: textLoading, error: textError } = useDeferredEntryField({
+  const { resolvedText, loading: textLoading, error: textError, retry: retryText } = useDeferredEntryField({
     open: detailOpen,
     mode: 'text',
     item,
@@ -244,9 +251,16 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
 
       {detailOpen && hasDetail && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-          {textError
-            ? textError
-            : resolvedText || (textLoading ? '正在加载详情…' : item.nestedTools?.length ? '已记录以上子步骤调用' : '')}
+          {textError ? (
+            <span className="inline-flex items-center gap-2 text-rose-300">
+              <span>{textError}</span>
+              <button type="button" onClick={retryText} className="underline hover:opacity-80 cursor-pointer">
+                重试
+              </button>
+            </span>
+          ) : (
+            resolvedText || (textLoading ? '正在加载详情…' : item.nestedTools?.length ? '已记录以上子步骤调用' : '')
+          )}
         </div>
       )}
     </div>
@@ -347,21 +361,39 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
 }
 
 function SingleThinkingContent({ item }: { item: ProcessGroupItem }) {
-  const { resolvedText: thinkingText, loading: thinkingLoading, error: thinkingError } = useDeferredEntryField({
+  const {
+    resolvedText: thinkingText,
+    loading: thinkingLoading,
+    error: thinkingError,
+    retry: retryThinking,
+  } = useDeferredEntryField({
     open: true,
     mode: 'thinking',
     item,
   });
   return (
     <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
-      {thinkingError ? thinkingError : thinkingText || (thinkingLoading ? '正在加载思考…' : '')}
+      {thinkingError ? (
+        <span className="inline-flex items-center gap-2">
+          <span>{thinkingError}</span>
+          <button
+            type="button"
+            onClick={retryThinking}
+            className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+          >
+            重试
+          </button>
+        </span>
+      ) : (
+        thinkingText || (thinkingLoading ? '正在加载思考…' : '')
+      )}
     </div>
   );
 }
 
 function SingleToolContent({ item }: { item: ProcessGroupItem }) {
   const hasDeferred = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
-  const { resolvedText, loading, error } = useDeferredEntryField({
+  const { resolvedText, loading, error, retry } = useDeferredEntryField({
     open: true,
     mode: 'text',
     item,
@@ -372,7 +404,12 @@ function SingleToolContent({ item }: { item: ProcessGroupItem }) {
       <NestedToolsList nestedTools={item.nestedTools} />
       {error ? (
         <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-rose-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed">
-          {error}
+          <span className="inline-flex items-center gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
+              重试
+            </button>
+          </span>
         </div>
       ) : resolvedText ? (
         <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
@@ -396,7 +433,12 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const isRunning = item.status === 'running';
   const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
-  const { resolvedText: thinkingText, loading: thinkingLoading, error: thinkingError } = useDeferredEntryField({
+  const {
+    resolvedText: thinkingText,
+    loading: thinkingLoading,
+    error: thinkingError,
+    retry: retryThinking,
+  } = useDeferredEntryField({
     open: detailOpen,
     mode: 'thinking',
     item,
@@ -437,7 +479,20 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
 
       {detailOpen && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
-          {thinkingError ? thinkingError : thinkingText || (thinkingLoading ? '正在加载思考…' : '')}
+          {thinkingError ? (
+            <span className="inline-flex items-center gap-2">
+              <span>{thinkingError}</span>
+              <button
+                type="button"
+                onClick={retryThinking}
+                className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+              >
+                重试
+              </button>
+            </span>
+          ) : (
+            thinkingText || (thinkingLoading ? '正在加载思考…' : '')
+          )}
         </div>
       )}
     </div>

@@ -26,11 +26,13 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   const [fetchedText, setFetchedText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     setFetchedText(null);
     setError(null);
     setLoading(false);
+    setRetryNonce(0);
   }, [conversationId, entryId]);
 
   const hasDeferred = typeof textChars === 'number' && Number.isFinite(textChars) && textChars > 0;
@@ -64,7 +66,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [expanded, hasInline, fetchedText, hasDeferred, conversationId, entryId]);
+  }, [expanded, hasInline, fetchedText, hasDeferred, conversationId, entryId, retryNonce]);
 
   const getToolIcon = () => {
     switch (toolName) {
@@ -134,7 +136,23 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
 
         {expanded && (
           <div className="p-3 bg-[#191816] text-stone-300 font-mono text-[11px] leading-relaxed border-t border-[var(--border-subtle)] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-            {error ? error : resolvedText || (loading ? '正在加载详情…' : '')}
+            {error ? (
+              <span className="inline-flex items-center gap-2 text-rose-300">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setRetryNonce((n) => n + 1);
+                  }}
+                  className="underline hover:opacity-80 cursor-pointer"
+                >
+                  重试
+                </button>
+              </span>
+            ) : (
+              resolvedText || (loading ? '正在加载详情…' : '')
+            )}
           </div>
         )}
       </div>

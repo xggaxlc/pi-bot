@@ -126,15 +126,46 @@ export function applyTranscriptLoad(
   sseLiveConversationId: string | null,
   now: number,
 ): TranscriptWindow {
+  const superseded = sseLiveConversationId !== null && sseLiveConversationId === load.conversationId;
+  const nextLive = superseded ? current.live : load.live ?? null;
+
+  // `?sinceSeq=` 被服务端因墓碑 / 跨 reset / 超页明确回退成权威完整窗口（`delta === false`）时，
+  // 不得继续保留比新窗口更早的缓存条目或旧附件版本，只保留请求在途期间到达的更大 seq 新消息与乐观占位。
+  if (load.delta === false) {
+    const decision = resolveIncomingTopic(current, load);
+    if (decision.kind === 'stale') return current;
+    const topicSeq = decision.topicSeq ?? normalizeTopicSeq(load.topicSeq) ?? null;
+    const croppedIncoming = cropToTopic(load.entries, topicSeq);
+    const loadMax = croppedIncoming.reduce<number | null>(
+      (max, entry) => (isRealSeq(entry.seq) && (max === null || entry.seq > max) ? entry.seq : max),
+      null,
+    );
+    const keptFromCurrent = current.entries.filter(
+      (entry) =>
+        !isRealSeq(entry.seq) ||
+        (loadMax !== null && entry.seq > loadMax && (topicSeq === null || entry.seq >= topicSeq)),
+    );
+    const merged =
+      croppedIncoming.length === 0
+        ? keptFromCurrent
+        : mergeThreadEntries(keptFromCurrent, croppedIncoming, now).entries;
+    return {
+      entries: merged,
+      truncated: Boolean(load.truncated),
+      entriesCursor: load.entriesCursor ?? null,
+      topicSeq,
+      live: nextLive,
+    };
+  }
+
   // 增量响应（`?sinceSeq=` 命中 `delta: true`）不携带 `entriesCursor` / `truncated`，保留本地缓存窗口的游标。
   const incoming: TranscriptIncomingWindow = load.delta
     ? { entries: load.entries, topicSeq: load.topicSeq }
     : load;
   const absorbed = applyTranscriptTopicWindow(current, incoming, now);
-  const superseded = sseLiveConversationId !== null && sseLiveConversationId === load.conversationId;
   return {
     ...absorbed.window,
-    live: superseded ? current.live : load.live ?? null,
+    live: nextLive,
   };
 }
 

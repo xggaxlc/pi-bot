@@ -509,7 +509,7 @@ app.get('/api/events', async (c) => {
               }
             }
           } else {
-            const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT);
+            const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true });
             if (!closed) {
               // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
               maxSentSeq = 0;
@@ -533,7 +533,7 @@ app.get('/api/events', async (c) => {
         }
       } else {
         const [transcript, live] = await Promise.all([
-          platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT),
+          platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
           platform.liveState(conversationId),
         ]);
         if (!closed) {

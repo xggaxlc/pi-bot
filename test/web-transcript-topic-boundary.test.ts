@@ -382,6 +382,44 @@ test('applyTranscriptLoad：delta=true 增量模式保留本地已有的 entries
   assert.equal(next.truncated, true);
 });
 
+test('applyTranscriptLoad：delta=false 全量回退时清掉更早缓存与已删附件版本，只保在途更大 SSE 与乐观条', () => {
+  const cached = {
+    entries: [
+      entry({ id: '50', seq: 50, text: '更早页带旧附件' }),
+      entry({ id: '150', seq: 150, text: '旧缓存里的附件版本' }),
+      entry({ id: '201', seq: 201, text: '请求在途刚到的 SSE' }),
+      entry({ id: 'temp-1', seq: Number.MAX_SAFE_INTEGER, text: '刚点发送的乐观消息' }),
+    ],
+    truncated: false,
+    live: null,
+    entriesCursor: null,
+    topicSeq: 10,
+  };
+  const fallback = applyTranscriptLoad(
+    cached,
+    {
+      conversationId: DM,
+      entries: [
+        entry({ id: '101', seq: 101, text: '窗口起点' }),
+        entry({ id: '150', seq: 150, text: '已删附件后的权威版本' }),
+        entry({ id: '200', seq: 200, text: '窗口末尾' }),
+      ],
+      truncated: true,
+      delta: false,
+      entriesCursor: 'cursor-101',
+      live: null,
+      topicSeq: 10,
+    },
+    null,
+    5000,
+  );
+  // seq=50 的旧页缓存与 seq=150 的旧附件版本不得保留；101..200、在途 SSE(201)、乐观(temp-1) 应存在
+  assert.deepEqual(ids(fallback), ['101', '150', '200', '201', 'temp-1']);
+  assert.equal(fallback.entries.find((e) => e.id === '150')?.text, '已删附件后的权威版本');
+  assert.equal(fallback.entriesCursor, 'cursor-101');
+  assert.equal(fallback.truncated, true);
+});
+
 test('useLoadEarlierMessages：随 [conversationId, topicSeq] 复位 exhausted、提供 more 状态并在落盘前采样滚动位置', () => {
   const src = readWebSource('features/chat/area/useLoadEarlierMessages.ts');
   assert.ok(src.includes('[conversationId, topicSeq]'), '同会话 Reset 后 topicSeq 变化必须复位 exhausted');

@@ -348,3 +348,56 @@ test('优化一/二/三：bootstrap 带 dmConversationIds；?sinceSeq= 走 delta
   assert.ok(resetFallback.body.entries.some((e: { text: string }) => e.text === '新话题消息'));
   assert.equal(resetFallback.body.entries.some((e: { text: string }) => e.text === '第一句'), false);
 });
+
+test('长会话翻页不漏上下文压缩分隔条（即使 anchorSeq 跨页边界前移）', async () => {
+  const bot = platform.store.createBot({ name: 'CompactionPageBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  // 制造跨 3 页边界的场景：在第 125、215 条后插入 pi.compaction，并将 head 指回距其 80 条之前
+  const chatSeqs: number[] = [];
+  const compactionIds: string[] = [];
+  for (let i = 0; i < 240; i += 1) {
+    const seq = await appendChat(cid, `msg-${i}`);
+    chatSeqs.push(seq);
+    if (i === 125 || i === 215) {
+      const headTarget = chatSeqs[Math.max(0, chatSeqs.length - 80)]!;
+      const compId = await platform.harnessInstance.commit(async (tx) => {
+        const rec = await tx.appendEntry(Number(cid) as never, {
+          kind: 'pi.compaction',
+          head: Number(headTarget) as never,
+          model: [{ role: 'user', content: [{ type: 'text', text: `summary-at-${i}` }] }],
+          data: { at: Date.now() },
+        } as never);
+        return String(rec.id);
+      }, BACKGROUND_CONTEXT);
+      compactionIds.push(compId);
+    }
+  }
+
+  const collectedIds: string[] = [];
+  const first = await getJson(`/api/threads/${encodeURIComponent(cid)}`);
+  assert.equal(first.status, 200);
+  collectedIds.push(...(first.body.entries as Array<{ id: string }>).map((e) => e.id));
+
+  let cursor = first.body.entriesCursor as string | null;
+  let pages = 0;
+  while (cursor) {
+    pages += 1;
+    assert.ok(pages < 10, '分页应有限收敛');
+    const page = await getJson(
+      `/api/threads/${encodeURIComponent(cid)}/entries?withinTopic=1&cursor=${encodeURIComponent(cursor)}&limit=${TRANSCRIPT_WINDOW_DEFAULT}`,
+    );
+    assert.equal(page.status, 200);
+    collectedIds.push(...(page.body.entries as Array<{ id: string }>).map((e) => e.id));
+    cursor = page.body.nextCursor ?? null;
+  }
+
+  // 每条消息和每条压缩分隔条都应恰好出现 1 次（0 丢失、0 重复）
+  const expectedTotal = chatSeqs.length + compactionIds.length;
+  assert.equal(collectedIds.length, expectedTotal, '翻完所有页总条数应与真实条数一致');
+  assert.equal(new Set(collectedIds).size, expectedTotal, '不应有重复条目或漏页');
+  for (const cidComp of compactionIds) {
+    assert.ok(collectedIds.includes(cidComp), `压缩分隔条 ${cidComp} 不得在翻页切片时漏掉`);
+  }
+});

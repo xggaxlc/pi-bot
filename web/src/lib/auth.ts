@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react';
+import { clearDmConversationCache } from './dmThreadCache';
+import { clearTranscriptMemoryCache } from './transcriptCache';
 
 export interface AuthClientState {
   /** 当前是否需要用户输入密码才能继续访问工作区。 */
@@ -32,6 +34,8 @@ export function resetAuthState(): void {
 }
 
 export function markAuthRequired(): void {
+  clearTranscriptMemoryCache();
+  clearDmConversationCache();
   if (currentState.required && currentState.enabled) return;
   currentState = Object.freeze({
     required: true,

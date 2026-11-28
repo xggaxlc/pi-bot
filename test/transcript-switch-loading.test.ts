@@ -541,4 +541,47 @@ test('Optimization 1/2/4：knownConversationId 跳过 listThreads、404 自愈�
   assert.equal(preserved.entries.length, 100);
   assert.equal(preserved.entriesCursor, 'cur-before-1');
   assert.equal(preserved.truncated, true);
+
+  // 8. 仅保留会话内内存缓存（不写 IndexedDB / localStorage），且锁屏或退出登录时必须清空全部缓存
+  assert.equal('schedulePersistTranscript' in cacheMod, false, '不应提供 IndexedDB 落盘写入');
+  assert.equal(/\blocalStorage\b\s*\./.test(readWebSource('lib/dmThreadCache.ts')), false, '不应读写 localStorage');
+  const dmCacheMod = await importWeb<any>('lib/dmThreadCache');
+  const authMod = await importWeb<any>('lib/auth');
+  dmCacheMod.setCachedDmConversationId('bot-a', 'c-many');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-a'), 'c-many');
+  assert.ok(cacheMod.getMemoryCachedTranscript('bot-a', 'c-many'));
+  authMod.markAuthRequired();
+  assert.equal(cacheMod.getMemoryCachedTranscript('bot-a', 'c-many'), null, '锁屏必须清空会话内容缓存');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-a'), null, '锁屏必须清空 DM cid 缓存');
+
+  dmCacheMod.setCachedDmConversationId('bot-b', 'c-b-1');
+  cacheMod.putMemoryCachedTranscript({
+    botId: 'bot-b',
+    conversationId: 'c-b-1',
+    entries: [{ id: 'b1', seq: 1 }],
+    truncated: false,
+    entriesCursor: null,
+    topicSeq: 0,
+    updatedAt: 1,
+  });
+  await authMod.logoutSession(async () => new Response('{}', { status: 200 }));
+  assert.equal(cacheMod.getMemoryCachedTranscript('bot-b', 'c-b-1'), null, '登出必须清空会话内容缓存');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-b'), null, '登出必须清空 DM cid 缓存');
+
+  // 9. loadTranscript 透传 delta: false 三态（不把 delta: false 吞成 undefined）
+  let receivedDelta: boolean | undefined = true;
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-fallback',
+    fetchDetail: async () => ({
+      entries: [{ id: 'f1', seq: 20 }],
+      truncated: true,
+      delta: false,
+      entriesCursor: 'cur-20',
+    }),
+    onLoaded: (result) => {
+      receivedDelta = result.delta;
+    },
+  });
+  assert.equal(receivedDelta, false);
 });

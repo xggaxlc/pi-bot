@@ -24,8 +24,6 @@ import {
   evictCachedTranscript,
   getMemoryCachedTranscript,
   putMemoryCachedTranscript,
-  readPersistedTranscript,
-  schedulePersistTranscript,
 } from '../lib/transcriptCache';
 import { useAuthState } from '../lib/auth';
 import { useHashRoute } from './useHashRoute';
@@ -167,7 +165,6 @@ export default function App() {
         updatedAt: Date.now(),
       };
       putMemoryCachedTranscript(snapshot);
-      schedulePersistTranscript(snapshot);
     }
 
     const knownConversationId = getCachedDmConversationId(botId);
@@ -180,7 +177,6 @@ export default function App() {
       isCurrent,
       knownConversationId,
       cachedWindow,
-      readPersistedCache: (cid) => readPersistedTranscript(botId, cid),
       listThreads: (id) =>
         api<Array<{ conversationId: string; kind: string; archived?: boolean }>>(
           `/api/threads?botId=${encodeURIComponent(id)}`,
@@ -271,7 +267,6 @@ export default function App() {
           updatedAt: Date.now(),
         };
         putMemoryCachedTranscript(nextSnapshot);
-        schedulePersistTranscript(nextSnapshot);
       },
       onIdle: () => {
         loadedWindowOwnerRef.current = null;
@@ -316,8 +311,21 @@ export default function App() {
       updatedAt: Date.now(),
     };
     putMemoryCachedTranscript(snapshot);
-    schedulePersistTranscript(snapshot);
   }, [activeBotId, conversationId, entries, transcriptTruncated, entriesCursor, topicSeq]);
+
+  useEffect(() => {
+    if (!auth.required) return;
+    transcriptSeqRef.current += 1;
+    loadedWindowOwnerRef.current = null;
+    const cleared = beginTranscriptSwitch();
+    setTranscript(cleared.state);
+    setEntries(cleared.entries);
+    setTranscriptTruncated(cleared.truncated);
+    setEntriesCursor(cleared.entriesCursor);
+    setTopicSeq(cleared.topicSeq);
+    setLiveState(cleared.live);
+    setConversationId(cleared.conversationId);
+  }, [auth.required]);
 
   useEffect(() => {
     if (!activeBotId) return;

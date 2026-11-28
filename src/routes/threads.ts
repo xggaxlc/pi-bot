@@ -135,8 +135,8 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const [transcript, live, thread] = await Promise.all([
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
-        ? platform.transcriptWindow(target, TRANSCRIPT_PAGE).then((win) => ({ ...win, truncated: false }))
-        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT),
+        ? platform.transcriptWindow(target, TRANSCRIPT_PAGE, { sliceBySeq: true }).then((win) => ({ ...win, truncated: false }))
+        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
       platform.liveState(conversationId),
       // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
@@ -558,7 +558,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const isVideo = contentType.startsWith('video/');
       const inline = isImage || (isVideo && !requestedFilename);
       const etag = `W/"${totalSize}-${Math.trunc(stat.mtimeMs)}"`;
-      const cacheControl = 'private, max-age=604800, immutable';
+      const cacheControl = 'private, max-age=3600';
       const headers: Record<string, string> = {
         'Content-Type': contentType,
         'Content-Disposition': buildUploadContentDisposition(name, { inline, requestedFilename }),

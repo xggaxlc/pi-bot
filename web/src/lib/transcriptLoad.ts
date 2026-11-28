@@ -148,8 +148,6 @@ export interface TranscriptThreadSummary {
   archived?: boolean;
 }
 
-export const IDB_HYDRATE_BUDGET_MS = 50;
-
 export interface TranscriptDetail {
   thread?: {
     conversationId?: string;
@@ -182,12 +180,10 @@ export interface LoadTranscriptDeps {
    * 每个 `await` 之后都要问一次，过期就安静退出，绝不回填。
    */
   isCurrent: () => boolean;
-  /** 已知的活跃 DM 会话 ID（来自 `/api/bootstrap` 或本地缓存），传了可跳过 `listThreads`。 */
+  /** 已知的活跃 DM 会话 ID（来自 `/api/bootstrap` 或内存缓存），传了可跳过 `listThreads`。 */
   knownConversationId?: string | null;
   /** 同步命中的内存缓存窗口，传了可 0ms 渲染并以 `sinceSeq` 增量拉取。 */
   cachedWindow?: CachedTranscriptWindow | null;
-  /** 可选：读取 IndexedDB 持久缓存（冷启动限时等待 `IDB_HYDRATE_BUDGET_MS`）。 */
-  readPersistedCache?: (conversationId: string) => Promise<CachedTranscriptWindow | null>;
   listThreads: (botId: string) => Promise<TranscriptThreadSummary[] | null | undefined>;
   /** 这个 Bot 还没有 DM 线程时让后端建一个（前端不自己造 id）。 */
   ensureThread: (botId: string) => Promise<{ conversationId: string } | null | undefined>;
@@ -209,34 +205,15 @@ export interface LoadTranscriptDeps {
   onError: (message: string, cause?: unknown, meta?: { hydratedFromCache?: boolean }) => void;
 }
 
-async function readPersistedWithinBudget(
-  reader: ((conversationId: string) => Promise<CachedTranscriptWindow | null>) | undefined,
-  conversationId: string,
-  budgetMs = IDB_HYDRATE_BUDGET_MS,
-): Promise<CachedTranscriptWindow | null> {
-  if (!reader) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      reader(conversationId).catch(() => null),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), budgetMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
 function isNotFoundError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { status?: unknown }).status === 404);
 }
 
 /**
  * 聊天记录加载：
- * - 若有 `knownConversationId`（来自 `bootstrap` 或本地缓存），跳过 `listThreads` 直接拉 `fetchDetail`（省 1 轮 RTT）；
- * - 若命中内存 LRU 或快速 IndexedDB 缓存，先 `onHydrateCache` 秒开，再带 `sinceSeq` 增量同步；
- * - 若直连 404 或返回空，自愈回退到 `listThreads -> ensureThread -> fetchDetail`。
+ * - 若有 `knownConversationId`（来自 `bootstrap` 或内存缓存），跳过 `listThreads` 直接拉 `fetchDetail`（省 1 轮 RTT）；
+ * - 若命中内存 LRU 缓存，先 `onHydrateCache` 秒开，再带 `sinceSeq` 增量同步；
+ * - 若直连 404 或校验失效，自愈回退到 `listThreads -> ensureThread -> fetchDetail`。
  */
 export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
   const { botId, isCurrent } = deps;
@@ -273,12 +250,6 @@ export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
         deps.cachedWindow.entries.length > 0
       ) {
         hydratedCache = deps.cachedWindow;
-      } else if (deps.readPersistedCache) {
-        const persisted = await readPersistedWithinBudget(deps.readPersistedCache, knownCid);
-        if (!isCurrent()) return;
-        if (persisted && persisted.botId === botId && persisted.conversationId === knownCid && persisted.entries.length > 0) {
-          hydratedCache = persisted;
-        }
       }
 
       if (hydratedCache) {
@@ -353,7 +324,7 @@ export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
       conversationId,
       entries: detail.entries ?? [],
       truncated: Boolean(detail.truncated),
-      delta: Boolean(detail.delta),
+      ...(detail.delta !== undefined ? { delta: Boolean(detail.delta) } : {}),
       live: detail.live ?? null,
       entriesCursor: detail.entriesCursor ?? null,
       topicSeq: detail.topicSeq ?? null,

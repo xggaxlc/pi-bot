@@ -176,11 +176,13 @@ function MessageRendererImpl({
   const [thinkingLoading, setThinkingLoading] = useState(false);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
+  const [thinkingRetryNonce, setThinkingRetryNonce] = useState(0);
 
   useEffect(() => {
     setFetchedThinking(null);
     setThinkingError(null);
     setThinkingLoading(false);
+    setThinkingRetryNonce(0);
   }, [thinkingConversationId, thinkingEntryId]);
 
   useEffect(() => {
@@ -206,7 +208,7 @@ function MessageRendererImpl({
     return () => {
       cancelled = true;
     };
-  }, [thinkOpen, reasoningText, fetchedThinking, thinkingConversationId, thinkingEntryId]);
+  }, [thinkOpen, reasoningText, fetchedThinking, thinkingConversationId, thinkingEntryId, thinkingRetryNonce]);
 
   // The markdown element map must be **identity stable** across renders (C1/D122) — see `buildMarkdownComponents`.
   //
@@ -254,13 +256,25 @@ function MessageRendererImpl({
           </button>
           {thinkOpen && (
             <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-[var(--border-strong)] text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
-              {thinkingError
-                ? thinkingError
-                : reasoningText || fetchedThinking
-                  ? (reasoningText || fetchedThinking)
-                  : thinkingLoading
-                    ? '正在加载思考…'
-                    : ''}
+              {thinkingError ? (
+                <span className="inline-flex items-center gap-2">
+                  <span>{thinkingError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThinkingError(null);
+                      setThinkingRetryNonce((n) => n + 1);
+                    }}
+                    className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+                  >
+                    重试
+                  </button>
+                </span>
+              ) : reasoningText || fetchedThinking
+                ? (reasoningText || fetchedThinking)
+                : thinkingLoading
+                  ? '正在加载思考…'
+                  : ''}
             </div>
           )}
         </div>

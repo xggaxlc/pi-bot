@@ -516,7 +516,7 @@ export class Platform {
   async editQueueItem(conversationId: string, submissionId: string, text: string, options?: Parameters<ConversationService['editQueueItem']>[3]): Promise<boolean> { return await this.conversations.editQueueItem(conversationId, submissionId, text, options); }
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.cancelQueueItem(conversationId, submissionId); }
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> { return await this.conversations.transcript(conversationId, limit); }
-  async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT) { return await this.conversations.transcriptWindow(conversationId, limit); }
+  async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT, options?: { sliceBySeq?: boolean }) { return await this.conversations.transcriptWindow(conversationId, limit, options); }
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> { return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit); }
   taskConversationId(conversationId: string, boardTaskId: string): string { return this.conversations.taskConversationId(conversationId, boardTaskId); }
   async transcriptPage(conversationId: string, options: { limit: number; cursor?: Cursor }) { return await this.conversations.transcriptPage(conversationId, options); }
