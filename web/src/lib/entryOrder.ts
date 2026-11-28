@@ -52,6 +52,19 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
       next = { ...next, thinking: existing.thinking };
       delete next.thinkingChars;
     }
+    // 已展开并写入 store 的工具输出 / 压缩摘要正文，同样不被只有 textChars 的投影盖掉（D264 扩展）。
+    const existingText = typeof existing?.text === 'string' ? existing.text.trim() : '';
+    const incomingText = typeof next.text === 'string' ? next.text.trim() : '';
+    if (
+      existing &&
+      existingText &&
+      !incomingText &&
+      typeof next.textChars === 'number' &&
+      next.textChars > 0
+    ) {
+      next = { ...next, text: existing.text };
+      delete next.textChars;
+    }
     byId.set(entry.id, next);
   }
   return orderEntries(Array.from(byId.values()));

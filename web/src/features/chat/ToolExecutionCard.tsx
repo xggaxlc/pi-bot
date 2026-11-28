@@ -1,23 +1,70 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Terminal, FileText, Globe, Paperclip, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
 import { getToolLabel } from '../../lib/processGroup';
+import { api } from '../../lib/api';
+import { entryContentPath } from '../../lib/entryThinking';
+import { patchEntryText } from '../../app/appStore';
 
 interface ToolExecutionCardProps {
   toolName?: string;
   text: string;
+  textChars?: number;
+  entryId?: string;
+  conversationId?: string;
   status?: 'running' | 'success' | 'error';
 }
 
 export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   toolName = 'tool',
   text,
+  textChars,
+  entryId,
+  conversationId,
   status = 'success',
 }) => {
   const [open, setOpen] = useState(false);
+  const [fetchedText, setFetchedText] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFetchedText(null);
+    setError(null);
+    setLoading(false);
+  }, [conversationId, entryId]);
+
+  const hasDeferred = typeof textChars === 'number' && Number.isFinite(textChars) && textChars > 0;
+  const hasInline = text.trim().length > 0;
   // 只在**真有输出内容**时才给「详情」入口，与 `ProcessStepGroup` 的 `ToolDetailRow` 同一原则：
   // 没有输出的工具条目（被中断 / 超时的调用）以前也能点开，展开后只剩一个带 padding 的空黑块。
-  const hasDetail = text.trim().length > 0;
+  const hasDetail = hasInline || hasDeferred;
   const expanded = open && hasDetail;
+  const resolvedText = hasInline ? text : (fetchedText ?? '');
+
+  useEffect(() => {
+    if (!expanded) return;
+    if (hasInline || fetchedText !== null || !hasDeferred) return;
+    if (!conversationId || !entryId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void api<{ text?: string }>(entryContentPath(conversationId, entryId))
+      .then((result) => {
+        if (cancelled) return;
+        const nextText = result?.text ?? '';
+        setFetchedText(nextText);
+        patchEntryText(entryId, nextText, conversationId);
+      })
+      .catch(() => {
+        if (!cancelled) setError('工具详情加载失败，请稍后重试');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, hasInline, fetchedText, hasDeferred, conversationId, entryId]);
 
   const getToolIcon = () => {
     switch (toolName) {
@@ -87,7 +134,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
 
         {expanded && (
           <div className="p-3 bg-[#191816] text-stone-300 font-mono text-[11px] leading-relaxed border-t border-[var(--border-subtle)] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-            {text}
+            {error ? error : resolvedText || (loading ? '正在加载详情…' : '')}
           </div>
         )}
       </div>

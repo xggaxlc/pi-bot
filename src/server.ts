@@ -16,12 +16,11 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
-import { conversationIdOf } from './runtime/ids.js';
 import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
+import { inspectSinceSeqSafety } from './runtime/since-seq-safety.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -198,7 +197,16 @@ registerAuth(app);
 registerProviderAuth(app, platform.models);
 
 app.get('/api/bootstrap', async (c) => {
-  const bots = platform.store.listBots();
+  const [bots, dmThreads] = await Promise.all([
+    Promise.resolve(platform.store.listBots()),
+    platform.listThreads(),
+  ]);
+  const dmConversationIds: Record<string, string> = {};
+  for (const thread of dmThreads) {
+    if (!thread.archived && thread.botId && thread.conversationId && !dmConversationIds[thread.botId]) {
+      dmConversationIds[thread.botId] = thread.conversationId;
+    }
+  }
   return c.json({
     version: getHealthStatus().version,
     auth: {
@@ -219,6 +227,7 @@ app.get('/api/bootstrap', async (c) => {
       values: resolveSettings().values,
     },
     statuses: platform.botStatuses(),
+    dmConversationIds,
     schedules: platform.listScheduledTasks(),
     extensions: platform.extensionHost.listExtensions(),
     defaultTimezone: resolveDefaultTimezone(),
@@ -469,38 +478,8 @@ app.get('/api/events', async (c) => {
     let maxSentSeq = sinceSeq;
     if (conversationId && !closed) {
       if (sinceSeq > 0) {
-        const inspectSinceSeqSafety = async (): Promise<boolean> => {
-          try {
-            const conv = await platform.harnessInstance.conversation(
-              conversationIdOf(conversationId),
-              BACKGROUND_CONTEXT,
-            );
-            if (!conv) return false;
-            const [rawTail, rawDelta] = await Promise.all([
-              conv.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT),
-              conv.entries(
-                { order: 'ascending' },
-                HISTORY_PAGE_MAX,
-                { after: sinceSeq, order: 'ascending' },
-                BACKGROUND_CONTEXT,
-              ),
-            ]);
-            const latestId = rawTail.items[0] ? Number(rawTail.items[0].id) : 0;
-            // Stale sinceSeq past DB tip (e.g. DB restore/reset/empty thread) must fall back to full snapshot.
-            if (!Number.isSafeInteger(latestId) || latestId < sinceSeq) return false;
-            // More than one page, topic reset, or attachment tombstone affecting older entries requires snapshot.
-            if (rawDelta.next) return false;
-            if (rawDelta.items.some((r) => r.kind === 'pi.reset' || r.kind === 'app.bot-file-removed')) {
-              return false;
-            }
-            return true;
-          } catch {
-            return false;
-          }
-        };
-
         const [deltaSafe, delta, live] = await Promise.all([
-          inspectSinceSeqSafety(),
+          inspectSinceSeqSafety(platform, conversationId, sinceSeq),
           platform.historyPage(conversationId, {
             limit: HISTORY_PAGE_MAX,
             cursor: { after: sinceSeq, order: 'ascending' },

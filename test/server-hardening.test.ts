@@ -57,9 +57,16 @@ test('GET /api/bots/:id/uploads/:name asynchronously serves uploaded files and h
   const res = await app.request(`/api/bots/${bot.id}/uploads/${fileName}`);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
-  assert.equal(res.headers.get('cache-control'), 'private, max-age=3600');
+  assert.equal(res.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  const etag = res.headers.get('etag');
+  assert.ok(etag, 'uploads response should include ETag');
   const text = await res.text();
   assert.equal(text, fileContent);
+
+  const res304 = await app.request(`/api/bots/${bot.id}/uploads/${fileName}`, {
+    headers: { 'if-none-match': etag! },
+  });
+  assert.equal(res304.status, 304);
 
   // 2. 文件不存在返回 404
   const res404 = await app.request(`/api/bots/${bot.id}/uploads/non-existent.png`);

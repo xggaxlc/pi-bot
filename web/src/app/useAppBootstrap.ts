@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import { isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
+import { getAuthState, isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
+import { seedDmConversationIds } from '../lib/dmThreadCache';
 import { actions, pruneUnreadBots, store } from '../store/state';
 import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPayload } from '../types';
 import {
@@ -54,6 +55,10 @@ export async function refreshTasksAndApprovals(): Promise<void> {
 export function useAppBootstrap(conversationId: string | null) {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [topicsLoaded, setTopicsLoaded] = useState(false);
+  const topicsLoadedCidRef = useRef<string | null>(null);
+  const topicsLoadingCidRef = useRef<string | null>(null);
+  const topicsReqSeqRef = useRef(0);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -61,6 +66,9 @@ export function useAppBootstrap(conversationId: string | null) {
       markAuthAuthenticated(Boolean(data.auth?.enabled));
       setBootstrapError(null);
       if (data.version) setSystemVersion(data.version);
+      if (data.dmConversationIds && typeof data.dmConversationIds === 'object') {
+        seedDmConversationIds(data.dmConversationIds);
+      }
       const nextBots = data.bots || [];
       setBots(nextBots);
       // 别的窗口删了 Bot：把它的未读行与水线一起丢掉（残留会让侧栏徽标与标题栏总数挂着幽灵数字）。
@@ -97,42 +105,84 @@ export function useAppBootstrap(conversationId: string | null) {
 
   const loadTasksAndApprovals = useCallback(refreshTasksAndApprovals, []);
 
+  // 先完成 bootstrap（并让出首屏连接槽给聊天记录），再拉看板任务与审批，避免外网 HTTP/1.1 并发争抢。
   useEffect(() => {
-    loadBootstrap();
-    loadTasksAndApprovals();
+    void loadBootstrap().finally(() => {
+      if (!getAuthState().required) {
+        void loadTasksAndApprovals();
+      }
+    });
   }, [loadBootstrap, loadTasksAndApprovals]);
 
-  /** 话题列表只有 App 拉：Sidebar 渲染它，查看器用同一个对象，避免两处各 fetch 一份。 */
+  /** 话题列表只在展开「历史话题」或手动刷新时按需拉取，不在每次切 Bot 时全表扫描（最高 5 万条记录）。 */
   const loadTopics = useCallback(async () => {
-    if (!conversationId) {
+    const cid = conversationId;
+    const seq = ++topicsReqSeqRef.current;
+    if (!cid) {
+      topicsLoadedCidRef.current = null;
+      topicsLoadingCidRef.current = null;
+      setTopicsLoaded(false);
       setTopics([]);
       setTopicsTruncated(false);
       setTopicsError('');
+      setTopicsLoading(false);
       return;
     }
+    topicsLoadingCidRef.current = cid;
     setTopicsLoading(true);
     setTopicsError('');
     try {
-      const data = await api<TopicsPayload>(`/api/threads/${encodeURIComponent(conversationId)}/topics`);
+      const data = await api<TopicsPayload>(`/api/threads/${encodeURIComponent(cid)}/topics`);
+      if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics(data.topics ?? []);
       setTopicsTruncated(Boolean(data.truncated));
+      topicsLoadedCidRef.current = cid;
+      setTopicsLoaded(true);
     } catch (err) {
+      if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics([]);
       setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
     } finally {
-      setTopicsLoading(false);
+      if (seq === topicsReqSeqRef.current) {
+        if (topicsLoadingCidRef.current === cid) topicsLoadingCidRef.current = null;
+        setTopicsLoading(false);
+      }
     }
   }, [conversationId]);
 
-  useEffect(() => {
+  const ensureTopicsLoaded = useCallback(() => {
+    if (!conversationId) return;
+    if (topicsLoadedCidRef.current === conversationId) return;
+    // 用 conversationId 精确防重，避免子组件 effect 先于父级 conversationId 复位 effect 时误读旧的 topicsLoading=true。
+    if (topicsLoadingCidRef.current === conversationId) return;
     void loadTopics();
-  }, [loadTopics]);
+  }, [conversationId, loadTopics]);
+
+  const refreshTopicsIfLoaded = useCallback(async () => {
+    if (!conversationId) return;
+    if (topicsLoadedCidRef.current !== conversationId) return;
+    await loadTopics();
+  }, [conversationId, loadTopics]);
+
+  useEffect(() => {
+    topicsReqSeqRef.current += 1;
+    topicsLoadedCidRef.current = null;
+    topicsLoadingCidRef.current = null;
+    setTopicsLoaded(false);
+    setTopics([]);
+    setTopicsTruncated(false);
+    setTopicsError('');
+    setTopicsLoading(false);
+  }, [conversationId]);
 
   return {
     loadBootstrap,
     loadBootstrapRef,
     loadTasksAndApprovals,
     loadTopics,
+    ensureTopicsLoaded,
+    refreshTopicsIfLoaded,
+    topicsLoaded,
     bootstrapping,
     bootstrapError,
   };

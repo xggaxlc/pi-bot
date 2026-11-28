@@ -21,8 +21,8 @@ import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
 import { api } from '../../lib/api';
-import { thinkingPath } from '../../lib/entryThinking';
-import { patchEntryThinking } from '../../app/appStore';
+import { entryContentPath, thinkingPath } from '../../lib/entryThinking';
+import { patchEntryText, patchEntryThinking } from '../../app/appStore';
 import { store } from '../../store/state';
 
 function ToolStepIcon({ toolName }: { toolName?: string }) {
@@ -114,14 +114,83 @@ function NestedToolsList({ nestedTools }: { nestedTools?: readonly ProcessNested
   );
 }
 
+function useDeferredEntryField(params: {
+  open: boolean;
+  mode: 'thinking' | 'text';
+  item: ProcessGroupItem;
+  enabled?: boolean;
+}) {
+  const { open, mode, item, enabled = true } = params;
+  const [fetched, setFetched] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cid = item.conversationId || store.get().threads.conversationId;
+  const inline = mode === 'thinking' ? (item.text ?? '').trim() : item.text ?? '';
+  const hasInline = Boolean((item.text ?? '').trim());
+  const canFetchText =
+    mode === 'thinking' || (typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0);
+  const resolvedText = hasInline ? inline : (fetched ?? '');
+
+  useEffect(() => {
+    setFetched(null);
+    setError(null);
+    setLoading(false);
+  }, [item.entryId, cid, mode]);
+
+  useEffect(() => {
+    if (!open || !enabled) return;
+    if (item.status === 'running' || item.status === 'pending') return;
+    if (hasInline || fetched !== null || !canFetchText) return;
+    const entryId = item.entryId;
+    if (!entryId || !cid) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const path = mode === 'thinking' ? thinkingPath(cid, entryId) : entryContentPath(cid, entryId);
+    void api<{ thinking?: string; text?: string }>(path)
+      .then((result) => {
+        if (cancelled) return;
+        if (mode === 'thinking') {
+          const text = result?.thinking ?? '';
+          setFetched(text);
+          patchEntryThinking(entryId, text, cid);
+        } else {
+          const text = result?.text ?? '';
+          setFetched(text);
+          patchEntryText(entryId, text, cid);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(mode === 'thinking' ? '思考内容加载失败，请稍后重试' : '工具详情加载失败，请稍后重试');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, enabled, mode, item.status, hasInline, fetched, canFetchText, item.entryId, cid]);
+
+  return { resolvedText, loading, error };
+}
+
 function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
+  const hasDeferred = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   // 只有**真有内容可看**时才给「详情」入口。以前这里把「已完成」也算成可展开的理由，
   // 于是没有输出（被中断 / 超时的 bash 之类）的完成项也能点开，展开后只剩一个带 padding 的空黑块。
-  const hasDetail = Boolean(item.text?.trim()) || Boolean(item.nestedTools?.length);
+  const hasDetail = Boolean(item.text?.trim()) || hasDeferred || Boolean(item.nestedTools?.length);
   const canToggleDetail = hasDetail;
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
+  const { resolvedText, loading: textLoading, error: textError } = useDeferredEntryField({
+    open: detailOpen,
+    mode: 'text',
+    item,
+    enabled: hasDeferred,
+  });
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -175,7 +244,9 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
 
       {detailOpen && hasDetail && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-          {item.text || (item.nestedTools?.length ? '已记录以上子步骤调用' : '')}
+          {textError
+            ? textError
+            : resolvedText || (textLoading ? '正在加载详情…' : item.nestedTools?.length ? '已记录以上子步骤调用' : '')}
         </div>
       )}
     </div>
@@ -275,42 +346,61 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
   return { text: '处理中…', includesToolLabel: false };
 }
 
+function SingleThinkingContent({ item }: { item: ProcessGroupItem }) {
+  const { resolvedText: thinkingText, loading: thinkingLoading, error: thinkingError } = useDeferredEntryField({
+    open: true,
+    mode: 'thinking',
+    item,
+  });
+  return (
+    <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
+      {thinkingError ? thinkingError : thinkingText || (thinkingLoading ? '正在加载思考…' : '')}
+    </div>
+  );
+}
+
+function SingleToolContent({ item }: { item: ProcessGroupItem }) {
+  const hasDeferred = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
+  const { resolvedText, loading, error } = useDeferredEntryField({
+    open: true,
+    mode: 'text',
+    item,
+    enabled: hasDeferred,
+  });
+  return (
+    <div className="space-y-1.5">
+      <NestedToolsList nestedTools={item.nestedTools} />
+      {error ? (
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-rose-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed">
+          {error}
+        </div>
+      ) : resolvedText ? (
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+          {resolvedText}
+        </div>
+      ) : loading ? (
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-400 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed">
+          正在加载详情…
+        </div>
+      ) : !item.nestedTools?.length && (item.status === 'running' || item.status === 'pending') ? (
+        // 已完成又没有输出：没有可展示的内容，渲染层不留空容器。
+        <div className="py-1 text-xs text-[var(--text-muted)]">
+          {item.status === 'running' ? '正在执行…' : '等待执行…'}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
-  const [fetchedText, setFetchedText] = useState<string | null>(null);
-  const [thinkingLoading, setThinkingLoading] = useState(false);
-  const [thinkingError, setThinkingError] = useState<string | null>(null);
   const isRunning = item.status === 'running';
   const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
-  const thinkingText = (item.text ?? '').trim() || fetchedText || '';
-
-  useEffect(() => {
-    if (!detailOpen) return;
-    if (thinkingText) return;
-    const entryId = item.entryId;
-    if (!entryId) return;
-    const conversationId = store.get().threads.conversationId;
-    if (!conversationId) return;
-    let cancelled = false;
-    setThinkingLoading(true);
-    setThinkingError(null);
-    void api<{ thinking?: string }>(thinkingPath(conversationId, entryId))
-      .then((result) => {
-        if (cancelled) return;
-        const text = result?.thinking ?? '';
-        setFetchedText(text);
-        patchEntryThinking(entryId, text);
-      })
-      .catch(() => {
-        if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');
-      })
-      .finally(() => {
-        if (!cancelled) setThinkingLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [detailOpen, thinkingText, item.entryId]);
+  const { resolvedText: thinkingText, loading: thinkingLoading, error: thinkingError } = useDeferredEntryField({
+    open: detailOpen,
+    mode: 'thinking',
+    item,
+  });
 
   return (
     <div className="min-w-0 pl-3">
@@ -512,24 +602,9 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       {open && (
         <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
           {isSingleTool ? (
-            <div className="space-y-1.5">
-              <NestedToolsList nestedTools={singleItem.nestedTools} />
-              {singleItem.text ? (
-                <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-                  {singleItem.text}
-                </div>
-              ) : !singleItem.nestedTools?.length &&
-                (singleItem.status === 'running' || singleItem.status === 'pending') ? (
-                // 已完成又没有输出：没有可展示的内容，渲染层不留空容器。
-                <div className="py-1 text-xs text-[var(--text-muted)]">
-                  {singleItem.status === 'running' ? '正在执行…' : '等待执行…'}
-                </div>
-              ) : null}
-            </div>
+            <SingleToolContent item={singleItem} />
           ) : isSingleThinking ? (
-            <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
-              {singleItem.text}
-            </div>
+            <SingleThinkingContent item={singleItem} />
           ) : (
             group.items.map((item) =>
               item.kind === 'thinking' ? (

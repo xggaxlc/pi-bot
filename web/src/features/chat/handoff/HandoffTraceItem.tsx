@@ -118,6 +118,9 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
         <ToolExecutionCard
           toolName={entry.toolName}
           text={entry.text}
+          textChars={entry.textChars}
+          entryId={entry.id}
+          conversationId={entry.conversationId}
           status={entry.failed ? 'error' : 'success'}
         />
       </div>

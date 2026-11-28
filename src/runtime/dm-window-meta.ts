@@ -20,9 +20,10 @@ export async function resolveDmWindowMeta(
     (min, entry) => (min === null || entry.seq < min.seq ? entry : min),
     null,
   );
+  const crossedReset = topicSeq !== null && topicSeq > 0 && oldest !== null && oldest.seq < topicSeq;
   const atTopicStart = oldest?.kind === 'pi.reset';
   let older: Cursor | null;
-  if (atTopicStart || !transcript.truncated) {
+  if (crossedReset || atTopicStart || !transcript.truncated) {
     older = null;
   } else if (oldest === null || transcript.entries.length < TRANSCRIPT_WINDOW_DEFAULT) {
     older = transcript.resumeCursor ?? null;

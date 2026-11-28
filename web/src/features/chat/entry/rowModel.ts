@@ -246,6 +246,7 @@ export function buildChatEntryRows(params: {
             kind: 'thinking',
             text: (row.entry.thinking ?? '').trim(),
             entryId: row.entry.id,
+            ...(row.entry.conversationId ? { conversationId: row.entry.conversationId } : {}),
             ...(typeof row.entry.thinkingChars === 'number' ? { thinkingChars: row.entry.thinkingChars } : {}),
             ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
             ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
@@ -380,7 +381,7 @@ export function hasActiveTurnHeader(
     if (e.taskId || workGroupKey(e)) return false;
     const role = e.role;
     if (role === 'assistant') {
-      if (e.text.trim() || e.error || (options.showThinking && e.thinking)) return true;
+      if (e.text.trim() || e.error || (options.showThinking && entryHasThinking(e))) return true;
       continue;
     }
     if (role === 'tool') {

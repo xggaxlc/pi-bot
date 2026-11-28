@@ -3,6 +3,7 @@ import { api, cancelThreadFollowUp, postMessage, updateThreadTodos, type TodoMut
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
 import { nextTopicSeqAfterLocalReset, transcriptWatermark } from '../lib/transcriptSync';
+import { evictCachedTranscript } from '../lib/transcriptCache';
 import { normalizeForCompare } from '../store/reducers';
 import { store } from '../store/state';
 import type { ApprovalRequest, CompactionPolicy, MessageReply, SendMode, ThreadEntry } from '../types';
@@ -224,6 +225,7 @@ export function useThreadActions(params: {
     setEntriesCursor(null);
     const threads = store.get().threads;
     setTopicSeq(nextTopicSeqAfterLocalReset(threads.topicSeq, threads.entries));
+    evictCachedTranscript(conversationId);
     setLiveState((prev) =>
       prev && prev.conversationId === conversationId && !prev.running
         ? { ...prev, todos: undefined }

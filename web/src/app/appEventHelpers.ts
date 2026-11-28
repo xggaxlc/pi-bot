@@ -72,6 +72,9 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       left.id !== right.id ||
       left.seq !== right.seq ||
       left.text !== right.text ||
+      (left.textChars ?? 0) !== (right.textChars ?? 0) ||
+      (left.thinking ?? '') !== (right.thinking ?? '') ||
+      (left.thinkingChars ?? 0) !== (right.thinkingChars ?? 0) ||
       left.status !== right.status ||
       left.anchorSeq !== right.anchorSeq ||
       (left.attachments?.length ?? 0) !== (right.attachments?.length ?? 0) ||

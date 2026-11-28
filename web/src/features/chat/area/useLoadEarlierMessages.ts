@@ -6,31 +6,44 @@ import { store } from '../../../store/state';
 import { setEntries, setEntriesCursor, setTopicSeq, setTranscriptTruncated } from '../../../app/appStore';
 import type { ThreadEntry } from '../../../types';
 
-/** 距顶部这么近时触发「加载更早」（D264）。不单独做按钮。 */
+/** 距顶部这么近时触发「加载更早」（D264）。 */
 export const EARLIER_SCROLL_THRESHOLD = 80;
 
-export type EarlierStatus = 'loading' | 'exhausted' | null;
+export type EarlierStatus = 'loading' | 'exhausted' | 'more' | null;
 
 /**
  * 主聊天窗往上滚动加载当前话题更早的消息。
  *
  * 停在 `pi.reset`（服务端 `withinTopic=1`）。「没有更早的消息了」只在至少走过一次更早页、
  * 或这一页已经把游标走完之后出现，短话题刚打开不会顶一条提示。
+ * 当首屏因折叠/隐藏不足一屏而无滚动条但仍有 `entriesCursor` 时，提供 `'more'` 状态让用户可点击触发。
  */
-export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElement | null>): {
+export function useLoadEarlierMessages(
+  scrollContainerRef: RefObject<HTMLDivElement | null>,
+  options?: { onBeforeLoadEarlier?: () => void },
+): {
   earlierStatus: EarlierStatus;
   onScrollMaybeLoad: () => void;
+  loadEarlier: () => Promise<void>;
 } {
   const conversationId = useSlice((state) => state.threads.conversationId);
-  const _entriesCursor = useSlice((state) => state.threads.entriesCursor);
+  const entriesCursor = useSlice((state) => state.threads.entriesCursor);
+  const topicSeq = useSlice((state) => state.threads.topicSeq);
   const [loading, setLoading] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const loadingRef = useRef(false);
+  const requestSeqRef = useRef(0);
   const preserveRef = useRef<{ height: number; top: number } | null>(null);
+  const onBeforeLoadRef = useRef(options?.onBeforeLoadEarlier);
+  onBeforeLoadRef.current = options?.onBeforeLoadEarlier;
 
   useEffect(() => {
+    requestSeqRef.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
     setExhausted(false);
-  }, [conversationId]);
+    preserveRef.current = null;
+  }, [conversationId, topicSeq]);
 
   const entries = useSlice((state) => state.threads.entries);
   useLayoutEffect(() => {
@@ -49,18 +62,20 @@ export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElem
     const cursor = threads.entriesCursor;
     const requestedTopicSeq = threads.topicSeq;
     if (!cid || !cursor || loadingRef.current) return;
+    const reqSeq = ++requestSeqRef.current;
     loadingRef.current = true;
     setLoading(true);
-    const container = scrollContainerRef.current;
-    if (container) {
-      preserveRef.current = { height: container.scrollHeight, top: container.scrollTop };
-    }
+    onBeforeLoadRef.current?.();
     try {
       const result = await api<{ entries?: ThreadEntry[]; nextCursor?: string | null; topicSeq?: number | null }>(
         earlierPath(cid, cursor),
       );
+      if (reqSeq !== requestSeqRef.current) return;
       const latest = store.get().threads;
-      if (latest.conversationId !== cid) return;
+      if (latest.conversationId !== cid) {
+        preserveRef.current = null;
+        return;
+      }
       const next = applyEarlierTranscriptPage(
         {
           entries: latest.entries,
@@ -76,17 +91,25 @@ export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElem
         preserveRef.current = null;
         return;
       }
+      // 紧贴落盘前采样当前滚动高度与位置，避免在途 SSE 条目提前消费 preserveRef 或拉回旧 scrollTop。
+      const container = scrollContainerRef.current;
+      preserveRef.current = container
+        ? { height: container.scrollHeight, top: container.scrollTop }
+        : null;
       setEntries(next.entries);
       setEntriesCursor(next.entriesCursor);
       setTopicSeq(next.topicSeq);
       setTranscriptTruncated(next.truncated);
       if (!next.entriesCursor) setExhausted(true);
     } catch (err) {
+      if (reqSeq !== requestSeqRef.current) return;
       console.error('Failed to load earlier messages:', err);
       preserveRef.current = null;
     } finally {
-      loadingRef.current = false;
-      setLoading(false);
+      if (reqSeq === requestSeqRef.current) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
     }
   }, [scrollContainerRef]);
 
@@ -98,6 +121,12 @@ export function useLoadEarlierMessages(scrollContainerRef: RefObject<HTMLDivElem
     void loadEarlier();
   }, [loadEarlier, scrollContainerRef]);
 
-  const earlierStatus: EarlierStatus = loading ? 'loading' : exhausted ? 'exhausted' : null;
-  return { earlierStatus, onScrollMaybeLoad };
+  const earlierStatus: EarlierStatus = loading
+    ? 'loading'
+    : entriesCursor
+      ? 'more'
+      : exhausted
+        ? 'exhausted'
+        : null;
+  return { earlierStatus, onScrollMaybeLoad, loadEarlier };
 }

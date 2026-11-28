@@ -59,7 +59,8 @@ export interface ChatMessageListProps {
   liveState?: ChatLiveBanner | null;
   transcriptTruncated?: boolean;
   /** 主窗往上加载更早的顶部状态（D264）。 */
-  earlierStatus?: 'loading' | 'exhausted' | null;
+  earlierStatus?: 'loading' | 'exhausted' | 'more' | null;
+  onLoadEarlier?: () => void;
   /** 本次会话视图的未读锚点水线：在第一条 `seq > unreadAnchorSeq` 的可见未读行前渲染「以下为未读消息」分割线。 */
   unreadAnchorSeq?: number | null;
   showThinking?: boolean;
@@ -104,6 +105,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   liveState,
   transcriptTruncated = false,
   earlierStatus = null,
+  onLoadEarlier,
   unreadAnchorSeq = null,
   showThinking = true,
   showTools = false,
@@ -409,6 +411,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       {earlierStatus === 'loading' && (
         <div className="text-center text-[11px] text-[var(--text-muted)] select-none" role="status">
           正在加载更早的消息…
+        </div>
+      )}
+      {earlierStatus === 'more' && onLoadEarlier && (
+        <div className="flex justify-center select-none">
+          <button
+            type="button"
+            onClick={() => void onLoadEarlier()}
+            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline transition-colors cursor-pointer py-0.5 px-2"
+          >
+            加载更早的消息
+          </button>
         </div>
       )}
       {earlierStatus === 'exhausted' && (

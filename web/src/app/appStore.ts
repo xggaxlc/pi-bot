@@ -160,9 +160,10 @@ export const setEntriesCursor = (next: string | null) =>
 export const setTopicSeq = (next: number | null) =>
   actions.threads((threads) => (threads.topicSeq === next ? threads : { ...threads, topicSeq: next }));
 
-/** 按需把思考正文补回窗口里的那一条（D264），不碰其它字段。 */
-export const patchEntryThinking = (entryId: string, thinking: string) =>
+/** 按需把思考正文补回窗口里的那一条（D264），按会话隔离且不碰其它字段。 */
+export const patchEntryThinking = (entryId: string, thinking: string, conversationId?: string) =>
   actions.threads((threads) => {
+    if (conversationId && threads.conversationId !== conversationId) return threads;
     let changed = false;
     const entries = threads.entries.map((entry) => {
       if (entry.id !== entryId) return entry;
@@ -170,6 +171,22 @@ export const patchEntryThinking = (entryId: string, thinking: string) =>
       changed = true;
       const next: typeof entry = { ...entry, thinking };
       delete next.thinkingChars;
+      return next;
+    });
+    return changed ? { ...threads, entries } : threads;
+  });
+
+/** 按需把工具输出 / 压缩摘要正文补回窗口里的那一条，按会话隔离。 */
+export const patchEntryText = (entryId: string, text: string, conversationId?: string) =>
+  actions.threads((threads) => {
+    if (conversationId && threads.conversationId !== conversationId) return threads;
+    let changed = false;
+    const entries = threads.entries.map((entry) => {
+      if (entry.id !== entryId) return entry;
+      if (entry.text === text && entry.textChars === undefined) return entry;
+      changed = true;
+      const next: typeof entry = { ...entry, text };
+      delete next.textChars;
       return next;
     });
     return changed ? { ...threads, entries } : threads;

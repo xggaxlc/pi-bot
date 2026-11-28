@@ -98,6 +98,7 @@ export interface TranscriptLoad {
   conversationId: string;
   entries: readonly ThreadEntry[];
   truncated?: boolean;
+  delta?: boolean;
   live: LiveStateView | null;
   entriesCursor?: string | null;
   topicSeq?: number | null;
@@ -125,7 +126,11 @@ export function applyTranscriptLoad(
   sseLiveConversationId: string | null,
   now: number,
 ): TranscriptWindow {
-  const absorbed = applyTranscriptTopicWindow(current, load, now);
+  // 增量响应（`?sinceSeq=` 命中 `delta: true`）不携带 `entriesCursor` / `truncated`，保留本地缓存窗口的游标。
+  const incoming: TranscriptIncomingWindow = load.delta
+    ? { entries: load.entries, topicSeq: load.topicSeq }
+    : load;
+  const absorbed = applyTranscriptTopicWindow(current, incoming, now);
   const superseded = sseLiveConversationId !== null && sseLiveConversationId === load.conversationId;
   return {
     ...absorbed.window,
@@ -264,9 +269,11 @@ export function applyTranscriptTopicWindow(
   }
 
   const topicSeq = decision.topicSeq;
+  const localTopic = normalizeTopicSeq(current.topicSeq);
   const croppedLocal = cropToTopic(current.entries, topicSeq);
   const croppedIncoming = cropToTopic(incoming.entries, topicSeq);
-  const topicChanged = croppedLocal.length !== current.entries.length;
+  const topicAdvanced = localTopic !== null && topicSeq !== null && topicSeq > localTopic;
+  const topicChanged = topicAdvanced || croppedLocal.length !== current.entries.length;
   const croppedCurrent: TranscriptWindow = {
     ...current,
     entries: croppedLocal,
@@ -277,12 +284,15 @@ export function applyTranscriptTopicWindow(
       ? { window: croppedCurrent, dropped: [] as ThreadEntry[] }
       : applyTranscriptEntries(croppedCurrent, croppedIncoming, now);
 
+  const currentMin = minRealSeq(croppedLocal);
   const incomingMin = minRealSeq(croppedIncoming);
   const nextMin = minRealSeq(absorbed.window.entries);
+  const hasOlderEntries = nextMin !== null && incomingMin !== null && nextMin < incomingMin;
+  const sameOrNewerIncoming =
+    currentMin !== null && incomingMin !== null && incomingMin >= currentMin;
   const hasOlderLoaded =
     !topicChanged &&
-    (Boolean(current.entriesCursor) ||
-      (nextMin !== null && incomingMin !== null && nextMin < incomingMin));
+    (hasOlderEntries || (Boolean(current.entriesCursor) && sameOrNewerIncoming && incoming.entriesCursor !== null));
 
   const oldest = minRealSeq(absorbed.window.entries);
   const windowReachedStart =

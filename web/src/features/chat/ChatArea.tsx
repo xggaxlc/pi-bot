@@ -240,11 +240,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     activeReadMark,
     activeBotUnreadCount,
   });
-  const earlier = useLoadEarlierMessages(scroll.scrollContainerRef);
+  const earlier = useLoadEarlierMessages(scroll.scrollContainerRef, {
+    onBeforeLoadEarlier: scroll.detachAutoFollow,
+  });
+  const { handleScroll: handleScrollFollow } = scroll;
+  const { onScrollMaybeLoad } = earlier;
   const handleChatScroll = useCallback(() => {
-    scroll.handleScroll();
-    earlier.onScrollMaybeLoad();
-  }, [scroll, earlier]);
+    handleScrollFollow();
+    onScrollMaybeLoad();
+  }, [handleScrollFollow, onScrollMaybeLoad]);
 
   const ctrl = useChatAreaController({
     activeBot,
@@ -521,6 +525,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       liveState={listLiveState}
                       transcriptTruncated={transcriptTruncated}
                       earlierStatus={earlier.earlierStatus}
+                      onLoadEarlier={earlier.loadEarlier}
                       unreadAnchorSeq={scroll.unreadAnchorSeq}
                       showThinking={showThinking}
                       showTools={showTools}

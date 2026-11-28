@@ -5254,3 +5254,9 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/chat-load-first-paint.test.ts`（100 条窗口 + `withinTopic` 停 reset、thinking 省略与按需接口、SSE 快照 100 且无思考正文）、`test/web-entry-thinking.test.ts`、`test/web-sse-resume.test.ts`（首次建连带 `sinceSeq`、error 时 close）、`test/web-lost-reply.test.ts`（旧 snapshot 并集、已加载更早页保留游标）、`npx tsc --noEmit`（根与 web）、`npm run check`、`npm test`。
 - **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。回退后主窗恢复 500 条首屏、首次 SSE 再推整窗 snapshot、思考正文随窗下发。
 - **补充（同一落地，评审后）**：snapshot / 首屏刷新 / 增量 entries / 往上翻页虽走并集，必须先按 `topicSeq`（缺省时退回窗口里的 `pi.reset`）裁掉上一话题；迟到的旧话题 snapshot 不得把旧消息并回来，也不得擦掉当前话题已渲染的更新回复或已加载的更早页。SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`。本地点 Reset 清 `entriesCursor`。已展开的思考正文在后续只有 `thinkingChars` 的投影合并中保留。 增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 的话题声明；窗口里出现更新的 `pi.reset` 时即使 incoming 误带了旧标识，也必须按新话题裁剪并清掉过期游标。ingest / catch-up 写回 `entriesCursor` 时不得用 `??` 把 `null` 顶回旧游标。
+- **补充 2（外网加载深化与评审修复）**：
+  1. 修复 `ProcessStepGroup` 单思考展开空白、过程组按条目自带 `conversationId` 请求思考正文与 `patchEntryThinking` 按会话隔离、`hasActiveTurnHeader` 识别 `thinkingChars`、`useLoadEarlierMessages` 同会话 Reset 复位 / 落盘前采样滚动 / 不足一屏提供「加载更早的消息」按钮，以及 `applyTranscriptTopicWindow` 推进空窗口游标与 `topicSeq=0` 收口游标边界；
+  2. `/api/bootstrap` 带出各 Bot 的 `dmConversationIds` 跳过切 Bot 的串行 `listThreads`，冷启动等 `bootstrap` 完成后再拉 `tasks` / `approvals` 避开连接槽争抢；
+  3. `GET /api/threads/:cid?sinceSeq=` 复用 `inspectSinceSeqSafety` 提供增量 delta（`delta: true`），客户端以 `transcriptCache`（L1 内存 LRU + L2 IndexedDB）先渲染本地窗口再增量同步；
+  4. `projectClientThreadEntry` 将非派单 `tool` 输出与 `app.compaction` 摘要同样投影为 `textChars`，展开 / 弹窗走 `GET /api/threads/:cid/entries/:entryId/content`；
+  5. `/api/threads/:cid/topics` 改为展开「历史话题」面板时懒加载；`/api/bots/:id/uploads/:name` 缓存升级为 `private, max-age=604800, immutable` 并支持 `ETag` / `304`。

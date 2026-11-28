@@ -317,3 +317,76 @@ test('ingest / catch-up 写回不得用 ?? 把已清空的 entriesCursor 顶回�
     'catch-up 不得用 ?? current.entriesCursor 把 null 顶回去',
   );
 });
+
+test('空窗口或只有乐观条时 topicSeq 推进也算换话题并清空旧游标；topicSeq=0 覆盖起点也清游标', () => {
+  const optimistic = entry({ id: 'temp-1', seq: Number.MAX_SAFE_INTEGER, text: '发送中' });
+  const current = {
+    entries: [optimistic],
+    truncated: true,
+    live: null,
+    entriesCursor: 'old-cursor',
+    topicSeq: 0,
+  };
+  const advanced = applyTranscriptTopicWindow(
+    current,
+    { entries: [entry({ id: '21', seq: 21, text: '新话题' })], truncated: false, entriesCursor: null, topicSeq: 20 },
+    2000,
+  ).window;
+  assert.equal(advanced.entriesCursor, null, 'topicSeq 从 0 推进到 20 时即使只有乐观条也必须清旧游标');
+  assert.equal(advanced.topicSeq, 20);
+
+  // topicSeq=0 且本次刷新已经包含最早条目并带 entriesCursor: null → 清空旧游标
+  const neverResetCurrent = {
+    entries: [entry({ id: '10', seq: 10 }), entry({ id: '80', seq: 80 })],
+    truncated: true,
+    live: null,
+    entriesCursor: 'cursor-older',
+    topicSeq: 0,
+  };
+  const refreshedToStart = applyTranscriptTopicWindow(
+    neverResetCurrent,
+    {
+      entries: [entry({ id: '10', seq: 10 }), entry({ id: '80', seq: 80 })],
+      truncated: false,
+      entriesCursor: null,
+      topicSeq: 0,
+    },
+    3000,
+  ).window;
+  assert.equal(refreshedToStart.entriesCursor, null);
+  assert.equal(refreshedToStart.truncated, false);
+});
+
+test('applyTranscriptLoad：delta=true 增量模式保留本地已有的 entriesCursor 与 truncated', () => {
+  const cached = {
+    entries: [entry({ id: '50', seq: 50 })],
+    truncated: true,
+    live: null,
+    entriesCursor: 'cursor-cached',
+    topicSeq: 10,
+  };
+  const next = applyTranscriptLoad(
+    cached,
+    {
+      conversationId: DM,
+      entries: [entry({ id: '55', seq: 55, text: '新回复' })],
+      delta: true,
+      live: null,
+      topicSeq: 10,
+    },
+    null,
+    4000,
+  );
+  assert.deepEqual(ids(next), ['50', '55']);
+  assert.equal(next.entriesCursor, 'cursor-cached');
+  assert.equal(next.truncated, true);
+});
+
+test('useLoadEarlierMessages：随 [conversationId, topicSeq] 复位 exhausted、提供 more 状态并在落盘前采样滚动位置', () => {
+  const src = readWebSource('features/chat/area/useLoadEarlierMessages.ts');
+  assert.ok(src.includes('[conversationId, topicSeq]'), '同会话 Reset 后 topicSeq 变化必须复位 exhausted');
+  assert.ok(src.includes("'more'"), '不足一屏且有 entriesCursor 时应提供可点击的 more 状态');
+  const awaitAt = src.indexOf('await api<');
+  const preserveAt = src.indexOf('preserveRef.current = container');
+  assert.ok(awaitAt > 0 && preserveAt > awaitAt, 'preserveRef 必须在 await 返回并确认落盘前采样');
+});

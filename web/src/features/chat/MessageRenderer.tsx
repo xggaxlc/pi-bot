@@ -178,8 +178,14 @@ function MessageRendererImpl({
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
 
   useEffect(() => {
+    setFetchedThinking(null);
+    setThinkingError(null);
+    setThinkingLoading(false);
+  }, [thinkingConversationId, thinkingEntryId]);
+
+  useEffect(() => {
     if (!thinkOpen) return;
-    if (reasoningText || fetchedThinking) return;
+    if (reasoningText || fetchedThinking !== null) return;
     if (!thinkingConversationId || !thinkingEntryId) return;
     let cancelled = false;
     setThinkingLoading(true);
@@ -189,7 +195,7 @@ function MessageRendererImpl({
         if (cancelled) return;
         const text = result?.thinking ?? '';
         setFetchedThinking(text);
-        patchEntryThinking(thinkingEntryId, text);
+        patchEntryThinking(thinkingEntryId, text, thinkingConversationId);
       })
       .catch(() => {
         if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');

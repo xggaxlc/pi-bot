@@ -22,7 +22,8 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
-import { resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
+import { encodeHistoryCursor, resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
+import { inspectSinceSeqSafety } from '../runtime/since-seq-safety.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -99,6 +100,36 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const conversationId = c.req.param('conversationId');
     // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
     const taskId = c.req.query('taskId');
+    const rawSinceSeq = c.req.query('sinceSeq');
+    const parsedSinceSeq = rawSinceSeq !== undefined ? Number(rawSinceSeq) : NaN;
+    const sinceSeq = !taskId && Number.isSafeInteger(parsedSinceSeq) && parsedSinceSeq > 0 ? parsedSinceSeq : 0;
+
+    // 带有效水位 `sinceSeq` 的 DM 请求先尝试走增量 delta：有本地缓存时只返回新增条目，无新消息仅 ~200B；
+    // 水位过期 / 跨 reset / 有删除墓碑 / 超一页则透明回退到完整的 100 条首屏窗口。
+    if (!taskId && sinceSeq > 0) {
+      const [deltaSafe, delta, live, thread, topicSeq] = await Promise.all([
+        inspectSinceSeqSafety(platform, conversationId, sinceSeq),
+        platform.historyPage(conversationId, {
+          limit: HISTORY_PAGE_MAX,
+          cursor: { after: sinceSeq, order: 'ascending' },
+        }),
+        platform.liveState(conversationId),
+        platform.thread(conversationId),
+        platform.topicStartSeq(conversationId),
+      ]);
+      const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
+      if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
+        const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
+        return c.json({
+          thread,
+          entries: projectClientThreadEntries(fresh),
+          delta: true,
+          live,
+          topicSeq,
+        });
+      }
+    }
+
     // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
     const target = taskId ? platform.taskConversationId(conversationId, taskId) : conversationId;
     const [transcript, live, thread] = await Promise.all([
@@ -157,6 +188,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       thread,
       entries: projectClientThreadEntries(transcript.entries),
       truncated: transcript.truncated,
+      ...(sinceSeq > 0 ? { delta: false } : {}),
       live,
       ...execution,
     });
@@ -171,13 +203,6 @@ export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads/:conversationId/prompt-preview', async (c) =>
     c.json(await platform.promptPreview(c.req.param('conversationId'))),
   );
-
-  /**
-   * Storage cursors are opaque JSON objects; base64url keeps them URL-safe and opaque to the caller.
-   * The route never interprets them beyond a shape check — direction rides inside the cursor.
-   */
-  const encodeHistoryCursor = (cursor: Cursor | null): string | null =>
-    cursor ? Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') : null;
 
   /**
    * Decode a cursor this endpoint handed out. It is user input on the way back, so anything that is not a
@@ -313,6 +338,29 @@ export function registerThreads(app: Hono, platform: Platform): void {
       return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
     }
     return c.json({ thinking: (entry.thinking ?? '').trim() });
+  });
+
+  /**
+   * 通用正文按需读取（D264 扩展）：`tool`（非 dispatch）输出与 `app.compaction` 摘要在列表/窗口/SSE
+   * 中同样只带 `textChars`，展开或打开弹窗时按需拉全文。
+   */
+  app.get('/api/threads/:conversationId/entries/:entryId/content', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const entryId = c.req.param('entryId');
+    const result = await platform.historyPage(conversationId, { limit: 1, around: entryId });
+    if (result.ok === false) {
+      return result.reason === 'conversation'
+        ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+        : c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    const entry = result.page.entries.find((item) => item.id === entryId);
+    if (!entry) {
+      return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    return c.json({
+      text: entry.text ?? '',
+      thinking: (entry.thinking ?? '').trim(),
+    });
   });
 
   /**
@@ -509,19 +557,43 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const isImage = contentType.startsWith('image/');
       const isVideo = contentType.startsWith('video/');
       const inline = isImage || (isVideo && !requestedFilename);
+      const etag = `W/"${totalSize}-${Math.trunc(stat.mtimeMs)}"`;
+      const cacheControl = 'private, max-age=604800, immutable';
       const headers: Record<string, string> = {
         'Content-Type': contentType,
         'Content-Disposition': buildUploadContentDisposition(name, { inline, requestedFilename }),
         'X-Content-Type-Options': 'nosniff',
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': cacheControl,
+        ETag: etag,
       };
       if (!isImage && !isVideo) {
         headers['Content-Security-Policy'] = 'sandbox';
       }
 
+      const rangeHeader = c.req.header('range');
+      const ifNoneMatch = c.req.header('if-none-match');
+      if (
+        !rangeHeader &&
+        ifNoneMatch &&
+        ifNoneMatch
+          .split(',')
+          .some((tag) => {
+            const trimmed = tag.trim();
+            return trimmed === '*' || trimmed === etag || (etag.startsWith('W/') && trimmed === etag.slice(2));
+          })
+      ) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            'Cache-Control': cacheControl,
+            ETag: etag,
+          },
+        });
+      }
+
       const isHead = c.req.method === 'HEAD';
-      const range = parseByteRange(c.req.header('range'), totalSize);
+      const range = parseByteRange(rangeHeader, totalSize);
       if (range.kind === 'unsatisfiable') {
         headers['Content-Range'] = `bytes */${totalSize}`;
         return new Response(null, { status: 416, headers });

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import type {
   BoardTask,
   BotConfig,
@@ -8,7 +8,9 @@ import type {
   ThreadEntry,
   Topic,
 } from '../../../types';
-import type { ScheduleDraftPayload } from '../../../lib/api';
+import { api, type ScheduleDraftPayload } from '../../../lib/api';
+import { entryContentPath } from '../../../lib/entryThinking';
+import { patchEntryText } from '../../../app/appStore';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
@@ -138,6 +140,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   const handoffOpen = currentHandoffTask !== null;
   const stopAllDialogOpen = Boolean(activeBot && stopAllOpen);
   const activePreviewQueueItem = previewQueueItem ?? handoffPreviewQueueItem;
+  const compactionSummaryContent = useCompactionSummaryContent(previewCompaction);
 
   return (
     <>
@@ -232,7 +235,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
               if (!open) onClosePreviewCompaction();
             }}
             title="压缩摘要"
-            content={previewCompaction.text ?? ''}
+            content={compactionSummaryContent}
             allBots={allBots}
             onSelectBot={onSelectBot}
           />
@@ -329,3 +332,51 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
     </>
   );
 };
+
+function useCompactionSummaryContent(entry: ThreadEntry | null): string {
+  const [fetchedText, setFetchedText] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const entryId = entry?.id;
+  const conversationId = entry?.conversationId;
+  const entryText = entry?.text ?? '';
+  const hasInline = Boolean(entryText.trim());
+  const hasDeferred =
+    typeof entry?.textChars === 'number' && Number.isFinite(entry.textChars) && entry.textChars > 0;
+
+  useEffect(() => {
+    setFetchedText(null);
+    setError(null);
+    setLoading(false);
+  }, [conversationId, entryId]);
+
+  useEffect(() => {
+    if (!entry || hasInline || fetchedText !== null || !hasDeferred) return;
+    if (!conversationId || !entryId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void api<{ text?: string }>(entryContentPath(conversationId, entryId))
+      .then((result) => {
+        if (cancelled) return;
+        const text = result?.text ?? '';
+        setFetchedText(text);
+        patchEntryText(entryId, text, conversationId);
+      })
+      .catch(() => {
+        if (!cancelled) setError('压缩摘要加载失败，请稍后重试。');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry, hasInline, fetchedText, hasDeferred, conversationId, entryId]);
+
+  if (!entry) return '';
+  if (error) return error;
+  if (hasInline) return entryText;
+  if (fetchedText !== null) return fetchedText;
+  return loading ? '正在加载压缩摘要…' : entryText;
+}

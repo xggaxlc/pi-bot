@@ -107,9 +107,11 @@ export interface ProcessGroupItem {
   kind: 'thinking' | 'tool';
   toolName?: string;
   text: string;
-  /** 思考步骤对应的条目 id，正文未随窗下发时展开再拉（D264）。 */
+  /** 正文未随窗下发时按需拉取所需的条目 / 会话定位（D264）。 */
   entryId?: string;
+  conversationId?: string;
   thinkingChars?: number;
+  textChars?: number;
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
@@ -378,6 +380,9 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       kind: 'tool',
       toolName: entry.toolName,
       text: entry.text,
+      entryId: entry.id,
+      ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+      ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
       failed: entry.failed,
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
@@ -395,6 +400,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
     kind: 'thinking',
     text: (entry.thinking ?? '').trim(),
     entryId: entry.id,
+    ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
     ...(typeof entry.thinkingChars === 'number' ? { thinkingChars: entry.thinkingChars } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
@@ -503,6 +509,10 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.kind !== y.kind ||
       x.toolName !== y.toolName ||
       x.text !== y.text ||
+      x.entryId !== y.entryId ||
+      x.conversationId !== y.conversationId ||
+      x.thinkingChars !== y.thinkingChars ||
+      x.textChars !== y.textChars ||
       x.failed !== y.failed ||
       x.status !== y.status ||
       x.durationMs !== y.durationMs ||
@@ -694,6 +704,7 @@ export function buildFoldedProcessLayout(
             kind: 'thinking',
             text: (e.thinking ?? '').trim(),
             entryId: e.id,
+            ...(e.conversationId ? { conversationId: e.conversationId } : {}),
             ...(typeof e.thinkingChars === 'number' ? { thinkingChars: e.thinkingChars } : {}),
             ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
             ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),

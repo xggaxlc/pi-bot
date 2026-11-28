@@ -1,4 +1,6 @@
 import type { LiveStateView, ThreadEntry } from '../types';
+import type { CachedTranscriptWindow } from './transcriptCache';
+import { transcriptWatermark } from './transcriptSync';
 
 /**
  * 切换 Bot 时「拉聊天记录」这件事的状态机 + 流程。
@@ -146,9 +148,18 @@ export interface TranscriptThreadSummary {
   archived?: boolean;
 }
 
+export const IDB_HYDRATE_BUDGET_MS = 50;
+
 export interface TranscriptDetail {
+  thread?: {
+    conversationId?: string;
+    botId?: string;
+    kind?: string;
+    archived?: boolean;
+  } | null;
   entries: ThreadEntry[];
   truncated?: boolean;
+  delta?: boolean;
   live?: LiveStateView | null;
   entriesCursor?: string | null;
   topicSeq?: number | null;
@@ -158,6 +169,7 @@ export interface LoadedTranscript {
   conversationId: string;
   entries: ThreadEntry[];
   truncated: boolean;
+  delta?: boolean;
   live: LiveStateView | null;
   entriesCursor: string | null;
   topicSeq: number | null;
@@ -170,64 +182,184 @@ export interface LoadTranscriptDeps {
    * 每个 `await` 之后都要问一次，过期就安静退出，绝不回填。
    */
   isCurrent: () => boolean;
+  /** 已知的活跃 DM 会话 ID（来自 `/api/bootstrap` 或本地缓存），传了可跳过 `listThreads`。 */
+  knownConversationId?: string | null;
+  /** 同步命中的内存缓存窗口，传了可 0ms 渲染并以 `sinceSeq` 增量拉取。 */
+  cachedWindow?: CachedTranscriptWindow | null;
+  /** 可选：读取 IndexedDB 持久缓存（冷启动限时等待 `IDB_HYDRATE_BUDGET_MS`）。 */
+  readPersistedCache?: (conversationId: string) => Promise<CachedTranscriptWindow | null>;
   listThreads: (botId: string) => Promise<TranscriptThreadSummary[] | null | undefined>;
   /** 这个 Bot 还没有 DM 线程时让后端建一个（前端不自己造 id）。 */
   ensureThread: (botId: string) => Promise<{ conversationId: string } | null | undefined>;
-  fetchDetail: (conversationId: string) => Promise<TranscriptDetail | null | undefined>;
+  fetchDetail: (
+    conversationId: string,
+    options?: { sinceSeq?: number },
+  ) => Promise<TranscriptDetail | null | undefined>;
   /** 在任何 `await` 之前同步调用：清空旧记录 + 进入 loading。 */
   onStart?: () => void;
+  /** 命中本地缓存时先渲染旧窗口，随后网络返回再通过 `onLoaded` 并集对齐。 */
+  onHydrateCache?: (cached: CachedTranscriptWindow) => void;
+  /** 可选：校验直连 fast path 返回的 detail 是否仍属于目标 Bot 的有效未归档 DM 线程。 */
+  validateFastPathDetail?: (detail: TranscriptDetail, botId: string, conversationId: string) => boolean;
+  onResolvedConversationId?: (botId: string, conversationId: string) => void;
+  onStaleConversationId?: (botId: string, conversationId: string) => void;
   onLoaded: (result: LoadedTranscript) => void;
   /** 这个 Bot 连 DM 线程都还没有：没有内容可显示，但不是错误。 */
   onIdle?: () => void;
-  onError: (message: string, cause?: unknown) => void;
+  onError: (message: string, cause?: unknown, meta?: { hydratedFromCache?: boolean }) => void;
+}
+
+async function readPersistedWithinBudget(
+  reader: ((conversationId: string) => Promise<CachedTranscriptWindow | null>) | undefined,
+  conversationId: string,
+  budgetMs = IDB_HYDRATE_BUDGET_MS,
+): Promise<CachedTranscriptWindow | null> {
+  if (!reader) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader(conversationId).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function isNotFoundError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { status?: unknown }).status === 404);
 }
 
 /**
- * 串行两跳拉一次聊天记录。`onStart` 先执行（切换瞬间就清空），任何一跳失败都走 `onError`，
- * 过期请求在回填前被丢弃。
+ * 聊天记录加载：
+ * - 若有 `knownConversationId`（来自 `bootstrap` 或本地缓存），跳过 `listThreads` 直接拉 `fetchDetail`（省 1 轮 RTT）；
+ * - 若命中内存 LRU 或快速 IndexedDB 缓存，先 `onHydrateCache` 秒开，再带 `sinceSeq` 增量同步；
+ * - 若直连 404 或返回空，自愈回退到 `listThreads -> ensureThread -> fetchDetail`。
  */
 export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
   const { botId, isCurrent } = deps;
   deps.onStart?.();
+  let hydratedCache: CachedTranscriptWindow | null = null;
 
   try {
-    const threads = await deps.listThreads(botId);
-    if (!isCurrent()) return;
+    const resolveViaList = async (): Promise<string | null> => {
+      const threads = await deps.listThreads(botId);
+      if (!isCurrent()) return null;
 
-    // 一个 Bot 只有一个对话：永远是它的 DM 主线程。任务线程（kind: 'task'）是内部执行上下文，
-    // 不能拿来当聊天窗口，否则派任务会把用户从主对话挤走。
-    const dm = (threads ?? []).find((thread) => thread.kind === 'dm' && !thread.archived);
-    let conversationId = dm?.conversationId ?? null;
+      // 一个 Bot 只有一个对话：永远是它的 DM 主线程。任务线程（kind: 'task'）是内部执行上下文，
+      // 不能拿来当聊天窗口，否则派任务会把用户从主对话挤走。
+      const dm = (threads ?? []).find((thread) => thread.kind === 'dm' && !thread.archived);
+      let resolved = dm?.conversationId ?? null;
+
+      if (!resolved) {
+        const ensured = await deps.ensureThread(botId);
+        if (!isCurrent()) return null;
+        resolved = ensured?.conversationId ?? null;
+      }
+      return resolved;
+    };
+
+    let conversationId = deps.knownConversationId || null;
+    let detail: TranscriptDetail | null | undefined;
+
+    if (conversationId) {
+      const knownCid = conversationId;
+      if (
+        deps.cachedWindow &&
+        deps.cachedWindow.botId === botId &&
+        deps.cachedWindow.conversationId === knownCid &&
+        deps.cachedWindow.entries.length > 0
+      ) {
+        hydratedCache = deps.cachedWindow;
+      } else if (deps.readPersistedCache) {
+        const persisted = await readPersistedWithinBudget(deps.readPersistedCache, knownCid);
+        if (!isCurrent()) return;
+        if (persisted && persisted.botId === botId && persisted.conversationId === knownCid && persisted.entries.length > 0) {
+          hydratedCache = persisted;
+        }
+      }
+
+      if (hydratedCache) {
+        deps.onHydrateCache?.(hydratedCache);
+      }
+
+      const watermark = hydratedCache ? transcriptWatermark(hydratedCache.entries) : 0;
+      try {
+        detail = await deps.fetchDetail(
+          knownCid,
+          watermark > 0 ? { sinceSeq: watermark } : undefined,
+        );
+        if (!isCurrent()) return;
+        const fastPathValid =
+          Boolean(detail) &&
+          (!deps.validateFastPathDetail || deps.validateFastPathDetail(detail as TranscriptDetail, botId, knownCid));
+        if (!fastPathValid) {
+          deps.onStaleConversationId?.(botId, knownCid);
+          hydratedCache = null;
+          conversationId = null;
+          detail = undefined;
+        }
+      } catch (err) {
+        if (!isCurrent()) return;
+        if (isNotFoundError(err)) {
+          deps.onStaleConversationId?.(botId, knownCid);
+          hydratedCache = null;
+          conversationId = null;
+          detail = undefined;
+        } else {
+          throw err;
+        }
+      }
+    }
 
     if (!conversationId) {
-      const ensured = await deps.ensureThread(botId);
+      conversationId = await resolveViaList();
       if (!isCurrent()) return;
-      conversationId = ensured?.conversationId ?? null;
+
+      if (!conversationId) {
+        deps.onIdle?.();
+        return;
+      }
+
+      if (
+        !hydratedCache &&
+        deps.cachedWindow &&
+        deps.cachedWindow.botId === botId &&
+        deps.cachedWindow.conversationId === conversationId &&
+        deps.cachedWindow.entries.length > 0
+      ) {
+        hydratedCache = deps.cachedWindow;
+        deps.onHydrateCache?.(hydratedCache);
+      }
+
+      const watermark = hydratedCache ? transcriptWatermark(hydratedCache.entries) : 0;
+      detail = await deps.fetchDetail(
+        conversationId,
+        watermark > 0 ? { sinceSeq: watermark } : undefined,
+      );
+      if (!isCurrent()) return;
     }
 
-    if (!conversationId) {
-      deps.onIdle?.();
-      return;
-    }
-
-    const detail = await deps.fetchDetail(conversationId);
-    if (!isCurrent()) return;
     // 空响应（解析失败 / 服务端没给出 detail）按失败处理，不再静默当成「没有消息」。
     if (!detail) {
-      deps.onError(TRANSCRIPT_LOAD_ERROR);
+      deps.onError(TRANSCRIPT_LOAD_ERROR, undefined, { hydratedFromCache: Boolean(hydratedCache) });
       return;
     }
 
+    deps.onResolvedConversationId?.(botId, conversationId);
     deps.onLoaded({
       conversationId,
       entries: detail.entries ?? [],
       truncated: Boolean(detail.truncated),
+      delta: Boolean(detail.delta),
       live: detail.live ?? null,
       entriesCursor: detail.entriesCursor ?? null,
       topicSeq: detail.topicSeq ?? null,
     });
   } catch (err) {
     if (!isCurrent()) return;
-    deps.onError(TRANSCRIPT_LOAD_ERROR, err);
+    deps.onError(TRANSCRIPT_LOAD_ERROR, err, { hydratedFromCache: Boolean(hydratedCache) });
   }
 }

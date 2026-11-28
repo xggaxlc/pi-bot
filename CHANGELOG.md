@@ -9,8 +9,8 @@
 
 ### 用户可见
 
-- **聊天记录打开更快**：主窗口先加载当前话题最近约 100 条消息。需要更早的内容时，往上滚动就会继续加载，到本段对话开头会提示「没有更早的消息了」。不会翻进上一段已重置的话题。
-- **思考过程改为点开再加载**：折叠的「已完成深度思考」卡片仍会显示，点开后才拉取思考正文，首屏不再把整段思考一并传过来。
+- **聊天记录打开更快**：主窗口先加载当前话题最近约 100 条消息；切 Bot 或刷新时优先展示本地缓存并只拉增量，同时工具输出、压缩摘要与思考过程均改为点开再加载，历史话题改为展开时才加载，外网高延迟下首屏显著提速。需要更早的内容时，往上滚动（或点击顶部「加载更早的消息」）就会继续加载，到本段对话开头会提示「没有更早的消息了」。不会翻进上一段已重置的话题。
+- **思考与过程详情按需加载**：折叠的思考、工具执行详情与压缩摘要仍保留入口，点开后才拉取正文，首屏不再整段下发。
 
 ### 升级须知
 
@@ -20,6 +20,7 @@
 
 - D264：主窗 `GET /api/threads/:cid` 与 SSE `snapshot` 回退对齐为 `TRANSCRIPT_WINDOW_DEFAULT = 100`；DM 首屏发 `entriesCursor`；`GET /api/threads/:cid/entries?withinTopic=1` 走 `transcriptPage` 停在 `pi.reset`。`resolveSseConnectUrl` 在已有真实水位时首次建连也带 `sinceSeq`；EventSource `error` 立刻 `close()`，由应用侧按当前水位重连；`connected` 非首连不再 `refreshTranscript`。`applySnapshotEntries` 改为并集。列表 / 窗口 / SSE 投影以 `thinkingChars` 代替思考正文，展开走 `GET /api/threads/:cid/entries/:entryId/thinking`。`TRANSCRIPT_LIMIT = 500` 仍供内部 `transcript()` 使用。
 - D264 补充：SSE snapshot 与 DM 首屏同样带 `topicSeq` / `entriesCursor`；客户端并集前按话题边界裁剪（迟到的旧话题窗口整份丢弃）。本地点 Reset 清 `entriesCursor`。已展开思考正文不被后续 `thinkingChars` 投影覆盖。增量 entries / catch-up 不得把本地 `topicSeq` 当成 incoming 话题声明；窗口里的新 `pi.reset` 优先于这份旧标识。ingest / catch-up 写回 `entriesCursor` 时不得用 `??` 把 `null` 顶回旧游标。
+- D264 补充 2（缺陷修复与外网加载深化）：修复 `ProcessStepGroup` 单思考分支展开空白、过程组按条目 `conversationId` 拉取与 `patchEntryThinking` 跨会话隔离、`useLoadEarlierMessages` 同会话 Reset 复位 / 落盘前采样滚动位置 / 不足一屏提供「加载更早的消息」按钮、`hasActiveTurnHeader` 识别 `thinkingChars` 与 `applyTranscriptTopicWindow` 边界；新增 `/api/bootstrap` 带 `dmConversationIds`（跳过切 Bot 串行 `listThreads`、延后非首屏 `tasks/approvals` 避开连接槽争抢）、`GET /api/threads/:cid?sinceSeq=` 增量端点 + 客户端 L1 内存 LRU / L2 IndexedDB 缓存、非派单 `tool` 输出与 `app.compaction` 摘要按需加载（`textChars` + `/entries/:entryId/content`）、`/topics` 展开懒加载、`/api/bots/:id/uploads/:name` 升级 `max-age=604800, immutable` 与 `ETag` / `304`。
 
 ## v0.38.17 — 2026-11-28
 

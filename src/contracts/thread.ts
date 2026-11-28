@@ -220,6 +220,12 @@ export interface ThreadEntry {
    * turn had no reasoning, or when this payload already includes `thinking`.
    */
   thinkingChars?: number;
+  /**
+   * `tool` (non-dispatch) and `app.compaction` only, list/window/SSE projections: the character length
+   * of `text` when the body itself is omitted. The client shows the expand affordance from this marker
+   * and fetches the body from `GET /api/threads/:cid/entries/:entryId/content` on expand.
+   */
+  textChars?: number;
 }
 
 /**

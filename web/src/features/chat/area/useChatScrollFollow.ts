@@ -339,6 +339,16 @@ export function useChatScrollFollow(params: {
     confirmReadIfAllowed(true);
   }, [clearResumeGrace, confirmReadIfAllowed, scrollToBottom, setAnchor]);
 
+  const detachAutoFollow = useCallback(() => {
+    userInteractedInBotRef.current = true;
+    followingRef.current = false;
+    setShowScrollToBottom(true);
+    setActiveBotAutoReadAllowed(false);
+    if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
+      scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
+    }
+  }, []);
+
   // 另一台设备通过 SSE `read` 推进已读水线时，清除或前移本端残留的未读分割线（不抢滚动条）。
   useEffect(() => {
     const nextAnchor = resolveRemoteReadDividerAnchor({
@@ -765,5 +775,6 @@ export function useChatScrollFollow(params: {
     handleScroll,
     handleScrollToBottomClick,
     snapToBottomForSend,
+    detachAutoFollow,
   };
 }

@@ -241,3 +241,110 @@ test('D264：无 sinceSeq 的 SSE 快照也只带 100 条，且不含 thinking �
   assert.equal(projected.thinking, undefined, '快照不得带 thinking 正文');
   assert.equal(projected.thinkingChars, thinking.length);
 });
+
+test('优化一/二/三：bootstrap 带 dmConversationIds；?sinceSeq= 走 delta 与回退；tool/compaction 正文按需读取', async () => {
+  const bot = platform.store.createBot({ name: 'FastLoadBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  const u1 = await appendChat(cid, '第一句');
+  // 写入一条非派单 toolResult、一条派单 toolResult 和一条压缩摘要
+  const toolEntry = await platform.harnessInstance.commit(async (tx) => {
+    const rec = await tx.appendEntry(Number(cid) as never, {
+      kind: 'pi.tool-result',
+      model: [
+        {
+          role: 'toolResult',
+          toolName: 'bash',
+          isError: false,
+          content: [{ type: 'text', text: '这是很长的 bash 输出正文' }],
+        },
+      ],
+      data: { at: Date.now() },
+    } as never);
+    return { id: String(rec.id), seq: Number(rec.id) };
+  }, BACKGROUND_CONTEXT);
+
+  const dispatchEntry = await platform.harnessInstance.commit(async (tx) => {
+    const rec = await tx.appendEntry(Number(cid) as never, {
+      kind: 'pi.tool-result',
+      model: [
+        {
+          role: 'toolResult',
+          toolName: 'assign_task',
+          isError: false,
+          details: { taskId: 'task-1', to: 'bot-b', title: '子任务' },
+          content: [{ type: 'text', text: '已派给 bot-b' }],
+        },
+      ],
+      data: { at: Date.now() },
+    } as never);
+    return { id: String(rec.id), seq: Number(rec.id) };
+  }, BACKGROUND_CONTEXT);
+
+  const compactionEntry = await platform.harnessInstance.commit(async (tx) => {
+    const rec = await tx.appendEntry(Number(cid) as never, {
+      kind: 'pi.compaction',
+      head: Number(u1) as never,
+      model: [{ role: 'user', content: [{ type: 'text', text: '## 压缩摘要\n总结了前面 50 轮对话' }] }],
+      data: { at: Date.now() },
+    } as never);
+    return { id: String(rec.id), seq: Number(rec.id) };
+  }, BACKGROUND_CONTEXT);
+
+  // 1. /api/bootstrap 带 dmConversationIds
+  const boot = await getJson('/api/bootstrap');
+  assert.equal(boot.status, 200);
+  assert.equal(boot.body.dmConversationIds?.[bot.id], cid);
+
+  // 2. 首屏窗口：非派单 tool 与 compaction 省略正文改带 textChars；派单 tool 保留正文
+  const full = await getJson(`/api/threads/${encodeURIComponent(cid)}`);
+  assert.equal(full.status, 200);
+  const fullTool = (full.body.entries as Array<any>).find((e) => e.id === toolEntry.id);
+  const fullDispatch = (full.body.entries as Array<any>).find((e) => e.id === dispatchEntry.id);
+  const fullCompaction = (full.body.entries as Array<any>).find((e) => e.id === compactionEntry.id);
+  assert.equal(fullTool.text, '');
+  assert.equal(fullTool.textChars, '这是很长的 bash 输出正文'.length);
+  assert.equal(fullDispatch.text, '已派给 bot-b');
+  assert.equal(fullDispatch.textChars, undefined);
+  assert.equal(fullCompaction.text, '');
+  assert.ok(fullCompaction.textChars > 0);
+
+  // 3. 按需读取 /content 接口返回完整正文
+  const toolContent = await getJson(
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(toolEntry.id)}/content`,
+  );
+  assert.equal(toolContent.status, 200);
+  assert.equal(toolContent.body.text, '这是很长的 bash 输出正文');
+
+  const compactContent = await getJson(
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(compactionEntry.id)}/content`,
+  );
+  assert.equal(compactContent.status, 200);
+  assert.ok(compactContent.body.text.includes('总结了前面 50 轮对话'));
+
+  const missingContent = await getJson(`/api/threads/${encodeURIComponent(cid)}/entries/no-such/content`);
+  assert.equal(missingContent.status, 404);
+
+  // 4. GET /api/threads/:cid?sinceSeq= 增量命中与无新消息
+  const upToDate = await getJson(`/api/threads/${encodeURIComponent(cid)}?sinceSeq=${compactionEntry.seq}`);
+  assert.equal(upToDate.status, 200);
+  assert.equal(upToDate.body.delta, true);
+  assert.deepEqual(upToDate.body.entries, []);
+
+  const u2 = await appendChat(cid, '增量新消息');
+  const deltaRes = await getJson(`/api/threads/${encodeURIComponent(cid)}?sinceSeq=${compactionEntry.seq}`);
+  assert.equal(deltaRes.status, 200);
+  assert.equal(deltaRes.body.delta, true);
+  assert.equal(deltaRes.body.entries.length, 1);
+  assert.equal(deltaRes.body.entries[0].text, '增量新消息');
+
+  // 5. 跨 pi.reset 后 ?sinceSeq= 必须回退到完整窗口（delta: false）
+  await platform.resetThread(cid);
+  await appendChat(cid, '新话题消息');
+  const resetFallback = await getJson(`/api/threads/${encodeURIComponent(cid)}?sinceSeq=${u2}`);
+  assert.equal(resetFallback.status, 200);
+  assert.equal(resetFallback.body.delta, false);
+  assert.ok(resetFallback.body.entries.some((e: { text: string }) => e.text === '新话题消息'));
+  assert.equal(resetFallback.body.entries.some((e: { text: string }) => e.text === '第一句'), false);
+});
