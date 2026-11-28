@@ -139,10 +139,11 @@ export function registerTasks(app: Hono, platform: Platform): void {
   });
 
   /**
-   * 「继续」：把撞上工具轮次上限的工单从它停下的会话接着跑（D146）。
+   * 「继续」/「重试」：把停住的工单（轮次上限 / 供应商报错）从原任务会话接着跑（D146 / D263）。
    *
-   * body 可空，这个动作不收集新指令（「继续交代」是分身输入框的词）。幂等靠 `continueTask` 里那条同步
-   * `UPDATE`，不靠前端：连点两次只有一次真的开轮，第二次回 `already: true`。
+   * 两种 `failure_reason` 共用这一条路由：`turn_limit` 的按钮叫「继续交代」，`provider_error` 的叫「重试」
+   * （前端按同一份 allowlist 分流）。body 可空，这个动作不收集新指令（「继续交代」是分身输入框的词）。幂等靠
+   * `continueTask` 里那条同步 `UPDATE`，不靠前端：连点两次只有一次真的开轮，第二次回 `already: true`。
    */
   app.post('/api/tasks/:id/continue', async (c) => {
     const task = platform.db.getTask(c.req.param('id'));

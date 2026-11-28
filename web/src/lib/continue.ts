@@ -1,32 +1,43 @@
 /**
- * 「插话」还是「继续交代」：这张工单现在能做什么（R-05，07-web 的 W-i 第一段）。
+ * 「插话」还是「继续交代 / 重试」：这张工单现在能做什么（R-05，07-web 的 W-i 第一段）。
  *
  * 这里是**纯函数**：不碰 React、不碰网络，根测试（`test/continue-state.test.ts`）直接跑它。卡片（R-06）
  * 只消费 `continueAffordance()` 一个返回值——判定、按钮文案、调用目标三者同源，卡片里不再写第二套
  * status 判断或路由字符串。
  *
- * 判定（D190 收窄后）：
+ * 判定（D190 收窄 + D263 放宽后）：
  * - `running` → `'interject'`：「插话」，把一句新要求递进这项工作的工单会话。
- * - `failed` + `failureReason === 'turn_limit'` → `'continue'`：「继续交代」，让同一项工作接着跑。
- * - `failed` 的其它失败原因 → `null`：后端只接撞轮次上限的那一种，别的点下去是 400。
+ * - `failed` + 可续跑的失败原因（`isResumableFailureReason`，即 `turn_limit` / `provider_error`）：
+ *   - `turn_limit` → `'continue'`：「继续交代」，这一轮工具轮次用完了，接着跑；
+ *   - `provider_error` → `'retry'`：「重试」，供应商刚才拒绝了（配额 / 限流 / 配置），恢复后再试一次。
+ *   两者是**同一条路由、同一个任务会话**（`POST /api/tasks/:id/continue`，无 body），只是用户心智不同。
+ * - `failed` 的其它失败原因（`unknown` / 空串）→ `null`：后端也不接，别的点下去是 400。
  * - `completed` / `cancelled` / `queued` / `timeout` → `null`（理由见 `continueState()` 的分支注释）。
  *
- * **与 D146 的「继续」按钮现在是同一个判据**：`WorkCard.tsx` 那个按钮的条件就是
- * `status === 'failed' && failureReason === 'turn_limit'`，本模块与之对齐（D190）。
+ * 「哪种失败原因可续跑」的**唯一来源是 `src/contracts/work.ts` 的 `isResumableFailureReason`**（D263），
+ * 后端闸门 / CAS / 对账读的是同一份 allowlist；这里连文案分流的字面量也不抄：`provider_error` 走
+ * `PROVIDER_ERROR_REASON`（叫「重试」，见 {@link continueState}）。
  */
+import { PROVIDER_ERROR_REASON, isResumableFailureReason } from '../../../src/contracts/work.js';
 import type { BoardTask } from '../types';
 
 /** 这张卡现在能做的手势，`null` = 什么都不显示。 */
-export type ContinueAction = 'interject' | 'continue';
+export type ContinueAction = 'interject' | 'continue' | 'retry';
 
 /** 按钮文案的唯一来源（07-web-copy §1 第 9 条「短」）。 */
 export const CONTINUE_LABELS: Record<ContinueAction, string> = {
   interject: '插话',
   continue: '继续交代',
+  retry: '重试',
 };
 
+/** `turn_limit` 的口径说明：接着跑，不重派。 */
+const CONTINUE_NOTE = '从原任务会话接着跑，不是重派。';
+/** `provider_error` 的口径说明：能再接上，但没恢复的话还会失败一次。 */
+const RETRY_NOTE = '会从原任务会话接着跑；额度或鉴权还没恢复时会再失败一次。';
+
 /**
- * 「继续交代」的唯一路由（`src/routes/tasks.ts:86`）。
+ * 「继续交代 / 重试」的唯一路由（`src/routes/tasks.ts:86`）。两种动作共用它：同一会话接着跑。
  *
  * `api.ts` 的 `continueTask()` 也用这个函数拼路径：这条路由只在这里出现一次。
  */
@@ -54,10 +65,10 @@ export interface ContinueAffordance {
   path: string;
   /**
    * 插话要带上的请求体骨架（正文由输入框补）：`threadId` 是这项工作的工单会话，`mode: 'steer'`
-   * 表示插进当前工具轮。`'continue'` 没有 body——那条路由不收指令（`src/routes/tasks.ts:83`）。
+   * 表示插进当前工具轮。`'continue'` / `'retry'` 都没有 body——那条路由不收指令（`src/routes/tasks.ts:83`）。
    */
   body?: { mode: 'steer'; threadId?: string };
-  /** 「继续交代」旁边那句口径说明，见 {@link continueCaveat}（别的动作没有）。 */
+  /** 「继续交代 / 重试」旁边那句口径说明，见 {@link continueCaveat}（别的动作没有）。 */
   caveat?: string;
 }
 
@@ -68,11 +79,18 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
     // 前端等价物是 `POST /api/bots/:botId/messages` + `{threadId, mode:'steer'}`。
     case 'running':
       return 'interject';
-    // 只有撞轮次上限停住的那一种能接着跑（D190）：后端的抢占 CAS 是 `from:'failed', to:'running'`
-    // （`src/runtime/work.ts:542`），`messageTask` 对终态也只放行 `failed + turn_limit`（同文件 446 行），
-    // 别的失败原因点下去是 400。判据与 `WorkCard.tsx` 的 D146 按钮一致。
-    case 'failed':
-      return task.failureReason === 'turn_limit' ? 'continue' : null;
+    // 停住的行：能接着跑的只有「可续跑的失败原因」那两种（D263 的共享 allowlist：`turn_limit` /
+    // `provider_error`），别的失败原因点下去是 400。判据读 `src/contracts/work.ts` 的
+    // `isResumableFailureReason`，与后端闸门（`continueTask`）和 CAS 是同一份，不在前端抄字面量。
+    //
+    // 两者的区分只在**文案**：`turn_limit` 是「这一轮轮次用完了，接着跑」→「继续交代」；
+    // `provider_error` 是「供应商刚才拒绝了（配额 / 限流 / 配置），恢复后再试一次」→「重试」。
+    // 路由、会话、账本都一样，见 {@link continueAffordance}。
+    case 'failed': {
+      const reason = task.failureReason;
+      if (!isResumableFailureReason(reason)) return null;
+      return reason === PROVIDER_ERROR_REASON ? 'retry' : 'continue';
+    }
     // 已完成的行不给「继续交代」（D190）：后端没有「给已经结束的工单再收一句话」的入口——那是
     // 07-web-ux §3.3 的 `continueId` / D133，另开一单。这里先回 `null`，不摆一个必被拒的按钮。
     case 'completed':
@@ -94,13 +112,17 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
 }
 
 /**
- * 「继续交代」旁边那句话，一句（`continueAffordance()` 的 `caveat`）。
+ * 「继续交代 / 重试」旁边那句话，一句（`continueAffordance()` 的 `caveat`）。
  *
- * D190 收窄之后**不再有「点了后端会拒」的情形**：能出现 `'continue'` 的只有 `failed && turn_limit`，
- * 正是后端唯一认的组合。所以这里不是免责说明，只是一句正向口径——顺便说明为什么别处没有这个按钮。
+ * D263 之后**仍然没有「点了后端会拒」的情形**：能出现 `'continue'` / `'retry'` 的两种失败原因正是后端
+ * 共享 allowlist 里的那两个。区别只在信息量——`turn_limit` 接着跑就能跑完；`provider_error` 还要
+ * 额度 / 鉴权真的恢复，没恢复会再失败一次，所以多说一句。
  */
 export function continueCaveat(task: Pick<BoardTask, 'status' | 'failureReason'>): string | undefined {
-  return continueState(task) === 'continue' ? '只有轮次上限停住的任务能接着跑。' : undefined;
+  const state = continueState(task);
+  if (state === 'continue') return CONTINUE_NOTE;
+  if (state === 'retry') return RETRY_NOTE;
+  return undefined;
 }
 
 /**
@@ -115,6 +137,7 @@ export function continueAffordance(
   const action = continueState(task);
   if (!action) return null;
   const shared = { action, label: CONTINUE_LABELS[action], method: 'POST' as const };
+  // `continue` 与 `retry` 走**同一条**路由、同一个任务会话，而且都没有 body（D263）。
   const affordance: ContinueAffordance =
     action === 'interject'
       ? { ...shared, path: interjectPath(task.toBotId), body: { mode: 'steer', threadId: task.taskConversationId } }

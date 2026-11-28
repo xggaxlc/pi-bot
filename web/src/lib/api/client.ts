@@ -196,13 +196,15 @@ export interface ContinueTaskResult {
 }
 
 /**
- * `POST /api/tasks/:id/continue`（D146）：让同一项工作从它停下的地方接着跑。
+ * `POST /api/tasks/:id/continue`（D146 / D263）：让同一项工作从它停下的地方接着跑。
  *
  * 路由在 `src/routes/tasks.ts:86`，body 可空——它不收指令，只是续跑；幂等在后端那条同步 `UPDATE` 上，
  * 连点两次第二次回 `already: true` 且不会开两轮，前端不用自己判重。
  *
- * 只有 `failed && failureReason === 'turn_limit'` 的行会被接，别的组合是 400（`api()` 会把 `message`
- * 抛成 `Error` 的文案）。该不该显示这个按钮由 `lib/continue.ts` 判，路由字符串也从那里拿。
+ * `failed && (turn_limit || provider_error)` 的行会被接（共享 allowlist 在 `src/contracts/work.ts`），
+ * 别的组合是 400（`api()` 会把 `message` 抛成 `Error` 的文案）。两种可续跑原因的区别只在按钮文案：
+ * 前者叫「继续交代」，后者叫「重试」，路由与 body 完全一样。该不该显示这个按钮由 `lib/continue.ts` 判，
+ * 路由字符串也从那里拿。
  */
 export async function continueTask(taskId: string): Promise<ContinueTaskResult> {
   return api<ContinueTaskResult>(continuePath(taskId), { method: 'POST' });

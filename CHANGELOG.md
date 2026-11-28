@@ -26,6 +26,25 @@
 - 门禁与测试结果见本 PR。
 
 
+## v0.38.17 — 未发布
+
+### 用户可见
+
+- **供应商配额 / 限流 / 鉴权出错的任务，额度恢复后可以在卡片上点「重试」**：以前这类失败（`failure_reason='provider_error'`）卡片上没有任何入口，额度几小时后重置了，那条旧工单仍然只能重派 —— 上一轮的会话上下文与收尾全部作废。现在同一个按钮按原因分两种文案：撞工具轮次上限仍是「继续交代」，供应商报错是「重试」，进度写「重试中（第 N 轮）」；两种都从**原任务会话**接着跑，不新建任务、不换会话、失败原文照旧保留。额度没恢复时点「重试」会再失败一次，这是有意的（不做自动重试、不睡到额度重置）。
+- **重试没开起来时原因不再被改写**：任务会话不在或正忙导致这一轮没起来，卡片回到原来的失败原因（不再一律写成「已达工具轮次上限」），可以再点一次。
+- **「执行方已删除 / 任务过期」的失败卡不再挂着「重试」**：这三条对账分支以前会把旧的失败原因原样带回去，卡片上留一个按下去也没用的入口；现在显式清空原因。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复（与本单无关，沿用既有行为）。
+- 本单不涉及数据库结构变更、不涉及数据迁移、无配置迁移，无需额外磁盘空间；升级后已有的 `status='failed' AND failure_reason='provider_error'` 行会立即出现「重试」。
+
+### 内部
+
+- D263：`provider_error` 也可在原任务会话里续跑 —— `src/contracts/work.ts` 新增 `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` 与 `isResumableFailureReason()`，`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState` 五个点统一读这一处判据（前端直接 import contracts，不再抄字面量）。CAS 改成 `failure_reason IN (?, ?)` 绑参数；进度按原原因分叉成「继续中 / 重试中（第 N 轮）」。
+- `message_task` 有意**仍只放行** `failed + turn_limit`（对供应商报错放行会让正文被静默忽略）；不做自动重试、不换模型重试、不加 `retry_task` 工具、无新状态 / 新表 / 新设置 / feature flag。
+- 合并前评审整改（同 PR）：**可续跑原因一律不进回执可合并集合**（`MERGEABLE_FAILURE_REASONS` 只留 `''` / `unknown` + `isMergeable()` 第二道闸），升级前遗留的 `pending` 回执在工作项已非终态时 `waive`；`deliverTerminalWork()` 改成按 `receiptIdForWorkItem({workId,kind,resumeRound})` 查**本轮**回执（泛查会摸到上一轮已 `delivered` 的 `report:<id>` 而静默吞掉本轮回执）；续跑轮的供应商原文用 `readSessionTailEntryId()` 划本轮下界，不再把上一轮的 429 认领成本轮原因；三处对账落 `failed` 时清 `failure_reason`。回归：`test/turn-limit.test.ts` 两条真 harness 用例 + 新 `test/session-provider-error.test.ts`。
+
 ## v0.38.16 — 2026-11-27
 
 ### 用户可见

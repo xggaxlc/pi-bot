@@ -37,8 +37,10 @@ import {
 } from './receipt-outbox.js';
 import {
   clearReceiptWithdrawn,
+  getReceipt,
   getReceiptForWork,
   markReceiptWithdrawn,
+  receiptIdForWorkItem,
 } from './receipt-outbox-store.js';
 import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
 import { createWorkDeliveryPorts, deliverTerminalSides, type WorkDeliveryWiring } from './work-delivery.js';
@@ -406,13 +408,21 @@ export class WorkRuntime {
 
   /**
    * `app.work` 的终态交付：先补记用量，再统一走单写者 Outbox 立即投递（未入队种类直接走 `deliveryShape`）。
+   *
+   * 查回执**只按当前轮次**（`receiptIdForWorkItem` 拼 id，工单带 `resume_round`）：泛查「这个工作项的任何一条
+   * 回执」会摸到**上一轮**已经 `delivered` 的 `report:<id>`，把它交给 `reconcile` 只会拿到 `noop`，于是这一轮
+   * （如续跑后撞 `turn_limit`，那种原因不入队）的回执被静默吞掉（PR #543 评审 P0-1）。
    */
   private async deliverTerminalWork(delivery: WorkDelivery): Promise<void> {
     await this.deps.usagePost(delivery.workerConversationId);
     if (delivery.kind === 'assignment' || delivery.kind === 'subagent') {
       await this.syncWorkerRuntimeMeta(delivery.workId, delivery.workerConversationId, { publish: false });
     }
-    const receipt = getReceiptForWork(this.deps.db.db, delivery.workId);
+    // `resumeRound` 只在工单的回执 id 里（`report:<id>:<round>`）；分身的 id 不带轮次。读行上的值而不是
+    // `delivery`：同一轮次的 `deliverAssignment` 也这么算，两边的 round 必须一致。
+    const resumeRound = this.deps.db.getTask(delivery.workId)?.resumeRound ?? 0;
+    const receiptId = receiptIdForWorkItem({ workId: delivery.workId, kind: delivery.kind, resumeRound });
+    const receipt = receiptId === undefined ? undefined : getReceipt(this.deps.db.db, receiptId);
     if (receipt === undefined) {
       await this.deliveryShape.terminal(delivery);
       return;

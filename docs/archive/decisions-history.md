@@ -5199,3 +5199,37 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   4. 关于页把升级进度块移到更新说明之前：390 宽度下长须知会把进度条挤出视口（实测 top≈838/844），须知仍然常驻可见。
 - **验证（#542 遗留 P2/P3）**：`test/upgrade-by-release-tag.test.ts` 新增区间起点（`checkUpdate` 与 `runUpgrade` 各一条）、分支通道结论一致、真分叉仍报错、围栏切段、分支卡片措辞、进度卡顺序的用例；负对照（起点改回工作树版本、分支通道改回报错）分别红过。
 - **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。若有人已习惯点「立即更新」来跟踪未发版 master，回退后行为恢复为跟分支尖；前进后需改用高级选项或 `--target master` / `--branch`。
+
+### D263. 供应商报错的失败也能在原任务会话里「重试」：共享 allowlist `['turn_limit','provider_error']`
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：
+  1. D146 把 `failure_reason` 定成三值（`turn_limit` / `provider_error` / `unknown`），只让 `turn_limit` 可续，并在决定 10/11 把「`provider_error` 的重试」留作 TODO；
+  2. 生产实证（工单 `tmwyw9ni5jmh`，`monitor-final-reviewer` 的「1.4.0 上线终审（重跑）」）：2026-11-27 20:01 因供应商 `429 ... 5-hour usage limit` 失败，`failure_reason='provider_error'`、原文在 `error`，卡片上没有任何入口；用户在 23:46 新建 `tmwz5mjb06n2` 重派，上一轮的会话上下文与收尾全部作废。额度几小时后就会重置，**重置之后那条旧工单仍然不可续跑** —— 这不是「额度用完」的问题，是把「此刻不行」当成了「永远不行」；
+  3. 判据散落五处（`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState`），各自写死 `'turn_limit'`，没有单一来源；只放宽其中一处就会出现「按钮有了后端 400」或「后端放了前端没按钮」。
+- **决定**：
+  1. **一条判据，四个消费点**：`src/contracts/work.ts` 新增 `TURN_LIMIT_REASON` / `PROVIDER_ERROR_REASON` / `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` / `isResumableFailureReason()`；`src/runtime/turn-limit.ts` 的两个常量改为从 contracts 导入并 re-export（旧 import 路径不变）。contracts 是前后端共享层，`web/src` 直接 import 同一个 allowlist，前端不再抄字面量（延续 D190「判定、按钮文案、调用目标三者同源」）；
+  2. **后端**：`continueTask` 的闸门与 CAS 0 行的拒绝都用 `isResumableFailureReason()`；`failed→running` 的 CAS（`src/runtime/work-status.ts`）从 `failure_reason = 'turn_limit'` 改成 `failure_reason IN (?, ?)` 绑定 `RESUMABLE_FAILURE_REASONS`（占位符，不拼 SQL），`kind='assignment'` 与「0 行整次丢弃」不变，双击仍然只开一轮；进度按原原因分叉成 `继续中（第 N 轮）` / `重试中（第 N 轮）`，成功消息同理（`重试中（第 N 轮）：从原任务会话接着跑，不是重派。`）；
+  3. **原因不被洗掉**：`revertContinueRow`（claim 了但没开起来）用 `isResumableFailureReason(row.failureReason) ? row.failureReason : TURN_LIMIT_REASON` 写回，进度改成中性的「这次没开起来（任务会话不可用），可以再点一次」；`resume_round` 仍不减（下一次点击用下一个 round、新的 requestId）。启动对账对「`running` + resume 任务已不在 + 可续跑原因」保留原因：`turn_limit` 用 `turnLimitCopy()`，`provider_error` 用「模型服务出错」+ 上一轮 `error` 原文，且**不** `tryAbortTask`（会话上下文正是下一次重试用得上的）；
+  4. **前端**：`ContinueAction` 加 `'retry'`；`continueState` 的 `failed` 分支先过 `isResumableFailureReason()`，`provider_error` → `'retry'`（按钮「重试」、pending「重试中…」、caveat「会从原任务会话接着跑；额度或鉴权还没恢复时会再失败一次。」），`turn_limit` 仍是「继续交代」两段式渲染。两种动作走同一条 `POST /api/tasks/:id/continue`（无 body），不新增 `data-work-retry` / 新组件 / 新路由。
+- **不做**：自动重试、睡到额度重置（5 小时窗口超过任务 180 分钟墙钟，还会占死每 Bot 2 个并发槽）、换模型重试（底座模型是会话级的，`fallbackModel` 只对新会话生效）、`retry_task` 工具、新状态 / 新表 / 新设置 / feature flag。
+- **有意保留的边界**：`message_task` **仍然只放行 `failed + turn_limit`**（它的语义是「把一句话递进任务会话」，对 `provider_error` 放行会让正文被静默忽略）；delegator Bot 想重试只能让用户点卡片。失败卡只放一个入口：`provider_error` 上不显示「插话」。
+- **与旧决策的关系**：D140 反对的是「看起来重跑、实际丢掉上下文」的自动重试，本决定不做任何自动动作且不重开新会话，不违背；D146 的决定 10/11 就此兑现，`turn_limit` 的文案 / 进度 / 回执标题 / `message_task` 行为一字不变。
+- **验证**：
+  - `test/continue-state.test.ts`（`provider_error` → `'retry'` 的 label/path/caveat/无 body；`unknown` / 空串 / `undefined` / `'turn_limit '` / `'provider_error '` 仍 `null`；突变对照钉住「`failed` 全映射成 `continue`」会红）；
+  - `test/work-status.test.ts`（`provider_error` 的 `failed→running`：`applied`、`continue:1`、`resume_round+1`、原因不变、进度「重试中（第 1 轮）」、`runtime_task_id` / `completed_at` 清空；空串负例 0 行 0 事件）；
+  - `test/turn-limit.test.ts` 用例 7 翻转（真 harness + 脚本化假供应商 1308）：先证 `message_task` 仍拒，再清掉假供应商错误 → `continueTask` 同一 `taskConversationId` 续跑 → `completed`、`resume_round=1`、`failure_reason=''`、账本里 `task-continue:<id>:1` 与 `report:<id>:1` 都在；新增「无任务会话的 `provider_error`」→ revert 后原因仍是 `provider_error`、`resume_round=1`；
+  - `test/assignment-reconcile.test.ts`（`running` + `provider_error` + resume 任务不在 → 回 `failed`、原因保留、`error` 仍是供应商原文、进度「模型服务出错」）；
+  - `test/web-render-workcard.test.ts` / `web-render-workdetail.test.ts`（`provider_error` 有且只有一个 `data-work-continue`、文案 `>重试<`、无「插话」/「继续交代」、`continuePending` 显示「重试中…」、running / 无回调仍是 0 个）；
+  - 负对照逐条回退均变红：allowlist 收回 `['turn_limit']`、CAS 改回等值、`revertContinueRow` 写死原因、启动对账改回 `=== TURN_LIMIT_REASON`、allowlist 放宽成「所有 failed」、`provider_error` 的 label 改回「继续交代」；
+  - 门禁：`npm run check`、`npm run test:empty-home`、`node scripts/decisions-index.mjs --check`。
+- **合并前评审的整改（同一天内补入，PR #543 评论）**：放开 `provider_error` 走 `failed → running` 会打破回执 Outbox 的一条既有不变量（`docs/archive/refactor/c1h-h4b-plan.md` §2.1：能从 `failed` 回到 `running` 的只有 `turn_limit`，而它不在可合并集合内，所以一条可合并的行不会再开一轮）。五处补齐：
+  1. **可合并集合收窄**（`src/runtime/delivery-batch.ts`）：`MERGEABLE_FAILURE_REASONS` 去掉 `provider_error`，并在 `isMergeable()` 加第二道闸 `if (isResumableFailureReason(reason)) return false` —— 将来谁把可续跑原因加回那张表也进不了桶。否则「第 0 轮 `provider_error` 进桶、Outbox 里 `report:<id>` 还是 `pending` 时用户点重试」会把 `running` 行拼成假的「[任务 #<id> 完成]」；
+  2. **遗留 pending 回执关窗**（`src/runtime/work-receipts.ts`）：`resolveTarget()` 发现回执挂的工作项已不是终态时 `waive`。升级前（v0.38.16 及以前）的库里确实可能留下 `pending` 的 `provider_error` 回执，只做第 1 条挡不住它们。整批作废是有意的：合并回执只要有一行不是终态就没法诚实拼整批正文；这一形状只在遗留数据上可达（新数据里可合并原因与可续跑原因已无交集）；
+  3. **终态回执照轮次查**（`src/runtime/work-runtime.ts`）：`deliverTerminalWork()` 不再 `getReceiptForWork()` 泛查这个工作项的任意一条回执，改成读行上的 `resume_round` → `receiptIdForWorkItem()` → `getReceipt()`。泛查会摸到上一轮已 `delivered` 的 `report:<id>`，交给 `outbox.reconcile('initial')` 只拿到 `noop`，于是「`provider_error` → 重试 → 第 1 轮撞 `turn_limit`」（该原因不入队、走直投）的回执被静默吞掉；
+  4. **续跑的供应商原文要有轮次边界**（`src/runtime/session-probe.ts` / `work-task-phases.ts`）：新增 `readSessionTailEntryId()` 取本轮提交前最后一条 entry 作下界，`sessionProviderError()` / `readSessionProviderError()` 接受 `after`，倒序遇到 `record.id <= after` 即停；第二道闸是「倒序遇到第一条 `stopReason !== 'error'` 的助手消息就停」（`type:'continue'` 不写 user 消息，读不到下界时兜底）。不设边界的话，第 0 轮留下的 429 原文会把第 1 轮因其它原因的失败认领成 `provider_error`；
+  5. **对账落 `failed` 时清原因**（`src/runtime/work-reconcile.ts`）：`settleTasksOfDeletedBotRuns()`、启动对账「执行方 Bot 不存在」、`staleAssignment` 三处写 `failureReason: ''`。执行方没了 / 任务过期不是「可以接着跑」的失败，留着旧原因会让卡片挂一个按下去也没用的「重试」；`revertContinueRow` 与「可续跑原因 + resume 任务丢了」两条分支**不动**（会话还在，原因必须留住）。
+  - 同批小改：前端文案分流改用 `PROVIDER_ERROR_REASON`（不再写字面量 `'provider_error'`）；`AGENTS.md` 坑表那行（原写「仅 `turn_limit` 允许 continue」）同步改成共享 allowlist。
+  - 整改验证：`test/turn-limit.test.ts` 新增两条真 harness 回归——①`provider_error` → 重试 → 第 1 轮撞 `turn_limit` 时 `report:<id>:1` 真的送达（且 `turn_limit` 不入 `receipts` 表，走直投）；②`report:<id>` 仍 `pending` 时点重试不发假「完成」（回执被 `waived`）；新增 `test/session-provider-error.test.ts`（8 条边界单测，含「无边界确实会捞出旧 429」的自证）；`test/assignment-reconcile.test.ts` 三条对账分支各断 `failureReason === ''`；`test/delivery-batch.test.ts` 用例 8/9/13 随集合收窄更新。负对照：改回 `getReceiptForWork` → 回归 ①红；`provider_error` 放回集合并去掉第二道闸 → 回归 ②红；去掉 `resolveTarget` 的 `waive` → 回归 ②红；去掉三处 `failureReason: ''` → 对账红 3 条；去掉轮次边界 → 边界单测红 5 条。
+- **回滚**：把 `RESUMABLE_FAILURE_REASONS` 收回 `['turn_limit']` 即可，无 schema 变更、无数据迁移、无设置项；已写入的 `resume_round` / `continue:<round>` / `report:<id>:<round>` 不会因回滚失效。回滚前尽量等在途的 `provider_error` 重试跑完 —— 旧代码的启动对账只认 `turn_limit`，会把 running 的 `provider_error` 行当普通「运行时侧已不存在」处理并可能 abort 工单会话。

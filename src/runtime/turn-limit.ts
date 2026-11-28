@@ -13,18 +13,23 @@
  * 三句文案（撞上限 / 真超时 / 真未知）各自只有一处：撞上限的在 `markSettled` 与回执标题里用这里的函数，
  * 超时与未知失败保持 `work.ts` 现有的兜底字符串，一个字不改（D136 只属于 `bash` / `remote_bash`）。
  */
+import { FAILURE_REASONS, PROVIDER_ERROR_REASON, TURN_LIMIT_REASON } from '../contracts/work.js';
 
-/** `RunFailureReason` 里表示撞上工具轮次上限的那一个。 */
-export const TURN_LIMIT_REASON = 'turn_limit';
+/** `RunFailureReason` 里表示撞上工具轮次上限的那一个。**字面量在 `contracts/work.ts`**（D263 的共享 allowlist）。 */
+export { TURN_LIMIT_REASON };
 
 /** `RunFailureReason` 里表示供应商/模型这一轮出错（它的 `detail` 就是错误原文，见 `generation.js:334`）。 */
 export const MODEL_ERROR_REASON = 'model_error';
 
-/** `tasks.failure_reason` 的取值（D146）：只有这三类，另加空串（已完成 / 超时 / 取消）。 */
-export type FailureReason = 'turn_limit' | 'provider_error' | 'unknown' | '';
+/**
+ * `tasks.failure_reason` 的取值（D146）：只有这三类，另加空串（已完成 / 超时 / 取消）。
+ *
+ * 从 `contracts/work.ts` 的 `FAILURE_REASONS` 派生（D263）：那是列约束的唯一来源，这里不再手写第二份四值。
+ */
+export type FailureReason = (typeof FAILURE_REASONS)[number];
 
-/** 供应商限流 / 配额 / 配置错归类到这里：可读但不可「继续」。 */
-export const PROVIDER_ERROR_REASON = 'provider_error';
+/** 供应商限流 / 配额 / 配置错归类到这里：可读；额度 / 凭据恢复后可在同一任务会话里重试（D263）。 */
+export { PROVIDER_ERROR_REASON };
 
 /** 结算了一个失败但底座与正文都给不出真因。 */
 export const UNKNOWN_REASON = 'unknown';

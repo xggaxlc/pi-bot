@@ -26,6 +26,7 @@
  *
  * 本模块**零行为**：没人 import 它（H4 才接线），合进来对在跑的会话和定时任务没有任何影响。
  */
+import { isResumableFailureReason } from '../contracts/work.js';
 import type { FailureReason } from './turn-limit.js';
 
 /** 桶内两家回执（`completed_at`）之间最长隔多久还并进同一条。 */
@@ -41,11 +42,16 @@ export const BATCH_MAX_MS = 120_000;
 const MERGEABLE_KINDS: ReadonlySet<string> = new Set(['assignment', 'subagent']);
 
 /**
- * 可合并的失败原因：`''`（失败但给不出真因）/ `unknown` / `provider_error`。
+ * 可合并的失败原因：`''`（失败但给不出真因）/ `unknown`。
  *
- * `turn_limit` 不在里面：那条是「还能继续跑」的半成品，要立刻让父 Bot 决定续不续（D146），不能攒进汇总。
+ * **可续跑的原因一律不可合并**（`isResumableFailureReason`：`turn_limit` / `provider_error`）。理由是回执 Outbox
+ * 的一条不变量（`docs/archive/refactor/c1h-h4b-plan.md` §2.1）：能从 `failed` 回到 `running` 的
+ * 行会再开一轮、产生第二条回执（`report:<id>:<round>`），而 `receipts` 里那一轮的行还可能是 `pending`——
+ * Outbox 重投时按**当前**行拼正文，一条 `running` 行会被拼成假的 `[任务 #<id> 完成]`。
+ *
+ * `turn_limit` 从来不在里面（D146 起就是这样）；`provider_error` 在 D263 可续跑之后也必须退出来。
  */
-const MERGEABLE_FAILURE_REASONS: ReadonlySet<string> = new Set(['', 'unknown', 'provider_error']);
+const MERGEABLE_FAILURE_REASONS: ReadonlySet<string> = new Set(['', 'unknown']);
 
 /**
  * 一条等着送出的终态行（`work_items` 的那几列）。`completedAt` 是桶的时钟，`failureReason` 缺省按 `''` 算
@@ -76,13 +82,18 @@ export interface ReceiptBatch {
  * 这一条能不能进桶（账本 §3.3 的「可合并」四行）。纯函数：只看 `kind` / `status` / `failureReason`。
  *
  * 不在表里的一律 `false`：`decision` / `blocked` 是 C1-d 的进展而不是终态回执，`cancelled` 要立刻告诉父 Bot
- * 别再等，`turn_limit` 要立刻决定续不续，`routine_run` 直投。默认 `false` 是刻意的——将来多了新状态，
- * 它进不了桶会被立刻发现，而不是被悄悄攒进汇总。
+ * 别再等，可续跑的失败（`turn_limit` / `provider_error`）要立刻决定续不续 / 重试不重试，`routine_run` 直投。
+ * 默认 `false` 是刻意的——将来多了新状态，它进不了桶会被立刻发现，而不是被悄悄攒进汇总。
  */
 export function isMergeable(item: Pick<BatchCandidate, 'kind' | 'status' | 'failureReason'>): boolean {
   if (!MERGEABLE_KINDS.has(item.kind)) return false;
   if (item.status === 'completed' || item.status === 'timeout') return true;
-  return item.status === 'failed' && MERGEABLE_FAILURE_REASONS.has(item.failureReason ?? '');
+  if (item.status !== 'failed') return false;
+  const reason = item.failureReason ?? '';
+  // 第二道闸：`MERGEABLE_FAILURE_REASONS` 已经不含可续跑原因，这里再按 allowlist 挡一次——将来有人把某个
+  // 可续跑原因加回上面那张表，也进不了桶（`test/delivery-batch.test.ts` 用例 8 / 9 钉着这个方向）。
+  if (isResumableFailureReason(reason)) return false;
+  return MERGEABLE_FAILURE_REASONS.has(reason);
 }
 
 /** `(completedAt, workId)` 升序：规格里 `batch.items` 就按这个顺序，同刻的两条靠 id 定先后。 */

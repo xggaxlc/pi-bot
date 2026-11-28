@@ -29,7 +29,7 @@
 | 5 | 开工失败 | `work-task.ts:696`（`failOpen`）+ `work.ts:1025/1027`（派发没建起来） | `queued→failed` / `running→failed` | ✅ `work.ts:1044` 等 | 写 `open-failed` 事件 |
 | 6 | 进展（一句人话） | `setWorkItemProgress`（`work-items-mutate.ts:225`）→ `work.ts:1006` / `work-runtime.ts` 的 `noteWorkProgress` | 无（只写 `progress` + `updated_at`） | ✅ | 派发那句「已派发，正在开任务会话」走这里 |
 | 7 | 终态 | `delivery-ledger.ts:458` 的 `applyWithReceipt`（经 `deps.apply`） | `running→completed/failed/timeout/cancelled` | ✅ `work.ts:762 / 809` 等 | 回执记账与状态同一个事务 |
-| 8 | 取消 / 继续 / 续跑撤销 | `work.ts:748`（排队期取消）、`542`（`failed→running`）、`644`（继续没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
+| 8 | 取消 / 继续 / 续跑撤销 | `work.ts:748`（排队期取消）、`542`（`failed→running`）、`644`（这次没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
 | 9 | 对账（执行方 Bot 已删 / 续跑任务没了） | `work.ts:1479 / 1546 / 1576` 的 `upsertTask` | 直接写 `failed`（**不走 `applyWorkStatus`**） | ✅ | 故意的例外：对账要整行纠正，且只写终态 |
 
 > **R-07（D198）之后**：`deps.apply` 的 CAS 命中（上表 3 / 7 两条主路径，以及任何走 `applyWithReceipt` 的迁移）还会推一条

@@ -9,13 +9,14 @@
  * - 终态只有 `deps.apply` 一条写口；回执只走 `deps.delivery.*`。
  */
 import type { Context } from '@earendil-works/chord/context';
-import type { SettledSubmissionRecord } from '@earendil-works/pi-durable';
+import type { EntryId, SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf } from './ids.js';
 import {
   readSessionAnswer,
   readSessionProviderError,
+  readSessionTailEntryId,
   sessionBusy,
   waitBoundedOfSubagent,
   waitBoundedOfWorkOrder,
@@ -146,6 +147,7 @@ async function settleCarryOf(
   conversationId: string,
   settled: SettledSubmissionRecord | undefined,
   ctx: Context,
+  after?: EntryId,
 ): Promise<WorkSettleCarry> {
   if (!settled || settled.status === 'done' || !('reason' in settled)) return { failureReason: '' };
   const detail = 'detail' in settled && typeof settled.detail === 'string' ? settled.detail.trim() : '';
@@ -156,7 +158,8 @@ async function settleCarryOf(
   }
   const text =
     (settled.reason === MODEL_ERROR_REASON && detail ? detail : '') ||
-    (await readSessionProviderError(deps.session?.conversationById, conversationId, ctx)) ||
+    // `after` 是本轮的下界：续跑轮的 `provider_error` 不能被上一轮留在会话里的 429 原文认领（P1-2）。
+    (await readSessionProviderError(deps.session?.conversationById, conversationId, ctx, after)) ||
     '';
   if (settled.reason === MODEL_ERROR_REASON || text) {
     carryInto(carry, { failureReason: PROVIDER_ERROR_REASON, errorText: text || undefined });
@@ -452,6 +455,7 @@ async function settleAssignmentRun(
   runtime: WorkRuntime,
   ctx: Context,
   now: () => number,
+  after?: EntryId,
 ): Promise<void> {
   const conversationId = checkpoint.sessionConversationId;
   if (waited.timedOut) {
@@ -464,7 +468,7 @@ async function settleAssignmentRun(
     return;
   }
 
-  const carry = await settleCarryOf(deps, conversationId, waited.settled, ctx);
+  const carry = await settleCarryOf(deps, conversationId, waited.settled, ctx, after);
   const maxTurns = carry.failureReason === TURN_LIMIT_REASON ? await deps.maxTurnsOf?.(conversationId) : undefined;
   const next: WorkSettleCarry = {};
   carryInto(next, carry);
@@ -507,6 +511,10 @@ async function runAssignment(
     deps.driver?.(conversationId, input.workId, true);
     registered = true;
 
+    // 续跑轮（`type:'continue'`）不写 user 消息，回合边界只能靠「提交前的最后一条 entry」划（D263 / P1-2）：
+    // 第 0 轮留下的 `stopReason:'error'` 助手消息在 `settleCarryOf` 里必须看不见。首轮会话是新的，不用读。
+    const after = input.resume === true ? await readSessionTailEntryId(session.conversationById, conversationId, ctx) : undefined;
+
     const submission =
       input.resume === true
         ? await handle.submit(
@@ -545,7 +553,7 @@ async function runAssignment(
       checkpoint.startedAt,
       now,
     );
-    await settleAssignmentRun(deps, input, checkpoint, session, handle, waited, runtime, ctx, now);
+    await settleAssignmentRun(deps, input, checkpoint, session, handle, waited, runtime, ctx, now, after);
   } finally {
     if (registered) deps.driver?.(conversationId, input.workId, false);
   }

@@ -50,10 +50,12 @@ export interface WorkCardProps {
   /** 点卡片标题直接打开执行详情（与右下「打开详情 →」同一入口）。 */
   onOpenCard?: () => void;
   /**
-   * 「继续交代」：撞上工具轮次上限的工单从同一会话接着跑（D146）。
+   * 「继续交代」/「重试」：停住的工单从同一会话接着跑（D146 / D263）。
    *
    * 渲染与否**只看 `continueAffordance()`**（D190 / R-06）：那是这个判据的唯一来源，别再在这里写一份
-   * `status === …`。文案同样来自它（`CONTINUE_LABELS`）；「重试」是 D140 明确不做的。
+   * `status === …`。文案同样来自它（`CONTINUE_LABELS`），两种可续跑的动作共用这一个回调和一条路由：
+   * 轮次上限显示「继续交代」，供应商报错（配额 / 限流 / 配置）显示「重试」。D140 不做的是**自动**重试；
+   * 用户点的重试走同一路由、不重开会话（D263）。
    */
   onContinue?: () => void;
   /** 这一轮的继续请求在飞：按钮置灰，连点不会开两轮（真正的幂等在后端那条同步 UPDATE）。 */
@@ -143,11 +145,13 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   });
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
-  // 「插话 / 继续交代」的**唯一来源**是 `continueAffordance()`（D190 / R-06）：这里只把回调接上，
+  // 「插话 / 继续交代 / 重试」的**唯一来源**是 `continueAffordance()`（D190 / R-06 / D263）：这里只把回调接上，
   // 不再自己判 status —— 以前那行 `status === 'failed' && failureReason === '…'` 就是同一个判据的第二份。
   const affordance = workAffordance(card, task);
   const gesture = affordance ? splitGestureLabel(affordance.label) : null;
-  const canContinue = affordance?.action === 'continue' && Boolean(onContinue);
+  // 一个按钮、一条路由：`interject` 不在这里（它要有话可说），所以两种动作都收。
+  const canContinue =
+    (affordance?.action === 'continue' || affordance?.action === 'retry') && Boolean(onContinue);
   // 「停止」的判定同样来自 lib（`cardStopAffordance`）：这里只把回调接上。
   const stop = cardStopAffordance(card, task);
   const canStop = Boolean(stop && onStop);
@@ -287,11 +291,16 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   onClick={onContinue}
                   disabled={continuePending}
                   data-work-continue=""
-                  title={continueError || '从这一轮停下的地方接着跑（不重派、不新建会话）'}
+                  title={
+                    continueError ||
+                    (affordance?.action === 'retry'
+                      ? '从原任务会话接着跑；额度或鉴权恢复后再点'
+                      : '从这一轮停下的地方接着跑（不重派、不新建会话）')
+                  }
                   className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default"
                 >
                   {continuePending ? (
-                    '继续中…'
+                    affordance?.action === 'retry' ? '重试中…' : '继续中…'
                   ) : (
                     <>
                       {gesture?.verb}
