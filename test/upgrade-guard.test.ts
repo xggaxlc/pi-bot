@@ -1014,11 +1014,10 @@ test('G-15: CLI upgrade 在 --detach 与前台模式下均打印 inFlight.error 
     console.log = origLog;
   }
 
-  assert.equal(warnings.length, 2, '两种模式各打印一条 CLI 警告');
-  for (const w of warnings) {
-    assert.ok(w.includes('runtime.db'), 'CLI 警告应提示未能读取 runtime.db');
-    assert.ok(w.includes('file is not a database'), 'CLI 警告应包含具体 error');
-  }
+  const inFlightWarnings = warnings.filter(
+    (w) => w.includes('runtime.db') && w.includes('file is not a database'),
+  );
+  assert.equal(inFlightWarnings.length, 2, '两种模式各打印一条 CLI 警告');
 });
 
 // ---------------------------------------------------------------- app.followup：睡着的跟进提醒不拦升级

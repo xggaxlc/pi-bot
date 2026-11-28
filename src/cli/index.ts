@@ -390,8 +390,8 @@ async function confirmUpgradeIfNeeded(
   if (alreadyYes) return true;
   const check = await checkUpdate(updateTarget);
   if (check.error && !check.hasUpdate) {
-    // Still allow the pipeline to run and produce the same error; don't confirm a failed check as if it were notes.
-    console.warn(`⚠️  ${check.error}`);
+    // 检查失败时不拦截、也不在这里额外 warn：流水线会给出同一错误，避免双份提示。
+    return true;
   }
   const notes = check.releaseNotes ?? [];
   const upgradeLines = notes.flatMap((entry) => entry.upgrade);
