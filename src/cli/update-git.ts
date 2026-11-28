@@ -57,6 +57,16 @@ export interface UpdateCheckResult {
    * The stable channel has no update and must not roll back.
    */
   aheadOfLatestRelease?: boolean;
+  /**
+   * HEAD 已包含比较目标（稳定通道的最新发版 tag / 分支通道的分支尖）外加未发布提交。
+   * 两个通道都填这个字段：都是「无法快进，但也没有更新可拉」，不该一个报错一个成功。
+   */
+  aheadOfTarget?: boolean;
+  /**
+   * 无更新且不该报错时给用户看的一句话。稳定通道说「已是最新发版 vX」，分支通道只说「已是最新 origin/master」。
+   * `checkUpdate()` 与 `runUpgrade()` 共用 `noUpdateNotice()` 生成，措辞不在两处各写一套。
+   */
+  notice?: string;
   /** Raw CHANGELOG text for the selected version range (left-open, right-closed), when present. */
   changelogText?: string;
   /** Advanced path: unreleased commits on origin/master. Omitted on the explicit branch channel. */
@@ -597,21 +607,55 @@ function emptyCheck(
   };
 }
 
+/**
+ * HEAD 所在的最近稳定发版 tag，去掉 `v`（`1.2.3` 形态）；取不到返回 `undefined`。
+ *
+ * 这是「当前版本」和 CHANGELOG 区间起点的唯一来源：工作树的 `package.json` 可能被本地改过版本号
+ * （带定制提交的部署常见），拿它当左开起点会把已经包含的版本段过滤掉——明明有更新说明却显示
+ * 「该版本没有更新说明」，顶部「当前版本」也会报成一个从没发布过的号。
+ * `git describe` 只看得见从 HEAD 可达的 tag，所以「HEAD 已经包含这一版」天然成立。
+ */
+export function currentReleaseTagVersion(dir: string, git: typeof execGit = execGit): string | undefined {
+  // `--exclude 'v*-*'` 让 pre-release（v1.2.3-rc.1）不参与「最近 tag」的挑选，否则它会顶掉真正的上一个发版。
+  const res = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', '--exclude', 'v*-*', 'HEAD'], {
+    cwd: dir,
+    timeout: 10000,
+  });
+  if (res.code !== 0 || !res.stdout) return undefined;
+  const tag = res.stdout.split('\n')[0]?.trim() ?? '';
+  return isStableReleaseTag(tag) ? normalizeVersion(tag) : undefined;
+}
+
+/**
+ * 「没有更新可拉」这句话的唯一来源。
+ *
+ * 稳定通道比的是发版 tag，所以说「已是最新发版 vX」；分支通道比的是分支尖，分支不是发版，
+ * 措辞里就不能出现「发版」。`checkUpdate()` 与 `runUpgrade()` 都从这里取词，免得同一输入两个答案。
+ */
+export function noUpdateNotice(channel: 'stable' | 'branch', label: string): string {
+  return channel === 'stable'
+    ? `已是最新发版 ${label}（当前还含未发布提交）`
+    : `已是最新 ${label}（当前还含未发布提交）`;
+}
+
 /** Check for updates against the same target used by runUpgrade. */
 export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<UpdateCheckResult> {
   const targetDir = findRepoRoot(options.targetDir);
   const timeoutMs = options.timeoutMs ?? 10000;
 
-  let currentVersion = '0.1.0';
+  // 工作树 `package.json` 只是兜底：定制部署常把版本号改在工作树里，拿它当「当前版本」
+  // 会同时污染顶部显示与 CHANGELOG 区间起点（见 currentReleaseTagVersion 的注释）。
+  let packageJsonVersion = '0.1.0';
   try {
     const pkgPath = path.join(targetDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-      if (typeof pkg.version === 'string') currentVersion = pkg.version;
+      if (typeof pkg.version === 'string') packageJsonVersion = pkg.version;
     }
   } catch {
     // ignore
   }
+  const currentVersion = currentReleaseTagVersion(targetDir) ?? packageJsonVersion;
 
   const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
   if (!isGitRepo) {
@@ -707,6 +751,8 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
       targetRef: targetTag,
       latestTag: latestTag ?? null,
       aheadOfLatestRelease,
+      aheadOfTarget: aheadOfLatestRelease,
+      notice: aheadOfLatestRelease ? noUpdateNotice('stable', targetTag) : undefined,
       unpublishedMaster: inspectUnpublishedMaster(targetDir, resolved.remote, currentVersion, execGit),
     };
   }
@@ -732,6 +778,11 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
       changelogText = changelog.join('\n');
     }
   }
+  // HEAD 超前分支尖（部署带着未发布提交）：`git merge --ff-only` 本来无事可做，不构成风险，
+  // `runUpgrade()` 在这里返回 ok:true，所以「检查更新」不能报「无法安全快进」——同一输入给两个答案，
+  // 脚本只会按先看到的那个误判失败。真分叉（两边各有独有提交）仍然报错。
+  const aheadOfTarget = inspection.refIsAncestor && !inspection.headIsAncestor;
+  const ancestryError = inspection.ancestryError && !aheadOfTarget ? inspection.ancestryError : undefined;
   const hasUpdate = !inspection.ancestryError && inspection.commitsBehind > 0;
   return {
     currentVersion,
@@ -741,13 +792,15 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     latestCommit: inspection.shortCommit,
     latestCommitMessage: inspection.commitMessage,
     hasUpdate,
-    error: inspection.ancestryError,
+    error: ancestryError,
     commitsBehind: inspection.commitsBehind,
     changelog: hasUpdate ? changelog : [],
     changelogText: hasUpdate ? changelogText : undefined,
     isGitRepo: true,
     channel: 'branch',
     targetRef: resolved.label,
+    aheadOfTarget,
+    notice: !ancestryError && aheadOfTarget ? noUpdateNotice('branch', resolved.label) : undefined,
   };
 }
 

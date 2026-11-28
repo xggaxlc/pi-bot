@@ -34,6 +34,8 @@ import {
   resolveUpdateTarget,
   validateUpdateRef,
   validateUpgradeTarget,
+  currentReleaseTagVersion,
+  noUpdateNotice,
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
@@ -414,7 +416,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       label = selected.tag;
     }
 
-    const inspection = inspectUpdateRef(targetDir, mergeRef, label, packageVersion(targetDir), git);
+    // 「当前版本」以 HEAD 的最近发版 tag 为准，工作树 package.json 只在没有 tag 时兜底：
+    // 部署常带着改过版本号的定制提交，拿工作树版本当区间起点会把已经包含的版本段过滤掉。
+    const currentVersion = currentReleaseTagVersion(targetDir) ?? packageVersion(targetDir);
+    const inspection = inspectUpdateRef(targetDir, mergeRef, label, currentVersion, git);
     if ('error' in inspection) {
       return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
     }
@@ -425,7 +430,6 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       inspection.headIsAncestor &&
       inspection.commitsBehind > 0;
     if (willMerge && options.onChangelog) {
-      const currentVersion = packageVersion(targetDir);
       const notes = readChangelogForRef(
         targetDir,
         mergeRef,
@@ -445,10 +449,12 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       if (inspection.shortCommit) report.toCommit = inspection.shortCommit;
       addStep('pull', true, `已是目标 ${label}，无需拉取`);
     } else if (inspection.refIsAncestor && !inspection.headIsAncestor) {
-      // HEAD already contains the target (typically: latest release tag plus unpublished commits).
-      // Never roll back to an older tag; treat this as a no-op success on the stable channel.
+      // HEAD already contains the target: the latest release tag, or (explicit --remote/--branch /
+      // --target master) a branch tip, plus unpublished commits. Fast-forward is a no-op, so this is a
+      // success on both channels; never roll back to an older tag.
       if (inspection.shortCommit) report.toCommit = headCommit(git, targetDir).slice(0, 7);
-      addStep('pull', true, `已是最新发版 ${label}（当前还含未发布提交），未回退`);
+      const channel = resolved.kind === 'branch' || resolved.kind === 'master' ? 'branch' : 'stable';
+      addStep('pull', true, `${noUpdateNotice(channel, label)}，未回退`);
     } else if (inspection.ancestryError) {
       return finish(false, inspection.ancestryError);
     } else {

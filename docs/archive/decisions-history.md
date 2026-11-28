@@ -5192,4 +5192,10 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   7. 本条部分取代 D91（未写明跟分支还是跟 tag，后续实现跟了上游分支尖）、D101.1（默认 `fetch` + `merge --ff-only FETCH_HEAD` 到分支尖）与 D138.7（须知只在升级成功后写入报告、前端未在升级前展示）里与「升级目标 / 升级前说明」有关的部分。在途检查、备份、按需装依赖、探活失败回滚、快进失败即拒绝等其余升级保险不变。
 - **验证**：`test/upgrade-by-release-tag.test.ts` 覆盖 checkUpdate（更新的 tag、已是最新 tag、超前于最新 tag、不能快进、tag 缺失、忽略 pre-release、本地残留 tag、数值排序）、升级 pull 目标是 tag 不是分支尖、changelog 区间原文、稳定默认不跟 master、高级路径、HTTP target 校验、前端点一次即 POST；并更新既有 `test/cli-update.test.ts` / `test/update-target.test.ts`。门禁：`npx tsc --noEmit`、`npm run check`。
 - **修订（2026-11-28，合入前）**：按产品口径取消强制确认；CHANGELOG 改为按 `## ` 切段后原文展示；选 tag 改用 `git ls-remote --tags` 过滤本机残留 tag。
+- **修订（2026-11-28，#542 遗留 P2/P3）**：
+  1. **CHANGELOG 区间起点改用 HEAD 的最近发版 tag**（`git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' HEAD`，取不到才退回工作树 `package.json` 的 version）。工作树版本号可能被本地定制提交改过，拿它当左开起点会把已经包含的版本段过滤掉——明明有更新说明却显示「该版本没有更新说明」，顶部「当前版本」也会报成一个从没发布过的号。`checkUpdate().currentVersion` 与 `runUpgrade()` 展示须知用的是同一个起点；运行时「当前运行版本」（`src/health.ts` 读 `package.json`）语义不变。
+  2. **分支通道 HEAD 超前分支尖时不再报错**：`checkUpdate()` 与 `runUpgrade()` 统一成「无更新、成功」，措辞共同出自 `noUpdateNotice()`——稳定通道说「已是最新发版 vX.Y.Z（当前还含未发布提交）」，分支通道说「已是最新 origin/master（当前还含未发布提交）」（分支不是发版，不出现「发版」二字）。真分叉（两边各有独有提交）仍然报「无法安全快进」。
+  3. **CHANGELOG 切段跟踪 ``` 围栏状态**：围栏里的 `## ` / `### ` 是正文，不再切出新段，也不会因此丢掉该段后面的正文。
+  4. 关于页把升级进度块移到更新说明之前：390 宽度下长须知会把进度条挤出视口（实测 top≈838/844），须知仍然常驻可见。
+- **验证（#542 遗留 P2/P3）**：`test/upgrade-by-release-tag.test.ts` 新增区间起点（`checkUpdate` 与 `runUpgrade` 各一条）、分支通道结论一致、真分叉仍报错、围栏切段、分支卡片措辞、进度卡顺序的用例；负对照（起点改回工作树版本、分支通道改回报错）分别红过。
 - **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。若有人已习惯点「立即更新」来跟踪未发版 master，回退后行为恢复为跟分支尖；前进后需改用高级选项或 `--target master` / `--branch`。
