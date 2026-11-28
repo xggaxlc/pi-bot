@@ -105,6 +105,8 @@ interface ComposerProps {
   sending: boolean;
   /** 待发附件数量，只参与「有没有内容」「能不能发」的判断。 */
   pendingCount: number;
+  /** 有附件还在准备（解码 / 压缩）：发送按钮换成置灰的「处理中…」。 */
+  preparing?: boolean;
   placeholder?: string;
   /** 取文本 → 交给上层发送；返回的 Promise reject 表示没发出去，文本留在输入框里。 */
   onSend: (text: string, mode?: SendMode) => Promise<void> | void;
@@ -159,6 +161,7 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
   sending,
   pendingCount,
+  preparing = false,
   placeholder,
   onSend,
   onFiles,
@@ -716,6 +719,7 @@ export const Composer: React.FC<ComposerProps> = ({
             hasContent={hasContent}
             sending={sending}
             modelsAvailable={modelsAvailable}
+            preparing={preparing}
             onSubmit={() => void submit()}
             onFollowUp={() => void submit('followUp')}
             onAbort={() => void onAbort?.()}

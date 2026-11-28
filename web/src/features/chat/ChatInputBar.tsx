@@ -473,6 +473,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         inputRef={inputRef}
         sending={sending}
         pendingCount={pendingFiles.length}
+        preparing={pendingFiles.some((item) => item.preparing === true)}
         running={running}
         onAbort={onAbort}
         attachError={attachError}

@@ -5277,3 +5277,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   4. **分身拉取去重与延后**：新增 `fetchSubagentsForBot`（`web/src/lib/subagentsFetch.ts`）对同 `botId` 在途请求去重（锁屏时在 `markAuthRequired()` 清理在途池）；`SubagentsSection` 折叠态等待主聊天窗口结束加载后再单次拉取。
 - **验证**：`test/tasks-subagents-slim.test.ts`、`test/web-subagents-slim.test.ts`、`npm run check`、`node scripts/decisions-index.mjs --check`。
 - **回滚**：在 `src/routes/tasks.ts` 与 `src/server.ts` 去掉 `projectClient*` 投影调用即恢复全量下发；无数据库变更与数据迁移。
+### D266. 待发附件「先入列、后准备」：选完立刻可见，名额按合法计，解码有超时
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：手机 H5 上点「+」选一张 12MP 照片后，输入框几秒到十几秒**完全没有反应**——`ChatInputBar.addFiles()` 老实现是「先把整份文件读入、解码整张原图、最多 6 轮重编码全部做完，再一次性入列」，期间没有缩略图、没有转圈、没有报错；用户看到的就是「点了没反应」，之后缩略图突然出现。同一条链上还有第二个坑：`decode()` 的 `createImageBitmap` 与 `<img>` 两条路都没有超时兜底，某些机型/编码上两个事件都不触发时 `await` 会永久挂住。
+- **决定**：
+  1. **两段式**（`web/src/lib/attachmentQueue.ts`）：`stageIncomingFiles()` 在选完文件时**同步**入列（`preparing: true` + 可预览图片立刻 `createObjectURL`），`applyPreparedAttachments()` 在 `prepareAttachments` 回来后按**原始 `File` 引用** FIFO 回填同一 id（只换 `file` / `kind` / `shrunk`，`id` 与 `previewUrl` 不变，缩略图不闪、不重载）。被拒的项摘掉并回收 Object URL；用户准备期间删除的项不复活；`botId` 在选文件那一刻定死，切走了也写回**发起时那个桶**。
+  2. **名额按「合法」计**：`isSyncRejectedAttachment()`（`web/src/lib/attachments.ts`）只同步判「注定的拒收」——空壳、图片超 `MAX_IMAGE_INPUT_BYTES`、明确二进制扩展名（复用 `BINARY_EXT`）、已知类型超单文件上限；这些文件不占名额、不出卡片，但原始 `list` 仍交给 `prepareAttachments`（文案只由它一处产出）。**不猜**未知扩展名（`Dockerfile` / `.dat` 照旧入列，靠 UTF-8 内容嗅探）。
+  3. **发送闸门一处**：`pendingAttachmentSendError()` 按 `preparing` → `uploading` → `error` 顺序给文案；处理中时 `ComposerActionButtons` 把发送/排队按钮换成**置灰的「处理中…」胶囊**（`data-send-preparing`），不让用户先点一次才知道发不出去。
+  4. **压缩只画一次**（`web/src/lib/imageShrink.ts`）：解码后按目标尺寸画一次到中间画布，所有候选格式从同一张画布编码（老实现每个候选新建画布重画原图，最多 6 次）；jpeg 源跳过 alpha 探测；jpeg 白底改用 `destination-over` 补在下面，候选之间复用同一张画布。
+  5. **解码超时 ≠ 坏图**：`decode()` 9 秒上限（`ShrinkOptions.decodeTimeoutMs` 可注入），超时按「原样放行原图」处理（服务端 sharp 负责缩放/转码），**不是** `blocked`；迟到的 bitmap 在回调里自己 `close()`，`<img>` 路超时立刻 `revokeObjectURL`。
+- **不做**：不引 jsdom / 第二套渲染器（状态机放纯逻辑、卡片长相用受控 props 的 SSR 断言）；不做「处理中就允许只发文本」；不改服务端上传协议与 staging 语义（准备完成后才起上传）。
+- **验证**：`test/web-attach-feedback.test.ts` 21 例（A 即时反馈与闸门、B 压缩等价性「永不更大 / 动图 blocked / webp 不可用退回 jpeg」、C 解码超时、D 名额同步预判、E 按钮置灰）；UI 走查（dev 实例 + Chromium）：选完 79ms 出卡片、12MP 图处理 2.96s 后原地变「已压缩」、处理中点发送有明确提示、上传失败可重试、全页「添加图片」入口仍只有 1 个。
+- **回滚**：revert 对应提交。无 schema / 迁移 / 配置变更；`PreparedAttachmentItem.source` 是唯一的接口新增（消费方只有 `ChatInputBar`）。

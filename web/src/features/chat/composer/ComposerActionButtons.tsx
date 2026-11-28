@@ -1,5 +1,5 @@
 import React from 'react';
-import { Send, Square } from 'lucide-react';
+import { Loader2, Send, Square } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 
 export const NoModelGuideCard: React.FC<{ onOpenProviders?: () => void }> = ({ onOpenProviders }) => (
@@ -27,17 +27,42 @@ export const NoModelGuideCard: React.FC<{ onOpenProviders?: () => void }> = ({ o
   </div>
 );
 
+/**
+ * 附件还在准备（解码 / 压缩）时**代替**发送按钮的置灰胶囊。
+ *
+ * 为什么不是「按钮照旧可点、点了再给红字」：手机上一张 12MP 照片要压缩几秒，用户看不出还要等多久，
+ * 点一下没反应才知道发不出去 —— 多了一次无效操作。这里直接置灰并把状态写在按钮上（转圈 + 「处理中…」），
+ * 用户一眼知道「在忙，等它自己变回发送」。回车路径仍由 `pendingAttachmentSendError()` 兜住（会提示同一件事）。
+ */
+const PreparingButton: React.FC = () => (
+  <button
+    type="button"
+    disabled
+    data-send-preparing="true"
+    aria-label="图片处理中，请稍候"
+    className="h-8 sm:h-7 px-2.5 rounded-full flex items-center justify-center gap-1.5 bg-[var(--bg-surface-2)] text-[var(--text-muted)]/70 cursor-not-allowed"
+  >
+    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+    <span className="text-[11px] font-medium whitespace-nowrap">处理中…</span>
+  </button>
+);
+
 export const ComposerActionButtons: React.FC<{
   running: boolean;
   hasContent: boolean;
   sending: boolean;
   modelsAvailable: boolean;
+  /** 有附件还在准备：发送 / 加入排队这两个动作先置灰，显示「处理中…」。 */
+  preparing?: boolean;
   onSubmit: () => void;
   onFollowUp: () => void;
   onAbort?: () => void;
-}> = ({ running, hasContent, sending, modelsAvailable, onSubmit, onFollowUp, onAbort }) => (
+}> = ({ running, hasContent, sending, modelsAvailable, preparing = false, onSubmit, onFollowUp, onAbort }) => (
   <div className="flex items-center gap-1.5 flex-shrink-0">
-    {!running ? (
+    {!running && preparing ? (
+      /* 状态 A'：Bot 空闲、但附件还在准备：置灰胶囊代替发送（见 `PreparingButton`） */
+      <PreparingButton />
+    ) : !running ? (
       /* 状态 A：Bot 空闲（!running）：单一发送按钮（有文本时主题强调色高亮，空时灰色不可点） */
       <Hint label="发送">
         <button
@@ -82,6 +107,9 @@ export const ComposerActionButtons: React.FC<{
             <span className="sr-only">停止生成</span>
           </button>
         </Hint>
+        {preparing ? (
+          <PreparingButton />
+        ) : (
         <Hint label="加入排队">
           <button
             type="button"
@@ -98,6 +126,7 @@ export const ComposerActionButtons: React.FC<{
             <span className="sr-only">加入排队</span>
           </button>
         </Hint>
+        )}
       </>
     )}
   </div>

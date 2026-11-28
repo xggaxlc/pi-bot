@@ -10,6 +10,10 @@
 ### 用户可见
 
 - **任务与分身列表大幅瘦身**：看板任务（`/api/tasks`）与分身列表（`/api/subagents`）以及实时推送不再附带整段 `spec` 与 `result` 正文，仅在打开具体执行详情弹窗时按需加载执行结论，大幅降低弱网切 Bot 与冷启动带宽占用；折叠的分身栏会避让聊天首屏并对并发拉取去重。
+- **手机选完图片立刻能看到它**：以前在手机上点「+」选一张相册照片，输入框要等几秒到十几秒才有反应（缩略图是压缩完成之后才出现的），现在选完**立刻**出缩略图并盖上「处理中」角标，压缩在后台做完后原地变成可发送状态，不再有「点了没反应」的空白期。
+- **处理中会明确告诉你还要等**：图片还在压缩时，发送按钮置灰显示「处理中…」（回车发送也会提示「图片还在处理，请稍候再发送。」），不会再出现「点了没反应」。
+- **手机上的压缩快了一截**：同一张照片只解码、缩放一次就编码出所有候选格式（以前每个候选都重画一遍原图）；解不动的图不再卡死，超过 9 秒自动放行原图交给服务端缩放。
+- **一次选 9 个文件、其中 1 个不合规时，合法的 8 个都会留下**（以前坏文件会占掉一个名额）。
 
 ### 升级须知
 
@@ -17,10 +21,14 @@
 - 无数据库结构变更、无数据迁移、无配置迁移。
 - **列表接口不再返回 `spec` / `result` 正文**（响应体形状变化，外部脚本 / 集成要跟着改）：`GET /api/tasks`、`GET /api/subagents` 以及 SSE 的 `task` / `subagent` 事件里，这两个字段一律变成空字符串，只保留 `specChars` / `resultChars` 两个字数字段。读列表接口拿这两个字段的客户端会拿到空串，要正文请改用单条详情接口 `GET /api/tasks/:id`、`GET /api/subagents/:id`（仍返回完整正文），或者改读 `specChars` / `resultChars`。
 - **`?limit=0` 现在返回 400 `invalid_limit`**（对外行为变化）：以前 `limit` 被忽略、照旧返回全量，现在必须是正整数，`0`、负数、非整数一律 400。不传 `limit` 仍是原默认值；`/api/tasks` 上限 500，`/api/subagents` 上限 200。另外 `/api/subagents` 新增 `?status=`（`queued` / `running` / `active` 等），非法值返回 400 `invalid_status`。
+- **准备附件期间（压缩 / 解码）发送按钮是禁用的，连纯文本消息也发不出去**（既有设计，不是卡死）：选完图片后要等后台压缩完成，最长约 9 秒（解码超时就放行原图交给服务端处理），期间输入框上的发送按钮显示置灰的「处理中…」，回车发送会提示「图片还在处理，请稍候再发送。」。急着发纯文本请先移除待发图片。
 
 ### 内部
 
 - D265：`GET /api/tasks`、`GET /api/subagents` 与 SSE `task` / `subagent` 事件剥离 `spec`/`result` 正文并附带 `specChars`/`resultChars`（单条详情接口 `/api/tasks/:id`、`/api/subagents/:id` 仍返回完整正文）；支持 `?limit=` 与 `/api/subagents?status=active`；`BotHandoffDialog` 终态缺少正文且 `resultChars > 0` 时按需拉取单条详情并支持重试；新增 `fetchSubagentsForBot` 对同 Bot 并发请求去重，`SubagentsSection` 折叠态等待聊天首屏完成后单次拉取。
+- D266：待发附件改成「先入列、后准备」两段式 —— `web/src/lib/attachmentQueue.ts` 的 `stageIncomingFiles()` 同步入列（`preparing` + Object URL 缩略图），`applyPreparedAttachments()` 按原始 `File` 引用 FIFO 回填同一 id（只换 `file`/`kind`/`shrunk`，缩略图不闪）；名额按「同步能确定合法」计算（`isSyncRejectedAttachment()`），非法文件不再占格。发送闸门收敛到 `pendingAttachmentSendError()` 一处，处理中时发送/排队按钮换成置灰的「处理中…」胶囊。
+- D266：`shrinkImage` 解码后**只画一次**到 1568px 中间画布，所有候选从同一张画布编码；jpeg 源跳过 alpha 探测；`decode()` 加 9s 超时（超时放行原图，不是 `blocked`），迟到的 bitmap 自行 `close()`、`blob:` 立刻回收。
+- D266 判据：`test/web-attach-feedback.test.ts`（21 例：即时反馈 / 闸门 / 拒绝 / 中途删除 / 名额 / 压缩等价性 / 解码超时 / 按钮置灰）。
 
 ## v0.38.18 — 2026-11-28
 

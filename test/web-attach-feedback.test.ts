@@ -592,3 +592,83 @@ test('A0: ChatInputBar 先同步入列再去 await 准备（不再是「全部�
   assert.ok(listSrc.includes('PREPARING_LABEL'));
   assert.ok(listSrc.includes('bg-black/40'), '缩略图上盖半透明遮罩');
 });
+
+// ------------------------------------------------------------------ 发送按钮：处理中置灰 + 「处理中…」
+
+const { ComposerActionButtons } = await importWeb<
+  typeof import('../web/src/features/chat/composer/ComposerActionButtons.js')
+>('features/chat/composer/ComposerActionButtons');
+
+test('E1: 附件准备中 → 发送按钮置灰并显示「处理中…」，不再出现「发送」', async () => {
+  const html = await renderUi(
+    h(ComposerActionButtons, {
+      running: false,
+      hasContent: true,
+      sending: false,
+      modelsAvailable: true,
+      preparing: true,
+      onSubmit: () => {},
+      onFollowUp: () => {},
+    }),
+  );
+  const sendButton = html.match(/<button[^>]*>[\s\S]*?处理中…[\s\S]*?<\/button>/)?.[0] ?? '';
+  assert.ok(sendButton, '必须渲染出一个「处理中…」按钮');
+  assert.match(sendButton, /\bdisabled\b/, '处理中时按钮必须置灰（不是点了再报错）');
+  assert.match(sendButton, /data-send-preparing="true"/);
+  assert.match(sendButton, /animate-spin/, '图标位置是转圈');
+  assert.match(sendButton, /aria-label="图片处理中，请稍候"/);
+  // 同一位置不能再冒出可点的「发送」：置灰胶囊**代替**它。
+  assert.doesNotMatch(html, /aria-label="发送"/);
+});
+
+test('E2: 没有准备中的附件时，发送按钮行为不变（可点 + 「发送」）', async () => {
+  const html = await renderUi(
+    h(ComposerActionButtons, {
+      running: false,
+      hasContent: true,
+      sending: false,
+      modelsAvailable: true,
+      preparing: false,
+      onSubmit: () => {},
+      onFollowUp: () => {},
+    }),
+  );
+  assert.match(html, /aria-label="发送"/);
+  assert.doesNotMatch(html, /处理中…/);
+  assert.doesNotMatch(html, /data-send-preparing/);
+  const sendButton = html.match(/<button[^>]*aria-label="发送"[^>]*>/)?.[0] ?? '';
+  assert.ok(sendButton, '空闲 + 有内容时发送按钮可点');
+  assert.doesNotMatch(sendButton, /\bdisabled\b/, '有内容且没在发 → 不该禁用');
+});
+
+test('E3: 运行中排队情形也只换按钮，不丢「停止生成」', async () => {
+  const html = await renderUi(
+    h(ComposerActionButtons, {
+      running: true,
+      hasContent: true,
+      sending: false,
+      modelsAvailable: true,
+      preparing: true,
+      onSubmit: () => {},
+      onFollowUp: () => {},
+      onAbort: () => {},
+    }),
+  );
+  assert.match(html, /aria-label="停止生成"/, '运行中仍能停');
+  assert.match(html, /data-send-preparing="true"/, '排队按钮换成置灰的「处理中…」');
+  assert.doesNotMatch(html, /aria-label="加入排队"/);
+});
+
+test('E4: 接线 —— ChatInputBar 把「有附件在准备」传给 Composer，Composer 传给按钮', () => {
+  const barSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.match(
+    barSrc,
+    /preparing=\{pendingFiles\.some\(\(item\) => item\.preparing === true\)\}/,
+    'ChatInputBar 必须把 preparing 传下去',
+  );
+  const composerSrc = readWebSource('features/chat/Composer.tsx');
+  assert.match(composerSrc, /preparing=\{preparing\}/, 'Composer 必须把它交给 ComposerActionButtons');
+  const btnSrc = readWebSource('features/chat/composer/ComposerActionButtons.tsx');
+  assert.match(btnSrc, /disabled/, '胶囊必须 disabled');
+  assert.match(btnSrc, /处理中…/);
+});
