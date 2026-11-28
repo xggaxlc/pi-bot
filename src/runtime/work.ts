@@ -414,6 +414,14 @@ export class WorkService {
           message: `${resumed.message}这次没有把你的正文送进会话（「继续」是从工具结果接着跑，不是新指令）；要追加要求，等它回到 running 再发。`,
         };
       }
+      // 供应商报错也不是「只能重派」：卡片上有「重试」（D263），但这条工具不递正文，所以只能指路——
+      // 留一句「请新建任务」会把用户推回「重派一条新工单、上一轮上下文作废」的老路。
+      if (task.status === 'failed' && task.failureReason === PROVIDER_ERROR_REASON) {
+        return {
+          ok: false,
+          message: `任务 #${task.id} 是供应商报错停住的，请在卡片上点「重试」（这条工具不递正文）。`,
+        };
+      }
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
     // The work-order session is the bot's own working context for this task (D131). Steering it is not

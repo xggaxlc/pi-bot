@@ -719,7 +719,7 @@ test('供应商配额/限流：原文进 error，归类 provider_error；恢复�
     assert.match(receiptText, /1308/);
 
     // ---- 2 (spec §6.1 case 5): `message_task` 有意不放宽。它没有「一句话」可递——续跑不提交 user 消息——
-    // 所以它对 provider_error 仍然回「如需继续请新建任务」，并且那句正文一个字都不许进会话。
+    // 所以它对 provider_error 仍然拒，但文案要指到卡片上的「重试」，不能让人回去重派；那句正文一个字都不许进会话。
     const steered = await platform.messageTask({
       taskId,
       text: '这段追加要求不应该进会话',
@@ -727,8 +727,11 @@ test('供应商配额/限流：原文进 error，归类 provider_error；恢复�
       fromBotId: pm.id,
     });
     assert.equal(steered.ok, false, 'the tool boundary is not widened (spec §1.4)');
-    assert.match(steered.message, /如需继续请新建任务/);
-    assert.equal(steered.message, `任务 #${taskId} 已结束（failed），如需继续请新建任务。`);
+    assert.match(steered.message, /卡片上点「重试」/);
+    assert.equal(
+      steered.message,
+      `任务 #${taskId} 是供应商报错停住的，请在卡片上点「重试」（这条工具不递正文）。`,
+    );
     const failedSession = await platform.harnessInstance.conversation(
       conversationIdOf(row.taskConversationId!),
       ctx,
@@ -754,6 +757,21 @@ test('供应商配额/限流：原文进 error，归类 provider_error；恢复�
       'the row says retry, not continue (the turn_limit copy would be a lie here)',
     );
     assert.equal(platform.db.getTask(taskId)!.taskConversationId, row.taskConversationId, 'same session');
+
+    // ---- 3b (D263): 连点两次只开一轮。第二次由 `continueTask` 顶上那条「已经在跑」的早返拦住；
+    // 它没拦住时还有 `failed→running` 的 CAS（`test/work-status.test.ts` 已经钉了「第二次 0 行」）。
+    // 这里量的是路由层：同一行不会因为多一次点击多开一轮，也不会多出一条 `<id>:2` 的请求。
+    const secondClick = await platform.continueTask({ taskId });
+    assert.equal(secondClick.ok, true, 'a second click is not an error');
+    assert.equal(secondClick.already, true, 'the second click opens no round');
+    assert.equal(secondClick.round, 1);
+    assert.equal(platform.db.getTask(taskId)!.resumeRound, 1, 'the round did not advance twice');
+    const secondContinue = await platform.harnessInstance.commit(
+      async (tx) =>
+        tx.submissionByRequest(conversationIdOf(row.taskConversationId!), taskContinueRequestId(taskId, 2)),
+      ctx,
+    );
+    assert.equal(secondContinue, undefined, 'no task-continue:<id>:2 was ever admitted');
 
     await waitFor(() => platform.db.getTask(taskId)?.status === 'completed', 'the retried round to finish', 60_000);
     const done = platform.db.getTask(taskId)!;
