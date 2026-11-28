@@ -1,23 +1,24 @@
 /**
  * 现代交互式选择 UI 的纯逻辑与组件渲染测试：
  * 1. `toggleDecisionOption`（多选增删不改原数组）
- * 2. `findLatestOpenDecision`（倒序扫描、叠加本地补丁、忽略已答/已关闭）
- * 3. `resolveDecisionKeyAction`（1-9 快选、↑↓ 循环、Enter 确认、Escape 收起、输入框隔离）
- * 4. `DecisionCard`（单选/多选/keycap/description/推荐角标/留痕保留问题上下文）
- * 5. `ActiveDecisionBar`（单选直选按钮、多选摘要+定位去选择、发送中与错误提示）
+ * 2. `resolveDecisionKeyAction`（1-9 快选、↑↓ 循环、Enter 确认、Escape 收起、输入框隔离）
+ * 3. `DecisionCard`（单选/多选/keycap/description/推荐角标/留痕保留问题上下文）
+ *
+ * 输入框上方的「待你选择」悬浮条（`ActiveDecisionBar` / `findLatestOpenDecision`）已按产品决策移除，
+ * 决策卡只在聊天流里展示与作答（见本文件末尾的反向断言）。
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi, webSrcRoot } from './helpers/web.js';
 
 const {
   answerText,
-  buildDockOptionAnswer,
   buildMultiQuestionAnswers,
   CLOSED_TEXT,
-  findLatestOpenDecision,
   hasSelectModeHint,
   isDecisionOpen,
   isQuestionDraftComplete,
@@ -31,10 +32,8 @@ const {
   willCustomSubmitImmediately,
 } = await importWeb<{
   answerText: (decision: any) => string;
-  buildDockOptionAnswer: (decision: any, optionId: string) => any;
   buildMultiQuestionAnswers: (questions: any[], drafts: Record<string, any>) => any[] | undefined;
   CLOSED_TEXT: Record<string, string>;
-  findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => { decision: any; workId: string } | undefined;
   hasSelectModeHint: (prompt: string) => boolean;
   isDecisionOpen: (decision: any) => boolean;
   isQuestionDraftComplete: (question: any, draft: any) => boolean;
@@ -49,7 +48,6 @@ const {
 }>('lib/workDecision');
 
 const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/DecisionCard');
-const { ActiveDecisionBar } = await importWeb<{ ActiveDecisionBar: any }>('features/chat/area/ActiveDecisionBar');
 
 const T0 = 1_700_000_000_000;
 
@@ -96,31 +94,6 @@ test('orderDecisionOptionIds：无论点击顺序如何都按卡片选项顺序�
 
   const hookSource = readWebSource('features/chat/useDecisionAnswers.ts');
   assert.match(hookSource, /setNotices\(\{\}\)/, '切换会话时清理残留错误提示');
-});
-
-test('findLatestOpenDecision：倒序找最新未决卡片并尊重本地补丁', () => {
-  const e1 = decisionEntry({ id: 'dec-1', seq: 1, workId: 'task-1', text: '旧问题' });
-  const e2 = decisionEntry({ id: 'dec-2', seq: 2, workId: 'dm:conv-1', text: '新问题' });
-  const e3 = decisionEntry({ id: 'dec-3', seq: 3, closedReason: 'completed', text: '已结束问题' });
-  const entries = [e1, { id: 'msg-1', role: 'assistant', text: 'hi', seq: 4, ts: T0 }, e2, e3];
-
-  const latest = findLatestOpenDecision(entries);
-  assert.equal(latest?.decision.progressId, 'dec-2');
-  assert.equal(latest?.workId, 'dm:conv-1');
-
-  // 给 dec-2 打上本地补丁后，回退找到仍未决的 dec-1
-  const afterPatch = findLatestOpenDecision(entries, {
-    'dec-2': { answer: { optionId: 'o1', at: T0 + 1000 } },
-  });
-  assert.equal(afterPatch?.decision.progressId, 'dec-1');
-  assert.equal(afterPatch?.workId, 'task-1');
-
-  // 全部解决或关闭则返回 undefined
-  const none = findLatestOpenDecision(entries, {
-    'dec-1': { closedReason: 'stopped' },
-    'dec-2': { answer: { optionId: 'o2', at: T0 + 2000 } },
-  });
-  assert.equal(none, undefined);
 });
 
 test('CLOSED_TEXT.completed 与 answerText 单选/多选/文本格式化', () => {
@@ -223,43 +196,6 @@ test('DecisionCard：垂直选项行、keycap 提示、progressId 属性与留�
   assert.match(answeredHtml, /#dec-1/);
 });
 
-test('ActiveDecisionBar：单选直选按钮与定位按钮；多选摘要与定位去选择', async () => {
-  const single = toDecisionView(decisionEntry());
-  const singleHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: single,
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(singleHtml, /data-decision-dock="dec-1"/);
-  assert.match(singleHtml, /待你选择：/);
-  assert.match(singleHtml, /接下来怎么推进这批改动？/);
-  assert.match(singleHtml, /data-decision-locate="dec-1"/);
-  assert.match(singleHtml, /定位卡片/);
-  assert.match(singleHtml, /data-decision-dock-option="o1"/);
-  assert.match(singleHtml, /data-decision-dock-option="o2"/);
-  assert.match(singleHtml, /先跑单测/);
-
-  const multi = toDecisionView(decisionEntry({ multiSelect: true }));
-  const multiHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: multi,
-      workId: 'task-9',
-      pending: true,
-      notice: '没送出：连不上服务',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(multiHtml, /定位去选择/);
-  assert.match(multiHtml, /多选（3 项可选）/);
-  assert.equal(multiHtml.includes('data-decision-dock-option'), false);
-  assert.match(multiHtml, /正在送出…/);
-  assert.match(multiHtml, /没送出：连不上服务/);
-});
-
 const multiQuestionEntry = (over: Record<string, unknown> = {}): any =>
   decisionEntry({
     id: 'dec-mq-1',
@@ -339,7 +275,7 @@ test('多题决定卡纯逻辑：isDecisionOpen / isQuestionDraftComplete / next
   );
 });
 
-test('DecisionCard 与 ActiveDecisionBar：多题向导渲染、自定义输入、留痕与悬浮提示条', async () => {
+test('DecisionCard：多题向导渲染、自定义输入与留痕', async () => {
   const openView = toDecisionView(multiQuestionEntry());
   const html = await renderUi(h(DecisionCard, { decision: openView }));
   assert.match(html, /问题 1 \/ 2/);
@@ -372,22 +308,9 @@ test('DecisionCard 与 ActiveDecisionBar：多题向导渲染、自定义输入�
   assert.match(answeredHtml, /1\. 先部署哪个环境？ → 「Staging」/);
   assert.match(answeredHtml, /2\. 需要跑哪些检查？ → 「只跑冒烟脚本」/);
   assert.match(answeredHtml, /#dec-mq-1/);
-
-  const dockHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: openView,
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(dockHtml, /待你选择（共 2 题）：/);
-  assert.match(dockHtml, /发布前先确认两件事/);
-  assert.match(dockHtml, /去作答/);
-  assert.equal(dockHtml.includes('data-decision-dock-option'), false);
 });
 
-test('DecisionCard 与 ActiveDecisionBar：Markdown 渲染、单题 questions 去冗余、已答完整保留及摘要条剥除标记', async () => {
+test('DecisionCard：Markdown 渲染、单题 questions 去冗余、已答完整保留', async () => {
   assert.equal(
     stripMarkdownInline('**为什么**：问题出在 `xfwm4`\n\n**会不会再来**：会'),
     '为什么：问题出在 xfwm4 会不会再来：会',
@@ -462,47 +385,9 @@ test('DecisionCard 与 ActiveDecisionBar：Markdown 渲染、单题 questions �
   assert.match(closedHtml, /<strong>为什么<\/strong>/);
   assert.match(closedHtml, /<p[^>]*>/);
   assert.equal(closedHtml.includes('line-clamp-2'), false);
-
-  const mqDockHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: toDecisionView({
-        ...singleQEntry,
-        questions: [
-          ...singleQEntry.questions,
-          { id: 'q2', prompt: '**预防** 方案', options: [{ id: 'o3', label: '方案A' }] },
-        ],
-      }),
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(mqDockHtml, /为什么：问题出在 xfwm4 会不会再来：会/);
-  assert.match(mqDockHtml, /2\. 预防 方案/);
-  assert.equal(mqDockHtml.includes('**'), false);
-  assert.equal(mqDockHtml.includes('`'), false);
-
-  const singleOptionDockHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: toDecisionView(
-        decisionEntry({
-          id: 'dec-md-dock',
-          text: '**确认** 重启 `xfwm4`？',
-          options: [{ id: 'o1', label: '启用 `xfwm4` 守护' }],
-        }),
-      ),
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(singleOptionDockHtml, /确认 重启 xfwm4？/);
-  assert.match(singleOptionDockHtml, /启用 xfwm4 守护/);
-  assert.equal(singleOptionDockHtml.includes('**'), false);
-  assert.equal(singleOptionDockHtml.includes('`'), false);
 });
 
-test('单题 questions 卡片与自定义输入提交：直达提交、不留无用确定按钮、悬浮条直接快选', async () => {
+test('单题 questions 卡片与自定义输入提交：直达提交、不留无用确定按钮', async () => {
   const singleSelectQEntry = decisionEntry({
     id: 'dec-sq-1',
     text: '不是 `.ssh/config` 的问题。',
@@ -521,65 +406,13 @@ test('单题 questions 卡片与自定义输入提交：直达提交、不留无
   });
   const singleView = toDecisionView(singleSelectQEntry);
 
-  // 1. 悬浮条单题 questions（单选）不显示「共 1 题」与「去作答」，直接渲染可点快捷选项并包装 answers
-  const singleDockHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: singleView,
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.match(singleDockHtml, /待你选择：/);
-  assert.equal(singleDockHtml.includes('共 1 题'), false);
-  assert.equal(singleDockHtml.includes('去作答'), false);
-  assert.match(singleDockHtml, /定位卡片/);
-  assert.match(singleDockHtml, /setlocale 警告怎么修？/);
-  assert.match(singleDockHtml, /data-decision-dock-option="o1"/);
-  assert.match(singleDockHtml, /data-decision-dock-option="o2"/);
-  assert.deepEqual(buildDockOptionAnswer(singleView, 'o1'), {
-    answers: [{ questionId: 'q1', optionId: 'o1' }],
-  });
-  assert.deepEqual(buildDockOptionAnswer(toDecisionView(decisionEntry()), 'o2'), { optionId: 'o2' });
-
-  // 2. 悬浮条单题 questions（多选）显示「定位去选择」与多选摘要
-  const multiSelectQView = toDecisionView(
-    decisionEntry({
-      id: 'dec-sq-multi',
-      options: undefined,
-      questions: [
-        {
-          id: 'q1',
-          prompt: '勾选需要保留的配置',
-          multiSelect: true,
-          options: [
-            { id: 'o1', label: 'A' },
-            { id: 'o2', label: 'B' },
-          ],
-        },
-      ],
-    }),
-  );
-  const multiDockHtml = await renderUi(
-    h(ActiveDecisionBar, {
-      decision: multiSelectQView,
-      workId: 'dm:conv-1',
-      onAnswer: () => {},
-      onLocateCard: () => {},
-    }),
-  );
-  assert.equal(multiDockHtml.includes('共 1 题'), false);
-  assert.match(multiDockHtml, /定位去选择/);
-  assert.match(multiDockHtml, /多选（2 项可选）/);
-  assert.equal(multiDockHtml.includes('data-decision-dock-option'), false);
-
-  // 3. 单题单选 questions 卡片不渲染多余的「确认选择」底栏
+  // 1. 单题单选 questions 卡片不渲染多余的「确认选择」底栏
   const cardHtml = await renderUi(h(DecisionCard, { decision: singleView }));
   assert.equal(cardHtml.includes('data-decision-submit-all'), false);
   assert.equal(cardHtml.includes('确认选择'), false);
   assert.match(cardHtml, /role="radiogroup"/);
 
-  // 4. resolveCustomDecisionSubmit 与 willCustomSubmitImmediately
+  // 2. resolveCustomDecisionSubmit 与 willCustomSubmitImmediately
   assert.equal(willCustomSubmitImmediately([], 0, {}), true);
   assert.equal(willCustomSubmitImmediately(singleView.questions, 0, {}), true);
   assert.deepEqual(
@@ -660,6 +493,32 @@ test('单题 questions 卡片与自定义输入提交：直达提交、不留无
   const cardSource = readWebSource('features/board/DecisionCard.tsx');
   assert.match(cardSource, /resolveCustomDecisionSubmit/, '自定义提交走统一纯函数');
   assert.match(cardSource, /willCustomSubmitImmediately/, '自定义按钮文案与回车提示同步实际行为');
-  const dockSource = readWebSource('features/chat/area/ActiveDecisionBar.tsx');
-  assert.match(dockSource, /buildDockOptionAnswer/, '悬浮条直选兼容单题 questions');
+});
+
+test('输入框上方的「待你选择」悬浮条已移除：展示层零残留，决策卡只在聊天流', () => {
+  const removed = [
+    'ActiveDecisionBar',
+    'data-decision-dock',
+    'data-decision-locate',
+    'findLatestOpenDecision',
+    '待你选择',
+    '定位去选择',
+    '去作答',
+  ];
+  const hits: string[] = [];
+  for (const rel of fs.readdirSync(webSrcRoot, { recursive: true }) as string[]) {
+    if (!/\.(ts|tsx|css)$/.test(rel)) continue;
+    const text = fs.readFileSync(path.join(webSrcRoot, rel), 'utf8');
+    for (const needle of removed) {
+      if (text.includes(needle)) hits.push(`${rel}: ${needle}`);
+    }
+  }
+  assert.deepEqual(hits, [], '提示条相关的组件 / 属性 / 纯函数 / 样式已全部删除');
+
+  const areaSource = readWebSource('features/chat/ChatArea.tsx');
+  assert.equal(/ActiveDecisionBar|findLatestOpenDecision/.test(areaSource), false, 'ChatArea 不再计算、不再渲染提示条');
+  // 决策卡本身照旧在聊天流里渲染与作答（只删展示层，不动答题路径）
+  const cardSource = readWebSource('features/board/DecisionCard.tsx');
+  assert.match(cardSource, /data-decision-card/, '卡片保留 progressId 锚点');
+  assert.match(cardSource, /resolveCustomDecisionSubmit/, '卡片照旧可自定义作答');
 });

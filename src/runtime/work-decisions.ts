@@ -160,7 +160,7 @@ export class WorkDecisions {
    * 「已经用文字回复了」。
    *
    * 只由用户消息路径触发 —— 系统注入、审批恢复、定时任务、别的 Bot 发来的消息都不走那里。关掉之后逐张广播
-   * `decision_resolved`（不带 `answer`，带 `closedReason`），多端立刻收起底部「待你选择」条。回答还是靠点卡，
+   * `decision_resolved`（不带 `answer`，带 `closedReason`），多端立刻把该会话的卡片画成「已关闭 · 你已用文字回复」（输入框上方的悬浮提示条已按产品决策移除）。回答还是靠点卡，
    * 这里只改关闭原因，不伪造答案。
    */
   closeAnsweredByText(parentConversationId: string): number {

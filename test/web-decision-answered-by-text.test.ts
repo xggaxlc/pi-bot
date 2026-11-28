@@ -4,7 +4,7 @@
  * 卡片已经能拿到 `closedReason: 'answered_by_text'`（后端 `work_decisions.closed_reason`，见
  * `test/work-decisions-answered-by-text.test.ts`），这里守三件前端的事：
  * 1. 关闭原因有中文文案，且一眼看得懂「卡片是因为我发了消息才收起的」；
- * 2. 不开放 —— 不画按钮，也不进 `findLatestOpenDecision()` 的结果（输入框上方的常驻条因此消失）；
+ * 2. 不开放 —— 不画按钮、不能提交（`isDecisionOpen()` / `shouldSubmitDecision()` 都跳过它）；
  * 3. 卡片本身留在消息流里，原问题还能回看。
  */
 
@@ -15,14 +15,13 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const workDecision = await importWeb<{
   CLOSED_TEXT: Record<string, string>;
-  findLatestOpenDecision: (entries: any[], patches?: Record<string, any>) => any;
   isDecisionOpen: (decision: any) => boolean;
   shouldSubmitDecision: (decision: any, inFlight: boolean) => boolean;
   toDecisionView: (entry: any) => any;
 }>('lib/workDecision');
 const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/DecisionCard');
 
-const { CLOSED_TEXT, findLatestOpenDecision, isDecisionOpen, shouldSubmitDecision, toDecisionView } = workDecision;
+const { CLOSED_TEXT, isDecisionOpen, shouldSubmitDecision, toDecisionView } = workDecision;
 
 const T0 = 1_700_000_000_000;
 
@@ -66,15 +65,6 @@ test('answered_by_text 的卡不开放：不画按钮、不能提交', () => {
 
   // 对照：同一个 entry 不关闭时是开放的（证明不是所有卡都被判死）
   assert.equal(isDecisionOpen(toDecisionView(decisionEntry())), true);
-});
-
-test('底部条：answered_by_text 的卡不再命中，早先还开着的那张仍然命中', () => {
-  const closed = decisionEntry({ id: 'dec-text-1', closedReason: 'answered_by_text', seq: 2 });
-  assert.equal(findLatestOpenDecision([closed]), undefined, '唯一一张已用文字回复 → 底部条消失');
-
-  const older = decisionEntry({ id: 'dec-text-0', text: '更早那张还开着', seq: 1 });
-  const hit = findLatestOpenDecision([older, { ...closed }]);
-  assert.equal(hit?.decision.progressId, 'dec-text-0', '倒序扫描跳过已关的，落到还开着的');
 });
 
 test('静态渲染：不画按钮、显示「已关闭 · 你已用文字回复」、原问题还在', async () => {

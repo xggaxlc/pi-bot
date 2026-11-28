@@ -1,8 +1,8 @@
 /**
  * 决定卡的共享应答状态（D148 / G-27 / G-28）。
  *
- * 由 `ChatArea` 持有并同时传给 `ChatMessageList`（卡片渲染）与 `ActiveDecisionBar`（输入区上方悬浮条），
- * 确保两处共享同一份 `decisionGate`（同一 tick 连点只发一次）、`pending`、`patches` 与 `notices`。
+ * 由 `ChatArea` 持有并下沉给 `ChatMessageList`（卡片渲染），
+ * 确保聊天流里的卡片共享同一份 `decisionGate`（同一 tick 连点只发一次）、`pending`、`patches` 与 `notices`。
  * 当 `ChatMessageList` 单独渲染（例如测试里）时，内部回退到同一份 hook 实例。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
