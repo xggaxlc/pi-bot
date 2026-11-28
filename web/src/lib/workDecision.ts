@@ -125,8 +125,8 @@ export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined
 /**
  * 还能不能点：已回答、已关闭都没有按钮。
  *
- * 关闭包含 `answered_by_text`（用户直接发了文字消息，D239）—— 最新一张开放的卡不命中，输入框上方的
- * 「待你选择」条自然就消失了。
+ * 关闭包含 `answered_by_text`（用户直接发了文字消息，D239）—— 聊天流里的卡片立刻画成「已关闭 · 你已用
+ * 文字回复」，不再画按钮（输入框上方那条悬浮提示条已按产品决策移除，界面只剩聊天流里的卡片）。
  *
  * 幂等的第一道闸在**后端**（`BEGIN IMMEDIATE` + 表主键）；这里只是别把同一个请求发两遍。
  */
@@ -222,22 +222,6 @@ export function isQuestionDraftComplete(
 export function nextQuestionStepAfterAnswer(questionsLength: number, currentStep: number): number {
   if (questionsLength <= 0 || currentStep < 0) return 0;
   return currentStep < questionsLength - 1 ? currentStep + 1 : currentStep;
-}
-
-/**
- * 悬浮条直选某一项时要提交的回答结构：
- * - 旧单题卡直接 `{ optionId }`
- * - 单题 `questions` 卡（`questions.length === 1`）按后端协议包装成 `{ answers: [{ questionId, optionId }] }`
- */
-export function buildDockOptionAnswer(
-  decision: Pick<WorkDecisionView, 'questions'>,
-  optionId: string,
-): { optionId: string } | { answers: WorkDecisionQuestionAnswer[] } {
-  const questions = decision.questions ?? [];
-  if (questions.length === 1) {
-    return { answers: [{ questionId: questions[0].id, optionId }] };
-  }
-  return { optionId };
 }
 
 export type CustomDecisionSubmitResult =
@@ -359,39 +343,6 @@ export function orderDecisionOptionIds(
 ): string[] {
   const picked = new Set(selected);
   return options.map((option) => option.id).filter((id) => picked.has(id));
-}
-
-/**
- * 在当前会话 entries 中找**最新**一张仍可回答的决定卡（倒序扫描，叠加本地补丁）。
- *
- * 用于输入区上方的悬浮待选择条（Docked Active Decision Bar）。
- */
-export function findLatestOpenDecision(
-  entries: readonly ThreadEntry[],
-  patches?: Record<string, Partial<WorkDecisionView>>,
-): { decision: WorkDecisionView; workId: string } | undefined {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    const view = toDecisionView(entry);
-    if (!view) continue;
-    const patch = patches?.[view.progressId];
-    const patched: WorkDecisionView = patch
-      ? {
-          ...view,
-          ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
-          ...(patch.options !== undefined ? { options: patch.options } : {}),
-          ...(patch.multiSelect !== undefined ? { multiSelect: patch.multiSelect } : {}),
-          ...(patch.allowCustom !== undefined ? { allowCustom: patch.allowCustom } : {}),
-          ...(patch.questions !== undefined ? { questions: patch.questions } : {}),
-          ...(patch.answer !== undefined ? { answer: patch.answer } : {}),
-          ...(patch.closedReason !== undefined ? { closedReason: patch.closedReason } : {}),
-        }
-      : view;
-    if (!isDecisionOpen(patched)) continue;
-    const workId = (entry.workId ?? '').trim() || (entry.taskId ?? '').trim() || `dm:${entry.conversationId}`;
-    return { decision: patched, workId };
-  }
-  return undefined;
 }
 
 export interface DecisionKeyInput {

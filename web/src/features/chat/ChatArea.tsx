@@ -46,10 +46,8 @@ import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
-import { ActiveDecisionBar } from './area/ActiveDecisionBar';
 import { ChatAreaModals } from './area/ChatAreaModals';
 import { useDecisionAnswers } from './useDecisionAnswers';
-import { findLatestOpenDecision } from '../../lib/workDecision';
 
 export { describeBotMessageTitle } from './area/chatTitles';
 
@@ -392,10 +390,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
 
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
-  const latestOpenDecision = useMemo(
-    () => findLatestOpenDecision(entries, decisionAnswers.patches),
-    [entries, decisionAnswers.patches],
-  );
   const locateHighlightRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
   useEffect(
     () => () => {
@@ -421,15 +415,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }, 900);
     locateHighlightRef.current = { el: surface, timer };
   }, []);
-  const handleLocateDecisionCard = useCallback((progressId: string) => {
-    if (typeof document === 'undefined') return;
-    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(progressId) : progressId;
-    const el = document.querySelector<HTMLElement>(`[data-decision-card="${escaped}"]`);
-    if (!el) return;
-    const surface = el.querySelector<HTMLElement>('[data-decision-surface]') ?? el;
-    highlightLocated(el, surface);
-    surface.focus({ preventScroll: true });
-  }, [highlightLocated]);
   const handleLocateReply = useCallback((entryId: string) => {
     const el = scroll.scrollContainerRef.current?.querySelector<HTMLElement>(`[data-chat-entry="${CSS.escape(entryId)}"]`);
     if (el) highlightLocated(el);
@@ -601,17 +586,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onPreviewFullText={(queueItem) => ctrl.setPreviewQueueId(queueItem.id)}
                 />
               )}
-
-              {latestOpenDecision ? (
-                <ActiveDecisionBar
-                  decision={latestOpenDecision.decision}
-                  workId={latestOpenDecision.workId}
-                  pending={decisionAnswers.pending[latestOpenDecision.decision.progressId] ?? false}
-                  notice={decisionAnswers.notices[latestOpenDecision.decision.progressId]}
-                  onAnswer={decisionAnswers.answer}
-                  onLocateCard={handleLocateDecisionCard}
-                />
-              ) : null}
 
               {reply && (
                 <div className="mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] py-0.5 pl-3 pr-2.5 text-xs text-[var(--text-secondary)]">

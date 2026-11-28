@@ -290,9 +290,12 @@ test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删�
   assert.equal(listSource.includes('answeringDecisionsRef'), false, '原来那个没被覆盖的裸 ref 闸已经删除');
 
   const areaSource = readWebSource('features/chat/ChatArea.tsx');
-  assert.match(areaSource, /useDecisionAnswers/, 'ChatArea 提升决定卡状态供悬浮条与列表共享');
-  assert.match(areaSource, /findLatestOpenDecision/, 'ChatArea 计算当前会话最新未决卡片');
-  assert.match(areaSource, /ActiveDecisionBar/, 'ChatArea 渲染输入区上方悬浮待选择条');
+  assert.match(areaSource, /useDecisionAnswers/, 'ChatArea 提升决定卡状态供列表共享');
+  assert.equal(
+    /findLatestOpenDecision|ActiveDecisionBar/.test(areaSource),
+    false,
+    '输入框上方的悬浮待选择条已移除，决策卡只在聊天流里作答',
+  );
 
   const eventsSource = readWebSource('app/useAppEvents.ts');
   assert.match(eventsSource, /decision_resolved/, 'SSE 消费 decision_resolved 跨端同步');
