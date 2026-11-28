@@ -40,8 +40,15 @@ function orderEntries(entries: ThreadEntry[]): ThreadEntry[] {
   });
 }
 
-/** The chat window: how many of a topic's newest entries a `transcript()` call returns by default. */
+/** How many of a topic's newest entries a `transcript()` call returns by default (internal / non-window reads). */
 export const TRANSCRIPT_LIMIT = 500;
+
+/**
+ * First screen of the DM chat window (`GET /api/threads/:cid`) and the SSE snapshot fallback.
+ * Older messages in the same topic are loaded with `GET /api/threads/:cid/entries?withinTopic=1`.
+ * Must stay aligned with the HTTP window so a snapshot cannot re-inflate a 100-entry first page to 500 (D264).
+ */
+export const TRANSCRIPT_WINDOW_DEFAULT = 100;
 
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 export const TRANSCRIPT_PAGE = 200;
@@ -219,6 +226,7 @@ export class ThreadQuery {
   async transcriptWindow(
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
+    options?: { sliceBySeq?: boolean },
   ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
     const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return { entries: [], truncated: false, resumeCursor: null };
@@ -270,6 +278,22 @@ export class ThreadQuery {
       .map((record) => this.live.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined);
 
+    const truncated = entries.length > limit || (!boundaryFound && !reachedStart);
+    if (options?.sliceBySeq) {
+      // 分页首屏：先按原始时间序（`seq`）裁出窗口上限，再统计 `shown` 清理越界 `anchorSeq` 并重排显示序，
+      // 避免排序把压缩分隔条挪进被切掉的前半段而与后续 `transcriptPage`（按 min seq 续扫）出现漏条。
+      const sliced = entries.length > limit ? entries.slice(-limit) : entries;
+      const shown = new Set(sliced.map((entry) => entry.id));
+      for (const entry of sliced) {
+        if (entry.anchorSeq !== undefined && !shown.has(String(entry.anchorSeq))) entry.anchorSeq = undefined;
+      }
+      return {
+        entries: orderEntries(sliced),
+        truncated,
+        resumeCursor: boundaryFound || reachedStart ? null : resume,
+      };
+    }
+
     // `anchorSeq` only means something when the entry it points at is in the same window. An old compaction
     // (head truncated away, or a head that predates the topic) keeps its own position instead.
     const shown = new Set(entries.map((entry) => entry.id));
@@ -282,10 +306,10 @@ export class ThreadQuery {
     // merges live entries, so the position is stable across the snapshot and every later `entries` event (D39).
     const ordered = orderEntries(entries);
 
-    const truncated = ordered.length > limit || (!boundaryFound && !reachedStart);
+    const orderedTruncated = ordered.length > limit || (!boundaryFound && !reachedStart);
     return {
-      entries: truncated ? ordered.slice(-limit) : ordered,
-      truncated,
+      entries: orderedTruncated ? ordered.slice(-limit) : ordered,
+      truncated: orderedTruncated,
       resumeCursor: boundaryFound || reachedStart ? null : resume,
     };
   }
@@ -359,20 +383,24 @@ export class ThreadQuery {
 
     // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
     this.live.warmAttachmentTombstones(scanned);
-    const ordered = orderEntries(
-      scanned
-        .reverse()
-        .map((record) => this.live.toThreadEntry(record))
-        .filter((entry): entry is ThreadEntry => entry !== undefined),
-    );
-    const entries = ordered.length > limit ? ordered.slice(-limit) : ordered;
-    if (entries.length === 0) return { ok: true, page: { entries: [], nextCursor: reachedStart ? null : resume } };
+    const chronological = scanned
+      .reverse()
+      .map((record) => this.live.toThreadEntry(record))
+      .filter((entry): entry is ThreadEntry => entry !== undefined);
+    // 先按原始时间序切一页，再重排显示序，避免 `anchorSeq` 前移把压缩分隔条挤进被裁掉的前半段而漏页。
+    const cut = chronological.length > limit;
+    const sliced = cut ? chronological.slice(-limit) : chronological;
+    if (sliced.length === 0) return { ok: true, page: { entries: [], nextCursor: reachedStart ? null : resume } };
     // Continue older than the oldest entry actually returned; a single probe, so the cursor's shape never leaves
     // this module. `min(seq)`, not `entries[0].seq`: display order moves a compaction divider to `anchorSeq`, so
     // the first item can carry a **larger** seq than entries after it — a cursor issued there would overlap the
     // next page (the first screen uses the same `min(seq)` rule in `routes/threads.ts`).
-    const cut = entries.length < ordered.length;
-    const oldestSeq = entries.reduce((min, entry) => (entry.seq < min ? entry.seq : min), entries[0].seq);
+    const oldestSeq = sliced.reduce((min, entry) => (entry.seq < min ? entry.seq : min), sliced[0].seq);
+    const shown = new Set(sliced.map((entry) => entry.id));
+    for (const entry of sliced) {
+      if (entry.anchorSeq !== undefined && !shown.has(String(entry.anchorSeq))) entry.anchorSeq = undefined;
+    }
+    const entries = orderEntries(sliced);
     return {
       ok: true,
       page: {

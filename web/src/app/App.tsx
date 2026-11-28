@@ -15,6 +15,16 @@ import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
 import { api, getBotThreadId } from '../lib/api';
+import {
+  evictDmConversationId,
+  getCachedDmConversationId,
+  setCachedDmConversationId,
+} from '../lib/dmThreadCache';
+import {
+  evictCachedTranscript,
+  getMemoryCachedTranscript,
+  putMemoryCachedTranscript,
+} from '../lib/transcriptCache';
 import { useAuthState } from '../lib/auth';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
@@ -31,6 +41,8 @@ import {
   setMobileMenuOpen,
   setSettingsOpen,
   setSettingsTab,
+  setEntriesCursor,
+  setTopicSeq,
   setTranscript,
   setTranscriptTruncated,
 } from './appStore';
@@ -76,6 +88,8 @@ export default function App() {
   const topicsError = useSlice((state) => state.threads.topicsError);
   const entries = useSlice((state) => state.threads.entries);
   const transcriptTruncated = useSlice((state) => state.threads.truncated);
+  const entriesCursor = useSlice((state) => state.threads.entriesCursor);
+  const topicSeq = useSlice((state) => state.threads.topicSeq);
   const transcript = useSlice((state) => state.threads.transcript);
   const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running && !state.threads.live.waitingForUser));
   const liveConversationId = useSlice((state) => state.threads.live?.conversationId ?? null);
@@ -106,11 +120,21 @@ export default function App() {
 
   const sseLiveRef = useRef<string | null>(null);
   const transcriptSeqRef = useRef(0);
+  const loadedWindowOwnerRef = useRef<{ botId: string; conversationId: string } | null>(null);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const auth = useAuthState();
-  const { loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics, bootstrapping, bootstrapError } =
-    useAppBootstrap(conversationId);
+  const {
+    loadBootstrap,
+    loadBootstrapRef,
+    loadTasksAndApprovals,
+    loadTopics,
+    ensureTopicsLoaded,
+    refreshTopicsIfLoaded,
+    topicsLoaded,
+    bootstrapping,
+    bootstrapError,
+  } = useAppBootstrap(conversationId);
   const { refreshUnread, unreadHydrated, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
     activeBot,
     globalSettingsValues,
@@ -118,61 +142,190 @@ export default function App() {
     schedules,
   });
 
-  // 切 Bot 时先清空再拉取，等待期不能挂着上一个 Bot 的对话；失败时进入 error 状态供重试。
+  // 切 Bot 时先清空再拉取，等待期不能挂着上一个 Bot 的对话；命中本地缓存时瞬间恢复当前 Bot 窗口并走增量同步。
   const loadConversation = useCallback(async (botId: string) => {
     const seq = ++transcriptSeqRef.current;
     const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
 
+    const prevOwner = loadedWindowOwnerRef.current;
+    const prevThreads = store.get().threads;
+    if (
+      prevOwner &&
+      prevOwner.botId !== botId &&
+      prevThreads.conversationId === prevOwner.conversationId &&
+      prevThreads.entries.length > 0
+    ) {
+      const snapshot = {
+        botId: prevOwner.botId,
+        conversationId: prevOwner.conversationId,
+        entries: prevThreads.entries,
+        truncated: prevThreads.truncated,
+        entriesCursor: prevThreads.entriesCursor,
+        topicSeq: prevThreads.topicSeq,
+        updatedAt: Date.now(),
+      };
+      putMemoryCachedTranscript(snapshot);
+    }
+
+    const knownConversationId = getCachedDmConversationId(botId);
+    const cachedWindow = knownConversationId
+      ? getMemoryCachedTranscript(botId, knownConversationId)
+      : null;
+
     await loadTranscript({
       botId,
       isCurrent,
+      knownConversationId,
+      cachedWindow,
       listThreads: (id) =>
         api<Array<{ conversationId: string; kind: string; archived?: boolean }>>(
           `/api/threads?botId=${encodeURIComponent(id)}`,
         ),
       ensureThread: (id) => api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(id)}/thread`),
-      fetchDetail: (cid) =>
-        api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
-          `/api/threads/${encodeURIComponent(cid)}`,
-        ),
+      fetchDetail: (cid, options) => {
+        const query =
+          options?.sinceSeq && options.sinceSeq > 0 ? `?sinceSeq=${encodeURIComponent(String(options.sinceSeq))}` : '';
+        return api<{
+          thread?: { conversationId: string; botId?: string; kind?: string; archived?: boolean } | null;
+          entries: ThreadEntry[];
+          truncated?: boolean;
+          delta?: boolean;
+          live: LiveStateView;
+          entriesCursor?: string | null;
+          topicSeq?: number | null;
+        }>(`/api/threads/${encodeURIComponent(cid)}${query}`);
+      },
+      validateFastPathDetail: (detail, targetBotId) =>
+        Boolean(detail.thread && detail.thread.kind === 'dm' && !detail.thread.archived && detail.thread.botId === targetBotId),
       onStart: () => {
+        loadedWindowOwnerRef.current = null;
         const started = beginTranscriptSwitch();
         setTranscript(started.state);
         setEntries(started.entries);
         setTranscriptTruncated(started.truncated);
+        setEntriesCursor(started.entriesCursor);
+        setTopicSeq(started.topicSeq);
         setLiveState(started.live);
         setConversationId(started.conversationId);
+      },
+      onHydrateCache: (cached) => {
+        loadedWindowOwnerRef.current = { botId: cached.botId, conversationId: cached.conversationId };
+        setConversationId(cached.conversationId);
+        setEntries(cached.entries);
+        setTranscriptTruncated(cached.truncated);
+        setEntriesCursor(cached.entriesCursor);
+        setTopicSeq(cached.topicSeq);
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+      },
+      onResolvedConversationId: (resolvedBotId, cid) => {
+        setCachedDmConversationId(resolvedBotId, cid);
+      },
+      onStaleConversationId: (staleBotId, cid) => {
+        evictDmConversationId(staleBotId);
+        evictCachedTranscript(cid);
+        if (store.get().threads.conversationId === cid) {
+          loadedWindowOwnerRef.current = null;
+          const reset = beginTranscriptSwitch();
+          setTranscript(reset.state);
+          setEntries(reset.entries);
+          setTranscriptTruncated(reset.truncated);
+          setEntriesCursor(reset.entriesCursor);
+          setTopicSeq(reset.topicSeq);
+          setLiveState(reset.live);
+          setConversationId(reset.conversationId);
+        }
       },
       onLoaded: (result) => {
         const threads = store.get().threads;
         const window = applyTranscriptLoad(
-          { entries: threads.entries, truncated: threads.truncated, live: threads.live },
+          {
+            entries: threads.entries,
+            truncated: threads.truncated,
+            live: threads.live,
+            entriesCursor: threads.entriesCursor,
+            topicSeq: threads.topicSeq,
+          },
           result,
           sseLiveRef.current,
           Date.now(),
         );
+        loadedWindowOwnerRef.current = { botId, conversationId: result.conversationId };
         setConversationId(result.conversationId);
         setEntries(window.entries);
         setTranscriptTruncated(window.truncated);
+        setEntriesCursor(window.entriesCursor ?? null);
+        setTopicSeq(window.topicSeq ?? null);
         setLiveState(window.live);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+        const nextSnapshot = {
+          botId,
+          conversationId: result.conversationId,
+          entries: window.entries,
+          truncated: window.truncated,
+          entriesCursor: window.entriesCursor ?? null,
+          topicSeq: window.topicSeq ?? null,
+          updatedAt: Date.now(),
+        };
+        putMemoryCachedTranscript(nextSnapshot);
       },
       onIdle: () => {
+        loadedWindowOwnerRef.current = null;
         setConversationId(null);
         setEntries([]);
         setTranscriptTruncated(false);
+        setEntriesCursor(null);
+        setTopicSeq(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
-      onError: (message, cause) => {
+      onError: (message, cause, meta) => {
+        if (meta?.hydratedFromCache) {
+          console.warn('Background transcript sync failed; keeping cached window:', cause ?? message);
+          return;
+        }
         console.error('Failed to load conversation transcript:', cause ?? message);
+        loadedWindowOwnerRef.current = null;
+        setConversationId(null);
         setEntries([]);
         setTranscriptTruncated(false);
+        setEntriesCursor(null);
+        setTopicSeq(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message }));
       },
     });
   }, []);
+
+  useEffect(() => {
+    const owner = loadedWindowOwnerRef.current;
+    if (!owner || !activeBotId || !conversationId) return;
+    if (owner.botId !== activeBotId || owner.conversationId !== conversationId) return;
+    if (entries.length === 0) return;
+    const snapshot = {
+      botId: activeBotId,
+      conversationId,
+      entries,
+      truncated: transcriptTruncated,
+      entriesCursor,
+      topicSeq,
+      updatedAt: Date.now(),
+    };
+    putMemoryCachedTranscript(snapshot);
+  }, [activeBotId, conversationId, entries, transcriptTruncated, entriesCursor, topicSeq]);
+
+  useEffect(() => {
+    if (!auth.required) return;
+    transcriptSeqRef.current += 1;
+    loadedWindowOwnerRef.current = null;
+    const cleared = beginTranscriptSwitch();
+    setTranscript(cleared.state);
+    setEntries(cleared.entries);
+    setTranscriptTruncated(cleared.truncated);
+    setEntriesCursor(cleared.entriesCursor);
+    setTopicSeq(cleared.topicSeq);
+    setLiveState(cleared.live);
+    setConversationId(cleared.conversationId);
+  }, [auth.required]);
 
   useEffect(() => {
     if (!activeBotId) return;
@@ -221,19 +374,25 @@ export default function App() {
   }, [loadTopics]);
   const handleNoopOpenTopic = useCallback(() => {}, []);
 
+  const handleOpenTopics = useCallback(() => {
+    ensureTopicsLoaded();
+  }, [ensureTopicsLoaded]);
+
   const topicsPanel = useMemo(
     () => ({
       topics,
       truncated: topicsTruncated,
       loading: topicsLoading,
+      loaded: topicsLoaded,
       error: topicsError,
+      onOpen: handleOpenTopics,
       onReload: handleReloadTopics,
       onOpenTopic: handleNoopOpenTopic,
     }),
-    [topics, topicsTruncated, topicsLoading, topicsError, handleReloadTopics, handleNoopOpenTopic],
+    [topics, topicsTruncated, topicsLoading, topicsLoaded, topicsError, handleOpenTopics, handleReloadTopics, handleNoopOpenTopic],
   );
 
-  const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics });
+  const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics: refreshTopicsIfLoaded });
   const botActions = useBotActions({
     loadBootstrap,
     onCreatedFromTemplate: handleCreatedFromTemplate,

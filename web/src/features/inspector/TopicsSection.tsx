@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertCircle, History, RefreshCw } from 'lucide-react';
 import type { Topic } from '../../types';
 import type { TopicsPanelData } from '../sidebar/TopicList';
-import { InspectorSection } from './InspectorSection';
+import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 
 interface TopicsSectionProps {
   topicsPanel?: TopicsPanelData;
@@ -20,9 +20,16 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
   topicsPanel,
   onOpenTopic,
 }) => {
+  const onOpen = topicsPanel?.onOpen;
+  useEffect(() => {
+    if (readInspectorSectionOpen('topics', false)) {
+      onOpen?.();
+    }
+  }, [onOpen]);
+
   if (!topicsPanel) return null;
 
-  const { topics, loading, error, onReload } = topicsPanel;
+  const { topics, loading, loaded = true, error, onReload } = topicsPanel;
   const currentTopic = topics.find((t) => t.isCurrent);
   const collapsedSummaryText = currentTopic
     ? `当前 #${currentTopic.index}${currentTopic.preview ? ` · ${currentTopic.preview}` : ''}`
@@ -36,11 +43,16 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       subtitle="按「新话题」分段归档"
       collapsedSummary={collapsedSummaryText}
       badge={
-        <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap shrink-0">
-          {topics.length}
-        </span>
+        loaded || topics.length > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap shrink-0">
+            {topics.length}
+          </span>
+        ) : undefined
       }
       defaultOpen={false}
+      onOpenChange={(next) => {
+        if (next) onOpen?.();
+      }}
     >
       <div className="space-y-1">
         {loading && topics.length === 0 ? (

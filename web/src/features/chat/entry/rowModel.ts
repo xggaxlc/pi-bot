@@ -23,6 +23,7 @@ import {
   type ProcessGroupLayout,
   type ProcessGroupView,
 } from '../../../lib/processGroup';
+import { entryHasThinking } from '../../../lib/entryThinking';
 import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../../../lib/dispatchCollapse';
 import {
   classifyBotMessage,
@@ -221,7 +222,7 @@ export function buildChatEntryRows(params: {
         prevProcessRow?.processGroup &&
         showThinking &&
         role === 'assistant' &&
-        row.entry.thinking &&
+        entryHasThinking(row.entry) &&
         !row.entry.error
       ) {
         const prevGroup = prevProcessRow.processGroup;
@@ -243,7 +244,10 @@ export function buildChatEntryRows(params: {
           {
             key: `${row.rowKey}-trailing-thinking`,
             kind: 'thinking',
-            text: row.entry.thinking,
+            text: (row.entry.thinking ?? '').trim(),
+            entryId: row.entry.id,
+            ...(row.entry.conversationId ? { conversationId: row.entry.conversationId } : {}),
+            ...(typeof row.entry.thinkingChars === 'number' ? { thinkingChars: row.entry.thinkingChars } : {}),
             ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
             ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
           },
@@ -377,7 +381,7 @@ export function hasActiveTurnHeader(
     if (e.taskId || workGroupKey(e)) return false;
     const role = e.role;
     if (role === 'assistant') {
-      if (e.text.trim() || e.error || (options.showThinking && e.thinking)) return true;
+      if (e.text.trim() || e.error || (options.showThinking && entryHasThinking(e))) return true;
       continue;
     }
     if (role === 'tool') {
@@ -509,7 +513,7 @@ export function shouldRenderChatEntry(
   const isAssistantError = !isUser && Boolean(entry.error);
   // 只有空白的正文不算正文（D220）：定时叫醒后主对话什么都没说时，不能留下一个空气泡。用户自己发的空白照旧。
   const displayText = isUser ? entry.text ?? '' : (entry.text ?? '').trim();
-  const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
+  const hasThinking = !isUser && Boolean(options.showThinking && entryHasThinking(entry));
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const hasError = isAssistantError;
 

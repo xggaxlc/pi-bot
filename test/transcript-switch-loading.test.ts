@@ -289,6 +289,8 @@ test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话
 
   assert.deepEqual(started.entries, [], '旧 Bot 的消息必须清空 —— 否则界面上挂着上一个 Bot 的对话');
   assert.equal(started.truncated, false, '上一个 Bot 的截断提示不能留在新窗口');
+  assert.equal(started.entriesCursor, null, '上一个 Bot 的「往更早翻」游标不能留在新窗口');
+  assert.equal(started.topicSeq, null, '上一个 Bot 的话题标识不能留在新窗口');
   assert.equal(started.live, null, '上一个 Bot 的「正在生成 / 工具轮次 / 队列」不能留在新窗口');
   assert.equal(started.conversationId, null, 'SSE 会话 id 要断掉，否则旧事件写进新窗口');
   assert.deepEqual(started.state, { loading: true, error: null }, '进入 loading，并把上一个 Bot 的报错清掉');
@@ -303,7 +305,9 @@ test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwit
   const source = readWebSource('app/App.tsx');
   const start = source.indexOf('const loadConversation = useCallback');
   assert.ok(start > 0, 'App.tsx 里应有可复用的 loadConversation');
-  const body = source.slice(start, start + 4000);
+  const end = source.indexOf('\n  }, [', start);
+  assert.ok(end > start, 'App.tsx 的 loadConversation 应有明确的 useCallback 结尾');
+  const body = source.slice(start, end);
 
   // 行为断在上面 `beginTranscriptSwitch` 的用例里（清空 / 置 loading / 断开 SSE）。这里只断接线，
   // 而且断的是「清空只在一个地方定义」：`onStart` 必须把这件事交给那个函数，不许又手写一遍
@@ -359,4 +363,225 @@ test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTransc
     'error 分支渲染错误态并带上文案/重试',
   );
   assert.doesNotMatch(source, /resolveTranscriptPane\(/, '「渲染哪一块」只在一个地方决定');
+});
+
+test('Optimization 1/2/4：knownConversationId 跳过 listThreads、404 自愈回退、命中缓存带 sinceSeq；/topics 懒加载', async () => {
+  const { deps, log } = makeDeps({ detail: { entries: [{ id: 'm1', seq: 10 }], truncated: false } });
+  const resolved: Array<[string, string]> = [];
+  const stale: Array<[string, string]> = [];
+  const hydrated: string[] = [];
+  const seenSince: Array<number | undefined> = [];
+
+  // 1. 已知 cid + 命中缓存：跳过 listThreads，先水合缓存再带 sinceSeq 请求
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-fast',
+    cachedWindow: {
+      botId: 'bot-a',
+      conversationId: 'c-fast',
+      entries: [{ id: 'm0', seq: 9, conversationId: 'c-fast', kind: 'app.chat', role: 'user', text: 'cached', ts: 1 }],
+      truncated: true,
+      entriesCursor: 'cur-0',
+      topicSeq: 0,
+      updatedAt: 1000,
+    },
+    onHydrateCache: (c: { conversationId: string }) => {
+      log.push('hydrate');
+      hydrated.push(c.conversationId);
+    },
+    onResolvedConversationId: (b: string, c: string) => resolved.push([b, c]),
+    fetchDetail: async (_cid: string, opts?: { sinceSeq?: number }) => {
+      log.push('detail');
+      seenSince.push(opts?.sinceSeq);
+      return { entries: [{ id: 'm1', seq: 10 }], delta: true } as any;
+    },
+  } as any);
+
+  assert.deepEqual(log, ['start', 'hydrate', 'detail', 'loaded']);
+  assert.deepEqual(hydrated, ['c-fast']);
+  assert.deepEqual(seenSince, [9]);
+  assert.deepEqual(resolved, [['bot-a', 'c-fast']]);
+
+  // 2. 直连 404 时通知过期并自愈回退 listThreads
+  log.length = 0;
+  let attempts = 0;
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-stale',
+    onStaleConversationId: (b: string, c: string) => stale.push([b, c]),
+    fetchDetail: async (cid: string) => {
+      attempts += 1;
+      log.push(`detail:${cid}`);
+      if (cid === 'c-stale') {
+        const err = new Error('Not Found') as Error & { status?: number };
+        err.status = 404;
+        throw err;
+      }
+      return { entries: [{ id: 'm2', seq: 11 }] } as any;
+    },
+  } as any);
+  assert.equal(attempts, 2);
+  assert.deepEqual(stale, [['bot-a', 'c-stale']]);
+  assert.deepEqual(log, ['start', 'detail:c-stale', 'threads', 'detail:c-a', 'loaded']);
+
+  // 3. transcriptCache LRU 与乐观条目清理
+  const cacheMod = await importWeb<any>('lib/transcriptCache');
+  cacheMod.clearTranscriptMemoryCache();
+  const sanitized = cacheMod.sanitizeEntriesForCache([
+    { id: '1', seq: 1 },
+    { id: 'temp-1', seq: Number.MAX_SAFE_INTEGER },
+  ]);
+  assert.deepEqual(sanitized.map((e: { id: string }) => e.id), ['1']);
+  cacheMod.putMemoryCachedTranscript({
+    botId: 'bot-a',
+    conversationId: 'c-1',
+    entries: [{ id: '1', seq: 1 }],
+    truncated: false,
+    entriesCursor: null,
+    topicSeq: 0,
+    updatedAt: 1,
+  });
+  assert.ok(cacheMod.getMemoryCachedTranscript('bot-a', 'c-1'));
+  assert.equal(cacheMod.getMemoryCachedTranscript('bot-b', 'c-1'), null, '缓存按 botId 隔离');
+
+  // 4. useAppBootstrap 不再在切会话时自动触发 /topics 扫表
+  const bootSrc = readWebSource('app/useAppBootstrap.ts');
+  assert.equal(/useEffect\(\(\)\s*=>\s*\{\s*void loadTopics\(\);/m.test(bootSrc), false);
+  assert.ok(bootSrc.includes('ensureTopicsLoaded'), 'topics 改为展开时由 ensureTopicsLoaded 懒加载');
+  assert.ok(bootSrc.includes('topicsLoadingCidRef'), 'ensureTopicsLoaded 必须按 cid 判重，防止切会话时子 effect 抢跑漏载');
+
+  // 5. fast path 返回 200 但 thread 缺失/已归档/换了 bot 时必须自愈回退 listThreads，且不再沿用旧 cid 缓存
+  stale.length = 0;
+  log.length = 0;
+  const freshLoaded: string[] = [];
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-purged',
+    cachedWindow: {
+      botId: 'bot-a',
+      conversationId: 'c-purged',
+      entries: [{ id: 'm0', seq: 9, conversationId: 'c-purged', kind: 'app.chat', role: 'user', text: 'old', ts: 1 }],
+      truncated: false,
+      entriesCursor: null,
+      topicSeq: 0,
+      updatedAt: 1000,
+    },
+    validateFastPathDetail: (d, targetBotId) =>
+      Boolean(d.thread && d.thread.kind === 'dm' && !d.thread.archived && d.thread.botId === targetBotId),
+    onStaleConversationId: (b: string, c: string) => stale.push([b, c]),
+    onLoaded: (r) => {
+      log.push('loaded');
+      freshLoaded.push(r.conversationId);
+    },
+    fetchDetail: async (cid: string) => {
+      log.push(`detail:${cid}`);
+      if (cid === 'c-purged') {
+        // 真实后端在会话被清理时仍返回 200 + thread: undefined
+        return { entries: [], truncated: false } as any;
+      }
+      return {
+        thread: { conversationId: cid, botId: 'bot-a', kind: 'dm' },
+        entries: [{ id: 'm2', seq: 11 }],
+      } as any;
+    },
+  } as any);
+  assert.deepEqual(stale, [['bot-a', 'c-purged']]);
+  assert.deepEqual(freshLoaded, ['c-a']);
+  assert.deepEqual(log, ['start', 'detail:c-purged', 'threads', 'detail:c-a', 'loaded']);
+
+  // 6. 已水合缓存时 fetchDetail 失败要通知 hydratedFromCache=true（App 据此保留缓存窗口而非覆盖整屏报错）
+  const errorMetas: Array<boolean | undefined> = [];
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-fast',
+    cachedWindow: {
+      botId: 'bot-a',
+      conversationId: 'c-fast',
+      entries: [{ id: 'm0', seq: 9, conversationId: 'c-fast', kind: 'app.chat', role: 'user', text: 'cached', ts: 1 }],
+      truncated: false,
+      entriesCursor: null,
+      topicSeq: 0,
+      updatedAt: 1000,
+    },
+    fetchDetail: async () => {
+      throw new Error('network timeout');
+    },
+    onError: (_msg, _cause, meta) => {
+      errorMetas.push(meta?.hydratedFromCache);
+    },
+  } as any);
+  assert.deepEqual(errorMetas, [true]);
+
+  // 7. 超出 L1 上限时保留先前一致的窗口快照，绝不从头部截断并保留旧 entriesCursor（防历史断洞）
+  cacheMod.clearTranscriptMemoryCache();
+  const baseEntries = Array.from({ length: 100 }, (_, i) => ({ id: `e-${i}`, seq: i + 1 }));
+  cacheMod.putMemoryCachedTranscript({
+    botId: 'bot-a',
+    conversationId: 'c-many',
+    entries: baseEntries,
+    truncated: true,
+    entriesCursor: 'cur-before-1',
+    topicSeq: 0,
+    updatedAt: 100,
+  });
+  const hugeEntries = Array.from(
+    { length: cacheMod.TRANSCRIPT_CACHE_MEMORY_MAX_ENTRIES + 50 },
+    (_, i) => ({ id: `e-${i}`, seq: i + 1 }),
+  );
+  cacheMod.putMemoryCachedTranscript({
+    botId: 'bot-a',
+    conversationId: 'c-many',
+    entries: hugeEntries,
+    truncated: false,
+    entriesCursor: null,
+    topicSeq: 0,
+    updatedAt: 200,
+  });
+  const preserved = cacheMod.getMemoryCachedTranscript('bot-a', 'c-many');
+  assert.equal(preserved.entries.length, 100);
+  assert.equal(preserved.entriesCursor, 'cur-before-1');
+  assert.equal(preserved.truncated, true);
+
+  // 8. 仅保留会话内内存缓存（不写 IndexedDB / localStorage），且锁屏或退出登录时必须清空全部缓存
+  assert.equal('schedulePersistTranscript' in cacheMod, false, '不应提供 IndexedDB 落盘写入');
+  assert.equal(/\blocalStorage\b\s*\./.test(readWebSource('lib/dmThreadCache.ts')), false, '不应读写 localStorage');
+  const dmCacheMod = await importWeb<any>('lib/dmThreadCache');
+  const authMod = await importWeb<any>('lib/auth');
+  dmCacheMod.setCachedDmConversationId('bot-a', 'c-many');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-a'), 'c-many');
+  assert.ok(cacheMod.getMemoryCachedTranscript('bot-a', 'c-many'));
+  authMod.markAuthRequired();
+  assert.equal(cacheMod.getMemoryCachedTranscript('bot-a', 'c-many'), null, '锁屏必须清空会话内容缓存');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-a'), null, '锁屏必须清空 DM cid 缓存');
+
+  dmCacheMod.setCachedDmConversationId('bot-b', 'c-b-1');
+  cacheMod.putMemoryCachedTranscript({
+    botId: 'bot-b',
+    conversationId: 'c-b-1',
+    entries: [{ id: 'b1', seq: 1 }],
+    truncated: false,
+    entriesCursor: null,
+    topicSeq: 0,
+    updatedAt: 1,
+  });
+  await authMod.logoutSession(async () => new Response('{}', { status: 200 }));
+  assert.equal(cacheMod.getMemoryCachedTranscript('bot-b', 'c-b-1'), null, '登出必须清空会话内容缓存');
+  assert.equal(dmCacheMod.getCachedDmConversationId('bot-b'), null, '登出必须清空 DM cid 缓存');
+
+  // 9. loadTranscript 透传 delta: false 三态（不把 delta: false 吞成 undefined）
+  let receivedDelta: boolean | undefined = true;
+  await loadTranscript({
+    ...deps,
+    knownConversationId: 'c-fallback',
+    fetchDetail: async () => ({
+      entries: [{ id: 'f1', seq: 20 }],
+      truncated: true,
+      delta: false,
+      entriesCursor: 'cur-20',
+    }),
+    onLoaded: (result) => {
+      receivedDelta = result.delta;
+    },
+  });
+  assert.equal(receivedDelta, false);
 });

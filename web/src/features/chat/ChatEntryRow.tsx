@@ -296,7 +296,14 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     if (isDispatchFailure(entry, task)) {
       return (
         <div className="pl-10 flex justify-start">
-          <ToolExecutionCard toolName={entry.toolName} text={entry.text} status="error" />
+          <ToolExecutionCard
+            toolName={entry.toolName}
+            text={entry.text}
+            textChars={entry.textChars}
+            entryId={entry.id}
+            conversationId={entry.conversationId}
+            status="error"
+          />
         </div>
       );
     }
@@ -318,6 +325,9 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         <ToolExecutionCard
           toolName={entry.toolName}
           text={entry.text}
+          textChars={entry.textChars}
+          entryId={entry.id}
+          conversationId={entry.conversationId}
           status={entry.failed ? 'error' : 'success'}
         />
       </div>

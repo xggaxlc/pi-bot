@@ -18,9 +18,12 @@ import {
   uploadContentType,
 } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX } from '../runtime/platform.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
+import { projectClientThreadEntries } from '../runtime/client-entry.js';
+import { encodeHistoryCursor, resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
+import { inspectSinceSeqSafety } from '../runtime/since-seq-safety.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -97,13 +100,43 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const conversationId = c.req.param('conversationId');
     // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
     const taskId = c.req.query('taskId');
+    const rawSinceSeq = c.req.query('sinceSeq');
+    const parsedSinceSeq = rawSinceSeq !== undefined ? Number(rawSinceSeq) : NaN;
+    const sinceSeq = !taskId && Number.isSafeInteger(parsedSinceSeq) && parsedSinceSeq > 0 ? parsedSinceSeq : 0;
+
+    // 带有效水位 `sinceSeq` 的 DM 请求先尝试走增量 delta：有本地缓存时只返回新增条目，无新消息仅 ~200B；
+    // 水位过期 / 跨 reset / 有删除墓碑 / 超一页则透明回退到完整的 100 条首屏窗口。
+    if (!taskId && sinceSeq > 0) {
+      const [deltaSafe, delta, live, thread, topicSeq] = await Promise.all([
+        inspectSinceSeqSafety(platform, conversationId, sinceSeq),
+        platform.historyPage(conversationId, {
+          limit: HISTORY_PAGE_MAX,
+          cursor: { after: sinceSeq, order: 'ascending' },
+        }),
+        platform.liveState(conversationId),
+        platform.thread(conversationId),
+        platform.topicStartSeq(conversationId),
+      ]);
+      const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
+      if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
+        const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
+        return c.json({
+          thread,
+          entries: projectClientThreadEntries(fresh),
+          delta: true,
+          live,
+          topicSeq,
+        });
+      }
+    }
+
     // 三个视图（首屏窗口 / 更早分页 / Spec）必须看同一条会话，否则 Spec 与轨迹会各自漂移（D131）。
     const target = taskId ? platform.taskConversationId(conversationId, taskId) : conversationId;
     const [transcript, live, thread] = await Promise.all([
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
-        ? platform.transcriptWindow(target, TRANSCRIPT_PAGE).then((win) => ({ ...win, truncated: false }))
-        : platform.transcriptWindow(conversationId),
+        ? platform.transcriptWindow(target, TRANSCRIPT_PAGE, { sliceBySeq: true }).then((win) => ({ ...win, truncated: false }))
+        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
       platform.liveState(conversationId),
       // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
@@ -138,12 +171,24 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 话题标识在窗口**之后**读（窗口在上面的 `Promise.all` 里已经取完）：这样它只可能比窗口新，绝不会让
       // 一条旧话题的窗口顶着新话题的标识下发，客户端据此只会**丢页**、不会混话题（#485）。
       const topicSeq = await platform.topicStartSeq(target);
-      execution = { specEntry, entriesCursor: encodeHistoryCursor(older), topicSeq };
+      execution = {
+        specEntry: specEntry ? projectClientThreadEntries([specEntry])[0] : specEntry,
+        entriesCursor: encodeHistoryCursor(older),
+        topicSeq,
+      };
+    }
+    // DM 主窗与任务控制台同一份游标口径（D264）：窗口最老一条之前还有当前话题的记录时才发
+    // `entriesCursor`，遇到 `pi.reset` 或已到话题头则为 `null`。同时发 `topicSeq`，供客户端
+    // 在 SSE snapshot / 首屏刷新并集时按话题边界裁剪，不得把上一话题留在新窗口。
+    if (!taskId) {
+      const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
+      execution = { ...execution, ...meta };
     }
     return c.json({
       thread,
-      entries: transcript.entries,
+      entries: projectClientThreadEntries(transcript.entries),
       truncated: transcript.truncated,
+      ...(sinceSeq > 0 ? { delta: false } : {}),
       live,
       ...execution,
     });
@@ -158,13 +203,6 @@ export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads/:conversationId/prompt-preview', async (c) =>
     c.json(await platform.promptPreview(c.req.param('conversationId'))),
   );
-
-  /**
-   * Storage cursors are opaque JSON objects; base64url keeps them URL-safe and opaque to the caller.
-   * The route never interprets them beyond a shape check — direction rides inside the cursor.
-   */
-  const encodeHistoryCursor = (cursor: Cursor | null): string | null =>
-    cursor ? Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') : null;
 
   /**
    * Decode a cursor this endpoint handed out. It is user input on the way back, so anything that is not a
@@ -214,11 +252,19 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const rawCursor = c.req.query('cursor');
     const around = c.req.query('around');
     const taskId = c.req.query('taskId');
+    // 主聊天窗「往上加载更早」（D264）：停在当前话题的 `pi.reset`，不走会跨话题的 raw-history 分页。
+    const withinTopic = c.req.query('withinTopic') === '1' || c.req.query('withinTopic') === 'true';
     if (rawCursor && around) {
       return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
     }
     if (taskId && around) {
       return c.json({ error: 'taskId 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    if (withinTopic && around) {
+      return c.json({ error: 'withinTopic 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    if (withinTopic && taskId) {
+      return c.json({ error: 'withinTopic 与 taskId 不能同时使用', code: 'invalid_query' }, 400);
     }
     let cursor: Cursor | undefined;
     if (rawCursor) {
@@ -226,12 +272,16 @@ export function registerThreads(app: Hono, platform: Platform): void {
       if (!cursor) return c.json({ error: 'cursor 无法解析', code: 'invalid_cursor' }, 400);
     }
 
-    if (taskId) {
-      // Execution pages only walk toward older steps; an ascending cursor belongs to the raw-history path.
+    if (taskId || withinTopic) {
+      // Execution pages and the DM window's "load earlier" only walk toward older steps;
+      // an ascending cursor belongs to the raw-history path.
       if (cursor?.order === 'ascending') {
-        return c.json({ error: 'taskId 分页只支持往更早翻', code: 'invalid_cursor' }, 400);
+        return c.json(
+          { error: taskId ? 'taskId 分页只支持往更早翻' : 'withinTopic 分页只支持往更早翻', code: 'invalid_cursor' },
+          400,
+        );
       }
-      const target = platform.taskConversationId(conversationId, taskId);
+      const target = taskId ? platform.taskConversationId(conversationId, taskId) : conversationId;
       const paged = await platform.transcriptPage(target, {
         limit: Math.min(parsedLimit, TRANSCRIPT_PAGE_MAX),
         cursor,
@@ -243,7 +293,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 页（并等下一次轮询把新话题带回来），不会把别的执行拼进当前轨迹（#485）。
       const topicSeq = await platform.topicStartSeq(target);
       return c.json({
-        entries: paged.page.entries,
+        entries: projectClientThreadEntries(paged.page.entries),
         nextCursor: encodeHistoryCursor(paged.page.nextCursor),
         prevCursor: null,
         topicSeq,
@@ -264,9 +314,52 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
     // `entries` is chronological (oldest first); `nextCursor` walks toward older, `prevCursor` toward newer.
     return c.json({
-      entries: result.page.entries,
+      entries: projectClientThreadEntries(result.page.entries),
       nextCursor: encodeHistoryCursor(result.page.nextCursor),
       prevCursor: encodeHistoryCursor(result.page.prevCursor),
+    });
+  });
+
+  /**
+   * 思考正文按需读取（D264）：列表 / 窗口 / SSE 只带 `thinkingChars`，展开卡片时再拉全文。
+   * 空思考也是 200（`thinking: ''`），与「条目不存在」的 404 分开。
+   */
+  app.get('/api/threads/:conversationId/entries/:entryId/thinking', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const entryId = c.req.param('entryId');
+    const result = await platform.historyPage(conversationId, { limit: 1, around: entryId });
+    if (result.ok === false) {
+      return result.reason === 'conversation'
+        ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+        : c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    const entry = result.page.entries.find((item) => item.id === entryId);
+    if (!entry) {
+      return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    return c.json({ thinking: (entry.thinking ?? '').trim() });
+  });
+
+  /**
+   * 通用正文按需读取（D264 扩展）：`tool`（非 dispatch）输出与 `app.compaction` 摘要在列表/窗口/SSE
+   * 中同样只带 `textChars`，展开或打开弹窗时按需拉全文。
+   */
+  app.get('/api/threads/:conversationId/entries/:entryId/content', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const entryId = c.req.param('entryId');
+    const result = await platform.historyPage(conversationId, { limit: 1, around: entryId });
+    if (result.ok === false) {
+      return result.reason === 'conversation'
+        ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+        : c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    const entry = result.page.entries.find((item) => item.id === entryId);
+    if (!entry) {
+      return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    return c.json({
+      text: entry.text ?? '',
+      thinking: (entry.thinking ?? '').trim(),
     });
   });
 
@@ -464,19 +557,43 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const isImage = contentType.startsWith('image/');
       const isVideo = contentType.startsWith('video/');
       const inline = isImage || (isVideo && !requestedFilename);
+      const etag = `W/"${totalSize}-${Math.trunc(stat.mtimeMs)}"`;
+      const cacheControl = 'private, max-age=3600';
       const headers: Record<string, string> = {
         'Content-Type': contentType,
         'Content-Disposition': buildUploadContentDisposition(name, { inline, requestedFilename }),
         'X-Content-Type-Options': 'nosniff',
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': cacheControl,
+        ETag: etag,
       };
       if (!isImage && !isVideo) {
         headers['Content-Security-Policy'] = 'sandbox';
       }
 
+      const rangeHeader = c.req.header('range');
+      const ifNoneMatch = c.req.header('if-none-match');
+      if (
+        !rangeHeader &&
+        ifNoneMatch &&
+        ifNoneMatch
+          .split(',')
+          .some((tag) => {
+            const trimmed = tag.trim();
+            return trimmed === '*' || trimmed === etag || (etag.startsWith('W/') && trimmed === etag.slice(2));
+          })
+      ) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            'Cache-Control': cacheControl,
+            ETag: etag,
+          },
+        });
+      }
+
       const isHead = c.req.method === 'HEAD';
-      const range = parseByteRange(c.req.header('range'), totalSize);
+      const range = parseByteRange(rangeHeader, totalSize);
       if (range.kind === 'unsatisfiable') {
         headers['Content-Range'] = `bytes */${totalSize}`;
         return new Response(null, { status: 416, headers });

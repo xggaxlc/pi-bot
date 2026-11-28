@@ -1,5 +1,6 @@
 import type { LiveNestedToolProgress, ThreadEntry, ThreadNestedCall } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
+import { entryHasThinking } from './entryThinking';
 
 /**
  * 内部工具名 → 面向用户的简短中文标签。**界面不显示工具原名**（用语约定：不对用户报工具名），
@@ -106,6 +107,11 @@ export interface ProcessGroupItem {
   kind: 'thinking' | 'tool';
   toolName?: string;
   text: string;
+  /** 正文未随窗下发时按需拉取所需的条目 / 会话定位（D264）。 */
+  entryId?: string;
+  conversationId?: string;
+  thinkingChars?: number;
+  textChars?: number;
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
@@ -218,7 +224,7 @@ export function isStandaloneProcessEntry(
     if (entry.error) return false;
     if (entry.attachments && entry.attachments.length > 0) return false;
     if (entry.text.trim().length > 0) return false;
-    return Boolean(entry.thinking && entry.thinking.trim().length > 0);
+    return entryHasThinking(entry);
   }
 
   return false;
@@ -229,7 +235,7 @@ function isInvisibleProcessBridge(entry: ThreadEntry): boolean {
   if (entry.error) return false;
   if (entry.attachments && entry.attachments.length > 0) return false;
   if ((entry.text ?? '').trim().length > 0) return false;
-  return !(entry.thinking && entry.thinking.trim().length > 0);
+  return !entryHasThinking(entry);
 }
 
 /**
@@ -325,7 +331,7 @@ function isInvisibleEntry(
   if (entry.attachments && entry.attachments.length > 0) return false;
   // 只有空白的正文等于没有正文（D220，与 `shouldRenderChatEntry` 同一条口径）。
   if ((entry.text ?? '').trim().length > 0) return false;
-  return !(options.showThinking && entry.thinking);
+  return !(options.showThinking && entryHasThinking(entry));
 }
 
 function formatNestedArgs(args: unknown): string | undefined {
@@ -374,6 +380,9 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       kind: 'tool',
       toolName: entry.toolName,
       text: entry.text,
+      entryId: entry.id,
+      ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+      ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
       failed: entry.failed,
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
@@ -390,6 +399,9 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
     key,
     kind: 'thinking',
     text: (entry.thinking ?? '').trim(),
+    entryId: entry.id,
+    ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+    ...(typeof entry.thinkingChars === 'number' ? { thinkingChars: entry.thinkingChars } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
   };
@@ -497,6 +509,10 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.kind !== y.kind ||
       x.toolName !== y.toolName ||
       x.text !== y.text ||
+      x.entryId !== y.entryId ||
+      x.conversationId !== y.conversationId ||
+      x.thinkingChars !== y.thinkingChars ||
+      x.textChars !== y.textChars ||
       x.failed !== y.failed ||
       x.status !== y.status ||
       x.durationMs !== y.durationMs ||
@@ -663,7 +679,7 @@ export function buildFoldedProcessLayout(
       prevAnchorIndex !== null &&
       options.showThinking &&
       e.role === 'assistant' &&
-      e.thinking &&
+      entryHasThinking(e) &&
       !e.error
     ) {
       const prevGroup = layout.anchors.get(prevAnchorIndex);
@@ -686,7 +702,10 @@ export function buildFoldedProcessLayout(
           {
             key: `${e.id || `entry-${i}`}-trailing-thinking`,
             kind: 'thinking',
-            text: e.thinking,
+            text: (e.thinking ?? '').trim(),
+            entryId: e.id,
+            ...(e.conversationId ? { conversationId: e.conversationId } : {}),
+            ...(typeof e.thinkingChars === 'number' ? { thinkingChars: e.thinkingChars } : {}),
             ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
             ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
           },

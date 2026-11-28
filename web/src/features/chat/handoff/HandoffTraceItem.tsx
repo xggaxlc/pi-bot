@@ -78,6 +78,9 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
           <MessageRenderer
             content={body.content}
             thinking={body.thinking}
+            thinkingChars={body.thinkingChars}
+            thinkingEntryId={entry.id}
+            thinkingConversationId={entry.conversationId}
             allBots={allBots}
             showThinking={showThinking}
             onSelectBot={onOpenBot}
@@ -115,6 +118,9 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
         <ToolExecutionCard
           toolName={entry.toolName}
           text={entry.text}
+          textChars={entry.textChars}
+          entryId={entry.id}
+          conversationId={entry.conversationId}
           status={entry.failed ? 'error' : 'success'}
         />
       </div>

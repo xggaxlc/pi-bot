@@ -5,12 +5,12 @@ import {
   markEntryActivitySeen,
   type NotificationPayload,
 } from '../lib/notifications';
-import { applyTranscriptEntries } from '../lib/transcriptSync';
+import { applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { TEMP_ID_PREFIX, mergeThreadEntries, normalizeForCompare } from '../store/reducers';
+import { normalizeForCompare } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
-import { releaseTempMedia, setEntries } from './appStore';
+import { releaseTempMedia } from './appStore';
 
 export function mergeLiveState(
   prev: LiveStateView | null,
@@ -72,6 +72,9 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       left.id !== right.id ||
       left.seq !== right.seq ||
       left.text !== right.text ||
+      (left.textChars ?? 0) !== (right.textChars ?? 0) ||
+      (left.thinking ?? '') !== (right.thinking ?? '') ||
+      (left.thinkingChars ?? 0) !== (right.thinkingChars ?? 0) ||
       left.status !== right.status ||
       left.anchorSeq !== right.anchorSeq ||
       (left.attachments?.length ?? 0) !== (right.attachments?.length ?? 0) ||
@@ -107,18 +110,30 @@ export function applySnapshotEntries(
   incoming: ThreadEntry[],
   truncated: boolean,
   live: LiveStateView | null | undefined,
+  meta?: { entriesCursor?: string | null; topicSeq?: number | null },
 ): void {
   actions.threads((threads) => {
-    const pendingTemps = threads.entries.filter((item) => item.id.startsWith(TEMP_ID_PREFIX));
-    const absorbed = mergeThreadEntries(pendingTemps, incoming, Date.now());
+    // 同一话题内并集（D264 / W-q），换话题时按 topicSeq / pi.reset 裁掉上一话题。
+    const absorbed = applyTranscriptTopicWindow(
+      threads,
+      {
+        entries: incoming,
+        truncated,
+        ...(meta && 'entriesCursor' in meta ? { entriesCursor: meta.entriesCursor ?? null } : {}),
+        topicSeq: meta?.topicSeq,
+      },
+      Date.now(),
+    );
     for (const item of absorbed.dropped) releaseTempMedia(item);
-    const nextEntries = entriesEquivalent(threads.entries, absorbed.entries)
+    const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
       ? threads.entries
-      : absorbed.entries;
+      : absorbed.window.entries;
     return {
       ...threads,
       entries: nextEntries,
-      truncated,
+      truncated: absorbed.window.truncated,
+      entriesCursor: absorbed.window.entriesCursor ?? null,
+      topicSeq: absorbed.window.topicSeq ?? null,
       live: mergeLiveState(threads.live, live || null),
     };
   });
@@ -126,9 +141,23 @@ export function applySnapshotEntries(
 
 export function ingestTranscriptEntries(incoming: ThreadEntry[]): void {
   if (incoming.length === 0) return;
-  const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
-  for (const item of absorbed.dropped) releaseTempMedia(item);
-  setEntries(absorbed.window.entries);
+  actions.threads((threads) => {
+    // 增量 entries 不带话题标识：不要把本地 topicSeq 写进 incoming，否则
+    // resolveIncomingTopic 会当成「双方已知且相等」而看不见这次 pi.reset。
+    const absorbed = applyTranscriptTopicWindow(threads, { entries: incoming }, Date.now());
+    for (const item of absorbed.dropped) releaseTempMedia(item);
+    const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
+      ? threads.entries
+      : absorbed.window.entries;
+    return {
+      ...threads,
+      entries: nextEntries,
+      truncated: absorbed.window.truncated,
+      // 换话题后 window.entriesCursor 会是 null，不得用 ?? 把旧游标顶回去（与 snapshot / refresh 一致）。
+      entriesCursor: absorbed.window.entriesCursor ?? null,
+      topicSeq: absorbed.window.topicSeq ?? threads.topicSeq,
+    };
+  });
 }
 
 export function collectEntriesNotifications(

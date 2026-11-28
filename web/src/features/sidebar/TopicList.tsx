@@ -8,7 +8,10 @@ export interface TopicsPanelData {
   /** 服务端扫到上限就停了：更早的话题根本没返回。 */
   truncated: boolean;
   loading: boolean;
+  /** 是否已经拉取过当前会话的话题列表（懒加载前不误显 `0`）。 */
+  loaded?: boolean;
   error: string;
+  onOpen?: () => void;
   onReload: () => void;
   onOpenTopic: (topic: Topic) => void;
 }
@@ -37,7 +40,9 @@ export const TopicList: React.FC<TopicListProps> = ({
   topics,
   truncated,
   loading,
+  loaded = true,
   error,
+  onOpen,
   onReload,
   onOpenTopic,
   defaultOpen = false,
@@ -50,15 +55,21 @@ export const TopicList: React.FC<TopicListProps> = ({
     <div className="min-w-0 overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) onOpen?.();
+        }}
         aria-expanded={open}
         className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
       >
         <History className="h-3 w-3 flex-shrink-0 text-[var(--text-muted)]" />
         <span className="min-w-0 flex-1 truncate text-left font-medium">历史话题</span>
-        <span className="flex-shrink-0 rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
-          {topics.length}
-        </span>
+        {(loaded || topics.length > 0) && (
+          <span className="flex-shrink-0 rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+            {topics.length}
+          </span>
+        )}
         <ChevronDown
           className={cn('h-3 w-3 flex-shrink-0 text-[var(--text-muted)] transition-transform', open && 'rotate-180')}
         />

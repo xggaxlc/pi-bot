@@ -8,6 +8,9 @@ import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'luci
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotConfig } from '../../types';
 import { Hint } from '../../components/Tooltip';
+import { api } from '../../lib/api';
+import { thinkingPath } from '../../lib/entryThinking';
+import { patchEntryThinking } from '../../app/appStore';
 
 export interface MessageRendererProps {
   content: string;
@@ -21,6 +24,11 @@ export interface MessageRendererProps {
    * 优先于正文里的 `<think>` 标签；历史消息只有标签，所以两条路径都留着。
    */
   thinking?: string;
+  /** 思考正文被省略时的长度标记：有值就要画思考卡（D264）。 */
+  thinkingChars?: number;
+  /** 展开时按需拉取思考正文的条目 / 会话。 */
+  thinkingEntryId?: string;
+  thinkingConversationId?: string;
   /** 思考阶段耗时（毫秒，可选）。 */
   thinkingDurationMs?: number;
   /** 是否把正文开头的 `<think>` 当作思考块解析；纯 Markdown 文档预览传 `false` 原样渲染。默认 `true`。 */
@@ -68,6 +76,7 @@ export function parseMessageContent(
 export function resolveMessageStreamingState(params: {
   content: string;
   thinking?: string;
+  thinkingChars?: number;
   isStreaming?: boolean;
   showThinking?: boolean;
   parseThink?: boolean;
@@ -87,7 +96,9 @@ export function resolveMessageStreamingState(params: {
     };
   }
   const { mainContent, reasoningText } = parseMessageContent(params.content, params.thinking);
-  const showThinkingCard = Boolean(showThinking && reasoningText);
+  const hasDeferredThinking =
+    typeof params.thinkingChars === 'number' && Number.isFinite(params.thinkingChars) && params.thinkingChars > 0;
+  const showThinkingCard = Boolean(showThinking && (reasoningText || hasDeferredThinking));
   // 当 !mainContent && isStreaming 时：若展示了思考卡片，则不展示呼吸指示器；否则展示唯一呼吸指示器
   const showStreamingIndicator = !mainContent && isStreaming && !showThinkingCard;
 
@@ -121,6 +132,9 @@ export function messageRendererPropsEqual(
   return (
     prev.content === next.content &&
     (prev.thinking ?? '') === (next.thinking ?? '') &&
+    (prev.thinkingChars ?? 0) === (next.thinkingChars ?? 0) &&
+    (prev.thinkingEntryId ?? '') === (next.thinkingEntryId ?? '') &&
+    (prev.thinkingConversationId ?? '') === (next.thinkingConversationId ?? '') &&
     prev.thinkingDurationMs === next.thinkingDurationMs &&
     (prev.showThinking ?? true) === (next.showThinking ?? true) &&
     (prev.parseThink ?? true) === (next.parseThink ?? true) &&
@@ -136,6 +150,9 @@ function MessageRendererImpl({
   onSelectBot,
   showThinking = true,
   thinking,
+  thinkingChars,
+  thinkingEntryId,
+  thinkingConversationId,
   thinkingDurationMs,
   parseThink = true,
 }: MessageRendererProps) {
@@ -149,12 +166,49 @@ function MessageRendererImpl({
   } = resolveMessageStreamingState({
     content,
     thinking,
+    thinkingChars,
     isStreaming,
     showThinking,
     parseThink,
   });
 
   const [thinkOpen, setThinkOpen] = useState(false);
+  const [thinkingLoading, setThinkingLoading] = useState(false);
+  const [thinkingError, setThinkingError] = useState<string | null>(null);
+  const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
+  const [thinkingRetryNonce, setThinkingRetryNonce] = useState(0);
+
+  useEffect(() => {
+    setFetchedThinking(null);
+    setThinkingError(null);
+    setThinkingLoading(false);
+    setThinkingRetryNonce(0);
+  }, [thinkingConversationId, thinkingEntryId]);
+
+  useEffect(() => {
+    if (!thinkOpen) return;
+    if (reasoningText || fetchedThinking !== null) return;
+    if (!thinkingConversationId || !thinkingEntryId) return;
+    let cancelled = false;
+    setThinkingLoading(true);
+    setThinkingError(null);
+    void api<{ thinking?: string }>(thinkingPath(thinkingConversationId, thinkingEntryId))
+      .then((result) => {
+        if (cancelled) return;
+        const text = result?.thinking ?? '';
+        setFetchedThinking(text);
+        patchEntryThinking(thinkingEntryId, text, thinkingConversationId);
+      })
+      .catch(() => {
+        if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');
+      })
+      .finally(() => {
+        if (!cancelled) setThinkingLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [thinkOpen, reasoningText, fetchedThinking, thinkingConversationId, thinkingEntryId, thinkingRetryNonce]);
 
   // The markdown element map must be **identity stable** across renders (C1/D122) — see `buildMarkdownComponents`.
   //
@@ -184,7 +238,7 @@ function MessageRendererImpl({
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)] select-text">
       {/* 思考过程轻量折叠块（当开启思考过程展示时渲染） */}
-      {showThinkingCard && reasoningText && (
+      {showThinkingCard && (
         <div className="min-w-0">
           <button
             type="button"
@@ -202,7 +256,25 @@ function MessageRendererImpl({
           </button>
           {thinkOpen && (
             <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-[var(--border-strong)] text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
-              {reasoningText}
+              {thinkingError ? (
+                <span className="inline-flex items-center gap-2">
+                  <span>{thinkingError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThinkingError(null);
+                      setThinkingRetryNonce((n) => n + 1);
+                    }}
+                    className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+                  >
+                    重试
+                  </button>
+                </span>
+              ) : reasoningText || fetchedThinking
+                ? (reasoningText || fetchedThinking)
+                : thinkingLoading
+                  ? '正在加载思考…'
+                  : ''}
             </div>
           )}
         </div>

@@ -161,6 +161,8 @@ export interface BootstrapData {
     values?: Record<string, SettingValue>;
   };
   statuses: Record<string, string>;
+  /** 每个 Bot 当前活跃 DM 会话 id（供前端跳过首屏 `GET /api/threads?botId=` 串行 RTT）。 */
+  dmConversationIds?: Record<string, string>;
   schedules?: ScheduledTask[];
   extensions?: ExtensionView[];
   defaultTimezone?: string;

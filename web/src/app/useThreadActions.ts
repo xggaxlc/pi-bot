@@ -2,7 +2,8 @@ import { useCallback } from 'react';
 import { api, cancelThreadFollowUp, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
-import { transcriptWatermark } from '../lib/transcriptSync';
+import { nextTopicSeqAfterLocalReset, transcriptWatermark } from '../lib/transcriptSync';
+import { evictCachedTranscript } from '../lib/transcriptCache';
 import { normalizeForCompare } from '../store/reducers';
 import { store } from '../store/state';
 import type { ApprovalRequest, CompactionPolicy, MessageReply, SendMode, ThreadEntry } from '../types';
@@ -11,7 +12,9 @@ import {
   setCompaction,
   setConversationId,
   setEntries,
+  setEntriesCursor,
   setLiveState,
+  setTopicSeq,
   setTranscriptTruncated,
   writeApprovals,
 } from './appStore';
@@ -219,6 +222,10 @@ export function useThreadActions(params: {
       prev.filter((item) => item.seq > preResetWatermark && item.seq < Number.MAX_SAFE_INTEGER),
     );
     setTranscriptTruncated(false);
+    setEntriesCursor(null);
+    const threads = store.get().threads;
+    setTopicSeq(nextTopicSeqAfterLocalReset(threads.topicSeq, threads.entries));
+    evictCachedTranscript(conversationId);
     setLiveState((prev) =>
       prev && prev.conversationId === conversationId && !prev.running
         ? { ...prev, todos: undefined }

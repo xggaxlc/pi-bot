@@ -183,7 +183,7 @@ test('useAppEvents 与 App 正确接入前后台恢复、ping 保活和 authRequ
   assert.ok(eventsSrc.includes("if (trigger === 'visibility') hiddenAt = null;"), 'visibility 命中冷却仍需清 hiddenAt');
 });
 
-test('resolveSseConnectUrl：首次连接、跨会话残留、乐观气泡均不带 sinceSeq；仅同会话重连带最大真实 seq', () => {
+test('resolveSseConnectUrl：同会话且有真实水位时首次建连也带 sinceSeq；跨会话残留、乐观气泡仍不带', () => {
   const baseUrl = '/api/events?conversationId=conv-1';
   const entry = (seq: number, id = String(seq)): any => ({
     id,
@@ -195,7 +195,7 @@ test('resolveSseConnectUrl：首次连接、跨会话残留、乐观气泡均不
     seq,
   });
 
-  // 1. 首次建连（isReconnect=false）：即使 store 里有条目也不带 sinceSeq
+  // 1. 首次建连（isReconnect=false）：HTTP 首屏已经拉过水位，也必须带 sinceSeq（D264，避免再传一份整窗 snapshot）
   assert.equal(
     resolveSseConnectUrl({
       baseUrl,
@@ -204,7 +204,7 @@ test('resolveSseConnectUrl：首次连接、跨会话残留、乐观气泡均不
       storeConversationId: 'conv-1',
       entries: [entry(10), entry(25)],
     }),
-    baseUrl,
+    '/api/events?conversationId=conv-1&sinceSeq=25',
   );
 
   // 2. 跨会话切换窗口（store 里还是旧会话 conv-old 的条目）：绝不把旧会话水位带到新会话
@@ -261,3 +261,21 @@ test('resolveSseConnectUrl：首次连接、跨会话残留、乐观气泡均不
   );
 });
 
+
+test('useAppEvents 在 EventSource error 时立刻 close，改由应用侧重连（D264）', () => {
+  const eventsSrc = readWebSource('app/useAppEvents.ts');
+  assert.ok(eventsSrc.includes("es.addEventListener('error'"), '必须监听 EventSource error');
+  const errorAt = eventsSrc.indexOf("es.addEventListener('error'");
+  assert.ok(errorAt > 0);
+  const errorBlock = eventsSrc.slice(errorAt, errorAt + 800);
+  assert.ok(errorBlock.includes('es.close()'), 'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连');
+  assert.ok(errorBlock.includes('scheduleClosedRetry()'), 'close 之后由应用侧 connect(true) 用当前水位重建');
+  const connectedAt = eventsSrc.indexOf("es.addEventListener('connected'");
+  assert.ok(connectedAt > 0);
+  const connectedBlock = eventsSrc.slice(connectedAt, eventsSrc.indexOf("es.addEventListener('error'"));
+  assert.equal(
+    connectedBlock.includes('refreshTranscriptRef.current()'),
+    false,
+    'connected 重复握手不得再整窗 refreshTranscript（无本地窗口时的 sync 路径仍可 refresh）',
+  );
+});

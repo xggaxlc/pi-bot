@@ -13,7 +13,7 @@ import {
 } from '../lib/sseHealth';
 import {
   CATCH_UP_MAX_PAGES,
-  applyTranscriptEntries,
+  applyTranscriptTopicWindow,
   catchUpPath,
   transcriptWatermark,
 } from '../lib/transcriptSync';
@@ -95,13 +95,22 @@ export function useAppEvents({
     const seq = ++transcriptSeqRef.current;
     const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
     try {
-      const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
-        `/api/threads/${encodeURIComponent(cid)}`,
-      );
+      const detail = await api<{
+        entries: ThreadEntry[];
+        truncated?: boolean;
+        live: LiveStateView;
+        entriesCursor?: string | null;
+        topicSeq?: number | null;
+      }>(`/api/threads/${encodeURIComponent(cid)}`);
       if (!isCurrent()) return;
       seedSeenEntries(detail.entries ?? []);
       actions.threads((threads) => {
-        const absorbed = applyTranscriptEntries(threads, detail.entries ?? [], Date.now());
+        const absorbed = applyTranscriptTopicWindow(threads, {
+          entries: detail.entries ?? [],
+          truncated: Boolean(detail.truncated),
+          entriesCursor: detail.entriesCursor ?? null,
+          topicSeq: detail.topicSeq,
+        }, Date.now());
         for (const item of absorbed.dropped) releaseTempMedia(item);
         const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
           ? threads.entries
@@ -109,7 +118,9 @@ export function useAppEvents({
         return {
           ...threads,
           entries: nextEntries,
-          truncated: Boolean(detail.truncated),
+          truncated: absorbed.window.truncated,
+          entriesCursor: absorbed.window.entriesCursor ?? null,
+          topicSeq: absorbed.window.topicSeq ?? null,
           live: mergeLiveState(threads.live, detail.live ?? null),
         };
       });
@@ -129,9 +140,21 @@ export function useAppEvents({
         const incoming = result?.entries ?? [];
         if (incoming.length > 0) {
           seedSeenEntries(incoming);
-          const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
-          for (const item of absorbed.dropped) releaseTempMedia(item);
-          setEntries(absorbed.window.entries);
+          // 在 action 里对最新 current 再裁一次：await 之后窗口可能已被 snapshot 裁过，
+          // 不得把基于过期 threads 算好的 absorbed 整份写回去。也不要把本地 topicSeq 伪装成 incoming。
+          actions.threads((current) => {
+            if (current.conversationId !== cid) return current;
+            const absorbed = applyTranscriptTopicWindow(current, { entries: incoming }, Date.now());
+            for (const item of absorbed.dropped) releaseTempMedia(item);
+            return {
+              ...current,
+              entries: absorbed.window.entries,
+              truncated: absorbed.window.truncated,
+              // 换话题后 window.entriesCursor 会是 null，不得用 ?? 把旧游标顶回去（与 snapshot / refresh 一致）。
+              entriesCursor: absorbed.window.entriesCursor ?? null,
+              topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
+            };
+          });
         }
         if (!result?.prevCursor || incoming.length === 0) return;
         path = catchUpPath(cid, 0, result.prevCursor);
@@ -328,7 +351,10 @@ export function useAppEvents({
             const incoming: ThreadEntry[] = data.entries || [];
             seedSeenEntries(incoming);
             sseLiveRef.current = conversationId;
-            applySnapshotEntries(incoming, Boolean(data.truncated), data.live);
+            applySnapshotEntries(incoming, Boolean(data.truncated), data.live, {
+              entriesCursor: data.entriesCursor,
+              topicSeq: data.topicSeq,
+            });
           }
         } catch (err) {
           console.error('Error parsing snapshot:', err);
@@ -566,19 +592,22 @@ export function useAppEvents({
           void refreshActiveSubagents();
         }
         if (first) return;
+        // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
         bumpSseReconnectSeq();
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
-        void refreshTranscriptRef.current();
       });
 
       es.addEventListener('error', () => {
         if (disposed || currentEs !== es) return;
-        if (es.readyState === SSE_CLOSED) {
-          clearHeartbeatTimer();
-          scheduleClosedRetry();
-        }
+        // 立刻关掉这条 EventSource：浏览器原生重连会复用首次 URL（可能不带、或带着过期的 sinceSeq）。
+        // 改由应用侧 scheduleClosedRetry → connect(true) 用当前水位重建（D264）。
+        clearHeartbeatTimer();
+        es.close();
+        if (currentEs === es) currentEs = null;
+        if (eventSourceRef.current === es) eventSourceRef.current = null;
+        scheduleClosedRetry();
       });
     };
 

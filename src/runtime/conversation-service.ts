@@ -859,8 +859,9 @@ export class ConversationService {
   async transcriptWindow(
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
+    options?: { sliceBySeq?: boolean },
   ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
-    return this.deps.threadQuery.transcriptWindow(conversationId, limit);
+    return this.deps.threadQuery.transcriptWindow(conversationId, limit, options);
   }
 
   /**

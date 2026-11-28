@@ -36,16 +36,36 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
   for (const entry of prev) byId.set(entry.id, entry);
   for (const entry of incoming) {
     const existing = byId.get(entry.id);
+    let next = entry;
     if (
       existing?.extCard &&
       entry.extCard &&
       existing.extCard.cardId === entry.extCard.cardId &&
       existing.extCard.updatedAt > entry.extCard.updatedAt
     ) {
-      byId.set(entry.id, { ...entry, extCard: existing.extCard });
-      continue;
+      next = { ...entry, extCard: existing.extCard };
     }
-    byId.set(entry.id, entry);
+    // 已展开并写入 store 的思考正文，不能被稍后到达、只有 thinkingChars 的列表投影整条盖掉（D264）。
+    const existingThinking = typeof existing?.thinking === 'string' ? existing.thinking.trim() : '';
+    const incomingThinking = typeof next.thinking === 'string' ? next.thinking.trim() : '';
+    if (existing && existingThinking && !incomingThinking) {
+      next = { ...next, thinking: existing.thinking };
+      delete next.thinkingChars;
+    }
+    // 已展开并写入 store 的工具输出 / 压缩摘要正文，同样不被只有 textChars 的投影盖掉（D264 扩展）。
+    const existingText = typeof existing?.text === 'string' ? existing.text.trim() : '';
+    const incomingText = typeof next.text === 'string' ? next.text.trim() : '';
+    if (
+      existing &&
+      existingText &&
+      !incomingText &&
+      typeof next.textChars === 'number' &&
+      next.textChars > 0
+    ) {
+      next = { ...next, text: existing.text };
+      delete next.textChars;
+    }
+    byId.set(entry.id, next);
   }
   return orderEntries(Array.from(byId.values()));
 }
