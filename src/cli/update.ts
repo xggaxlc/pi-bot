@@ -26,10 +26,14 @@ import {
   execGit,
   findRepoRoot,
   headCommit,
+  inspectUpdateRef,
   packageVersion,
+  readChangelogForRef,
+  resolveRemoteStableTargetTag,
+  resolveUpgradePullTarget,
   resolveUpdateTarget,
-  updateAncestryError,
   validateUpdateRef,
+  validateUpgradeTarget,
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
@@ -51,8 +55,12 @@ export {
   execGit,
   findRepoRoot,
   hasSystemdRun,
+  readChangelogForRef,
+  resolveRemoteStableTargetTag,
+  resolveUpgradePullTarget,
   resolveUpdateTarget,
   validateUpdateRef,
+  validateUpgradeTarget,
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
@@ -66,11 +74,15 @@ export interface RunUpgradeOptions {
   skipPull?: boolean;
   remote?: string;
   branch?: string;
+  /** `latest` (default) | `master` | `vMAJOR.MINOR.PATCH`. Ignored when remote/branch is set. */
+  target?: string;
   skipTypecheck?: boolean;
   skipBuild?: boolean;
   skipRestart?: boolean;
   skipHealthProbe?: boolean;
   onProgress?: (step: number, total: number, message: string) => void;
+  /** Called after fetch, before merge, with the raw CHANGELOG range (may be empty). CLI prints this and continues. */
+  onChangelog?: (text: string) => void;
   /** Data directory holding `bot.db`, `runtime.db` and `backups/`; defaults to `PI_BOT_DATA`, then `~/.pi-bot`. */
   dataDir?: string;
   /** Skip the in-flight gate (troubleshooting only: it is the thing that keeps a restart from killing work). */
@@ -260,16 +272,18 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   if (options.detach) {
     report.version = packageVersion(targetDir);
     try {
-      // Pin the selected target across the detached CLI handoff (do not silently fall back to master).
-      const updateTarget = resolveUpdateTarget(targetDir, options, git);
+      // Pin the selected target across the detached CLI handoff.
+      // Default (latest tag / --target) must NOT be rewritten as --remote/--branch,
+      // or the child would follow the branch tip again.
       const launched = launchDetachedUpgradeProcess({
         targetDir,
         liveDir,
         isSingleDir,
         port,
         dataDir,
-        remote: updateTarget.remote,
-        branch: updateTarget.branch,
+        ...(options.remote || options.branch
+          ? resolveUpdateTarget(targetDir, options, git)
+          : { target: options.target ?? 'latest' }),
         ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       });
 
@@ -359,7 +373,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       return finish(false, '步骤 pull 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull');
     }
 
-    const { remote, branch } = resolveUpdateTarget(targetDir, options, git);
+    const resolved = resolveUpgradePullTarget(targetDir, options, git);
+    if ('error' in resolved) {
+      return finish(false, `步骤 pull 拒绝升级：${resolved.error}`);
+    }
     const dirty = git(['status', '--porcelain'], { cwd: targetDir });
     if (dirty.code !== 0 || dirty.stdout) {
       // 只报前几条脏文件：维护者要知道「去看什么」，不是要读整份 git status。
@@ -369,25 +386,84 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       );
     }
 
-    const fetchRes = git(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
+    const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
-      const failure = describeFetchFailure(fetchRes.stderr || fetchRes.stdout, remote, branch);
-      return finish(false, `步骤 pull 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${failure.message}`);
-    }
-
-    const ancestryError = updateAncestryError(targetDir, remote, branch, git);
-    if (ancestryError) return finish(false, ancestryError);
-
-    const mergeRes = git(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
-    if (mergeRes.code !== 0) {
+      const failure = describeFetchFailure(
+        fetchRes.stderr || fetchRes.stdout,
+        resolved.remote,
+        resolved.branch ?? 'tags',
+      );
       return finish(
         false,
-        `步骤 pull 代码快进合并失败: git merge --ff-only FETCH_HEAD 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+        `步骤 pull 代码拉取失败: git fetch ${resolved.fetchArgs.join(' ')} 未能成功\n${failure.message}`,
       );
     }
-    const headAfter = headCommit(git, targetDir);
-    if (headAfter) report.toCommit = headAfter.slice(0, 7);
-    addStep('pull', true, `代码已快进到 ${report.toCommit ?? 'FETCH_HEAD'}`);
+
+    let mergeRef = resolved.mergeRef;
+    let label = resolved.label;
+    if (resolved.kind === 'latest' || resolved.kind === 'tag') {
+      const pinned = resolved.kind === 'tag' ? resolved.mergeRef : undefined;
+      const selected = resolveRemoteStableTargetTag(targetDir, resolved.remote, pinned, git, 30000);
+      if ('error' in selected) {
+        return finish(
+          false,
+          `步骤 pull 拒绝升级：${selected.error.endsWith('。') ? selected.error : `${selected.error}。`}已保留当前代码，未执行合并或重启。`,
+        );
+      }
+      mergeRef = selected.tag;
+      label = selected.tag;
+    }
+
+    const inspection = inspectUpdateRef(targetDir, mergeRef, label, packageVersion(targetDir), git);
+    if ('error' in inspection) {
+      return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
+    }
+    const willMerge =
+      !inspection.equal &&
+      !(inspection.refIsAncestor && !inspection.headIsAncestor) &&
+      !inspection.ancestryError &&
+      inspection.headIsAncestor &&
+      inspection.commitsBehind > 0;
+    if (willMerge && options.onChangelog) {
+      const currentVersion = packageVersion(targetDir);
+      const notes = readChangelogForRef(
+        targetDir,
+        mergeRef,
+        currentVersion,
+        inspection.version || currentVersion,
+        git,
+      );
+      let text = notes.changelogText;
+      if (!text && resolved.kind !== 'latest' && resolved.kind !== 'tag') {
+        const logRes = git(['log', '--format=%h %s', '-n', '20', `HEAD..${mergeRef}`], { cwd: targetDir });
+        if (logRes.code === 0 && logRes.stdout) text = logRes.stdout.trim();
+      }
+      options.onChangelog(text);
+    }
+
+    if (inspection.equal) {
+      if (inspection.shortCommit) report.toCommit = inspection.shortCommit;
+      addStep('pull', true, `已是目标 ${label}，无需拉取`);
+    } else if (inspection.refIsAncestor && !inspection.headIsAncestor) {
+      // HEAD already contains the target (typically: latest release tag plus unpublished commits).
+      // Never roll back to an older tag; treat this as a no-op success on the stable channel.
+      if (inspection.shortCommit) report.toCommit = headCommit(git, targetDir).slice(0, 7);
+      addStep('pull', true, `已是最新发版 ${label}（当前还含未发布提交），未回退`);
+    } else if (inspection.ancestryError) {
+      return finish(false, inspection.ancestryError);
+    } else {
+      const mergeRes = git(['merge', '--ff-only', mergeRef], { cwd: targetDir });
+      if (mergeRes.code !== 0) {
+        return finish(
+          false,
+          `步骤 pull 代码快进合并失败: git merge --ff-only ${mergeRef} 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+        );
+      }
+      const headAfter = headCommit(git, targetDir);
+      if (headAfter) report.toCommit = headAfter.slice(0, 7);
+      addStep('pull', true, `代码已快进到 ${label}（${report.toCommit ?? mergeRef}）`);
+    }
+
   } else {
     addStep('pull', true, '按参数跳过代码拉取（skipPull）');
   }

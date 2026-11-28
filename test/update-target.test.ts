@@ -49,7 +49,11 @@ test('update target: upstream, explicit override, detached, divergence and dirty
     assert.deepEqual(resolveUpdateTarget(clone, { branch: 'master' }), { remote: 'origin', branch: 'master' });
     fs.writeFileSync(path.join(seed, 'feature'), 'custom');
     git(seed, 'add', '.'); git(seed, 'commit', '-m', 'custom feature');
-    const update = await checkUpdate({ targetDir: clone });
+    // Default check follows the latest stable tag, not the current branch tip.
+    const defaultCheck = await checkUpdate({ targetDir: clone });
+    assert.equal(defaultCheck.hasUpdate, false);
+    assert.match(defaultCheck.error ?? '', /未找到稳定发版 tag/);
+    const update = await checkUpdate({ targetDir: clone, branch: 'custom' });
     assert.equal(update.hasUpdate, true);
     assert.equal(update.commitsBehind, 1);
     git(clone, 'checkout', '--detach');
@@ -62,12 +66,12 @@ test('update target: upstream, explicit override, detached, divergence and dirty
     fs.writeFileSync(path.join(clone, 'local'), 'local customization');
     git(clone, 'add', '.'); git(clone, 'commit', '-m', 'local custom');
     const before = git(clone, 'rev-parse', 'HEAD');
-    const diverged = await checkUpdate({ targetDir: clone });
+    const diverged = await checkUpdate({ targetDir: clone, branch: 'custom' });
     assert.equal(diverged.hasUpdate, false);
     assert.match(diverged.error!, /无法安全快进.*origin\/custom/);
     const options = { targetDir: clone, dataDir: path.join(root, 'data'), skipPreflight: true, skipBackup: true,
       skipTypecheck: true, skipBuild: true, skipRestart: true, skipHealthProbe: true, writeStatus: false };
-    const rejected = await runUpgrade(options);
+    const rejected = await runUpgrade({ ...options, branch: 'custom' });
     assert.equal(rejected.ok, false);
     assert.match(rejected.message, /不要在生产直接 merge/);
     assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
@@ -142,7 +146,7 @@ test('checkUpdate/runUpgrade: upstream 指向远端已删除的分支时，报�
     gitIn(seed, 'push', 'origin', '--delete', 'release/gone');
     assert.deepEqual(resolveUpdateTarget(clone), { remote: 'origin', branch: 'release/gone' });
 
-    const check = await checkUpdate({ targetDir: clone });
+    const check = await checkUpdate({ targetDir: clone, branch: 'release/gone' });
     assert.equal(check.hasUpdate, false, '拿不到远端分支时必须 hasUpdate=false');
     assert.match(check.error ?? '', /远端不存在/);
     assert.match(check.error ?? '', /origin\/release\/gone/);
@@ -150,7 +154,7 @@ test('checkUpdate/runUpgrade: upstream 指向远端已删除的分支时，报�
     assert.doesNotMatch(check.error ?? '', /无法连接远程更新源/, '分支没了不能被说成网络问题');
 
     const before = gitIn(clone, 'rev-parse', 'HEAD');
-    const res = await runUpgrade(upgradeOptions(clone));
+    const res = await runUpgrade(upgradeOptions(clone, { branch: 'release/gone' }));
     assert.equal(res.ok, false);
     assert.match(res.message, /远端不存在/);
     assert.doesNotMatch(res.message, /无法连接远程更新源/);
@@ -207,14 +211,24 @@ test('runUpgrade: 脏工作树只列前 5 个文件 + 「等 N 个文件」，�
   }
 });
 
-test('runUpgrade: 升级路径必须用 git merge --ff-only（合并策略被单独锁住）', async () => {
+test('runUpgrade: 默认快进到稳定 tag，且必须用 git merge --ff-only（合并策略被单独锁住）', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'update-ff-only-'));
   try {
     const { seed, clone } = makeRepoPair(root);
+    gitIn(seed, 'tag', 'v1.0.0');
+    gitIn(seed, 'push', 'origin', 'v1.0.0');
     fs.writeFileSync(path.join(seed, 'feature.txt'), 'upstream content');
     gitIn(seed, 'add', '.');
     gitIn(seed, 'commit', '-m', 'upstream feature');
+    fs.writeFileSync(path.join(seed, 'package.json'), '{"version":"1.0.1"}');
+    gitIn(seed, 'add', '.');
+    gitIn(seed, 'commit', '-m', 'release 1.0.1');
+    gitIn(seed, 'tag', 'v1.0.1');
+    fs.writeFileSync(path.join(seed, 'unpublished.txt'), 'not in a release');
+    gitIn(seed, 'add', '.');
+    gitIn(seed, 'commit', '-m', 'unreleased master tip');
     gitIn(seed, 'push', 'origin', 'master');
+    gitIn(seed, 'push', 'origin', 'v1.0.0', 'v1.0.1');
 
     const calls: string[][] = [];
     const res = await runUpgrade(
@@ -227,9 +241,27 @@ test('runUpgrade: 升级路径必须用 git merge --ff-only（合并策略被单
     );
     assert.equal(res.ok, true, res.message);
     assert.equal(fs.readFileSync(path.join(clone, 'feature.txt'), 'utf8'), 'upstream content');
-    // 只断言「真的走过一次合并」，并把参数钉在 --ff-only 上：改成 --no-ff 这条必红。
+    assert.equal(fs.existsSync(path.join(clone, 'unpublished.txt')), false, '默认通道不能快进到未发版的 master 尖');
+    // 只断言「真的走过一次合并」，并把参数钉在 --ff-only 与 tag 上：改成分支尖或 --no-ff 这条必红。
     assert.deepEqual(
       calls.filter((args) => args[0] === 'merge'),
+      [['merge', '--ff-only', 'v1.0.1']],
+    );
+
+    const branchCalls: string[][] = [];
+    const branchRes = await runUpgrade(
+      upgradeOptions(clone, {
+        branch: 'master',
+        execGit: (args, options) => {
+          branchCalls.push(args);
+          return execGit(args, options);
+        },
+      }),
+    );
+    assert.equal(branchRes.ok, true, branchRes.message);
+    assert.equal(fs.readFileSync(path.join(clone, 'unpublished.txt'), 'utf8'), 'not in a release');
+    assert.deepEqual(
+      branchCalls.filter((args) => args[0] === 'merge'),
       [['merge', '--ff-only', 'FETCH_HEAD']],
     );
   } finally {

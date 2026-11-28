@@ -206,18 +206,25 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
     child_process.execSync('git config user.name "Test Runner"', { cwd: seedDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf8');
     child_process.execSync('git add . && git commit -m "v1.0.0"', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git tag v1.0.0', { cwd: seedDir, stdio: 'ignore' });
     child_process.execSync(`git remote add origin "${remoteDir}"`, { cwd: seedDir, stdio: 'ignore' });
     child_process.execSync('git push origin master', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git push origin v1.0.0', { cwd: seedDir, stdio: 'ignore' });
 
     // 3. 克隆到 cloneDir (作为单目录生产部署环境)
     child_process.execSync(`git clone "${remoteDir}" "${cloneDir}"`, { stdio: 'ignore' });
     child_process.execSync('git config user.email "test@example.com"', { cwd: cloneDir, stdio: 'ignore' });
     child_process.execSync('git config user.name "Test Runner"', { cwd: cloneDir, stdio: 'ignore' });
 
-    // 4. 在 seed 中提交新代码并推送
+    // 4. 在 seed 中提交并打上新发版 tag，另加一个未发版提交
     fs.writeFileSync(path.join(seedDir, 'new_file.txt'), 'updated upstream content', 'utf8');
+    fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ version: '1.0.1' }), 'utf8');
     child_process.execSync('git add . && git commit -m "feat: upstream change"', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git tag v1.0.1', { cwd: seedDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(seedDir, 'unpublished.txt'), 'master tip only', 'utf8');
+    child_process.execSync('git add . && git commit -m "chore: unreleased"', { cwd: seedDir, stdio: 'ignore' });
     child_process.execSync('git push origin master', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git push origin v1.0.1', { cwd: seedDir, stdio: 'ignore' });
 
     // 此时 cloneDir 尚未更新，new_file.txt 不存在
     assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), false);
@@ -239,6 +246,7 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
     // 验证 new_file.txt 已被拉取
     assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), true);
     assert.equal(fs.readFileSync(path.join(cloneDir, 'new_file.txt'), 'utf8'), 'updated upstream content');
+    assert.equal(fs.existsSync(path.join(cloneDir, 'unpublished.txt')), false, '默认升级不能把未发版 master 尖拉下来');
     // 验证步骤中包含拉取以及单目录提示
     assert.ok(steps.some((s) => s.includes('拉取最新代码')));
     assert.ok(steps.some((s) => s.includes('单目录生产环境')));

@@ -102,9 +102,32 @@ export interface DetachedUpgradeLaunchInput {
   isSingleDir: boolean;
   port: number;
   dataDir: string;
-  remote: string;
-  branch: string;
+  remote?: string;
+  branch?: string;
+  /** `latest` | `master` | `vX.Y.Z`. Used when remote/branch are not pinned. */
+  target?: string;
   probeTimeoutMs?: number;
+}
+
+
+/** CLI flags pinned onto the detached `pi-bot upgrade --foreground` child. */
+export function detachedUpgradeCliArgs(
+  input: Pick<DetachedUpgradeLaunchInput, 'remote' | 'branch' | 'target' | 'probeTimeoutMs'>,
+): string[] {
+  const targetArgs: string[] = [];
+  if (input.remote && input.branch) {
+    targetArgs.push('--remote', input.remote, '--branch', input.branch);
+  } else if (input.target) {
+    targetArgs.push('--target', input.target);
+  }
+  if (input.probeTimeoutMs !== undefined) {
+    const formatted =
+      input.probeTimeoutMs % 1000 === 0
+        ? String(input.probeTimeoutMs / 1000)
+        : `${input.probeTimeoutMs}ms`;
+    targetArgs.push('--probe-timeout', formatted);
+  }
+  return targetArgs;
 }
 
 export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput): {
@@ -119,14 +142,7 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
 
   const logFd = fs.openSync(logFile, 'a');
   const binScript = path.join(input.targetDir, 'bin/pi-bot.mjs');
-  const targetArgs = ['--remote', input.remote, '--branch', input.branch];
-  if (input.probeTimeoutMs !== undefined) {
-    const formatted =
-      input.probeTimeoutMs % 1000 === 0
-        ? String(input.probeTimeoutMs / 1000)
-        : `${input.probeTimeoutMs}ms`;
-    targetArgs.push('--probe-timeout', formatted);
-  }
+  const targetArgs = detachedUpgradeCliArgs(input);
   let child: child_process.ChildProcess | undefined;
   let usedSystemdScope = false;
 

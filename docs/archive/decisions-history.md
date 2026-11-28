@@ -1722,6 +1722,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
    - 支持一键检查更新与 4 阶段平滑升级流水线，并在探测重连健康后优雅倒计时自动刷新页面；
    - 侧边栏底部常驻版本微标按钮，点击直达「关于」Tab。
 
+> ⚠️ 已被 2026-11-28 D262 部分取代：默认更新目标改为最新稳定发版 tag，不再默认跟随分支尖；更新前原文展示 CHANGELOG 对应段落，点一次即开始升级。本条的 CLI / API / 关于页入口仍然有效。
+
 ---
 
 ## D92 · 2026-11-08 · 生产环境防泄漏加固、前端高频渲染优化与全仓死代码瘦身
@@ -1825,6 +1827,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### 决定
 1. **步骤 0 自动代码快进拉取**：在门禁检查前增加 `git fetch origin` 与 `git merge --ff-only FETCH_HEAD`，严格快进合并；
+   > ⚠️ 已被 2026-11-28 D262 部分取代：默认改为 `git fetch --tags` 后快进到最新稳定 `vMAJOR.MINOR.PATCH` tag，不再默认合并分支尖。显式 `--remote` / `--branch` 仍走 `FETCH_HEAD`。systemd 逃逸与单目录就地升级不变。
 2. **Linux systemd cgroup 隔离逃逸与原子重启**：在 Linux 下使用 `systemd-run --user --scope` 启动脱钩升级进程，彻底脱离服务 cgroup；在 `restartDaemon` 中直接调用 `systemctl --user restart` 原生原子化重启，消除服务断裂缝隙；
 3. **单目录就地升级回退**：仅在显式声明且存在 `PI_BOT_LIVE_DIR` 时才多目录分流，外部机器 100% 走单目录就地 pull、编译与探活。
 
@@ -2580,6 +2583,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   5. **探活失败自动回滚**（`rollback()`）：`git reset --hard <升级前 commit>` → 按需 `npm ci` 装回旧依赖 → 停服务 → 把 `*-wal` / `*-shm` 挪开（残留日志配恢复出来的镜像就是坏库）→ 用备份覆盖两份库 → 重启 → 再探活。任何一步失败都**不谎报成功**：报告写「自动回滚未完全成功」并给出可照做的手动步骤（目标 commit、要删的日志文件、备份文件路径）。回滚自己的探活结果记在 `rollback.probe`，`report.probe` 保留**引发回滚的那次失败**，否则对话框会对着一个从没起来过的版本显示「探活通过」。
   6. **进度与结果落盘**：`<数据目录>/upgrade-status.json`（临时文件 + rename 原子写）。网页升级是 `detach: true`：请求立刻返回、真正的流水线在子进程里跑，对话框靠 `GET /api/system/upgrade-status` 轮询它。`UpgradeReport` 是 `ok` / `message` / `version` 三个旧字段的超集，CLI 与关于页按老字段读不受影响。
   7. **升级须知来自 `CHANGELOG.md`**（`readUpgradeNotes()`，G-10a）：按版本号读「用户可见 / 升级须知 / 内部」三段，写进报告给对话框和 CLI 显示；找不到该版本时 `found:false`，不编造。
+     > ⚠️ 已被 2026-11-28 D262 部分取代：说明不再只在升级成功后写入 `report.notes`。检查更新时从目标 tag 的 CHANGELOG 按 `## ` 切段，筛选当前版本到目标版本（左开右闭）后原文展示在关于页与 CLI；点一次即开始升级，不设确认门槛。后置写入 `report.notes` 的行为保留。
   8. **`upgrade-guard.ts` 不 import `config.ts`**：`config.ts` 在模块加载时解析 `PATHS`，并在 `PI_BOT_TEST=1` 指向真实数据目录时直接抛错；import 它会把 config 拉进 `cli/update.ts` → `runtime/update-status.ts` 的模块图，连带打死所有静态 import 这两个模块的测试。所以这里用裸的只读 `DatabaseSync`（`busy_timeout` 照设）而不是 `openDb()`：D135 管的是平台**写**自己库的路径，本模块只快照/校验不属于自己的库（`runtime.db` 归 pi-durable）。
 - **不改的**：不碰表结构、不碰 pi-durable、不新增设置项（保留份数是函数参数 `keepBackups`，默认 5）；不自动取消任何在途工作（拒绝只给清单，取消由用户决定）；不在升级里跑 `git gc` 或清理 `node_modules`。
 - **风险与取舍**：拒绝过严会影响升级节奏 —— 一个 `sleeping` 的工单就能挡住升级。这是**有意的**：宁可让人先取消，也不要重启把工作丢掉；清单里给了取消入口（工单 `cancel_task`、分身在侧栏、定时运行等它跑完）。备份占磁盘：5 份 × 两份库。
@@ -5170,4 +5174,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/streaming-uploads.test.ts`、`test/pending-attachments.test.ts`、`test/write-guard.test.ts`、`test/backup-maintenance.test.ts` 与全量 `npm run check`、`npm run test:empty-home` 通过；`node scripts/decisions-index.mjs --check` 通过。
 - **回滚**：revert 对应提交。无数据库 schema 变更；若已写入 `settings.yaml` 的 10240 默认值未显式保存，回退代码即恢复 2048 MB。
 
+### D262. 网页与 CLI 升级默认跟随最新稳定发版 tag，更新前原文展示 CHANGELOG 对应段落
 
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：
+  1. 检查更新与一键升级（`checkUpdate()` / `runUpgrade()` / `POST /api/system/upgrade` / `pi-bot upgrade`）默认对当前分支 upstream（否则 `origin/master`）做 `git fetch` 再 `merge --ff-only FETCH_HEAD`。版本号只是目标提交上 `package.json` 的 version；有没有更新看的是落后几个提交，不是比较发版 tag。
+  2. 活例子：master 曾比最新 tag `v0.38.15` 超前若干已合入但未发版的提交，`package.json` 仍是 `0.38.15`。旧逻辑会显示「发现新版本 v0.38.15」并把未发版的 master 拉下来。
+  3. 更新卡片上的「更新内容摘要」是最多 20 条 `git log` 提交标题，不是 `CHANGELOG.md` 写好的说明。`readUpgradeNotes()` 原先只在升级成功之后按单一 version 写入 `report.notes`，前端不渲染。
+- **决定**：
+  1. **默认目标 = 最新稳定 tag**（仅 `vMAJOR.MINOR.PATCH`，忽略 pre-release 与其它非语义化 tag）。检查更新与升级先 `git fetch --tags`（显式 `--remote` / `--branch` 仍走原来的轻量 `git fetch <remote> <branch>`，以 `FETCH_HEAD` 为合并目标，不改这两个参数的含义）。升级时 `git merge --ff-only` 到该 tag，不是分支尖。不能快进则拒绝，不 `reset` / `rebase`。
+  2. **稳定通道的 `hasUpdate`**：仅当最新稳定 tag 是 HEAD 的严格后代（HEAD 是该 tag 的祖先且不相等）。已在最新 tag 上：已是最新发版。HEAD 已超前最新 tag（未发布提交，同一版本号也一样）：稳定通道没有更新，也绝不能回退到旧 tag；界面写明「已是最新发版 vX.Y.Z（当前还含未发布提交）」。不再把「同一版本号、master 多几个提交」当成「发现新版本」。
+  3. **Changelog 来源**：从目标 tag 的 `CHANGELOG.md`（`git show <tag>:CHANGELOG.md`）按行扫描 `^## ` 切段，仅从段标题抽版本号做筛选，展示当前版本之后到目标版本（含）之间（左开右闭）这些段的**原文**（标题、小标题、正文原样保留）。不拆「用户可见 / 升级须知 / 内部」，不折叠内部，不做段内正则。切不出目标段（tag 有但 CHANGELOG 没写这一版）时显示「该版本没有更新说明」，不猜测、不回退到 git log（稳定通道）。分支通道在 CHANGELOG 没有对应段时仍可用 `git log` 作后备。解析收口到 `src/cli/changelog-notes.ts`，`readUpgradeNotes()` 仍按单一版本读取该段原文，以保持报告字段兼容。
+  4. **开始升级不设确认门槛**。网页「立即更新」点一次即 `POST`；更新说明作为非阻断信息区常驻在「版本状态与更新」卡片下面。CLI 先打印原文再执行；`--yes` 保留为空操作兼容，不再是必需项。脱钩子进程钉住 `--target` 或显式 `--remote`/`--branch`，不再依赖确认。
+  5. **高级选项：更新到 master（未发布）**。不要和正式更新按钮并排。文案必须写明这是未发布提交、可能仍是同一版本号。若 HEAD 已在 master 尖则不提供无意义的升级。CLI 与网页默认走最新 tag；`--branch` / `--remote` 继续跟指定分支。`POST /api/system/upgrade` 可带可选 body `{ target: 'latest' | 'master' | 'vX.Y.Z' }`，默认 `latest`。目标必须校验（`validateUpgradeTarget`：只允许上述三种；tag 还须符合 `vMAJOR.MINOR.PATCH` 且远端真实存在），禁止任意 checkout。不得把默认最新 tag 改写成 `--branch master`。
+  6. **选稳定 tag 只采用远端仍存在的 tag**。`git fetch --tags --prune` 之后用 `git ls-remote --tags`（或等价）列出远端稳定 tag，再决定目标。不用 `--prune-tags` 删除本机 tag。本机残留、远端已不存在的 tag（例如手造的 `v9.9.9`）不得让检查更新静默显示「已是最新发版」。
+  7. 本条部分取代 D91（未写明跟分支还是跟 tag，后续实现跟了上游分支尖）、D101.1（默认 `fetch` + `merge --ff-only FETCH_HEAD` 到分支尖）与 D138.7（须知只在升级成功后写入报告、前端未在升级前展示）里与「升级目标 / 升级前说明」有关的部分。在途检查、备份、按需装依赖、探活失败回滚、快进失败即拒绝等其余升级保险不变。
+- **验证**：`test/upgrade-by-release-tag.test.ts` 覆盖 checkUpdate（更新的 tag、已是最新 tag、超前于最新 tag、不能快进、tag 缺失、忽略 pre-release、本地残留 tag、数值排序）、升级 pull 目标是 tag 不是分支尖、changelog 区间原文、稳定默认不跟 master、高级路径、HTTP target 校验、前端点一次即 POST；并更新既有 `test/cli-update.test.ts` / `test/update-target.test.ts`。门禁：`npx tsc --noEmit`、`npm run check`。
+- **修订（2026-11-28，合入前）**：按产品口径取消强制确认；CHANGELOG 改为按 `## ` 切段后原文展示；选 tag 改用 `git ls-remote --tags` 过滤本机残留 tag。
+- **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。若有人已习惯点「立即更新」来跟踪未发版 master，回退后行为恢复为跟分支尖；前进后需改用高级选项或 `--target master` / `--branch`。

@@ -13,9 +13,10 @@ export function getUpdateStatus(options: { force?: boolean } = {}): Promise<Upda
   return api<UpdateCheckResult>(`/api/system/update-status${query}`, { cache: 'no-store' });
 }
 
-export function triggerUpgrade(): Promise<UpgradeResult> {
+export function triggerUpgrade(body: { target?: string } = {}): Promise<UpgradeResult> {
   return api<UpgradeResult>('/api/system/upgrade', {
     method: 'POST',
+    ...(body.target ? { body: { target: body.target } } : {}),
   });
 }
 
