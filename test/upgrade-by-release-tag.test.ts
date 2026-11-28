@@ -14,9 +14,12 @@ import {
 import { detachedUpgradeCliArgs } from '../src/cli/update-runner.js';
 import {
   isStableReleaseTag,
-  parseChangelog,
-  readUpgradeNotesFromText,
-  readUpgradeNotesRange,
+  joinChangelogRange,
+  MISSING_CHANGELOG_MESSAGE,
+  selectChangelogRange,
+  sortStableReleaseTagsNewestFirst,
+  splitChangelogSections,
+  versionFromChangelogHeading,
 } from '../src/cli/changelog-notes.js';
 import { createUpgradeHandler, parseUpgradeRequestTarget } from '../src/routes/system-upgrade.js';
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
@@ -109,23 +112,47 @@ test('isStableReleaseTag: 只认 vMAJOR.MINOR.PATCH，忽略 pre-release 与多�
   assert.equal(isStableReleaseTag('release-1.2.3'), false);
 });
 
-test('readUpgradeNotesRange: 左开右闭，按版本升序返回用户可见 / 升级须知', () => {
+test('selectChangelogRange: 左开右闭，按版本升序拼接原文，不拆三段', () => {
   const markdown = changelogFor(
     ['1.2.0', { user: ['feature two'], upgrade: ['breaking two'], internal: ['impl two'] }],
     ['1.1.0', { user: ['feature one'], upgrade: ['note one'], internal: ['impl one'] }],
     ['1.0.0', { user: ['initial'], upgrade: ['first note'], internal: ['impl zero'] }],
   );
-  const range = readUpgradeNotesRange(markdown, '1.0.0', '1.2.0');
+  const range = selectChangelogRange(markdown, '1.0.0', '1.2.0');
   assert.deepEqual(
-    range.map((entry) => ({ version: entry.version, user: entry.user, upgrade: entry.upgrade })),
-    [
-      { version: '1.1.0', user: ['feature one'], upgrade: ['note one'] },
-      { version: '1.2.0', user: ['feature two'], upgrade: ['breaking two'] },
-    ],
+    range.map((entry) => entry.version),
+    ['1.1.0', '1.2.0'],
   );
-  assert.deepEqual(readUpgradeNotesRange(markdown, '1.2.0', '1.2.0'), []);
-  assert.equal(readUpgradeNotesFromText(markdown, '9.9.9').found, false);
-  assert.equal(parseChangelog(markdown).length, 3);
+  const joined = joinChangelogRange(markdown, '1.0.0', '1.2.0');
+  assert.match(joined, /^## v1\.1\.0 — 2026-01-01/m);
+  assert.match(joined, /## v1\.2\.0 — 2026-01-01/);
+  assert.ok(joined.includes('feature one'));
+  assert.ok(joined.includes('breaking two'));
+  assert.ok(joined.includes('impl two'), '内部说明也要原文保留，不能丢掉');
+  assert.equal(joined.includes('initial'), false, '当前版本（左开）不应包含在区间里');
+  assert.equal(joinChangelogRange(markdown, '1.2.0', '1.2.0'), '');
+  assert.equal(joinChangelogRange(markdown, '1.2.0', '9.9.9'), '');
+  assert.equal(splitChangelogSections(markdown).length, 3);
+
+  const fullWidth = '## v1.2.0（2026-11-20）\n\n- kept intact\n';
+  assert.equal(versionFromChangelogHeading('## v1.2.0（2026-11-20）'), '1.2.0');
+  assert.equal(versionFromChangelogHeading('## v0.38.15 — 2026-11-27'), '0.38.15');
+  const selected = joinChangelogRange(`## v1.0.0\n\nold\n\n${fullWidth}`, '1.0.0', '1.2.0');
+  assert.ok(selected.includes('## v1.2.0（2026-11-20）'));
+  assert.ok(selected.includes('- kept intact'));
+});
+
+test('sortStableReleaseTagsNewestFirst: 按数值比较，v0.38.100 新于 v0.38.10 与 v0.38.9', () => {
+  assert.deepEqual(sortStableReleaseTagsNewestFirst(['v0.38.9', 'v0.38.10', 'v0.38.100']), [
+    'v0.38.100',
+    'v0.38.10',
+    'v0.38.9',
+  ]);
+  assert.deepEqual(sortStableReleaseTagsNewestFirst(['v0.38.10', 'v1.0.0', 'v0.99.0']), [
+    'v1.0.0',
+    'v0.99.0',
+    'v0.38.10',
+  ]);
 });
 
 test('validateUpgradeTarget: 只放行 latest / master / 稳定 tag', () => {
@@ -157,10 +184,11 @@ test('checkUpdate: 有更新的稳定 tag 时 hasUpdate=true，changelog 来自 
     assert.equal(check.latestVersion, '1.1.0');
     assert.equal(check.aheadOfLatestRelease, false);
     assert.ok(check.commitsBehind > 0);
-    assert.ok(check.releaseNotes?.some((entry) => entry.version === '1.1.0' && entry.user.includes('awesome feature')));
-    assert.ok(check.releaseNotes?.some((entry) => entry.upgrade.includes('read this first')));
+    assert.ok(check.changelogText?.includes('## v1.1.0 — 2026-01-01'));
+    assert.ok(check.changelogText?.includes('awesome feature'));
+    assert.ok(check.changelogText?.includes('read this first'));
+    assert.ok(check.changelogText?.includes('#999'), '原文应保留内部说明，不再折叠或丢掉');
     assert.ok(check.changelog.some((line) => line.includes('awesome feature')));
-    assert.equal(check.changelog.some((line) => line.includes('#999')), false, '内部说明不应作为默认 changelog');
     assert.equal(check.changelog.some((line) => line.includes('release v1.1.0')), false, '不能再用原始 git log 当主 changelog');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -317,14 +345,108 @@ test('checkUpdate --target master / 指定 tag：高级路径与钉死 tag 都�
   }
 });
 
+
+
+test('checkUpdate: tag 有但 CHANGELOG 没写这一版时标明没有更新说明，不猜测', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-tag-no-notes-'));
+  try {
+    const { seed, clone } = makeTaggedRepo(root);
+    fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ version: '1.1.0' }));
+    fs.writeFileSync(path.join(seed, 'only.txt'), 'no section');
+    // Keep the old v1.0.0 changelog only; do not add a v1.1.0 section.
+    gitIn(seed, 'add', '.');
+    gitIn(seed, 'commit', '-m', 'release v1.1.0 without notes');
+    gitIn(seed, 'tag', 'v1.1.0');
+    gitIn(seed, 'push', 'origin', 'master');
+    gitIn(seed, 'push', 'origin', 'v1.1.0');
+    const check = await checkUpdate({ targetDir: clone });
+    assert.equal(check.hasUpdate, true);
+    assert.equal(check.targetRef, 'v1.1.0');
+    assert.equal(check.changelogText || '', '');
+    assert.deepEqual(check.changelog, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkUpdate: 本地残留、远端不存在的 tag 不能冒充最新发版', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-tag-stale-local-'));
+  try {
+    const { seed, clone } = makeTaggedRepo(root);
+    publishRelease(seed, '1.1.0', { 'newer.txt': 'yes' }, { user: ['real update'] });
+    // Hand-made local-only tag that must not win over the real remote latest.
+    gitIn(clone, 'tag', 'v9.9.9');
+    const check = await checkUpdate({ targetDir: clone });
+    assert.equal(check.hasUpdate, true, '远端真实的 v1.1.0 必须仍被发现');
+    assert.equal(check.targetRef, 'v1.1.0');
+    assert.equal(check.latestTag, 'v1.1.0');
+    assert.notEqual(check.targetRef, 'v9.9.9');
+    assert.equal(check.error, undefined);
+    assert.ok(gitIn(clone, 'tag', '-l', 'v9.9.9'), '本机残留 tag 应仍在，不能用 --prune-tags 删掉');
+
+    const staleOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-tag-stale-only-'));
+    try {
+      const { clone: onLatest } = makeTaggedRepo(staleOnly);
+      gitIn(onLatest, 'tag', 'v9.9.9');
+      const noUpdate = await checkUpdate({ targetDir: onLatest });
+      assert.equal(noUpdate.hasUpdate, false);
+      assert.equal(noUpdate.targetRef, 'v1.0.0', '只能采用远端仍存在的最新稳定 tag');
+      assert.notEqual(noUpdate.latestTag, 'v9.9.9');
+      assert.equal(noUpdate.error, undefined);
+    } finally {
+      fs.rmSync(staleOnly, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkUpdate: 远端 tag 按数值排序，v0.38.100 新于 v0.38.10', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-tag-semver-sort-'));
+  try {
+    const remoteDir = path.join(root, 'remote.git');
+    const seed = path.join(root, 'seed');
+    const clone = path.join(root, 'clone');
+    gitIn(root, 'init', '--bare', '--initial-branch=master', remoteDir);
+    fs.mkdirSync(seed);
+    gitIn(seed, 'init', '--initial-branch=master');
+    gitIn(seed, 'config', 'user.name', 'Test');
+    gitIn(seed, 'config', 'user.email', 'test@example.com');
+    fs.writeFileSync(path.join(seed, 'package.json'), '{"version":"0.38.9"}');
+    fs.writeFileSync(
+      path.join(seed, 'CHANGELOG.md'),
+      changelogFor(['0.38.9', { user: ['nine'] }]),
+    );
+    gitIn(seed, 'add', '.');
+    gitIn(seed, 'commit', '-m', 'v0.38.9');
+    gitIn(seed, 'tag', 'v0.38.9');
+    gitIn(seed, 'remote', 'add', 'origin', remoteDir);
+    gitIn(seed, 'push', 'origin', 'master');
+    gitIn(seed, 'push', 'origin', 'v0.38.9');
+    gitIn(root, 'clone', remoteDir, clone);
+    gitIn(clone, 'config', 'user.name', 'Test');
+    gitIn(clone, 'config', 'user.email', 'test@example.com');
+    publishRelease(seed, '0.38.10', { 'b.txt': 'b' }, { user: ['ten'] });
+    publishRelease(seed, '0.38.100', { 'c.txt': 'c' }, { user: ['one hundred'] });
+    const check = await checkUpdate({ targetDir: clone });
+    assert.equal(check.hasUpdate, true);
+    assert.equal(check.targetRef, 'v0.38.100');
+    assert.equal(check.latestTag, 'v0.38.100');
+    assert.ok(check.changelogText?.includes('one hundred'));
+    assert.ok(check.changelogText?.includes('ten'));
+    assert.equal(check.changelogText?.includes('nine'), false, '当前版本 0.38.9 是左开起点，不应出现');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------- detach args / HTTP
 
-test('detachedUpgradeCliArgs: 默认钉 --target latest --yes，不暗中改写成 --branch master', () => {
-  assert.deepEqual(detachedUpgradeCliArgs({ target: 'latest' }), ['--yes', '--target', 'latest']);
-  assert.deepEqual(detachedUpgradeCliArgs({ target: 'master' }), ['--yes', '--target', 'master']);
-  assert.deepEqual(detachedUpgradeCliArgs({ target: 'v0.38.16' }), ['--yes', '--target', 'v0.38.16']);
+test('detachedUpgradeCliArgs: 默认钉 --target latest，不暗中改写成 --branch master，也不再依赖 --yes', () => {
+  assert.deepEqual(detachedUpgradeCliArgs({ target: 'latest' }), ['--target', 'latest']);
+  assert.deepEqual(detachedUpgradeCliArgs({ target: 'master' }), ['--target', 'master']);
+  assert.deepEqual(detachedUpgradeCliArgs({ target: 'v0.38.16' }), ['--target', 'v0.38.16']);
   assert.deepEqual(detachedUpgradeCliArgs({ remote: 'origin', branch: 'release/1' }), [
-    '--yes',
     '--remote',
     'origin',
     '--branch',
@@ -384,26 +506,21 @@ test('parseUpgradeRequestTarget: 空正文是 latest，拒绝任意 checkout', a
 
 // ---------------------------------------------------------------- 前端展示与确认流
 
-test('ChangelogCard / VersionStatusCard: 展示用户可见与升级须知，超前发版时说清未发布提交', async () => {
+test('ChangelogCard / VersionStatusCard: 原文展示更新说明，超前发版时说清未发布提交', async () => {
   const { ChangelogCard } = await importWeb<{ ChangelogCard: React.FC<any> }>('features/settings/about/ChangelogCard');
   const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
     'features/settings/about/VersionStatusCard',
   );
-  const notes = [
-    {
-      version: '1.1.0',
-      found: true,
-      user: ['awesome feature'],
-      upgrade: ['read this first'],
-      internal: ['should stay folded'],
-    },
-  ];
-  const changelogHtml = await renderUi(h(ChangelogCard, { releaseNotes: notes }));
+  const raw = '## v1.1.0 — 2026-01-01\n\n### 用户可见\n\n- awesome feature\n\n### 升级须知\n\n- read this first\n\n### 内部\n\n- should stay visible\n';
+  const changelogHtml = await renderUi(h(ChangelogCard, { changelogText: raw, hasUpdate: true }));
   assert.ok(changelogHtml.includes('awesome feature'));
   assert.ok(changelogHtml.includes('升级须知'));
   assert.ok(changelogHtml.includes('read this first'));
-  assert.ok(changelogHtml.includes('data-testid="upgrade-notes"'));
-  assert.equal(changelogHtml.includes('should stay folded'), false);
+  assert.ok(changelogHtml.includes('should stay visible'), '内部说明要原文可见，不能折叠丢掉');
+  assert.ok(changelogHtml.includes('data-testid="changelog-text"'));
+
+  const emptyHtml = await renderUi(h(ChangelogCard, { hasUpdate: true }));
+  assert.ok(emptyHtml.includes(MISSING_CHANGELOG_MESSAGE));
 
   const aheadHtml = await renderUi(
     h(VersionStatusCard, {
@@ -428,15 +545,16 @@ test('ChangelogCard / VersionStatusCard: 展示用户可见与升级须知，超
   assert.equal(aheadHtml.includes('立即更新'), false);
 });
 
-test('AboutTab: 立即更新先确认；高级选项单独放，且不与正式按钮并排', () => {
+test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且不与正式按钮并排', () => {
   const about = readWebSource('features/settings/AboutTab.tsx');
-  assert.match(about, /onStartUpgrade=\{\(\) => setConfirmTarget\('latest'\)\}/);
-  assert.match(about, /UpgradeConfirmDialog/);
+  assert.match(about, /onStartUpgrade=\{\(\) => void handleStartUpgrade\('latest'\)\}/);
+  assert.doesNotMatch(about, /UpgradeConfirmDialog|setConfirmTarget|confirm-upgrade/);
   assert.match(about, /triggerUpgrade\(target === 'latest' \? \{\} : \{ target \}\)/);
+  assert.match(about, /ChangelogCard/);
   assert.match(about, /更新到 master（未发布）/);
   assert.match(about, /data-testid="upgrade-to-master"/);
   assert.match(about, /尚未发版的提交/);
-  const officialBtn = about.indexOf("setConfirmTarget('latest')");
+  const officialBtn = about.indexOf("handleStartUpgrade('latest')");
   const advanced = about.indexOf('upgrade-to-master');
   assert.ok(officialBtn >= 0 && advanced > officialBtn, '高级选项必须在正式更新按钮之后单独出现');
   const versionCard = about.slice(about.indexOf('<VersionStatusCard'), about.indexOf('</VersionStatusCard>') + 20);

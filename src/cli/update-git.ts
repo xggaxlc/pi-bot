@@ -3,12 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  flattenUserVisible,
   isStableReleaseTag,
+  joinChangelogRange,
+  MISSING_CHANGELOG_MESSAGE,
   normalizeVersion,
-  readUpgradeNotesFromText,
-  readUpgradeNotesRange,
-  type UpgradeNotes,
+  sortStableReleaseTagsNewestFirst,
 } from './changelog-notes.js';
 
 export interface CheckUpdateOptions {
@@ -58,8 +57,8 @@ export interface UpdateCheckResult {
    * The stable channel has no update and must not roll back.
    */
   aheadOfLatestRelease?: boolean;
-  /** CHANGELOG sections from the target tree, current version → target (left-open, right-closed). */
-  releaseNotes?: UpgradeNotes[];
+  /** Raw CHANGELOG text for the selected version range (left-open, right-closed), when present. */
+  changelogText?: string;
   /** Advanced path: unreleased commits on origin/master. Omitted on the explicit branch channel. */
   unpublishedMaster?: UnpublishedMasterInfo;
 }
@@ -332,15 +331,93 @@ function readPackageVersionAtRef(
   }
 }
 
-/** Stable `vMAJOR.MINOR.PATCH` tags, newest first (`--sort=-v:refname`). */
+/** Parse a `git ls-remote --tags` line into a tag name. Peels (`^{}`) and non-tag lines are ignored. */
+export function remoteTagNameFromLsRemoteLine(line: string): string | undefined {
+  const ref = line.trim().split(/[\t ]+/).pop() ?? '';
+  if (!ref.startsWith('refs/tags/') || ref.endsWith('^{}')) return undefined;
+  return ref.slice('refs/tags/'.length);
+}
+
+/**
+ * Stable `vMAJOR.MINOR.PATCH` tags that still exist on `remote`, newest first.
+ * Local-only tags are ignored. Does not delete local tags (no `--prune-tags`).
+ */
+export function listRemoteStableReleaseTags(
+  dir: string,
+  remote: string,
+  git: typeof execGit = execGit,
+  timeoutMs?: number,
+): string[] | { error: string } {
+  const res = git(['ls-remote', '--tags', remote], { cwd: dir, timeout: timeoutMs });
+  if (res.code !== 0) {
+    const failure = describeFetchFailure(res.stderr || res.stdout, remote, 'tags');
+    return { error: failure.message };
+  }
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const line of (res.stdout || '').split('\n')) {
+    const name = remoteTagNameFromLsRemoteLine(line);
+    if (!name || !isStableReleaseTag(name) || seen.has(name)) continue;
+    seen.add(name);
+    tags.push(name);
+  }
+  return sortStableReleaseTagsNewestFirst(tags);
+}
+
+export function latestRemoteStableReleaseTag(
+  dir: string,
+  remote: string,
+  git: typeof execGit = execGit,
+  timeoutMs?: number,
+): string | undefined | { error: string } {
+  const tags = listRemoteStableReleaseTags(dir, remote, git, timeoutMs);
+  if ('error' in tags) return tags;
+  return tags[0];
+}
+
+/** Local tag listing (tests / diagnostics only). Do not use this to pick an upgrade target. */
 export function listStableReleaseTags(dir: string, git: typeof execGit = execGit): string[] {
   const res = git(['tag', '-l', 'v*.*.*', '--sort=-v:refname'], { cwd: dir });
   if (res.code !== 0 || !res.stdout) return [];
-  return res.stdout.split('\n').map((line) => line.trim()).filter((tag) => isStableReleaseTag(tag));
+  return sortStableReleaseTagsNewestFirst(
+    res.stdout.split('\n').map((line) => line.trim()).filter((tag) => isStableReleaseTag(tag)),
+  );
 }
 
 export function latestStableReleaseTag(dir: string, git: typeof execGit = execGit): string | undefined {
   return listStableReleaseTags(dir, git)[0];
+}
+
+/**
+ * Pick the stable tag checkUpdate / runUpgrade will merge.
+ * `pinned` is an explicit `--target vX.Y.Z`; otherwise the newest remote stable tag is used.
+ */
+export function resolveRemoteStableTargetTag(
+  dir: string,
+  remote: string,
+  pinned: string | undefined,
+  git: typeof execGit = execGit,
+  timeoutMs?: number,
+): { tag: string; latestTag: string | undefined } | { error: string } {
+  const tags = listRemoteStableReleaseTags(dir, remote, git, timeoutMs);
+  if ('error' in tags) {
+    return { error: `无法列出远端 tag：${tags.error}` };
+  }
+  const latestTag = tags[0];
+  if (pinned) {
+    if (!tags.includes(pinned)) {
+      return { error: `远端不存在稳定发版 tag ${pinned}` };
+    }
+    return { tag: pinned, latestTag };
+  }
+  if (!latestTag) {
+    return {
+      error:
+        '未找到稳定发版 tag（vMAJOR.MINOR.PATCH）。' +
+        '若要跟踪未发布的 master，请使用高级选项或 --target master / --branch。',
+    };
+  }
+  return { tag: latestTag, latestTag };
 }
 
 export interface RefInspection {
@@ -397,19 +474,22 @@ export function inspectUpdateRef(
   };
 }
 
-function changelogFromRef(
+export function readChangelogForRef(
   dir: string,
   ref: string,
   currentVersion: string,
   targetVersion: string,
   git: typeof execGit,
-): { releaseNotes: UpgradeNotes[]; changelog: string[] } {
+): { changelogText: string; changelog: string[] } {
   const shown = git(['show', `${ref}:CHANGELOG.md`], { cwd: dir });
   if (shown.code !== 0 || !shown.stdout) {
-    return { releaseNotes: [], changelog: [] };
+    return { changelogText: '', changelog: [] };
   }
-  const releaseNotes = readUpgradeNotesRange(shown.stdout, currentVersion, targetVersion);
-  return { releaseNotes, changelog: flattenUserVisible(releaseNotes) };
+  const changelogText = joinChangelogRange(shown.stdout, currentVersion, targetVersion);
+  return {
+    changelogText,
+    changelog: changelogText ? changelogText.split('\n') : [],
+  };
 }
 
 function fetchTags(dir: string, remote: string, timeoutMs: number, git: typeof execGit) {
@@ -575,28 +655,18 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
   }
 
   if (resolved.kind === 'latest' || resolved.kind === 'tag') {
-    const latestTag = latestStableReleaseTag(targetDir);
-    const targetTag = resolved.kind === 'tag' ? resolved.mergeRef : latestTag;
-    if (!targetTag) {
+    const pinned = resolved.kind === 'tag' ? resolved.mergeRef : undefined;
+    const selected = resolveRemoteStableTargetTag(targetDir, resolved.remote, pinned, execGit, timeoutMs);
+    if ('error' in selected) {
       return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
         channel: 'stable',
         latestTag: null,
-        error:
-          '检查更新失败: 未找到稳定发版 tag（vMAJOR.MINOR.PATCH）。已保留当前代码。' +
-          '若要跟踪未发布的 master，请使用高级选项或 --target master / --branch。',
+        targetRef: pinned,
+        error: `检查更新失败: ${selected.error}`,
       });
     }
-    if (resolved.kind === 'tag') {
-      const tags = listStableReleaseTags(targetDir);
-      if (!tags.includes(targetTag)) {
-        return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
-          channel: 'stable',
-          latestTag: latestTag ?? null,
-          targetRef: targetTag,
-          error: `检查更新失败: 远端不存在稳定发版 tag ${targetTag}`,
-        });
-      }
-    }
+    const targetTag = selected.tag;
+    const latestTag = selected.latestTag;
 
     const inspection = inspectUpdateRef(targetDir, targetTag, targetTag, currentVersion);
     if ('error' in inspection) {
@@ -610,7 +680,7 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
 
     const aheadOfLatestRelease = inspection.refIsAncestor && !inspection.equal;
     const targetVersion = normalizeVersion(inspection.version || targetTag);
-    const { releaseNotes, changelog } = changelogFromRef(
+    const { changelogText, changelog } = readChangelogForRef(
       targetDir,
       targetTag,
       currentVersion,
@@ -631,12 +701,12 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
       error: inspection.ancestryError && !aheadOfLatestRelease ? inspection.ancestryError : undefined,
       commitsBehind: hasUpdate ? inspection.commitsBehind : 0,
       changelog: hasUpdate ? changelog : [],
+      changelogText: hasUpdate ? changelogText : undefined,
       isGitRepo: true,
       channel: 'stable',
       targetRef: targetTag,
       latestTag: latestTag ?? null,
       aheadOfLatestRelease,
-      releaseNotes: hasUpdate ? releaseNotes : [],
       unpublishedMaster: inspectUnpublishedMaster(targetDir, resolved.remote, currentVersion, execGit),
     };
   }
@@ -652,13 +722,14 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     });
   }
   const targetVersion = inspection.version;
-  const notes = changelogFromRef(targetDir, remoteTarget, currentVersion, targetVersion, execGit);
+  const notes = readChangelogForRef(targetDir, remoteTarget, currentVersion, targetVersion, execGit);
   let changelog = notes.changelog;
-  let releaseNotes = notes.releaseNotes;
+  let changelogText = notes.changelogText;
   if (changelog.length === 0 && inspection.commitsBehind > 0) {
     const logRes = execGit(['log', '--format=%h %s', '-n', '20', `HEAD..${remoteTarget}`], { cwd: targetDir });
     if (logRes.code === 0 && logRes.stdout) {
       changelog = logRes.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+      changelogText = changelog.join('\n');
     }
   }
   const hasUpdate = !inspection.ancestryError && inspection.commitsBehind > 0;
@@ -673,17 +744,17 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     error: inspection.ancestryError,
     commitsBehind: inspection.commitsBehind,
     changelog: hasUpdate ? changelog : [],
+    changelogText: hasUpdate ? changelogText : undefined,
     isGitRepo: true,
     channel: 'branch',
     targetRef: resolved.label,
-    releaseNotes: hasUpdate ? releaseNotes : [],
   };
 }
 
 export {
-  flattenUserVisible,
   isStableReleaseTag,
+  joinChangelogRange,
+  MISSING_CHANGELOG_MESSAGE,
   normalizeVersion,
-  readUpgradeNotesFromText,
-  readUpgradeNotesRange,
+  sortStableReleaseTagsNewestFirst,
 };

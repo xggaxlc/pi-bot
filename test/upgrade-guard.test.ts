@@ -785,25 +785,22 @@ test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」�
   const notes = readUpgradeNotes(repoRoot, current);
 
   assert.equal(notes.found, true, `v${current} 段落必须存在（本批次合入的条目写在里面）`);
-  assert.ok(notes.user.length > 0, '「用户可见」段不能是空的');
-  assert.ok(notes.upgrade.length > 0, '「升级须知」段不能是空的');
-  assert.ok(notes.internal.length > 0, '「内部」段不能是空的');
+  assert.ok(notes.text.includes('用户可见'), '当前版本段落应仍按约定写「用户可见」');
+  assert.ok(notes.text.includes('升级须知'), '当前版本段落应仍按约定写「升级须知」');
+  assert.ok(notes.text.includes('内部'), '当前版本段落应仍按约定写「内部」');
 
   // R-a 默认超时 600s：用户升级前必须知道超过 10 分钟的命令会被杀，否则会把长活丢进去然后被截断。
   assert.ok(
-    notes.upgrade.some((line) => line.includes('10 分钟') && line.includes('杀')),
-    `「升级须知」要写明超过 10 分钟的命令会被杀: ${notes.upgrade.join(' / ')}`,
+    notes.text.includes('10 分钟') && notes.text.includes('杀'),
+    `「升级须知」要写明超过 10 分钟的命令会被杀: ${notes.text}`,
   );
   // P-h 的核心承诺：有在途工作就不升级。
-  assert.ok(
-    notes.upgrade.some((line) => line.includes('在途')),
-    '「升级须知」要写明有在途工作时不能升级',
-  );
+  assert.ok(notes.text.includes('在途'), '「升级须知」要写明有在途工作时不能升级');
 
-  // 没有这一段时不能瞎编：found=false 且三个数组都是空的。
+  // 没有这一段时不能瞎编：found=false 且原文为空。
   const missing = readUpgradeNotes(repoRoot, '99.99.99');
   assert.equal(missing.found, false);
-  assert.deepEqual([missing.user, missing.upgrade, missing.internal], [[], [], []]);
+  assert.equal(missing.text, '');
 });
 
 // ---------------------------------------------------------------- 旧调用方兼容

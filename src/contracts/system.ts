@@ -17,14 +17,6 @@ export interface SystemVersionInfo {
   startedAt?: number;
 }
 
-export interface UpgradeNotesView {
-  version: string;
-  found: boolean;
-  user: string[];
-  upgrade: string[];
-  internal: string[];
-}
-
 export interface UnpublishedMasterInfo {
   available: boolean;
   commitsBehind: number;
@@ -49,7 +41,7 @@ export interface UpdateCheckResult {
   targetRef?: string;
   latestTag?: string | null;
   aheadOfLatestRelease?: boolean;
-  releaseNotes?: UpgradeNotesView[];
+  changelogText?: string;
   unpublishedMaster?: UnpublishedMasterInfo;
 }
 

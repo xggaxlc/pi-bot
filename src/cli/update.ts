@@ -27,8 +27,9 @@ import {
   findRepoRoot,
   headCommit,
   inspectUpdateRef,
-  latestStableReleaseTag,
   packageVersion,
+  readChangelogForRef,
+  resolveRemoteStableTargetTag,
   resolveUpgradePullTarget,
   resolveUpdateTarget,
   validateUpdateRef,
@@ -54,7 +55,8 @@ export {
   execGit,
   findRepoRoot,
   hasSystemdRun,
-  latestStableReleaseTag,
+  readChangelogForRef,
+  resolveRemoteStableTargetTag,
   resolveUpgradePullTarget,
   resolveUpdateTarget,
   validateUpdateRef,
@@ -79,6 +81,8 @@ export interface RunUpgradeOptions {
   skipRestart?: boolean;
   skipHealthProbe?: boolean;
   onProgress?: (step: number, total: number, message: string) => void;
+  /** Called after fetch, before merge, with the raw CHANGELOG range (may be empty). CLI prints this and continues. */
+  onChangelog?: (text: string) => void;
   /** Data directory holding `bot.db`, `runtime.db` and `backups/`; defaults to `PI_BOT_DATA`, then `~/.pi-bot`. */
   dataDir?: string;
   /** Skip the in-flight gate (troubleshooting only: it is the thing that keeps a restart from killing work). */
@@ -397,28 +401,46 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
 
     let mergeRef = resolved.mergeRef;
     let label = resolved.label;
-    if (resolved.kind === 'latest') {
-      const tag = latestStableReleaseTag(targetDir, git);
-      if (!tag) {
+    if (resolved.kind === 'latest' || resolved.kind === 'tag') {
+      const pinned = resolved.kind === 'tag' ? resolved.mergeRef : undefined;
+      const selected = resolveRemoteStableTargetTag(targetDir, resolved.remote, pinned, git, 30000);
+      if ('error' in selected) {
         return finish(
           false,
-          '步骤 pull 拒绝升级：未找到稳定发版 tag（vMAJOR.MINOR.PATCH）。已保留当前代码，未执行合并或重启。' +
-            '若要跟踪未发布的 master，请使用 --target master 或 --remote / --branch。',
+          `步骤 pull 拒绝升级：${selected.error.endsWith('。') ? selected.error : `${selected.error}。`}已保留当前代码，未执行合并或重启。`,
         );
       }
-      mergeRef = tag;
-      label = tag;
-    } else if (resolved.kind === 'tag') {
-      const verify = git(['rev-parse', '--verify', '--quiet', `${mergeRef}^{commit}`], { cwd: targetDir });
-      if (verify.code !== 0) {
-        return finish(false, `步骤 pull 拒绝升级：远端不存在稳定发版 tag ${mergeRef}。已保留当前代码，未执行合并或重启。`);
-      }
+      mergeRef = selected.tag;
+      label = selected.tag;
     }
 
     const inspection = inspectUpdateRef(targetDir, mergeRef, label, packageVersion(targetDir), git);
     if ('error' in inspection) {
       return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
     }
+    const willMerge =
+      !inspection.equal &&
+      !(inspection.refIsAncestor && !inspection.headIsAncestor) &&
+      !inspection.ancestryError &&
+      inspection.headIsAncestor &&
+      inspection.commitsBehind > 0;
+    if (willMerge && options.onChangelog) {
+      const currentVersion = packageVersion(targetDir);
+      const notes = readChangelogForRef(
+        targetDir,
+        mergeRef,
+        currentVersion,
+        inspection.version || currentVersion,
+        git,
+      );
+      let text = notes.changelogText;
+      if (!text && resolved.kind !== 'latest' && resolved.kind !== 'tag') {
+        const logRes = git(['log', '--format=%h %s', '-n', '20', `HEAD..${mergeRef}`], { cwd: targetDir });
+        if (logRes.code === 0 && logRes.stdout) text = logRes.stdout.trim();
+      }
+      options.onChangelog(text);
+    }
+
     if (inspection.equal) {
       if (inspection.shortCommit) report.toCommit = inspection.shortCommit;
       addStep('pull', true, `已是目标 ${label}，无需拉取`);

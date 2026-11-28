@@ -154,7 +154,6 @@ export type {
   UiTone,
   UnpublishedMasterInfo,
   UpdateCheckResult,
-  UpgradeNotesView,
   UpgradeInFlightItem,
   UpgradeResult,
   UpgradeStatusResponse,

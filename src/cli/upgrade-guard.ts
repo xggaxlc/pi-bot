@@ -138,11 +138,11 @@ export interface LockfileFingerprints {
 
 export type { UpgradeNotes } from './changelog-notes.js';
 export {
-  flattenUserVisible,
-  parseChangelog,
+  joinChangelogRange,
   readUpgradeNotes,
   readUpgradeNotesFromText,
-  readUpgradeNotesRange,
+  selectChangelogRange,
+  splitChangelogSections,
 } from './changelog-notes.js';
 
 export interface UpgradeReportStep {

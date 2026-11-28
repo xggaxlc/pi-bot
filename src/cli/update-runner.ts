@@ -110,11 +110,11 @@ export interface DetachedUpgradeLaunchInput {
 }
 
 
-/** CLI flags pinned onto the detached `pi-bot upgrade --foreground` child. Always pass `--yes` so it does not prompt. */
+/** CLI flags pinned onto the detached `pi-bot upgrade --foreground` child. */
 export function detachedUpgradeCliArgs(
   input: Pick<DetachedUpgradeLaunchInput, 'remote' | 'branch' | 'target' | 'probeTimeoutMs'>,
 ): string[] {
-  const targetArgs: string[] = ['--yes'];
+  const targetArgs: string[] = [];
   if (input.remote && input.branch) {
     targetArgs.push('--remote', input.remote, '--branch', input.branch);
   } else if (input.target) {

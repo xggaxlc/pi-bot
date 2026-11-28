@@ -1,18 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** A single version's three CHANGELOG sections (G-10a). */
+/** A single `## ` section from CHANGELOG.md. Version is extracted from the heading for range filtering only. */
+export interface ChangelogSection {
+  /** Strict MAJOR.MINOR.PATCH from the heading, if any. Not used for display. */
+  version: string | null;
+  /** The section exactly as written, including the `## ` heading and body. */
+  raw: string;
+}
+
+/** Post-upgrade report notes: the raw CHANGELOG section for that version, if present. */
 export interface UpgradeNotes {
   version: string;
-  /** False when `CHANGELOG.md` has no section for that version. */
+  /** False when CHANGELOG.md has no `## ` section for that version. */
   found: boolean;
-  /** 「用户可见」段落原文（Markdown 列表）。 */
-  user: string[];
-  /** 「升级须知」段落原文，升级对话框与 CLI 输出直接展示这一段。 */
-  upgrade: string[];
-  /** 「内部」段落原文。 */
-  internal: string[];
+  /** Raw section text (heading + body). Empty when not found. */
+  text: string;
 }
+
+export const MISSING_CHANGELOG_MESSAGE = '该版本没有更新说明';
 
 /** Only `vMAJOR.MINOR.PATCH` counts as a stable release tag; pre-release and extra suffixes are ignored. */
 export const STABLE_RELEASE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -42,82 +48,96 @@ export function parseSemver(value: string): [number, number, number] | null {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-export function parseChangelog(markdown: string): UpgradeNotes[] {
-  const notes: UpgradeNotes[] = [];
-  let current: UpgradeNotes | null = null;
-  let section: 'user' | 'upgrade' | 'internal' | null = null;
+/** Newest first. Non-semver values keep their relative order at the end. */
+export function sortStableReleaseTagsNewestFirst(tags: string[]): string[] {
+  return tags
+    .map((tag, index) => ({ tag, index }))
+    .sort((a, b) => {
+      const cmp = compareSemver(a.tag, b.tag);
+      if (cmp === null) return a.index - b.index;
+      if (cmp !== 0) return -cmp;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.tag);
+}
+
+/**
+ * Extract MAJOR.MINOR.PATCH from a `## ` heading for range filtering only.
+ * Stops after the third numeric component so `## v1.2.0（2026-11-20）` and
+ * `## v0.38.15 — 2026-11-27` both yield `1.2.0` / `0.38.15`.
+ */
+export function versionFromChangelogHeading(line: string): string | null {
+  const heading = /^##\s+(.+)$/.exec(line)?.[1]?.trim();
+  if (!heading) return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(heading);
+  if (!match) return null;
+  return `${match[1]}.${match[2]}.${match[3]}`;
+}
+
+/** Split markdown into `## ` sections. Preamble before the first heading is ignored. */
+export function splitChangelogSections(markdown: string): ChangelogSection[] {
+  const sections: ChangelogSection[] = [];
+  let current: { version: string | null; lines: string[] } | null = null;
+  const flush = () => {
+    if (!current) return;
+    sections.push({ version: current.version, raw: current.lines.join('\n') });
+    current = null;
+  };
   for (const line of markdown.split('\n')) {
-    const heading = /^##\s+(.+?)\s*$/.exec(line);
-    if (heading) {
-      const version = /^v?(\d+\.\d+\.\d+[^\s]*)/.exec(heading[1]!)?.[1];
-      current = version
-        ? { version, found: true, user: [], upgrade: [], internal: [] }
-        : null;
-      if (current) notes.push(current);
-      section = null;
+    if (/^##\s/.test(line)) {
+      flush();
+      current = { version: versionFromChangelogHeading(line), lines: [line] };
       continue;
     }
-    if (!current) continue;
-    const sub = /^###\s+(.+?)\s*$/.exec(line);
-    if (sub) {
-      const title = sub[1]!;
-      section = title.includes('用户可见')
-        ? 'user'
-        : title.includes('升级须知')
-          ? 'upgrade'
-          : title.includes('内部')
-            ? 'internal'
-            : null;
-      continue;
-    }
-    if (!section) continue;
-    const text = line.trim();
-    if (text) current[section].push(text.replace(/^[-*]\s*/, ''));
+    if (current) current.lines.push(line);
   }
-  return notes;
+  flush();
+  return sections;
+}
+
+/**
+ * Sections after `fromVersion` up to and including `toVersion` (left-open, right-closed),
+ * in ascending semver order. Headings that are not strict MAJOR.MINOR.PATCH are skipped.
+ */
+export function selectChangelogRange(
+  markdown: string,
+  fromVersion: string,
+  toVersion: string,
+): ChangelogSection[] {
+  const from = normalizeVersion(fromVersion);
+  const to = normalizeVersion(toVersion);
+  const selected = splitChangelogSections(markdown).filter((section) => {
+    if (!section.version) return false;
+    const afterFrom = compareSemver(from, section.version);
+    const upToTo = compareSemver(section.version, to);
+    if (afterFrom === null || upToTo === null) return false;
+    return afterFrom < 0 && upToTo <= 0;
+  });
+  selected.sort((a, b) => compareSemver(a.version ?? '', b.version ?? '') ?? 0);
+  return selected;
+}
+
+/** Join selected sections in order, preserving each section's original text. Empty when none match. */
+export function joinChangelogRange(markdown: string, fromVersion: string, toVersion: string): string {
+  return selectChangelogRange(markdown, fromVersion, toVersion)
+    .map((section) => section.raw)
+    .join('\n')
+    .replace(/^\n+/, '')
+    .replace(/\n+$/, '\n');
 }
 
 export function readUpgradeNotesFromText(markdown: string, version: string): UpgradeNotes {
   const wanted = normalizeVersion(version);
-  const found = parseChangelog(markdown).find((entry) => entry.version === wanted);
-  return found ?? { version: wanted, found: false, user: [], upgrade: [], internal: [] };
-}
-
-/**
- * Notes for versions after `fromVersion` up to and including `toVersion` (left-open, right-closed).
- * Entries are in ascending semver order. Versions that are not strict `MAJOR.MINOR.PATCH` are skipped.
- */
-export function readUpgradeNotesRange(
-  markdown: string,
-  fromVersion: string,
-  toVersion: string,
-): UpgradeNotes[] {
-  const from = normalizeVersion(fromVersion);
-  const to = normalizeVersion(toVersion);
-  const selected = parseChangelog(markdown).filter((entry) => {
-    const afterFrom = compareSemver(from, entry.version);
-    const upToTo = compareSemver(entry.version, to);
-    if (afterFrom === null || upToTo === null) return false;
-    return afterFrom < 0 && upToTo <= 0;
-  });
-  selected.sort((a, b) => compareSemver(a.version, b.version) ?? 0);
-  return selected;
+  const found = splitChangelogSections(markdown).find((section) => section.version === wanted);
+  return found
+    ? { version: wanted, found: true, text: found.raw }
+    : { version: wanted, found: false, text: '' };
 }
 
 export function readUpgradeNotes(repoDir: string, version: string): UpgradeNotes {
   const file = path.join(repoDir, 'CHANGELOG.md');
   const wanted = normalizeVersion(version);
-  const empty: UpgradeNotes = { version: wanted, found: false, user: [], upgrade: [], internal: [] };
+  const empty: UpgradeNotes = { version: wanted, found: false, text: '' };
   if (!fs.existsSync(file)) return empty;
   return readUpgradeNotesFromText(fs.readFileSync(file, 'utf8'), version);
-}
-
-export function flattenUserVisible(notes: UpgradeNotes[]): string[] {
-  const lines: string[] = [];
-  for (const entry of notes) {
-    if (entry.user.length === 0) continue;
-    lines.push(`v${normalizeVersion(entry.version)}`);
-    for (const item of entry.user) lines.push(item);
-  }
-  return lines;
 }

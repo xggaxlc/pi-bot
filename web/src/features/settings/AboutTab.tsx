@@ -10,7 +10,6 @@ import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { ChangelogCard } from './about/ChangelogCard';
 import { SystemVersionGrid } from './about/SystemVersionGrid';
-import { UpgradeConfirmDialog, type UpgradeConfirmTarget } from './about/UpgradeConfirmDialog';
 import { VersionStatusCard, type UpdateStatusKind } from './about/VersionStatusCard';
 import {
   UPGRADE_PHASE_LABELS,
@@ -75,7 +74,6 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   // 预检读 runtime.db 失败但按 D138 放行继续时的警告（G-15）。
   const [inFlightWarning, setInFlightWarning] = useState<string | null>(initialInFlightWarning);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
-  const [confirmTarget, setConfirmTarget] = useState<UpgradeConfirmTarget | null>(null);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,8 +167,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     }
   };
 
-  const handleStartUpgrade = async (target: UpgradeConfirmTarget = 'latest') => {
-    setConfirmTarget(null);
+  const handleStartUpgrade = async (target: 'latest' | 'master' | `v${string}` = 'latest') => {
     clearUpgradeTimers();
     setUpgrading(true);
     setUpgradePhaseText('正在检查当前是否有正在进行的任务…');
@@ -315,7 +312,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               版本状态与更新
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              默认检查并更新到最新稳定发版。有升级须知时，会先让你确认再开始。更新完成后服务会自动重启并恢复连接。
+              默认检查并更新到最新稳定发版。有更新时会在下方展示对应版本的更新说明。点一次「立即更新」即开始，完成后服务会自动重启并恢复连接。
             </p>
           </div>
 
@@ -341,14 +338,15 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           checkingUpdate={checkingUpdate}
           upgrading={upgrading}
           onCheckUpdate={() => void handleCheckUpdate()}
-          onStartUpgrade={() => setConfirmTarget('latest')}
+          onStartUpgrade={() => void handleStartUpgrade('latest')}
         />
 
-        {/* 更新内容：来自目标发版的 CHANGELOG「用户可见」+「升级须知」，不再用原始 git log */}
-        {statusKind === 'has-update' && (
+        {/* 更新说明：目标发版 CHANGELOG 对应区间的原文，常驻在版本状态卡片下面，不阻断升级 */}
+        {(statusKind === 'has-update' || upgrading) && (
           <ChangelogCard
-            releaseNotes={updateResult?.releaseNotes}
+            changelogText={updateResult?.changelogText}
             changelog={updateResult?.changelog}
+            hasUpdate={statusKind === 'has-update' || Boolean(updateResult?.hasUpdate)}
           />
         )}
 
@@ -365,7 +363,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               </p>
               <button
                 type="button"
-                onClick={() => setConfirmTarget('master')}
+                onClick={() => void handleStartUpgrade('master')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 更新到 master（未发布）
@@ -374,19 +372,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           </details>
         )}
 
-        <UpgradeConfirmDialog
-          open={confirmTarget !== null}
-          target={confirmTarget ?? 'latest'}
-          updateResult={updateResult}
-          onOpenChange={(open) => {
-            if (!open) setConfirmTarget(null);
-          }}
-          onConfirm={() => {
-            if (confirmTarget) void handleStartUpgrade(confirmTarget);
-          }}
-        />
-
-        {/* 简洁更新进度指示器 */}
+        {/* 简洁更新进度指示器。更新说明常驻在上方版本卡片下面，升级过程中仍看得见。 */}
         {upgrading && (
           <div
             data-testid="upgrade-progress"
