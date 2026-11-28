@@ -5261,3 +5261,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   4. `GET /api/threads/:cid?sinceSeq=` 复用 `inspectSinceSeqSafety` 提供增量 delta（`delta: true`），客户端以会话内内存 LRU（`transcriptCache`，不落盘到 IndexedDB / `localStorage` 且在锁屏/登出时清空）先渲染本地窗口再增量同步；服务端因墓碑/重置等回退为 `delta: false` 完整窗口时，客户端丢弃更早缓存与旧附件版本（仅保留在途更大 seq 新消息与乐观条）；
   5. `projectClientThreadEntry` 将非派单 `tool` 输出与 `app.compaction` 摘要同样投影为 `textChars`，展开 / 弹窗走 `GET /api/threads/:cid/entries/:entryId/content`，加载失败提供「重试」按钮；
   6. `/api/threads/:cid/topics` 改为展开「历史话题」面板时懒加载；`/api/bots/:id/uploads/:name` 保留 `private, max-age=3600` 并新增 `ETag` / `304`。
+
+### D265. 任务与分身列表及 SSE 事件剥离 `spec`/`result` 正文，并去重切 Bot 的分身请求
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：
+  1. D264 将聊天窗口首屏压到 ~99KB 后，生产长会话实测发现较快 4G 网络下整页仍需约 3.5 秒，因为 `/api/tasks`（最多 500 条）与 `/api/subagents`（最多 200 条）把每条记录的完整 `spec` 与 `result` 一同下发，单页膨胀至 3.7MB + 1.9–5.6MB，挤占外网下行带宽；
+  2. 列表卡、折叠标题栏、看板均只读取标题、状态、模型、上下文与简短进度，只有打开详情弹窗（`BotHandoffDialog`）才需要完整 `result`，而弹窗本就会向 `/api/tasks/:id` 或 `/api/subagents/:id` 读取单条；
+  3. 切 Bot 时 `SubagentsSection`、`ChatMessageList` 与断线重连 `useAppEvents` 可能并发触发同一 Bot 的 `/api/subagents?botId=...`，且折叠分身区的首次拉取会在聊天首屏未返回前并发抢带宽。
+- **决定**：
+  1. **列表与 SSE 投影**：新增 `projectClientBoardTask`、`projectClientSubagentRun` 与 `projectClientWorkEvent`（`src/runtime/client-work.ts`）。`GET /api/tasks`、`GET /api/subagents` 及 SSE `task`/`subagent` 事件将 `spec` / `result` 置空并附带 `specChars` / `resultChars`（非空时），保留所有状态与运行时元数据（`model`、`thinkingLevel`、`contextTokens`、`contextWindow`、`progress`、`error`、`failureReason`、`depth`）；`GET /api/tasks/:id` 与 `GET /api/subagents/:id` 保持完整正文不变。
+  2. **列表 query 参数**：`GET /api/tasks` 与 `GET /api/subagents` 支持正整数 `?limit=`（非法返回 400 `invalid_limit`），`GET /api/subagents` 另支持 `?status=active`（`queued`/`running`）或合法终态（非法返回 400 `invalid_status`）。
+  3. **详情弹窗按需补全**：`subagentAsTask` 透传 `specChars`/`resultChars`；`useBotHandoff` 在打开终态详情且 `result` 为空、`resultChars > 0` 时调用单条详情接口补全，`HandoffOutcomeCards` 在拉取中显示「正在加载执行结论…」，失败提供「重试」按钮。
+  4. **分身拉取去重与延后**：新增 `fetchSubagentsForBot`（`web/src/lib/subagentsFetch.ts`）对同 `botId` 在途请求去重（锁屏时在 `markAuthRequired()` 清理在途池）；`SubagentsSection` 折叠态等待主聊天窗口结束加载后再单次拉取。
+- **验证**：`test/tasks-subagents-slim.test.ts`、`test/web-subagents-slim.test.ts`、`npm run check`、`node scripts/decisions-index.mjs --check`。
+- **回滚**：在 `src/routes/tasks.ts` 与 `src/server.ts` 去掉 `projectClient*` 投影调用即恢复全量下发；无数据库变更与数据迁移。

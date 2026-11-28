@@ -4,10 +4,14 @@ import type { Hono } from 'hono';
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import type { TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { projectClientBoardTask, projectClientSubagentRun } from '../runtime/client-work.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 
 const log = createLogger('tasks');
+
+const TASKS_LIST_MAX = 500;
+const SUBAGENTS_LIST_MAX = 200;
 
 const VALID_TASK_STATUSES: readonly TaskStatus[] = [
   'queued',
@@ -18,6 +22,13 @@ const VALID_TASK_STATUSES: readonly TaskStatus[] = [
   'timeout',
 ];
 const VALID_TASK_STATUS_SET = new Set<string>(VALID_TASK_STATUSES);
+
+function parseLimitParam(raw: string | undefined, max: number): { ok: true; value?: number } | { ok: false } {
+  if (raw === undefined || raw === '') return { ok: true };
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return { ok: false };
+  return { ok: true, value: Math.min(parsed, max) };
+}
 
 const createTaskSchema = obj({
   fromBotId: opt(str()),
@@ -46,6 +57,10 @@ export function registerTasks(app: Hono, platform: Platform): void {
   app.get('/api/tasks', async (c) => {
     const status = c.req.query('status');
     const botId = c.req.query('botId');
+    const limit = parseLimitParam(c.req.query('limit'), TASKS_LIST_MAX);
+    if (!limit.ok) {
+      return c.json({ error: `limit 必须是正整数（上限 ${TASKS_LIST_MAX}）`, code: 'invalid_limit' }, 400);
+    }
     if (status !== undefined && status !== '' && !VALID_TASK_STATUS_SET.has(status)) {
       return c.json(
         {
@@ -60,8 +75,9 @@ export function registerTasks(app: Hono, platform: Platform): void {
       const tasks = await platform.tasks({
         status: status ? (status as TaskStatus) : undefined,
         botId: botId || undefined,
+        limit: limit.value,
       });
-      return c.json(tasks);
+      return c.json(tasks.map(projectClientBoardTask));
     } catch (err) {
       log.error('GET /api/tasks failed', err);
       return c.json({ error: '看板暂时不可用', code: 'board_unavailable' }, 500);
@@ -107,7 +123,35 @@ export function registerTasks(app: Hono, platform: Platform): void {
 
   app.get('/api/subagents', (c) => {
     const botId = c.req.query('botId');
-    return c.json(platform.db.listSubagents({ botId: botId || undefined, limit: 200 }));
+    const rawStatus = c.req.query('status');
+    const limit = parseLimitParam(c.req.query('limit'), SUBAGENTS_LIST_MAX);
+    if (!limit.ok) {
+      return c.json({ error: `limit 必须是正整数（上限 ${SUBAGENTS_LIST_MAX}）`, code: 'invalid_limit' }, 400);
+    }
+    let status: TaskStatus | TaskStatus[] | undefined;
+    if (rawStatus !== undefined && rawStatus !== '') {
+      if (rawStatus === 'active') {
+        status = ['queued', 'running'];
+      } else if (VALID_TASK_STATUS_SET.has(rawStatus)) {
+        status = rawStatus as TaskStatus;
+      } else {
+        const allowed = [...VALID_TASK_STATUSES, 'active'];
+        return c.json(
+          {
+            error: `非法的 status 参数「${rawStatus}」，允许值为：${allowed.join(', ')}`,
+            code: 'invalid_status',
+            allowed,
+          },
+          400,
+        );
+      }
+    }
+    const runs = platform.db.listSubagents({
+      botId: botId || undefined,
+      status,
+      limit: limit.value ?? SUBAGENTS_LIST_MAX,
+    });
+    return c.json(runs.map(projectClientSubagentRun));
   });
 
   app.get('/api/subagents/:id', (c) => {

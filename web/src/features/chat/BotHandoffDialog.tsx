@@ -87,6 +87,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     queueExpanded,
     setQueueExpanded,
     loading,
+    resultLoading,
+    resultError,
+    retryResult,
     current,
     target,
     subagent,
@@ -386,7 +389,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             })}
 
             {/* 4 & 5. 实时执行状态与终态结论卡片 */}
-            <HandoffOutcomeCards current={current} allBots={allBots} onOpenBot={onOpenBot} />
+            <HandoffOutcomeCards
+              current={current}
+              allBots={allBots}
+              onOpenBot={onOpenBot}
+              resultLoading={resultLoading}
+              resultError={resultError}
+              onRetryResult={retryResult}
+            />
           </div>
 
           {/* 独立任务会话的待触发跟进提醒 */}

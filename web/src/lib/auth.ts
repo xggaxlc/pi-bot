@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { clearDmConversationCache } from './dmThreadCache';
+import { clearSubagentInflightCache } from './subagentsFetch';
 import { clearTranscriptMemoryCache } from './transcriptCache';
 
 export interface AuthClientState {
@@ -36,6 +37,7 @@ export function resetAuthState(): void {
 export function markAuthRequired(): void {
   clearTranscriptMemoryCache();
   clearDmConversationCache();
+  clearSubagentInflightCache();
   if (currentState.required && currentState.enabled) return;
   currentState = Object.freeze({
     required: true,
