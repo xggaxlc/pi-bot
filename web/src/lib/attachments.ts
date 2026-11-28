@@ -1,24 +1,28 @@
-/** Keep these in step with src/attachments.ts. The server checks again. */
+/** Keep these in step with src/media/inbound-attachments.ts. The server checks again. */
 export const PASTE_FILE_CHARS = 4000;
 export const MAX_ATTACHMENTS = 8;
 /** Raw bytes whose base64 still fits the 4.5MB inline image cap. */
 export const MAX_IMAGE_BYTES = Math.floor(Math.floor(4.5 * 1024 * 1024) / 4) * 3;
+/** 入站原图（压缩/转码前）文件大小上限：20MB。 */
+export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;
 /**
- * 边长上限（px）。放在这里而不是 `lib/imageShrink.ts`：输入框的「已压缩到 2000px 以内」提示要用它，
+ * 边长上限（px）。放在这里而不是 `lib/imageShrink.ts`：输入框的「已压缩到 1568px 以内」提示要用它，
  * 而 `imageShrink` 现在只在**真的选了图片**时动态 import（`ChatInputBar`），常量留在那个模块里就会把
  * 整个 canvas 编码器留在首屏闭包里（perf/web-headroom，见 `docs/archive/refactor/07-spec-web-batch2.md` §4.4）。
  */
-export const MAX_IMAGE_EDGE = 2000;
-export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
-export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
+export const MAX_IMAGE_EDGE = 1568;
+export const MAX_TEXT_BYTES = 500 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 500 * 1024 * 1024;
 /** 小文件转内存快照的上限阈值（8MB），大于此阈值改走 64 字节切片探查，避免多附件常驻导致内存暴涨。 */
 export const MAX_MATERIALIZE_BYTES = 8 * 1024 * 1024;
-/** 待发附件总量上限（64MB），防止多份大文件叠加打爆 renderer 内存或服务端单批超限。 */
-export const MAX_TOTAL_ATTACHMENTS_BYTES = 64 * 1024 * 1024;
+/** 未知扩展名大文件的 UTF-8 头部嗅探上限（64KB）。 */
+export const TEXT_PROBE_BYTES = 64 * 1024;
+/** 待发附件总量上限（1GB），防止多份大文件叠加打爆磁盘配额或单批超限。 */
+export const MAX_TOTAL_ATTACHMENTS_BYTES = 1024 * 1024 * 1024;
 
 /**
  * 浏览器不支持内联展示、需要服务端 sharp 转码的图片格式。
- * 它们在送达服务端之前可以放宽到 `MAX_TEXT_BYTES`（8MB，与 `src/attachments.ts` 对齐），
+ * 它们在送达服务端之前可以放宽到 `MAX_IMAGE_INPUT_BYTES`（20MB），
  * 由服务端统一转码压进 4.5MB base64 上限；`gif` 不在其中（服务端保留动图不做转码）。
  */
 const TRANSCODABLE_IMAGE_MIME = new Set([
@@ -162,10 +166,58 @@ export function emptyFileError(name?: string): string {
   return `「${label}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`;
 }
 
+const BINARY_EXT = new Set([
+  'exe', 'dll', 'so', 'dylib', 'bin', 'o', 'a', 'lib', 'obj',
+  'class', 'pyc', 'pyo', 'wasm', 'msi', 'dmg', 'iso', 'img',
+  'pkg', 'deb', 'rpm', 'apk', 'ipa', 'com', 'scr',
+]);
+
+function formatLimitLabel(limitBytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  if (limitBytes >= gib && limitBytes % gib === 0) {
+    return `${limitBytes / gib}GB`;
+  }
+  return `${Math.round((limitBytes / (1024 * 1024)) * 10) / 10}MB`;
+}
+
+function trimIncompleteTrailingUtf8(bytes: Uint8Array): Uint8Array {
+  const len = bytes.length;
+  if (len === 0) return bytes;
+  let cont = 0;
+  while (cont < 3 && cont < len && (bytes[len - 1 - cont]! & 0xc0) === 0x80) {
+    cont += 1;
+  }
+  const leadIdx = len - 1 - cont;
+  if (leadIdx < 0) return bytes;
+  const lead = bytes[leadIdx]!;
+  let expectedLen = 1;
+  if (lead >= 0xc2 && lead <= 0xdf) expectedLen = 2;
+  else if (lead >= 0xe0 && lead <= 0xef) expectedLen = 3;
+  else if (lead >= 0xf0 && lead <= 0xf4) expectedLen = 4;
+  else return bytes;
+  return len - leadIdx < expectedLen ? bytes.subarray(0, leadIdx) : bytes;
+}
+
+function isUtf8Buffer(bytes: Uint8Array, truncated: boolean): boolean {
+  const slice = truncated ? trimIncompleteTrailingUtf8(bytes) : bytes;
+  for (let i = 0; i < slice.length; i++) {
+    const b = slice[i]!;
+    if (b === 0) return false;
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0b && b !== 0x0c && b !== 0x0d && b !== 0x1b) {
+      return false;
+    }
+  }
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(slice);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function totalAttachmentBytesError(name: string, maxBytes = MAX_TOTAL_ATTACHMENTS_BYTES): string {
-  const maxMb = Math.round(maxBytes / (1024 * 1024));
   const label = name || '未命名文件';
-  return `「${label}」无法添加：全部待发文件总计不能超过 ${maxMb}MB，请分批发送。`;
+  return `「${label}」无法添加：全部待发文件总计不能超过 ${formatLimitLabel(maxBytes)}，请分批发送。`;
 }
 
 export function unreadableFileError(name: string): string {
@@ -207,7 +259,24 @@ export async function classifyAttachmentWithReadCheck(file: File): Promise<Attac
   }
   const syncKind = classifyFile(file);
   if (syncKind) return { kind: syncKind };
+  if (BINARY_EXT.has(fileExtension(file.name))) return { kind: null };
   if (file.size > MAX_TEXT_BYTES) return { kind: null };
+
+  // 大文件走头部 64KB 切片探查，避免全量读入浏览器内存。
+  if (file.size > MAX_MATERIALIZE_BYTES) {
+    if (typeof file.slice !== 'function') return { kind: null };
+    try {
+      const slice = file.slice(0, Math.min(file.size, TEXT_PROBE_BYTES));
+      if (typeof slice.arrayBuffer !== 'function') return { kind: null };
+      const buf = await slice.arrayBuffer();
+      if (buf.byteLength === 0) return { kind: null, readError: unreadableFileError(file.name) };
+      const bytes = new Uint8Array(buf);
+      return isUtf8Buffer(bytes, file.size > TEXT_PROBE_BYTES) ? { kind: 'text' } : { kind: null };
+    } catch {
+      return { kind: null, readError: unreadableFileError(file.name) };
+    }
+  }
+
   if (typeof file.arrayBuffer !== 'function') return { kind: null };
 
   let buffer: ArrayBuffer;
@@ -220,14 +289,11 @@ export async function classifyAttachmentWithReadCheck(file: File): Promise<Attac
     return { kind: null, readError: unreadableFileError(file.name) };
   }
 
-  try {
-    const bytes = new Uint8Array(buffer);
-    if (bytes.includes(0)) return { kind: null };
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const bytes = new Uint8Array(buffer);
+  if (isUtf8Buffer(bytes, false)) {
     return { kind: 'text', materialized: cloneMemoryFile(file, buffer) };
-  } catch {
-    return { kind: null };
   }
+  return { kind: null };
 }
 
 /**
@@ -350,14 +416,13 @@ export function attachmentError(file: File, kind: AttachmentKind | null): string
   const limit =
     kind === 'image'
       ? isServerTranscodedImage(file)
-        ? MAX_TEXT_BYTES
+        ? MAX_IMAGE_INPUT_BYTES
         : MAX_IMAGE_BYTES
       : kind === 'file'
         ? MAX_DOCUMENT_BYTES
         : MAX_TEXT_BYTES;
   if (file.size > limit) {
-    const mb = Math.round((limit / (1024 * 1024)) * 10) / 10;
-    return `「${file.name}」超过 ${mb}MB，请缩小后再发。`;
+    return `「${file.name}」超过 ${formatLimitLabel(limit)}，请缩小后再发。`;
   }
   return null;
 }

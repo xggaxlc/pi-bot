@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -8,11 +9,19 @@ import type {
   Cursor,
   EntryRecord,
   Harness,
+  LiveState,
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
-import { displayMessage, modelContent, storeAttachments } from '../media/inbound-attachments.js';
-import type { IncomingFile, UserContent } from '../media/inbound-attachments.js';
+import {
+  AttachmentError,
+  MAX_ATTACHMENTS,
+  commitStagedUploads,
+  displayMessage,
+  modelContent,
+  storeAttachments,
+} from '../media/inbound-attachments.js';
+import type { IncomingFile, SavedAttachment, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import {
@@ -32,14 +41,14 @@ import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
-import type { QueuedInput } from './conversation-queue.js';
+import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { countsAsUnread, lastEntryUsage, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
-import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
+import type { IndexEntryOutcome, LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import type { DmActivity } from './events.js';
 import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
@@ -64,6 +73,8 @@ const ctx: Context = BACKGROUND_CONTEXT;
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
+/** One boot-seed page: the first seed reads the newest page, later seeds page up from the watermark. */
+const SEED_PAGE_SIZE = 200;
 
 /**
  * `conversation-service.ts` 的依赖（C1-i 第二刀）。
@@ -111,7 +122,7 @@ export interface ConversationServiceDeps {
    */
   onUnreadAppended: (conversationId: string) => void;
   /** 会话 `live.running` 发生切换或订阅关闭时通知平台，用于实时同步非当前活跃 Bot 的运行状态。 */
-  onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean) => void;
+  onLiveRunningChange?: (conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean) => void;
   /** Called after `pi.reset` to clear per-conversation extension reminders & conversation-scoped state. */
   onConversationReset?: (conversationId: string) => void;
   /** Called when an entry commit carries prompt token usage for a conversation. */
@@ -136,7 +147,7 @@ export function buildUserModelText(
 
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
-  private readonly observedRunning = new Map<string, boolean>();
+  private readonly observedRunning = new Map<string, 'running' | 'waiting'>();
 
   /**
    * P-b: Global persistent commit observer attached once at boot (detached on stop).
@@ -181,15 +192,14 @@ export class ConversationService {
                     sub.onTodosChanged(todosDoc);
                   }
                 } else if (change.record?.kind === 'pi.live') {
-                  const running =
-                    change.kind === 'change' &&
-                    (change.value as { run?: unknown } | undefined)?.run !== undefined;
+                  const run = change.kind === 'change' ? (change.value as LiveState | undefined)?.run : undefined;
                   const botId = this.deps.live.peekBotId(cid);
-                  const prev = this.observedRunning.get(cid) ?? false;
-                  if (running) {
-                    if (botId && !prev) {
-                      this.observedRunning.set(cid, true);
-                      this.deps.onLiveRunningChange?.(cid, botId, true);
+                  const prev = this.observedRunning.get(cid);
+                  if (run) {
+                    const next = run.afterRun ? 'waiting' : 'running';
+                    if (botId && prev !== next) {
+                      this.observedRunning.set(cid, next);
+                      this.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');
                     }
                   } else if (prev) {
                     this.observedRunning.delete(cid);
@@ -259,21 +269,60 @@ export class ConversationService {
 
   /**
    * One-shot recall index seeding for a single conversation (used at boot by `reindexThreads()`).
-   * Reads the newest 200 entries without opening a persistent `conversation.watch()` handle.
+   * Reads only entries newer than the persisted `recallSeedHead` watermark (or the newest page on first seed)
+   * without opening a persistent `conversation.watch()` handle.
    */
-  async seedThreadIndex(conversationId: string, alreadyIndexed?: ReadonlySet<string>): Promise<void> {
+  async seedThreadIndex(
+    conversationId: string,
+    memoryDb: {
+      indexedEntries(conversationId: string): ReadonlySet<string>;
+      recallSeedHead(conversationId: string): number | undefined;
+      setRecallSeedHead(conversationId: string, entryId: number): void;
+    },
+  ): Promise<'scanned' | 'skipped'> {
     try {
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) return;
-      const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
-      for (const record of page.items) {
-        if (alreadyIndexed?.has(String(record.id))) continue;
-        this.indexEntry(conversationId, record);
+      if (!conversation) return 'skipped';
+      const seedHead = memoryDb.recallSeedHead(conversationId);
+      // First seed: the newest page is what recall should start with, older history is out of scope on purpose.
+      // After that: page **ascending** from the watermark. A descending page only ever sees the newest entries
+      // above the head, so a backlog larger than one page would advance the head over entries that were never
+      // even looked at — the P3 hole (`queued === 0` on the newest page used to skip everything older in between).
+      const page =
+        seedHead !== undefined
+          ? await conversation.entries(
+              { order: 'ascending', minEntryId: entryIdOf(String(seedHead + 1)) },
+              SEED_PAGE_SIZE,
+              undefined,
+              ctx,
+            )
+          : await conversation.entries({ order: 'descending' }, SEED_PAGE_SIZE, undefined, ctx);
+      if (page.items.length === 0) {
+        if (seedHead === undefined) memoryDb.setRecallSeedHead(conversationId, 0);
+        return seedHead !== undefined ? 'skipped' : 'scanned';
       }
+      const alreadyIndexed = memoryDb.indexedEntries(conversationId);
+      let queued = 0;
+      let newestId = Number.NEGATIVE_INFINITY;
+      for (const record of page.items) {
+        const id = Number(record.id);
+        if (Number.isSafeInteger(id) && id > newestId) newestId = id;
+        if (alreadyIndexed.has(String(record.id))) continue;
+        if (this.indexEntry(conversationId, record) === 'queued') queued += 1;
+      }
+      // Advance the watermark only when every indexable entry up to the newest one in this page is already
+      // persisted in `chunks`, so a crash before `memoryIndexQueue` flushes never causes missing recall chunks on
+      // the next boot. `'skipped'` entries (blank / card) can never produce a chunk, so they must not hold it back
+      // — that is exactly why `indexEntry` reports them as `'skipped'` instead of a bare `false` (P2-2).
+      if (queued === 0 && Number.isSafeInteger(newestId) && newestId >= 0) {
+        memoryDb.setRecallSeedHead(conversationId, newestId);
+      }
+      return 'scanned';
     } catch (error) {
       if (!isUnknownConversation(error)) {
         log.warn(`seeding recall index failed for ${conversationId}`, error);
       }
+      return 'skipped';
     }
   }
 
@@ -530,6 +579,7 @@ export class ConversationService {
     mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
     files?: IncomingFile[];
+    stagedUploads?: string[];
     replyToEntryId?: string;
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
     // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
@@ -571,7 +621,13 @@ export class ConversationService {
         // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
         // drops anything still queued, so those items are put back behind the new message.
         // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-        const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? [], reply);
+        const prepared = await this.prepareUserInput(
+          input.botId,
+          input.text,
+          input.files ?? [],
+          reply,
+          input.stagedUploads ?? [],
+        );
 
         if (input.mode === 'interrupt') {
           // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
@@ -607,8 +663,34 @@ export class ConversationService {
     });
   }
 
-  private async prepareUserInput(botId: string, text: string, files: IncomingFile[], reply?: MessageReply): Promise<{ content: UserContent; entry: JsonValue }> {
-    const saved = await storeAttachments(botId, files);
+  private async prepareUserInput(
+    botId: string,
+    text: string,
+    files: IncomingFile[],
+    reply?: MessageReply,
+    stagedUploads: readonly string[] = [],
+  ): Promise<{ content: UserContent; entry: JsonValue }> {
+    if (files.length + stagedUploads.length > MAX_ATTACHMENTS) {
+      throw new AttachmentError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
+    }
+    const savedDirect = files.length > 0 ? await storeAttachments(botId, files) : [];
+    const directBytes = savedDirect.reduce((sum, item) => sum + item.bytes, 0);
+    let savedStaged: SavedAttachment[] = [];
+    try {
+      savedStaged =
+        stagedUploads.length > 0
+          ? await commitStagedUploads(botId, stagedUploads, {
+              extraCount: savedDirect.length,
+              extraBytes: directBytes,
+            })
+          : [];
+    } catch (error) {
+      for (const item of savedDirect) {
+        fs.rmSync(item.path, { force: true });
+      }
+      throw error;
+    }
+    const saved = [...savedDirect, ...savedStaged];
     // `/skill:<name> ...` 在发给模型前展开为技能全文；聊天记录里仍保留用户原始输入。
     // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
     const expandedText = parseSkillCommand(text) ? expandSkillCommand(skillIndexCache.indexFor(botId), text) : text;
@@ -703,6 +785,33 @@ export class ConversationService {
 
   async runWithRecovery<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
     return this.queue.runWithRecovery(conversationId, fn);
+  }
+
+  async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
+    return this.queue.snapshotQueuedInputs(conversationId);
+  }
+
+  async promoteThenSubmit(
+    conversationId: string,
+    submitPriority: () => Promise<void>,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) {
+      await submitPriority();
+      return;
+    }
+    await this.queue.promoteThenSubmit(conversation, conversationId, submitPriority, options);
+  }
+
+  async promoteExistingSubmission(
+    conversationId: string,
+    submissionId: string,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return;
+    await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
   }
 
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
@@ -904,7 +1013,7 @@ export class ConversationService {
     let prunedMaxSeq = 0;
     let stopped = false;
     let watchHandle: { stop: () => Promise<unknown> } | undefined;
-    let lastRunning: boolean | undefined;
+    let lastRunning: 'running' | 'waiting' | 'idle' | undefined;
 
     const markSeen = (id: string): void => {
       seen.add(id);
@@ -929,19 +1038,20 @@ export class ConversationService {
       return Number.isSafeInteger(num) && num > 0 && num <= prunedMaxSeq;
     };
 
-    const reportRunning = (running: boolean, view?: ConversationView) => {
-      if (lastRunning === running) return;
+    const reportRunning = (running: boolean, view?: ConversationView, waitingForUser = false) => {
+      const next = running ? (waitingForUser ? 'waiting' : 'running') : 'idle';
+      if (lastRunning === next) return;
       const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
       const docBotId = typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined;
       if (docBotId) this.deps.live.rememberBot(conversationId, docBotId);
       const ownerBotId = docBotId ?? this.deps.live.peekBotId(conversationId);
       if (running && !ownerBotId) return;
-      lastRunning = running;
-      const prevObserved = this.observedRunning.get(conversationId) ?? false;
-      if (running) this.observedRunning.set(conversationId, true);
+      lastRunning = next;
+      const prevObserved = this.observedRunning.get(conversationId) ?? 'idle';
+      if (next !== 'idle') this.observedRunning.set(conversationId, next);
       else this.observedRunning.delete(conversationId);
-      if (prevObserved === running && this.commitObserverDetach) return;
-      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running);
+      if (prevObserved === next && this.commitObserverDetach) return;
+      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waitingForUser);
     };
 
     let currentTodos: TodosDoc | undefined;
@@ -951,7 +1061,7 @@ export class ConversationService {
     const pushLive = () => {
       if (!lastWatchValue) return;
       const live = this.liveFrom(lastWatchValue, currentTodos);
-      reportRunning(live.running, lastWatchValue);
+      reportRunning(live.running, lastWatchValue, live.waitingForUser);
       for (const target of listeners) {
         try {
           target.onLive(live);
@@ -1085,7 +1195,7 @@ export class ConversationService {
     return this.deps.live.liveFrom(view, todosDoc);
   }
 
-  private indexEntry(conversationId: string, record: EntryRecord): void {
-    this.deps.live.indexEntry(conversationId, record);
+  private indexEntry(conversationId: string, record: EntryRecord): IndexEntryOutcome {
+    return this.deps.live.indexEntry(conversationId, record);
   }
 }

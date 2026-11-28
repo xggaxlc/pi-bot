@@ -16,7 +16,6 @@ import {
   setBotSecret,
 } from '../domain/secrets.js';
 import type { Platform } from '../runtime/platform.js';
-import { SecretRequests } from '../runtime/secret-requests.js';
 import { parseJsonBody } from './http.js';
 
 const putSecretSchema = obj({
@@ -30,13 +29,6 @@ const submitSecretRequestSchema = obj({
 });
 
 export function registerSecrets(app: Hono, platform: Platform): void {
-  const secretRequests = new SecretRequests({
-    db: platform.db,
-    store: platform.store,
-    events: platform.events,
-    harness: () => platform.harnessInstance,
-  });
-
   app.get('/api/bots/:botId/secrets', (c) => {
     const botId = c.req.param('botId');
     try {
@@ -96,7 +88,7 @@ export function registerSecrets(app: Hono, platform: Platform): void {
 
   app.post('/api/secret-requests/:id/submit', async (c) => {
     const body = await parseJsonBody(c, submitSecretRequestSchema, { fallback: {} });
-    const result = await secretRequests.submitSecretRequest({
+    const result = await platform.submitSecretRequest({
       id: c.req.param('id'),
       value: body.value,
       decline: body.decline,

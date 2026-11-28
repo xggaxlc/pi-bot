@@ -43,7 +43,7 @@ export interface TaskQuery {
 /** Same idea as {@link TaskQuery}, for private subagent runs. */
 export interface SubagentQuery {
   botId?: string;
-  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  /** The conversation that called `spawn_subagent` — a dm (D260); historical rows may still point at a work-order session. */
   parentConversationId?: string;
   /** The subagent's own session. */
   subagentConversationId?: string;

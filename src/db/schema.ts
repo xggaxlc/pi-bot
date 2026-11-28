@@ -32,8 +32,9 @@ const log = createLogger('db');
  *   for the late-landing watch window swept every 60 s (#499).
  * - 9: add `receipts.withdrawn_at` — the durable Stop-withdrawal intent (#512-1) that keeps a receipt from being
  *   given up when the process dies between the withdrawal and `recoverWithdrawn`.
+ * - 10: record DM card-hold release watermarks independently of card/authorization state (D259).
  */
-export const BOT_DB_SCHEMA_VERSION = 9;
+export const BOT_DB_SCHEMA_VERSION = 10;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -204,6 +205,12 @@ export function migrateBotDb(db: DatabaseSync): void {
 
     -- 进展限频（C1-d）：一个桶 = <目标会话 id>:<工作键>，只记真正写出的 progress / plan_change。
     CREATE TABLE IF NOT EXISTS work_progress_rate (bucket TEXT PRIMARY KEY, last_at INTEGER NOT NULL);
+
+    -- D259: a released wait must not be reinstated by an old pending card, including after restart.
+    CREATE TABLE IF NOT EXISTS card_hold_releases (
+      conversation_id TEXT PRIMARY KEY,
+      released_at INTEGER NOT NULL
+    );
 
     -- 跨端已读水线：每个 Bot 在服务端保存最新的已读 entry seq，只增不减。
     CREATE TABLE IF NOT EXISTS bot_read_watermarks (

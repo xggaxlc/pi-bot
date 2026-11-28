@@ -7,9 +7,12 @@ installSsrDialogPortal();
 const {
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_IMAGE_EDGE,
+  MAX_IMAGE_INPUT_BYTES,
   MAX_TEXT_BYTES,
   MAX_MATERIALIZE_BYTES,
   MAX_TOTAL_ATTACHMENTS_BYTES,
+  TEXT_PROBE_BYTES,
   EMPTY_DROP_ERROR,
   attachmentDownloadHref,
   attachmentError,
@@ -138,19 +141,19 @@ test('classifyFileWithSniff rejects binary, invalid UTF-8, empty, and oversized 
 
 // ------------------------------------------------------------------ attachmentError & size limits
 
-test('attachmentError enforces 8MB limit for server-transcoded images and 3.4MB for inline images', () => {
+test('attachmentError enforces 20MB limit for server-transcoded images and 3.4MB for inline images', () => {
   const fiveMb = 5 * 1024 * 1024;
-  const nineMb = 9 * 1024 * 1024;
+  const twentyOneMb = 21 * 1024 * 1024;
 
   for (const name of ['photo.heic', 'photo.heif', 'scan.bmp', 'scan.tiff', 'scan.tif', 'pic.avif']) {
     const f5 = sizedFile(name, '', fiveMb);
     assert.equal(isServerTranscodedImage(f5), true, `${name} should be server-transcoded`);
     assert.equal(attachmentError(f5, 'image'), null, `${name} at 5MB should pass client check`);
 
-    const f9 = sizedFile(name, '', nineMb);
-    const err = attachmentError(f9, 'image');
-    assert.ok(err, `${name} at 9MB should be rejected`);
-    assert.match(err, /超过 8MB/);
+    const f21 = sizedFile(name, '', twentyOneMb);
+    const err = attachmentError(f21, 'image');
+    assert.ok(err, `${name} at 21MB should be rejected`);
+    assert.match(err, /超过 20MB/);
   }
 
   // 标准内联格式与 GIF 仍受 MAX_IMAGE_BYTES 限制
@@ -174,7 +177,7 @@ test('attachmentError returns friendly copy for unsupported, empty, and oversize
   const okDoc = sizedFile('archive.rar', '', MAX_DOCUMENT_BYTES);
   assert.equal(attachmentError(okDoc, 'file'), null);
   const bigDoc = sizedFile('archive.rar', '', MAX_DOCUMENT_BYTES + 1);
-  assert.match(attachmentError(bigDoc, 'file') ?? '', /超过 30MB/);
+  assert.match(attachmentError(bigDoc, 'file') ?? '', /超过 500MB/);
 });
 
 // ------------------------------------------------------------------ shrinkImage & previewability
@@ -870,10 +873,48 @@ test('hasFileDataTransfer and extractDroppedFiles handle empty drops, directorie
 });
 
 test('attachments exports correct constants and message builders', () => {
+  assert.equal(MAX_IMAGE_EDGE, 1568);
+  assert.equal(MAX_IMAGE_INPUT_BYTES, 20 * 1024 * 1024);
+  assert.equal(MAX_TEXT_BYTES, 500 * 1024 * 1024);
+  assert.equal(MAX_DOCUMENT_BYTES, 500 * 1024 * 1024);
   assert.equal(MAX_MATERIALIZE_BYTES, 8 * 1024 * 1024);
-  assert.equal(MAX_TOTAL_ATTACHMENTS_BYTES, 64 * 1024 * 1024);
+  assert.equal(MAX_TOTAL_ATTACHMENTS_BYTES, 1024 * 1024 * 1024);
   assert.match(emptyFileError('foo.txt'), /没有读到内容/);
-  assert.match(totalAttachmentBytesError('foo.txt'), /不能超过 64MB/);
+  assert.match(totalAttachmentBytesError('foo.txt'), /不能超过 1GB/);
+});
+
+test('classifyAttachmentWithReadCheck probes large unknown-extension text files via 64KB slice without reading full file', async () => {
+  let fullRead = false;
+  let slicedEnd = 0;
+  // Build a 64KB chunk ending with a 3-byte UTF-8 Chinese char cut after byte 1 at the 64KB boundary.
+  const probeBuf = Buffer.alloc(TEXT_PROBE_BYTES, 0x61); // 'a'
+  const ch = Buffer.from('中', 'utf8'); // 3 bytes: E4 B8 AD
+  probeBuf[TEXT_PROBE_BYTES - 1] = ch[0]!; // cut mid-character at 64KB edge!
+
+  const hugeUnknownText = {
+    name: 'server.customlog',
+    type: '',
+    size: 50 * 1024 * 1024,
+    slice(start: number, end: number) {
+      slicedEnd = end;
+      return {
+        async arrayBuffer() {
+          const out = probeBuf.subarray(start, end);
+          return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+        },
+      };
+    },
+    async arrayBuffer() {
+      fullRead = true;
+      return new ArrayBuffer(0);
+    },
+  } as unknown as File;
+
+  const res = await classifyAttachmentWithReadCheck(hugeUnknownText);
+  assert.equal(res.kind, 'text');
+  assert.equal(res.materialized, undefined);
+  assert.equal(slicedEnd, TEXT_PROBE_BYTES);
+  assert.equal(fullRead, false);
 });
 
 test('Composer and ChatInputBar integrate readability check and drop rejection handling', () => {
@@ -939,9 +980,9 @@ test('P2: prepareAttachments 纯逻辑覆盖被拒、跳过、入列与数量上
   const oversizedDoc = {
     name: 'big.pdf',
     type: 'application/pdf',
-    size: 35 * 1024 * 1024,
+    size: 510 * 1024 * 1024,
     slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
-    arrayBuffer: async () => new ArrayBuffer(35 * 1024 * 1024),
+    arrayBuffer: async () => new ArrayBuffer(64),
   } as unknown as File;
 
   const validMdFile = new File(['# Documentation'], 'doc.md', { type: 'text/markdown' });
@@ -970,7 +1011,7 @@ test('P2: prepareAttachments 纯逻辑覆盖被拒、跳过、入列与数量上
   assert.match(mixedRes.errorMessage, /不支持直接发送文件夹「some-dir」/);
   assert.match(mixedRes.errorMessage, /「截图 2026-11-17 下午2.15.30」没有读到内容/);
   assert.match(mixedRes.errorMessage, /不支持「unknown.xyz」/);
-  assert.match(mixedRes.errorMessage, /「big.pdf」超过 30MB/);
+  assert.match(mixedRes.errorMessage, /「big.pdf」超过 500MB/);
   assert.match(mixedRes.errorMessage, /「secret\.conf」无法读取/);
   assert.doesNotMatch(mixedRes.errorMessage, /不支持「secret\.conf」/);
 
@@ -993,7 +1034,7 @@ test('P2: prepareAttachments 纯逻辑覆盖被拒、跳过、入列与数量上
   assert.match(blockedCapRes.errorMessage, /一次最多 8 个文件。/);
 });
 
-test('P3: 大文件内存快照降级为切片探测，待发附件总量 64MB 上限精确控制', async () => {
+test('P3: 大文件内存快照降级为切片探测，待发附件总量 1GB 上限精确控制', async () => {
   let arrayBufferCalled = false;
   let sliceCalled = false;
   const largeFile = {
@@ -1040,44 +1081,100 @@ test('P3: 大文件内存快照降级为切片探测，待发附件总量 64MB �
     assert.match(unreadableMatRes.error, /无法读取/);
   }
 
-  // 构造已有 40MB（单文件不超过 30MB），新进 24MB，合计刚好 64MB = MAX_TOTAL_ATTACHMENTS_BYTES
-  const existing40MB = [
+  // 构造已有 600MB（2×300MB，单文件不超过 500MB），新进 424MB，合计刚好 1024MB = 1GB
+  const existing600MB = [
     {
       name: 'exist-1.pdf',
       type: 'application/pdf',
-      size: 20 * 1024 * 1024,
+      size: 300 * 1024 * 1024,
     } as unknown as File,
     {
       name: 'exist-2.pdf',
       type: 'application/pdf',
-      size: 20 * 1024 * 1024,
+      size: 300 * 1024 * 1024,
     } as unknown as File,
   ];
-  const incoming24MB = {
-    name: 'incoming-24.pdf',
+  const incoming424MB = {
+    name: 'incoming-424.pdf',
     type: 'application/pdf',
-    size: 24 * 1024 * 1024,
+    size: 424 * 1024 * 1024,
     slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
-    arrayBuffer: async () => new ArrayBuffer(24 * 1024 * 1024),
+    arrayBuffer: async () => new ArrayBuffer(64),
   } as unknown as File;
 
-  const exactRes = await prepareAttachments([incoming24MB], { existingFiles: existing40MB });
-  assert.equal(exactRes.prepared.length, 1, '刚好等于 64MB 上限时应成功入列');
+  const exactRes = await prepareAttachments([incoming424MB], { existingFiles: existing600MB });
+  assert.equal(exactRes.prepared.length, 1, '刚好等于 1GB 上限时应成功入列');
   assert.equal(exactRes.notices.length, 0);
 
-  // 新进 25MB（40MB + 25MB = 65MB > 64MB），单文件未超 30MB 但总量超限
-  const incoming25MB = {
+  // 新进 425MB（600MB + 425MB = 1025MB > 1GB），单文件未超 500MB 但总量超限
+  const incoming425MB = {
     name: 'incoming-overflow.pdf',
     type: 'application/pdf',
-    size: 25 * 1024 * 1024,
+    size: 425 * 1024 * 1024,
     slice: () => ({ arrayBuffer: async () => new ArrayBuffer(64) }),
-    arrayBuffer: async () => new ArrayBuffer(25 * 1024 * 1024),
+    arrayBuffer: async () => new ArrayBuffer(64),
   } as unknown as File;
 
-  const overflowRes = await prepareAttachments([incoming25MB], { existingFiles: existing40MB });
+  const overflowRes = await prepareAttachments([incoming425MB], { existingFiles: existing600MB });
   assert.equal(overflowRes.prepared.length, 0, '超出总量上限的文件不能入列');
-  assert.match(overflowRes.errorMessage, /全部待发文件总计不能超过 64MB/);
+  assert.match(overflowRes.errorMessage, /全部待发文件总计不能超过 1GB/);
   assert.match(overflowRes.errorMessage, /incoming-overflow\.pdf/);
+});
+
+test('DataTab distinguishes archive_cap vs quota omission reasons clearly', async () => {
+  const { DataTab } = await importWeb<typeof import('../web/src/features/settings/modal/DataTab.js')>(
+    'features/settings/modal/DataTab',
+  );
+  const baseProps = {
+    specs: [],
+    drafts: {},
+    disabled: false,
+    onDraftChange: () => undefined,
+    uploadsUsage: null,
+    uploadsUsageError: '',
+    onReloadUploadsUsage: () => undefined,
+    backupError: '',
+    trash: null,
+    trashError: '',
+    restoring: '',
+    onReloadMaintenance: () => undefined,
+    onRestoreFromTrash: () => undefined,
+    bots: [],
+  };
+
+  const capHtml = await renderUi(
+    h(DataTab, {
+      ...baseProps,
+      backupState: {
+        at: 1_700_000_000_000,
+        ok: true,
+        attemptAt: 1_700_000_000_000,
+        includesUploads: false,
+        uploadsOmittedReason: 'archive_cap',
+        note: null,
+        retention: { keep: 7, keepDays: 7 },
+      },
+    }),
+  );
+  assert.match(capHtml, /超过 2GB 归档上限/);
+  assert.match(capHtml, /没有其他备份/);
+  assert.doesNotMatch(capHtml, /已超配额/);
+
+  const quotaHtml = await renderUi(
+    h(DataTab, {
+      ...baseProps,
+      backupState: {
+        at: 1_700_000_000_000,
+        ok: true,
+        attemptAt: 1_700_000_000_000,
+        includesUploads: false,
+        uploadsOmittedReason: 'quota',
+        note: null,
+        retention: { keep: 7, keepDays: 7 },
+      },
+    }),
+  );
+  assert.match(quotaHtml, /已超配额/);
 });
 
 

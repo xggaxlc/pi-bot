@@ -2458,6 +2458,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D131. 协作三层正交隔离：传话、工单会话、私有分身
 
+> ⚠️ 已被 2026-11-27 D260 部分取代：第 3 条里「父会话可以是 DM 或工单会话」的工单部分，以及 `task.md` 鼓励工单开分身的现行口径。分身不能再分身、不能以 `sched:` 为父会话仍有效；本条其余部分不变。下面保留原文。
+
 - **日期**：2026-11-10
 - **背景**：四条执行路径叠在同一张 `tasks` 表和执行方的共享 DM 上（DM 直跑、半途 `continue_in_background`、自建 `app.self_run`、单向 `send_message`）。由此长出 `awaiting` 轮询、手动 `finish_task`、`audience`、多 worker 领号与回执补发。方案见 `docs/bot-collaboration-v2.md`。
 - **决定**：协作收成三层，工具只留 `send_message`、`assign_task`、`message_task`、`cancel_task`、`spawn_subagent`、`cancel_subagent`。删掉 `continue_in_background`、`message_worker`、`cancel_worker`、`finish_task`，以及 `audience` / `TaskAudience` / `taskAudience()`。
@@ -5103,7 +5105,73 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `npm run check`、`npm run db:schema-snapshot`、`npm run test:empty-home` 与 `node scripts/decisions-index.mjs --check`。
 - **回滚**：`receipts` 与 `receipt_work_items` 为独立新增表（未修改 `work_items` 列与既有索引），回滚前应先使用迁移前自动生成的 `VACUUM INTO` 备份还原 `bot.db`。
 
-### D259. 供应商报错的失败也能在原任务会话里「重试」：共享 allowlist `['turn_limit','provider_error']`
+### D259. 主对话弹出决定卡 / 凭据卡 / 审批卡后先不接走 inbox 队列，答案优先于弹卡前已排队的对话
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **背景**：PR #429 在主对话弹出决定卡（`report_to_user(kind: 'decision')`）或凭据卡（`request_secret`）后设 `control.terminate`，避免模型再补一句。本轮结束被底座当成「最终边界」（D41），`pi.inbox` 里已排队的 followUp 会立刻被 place 并开新一轮。用户再提交卡片答案时，答案也是 `whenBusy: 'followUp'`，只能排在那条弹卡前的对话后面。审批卡（挂起审批）走同一条「弹卡 terminate + 答案 followUp」路径，语义相同。
+- **决定**：
+  1. **保留 `control.terminate`**（PR #429 的目标不变）。主对话在 terminate / 正常收尾后，若该会话仍有未回答的主对话决定卡（`work_id` 以 `dm:` 开头）、未处理的凭据卡或挂起的审批，则 `generation.afterRun` 请求一个 `app.card_hold` 子任务：会话保持 busy（`live.waitingForUser`），inbox 里的 followUp（含回执、webhook 等系统条目）先不 place。
+  2. **只 hold 主对话**。分身向上级挂决定卡本来就不 terminate，分身会话不受影响。普通 `progress` 汇报也不 terminate，不误伤。
+  3. **放开 drain 的时机**：用户提交决定卡答案、提供或拒绝凭据、处理完审批，或走 `POST /api/bots/:id/messages` 把决定卡关掉（D239 `answered_by_text`）且该会话已没有其余待处理卡。底座按 submission id 顺序 place，所以放开前要把优先 input 撤掉旧队列后先提交、再按原序重交旧条目。
+  4. **优先顺序**：卡片答案 / 凭据回执 / 审批恢复排在最前；D239 用来关卡的那句新消息也排在弹卡前已排队的对话前面（它就是关卡并续跑的那句）。
+- **验证**：`test/card-turn-terminate.test.ts` 覆盖：弹决定卡后等待用户且已排队对话不被接走；提交答案后先跑答案再跑原队列；凭据卡同样；D239 新消息关卡时新消息优于旧队列；分身挂卡仍不 terminate。门禁 `npm run check` 与 `node scripts/decisions-index.mjs --check`。
+- **回滚**：revert 对应提交。无表结构变更；回滚后弹卡仍 terminate，队列恢复为「本轮一结束就接走」。
+
+#### D259 补充：撤队走回执保护、失败必放回、同会话串行 promote，以及重启后仍走优先投递
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **决定**：
+  1. **撤队不走 `abortWithQueueRecovery`**：hold 期间 `live.running === true`，整段 abort 会拆掉 hold 并 `releaseApprovals`。promote 只对要让路的 inbox 条目 `abortSubmission`，整段包在 `runWithRecovery` 里；带 `requestId` 的条目 abort 前 `markWithdrawnReceipt`，abort 后对未被真正撤回的条目 `clearWithdrawnReceipt`，再 `requeueWithdrawn`（走已有 `recoverWithdrawnReceipt`）。不 abort 整个会话，不 releaseApprovals，不误 markInterruptedHandoffs（工单交接项留在队内、不撤）。
+  2. **提交失败必须把已撤回且未成功重交的条目放回**（try/finally，按条从剩余列表里去掉）。已提交的用户消息不撤回，仅撤回并重交需要让路的旧条目。排序失败记录 warn 并追加会话通知，恢复 drain；已提交的用户消息或卡片回执不会被误报为发送失败。未提交的回执仍按原路径处理失败。
+  3. **同一会话的 withDelivery / promote 串行**（可重入互斥）。后答只撤弹卡时已在 inbox 里的旧条目（指纹记在 hold 任务 checkpoint 与内存里），已在队内的优先答案（`app.work-answer` / `app.secret-answer` / `app.approval-resume`，以及已经提到队前的关卡消息）不整队再撤，避免顺序颠倒。
+  4. **`shouldPromote` 不只看内存 `activeHolds`**：主对话仍有未处理且尚未放行的卡，或本轮 delivery 开始时已判定要 promote 时，提交答案走 promote。重启后优先级仍有效；决定卡由文字关掉后，凭据与审批不阻挡新用户消息。未处理卡超过 15 分钟也放行；持久化放行水线使旧卡不会在后续轮次或重启后重新 hold。放行不更改卡的答案、凭据库或审批授权。前端时间线和侧栏显示「等待你的答复」，不展示停止生成按钮。
+- **验证**：`test/card-hold-promote.test.ts` 与 `test/card-turn-terminate.test.ts` / `test/deferred-approval.test.ts` 覆盖回执保护、失败放回、串行与先答不被后答颠倒、审批卡带旧队列、重启后作答仍优先。
+
+### D260. 工单会话和分身会话里禁止派单、开分身、向其他 Bot 传话
+
+- **日期**：2026-11-27
+- **状态**：已落地
+- **背景**：工单会话（`taskConversationId`，角色提示 `task.md`）当时按 D131 允许开分身，提示词还鼓励把耗时子工作交给 `spawn_subagent`。工具说明要求模型调用后说「已转到后台」然后停，工单又规定「回合结束即交付」，交付内容就是最后那句回复。收口只看工单自己的会话是不是空闲，并不等它拉起的分身跑完，于是派单方收到的回执只是「转分身了」，分身真正做完时工单已经结束，回投被丢掉。工单里再派给其他 Bot、给其他 Bot 发消息、给其他任务补话，以及分身里派单 / 发消息，运行时同样没挡。用户否决了「工单里仍允许开分身、只修收口等子分身」的方案，要求一刀切禁止。
+- **决定**：
+  1. **工单会话和分身会话里，运行时硬拒绝** `assign_task`、`spawn_subagent`、`send_message`、`message_task`。判据看 `thread.taskId`：分身以 `sa` 开头；其余非空且不是 `sched:` 的是工单（任务）会话。拒绝发生在任何写入之前：不建分身行、不建子工单、不发消息、不给其他任务补话。分身不能再开分身仍是 D131 的硬限制，本条把它扩到工单也不能开，并且两类会话都不能派单或传话。
+  2. **拒绝文案**（模型可见，术语按 D228，用「任务」不用「工单」）：任务会话写「任务会话里不能开分身 / 再派任务 / 给其他 Bot 发消息 / 给其他任务补话。把当前任务自己做完，把结论写在最后一条回复里。」分身会话写「分身会话里不能再开分身 / 派任务 / 给其他 Bot 发消息 / 给其他任务补话。把结论写在最后一条回复里即可。」
+  3. **能力清单不列会被拒的工具**：新增 `TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW`，omit `assign_task`、`spawn_subagent`、`send_message`、`message_task`，以及已经在非主对话拒绝的 `stop_all_work`。清单省略不等于从请求体移除，调用仍必被拒（与定时会话同一取舍，见 D230.3）。
+  4. **提示词同步**：`prompts/thread/task.md` 删掉「耗时或可并行的子工作用 spawn_subagent」等鼓励转交的句子，改为明确：这个任务会话里不要开分身、不要向其他 Bot 派单或发消息，自己把任务做完，结论写在最后一条回复里。`prompts/thread/subagent.md` 在已有「不要再开分身、不要派给自己」之外，补上不要向其他 Bot 派单或发消息。`spawn_subagent` / `assign_task` / `send_message` / `message_task` 的工具描述写明工单会话和分身会话里不能调用（口径与定时会话拒绝声明一致）。
+  5. **不拦、也不改**：`report_to_user`（向用户 / 派单方汇报，不是同伴传话）、只读的 `list_tasks` / `get_task` / `list_bots`、取消类（`cancel_task` / `cancel_subagent`）、`send_file`（写入当前会话）、`request_secret`。`stop_all_work` 已在非主对话拒绝，本条不扩大到 bash 等普通工具。「回合结束即交付」本身不变，也不做「drain 等待子分身」——要的是禁止，不是修收口。
+  6. **主对话和定时会话保持现有规则**：主对话仍可派单、开分身、发消息、给任务补话。定时会话仍按 D230 / D231 拒绝派单、开分身和 `message_task`，`send_message` 仍不拦。
+  7. D131 原文不改；它第 3 条里「父会话可以是 DM 或工单会话」的工单部分，以及 `task.md` 鼓励工单开分身的口径，由本条取代。分身不能再分身、不能以 `sched:` 为父会话仍有效。
+- **测试**：`test/collab-session-ban.test.ts` 覆盖从工单会话和分身会话调用上述四件工具均拒绝且不写库，以及主对话负对照、定时会话原有拒绝不回归。改掉按「工单可以开分身」来写的测试（`runtime-hardening.test.ts` 注释、`collaboration-v2.test.ts` 终态工单上 spawn 再丢回投改为拒绝 spawn）。`capability-prompt.test.ts` / `prompt-resident-tools.test.ts` 与提示词快照同步。
+- **回滚**：revert。无数据、配置迁移。历史分身行若父会话仍是已终态工单，回投丢弃的既有逻辑保留。
+
+### D261. 入站附件两阶段流式上传、500MB/1GB/10GB 限额、2GB 归档上限与 1568px/20MB 图片策略
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：原先通过 `POST /api/bots/:id/messages` 的 `multipart/form-data` 整包解析上传附件，大文件会把请求体和文件字节压进 Node 内存；同时图片沿用 2000px 上限、普通附件上限偏紧、默认总配额仅 2048 MB。将入站附件调大到单文件 500 MB 后，如果沿用「先写盘再等定期 GC 清理」或「80% 配额下整份塞进每日备份」，会在上传阶段写满磁盘或生成十几 GB 的每日归档包。
+- **决定**：
+  1. **两阶段流式上传取代发消息 multipart 路径（更新 D132.3）**：
+     - 新增 `POST /api/bots/:id/uploads/stage`（`application/octet-stream` 原始流式直传）与 `DELETE /api/bots/:id/uploads/stage/:stageId`；`POST /api/bots/:id/messages` 彻底删除 `multipart/form-data` 分支，只收 JSON（以 `stagedUploads` 引用已暂存的 `stageId`）。
+     - D132.3 原「发消息接口收 multipart」的写闸门例外改为：`MULTIPART_ROUTES` 仅保留 `POST /api/extensions/import`，新增 `STREAM_UPLOAD_ROUTES` 放行 `POST /api/bots/:id/uploads/stage`；其余带体写请求一律必须为 `application/json`。`src/server.ts` 仅对 `/api/bots/:id/uploads/stage` 将 HTTP 请求超时放宽至 30 分钟。跨 Bot 或不存在的 `DELETE /uploads/stage/:stageId` 返回 404（`staged_not_found`）。
+     - `stageUploadStream` 分块写盘到 `bots/<id>/uploads/.staging/in-<id>.part`（+ `.meta.json`），仅对前 64 KB（`TEXT_PROBE_BYTES`）做 UTF-8/二进制嗅探，不把整文件拉入内存；`commitStagedUploads` 校验无重复、未过期、归属匹配与总批大小后原子迁入 `uploads/`（跨分区仅在必要时复制）。
+  2. **`.staging/` 暂存生命周期与统一进回收站（补充 D180）**：
+     - 每 Bot 在 `.staging/` 最多保留 8 个待发文件，TTL 为 2 小时（`STAGING_UPLOAD_STALE_MS`）。`UploadsGc` 启动时由 `Platform.start()` 立即清扫一次，之后每 30 分钟后台清扫；`reapExpiredInboundStaging` 与 `UploadsGc` 统一通过 `moveUploadsToTrash(..., { origin: 'staging' })` 把过期暂存搬进 `<data>/trash/uploads/<日期>/<botId>/.staging/`（7 天后物理删，不直接 `unlink`/`rmSync`）。
+     - 前端 `ChatInputBar` 在 `pagehide` 且 `!event.persisted` 时用 `keepalive: true` 发送 `DELETE` 清理未发送暂存；`event.persisted === true`（进入浏览器往返缓存 bfcache）时跳过清理，避免恢复页面后发送报错。未选中 Bot 时拦截添加附件，避免制造无 `stageId` 的孤儿条目。
+  3. **入站文件大小与图片上限（取代 D10 中的 2000px 口径）**：
+     - 非图片/普通入站附件单文件上限设为 **500 MB**，单次发送总上限设为 **1 GB**（大附件不把全文塞入模型上下文，Bot 通过路径按需读取）。
+     - 入站图片原图上限设为 **20 MB**，长边上限由 2000px 收紧为 **1568px**（对齐 Anthropic 视觉模型推荐尺寸，压缩后上下文占用可控）。静态图由客户端与服务端 `sharp` 自动缩放到 1568px 盒内；**GIF 维持超长边直接拒绝（不静默丢帧）**，因此 1569–2000px 的动图会被拒绝发送。
+  4. **全局配额默认值升级为 10 GB 与准入硬拒（更新 D116）**：
+     - `uploads.quotaMb` 默认值由 `2048`（2048 MB）升为 **`10240`（10 GB）**；未在 `settings.yaml` 显式写过该键的实例升级后默认采用 10 GB。
+     - 与 D116「超了先删最旧、不拒绝新文件」不同：`stageUploadStream` 在开流前与每块写入前校验「已落盘 `uploads/` + 其他 `.staging/` + 进行中写入字节」，超配额直接拒绝并回 **507** `quota_exceeded`，防止 500 MB 级大文件并发写入瞬间打满磁盘；既有 `UploadsGc` 按保留期/配额回收旧文件的机制保留。
+  5. **每日备份 2 GB `uploads/` 归档上限与省略归因（补充 D152.4 / D229.1）**：
+     - `uploads/` 进入每日备份包除了原有「不超过 `uploads.quotaMb` 80%」之外，新增绝对上限 **`UPLOADS_ARCHIVE_MAX_BYTES = 2 GB`**：任一条件超出即从归档中排除 `uploads/`（仍保留 `home/` 与数据库，除非磁盘余量等触发仅元数据降级），避免 10 GB 默认配额 × 7 份备份拖垮磁盘。
+     - 同步在 `daily-state.json`、`GET /api/system/backup`、`/health.backup` 与设置页数据面板暴露 `uploadsOmittedReason`（`'quota' | 'archive_cap' | 'degraded'`）及清晰中文说明。
+- **验证**：`test/streaming-uploads.test.ts`、`test/pending-attachments.test.ts`、`test/write-guard.test.ts`、`test/backup-maintenance.test.ts` 与全量 `npm run check`、`npm run test:empty-home` 通过；`node scripts/decisions-index.mjs --check` 通过。
+- **回滚**：revert 对应提交。无数据库 schema 变更；若已写入 `settings.yaml` 的 10240 默认值未显式保存，回退代码即恢复 2048 MB。
+
+
+### D262. 供应商报错的失败也能在原任务会话里「重试」：共享 allowlist `['turn_limit','provider_error']`
 
 - **日期**：2026-11-28
 - **状态**：已落地

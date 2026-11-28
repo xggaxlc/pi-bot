@@ -90,6 +90,18 @@ test('第一刀：live 的 token 输入（partial / partialThinking / tools）�
   assert.equal(occurrences(html, '终端命令调用'), 0, '这一轮跑过的工具卡不再进列表');
 });
 
+test('waitingForUser shows a static prompt rather than an empty streaming bubble', async () => {
+  const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
+  const html = await renderUi(h(LiveBubble, {
+    running: true, waitingForUser: true, partial: '', activeBot: BOT,
+    allBots: [BOT], showThinking: true, showTools: true, onSelectBot: () => {},
+  }));
+  assert.match(html, /等待你的答复/);
+  assert.doesNotMatch(html, /data-live-bubble|处理中|animate-pulse/);
+  const { narrowChatLiveBanner } = await importWeb<{ narrowChatLiveBanner: (live: any) => any }>('lib/liveBanner');
+  assert.equal(narrowChatLiveBanner({ running: true, waitingForUser: true }).running, false);
+});
+
 test('第一刀：同一份 token 输入在 LiveBubble 里恰好画一次', async () => {
   const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
 
@@ -568,7 +580,7 @@ test('第四刀：流式隔离贯穿 App / Sidebar / 动作 hook，不再每 tok
     false,
     'App 不得订阅整个 state.threads.live，否则每个流式 token 都会重画整棵 App 树',
   );
-  assert.match(app, /useSlice\(\(state\) => Boolean\(state\.threads\.live\?\.running\)\)/, 'App 只订阅粗粒度 isLiveRunning');
+  assert.match(app, /useSlice\(\(state\) => Boolean\(state\.threads\.live\?\.running && !state\.threads\.live\.waitingForUser\)\)/, 'App 只订阅粗粒度 isLiveRunning');
   assert.match(app, /const handleSelectBot = useCallback/, 'App 传给 ChatArea/Sidebar 的回调必须用 useCallback 稳定');
   assert.match(app, /const topicsPanel = useMemo/, 'topicsPanel 必须 useMemo 稳定');
 

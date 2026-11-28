@@ -78,6 +78,7 @@ export interface BackupStatusPayload {
   ok: boolean | null;
   attemptAt: number | null;
   includesUploads: boolean | null;
+  uploadsOmittedReason?: 'quota' | 'archive_cap' | 'degraded' | null;
   note: string | null;
   retention: { keep: number; keepDays: number };
 }

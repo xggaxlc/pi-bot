@@ -75,3 +75,17 @@ test('终态的情况一个字不改：已完成仍然有结论卡', async () =>
   assert.match(html, /任务执行结论/);
   assert.match(html, /结论：可以合并/);
 });
+
+test('结论卡耗时从 startedAt 起算，缺起点仍显示完成时刻', async () => {
+  const createdAt = 1_700_000_000_000;
+  const startedAt = 1_700_000_000_000 + 20 * 60 * 1000;
+  const completedAt = startedAt + 11 * 60 * 1000;
+  const withStart = await render(task({ status: 'completed', result: '好', createdAt, startedAt, completedAt }));
+  assert.match(withStart, /耗时 11分0秒/);
+  // 若误用 createdAt，会显示 31 分。
+  assert.equal(withStart.includes('31分'), false);
+
+  const noStart = await render(task({ status: 'completed', result: '好', createdAt: 0, startedAt: null, completedAt }));
+  assert.equal(noStart.includes('耗时'), false);
+  assert.match(noStart, /任务执行结论/);
+});

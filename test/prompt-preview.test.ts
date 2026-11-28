@@ -309,13 +309,29 @@ test('消息回复：同会话已完成消息可引用，模型读到服务端�
   assert.equal((await send(foreign.botId, foreign.dmId, original.id)).status, 400);
   assert.equal((await send(foreign.botId, dmId, original.id)).status, 400);
 
-  const form = new FormData();
-  form.set('text', '针对这条回复');
-  form.set('threadId', dmId);
-  form.set('replyToEntryId', original.id);
-  form.set('file', new File(['附件正文'], 'example.txt', { type: 'text/plain' }));
+  const stageRes = await app.request(`http://localhost/api/bots/${botId}/uploads/stage`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-upload-filename': encodeURIComponent('example.txt'),
+      'x-upload-mime': 'text/plain',
+    },
+    body: Buffer.from('附件正文', 'utf8'),
+  });
+  assert.equal(stageRes.status, 200);
+  const { stageId } = (await stageRes.json()) as { stageId: string };
+
   const expected = requestSeq + 1;
-  const response = await app.request(`http://localhost/api/bots/${botId}/messages`, { method: 'POST', body: form });
+  const response = await app.request(`http://localhost/api/bots/${botId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '针对这条回复',
+      threadId: dmId,
+      replyToEntryId: original.id,
+      stagedUploads: [stageId],
+    }),
+  });
   assert.equal(response.status, 200);
   await waitRound(botId, dmId, `第 ${expected} 次响应`);
   const body = (await previewOf(dmId)).body;

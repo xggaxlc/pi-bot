@@ -29,6 +29,7 @@ import {
   handleWorkspacesList,
 } from './platform/workspace-actions.js';
 import { createUsageHook } from './usage.js';
+import { createCardHoldHook } from '../runtime/card-hold.js';
 
 export const ACTION_HANDLERS: Record<string, ActionHandler> = {
   'bots.list': handleBotsList,
@@ -122,6 +123,6 @@ export function createPlatformPlugin(services: PluginServices) {
     tools: [platformTool],
     // G-7 用量采集（R-01 段 2）：`generation` 的 `afterRun`。挂在 `platform` 这个 alwaysOn 扩展上，是为了让**已经
     // 存在的会话**（agent 文档里只存扩展名）当天就带上它，见 `usage.ts` 文件头第 1 条。
-    hooks: [createUsageHook(services)],
+    hooks: [createUsageHook(services), createCardHoldHook()],
   });
 }

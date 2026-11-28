@@ -4,7 +4,7 @@
  * 五条判据（工单 §4）：
  *   1. 运行中的卡不显示「插话」也不显示「继续交代 / 重试」；
  *   2. `failed + turn_limit` 显示「继续交代」（文案来自 `CONTINUE_LABELS`）；
- *   3. `failed + provider_error` **只**显示「重试」（D259：同一路由、不同文案；插话与「继续交代」都不出现）；
+ *   3. `failed + provider_error` **只**显示「重试」（D262：同一路由、不同文案；插话与「继续交代」都不出现）；
  *   4. 点一次只打一次请求（stub `fetch` 计数），`continue` 与 `retry` 走同一条 `POST /api/tasks/:id/continue`、无 body；
  *   5. 失败响应 → 卡上出现错误行，不是空 `catch`。
  *
@@ -107,7 +107,7 @@ test('failed + turn_limit 的卡显示「继续交代」，同一行不出现第
   assert.match(html, />继续</);
 });
 
-test('failed + provider_error 只显示「重试」，不显示「插话」/「继续交代」，供应商原文仍可见（D259）', async () => {
+test('failed + provider_error 只显示「重试」，不显示「插话」/「继续交代」，供应商原文仍可见（D262）', async () => {
   const quota = '模型服务出错：ZCode: [1308][已达到 5 小时的使用上限]';
   const html = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: quota }),
@@ -209,7 +209,7 @@ test('点一次只打一次请求：continue 走 /api/tasks/:id/continue，插�
   }
 });
 
-// ────────────────────────── 4b. provider_error 的「重试」点击链（D259 / UI 验收的交互证据）
+// ────────────────────────── 4b. provider_error 的「重试」点击链（D262 / UI 验收的交互证据）
 
 /**
  * 「重试」不是另一条链路：同一个 `runWorkGesture` → `continueTask` → `POST /api/tasks/:id/continue`，无 body。

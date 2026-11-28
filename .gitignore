@@ -37,3 +37,6 @@ worktrees/
 /models.json.bak-*
 /models-store.json
 /scratch/tmp/
+
+# web 的增量编译缓存（`npx tsc -b web` / check:web 会生成，纯构建产物）
+/web/tsconfig.tsbuildinfo

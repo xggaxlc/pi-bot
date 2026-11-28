@@ -9,7 +9,7 @@
  * | 4 | 真 Platform：单个分身完成 | 不调用 `flushReceiptBatches`，立即收到 `subagent-done`，Outbox `delivered` 与 `delivered_at` 落库 |
  * | 5 | 真 Platform：并发两个分身同时完成 | 各自立即收到 `subagent-done`，零 `work-batch` / `report-batch:` 合批 |
  * | 6 | 真 Platform：工单完成 | 不调用 `flushReceiptBatches`，立即收到 `report:<id>`，Outbox `delivered` 与 `delivered_at` 落库 |
- * | 7 | 真 Platform：父工单已终态下的分身完成 | Outbox 置为 `waived`，不向已终态工单会话投递回执 |
+ * | 7 | 真 Platform：工单会话不能再开分身（D260）；父终态丢回投见用例 9 / work-wire |
  * | 8 | 真 Platform：历史/未决 pending 行 | `flushReceiptBatches()` 无等待立即清仓补投 |
  * | 9 | 真 Platform：巡检重交分身时父工单已终态 | `sweepReceiptsOnce()` 将其置为 `waived` |
  * | 10 | 真 Platform：父 DM 忙碌时分身直投 + Stop 撤回 | 队列仅有一条回执，Stop 后原位推进 `:re`，`failure_retries` 为 0 |
@@ -366,7 +366,7 @@ test('6. 真 Platform：工单完成后立即交付到派单方 DM，不调用 f
   assert.equal(out.activeRequestId, `report:${taskId}`);
 });
 
-test('7. 真 Platform：父工单已终态下的分身完成后立即标为 waived，不向工单会话投回执', async () => {
+test('7. 真 Platform：工单会话不能再开分身（D260）；父终态丢回投仍由用例 9 / work-wire 覆盖', async () => {
   const pm = await newBot();
   const worker = await newBot();
   const assigned = await platform.assignTask({
@@ -380,34 +380,16 @@ test('7. 真 Platform：父工单已终态下的分身完成后立即标为 waiv
 
   await waitFor(() => platform.db.getTask(taskId)?.status === 'completed', 'parent work order completed');
   const woSession = String(platform.db.getTask(taskId)!.taskConversationId);
+  const before = platform.db.listSubagents({ botId: worker.id, limit: 1000 }).length;
 
   const spawned = await platform.work.spawnSubagent({
     conversationId: woSession,
     spec: 'HOLD:term_parent TAG:TERM_SA',
     title: '晚于父工单完成的分身',
   });
-  assert.equal(spawned.ok, true, spawned.message);
-  const runId = spawned.runId!;
-
-  await waitFor(() => held.has('term_parent'), 'subagent running');
-  sendSseReply(held.get('term_parent')!, 'IMM-TERM-SA-ANSWER');
-  held.delete('term_parent');
-
-  await waitFor(
-    () => {
-      const row = platform.db.getSubagent(runId);
-      return row?.status === 'completed' && row.progress === '已完成';
-    },
-    'subagent settled after terminal parent work order',
-  );
-
-  assert.equal(getReceiptForWork(platform.db.db, runId)?.status, 'waived');
-  const woEntries = await platform.transcript(woSession);
-  assert.equal(
-    woEntries.some((entry) => entry.notice === 'subagent-done' && entry.taskId === runId),
-    false,
-    '父工单已终态，不投 subagent-done 到工单会话',
-  );
+  assert.equal(spawned.ok, false);
+  assert.match(spawned.message, /任务会话里不能开分身/);
+  assert.equal(platform.db.listSubagents({ botId: worker.id, limit: 1000 }).length, before, '不建分身行');
 });
 
 test('8. pending 未决行：flushReceiptBatches() 默认无等待立即清仓', async () => {

@@ -139,7 +139,7 @@ export function registerTasks(app: Hono, platform: Platform): void {
   });
 
   /**
-   * 「继续」/「重试」：把停住的工单（轮次上限 / 供应商报错）从原任务会话接着跑（D146 / D259）。
+   * 「继续」/「重试」：把停住的工单（轮次上限 / 供应商报错）从原任务会话接着跑（D146 / D262）。
    *
    * 两种 `failure_reason` 共用这一条路由：`turn_limit` 的按钮叫「继续交代」，`provider_error` 的叫「重试」
    * （前端按同一份 allowlist 分流）。body 可空，这个动作不收集新指令（「继续交代」是分身输入框的词）。幂等靠

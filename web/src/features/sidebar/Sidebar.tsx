@@ -231,6 +231,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       bot={bot}
       isActive={bot.id === activeBotId}
       running={isBotCurrentlyActive(bot.id, activeBotId, isLiveRunning, runningBotIds, botStatuses)}
+      waitingForUser={botStatuses[bot.id] === 'waiting'}
       unread={unreadOfBot(bot.id, unreadByBot, activeBotId)}
       pendingApprovalsCount={pendingApprovalsByBotId.get(bot.id) ?? 0}
       botSchedules={schedulesByBotId.get(bot.id) ?? []}

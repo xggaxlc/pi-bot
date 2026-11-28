@@ -128,7 +128,7 @@ test('DM 对话运行中会广播 bot_status 且切到其他 Bot 的 connected �
   });
   const dmB = await platform.ensureDmThread(botB.id);
 
-  const statusEvents: Array<{ botId: string; status: 'idle' | 'busy' }> = [];
+  const statusEvents: Array<{ botId: string; status: 'idle' | 'busy' | 'waiting' }> = [];
   const off = platform.events.subscribe((event: PlatformEvent) => {
     if (event.type === 'bot_status') statusEvents.push(event.data);
   });
@@ -208,7 +208,7 @@ test('分身生命周期 queued->running->completed 同样经 WorkRuntime apply 
   });
   const dmC = await platform.ensureDmThread(botC.id);
 
-  const statusEvents: Array<{ botId: string; status: 'idle' | 'busy' }> = [];
+  const statusEvents: Array<{ botId: string; status: 'idle' | 'busy' | 'waiting' }> = [];
   const subagentEvents: Array<{ id: string; botId: string; status: string; title: string }> = [];
   const off = platform.events.subscribe((event: PlatformEvent) => {
     if (event.type === 'bot_status') statusEvents.push(event.data);

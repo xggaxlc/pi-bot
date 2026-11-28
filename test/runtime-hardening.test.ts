@@ -310,7 +310,7 @@ test('并发与配额保护: runtime.concurrency 严格拦截超额任务派发�
   assert.equal(assignAfterSlotFreed.ok, true);
   assert.equal(platform.db.countRunning(quotaBot.id), 2, '新任务进入后并发数重新恢复为 2');
 
-  // 6. 分身会话里不能再开分身。工单会话可以（这里只断拒绝路径）。
+  // 6. 分身会话里不能再开分身（D131 / D260；工单会话同样不能，见 test/collab-session-ban.test.ts）。
   const ownerRuntimeId = await createLiveOwner('nested-subagent-owner');
   const nested = await platform.createTaskWorkerConversation({
     botId: quotaBot.id,

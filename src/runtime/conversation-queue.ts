@@ -17,8 +17,10 @@ import type { LiveStateView, ThreadAttachment } from './live-view.js';
 import { replyContext } from './message-reply.js';
 import type { MessageReply } from '../contracts/thread.js';
 import { isHandoffRequest } from './work-ids.js';
+import { createLogger } from '../log.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;
+const log = createLogger('conversation-queue');
 
 /**
  * One input waiting in a conversation's queue, snapshotted before an abort so it can be put back afterwards
@@ -49,8 +51,57 @@ export interface ConversationQueueDeps {
   clearWithdrawnReceipt?: (requestId: string) => void;
 }
 
+/** 卡片答案 / 凭据回执 / 审批恢复：已在队内、排在旧队列之前时不应再整队撤一遍（D259）。 */
+export const PRIORITY_ANSWER_ENTRY_KINDS = new Set([
+  'app.work-answer',
+  'app.secret-answer',
+  'app.approval-resume',
+]);
+
+export function isPriorityAnswerItem(item: QueuedInput): boolean {
+  return PRIORITY_ANSWER_ENTRY_KINDS.has(item.entry?.kind ?? '');
+}
+
+/** 用来认出「弹卡时已经在 inbox 里」的那批条目（重交后 id 会变，内容与 requestId 不变）。 */
+export function queuedItemFingerprint(item: QueuedInput): string {
+  return JSON.stringify({
+    kind: item.entry?.kind ?? 'app.chat',
+    requestId: item.requestId ?? '',
+    content: item.content,
+  });
+}
+
+export type WithdrawPredicate = (item: QueuedInput) => boolean;
+
+/** 同一会话上的撤队重交串行执行，避免并发 snapshot / abort / 重交打乱或丢掉 inbox。 */
+class ConversationMutex {
+  private readonly tails = new Map<string, Promise<void>>();
+
+  async run<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.tails.get(conversationId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.tails.set(conversationId, current);
+    try {
+      await prev;
+    } catch {
+      // 上一段自己的错误由它的调用方处理，不堵住后续。
+    }
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.tails.get(conversationId) === current) this.tails.delete(conversationId);
+    }
+  }
+}
+
 /** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
 export class ConversationQueue {
+  private readonly promoteMutex = new ConversationMutex();
+
   /**
    * 正在执行 `interruptQueueItem`（abort 旧 run → 重投目标消息）的会话计数。
    * 在 abort 已落盘、目标消息尚未重投进队列的瞬时窗口内，让 `conversationBusy` 保持为真，
@@ -207,6 +258,12 @@ export class ConversationQueue {
   ): Promise<void> {
     for (const item of items) {
       if (isHandoffRequest(item.requestId)) continue;
+      // 审批恢复（`app.approval-resume`）在这里**无条件**丢掉，包括「用户已经批准、但这一轮还来不及消费」的那条。
+      // `abortWithQueueRecovery` 先调 `releaseApprovals`（未决审批置 `denied`、`status='allowed' AND consumed_at
+      // IS NULL` 的 grant 一并置已消费）再 `abort()`，所以重放它等于拿被吊销的授权去叫醒一个刚被停下的会话。
+      // 取舍：用户按了停止就是要停，宁可下次遇到同样的调用重新弹一次审批，也不在停止之后悄悄补跑一条他自己
+      // 叫停的工具调用；授权行本身没有遗留（`releaseApprovals` 已经把它们消费掉），所以这里不需要额外清理。
+      if (item.entry?.kind === 'app.approval-resume') continue;
       if (isEmptyContent(item.content)) continue;
       await this.submitRequeued(conversation, item, item.mode, context);
       if (progress && (item.entry?.kind ?? 'app.chat') === 'app.chat') progress.requeuedUserMessages += 1;
@@ -504,6 +561,137 @@ export class ConversationQueue {
         return false;
       }, ctx)) ?? false
     );
+  }
+
+  /**
+   * D259：在会话仍被卡片 hold 住时，先撤掉当前 inbox 里需要让路的 followUp，提交优先 input，再按原序放回。
+   * 底座按 submission id 顺序 place，所以必须重交，不能只调换数组位置。
+   * 已在队内的优先答案默认不撤（后答不得把先答整队撤一遍导致颠倒）。
+   * 不走 `abortWithQueueRecovery`：那会 `conversation.abort()` 拆掉 hold，还会 `releaseApprovals`。
+   */
+  async promoteThenSubmit(
+    conversation: Conversation,
+    conversationId: string,
+    submitPriority: () => Promise<void>,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
+    await this.promoteMutex.run(conversationId, async () => {
+      const queued = await this.snapshotQueuedInputs(conversationId);
+      const shouldWithdraw = options.shouldWithdraw ?? ((item) => !isPriorityAnswerItem(item));
+      const toWithdraw = queued.filter((item) => shouldWithdraw(item) && !isHandoffRequest(item.requestId));
+      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
+      let submitError: unknown;
+      try {
+        await submitPriority();
+      } catch (error) {
+        submitError = error;
+      }
+      try {
+        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+      } catch (requeueError) {
+        if (submitError === undefined) submitError = requeueError;
+        else log.warn(`requeue after promote failed in ${conversationId}`, requeueError);
+      }
+      if (submitError !== undefined) throw submitError;
+    });
+  }
+
+  /**
+   * D259 / D239：把已经在 inbox 里的那条提交提到「已在队内的优先答案」之后、旧队列之前。
+   * 若它已经在目标位置，不撤队。
+   */
+  async promoteExistingSubmission(
+    conversation: Conversation,
+    conversationId: string,
+    submissionId: string,
+    options: { shouldWithdraw?: WithdrawPredicate } = {},
+  ): Promise<void> {
+    await this.promoteMutex.run(conversationId, async () => {
+      const queued = await this.snapshotQueuedInputs(conversationId);
+      const priority = queued.find((item) => String(item.id) === String(submissionId));
+      if (!priority) return;
+      const shouldWithdraw = options.shouldWithdraw ?? ((item) => !isPriorityAnswerItem(item));
+      const keep = queued.filter((item) => String(item.id) !== String(submissionId) && !shouldWithdraw(item));
+      const desiredIndex = keep.length;
+      const currentIndex = queued.findIndex((item) => String(item.id) === String(submissionId));
+      if (currentIndex === desiredIndex) return;
+      // The user message is already accepted. Leave its submission intact; only older background items need new ids.
+      const toWithdraw = queued.filter(
+        (item) => String(item.id) !== String(submissionId) && shouldWithdraw(item) && !isHandoffRequest(item.requestId),
+      );
+      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
+      let submitError: unknown;
+      try {
+        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+      } catch (error) {
+        submitError = error;
+        try {
+          await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+        } catch (requeueError) {
+          log.warn(`requeue after promote failed in ${conversationId}`, requeueError);
+        }
+      }
+      if (submitError !== undefined) throw submitError;
+    });
+  }
+
+  /**
+   * 只 abort 指定的 inbox 条目，不 abort 整个会话。
+   * 带 requestId 的条目在 abort 前写撤回意图、abort 后对未被真正撤回的条目清掉意图（D258 / #512-1）。
+   * 整段包在 `runWithRecovery` 里，避免巡检在崩溃窗口把回执判死。
+   */
+  private async withdrawCurrentInbox(conversation: Conversation, conversationId: string, items: QueuedInput[]): Promise<QueuedInput[]> {
+    if (items.length === 0) return [];
+    return this.runWithRecovery(conversationId, async () => {
+      const cid = conversationIdOf(conversationId);
+      for (const item of items) {
+        if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
+      }
+      let abortError: unknown;
+      try {
+        for (const item of items) {
+          const numericId = Number(item.id);
+          if (!Number.isSafeInteger(numericId) || numericId <= 0) continue;
+          await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+        }
+      } catch (error) {
+        abortError = error;
+      }
+      const withdrawn = await this.withdrawnQueuedItems(items);
+      for (const item of items) {
+        if (item.requestId === undefined || item.requestId === '') continue;
+        if (withdrawn.includes(item)) continue;
+        this.deps.clearWithdrawnReceipt?.(item.requestId);
+      }
+      if (abortError !== undefined) {
+        try {
+          await this.requeueWithdrawnTracked(conversation, withdrawn, ctx);
+        } catch (error) {
+          log.warn(`requeue after partial withdrawal failed in ${conversationId}`, error);
+        }
+        throw abortError;
+      }
+      return withdrawn;
+    });
+  }
+
+  /**
+   * 按序重交；每成功一条就从 `items` 里去掉，失败时调用方仍拿得到还没放回的条目。
+   */
+  private async requeueWithdrawnTracked(
+    conversation: Conversation,
+    items: QueuedInput[],
+    context: Context,
+  ): Promise<void> {
+    while (items.length > 0) {
+      const item = items[0]!;
+      if (isHandoffRequest(item.requestId) || isEmptyContent(item.content)) {
+        items.shift();
+        continue;
+      }
+      await this.submitRequeued(conversation, item, item.mode, context);
+      items.shift();
+    }
   }
 }
 

@@ -36,7 +36,8 @@ import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { FollowUpService } from './followups.js';
-import { entryIdOf } from './ids.js';
+import { CardHoldService } from './card-hold.js';
+import { conversationIdOf, entryIdOf } from './ids.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { createMigrations } from './migrations.js';
@@ -93,6 +94,7 @@ import type { WorkDecisions } from './work-decisions.js';
 import { bootWorkItems } from './work-items-boot.js';
 import type { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
+import { INDEX_QUEUE_BACKPRESSURE } from './live-view.js';
 
 export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type {
@@ -113,6 +115,17 @@ export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+// Background recall seeding runs after startup listen() and yields across macrotasks because
+// NodeSqliteStorage settles reads synchronously via resolved promises (microtasks only).
+const REINDEX_INITIAL_DELAY_MS = 50;
+const REINDEX_THREAD_PAUSE_MS = 10;
+const REINDEX_SKIP_YIELD_COUNT = 16;
+const REINDEX_SKIP_BUDGET_MS = 15;
+/** How long the seeder waits for the chunk queue to drain before resuming (per thread, bounded on purpose). */
+const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
+/** Backpressure ping interval while waiting for the queue to drain. */
+const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
+
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
   readonly store: DomainStore;
@@ -126,6 +139,7 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
+  private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
 
@@ -161,8 +175,10 @@ export class Platform {
   private readonly decisions: WorkDecisions;
   private readonly secretRequests: SecretRequests;
   private readonly runningConversations = new Map<string, string>();
-  private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy'>();
+  private readonly waitingConversations = new Set<string>();
+  private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy' | 'waiting'>();
   private stopping = false;
+  private reindexCancel?: () => void;
   private eventsUnsub?: () => void;
   private globalRevision = 0;
 
@@ -203,8 +219,8 @@ export class Platform {
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       enqueueDmDistill: (conversationId, reason) => this.enqueueDmDistill(conversationId, reason),
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
-      handleLiveRunningChange: (conversationId, botId, running) =>
-        this.handleLiveRunningChange(conversationId, botId, running),
+      handleLiveRunningChange: (conversationId, botId, running, waitingForUser) =>
+        this.handleLiveRunningChange(conversationId, botId, running, waitingForUser),
       refreshMemory: (conversationId) => this.refreshMemory(conversationId),
       toThreadEntry: (record) => this.toThreadEntry(record),
       subscribe: () => { this.conversations.startCommitObserver(); return () => {}; },
@@ -225,6 +241,8 @@ export class Platform {
       extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
       entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
       recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),
+      withCardHoldDelivery: (conversationId, fn) => this.cardHold.withDelivery(conversationId, fn),
+      submitPriorityInput: (conversation, draft) => this.cardHold.submitPriorityInput(conversation, draft),
     });
 
     this.usagePost = c.usagePost;
@@ -236,6 +254,14 @@ export class Platform {
     this.work = c.work;
     this.uploads = c.uploads;
     this.conversations = c.conversations;
+    this.cardHold = new CardHoldService({
+      db: this.db,
+      conversations: () => this.conversations,
+      onWarning: async (conversationId, message) => {
+        const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+        if (conversation) await this.conversations.writeSystemNote(conversation, message);
+      },
+    });
     this.activityFeed = c.activityFeed;
     this.decisions = c.decisions;
     this.secretRequests = c.secretRequests;
@@ -304,6 +330,7 @@ export class Platform {
       this.dmDistillTask,
       this.workTask,
       this.scheduler.routineTask,
+      this.cardHold.task,
     ]);
     installFollowUpTask(this.registry, this.followUps.followUpTask);
 
@@ -386,9 +413,12 @@ export class Platform {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.reindexCancel?.();
+    this.reindexCancel = undefined;
     this.eventsUnsub?.();
     this.eventsUnsub = undefined;
     this.runningConversations.clear();
+    this.waitingConversations.clear();
     this.publishedBotStatuses.clear();
     this.environmentsPool.closeAll();
     this.scheduler.stop();
@@ -400,6 +430,9 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
+    // 10s deadline (override `PI_BOT_INDEX_STOP_FLUSH_MS`): an unbounded flush made `stop()` itself the outage —
+    // a 35k-chunk backlog took 112s, so a restart or a second upgrade in that window hit `TimeoutStopSec`.
+    // Leftovers stay queued *and* un-watermarked, so the next boot re-seeds them; nothing is lost.
     try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
     try { await this.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
     try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
@@ -497,25 +530,84 @@ export class Platform {
   subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined { return this.live.toThreadEntry(record); }
 
+  private waitForReindexSlot(delayMs: number): Promise<boolean> {
+    if (this.stopping) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cancel = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
+        resolve(false);
+      };
+      this.reindexCancel = cancel;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
+        resolve(!this.stopping);
+      }, delayMs);
+      timer.unref?.();
+    });
+  }
+
+  /**
+   * Keep the chunk queue under its cap while seeding: without this the cold reindex enqueues ~30k entries faster
+   * than the 25-chunks-per-tick drain retires them (941MB RSS peak), and `INDEX_QUEUE_MAX` starts dropping.
+   */
+  private async drainIndexQueueBeforeSeeding(): Promise<void> {
+    if (this.live.indexQueueStats().pending <= INDEX_QUEUE_BACKPRESSURE) return;
+    const started = Date.now();
+    while (
+      !this.stopping &&
+      this.live.indexQueueStats().pending > INDEX_QUEUE_BACKPRESSURE &&
+      Date.now() - started < REINDEX_QUEUE_DRAIN_TIMEOUT_MS
+    ) {
+      if (!(await this.waitForReindexSlot(REINDEX_QUEUE_DRAIN_POLL_MS))) return;
+    }
+  }
+
   private async reindexThreads(): Promise<void> {
-    this.conversations.startCommitObserver();
-    const threads = await this.threads.threads();
-    for (const thread of threads) {
-      this.live.rememberBot(thread.conversationId, thread.botId);
+    try {
+      this.conversations.startCommitObserver();
+      const threads = await this.threads.threads();
+      for (const thread of threads) {
+        this.live.rememberBot(thread.conversationId, thread.botId);
+      }
+      // Yield via macrotask before scanning threads so httpServer.listen() and /health are never starved.
+      if (!(await this.waitForReindexSlot(REINDEX_INITIAL_DELAY_MS))) return;
+      let scanned = 0;
+      let skipped = 0;
+      let skippedSinceYield = 0;
+      let sliceStart = performance.now();
+      for (let i = 0; i < threads.length && !this.stopping; i += 1) {
+        const outcome = await this.conversations.seedThreadIndex(threads[i]!.conversationId, this.memoryDb);
+        if (outcome === 'scanned') scanned += 1;
+        else skipped += 1;
+        if (i + 1 >= threads.length) break;
+        if (outcome === 'scanned') {
+          await this.drainIndexQueueBeforeSeeding();
+          if (!(await this.waitForReindexSlot(REINDEX_THREAD_PAUSE_MS))) return;
+          skippedSinceYield = 0;
+          sliceStart = performance.now();
+        } else {
+          skippedSinceYield += 1;
+          if (skippedSinceYield >= REINDEX_SKIP_YIELD_COUNT || performance.now() - sliceStart >= REINDEX_SKIP_BUDGET_MS) {
+            if (!(await this.waitForReindexSlot(0))) return;
+            skippedSinceYield = 0;
+            sliceStart = performance.now();
+          }
+        }
+      }
+      if (!this.stopping) {
+        log.info(
+          `seeded recall index for ${threads.length} thread(s) (scanned=${scanned}, unchanged=${skipped}, on-demand subscriptions active)`,
+        );
+      }
+    } catch (error) {
+      if (!this.stopping) log.warn('background recall index seeding failed', error);
     }
-    // P-b: Seed missing recall chunks in bounded batches without opening permanent per-thread watches.
-    const CONCURRENCY = 8;
-    for (let i = 0; i < threads.length && !this.stopping; i += CONCURRENCY) {
-      const batch = threads.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        batch.map((thread) => {
-          if (this.stopping) return Promise.resolve();
-          const alreadyIndexed = this.memoryDb.indexedEntries(thread.conversationId);
-          return this.conversations.seedThreadIndex(thread.conversationId, alreadyIndexed);
-        }),
-      );
-    }
-    log.info(`seeded recall index for ${threads.length} thread(s) (on-demand subscriptions active)`);
   }
 
   // ------------------------- collaboration (`work.ts` & `collab-service.ts`)
@@ -540,6 +632,25 @@ export class Platform {
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
+  async submitSecretRequest(input: Parameters<SecretRequests['submitSecretRequest']>[0]) { return await this.secretRequests.submitSecretRequest(input); }
+  /**
+   * 用户消息已经写入之后（D239）：关卡并（若本轮因此可以结束 hold）把这句新消息提到队列最前。
+   * 必须在 `withDelivery` 里关卡，避免 hold 任务在答案入队前把旧队列接走。
+   */
+  async finalizeUserMessageCards(conversationId: string, submissionId: string): Promise<number> {
+    let closed = 0;
+    try {
+      await this.cardHold.withDelivery(conversationId, async () => {
+        closed = this.closeDecisionsAnsweredByText(conversationId);
+        this.extensionHost.closeCardsOnUserMessage(conversationId);
+        await this.cardHold.afterUserMessage(conversationId, submissionId);
+      });
+    } catch (error) {
+      // 提交已经成功；关卡/排序异常不能让 HTTP 报发送失败。
+      await this.cardHold.releaseWithWarning(conversationId, '消息已发送，但关闭等待卡片失败，已恢复处理队列。', error);
+    }
+    return closed;
+  }
   closeDecisionsAnsweredByText(conversationId: string): number { return this.decisions.closeAnsweredByText(conversationId); }
 
   // -------------------------------------- uploads (`uploads-service.ts`)
@@ -585,11 +696,15 @@ export class Platform {
   promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }) { return promoteSkillImpl(this.db, input); }
 
   // ---------------------------------------------------------------- status
-  private isBotBusy(botId: string): boolean {
-    for (const ownerBotId of this.runningConversations.values()) {
-      if (ownerBotId === botId) return true;
+  private botStatus(botId: string): 'idle' | 'busy' | 'waiting' {
+    let waiting = false;
+    for (const [conversationId, ownerBotId] of this.runningConversations) {
+      if (ownerBotId !== botId) continue;
+      if (!this.waitingConversations.has(conversationId)) return 'busy';
+      waiting = true;
     }
-    return this.db.countRunning(botId) > 0 || this.db.countRunningSubagents(botId) > 0 || this.db.countRunningSchedules(botId) > 0;
+    if (this.db.countRunning(botId) > 0 || this.db.countRunningSubagents(botId) > 0 || this.db.countRunningSchedules(botId) > 0) return 'busy';
+    return waiting ? 'waiting' : 'idle';
   }
 
   private handleWorkStatusChange(workId: string): void {
@@ -602,14 +717,16 @@ export class Platform {
 
   private emitBotStatusIfChanged(botId: string): void {
     if (this.stopping || !botId) return;
-    const next: 'idle' | 'busy' = this.isBotBusy(botId) ? 'busy' : 'idle';
+    const next = this.botStatus(botId);
     const prev = this.publishedBotStatuses.get(botId) ?? 'idle';
     if (prev === next) return;
     this.publishedBotStatuses.set(botId, next);
     this.events.publish({ type: 'bot_status', data: { botId, status: next } });
   }
 
-  private handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean): void {
+  private handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean, waitingForUser = false): void {
+    if (running && waitingForUser) this.waitingConversations.add(conversationId);
+    else this.waitingConversations.delete(conversationId);
     const prevBotId = this.runningConversations.get(conversationId);
     const resolvedBotId = botId || prevBotId || this.threads?.botIdOf(conversationId);
     if (running && resolvedBotId) {
@@ -625,9 +742,9 @@ export class Platform {
     }
   }
 
-  botStatuses(): Record<string, 'idle' | 'busy'> {
-    const statuses: Record<string, 'idle' | 'busy'> = {};
-    for (const bot of this.store.listBots()) statuses[bot.id] = this.isBotBusy(bot.id) ? 'busy' : 'idle';
+  botStatuses(): Record<string, 'idle' | 'busy' | 'waiting'> {
+    const statuses: Record<string, 'idle' | 'busy' | 'waiting'> = {};
+    for (const bot of this.store.listBots()) statuses[bot.id] = this.botStatus(bot.id);
     return statuses;
   }
 

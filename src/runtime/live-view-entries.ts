@@ -115,6 +115,28 @@ export interface FormatThreadEntryDeps {
   dispatchToolName: string;
 }
 
+/**
+ * Internal model-resume / wake entries that are never rendered as user-visible rows
+ * (neither in the transcript nor in the pending composer queue while waiting in `pi.inbox`).
+ */
+export function isHiddenInternalEntry(
+  entry: { kind?: unknown; data?: { wake?: unknown } } | undefined,
+): boolean {
+  if (!entry) return false;
+  if (
+    entry.kind === 'app.work-answer' ||
+    entry.kind === 'app.secret-answer' ||
+    entry.kind === 'app.approval-resume' ||
+    entry.kind === 'app.ext-action-reply'
+  ) {
+    return true;
+  }
+  if (entry.kind === 'app.scheduled-report' && entry.data?.wake === true) {
+    return true;
+  }
+  return false;
+}
+
 export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDeps): ThreadEntry | undefined {
   const id = String(record.id);
   const base = {
@@ -155,14 +177,9 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     // read here — before the "no model → nothing to render" bail-out further down.
     return formatWorkProgressEntry(base, record.data, (progressId) => deps.decisionOf(progressId));
   }
-  if (
-    record.kind === 'app.work-answer' ||
-    record.kind === 'app.secret-answer' ||
-    record.kind === 'app.approval-resume' ||
-    record.kind === 'app.ext-action-reply'
-  ) {
-    // Internal resume inputs (decision cards / secret requests / deferred approvals / extension card replies)
-    // are recorded in the transcript for the model, not rendered as user chat bubbles.
+  if (isHiddenInternalEntry({ kind: record.kind, data: record.data as { wake?: unknown } | undefined })) {
+    // Internal resume/wake inputs (decision cards / secret requests / deferred approvals /
+    // extension card replies / scheduled wake prompts) are for the model, not rendered as user rows.
     return undefined;
   }
   if (record.kind === 'app.secret-request') {

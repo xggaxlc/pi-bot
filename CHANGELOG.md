@@ -6,7 +6,7 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
-## v0.38.11 — 未发布
+## v0.38.17 — 未发布
 
 ### 用户可见
 
@@ -16,12 +16,146 @@
 ### 升级须知
 
 - 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复（与本单无关，沿用既有行为）。
-- 从 v0.38.10 升上来不涉及数据库结构变更、不涉及数据迁移、无配置迁移，无需额外磁盘空间；升级后已有的 `status='failed' AND failure_reason='provider_error'` 行会立即出现「重试」。
+- 本单不涉及数据库结构变更、不涉及数据迁移、无配置迁移，无需额外磁盘空间；升级后已有的 `status='failed' AND failure_reason='provider_error'` 行会立即出现「重试」。
 
 ### 内部
 
-- D259：`provider_error` 也可在原任务会话里续跑 —— `src/contracts/work.ts` 新增 `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` 与 `isResumableFailureReason()`，`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState` 五个点统一读这一处判据（前端直接 import contracts，不再抄字面量）。CAS 改成 `failure_reason IN (?, ?)` 绑参数；进度按原原因分叉成「继续中 / 重试中（第 N 轮）」。
+- D262：`provider_error` 也可在原任务会话里续跑 —— `src/contracts/work.ts` 新增 `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` 与 `isResumableFailureReason()`，`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState` 五个点统一读这一处判据（前端直接 import contracts，不再抄字面量）。CAS 改成 `failure_reason IN (?, ?)` 绑参数；进度按原原因分叉成「继续中 / 重试中（第 N 轮）」。
 - `message_task` 有意**仍只放行** `failed + turn_limit`（对供应商报错放行会让正文被静默忽略）；不做自动重试、不换模型重试、不加 `retry_task` 工具、无新状态 / 新表 / 新设置 / feature flag。
+
+## v0.38.16 — 2026-11-27
+
+### 用户可见
+
+- **大文件可以直接传了，还能看进度**：选完文件就开始传到服务端的暂存区，界面上有每个文件的百分比、失败能重试、移除会立刻清理服务端暂存；点发送时才把这些文件正式收进会话。上传中断（切后台、刷新）不会留下半截文件——服务端 2 小时内自动清掉。
+- **单文件上限提到 500MB，单次发送最多 1GB**：总存储配额默认从 2GB 提到 10GB。
+- **图片长边默认压到 1568px**（原图可以到 20MB）：这是主流视觉模型的推荐尺寸，2x retina 截图不受影响。**代价是 1920 宽以上的动图现在会被拒**（以前 2000px 能发），屏幕录制类动图需要先裁剪。
+- **上传中的附件不能急着发**：会提示「附件仍在上传中，请稍候再发送」。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移。
+- **`POST /api/bots/:id/messages` 不再接受 `multipart/form-data`（破坏性变更）**：只收 `application/json` + `stagedUploads`。**升级后请强制刷新前端**（`Ctrl+Shift+R`）；仍在跑旧前端的标签页/手机会在上传时收到 415，需要刷新页面才能上传附件。自建脚本或外部集成如果直接往这个端点发 multipart，也要改成先 `POST .../uploads/stage` 再带 `stagedUploads` 提交。扩展导入（`/api/extensions/import`）仍走 multipart，不受影响。
+- **附件总配额默认值 2GB → 10GB**：只对没有显式设置过 `uploads.quotaMb` 的实例生效；你已经手动改过的值不受影响。磁盘空间要留够。
+- **每日备份有 2GB 归档上限**：`uploads/` 超过 2GB 时，**整份附件不进备份**（不是跳过超出部分），界面上会明确提示「这些文件没有其他备份」。重要文件请自行另存。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #541：`uploads/stage` 段流式落 `<data>/bots/<id>/uploads/.staging/<stageId>.part`（`stageId` = `in-` + 16 字节随机 hex，文件名只进 meta 并在转正时 `path.basename` + 白名单字符 + 80 字符截断）；提交时同目录 `renameSync` 原子转正。配额准入用 `activeStagingBytes` / `activeStagingCountByBot` / `storageGeneration` 做并发安全的实时扣减，开流前与每块写入前各校验一次（超限 507 并删除半截文件）；`STAGING_UPLOAD_STALE_MS` 24h → 2h，`sweepStaleStagingOnce` 由 `UploadsGc.armStaging` 每 30 分钟跑一轮，`runOnce` 里既有的 staging 清扫在 `Platform.start()` → `applyRetention()` → `runUploadsGcNow()` 链上启动即生效。文本 UTF-8 嗅探改 64KB 头部切片（`TEXT_PROBE_BYTES`，切片边界正确裁剪多字节字符）。备份侧 `UPLOADS_ARCHIVE_MAX_BYTES` + `uploadsOmittedReason` 三值（`quota` / `archive_cap` / `degraded`）。
+- 门禁：2610 pass / 0 fail（pre-commit 全量 typecheck + lint + npm test，330.7s；`npm run test:empty-home` 2610 pass / 0 fail，316.4s；`npm run prompt:snapshot` 5 个场景与快照一致，全部在预算内）。
+
+## v0.38.15 — 2026-11-27
+
+### 用户可见
+
+- **审批挂起后，模型不会再一边等一边继续干活**：以前同一轮里既有放行工具又有要审批的工具时，模型拿到放行结果常常不停，一边挂着审批一边继续跑几十轮、不断弹新卡。现在这一轮就地停下，等你决定；批准/拒绝后继续，任务照常跑完。
+- **批准后立刻生效**：以前审批结果要等整轮跑完才注入，界面上看到「已批准（排队中）」却迟迟不动。现在活跃轮次里会在下一个工具边界立即生效。
+- **待处理队列不再出现内部提示**：以前队列里会冒出一串「用户已批准/拒绝工具调用审批…（排队中）」的原始指令文本，那是平台内部恢复用的，不该给用户看。现在隐藏，实际投递不受影响。
+- **任务会话和分身会话里不能叫别人帮忙了**：被派去执行任务的 Bot，不能再往下派单、开分身或给其他 Bot 传话——这是用户拍板的一刀切规则，避免无限套娃和失控的副作用。需要你决定或汇报进度时，它会用 `report_to_user` 把信息推给你。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **子会话协作禁令（行为变化，影响 Bot 记忆/自定义提示词）**：任务会话（工单）和分身会话里，`assign_task` / `spawn_subagent` / `send_message` / `message_task` 一律拒绝，能力清单里也不再列出。如果你给某个 Bot 的自定义提示词或记忆里写着「工单里再开分身/派单/传话」，升级后会失败（报错文本会引导它改用 `report_to_user` 或自己做完）。主对话与定时会话的行为不变（定时会话里 `send_message` 仍然可用）。
+- **审批语义变化**：审批挂起后本轮的后续工具调用会被拦截并立即停轮（不再继续跑）；活跃轮次的审批结果改走 `steer` 即时注入，处于 card-hold（弹卡等待）时仍走 `followUp` 保持队列优先顺序；点停止后，**已批准但还没消费的那次授权一并作废**，下次遇到同样的调用会重新问你。
+- **待处理队列不再显示内部恢复提示**（`app.approval-resume` / `app.work-answer` / `app.secret-answer` / `app.ext-action-reply` / 唤醒类定时回执）：这些条目仍在内部投递，只是前端不展示；代价是它们不能在队列面板里单独取消，只能按停止。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #537 / #539：新增 `src/runtime/session-kind.ts` 统一会话种类判据（`isRoutineWorkerSession` / `isSubagentSession` / `isAssignmentSession`），原先散在 `thread-instructions` / `followup` / `secret-requests` / `threads` / `schedule` / `routine-worker` 六处的 `startsWith('sched:')` / `startsWith('sa')` 全部收口，并用源码扫描测试守住；能力清单用 `TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW` 省略会被拒的四件工具（清单省略 ≠ 请求体移除，工具层另做硬拒绝且保证写库之前拒）；八条拒绝文案统一追加 `report_to_user` 指路；`skills/subagent-coding` 注明只在主对话可用。
+- #538：`src/plugins/security.ts` 新增跨轮审批硬刹车（`runFirst` / `pausedAtTurn` / `approvalIds`，`beforeTool` 拦截 + `afterTool` 置 `control:{terminate:true}`）；`approvals.ts` 按 `LiveDoc` 状态选择 `steer` 或 `followUp`；`live-view-entries.ts` 抽出 `isHiddenInternalEntry()` 与 `liveFrom()` 共用（只影响展示，不影响 `conversationBusy()` 与 `snapshotQueuedInputs()`）；`requeueWithdrawn()` 不再重放已失效的审批恢复。
+- #540：`nestedDeferrals` 在 `beforeTool` 按父调用 id 归档、`afterTool` 逐级上抛 `terminate`，只在父调用本身是错误结果时终结本轮（脚本自己 catch 住拒绝的路径保持原契约）；刹车判据抽成纯函数 `brakeDecision()`，轮次计数重来（非单调）时仍拦截并重锚 `pausedAtTurn`；`api.snapshot` 失败保持 fail-open 但记 `log.warn`。
+- 门禁：2595 pass / 0 fail（`npm run check`、`npm run test:empty-home` 各一轮全绿；`npm run prompt:snapshot` 5 个场景与快照一致）。
+
+## v0.38.14 — 2026-11-27
+
+### 用户可见
+
+- **弹了卡之后，你排队的消息不会被抢跑了**：正在干活时你先发一条消息排队，紧接着界面弹出决定卡或凭据输入框——以前排队的消息会被立刻接走开工，你随后提交的卡片答案只能排在那条消息后面，前端「待处理队列」也会莫名消失。现在会等你答完卡再处理队列，答案永远优先于排队的对话。
+- **凭据卡 / 审批卡挂着时，你照常发消息**：以前卡片一挂起，新消息会被一起挡住（凭据卡没有「过期」概念，等于主对话失联）。现在只有决定卡会拦住队列（它本来就能被文字回复关掉），凭据和审批卡不再阻挡新消息，它们的答案会排在新消息之后。
+- **挂起期间界面会说明**：侧栏显示「等待你的答复」而不是一直转圈，时间线不再出现空的流式气泡，停止按钮也收起来了（以前点一下就会中断，把「答案优先」自己拆掉）。
+- **卡挂太久会自动放行**：15 分钟没处理，队列恢复运行——但这**不等于替你答应**，凭据和审批仍然是待处理状态，不会被当成已授权。
+- **发送不再因为后台出错而报失败**：以前排序/关闭卡片时出错，消息其实已经写进去了却返回失败，你重发就变成两条；现在发送照常成功，只记一条警告。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **数据库结构变更**：新增 `card_hold_releases` 表（记录每个会话的放行水线），启动时自动创建（`CREATE TABLE IF NOT EXISTS`），schema 版本 9 → 10，无需手工迁移、无数据迁移、无配置迁移。
+- **`list_tasks` 工具签名变更（影响 Bot 记忆/提示词）**：`scope:'all'` 已移除，改成 `botId` 显式指定 Bot id。以前写「用 `scope:'all'` 列全部」的调用会收到报错（报错文本会引导改用 `botId`），不再返回全平台任务。原因：那个参数一个词就能枚举全平台的任务标题、进度与错误原文。默认行为不变（派出去的 + 派给自己的都列）。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #532：`src/runtime/card-hold.ts` 新增挂起机制（`shouldHold` 谓词 + `afterUserMessage` 放行 + `blockRelease`），谓词判定主对话（`work_id LIKE 'dm:%'`）是否有未回答的决定卡；凭据/审批卡遇到用户新消息即放行；`withDelivery` 失败不再连坐发送结果；15 分钟 TTL + `card_hold_releases` 持久化放行水线（只增，重启后旧卡不再挂起）；`live-view` 新增 `waitingForUser`，前端侧栏/时间线按它切换「等待你的答复」并隐藏停止按钮。
+- #536：`list_tasks` 删 `scope`、加 `botId?`（省略＝自己），传旧 `scope` 显式 `isError` 拒绝（不静默降级，避免模型误以为看全了）；底层 `listTasks` 按 `owner_bot_id OR executor_bot_id` 双边匹配；提示词 74 字、5 份快照重生成。
+- `8e39617d`：带外关闭 drain 阈值 2300→2600ms（实测 2041–2089ms，留够轮询余量防假红）。
+- 门禁：2577 pass / 0 fail（`npm run check`、`npm run test:empty-home` 各一轮全绿，并发负载峰值 load≈10.5 下无假红；`npm run prompt:snapshot` 5 个场景与快照一致）。
+
+## v0.38.13 — 2026-11-27
+
+### 用户可见
+
+- **任务卡片显示时间**：聊天时间线的工作卡和执行详情头现在会显示「已进行 8 分钟」「已等待 3 分钟」，结束后显示「耗时 12 分钟 · 今天 14:32」；不满一分钟说「不到 1 分钟」，跨天任务显示「1 天」而不是堆分钟数。没有任何可靠起点的卡不显示时间，不会写「0 分钟」。
+- **「继续交代」没开起来的任务，耗时不再显示成 0**：以前点继续但这一轮没真正跑起来、回退成失败后，卡片耗时会被算成本轮起点到现在（≈0）；现在回到「创建到结束」的整段。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **实例 runtime 凭据独立**：只存在于 Pi CLI `~/.pi/agent/auth.json` 的登录**不再被 pi-bot 隐式使用**，订阅/登录需要在 pi-bot 里重新授权；`models.json` 里配的 `apiKey` 不受影响。（这条是 #402 起的行为，一直没写进升级须知，本版补上。）
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #533：`BoardTask` / `SubagentRun` 新增 `startedAt`，从 `work_items.started_at` 映射；`failed → running` 的继续轮写新起点、排队不计入；前端 `resolveWorkTimestamps()` 统一取时间戳（running 用 `startedAt ?? createdAt`、queued 用 `createdAt`、终态用 `completedAt ?? updatedAt`）；时长格式化共用 `formatWorkElapsedLabel`；执行详情终态不再重复显示耗时；每分钟刷新改走 `web/src/lib/liveClock.ts` 的 `subscribeElapsedMinuteTick`，不再每卡一个定时器。
+- #535：`applyWorkStatus` 的 `running → failed` 支持 `startedAt` 字段（传 `null` 表示清空），`revertContinueRow` 传 `null`；「不许自建定时器」的 AST 扫描从 `web/src/app/` 扩到 `web/src/features/`，6 条既有轮询逐条登记理由，耗时文案相关文件硬钉零定时器 / 零自带 `visibilitychange` 并正向断言订阅了共享时钟。`.gitignore` 补 `web/tsconfig.tsbuildinfo`。
+- #534：文档清理，无行为改动。
+- 门禁：2547 pass / 0 fail（pre-commit 全量，即本版 `npm run check`）；`npm run test:empty-home` 当轮有 2 条负载假红（并发门禁把 load 推到 20+，`provider-auth-http` 的 mock lifecycle 超时、`web-ast-helper` 实测 225ms > 200ms），负载降下来后单跑 10/10 通过；`npm run prompt:snapshot` 5 个场景与快照一致。
+
+## v0.38.12 — 2026-11-26
+
+### 用户可见
+
+- **启动不再卡在索引重建上**：以前重建召回索引跑在端口监听之前，会话多时要几十秒到两分钟（实测 200 个会话的库：就绪到可访问 28.3 秒、冷库首次可用 124.6 秒），升级探活因此超时并自动回滚。现在重建挪到监听之后在后台跑，**就绪到可访问 8 毫秒、冷库首次可用 3.6 秒**。
+- **索引改为增量**：每个会话记住「已经索引到哪一条」，二次启动只需 81 毫秒（200 个会话全部跳过），不再每次全量重扫。
+- **升级探活可以自己调**：`pi-bot upgrade --probe-timeout 180`（支持 `180` / `180s` / `180000ms`，范围 1–3600 秒），也可用环境变量 `PI_BOT_UPGRADE_PROBE_TIMEOUT`；优先级是命令行 > 环境变量 > 默认 5 分钟，环境变量写错只告警不会让升级失败。
+- **短消息能被搜到了**：「好」「收到」这类一两个字的消息之前在索引里被跳过，现在正常入索引并可召回。
+- **停止服务不再卡两分钟**：索引队列加了上限（超限丢最旧的并计数告警），停止时刷盘有 10 秒预算，超时保留进度下次启动继续，不会丢数据。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移；`index_state` 复用了既有表，只新增按会话的水位线记录。
+- **升级后首次启动会在后台做一次全量索引重建**（因为水位线从这一版才开始记录）。此时端口已经可访问、不影响使用，但召回内容要等几分钟才补齐；日志里出现 `seeded recall index for N thread(s)` 只代表扫描完成，真正落库还要一会儿。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- #530 / #531：`reindexThreads` 通过宏任务让出到 `listen()` 之后，逐线程与成批 `setTimeout` 让出事件循环；`seedThreadIndex` 按 `recall_seed_head:<conversationId>` 增量读取，仅在新条目录入队列后才推进水位线；`drainIndexQueue` 按 25 条 / 1MB 切片；CLI 新增 `--probe-timeout` 并在 `--detach` 下透传。
+- #531 三条 P2：CLI 参数优先于环境变量（非法 env 只告警）；1–2 字消息恢复入索引（`indexEntry` 返回 `'queued' | 'skipped'`，只有空白才跳过）；索引队列上限 10000 条 + `flushIndexNow` 10 秒 deadline（`PI_BOT_INDEX_STOP_FLUSH_MS` 可调），水位线不推进所以不丢数据。
+- #529：回执穷举器的状态断言从 hash 改为 checked-in 状态集合夹具并打印对称差；`stateKey` 把请求 id 归一化成序号（id 格式变化不再翻 hash）；新增「预存清理名单不含自身 active」端口断言；`Snapshot.legacyCopies` 改为必需；orphan 告警带副本与 work id。
+- 门禁：2531 pass / 0 fail（`npm run check`、`npm run test:empty-home` 各一轮全绿），`npm run prompt:snapshot` 5 个场景与快照一致。
+
+## v0.38.11 — 2026-11-26
+
+### 用户可见
+
+- **升级不再因为启动慢而假失败**：启动时要重建召回索引（跑在端口监听之前），存量会话多时可能耗时一分钟以上；原来的探活窗口是 90 秒，正好卡在边界，表现为「探活失败 → 自动回滚」。现在放宽到 **5 分钟**。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 本版只改探活超时这一处默认值，无数据库结构变更、无数据迁移、无配置迁移、无前端改动。
+- 本次为紧急修复，未跑全量门禁；已通过 `tsc --noEmit` 与 `test/upgrade-guard.test.ts`（24/24）。
+- 探活窗口放宽只是解困，索引重建仍阻塞启动；根治（把重建挪到监听之后、`--probe-timeout` 可配）另行跟进。
+
+### 内部
+
+- `src/cli/update.ts`：`probeTimeoutMs` 默认值 `90000` → `300000`，注释更新为实测数据（196 thread / 60–97 秒）。
 
 ## v0.38.10 — 2026-11-25
 

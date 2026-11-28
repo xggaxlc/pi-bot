@@ -622,3 +622,33 @@ test('D229：升级后先读旧的 daily/last.json，写出 daily-state.json 后
   assert.equal(state.ok, true);
   assert.ok(state.at > at);
 });
+
+test('10GB 默认配额下，uploads 低于 80% 但超过每日归档绝对上限时也跳过归档', async () => {
+  const dataDir = makeDataDir('uploads-abs-cap', 10_000_000);
+  const uploadsDir = path.join(dataDir, 'bots', 'b1', 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  // 2 MB upload against 10 GB quota (0.02% << 80%), but exceeding injected 1 MB daily archive cap.
+  fs.writeFileSync(path.join(uploadsDir, 'big-attachment.bin'), Buffer.alloc(2 * 1024 * 1024, 5));
+
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 10240,
+    uploadsArchiveMaxBytes: 1024 * 1024,
+    statfs: () => ({ bavail: 1_000_000_000, bsize: 4096 }),
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.bots?.includesUploads, false);
+  assert.equal(result.bots?.uploadsOmittedReason, 'archive_cap');
+  assert.match(result.bots?.reason ?? '', /归档上限/);
+  assert.match(result.bots?.reason ?? '', /没有其他备份/);
+
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.equal(state.includesUploads, false);
+  assert.equal(state.uploadsOmittedReason, 'archive_cap');
+
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  assert.equal(members.some((m) => /^bots\/b1\/uploads(\/|$)/.test(m)), false);
+  assert.ok(members.includes('bots/b1/SOUL.md'));
+});

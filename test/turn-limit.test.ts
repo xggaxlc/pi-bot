@@ -636,13 +636,13 @@ test('turn_limit 的行上 message_task 放行：开一轮，正文不进会话'
   await waitFor(() => platform.db.getTask(capped.id)?.status !== 'running', 'the message_task continue to settle');
 });
 
-// ------------------------------------------------------- 7（D259：同一句兜底还抹平了供应商错误）
+// ------------------------------------------------------- 7（D262：同一句兜底还抹平了供应商错误）
 
 /**
  * `provider_error`：供应商把原因写在 `errorMessage` 里（限流 / 配额 / 配置错），底座的 `model_error` 还把它
  * 放进了 `settled.detail`（`generation.js:334`）。
  *
- * D146 把这类失败归成「可读但不可续跑」；D259 把可续跑集合放宽成 `['turn_limit','provider_error']`：
+ * D146 把这类失败归成「可读但不可续跑」；D262 把可续跑集合放宽成 `['turn_limit','provider_error']`：
  * 配额 / 鉴权恢复后在**原任务会话**里重试（同一路由、同一张卡），不是重派。本用例是该行为的端到端证据：
  *   1. 失败：`failure_reason=provider_error`、原文进 `error` 与回执；
  *   2. `message_task` 仍然拒（工具边界有意不放宽，§1.4），正文一个字都不进会话；
@@ -763,7 +763,7 @@ test('供应商配额/限流：原文进 error，归类 provider_error；恢复�
   }
 });
 
-// -------------------------------------------------------------- 8（D259：无任务会话的 provider_error）
+// -------------------------------------------------------------- 8（D262：无任务会话的 provider_error）
 
 /**
  * 无任务会话的 `provider_error`（规格 §6.1 用例 6）：按钮仍然在（UI 不做预判），点下去先 claim，发现没有

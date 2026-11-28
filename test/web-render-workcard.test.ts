@@ -368,7 +368,7 @@ test('撞轮次上限的失败卡在折叠态给出「继续」，就在「打�
   assert.equal((html.match(/data-work-continue=/g) ?? []).length, 1, '恰好一个「继续」');
   assert.match(html, />继续</);
   assert.match(html, /打开详情/, '和「打开详情」在同一行');
-  // D259：D140 不做的是**自动**重试；用户点的「重试」是 provider_error 的文案，turn_limit 这张卡不许出现。
+  // D262：D140 不做的是**自动**重试；用户点的「重试」是 provider_error 的文案，turn_limit 这张卡不许出现。
   assert.equal(html.includes('重试'), false, 'turn_limit 的卡上只有「继续」，没有「重试」');
 });
 
@@ -382,7 +382,7 @@ test('其它终态/进行中/分身卡/可续跑集合外都不渲染按钮', as
     ['已完成', { task: boardTask({ status: 'completed' }) }, { status: 'completed' }],
     ['已取消', { task: boardTask({ status: 'cancelled' }) }, { status: 'cancelled' }],
     ['进行中 + turn_limit', { task: boardTask({ status: 'running', failureReason: 'turn_limit' }) }, { status: 'running' }],
-    // D259：状态优先于原因——running 的 provider_error 行也不能给「重试」（那会在同一行上又插话又重试）。
+    // D262：状态优先于原因——running 的 provider_error 行也不能给「重试」（那会在同一行上又插话又重试）。
     [
       '进行中 + provider_error',
       { task: boardTask({ status: 'running', failureReason: 'provider_error' }) },
@@ -408,7 +408,7 @@ test('请求在飞时按钮显示「继续中…」/「重试中…」，失败�
   assert.match(pending, /继续中…/);
   assert.match(pending, /disabled/);
 
-  // provider_error 的 pending 文案不同（D259）：用户要看出自己在「重试」，不是在「接着跑」。
+  // provider_error 的 pending 文案不同（D262）：用户要看出自己在「重试」，不是在「接着跑」。
   const retryPending = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: '模型服务出错：quota' }),
     onContinue: () => {},
@@ -436,7 +436,7 @@ test('失败原因写成卡上的文字，不只藏在徽标 tooltip 里（D146 
   });
   assert.equal((provider.match(/data-work-failure=/g) ?? []).length, 1, '一行失败原因');
   assert.match(provider, /已达到 5 小时的使用上限/, '供应商原句在卡上');
-  // D259 翻转了这里：provider_error 现在有入口，而且只有一个，文案是「重试」。
+  // D262 翻转了这里：provider_error 现在有入口，而且只有一个，文案是「重试」。
   assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 1, 'provider_error 有且只有一个「重试」');
   assert.match(provider, />重试</, '按钮文案是「重试」，不是「继续交代」');
   assert.equal(provider.includes('继续交代'), false);
@@ -538,7 +538,7 @@ test('历史卡：工作项行早被清理、时间线里只剩回执 → 卡片
  * `failed + turn_limit` 给「继续交代」（上面 f 节那三条仍钉着它），其它终态两个都不给。
  * 这里补的是「运行中」与「provider_error」两态 —— 它们是 D190 收窄之后最容易分叉出一套 `status === …` 的地方。
  */
-test('运行中的卡不再绘制「插话」按钮，provider_error 给「重试」而不是「继续交代」（D259）', async () => {
+test('运行中的卡不再绘制「插话」按钮，provider_error 给「重试」而不是「继续交代」（D262）', async () => {
   const running = await renderCard({
     task: boardTask({ status: 'running', failureReason: '', taskConversationId: 'conv-work' }),
     card: workCard({ status: 'running', latest: '正在写第 2 节' }),
@@ -553,7 +553,7 @@ test('运行中的卡不再绘制「插话」按钮，provider_error 给「重�
     onContinue: () => {},
   });
   assert.equal((provider.match(/data-work-interject=/g) ?? []).length, 0, '终态仍然不给插话');
-  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 1, 'D259：provider_error 有一个「重试」');
+  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 1, 'D262：provider_error 有一个「重试」');
   assert.match(provider, />重试</);
   assert.equal(provider.includes('继续交代'), false, '不是「继续交代」（那是 turn_limit 的文案）');
 });

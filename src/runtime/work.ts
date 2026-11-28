@@ -55,6 +55,15 @@ import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentR
 import type { WorkTask, WorkTaskInput } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import {
+  ASSIGNMENT_ASSIGN_REFUSAL,
+  ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+  SUBAGENT_ASSIGN_REFUSAL,
+  SUBAGENT_MESSAGE_TASK_REFUSAL,
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+} from './session-kind.js';
 
 export type {
   StopAllFailure,
@@ -175,8 +184,16 @@ export class WorkService {
     // would outlive the run and overlap the next trigger. Same gate and same wording as `spawnSubagentRun`.
     // Refused before anything is written. Rows an older version dispatched from a routine already carry the DM as
     // `fromConversationId`, so their receipts still land there without any routing here.
-    if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+    if (isRoutineWorkerSession(fromThread)) {
       return { ok: false, message: ROUTINE_ASSIGN_REFUSAL };
+    }
+    // D260: a work-order session and a subagent session must finish the work themselves.
+    // Refused before anything is written — no board row, no child session, no concurrency slot.
+    if (isAssignmentSession(fromThread)) {
+      return { ok: false, message: ASSIGNMENT_ASSIGN_REFUSAL };
+    }
+    if (isSubagentSession(fromThread)) {
+      return { ok: false, message: SUBAGENT_ASSIGN_REFUSAL };
     }
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) {
@@ -351,8 +368,14 @@ export class WorkService {
     // task is even looked up, so nothing is written. The DM a routine wakes is not `sched:` and is unaffected.
     if (input.fromConversationId) {
       const { thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
-      if ((fromThread?.taskId ?? '').startsWith('sched:')) {
+      if (isRoutineWorkerSession(fromThread)) {
         return { ok: false, message: ROUTINE_MESSAGE_TASK_REFUSAL };
+      }
+      if (isAssignmentSession(fromThread)) {
+        return { ok: false, message: ASSIGNMENT_MESSAGE_TASK_REFUSAL };
+      }
+      if (isSubagentSession(fromThread)) {
+        return { ok: false, message: SUBAGENT_MESSAGE_TASK_REFUSAL };
       }
     }
     const task = this.deps.db.getTask(input.taskId);
@@ -379,7 +402,7 @@ export class WorkService {
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (TERMINAL_TASK_STATUSES.includes(task.status)) {
       // The one terminal state that can be resumed in place by *this tool* (D146): stopped at the tool-round cap,
-      // context intact. `provider_error` is resumable too (D259), but not from here: it has no text to act on, so a
+      // context intact. `provider_error` is resumable too (D262), but not from here: it has no text to act on, so a
       // `message_task` on it would silently drop the body — the UI's 「重试」 button (same `/continue` route) is its
       // only entry. The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text
       // are ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
@@ -437,7 +460,7 @@ export class WorkService {
   }
 
   /**
-   * Resume a work order that stopped at its tool-round cap or on a provider error, in the same session (D146 / D259).
+   * Resume a work order that stopped at its tool-round cap or on a provider error, in the same session (D146 / D262).
    *
    * Three steps, and the order matters:
    * 1. `apply(failed→running)` — one CAS flips `failed` + a resumable reason (`turn_limit` / `provider_error`) to
@@ -561,7 +584,7 @@ export class WorkService {
       }
       const next = this.deps.db.getTask(running.id) ?? running;
       this.deps.events.publish({ type: 'task', data: next });
-      // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D259 §2.3 的文案表）。`turn_limit`
+      // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D262 §2.3 的文案表）。`turn_limit`
       // 这句一字不改：它是 D146 的原文案，测试与卡片都按它钉的。
       const retrying = task.failureReason === PROVIDER_ERROR_REASON;
       return {

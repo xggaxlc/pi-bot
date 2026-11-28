@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, Harness } from '@earendil-works/pi-durable';
+import { LiveDoc, type Conversation, type Harness, type SubmissionDraft } from '@earendil-works/pi-durable';
 import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
@@ -114,6 +114,9 @@ export interface ApprovalsDeps {
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
+  /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
+  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
+  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
 }
 
 /** A conversation's non-local machine, resolved for the approval prompt. `cwd` is unknown when the id names nothing. */
@@ -137,15 +140,15 @@ function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {
     if (a.status === 'allowed') {
       return `用户已批准工具调用审批（编号：${a.id}，工具：${a.tool}，能力：${a.capability}${
         a.remember ? '，并已记住同类操作始终允许' : ''
-      }）。请立即使用相同参数重新调用 ${a.tool} 完成刚才被挂起的操作。`;
+      }）。如该操作仍需执行，请直接使用相同参数重新调用 ${a.tool} 继续当前任务；若已完成或不再需要则直接继续，无需单独向用户回复“已收到审批”。`;
     }
-    return `用户已拒绝工具调用审批（编号：${a.id}，工具：${a.tool}，能力：${a.capability}）。请尊重用户决定，不要再尝试执行该操作，直接继续或向用户说明情况。`;
+    return `用户已拒绝工具调用审批（编号：${a.id}，工具：${a.tool}，能力：${a.capability}）。请尊重用户决定，不要再尝试执行该操作；可直接调整方案继续当前任务，仅在需要说明或无法继续时再回复用户。`;
   }
   const lines = batch.map((a) => {
     const verdict = a.status === 'allowed' ? (a.remember ? '已批准（并记住始终允许）' : '已批准') : '已拒绝';
     return `- 编号：${a.id}，工具：${a.tool}，能力：${a.capability}，结果：${verdict}`;
   });
-  return `用户已处理挂起的工具调用审批：\n${lines.join('\n')}\n请对已批准的调用使用相同参数重新调用工具完成操作；对已拒绝的调用不要再尝试执行，直接继续或向用户说明情况。`;
+  return `用户已处理挂起的工具调用审批：\n${lines.join('\n')}\n对已批准且仍需执行的调用，请直接使用相同参数重新调用工具继续当前任务；对已拒绝的调用不要再尝试执行，无需单独向用户回复“已收到审批”。`;
 }
 
 /**
@@ -259,6 +262,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
     }
 
+    const finish = async (): Promise<DecideApprovalOutcome> => {
     const now = Date.now();
     const claimed = this.db.claimApprovalDecision(id, {
       status: targetStatus,
@@ -283,30 +287,39 @@ export function createApprovals(deps: ApprovalsDeps) {
           ? `approval:${batch[0].id}`
           : `approval-batch:${batch.map((item) => item.id).join(',')}`;
       const content = formatApprovalResumePrompt(batch);
-      try {
-        await conversation.submit(
-          {
-            type: 'input',
-            requestId,
-            whenBusy: 'followUp',
-            content,
-            entry: {
-              kind: 'app.approval-resume',
-              data: {
-                approvalIds: batch.map((item) => item.id),
-                decisions: batch.map((item) => ({
-                  id: item.id,
-                  tool: item.tool,
-                  capability: item.capability,
-                  status: item.status,
-                  remember: Boolean(item.remember),
-                })),
-                at: now,
-              },
-            },
+      const liveDoc =
+        harness && typeof harness.snapshot === 'function'
+          ? await harness.snapshot(LiveDoc, conversationIdOf(existing.conversationId), ctx).catch(() => undefined)
+          : undefined;
+      // Steer only while an active model/tool turn is running (e.g. mixed parallel round, codemode, or multi-tool loop)
+      // so the decision lands at the next `postTools` boundary instead of piling up behind dozens of tool rounds.
+      // When idle or parked in D259 `afterRun` card-hold (`live.run.afterRun !== undefined`), keep `followUp` so
+      // `applyBoundary('final')` runs the promoted approval resume alone ahead of pre-card queued `followUp`s.
+      const whenBusy: 'steer' | 'followUp' =
+        liveDoc?.run !== undefined && liveDoc.run.afterRun === undefined ? 'steer' : 'followUp';
+      const draft = {
+        type: 'input' as const,
+        requestId,
+        whenBusy,
+        content,
+        entry: {
+          kind: 'app.approval-resume',
+          data: {
+            approvalIds: batch.map((item) => item.id),
+            decisions: batch.map((item) => ({
+              id: item.id,
+              tool: item.tool,
+              capability: item.capability,
+              status: item.status,
+              remember: Boolean(item.remember),
+            })),
+            at: now,
           },
-          ctx,
-        );
+        },
+      };
+      try {
+        if (deps.submitPriorityInput) await deps.submitPriorityInput(conversation, draft);
+        else await conversation.submit(draft, ctx);
       } catch (error) {
         log.warn(`approval ${id} resume input could not be delivered`, error);
         try {
@@ -336,6 +349,16 @@ export function createApprovals(deps: ApprovalsDeps) {
 
     this.events.publish({ type: 'approval_resolved', data: { id, status: claimed.approval.status } });
     return { status: 200, approval: claimed.approval };
+    };
+
+    if (deps.withCardHoldDelivery) {
+      let result: DecideApprovalOutcome | undefined;
+      await deps.withCardHoldDelivery(existing.conversationId, async () => {
+        result = await finish();
+      });
+      return result ?? { status: 500, error: '通知对话失败，请稍后重试' };
+    }
+    return finish();
   },
 
   async decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): Promise<ApprovalRequest | undefined> {

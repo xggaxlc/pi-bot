@@ -90,10 +90,10 @@ const FIELDS_BY_TRANSITION: Record<string, readonly WorkStatusField[]> = {
   'queued->cancelled': ['progress'],
   // D220：`notify` 只给定时运行的 `routine_complete` 收尾用（写 `meta.notify`），别的迁移带它就是 `unused-field`。
   'running->completed': ['progress', 'result', 'notify'],
-  'running->failed': ['progress', 'error', 'failureReason'],
+  'running->failed': ['progress', 'error', 'failureReason', 'startedAt'],
   'running->timeout': ['progress', 'result', 'error'],
   'running->cancelled': ['progress'],
-  'failed->running': ['progress', 'runtimeTaskId'],
+  'failed->running': ['progress', 'runtimeTaskId', 'startedAt'],
 };
 
 /** 会被上面那张表检查的字段（顺序即报错顺序）。 */
@@ -140,7 +140,10 @@ export interface WorkStatusTransition {
   sessionConversationId?: string | null;
   /** `queued->running` 写、`failed->running` 清的 harness 任务 id（`failed->running` 不传 = 清空）。 */
   runtimeTaskId?: string | null;
-  /** `queued->running` 的墙钟起点（与 checkpoint 的 `startedAt` 同一绝对时间）。 */
+  /**
+   * `queued->running` / `failed->running` 的墙钟起点。续跑不传则用 `now`（本轮起点，不改 `created_at`）。
+   * `running->failed` 也认这一格，但只用于「继续没开起来」的回退：传 `null` 把起点清回去。
+   */
   startedAt?: number | null;
   /** `queued->running` 的墙钟终点（与 checkpoint 的 `deadlineAt` 同一绝对时间）。 */
   deadlineAt?: number | null;
@@ -198,7 +201,7 @@ export interface WorkStatusOutcome {
 /**
  * `failed->running` 的进度文案：调用方没传 `progress` 时的兜底（续跑只走 {@link applyWorkStatus}）。
  *
- * `turn_limit` → 「继续中（第 N 轮）」；`provider_error` → 「重试中（第 N 轮）」（D259：同一路由，但用户的心智
+ * `turn_limit` → 「继续中（第 N 轮）」；`provider_error` → 「重试中（第 N 轮）」（D262：同一路由，但用户的心智
  * 模型是「恢复后再试一次」，不是「接着说」）。`provider_error` 走占位符而不是拼字符串：字面量只在
  * `contracts/work.ts`，这里的 SQL 不碰文本。`failure_reason` 在这条迁移里不被写，CASE 读到的就是原来的值。
  */
@@ -248,7 +251,7 @@ function rejectOf(input: WorkStatusTransition): WorkStatusRejection | undefined 
     return { code: 'illegal-transition', message: `非法迁移：${from} → ${to}（合法表见账本规格 §2.2）` };
   }
   if (input.failureReason !== undefined) {
-    // 列约束与可续跑集合是两个概念（D259）：这里校验的是 `failure_reason` **列**的四值，不是「能不能续」。
+    // 列约束与可续跑集合是两个概念（D262）：这里校验的是 `failure_reason` **列**的四值，不是「能不能续」。
     // 拼在一起会让「回滚 allowlist」顺带堵死 `running→failed` 写 `provider_error` 终态。
     const allowed = FAILURE_REASONS as readonly string[];
     if (!allowed.includes(input.failureReason)) {
@@ -331,15 +334,15 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * | queued→failed | `error`、`failure_reason`、`completed_at` | `open-failed` |
  * | queued→cancelled / running→cancelled | `failure_reason=''`、`completed_at` | `cancel[:<round>]` |
  * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed[:<round>]` |
- * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed[:<round>]` |
+ * | running→failed | `error`、`failure_reason`、`completed_at`、`started_at`（传了才写；`null` = 清回起点） | `terminal:failed[:<round>]` |
  * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout[:<round>]` |
- * | failed→running | `resume_round+1`、`completed_at=NULL`、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中 / 重试中（第 N 轮）」 | `continue:<round>` |
+ * | failed→running | `resume_round+1`、`completed_at=NULL`、`started_at`（传入的 `startedAt`，否则 `now`）、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中 / 重试中（第 N 轮）」 | `continue:<round>` |
  *
  * `[:<round>]`：行的 `resume_round > 0`（续跑过）时事件名带 `:<resume_round>` 后缀，否则不带——同一行第二轮的
  * 终态 / 取消不会撞上第一轮的幂等键（见 `eventKeyOf`）。
  *
  * 每条迁移都写 `updated_at = now`，并在 CAS 的 `WHERE` 里带上 `from`。
- * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason IN (...)`（可续跑集合，D259）：那一行的原子性就是这条
+ * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason IN (...)`（可续跑集合，D262）：那一行的原子性就是这条
  * `UPDATE … RETURNING resume_round`（续跑占位的唯一写口，D232 前的旧占位函数已删），先 SELECT 再 UPDATE 会让
  * 双击加两次轮次、撞 `continue:<round>` 这个幂等键。CAS 输掉时**不**改 reason，行停在 `failed`（§6 第 6 条）。
  */
@@ -377,6 +380,10 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       set('error = ?', input.error ?? '');
       set('failure_reason = ?', input.failureReason ?? '');
       set('completed_at = ?', input.now);
+      // 只有 `running->failed` 带这一格（`queued->failed` 带它会被 `rejectOf` 拒）：传 `null` = 把本轮起点
+      // 清回去，让「耗时」回落到 `created_at`。用途是「继续没开起来」的回退（`revertContinueRow`）：
+      // 那一轮 `failed→running` 已经把 `started_at` 刷成本次 claim 的时刻，不清就会显示 ≈0 的耗时。
+      if (input.startedAt !== undefined) set('started_at = ?', numberOrNull(input.startedAt));
       break;
     case 'running->completed':
       progress();
@@ -402,6 +409,11 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       progress(CONTINUE_PROGRESS_SQL, [PROVIDER_ERROR_REASON]);
       set('resume_round = COALESCE(resume_round, 0) + 1');
       set('completed_at = NULL');
+      // 本轮墙钟起点：传入的 `startedAt` 优先，否则用 `now`。不碰 `created_at`。
+      set(
+        'started_at = ?',
+        typeof input.startedAt === 'number' && Number.isFinite(input.startedAt) ? input.startedAt : input.now,
+      );
       set('runtime_task_id = ?', textOrNull(input.runtimeTaskId ?? null));
       break;
     default:
@@ -413,7 +425,7 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
   const where: string[] = ['id = ?', 'status = ?'];
   const whereValues: (string | number)[] = [input.workId, input.from];
   if (input.from === 'failed' && input.to === 'running') {
-    // 可续跑的 failure_reason 一律放行（D259）。占位符列表而不是拼字符串；0 行仍然整次丢弃（上面的 SAVEPOINT）。
+    // 可续跑的 failure_reason 一律放行（D262）。占位符列表而不是拼字符串；0 行仍然整次丢弃（上面的 SAVEPOINT）。
     where.push(
       "kind = 'assignment'",
       `failure_reason IN (${RESUMABLE_FAILURE_REASONS.map(() => '?').join(', ')})`,

@@ -13,7 +13,7 @@
  * | 4 | 终态互改 / 反向迁移 | 非法迁移拒（`completed→running`）；行已是终态时 CAS 0 行 |
  * | 5 | 取消与超时同时 | 先写入的留下，后到的 0 行（§6 第 4 条） |
  * | 6 | 事件插入失败（触发器） | **不吞错**：整次回滚，行停在 `running`；修好后能重跑且只有一条事件 |
- * | 7 | `turn_limit` 的 failed 被 continue | `running`、`resume_round+1`、reason 仍是 `turn_limit`、进度「继续中（第 1 轮）」（§6 第 5 条） |
+ * | 7 | `turn_limit` 的 failed 被 continue | `running`、`resume_round+1`、reason 仍是 `turn_limit`、`started_at` 刷新为本轮 `now`（不改 `created_at`）、进度「继续中（第 1 轮）」（§6 第 5 条） |
  * | 8 | 可续跑集合外的 failed 被 continue | 停在 `failed`、0 事件（§6 第 6 条）：`unknown` / 空串 / 分身行都不开 |
  * | 9 | 字段不适用（`running→cancelled` 带 `result`） | 拒（`unused-field`），不静默丢参数 |
  * | 10 | 事件表里已有同 key | 当成功返回（`eventReplayed`），UPDATE 仍提交，事件仍一条 |
@@ -295,9 +295,11 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(row.resume_round, 1);
   assert.equal(row.failure_reason, 'turn_limit', 'reason 保持到下一轮 report 覆盖');
   assert.equal(row.completed_at, null);
+  assert.equal(row.started_at, T0 + 2_000, 'failed→running 把 started_at 写成这一轮的 now');
+  assert.equal(row.created_at, T0, '不碰 created_at');
   assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
   assert.equal(row.progress, '继续中（第 1 轮）', '续跑的兜底进度文案');
-  // D259 把 provider_error 也放进了同一条 CAS，但两种原因的进度文案必须分开：把 CASE 写反 / 写死成
+  // D262 把 provider_error 也放进了同一条 CAS，但两种原因的进度文案必须分开：把 CASE 写反 / 写死成
   // 「重试中」，turn_limit 的用户就会被告诉自己在重试一个没出错的供应商。
   assert.notEqual(row.progress, '重试中（第 1 轮）', 'turn_limit 不叫重试');
   assert.deepEqual(
@@ -311,7 +313,28 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(eventsOf(db).length, 1);
 });
 
-test('provider_error 的 failed 被 continue：reason 不被改写，进度是「重试中（第 1 轮）」（D259）', () => {
+test('failed → running 传入 startedAt 时用它做本轮起点，不传则用 now', () => {
+  const db = freshDb();
+  seed(db, {
+    status: 'failed',
+    failure_reason: 'turn_limit',
+    started_at: T0,
+    completed_at: T0 + 1_000,
+  });
+
+  const explicit = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'failed',
+    to: 'running',
+    now: T0 + 9_000,
+    startedAt: T0 + 8_000,
+  });
+  assert.equal(explicit.applied, true);
+  assert.equal(rowOf(db).started_at, T0 + 8_000);
+  assert.equal(rowOf(db).created_at, T0);
+});
+
+test('provider_error 的 failed 被 continue：reason 不被改写，进度是「重试中（第 1 轮）」（D262）', () => {
   const db = freshDb();
   seed(db, {
     status: 'failed',
@@ -364,7 +387,7 @@ test('unknown 的 failed 不被 continue：停在 failed、0 事件（§6 第 6 
   assert.equal(eventsOf(db).length, 0);
 });
 
-test('空串 failure_reason 的 failed 不被 continue：0 行、0 事件（D259 只多收了一个非空值）', () => {
+test('空串 failure_reason 的 failed 不被 continue：0 行、0 事件（D262 只多收了一个非空值）', () => {
   // 空串不是「一种失败原因」，是「不是结算出来的失败」（completed / timeout / cancelled 也写空串）。
   // allowlist 放宽成 `IN ('turn_limit','provider_error','')` 或恒 true 时，这一条会把已完成的旧行重新推开。
   const db = freshDb();
@@ -656,10 +679,13 @@ test('markStarted：续跑真流程（failed→running 清列 → createTask 回
   const claim = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
   assert.equal(claim.applied, true);
   assert.equal(claim.row!.runtime_task_id, null, 'claim 时新 id 还不知道，先清空');
+  assert.equal(claim.row!.started_at, T0 + 2_000, '续跑刷新本轮 started_at');
+  assert.equal(claim.row!.created_at, T0, '不碰 created_at');
 
   assert.equal(markStarted(db, 'w1', 'rt-new', T0 + 2_100), true);
   const row = rowOf(db, 'w1');
   assert.equal(row.runtime_task_id, 'rt-new');
+  assert.equal(row.started_at, T0 + 2_000, 'markStarted 不改 started_at');
   assert.equal(row.resume_round, 1);
   assert.equal(row.failure_reason, 'turn_limit', 'reason 保持到下一轮 report 覆盖');
   assert.deepEqual(

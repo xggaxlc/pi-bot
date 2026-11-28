@@ -17,7 +17,7 @@ export const PROVIDER_ERROR_REASON = 'provider_error';
 export const FAILURE_REASONS = ['turn_limit', 'provider_error', 'unknown', ''] as const;
 
 /**
- * 可以在**原任务会话**里接着跑的 `failure_reason`（D259）。
+ * 可以在**原任务会话**里接着跑的 `failure_reason`（D262）。
  *
  * 这是「能不能续跑」的唯一来源：后端闸门（`continueTask`）、`failed→running` 的 CAS、启动对账和前端按钮
  * （`continueState`）都读它，不各自抄字面量。`message_task` / 回执标题 / `turn_limit` 的进度文案**不**接这条判据。
@@ -69,6 +69,11 @@ export interface BoardTask {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * 本轮实际开始跑的墙钟起点（`work_items.started_at`）。
+   * `queued→running` / `failed→running`（继续一轮）时写入；旧行可能为空，展示耗时再退 `createdAt`。
+   */
+  startedAt?: number | null;
   /** Turns used and spend reported by the runtime, when known. */
   turns?: number;
   cost?: number;
@@ -78,7 +83,7 @@ export interface BoardTask {
    * `'turn_limit'` — the run hit the conversation's tool-round cap, so the row is `failed` but **can be continued in
    * the same work-order session** (`WorkService.continueTask`). `'provider_error'` — the provider refused the request
    * (quota / rate limit / config) and its own words are in `error`; readable, and after the quota / credentials recover
-   * it can be retried **in the same work-order session** (D259). `'unknown'` — settled unanswered for any other reason,
+   * it can be retried **in the same work-order session** (D262). `'unknown'` — settled unanswered for any other reason,
    * never resumable. Empty string (and an absent field, for rows written before the column existed) means: not a settled
    * failure at all (completed / timeout / cancelled).
    *
@@ -87,7 +92,7 @@ export interface BoardTask {
   failureReason?: string;
   /**
    * How many times this work order has been resumed after a resumable failure (`turn_limit` / `provider_error`, D146 /
-   * D259).
+   * D262).
    *
    * 0 for a task that was never resumed. The claim that resumes a round increments it, and its value keys that
    * round's `task-continue:` / `report:` / `report-copy:` request ids.
@@ -125,7 +130,7 @@ export function executionConversationId(task: {
 export interface SubagentRun {
   id: string;
   botId: string;
-  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  /** The conversation that called `spawn_subagent` — a dm (D260); historical rows may still point at a work-order session. */
   parentConversationId: string;
   /** The subagent's own session. Empty until `open` creates it. */
   subagentConversationId: string | null;
@@ -156,6 +161,8 @@ export interface SubagentRun {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /** 本轮实际开始跑的墙钟起点（`work_items.started_at`）；旧行可能为空。 */
+  startedAt?: number | null;
 }
 
 /**
@@ -206,7 +213,7 @@ export interface WorkDecisionAnswer {
  * 决定卡为什么不能再答。
  *
  * `superseded` 与 `answered_by_text` 是行上的持久字段（前者：同一项工作又挂了一张新卡；后者：用户在卡片所在
- * 会话里直接用文字回复了，D238）；其余四种按工作当前状态**现算**，所以工作后来变回可答时不用回写数据库。
+ * 会话里直接用文字回复了，D239）；其余四种按工作当前状态**现算**，所以工作后来变回可答时不用回写数据库。
  * 已回答的卡永远不关闭（留痕优先）。
  */
 export type WorkDecisionClosedReason =
@@ -221,7 +228,7 @@ export type WorkDecisionClosedReason =
  * 会真的写进 `work_decisions.closed_reason` 的两种原因（其余四种读时现算，见 `WorkDecisionClosedReason`）。
  *
  * `superseded` 与 `answered_by_text` 不能合并成一种：前者说「这张卡被同一项工作的新卡顶掉了」，后者说
- * 「这张卡还算数，只是用户换了种回答方式」。前端文案、排查口径和「谁该被提醒」都不一样（D238）。
+ * 「这张卡还算数，只是用户换了种回答方式」。前端文案、排查口径和「谁该被提醒」都不一样（D239）。
  */
 export type StoredWorkDecisionClosedReason = 'superseded' | 'answered_by_text';
 

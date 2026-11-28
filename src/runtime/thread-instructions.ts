@@ -5,7 +5,13 @@ import type { RemoteEnvironmentConfig } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { renderPrompt } from '../prompts/render.js';
-import { ROUTINE_SESSION_CAPABILITY_VIEW, renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
+import {
+  ROUTINE_SESSION_CAPABILITY_VIEW,
+  TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
+  renderCapabilityPrompt,
+  rigidBehaviorGuidelines,
+} from './capabilities.js';
+import { isRoutineWorkerSession, isSubagentSession, isTaskOrSubagentSession } from './session-kind.js';
 
 /**
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, configured
@@ -113,9 +119,9 @@ export function buildThreadInstructions(params: {
   const roleParts: string[] = [];
   if (thread.kind === 'task') {
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
-    if (thread.taskId?.startsWith('sched:')) {
+    if (isRoutineWorkerSession(thread)) {
       roleParts.push(renderPrompt('thread/routine', threadVars));
-    } else if (thread.taskId?.startsWith('sa')) {
+    } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {
       roleParts.push(renderPrompt('thread/task', threadVars));
@@ -125,10 +131,15 @@ export function buildThreadInstructions(params: {
   }
   if (roleParts.length > 0) blocks.push(wrapXml('thread-role', roleParts));
 
-  const routineSession = thread.kind === 'task' && thread.taskId?.startsWith('sched:') === true;
+  const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
+  const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
   const capabilityPrompt = renderCapabilityPrompt(
     extensions,
-    routineSession ? ROUTINE_SESSION_CAPABILITY_VIEW : undefined,
+    routineSession
+      ? ROUTINE_SESSION_CAPABILITY_VIEW
+      : taskOrSubagentSession
+        ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
+        : undefined,
   );
   const capabilityParts: string[] = [];
   if (capabilityPrompt) capabilityParts.push(capabilityPrompt);

@@ -178,7 +178,7 @@ export interface ClosedByTextDecision {
 }
 
 /**
- * 用户在卡片所在会话里发了一条消息：这个会话里还 open 的卡一律算「已经用文字回复了」（D238）。
+ * 用户在卡片所在会话里发了一条消息：这个会话里还 open 的卡一律算「已经用文字回复了」（D239）。
  *
  * 用户真实行为优先于卡片交互：卡片挂在那儿的时候，用户直接在对话框里把话说了，PM 也照着做了 —— 界面再留着
  * 「待你选择」就是骗人。只认 `parent_conversation_id`（卡片画在哪个会话），所以别的会话的卡不受影响；
@@ -270,4 +270,16 @@ export function markProgressAt(db: DatabaseSync, bucket: string, at: number): vo
     `INSERT INTO work_progress_rate (bucket, last_at) VALUES (?, ?)
      ON CONFLICT(bucket) DO UPDATE SET last_at = excluded.last_at`,
   ).run(bucket, at);
+}
+
+/** 主对话上还有未回答、未关闭的决定卡（只认 `work_id` 以 `dm:` 开头的卡，避免把已结束工单留下的卡算进来）。 */
+export function hasOpenDmDecisionOnConversation(db: DatabaseSync, parentConversationId: string, after = -1): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 FROM work_decisions
+       WHERE parent_conversation_id = ? AND work_id LIKE 'dm:%' AND answered_at IS NULL AND closed_reason = '' AND created_at > ?
+       LIMIT 1`,
+    )
+    .get(parentConversationId, after) as Record<string, unknown> | undefined;
+  return row !== undefined;
 }

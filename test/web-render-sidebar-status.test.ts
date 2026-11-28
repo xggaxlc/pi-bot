@@ -20,7 +20,7 @@ import { findCalls, findAll, listWebSources, parseWebSource, textOf } from './he
 
 const { Sidebar, botStatusOf, BOT_STATUS_LABEL } = await importWeb<{
   Sidebar: any;
-  botStatusOf: (unread: number, running: boolean) => 'idle' | 'running' | 'needs-you';
+  botStatusOf: (unread: number, running: boolean, waiting?: boolean) => 'idle' | 'running' | 'needs-you' | 'waiting';
   BOT_STATUS_LABEL: Record<string, string>;
 }>('features/sidebar/Sidebar');
 const { isBotCurrentlyActive } = await importWeb<{
@@ -157,13 +157,21 @@ test('侧栏三只 Bot：空闲 / 绿点运行中（无「在跑」文字）/ �
   assert.equal(countOf(html, 'data-bot-status='), 3);
 });
 
+test('waiting bot renders a reply-needed status without a running animation', async () => {
+  const html = await renderSidebar({ runningBotIds: new Set(), unreadByBot: {}, botStatuses: { 'bot-idle': 'waiting' } });
+  assert.equal(countOf(html, 'data-bot-status="waiting"'), 1);
+  assert.equal(countOf(html, '>等待你的答复<'), 1);
+  assert.equal(countOf(html, 'bg-emerald-400 opacity-75'), 0);
+});
+
 test('徽标判据：有未读优先于运行中，两者都不满足才是空闲；切走后仍以 botStatuses 显示忙碌态', () => {
   assert.equal(botStatusOf(0, false), 'idle');
   assert.equal(botStatusOf(0, true), 'running');
   assert.equal(botStatusOf(3, false), 'needs-you');
   // 同时运行又有未读 → 需要你处理（未读优先）
   assert.equal(botStatusOf(3, true), 'needs-you');
-  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '', 'needs-you': '需要你处理' });
+  assert.equal(botStatusOf(0, false, true), 'waiting');
+  assert.deepEqual(BOT_STATUS_LABEL, { idle: '空闲', running: '', 'needs-you': '需要你处理', waiting: '等待你的答复' });
 
   // 切到别的 Bot（activeBotId = bot-b）时，bot-a 仅靠 botStatuses === 'busy' 也必须判为运行中
   assert.equal(isBotCurrentlyActive('bot-a', 'bot-b', false, new Set(), { 'bot-a': 'busy' }), true);
@@ -296,6 +304,84 @@ test('接线里不排任何定时器（空闲 60 秒 0 次请求的结构保证�
 const { computeRunningBotIds } = await importWeb<{
   computeRunningBotIds: (tasks: any[], schedules: any[]) => Set<string>;
 }>('app/useUnreadAndTasks');
+
+/**
+ * `features/` 里允许自建 `setInterval` 的**既有**文件，一条一句理由。
+ *
+ * 为什么要这张表：D226 的结构扫描只覆盖 `app/`，而「每张卡一个定时器」那类回归恰恰发生在 `features/`
+ * —— #533 之前 `useWorkElapsedLabel` 就是自己 `setInterval` + 自己听 `visibilitychange`，没有任何门禁会拦。
+ * 时间显示（耗时 / 相对时间）一律走共享的 `lib/liveClock.ts`（一个定时器 + 全局可见性）；能留在表里的
+ * 只有「拉数据 / 跟面板自己的可见性」的轮询，且**必须写清为什么它不是共享时钟能替代的那种**。
+ * 名单外的文件出现 `setInterval` 直接红；表里的定时器被删掉也红（别留死权限）。
+ */
+const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
+  'features/chat/area/FollowUpPanel.tsx': '追问面板倒计时：有提醒才排、收起即停，跟的是面板可见性',
+  'features/chat/handoff/useBotHandoff.ts': '交接单未到终态时轮询任务详情（POLL_INTERVAL_MS）：拉数据，不是时间刷新',
+  'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',
+  'features/inspector/FollowUpsSection.tsx': '提醒面板倒计时：有提醒才排（秒级 / 15 秒档）',
+  'features/inspector/ScheduledTasksSection.tsx': '定时任务面板每 30 秒刷新一次倒计时',
+  'features/settings/ExtensionsTab.tsx': '扩展运行日志面板：展开才轮询、收起/后台停（pollSchedule 的可见性契约）',
+};
+
+/**
+ * 耗时文案的落点。这些文件里出现 `setInterval` 或自己的 `visibilitychange` 监听，就是回到了 #533 之前
+ * 「每卡一个定时器、后台标签页也跳」的形状 —— 哪怕有人把它加进上面的登记表也不许（下面单独钉死）。
+ */
+const ELAPSED_CLOCK_FILES: readonly string[] = [
+  'features/board/WorkCard.tsx',
+  'features/chat/BotHandoffDialog.tsx',
+  'features/chat/handoff/HandoffOutcomeCards.tsx',
+  'features/chat/handoff/handoffDescribe.ts',
+  'features/chat/handoff/useWorkElapsedLabel.ts',
+];
+
+test('`web/src/features/` 里不许自建定时器（耗时显示走共享 liveClock），既有轮询逐条登记', () => {
+  // 覆盖范围从 `app/` 扩到 `features/`：`features/` 是耗时卡 / 详情头 / 交接卡真正住的地方，
+  // 自建定时器的那次回归就发生在这里（`useWorkElapsedLabel`）。
+  const featureFiles = listWebSources().filter((file) => file.startsWith('features/'));
+  assert.ok(featureFiles.length >= 30, `features/ 下应当有 30 个以上文件，实际 ${featureFiles.length} 个`);
+
+  const offenders: string[] = [];
+  const stale: string[] = [];
+  for (const file of featureFiles) {
+    const program = parseWebSource(file);
+    // `setInterval` 与 `window.setInterval` 是同一种东西（`calleePath` 会给出 `window.setInterval`）。
+    const intervals = findCalls(program, /(^|\.)setInterval$/);
+    const reason = FEATURE_TIMER_ALLOWLIST[file];
+    for (const call of intervals) {
+      if (reason === undefined) offenders.push(`${file}:${textOf(file, call.callee)}`);
+    }
+    if (reason !== undefined && intervals.length === 0) stale.push(file);
+  }
+  assert.deepEqual(offenders, [], 'features/ 里自建 setInterval 必须登记理由：时间显示走 lib/liveClock.ts');
+  assert.deepEqual(stale, [], '登记表里的定时器已经没了：把这条登记删掉，别留死权限');
+
+  // 耗时文案的落点：零自建定时器、零自带 `visibilitychange`（全局可见性只由 liveClock 处理）。
+  for (const file of ELAPSED_CLOCK_FILES) {
+    const program = parseWebSource(file);
+    assert.deepEqual(
+      findCalls(program, /(^|\.)setInterval$/).map((call) => textOf(file, call.callee)),
+      [],
+      `${file} 的耗时刷新必须走 lib/liveClock.ts，不许自建定时器`,
+    );
+    const ownVisibility = findCalls(program, /(^|\.)addEventListener$/).filter(
+      (call) => call.arguments?.[0]?.value === 'visibilitychange',
+    );
+    assert.deepEqual(
+      ownVisibility.map((call) => textOf(file, call.callee)),
+      [],
+      `${file} 不许自己听 visibilitychange：可见性由 liveClock 统一处理`,
+    );
+  }
+
+  // 正方向：共享时钟真的被接上了（只证明「没有定时器」会漏掉「压根不刷新」这种死法）。
+  const elapsed = parseWebSource('features/chat/handoff/useWorkElapsedLabel.ts');
+  assert.equal(
+    findCalls(elapsed, 'subscribeElapsedMinuteTick').length,
+    1,
+    'useWorkElapsedLabel 必须订 liveClock 的分钟刻度（只删定时器不订阅 = 永远不刷新）',
+  );
+});
 
 test('`web/src/app/` 里没有未读轮询了（定时器不许加回来），且 runningBotIds 合并任务与定时运行', () => {
   // D226：这一条现在是**结构性的**「整个 app/ 目录里没有任何定时器」，不是「这四个文件里没有那两个字符串」。

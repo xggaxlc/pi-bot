@@ -9,7 +9,7 @@ export function migrationWatchEligible(createdAt: number, now: number) {
   return createdAt + LEGACY_WATCH_MS >= now;
 }
 type Phase = 'pending' | 'delivered' | 'waived' | 'migration_watch' | 'observing' | 'closed';
-type Snapshot = Pick<ReceiptOutboxRow, 'status' | 'createdAt' | 'nextCheckAt'> & Partial<Pick<ReceiptOutboxRow, 'legacyCopies'>>;
+type Snapshot = Pick<ReceiptOutboxRow, 'status' | 'createdAt' | 'nextCheckAt' | 'legacyCopies'>;
 
 export function receiptPhase(row: Snapshot, now: number): Phase {
   if (row.status !== 'exhausted') return row.status;
@@ -57,9 +57,9 @@ export type OutboxDecision =
  * 纯状态迁移判定：给定 Outbox 行快照、触发原因与底座提交记录，返回下一步动作。
  */
 export function decideReceiptStep(input: {
-  readonly row: Pick<
+  readonly row: Snapshot & Pick<
     ReceiptOutboxRow,
-    'id' | 'status' | 'attemptSeq' | 'activeRequestId' | 'failureRetries' | 'nextCheckAt' | 'createdAt'
+    'id' | 'attemptSeq' | 'activeRequestId' | 'failureRetries'
   >;
   readonly trigger: ReceiptTrigger;
   readonly record: ReceiptRecord | undefined;
@@ -85,9 +85,9 @@ export function decideReceiptStep(input: {
 }
 
 function decideReceiptCore(input: {
-  readonly row: Pick<
+  readonly row: Snapshot & Pick<
     ReceiptOutboxRow,
-    'id' | 'status' | 'attemptSeq' | 'activeRequestId' | 'failureRetries' | 'nextCheckAt' | 'createdAt'
+    'id' | 'attemptSeq' | 'activeRequestId' | 'failureRetries'
   >;
   readonly trigger: ReceiptTrigger;
   readonly record: ReceiptRecord | undefined;

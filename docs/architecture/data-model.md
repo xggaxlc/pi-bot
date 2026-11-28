@@ -134,7 +134,7 @@
 
 `memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。
 
-`index_state` 的键（都是幂等用途，不是数据）：`distilled:<taskId>`（工单蒸馏，D61）、`distilled:dm:<conversationId>:<headEntryId>`（DM 蒸馏，D158）、`journaled:task|subagent|routine:<id>`（journal 行只写一次，D158）。
+`index_state` 的键（都是幂等用途，不是数据）：`distilled:<taskId>`（工单蒸馏，D61）、`distilled:dm:<conversationId>:<headEntryId>`（DM 蒸馏，D158）、`journaled:task|subagent|routine:<id>`（journal 行只写一次，D158）、`recall_seed_head:<conversationId>`（召回增量种子的水位线：已确认落进 `chunks` 的最大 entry id，启动时只从它往后扫；只有「到该 id 为止所有可索引 entry 都已在 `chunks`」时才推进，空白消息与卡片这类永不出 chunk 的 entry 不挡它，而 1–2 字的短消息**是**可索引的、必须等它落盘；`forgetConversation()` 与它一起清）。
 
 ## 记忆文件（D158）
 
@@ -163,6 +163,7 @@
 | `app.note` | `note` | 系统通知 / 历史遗留的派活记录。**`report_to_user` 不再写它**（D148） |
 | `app.work-progress` | `work-progress` | `report_to_user` 的结构化进展（只显示，`type:'write'`、无 `model`）：`{ workId?, kind: 'progress'\|'result'\|'decision'\|'blocked'\|'plan_change', text, at, sourceConversationId, options?, allowCustom?, multiSelect?, questions? }`（`options` 项含 `{ id, label, description?, recommended? }`；多题 `questions` 项含 `{ id, prompt, options, multiSelect?, allowCustom? }`）。`workId` 为空 = 主会话里的普通进展；`dm:<会话 id>` = 主会话里的决定卡（D148） |
 | `app.work-answer` | （不投影） | 用户对决定卡的回答，作为一条 input 写进**提问的会话**：`{ progressId, workId, optionId?, optionIds?, text?, answers?, at }`（多题时 `answers` 项含 `{ questionId, optionId?, optionIds?, text? }`）。`toThreadEntry` 返回 `undefined`：回答只改卡片投影，不在父时间线插气泡（D140 / D148） |
+| `app.approval-resume` | （不投影） | 挂起工具审批被用户批准或拒绝后的恢复输入：`{ approvalIds, decisions, at }`。由 `isHiddenInternalEntry()` 判定，既不在时间线渲染，也不在排队时暴露到前端「待处理队列」；`app.work-answer`、`app.secret-answer`、`app.ext-action-reply` 与带 `wake: true` 的 `app.scheduled-report` 遵循同一规则（`liveFrom()` 与 `formatThreadEntry()` 共用同一判据） |
 | `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要。以 `type: 'write'` 写入（永不叫醒会话）：执行方 DM（`inbound` 开单与交付）以及非工具触发（`fromTool !== true`，如 UI/API 手动派单）的 `outbound` 卡会附带一条极简被动的 `<event kind="task_card" sender="system">` `model` 消息供主对话按需知情（不改变 UI 卡片投影与未读计数） |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
@@ -175,6 +176,13 @@
 **执行弹窗读的是「一条执行」，不是一页。** 同一条执行有三个读口，都以 `taskConversationId`（工单会话 / 分身会话 / 执行方 dm 回退，D131）为锚：首屏 `GET /api/threads/:cid?taskId=` 给最新一页 `entries` **加**三样与窗口大小无关的东西——`specEntry`（这条执行收到的首条指令）、`entriesCursor`（往更早一页的游标，`null` 表示窗口已到这条执行的第一条记录）与 `topicSeq`（当前话题的**稳定标识**：话题起点那条 `pi.reset` 的 seq，`0` = 会话没重置过，`null` = 未知）；更早的步骤走 `GET /api/threads/:cid/entries?taskId=&cursor=`（`ThreadQuery.transcriptPage`：按**可显示 entry** 计数、停在 topic 起点、末页 `nextCursor` 为 `null`；不支持 `around`，也不接受 ascending 游标；响应同样带 `topicSeq`）。`topicSeq` 由 `ThreadQuery.topicStartSeq` 复用 `topicMark` 水位算出，**不依赖可见窗口**：话题超过一屏之后 `pi.reset` 分隔线就滑出窗口，`entries` 里再也找不到「换了话题」的证据（#485）。两个读口都在窗口 / 页面**之后**读它，所以它只可能比返回的条目新 —— 客户端拿到对不上的标识只会丢掉那一页，不会把别的执行拼进来。`ThreadQuery.specEntry` 单独扫首条指令：从最新往回扫到 topic 起点，优先取 `data.taskId` 命中的那条；没命中时，话题首条指令只在**没有归属标记**且读的就是请求指定的会话时才垫上，标了别的任务（或跨会话回退到执行方 dm）一律给 `null`（回退到执行方 dm 时不会借用别的任务的指令；平台目前只有一把访问密码、没有 per-user ACL，所以这里不做 cid↔taskId 的归属校验，将来上 ACL 时必须补），上限 `TRANSCRIPT_MAX_PAGES`（50 页 × 200 = 10,000 条原始记录），超限记一条日志并给 `null`；命中后缓存（entries 只追加，首条指令不再变）。前端 `specEntry` 优先于窗口，并按 **id** 从轨迹里排掉，同一条不会画两次。
 
 工作卡怎么把这些 entry 折到一起，见 [`collab.md`](collab.md)。
+
+## 工具审批的挂起、恢复与硬刹车（#538 / #540）
+
+- **挂起即刹车**：一轮工具调用里出现「等用户审批」的调用之后，同一 run 的后续轮次不再执行工具 —— `src/plugins/security.ts` 记下 `run.first` 与当时的轮次，下一轮 `beforeTool` 全部拦下，`afterTool` 回 `control: { terminate: true }` 结束本轮。审批被决定/释放，或者用户发来新消息（换了 run）才解除。**嵌套在 codemode 脚本里的调用自己带不了 `control`**（底座 `nestedResult()` 只给模型发起的调用），所以要把 terminate 冒泡到最外层那个调用上：否则父调用（codemode）照常完成，模型多跑一轮、审批卡晚一轮才弹（实测同一场景 2 轮 → 冒泡后 1 轮，`test/deferred-approval.test.ts` 的 codemode 用例守着）。
+- **轮次计数不单调**：`live.run.turns` 在 `onYield` 续跑、以及失败后的 `continue`（沿用 `run.first`）里会从 0 重新计数。刹车判据不能写成 `turns > pausedAtTurn`——那一刻它会放行，等于审批未决时让工具真跑起来，而且 `first` 没变、状态也永远不会被清理。按「计数没往前走 = 同一次 run 的计数重来」重新锚定（`brakeDecision()`，纯函数，单测覆盖）。
+- **批准的结论怎么送回去**：轮次已经结束（card-hold，`live.waitingForUser`）时用 `followUp` 排在队尾，等卡片答完再跑；轮次还在跑（工具正在执行，例如并行的另一个调用）时用 `steer` 在下一个 `postTools` 边界即时生效，不排队、也不出现在 `live.queue`。
+- **abort 时不重放 `app.approval-resume`**：停止按钮先 `releaseApprovals`（未决审批置 `denied`、未消费的 grant 置 `consumed`），再 abort，重放它等于拿被吊销的授权去叫醒已停的会话。代价是「已批准但还没消费」的那一次审批一并作废，下次遇到同样的调用要重新问一遍；好处是不留悬挂的授权行。
 
 ## 历史 entry 不可改写
 

@@ -58,7 +58,7 @@ test('app.work 定义：name / version 1 / 没有 migrate()', () => {
   );
 });
 
-test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.work 与 app.routine', () => {
+test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.work、app.routine 与 app.card_hold', () => {
   const platform = source('src/runtime/platform.ts');
   // 装配块（`installTaskDefinitions`，实现在 `platform-boot.ts`）的入参数组仍写在 `start()` 里。
   const block = /installTaskDefinitions\(this\.registry, \[[\s\S]*?\]\);/.exec(platform);
@@ -78,8 +78,9 @@ test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.wo
       'this.dmDistillTask',
       'this.workTask',
       'this.scheduler.routineTask',
+      'this.cardHold.task',
     ],
-    '4 个旧定义已退休，只保留蒸馏任务、app.work 与 app.routine',
+    '4 个旧定义已退休；D259 增加 app.card_hold，与蒸馏任务、app.work、app.routine 一起注册',
   );
   for (const retired of ['assignmentTask', 'assignmentResumeTask', 'subagentTask', 'defineRunTask', 'runTask']) {
     assert.equal(platform.includes(retired), false, `platform.ts 不应再保留已退休的 ${retired}`);

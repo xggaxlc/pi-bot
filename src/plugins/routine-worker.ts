@@ -3,6 +3,7 @@ import { bool, obj, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from '../runtime/docs.js';
 import { ROUTINE_COMPLETE_TOOL, ROUTINE_WORKER_EXTENSION } from '../runtime/routine-outcome.js';
+import { isRoutineWorkerSession } from '../runtime/session-kind.js';
 
 /**
  * 定时任务执行会话专用的扩展（D220）：只有一个工具 `routine_complete`，结构化地结束这一次执行。
@@ -31,8 +32,7 @@ export function createRoutineWorkerPlugin() {
     }),
     execute: async (rawArgs, api, ctx): Promise<ToolResult> => {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      const inScheduledWorker =
-        thread?.kind === 'task' && typeof thread.taskId === 'string' && thread.taskId.startsWith('sched:');
+      const inScheduledWorker = thread?.kind === 'task' && isRoutineWorkerSession(thread);
       if (!inScheduledWorker) {
         return {
           output: [{ type: 'text' as const, text: 'routine_complete 只能在定时任务的执行会话里用。' }],

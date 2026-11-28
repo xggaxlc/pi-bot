@@ -156,7 +156,20 @@ export const DataTab: React.FC<DataTabProps> = ({
       {backupState && (
         <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
           每天一次 · 保留 {backupState.retention.keep} 份 / {backupState.retention.keepDays} 天
-          {backupState.includesUploads === false ? ' · 不含上传文件（已超配额）' : ''}
+          {backupState.includesUploads === false
+            ? backupState.uploadsOmittedReason === 'archive_cap'
+              ? ' · 不含上传文件（超过 2GB 归档上限，这些文件没有其他备份）'
+              : backupState.uploadsOmittedReason === 'degraded'
+                ? ' · 仅备份元数据（不含上传文件）'
+                : backupState.uploadsOmittedReason === 'quota'
+                  ? ' · 不含上传文件（已超配额）'
+                  : ' · 不含上传文件'
+            : ''}
+        </p>
+      )}
+      {backupState?.includesUploads === false && backupState.uploadsOmittedReason === 'archive_cap' && !backupState.note && (
+        <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">
+          本次备份不包含上传文件（超过 2GB 归档上限），这些文件没有其他备份。
         </p>
       )}
       {backupState?.note && <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">{backupState.note}</p>}

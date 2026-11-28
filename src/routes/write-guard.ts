@@ -5,7 +5,8 @@
 //    一致放行；命中白名单放行；其余（含 `Origin: null`）一律 403。比较前两边都按 URL 规范化：小写、默认端口
 //    （http 80 / https 443）省略、IPv6 带方括号。不认任何 IP / 网段 / localhost 特例。
 // 2. Content-Type：带请求体的写请求只收 `application/json`（允许 charset 等参数），否则 415。
-//    唯一例外是发消息带附件：`POST /api/bots/:id/messages` 还收 `multipart/form-data`（见 routes/threads.ts）。
+//    例外：`POST /api/extensions/import` 收 `multipart/form-data`，`POST /api/bots/:id/uploads/stage`
+//    收 `application/octet-stream`（流式暂存上传，见 routes/threads.ts）。发消息接口只收 JSON。
 //    没有请求体的写请求（Content-Length: 0、无 Content-Type）不看类型。
 import type { MiddlewareHandler } from 'hono';
 import { createLogger } from '../log.js';
@@ -19,8 +20,12 @@ export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
 
 /** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
 const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
-  { method: 'POST', path: /^\/api\/bots\/[^/]+\/messages$/ },
   { method: 'POST', path: /^\/api\/extensions\/import$/ },
+];
+
+/** 收流式二进制直传（application/octet-stream）的写接口。 */
+const STREAM_UPLOAD_ROUTES: Array<{ method: string; path: RegExp }> = [
+  { method: 'POST', path: /^\/api\/bots\/[^/]+\/uploads\/stage$/ },
 ];
 
 export interface WriteGuardOptions {
@@ -111,7 +116,10 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
       const type = mediaType(c.req.header('content-type'));
       const multipartOk =
         type === 'multipart/form-data' && MULTIPART_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
-      if (type !== 'application/json' && !multipartOk) {
+      const streamOk =
+        type === 'application/octet-stream' &&
+        STREAM_UPLOAD_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
+      if (type !== 'application/json' && !multipartOk && !streamOk) {
         return c.json({ error: '写接口只接受 Content-Type: application/json', code: 'unsupported_media_type' }, 415);
       }
     }

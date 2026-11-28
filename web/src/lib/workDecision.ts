@@ -45,7 +45,7 @@ export interface WorkDecisionView {
     answers?: WorkDecisionQuestionAnswer[];
     at: number;
   };
-  /** 关闭原因（D238 加了 `answered_by_text`：用户在对话框里直接用文字回复了）。 */
+  /** 关闭原因（D239 加了 `answered_by_text`：用户在对话框里直接用文字回复了）。 */
   closedReason?: WorkDecisionClosedReason;
   at: number;
 }
@@ -125,7 +125,7 @@ export function toDecisionView(entry: ThreadEntry): WorkDecisionView | undefined
 /**
  * 还能不能点：已回答、已关闭都没有按钮。
  *
- * 关闭包含 `answered_by_text`（用户直接发了文字消息，D238）—— 最新一张开放的卡不命中，输入框上方的
+ * 关闭包含 `answered_by_text`（用户直接发了文字消息，D239）—— 最新一张开放的卡不命中，输入框上方的
  * 「待你选择」条自然就消失了。
  *
  * 幂等的第一道闸在**后端**（`BEGIN IMMEDIATE` + 表主键）；这里只是别把同一个请求发两遍。

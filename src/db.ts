@@ -3,6 +3,7 @@ import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import type { BoardTask, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
+import { threadIndexRow } from './runtime/thread-index.js';
 import { migrateBotDb } from './db/schema.js';
 import {
   STALE_RUNNING_LIST_LIMIT, countInFlightWork, listStaleRunningCandidates, probeBotDbHealth,
@@ -101,7 +102,16 @@ export class BotDb {
   claimResolvedBatchForNotification(conversationId: string, now = Date.now()): ApprovalRequest[] { return approvalsRepo.claimResolvedBatchForNotification(this.db, conversationId, now); }
   unmarkApprovalsNotified(ids: string[]): void { approvalsRepo.unmarkApprovalsNotified(this.db, ids); }
   releasePendingApprovalsForConversation(conversationId: string, now = Date.now()): ApprovalRequest[] { return approvalsRepo.releasePendingApprovalsForConversation(this.db, conversationId, now); }
-  hasPendingApprovalsForConversation(conversationId: string): boolean { return approvalsRepo.hasPendingApprovalsForConversation(this.db, conversationId); }
+  hasPendingApprovalsForConversation(conversationId: string, after = -1): boolean { return approvalsRepo.hasPendingApprovalsForConversation(this.db, conversationId, after); }
+  cardHoldReleasedAt(conversationId: string): number {
+    const row = this.db.prepare('SELECT released_at FROM card_hold_releases WHERE conversation_id = ?').get(conversationId);
+    return Number(row?.released_at ?? -1);
+  }
+  markCardHoldReleased(conversationId: string, at: number): void {
+    this.db.prepare(`INSERT INTO card_hold_releases (conversation_id, released_at) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET released_at = max(released_at, excluded.released_at)`).run(conversationId, at);
+  }
+  isDmThread(conversationId: string): boolean { return threadIndexRow(this.db, conversationId)?.kind === 'dm'; }
   getApproval(id: string): ApprovalRequest | undefined { return approvalsRepo.getApproval(this.db, id); }
   listApprovals(status?: string): ApprovalRequest[] { return approvalsRepo.listApprovals(this.db, status); }
   pruneTerminalApprovals(keep = TERMINAL_APPROVALS): number { return approvalsRepo.pruneTerminalApprovals(this.db, keep); }
@@ -142,6 +152,7 @@ export class BotDb {
   getWorkDecision(progressId: string): WorkDecision | undefined { return decisionsRepo.getWorkDecision(this.db, progressId); }
   supersedeWorkDecisions(workId: string, keepProgressId: string): number { return decisionsRepo.supersedeWorkDecisions(this.db, workId, keepProgressId); }
   closeOpenDecisionsAnsweredByText(parentConversationId: string): ClosedByTextDecision[] { return decisionsRepo.closeOpenDecisionsAnsweredByText(this.db, parentConversationId); }
+  hasOpenDmDecisionOnConversation(parentConversationId: string, after = -1): boolean { return decisionsRepo.hasOpenDmDecisionOnConversation(this.db, parentConversationId, after); }
   answerWorkDecision(progressId: string, answer: WorkDecisionAnswerInput): AnswerWorkDecisionResult | undefined { return decisionsRepo.answerWorkDecision(this.db, progressId, answer); }
   clearWorkDecisionAnswer(progressId: string): void { decisionsRepo.clearWorkDecisionAnswer(this.db, progressId); }
   deleteWorkDecision(progressId: string): void { decisionsRepo.deleteWorkDecision(this.db, progressId); }
@@ -156,6 +167,7 @@ export class BotDb {
   // ------------------------------------------------------- secret requests
   insertSecretRequest(input: InsertSecretRequestInput): SecretRequestRecord { return secretRequestsRepo.insertSecretRequest(this.db, input); }
   getSecretRequest(id: string): SecretRequestRecord | undefined { return secretRequestsRepo.getSecretRequest(this.db, id); }
+  hasPendingSecretRequestOnConversation(conversationId: string, after = -1): boolean { return secretRequestsRepo.hasPendingSecretRequestOnConversation(this.db, conversationId, after); }
   resolveSecretRequest(id: string, status: 'provided' | 'declined', resolvedAt: number): ResolveSecretRequestResult { return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt); }
   revertSecretRequestPending(id: string): void { secretRequestsRepo.revertSecretRequestPending(this.db, id); }
   deleteSecretRequestsForBot(botId: string, createdBefore?: number): number { return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore); }

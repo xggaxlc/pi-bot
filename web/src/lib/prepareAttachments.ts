@@ -1,6 +1,7 @@
 import {
   AttachmentKind,
   MAX_ATTACHMENTS,
+  MAX_IMAGE_INPUT_BYTES,
   MAX_MATERIALIZE_BYTES,
   MAX_TOTAL_ATTACHMENTS_BYTES,
   attachmentError,
@@ -25,7 +26,7 @@ export interface PrepareAttachmentsOptions {
   directories?: readonly string[];
   /** 最大允许附件数量，默认 MAX_ATTACHMENTS (8) */
   maxAttachments?: number;
-  /** 待发附件总量上限（字节），默认 MAX_TOTAL_ATTACHMENTS_BYTES (64MB) */
+  /** 待发附件总量上限（字节），默认 MAX_TOTAL_ATTACHMENTS_BYTES (1GB) */
   maxTotalBytes?: number;
   /** 快照全量读取上限阈值（字节），默认 MAX_MATERIALIZE_BYTES (8MB) */
   maxMaterializeBytes?: number;
@@ -44,7 +45,7 @@ export interface PrepareAttachmentsResult {
  * 1. 过滤空壳文件 / 微信沙盒不可读文件，产出可操作报错并拦截；
  * 2. 格式校验与大小限制校验，超限/不支持即刻跳过；
  * 3. 内存快照优化：小文件全量读入脱离磁盘句柄，大文件走切片探测；
- * 4. 待发总量限制（64MB）与数量限制（8个）阻断保护；
+ * 4. 待发总量限制（1GB）与数量限制（8个）阻断保护；
  * 5. 产生可直接供 UI 使用的 prepared 入列列表与提示文案。
  */
 export async function prepareAttachments(
@@ -97,6 +98,11 @@ export async function prepareAttachments(
     let note: string | undefined;
 
     if (kind === 'image') {
+      if (original.size > MAX_IMAGE_INPUT_BYTES) {
+        const mb = Math.round((MAX_IMAGE_INPUT_BYTES / (1024 * 1024)) * 10) / 10;
+        notices.push(`「${original.name}」超过 ${mb}MB，请缩小后再发。`);
+        continue;
+      }
       if (original.size <= maxMaterializeBytes) {
         const mat = await materializeReadableFile(original, maxMaterializeBytes);
         if (!mat.ok) {

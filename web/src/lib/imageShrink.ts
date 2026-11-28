@@ -1,8 +1,8 @@
 /**
  * Client-side downsampling for oversized images.
  *
- * The server rejects anything wider/taller than 2000px, and anything whose base64
- * payload breaks the 4.5MB inline cap. Rather than bouncing the user with "请缩小后再发",
+ * The server resizes anything wider/taller than 1568px, and requires base64
+ * payload within the 4.5MB inline cap. Rather than bouncing the user with "请缩小后再发",
  * we shrink the picture in the browser before it ever reaches `attachmentError`.
  * No dependencies: decode + canvas + re-encode only.
  *
@@ -14,8 +14,7 @@
  * - the output never grows: if the best candidate is not smaller than the source, the
  *   original file comes back untouched (`shrunk: false` + a note, *not* blocked) and the
  *   caller attaches it as-is. No scale ladder, no oversized file "just to fit the edge
- *   check" — such an original may still trip the server's 2000px check; that is accepted
- *   until the server-side sharp pass lands.
+ *   edge check" — such an original may still be resized on the server to 1568px.
  *
  * Length: the target is `min(original size, MAX_IMAGE_BYTES)`, not just the server cap.
  * "Downsample a 595KB JPEG" must not produce a 827KB webp, so webp is no longer the only

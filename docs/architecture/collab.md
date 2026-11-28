@@ -13,12 +13,15 @@
 
 ## 传话与停止
 
-- **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。
+- **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。调用方必须是主对话：工单会话和分身会话里不能调（D260），定时会话按 D231 拒绝。
 - **`cancel_task`** 先撤回该会话里排队的 `assign:`，再 `abortTask`。停的是这张工单，不是别人的私有分身。
+- **工单会话和分身会话里不能协作转出**（D260）：运行时拒绝 `assign_task`、`spawn_subagent`、`send_message`、`message_task`，能力清单不列这些工具。主对话仍可派单、开分身、发消息；定时会话仍按 D230 / D231。
+  八条拒绝文案（工单 / 分身 × 四个工具）末尾都指 `report_to_user` 这条出路：子会话写进上一级工作卡、`kind: 'decision'` 还能发决定卡要人拍板。这是这两种会话唯一的对外出口，改文案时不许漏（`test/collab-session-ban.test.ts` 逐条断言）。
+  会话种类只认一处判据：`src/runtime/session-kind.ts` 的 `isRoutineWorkerSession` / `isSubagentSession` / `isAssignmentSession`，`src/` 别处不再自带 `sched:` / `sa` 前缀判断（`test/session-kind.test.ts` 扫源码守这条）。
 
 ## 私有分身
 
-分身不是看板行。`spawn_subagent` 写入 `subagent_runs`，id 以 `sa` 开头。父会话可以是 DM 或工单会话，不能是分身会话，也不能是 `sched:` 定时执行会话。跑完以 `app.bot-message` + `notice: 'subagent-done'` 回投父会话。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用同一个数字上限。
+分身不是看板行。`spawn_subagent` 写入 `subagent_runs`，id 以 `sa` 开头。父会话只能是主对话，不能是工单会话、分身会话或 `sched:` 定时执行会话（D260；分身不能再分身仍是 D131）。跑完以 `app.bot-message` + `notice: 'subagent-done'` 回投父会话。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用同一个数字上限。
 
 **续用与插话（D149）**：`spawn_subagent` 的可选 `continueId` 不新增工具，语义由**尖端那一行的状态**决定，调用方不选：
 
@@ -111,7 +114,7 @@
 
 **进展与决定卡（C1-d / D148）**：聚合键是 `entry.workId ?? entry.taskId`（`workId` 优先）。`report_to_user` 写的 `app.work-progress` 折进已有的卡（展开态里是一行阶段，折叠态是「最新一行」）；`kind: 'decision'` 不是阶段，而是挂在工作卡**下面**的决定卡（`components/DecisionCard.tsx` → `web/src/features/board/DecisionCard.tsx`），不进折叠 —— 未回答的必须一直看得见，回答之后自己变成一行留痕，不在时间线插气泡。`workId` 为 `dm:<会话 id>` 的决定卡是主会话里的提问，没有工作卡，自己一行。没折进卡的进展用 `data-work-progress` 那一行展示，不丢数据。
 
-**卡片什么时候不能再答（D238 之后）**：两种关闭原因**落库**（`work_decisions.closed_reason`）—— `superseded`（同一项工作又挂了一张新卡）与 `answered_by_text`（用户在**卡片所在会话**里直接发了一条消息：文字回复也是回答，界面不该再举着「待你选择」）；其余按工作行状态**现算**（`stopped` / `completed` / `failed` / `timeout`）。用户消息这个触发点**只有** `POST /api/bots/:id/messages` 一条：系统注入、审批恢复（`app.approval-resume`）、定时任务发的输入都不走那条路由，所以不会误关。关掉不等于伪造答案：`answered_at` 仍为空，点卡会 409 `closedReason: 'answered_by_text'`。
+**卡片什么时候不能再答（D239 之后）**：两种关闭原因**落库**（`work_decisions.closed_reason`）—— `superseded`（同一项工作又挂了一张新卡）与 `answered_by_text`（用户在**卡片所在会话**里直接发了一条消息：文字回复也是回答，界面不该再举着「待你选择」）；其余按工作行状态**现算**（`stopped` / `completed` / `failed` / `timeout`）。用户消息这个触发点**只有** `POST /api/bots/:id/messages` 一条：系统注入、审批恢复（`app.approval-resume`）、定时任务发的输入都不走那条路由，所以不会误关。关掉不等于伪造答案：`answered_at` 仍为空，点卡会 409 `closedReason: 'answered_by_text'`。
 
 三条防误合并的硬规则：
 
@@ -127,7 +130,7 @@
 
 - **Dev**：一个任务只做一个可验证的点（单文件改动 + typecheck）。不要在一个任务里塞「调研 + 实现 + 构建 + 端到端验证」。
 - **Tester**：禁止 mock 整个应用、禁止起整站 E2E。用「静态 HTML 复刻真实 class + headless 量值」或纯代码审查；实机验证只读访问 live 实例。
-- 预算：`maxTurns` 默认 200、任务墙钟 180 分钟。撞 `turn_limit` 时**优先 `continue` 续跑**（计数重置），不要重派（会重读所有文件）。供应商配额 / 限流 / 鉴权报错（`provider_error`）恢复后点卡片上的「重试」——同一条路由、同一个任务会话；**不要因为额度还没恢复就重派**（D259），重派只会丢掉上一轮的上下文。
+- 预算：`maxTurns` 默认 200、任务墙钟 180 分钟。撞 `turn_limit` 时**优先 `continue` 续跑**（计数重置），不要重派（会重读所有文件）。供应商配额 / 限流 / 鉴权报错（`provider_error`）恢复后点卡片上的「重试」——同一条路由、同一个任务会话；**不要因为额度还没恢复就重派**（D262），重派只会丢掉上一轮的上下文。
 
 步骤（worktree、门禁、谁合并）在 [`../ops/dev-workflow.md`](../ops/dev-workflow.md)。发布节奏里容易丢的几句：
 

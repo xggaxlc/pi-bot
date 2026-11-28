@@ -128,3 +128,10 @@ export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string, crea
       : db.prepare('DELETE FROM secret_requests WHERE bot_id = ? AND created_at <= ?').run(botId, createdBefore);
   return Number(result.changes ?? 0);
 }
+
+export function hasPendingSecretRequestOnConversation(db: DatabaseSync, conversationId: string, after = -1): boolean {
+  const row = db
+    .prepare("SELECT 1 FROM secret_requests WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1")
+    .get(conversationId, after) as Record<string, unknown> | undefined;
+  return row !== undefined;
+}

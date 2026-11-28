@@ -70,7 +70,8 @@ export function createBotCommPlugin(services: PluginServices) {
         text: (args.text ?? '').trim(),
         mode,
         fromBotId: thread.bot.id,
-        // The calling session: a routine worker (`sched:`) is refused in `work.ts` (D231).
+        // The calling session: a routine worker (`sched:`) is refused in `work.ts` (D231);
+        // a work-order or subagent session is refused there too (D260).
         fromConversationId: conversationId,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
@@ -213,13 +214,33 @@ export function createBotCommPlugin(services: PluginServices) {
     description: renderPrompt('tools/list_tasks'),
     parameters: obj({
       status: opt(str({ description: 'queued / running / completed / failed / cancelled / timeout；省略列全部。' })),
-      scope: opt(str({ description: 'all 列全部 Bot 的，省略只列自己的。' })),
+      botId: opt(
+        str({
+          description: '要查哪个 Bot 的任务 id；省略就是你自己。填别人的 id 是跨 Bot 查询，只在确实需要时用。',
+        }),
+      ),
     }),
     execute: async (rawArgs, api, _ctx) => {
-      const args = rawArgs as { status?: string; scope?: string };
+      // 旧签名的 `scope: 'all'` 已被 `botId` 取代：那是「任意 Bot 一个词看全平台标题 / 进度 / 错误」的入口
+      // （#536）。这里**显式拒绝**而不是静默降级成「只列自己」—— 静默降级会让模型以为看全了，还在旧的猜测上
+      // 继续推理；报错能把「改用 botId」这句话送回模型。返回值里不带任何别的 Bot 的数据。
+      const args = rawArgs as { status?: string; botId?: string; scope?: string };
+      if (args.scope !== undefined) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: 'scope 参数已移除：要查别人的任务请用 botId 显式指定 Bot id；省略 botId 只列自己的。',
+            },
+          ],
+          isError: true,
+        };
+      }
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
+      // 默认仍只列自己；`botId` 是唯一放开跨 Bot 的入口（显式即允许，不做额外权限校验）。
+      const targetBotId = (args.botId ?? '').trim() || bot.id;
       const tasks = services.listTasks({
-        botId: args.scope === 'all' ? undefined : bot.id,
+        botId: targetBotId,
         status: (args.status as never) ?? undefined,
       });
       if (tasks.length === 0) return { output: [{ type: 'text' as const, text: '(没有任务)' }] };
@@ -252,9 +273,10 @@ export function createBotCommPlugin(services: PluginServices) {
           callerBotId = (await services.whoIs(callerConversationId).catch(() => undefined))?.bot?.id;
         }
       }
-      // 任务书（spec）里常有路径、凭据名、验收口径，而 `list_tasks` 的 scope:'all' 让任何 Bot 都能枚举 taskId：
-      // 不设门就等于全平台可读（#500 审稿）。只对「参与者」和「用户 DM」放行 —— 后者的记录归用户本人，
-      // 不进其他 Bot 的上下文，所以主对话里排障照旧看得到全文；身份解析不出来时 fail-closed。
+      // 任务书（spec）里常有路径、凭据名、验收口径，而 `list_tasks` 的 `botId` 允许显式查任意 Bot 的任务，
+      // 知道 Bot id（`list_bots` 就给）就能枚举出 taskId：spec 再不设门就是全平台可读（#500 审稿）。
+      // 只对「参与者」和「用户 DM」放行 —— 后者的记录归用户本人，不进其他 Bot 的上下文，所以主对话里排障
+      // 照旧看得到全文；身份解析不出来时 fail-closed。
       const isParticipant =
         callerBotId !== undefined && (callerBotId === task.toBotId || callerBotId === task.fromBotId);
       let isUserDm = false;
@@ -302,12 +324,14 @@ export function createBotCommPlugin(services: PluginServices) {
     }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { to?: string; text?: string; mode?: string };
-      const thread = await services.whoIs(conversationKey(api.conversationId));
+      const conversationId = conversationKey(api.conversationId);
+      const thread = await services.whoIs(conversationId);
       const result = await services.sendBotMessage({
         fromBotId: thread.bot.id,
         toBotId: (args.to ?? '').trim(),
         text: (args.text ?? '').trim(),
         mode: args.mode === 'followUp' ? 'followUp' : 'steer',
+        fromConversationId: conversationId,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },
