@@ -201,7 +201,7 @@ export interface WorkStatusOutcome {
 /**
  * `failed->running` 的进度文案：调用方没传 `progress` 时的兜底（续跑只走 {@link applyWorkStatus}）。
  *
- * `turn_limit` → 「继续中（第 N 轮）」；`provider_error` → 「重试中（第 N 轮）」（D262：同一路由，但用户的心智
+ * `turn_limit` → 「继续中（第 N 轮）」；`provider_error` → 「重试中（第 N 轮）」（D263：同一路由，但用户的心智
  * 模型是「恢复后再试一次」，不是「接着说」）。`provider_error` 走占位符而不是拼字符串：字面量只在
  * `contracts/work.ts`，这里的 SQL 不碰文本。`failure_reason` 在这条迁移里不被写，CASE 读到的就是原来的值。
  */
@@ -251,7 +251,7 @@ function rejectOf(input: WorkStatusTransition): WorkStatusRejection | undefined 
     return { code: 'illegal-transition', message: `非法迁移：${from} → ${to}（合法表见账本规格 §2.2）` };
   }
   if (input.failureReason !== undefined) {
-    // 列约束与可续跑集合是两个概念（D262）：这里校验的是 `failure_reason` **列**的四值，不是「能不能续」。
+    // 列约束与可续跑集合是两个概念（D263）：这里校验的是 `failure_reason` **列**的四值，不是「能不能续」。
     // 拼在一起会让「回滚 allowlist」顺带堵死 `running→failed` 写 `provider_error` 终态。
     const allowed = FAILURE_REASONS as readonly string[];
     if (!allowed.includes(input.failureReason)) {
@@ -342,7 +342,7 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * 终态 / 取消不会撞上第一轮的幂等键（见 `eventKeyOf`）。
  *
  * 每条迁移都写 `updated_at = now`，并在 CAS 的 `WHERE` 里带上 `from`。
- * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason IN (...)`（可续跑集合，D262）：那一行的原子性就是这条
+ * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason IN (...)`（可续跑集合，D263）：那一行的原子性就是这条
  * `UPDATE … RETURNING resume_round`（续跑占位的唯一写口，D232 前的旧占位函数已删），先 SELECT 再 UPDATE 会让
  * 双击加两次轮次、撞 `continue:<round>` 这个幂等键。CAS 输掉时**不**改 reason，行停在 `failed`（§6 第 6 条）。
  */
@@ -425,7 +425,7 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
   const where: string[] = ['id = ?', 'status = ?'];
   const whereValues: (string | number)[] = [input.workId, input.from];
   if (input.from === 'failed' && input.to === 'running') {
-    // 可续跑的 failure_reason 一律放行（D262）。占位符列表而不是拼字符串；0 行仍然整次丢弃（上面的 SAVEPOINT）。
+    // 可续跑的 failure_reason 一律放行（D263）。占位符列表而不是拼字符串；0 行仍然整次丢弃（上面的 SAVEPOINT）。
     where.push(
       "kind = 'assignment'",
       `failure_reason IN (${RESUMABLE_FAILURE_REASONS.map(() => '?').join(', ')})`,

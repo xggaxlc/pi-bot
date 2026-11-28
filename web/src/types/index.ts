@@ -152,6 +152,7 @@ export type {
   UiListItem,
   UiTableColumn,
   UiTone,
+  UnpublishedMasterInfo,
   UpdateCheckResult,
   UpgradeInFlightItem,
   UpgradeResult,

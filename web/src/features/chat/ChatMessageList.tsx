@@ -124,7 +124,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
   /**
-   * 「继续交代 / 重试」的在飞与失败状态（D146 / D262）。
+   * 「继续交代 / 重试」的在飞与失败状态（D146 / D263）。
    *
    * 幂等不靠这里：后端 `continueTask` 用一条同步 `UPDATE` 占位，连点只有一次真的开轮。这里只是不重复发请求，
    * 并把 400 的原因显示在卡片上（例如「不是可继续的失败（只有轮次上限和供应商报错可以接着跑）」）。

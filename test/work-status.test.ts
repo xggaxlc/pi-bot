@@ -299,7 +299,7 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(row.created_at, T0, '不碰 created_at');
   assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
   assert.equal(row.progress, '继续中（第 1 轮）', '续跑的兜底进度文案');
-  // D262 把 provider_error 也放进了同一条 CAS，但两种原因的进度文案必须分开：把 CASE 写反 / 写死成
+  // D263 把 provider_error 也放进了同一条 CAS，但两种原因的进度文案必须分开：把 CASE 写反 / 写死成
   // 「重试中」，turn_limit 的用户就会被告诉自己在重试一个没出错的供应商。
   assert.notEqual(row.progress, '重试中（第 1 轮）', 'turn_limit 不叫重试');
   assert.deepEqual(
@@ -334,7 +334,7 @@ test('failed → running 传入 startedAt 时用它做本轮起点，不传则�
   assert.equal(rowOf(db).created_at, T0);
 });
 
-test('provider_error 的 failed 被 continue：reason 不被改写，进度是「重试中（第 1 轮）」（D262）', () => {
+test('provider_error 的 failed 被 continue：reason 不被改写，进度是「重试中（第 1 轮）」（D263）', () => {
   const db = freshDb();
   seed(db, {
     status: 'failed',
@@ -387,7 +387,7 @@ test('unknown 的 failed 不被 continue：停在 failed、0 事件（§6 第 6 
   assert.equal(eventsOf(db).length, 0);
 });
 
-test('空串 failure_reason 的 failed 不被 continue：0 行、0 事件（D262 只多收了一个非空值）', () => {
+test('空串 failure_reason 的 failed 不被 continue：0 行、0 事件（D263 只多收了一个非空值）', () => {
   // 空串不是「一种失败原因」，是「不是结算出来的失败」（completed / timeout / cancelled 也写空串）。
   // allowlist 放宽成 `IN ('turn_limit','provider_error','')` 或恒 true 时，这一条会把已完成的旧行重新推开。
   const db = freshDb();

@@ -511,7 +511,7 @@ async function runAssignment(
     deps.driver?.(conversationId, input.workId, true);
     registered = true;
 
-    // 续跑轮（`type:'continue'`）不写 user 消息，回合边界只能靠「提交前的最后一条 entry」划（D262 / P1-2）：
+    // 续跑轮（`type:'continue'`）不写 user 消息，回合边界只能靠「提交前的最后一条 entry」划（D263 / P1-2）：
     // 第 0 轮留下的 `stopReason:'error'` 助手消息在 `settleCarryOf` 里必须看不见。首轮会话是新的，不用读。
     const after = input.resume === true ? await readSessionTailEntryId(session.conversationById, conversationId, ctx) : undefined;
 

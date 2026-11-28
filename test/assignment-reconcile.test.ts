@@ -290,7 +290,7 @@ test('an open-phase throw writes failed to the board instead of leaving it runni
 });
 
 /**
- * D262（规格 §6.6）：续跑中的 `provider_error` 行，重试那一轮在运行时侧已经不见了。
+ * D263（规格 §6.6）：续跑中的 `provider_error` 行，重试那一轮在运行时侧已经不见了。
  *
  * 判定必须回 `failed` 并且**保住原因与原文**：`turn_limit` 的文案（「已达工具轮次上限」）会把供应商原句洗掉，
  * 而且卡片会从一个「重试」变成一个「继续交代」。这个分支也**不 abort 工单会话**：会话里的上下文正是下一次

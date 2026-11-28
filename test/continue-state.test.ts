@@ -1,9 +1,9 @@
 /**
- * 「插话 / 继续交代 / 重试」的判定（R-05，07-web 的 W-i 第一段；D190 收窄，D262 放宽成两种原因）。
+ * 「插话 / 继续交代 / 重试」的判定（R-05，07-web 的 W-i 第一段；D190 收窄，D263 放宽成两种原因）。
  *
  * 这一层零 DOM：卡片（R-06）只消费 `continueAffordance()`，所以判定、文案、路由全在这里钉死。
  *
- * **口径（D262）**：`failed` 的入口只发给可续跑的失败原因（`src/contracts/work.ts` 的
+ * **口径（D263）**：`failed` 的入口只发给可续跑的失败原因（`src/contracts/work.ts` 的
  * `isResumableFailureReason`，即 `turn_limit` / `provider_error`）：前者叫「继续交代」(`'continue'`)，
  * 后者叫「重试」(`'retry'`)。同一路由、同一个任务会话；`unknown` / 空串仍然 `null`。
  * `completed` 从 R-05 原来的 `'continue'` 改成 `null`——后端没有「给已经结束的工单再收一句话」的入口
@@ -78,11 +78,11 @@ test('failed + turn_limit → 继续交代，打 /api/tasks/:id/continue，且�
   assert.equal(continueAffordance(task)?.path, continuePath('t1'));
   assert.equal(continueAffordance(task)?.label, CONTINUE_LABELS.continue);
   assert.equal(continueCaveat(task), CONTINUE_NOTE);
-  // 同一路由的两种动作不能串文案：turn_limit 不许说成「重试」（D262）。
+  // 同一路由的两种动作不能串文案：turn_limit 不许说成「重试」（D263）。
   assert.notEqual(continueState(task), 'retry');
 });
 
-test('failed + provider_error → 重试：同一路由、同一会话、无 body（D262 新增的那一半）', () => {
+test('failed + provider_error → 重试：同一路由、同一会话、无 body（D263 新增的那一半）', () => {
   const task = row('failed', { failureReason: 'provider_error' });
   assert.equal(continueState(task), 'retry', 'provider_error 是可续跑集合里的第二个，不再回 null');
   assert.deepEqual(continueAffordance(task), {
@@ -127,7 +127,7 @@ test('queued / timeout → null：插话没有可投的会话，续跑那条 CAS
   }
 });
 
-test('failed 的其它失败原因 → null（D262：只有可续跑集合里的两种是正控）', () => {
+test('failed 的其它失败原因 → null（D263：只有可续跑集合里的两种是正控）', () => {
   // 后端 `continueTask()` 的抢占是 `applyWorkStatus({from:'failed', to:'running'})`，它的 CAS 是
   // `failure_reason IN (可续跑集合)`；集合外的值一律回 400「不是可继续的失败」。所以这些组合连按钮都不该出现。
   // 尾随空格的两个是「unjring 不 trim」的哨兵：把 allowlist 写成 `startsWith` / `includes` 一类的模糊判断，
@@ -161,7 +161,7 @@ test('突变对照：把 allowlist 拿掉（凡是 failed 都 continue），unkn
 });
 
 test('突变对照：provider_error 必须是 retry，不是 continue（否则文案会说成「继续交代」）', () => {
-  // D262 把 provider_error 放进 allowlist 时最容易顺手的错法：让它跟 turn_limit 一起返回 `'continue'`。
+  // D263 把 provider_error 放进 allowlist 时最容易顺手的错法：让它跟 turn_limit 一起返回 `'continue'`。
   // 那样按钮会写「继续交代」、pending 写「继续中…」、caveat 讲「从工具结果接着跑」——全是错的。
   const provider = row('failed', { failureReason: 'provider_error' });
   assert.equal(continueState(provider), 'retry');

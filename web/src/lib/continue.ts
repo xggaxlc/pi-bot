@@ -5,7 +5,7 @@
  * 只消费 `continueAffordance()` 一个返回值——判定、按钮文案、调用目标三者同源，卡片里不再写第二套
  * status 判断或路由字符串。
  *
- * 判定（D190 收窄 + D262 放宽后）：
+ * 判定（D190 收窄 + D263 放宽后）：
  * - `running` → `'interject'`：「插话」，把一句新要求递进这项工作的工单会话。
  * - `failed` + 可续跑的失败原因（`isResumableFailureReason`，即 `turn_limit` / `provider_error`）：
  *   - `turn_limit` → `'continue'`：「继续交代」，这一轮工具轮次用完了，接着跑；
@@ -14,7 +14,7 @@
  * - `failed` 的其它失败原因（`unknown` / 空串）→ `null`：后端也不接，别的点下去是 400。
  * - `completed` / `cancelled` / `queued` / `timeout` → `null`（理由见 `continueState()` 的分支注释）。
  *
- * 「哪种失败原因可续跑」的**唯一来源是 `src/contracts/work.ts` 的 `isResumableFailureReason`**（D262），
+ * 「哪种失败原因可续跑」的**唯一来源是 `src/contracts/work.ts` 的 `isResumableFailureReason`**（D263），
  * 后端闸门 / CAS / 对账读的是同一份 allowlist；这里连文案分流的字面量也不抄：`provider_error` 走
  * `PROVIDER_ERROR_REASON`（叫「重试」，见 {@link continueState}）。
  */
@@ -79,7 +79,7 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
     // 前端等价物是 `POST /api/bots/:botId/messages` + `{threadId, mode:'steer'}`。
     case 'running':
       return 'interject';
-    // 停住的行：能接着跑的只有「可续跑的失败原因」那两种（D262 的共享 allowlist：`turn_limit` /
+    // 停住的行：能接着跑的只有「可续跑的失败原因」那两种（D263 的共享 allowlist：`turn_limit` /
     // `provider_error`），别的失败原因点下去是 400。判据读 `src/contracts/work.ts` 的
     // `isResumableFailureReason`，与后端闸门（`continueTask`）和 CAS 是同一份，不在前端抄字面量。
     //
@@ -114,7 +114,7 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
 /**
  * 「继续交代 / 重试」旁边那句话，一句（`continueAffordance()` 的 `caveat`）。
  *
- * D262 之后**仍然没有「点了后端会拒」的情形**：能出现 `'continue'` / `'retry'` 的两种失败原因正是后端
+ * D263 之后**仍然没有「点了后端会拒」的情形**：能出现 `'continue'` / `'retry'` 的两种失败原因正是后端
  * 共享 allowlist 里的那两个。区别只在信息量——`turn_limit` 接着跑就能跑完；`provider_error` 还要
  * 额度 / 鉴权真的恢复，没恢复会再失败一次，所以多说一句。
  */
@@ -137,7 +137,7 @@ export function continueAffordance(
   const action = continueState(task);
   if (!action) return null;
   const shared = { action, label: CONTINUE_LABELS[action], method: 'POST' as const };
-  // `continue` 与 `retry` 走**同一条**路由、同一个任务会话，而且都没有 body（D262）。
+  // `continue` 与 `retry` 走**同一条**路由、同一个任务会话，而且都没有 body（D263）。
   const affordance: ContinueAffordance =
     action === 'interject'
       ? { ...shared, path: interjectPath(task.toBotId), body: { mode: 'steer', threadId: task.taskConversationId } }

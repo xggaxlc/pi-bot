@@ -556,6 +556,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const quietCommand = fakeCommand();
   const quiet = await runUpgrade({
     targetDir: unchanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: quietCommand.fn,
     restartService: fakeService().fn,
@@ -577,6 +578,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const rootCommand = fakeCommand();
   const rootRun = await runUpgrade({
     targetDir: rootChanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: rootCommand.fn,
     restartService: fakeService().fn,
@@ -606,6 +608,7 @@ test('c 依赖: lockfile 没变不跑 npm ci，变了才跑（根目录与 web �
   const webCommand = fakeCommand();
   const webRun = await runUpgrade({
     targetDir: webChanged.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: webCommand.fn,
     restartService: fakeService().fn,
@@ -658,6 +661,7 @@ test('d 探活失败: 自动回滚到旧 commit、恢复备份、再次重启，
 
   const res = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir,
     restartService: restart.fn,
     stopService: stop.fn,
@@ -705,6 +709,7 @@ test('d 兜底: 回滚后探活仍失败 → 不谎报成功，给出可照做�
 
   const res = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir,
     restartService: restart.fn,
     stopService: fakeService().fn,
@@ -780,25 +785,22 @@ test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」�
   const notes = readUpgradeNotes(repoRoot, current);
 
   assert.equal(notes.found, true, `v${current} 段落必须存在（本批次合入的条目写在里面）`);
-  assert.ok(notes.user.length > 0, '「用户可见」段不能是空的');
-  assert.ok(notes.upgrade.length > 0, '「升级须知」段不能是空的');
-  assert.ok(notes.internal.length > 0, '「内部」段不能是空的');
+  assert.ok(notes.text.includes('用户可见'), '当前版本段落应仍按约定写「用户可见」');
+  assert.ok(notes.text.includes('升级须知'), '当前版本段落应仍按约定写「升级须知」');
+  assert.ok(notes.text.includes('内部'), '当前版本段落应仍按约定写「内部」');
 
   // R-a 默认超时 600s：用户升级前必须知道超过 10 分钟的命令会被杀，否则会把长活丢进去然后被截断。
   assert.ok(
-    notes.upgrade.some((line) => line.includes('10 分钟') && line.includes('杀')),
-    `「升级须知」要写明超过 10 分钟的命令会被杀: ${notes.upgrade.join(' / ')}`,
+    notes.text.includes('10 分钟') && notes.text.includes('杀'),
+    `「升级须知」要写明超过 10 分钟的命令会被杀: ${notes.text}`,
   );
   // P-h 的核心承诺：有在途工作就不升级。
-  assert.ok(
-    notes.upgrade.some((line) => line.includes('在途')),
-    '「升级须知」要写明有在途工作时不能升级',
-  );
+  assert.ok(notes.text.includes('在途'), '「升级须知」要写明有在途工作时不能升级');
 
-  // 没有这一段时不能瞎编：found=false 且三个数组都是空的。
+  // 没有这一段时不能瞎编：found=false 且原文为空。
   const missing = readUpgradeNotes(repoRoot, '99.99.99');
   assert.equal(missing.found, false);
-  assert.deepEqual([missing.user, missing.upgrade, missing.internal], [[], [], []]);
+  assert.equal(missing.text, '');
 });
 
 // ---------------------------------------------------------------- 旧调用方兼容
@@ -807,6 +809,7 @@ test('旧调用方兼容: UpgradeReport 仍然带 ok / message / version，CLI �
   const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.3.0' }) });
   const res: UpgradeReport = await runUpgrade({
     targetDir: repo.target,
+    branch: 'master',
     dataDir: await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true }),
     runCommand: fakeCommand().fn,
     restartService: fakeService().fn,
@@ -1008,11 +1011,10 @@ test('G-15: CLI upgrade 在 --detach 与前台模式下均打印 inFlight.error 
     console.log = origLog;
   }
 
-  assert.equal(warnings.length, 2, '两种模式各打印一条 CLI 警告');
-  for (const w of warnings) {
-    assert.ok(w.includes('runtime.db'), 'CLI 警告应提示未能读取 runtime.db');
-    assert.ok(w.includes('file is not a database'), 'CLI 警告应包含具体 error');
-  }
+  const inFlightWarnings = warnings.filter(
+    (w) => w.includes('runtime.db') && w.includes('file is not a database'),
+  );
+  assert.equal(inFlightWarnings.length, 2, '两种模式各打印一条 CLI 警告');
 });
 
 // ---------------------------------------------------------------- app.followup：睡着的跟进提醒不拦升级

@@ -129,7 +129,7 @@ export class WorkReceipts {
     // 行已经不是终态：这一轮的回执作废（PR #543 评审 P0-2）。
     // `submit` 按**当前**行拼正文（`receiptCopyOfRow`），而 `running` 会被拼成 `completed` —— 一条假的
     // 「[任务 #<id> 完成]」。这发生在「上一轮的回执还 `pending`，用户已经点了重试 / 继续」的那个窗口里：
-    // D262 之后 `provider_error` 也能从 `failed` 回到 `running`，而升级前（以及本 PR 之前的）库里可能已经
+    // D263 之后 `provider_error` 也能从 `failed` 回到 `running`，而升级前（以及本 PR 之前的）库里可能已经
     // 留下了一条 `pending` 的 `report:<id>`。那一轮的结果已经从卡片上看过了，这一轮会自己交回执，所以
     // 在这里关窗（`waive`）比发一条错形状的「完成」更安全。
     if (rows.some((item) => !WORK_TERMINAL_STATUSES.has(item.status))) {

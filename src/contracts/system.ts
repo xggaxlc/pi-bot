@@ -17,6 +17,14 @@ export interface SystemVersionInfo {
   startedAt?: number;
 }
 
+export interface UnpublishedMasterInfo {
+  available: boolean;
+  commitsBehind: number;
+  commit: string;
+  commitMessage?: string;
+  version: string;
+}
+
 export interface UpdateCheckResult {
   currentVersion: string;
   currentCommit: string;
@@ -29,6 +37,16 @@ export interface UpdateCheckResult {
   changelog: string[];
   isGitRepo?: boolean;
   error?: string;
+  channel?: 'stable' | 'branch';
+  targetRef?: string;
+  latestTag?: string | null;
+  aheadOfLatestRelease?: boolean;
+  /** HEAD 已包含比较目标（最新发版 tag / 分支尖）外加未发布提交：无更新，也不该报错。 */
+  aheadOfTarget?: boolean;
+  /** 无更新时给用户看的一句话（稳定通道说「发版」，分支通道只说「已是最新 <ref>」）。 */
+  notice?: string;
+  changelogText?: string;
+  unpublishedMaster?: UnpublishedMasterInfo;
 }
 
 export type InFlightKind = 'task' | 'subagent' | 'schedule' | 'turn' | 'runtime';

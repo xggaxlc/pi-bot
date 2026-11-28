@@ -17,7 +17,7 @@ export const PROVIDER_ERROR_REASON = 'provider_error';
 export const FAILURE_REASONS = ['turn_limit', 'provider_error', 'unknown', ''] as const;
 
 /**
- * 可以在**原任务会话**里接着跑的 `failure_reason`（D262）。
+ * 可以在**原任务会话**里接着跑的 `failure_reason`（D263）。
  *
  * 这是「能不能续跑」的唯一来源：后端闸门（`continueTask`）、`failed→running` 的 CAS、启动对账和前端按钮
  * （`continueState`）都读它，不各自抄字面量。`message_task` / 回执标题 / `turn_limit` 的进度文案**不**接这条判据。
@@ -83,7 +83,7 @@ export interface BoardTask {
    * `'turn_limit'` — the run hit the conversation's tool-round cap, so the row is `failed` but **can be continued in
    * the same work-order session** (`WorkService.continueTask`). `'provider_error'` — the provider refused the request
    * (quota / rate limit / config) and its own words are in `error`; readable, and after the quota / credentials recover
-   * it can be retried **in the same work-order session** (D262). `'unknown'` — settled unanswered for any other reason,
+   * it can be retried **in the same work-order session** (D263). `'unknown'` — settled unanswered for any other reason,
    * never resumable. Empty string (and an absent field, for rows written before the column existed) means: not a settled
    * failure at all (completed / timeout / cancelled).
    *
@@ -92,7 +92,7 @@ export interface BoardTask {
   failureReason?: string;
   /**
    * How many times this work order has been resumed after a resumable failure (`turn_limit` / `provider_error`, D146 /
-   * D262).
+   * D263).
    *
    * 0 for a task that was never resumed. The claim that resumes a round increments it, and its value keys that
    * round's `task-continue:` / `report:` / `report-copy:` request ids.

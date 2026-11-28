@@ -254,7 +254,7 @@ curl -s http://localhost:<qa-port>/health   # 期望 {"status":"ok",...}
 
 生产发布**只走** `pi-bot update`（在生产运行实例上、由 `AGENTS.local.md` 写明的负责人执行），它按顺序做：
 
-1. `git fetch` + `git merge --ff-only`（优先使用显式 remote/branch 参数，否则跟随当前分支配置的 upstream；detached HEAD 或无 upstream 时仍默认 `origin/master`，不做非线性合并）。检查更新与执行升级使用同一目标；检查发现当前 HEAD 不是目标祖先时返回安全提示而非「可更新」。执行前若工作树不干净或无法确认祖先关系则拒绝，不自动切分支、不丢弃本地定制。定制部署须由维护者先核对并配置已审核的跟踪分支，不能靠生产 merge/rebase/reset 消除告警。
+1. `git fetch --tags` + `git merge --ff-only <最新稳定 tag>`（D262：默认目标是最新的 `vMAJOR.MINOR.PATCH` 发版 tag，不是分支尖）。显式 `--remote` / `--branch` 或 `--target master` 才跟踪分支（高级路径，未发布提交可能仍是同一版本号）。检查更新与执行升级使用同一目标；仅当目标 tag / 分支是 HEAD 的严格后代时才提示可更新。HEAD 已超前最新发版时稳定通道没有更新，也绝不回退。不能快进、工作树不干净或找不到稳定 tag 则拒绝，不自动切分支、不丢弃本地定制，不做非线性合并。定制部署须由维护者先核对并配置已审核的跟踪分支，不能靠生产 merge/rebase/reset 消除告警。
 2. `npm run typecheck`（不过就停下，不动进程）
 3. `npm run build:web`（生成 `public/` 前端产物。这是发布步骤，**不是**开发者的验证手段；验证用 `npm run check:web`）
 4. 按 `AGENTS.local.md` 的服务名重启守护进程

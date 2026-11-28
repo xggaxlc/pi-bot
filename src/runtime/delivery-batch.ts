@@ -49,7 +49,7 @@ const MERGEABLE_KINDS: ReadonlySet<string> = new Set(['assignment', 'subagent'])
  * 行会再开一轮、产生第二条回执（`report:<id>:<round>`），而 `receipts` 里那一轮的行还可能是 `pending`——
  * Outbox 重投时按**当前**行拼正文，一条 `running` 行会被拼成假的 `[任务 #<id> 完成]`。
  *
- * `turn_limit` 从来不在里面（D146 起就是这样）；`provider_error` 在 D262 可续跑之后也必须退出来。
+ * `turn_limit` 从来不在里面（D146 起就是这样）；`provider_error` 在 D263 可续跑之后也必须退出来。
  */
 const MERGEABLE_FAILURE_REASONS: ReadonlySet<string> = new Set(['', 'unknown']);
 

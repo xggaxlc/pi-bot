@@ -1,10 +1,30 @@
 # CHANGELOG
 
-> 每个版本固定三段：**用户可见**（能感觉到的变化）／**升级须知**（升级前必须知道的事，会显示在升级对话框和
-> `pi-bot upgrade` 输出里）／**内部**（实现、重构、决策编号，不影响使用）。
+> 每个版本固定三段：**用户可见**（能感觉到的变化）／**升级须知**（升级前必须知道的事）／**内部**（实现、重构、决策编号，不影响使用）。
 >
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
-> 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
+> 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
+
+## v0.38.17 — 2026-11-28
+
+### 用户可见
+
+- **关于页和命令行升级，默认只跟已发布的版本**：检查更新、一键升级和 `pi-bot upgrade` 会快进到最新的稳定发版（例如 v0.38.16），不再默认把 master 上还没发版的提交拉下来。已经比最新发版多几个本地/未发布提交时，会提示「已是最新发版（当前还含未发布提交）」，不会当成又发现了一个同号新版本，也不会回退。
+- **更新前能先看到正式说明**：有更新时，关于页和 `pi-bot upgrade` 会按版本区间原样展示目标发版 `CHANGELOG` 里的对应段落。点「立即更新」或运行升级命令即开始，不再先弹确认框。
+- **想跟踪未发布的 master 仍然可以**：在关于页的「高级选项」里，或使用 `pi-bot upgrade --target master` / `--branch`。文案会写明这些是尚未发版的提交，版本号可能还没变。HEAD 已经在 master 尖时不会再提供这个选项。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **默认升级目标从「当前分支尖 / origin/master」改为「最新稳定发版 tag」**（行为变化）：以前在关于页点「立即更新」或运行 `pi-bot upgrade`，会快进到 master 上最新的提交，即使这些提交还没打 tag、版本号可能仍是当前版本。现在默认只更新到最新的 `vMAJOR.MINOR.PATCH` 发版。若你需要未发布的 master，请改用关于页「高级选项 → 更新到 master（未发布）」或 `pi-bot upgrade --target master`。
+- 从 v0.38.6 或更早版本升级仍会触发 v0.38.7 引入的回执迁移：首次启动自动备份到 `<数据目录>/backups/receipt-outbox-migration-*/`，需额外一份数据库大小的磁盘空间；**回滚到 v0.38.7 之前必须用这份备份还原 bot.db**。
+
+### 内部
+
+- D262：`checkUpdate()` / `runUpgrade()` 默认 `git fetch --tags` 后快进到最新稳定 tag；`hasUpdate` 仅当该 tag 是 HEAD 的严格后代。选目标前用 `git ls-remote --tags` 只采用远端仍存在的稳定 tag，不用 `--prune-tags`。CHANGELOG 只按 `## ` 切段、以版本号筛选左开右闭区间后原文展示。`POST /api/system/upgrade` 可选 `{ target: 'latest' | 'master' | 'vX.Y.Z' }`。脱钩子进程钉住 `--target`，不再依赖 `--yes` 或确认。关于页点一次「立即更新」即开始；未发布 master 放在折叠的高级选项里。
+- 门禁与测试结果见本 PR。
+
 
 ## v0.38.17 — 未发布
 
@@ -21,7 +41,7 @@
 
 ### 内部
 
-- D262：`provider_error` 也可在原任务会话里续跑 —— `src/contracts/work.ts` 新增 `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` 与 `isResumableFailureReason()`，`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState` 五个点统一读这一处判据（前端直接 import contracts，不再抄字面量）。CAS 改成 `failure_reason IN (?, ?)` 绑参数；进度按原原因分叉成「继续中 / 重试中（第 N 轮）」。
+- D263：`provider_error` 也可在原任务会话里续跑 —— `src/contracts/work.ts` 新增 `RESUMABLE_FAILURE_REASONS = ['turn_limit','provider_error']` 与 `isResumableFailureReason()`，`continueTask` 闸门、`failed→running` 的 CAS、`revertContinueRow`、启动对账、前端 `continueState` 五个点统一读这一处判据（前端直接 import contracts，不再抄字面量）。CAS 改成 `failure_reason IN (?, ?)` 绑参数；进度按原原因分叉成「继续中 / 重试中（第 N 轮）」。
 - `message_task` 有意**仍只放行** `failed + turn_limit`（对供应商报错放行会让正文被静默忽略）；不做自动重试、不换模型重试、不加 `retry_task` 工具、无新状态 / 新表 / 新设置 / feature flag。
 - 合并前评审整改（同 PR）：**可续跑原因一律不进回执可合并集合**（`MERGEABLE_FAILURE_REASONS` 只留 `''` / `unknown` + `isMergeable()` 第二道闸），升级前遗留的 `pending` 回执在工作项已非终态时 `waive`；`deliverTerminalWork()` 改成按 `receiptIdForWorkItem({workId,kind,resumeRound})` 查**本轮**回执（泛查会摸到上一轮已 `delivered` 的 `report:<id>` 而静默吞掉本轮回执）；续跑轮的供应商原文用 `readSessionTailEntryId()` 划本轮下界，不再把上一轮的 429 认领成本轮原因；三处对账落 `failed` 时清 `failure_reason`。回归：`test/turn-limit.test.ts` 两条真 harness 用例 + 新 `test/session-provider-error.test.ts`。
 

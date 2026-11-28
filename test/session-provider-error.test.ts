@@ -1,5 +1,5 @@
 /**
- * `sessionProviderError` 的**轮次边界**（PR #543 评审 P1-2，D262）。
+ * `sessionProviderError` 的**轮次边界**（PR #543 评审 P1-2，D263）。
  *
  * 事故形状（不设边界时的真实现场）：
  * 1. 第 0 轮撞供应商限流 → 会话里留下一条 `pi.assistant`（`stopReason: 'error'`，`errorMessage` 是 429 原文）；

@@ -4,7 +4,7 @@
  * 三层，判定仍然只有一处：
  * 1. {@link workAffordance} 是**适配器** —— 把卡片视图 + 看板行拼成 `continueAffordance()` 要的那五个字段，
  *    顺手挡掉几种「没有手势」的情形（分身卡 / 状态未知 / 没有工单会话）。这里**没有任何 status 分支**：
- *    「在跑 → 插话、可续跑的失败 → 继续交代 / 重试」仍然只在 `lib/continue.ts` 一处（D190，R-05，D262）。
+ *    「在跑 → 插话、可续跑的失败 → 继续交代 / 重试」仍然只在 `lib/continue.ts` 一处（D190，R-05，D263）。
  * 2. {@link runWorkGesture} —— 一次点击 = 一次请求。`'continue'` / `'retry'` 走 `api.ts` 的 `continueTask()`
  *    （同一路由、无 body），`'interject'` 走 `continueAffordance().path`（**路由字符串只出现在
  *    `continue.ts`**）+ 输入框那句话。
@@ -110,7 +110,7 @@ export interface WorkGestureInput {
  * 点一次 = 发一次。**不重试、不吞异常**：失败时把原因原样返回，调用方画在卡上。
  *
  * - `'continue'` / `'retry'`：`continueTask(taskId)`（`POST /api/tasks/:id/continue`，无 body；幂等在后端那条
- *   UPDATE）。两种动作走同一条路由、同一个任务会话（D262），差别只在按钮文案；
+ *   UPDATE）。两种动作走同一条路由、同一个任务会话（D263），差别只在按钮文案；
  * - `'interject'`：`POST {affordance.path}`（`/api/bots/:botId/messages`）带
  *   `{ mode: 'steer', threadId: 工单会话, text }`，走 `sendUserMessage`。
  */

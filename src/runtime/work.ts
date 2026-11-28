@@ -402,7 +402,7 @@ export class WorkService {
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (TERMINAL_TASK_STATUSES.includes(task.status)) {
       // The one terminal state that can be resumed in place by *this tool* (D146): stopped at the tool-round cap,
-      // context intact. `provider_error` is resumable too (D262), but not from here: it has no text to act on, so a
+      // context intact. `provider_error` is resumable too (D263), but not from here: it has no text to act on, so a
       // `message_task` on it would silently drop the body — the UI's 「重试」 button (same `/continue` route) is its
       // only entry. The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text
       // are ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
@@ -460,7 +460,7 @@ export class WorkService {
   }
 
   /**
-   * Resume a work order that stopped at its tool-round cap or on a provider error, in the same session (D146 / D262).
+   * Resume a work order that stopped at its tool-round cap or on a provider error, in the same session (D146 / D263).
    *
    * Three steps, and the order matters:
    * 1. `apply(failed→running)` — one CAS flips `failed` + a resumable reason (`turn_limit` / `provider_error`) to
@@ -584,7 +584,7 @@ export class WorkService {
       }
       const next = this.deps.db.getTask(running.id) ?? running;
       this.deps.events.publish({ type: 'task', data: next });
-      // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D262 §2.3 的文案表）。`turn_limit`
+      // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D263 §2.3 的文案表）。`turn_limit`
       // 这句一字不改：它是 D146 的原文案，测试与卡片都按它钉的。
       const retrying = task.failureReason === PROVIDER_ERROR_REASON;
       return {

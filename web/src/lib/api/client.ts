@@ -196,7 +196,7 @@ export interface ContinueTaskResult {
 }
 
 /**
- * `POST /api/tasks/:id/continue`（D146 / D262）：让同一项工作从它停下的地方接着跑。
+ * `POST /api/tasks/:id/continue`（D146 / D263）：让同一项工作从它停下的地方接着跑。
  *
  * 路由在 `src/routes/tasks.ts:86`，body 可空——它不收指令，只是续跑；幂等在后端那条同步 `UPDATE` 上，
  * 连点两次第二次回 `already: true` 且不会开两轮，前端不用自己判重。

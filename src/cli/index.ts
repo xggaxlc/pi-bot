@@ -4,7 +4,8 @@ import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
-import { checkUpdate, parseProbeTimeoutMs, runUpgrade, validateUpdateRef } from './update.js';
+import { checkUpdate, parseProbeTimeoutMs, runUpgrade, validateUpdateRef, validateUpgradeTarget } from './update.js';
+import { MISSING_CHANGELOG_MESSAGE } from './changelog-notes.js';
 import { runBotCli } from './bot.js';
 import { runDesktopCli } from './desktop.js';
 
@@ -29,15 +30,20 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
   start                通过平台守护启动服务 (macOS launchctl / Linux systemd)
   stop                 停止服务并等待运行时锁优雅释放
   restart              优雅重启服务
-  update [options]     检查远程代码更新与提交日志
+  update [options]     检查是否有新的稳定发版（默认对照最新 vMAJOR.MINOR.PATCH tag）
                        选项:
-                         --check          仅检查是否有新版本
-                         --remote <name> --branch <name>  显式更新目标（upgrade 同样适用）
-  upgrade [options]    执行原生全自动平滑升级流水线
+                         --check          仅检查是否有新版本（与无子命令相同）
+                         --target latest|master|vX.Y.Z
+                                          检查目标（默认 latest＝最新稳定发版 tag）
+                         --remote <name> --branch <name>  显式跟踪分支（高级路径，upgrade 同样适用）
+  upgrade [options]    执行原生全自动平滑升级流水线（默认快进到最新稳定发版 tag）
                        选项:
                          --detach                   脱钩在后台执行升级（不阻塞当前进程）
                          --probe-timeout <seconds>  重启后 /health 探活超时秒数（默认: 300）
-                         --remote <name> --branch <name>  显式更新目标（update 同样适用）
+                         --target latest|master|vX.Y.Z
+                                          升级目标（默认 latest；master 为未发布分支，高级路径）
+                         --yes, -y                  保留兼容，无实际作用
+                         --remote <name> --branch <name>  显式跟踪分支（高级路径，update 同样适用）
                        环境变量 PI_BOT_UPGRADE_PROBE_TIMEOUT 同义（秒或 ms），优先级：
                          --probe-timeout > PI_BOT_UPGRADE_PROBE_TIMEOUT > 300s；
                          环境变量非法时只告警并回退 300s，不会中止升级
@@ -69,7 +75,7 @@ export async function main(
 
   const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
   const port = Number(process.env.PI_BOT_PORT ?? 3210);
-  const updateTarget: { remote?: string; branch?: string } = {};
+  const updateTarget: { remote?: string; branch?: string; target?: string } = {};
   let probeTimeoutMs: number | undefined;
   if (cmd === 'update' || cmd === 'upgrade') {
     for (const key of ['remote', 'branch'] as const) {
@@ -83,7 +89,16 @@ export async function main(
       if (invalid) throw new Error(invalid);
       updateTarget[key] = value;
     }
+    const targetIndex = args.indexOf('--target');
+    if (targetIndex >= 0) {
+      const value = args[targetIndex + 1];
+      if (!value || value.startsWith('-')) throw new Error('--target requires a value');
+      const invalid = validateUpgradeTarget(value);
+      if (invalid) throw new Error(invalid);
+      updateTarget.target = value;
+    }
   }
+  // --yes / -y 保留为空操作，兼容旧脚本与旧脱钩参数，不再是必需项。
   if (cmd === 'upgrade') {
     for (let i = 1; i < args.length; i += 1) {
       const arg = args[i]!;
@@ -256,15 +271,25 @@ export async function main(
         console.warn(`⚠️  ${update.error}`);
         break;
       }
-      console.log(`远程最新: v${update.latestVersion} (${update.latestCommit})`);
+      const targetLabel = update.targetRef ?? `v${update.latestVersion}`;
+      console.log(`目标: ${targetLabel}（${update.channel === 'branch' ? '分支通道' : '稳定发版'}，${update.latestCommit}）`);
       if (update.hasUpdate) {
-        console.log(`\n🎉 发现新版本！落后远程 ${update.commitsBehind} 个提交:`);
-        for (const logLine of update.changelog) {
-          console.log(`   - ${logLine}`);
+        console.log(`\n🎉 发现新版本 v${update.latestVersion}（落后 ${update.commitsBehind} 个提交）`);
+        printChangelog(update.changelogText, update.changelog);
+        console.log('\n运行 "pi-bot upgrade" 或在 Web 端【关于】面板升级。');
+      } else if (update.notice) {
+        // notice 由 checkUpdate 按通道生成：稳定通道说「已是最新发版」，分支通道说「已是最新 origin/master」。
+        console.log(`🟢 ${update.notice}`);
+        if (update.unpublishedMaster?.available) {
+          console.log(
+            `   另有 ${update.unpublishedMaster.commitsBehind} 个未发布的 master 提交（版本号可能仍是 v${update.unpublishedMaster.version}）。` +
+              '如需跟踪，使用 --target master（高级路径）。',
+          );
         }
-        console.log('\n运行 "pi-bot upgrade" 或在 Web 端【关于】面板点击一键平滑升级。');
+      } else if (update.channel === 'branch') {
+        console.log(`🟢 当前已是最新 ${update.targetRef ?? 'origin/master'}，无需更新。`);
       } else {
-        console.log('🟢 当前运行代码已是最新版本。');
+        console.log(`🟢 当前已是最新发版 v${update.latestVersion}，无需更新。`);
       }
       break;
     }
@@ -294,6 +319,7 @@ export async function main(
         detach: false,
         ...updateTarget,
         ...timeoutOpt,
+        onChangelog: (body) => printChangelog(body),
         onProgress: (step, total, msg) => {
           console.log(`[${step}/${total}] ${msg}`);
         },
@@ -328,4 +354,11 @@ export async function main(
       console.error(`未知命令: "${cmd}"。输入 "pi-bot --help" 查看支持的命令。`);
       process.exitCode = 1;
   }
+}
+
+function printChangelog(text?: string, fallback: string[] = []): void {
+  const body = (text && text.trim()) || fallback.join('\n').trim();
+  console.log('');
+  console.log(body || MISSING_CHANGELOG_MESSAGE);
+  console.log('');
 }

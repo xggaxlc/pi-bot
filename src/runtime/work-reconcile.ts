@@ -57,7 +57,7 @@ function staleSubagent(task: { record: { kind?: string }; state: { kind: string 
 }
 
 /**
- * Undo a claim whose continue never got admitted (D146 / D262).
+ * Undo a claim whose continue never got admitted (D146 / D263).
  *
  * `failure_reason` stays and `resume_round` is not decremented: the next click claims the *next* round, with a
  * fresh request id, rather than replaying a dead one. The reason is carried over as-is, so a `provider_error` row
@@ -215,7 +215,7 @@ export async function reconcileBoardTaskRows(
       }
       const found = inspected.get(row.runtimeTaskId);
       if (isResumableFailureReason(row.failureReason) && !found) {
-        // A continued round whose resume task is gone while the row still says `running` (D146 / D262). Put it back
+        // A continued round whose resume task is gone while the row still says `running` (D146 / D263). Put it back
         // to the failure it came from, keep `failure_reason` so the card still offers 「继续交代」/「重试」, and do
         // **not** abort the work-order session: the context in it is exactly what the next round needs. The copy
         // comes from the reason: `turn_limit` keeps the turn-limit words, `provider_error` keeps the provider text

@@ -663,13 +663,13 @@ test('turn_limit 的行上 message_task 放行：开一轮，正文不进会话'
   await waitFor(() => platform.db.getTask(capped.id)?.status !== 'running', 'the message_task continue to settle');
 });
 
-// ------------------------------------------------------- 7（D262：同一句兜底还抹平了供应商错误）
+// ------------------------------------------------------- 7（D263：同一句兜底还抹平了供应商错误）
 
 /**
  * `provider_error`：供应商把原因写在 `errorMessage` 里（限流 / 配额 / 配置错），底座的 `model_error` 还把它
  * 放进了 `settled.detail`（`generation.js:334`）。
  *
- * D146 把这类失败归成「可读但不可续跑」；D262 把可续跑集合放宽成 `['turn_limit','provider_error']`：
+ * D146 把这类失败归成「可读但不可续跑」；D263 把可续跑集合放宽成 `['turn_limit','provider_error']`：
  * 配额 / 鉴权恢复后在**原任务会话**里重试（同一路由、同一张卡），不是重派。本用例是该行为的端到端证据：
  *   1. 失败：`failure_reason=provider_error`、原文进 `error` 与回执；
  *   2. `message_task` 仍然拒（工具边界有意不放宽，§1.4），正文一个字都不进会话；
@@ -790,7 +790,7 @@ test('供应商配额/限流：原文进 error，归类 provider_error；恢复�
   }
 });
 
-// -------------------------------------------------------------- 8（D262：无任务会话的 provider_error）
+// -------------------------------------------------------------- 8（D263：无任务会话的 provider_error）
 
 /**
  * 无任务会话的 `provider_error`（规格 §6.1 用例 6）：按钮仍然在（UI 不做预判），点下去先 claim，发现没有
@@ -835,7 +835,7 @@ test('无任务会话的 provider_error：claim 后回滚，原因仍是 provide
  * P0-1：`provider_error` → 重试 → 第 1 轮撞 `turn_limit`，**第 1 轮的回执必须真的送达**。
  *
  * 故障链路（不修就必现）：
- * 1. 第 0 轮 `provider_error` 在 `receipts` 里留下一条 `report:<id>`（本用例显式种下这条行：D262 之前
+ * 1. 第 0 轮 `provider_error` 在 `receipts` 里留下一条 `report:<id>`（本用例显式种下这条行：D263 之前
  *    `provider_error` 是可合并的，升级上来的库正是这个形状；P0-2 之后新数据不会再产生它）；
  * 2. 用户点「重试」，第 1 轮撞 `turn_limit` —— 这种原因**不入队**，所以第 1 轮的回执在 Outbox 里根本没有行；
  * 3. `deliverTerminalWork` 若泛查「这个工作项任意一条回执」，摸到的是第 0 轮那条（已 `delivered`），

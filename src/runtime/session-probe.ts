@@ -160,7 +160,7 @@ export async function readSessionProviderError(
  *
  * 用来给「只属于本轮」的会话读划下界（{@link readSessionProviderError} 的 `after`）：entry id 单调递增，
  * 所以比它旧的条目全是上一轮。为什么不能只靠消息判边界：续跑轮用的是 `type:'continue'`，**不写 user
- * 消息**，光看消息分不出第 0 轮和第 1 轮（D262）。
+ * 消息**，光看消息分不出第 0 轮和第 1 轮（D263）。
  */
 export async function readSessionTailEntryId(
   conversationById: ((conversationId: string) => Promise<Conversation | undefined>) | undefined,
@@ -206,7 +206,7 @@ export async function sessionAnswer(read: ReadEntries | undefined): Promise<stri
  * `model_error` already carries the text in `settled.detail`; this covers the case where the run settled for another
  * reason but the session still holds the provider's words (a restart after a 429, say).
  *
- * **只认本轮**（PR #543 评审 P1-2）：D262 之后 `provider_error` 能被续跑，而第 0 轮的 `stopReason:'error'` 助手
+ * **只认本轮**（PR #543 评审 P1-2）：D263 之后 `provider_error` 能被续跑，而第 0 轮的 `stopReason:'error'` 助手
  * 消息会永久留在会话里。不设边界的话，第 1 轮因其它原因结算时会把它翻出来、把这一轮误判成 `provider_error`，
  * 还把上一条 429 原文展示给用户。两条边界（先到哪条算哪条）：
  *
