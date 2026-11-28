@@ -130,6 +130,27 @@ function routeKey(first: string): string {
   return 'other';
 }
 
+/**
+ * 每个用例自己的剧本：给「这个键的第几次请求」挑一种回法。默认剧本就是用例 1 依赖的那个——工单会话的第一轮
+ * 先跑一次工具（`maxTurns=1`，于是那一次就撞上限）。
+ */
+let replyFor: (key: string, n: number) => 'tool' | 'answer' = (key, n) => (key === 'work-order' && n === 1 ? 'tool' : 'answer');
+
+/**
+ * 把工单会话的请求挂住不答（P0-2 用例需要「这一轮还在 `running`」的那个窗口），
+ * {@link releaseHeldWorkOrders} 一次性收尾。
+ */
+let holdWorkOrder = false;
+const heldWorkOrders: http.ServerResponse[] = [];
+
+function releaseHeldWorkOrders(text = '这一轮到此为止。'): void {
+  holdWorkOrder = false;
+  for (const res of heldWorkOrders.splice(0)) {
+    if (res.destroyed || res.writableEnded) continue;
+    answer(res, text);
+  }
+}
+
 const provider = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (part) => (raw += part));
@@ -148,8 +169,12 @@ const provider = http.createServer((req, res) => {
       res.end(providerError);
       return;
     }
-    if (key === 'work-order' && n === 1) {
-      // First tool round of the first run: the cap is 1, so the harness ends the run right after this one.
+    if (key === 'work-order' && holdWorkOrder) {
+      heldWorkOrders.push(res);
+      return;
+    }
+    if (replyFor(key, n) === 'tool') {
+      // First tool round of a run: the cap is 1, so the harness ends the run right after this one.
       toolCall(res, { name: 'todo_write', args: { items: [{ text: 'burn one tool round', status: 'in_progress' }] } }, HALF_SENTENCE);
       return;
     }
@@ -179,7 +204,9 @@ const { platform } = await import('../src/server.js');
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { taskContinueRequestId } = await import('../src/runtime/work-ids.js');
+const { taskContinueRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
+const { enqueueReceipt, getReceipt, markReceiptDelivered } = await import('../src/runtime/receipt-outbox-store.js');
+const { isMergeable } = await import('../src/runtime/delivery-batch.js');
 const { turnLimitCopy } = await import('../src/runtime/turn-limit.js');
 type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 
@@ -800,4 +827,198 @@ test('无任务会话的 provider_error：claim 后回滚，原因仍是 provide
   assert.equal(after.progress, '这次没开起来（任务会话不可用），可以再点一次');
   assert.equal(after.resumeRound, 1, 'round 不减：下一次点击用第 2 轮、新的 requestId');
   assert.equal(after.error, '模型服务出错：quota exceeded', '供应商原文不被回滚洗掉');
+});
+
+// ------------------------------------------------- P0-1（PR #543 评审：回执要按本轮取，不能泛查历史轮次）
+
+/**
+ * P0-1：`provider_error` → 重试 → 第 1 轮撞 `turn_limit`，**第 1 轮的回执必须真的送达**。
+ *
+ * 故障链路（不修就必现）：
+ * 1. 第 0 轮 `provider_error` 在 `receipts` 里留下一条 `report:<id>`（本用例显式种下这条行：D262 之前
+ *    `provider_error` 是可合并的，升级上来的库正是这个形状；P0-2 之后新数据不会再产生它）；
+ * 2. 用户点「重试」，第 1 轮撞 `turn_limit` —— 这种原因**不入队**，所以第 1 轮的回执在 Outbox 里根本没有行；
+ * 3. `deliverTerminalWork` 若泛查「这个工作项任意一条回执」，摸到的是第 0 轮那条（已 `delivered`），
+ *    交给 `reconcile` 只会拿到 `noop` —— 第 1 轮的回执被静默吞掉，派单方永远收不到。
+ *
+ * 断言落在两处：Outbox/账本（`report:<id>:1` 真的进了转录、且它**不**在 `receipts` 表里），以及派单方会话里
+ * 那条按**第 1 轮**原因写的「未完成：已达轮次上限」。
+ */
+test('P0-1：provider_error → 重试 → 第 1 轮撞 turn_limit，report:<id>:1 真的送达', async () => {
+  providerError = JSON.stringify({ error: { code: '1308', message: '已达到 5 小时的使用上限，请稍后再试' } });
+  try {
+    const dispatched = await platform.assignTask({
+      fromConversationId: pmDm,
+      toBotId: dev.id,
+      title: 'P0-1 丢回执回归',
+      spec: '第 0 轮会被供应商拒绝，第 1 轮会撞轮次上限',
+    });
+    assert.equal(dispatched.ok, true, dispatched.message);
+    const taskId = dispatched.task!.id;
+
+    await waitFor(() => platform.db.getTask(taskId)?.status === 'failed', '第 0 轮 provider_error 落库', 60_000);
+    const round0 = platform.db.getTask(taskId)!;
+    assert.equal(round0.failureReason, 'provider_error');
+    assert.ok(round0.taskConversationId, '第 1 轮要用这个会话接着跑');
+
+    // 升级前的库形状：第 0 轮的回执行还在 `receipts` 里（那条回执其实已经投过了）。
+    const staleId = reportRequestId(taskId);
+    enqueueReceipt(platform.db.db, {
+      id: staleId,
+      kind: 'assignment',
+      conversationId: pmDm,
+      workIds: [taskId],
+      createdAt: Date.now(),
+      now: Date.now(),
+    });
+    assert.equal(markReceiptDelivered(platform.db.db, staleId, Date.now()), true, '夹具：第 0 轮那条已 delivered');
+
+    // 第 1 轮：供应商"恢复了"（不再 429），但这一轮只烧一个工具轮就撞上 `maxTurns=1`。
+    providerError = null;
+    replyFor = (key) => (key === 'work-order' ? 'tool' : 'answer');
+    const retried = await platform.continueTask({ taskId });
+    assert.equal(retried.ok, true, retried.message);
+    assert.equal(retried.round, 1);
+
+    await waitFor(
+      () => platform.db.getTask(taskId)?.status === 'failed' && platform.db.getTask(taskId)?.resumeRound === 1,
+      '第 1 轮撞上轮次上限',
+      60_000,
+    );
+    const round1 = platform.db.getTask(taskId)!;
+    assert.equal(round1.failureReason, 'turn_limit', '第 1 轮的原因是 turn_limit（不入队的那种）');
+
+    // ---- 证据 1：派单方会话收到的是**第 1 轮**的回执（标题按第 1 轮的原因）。
+    const header1 = `[任务 #${taskId} 未完成：已达轮次上限]`;
+    const receipts = await waitForEntries(
+      pmDm,
+      (entries) => entries.some((entry) => entry.text.includes(header1)),
+      '第 1 轮的 turn_limit 回执',
+    );
+    assert.ok(receipts.some((entry) => entry.text.includes(header1)), '第 1 轮的回执不能被第 0 轮那条吞掉');
+    assert.ok(
+      receipts.some((entry) => entry.text.includes(`[任务 #${taskId} 未完成]`) && entry.text.includes('模型服务出错')),
+      '第 0 轮那条仍然是它自己的「模型服务出错」',
+    );
+
+    // ---- 证据 2：账本按轮次分开。
+    const ledger = await platform.harnessInstance.commit(
+      async (tx) => ({
+        round0: await tx.submissionByRequest(conversationIdOf(pmDm), reportRequestId(taskId)),
+        round1: await tx.submissionByRequest(conversationIdOf(pmDm), reportRequestId(taskId, 1)),
+      }),
+      ctx,
+    );
+    assert.ok(ledger.round0, '第 0 轮的回执键不带轮次');
+    assert.ok(ledger.round1, '第 1 轮用 report:<id>:1 交回执');
+    assert.equal(
+      getReceipt(platform.db.db, reportRequestId(taskId, 1)),
+      undefined,
+      'turn_limit 不入队：它是直投的，Outbox 里不该有这一轮的行',
+    );
+    assert.equal(getReceipt(platform.db.db, staleId)?.status, 'delivered', '第 0 轮那条没被改写');
+  } finally {
+    providerError = null;
+    replyFor = (key, n) => (key === 'work-order' && n === 1 ? 'tool' : 'answer');
+  }
+});
+
+// ------------------------------- P0-2（PR #543 评审：pending 回执不能按 running 行拼成假的「完成」）
+
+/**
+ * P0-2：第 0 轮的回执还 `pending` 时点重试，**不许**发出假的 `[任务 #<id> 完成]`。
+ *
+ * `WorkReceipts.submit` 是按**当前**行拼正文的（`receiptCopyOfRow`：`running` → `completed`）。所以只要「上一轮的
+ * 回执还 `pending`」与「用户已经点了重试」同时成立，Outbox 巡检 / `stop_recovery` 重投就会往派单方会话里塞一条
+ * 假完成回执。本用例把行固定在 `running`（把工单会话的模型请求挂住），然后手动巡检一次。
+ *
+ * 两层都要在：
+ * 1. `provider_error` 不再进 `MERGEABLE_FAILURE_REASONS`（新数据根本不会有这种 pending 行）；
+ * 2. 重投时看到行已经不是终态就**作废这一轮**（升级前留下的 pending 行，`test/delivery-batch.test.ts` 用例 8/9
+ *    钉的是第 1 层，这里钉第 2 层）。
+ */
+test('P0-2：report:<id> 还是 pending 时点重试，不许发出假的「[任务 #<id> 完成]」', async () => {
+  // 第一层：可续跑的失败一律不进可合并集合（`delivery-batch.ts`）。把 `provider_error` 放回那张表 → 这一条先红。
+  assert.equal(
+    isMergeable({ kind: 'assignment', status: 'failed', failureReason: 'provider_error' }),
+    false,
+    'provider_error 可续跑，就不能与下一轮抢同一条回执',
+  );
+  const retryBot = platform.store.createBot({ name: 'TL-PENDING', model: fakeModel });
+  const retryDm = String((await platform.ensureDmThread(retryBot.id)).id);
+  const row = boardRow({
+    id: 'tturn-pending-retry',
+    toBotId: retryBot.id,
+    status: 'failed',
+    failureReason: 'provider_error',
+    progress: '模型服务出错',
+    error: '模型服务出错：quota exceeded',
+    completedAt: Date.now(),
+    conversationId: retryDm,
+    resumeRound: 0,
+  });
+  platform.db.upsertTask(row);
+  const ownerRuntimeId = await liveOwner(`pending-${row.id}`);
+  const session = await platform.createTaskWorkerConversation({
+    botId: retryBot.id,
+    boardTaskId: row.id,
+    title: row.title,
+    depth: 1,
+    runtimeTaskId: ownerRuntimeId as never,
+    fresh: true,
+  });
+  platform.db.upsertTask({ ...row, taskConversationId: session.conversationId });
+
+  // 升级前留下的那条回执：第 0 轮 `provider_error` 入过 Outbox，但还没投出去。
+  const staleId = reportRequestId(row.id);
+  enqueueReceipt(platform.db.db, {
+    id: staleId,
+    kind: 'assignment',
+    conversationId: pmDm,
+    workIds: [row.id],
+    createdAt: Date.now(),
+    now: Date.now(),
+  });
+  // 周期巡检（默认 30s 首扫 / 60s 一次）不许抢跑：这个窗口由本用例自己开、自己扫。
+  platform.db.db
+    .prepare('UPDATE receipts SET next_check_at = ? WHERE id = ?')
+    .run(Date.now() + 3_600_000, staleId);
+
+  holdWorkOrder = true;
+  try {
+    const retried = await platform.continueTask({ taskId: row.id });
+    assert.equal(retried.ok, true, retried.message);
+    assert.equal(retried.round, 1);
+    const running = platform.db.getTask(row.id)!;
+    assert.equal(running.status, 'running', '这一轮是 running —— 正是会被拼成 completed 的那种行');
+
+    // 到期 + 手动巡检一次（模拟 Outbox 巡检 / `stop_recovery` 的重投）。
+    platform.db.db.prepare('UPDATE receipts SET next_check_at = ? WHERE id = ?').run(Date.now() - 1, staleId);
+    await platform.sweepReceiptsOnce();
+
+    assert.equal(
+      getReceipt(platform.db.db, staleId)?.status,
+      'waived',
+      '行已经不是终态：这一轮的回执作废（不能重投，更不能拼成「完成」）',
+    );
+    const seen = await delegatorInputs(pmDm);
+    assert.equal(
+      seen.some((entry) => entry.text.includes(`[任务 #${row.id} 完成]`)),
+      false,
+      '假的「[任务 #<id> 完成]」一条都不许出现',
+    );
+    assert.equal(
+      seen.some((entry) => entry.text.includes(`[任务 #${row.id}`)),
+      false,
+      '那条 pending 回执一个字都没被送出去（第 1 轮会自己交一条）',
+    );
+  } finally {
+    releaseHeldWorkOrders();
+    await waitFor(() => platform.db.getTask(row.id)?.status !== 'running', '收尾：这一轮离 running', 60_000).catch(
+      () => undefined,
+    );
+    if (platform.db.getTask(row.id)?.status === 'running') {
+      await platform.cancelTask({ taskId: row.id, reason: '测试收尾', fromBotId: pm.id });
+    }
+  }
 });

@@ -15,10 +15,10 @@
  * - `completed` / `cancelled` / `queued` / `timeout` → `null`（理由见 `continueState()` 的分支注释）。
  *
  * 「哪种失败原因可续跑」的**唯一来源是 `src/contracts/work.ts` 的 `isResumableFailureReason`**（D262），
- * 后端闸门 / CAS / 对账读的是同一份 allowlist；这里不再抄 `'turn_limit'` / `'provider_error'` 字面量判据
- * （唯一保留的一处字面量是文案分流：`provider_error` 叫「重试」，见 {@link continueState}）。
+ * 后端闸门 / CAS / 对账读的是同一份 allowlist；这里连文案分流的字面量也不抄：`provider_error` 走
+ * `PROVIDER_ERROR_REASON`（叫「重试」，见 {@link continueState}）。
  */
-import { isResumableFailureReason } from '../../../src/contracts/work.js';
+import { PROVIDER_ERROR_REASON, isResumableFailureReason } from '../../../src/contracts/work.js';
 import type { BoardTask } from '../types';
 
 /** 这张卡现在能做的手势，`null` = 什么都不显示。 */
@@ -89,7 +89,7 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
     case 'failed': {
       const reason = task.failureReason;
       if (!isResumableFailureReason(reason)) return null;
-      return reason === 'provider_error' ? 'retry' : 'continue';
+      return reason === PROVIDER_ERROR_REASON ? 'retry' : 'continue';
     }
     // 已完成的行不给「继续交代」（D190）：后端没有「给已经结束的工单再收一句话」的入口——那是
     // 07-web-ux §3.3 的 `continueId` / D133，另开一单。这里先回 `null`，不摆一个必被拒的按钮。

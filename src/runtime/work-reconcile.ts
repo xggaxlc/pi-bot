@@ -155,6 +155,9 @@ export async function settleTasksOfDeletedBotRuns(
       status: 'failed',
       progress: '失败（执行方已删除）',
       error: `执行方 Bot「${input.botName}」已被删除，任务无法继续，已标记失败。`,
+      // 执行方没了不是可续跑的失败：不带上旧的 `failure_reason`，否则卡片会挂着一个点不动的「重试」/「继续交代」
+      // （P1-3）。与「可续跑原因 + resume 任务丢了」那条分支相反：那里会话还在，原因必须留住。
+      failureReason: '',
       updatedAt: Date.now(),
       completedAt: Date.now(),
     });
@@ -193,6 +196,8 @@ export async function reconcileBoardTaskRows(
           status: 'failed',
           progress: '失败（执行方已删除）',
           error: '启动对账：执行方 Bot 已不存在，任务无法继续',
+          // 同上：这一行再也跑不了，清掉旧原因，别让卡片提供一个按下去也没用的「重试」（P1-3）。
+          failureReason: '',
           updatedAt: Date.now(),
           completedAt: Date.now(),
         });
@@ -241,6 +246,8 @@ export async function reconcileBoardTaskRows(
         status: 'failed',
         progress: '失败（启动对账）',
         error: reason,
+        // 任务过期 / 运行时侧已不存在：同样不是「可以接着跑」的失败，清掉旧原因（P1-3）。
+        failureReason: '',
         updatedAt: Date.now(),
         completedAt: Date.now(),
       });

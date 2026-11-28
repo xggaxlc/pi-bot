@@ -32,6 +32,14 @@ import { reportExhaustedRequestId } from './work-ids.js';
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+/**
+ * `work_items.status` 的终态（回执只对终态行有意义）。
+ *
+ * 不在里面的一律不交回执：`queued` / `running` 是「这一轮还没完」，`skipped` / `decision` / `blocked` 是进展
+ * 而不是终态（它们的行本身也不会进 Outbox）。
+ */
+const WORK_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'timeout', 'cancelled']);
+
 export interface WorkReceiptsDeps {
   readonly db: BotDb;
   readonly store: DomainStore;
@@ -115,6 +123,16 @@ export class WorkReceipts {
     if (!origin) return undefined;
 
     if (row.kind === 'subagent' && rows.length <= 1 && parentWorkOrderIsTerminal(this.deps.services(), origin)) {
+      return { conversationId: origin, waive: true };
+    }
+
+    // 行已经不是终态：这一轮的回执作废（PR #543 评审 P0-2）。
+    // `submit` 按**当前**行拼正文（`receiptCopyOfRow`），而 `running` 会被拼成 `completed` —— 一条假的
+    // 「[任务 #<id> 完成]」。这发生在「上一轮的回执还 `pending`，用户已经点了重试 / 继续」的那个窗口里：
+    // D262 之后 `provider_error` 也能从 `failed` 回到 `running`，而升级前（以及本 PR 之前的）库里可能已经
+    // 留下了一条 `pending` 的 `report:<id>`。那一轮的结果已经从卡片上看过了，这一轮会自己交回执，所以
+    // 在这里关窗（`waive`）比发一条错形状的「完成」更安全。
+    if (rows.some((item) => !WORK_TERMINAL_STATUSES.has(item.status))) {
       return { conversationId: origin, waive: true };
     }
 

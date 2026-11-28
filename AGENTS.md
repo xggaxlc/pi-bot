@@ -113,7 +113,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 回执判死与迟到落地 / 排队中判死 / 停止后恢复（D258，#499–#510） | 已由单写者 Outbox（`receipts` + `receipt_work_items`）取代 `meta.receipt*` 与 `receipt-copy:`：`queued` 永不判死、`stop_recovery` 推进 `:re`/`:a<k>` 且不耗故障配额，全路径经 `receipt-outbox.ts` 按 `receiptId` 互斥，批量查按 500 分块 | `pitfalls.md` / `data-model.md` |
 | `< v0.6.0` 旧三表与 `work_items` 读写（D161 / D232） | 旧迁移 CLI 已在 D232 移除；`work_items` 七态含 `skipped`，读写走 `work-items-read/mutate`，测试先建账本与真实父链 | `pitfalls.md` |
 | `app.work` / `applyWorkStatus` / 回执送达（D162 / D172） | 终态与事件同一 savepoint；`await` 用 `sleepUntil` 切片不靠 `setTimer`；回执先 `claim` 后 `submit`，来源会话缺失收口 `exhausted` + note；判死先进 10 分钟迟到落地观察窗口（窗口内命中 `entry` 回滚 `delivered`），「没能送到」的 note 只在收窗时才写 | `pitfalls.md` |
-| 撞 `turn_limit` 与供应商错误文案（D146） | 判 `settled.reason`，不数 `pi.generation`；仅 `turn_limit` 允许 `continue`（`type:continue`），`provider_error` 带原文 | `pitfalls.md` |
+| 撞 `turn_limit` 与供应商错误文案（D146 / D262） | 判 `settled.reason`，不数 `pi.generation`；`turn_limit` 与 `provider_error` 都可在原会话 `continue`（**共享 allowlist** `RESUMABLE_FAILURE_REASONS`，D262），前者按钮「继续交代」、后者「重试」；`provider_error` 仍带原文，`message_task` 仍只放行 `turn_limit` | `pitfalls.md` |
 | 子会话进度 `report_to_user` / 分身续用（D148 / D149） | 子会话写 `app.work-progress` 到上一级；分身续用复用原会话、`whenBusy:followUp`，会话缺失拒绝 | `pitfalls.md` / `collab.md` |
 | `runtime.db.tasks.kind` & `scheduled_tasks`（D151 / D186） | `kind` 列存 JSON 编码字符串须过 `normalizeTaskKind()`；定时直投卡不进上下文，`wake` 不进正文；禁止 `setTimeout` | `pitfalls.md` |
 | `data.at` 缺失 & team 已删除（D22–D24） | 缺 `at` 取 `ts = 0`，按 `seq` 排序；严禁重新引入 `TeamConfig` / `teamId` | `pitfalls.md` / `data-model.md` |

@@ -13,8 +13,8 @@
  * | 5 | 跨过边界但桶被追长（0 / 59 / 60） | 并进同一桶，`flushAt` 硬顶 120 秒 |
  * | 6 | 空输入 / 空桶 | `bucketReceipts([])` 是 `[]`；`batchFlushAt([])` 抛（调用方 bug，不吞） |
  * | 7 | 桶里只有一条 | `flushAt` = 自己 + 60 秒；长度 1 就是「不合并」的信号 |
- * | 8 | 可合并表 | `completed` / `timeout`、`failed` 且 reason 是 `''`/`unknown`/`provider_error` |
- * | 9 | 绝不合并 | `turn_limit`、`cancelled`、`decision` / `blocked`（不在这张表里的都拒）、全部 `routine_run` |
+ * | 8 | 可合并表 | `completed` / `timeout`、`failed` 且 reason 是 `''` / `unknown` |
+ * | 9 | 绝不合并 | 可续跑原因（`turn_limit` / `provider_error`）、`cancelled`、`decision` / `blocked`（不在这张表里的都拒）、全部 `routine_run` |
  * | 10 | 窗口里插一条 `turn_limit` | 它不进 `items`，也**不**把 flush 往后推（§6 第 7 条） |
  * | 11 | 乱序输入 / 同一时刻 | `items` 按 `(completedAt, workId)` 升序；入参不被修改 |
  * | 12 | 坏 `completedAt`（NaN） | 抛，不产出「永远不刷」的桶 |
@@ -106,11 +106,11 @@ test('7. 桶里只有一条：flushAt 是自己 + 60 秒（长度 1 = 用原 id�
   assert.equal(batch.flushAt, T0 + 7 * S + BATCH_WINDOW_MS);
 });
 
-test('8. 可合并表：完成的、超时的、可重试的失败', () => {
+test('8. 可合并表：完成的、超时的、说不出原因的失败', () => {
   for (const kind of ['assignment', 'subagent']) {
     assert.equal(isMergeable({ kind, status: 'completed' }), true);
     assert.equal(isMergeable({ kind, status: 'timeout' }), true);
-    for (const failureReason of ['', 'unknown', 'provider_error'] as const) {
+    for (const failureReason of ['', 'unknown'] as const) {
       assert.equal(isMergeable({ kind, status: 'failed', failureReason }), true, `${kind} failed ${failureReason}`);
     }
     // DDL 的默认值就是空串：缺字段与 '' 同一件事。
@@ -118,8 +118,21 @@ test('8. 可合并表：完成的、超时的、可重试的失败', () => {
   }
 });
 
-test('9. 绝不合并：turn_limit / 取消 / 进展状态 / 全部 routine_run', () => {
-  assert.equal(isMergeable({ kind: 'assignment', status: 'failed', failureReason: 'turn_limit' }), false);
+test('9. 绝不合并：可续跑的失败 / 取消 / 进展状态 / 全部 routine_run', () => {
+  // P0-2（PR #543 评审）：能从 `failed` 回到 `running` 的原因一条都不能进桶。进了桶就会在 Outbox 里留一条
+  // `pending` 的 `report:<id>`，用户点重试之后重投会按 `running` 行拼出一条假的「[任务 #<id> 完成]」。
+  for (const failureReason of ['turn_limit', 'provider_error'] as const) {
+    for (const kind of ['assignment', 'subagent']) {
+      assert.equal(isMergeable({ kind, status: 'failed', failureReason }), false, `${kind} failed ${failureReason}`);
+      assert.equal(
+        bucketReceipts([row('a', 0), row('resumable', 1, { status: 'failed', failureReason })]).flatMap((batch) =>
+          batch.items.map((item) => item.workId),
+        ).includes('resumable'),
+        false,
+        `${failureReason} 不进桶`,
+      );
+    }
+  }
   assert.equal(isMergeable({ kind: 'assignment', status: 'cancelled' }), false);
   for (const status of ['queued', 'running', 'skipped', 'decision', 'blocked', 'whatever']) {
     assert.equal(isMergeable({ kind: 'assignment', status }), false, status);
@@ -188,7 +201,11 @@ test('13. 源码：不 submit、不读时钟、不连库、不 import platform.t
     assert.equal(code.includes(banned), false, `delivery-batch.ts 不该出现 ${banned}`);
   }
   const imports = [...code.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1]);
-  assert.deepEqual(imports, ['./turn-limit.js'], '只借失败原因的**类型**，运行期零依赖');
+  assert.deepEqual(
+    imports,
+    ['../contracts/work.js', './turn-limit.js'],
+    '合同层（可续跑 allowlist）+ 失败原因的**类型**；运行期不碰库、不读钟',
+  );
   // 硬顶必须比窗口长，否则窗口形同虚设（桶永远在 60 秒那一刻刷）。
   assert.ok(BATCH_MAX_MS > BATCH_WINDOW_MS);
 });

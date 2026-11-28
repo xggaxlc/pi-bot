@@ -135,20 +135,47 @@ export async function readSessionAnswer(
 /**
  * Read the last provider error recorded in a conversation by ID.
  * A failed lookup returns `''` so a missing nicety never turns a named failure back into a fault.
+ *
+ * `after` 是本轮的下界（见 {@link sessionProviderError} 与 {@link readSessionTailEntryId}）。
  */
 export async function readSessionProviderError(
   conversationById: ((conversationId: string) => Promise<Conversation | undefined>) | undefined,
   conversationId: string,
   ctx: Context,
+  after?: EntryId,
 ): Promise<string> {
   if (!conversationById) return '';
   try {
     const conversation = await conversationById(conversationId);
     if (!conversation) return '';
-    return await sessionProviderError((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
+    return await sessionProviderError((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx), after);
   } catch (error) {
     log.warn(`reading the provider error of ${conversationId} failed`, error);
     return '';
+  }
+}
+
+/**
+ * 本轮提交之前会话的最后一条 entry（读不到 / 空会话 = `undefined`）。
+ *
+ * 用来给「只属于本轮」的会话读划下界（{@link readSessionProviderError} 的 `after`）：entry id 单调递增，
+ * 所以比它旧的条目全是上一轮。为什么不能只靠消息判边界：续跑轮用的是 `type:'continue'`，**不写 user
+ * 消息**，光看消息分不出第 0 轮和第 1 轮（D262）。
+ */
+export async function readSessionTailEntryId(
+  conversationById: ((conversationId: string) => Promise<Conversation | undefined>) | undefined,
+  conversationId: string,
+  ctx: Context,
+): Promise<EntryId | undefined> {
+  if (!conversationById) return undefined;
+  try {
+    const conversation = await conversationById(conversationId);
+    if (!conversation) return undefined;
+    const page = await conversation.entries({ order: 'descending' }, 1, undefined, ctx);
+    return page.items[0]?.id;
+  } catch (error) {
+    log.warn(`reading the tail entry of ${conversationId} failed`, error);
+    return undefined;
   }
 }
 
@@ -178,17 +205,29 @@ export async function sessionAnswer(read: ReadEntries | undefined): Promise<stri
  *
  * `model_error` already carries the text in `settled.detail`; this covers the case where the run settled for another
  * reason but the session still holds the provider's words (a restart after a 429, say).
+ *
+ * **只认本轮**（PR #543 评审 P1-2）：D262 之后 `provider_error` 能被续跑，而第 0 轮的 `stopReason:'error'` 助手
+ * 消息会永久留在会话里。不设边界的话，第 1 轮因其它原因结算时会把它翻出来、把这一轮误判成 `provider_error`，
+ * 还把上一条 429 原文展示给用户。两条边界（先到哪条算哪条）：
+ *
+ * 1. `after`：本轮提交前会话的最后一条 entry（{@link readSessionTailEntryId}）。entry id 单调，比它旧的一律
+ *    不看——`type:'continue'` 不写 user 消息，只能这么划（这是主判据）；
+ * 2. 倒序遇到第一条 `stopReason` 不是 `error` 的助手消息就停：它比任何更旧的回错都新，说明它之后的轮次已经
+ *    往前跑了（`after` 读不到时的第二道闸，比如会话刚被创建 / 读失败）。
  */
-export async function sessionProviderError(read: ReadEntries | undefined): Promise<string> {
+export async function sessionProviderError(read: ReadEntries | undefined, after?: EntryId): Promise<string> {
   if (!read) return '';
   let cursor: Cursor | undefined;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const chunk = await read({ order: 'descending' }, cursor);
     for (const record of chunk.items) {
+      // 倒序：这条已经比本轮下界旧了，后面的只会更旧。
+      if (after !== undefined && record.id <= after) return '';
       const messages = (record.model ?? []) as readonly { role?: string; stopReason?: string; errorMessage?: string }[];
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const message = messages[i];
-        if (message.role !== 'assistant' || message.stopReason !== 'error') continue;
+        if (message.role !== 'assistant') continue;
+        if (message.stopReason !== 'error') return '';
         if (typeof message.errorMessage === 'string' && message.errorMessage.trim()) {
           return message.errorMessage.trim();
         }
