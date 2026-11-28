@@ -2,6 +2,43 @@ import type { ModelRef, ThinkingLevel } from './bot.js';
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 
+/** `failure_reason` 的 turn_limit 字面量（D146）。 */
+export const TURN_LIMIT_REASON = 'turn_limit';
+
+/** `failure_reason` 的 provider_error 字面量（供应商配额 / 限流 / 配置错，D146）。 */
+export const PROVIDER_ERROR_REASON = 'provider_error';
+
+/**
+ * `work_items.failure_reason` 的**全部合法取值**（D146）：三类 + 空串（已完成 / 超时 / 取消）。
+ *
+ * 这是**列约束**，不是「能不能续跑」——后者是 {@link RESUMABLE_FAILURE_REASONS}。两个概念必须分开：
+ * 回滚只需把可续跑集合收回 `['turn_limit']`，而 `running→failed` 写一个 `provider_error` 终态永远合法。
+ */
+export const FAILURE_REASONS = ['turn_limit', 'provider_error', 'unknown', ''] as const;
+
+/**
+ * 可以在**原任务会话**里接着跑的 `failure_reason`（D259）。
+ *
+ * 这是「能不能续跑」的唯一来源：后端闸门（`continueTask`）、`failed→running` 的 CAS、启动对账和前端按钮
+ * （`continueState`）都读它，不各自抄字面量。`message_task` / 回执标题 / `turn_limit` 的进度文案**不**接这条判据。
+ */
+export const RESUMABLE_FAILURE_REASONS = ['turn_limit', 'provider_error'] as const;
+
+/** {@link RESUMABLE_FAILURE_REASONS} 的元素类型。 */
+export type ResumableFailureReason = (typeof RESUMABLE_FAILURE_REASONS)[number];
+
+/**
+ * 这个 `failure_reason` 属于可续跑集合吗。
+ *
+ * 只读 {@link RESUMABLE_FAILURE_REASONS}（`includes` 需要一个窄的 `readonly string[]` 视图才能当 type guard 用；
+ * 这是本文件唯一的一处 `as`，写在这里是为了加值时不漏改第二份字面量列表）。
+ */
+export function isResumableFailureReason(
+  reason: string | null | undefined,
+): reason is ResumableFailureReason {
+  return typeof reason === 'string' && (RESUMABLE_FAILURE_REASONS as readonly string[]).includes(reason);
+}
+
 /** One unit of work a bot hands to another bot. */
 export interface BoardTask {
   id: string;
@@ -40,15 +77,19 @@ export interface BoardTask {
    *
    * `'turn_limit'` — the run hit the conversation's tool-round cap, so the row is `failed` but **can be continued in
    * the same work-order session** (`WorkService.continueTask`). `'provider_error'` — the provider refused the request
-   * (quota / rate limit / config) and its own words are in `error`; readable, not continuable. `'unknown'` — settled
-   * unanswered for any other reason. Empty string (and an absent field, for rows written before the column existed)
-   * means: not a settled failure at all (completed / timeout / cancelled).
+   * (quota / rate limit / config) and its own words are in `error`; readable, and after the quota / credentials recover
+   * it can be retried **in the same work-order session** (D259). `'unknown'` — settled unanswered for any other reason,
+   * never resumable. Empty string (and an absent field, for rows written before the column existed) means: not a settled
+   * failure at all (completed / timeout / cancelled).
+   *
+   * Whether a value is resumable is decided by {@link isResumableFailureReason}, nowhere else.
    */
   failureReason?: string;
   /**
-   * How many times this work order has been resumed after `turn_limit` (D146).
+   * How many times this work order has been resumed after a resumable failure (`turn_limit` / `provider_error`, D146 /
+   * D259).
    *
-   * 0 for a task that never hit the cap. The claim that resumes a round increments it, and its value keys that
+   * 0 for a task that was never resumed. The claim that resumes a round increments it, and its value keys that
    * round's `task-continue:` / `report:` / `report-copy:` request ids.
    */
   resumeRound?: number;

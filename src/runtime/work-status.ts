@@ -26,7 +26,8 @@
  * 直接拒（`unused-field`）——静默丢弃就是把「回执正文没写进去」变成一个人人看不见的坑。
  */
 import type { DatabaseSync } from 'node:sqlite';
-import { TURN_LIMIT_REASON, type FailureReason } from './turn-limit.js';
+import { FAILURE_REASONS, PROVIDER_ERROR_REASON, RESUMABLE_FAILURE_REASONS } from '../contracts/work.js';
+import type { FailureReason } from './turn-limit.js';
 import { WORK_ITEM_STATUSES, type WorkItemStatus } from './work-items-map.js';
 import type { WorkItemRow } from './work-items-read.js';
 
@@ -194,8 +195,17 @@ export interface WorkStatusOutcome {
   rejection?: WorkStatusRejection;
 }
 
-/** `failed->running` 的进度文案「继续中（第 N 轮）」：调用方没传 `progress` 时的兜底（续跑只走 {@link applyWorkStatus}）。 */
-const CONTINUE_PROGRESS_SQL = "progress = '继续中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）'";
+/**
+ * `failed->running` 的进度文案：调用方没传 `progress` 时的兜底（续跑只走 {@link applyWorkStatus}）。
+ *
+ * `turn_limit` → 「继续中（第 N 轮）」；`provider_error` → 「重试中（第 N 轮）」（D259：同一路由，但用户的心智
+ * 模型是「恢复后再试一次」，不是「接着说」）。`provider_error` 走占位符而不是拼字符串：字面量只在
+ * `contracts/work.ts`，这里的 SQL 不碰文本。`failure_reason` 在这条迁移里不被写，CASE 读到的就是原来的值。
+ */
+const CONTINUE_PROGRESS_SQL =
+  "progress = CASE WHEN failure_reason = ? " +
+  "THEN '重试中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）' " +
+  "ELSE '继续中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）' END";
 
 /** 空串按「没有」处理（`work_items` 的空串会话 id 不是 id，与 `work-items-mutate.ts` 同一条）。 */
 function textOrNull(value: unknown): string | null {
@@ -238,7 +248,9 @@ function rejectOf(input: WorkStatusTransition): WorkStatusRejection | undefined 
     return { code: 'illegal-transition', message: `非法迁移：${from} → ${to}（合法表见账本规格 §2.2）` };
   }
   if (input.failureReason !== undefined) {
-    const allowed: readonly string[] = ['', 'turn_limit', 'provider_error', 'unknown'];
+    // 列约束与可续跑集合是两个概念（D259）：这里校验的是 `failure_reason` **列**的四值，不是「能不能续」。
+    // 拼在一起会让「回滚 allowlist」顺带堵死 `running→failed` 写 `provider_error` 终态。
+    const allowed = FAILURE_REASONS as readonly string[];
     if (!allowed.includes(input.failureReason)) {
       return { code: 'bad-failure-reason', message: `failureReason 不在 D146 的四值里：${String(input.failureReason)}` };
     }
@@ -321,13 +333,13 @@ function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItem
  * | running→completed | `result`、`failure_reason=''`、`completed_at` | `terminal:completed[:<round>]` |
  * | running→failed | `error`、`failure_reason`、`completed_at` | `terminal:failed[:<round>]` |
  * | running→timeout | `error`（`result` 传了才写）、`failure_reason=''`、`completed_at` | `terminal:timeout[:<round>]` |
- * | failed→running | `resume_round+1`、`completed_at=NULL`、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中（第 N 轮）」 | `continue:<round>` |
+ * | failed→running | `resume_round+1`、`completed_at=NULL`、`runtime_task_id`（不传 = 清空）、`progress` 缺省「继续中 / 重试中（第 N 轮）」 | `continue:<round>` |
  *
  * `[:<round>]`：行的 `resume_round > 0`（续跑过）时事件名带 `:<resume_round>` 后缀，否则不带——同一行第二轮的
  * 终态 / 取消不会撞上第一轮的幂等键（见 `eventKeyOf`）。
  *
  * 每条迁移都写 `updated_at = now`，并在 CAS 的 `WHERE` 里带上 `from`。
- * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason='turn_limit'`：那一行的原子性就是这条
+ * `failed→running` 的 `WHERE` 还带 `kind='assignment' AND failure_reason IN (...)`（可续跑集合，D259）：那一行的原子性就是这条
  * `UPDATE … RETURNING resume_round`（续跑占位的唯一写口，D232 前的旧占位函数已删），先 SELECT 再 UPDATE 会让
  * 双击加两次轮次、撞 `continue:<round>` 这个幂等键。CAS 输掉时**不**改 reason，行停在 `failed`（§6 第 6 条）。
  */
@@ -343,10 +355,10 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
     assignments.push(sql);
     values.push(...params);
   };
-  /** `progress` 传了就用调用方的文案，否则用这条迁移的兜底（只有续跑有）。 */
-  const progress = (fallbackSql?: string): void => {
+  /** `progress` 传了就用调用方的文案，否则用这条迁移的兜底（只有续跑有；兜底 SQL 可以带占位符）。 */
+  const progress = (fallbackSql?: string, fallbackValues: (string | number | null)[] = []): void => {
     if (input.progress !== undefined) set('progress = ?', input.progress);
-    else if (fallbackSql !== undefined) set(fallbackSql);
+    else if (fallbackSql !== undefined) set(fallbackSql, ...fallbackValues);
   };
 
   switch (transitionKey(input.from, input.to)) {
@@ -387,7 +399,7 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       set('completed_at = ?', input.now);
       break;
     case 'failed->running':
-      progress(CONTINUE_PROGRESS_SQL);
+      progress(CONTINUE_PROGRESS_SQL, [PROVIDER_ERROR_REASON]);
       set('resume_round = COALESCE(resume_round, 0) + 1');
       set('completed_at = NULL');
       set('runtime_task_id = ?', textOrNull(input.runtimeTaskId ?? null));
@@ -401,8 +413,12 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
   const where: string[] = ['id = ?', 'status = ?'];
   const whereValues: (string | number)[] = [input.workId, input.from];
   if (input.from === 'failed' && input.to === 'running') {
-    where.push("kind = 'assignment'", 'failure_reason = ?');
-    whereValues.push(TURN_LIMIT_REASON);
+    // 可续跑的 failure_reason 一律放行（D259）。占位符列表而不是拼字符串；0 行仍然整次丢弃（上面的 SAVEPOINT）。
+    where.push(
+      "kind = 'assignment'",
+      `failure_reason IN (${RESUMABLE_FAILURE_REASONS.map(() => '?').join(', ')})`,
+    );
+    whereValues.push(...RESUMABLE_FAILURE_REASONS);
   }
 
   const savepoint = 'apply_work_status';

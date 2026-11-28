@@ -216,3 +216,55 @@ test('an open-phase throw writes failed to the board instead of leaving it runni
   assert.match(board.progress, /open 阶段/);
   assert.ok(board.completedAt && board.completedAt > 0);
 });
+
+/**
+ * D259（规格 §6.6）：续跑中的 `provider_error` 行，重试那一轮在运行时侧已经不见了。
+ *
+ * 判定必须回 `failed` 并且**保住原因与原文**：`turn_limit` 的文案（「已达工具轮次上限」）会把供应商原句洗掉，
+ * 而且卡片会从一个「重试」变成一个「继续交代」。这个分支也**不 abort 工单会话**：会话里的上下文正是下一次
+ * 重试要用的。
+ */
+test('a continued provider_error row whose resume task is gone goes back to failed with the provider copy', async () => {
+  const harness = platform.harnessInstance;
+  const originalInspect = harness.inspect;
+  const originalAbort = harness.abortTask;
+  const aborted: string[] = [];
+  (harness as unknown as { inspect: unknown }).inspect = async () => ({
+    scheduling: 'running',
+    tasks: [],
+    submissions: [],
+  });
+  (harness as unknown as { abortTask: unknown }).abortTask = async (id: number) => {
+    aborted.push(String(id));
+  };
+  try {
+    const row = boardRow({
+      id: 'tproviderlost1',
+      status: 'running',
+      runtimeTaskId: '999999999',
+      failureReason: 'provider_error',
+      resumeRound: 1,
+      progress: '重试中（第 1 轮）',
+      error: '模型服务出错：quota',
+      taskConversationId: '4242',
+    });
+    platform.db.upsertTask(row);
+
+    await platform.reconcileBoardTasks();
+
+    const after = platform.db.getTask(row.id)!;
+    assert.equal(after.status, 'failed');
+    assert.equal(after.failureReason, 'provider_error', 'the retry affordance must survive');
+    assert.equal(after.progress, '模型服务出错');
+    assert.match(after.error, /quota/, 'the provider text is not overwritten by the turn-limit copy');
+    assert.equal(after.resumeRound, 1, 'the round is not rolled back: the next click uses round 2');
+    // harness 只能记录 harness 任务那一侧的 abort。这个分支既没有 `tryAbortTask`，也没有
+    // `conversation.abort`（「会话没被 abort」由评审钉住：分支里没有任何 abort 调用）；这里钉住两件能观测的：
+    // 那个 runtime 任务没被 abort，以及工单会话仍然挂在这一行上。
+    assert.equal(aborted.includes('999999999'), false, 'the retry branch never aborts the resume task');
+    assert.equal(after.taskConversationId, '4242', 'the work-order session stays attached for the next retry');
+  } finally {
+    (harness as unknown as { inspect: unknown }).inspect = originalInspect;
+    (harness as unknown as { abortTask: unknown }).abortTask = originalAbort;
+  }
+});

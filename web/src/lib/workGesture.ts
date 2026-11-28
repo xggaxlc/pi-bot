@@ -1,12 +1,13 @@
 /**
- * 工作卡上的手势（插话 / 继续交代）怎么真的发出去（R-06，07-web W-i 第二段）。
+ * 工作卡上的手势（插话 / 继续交代 / 重试）怎么真的发出去（R-06，07-web W-i 第二段）。
  *
  * 三层，判定仍然只有一处：
  * 1. {@link workAffordance} 是**适配器** —— 把卡片视图 + 看板行拼成 `continueAffordance()` 要的那五个字段，
  *    顺手挡掉几种「没有手势」的情形（分身卡 / 状态未知 / 没有工单会话）。这里**没有任何 status 分支**：
- *    「在跑 → 插话、撞轮次上限 → 继续交代」仍然只在 `lib/continue.ts` 一处（D190，R-05）。
- * 2. {@link runWorkGesture} —— 一次点击 = 一次请求。`'continue'` 走 `api.ts` 的 `continueTask()`，
- *    `'interject'` 走 `continueAffordance().path`（**路由字符串只出现在 `continue.ts`**）+ 输入框那句话。
+ *    「在跑 → 插话、可续跑的失败 → 继续交代 / 重试」仍然只在 `lib/continue.ts` 一处（D190，R-05，D259）。
+ * 2. {@link runWorkGesture} —— 一次点击 = 一次请求。`'continue'` / `'retry'` 走 `api.ts` 的 `continueTask()`
+ *    （同一路由、无 body），`'interject'` 走 `continueAffordance().path`（**路由字符串只出现在
+ *    `continue.ts`**）+ 输入框那句话。
  *    失败时把服务端原话带回去，调用方画在卡上 —— 不吞异常。
  * 3. {@link createWorkGestureGate} —— 同一下点两次只发一次（真正的幂等在后端那条同步 UPDATE，D146）。
  *
@@ -85,9 +86,9 @@ export interface WorkGestureResult {
   sent: boolean;
   /** 失败时给用户看的一句话（服务端原话优先，网络错误次之，绝不空着）。 */
   message?: string;
-  /** `'continue'` 的回执：这一行已经 `running`，这次点击没有开新的一轮（D146）。 */
+  /** `'continue'` / `'retry'` 的回执：这一行已经 `running`，这次点击没有开新的一轮（D146）。 */
   already?: boolean;
-  /** `'continue'` 的回执：续跑的是第几轮。 */
+  /** `'continue'` / `'retry'` 的回执：续跑的是第几轮。 */
   round?: number;
   /** 被重入闸挡下，没有发请求。 */
   skipped?: boolean;
@@ -99,7 +100,7 @@ export interface WorkGestureInput {
   affordance: ContinueAffordance;
   /** 这一行的 id（`continueTask()` 用它拼路由，`continue.ts` 是唯一拼的地方）。 */
   taskId: string;
-  /** `'interject'` 要带上的那句话（正文由输入框给）。`'continue'` 忽略它。 */
+  /** `'interject'` 要带上的那句话（正文由输入框给）。`'continue'` / `'retry'` 忽略它。 */
   text?: string;
   /** 重入闸；不给就不去重（测试里想量「两次点击几次请求」时可以不给）。 */
   gate?: WorkGestureGate;
@@ -108,7 +109,8 @@ export interface WorkGestureInput {
 /**
  * 点一次 = 发一次。**不重试、不吞异常**：失败时把原因原样返回，调用方画在卡上。
  *
- * - `'continue'`：`continueTask(taskId)`（`POST /api/tasks/:id/continue`，无 body；幂等在后端那条 UPDATE）；
+ * - `'continue'` / `'retry'`：`continueTask(taskId)`（`POST /api/tasks/:id/continue`，无 body；幂等在后端那条
+ *   UPDATE）。两种动作走同一条路由、同一个任务会话（D259），差别只在按钮文案；
  * - `'interject'`：`POST {affordance.path}`（`/api/bots/:botId/messages`）带
  *   `{ mode: 'steer', threadId: 工单会话, text }`，走 `sendUserMessage`。
  */
@@ -119,7 +121,7 @@ export async function runWorkGesture(input: WorkGestureInput): Promise<WorkGestu
     return { ok: false, sent: false, skipped: true, message: '上一次还在路上，稍等一下。' };
   }
   try {
-    if (affordance.action === 'continue') {
+    if (affordance.action === 'continue' || affordance.action === 'retry') {
       const result = await continueTask(taskId);
       return { ok: true, sent: true, already: result?.already, round: result?.round };
     }

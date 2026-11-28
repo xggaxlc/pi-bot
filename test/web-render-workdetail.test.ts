@@ -2,10 +2,10 @@
  * R-06（07-web W-i 第二段）：卡片入口与两态文案 —— **只消费 `continueAffordance()`**。
  *
  * 五条判据（工单 §4）：
- *   1. 运行中的卡显示「插话」、不显示「继续交代」；
+ *   1. 运行中的卡不显示「插话」也不显示「继续交代 / 重试」；
  *   2. `failed + turn_limit` 显示「继续交代」（文案来自 `CONTINUE_LABELS`）；
- *   3. `failed + provider_error` 两个都不显示（D190 的口径：点了后端必拒）；
- *   4. 点一次只打一次请求（stub `fetch` 计数）；
+ *   3. `failed + provider_error` **只**显示「重试」（D259：同一路由、不同文案；插话与「继续交代」都不出现）；
+ *   4. 点一次只打一次请求（stub `fetch` 计数），`continue` 与 `retry` 走同一条 `POST /api/tasks/:id/continue`、无 body；
  *   5. 失败响应 → 卡上出现错误行，不是空 `catch`。
  *
  * 基座是 `test/helpers/web.ts` 的 `renderUi`（`react-dom/server` 静态渲染，不跑 effect、不处理点击）：
@@ -107,18 +107,21 @@ test('failed + turn_limit 的卡显示「继续交代」，同一行不出现第
   assert.match(html, />继续</);
 });
 
-test('failed + provider_error 两个都不显示（D190：这个组合点下去后端必拒）', async () => {
+test('failed + provider_error 只显示「重试」，不显示「插话」/「继续交代」，供应商原文仍可见（D259）', async () => {
   const quota = '模型服务出错：ZCode: [1308][已达到 5 小时的使用上限]';
   const html = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: quota }),
     onContinue: () => {},
   });
 
-  assert.equal(count(html, 'data-work-interject='), 0);
-  assert.equal(count(html, 'data-work-continue='), 0);
+  assert.equal(count(html, 'data-work-interject='), 0, '插话不给（后端 messageTask 对终态只放行 turn_limit）');
+  assert.equal(count(html, 'data-work-continue='), 1, '恰好一个「重试」');
+  assert.equal(html.includes('data-work-retry'), false, '一个组件一条路由：不为 retry 新增属性');
+
   const visible = textOf(html);
-  assert.equal(visible.includes('插话'), false, '插话也不给（后端 messageTask 对终态只放行 turn_limit）');
-  assert.equal(visible.includes('继续交代'), false);
+  assert.match(visible, /重试/, '文案是「重试」');
+  assert.equal(visible.includes('插话'), false);
+  assert.equal(visible.includes('继续交代'), false, '「继续交代」是 turn_limit 的文案');
   assert.match(visible, /已达到 5 小时的使用上限/, '失败原因仍然看得见（D146 那一行没被本单改掉）');
 });
 
@@ -206,11 +209,82 @@ test('点一次只打一次请求：continue 走 /api/tasks/:id/continue，插�
   }
 });
 
+// ────────────────────────── 4b. provider_error 的「重试」点击链（D259 / UI 验收的交互证据）
+
+/**
+ * 「重试」不是另一条链路：同一个 `runWorkGesture` → `continueTask` → `POST /api/tasks/:id/continue`，无 body。
+ * 这里用 stub `fetch` 真跑一遍（不是只看 SSR 字符串），并验失败时卡上真的多一行 `role="alert"`。
+ */
+test('provider_error 的重试点击链：1 次 POST /api/tasks/t1/continue、无 body；400 时卡上一行新文案', async () => {
+  const original = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  globalThis.fetch = (async (input: any, init?: any) => {
+    calls.push({ url: String(input), method: String(init?.method ?? 'GET'), body: init?.body });
+    return json({ ok: true, round: 1, message: '任务 #t1 重试中（第 1 轮）：从原任务会话接着跑，不是重派。' });
+  }) as unknown as typeof fetch;
+
+  try {
+    const retry = boardTask({ failureReason: 'provider_error', error: '模型服务出错：quota' });
+    const affordance = continueAffordance(retry);
+    assert.equal(affordance.action, 'retry');
+    assert.equal(affordance.label, '重试');
+
+    const result = await runWorkGesture({ affordance, taskId: 't1' });
+    assert.equal(result.ok, true);
+    assert.equal(result.round, 1, '重试的第 1 轮（与 turn_limit 同一套账本）');
+    assert.equal(calls.length, 1, '一次点击 = 一次请求');
+    assert.equal(calls[0].url, '/api/tasks/t1/continue', '与「继续交代」同一条路由，没有 /retry');
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].body, undefined, '这条路由不收 body（也不带 { retry: true }）');
+
+    // 重入闸对 retry 同样生效：同一下点两次只发一次（真正的幂等仍在后端那条 UPDATE）。
+    calls.length = 0;
+    const gate = createWorkGestureGate();
+    const twice = await Promise.all([
+      runWorkGesture({ affordance, taskId: 't1', gate }),
+      runWorkGesture({ affordance, taskId: 't1', gate }),
+    ]);
+    assert.equal(calls.length, 1, '同一下点两次只发一次');
+    assert.equal(twice.filter((item) => item.ok).length, 1);
+    assert.equal(twice.some((item) => item.skipped), true);
+
+    // 按钮本身：一个 `data-work-continue`、没有新属性、重试时是一行 `role="alert"` 的条件宿主。
+    const html = await renderCard({ task: retry, onContinue: () => {} });
+    assert.equal(count(html, 'data-work-continue='), 1);
+    assert.equal(html.includes('data-work-retry'), false, '一个组件一条路由，不新增属性');
+    assert.match(textOf(html), /重试/);
+
+    // ---- 失败路径：后端拒绝（已完成的、未知原因的等）→ 卡上原话，不是空 catch。
+    const refusal = '任务 #t1 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。';
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: refusal }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch;
+    const refused = await runWorkGesture({ affordance, taskId: 't1' });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.sent, true, '请求真的发出去了');
+    assert.equal(refused.message, refusal, '服务端原话，不是「HTTP 400」');
+
+    const failedHtml = await renderCard({ task: retry, onContinue: () => {}, continueError: refused.message });
+    assert.equal(count(failedHtml, 'role="alert"'), 1, '恰好一行错误');
+    assert.match(textOf(failedHtml), /不是可继续的失败（只有轮次上限和供应商报错可以接着跑）/);
+
+    // 没错误时不留空壳（错误行不是常驻噪音）。
+    const clean = await renderCard({ task: retry, onContinue: () => {} });
+    assert.equal(count(clean, 'role="alert"'), 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 // ─────────────────────────────────── 5. 失败 → 错误行，不是空 catch
 
 test('失败响应 → 服务端原话带回来，卡上出现错误行（不是空 catch）', async () => {
   const original = globalThis.fetch;
-  const serverSays = '任务 #t1 不是轮次上限停住的，不能这样继续。';
+  const serverSays = '任务 #t1 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。';
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ error: serverSays }), {
       status: 400,
@@ -223,12 +297,12 @@ test('失败响应 → 服务端原话带回来，卡上出现错误行（不是
 
     assert.equal(failed.ok, false, '这次点击没成功');
     assert.equal(failed.sent, true, '请求真的发出去了（不是被本地拦下）');
-    assert.match(String(failed.message), /不是轮次上限停住的/, '服务端原话，不是「HTTP 400」');
+    assert.match(String(failed.message), /不是可继续的失败/, '服务端原话，不是「HTTP 400」');
 
     // 卡片把这句话画成一行错误：这一行由调用方（`ChatMessageList`）从结果里喂回来。
     const html = await renderCard({ task, onContinue: () => {}, continueError: failed.message });
     assert.equal(count(html, 'role="alert"'), 1, '一行错误');
-    assert.match(textOf(html), /不是轮次上限停住的/);
+    assert.match(textOf(html), /不是可继续的失败/);
 
     // 没有错误时不留空壳（否则「错误行」就成了常驻噪音）。
     const clean = await renderCard({ task, onContinue: () => {} });

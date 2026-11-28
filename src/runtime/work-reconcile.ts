@@ -2,6 +2,7 @@ import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness, TaskId } from '@earendil-works/pi-durable';
+import { isResumableFailureReason } from '../contracts/work.js';
 import { STALE_RUNNING_LIST_LIMIT } from '../db.js';
 import type { BoardTask } from '../domain/types.js';
 import { createLogger } from '../log.js';
@@ -56,22 +57,26 @@ function staleSubagent(task: { record: { kind?: string }; state: { kind: string 
 }
 
 /**
- * Undo a claim whose continue never got admitted (D146).
+ * Undo a claim whose continue never got admitted (D146 / D259).
  *
  * `failure_reason` stays and `resume_round` is not decremented: the next click claims the *next* round, with a
- * fresh request id, rather than replaying a dead one.
+ * fresh request id, rather than replaying a dead one. The reason is carried over as-is, so a `provider_error` row
+ * keeps offering 「重试」(the card would otherwise turn into a turn-limit row with the wrong copy); only an
+ * unrecognised value falls back to `turn_limit` (the column's four values, D146).
  */
 export function revertContinueRow(deps: Pick<WorkDeps, 'db' | 'events'>, row: BoardTask): void {
-  // `failed→running` 的反向：CAS 写回 `failed`，原因仍是 `turn_limit`（下一轮 report 会盖掉），
+  // `failed→running` 的反向：CAS 写回 `failed`，原因照原值保留（下一轮 report 会盖掉），
   // `resume_round` **不减**（旧 `revertContinue` 就不减）：下一次点击用下一个 round、新的 requestId。
+  // 进度用中性文案：这一条对两种可续跑原因都要成立，不能把自己写成对方的原因。
+  const reason = row.failureReason;
   applyWorkStatus(deps.db.db, {
     workId: row.id,
     from: 'running',
     to: 'failed',
     now: Date.now(),
-    progress: '继续没开起来（任务会话不可用），可以再点一次',
+    progress: '这次没开起来（任务会话不可用），可以再点一次',
     error: row.error ?? '',
-    failureReason: TURN_LIMIT_REASON,
+    failureReason: isResumableFailureReason(reason) ? reason : TURN_LIMIT_REASON,
   });
   const next = deps.db.getTask(row.id);
   if (next) deps.events.publish({ type: 'task', data: next });
@@ -201,11 +206,16 @@ export async function reconcileBoardTaskRows(
         continue;
       }
       const found = inspected.get(row.runtimeTaskId);
-      if (row.failureReason === TURN_LIMIT_REASON && !found) {
-        // A continued round whose resume task is gone while the row still says `running` (D146). Put it back to
-        // the failure it came from, keep `failure_reason` so the card still offers 「继续」, and do **not** abort
-        // the work-order session: the context in it is exactly what the next round needs.
-        const copy = turnLimitCopy(undefined, undefined);
+      if (isResumableFailureReason(row.failureReason) && !found) {
+        // A continued round whose resume task is gone while the row still says `running` (D146 / D259). Put it back
+        // to the failure it came from, keep `failure_reason` so the card still offers 「继续交代」/「重试」, and do
+        // **not** abort the work-order session: the context in it is exactly what the next round needs. The copy
+        // comes from the reason: `turn_limit` keeps the turn-limit words, `provider_error` keeps the provider text
+        // instead of having it washed into 「已达工具轮次上限」.
+        const copy =
+          row.failureReason === TURN_LIMIT_REASON
+            ? turnLimitCopy(undefined, undefined)
+            : { progress: '模型服务出错', error: row.error || '模型服务出错（启动对账时已丢失原文）' };
         const next = deps.db.upsertTask({
           ...row,
           status: 'failed',

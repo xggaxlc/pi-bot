@@ -13,8 +13,8 @@
  * | 4 | 终态互改 / 反向迁移 | 非法迁移拒（`completed→running`）；行已是终态时 CAS 0 行 |
  * | 5 | 取消与超时同时 | 先写入的留下，后到的 0 行（§6 第 4 条） |
  * | 6 | 事件插入失败（触发器） | **不吞错**：整次回滚，行停在 `running`；修好后能重跑且只有一条事件 |
- * | 7 | `turn_limit` 的 failed 被 continue | `running`、`resume_round+1`、reason 仍是 `turn_limit`（§6 第 5 条） |
- * | 8 | 没有 claim 就重放 running | 停在 `failed`、0 事件（§6 第 6 条）；分身行同样不被续 |
+ * | 7 | `turn_limit` 的 failed 被 continue | `running`、`resume_round+1`、reason 仍是 `turn_limit`、进度「继续中（第 1 轮）」（§6 第 5 条） |
+ * | 8 | 可续跑集合外的 failed 被 continue | 停在 `failed`、0 事件（§6 第 6 条）：`unknown` / 空串 / 分身行都不开 |
  * | 9 | 字段不适用（`running→cancelled` 带 `result`） | 拒（`unused-field`），不静默丢参数 |
  * | 10 | 事件表里已有同 key | 当成功返回（`eventReplayed`），UPDATE 仍提交，事件仍一条 |
  * | 11 | 坏状态 / 坏 reason / 坏 `now` | 逐条拒，行不变 |
@@ -297,6 +297,9 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(row.completed_at, null);
   assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
   assert.equal(row.progress, '继续中（第 1 轮）', '续跑的兜底进度文案');
+  // D259 把 provider_error 也放进了同一条 CAS，但两种原因的进度文案必须分开：把 CASE 写反 / 写死成
+  // 「重试中」，turn_limit 的用户就会被告诉自己在重试一个没出错的供应商。
+  assert.notEqual(row.progress, '重试中（第 1 轮）', 'turn_limit 不叫重试');
   assert.deepEqual(
     eventsOf(db).map((event) => event.event_key),
     ['continue:1'],
@@ -308,14 +311,84 @@ test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍
   assert.equal(eventsOf(db).length, 1);
 });
 
-test('没有 claim 就重放 running：停在 failed、0 事件（§6 第 6 条）', () => {
+test('provider_error 的 failed 被 continue：reason 不被改写，进度是「重试中（第 1 轮）」（D259）', () => {
   const db = freshDb();
-  seed(db, { status: 'failed', failure_reason: 'provider_error', completed_at: T0 });
+  seed(db, {
+    status: 'failed',
+    failure_reason: 'provider_error',
+    completed_at: T0,
+    runtime_task_id: 'rt-old',
+    progress: '模型服务出错',
+    error: '模型服务出错：quota exceeded',
+  });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, true, 'provider_error 现在也在可续跑集合里');
+  assert.equal(out.event!.eventKey, 'continue:1');
+  assert.equal(out.event!.fromStatus, 'failed');
+  assert.equal(out.event!.toStatus, 'running');
+
+  const row = rowOf(db);
+  assert.equal(row.status, 'running');
+  assert.equal(row.resume_round, 1, '与 turn_limit 同一套轮次账本');
+  assert.equal(
+    row.failure_reason,
+    'provider_error',
+    '这条迁移不写 failure_reason：下一轮再挂的时候还要知道它是供应商报错（下一轮 report 才覆盖）',
+  );
+  assert.equal(row.completed_at, null);
+  assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
+  assert.equal(row.progress, '重试中（第 1 轮）', 'provider_error 的进度文案是「重试中」，不是「继续中」');
+  assert.equal(row.error, '模型服务出错：quota exceeded', '供应商原文不被这条迁移洗掉');
+  assert.deepEqual(
+    eventsOf(db).map((event) => event.event_key),
+    ['continue:1'],
+  );
+
+  // 双击也只开一轮：CASE 改了，CAS 的原子性不能变松。
+  const again = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 3_000 });
+  assert.equal(again.applied, false, '双击的第二次 0 行');
+  assert.equal(rowOf(db).resume_round, 1);
+  assert.equal(eventsOf(db).length, 1);
+});
+
+test('unknown 的 failed 不被 continue：停在 failed、0 事件（§6 第 6 条）', () => {
+  const db = freshDb();
+  seed(db, { status: 'failed', failure_reason: 'unknown', completed_at: T0 });
 
   const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
   assert.equal(out.applied, false);
   assert.equal(out.rejection!.code, 'no-match');
   assert.equal(rowOf(db).status, 'failed');
+  assert.equal(rowOf(db).resume_round, 0);
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('空串 failure_reason 的 failed 不被 continue：0 行、0 事件（D259 只多收了一个非空值）', () => {
+  // 空串不是「一种失败原因」，是「不是结算出来的失败」（completed / timeout / cancelled 也写空串）。
+  // allowlist 放宽成 `IN ('turn_limit','provider_error','')` 或恒 true 时，这一条会把已完成的旧行重新推开。
+  const db = freshDb();
+  seed(db, { status: 'failed', failure_reason: '', completed_at: T0, progress: '运行未产出结果' });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'no-match');
+  const row = rowOf(db);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.resume_round, 0, 'resume_round 不变');
+  assert.equal(row.progress, '运行未产出结果', '进度也不被改写成「重试中」');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test("尾随空格的 'provider_error ' 也不被 continue：0 行、0 事件（字面量相等，不做 trim）", () => {
+  // 写成 `IN (...)` 之后最容易松掉的就是「相似值」：`'provider_error '` 不是 `provider_error`。
+  // 前端 `continueState` 也不收它（`test/continue-state.test.ts` 的反控），两边一致。
+  const db = freshDb();
+  seed(db, { status: 'failed', failure_reason: 'provider_error ', completed_at: T0 });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'no-match');
   assert.equal(rowOf(db).resume_round, 0);
   assert.equal(eventsOf(db).length, 0);
 });

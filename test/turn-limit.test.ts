@@ -16,7 +16,8 @@
  * | 4 | 墙钟超时 | `error`=`任务执行超时`、`progress`=`执行超时`、标题仍是 `[任务 #<id> 超时]`（D136 回归） |
  * | 5 | drain 时已有半句助手文本 | 结算仍是 `turn_limit`，不被洗成 `completed` |
  * | 6 | turn_limit 终态上 `message_task`；普通 failed 上再调 | 前者 `ok:true` 且正文不进会话；后者仍是「如需继续请新建任务」 |
- * | 7 | 供应商限流 / 配额（`model_error`） | `failure_reason=provider_error`、`error` 带原文（前缀「模型服务出错：」）、不可「继续」 |
+ * | 7 | 供应商限流 / 配额（`model_error`） | `failure_reason=provider_error`、`error` 带原文；`message_task` 仍拒；恢复后点「重试」→ 同一个任务会话里跑完 |
+ * | 8 | 无任务会话的 `provider_error` | claim 后回滚：`failed`、原因仍 `provider_error`、`resume_round=1`、进度「这次没开起来…」 |
  *
  * 表里第 3 行那个「无 reason 的失败」现在入库为 `failure_reason='unknown'`：三个取值就位后，「失败但说不出
  * 原因」也得有个名字，否则前端分不清「不能继续的普通失败」和「没结算的旧行」。
@@ -481,7 +482,7 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
   // ---- 2: a third click on a completed row is refused, and the message says why.
   const third = await platform.continueTask({ taskId });
   assert.equal(third.ok, false);
-  assert.equal(third.message, `任务 #${taskId} 不是轮次上限停住的，不能这样继续。`);
+  assert.equal(third.message, `任务 #${taskId} 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。`);
 
   // ---- 6 (spec §6.7): `message_task` is the tool name (D133) but the text never reaches the session.
   const resumedAgain = await platform.messageTask({
@@ -492,6 +493,13 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
   });
   assert.equal(resumedAgain.ok, false, 'a completed row is still closed to message_task');
   assert.match(resumedAgain.message, /如需继续请新建任务/);
+
+  // ---- 6: 这一轮继续跑出来的行要收尾，否则它会占着 dev 的并发槽位，后面的 provider_error 用例会被
+  // 「已经有 N 个任务在跑」拦在闸门外（那里断的是续跑文案，不是并发文案）。
+  await waitFor(
+    () => platform.db.getTask(taskId)?.status !== 'running',
+    'the continued turn-limit task to settle before the next case',
+  );
 });
 
 // ------------------------------------------------------------------------------ 3 + 4
@@ -623,15 +631,25 @@ test('turn_limit 的行上 message_task 放行：开一轮，正文不进会话'
   const refused = await platform.messageTask({ taskId: other.id, text: 'x', mode: 'steer', fromBotId: pm.id });
   assert.equal(refused.ok, false);
   assert.equal(refused.message, `任务 #${other.id} 已结束（failed），如需继续请新建任务。`);
+
+  // 这一轮 `message_task` 开出来的续跑也要收尾：它会占着 dev 的并发槽位，把后面的用例挤到闸门外。
+  await waitFor(() => platform.db.getTask(capped.id)?.status !== 'running', 'the message_task continue to settle');
 });
 
-// ------------------------------------------------------- 7（PM 追加要求：同一句兜底还抹平了供应商错误）
+// ------------------------------------------------------- 7（D259：同一句兜底还抹平了供应商错误）
 
 /**
  * `provider_error`：供应商把原因写在 `errorMessage` 里（限流 / 配额 / 配置错），底座的 `model_error` 还把它
- * 放进了 `settled.detail`（`generation.js:334`）。这类失败可读但不可「继续」——只有 `turn_limit` 能续。
+ * 放进了 `settled.detail`（`generation.js:334`）。
+ *
+ * D146 把这类失败归成「可读但不可续跑」；D259 把可续跑集合放宽成 `['turn_limit','provider_error']`：
+ * 配额 / 鉴权恢复后在**原任务会话**里重试（同一路由、同一张卡），不是重派。本用例是该行为的端到端证据：
+ *   1. 失败：`failure_reason=provider_error`、原文进 `error` 与回执；
+ *   2. `message_task` 仍然拒（工具边界有意不放宽，§1.4），正文一个字都不进会话；
+ *   3. 假供应商恢复 → `continueTask` 不再 400，`round:1`，同一个 `taskConversationId`，最终 `completed`；
+ *   4. `task-continue:<id>:1` / `report:<id>:1` 都在账本里；第一轮的「未完成」回执不被撤回。
  */
-test('供应商配额/限流：原文进 error，归类 provider_error，不可继续', async () => {
+test('供应商配额/限流：原文进 error，归类 provider_error；恢复后同一会话重试到完成', async () => {
   providerError = JSON.stringify({
     error: { code: '1308', message: '已达到 5 小时的使用上限，请稍后再试' },
   });
@@ -657,6 +675,8 @@ test('供应商配额/限流：原文进 error，归类 provider_error，不可�
     assert.match(row.error, /1308/, 'the provider code survives into tasks.error');
     assert.match(row.error, /已达到 5 小时的使用上限/, 'the original words are shown, not swallowed');
     assert.notEqual(row.error, '运行未产出结果', 'the fallback sentence must not cover a named provider error');
+    assert.equal(row.resumeRound, 0, 'nothing was resumed yet');
+    assert.ok(row.taskConversationId, 'the work-order session is recorded, which is what a retry reuses');
 
     // D249：终态回执完成即直投，不再等待合批窗口。
     const receipts = await waitForEntries(
@@ -671,12 +691,113 @@ test('供应商配额/限流：原文进 error，归类 provider_error，不可�
     assert.match(receiptText, /模型服务出错：/);
     assert.match(receiptText, /1308/);
 
-    // 「继续」只属于 turn_limit：同一张卡上不能给一个重放供应商限流的按钮。
-    const refused = await platform.continueTask({ taskId });
-    assert.equal(refused.ok, false);
-    assert.equal(refused.message, `任务 #${taskId} 不是轮次上限停住的，不能这样继续。`);
-    assert.equal(platform.db.getTask(taskId)!.resumeRound, 0, 'a refused continue opens no round');
+    // ---- 2 (spec §6.1 case 5): `message_task` 有意不放宽。它没有「一句话」可递——续跑不提交 user 消息——
+    // 所以它对 provider_error 仍然回「如需继续请新建任务」，并且那句正文一个字都不许进会话。
+    const steered = await platform.messageTask({
+      taskId,
+      text: '这段追加要求不应该进会话',
+      mode: 'steer',
+      fromBotId: pm.id,
+    });
+    assert.equal(steered.ok, false, 'the tool boundary is not widened (spec §1.4)');
+    assert.match(steered.message, /如需继续请新建任务/);
+    assert.equal(steered.message, `任务 #${taskId} 已结束（failed），如需继续请新建任务。`);
+    const failedSession = await platform.harnessInstance.conversation(
+      conversationIdOf(row.taskConversationId!),
+      ctx,
+    );
+    const afterSteer = await failedSession!.entries({ order: 'ascending' }, 100, undefined, ctx);
+    assert.equal(
+      afterSteer.items.some((record) => JSON.stringify(record.data ?? '').includes('这段追加要求不应该进会话')),
+      false,
+      'a refused message_task submits nothing: the body must not appear in the work-order session',
+    );
+    assert.equal(platform.db.getTask(taskId)!.resumeRound, 0, 'the refused message_task opened no round either');
+
+    // ---- 3 (spec §6.1 case 4): 供应商恢复 → 同一个会话重试。
+    providerError = null;
+    const retried = await platform.continueTask({ taskId });
+    assert.equal(retried.ok, true, retried.message);
+    assert.equal(retried.round, 1, 'the claim hands back the round that keys the request ids');
+    assert.equal(retried.message, `任务 #${taskId} 重试中（第 1 轮）：从原任务会话接着跑，不是重派。`);
+    assert.equal(platform.db.getTask(taskId)!.resumeRound, 1);
+    assert.equal(
+      platform.db.getTask(taskId)!.progress,
+      '重试中（第 1 轮）',
+      'the row says retry, not continue (the turn_limit copy would be a lie here)',
+    );
+    assert.equal(platform.db.getTask(taskId)!.taskConversationId, row.taskConversationId, 'same session');
+
+    await waitFor(() => platform.db.getTask(taskId)?.status === 'completed', 'the retried round to finish', 60_000);
+    const done = platform.db.getTask(taskId)!;
+    assert.equal(done.taskConversationId, row.taskConversationId, 'the retry reused the original session');
+    assert.equal(done.resumeRound, 1);
+    assert.equal(done.failureReason, '', 'a finished round clears the reason');
+
+    // 账本：继续占了它那一轮的 request id，报告也有自己的 round 键。
+    const ledger = await platform.harnessInstance.commit(async (tx) => ({
+      cont: await tx.submissionByRequest(conversationIdOf(row.taskConversationId!), taskContinueRequestId(taskId, 1)),
+      receipt: await tx.submissionByRequest(conversationIdOf(pmDm), `report:${taskId}:1`),
+    }), ctx);
+    assert.ok(ledger.cont, 'the continue is admitted under task-continue:<id>:1');
+    assert.ok(ledger.receipt, 'the retry round has its own receipt');
+
+    // ---- 第一轮的「未完成」回执仍在（不撤回），第二轮是单独一条「完成」。
+    const finalReceipts = await waitForEntries(
+      pmDm,
+      (entries) => entries.some((entry) => entry.text.includes(`[任务 #${taskId} 完成]`)),
+      'the retry receipt',
+    );
+    assert.ok(
+      finalReceipts.some(
+        (entry) => entry.text.includes(`[任务 #${taskId} 未完成]`) && entry.text.includes('1308'),
+      ),
+      'the first round\'s 未完成 receipt is the ledger: it is never withdrawn',
+    );
+    assert.ok(
+      finalReceipts.some((entry) => entry.text.includes(`[任务 #${taskId} 完成]`)),
+      'the retry reports its own completion',
+    );
   } finally {
     providerError = null;
   }
+});
+
+// -------------------------------------------------------------- 8（D259：无任务会话的 provider_error）
+
+/**
+ * 无任务会话的 `provider_error`（规格 §6.1 用例 6）：按钮仍然在（UI 不做预判），点下去先 claim，发现没有
+ * 会话就回滚。回滚必须**保留原因**，否则卡片会从一个「重试」变成「继续交代」，文案就错了。
+ *
+ * 用一个自己的执行方 Bot：这篇文件其他用例会在 `dev` 上留下 running 行，撞 `runtime.concurrency` 的话
+ * 这里断的就不是回滚了。
+ */
+test('无任务会话的 provider_error：claim 后回滚，原因仍是 provider_error、round 仍是 1', async () => {
+  const lonely = platform.store.createBot({ name: 'TL-NOSESSION', model: fakeModel });
+  const dm = String((await platform.ensureDmThread(lonely.id)).id);
+  const row = boardRow({
+    id: 'tturn-provider-nosession',
+    toBotId: lonely.id,
+    status: 'failed',
+    failureReason: 'provider_error',
+    error: '模型服务出错：quota exceeded',
+    progress: '模型服务出错',
+    completedAt: Date.now(),
+    conversationId: dm,
+    // 没有工单会话：真实形状是「会话还没建起来就失败了」。
+    taskConversationId: undefined,
+    resumeRound: 0,
+  });
+  platform.db.upsertTask(row);
+
+  const refused = await platform.continueTask({ taskId: row.id });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.message, `任务 #${row.id} 没有任务会话，无法继续。`);
+
+  const after = platform.db.getTask(row.id)!;
+  assert.equal(after.status, 'failed');
+  assert.equal(after.failureReason, 'provider_error', '回滚保原因：卡片还能给「重试」');
+  assert.equal(after.progress, '这次没开起来（任务会话不可用），可以再点一次');
+  assert.equal(after.resumeRound, 1, 'round 不减：下一次点击用第 2 轮、新的 requestId');
+  assert.equal(after.error, '模型服务出错：quota exceeded', '供应商原文不被回滚洗掉');
 });

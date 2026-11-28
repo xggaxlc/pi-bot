@@ -124,10 +124,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
   /**
-   * 「继续」的在飞与失败状态（D146）。
+   * 「继续交代 / 重试」的在飞与失败状态（D146 / D259）。
    *
    * 幂等不靠这里：后端 `continueTask` 用一条同步 `UPDATE` 占位，连点只有一次真的开轮。这里只是不重复发请求，
-   * 并把 400 的原因显示在卡片上（例如「不是轮次上限停住的，不能这样继续」）。
+   * 并把 400 的原因显示在卡片上（例如「不是可继续的失败（只有轮次上限和供应商报错可以接着跑）」）。
    *
    * 重入闸是 `continuingRef` 而不是这份 state：state 在同一个 tick 里读到的还是旧值（两次点击都会放过去），
    * 而 ref 立刻生效。state 只负责把按钮置灰。
@@ -156,7 +156,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     continuingRef.current = { ...continuingRef.current, [taskId]: true };
     setContinuingWork((prev) => ({ ...prev, [taskId]: true }));
     try {
-      // 路由由 `lib/continue.ts` 的 `continuePath()` 拼（`continueTask`）—— R-06 起「继续交代」只有那一处拼路径。
+      // 路由由 `lib/continue.ts` 的 `continuePath()` 拼（`continueTask`）—— R-06 起「继续交代 / 重试」只有那一处拼路径。
       await continueTask(taskId);
       // 行本身随 SSE 的 `task` 事件刷新（App 的看板状态），这里不本地改状态。
       setContinueError((prev) => {

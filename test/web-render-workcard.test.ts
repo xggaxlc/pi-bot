@@ -368,27 +368,38 @@ test('撞轮次上限的失败卡在折叠态给出「继续」，就在「打�
   assert.equal((html.match(/data-work-continue=/g) ?? []).length, 1, '恰好一个「继续」');
   assert.match(html, />继续</);
   assert.match(html, /打开详情/, '和「打开详情」在同一行');
-  assert.equal(html.includes('重试'), false, 'D140：失败卡不放「重试」');
+  // D259：D140 不做的是**自动**重试；用户点的「重试」是 provider_error 的文案，turn_limit 这张卡不许出现。
+  assert.equal(html.includes('重试'), false, 'turn_limit 的卡上只有「继续」，没有「重试」');
 });
 
-test('其它终态/进行中/分身卡都不渲染「继续」', async () => {
+test('其它终态/进行中/分身卡/可续跑集合外都不渲染按钮', async () => {
+  // 前四条带 `onContinue`：要证明拦下它们的是**状态 + 原因**这个判据，不是「调用方忘了给回调」。
   const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-    ['普通失败', { task: boardTask({ failureReason: '' }) }, {}],
-    ['旧行（没有这一列）', { task: boardTask({ failureReason: undefined }) }, {}],
-    ['超时', { task: boardTask({ status: 'timeout', error: '任务执行超时' }) }, { status: 'timeout' }],
+    ['普通失败（空串）', { task: boardTask({ failureReason: '' }), onContinue: () => {} }, {}],
+    ['旧行（没有这一列）', { task: boardTask({ failureReason: undefined }), onContinue: () => {} }, {}],
+    ['unknown', { task: boardTask({ failureReason: 'unknown' }), onContinue: () => {} }, {}],
+    ['超时', { task: boardTask({ status: 'timeout', error: '任务执行超时' }), onContinue: () => {} }, { status: 'timeout' }],
     ['已完成', { task: boardTask({ status: 'completed' }) }, { status: 'completed' }],
     ['已取消', { task: boardTask({ status: 'cancelled' }) }, { status: 'cancelled' }],
-    ['进行中', { task: boardTask({ status: 'running', failureReason: 'turn_limit' }) }, { status: 'running' }],
+    ['进行中 + turn_limit', { task: boardTask({ status: 'running', failureReason: 'turn_limit' }) }, { status: 'running' }],
+    // D259：状态优先于原因——running 的 provider_error 行也不能给「重试」（那会在同一行上又插话又重试）。
+    [
+      '进行中 + provider_error',
+      { task: boardTask({ status: 'running', failureReason: 'provider_error' }) },
+      { status: 'running' },
+    ],
     ['分身卡', { task: boardTask({ failureReason: 'turn_limit' }), card: workCard({ direction: 'subagent' }) }, {}],
-    ['没有回调', { task: boardTask({ failureReason: 'turn_limit' }), onContinue: undefined }, {}],
+    ['没有回调 + turn_limit', { task: boardTask({ failureReason: 'turn_limit' }), onContinue: undefined }, {}],
+    // 设了回调也没有：起点是自己的判断（状态 + 原因），不是「调用方给了个函数就画个按钮」。
+    ['没有回调 + provider_error', { task: boardTask({ failureReason: 'provider_error' }), onContinue: undefined }, {}],
   ];
   for (const [label, props] of cases) {
     const html = await renderCard(props);
-    assert.equal((html.match(/data-work-continue=/g) ?? []).length, 0, `${label} 不该有「继续」`);
+    assert.equal((html.match(/data-work-continue=/g) ?? []).length, 0, `${label} 不该有按钮`);
   }
 });
 
-test('请求在飞时按钮显示「继续中…」，失败原因显示在卡上', async () => {
+test('请求在飞时按钮显示「继续中…」/「重试中…」，失败原因显示在卡上', async () => {
   const pending = await renderCard({
     task: boardTask({ failureReason: 'turn_limit' }),
     onContinue: () => {},
@@ -397,13 +408,23 @@ test('请求在飞时按钮显示「继续中…」，失败原因显示在卡�
   assert.match(pending, /继续中…/);
   assert.match(pending, /disabled/);
 
+  // provider_error 的 pending 文案不同（D259）：用户要看出自己在「重试」，不是在「接着跑」。
+  const retryPending = await renderCard({
+    task: boardTask({ failureReason: 'provider_error', error: '模型服务出错：quota' }),
+    onContinue: () => {},
+    continuePending: true,
+  });
+  assert.match(retryPending, /重试中…/);
+  assert.equal(retryPending.includes('继续中…'), false, '两种动作的 pending 不能串');
+  assert.match(retryPending, /disabled/);
+
   const failed = await renderCard({
     task: boardTask({ failureReason: 'turn_limit' }),
     onContinue: () => {},
-    continueError: '任务 #t1 不是轮次上限停住的，不能这样继续。',
+    continueError: '任务 #t1 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。',
   });
   assert.match(failed, /role="alert"/);
-  assert.match(failed, /不是轮次上限停住的/);
+  assert.match(failed, /不是可继续的失败/);
 });
 
 test('失败原因写成卡上的文字，不只藏在徽标 tooltip 里（D146 追加：provider_error 原文可见）', async () => {
@@ -411,10 +432,16 @@ test('失败原因写成卡上的文字，不只藏在徽标 tooltip 里（D146 
   const provider = await renderCard({
     task: boardTask({ failureReason: 'provider_error', error: quota, progress: '模型服务出错' }),
     card: workCard({ latest: '模型服务出错' }),
+    onContinue: () => {},
   });
   assert.equal((provider.match(/data-work-failure=/g) ?? []).length, 1, '一行失败原因');
   assert.match(provider, /已达到 5 小时的使用上限/, '供应商原句在卡上');
-  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 0, 'provider_error 不可「继续」');
+  // D259 翻转了这里：provider_error 现在有入口，而且只有一个，文案是「重试」。
+  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 1, 'provider_error 有且只有一个「重试」');
+  assert.match(provider, />重试</, '按钮文案是「重试」，不是「继续交代」');
+  assert.equal(provider.includes('继续交代'), false);
+  // 一个组件、一条路由：不新增 `data-work-retry`。
+  assert.equal(provider.includes('data-work-retry'), false, 'retry 复用 data-work-continue，不开第二个属性');
 
   const capped = await renderCard({
     task: boardTask({ failureReason: 'turn_limit', error: '已达工具轮次上限（1/1）。上下文还在，可以继续，不要重派。' }),
@@ -511,7 +538,7 @@ test('历史卡：工作项行早被清理、时间线里只剩回执 → 卡片
  * `failed + turn_limit` 给「继续交代」（上面 f 节那三条仍钉着它），其它终态两个都不给。
  * 这里补的是「运行中」与「provider_error」两态 —— 它们是 D190 收窄之后最容易分叉出一套 `status === …` 的地方。
  */
-test('运行中的卡不再绘制「插话」按钮，provider_error 也不给「继续交代」（D190）', async () => {
+test('运行中的卡不再绘制「插话」按钮，provider_error 给「重试」而不是「继续交代」（D259）', async () => {
   const running = await renderCard({
     task: boardTask({ status: 'running', failureReason: '', taskConversationId: 'conv-work' }),
     card: workCard({ status: 'running', latest: '正在写第 2 节' }),
@@ -525,6 +552,8 @@ test('运行中的卡不再绘制「插话」按钮，provider_error 也不给�
     task: boardTask({ failureReason: 'provider_error', error: '模型服务出错：quota' }),
     onContinue: () => {},
   });
-  assert.equal((provider.match(/data-work-interject=/g) ?? []).length, 0);
-  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 0);
+  assert.equal((provider.match(/data-work-interject=/g) ?? []).length, 0, '终态仍然不给插话');
+  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 1, 'D259：provider_error 有一个「重试」');
+  assert.match(provider, />重试</);
+  assert.equal(provider.includes('继续交代'), false, '不是「继续交代」（那是 turn_limit 的文案）');
 });

@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
+import { isResumableFailureReason } from '../contracts/work.js';
 import type { BotDb, TaskQuery } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
@@ -19,7 +20,7 @@ import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
 import type { ThreadService } from './threads.js';
-import { TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
+import { PROVIDER_ERROR_REASON, TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
 import {
@@ -377,9 +378,11 @@ export class WorkService {
     }
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (TERMINAL_TASK_STATUSES.includes(task.status)) {
-      // The one terminal state that can be resumed in place (D146): stopped at the tool-round cap, context intact.
-      // The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text are
-      // ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
+      // The one terminal state that can be resumed in place by *this tool* (D146): stopped at the tool-round cap,
+      // context intact. `provider_error` is resumable too (D259), but not from here: it has no text to act on, so a
+      // `message_task` on it would silently drop the body — the UI's 「重试」 button (same `/continue` route) is its
+      // only entry. The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text
+      // are ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
       if (task.status === 'failed' && task.failureReason === TURN_LIMIT_REASON) {
         const resumed = await this.continueTask({ taskId: task.id, fromBotId: input.fromBotId });
         if (!resumed.ok) return { ok: false, message: resumed.message };
@@ -434,17 +437,18 @@ export class WorkService {
   }
 
   /**
-   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
+   * Resume a work order that stopped at its tool-round cap or on a provider error, in the same session (D146 / D259).
    *
    * Three steps, and the order matters:
-   * 1. `apply(failed→running)` — one CAS flips `failed`+`turn_limit` to `running`, bumps `resume_round`, clears
-   *    `completed_at` / `runtime_task_id`, and writes the single `continue:<round>` event. 0 rows means "already
-   *    continuing" or "not this kind of failure", and **that** is what makes a double click open one round, not
-   *    the front-end. (G4b-wire 之前另有一个旧占位函数，已删：两个都调会把 `resume_round` 加两次，
-   *    `task-continue:<id>:<round>` 和 `continue:<round>` 就对不上了。)
+   * 1. `apply(failed→running)` — one CAS flips `failed` + a resumable reason (`turn_limit` / `provider_error`) to
+   *    `running`, bumps `resume_round`, clears `completed_at` / `runtime_task_id`, and writes the single
+   *    `continue:<round>` event. 0 rows means "already continuing" or "not this kind of failure", and **that** is what
+   *    makes a double click open one round, not the front-end. (G4b-wire 之前另有一个旧占位函数，已删：两个都调会把
+   *    `resume_round` 加两次，`task-continue:<id>:<round>` 和 `continue:<round>` 就对不上了。)
    * 2. `submit({ type:'continue' })` — no user message, so the run resumes on the tool results it stopped on
-   *    (`harness/types.d.ts` `SubmissionDraft` `type:'continue'`). The request id is the round, so the base hands
-   *    back the first submission for a repeat (`D42`).
+   *    (`harness/types.d.ts` `SubmissionDraft` `type:'continue'`). Valid for **both** reasons: the session already holds
+   *    the failed round's tool results, and `provider_error` leaves exactly the same thing behind (a run that produced
+   *    no text). The request id is the round, so the base hands back the first submission for a repeat (`D42`).
    * 3. `app.work` with `resume: true` — `run` → `drain` → `report`, owned by the delegator's conversation and
    *    `background: true` like the original assignment. No new session, no new board row, no new tool; the same
    *    `work_items` row keeps going. `markStarted` 在 `createTask` 返回后补回 `runtime_task_id`（窄写，不写事件）。
@@ -463,8 +467,8 @@ export class WorkService {
         message: '已经在继续这一轮。',
       };
     }
-    if (task.status !== 'failed' || task.failureReason !== TURN_LIMIT_REASON) {
-      return { ok: false, message: `任务 #${task.id} 不是轮次上限停住的，不能这样继续。` };
+    if (task.status !== 'failed' || !isResumableFailureReason(task.failureReason)) {
+      return { ok: false, message: `任务 #${task.id} 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。` };
     }
     const settings = resolveSettings(task.toBotId).values;
     const runningCount = this.deps.db.countRunning(task.toBotId);
@@ -486,7 +490,7 @@ export class WorkService {
           message: '已经在继续这一轮。',
         };
       }
-      return { ok: false, message: `任务 #${task.id} 不是轮次上限停住的，不能这样继续。` };
+      return { ok: false, message: `任务 #${task.id} 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。` };
     }
     const round = Number(claim.row?.resume_round ?? 0);
     const running = this.deps.db.getTask(task.id) ?? task;
@@ -557,10 +561,15 @@ export class WorkService {
       }
       const next = this.deps.db.getTask(running.id) ?? running;
       this.deps.events.publish({ type: 'task', data: next });
+      // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D259 §2.3 的文案表）。`turn_limit`
+      // 这句一字不改：它是 D146 的原文案，测试与卡片都按它钉的。
+      const retrying = task.failureReason === PROVIDER_ERROR_REASON;
       return {
         ok: true,
         round,
-        message: `任务 #${task.id} 继续中（第 ${round} 轮）：从它停下的工具结果接着跑，不是重派。`,
+        message: retrying
+          ? `任务 #${task.id} 重试中（第 ${round} 轮）：从原任务会话接着跑，不是重派。`
+          : `任务 #${task.id} 继续中（第 ${round} 轮）：从它停下的工具结果接着跑，不是重派。`,
       };
     } catch (error) {
       log.warn(`creating the resume task for ${task.id} (round ${round}) failed`, error);
