@@ -19,6 +19,7 @@ import { Button } from '../../ui/Button';
 import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
 import { formatEntryTimestamp } from '../chat/entry/rowModel';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
+import { entryHasThinking } from '../../lib/entryThinking';
 
 interface TopicHistoryDialogProps {
   open: boolean;
@@ -175,7 +176,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
           if (!showTools && entry.role === 'tool') return false;
           if (entry.role === 'assistant') {
             const hasText = Boolean(entry.text?.trim());
-            const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+            const hasThinking = Boolean(showThinking && entryHasThinking(entry));
             const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
             const hasError = Boolean(entry.error);
             return hasText || hasThinking || hasAttachments || hasError;

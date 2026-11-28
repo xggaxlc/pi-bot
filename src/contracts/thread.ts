@@ -213,6 +213,13 @@ export interface ThreadEntry {
    * response reasoned about nothing.
    */
   thinking?: string;
+  /**
+   * `assistant` only, list/window/SSE projections (D264): the character length of `thinking` when the
+   * body itself is omitted. The client shows the thinking card from this marker and fetches the body
+   * from `GET /api/threads/:cid/entries/:entryId/thinking` when the user expands it. Absent when the
+   * turn had no reasoning, or when this payload already includes `thinking`.
+   */
+  thinkingChars?: number;
 }
 
 /**

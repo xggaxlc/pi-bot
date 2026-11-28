@@ -78,6 +78,9 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
           <MessageRenderer
             content={body.content}
             thinking={body.thinking}
+            thinkingChars={body.thinkingChars}
+            thinkingEntryId={entry.id}
+            thinkingConversationId={entry.conversationId}
             allBots={allBots}
             showThinking={showThinking}
             onSelectBot={onOpenBot}

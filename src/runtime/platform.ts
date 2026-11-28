@@ -107,7 +107,7 @@ export type {
   ThreadEntry,
   ThreadListener,
 } from './live-view.js';
-export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
+export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, TRANSCRIPT_WINDOW_DEFAULT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
 export type { HistoryPage, Topic, TopicsResult, TranscriptPage } from './thread-query.js';
 export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';

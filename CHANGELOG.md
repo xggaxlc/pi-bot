@@ -5,6 +5,21 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## 未发布
+
+### 用户可见
+
+- **聊天记录打开更快**：主窗口先加载当前话题最近约 100 条消息。需要更早的内容时，往上滚动就会继续加载，到本段对话开头会提示「没有更早的消息了」。不会翻进上一段已重置的话题。
+- **思考过程改为点开再加载**：折叠的「已完成深度思考」卡片仍会显示，点开后才拉取思考正文，首屏不再把整段思考一并传过来。
+
+### 升级须知
+
+- 无数据库结构变更、无数据迁移、无配置迁移。升级后旧会话按新的首屏窗口与按需思考接口读取即可。
+
+### 内部
+
+- D264：主窗 `GET /api/threads/:cid` 与 SSE `snapshot` 回退对齐为 `TRANSCRIPT_WINDOW_DEFAULT = 100`；DM 首屏发 `entriesCursor`；`GET /api/threads/:cid/entries?withinTopic=1` 走 `transcriptPage` 停在 `pi.reset`。`resolveSseConnectUrl` 在已有真实水位时首次建连也带 `sinceSeq`；EventSource `error` 立刻 `close()`，由应用侧按当前水位重连；`connected` 非首连不再 `refreshTranscript`。`applySnapshotEntries` 改为并集。列表 / 窗口 / SSE 投影以 `thinkingChars` 代替思考正文，展开走 `GET /api/threads/:cid/entries/:entryId/thinking`。`TRANSCRIPT_LIMIT = 500` 仍供内部 `transcript()` 使用。
+
 ## v0.38.17 — 2026-11-28
 
 ### 用户可见

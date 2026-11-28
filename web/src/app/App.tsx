@@ -31,6 +31,7 @@ import {
   setMobileMenuOpen,
   setSettingsOpen,
   setSettingsTab,
+  setEntriesCursor,
   setTranscript,
   setTranscriptTruncated,
 } from './appStore';
@@ -132,7 +133,7 @@ export default function App() {
         ),
       ensureThread: (id) => api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(id)}/thread`),
       fetchDetail: (cid) =>
-        api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
+        api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView; entriesCursor?: string | null }>(
           `/api/threads/${encodeURIComponent(cid)}`,
         ),
       onStart: () => {
@@ -140,13 +141,19 @@ export default function App() {
         setTranscript(started.state);
         setEntries(started.entries);
         setTranscriptTruncated(started.truncated);
+        setEntriesCursor(started.entriesCursor);
         setLiveState(started.live);
         setConversationId(started.conversationId);
       },
       onLoaded: (result) => {
         const threads = store.get().threads;
         const window = applyTranscriptLoad(
-          { entries: threads.entries, truncated: threads.truncated, live: threads.live },
+          {
+            entries: threads.entries,
+            truncated: threads.truncated,
+            live: threads.live,
+            entriesCursor: threads.entriesCursor,
+          },
           result,
           sseLiveRef.current,
           Date.now(),
@@ -154,6 +161,7 @@ export default function App() {
         setConversationId(result.conversationId);
         setEntries(window.entries);
         setTranscriptTruncated(window.truncated);
+        setEntriesCursor(window.entriesCursor ?? null);
         setLiveState(window.live);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
@@ -161,6 +169,7 @@ export default function App() {
         setConversationId(null);
         setEntries([]);
         setTranscriptTruncated(false);
+        setEntriesCursor(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
@@ -168,6 +177,7 @@ export default function App() {
         console.error('Failed to load conversation transcript:', cause ?? message);
         setEntries([]);
         setTranscriptTruncated(false);
+        setEntriesCursor(null);
         setLiveState(null);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message }));
       },

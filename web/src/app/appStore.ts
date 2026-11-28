@@ -154,6 +154,24 @@ export const setEntries = (next: Setter<ThreadEntry[]>) =>
 export const setTranscriptTruncated = (next: boolean) =>
   actions.threads((threads) => (threads.truncated === next ? threads : { ...threads, truncated: next }));
 
+export const setEntriesCursor = (next: string | null) =>
+  actions.threads((threads) => (threads.entriesCursor === next ? threads : { ...threads, entriesCursor: next }));
+
+/** 按需把思考正文补回窗口里的那一条（D264），不碰其它字段。 */
+export const patchEntryThinking = (entryId: string, thinking: string) =>
+  actions.threads((threads) => {
+    let changed = false;
+    const entries = threads.entries.map((entry) => {
+      if (entry.id !== entryId) return entry;
+      if (entry.thinking === thinking && entry.thinkingChars === undefined) return entry;
+      changed = true;
+      const next: typeof entry = { ...entry, thinking };
+      delete next.thinkingChars;
+      return next;
+    });
+    return changed ? { ...threads, entries } : threads;
+  });
+
 export const setTranscript = (next: Setter<TranscriptState>) =>
   actions.threads((threads) => ({ ...threads, transcript: typeof next === 'function' ? next(threads.transcript) : next }));
 

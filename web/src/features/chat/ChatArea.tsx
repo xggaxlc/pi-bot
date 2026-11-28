@@ -40,6 +40,7 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ArrowDown, X } from 'lucide-react';
 import { TranscriptErrorState, TranscriptLoadingState } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
+import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
 import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
@@ -239,6 +240,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     activeReadMark,
     activeBotUnreadCount,
   });
+  const earlier = useLoadEarlierMessages(scroll.scrollContainerRef);
+  const handleChatScroll = useCallback(() => {
+    scroll.handleScroll();
+    earlier.onScrollMaybeLoad();
+  }, [scroll, earlier]);
 
   const ctrl = useChatAreaController({
     activeBot,
@@ -495,7 +501,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
             <div
               ref={scroll.scrollContainerRef}
-              onScroll={scroll.handleScroll}
+              onScroll={handleChatScroll}
               className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
               <div className="max-w-[780px] mx-auto w-full min-h-full space-y-4 sm:space-y-5">
@@ -514,6 +520,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       approvals={approvals}
                       liveState={listLiveState}
                       transcriptTruncated={transcriptTruncated}
+                      earlierStatus={earlier.earlierStatus}
                       unreadAnchorSeq={scroll.unreadAnchorSeq}
                       showThinking={showThinking}
                       showTools={showTools}

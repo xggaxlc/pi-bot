@@ -18,9 +18,10 @@ import {
   uploadContentType,
 } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX } from '../runtime/platform.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
+import { projectClientThreadEntries } from '../runtime/client-entry.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -103,7 +104,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
         ? platform.transcriptWindow(target, TRANSCRIPT_PAGE).then((win) => ({ ...win, truncated: false }))
-        : platform.transcriptWindow(conversationId),
+        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT),
       platform.liveState(conversationId),
       // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
@@ -138,11 +139,33 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 话题标识在窗口**之后**读（窗口在上面的 `Promise.all` 里已经取完）：这样它只可能比窗口新，绝不会让
       // 一条旧话题的窗口顶着新话题的标识下发，客户端据此只会**丢页**、不会混话题（#485）。
       const topicSeq = await platform.topicStartSeq(target);
-      execution = { specEntry, entriesCursor: encodeHistoryCursor(older), topicSeq };
+      execution = {
+        specEntry: specEntry ? projectClientThreadEntries([specEntry])[0] : specEntry,
+        entriesCursor: encodeHistoryCursor(older),
+        topicSeq,
+      };
+    }
+    // DM 主窗与任务控制台同一份游标口径（D264）：窗口最老一条之前还有当前话题的记录时才发
+    // `entriesCursor`，遇到 `pi.reset` 或已到话题头则为 `null`。主窗用它往上滚动加载更早，不得跨话题。
+    if (!taskId) {
+      const oldest = transcript.entries.reduce<ThreadEntry | null>(
+        (min, entry) => (min === null || entry.seq < min.seq ? entry : min),
+        null,
+      );
+      const atTopicStart = oldest?.kind === 'pi.reset';
+      let older: Awaited<ReturnType<Platform['cursorBefore']>> | null;
+      if (atTopicStart || !transcript.truncated) {
+        older = null;
+      } else if (oldest === null || transcript.entries.length < TRANSCRIPT_WINDOW_DEFAULT) {
+        older = transcript.resumeCursor ?? null;
+      } else {
+        older = await platform.cursorBefore(conversationId, String(oldest.seq));
+      }
+      execution = { ...execution, entriesCursor: encodeHistoryCursor(older) };
     }
     return c.json({
       thread,
-      entries: transcript.entries,
+      entries: projectClientThreadEntries(transcript.entries),
       truncated: transcript.truncated,
       live,
       ...execution,
@@ -214,11 +237,19 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const rawCursor = c.req.query('cursor');
     const around = c.req.query('around');
     const taskId = c.req.query('taskId');
+    // 主聊天窗「往上加载更早」（D264）：停在当前话题的 `pi.reset`，不走会跨话题的 raw-history 分页。
+    const withinTopic = c.req.query('withinTopic') === '1' || c.req.query('withinTopic') === 'true';
     if (rawCursor && around) {
       return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
     }
     if (taskId && around) {
       return c.json({ error: 'taskId 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    if (withinTopic && around) {
+      return c.json({ error: 'withinTopic 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    if (withinTopic && taskId) {
+      return c.json({ error: 'withinTopic 与 taskId 不能同时使用', code: 'invalid_query' }, 400);
     }
     let cursor: Cursor | undefined;
     if (rawCursor) {
@@ -226,12 +257,16 @@ export function registerThreads(app: Hono, platform: Platform): void {
       if (!cursor) return c.json({ error: 'cursor 无法解析', code: 'invalid_cursor' }, 400);
     }
 
-    if (taskId) {
-      // Execution pages only walk toward older steps; an ascending cursor belongs to the raw-history path.
+    if (taskId || withinTopic) {
+      // Execution pages and the DM window's "load earlier" only walk toward older steps;
+      // an ascending cursor belongs to the raw-history path.
       if (cursor?.order === 'ascending') {
-        return c.json({ error: 'taskId 分页只支持往更早翻', code: 'invalid_cursor' }, 400);
+        return c.json(
+          { error: taskId ? 'taskId 分页只支持往更早翻' : 'withinTopic 分页只支持往更早翻', code: 'invalid_cursor' },
+          400,
+        );
       }
-      const target = platform.taskConversationId(conversationId, taskId);
+      const target = taskId ? platform.taskConversationId(conversationId, taskId) : conversationId;
       const paged = await platform.transcriptPage(target, {
         limit: Math.min(parsedLimit, TRANSCRIPT_PAGE_MAX),
         cursor,
@@ -243,7 +278,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       // 页（并等下一次轮询把新话题带回来），不会把别的执行拼进当前轨迹（#485）。
       const topicSeq = await platform.topicStartSeq(target);
       return c.json({
-        entries: paged.page.entries,
+        entries: projectClientThreadEntries(paged.page.entries),
         nextCursor: encodeHistoryCursor(paged.page.nextCursor),
         prevCursor: null,
         topicSeq,
@@ -264,10 +299,30 @@ export function registerThreads(app: Hono, platform: Platform): void {
     }
     // `entries` is chronological (oldest first); `nextCursor` walks toward older, `prevCursor` toward newer.
     return c.json({
-      entries: result.page.entries,
+      entries: projectClientThreadEntries(result.page.entries),
       nextCursor: encodeHistoryCursor(result.page.nextCursor),
       prevCursor: encodeHistoryCursor(result.page.prevCursor),
     });
+  });
+
+  /**
+   * 思考正文按需读取（D264）：列表 / 窗口 / SSE 只带 `thinkingChars`，展开卡片时再拉全文。
+   * 空思考也是 200（`thinking: ''`），与「条目不存在」的 404 分开。
+   */
+  app.get('/api/threads/:conversationId/entries/:entryId/thinking', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const entryId = c.req.param('entryId');
+    const result = await platform.historyPage(conversationId, { limit: 1, around: entryId });
+    if (result.ok === false) {
+      return result.reason === 'conversation'
+        ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+        : c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    const entry = result.page.entries.find((item) => item.id === entryId);
+    if (!entry) {
+      return c.json({ error: `条目不存在: ${entryId}`, code: 'entry_not_found' }, 404);
+    }
+    return c.json({ thinking: entry.thinking ?? '' });
   });
 
   /**

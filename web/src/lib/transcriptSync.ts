@@ -20,11 +20,16 @@ export const CATCH_UP_LIMIT = 200;
 /** 断很久（手机切后台）之后错过的条目可能超过一页：往新方向翻，但封顶，别在一次重连里打爆接口。 */
 export const CATCH_UP_MAX_PAGES = 5;
 
+/** 主窗往上加载更早一页的条数，与首屏窗口（TRANSCRIPT_WINDOW_DEFAULT）对齐。 */
+export const EARLIER_PAGE = 100;
+
 /** 消息区那一格状态的三个字段（`store.threads` 的子集，多带的字段不参与这里的判断）。 */
 export interface TranscriptWindow {
   entries: ThreadEntry[];
   truncated: boolean;
   live: LiveStateView | null;
+  /** 主窗往更早翻页的游标；`null` = 当前话题已经到头（或首屏未截断）。 */
+  entriesCursor?: string | null;
 }
 
 /**
@@ -60,6 +65,16 @@ export function catchUpPath(conversationId: string, after: number, cursor?: stri
   return `/api/threads/${encodeURIComponent(conversationId)}/entries?${query.toString()}`;
 }
 
+/** 主窗往上加载更早：停在当前话题（`withinTopic=1`），不跨 `pi.reset`。 */
+export function earlierPath(conversationId: string, cursor: string): string {
+  const query = new URLSearchParams({
+    limit: String(EARLIER_PAGE),
+    cursor,
+    withinTopic: '1',
+  });
+  return `/api/threads/${encodeURIComponent(conversationId)}/entries?${query.toString()}`;
+}
+
 /**
  * 一批条目并进窗口（SSE `entries`、连上之后的补拉、首屏加载都用它）。
  *
@@ -82,6 +97,7 @@ export interface TranscriptLoad {
   entries: readonly ThreadEntry[];
   truncated?: boolean;
   live: LiveStateView | null;
+  entriesCursor?: string | null;
 }
 
 /**
@@ -108,9 +124,25 @@ export function applyTranscriptLoad(
 ): TranscriptWindow {
   const absorbed = applyTranscriptEntries(current, load.entries, now).window;
   const superseded = sseLiveConversationId !== null && sseLiveConversationId === load.conversationId;
+  const incomingIds = new Set(load.entries.map((entry) => entry.id));
+  const incomingMinSeq = load.entries.reduce(
+    (min, entry) => Math.min(min, entry.seq),
+    Number.POSITIVE_INFINITY,
+  );
+  const hasOlderLoaded =
+    Boolean(current.entriesCursor) ||
+    current.entries.some(
+      (entry) =>
+        !incomingIds.has(entry.id) &&
+        typeof entry.seq === 'number' &&
+        Number.isFinite(entry.seq) &&
+        entry.seq < Number.MAX_SAFE_INTEGER &&
+        entry.seq < incomingMinSeq,
+    );
   return {
     entries: absorbed.entries,
-    truncated: Boolean(load.truncated),
+    truncated: hasOlderLoaded ? current.truncated : Boolean(load.truncated),
     live: superseded ? current.live : load.live ?? null,
+    entriesCursor: hasOlderLoaded ? (current.entriesCursor ?? null) : (load.entriesCursor ?? null),
   };
 }

@@ -7,7 +7,7 @@ import {
 } from '../lib/notifications';
 import { applyTranscriptEntries } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { TEMP_ID_PREFIX, mergeThreadEntries, normalizeForCompare } from '../store/reducers';
+import { TEMP_ID_PREFIX, normalizeForCompare } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
 import { releaseTempMedia, setEntries } from './appStore';
@@ -109,16 +109,29 @@ export function applySnapshotEntries(
   live: LiveStateView | null | undefined,
 ): void {
   actions.threads((threads) => {
-    const pendingTemps = threads.entries.filter((item) => item.id.startsWith(TEMP_ID_PREFIX));
-    const absorbed = mergeThreadEntries(pendingTemps, incoming, Date.now());
+    // 并集，不整表替换（D264 / W-q）：迟到的旧快照不得擦掉已经渲染的更新回复，
+    // 已经往上加载的更早页也不能被 100 条快照冲掉。
+    const absorbed = applyTranscriptEntries(threads, incoming, Date.now());
     for (const item of absorbed.dropped) releaseTempMedia(item);
-    const nextEntries = entriesEquivalent(threads.entries, absorbed.entries)
+    const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
       ? threads.entries
-      : absorbed.entries;
+      : absorbed.window.entries;
+    const incomingIds = new Set(incoming.map((entry) => entry.id));
+    const incomingMinSeq = incoming.reduce((min, entry) => Math.min(min, entry.seq), Number.POSITIVE_INFINITY);
+    const hasOlderLoaded =
+      Boolean(threads.entriesCursor) ||
+      threads.entries.some(
+        (entry) =>
+          !entry.id.startsWith(TEMP_ID_PREFIX) &&
+          !incomingIds.has(entry.id) &&
+          typeof entry.seq === 'number' &&
+          entry.seq < incomingMinSeq,
+      );
     return {
       ...threads,
       entries: nextEntries,
-      truncated,
+      // 游标只由 HTTP 首屏 / 「加载更早」写入；快照不得清掉。
+      truncated: hasOlderLoaded ? threads.truncated : truncated,
       live: mergeLiveState(threads.live, live || null),
     };
   });

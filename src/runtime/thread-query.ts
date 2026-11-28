@@ -40,8 +40,15 @@ function orderEntries(entries: ThreadEntry[]): ThreadEntry[] {
   });
 }
 
-/** The chat window: how many of a topic's newest entries a `transcript()` call returns by default. */
+/** How many of a topic's newest entries a `transcript()` call returns by default (internal / non-window reads). */
 export const TRANSCRIPT_LIMIT = 500;
+
+/**
+ * First screen of the DM chat window (`GET /api/threads/:cid`) and the SSE snapshot fallback.
+ * Older messages in the same topic are loaded with `GET /api/threads/:cid/entries?withinTopic=1`.
+ * Must stay aligned with the HTTP window so a snapshot cannot re-inflate a 100-entry first page to 500 (D264).
+ */
+export const TRANSCRIPT_WINDOW_DEFAULT = 100;
 
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 export const TRANSCRIPT_PAGE = 200;

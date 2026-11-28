@@ -17,9 +17,10 @@ import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { HISTORY_PAGE_MAX, Platform } from './runtime/platform.js';
+import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { conversationIdOf } from './runtime/ids.js';
+import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -435,7 +436,7 @@ app.get('/api/events', async (c) => {
               pendingEntries.push(...entries);
               return;
             }
-            void send('entries', { conversationId, entries });
+            void send('entries', { conversationId, entries: projectClientThreadEntries(entries) });
           },
           onLive: (live) => {
             if (closed) return;
@@ -513,7 +514,7 @@ app.get('/api/events', async (c) => {
               if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
             }
             if (fresh.length > 0) {
-              await send('entries', { conversationId, entries: fresh });
+              await send('entries', { conversationId, entries: projectClientThreadEntries(fresh) });
             }
             if (!closed) {
               const initLive = pendingLive ?? live;
@@ -528,7 +529,7 @@ app.get('/api/events', async (c) => {
               }
             }
           } else {
-            const transcript = await platform.transcriptWindow(conversationId);
+            const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT);
             if (!closed) {
               // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
               maxSentSeq = 0;
@@ -539,7 +540,7 @@ app.get('/api/events', async (c) => {
               pendingLive = undefined;
               await send('snapshot', {
                 conversationId,
-                entries: transcript.entries,
+                entries: projectClientThreadEntries(transcript.entries),
                 truncated: transcript.truncated,
                 live: initLive,
               });
@@ -548,7 +549,7 @@ app.get('/api/events', async (c) => {
         }
       } else {
         const [transcript, live] = await Promise.all([
-          platform.transcriptWindow(conversationId),
+          platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT),
           platform.liveState(conversationId),
         ]);
         if (!closed) {
@@ -560,7 +561,7 @@ app.get('/api/events', async (c) => {
           pendingLive = undefined;
           await send('snapshot', {
             conversationId,
-            entries: transcript.entries,
+            entries: projectClientThreadEntries(transcript.entries),
             truncated: transcript.truncated,
             live: initLive,
           });
@@ -584,7 +585,7 @@ app.get('/api/events', async (c) => {
           buffered.push(entry);
         }
         if (buffered.length > 0) {
-          await send('entries', { conversationId, entries: buffered });
+          await send('entries', { conversationId, entries: projectClientThreadEntries(buffered) });
         }
       }
       if (!closed && conversationId && pendingLive !== undefined) {

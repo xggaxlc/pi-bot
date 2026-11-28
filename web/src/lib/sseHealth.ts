@@ -113,11 +113,16 @@ export interface SseConnectUrlInput {
 }
 
 /**
- * 计算本次 SSE 连接 URL：仅在同一会话的重连且本地已有真实条目水位时附带 `sinceSeq`，
- * 首次建连、跨会话切换或仅有乐观占位条目的窗口都不带 `sinceSeq`（服务端走完整快照）。
+ * 计算本次 SSE 连接 URL：同一会话且本地已有真实条目水位时附带 `sinceSeq`（D264）。
+ *
+ * 首次建连也带水位：主窗是在 `GET /api/threads/:cid` 成功后才打开 EventSource 的，
+ * 再要一份未压缩的整窗 snapshot 等于把同一份记录传两遍。跨会话残留或只有乐观占位
+ * 气泡时仍不带（服务端走完整快照，窗口大小与首屏一致）。
+ *
+ * `isReconnect` 不再决定是否带水位；重连必须带**当前**水位，所以调用方应在每次
+ * `new EventSource` 时用最新 entries 重算 URL，而不是复用浏览器对旧 URL 的自动重连。
  */
 export function resolveSseConnectUrl(input: SseConnectUrlInput): string {
-  if (!input.isReconnect) return input.baseUrl;
   if (input.storeConversationId !== input.conversationId) return input.baseUrl;
   const watermark = transcriptWatermark(input.entries);
   if (watermark <= 0) return input.baseUrl;

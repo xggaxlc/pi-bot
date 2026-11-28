@@ -8,6 +8,7 @@ import { AlertCircle, ChevronDown, ChevronUp, Reply } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
+import { entryHasThinking } from '../../../lib/entryThinking';
 
 const USER_COLLAPSE_MAX_LINES = 6;
 const USER_COLLAPSE_MAX_CHARS = 280;
@@ -58,7 +59,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   const displayText = entry.text;
   // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出内容：否则思考卡片没处渲染。
   // showThinking=false 时不为此破例。
-  const hasThinking = !isUser && showThinking && Boolean(entry.thinking);
+  const hasThinking = !isUser && showThinking && entryHasThinking(entry);
 
   if (isUser) {
     const collapsible = Boolean(displayText && isLongUserText(displayText));
@@ -197,6 +198,9 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               <MessageRenderer
                 content={entry.text}
                 thinking={entry.thinking}
+                thinkingChars={entry.thinkingChars}
+                thinkingEntryId={entry.id}
+                thinkingConversationId={entry.conversationId}
                 thinkingDurationMs={showThinking ? entry.telemetry?.thinkingDurationMs : undefined}
                 allBots={allBots}
                 onSelectBot={onSelectBot}

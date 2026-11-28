@@ -72,8 +72,10 @@ export interface SessionSlice {
 export interface ThreadsSlice {
   conversationId: string | null;
   entries: ThreadEntry[];
-  /** 当前话题比一轮返回的上限长：主窗口只显示最近 N 条，顶部要说明「更早的未加载」（不静默截断）。 */
+  /** 当前话题比一轮返回的上限长：主窗口只显示最近 N 条；与 `entriesCursor` 一起表示还能往上加载更早。 */
   truncated: boolean;
+  /** 主窗往更早翻页的游标；`null` 表示当前话题已经到头（或首屏未截断）。 */
+  entriesCursor: string | null;
   live: LiveStateView | null;
   transcript: TranscriptState;
   topics: Topic[];
@@ -147,6 +149,7 @@ export const INITIAL_STATE: AppState = {
     conversationId: null,
     entries: [],
     truncated: false,
+    entriesCursor: null,
     live: null,
     transcript: INITIAL_TRANSCRIPT_STATE,
     topics: [],

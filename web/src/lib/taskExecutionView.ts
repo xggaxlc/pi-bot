@@ -1,5 +1,6 @@
 import type { ThreadEntry } from '../types';
 import { alignSendFileEntries } from './processGroup';
+import { entryHasThinking } from './entryThinking';
 
 /**
  * The task-execution dialog is a **worker console**: it shows what the executor bot itself was told, not the work
@@ -76,6 +77,8 @@ export interface MessageBodyPlan {
   content: string;
   /** Structured thinking for `MessageRenderer`; `undefined` when the operator turned thinking display off. */
   thinking?: string;
+  /** Length marker when the thinking body was omitted from the list payload (D264). */
+  thinkingChars?: number;
   /** An error line to draw instead, when the turn produced no body at all. */
   error: string | null;
 }
@@ -90,11 +93,15 @@ export interface MessageBodyPlan {
 export function describeMessageBody(entry: ThreadEntry, options: TraceOptions = {}): MessageBodyPlan {
   const content = entry.text ?? '';
   const thinking = options.showThinking ? (entry.thinking ?? '').trim() : '';
-  const hasBody = Boolean(content.trim()) || Boolean(thinking);
+  const hasThinking = Boolean(options.showThinking && entryHasThinking(entry));
+  const hasBody = Boolean(content.trim()) || hasThinking;
   return {
     renderer: hasBody,
     content,
     thinking: thinking || undefined,
+    ...(hasThinking && !thinking && typeof entry.thinkingChars === 'number'
+      ? { thinkingChars: entry.thinkingChars }
+      : {}),
     error: hasBody ? null : (entry.error ?? '').trim() || null,
   };
 }

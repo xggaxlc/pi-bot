@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -20,6 +20,10 @@ import {
 import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
+import { api } from '../../lib/api';
+import { thinkingPath } from '../../lib/entryThinking';
+import { patchEntryThinking } from '../../app/appStore';
+import { store } from '../../store/state';
 
 function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
@@ -273,8 +277,40 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
 
 function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
+  const [fetchedText, setFetchedText] = useState<string | null>(null);
+  const [thinkingLoading, setThinkingLoading] = useState(false);
+  const [thinkingError, setThinkingError] = useState<string | null>(null);
   const isRunning = item.status === 'running';
   const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
+  const thinkingText = (item.text ?? '').trim() || fetchedText || '';
+
+  useEffect(() => {
+    if (!detailOpen) return;
+    if (thinkingText) return;
+    const entryId = item.entryId;
+    if (!entryId) return;
+    const conversationId = store.get().threads.conversationId;
+    if (!conversationId) return;
+    let cancelled = false;
+    setThinkingLoading(true);
+    setThinkingError(null);
+    void api<{ thinking?: string }>(thinkingPath(conversationId, entryId))
+      .then((result) => {
+        if (cancelled) return;
+        const text = result?.thinking ?? '';
+        setFetchedText(text);
+        patchEntryThinking(entryId, text);
+      })
+      .catch(() => {
+        if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');
+      })
+      .finally(() => {
+        if (!cancelled) setThinkingLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailOpen, thinkingText, item.entryId]);
 
   return (
     <div className="min-w-0 pl-3">
@@ -311,7 +347,7 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
 
       {detailOpen && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
-          {item.text}
+          {thinkingError ? thinkingError : thinkingText || (thinkingLoading ? '正在加载思考…' : '')}
         </div>
       )}
     </div>

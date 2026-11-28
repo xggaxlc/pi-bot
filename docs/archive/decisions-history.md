@@ -5233,3 +5233,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 同批小改：前端文案分流改用 `PROVIDER_ERROR_REASON`（不再写字面量 `'provider_error'`）；`AGENTS.md` 坑表那行（原写「仅 `turn_limit` 允许 continue」）同步改成共享 allowlist。
   - 整改验证：`test/turn-limit.test.ts` 新增两条真 harness 回归——①`provider_error` → 重试 → 第 1 轮撞 `turn_limit` 时 `report:<id>:1` 真的送达（且 `turn_limit` 不入 `receipts` 表，走直投）；②`report:<id>` 仍 `pending` 时点重试不发假「完成」（回执被 `waived`）；新增 `test/session-provider-error.test.ts`（8 条边界单测，含「无边界确实会捞出旧 429」的自证）；`test/assignment-reconcile.test.ts` 三条对账分支各断 `failureReason === ''`；`test/delivery-batch.test.ts` 用例 8/9/13 随集合收窄更新。负对照：改回 `getReceiptForWork` → 回归 ①红；`provider_error` 放回集合并去掉第二道闸 → 回归 ②红；去掉 `resolveTarget` 的 `waive` → 回归 ②红；去掉三处 `failureReason: ''` → 对账红 3 条；去掉轮次边界 → 边界单测红 5 条。
 - **回滚**：把 `RESUMABLE_FAILURE_REASONS` 收回 `['turn_limit']` 即可，无 schema 变更、无数据迁移、无设置项；已写入的 `resume_round` / `continue:<round>` / `report:<id>:<round>` 不会因回滚失效。回滚前尽量等在途的 `provider_error` 重试跑完 —— 旧代码的启动对账只认 `turn_limit`，会把 running 的 `provider_error` 行当普通「运行时侧已不存在」处理并可能 abort 工单会话。
+
+### D264. 主聊天窗首屏约 100 条、SSE 不再整窗重传、思考正文按需加载
+
+- **日期**：2026-11-28
+- **状态**：已落地
+- **背景**：
+  1. 离开本机、经 Tailscale 打开聊天窗时，体感慢并不只是链路：首屏 `GET /api/threads/:cid`（gzip）之后，第一次 EventSource 还会再推一份未压缩的整窗 `snapshot`，等于同一段记录传了两遍；
+  2. 浏览器对 EventSource 的原生重连会复用首次 URL（当时不带或带着过期的 `sinceSeq`），随后 `connected` 再跑一次整窗 `refreshTranscript`，弱网下会把同样的窗口反复拉回来；
+  3. 思考正文（`ThreadEntry.thinking`）随窗口整段下发，个别会话能占到 JSON 的一半，而卡片默认是折叠的；
+  4. 主窗按 `TRANSCRIPT_LIMIT = 500` 一次取当前话题最近 500 条，长话题首屏仍然偏重。任务控制台已经有「窗口 + 往上翻页」的游标口径，主窗还没有。
+- **决定**：
+  1. **主窗首屏与 SSE 快照对齐为 100 条**：新增 `TRANSCRIPT_WINDOW_DEFAULT = 100`，只用于 `GET /api/threads/:cid`（无 `taskId`）和 SSE `snapshot` 回退。内部 `transcript()` / `TRANSCRIPT_LIMIT = 500` 不变。DM 首屏在截断且未到话题头时发 `entriesCursor`（游标取窗口最老一条之前，不用可能跳条的 `resumeCursor`）；遇到 `pi.reset` 或未截断则为 `null`。任务控制台窗口大小与游标口径不变。
+  2. **往上滚动加载更早，停在当前话题**：`GET /api/threads/:cid/entries?withinTopic=1` 走已有的 `transcriptPage`，不得与 `around` / `taskId` 同时使用。客户端页大小 100。顶部只提示「正在加载更早的消息…」与「没有更早的消息了」（后者只在至少走过一次更早页或本页把游标走完之后出现）。话题列表懒加载、虚列表、切 Bot 内存缓存不在本决定范围。
+  3. **第一次 SSE 也带水位**：`resolveSseConnectUrl` 只要同一会话、本地已有真实 `seq` 就附加 `sinceSeq`，不再用 `isReconnect` 门禁。HTTP 首屏成功后才打开 EventSource，不必再要一份整窗 snapshot。空窗口、只有乐观占位气泡、跨会话残留仍不带，服务端走与首屏同大小的 snapshot。水位过期、跨 `pi.reset`、附件 tombstone 时服务端仍回退 snapshot（既有逻辑）。
+  4. **禁用浏览器原生 EventSource 重连**：`error` 时立刻 `close()`，由 `scheduleClosedRetry()` → `connect(true)` 用**当前**水位重建 URL。`connected` 的非首连不再调用 `refreshTranscript`；仍无条件 `catchUpTranscript`。没有本地窗口时的 `sync` 路径仍可 `refreshTranscript`。
+  5. **snapshot 改为并集**：`applySnapshotEntries` 走 `applyTranscriptEntries`，迟到的旧快照不得擦掉已经渲染的更新回复（W-q），也不得冲掉已经往上加载的更早页或 `entriesCursor`。
+  6. **思考正文延期加载**：列表 / 窗口 / SSE 投影去掉 `thinking` 正文，改发 `thinkingChars`。新增 `GET /api/threads/:cid/entries/:entryId/thinking` 在展开卡片时再取全文并补回 store。`entryHasThinking` 把正文与长度标记视为同一存在性，思考卡片、过程组、未读分割线、轨迹可见性继续沿用现有规则。直播中的 `partialThinking` 不改。不在写入期剥离 `entries.record` 里的大图（另案）。
+- **与旧决策的关系**：D25「主窗口不上滚」指的是不跨话题上滚；本决定允许在**当前话题内**往上加载更早，仍以最后一次 `pi.reset` 为界。D39 的窗口上限与「不静默截断」仍成立，只是主窗首屏从 500 改为 100，并用滚动加载替代原来那条静态「更早的消息未加载」横幅。D211 / W-q 的「窗口只增不删」扩展到 SSE snapshot。
+- **验证**：`test/chat-load-first-paint.test.ts`（100 条窗口 + `withinTopic` 停 reset、thinking 省略与按需接口、SSE 快照 100 且无思考正文）、`test/web-entry-thinking.test.ts`、`test/web-sse-resume.test.ts`（首次建连带 `sinceSeq`、error 时 close）、`test/web-lost-reply.test.ts`（旧 snapshot 并集、已加载更早页保留游标）、`npx tsc --noEmit`（根与 web）、`npm run check`、`npm test`。
+- **回滚**：revert 对应提交。无数据库 schema 变更与数据迁移。回退后主窗恢复 500 条首屏、首次 SSE 再推整窗 snapshot、思考正文随窗下发。

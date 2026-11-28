@@ -31,7 +31,7 @@ import {
  * 5 次里 2 次，打字几秒的人工踩不到，机器和手快的用户会。
  */
 
-const { transcriptWatermark, catchUpCursor, catchUpPath, applyTranscriptEntries, applyTranscriptLoad, CATCH_UP_LIMIT } =
+const { transcriptWatermark, catchUpCursor, catchUpPath, applyTranscriptEntries, applyTranscriptLoad, CATCH_UP_LIMIT, earlierPath, EARLIER_PAGE } =
   await importWeb<any>('lib/transcriptSync');
 
 const DM = 'c1';
@@ -204,4 +204,44 @@ test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', (
       `onLoaded 里的 setEntries 只能写 applyTranscriptLoad 的结果，实际写的是 ${written}`,
     );
   }
+});
+
+test('迟到的旧 snapshot 并进窗口，不得擦掉已经渲染的更新回复（D264 / W-q）', () => {
+  let window = emptyWindow();
+  window = applyTranscriptEntries(window, [userEntry, replyEntry], 2000).window;
+  const staleSnapshot = applyTranscriptEntries(window, [userEntry], 3000).window;
+  assert.deepEqual(ids(staleSnapshot), ['4', '6'], '旧快照与已有回复必须并集，不能整表替换');
+  assert.equal(
+    staleSnapshot.entries.find((item) => item.id === '6')?.text,
+    'smoke-ok',
+  );
+});
+
+test('applyTranscriptLoad：已经往上加载的更早页不会被首屏 100 条窗口清掉游标', () => {
+  const older = entry({ id: '2', seq: 2, text: '更早' });
+  const window = applyTranscriptLoad(
+    {
+      entries: [older, userEntry],
+      truncated: true,
+      live: null,
+      entriesCursor: 'cursor-older',
+    },
+    { conversationId: DM, entries: [userEntry], truncated: true, live: live(false), entriesCursor: 'cursor-first-page' },
+    null,
+    1000,
+  );
+  assert.ok(ids(window).includes('2'), '已加载的更早条目必须保留');
+  assert.equal(window.entriesCursor, 'cursor-older', '已有更早游标不得被首屏游标覆盖');
+  assert.equal(window.truncated, true);
+});
+
+
+test('earlierPath 走 withinTopic=1，页大小与首屏对齐', () => {
+  assert.equal(EARLIER_PAGE, 100);
+  const path = earlierPath('conv-1', 'CUR');
+  const url = new URL(path, 'http://pi-bot.test');
+  assert.equal(url.pathname, '/api/threads/conv-1/entries');
+  assert.equal(url.searchParams.get('withinTopic'), '1');
+  assert.equal(url.searchParams.get('limit'), '100');
+  assert.equal(url.searchParams.get('cursor'), 'CUR');
 });

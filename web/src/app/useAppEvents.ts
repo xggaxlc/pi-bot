@@ -95,9 +95,12 @@ export function useAppEvents({
     const seq = ++transcriptSeqRef.current;
     const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
     try {
-      const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
-        `/api/threads/${encodeURIComponent(cid)}`,
-      );
+      const detail = await api<{
+        entries: ThreadEntry[];
+        truncated?: boolean;
+        live: LiveStateView;
+        entriesCursor?: string | null;
+      }>(`/api/threads/${encodeURIComponent(cid)}`);
       if (!isCurrent()) return;
       seedSeenEntries(detail.entries ?? []);
       actions.threads((threads) => {
@@ -106,10 +109,22 @@ export function useAppEvents({
         const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
           ? threads.entries
           : absorbed.window.entries;
+        const incoming = detail.entries ?? [];
+        const incomingIds = new Set(incoming.map((entry) => entry.id));
+        const incomingMinSeq = incoming.reduce((min, entry) => Math.min(min, entry.seq), Number.POSITIVE_INFINITY);
+        const hasOlderLoaded =
+          Boolean(threads.entriesCursor) ||
+          threads.entries.some(
+            (entry) =>
+              !incomingIds.has(entry.id) &&
+              typeof entry.seq === 'number' &&
+              entry.seq < incomingMinSeq,
+          );
         return {
           ...threads,
           entries: nextEntries,
-          truncated: Boolean(detail.truncated),
+          truncated: hasOlderLoaded ? threads.truncated : Boolean(detail.truncated),
+          entriesCursor: hasOlderLoaded ? threads.entriesCursor : (detail.entriesCursor ?? null),
           live: mergeLiveState(threads.live, detail.live ?? null),
         };
       });
@@ -566,19 +581,22 @@ export function useAppEvents({
           void refreshActiveSubagents();
         }
         if (first) return;
+        // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
         bumpSseReconnectSeq();
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
-        void refreshTranscriptRef.current();
       });
 
       es.addEventListener('error', () => {
         if (disposed || currentEs !== es) return;
-        if (es.readyState === SSE_CLOSED) {
-          clearHeartbeatTimer();
-          scheduleClosedRetry();
-        }
+        // 立刻关掉这条 EventSource：浏览器原生重连会复用首次 URL（可能不带、或带着过期的 sinceSeq）。
+        // 改由应用侧 scheduleClosedRetry → connect(true) 用当前水位重建（D264）。
+        clearHeartbeatTimer();
+        es.close();
+        if (currentEs === es) currentEs = null;
+        if (eventSourceRef.current === es) eventSourceRef.current = null;
+        scheduleClosedRetry();
       });
     };
 

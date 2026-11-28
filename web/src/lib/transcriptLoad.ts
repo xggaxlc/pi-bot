@@ -64,6 +64,8 @@ export interface TranscriptSwitchStart {
   entries: ThreadEntry[];
   /** 上一个 Bot 的截断标记。 */
   truncated: boolean;
+  /** 上一个 Bot 的「往更早翻」游标。 */
+  entriesCursor: string | null;
   /** 上一个 Bot 的运行指示（在生成中 / 工具轮次 / 队列）。 */
   live: LiveStateView | null;
   /** 断开上一个 Bot 的 SSE：它的 snapshot/entries 事件不能写进新窗口。 */
@@ -79,6 +81,7 @@ export function beginTranscriptSwitch(state: TranscriptState = INITIAL_TRANSCRIP
     state: nextTranscriptState(state, { type: 'switch' }),
     entries: [],
     truncated: false,
+    entriesCursor: null,
     live: null,
     conversationId: null,
   };
@@ -144,6 +147,7 @@ export interface TranscriptDetail {
   entries: ThreadEntry[];
   truncated?: boolean;
   live?: LiveStateView | null;
+  entriesCursor?: string | null;
 }
 
 export interface LoadedTranscript {
@@ -151,6 +155,7 @@ export interface LoadedTranscript {
   entries: ThreadEntry[];
   truncated: boolean;
   live: LiveStateView | null;
+  entriesCursor: string | null;
 }
 
 export interface LoadTranscriptDeps {
@@ -213,6 +218,7 @@ export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
       entries: detail.entries ?? [],
       truncated: Boolean(detail.truncated),
       live: detail.live ?? null,
+      entriesCursor: detail.entriesCursor ?? null,
     });
   } catch (err) {
     if (!isCurrent()) return;
