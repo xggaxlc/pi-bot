@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict';
-import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
-import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { Hono } from 'hono';
 
-import type { execGit } from '../src/cli/update.js';
 import type { UpgradeReport } from '../src/cli/upgrade-guard.js';
-import type { BoardTask } from '../src/domain/types.js';
+import {
+  cleanupUpgradeGuardTemps,
+  fakeCommand,
+  fakeGit,
+  fakeProbe,
+  fakeService,
+  headOf,
+  makeDataDir,
+  makePlainDir,
+  makeRepo,
+  pushChange,
+  readMarkers,
+  tempDir,
+  tempDirs,
+} from './helpers/upgrade-guard-harness.js';
 
 /**
  * 升级保险（P-h / G-3 / G-10a）的测试。
@@ -28,358 +39,23 @@ import type { BoardTask } from '../src/domain/types.js';
 // 再动态 import 任何会走到 `PATHS` 的模块（静态 import 会被提升到这一行之前）。
 const envDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upgrade-guard-env-'));
 process.env.PI_BOT_DATA = envDataDir;
+tempDirs.push(envDataDir);
+
+after(cleanupUpgradeGuardTemps);
 
 const { runUpgrade } = await import('../src/cli/update.js');
-import { createEmptyLedger } from './helpers/workitems-ledger.js';
 const {
   BACKUP_KEEP,
-  IN_FLIGHT_STATUSES,
   backupDatabases,
   changedLockfiles,
   checkInFlightWork,
   formatInFlightReport,
-  isFollowUpAlarm,
-  isRoutineAlarm,
   lockfileFingerprints,
-  normalizeTaskKind,
   pruneBackups,
   readUpgradeNotes,
   verifyBackupFile,
 } = await import('../src/cli/upgrade-guard.js');
-const { BotDb } = await import('../src/db.js');
 const { registerSystemUpgrade } = await import('../src/routes/system-upgrade.js');
-
-/** Every temp directory a test creates; removed once at the end instead of in each `finally`. */
-const tempDirs: string[] = [envDataDir];
-
-function tempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-after(() => {
-  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
-});
-
-// ---------------------------------------------------------------- fixtures
-
-interface HarnessTaskSeed {
-  id: number;
-  /** Real harness statuses only: the `tasks.status` CHECK constraint rejects anything else. */
-  status: 'pending' | 'running' | 'waiting' | 'sleeping' | 'completing' | 'terminal';
-  /** 解码后的任务 kind（pi-bot 传给 durable 的那个值，如 `app.routine`）。默认按 durable 的写法存成 JSON 编码。 */
-  kind?: string;
-  /** 直接写进 `tasks.kind` 列的原文：老库 / 最小形状，以及不是合法 JSON 的怪值。 */
-  rawKind?: string;
-  /** 任务的 `record` 单元格，默认 `{ id }`。`app.routine` 的相位在 `state.checkpoint.phase` 里。 */
-  record?: unknown;
-  conversationId?: number;
-}
-
-interface BoardTaskSeed {
-  id: string;
-  title: string;
-  /** The board's own view; the harness status is what decides, this is just what the user sees. */
-  status: string;
-  botId: string;
-  runtimeTaskId: string | null;
-  createdAt?: number;
-}
-
-interface DataDirSeed {
-  /** Written as `bots/<id>/bot.yaml`, the way the platform stores it. */
-  bots?: { id: string; name: string }[];
-  boardTasks?: BoardTaskSeed[];
-  tasks?: HarnessTaskSeed[];
-  /** Rows in a throwaway `marker` table, so a test can tell the live file from the restored copy. */
-  markers?: string[];
-  /** Skip creating `bot.db` at all (a fresh data directory). */
-  withoutBotDb?: boolean;
-  /** Skip creating `runtime.db` at all (a data directory that never ran the harness). */
-  withoutRuntimeDb?: boolean;
-}
-
-/**
- * A data directory shaped like a real one: `bot.db` through the real store (so the queries the guard
- * issues are the ones production sees) and `runtime.db` through pi-durable's own migrations.
- */
-async function makeDataDir(seed: DataDirSeed = {}): Promise<string> {
-  const dataDir = tempDir('pi-bot-upgrade-guard-data-');
-
-  if (!seed.withoutBotDb) {
-    const store = new BotDb(path.join(dataDir, 'bot.db'));
-    try {
-      store.db.exec('CREATE TABLE IF NOT EXISTS marker (v TEXT NOT NULL)');
-      for (const value of seed.markers ?? []) store.db.prepare('INSERT INTO marker (v) VALUES (?)').run(value);
-      // 看板行写 `work_items`（C1-f2 工单 D；`upgrade-guard.readLedger` 读的就是这张表）。走真实的
-      // `upsertTask`，列映射与产品一致；`work_items` 的 schema 由 `createEmptyLedger()` 补齐。
-      createEmptyLedger(store.db);
-      for (const task of seed.boardTasks ?? []) {
-        store.upsertTask({
-          id: task.id,
-          title: task.title,
-          spec: 'spec',
-          priority: 'normal',
-          status: task.status as BoardTask['status'],
-          fromBotId: 'b-from',
-          fromConversationId: 'c-from',
-          toBotId: task.botId,
-          conversationId: null,
-          runtimeTaskId: task.runtimeTaskId,
-          depth: 1,
-          progress: '',
-          result: '',
-          error: '',
-          createdAt: task.createdAt ?? 1_700_000_000_000,
-          updatedAt: task.createdAt ?? 1_700_000_000_000,
-          completedAt: null,
-        });
-      }
-    } finally {
-      store.close();
-    }
-  }
-
-  for (const bot of seed.bots ?? []) {
-    fs.mkdirSync(path.join(dataDir, 'bots', bot.id), { recursive: true });
-    fs.writeFileSync(path.join(dataDir, 'bots', bot.id, 'bot.yaml'), `id: ${bot.id}\nname: ${bot.name}\n`, 'utf8');
-  }
-
-  if (!seed.withoutRuntimeDb) {
-    const runtimeDb = path.join(dataDir, 'runtime.db');
-    // Migrations are durable's; inserting after closing its storage keeps the file byte-identical to one
-    // the harness wrote (WAL + STRICT tables + the status CHECK constraint).
-    const storage = await openNodeSqliteStorage(runtimeDb);
-    await storage.close();
-    if ((seed.tasks ?? []).length > 0) {
-      const db = new DatabaseSync(runtimeDb);
-      try {
-        const insert = db.prepare(
-          `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
-           VALUES (?, ?, ?, ?, 0, 0, ?)`,
-        );
-        for (const task of seed.tasks ?? []) {
-          insert.run(
-            task.id,
-            task.conversationId ?? 1,
-            // pi-durable 的 `tasks.kind` 是 **JSON 编码**过的字符串（`"app.routine"`，前后带引号；见 durable 的
-            // `dist/storage/store/tables.js`）。夹具按它的写法来 —— 存裸值等于测一种真库里不存在的形状，
-            // G-alarm 那个 `row.kind === 'app.routine'` 恒假就是这么漏过去的。
-            task.rawKind ?? JSON.stringify(task.kind ?? 'pi.agent'),
-            task.status,
-            JSON.stringify(task.record ?? { id: task.id }),
-          );
-        }
-      } finally {
-        db.close();
-      }
-    }
-  }
-
-  return dataDir;
-}
-
-/** Rows of the `marker` table as they are on disk right now. */
-function readMarkers(dataDir: string): string[] {
-  const db = new DatabaseSync(path.join(dataDir, 'bot.db'));
-  try {
-    return (db.prepare('SELECT v FROM marker ORDER BY rowid').all() as { v: string }[]).map((row) => row.v);
-  } finally {
-    db.close();
-  }
-}
-
-interface FakeGit {
-  calls: string[][];
-  fn: typeof execGit;
-}
-
-/** Records every git invocation and pretends it worked; used where the pipeline must not touch git at all. */
-function fakeGit(): FakeGit {
-  const calls: string[][] = [];
-  const fn = ((args: string[]) => {
-    calls.push(args);
-    return { code: 0, stdout: '', stderr: '' };
-  }) as typeof execGit;
-  return { calls, fn };
-}
-
-interface FakeCommand {
-  calls: { cmd: string; args: string[]; cwd: string }[];
-  fn: (cmd: string, args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
-}
-
-/** Records `npm ci` / `npm run typecheck` / `npm run build:web` without spawning anything. */
-function fakeCommand(): FakeCommand {
-  const calls: FakeCommand['calls'] = [];
-  const fn: FakeCommand['fn'] = async (cmd, args, cwd) => {
-    calls.push({ cmd, args, cwd });
-    return { code: 0, stdout: '', stderr: '' };
-  };
-  return { calls, fn };
-}
-
-interface FakeService {
-  calls: number;
-  /** What the fake does on each call, in order; `undefined` means "just succeed". */
-  onCall?: (call: number) => void;
-  fn: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
-}
-
-function fakeService(onCall?: (call: number) => void): FakeService {
-  const state: FakeService = {
-    calls: 0,
-    onCall,
-    fn: async () => {
-      state.calls += 1;
-      state.onCall?.(state.calls);
-      return { ok: true, message: `假重启 #${state.calls}` };
-    },
-  };
-  return state;
-}
-
-interface FakeProbe {
-  calls: number;
-  fn: (port: number, timeoutMs?: number) => Promise<{ ok: boolean; error?: string }>;
-}
-
-/**
- * A health probe that answers `healthy()` on every attempt.
- *
- * `probeTimeoutMs` is set to tens of milliseconds in these tests: `waitForHealth()` waits on the real
- * clock on purpose, so a short window is what keeps the rollback test fast.
- */
-function fakeProbe(healthy: () => boolean): FakeProbe {
-  const state: FakeProbe = {
-    calls: 0,
-    fn: async () => {
-      state.calls += 1;
-      return healthy() ? { ok: true } : { ok: false, error: '连接被拒绝 (测试注入)' };
-    },
-  };
-  return state;
-}
-
-/** A repo the pipeline can really fetch into: a local bare remote plus a clone acting as the live tree. */
-interface FakeRepo {
-  seed: string;
-  remote: string;
-  target: string;
-}
-
-function gitExec(args: string, cwd: string): string {
-  return child_process.execSync(`git ${args}`, { cwd, stdio: 'ignore', encoding: 'utf8' });
-}
-
-function makeRepo(files: Record<string, string>): FakeRepo {
-  const base = tempDir('pi-bot-upgrade-guard-git-');
-  const remote = path.join(base, 'remote.git');
-  const seed = path.join(base, 'seed');
-  const target = path.join(base, 'target');
-
-  child_process.execSync(`git init --bare "${remote}"`, { stdio: 'ignore' });
-  fs.mkdirSync(seed);
-  gitExec('init', seed);
-  gitExec('config user.email "test@example.com"', seed);
-  gitExec('config user.name "Test Runner"', seed);
-  writeFiles(seed, files);
-  gitExec('add -A', seed);
-  gitExec('commit -m "init"', seed);
-  gitExec(`remote add origin "${remote}"`, seed);
-  gitExec('push origin master', seed);
-
-  child_process.execSync(`git clone "${remote}" "${target}"`, { stdio: 'ignore' });
-  gitExec('config user.email "test@example.com"', target);
-  gitExec('config user.name "Test Runner"', target);
-  return { seed, remote, target };
-}
-
-function writeFiles(dir: string, files: Record<string, string>): void {
-  for (const [name, content] of Object.entries(files)) {
-    const file = path.join(dir, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, content, 'utf8');
-  }
-}
-
-/** Commit on top of the seed and push it, i.e. "a new version is available". */
-function pushChange(repo: FakeRepo, files: Record<string, string>, message: string): void {
-  writeFiles(repo.seed, files);
-  gitExec('add -A', repo.seed);
-  gitExec(`commit -m "${message}"`, repo.seed);
-  gitExec('push origin master', repo.seed);
-}
-
-function headOf(dir: string): string {
-  return child_process.execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-}
-
-/** A target directory that is not a git repo: enough for the cases that must stop before git. */
-function makePlainDir(): string {
-  const dir = tempDir('pi-bot-upgrade-guard-plain-');
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'pi-bot', version: '0.2.0' }), 'utf8');
-  return dir;
-}
-
-// ---------------------------------------------------------------- 在途检查
-
-test('在途检查: sleeping / waiting 都算在途，并用工单标题和 Bot 名字命名（不是一串 id）', async () => {
-  const dataDir = await makeDataDir({
-    bots: [{ id: 'b-doujian', name: '豆见' }],
-    boardTasks: [
-      // 板上还写着 running，harness 已经睡了：判定必须跟 harness 走。
-      { id: 't-night', title: '夜间巡检', status: 'running', botId: 'b-doujian', runtimeTaskId: '7' },
-      { id: 't-done', title: '早就完事的工单', status: 'completed', botId: 'b-doujian', runtimeTaskId: '8' },
-    ],
-    tasks: [
-      { id: 7, status: 'sleeping', kind: 'pi.agent' },
-      { id: 8, status: 'terminal', kind: 'pi.agent' },
-      { id: 9, status: 'waiting', kind: 'tool' },
-    ],
-  });
-
-  const report = checkInFlightWork({ dataDir });
-  assert.equal(report.blocked, true);
-  assert.equal(report.total, 2, 'terminal 的不算在途');
-  assert.equal(report.items.length, 2);
-
-  const named = report.items.find((item) => item.runtimeTaskId === '7');
-  assert.ok(named, '在途清单里要有 7 号任务');
-  assert.equal(named.type, 'task');
-  assert.equal(named.label, '任务');
-  assert.equal(named.title, '夜间巡检');
-  assert.equal(named.botName, '豆见');
-  assert.equal(named.status, 'sleeping');
-
-  // 板上没有的 harness 任务照样算在途，只是叫不出名字。
-  const unnamed = report.items.find((item) => item.runtimeTaskId === '9');
-  assert.ok(unnamed);
-  assert.equal(unnamed.type, 'runtime');
-  assert.equal(unnamed.status, 'waiting');
-
-  const lines = formatInFlightReport(report);
-  assert.ok(lines[0]!.includes('有 2 项工作还在途'));
-  assert.ok(lines.some((line) => line.includes('夜间巡检') && line.includes('豆见') && line.includes('sleeping')));
-
-  // 清单过长时只列前 N 条，剩下的只报数量（对话框不能因为 100 个工单而刷屏）。
-  const truncated = formatInFlightReport(report, { limit: 1 });
-  assert.ok(truncated.some((line) => line.includes('另有 1 项未列出')));
-
-  // 数据目录里根本没有 runtime.db：没有在途工作，不该拦。
-  const fresh = await makeDataDir({ withoutRuntimeDb: true });
-  assert.equal(checkInFlightWork({ dataDir: fresh }).blocked, false);
-});
-
-test('在途检查: 状态清单与 durable 的 tasks.status 约束一致（sleeping 必须在，blocked 不存在）', () => {
-  const statuses: readonly string[] = IN_FLIGHT_STATUSES;
-  for (const status of ['pending', 'running', 'waiting', 'sleeping', 'completing']) {
-    assert.ok(statuses.includes(status), `${status} 必须算在途`);
-  }
-  assert.equal(statuses.includes('terminal'), false, 'terminal 是唯一结算状态，不能算在途');
-  assert.equal(statuses.includes('blocked'), false, 'runtime.db 的 CHECK 约束里没有 blocked 这个状态');
-});
 
 // ---------------------------------------------------------------- a. 拒绝升级
 
@@ -830,102 +506,6 @@ test('旧调用方兼容: UpgradeReport 仍然带 ok / message / version，CLI �
   assert.ok(res.steps.length > 0);
 });
 
-// ---------------------------------------------------------------- G-alarm：`tasks.kind` 是 JSON 编码的
-
-/** 生产 runtime.db 里一只 `app.routine` 的 `record`（190523 那一行的形状，逐字段照抄）。 */
-function alarmRecord(phase: string, dueAt = 1_794_459_600_000): Record<string, unknown> {
-  return {
-    id: 1,
-    conversationId: 1,
-    kind: 'app.routine',
-    version: 1,
-    input: { scheduleId: 'st_72b13060' },
-    background: true,
-    abortRequested: false,
-    state: { status: 'sleeping', checkpoint: { phase, dueAt }, until: dueAt },
-    startedAt: 1_794_455_331_726,
-  };
-}
-
-test('在途检查: 真库的 kind 是 JSON 编码的 `"app.routine"` —— 睡着的闹钟不拦升级（S-d 回归）', async () => {
-  // 生产实测：`tasks.kind` 存的是 `"app.routine"`（前后各一个双引号，length 13、hex 226170702E726F7574696E6522）。
-  // 拿它跟 `'app.routine'` 等值比较恒为假，于是每只启用的定时计划都把升级永久拒掉。
-  const dataDir = await makeDataDir({
-    tasks: [
-      { id: 21, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
-      { id: 22, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
-    ],
-  });
-
-  const raw = new DatabaseSync(path.join(dataDir, 'runtime.db'));
-  try {
-    const stored = raw.prepare('SELECT kind FROM tasks WHERE id = 21').get() as { kind: string };
-    assert.equal(stored.kind, '"app.routine"', '夹具必须写 durable 的真实形状：JSON 编码的字符串');
-    assert.equal(stored.kind.length, 13, '生产那一列的长度就是 13（含两个引号）');
-  } finally {
-    raw.close();
-  }
-
-  const report = checkInFlightWork({ dataDir });
-  assert.equal(report.blocked, false, '只有睡着的闹钟时不该拦升级');
-  assert.equal(report.total, 0);
-  assert.equal(report.items.length, 0);
-  assert.equal(report.message, '没有在途工作（harness 任务只有睡着的定时闹钟）');
-});
-
-test('在途检查: 归一化只放行 app.routine + wait —— 别的相位 / 别的 kind / 解不出来的照旧算在途', async () => {
-  const dataDir = await makeDataDir({
-    tasks: [
-      // 同一个任务换到 run 相位：正在建 routine_run，照旧拒绝。
-      { id: 31, status: 'sleeping', kind: 'app.routine', record: alarmRecord('run') },
-      // 别的 kind 的 sleeping（工单 drain 之类）照旧算在途。
-      { id: 32, status: 'sleeping', kind: 'app.assignment' },
-      // 解不出来的 kind（老库 / 最小形状的怪值）：不能因为「不像闹钟」就当它没事。
-      { id: 33, status: 'sleeping', rawKind: '{not json', record: alarmRecord('wait') },
-      // 没有相位可读的 app.routine（record 里没有 checkpoint）：照旧算在途。
-      { id: 34, status: 'sleeping', kind: 'app.routine' },
-    ],
-  });
-
-  const report = checkInFlightWork({ dataDir });
-  assert.equal(report.blocked, true);
-  assert.equal(report.total, 4);
-  assert.deepEqual(
-    report.items.map((item) => item.runtimeTaskId),
-    ['31', '32', '33', '34'],
-  );
-});
-
-test('normalizeTaskKind: 解 durable 的 JSON 编码；解不出字符串就原样返回（不丢、也不放行）', () => {
-  assert.equal(normalizeTaskKind('"app.routine"'), 'app.routine');
-  assert.equal(normalizeTaskKind('"pi.tool"'), 'pi.tool');
-  assert.equal(normalizeTaskKind('app.routine'), 'app.routine', '老库 / 最小形状的裸值照旧认');
-  assert.equal(normalizeTaskKind('{not json'), '{not json', '解析失败原样返回：它不等于任何已知 kind，因此算在途');
-  assert.equal(normalizeTaskKind('123'), '123', '能解析但不是字符串：原样返回');
-  assert.equal(normalizeTaskKind('null'), 'null');
-  assert.equal(normalizeTaskKind(''), '');
-});
-
-test('isRoutineAlarm: 两种编码都认，并且只认 wait 相位', () => {
-  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'wait' }), true, '真库形状');
-  assert.equal(isRoutineAlarm({ kind: 'app.routine', phase: 'wait' }), true, '老库 / 最小形状');
-  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'run' }), false, 'run / check 相位是在干活');
-  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'check' }), false);
-  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: null }), false, '读不到相位 = 不知道，算在途');
-  assert.equal(isRoutineAlarm({ kind: '"app.assignment"', phase: 'wait' }), false);
-  assert.equal(isRoutineAlarm({ kind: '{not json', phase: 'wait' }), false);
-});
-
-test('在途检查: 拒绝清单里展示的 kind 是解码后的（用户不该看到 `"pi.tool"` 的引号）', async () => {
-  const dataDir = await makeDataDir({ tasks: [{ id: 41, status: 'running', kind: 'pi.tool' }] });
-  const report = checkInFlightWork({ dataDir });
-  assert.equal(report.blocked, true);
-  const item = report.items[0]!;
-  assert.equal(item.type, 'runtime');
-  assert.equal(item.label, '运行时任务');
-  assert.equal(item.title, '会话 1 · pi.tool');
-});
-
 test('G-15: runtime.db 读失败时保持 fail-open（带 error），不存在时无 error，formatInFlightReport 可读输出原因', async () => {
   const missingDir = await makeDataDir({ withRuntimeDb: false });
   const missingReport = checkInFlightWork({ dataDir: missingDir });
@@ -1017,89 +597,3 @@ test('G-15: CLI upgrade 在 --detach 与前台模式下均打印 inFlight.error 
   assert.equal(inFlightWarnings.length, 2, '两种模式各打印一条 CLI 警告');
 });
 
-// ---------------------------------------------------------------- app.followup：睡着的跟进提醒不拦升级
-
-function followUpRecord(phase: string, fireAt = 1_794_459_600_000): Record<string, unknown> {
-  return {
-    id: 1,
-    conversationId: 1,
-    kind: 'app.followup',
-    version: 1,
-    input: { followUpId: 'fu_test1' },
-    background: true,
-    abortRequested: false,
-    state: { status: 'sleeping', checkpoint: { phase, fireAt }, until: fireAt },
-    startedAt: 1_794_455_331_726,
-  };
-}
-
-test('isFollowUpAlarm: 仅放行 app.followup + sleeping + wait', () => {
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: 'wait' }), true);
-  assert.equal(isFollowUpAlarm({ kind: 'app.followup', status: 'sleeping', phase: 'wait' }), true);
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'running', phase: 'wait' }), false, '正在投递中算在途');
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'pending', phase: 'wait' }), false);
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'completing', phase: 'wait' }), false);
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: null }), false, '读不到相位算在途');
-  assert.equal(isFollowUpAlarm({ kind: '"app.followup"', status: 'sleeping', phase: 'other' }), false);
-  assert.equal(isFollowUpAlarm({ kind: '"app.assignment"', status: 'sleeping', phase: 'wait' }), false);
-});
-
-test('在途检查: 睡着的 app.followup 不拦升级，与 app.routine 共存也不拦', async () => {
-  const onlyFollowUpDir = await makeDataDir({
-    tasks: [
-      { id: 51, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
-      { id: 52, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
-    ],
-  });
-  const onlyReport = checkInFlightWork({ dataDir: onlyFollowUpDir });
-  assert.equal(onlyReport.blocked, false, '只有睡着的 app.followup 不该拦升级');
-  assert.equal(onlyReport.total, 0);
-  assert.equal(onlyReport.items.length, 0);
-  assert.equal(onlyReport.message, '没有在途工作（harness 任务只有睡着的跟进提醒）');
-
-  const mixedDir = await makeDataDir({
-    tasks: [
-      { id: 61, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
-      { id: 62, status: 'sleeping', kind: 'app.followup', record: followUpRecord('wait') },
-    ],
-  });
-  const mixedReport = checkInFlightWork({ dataDir: mixedDir });
-  assert.equal(mixedReport.blocked, false, '睡着的定时闹钟与跟进提醒共存时不该拦升级');
-  assert.equal(mixedReport.total, 0);
-  assert.equal(mixedReport.message, '没有在途工作（harness 任务只有睡着的定时闹钟与跟进提醒）');
-});
-
-test('在途检查: running 态或无相位的 app.followup 照旧算在途，并从 follow_ups 账本命可读标题', async () => {
-  const dataDir = await makeDataDir({
-    bots: [{ id: 'b-fu', name: '小跟' }],
-    tasks: [
-      { id: 71, status: 'running', kind: 'app.followup', record: followUpRecord('wait') },
-      { id: 72, status: 'sleeping', kind: 'app.followup' },
-    ],
-  });
-  const db = new BotDb(path.join(dataDir, 'bot.db'));
-  try {
-    db.insertFollowUp({
-      id: 'fu_active',
-      botId: 'b-fu',
-      conversationId: '1',
-      reason: '检查发布流水线状态',
-      fireAt: Date.now() + 60_000,
-      createdAt: 1_700_000_000_000,
-    });
-    db.setFollowUpRuntimeTaskId('fu_active', '71');
-  } finally {
-    db.close();
-  }
-
-  const report = checkInFlightWork({ dataDir });
-  assert.equal(report.blocked, true);
-  assert.equal(report.total, 2);
-  const runningItem = report.items.find((item) => item.runtimeTaskId === '71');
-  assert.ok(runningItem);
-  assert.equal(runningItem.id, 'fu_active');
-  assert.equal(runningItem.label, '跟进提醒');
-  assert.equal(runningItem.botName, '小跟');
-  assert.equal(runningItem.title, '检查发布流水线状态');
-  assert.equal(runningItem.status, 'running');
-});
