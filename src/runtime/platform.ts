@@ -22,7 +22,6 @@ import type { createDmDistillTask, createMemoryDistillTask } from '../memory/dis
 import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { buildExtensions, closeCodemodeSandbox } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
@@ -125,6 +124,11 @@ const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
 /** Backpressure ping interval while waiting for the queue to drain. */
 const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
 
+export type PlatformPluginHooks = {
+  readonly buildExtensions: (services: PluginServices) => Map<string, Extension>;
+  readonly closeCodemodeSandbox: (extension?: Extension) => Promise<void>;
+};
+
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
   readonly store: DomainStore;
@@ -177,11 +181,13 @@ export class Platform {
   private readonly waitingConversations = new Set<string>();
   private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy' | 'waiting'>();
   private stopping = false;
+  private readonly pluginHooks: PlatformPluginHooks;
   private reindexCancel?: () => void;
   private eventsUnsub?: () => void;
   private globalRevision = 0;
 
-  constructor() {
+  constructor(hooks: PlatformPluginHooks) {
+    this.pluginHooks = hooks;
     this.store = new DomainStore();
     this.store.setChangeListener((what) => this.markGlobal(what));
     this.db = new BotDbImpl();
@@ -312,7 +318,7 @@ export class Platform {
     this.runtimeLock = await acquirePlatformLock();
     bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
     await this.models.init();
-    this.extensions = buildExtensions(this.buildServices());
+    this.extensions = this.pluginHooks.buildExtensions(this.buildServices());
     this.services = this.buildServices();
     await initMcp();
 
@@ -442,7 +448,7 @@ export class Platform {
     this.db.close();
     this.memoryDb.close();
     await closeAllMcpClients();
-    await closeCodemodeSandbox(this.extensions?.get('codemode'));
+    await this.pluginHooks.closeCodemodeSandbox(this.extensions?.get('codemode'));
     this.runtimeLock?.release();
   }
 

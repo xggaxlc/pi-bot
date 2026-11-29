@@ -309,7 +309,7 @@ fs.writeFileSync(
   }),
 );
 
-export const { Platform } = await import('../../src/runtime/platform.js');
+export const { createPlatform, Platform } = await import('../../src/cli/create-platform.js');
 export const { conversationIdOf } = await import('../../src/runtime/ids.js');
 export const { registerApprovals } = await import('../../src/routes/approvals.js');
 export const { registerThreads } = await import('../../src/routes/threads.js');
@@ -330,7 +330,7 @@ export function bindDeferredApprovalState(binding: DeferredApprovalStateBinding)
 }
 
 export async function startFreshPlatform(): Promise<InstanceType<typeof Platform>> {
-  const p = new Platform();
+  const p = createPlatform();
   await p.start();
   stateBinding?.activePlatform.set(p);
   return p;

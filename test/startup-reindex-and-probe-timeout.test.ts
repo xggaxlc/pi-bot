@@ -11,7 +11,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-startup-reindex-')
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 const { createLiveView } = await import('../src/runtime/live-view.js');
 const { MemoryDb } = await import('../src/memory/db.js');
 const { DomainStore } = await import('../src/domain/store.js');
@@ -55,7 +55,7 @@ async function appendUserEntry(platform: TestPlatform, conversationId: string, t
 }
 
 test('startup reindex yields via macrotasks so start() and event loop are not blocked, and stop() cancels cleanly', async () => {
-  const p1 = new Platform();
+  const p1 = createPlatform();
   activePlatform = p1;
   await p1.start();
 
@@ -79,7 +79,7 @@ test('startup reindex yields via macrotasks so start() and event loop are not bl
   memDbClean.forgetConversation(cid);
   memDbClean.close();
 
-  const p2 = new Platform();
+  const p2 = createPlatform();
   activePlatform = p2;
   await p2.start();
 
@@ -102,7 +102,7 @@ test('startup reindex yields via macrotasks so start() and event loop are not bl
   activePlatform = undefined;
 
   // Immediate stop() right after start() should cancel pending reindex timer cleanly without errors.
-  const p3 = new Platform();
+  const p3 = createPlatform();
   activePlatform = p3;
   await p3.start();
   await p3.stop();
@@ -678,7 +678,7 @@ test('Platform.stop() is bounded by the index flush deadline instead of a 112s s
   process.env.PI_BOT_INDEX_STOP_FLUSH_MS = '50';
   let platform: TestPlatform | undefined;
   try {
-    platform = new Platform();
+    platform = createPlatform();
     activePlatform = platform;
     await platform.start();
 

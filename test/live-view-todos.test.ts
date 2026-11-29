@@ -10,14 +10,14 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_TEST = '1';
 
 const { createLiveView } = await import('../src/runtime/live-view.js');
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 const { AppTodos } = await import('../src/runtime/docs.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 
 let platform: InstanceType<typeof Platform>;
 
 before(async () => {
-  platform = new Platform();
+  platform = createPlatform();
   await platform.start();
 });
 

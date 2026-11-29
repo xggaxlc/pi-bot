@@ -23,7 +23,7 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 
 const T0 = 1_700_000_000_000;
 /** 毒行的目标会话：`readRecord` 对这个 id 一律抛错。 */
@@ -67,7 +67,7 @@ function legacyCopiesJsonOf(
 }
 
 test('#511 升级首启：一条遗留回执 readRecord 抛错也不阻断启动，正常行照旧收编', async () => {
-  const platform = new Platform();
+  const platform = createPlatform();
   let stopped = false;
   try {
     const db = platform.db.db;

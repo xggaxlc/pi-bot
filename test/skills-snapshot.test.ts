@@ -30,11 +30,11 @@ const { botSkillsDir } = await import('../src/config.js');
 const { skillIndexCache } = await import('../src/domain/skills-cache.js');
 const { renderSkillIndexText, SKILL_INDEX_NAME_ONLY_ABOVE } = await import('../src/domain/skills-index.js');
 const { conversationKey } = await import('../src/runtime/ids.js');
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const platform = new Platform();
+const platform = createPlatform();
 await platform.start();
 const plugin = createSkillsPlugin(platform);
 

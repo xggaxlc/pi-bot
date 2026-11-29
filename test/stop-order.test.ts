@@ -10,14 +10,14 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stop-'));
 process.env.PI_BOT_DATA = data;
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
 test('stop() writes the index and leaves both databases readable', async () => {
-  const platform = new Platform();
+  const platform = createPlatform();
   await platform.start();
   platform.store.createBot({ name: 'Stop' });
   const bot = platform.store.listBots().find((entry) => entry.name === 'Stop')!;

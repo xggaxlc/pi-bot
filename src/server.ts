@@ -15,7 +15,8 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
-import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
+import { createPlatform } from './cli/create-platform.js';
+import { HISTORY_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { projectClientWorkEvent } from './runtime/client-work.js';
@@ -112,7 +113,7 @@ app.use('/api/*', compress());
 // 实现已搬进 `src/routes/http.ts`（D129）；保留同名导出，`import { parseJsonBody } from './server.js'` 不变。
 export { parseJsonBody } from './routes/http.js';
 
-const platform = new Platform();
+const platform = createPlatform();
 // C1-f2 工单 D：启动闸门的退出码原样交出去。`bootWorkItems` 只抛 `WorkItemsBootError`（3 / 4 / 5），
 // 日志里已经写好「哪一步、哪张表、下一步命令」；这里不吞成 1，也不继续 `models.init()` / `listen`
 // （schedule 与对账都还没跑，旧表没被写过）。未捕获的其它错误仍然走顶层 await 失败（进程非 0）。

@@ -13,7 +13,7 @@ fs.writeFileSync(path.join(data, 'bots', 'dev', 'bot.yaml'), 'id: dev\nname: Dev
 fs.writeFileSync(path.join(data, 'groups.yaml'), 'version: 1\ngroups:\n  - id: g1\n    name: 组一\nteams:\n  alpha:\n    name: Alpha\n');
 fs.writeFileSync(path.join(data, 'plugins.json'), '{"coding":{"scope":"global"},"team-comm":{"scope":"global"}}\n');
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -26,7 +26,7 @@ const backups = (): string[] =>
     : [];
 
 async function boot(): Promise<InstanceType<typeof Platform>> {
-  const platform = new Platform();
+  const platform = createPlatform();
   await platform.start();
   return platform;
 }

@@ -193,7 +193,7 @@ fs.writeFileSync(
   }),
 );
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 const { registerThreads } = await import('../src/routes/threads.js');
 const { listBotSecrets } = await import('../src/domain/secrets.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
@@ -201,7 +201,7 @@ const { saveSecurityPolicy } = await import('../src/domain/security.js');
 saveSecurityPolicy({ preset: 'standard' });
 
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
-const platform = new Platform();
+const platform = createPlatform();
 await platform.start();
 
 async function waitFor<T>(fn: () => Promise<T | undefined | false> | T | undefined | false, label: string, timeoutMs = 10_000): Promise<T> {

@@ -17,7 +17,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-usage-daily-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 const { BotDb } = await import('../src/db.js');
 const { UsageDoc } = await import('@earendil-works/pi-durable');
 const { recordUsageDelta, usageDayOf } = await import('../src/runtime/usage-ledger.js');
@@ -33,7 +33,7 @@ const TZ = 'Asia/Tokyo';
 const NOW = Date.UTC(2026, 2, 1, 20, 0, 0);
 
 type TestPlatform = InstanceType<typeof Platform>;
-const platform: TestPlatform = new Platform();
+const platform: TestPlatform = createPlatform();
 await platform.start();
 after(async () => {
   await platform.stop();

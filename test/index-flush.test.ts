@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-flush-'));
 process.env.PI_BOT_DATA = data;
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -34,7 +34,7 @@ const botIdRows = (): { bot_id: string; n: number }[] =>
   );
 
 async function openPlatform(): Promise<InstanceType<typeof Platform>> {
-  const platform = new Platform();
+  const platform = createPlatform();
   await platform.start();
   return platform;
 }

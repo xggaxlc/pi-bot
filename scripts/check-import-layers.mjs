@@ -6,9 +6,6 @@
 //     → runtime → routes | plugins | cli → server
 //
 // Blocking rules currently have zero hits and fail the check on any new edge.
-// Historical violations that are not yet zero stay report + allowlist: listed
-// edges are tolerated, any *new* edge (or a stale allowlist entry) fails.
-// This batch does not move code to clear those baselines.
 //
 // contracts must not import runtime layers (runtime / routes / plugins / cli /
 // server). That is not extended to “contracts cannot import domain / util / db”.
@@ -164,7 +161,7 @@ const layers = [
   "server",
 ];
 
-console.log("check:import-layers: enforceable rules (batch 9); historical leftovers are allowlisted");
+console.log("check:import-layers: enforceable rules (batch 9); blocking rules have zero hits");
 if (verbose) {
   console.log("");
   console.log("Cross-layer import counts (value / type):");
@@ -189,13 +186,6 @@ function sortEdges(hits) {
   return hits.sort((a, b) => a.fromRel.localeCompare(b.fromRel) || a.toRel.localeCompare(b.toRel) || a.kind.localeCompare(b.kind));
 }
 
-/** Frozen at batch 9 head; new edges fail, stale entries fail. Do not grow this by moving code in this batch. */
-const ALLOWLISTS = {
-  "runtime-plugins-value": [
-    "value runtime/platform.ts → plugins/index.ts",
-  ],
-};
-
 const RUNTIME_LAYERS = new Set(["runtime", "routes", "plugins", "cli", "server"]);
 
 const RULES = [
@@ -219,8 +209,8 @@ const RULES = [
   },
   {
     id: "runtime-plugins-value",
-    mode: "allowlist",
-    label: "runtime must not value-import plugins (allowlisted historical edges)",
+    mode: "block",
+    label: "runtime must not value-import plugins",
     pred: (e) => e.from === "runtime" && e.to === "plugins" && e.kind === "value",
   },
   {
@@ -256,27 +246,6 @@ for (const rule of RULES) {
     }
     continue;
   }
-
-  const allowed = new Set(ALLOWLISTS[rule.id] ?? []);
-  const unexpected = hits.filter((hit) => !allowed.has(edgeKey(hit)));
-  const present = new Set(hits.map(edgeKey));
-  const stale = [...allowed].filter((key) => !present.has(key)).sort();
-  console.log(
-    `check:import-layers: ${rule.label}: ${hits.length} baseline, ${unexpected.length} new, ${stale.length} stale (report + allowlist)`,
-  );
-  if (verbose) {
-    for (const hit of hits) console.log(`  ${edgeKey(hit)}`);
-  }
-  if (unexpected.length) {
-    console.error(`check:import-layers: ${rule.id} has new edges not on the allowlist:`);
-    for (const hit of unexpected) console.error(`  ${edgeKey(hit)}`);
-    failed = true;
-  }
-  if (stale.length) {
-    console.error(`check:import-layers: ${rule.id} allowlist has stale entries (edge is gone; delete it from the list):`);
-    for (const key of stale) console.error(`  ${key}`);
-    failed = true;
-  }
 }
 
 if (verbose) {
@@ -289,5 +258,5 @@ if (failed) {
   process.exit(1);
 }
 
-console.log("check:import-layers: ok (blocking rules green; allowlists unchanged)");
+console.log("check:import-layers: ok (blocking rules green; zero hits)");
 process.exit(0);

@@ -20,7 +20,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-thread-index-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
 const { AppThreadIndex } = await import('../src/runtime/docs.js');
 const { threadIndexRows } = await import('../src/db/thread-index.js');
 
@@ -30,7 +30,7 @@ const MODEL = { provider: 'nope', modelId: 'nope' };
 type TestPlatform = InstanceType<typeof Platform>;
 
 async function openPlatform(): Promise<TestPlatform> {
-  const platform = new Platform();
+  const platform = createPlatform();
   await platform.start();
   return platform;
 }
