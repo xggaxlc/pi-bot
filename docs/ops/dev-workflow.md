@@ -75,7 +75,7 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 **单 PR 门禁 = `npm run check`**（D224、D244），现行配方以 `package.json` 为准：`check:deploy-facts` + `check:rg` + `check:decisions-index` + `check:docs-links` + `check:source-guards` + `check:import-layers` + 根 `typecheck` + `check:test-types` + `check:web` + `lint` + `npm test`。不要在文档里另写一份过时清单，也不要把根 `typecheck` 写成已经覆盖 `test/`。
 
-`check:import-layers` 已是可执行分层门禁（不再永远 exit 0）。已阻断：`routes` 不得 import `server.ts`；`contracts` 不得引 runtime / routes / plugins / cli / server（不扩展成不得引 domain / util / db）；`domain` 不得值导入 routes / runtime。仍是 report + 允许清单（新增边失败，清零留给后续搬家批）：`runtime` 值导入 `plugins`（20）、`db` → `runtime`（9）、`memory` → `plugins`（1）、`domain` 值导入 `plugins`（1）。
+`check:import-layers` 已是可执行分层门禁（不再永远 exit 0）。已阻断：`routes` 不得 import `server.ts`；`contracts` 不得引 runtime / routes / plugins / cli / server（不扩展成不得引 domain / util / db）；`domain` 不得值导入 routes / runtime；`memory` 不得导入 `plugins`。仍是 report + 允许清单（新增边失败，清零留给后续搬家批）：`runtime` 值导入 `plugins`（20）、`db` → `runtime`（9）、`domain` 值导入 `plugins`（1）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。

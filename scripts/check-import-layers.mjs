@@ -224,7 +224,6 @@ const ALLOWLISTS = {
     "value db/work-board.ts → runtime/work-items-mutate.ts",
     "value db/work-board.ts → runtime/work-items-read.ts",
   ],
-  "memory-plugins": ["value memory/distill-trace.ts → plugins/index.ts"],
   "domain-plugins-value": ["value domain/provider-refresh.ts → plugins/net-guard.ts"],
 };
 
@@ -263,8 +262,8 @@ const RULES = [
   },
   {
     id: "memory-plugins",
-    mode: "allowlist",
-    label: "memory must not import plugins (allowlisted historical edges)",
+    mode: "block",
+    label: "memory must not import plugins",
     pred: (e) => e.from === "memory" && e.to === "plugins",
   },
   {

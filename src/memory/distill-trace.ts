@@ -4,11 +4,10 @@ import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-a
 import { defineTask } from '@earendil-works/pi-durable';
 import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
-import { resolvePluginIds } from '../domain/plugins.js';
+import { PLUGIN_META, resolvePluginIds } from '../domain/plugins.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import { PLUGIN_META } from '../plugins/index.js';
 import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
