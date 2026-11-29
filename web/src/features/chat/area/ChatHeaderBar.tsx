@@ -5,6 +5,7 @@ import { ContextRing } from '../../../components/ContextRing';
 import { Hint } from '../../../components/Tooltip';
 import { Kbd } from '../../../ui/Kbd';
 import { ChatHeaderMoreMenu } from './ChatHeaderMoreMenu';
+import { TranscriptSyncHeaderHint } from './TranscriptStates';
 import {
   CalendarClock,
   Menu,
@@ -30,6 +31,9 @@ export interface ChatHeaderBarProps {
   desktopOpen?: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
+  transcriptSyncing?: boolean;
+  transcriptSyncStartedAt?: number | null;
+  transcriptSyncError?: string | null;
   /** 窄屏「更多」菜单的受控开合（静态渲染测试与截图证据用）；不传则菜单自己管。 */
   moreMenuOpen?: boolean;
   onMoreMenuOpenChange?: (open: boolean) => void;
@@ -64,6 +68,9 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   desktopOpen = false,
   rightPanelOpen,
   hasRunningTasks,
+  transcriptSyncing = false,
+  transcriptSyncStartedAt = null,
+  transcriptSyncError = null,
   moreMenuOpen,
   onMoreMenuOpenChange,
   onOpenMobileMenu,
@@ -96,6 +103,12 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
         {activeBot?.name || '选择一个智能体'}
       </span>
+
+      <TranscriptSyncHeaderHint
+        syncing={transcriptSyncing}
+        startedAt={transcriptSyncStartedAt}
+        error={transcriptSyncError}
+      />
     </div>
 
     <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
