@@ -49,7 +49,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   subtitle,
   collapsedSummary,
   collapsedBarPercent = null,
-  collapsedBarColor = 'bg-emerald-500',
+  collapsedBarColor = 'bg-[var(--accent-brand)]',
   badge,
   defaultOpen = true,
   open: controlledOpen,

@@ -34,13 +34,13 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const ratio = hasWindow ? Math.min(Math.max(tokens / windowTokens, 0), 1) : 0;
   const percent = hasWindow ? Math.round(ratio * 100) : null;
 
-  // 进度条颜色：<65% 绿色，65%~85% 琥珀色，>85% 红色
+  // 进度条颜色：<65% 主题强调色，65%~85% 琥珀色，>85% 红色
   const progressColor =
     ratio > 0.85
       ? 'bg-rose-500'
       : ratio > 0.65
       ? 'bg-amber-500'
-      : 'bg-emerald-500';
+      : 'bg-[var(--accent-brand)]';
 
   // 轮次用量
   const turns = liveState?.turns ?? 0;

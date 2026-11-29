@@ -41,7 +41,7 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
-        // Warm Neutral semantic design tokens
+        // Semantic design tokens (multi-theme CSS variables)
         canvas: 'var(--bg-canvas)',
         surface: {
           DEFAULT: 'var(--bg-surface)',
@@ -60,6 +60,7 @@ export default {
         },
         brand: {
           DEFAULT: 'var(--accent-brand)',
+          fill: 'var(--accent-brand-fill)',
           foreground: 'var(--accent-brand-fg)',
           soft: 'var(--accent-brand-soft)',
         },

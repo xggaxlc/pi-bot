@@ -1,6 +1,6 @@
 import React from 'react';
-import { Monitor, Moon, Sun } from 'lucide-react';
-import { useThemeMode, type ThemeMode } from '../lib/theme';
+import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl';
 
@@ -59,5 +59,94 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
       aria-label="界面主题"
       className={className}
     />
+  );
+};
+
+export interface ThemePresetPickerProps {
+  className?: string;
+}
+
+/**
+ * SSR-safe preset palette selector (`warm-neutral` default + built-in presets).
+ */
+export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className }) => {
+  const { isDark } = useThemeMode();
+  const { preset, setPreset } = useThemePreset();
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="主题风格"
+      className={cn('grid grid-cols-1 sm:grid-cols-2 gap-2.5', className)}
+    >
+      {THEME_PRESETS.map((item) => {
+        const selected = item.id === preset;
+        const palette = isDark ? item.dark : item.light;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            data-theme-preset-option={item.id}
+            onClick={() => setPreset(item.id)}
+            className={cn(
+              'group flex flex-col justify-between rounded-[var(--radius-md)] border p-3 text-left transition-all cursor-pointer select-none',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)]',
+              selected
+                ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] shadow-[var(--shadow-xs)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]',
+            )}
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-1.5 py-1 shrink-0"
+                  style={{ backgroundColor: palette.canvas }}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-black/10 dark:border-white/15"
+                    style={{ backgroundColor: palette.surface }}
+                  />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-black/10 dark:border-white/15"
+                    style={{ backgroundColor: palette.userBubble }}
+                  />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full"
+                    style={{ backgroundColor: palette.accent }}
+                  />
+                </span>
+                <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  {item.label}
+                </span>
+                {item.id === 'warm-neutral' && (
+                  <span className="rounded-full bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] leading-none shrink-0">
+                    默认
+                  </span>
+                )}
+              </div>
+
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'w-4 h-4 rounded-full flex items-center justify-center shrink-0 border transition-colors',
+                  selected
+                    ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] border-transparent text-[var(--accent-brand-fg)]'
+                    : 'border-[var(--border-strong)] bg-transparent',
+                )}
+              >
+                {selected && <Check className="w-2.5 h-2.5 stroke-[2.5]" />}
+              </span>
+            </div>
+
+            <p className="mt-1.5 text-[11px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+              {item.description}
+            </p>
+          </button>
+        );
+      })}
+    </div>
   );
 };

@@ -72,7 +72,7 @@ export const ComposerActionButtons: React.FC<{
           aria-label="发送"
           className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
             hasContent && !sending && modelsAvailable !== false
-              ? 'bg-[var(--accent-brand)] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
+              ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
               : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]/60 cursor-not-allowed'
           }`}
         >

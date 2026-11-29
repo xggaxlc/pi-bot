@@ -111,7 +111,7 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
         <button
           type="submit"
           disabled={loading || !trimmed}
-          className="h-8 px-3.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 text-xs font-semibold transition-opacity disabled:opacity-45 cursor-pointer"
+          className="h-8 px-3.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:opacity-90 text-xs font-semibold transition-opacity disabled:opacity-45 cursor-pointer"
         >
           {loading ? copy.submitting : copy.submit}
         </button>
