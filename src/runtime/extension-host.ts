@@ -1,11 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Message, TextContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
 import {
   GenerationTask,
   defineExtension,
@@ -19,7 +16,6 @@ import {
 } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
 import type {
-  ExtCardStatus,
   ExtCardView,
   ExtensionActionPayload,
   ExtensionCardActionResult,
@@ -44,150 +40,64 @@ import {
   validateExtensionManifest,
   validateUiBlockLimits,
 } from '../domain/extensions-manifest.js';
-import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
 import type { SecretMeta } from '../contracts/secrets.js';
 import { SecretValidationError, assertSafeBotId, listBotSecrets, setBotSecretWithUndo, validateSecretName } from '../domain/secrets.js';
 import type { BotConfig, ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import type { EventBus } from './events.js';
 import {
+  MAX_CONFIG_JSON_BYTES,
+  MAX_REPLY_TEXT_LEN,
+  MAX_TOOL_ERROR_LEN,
+  MAX_TOOL_OUTPUT_BYTES,
+  MAX_TOOL_RESPONSE_BYTES,
+  readJsonBody,
+  readLimitedResponseText,
+  sendJson,
+  timingSafeEquals,
+} from './extension-host-http-io.js';
+import {
+  DEFAULT_CALL_TIMEOUT_MS,
+  DEFAULT_DAEMON_BACKOFF_MS,
+  DEFAULT_IDLE_CHECK_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  DEFAULT_STARTUP_TIMEOUT_MS,
+  ExtensionProcessManager,
+  type ExtensionProcessRecord,
+} from './extension-host-process.js';
+import {
+  appendReminderToMessage,
+  extractBlocksFromPanelState,
+  isValidCardStatus,
   neutralizeIdentityPrefixes,
   neutralizeProtocolTags,
+  sanitizeConfigObject,
+  sanitizeLlmBlocks,
+  sanitizeReminderText,
   sanitizeXmlAttr,
+  truncateLlmBlocksToBytes,
   wrapExternal,
   wrapLlmBlocks,
   type LlmBlock,
-} from '../plugins/external-content.js';
-import type { EventBus } from './events.js';
+} from './extension-host-sanitize.js';
+import { SecretRefStore } from './extension-host-secrets.js';
 import { conversationIdOf } from './ids.js';
+
+export { EXT_NONCE_ENV } from './extension-host-process.js';
+export { SecretRefStore } from './extension-host-secrets.js';
 
 const log = createLogger('extensions');
 const ctx = BACKGROUND_CONTEXT;
 
 export const USER_EXTENSIONS_REMINDER_EXTENSION = 'user-extensions-reminders';
 
-const DEFAULT_STARTUP_TIMEOUT_MS = 5_000;
-const DEFAULT_CALL_TIMEOUT_MS = 30_000;
-const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
-const DEFAULT_IDLE_CHECK_MS = 60_000;
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 4_000;
-const DEFAULT_SECRET_REF_TTL_MS = 30_000;
-const DEFAULT_DAEMON_BACKOFF_MS = [1_000, 5_000, 30_000] as const;
-const MAX_CONSECUTIVE_CRASHES = 3;
-const MAX_LOG_LINES = 200;
-const MAX_LOG_LINE_LEN = 1_000;
-const MAX_HOST_BODY_BYTES = 1024 * 1024;
-const MAX_CONFIG_JSON_BYTES = 32 * 1024;
-const MAX_REPLY_TEXT_LEN = 16_384;
-const MAX_TOOL_ERROR_LEN = 2_000;
-/** Model-visible cap: text handed to the LLM is truncated to this many bytes (marker appended). */
-const MAX_TOOL_OUTPUT_BYTES = 256 * 1024;
-/** Transport cap: a plugin response body larger than this is rejected outright, without being buffered. */
-const MAX_TOOL_RESPONSE_BYTES = 1024 * 1024;
-const EXTENSION_REMINDER_TAG_RE = /<(\/?)\s*(extension-reminder|system-reminder)\b/gi;
-const VALID_CARD_STATUSES = new Set<ExtCardStatus>(['active', 'resolved', 'closed', 'expired']);
-const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /** `GET /host/secrets/list` 一次最多返回多少条（#453）：一个 Bot 的凭据不该整份进扩展的上下文。 */
 const MAX_HOST_SECRET_LIST = 200;
 
-/**
- * 子进程启动时注入的随机数（#446 m6）。端口是 bind-close-reopen 拿到的，同机进程有机会抢先监听；子进程必须把
- * 这个值原样放进 `/health` 响应（`{ ok: true, nonce: process.env.PI_BOT_EXT_NONCE }`），父进程才认它。
- */
-export const EXT_NONCE_ENV = 'PI_BOT_EXT_NONCE';
-/** `/health` 回显的 nonce 对不上（端口被抢占）时，换端口 + 换 token 重试的次数（#446 m6）。 */
-const MAX_SQUAT_RETRIES = 2;
-
-interface SecretRefEntry {
-  value: string;
-  botId: string;
-  extId: string;
-  cardId: string;
-  expiresAt: number;
-}
-
-/**
- * Pure in-memory, short-TTL, single-use vault handoff store for card `type: 'secret'` fields.
- * Plaintext secrets stay strictly in the main process and are bound to `(botId, extId, cardId)`.
- */
-export class SecretRefStore {
-  private readonly refs = new Map<string, SecretRefEntry>();
-
-  constructor(private readonly now: () => number = Date.now) {}
-
-  create(input: { value: string; botId: string; extId: string; cardId: string; ttlMs?: number }): string {
-    this.sweepExpired();
-    const ref = `sec_${crypto.randomBytes(24).toString('hex')}`;
-    this.refs.set(ref, {
-      value: input.value,
-      botId: input.botId,
-      extId: input.extId,
-      cardId: input.cardId,
-      expiresAt: this.now() + (input.ttlMs ?? DEFAULT_SECRET_REF_TTL_MS),
-    });
-    return ref;
-  }
-
-  consume(ref: string, expectedExtId: string): { value: string; botId: string; cardId: string } | undefined {
-    const entry = this.refs.get(ref);
-    if (!entry) return undefined;
-    if (entry.expiresAt <= this.now()) {
-      this.refs.delete(ref);
-      return undefined;
-    }
-    if (entry.extId !== expectedExtId) return undefined;
-    this.refs.delete(ref);
-    return { value: entry.value, botId: entry.botId, cardId: entry.cardId };
-  }
-
-  revoke(ref: string): void {
-    this.refs.delete(ref);
-  }
-
-  has(ref: string): boolean {
-    const entry = this.refs.get(ref);
-    if (!entry) return false;
-    if (entry.expiresAt <= this.now()) {
-      this.refs.delete(ref);
-      return false;
-    }
-    return true;
-  }
-
-  clear(): void {
-    this.refs.clear();
-  }
-
-  private sweepExpired(): void {
-    const now = this.now();
-    for (const [ref, entry] of this.refs) {
-      if (entry.expiresAt <= now) this.refs.delete(ref);
-    }
-  }
-}
-
-interface LoadedExtensionRecord {
-  id: string;
-  dir: string;
+interface LoadedExtensionRecord extends ExtensionProcessRecord {
   builtin: boolean;
-  manifest?: ExtensionManifest;
-  status: ExtensionStatus;
-  error?: string;
   runtimeExt?: Extension;
-  logs: string[];
-  crashCount: number;
-  lastCrashAt: number;
-  retryTimer?: ReturnType<typeof setTimeout>;
-}
-
-interface RunningProcess {
-  extId: string;
-  child: ChildProcess;
-  port: number;
-  extToken: string;
-  hostToken: string;
-  lastUsedAt: number;
-  inFlight: number;
-  stopping: boolean;
 }
 
 export interface ExtensionConversationContext {
@@ -225,263 +135,6 @@ export interface ExtensionHostRuntimeBindings {
   conversationContextOf?: (conversationId: string) => Promise<ExtensionConversationContext>;
 }
 
-function sanitizeConfigValue(value: unknown, depth = 0): unknown {
-  if (depth > 12) return undefined;
-  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeConfigValue(item, depth + 1)).filter((item) => item !== undefined);
-  }
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
-      const clean = sanitizeConfigValue(v, depth + 1);
-      if (clean !== undefined) out[k] = clean;
-    }
-    return out;
-  }
-  return undefined;
-}
-
-function sanitizeConfigObject(raw: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
-    const clean = sanitizeConfigValue(v, 0);
-    if (clean !== undefined) out[k] = clean;
-  }
-  return out;
-}
-
-function timingSafeEquals(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-/** 端口被别人抢先监听：`/health` 回了 200，但回显的启动 nonce 不是我们这次生成的。 */
-class PortOwnerMismatchError extends Error {}
-
-/** `/health` 正文里的启动 nonce；不是 JSON 对象、没有该字段或解析失败时返回 `undefined`（老式扩展）。 */
-async function readEchoedNonce(res: Response): Promise<string | undefined> {
-  try {
-    const body = (await res.json()) as unknown;
-    if (!body || typeof body !== 'object') return undefined;
-    const raw = (body as { nonce?: unknown }).nonce;
-    return typeof raw === 'string' ? raw : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * 收掉整个扩展进程组（#446 m7）：子进程以 `detached: true` 启动（自成一组），只 SIGTERM 直接子进程会把它拉起的
- * 孙进程留在后台——扩展重启一次多一批孤儿。`process.kill(-pid, sig)` 把整组一起收掉，与
- * `NodeExecutionEnv` / pi-env 对命令的处理同一个做法（见 `plugins/tool-timeout.ts` 的注释）。Windows 没有进程组
- * 语义，退回单进程 kill。
- */
-function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  const pid = child.pid;
-  if (process.platform !== 'win32' && typeof pid === 'number' && pid > 0) {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      // 进程组已经不存在（或根本没有成为组长）：落到单进程兜底。
-    }
-  }
-  try {
-    child.kill(signal);
-  } catch {
-    // ignore
-  }
-}
-
-function allocateFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        server.close(() => reject(new Error('failed to allocate loopback port')));
-        return;
-      }
-      const { port } = addr;
-      server.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  return await new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > MAX_HOST_BODY_BYTES) {
-        reject(new Error('Request body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (chunks.length === 0) {
-        resolve({});
-        return;
-      }
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {});
-      } catch {
-        reject(new Error('Invalid JSON body'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-/**
- * Reads a plugin `Response` body as text while enforcing `maxBytes` of UTF-8 payload.
- * `content-length` is checked first so an oversized response is rejected before it is buffered.
- */
-async function readLimitedResponseText(
-  res: Response,
-  maxBytes: number,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  const tooLarge = `扩展工具响应超过上限（${Math.round(maxBytes / 1024)} KiB）`;
-  const declared = Number(res.headers.get('content-length') ?? '');
-  if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, error: tooLarge };
-  if (!res.body) {
-    const text = await res.text();
-    return Buffer.byteLength(text, 'utf8') > maxBytes ? { ok: false, error: tooLarge } : { ok: true, text };
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, error: tooLarge };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      /* already released by cancel() */
-    }
-  }
-  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
-}
-
-/**
- * Caps the total text handed to the model at `maxBytes`, appending a truncation marker to the last
- * partially-kept text block. Image blocks are kept as-is (the body itself is capped by the response read).
- */
-function truncateLlmBlocksToBytes(blocks: LlmBlock[], maxBytes: number): LlmBlock[] {
-  const out: LlmBlock[] = [];
-  let used = 0;
-  for (const block of blocks) {
-    if (block.type !== 'text') {
-      out.push(block);
-      continue;
-    }
-    const bytes = Buffer.byteLength(block.text, 'utf8');
-    if (used + bytes <= maxBytes) {
-      out.push(block);
-      used += bytes;
-      continue;
-    }
-    const room = maxBytes - used;
-    if (room > 0) {
-      const cut = Buffer.from(block.text, 'utf8').subarray(0, room).toString('utf8');
-      out.push({ type: 'text', text: `${cut}\n\n（输出已截断）` });
-    } else {
-      out.push({ type: 'text', text: '（输出已截断）' });
-    }
-    break;
-  }
-  return out;
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const raw = JSON.stringify(body);
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(raw),
-  });
-  res.end(raw);
-}
-
-function appendReminderToMessage(message: Message, reminder: string): Message {
-  if (message.role === 'user') {
-    if (typeof message.content === 'string') {
-      const prefix = message.content.length > 0 ? `${message.content}\n\n` : '';
-      return { ...message, content: `${prefix}${reminder}` } satisfies UserMessage;
-    }
-    const nextContent: UserMessage['content'] = [
-      ...message.content,
-      { type: 'text', text: `\n\n${reminder}` } satisfies TextContent,
-    ];
-    return { ...message, content: nextContent } satisfies UserMessage;
-  }
-  if (message.role === 'toolResult') {
-    const nextContent: ToolResultMessage['content'] = [
-      ...message.content,
-      { type: 'text', text: `\n\n${reminder}` } satisfies TextContent,
-    ];
-    return { ...message, content: nextContent } satisfies ToolResultMessage;
-  }
-  return message;
-}
-
-function sanitizeReminderText(text: string): string {
-  return neutralizeIdentityPrefixes(neutralizeProtocolTags(text)).replace(
-    EXTENSION_REMINDER_TAG_RE,
-    (_m, slash: string, tag: string) => `< ${slash}${tag.toLowerCase()}`,
-  );
-}
-
-function sanitizeLlmBlocks(raw: unknown): LlmBlock[] {
-  if (!Array.isArray(raw)) return [];
-  const out: LlmBlock[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    if (obj.type === 'text' && typeof obj.text === 'string') {
-      out.push({ type: 'text', text: obj.text });
-    } else if (obj.type === 'image' && typeof obj.data === 'string' && typeof obj.mimeType === 'string') {
-      out.push({ type: 'image', data: obj.data, mimeType: obj.mimeType });
-    }
-  }
-  return out;
-}
-
-function extractBlocksFromPanelState(value: unknown): UiBlock[] {
-  if (Array.isArray(value)) return value as UiBlock[];
-  if (value && typeof value === 'object' && Array.isArray((value as { blocks?: unknown }).blocks)) {
-    return (value as { blocks: UiBlock[] }).blocks;
-  }
-  return [];
-}
-
-function isValidCardStatus(raw: unknown): raw is ExtCardStatus {
-  return typeof raw === 'string' && VALID_CARD_STATUSES.has(raw as ExtCardStatus);
-}
-
 /**
  * Application-level Feature Extensions Host (`Platform.extensionHost`).
  *
@@ -501,30 +154,21 @@ export class ExtensionHostService {
   readonly extensionsDir: string;
   readonly builtinExtensionsDir?: string;
   private readonly events: EventBus;
-  private readonly startupTimeoutMs: number;
   private readonly callTimeoutMs: number;
-  private readonly idleTimeoutMs: number;
   private readonly idleCheckIntervalMs: number;
-  private readonly shutdownTimeoutMs: number;
-  private readonly daemonBackoffMs: readonly number[];
   private readonly safeMode: boolean;
   private readonly onGlobalChange?: () => void;
   private readonly saveBotSecret: typeof setBotSecretWithUndo;
   private readonly listBotSecrets: (botId: string) => SecretMeta[];
+  private readonly processManager: ExtensionProcessManager<LoadedExtensionRecord>;
 
   private bindings?: ExtensionHostRuntimeBindings;
   private hostServer?: http.Server;
   private hostServerPromise?: Promise<void>;
   private hostPort = 0;
-  private idleTimer?: ReturnType<typeof setInterval>;
-  private reaping = false;
-  private stopping = false;
   private started = false;
 
   private readonly records = new Map<string, LoadedExtensionRecord>();
-  private readonly processes = new Map<string, RunningProcess>();
-  private readonly startingPromises = new Map<string, Promise<RunningProcess>>();
-  private readonly hostTokenToExtId = new Map<string, string>();
   private readonly inFlightCardActions = new Set<string>();
   /** 已经就「常驻工具参数总量」告警过的 Bot（每个进程只喊一次，别每轮刷日志）。 */
   private readonly warnedResidentParameters = new Set<string>();
@@ -535,16 +179,25 @@ export class ExtensionHostService {
     this.builtinExtensionsDir = options.builtinExtensionsDir;
     this.db = new ExtensionsDb(options.dbFile ?? PATHS.extensionsDb);
     this.events = options.events;
-    this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.idleCheckIntervalMs = options.idleCheckIntervalMs ?? DEFAULT_IDLE_CHECK_MS;
-    this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-    this.daemonBackoffMs = options.daemonBackoffMs ?? DEFAULT_DAEMON_BACKOFF_MS;
     this.safeMode = options.safeMode ?? process.env.PI_BOT_SAFE_MODE === '1';
     this.onGlobalChange = options.onGlobalChange;
     this.saveBotSecret = options.saveBotSecret ?? setBotSecretWithUndo;
     this.listBotSecrets = options.listBotSecrets ?? listBotSecrets;
+    this.processManager = new ExtensionProcessManager<LoadedExtensionRecord>({
+      records: this.records,
+      isEnabled: (extId) => Boolean(this.db.getRegistry(extId)?.enabled),
+      getRegistryConfig: (extId) => this.db.getRegistry(extId)?.config ?? {},
+      resolveConfig: (manifest, stored) => this.resolveConfig(manifest, stored),
+      ensureHostServer: () => this.ensureHostServer(),
+      getHostPort: () => this.hostPort,
+      events: this.events,
+      startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
+      shutdownTimeoutMs: options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
+      idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+      daemonBackoffMs: options.daemonBackoffMs ?? DEFAULT_DAEMON_BACKOFF_MS,
+    });
     this.reminderExtension = this.buildReminderExtension();
   }
 
@@ -558,7 +211,7 @@ export class ExtensionHostService {
    */
   async start(bindings: ExtensionHostRuntimeBindings): Promise<void> {
     this.bindings = bindings;
-    this.stopping = false;
+    this.processManager.stopping = false;
     this.started = true;
 
     // Always install the reminder hook extension in Registry so threads can reference it cleanly.
@@ -571,10 +224,7 @@ export class ExtensionHostService {
 
     await this.reload();
 
-    this.idleTimer = setInterval(() => {
-      void this.reapIdleProcesses();
-    }, this.idleCheckIntervalMs);
-    this.idleTimer.unref?.();
+    this.processManager.startIdleReaper(this.idleCheckIntervalMs);
   }
 
   /** Re-scan built-in (if configured) and `${extensionsDir}` directories, synchronizing Registry + daemon lifecycles. */
@@ -621,7 +271,7 @@ export class ExtensionHostService {
     }
 
     if (!EXTENSION_ID_RE.test(dirName)) {
-      await this.stopProcess(dirName);
+      await this.processManager.stopProcess(dirName);
       this.uninstallFromRegistry(dirName);
       this.records.set(dirName, {
         id: dirName,
@@ -642,7 +292,7 @@ export class ExtensionHostService {
       parsedRaw = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      await this.stopProcess(dirName);
+      await this.processManager.stopProcess(dirName);
       this.uninstallFromRegistry(dirName);
       this.records.set(dirName, {
         id: dirName,
@@ -659,7 +309,7 @@ export class ExtensionHostService {
 
     const validated = validateExtensionManifest(parsedRaw);
     if (!validated.ok) {
-      await this.stopProcess(dirName);
+      await this.processManager.stopProcess(dirName);
       this.uninstallFromRegistry(dirName);
       this.records.set(dirName, {
         id: dirName,
@@ -676,7 +326,7 @@ export class ExtensionHostService {
 
     const manifest = validated.manifest;
     if (manifest.id !== dirName) {
-      await this.stopProcess(dirName);
+      await this.processManager.stopProcess(dirName);
       this.uninstallFromRegistry(dirName);
       this.records.set(dirName, {
         id: dirName,
@@ -700,8 +350,8 @@ export class ExtensionHostService {
       prev.retryTimer = undefined;
     }
     // Always stop running subprocess on reload so updated entry code / config takes effect cleanly.
-    if (this.processes.has(extId) || this.startingPromises.has(extId)) {
-      await this.stopProcess(extId);
+    if (this.processManager.processes.has(extId) || this.processManager.startingPromises.has(extId)) {
+      await this.processManager.stopProcess(extId);
     }
 
     const record: LoadedExtensionRecord = {
@@ -719,9 +369,9 @@ export class ExtensionHostService {
 
     if (existingReg.enabled) {
       this.syncRegistryForExtension(record);
-      if (manifest.runtime === 'node' && manifest.daemon && this.started && !this.stopping) {
+      if (manifest.runtime === 'node' && manifest.daemon && this.started && !this.processManager.stopping) {
         // Non-blocking async daemon boot
-        void this.ensureProcess(extId).catch((error) => {
+        void this.processManager.ensureProcess(extId).catch((error) => {
           log.warn(`daemon extension ${extId} initial start failed`, error);
         });
       }
@@ -738,7 +388,7 @@ export class ExtensionHostService {
       record.retryTimer = undefined;
     }
     this.uninstallFromRegistry(extId);
-    await this.stopProcess(extId);
+    await this.processManager.stopProcess(extId);
     this.records.delete(extId);
   }
 
@@ -747,11 +397,8 @@ export class ExtensionHostService {
    * followed by closing the internal Host HTTP server and `extensions.db`.
    */
   async stop(): Promise<void> {
-    this.stopping = true;
-    if (this.idleTimer) {
-      clearInterval(this.idleTimer);
-      this.idleTimer = undefined;
-    }
+    this.processManager.stopping = true;
+    this.processManager.stopIdleReaper();
     for (const record of this.records.values()) {
       if (record.retryTimer) {
         clearTimeout(record.retryTimer);
@@ -759,26 +406,7 @@ export class ExtensionHostService {
       }
     }
 
-    // Drain any in-flight process startups (with bounded wait) so newly spawned children are also stopped cleanly.
-    const inFlightStarts = [...this.startingPromises.values()];
-    if (inFlightStarts.length > 0) {
-      await Promise.race([
-        Promise.allSettled(inFlightStarts),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 500);
-          t.unref?.();
-        }),
-      ]);
-    }
-
-    // Stop all active child processes in parallel under one shared deadline
-    const running = [...this.processes.values()];
-    if (running.length > 0) {
-      await this.stopProcessesInParallel(running, this.shutdownTimeoutMs);
-    }
-    this.processes.clear();
-    this.startingPromises.clear();
-    this.hostTokenToExtId.clear();
+    await this.processManager.shutdownAll();
     this.secretRefs.clear();
 
     if (this.hostServer) {
@@ -883,7 +511,7 @@ export class ExtensionHostService {
       return { ok: true };
     }
     try {
-      await this.ensureProcess(extId);
+      await this.processManager.ensureProcess(extId);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -924,8 +552,8 @@ export class ExtensionHostService {
         record.status = 'idle';
       }
       this.syncRegistryForExtension(record);
-      if (record.manifest.runtime === 'node' && record.manifest.daemon && this.started && !this.stopping) {
-        void this.ensureProcess(extId).catch((error) => {
+      if (record.manifest.runtime === 'node' && record.manifest.daemon && this.started && !this.processManager.stopping) {
+        void this.processManager.ensureProcess(extId).catch((error) => {
           log.warn(`daemon extension ${extId} start failed`, error);
         });
       }
@@ -936,7 +564,7 @@ export class ExtensionHostService {
         record.retryTimer = undefined;
       }
       this.uninstallFromRegistry(extId);
-      await this.stopProcess(extId);
+      await this.processManager.stopProcess(extId);
     }
 
     this.onGlobalChange?.();
@@ -1116,7 +744,7 @@ export class ExtensionHostService {
     }
 
     try {
-      const proc = await this.ensureProcess(extId);
+      const proc = await this.processManager.ensureProcess(extId);
       proc.inFlight += 1;
       proc.lastUsedAt = Date.now();
       try {
@@ -1271,7 +899,7 @@ export class ExtensionHostService {
         }
       }
 
-      const proc = await this.ensureProcess(extId);
+      const proc = await this.processManager.ensureProcess(extId);
       proc.inFlight += 1;
       proc.lastUsedAt = Date.now();
       try {
@@ -1389,7 +1017,7 @@ export class ExtensionHostService {
     }
 
     try {
-      const proc = await this.ensureProcess(extId);
+      const proc = await this.processManager.ensureProcess(extId);
       proc.inFlight += 1;
       proc.lastUsedAt = Date.now();
       try {
@@ -1451,7 +1079,7 @@ export class ExtensionHostService {
     }
 
     try {
-      const proc = await this.ensureProcess(extId);
+      const proc = await this.processManager.ensureProcess(extId);
       proc.inFlight += 1;
       proc.lastUsedAt = Date.now();
       try {
@@ -1673,7 +1301,7 @@ export class ExtensionHostService {
     if (!auth || !auth.startsWith('Bearer ')) return undefined;
     const token = auth.slice('Bearer '.length);
     if (!token) return undefined;
-    for (const [registeredToken, extId] of this.hostTokenToExtId) {
+    for (const [registeredToken, extId] of this.processManager.hostTokenToExtId) {
       if (timingSafeEquals(registeredToken, token)) return extId;
     }
     return undefined;
@@ -2069,404 +1697,6 @@ export class ExtensionHostService {
   }
 
   // ── Subprocess Lifecycle & Supervision ───────────────────────────────────
-
-  private async ensureProcess(extId: string): Promise<RunningProcess> {
-    const existing = this.processes.get(extId);
-    if (existing && !existing.stopping) return existing;
-
-    const inflight = this.startingPromises.get(extId);
-    if (inflight) return inflight;
-
-    const promise = this.spawnProcess(extId).finally(() => {
-      if (this.startingPromises.get(extId) === promise) {
-        this.startingPromises.delete(extId);
-      }
-    });
-    this.startingPromises.set(extId, promise);
-    return promise;
-  }
-
-  private async spawnProcess(extId: string): Promise<RunningProcess> {
-    if (this.stopping) {
-      throw new Error(`Extension host is stopping; refusing to spawn '${extId}'`);
-    }
-    const record = this.records.get(extId);
-    if (!record?.manifest || record.manifest.runtime !== 'node' || !record.manifest.entry) {
-      throw new Error(`Extension '${extId}' is not a runnable node extension`);
-    }
-    if (record.status === 'tripped') {
-      throw new Error(`Extension '${extId}' has tripped its crash circuit breaker`);
-    }
-    if (!this.db.getRegistry(extId)?.enabled || record.status === 'disabled') {
-      throw new Error(`Extension '${extId}' is disabled`);
-    }
-
-    const entryPath = path.resolve(record.dir, record.manifest.entry);
-    const relative = path.relative(record.dir, entryPath);
-    if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.existsSync(entryPath)) {
-      record.status = 'error';
-      record.error = `Entry file not found: ${record.manifest.entry}`;
-      throw new Error(record.error);
-    }
-
-    // Resolve symlinks to ensure the real entry file stays strictly inside the extension directory.
-    let realDir: string;
-    let realEntry: string;
-    try {
-      realDir = fs.realpathSync(record.dir);
-      realEntry = fs.realpathSync(entryPath);
-      const realRel = path.relative(realDir, realEntry);
-      if (realRel.startsWith('..') || path.isAbsolute(realRel) || !fs.statSync(realEntry).isFile()) {
-        throw new Error('Entry escapes extension directory');
-      }
-    } catch {
-      record.status = 'error';
-      record.error = `Entry file invalid or escapes extension directory: ${record.manifest.entry}`;
-      throw new Error(record.error);
-    }
-
-    const isCancelled = (proc?: RunningProcess): boolean =>
-      this.stopping ||
-      Boolean(proc?.stopping) ||
-      this.records.get(extId) !== record ||
-      !this.db.getRegistry(extId)?.enabled ||
-      record.status === 'disabled';
-
-    await this.ensureHostServer();
-    if (isCancelled()) {
-      throw new Error(`Extension '${extId}' cancelled before spawn`);
-    }
-
-    // 端口先 bind 再 close 交给子进程（`allocateFreePort`），中间有个窗口：同机其他进程可以抢先监听这个端口，
-    // 随后在下面的 `/health` 探测里拿到 `Bearer <extToken>`，还能冒充扩展收下工具调用。因此子进程必须回显父进程
-    // 生成的 nonce（`PI_BOT_EXT_NONCE`）：回显对不上就换端口 + 换 token 重来，别继续把 token 发给抢占者（#446 m6）。
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await this.startExtensionProcess(record, extId, realDir, realEntry, isCancelled);
-      } catch (error) {
-        if (!(error instanceof PortOwnerMismatchError)) throw error;
-        if (attempt >= MAX_SQUAT_RETRIES) {
-          record.status = 'crashed';
-          record.error = `扩展端口连续 ${attempt + 1} 次被其他进程抢占（/health 回显的启动 nonce 不匹配）`;
-          throw new Error(record.error);
-        }
-        log.warn(`extension ${extId} ${error.message}; retrying on a fresh port (#${attempt + 1})`);
-      }
-    }
-  }
-
-  /**
-   * 一次启动尝试：拿端口 → `spawn` 子进程 → 轮询 `/health` 直到它就绪。
-   *
-   * `/health` 正文必须回显 `nonce`：只认 200 不够，端口可能被同机其他进程抢先监听（#446 m6）。不回显 nonce 的
-   * 旧式扩展直接启动失败并给出改法——没有回显就没有任何办法把它和抢占者区分开。
-   */
-  private async startExtensionProcess(
-    record: LoadedExtensionRecord,
-    extId: string,
-    realDir: string,
-    realEntry: string,
-    isCancelled: (proc?: RunningProcess) => boolean,
-  ): Promise<RunningProcess> {
-    const port = await allocateFreePort();
-    if (isCancelled()) {
-      throw new Error(`Extension '${extId}' cancelled before spawn`);
-    }
-
-    const extToken = crypto.randomBytes(32).toString('hex');
-    const hostToken = crypto.randomBytes(32).toString('hex');
-    // 子进程必须在 `/health` 正文里原样回显它；父进程据此确认监听端口的确实是自己的子进程（#446 m6）。
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const reg = this.db.getRegistry(extId);
-    const config = this.resolveConfig(record.manifest, reg?.config ?? {});
-
-    record.status = 'starting';
-    record.error = undefined;
-
-    // Scrub host secrets (PI_BOT_*, LLM API keys, cloud/git/npm tokens) before injecting extension env vars.
-    const childEnv: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      if (isBlockedMcpProcessEnvVar(k)) continue;
-      childEnv[k] = v;
-    }
-    childEnv.PI_BOT_EXT_ID = extId;
-    childEnv.PI_BOT_EXT_DIR = realDir;
-    childEnv.PI_BOT_EXT_PORT = String(port);
-    childEnv.PI_BOT_EXT_TOKEN = extToken;
-    childEnv[EXT_NONCE_ENV] = nonce;
-    childEnv.PI_BOT_HOST_URL = `http://127.0.0.1:${this.hostPort}`;
-    childEnv.PI_BOT_HOST_TOKEN = hostToken;
-    childEnv.PI_BOT_EXT_CONFIG = JSON.stringify(config);
-
-    // `detached: true` 让子进程自成进程组，停止时才能用 `process.kill(-pid)` 连孙进程一起收掉（#446 m7）。
-    const child = spawn(process.execPath, [realEntry], {
-      cwd: realDir,
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      detached: true,
-    });
-
-    const proc: RunningProcess = {
-      extId,
-      child,
-      port,
-      extToken,
-      hostToken,
-      lastUsedAt: Date.now(),
-      inFlight: 0,
-      stopping: false,
-    };
-
-    this.hostTokenToExtId.set(hostToken, extId);
-    this.processes.set(extId, proc);
-
-    const capture = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
-      const currentRecord = this.records.get(extId) ?? record;
-      const lines = chunk.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
-      for (const line of lines) {
-        currentRecord.logs.push(`[${stream}] ${line.slice(0, MAX_LOG_LINE_LEN)}`);
-        if (currentRecord.logs.length > MAX_LOG_LINES) {
-          currentRecord.logs.splice(0, currentRecord.logs.length - MAX_LOG_LINES);
-        }
-      }
-    };
-    child.stdout?.on('data', (chunk: Buffer) => capture('stdout', chunk));
-    child.stderr?.on('data', (chunk: Buffer) => capture('stderr', chunk));
-
-    let exitedEarly = false;
-    let exitInfo = '';
-    let wakeWaiter: (() => void) | undefined;
-    const handleTermination = (detail: string) => {
-      if (exitedEarly) return;
-      exitedEarly = true;
-      exitInfo = detail;
-      this.hostTokenToExtId.delete(hostToken);
-      if (this.processes.get(extId) === proc) {
-        this.processes.delete(extId);
-      }
-      // Clear inflight start slot before scheduling any daemon retry so fast backoffs spawn a fresh attempt.
-      this.startingPromises.delete(extId);
-      wakeWaiter?.();
-      const currentRecord = this.records.get(extId);
-      if (!proc.stopping && !this.stopping && currentRecord === record) {
-        this.handleUnexpectedExit(currentRecord, exitInfo);
-      }
-    };
-    child.on('error', (err) => {
-      handleTermination(`spawn error: ${err.message}`);
-    });
-    child.on('exit', (code, signal) => {
-      handleTermination(`code=${String(code)} signal=${String(signal)}`);
-    });
-
-    const abortSpawned = async (reason: string): Promise<never> => {
-      proc.stopping = true;
-      this.hostTokenToExtId.delete(hostToken);
-      if (this.processes.get(extId) === proc) {
-        this.processes.delete(extId);
-      }
-      await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-      throw new Error(reason);
-    };
-
-    // Wait for /health to answer 200 OK
-    const deadline = Date.now() + this.startupTimeoutMs;
-    while (Date.now() < deadline) {
-      if (exitedEarly) {
-        throw new Error(`Extension '${extId}' exited before becoming healthy (${exitInfo})`);
-      }
-      if (isCancelled(proc)) {
-        await abortSpawned(`Extension '${extId}' stopped during startup`);
-      }
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/health`, {
-          headers: { authorization: `Bearer ${extToken}` },
-          signal: AbortSignal.timeout(500),
-        });
-        if (res.ok) {
-          if (isCancelled(proc)) {
-            await abortSpawned(`Extension '${extId}' stopped right after startup`);
-          }
-          const echoed = await readEchoedNonce(res);
-          // 先验 nonce 再用这个进程：200 可能来自抢占同一端口的其他进程。
-          if (echoed !== nonce) {
-            proc.stopping = true;
-            this.hostTokenToExtId.delete(hostToken);
-            if (this.processes.get(extId) === proc) this.processes.delete(extId);
-            await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-            if (echoed === undefined) {
-              throw new Error(
-                `Extension '${extId}' /health 未回显启动 nonce：请在 /health 响应里返回 ` +
-                  `{ "ok": true, "nonce": process.env.${EXT_NONCE_ENV} }（见 skills/plugin-author/references/host-protocol.md）`,
-              );
-            }
-            throw new PortOwnerMismatchError(
-              `/health answered 200 for extension '${extId}' but the startup nonce did not match`,
-            );
-          }
-          record.status = 'running';
-          record.crashCount = 0;
-          record.error = undefined;
-          return proc;
-        }
-      } catch (err) {
-        if (err instanceof PortOwnerMismatchError) throw err;
-        if (this.stopping || proc.stopping) throw err;
-        // Still booting
-      }
-      if (exitedEarly) {
-        throw new Error(`Extension '${extId}' exited before becoming healthy (${exitInfo})`);
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          wakeWaiter = undefined;
-          resolve();
-        }, 40);
-        wakeWaiter = () => {
-          clearTimeout(timer);
-          wakeWaiter = undefined;
-          resolve();
-        };
-      });
-    }
-
-    proc.stopping = true;
-    this.hostTokenToExtId.delete(hostToken);
-    if (this.processes.get(extId) === proc) {
-      this.processes.delete(extId);
-    }
-    this.startingPromises.delete(extId);
-    await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-    const timeoutDetail = `startup health check timed out after ${this.startupTimeoutMs}ms`;
-    if (!this.stopping && this.records.get(extId) === record && this.db.getRegistry(extId)?.enabled) {
-      this.handleUnexpectedExit(record, timeoutDetail);
-    } else {
-      record.status = 'crashed';
-      record.error = timeoutDetail;
-    }
-    throw new Error(record.error ?? timeoutDetail);
-  }
-
-  private handleUnexpectedExit(record: LoadedExtensionRecord, detail: string): void {
-    record.crashCount += 1;
-    record.lastCrashAt = Date.now();
-    record.error = `Process exited unexpectedly (${detail})`;
-
-    if (record.crashCount >= MAX_CONSECUTIVE_CRASHES) {
-      record.status = 'tripped';
-      log.error(`extension ${record.id} tripped circuit breaker after ${record.crashCount} crashes: ${detail}`);
-      this.events.publish({
-        type: 'notice',
-        data: {
-          level: 'error',
-          message: `扩展「${record.manifest?.name ?? record.id}」连续异常退出 ${record.crashCount} 次，已自动熔断暂停运行。`,
-        },
-      });
-      return;
-    }
-
-    record.status = 'crashed';
-    if (record.manifest?.daemon) {
-      const reg = this.db.getRegistry(record.id);
-      if (!reg?.enabled) return;
-      const delay = this.daemonBackoffMs[Math.min(record.crashCount - 1, this.daemonBackoffMs.length - 1)] ?? 30_000;
-      log.warn(`daemon extension ${record.id} crashed (#${record.crashCount}), restarting in ${delay}ms`);
-      record.retryTimer = setTimeout(() => {
-        record.retryTimer = undefined;
-        if (this.stopping || this.records.get(record.id) !== record) return;
-        void this.ensureProcess(record.id).catch((error) => {
-          log.warn(`daemon extension ${record.id} restart failed`, error);
-        });
-      }, delay);
-      record.retryTimer.unref?.();
-    }
-  }
-
-  private async stopProcess(extId: string): Promise<void> {
-    const existing = this.processes.get(extId);
-    if (existing) {
-      existing.stopping = true;
-    }
-    const starting = this.startingPromises.get(extId);
-    if (starting) {
-      await Promise.race([
-        starting.catch(() => undefined),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 250);
-          t.unref?.();
-        }),
-      ]);
-    }
-    const proc = this.processes.get(extId);
-    if (!proc) return;
-    await this.stopProcessesInParallel([proc], this.shutdownTimeoutMs);
-    if (this.processes.get(extId) === proc) {
-      this.processes.delete(extId);
-    }
-    this.hostTokenToExtId.delete(proc.hostToken);
-    const record = this.records.get(extId);
-    if (record && record.status === 'running') {
-      record.status = 'idle';
-    }
-  }
-
-  private async stopProcessesInParallel(procs: RunningProcess[], deadlineMs: number): Promise<void> {
-    if (procs.length === 0) return;
-    const waits = procs.map(
-      (proc) =>
-        new Promise<void>((resolve) => {
-          proc.stopping = true;
-          if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
-            resolve();
-            return;
-          }
-          proc.child.once('exit', () => resolve());
-          if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
-            resolve();
-            return;
-          }
-          // 整个进程组一起停：孙进程不会因为父进程收到 SIGTERM 就跟着退出（#446 m7）。
-          killProcessTree(proc.child, 'SIGTERM');
-        }),
-    );
-
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        for (const proc of procs) {
-          if (proc.child.exitCode === null && proc.child.signalCode === null) {
-            killProcessTree(proc.child, 'SIGKILL');
-          }
-        }
-        resolve();
-      }, deadlineMs);
-      timeoutHandle.unref?.();
-    });
-
-    await Promise.race([Promise.all(waits), timeout]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-  }
-
-  private async reapIdleProcesses(): Promise<void> {
-    if (this.stopping || this.reaping) return;
-    this.reaping = true;
-    try {
-      const now = Date.now();
-      for (const [extId, proc] of Array.from(this.processes.entries())) {
-        const record = this.records.get(extId);
-        if (record?.manifest?.daemon) continue;
-        if (proc.inFlight > 0) continue;
-        if (now - proc.lastUsedAt >= this.idleTimeoutMs) {
-          log.info(`reaping idle extension subprocess ${extId}`);
-          await this.stopProcess(extId);
-        }
-      }
-    } finally {
-      this.reaping = false;
-    }
-  }
 
   private resolveConfig(manifest: ExtensionManifest | undefined, stored: Record<string, unknown>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
