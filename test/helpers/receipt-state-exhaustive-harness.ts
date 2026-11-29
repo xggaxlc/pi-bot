@@ -1,55 +1,8 @@
-/**
- * Outbox 回执状态机穷举验证（13 条不变量，D258 + #499 判死后迟到落地 + #518 / #519 撤回意图与遗留副本）。
- *
- * 两腿一起跑：
- * 1. **序列穷举**：21 个世界事件、长度 1–4 的全序（21 + 441 + 9261 + 194481 = 204204 条）。单条与双条批交替，
- *    每条序列一个干净的回执。
- * 2. **状态图 BFS**：同一个状态只展开一次（`MAX_DEPTH` 深），把「走 4 步到不了」的形态补上——期望那条路
- *    （判死 → 短观察窗口 → 记录才落地 → 回滚 `delivered`）本身就要 6 步，4 步的枚举只到得了「刚判死」；
- *    #518-1 的最小反例（落意图 → 巡检读到 queued → abort → 过 15 分钟 → 巡检）同样要 6 步。
- *
- * 十三条不变量（每条都在每个状态上断言，见 `checkInvariants`）：
- *
- * | # | 不变量 |
- * |---|---|
- * | 1 | **单活提交**：账本自己造的提交（`id` / `:re` / `:a<k>`）里至多 1 条仍 `queued`，且它是该回执的 `active_request_id` |
- * | 2 | **至多一次送达**：转录里至多 1 条 entry |
- * | 3 | **attempt 单调**：`attempt_seq` 只增不减 |
- * | 4 | **批原子性**：`delivered` 时全部成员同一 `delivered_at`；非 `delivered` 时一个成员都不许提前盖章 |
- * | 5 | **note 只在彻底收口时写、且幂等**：至多 1 条「没能送到」；写它的那一拍必须已是 `exhausted` 且窗口已关、且底座里没有真实回执（#499）；收口后的行必须写过唯一一条 |
- * | 6 | **迟到落地自愈**：entry 已经进了转录、之后又扫过一拍、且还没对外说过「没能送到」⇒ 终态必须是 `delivered`（#499） |
- * | 7 | **窗口有界**：收窗（`next_check_at IS NULL`）之后不再复查；非 `pending` / 非 `exhausted` 的行不留 `next_check_at` |
- * | 8 | **终态吸收**：`delivered` 之后灌任何动作都不改 `delivered_at`、不新增提交 / entry / note |
- * | 9 | **`stop_recovery` 无限次且不耗配额**：连 12 次 Stop 都是 `attempt_seq + 1`、`failure_retries` 恒 0 |
- * | 10 | **并发互斥**：`initial` / `sweep` / `flush` / `stop_recovery` 正面交错也只有一次提交 |
- * | 11 | **撤回意图不落终态、也不占退避**：`withdrawn_at` 非空时行必然是 `pending` 且 `next_check_at IS NULL`（#518-1） |
- * | 12 | **判死不许越过撤回意图**：Stop 真把那条排队提交打死了、账本又没推进过 attempt，就不许判死它（#508-1 / #518-1） |
- * | 13 | **没撤回成功的旧副本 ID 不许丢**：底座里还在排队的 `receipt-copy:` 必须留在 `legacy_copies_json` 里，或被收编成唯一 active（#519-3） |
- *
- * 模型边界（都是「本 PR 不改」的已知洞，写在这里免得下一个人以为覆盖到了）：
- * 1. **窗口之外**才落地的那条路账本不会再看第二眼——那是有界扫描的取舍（要么无穷期复查所有 `exhausted` 行，
- *    要么接受极小概率的残留假失败，这里选后者）。模型允许窗外落地，但禁止因它撤销已公布的失败。
- * 2. **旧 id 与排队项同时落地**：D258 之后运行期没有「撤掉排队副本」的动作（只有启动对账会撤），所以模型不在
- *    「active 还在排队」时构造旧 id 落地——那是重复回执的另一个洞（要运行期撤回端口才治得了），不在这批里。
- * 3. **世界注入的旧副本**（`legacy_copy`）只注入一条，且只在会话还在时注入：旧副本是升级前遗留在底座队列里的
- *    真实提交，会话都没了就自然没有底座队列可读，`resolveTarget` 也永远解析不出来——那种组合在模型里没有意义。
- * 4. **启动对账不插进 Stop 的在途窗口**（`reconcile_legacy` 在 `stopPendingAt !== null` 时不发生）：它是启动那
- *    一刻的一次性动作，那时的队列还没有任何在途 Stop；让它和「意图已落库、abort 还没跑」抢跑，构造出的是
- *    「对账帮着清掉意图、abort 才落地」这种生产里不存在的中断顺序。
- *
- * 为什么 `target_missing` 下豁免 inv5 的「不许与真实回执并存」/ inv6 / inv12 / inv13 不算稀释：`resolveTarget` 返回 `undefined` 意味着**没有任何底座
- * 可以读**（`readRecord` 在生产里按会话读，会话都没了就什么都读不到）。模型手里的那几条底座记录此时只剩
- * 「世界事件留下的壳子」，既不表示真在途，也不可能被账本复查到——断言它反而是在要求实现去读一张不存在的会话。
- * 豁免只针对这一种「账本根本无路可走」的世界状态，且被豁免的仍受 inv5 / inv7（必须收口成 `exhausted` + 唯一一条 note）约束。
- */
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync, gunzipSync } from 'node:zlib';
-import test, { after } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
-const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
-const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
+const { createEmptyLedger } = await import('./workitems-ledger.js');
+const { createReceiptOutbox } = await import('../../src/runtime/receipt-outbox.js');
 const {
   RECEIPT_LATE_LANDING_WATCH_MS,
   clearReceiptWithdrawn,
@@ -58,24 +11,49 @@ const {
   markReceiptWithdrawn,
   receiptRequestHistory,
   setLegacyCopies,
-} = await import('../src/runtime/receipt-outbox-store.js');
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
-const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
+} = await import('../../src/runtime/receipt-outbox-store.js');
+type ReceiptRecord = import('../../src/runtime/delivery-confirm.js').ReceiptRecord;
+const { RECEIPT_GIVE_UP_MS } = await import('../../src/runtime/delivery-sweep.js');
 const { reportBatchRequestId, reportRequestId } = await import(
-  '../src/runtime/work-ids.js'
+  '../../src/runtime/work-ids.js'
 );
-type ReceiptOutbox = import('../src/runtime/receipt-outbox.js').ReceiptOutbox;
-type ReceiptOutboxRow = import('../src/runtime/receipt-outbox-store.js').ReceiptOutboxRow;
+type ReceiptOutbox = import('../../src/runtime/receipt-outbox.js').ReceiptOutbox;
+type ReceiptOutboxRow = import('../../src/runtime/receipt-outbox-store.js').ReceiptOutboxRow;
 
-const T0 = 1_700_000_000_000;
+export { RECEIPT_GIVE_UP_MS, getReceipt };
+
+export const T0 = 1_700_000_000_000;
 /** 世界注入的旧副本 id 前缀（升级前 `receipt-copy:` 那批）。 */
-const LEGACY_COPY_PREFIX = 'receipt-copy:';
+export const LEGACY_COPY_PREFIX = 'receipt-copy:';
 
-/** 当前正在跑的那条序列（断言失败时直接打出来：穷举器的报错必须能定位到最小反例）。 */
-let currentSequence: readonly Action[] = [];
-const seqLabel = () => (currentSequence.length === 0 ? '（起点）' : currentSequence.join(' → '));
+/**
+ * 当前正在跑的那条序列（断言失败时直接打出来：穷举器的报错必须能定位到最小反例）。
+ *
+ * 测试文件持有可赋值的模块级 `let currentSequence`，通过 {@link bindCurrentSequence} 把 getter / setter
+ * 交给本模块：ESM 不能给导入进来的 `let` 赋值，用例正文里的 `currentSequence = …` 才能保持一字不改。
+ */
+export type CurrentSequenceBinding = {
+  get: () => readonly Action[];
+  set: (s: readonly Action[]) => void;
+};
 
-interface SimHarness {
+let currentSequenceBinding: CurrentSequenceBinding | undefined;
+
+export function bindCurrentSequence(binding: CurrentSequenceBinding): void {
+  currentSequenceBinding = binding;
+}
+
+function getCurrentSequence(): readonly Action[] {
+  return currentSequenceBinding?.get() ?? [];
+}
+
+function setCurrentSequence(sequence: readonly Action[]): void {
+  currentSequenceBinding?.set(sequence);
+}
+
+const seqLabel = () => (getCurrentSequence().length === 0 ? '（起点）' : getCurrentSequence().join(' → '));
+
+export interface SimHarness {
   /** 底座（内存 Map）：`requestId → 提交记录`。 */
   submissions: Map<string, ReceiptRecord & { submissionId: number }>;
   /** 最近一次进转录的 requestId（不变量 2：至多 1 条）。 */
@@ -109,7 +87,7 @@ interface SimHarness {
   stopPendingAt: number | null;
 }
 
-interface Ctx {
+export interface Ctx {
   readonly receiptId: string;
   readonly memberIds: readonly string[];
   readonly sim: SimHarness;
@@ -118,12 +96,8 @@ interface Ctx {
 }
 
 /** 整份穷举共用一条内存库：每条序列只重置数据，不重建表（否则 13 万条序列光是建库就够慢）。 */
-const db = new DatabaseSync(':memory:');
+export const db = new DatabaseSync(':memory:');
 createEmptyLedger(db, T0);
-
-after(() => {
-  db.close();
-});
 
 function resetReceiptRows(memberIds: readonly string[], receiptId: string, isBatch: boolean): void {
   db.exec('DELETE FROM receipts; DELETE FROM receipt_work_items; DELETE FROM work_items;');
@@ -147,7 +121,7 @@ function resetReceiptRows(memberIds: readonly string[], receiptId: string, isBat
 }
 
 /** 一条干净的回执 + 一套真 Outbox（判定 / 巡检 / 对账 / 回滚全走生产实现，只有底座的其它端口是内存假货）。 */
-function setup(isBatch: boolean): Ctx {
+export function setup(isBatch: boolean): Ctx {
   const memberIds = isBatch ? ['b1', 'b2'] : ['s1'];
   const receiptId = isBatch ? reportBatchRequestId('dm-1', T0) : reportRequestId(memberIds[0]!);
   resetReceiptRows(memberIds, receiptId, isBatch);
@@ -214,7 +188,7 @@ function setup(isBatch: boolean): Ctx {
  * 前缀树里父子序列共用同一份状态，每条序列只多跑**一个**动作而不是从零重放——否则 13 万条长度 1–4 的序列
  * 要跑 52 万步，光 `db.prepare` 就够把门禁拖慢一分钟。
  */
-function cloneSim(sim: SimHarness): SimHarness {
+export function cloneSim(sim: SimHarness): SimHarness {
   return {
     submissions: new Map(sim.submissions),
     entries: [...sim.entries],
@@ -233,7 +207,7 @@ function cloneSim(sim: SimHarness): SimHarness {
   };
 }
 
-function restoreSim(sim: SimHarness, snapshot: SimHarness): void {
+export function restoreSim(sim: SimHarness, snapshot: SimHarness): void {
   sim.submissions = snapshot.submissions;
   sim.entries = snapshot.entries;
   sim.notes = snapshot.notes;
@@ -263,7 +237,7 @@ function isLedgerRequestId(id: string): boolean {
 }
 
 /** 每条动作之后都查一遍：1 单活提交 / 2 至多一次送达 / 3 attempt 单调 / 4 批原子性 / 5 note / 6 迟到落地自愈 / 7 窗口有界 / 11–13。 */
-function checkInvariants(
+export function checkInvariants(
   ctx: Ctx,
   /** 这次动作之前的现场：用来判「这一拍是不是刚写了 note / 刚落了 entry」（note 的时机是结构性要求，不能只看终态）。 */
   before?: { readonly notesBefore: number; readonly entriesBefore: number },
@@ -397,7 +371,7 @@ function checkInvariants(
   return row;
 }
 
-type Action =
+export type Action =
   | 'initial'
   | 'sweep'
   | 'flush'
@@ -432,7 +406,7 @@ type Action =
  * 之后进程都可能退出，而巡检也可能**在意图已落库、abort 还没发生**的那一拍读到 `queued`。原来那个复合动作
  * 一次跑完三步，`withdrawn_at` 这个维度在模型里根本不存在，所以把 #518-1 回退掉穷举器照样全绿。
  */
-const ACTIONS: readonly Action[] = [
+export const ACTIONS: readonly Action[] = [
   'initial',
   'sweep',
   'flush',
@@ -480,7 +454,7 @@ const ACTION_DOC: Record<Action, string> = {
   toggle_withdraw_failure: '底座撤回端口这次抛错（#518-3）',
 };
 
-function landEntry(ctx: Ctx, requestId: string, submissionId: number): void {
+export function landEntry(ctx: Ctx, requestId: string, submissionId: number): void {
   const current = getReceipt(db, ctx.receiptId);
   if (!current || current.status !== 'exhausted' || current.nextCheckAt !== null) {
     ctx.sim.landedBeforeWindowClosed = true;
@@ -495,7 +469,7 @@ function landEntry(ctx: Ctx, requestId: string, submissionId: number): void {
   });
 }
 
-function dieSubmission(ctx: Ctx, requestId: string, record: ReceiptRecord & { submissionId: number }): void {
+export function dieSubmission(ctx: Ctx, requestId: string, record: ReceiptRecord & { submissionId: number }): void {
   ctx.sim.submissions.set(requestId, {
     type: 'input',
     status: 'unanswered',
@@ -523,9 +497,9 @@ function canLand(ctx: Ctx): boolean {
   return !ctx.sim.targetMissing && ctx.sim.entries.length === 0;
 }
 
-async function runAction(ctx: Ctx, action: Action): Promise<void> {
+export async function runAction(ctx: Ctx, action: Action): Promise<void> {
   // 序列标签由这里维护：断言失败时打出来的就是最小反例（穷举器的报错必须能直接抄进 issue）。
-  currentSequence = [...currentSequence, action];
+  setCurrentSequence([...getCurrentSequence(), action]);
   const row = getReceipt(db, ctx.receiptId)!;
   const active = ctx.sim.submissions.get(row.activeRequestId);
   const before = { notesBefore: ctx.sim.notes.length, entriesBefore: ctx.sim.entries.length };
@@ -662,7 +636,7 @@ async function runAction(ctx: Ctx, action: Action): Promise<void> {
 }
 
 /** 状态规范形式（BFS 去重用）：只留会影响下一步判定的自由度。 */
-function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
+export function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
   const { sim } = ctx;
   // 首交身份固定；其余按世界产生提交的先后编号，不按字符串格式排序。
   const ids = new Map<string, number>([[ctx.receiptId, 0]]);
@@ -699,7 +673,7 @@ function stateKey(ctx: Ctx, row: ReceiptOutboxRow): string {
 }
 
 /** 等量替换也要报出两侧的语义状态；限制示例数而不是截断总数。 */
-function assertStateSet(expected: Set<string>, actual: Set<string>): void {
+export function assertStateSet(expected: Set<string>, actual: Set<string>): void {
   const diff = (a: Set<string>, b: Set<string>) => [...a].filter(k => !b.has(k)).sort();
   const added = diff(actual, expected);
   const removed = diff(expected, actual);
@@ -710,32 +684,8 @@ function assertStateSet(expected: Set<string>, actual: Set<string>): void {
   ].join('\n'));
 }
 
-test('状态集合诊断展示等量替换的两侧', () => {
-  assert.throws(() => assertStateSet(new Set(['closed']), new Set(['delivered'])), /\+ delivered\n- closed/);
-});
-
-test('状态键保留身份关系，不依赖请求 ID 格式', async () => {
-  const ctx = setup(false);
-  await runAction(ctx, 'initial');
-  await runAction(ctx, 'stop_withdraw_active');
-  await runAction(ctx, 'legacy_copy');
-  const row = getReceipt(db, ctx.receiptId)!;
-  const sim = ctx.sim;
-  const key = stateKey(ctx, row);
-  const rename = (id: string) => [...id].reverse().join('') + '@';
-  const renamed = { ...ctx, receiptId: rename(ctx.receiptId), sim: {
-    ...sim, submissions: new Map([...sim.submissions].map(([id, rec]) => [rename(id), rec])),
-    entries: sim.entries.map(rename), legacyCopyId: rename(sim.legacyCopyId!),
-    stopAborted: { ...sim.stopAborted!, requestId: rename(sim.stopAborted!.requestId) },
-  } };
-  assert.equal(stateKey(renamed, { ...row, activeRequestId: rename(row.activeRequestId),
-    legacyCopies: { ...row.legacyCopies!, copies: row.legacyCopies!.copies.map(rename) },
-  }), key);
-  assert.notEqual(stateKey(ctx, { ...row, activeRequestId: ctx.receiptId }), key);
-});
-
 /** Inv 8：终态吸收 —— `delivered` 之后灌任何动作都不改终态、不新增提交 / entry / note。 */
-async function checkAbsorbing(ctx: Ctx): Promise<void> {
+export async function checkAbsorbing(ctx: Ctx): Promise<void> {
   const snap = getReceipt(db, ctx.receiptId)!;
   if (snap.status !== 'delivered') return;
   const submissionsBefore = ctx.sim.submissions.size;
@@ -758,280 +708,4 @@ async function checkAbsorbing(ctx: Ctx): Promise<void> {
 }
 
 /** 21 个事件、长度 1–4 的全序条数（钉住规模，防止悄悄缩水）。 */
-const SEQUENCE_COUNT = ACTIONS.length + ACTIONS.length ** 2 + ACTIONS.length ** 3 + ACTIONS.length ** 4;
-
-test('1. 序列穷举：21 个事件、长度 1–4 共 204204 条（前缀树，单条 / 双条批都跑到）+ 状态图去重穷举，13 条不变量全程成立', async (t) => {
-  let sequences = 0;
-  const path: Action[] = [];
-
-  /**
-   * 前缀树遍历：走一条「世界事件」的长前缀，边上的每一个节点本身也是一条序列（长度 1–4 的全体）。
-   *
-   * 父子序列共享同一份状态（`SAVEPOINT` + {@link cloneSim} 回滚），每个前缀只执行一次。
-   * 回执形状（单条 / 批）由**首动作**决定（单条 / 批交替），这样每棵子树内部形状一致、前缀才能共享。
-   */
-  async function branch(ctx: Ctx): Promise<void> {
-    const depth = path.length;
-    for (const action of ACTIONS) {
-      const tag = `seq_${depth}`;
-      db.exec(`SAVEPOINT ${tag}`);
-      const simSnap = cloneSim(ctx.sim);
-      const prevSeq = ctx.prevAttemptSeq;
-      path.push(action);
-      currentSequence = path.slice(0, -1);
-      await runAction(ctx, action);
-      sequences += 1;
-      await checkAbsorbing(ctx);
-      if (path.length < 4) await branch(ctx);
-      path.pop();
-      db.exec(`ROLLBACK TO ${tag}`);
-      db.exec(`RELEASE ${tag}`);
-      restoreSim(ctx.sim, simSnap);
-      ctx.prevAttemptSeq = prevSeq;
-    }
-  }
-
-  const seqStartedAt = Date.now();
-  for (let rootIndex = 0; rootIndex < ACTIONS.length; rootIndex += 1) {
-    const first = ACTIONS[rootIndex]!;
-    const ctx = setup(rootIndex % 2 === 1);
-    path.push(first);
-    currentSequence = [];
-    await runAction(ctx, first);
-    sequences += 1;
-    await checkAbsorbing(ctx);
-    await branch(ctx);
-    path.pop();
-  }
-  assert.equal(SEQUENCE_COUNT, 204_204, '字母表规模变了就同步改这条常量与文件头');
-  assert.equal(sequences, SEQUENCE_COUNT, '序列规模不许悄悄缩水（19 + 361 + 6859 + 130321）');
-  t.diagnostic(`序列穷举 ${sequences} 条：${Date.now() - seqStartedAt}ms`);
-
-  // 第二条腿：状态图穷举。同一个状态只展开一次，深度不受组合数约束——「扫到落地 → 判死 → 窗口 → 落地 →
-  // 回滚」这条期望路径本身要 6 步，#518-1 的最小反例也是 6 步，4 步的序列枚举只到得了「刚判死」。
-  // 同样用 `SAVEPOINT` 在状态之间跳。
-  const MAX_DEPTH = 10;
-  const bfsStartedAt = Date.now();
-  const root = setup(false);
-  const seen = new Set<string>([stateKey(root, checkInvariants(root))]);
-  let states = 1;
-  const statePath: Action[] = [];
-
-  async function expand(ctx: Ctx, depth: number): Promise<void> {
-    if (depth >= MAX_DEPTH) return;
-    for (const action of ACTIONS) {
-      const tag = `bfs_${depth}`;
-      db.exec(`SAVEPOINT ${tag}`);
-      const simSnap = cloneSim(ctx.sim);
-      const prevSeq = ctx.prevAttemptSeq;
-      statePath.push(action);
-      currentSequence = statePath.slice(0, -1);
-      await runAction(ctx, action);
-      const key = stateKey(ctx, checkInvariants(ctx));
-      if (!seen.has(key)) {
-        seen.add(key);
-        states += 1;
-        await expand(ctx, depth + 1);
-      }
-      statePath.pop();
-      db.exec(`ROLLBACK TO ${tag}`);
-      db.exec(`RELEASE ${tag}`);
-      restoreSim(ctx.sim, simSnap);
-      ctx.prevAttemptSeq = prevSeq;
-    }
-  }
-
-  await expand(root, 0);
-  // 有意改变模型时先查看默认报错中的增删项，确认后用 UPDATE_RECEIPT_STATES=1 更新夹具。
-  const fixture = new URL('./fixtures/receipt-states.jsonl.gz', import.meta.url);
-  const sorted = [...seen].sort();
-  if (process.env.UPDATE_RECEIPT_STATES === '1') {
-    writeFileSync(fixture, gzipSync(sorted.join('\n') + '\n'));
-  }
-  assertStateSet(new Set(gunzipSync(readFileSync(fixture)).toString().trimEnd().split('\n')), seen);
-  t.diagnostic(`状态图去重穷举：${states} 个可达状态，${Date.now() - bfsStartedAt}ms`);
-});
-
-test('2. 定点路径（#499 现场）：判死 → 窗口内 entry 落地 → 下一拍回滚 delivered、不写 note；窗口过期则收窗写 note 并退出扫描', async () => {
-  currentSequence = [];
-  // 2a 窗口内落地 → 回滚
-  const heal = setup(false);
-  await runAction(heal, 'initial');
-  await runAction(heal, 'die_active');
-  await runAction(heal, 'advance_16m');
-  await runAction(heal, 'sweep');
-  let row = checkInvariants(heal);
-  assert.equal(row.status, 'exhausted', '15 分钟 + 死记录 → 判死');
-  assert.ok((row.nextCheckAt ?? 0) > heal.sim.now, '判死即进观察窗口');
-  assert.deepEqual(heal.sim.notes, [], '判死那一拍不写 note');
-
-  await runAction(heal, 'land_after_exhaust');
-  row = checkInvariants(heal);
-  assert.equal(row.status, 'exhausted', '落地之后、巡检之前还允许停在 exhausted（合法窗口）');
-  await runAction(heal, 'sweep');
-  row = checkInvariants(heal);
-  assert.equal(row.status, 'delivered', '窗口内落地 → 回滚成 delivered');
-  assert.equal(row.nextCheckAt, null, '回滚后不再留在扫描里');
-  assert.deepEqual(heal.sim.notes, [], '回滚后一个字都不许写「没能送到」');
-
-  // 2b 窗口过期 → 收窗写 note，之后彻底退出扫描（有界）
-  currentSequence = [];
-  const expire = setup(false);
-  await runAction(expire, 'initial');
-  await runAction(expire, 'die_active');
-  await runAction(expire, 'advance_16m');
-  await runAction(expire, 'sweep');
-  assert.equal(expire.sim.notes.length, 0);
-  await runAction(expire, 'advance_20m');
-  await runAction(expire, 'sweep');
-  row = checkInvariants(expire);
-  assert.equal(row.status, 'exhausted');
-  assert.equal(row.nextCheckAt, null, '收窗后 next_check_at 必须清掉');
-  assert.equal(expire.sim.notes.length, 1, '收窗时才写唯一一条「没能送到」');
-
-  // 窗口之外才落地：账本不再看第二眼（有界扫描的取舍），状态与 note 都不动
-  const expiredRow = checkInvariants(expire);
-  landEntry(expire, expiredRow.activeRequestId, expire.sim.nextSubId++);
-  await runAction(expire, 'sweep');
-  assert.equal(checkInvariants(expire).status, 'exhausted', '窗口外不再复查（扫描有界）');
-  assert.equal(expire.sim.notes.length, 1);
-});
-
-test('3. 连续 12 次 Stop 撤回恢复 + 超过 15 分钟后的 Stop 恢复（不耗故障配额，全员原子落地）', async () => {
-  currentSequence = [];
-  const ctx = setup(true);
-  await runAction(ctx, 'initial');
-
-  for (let round = 1; round <= 12; round += 1) {
-    if (round === 10) ctx.sim.now = T0 + RECEIPT_GIVE_UP_MS + 120_000;
-    await runAction(ctx, 'stop_withdraw_active');
-    const row = checkInvariants(ctx);
-    assert.equal(row.attemptSeq, round);
-    assert.equal(row.failureRetries, 0, 'Stop 撤回恢复绝不消耗 failure_retries');
-    assert.equal(row.status, 'pending');
-    assert.equal(row.withdrawnAt, null, '恢复跑完就该清掉撤回意图');
-  }
-
-  await runAction(ctx, 'land_active');
-  await runAction(ctx, 'sweep');
-  const finalRow = checkInvariants(ctx);
-  assert.equal(finalRow.status, 'delivered');
-  assert.equal(finalRow.activeRequestId, `${ctx.receiptId}:a12`);
-});
-
-test('4. 并发交错 initial + sweep + flush + stop_recovery 通过单写者互斥全序化', async () => {
-  currentSequence = [];
-  const ctx = setup(true);
-  await Promise.all([
-    ctx.outbox.reconcile(ctx.receiptId, 'initial'),
-    ctx.outbox.sweepDueOnce(),
-    ctx.outbox.flushPendingOnce(),
-  ]);
-  assert.equal(ctx.sim.submissions.size, 1, '并发三重调用只能产生 1 次提交');
-  const firstId = getReceipt(db, ctx.receiptId)!.activeRequestId;
-
-  // 把第一交置为被 Stop 撤回，同时触发 recoverWithdrawn 与 sweepDueOnce
-  const first = ctx.sim.submissions.get(firstId)!;
-  dieSubmission(ctx, firstId, first);
-  await Promise.all([ctx.outbox.recoverWithdrawn(firstId), ctx.outbox.sweepDueOnce()]);
-
-  assert.equal(ctx.sim.submissions.size, 2, '只应前进到唯一一次新提交 (:re)');
-  checkInvariants(ctx);
-});
-
-test('5. 定点路径（#518-1 现场，6 步）：意图已落库、abort 还没跑到时巡检先读到 queued → 跨重启证据绝不许被擦掉', async () => {
-  currentSequence = [];
-  const ctx = setup(false);
-  await runAction(ctx, 'initial');
-  // Stop 落了意图，进程还没走到 abort；巡检这一拍读到 `queued`（#518-1 的窗口）。
-  await runAction(ctx, 'stop_mark_withdrawn');
-  let row = checkInvariants(ctx);
-  assert.notEqual(row.withdrawnAt, null, '前提：意图已落库');
-  await runAction(ctx, 'sweep');
-  row = checkInvariants(ctx);
-  assert.notEqual(row.withdrawnAt, null, '巡检读到 queued 绝不许清掉跨重启撤回证据');
-  assert.equal(row.nextCheckAt, null, '带意图等待时不许被退避推走（否则重启后的巡检还要多等一拍）');
-
-  // 随后 abort 真的打死了那条提交，且进程在恢复之前退出；过 15 分钟之后重启巡检必须按 stop_recovery 补齐。
-  await runAction(ctx, 'stop_abort');
-  await runAction(ctx, 'advance_16m');
-  await runAction(ctx, 'sweep');
-  row = checkInvariants(ctx);
-  assert.equal(row.status, 'pending', '撤回不是故障：绝不许超时判死');
-  assert.equal(row.attemptSeq, 1, '无损推进到 :re');
-  assert.equal(row.failureRetries, 0, '不消耗故障配额');
-  assert.equal(row.withdrawnAt, null, '推进后才清意图');
-  assert.deepEqual(ctx.sim.notes, [], '一个字都不许写「没能送到」');
-  assert.equal(ctx.sim.submissions.get(`${ctx.receiptId}:re`)?.status, 'queued');
-});
-
-test('6. 定点路径（#518-2 / #518-3）：升级遗留副本 —— 已落地就撤掉多余在途、撤回失败就留着 ID 下次启动重试', async () => {
-  currentSequence = [];
-  // 6a) 原件已进转录 + 旧副本还在排队 → 启动对账盖章送达，并把那条副本撤掉。
-  const landed = setup(false);
-  await runAction(landed, 'initial');
-  await runAction(landed, 'land_active');
-  await runAction(landed, 'legacy_copy');
-  await runAction(landed, 'reconcile_legacy');
-  let row = checkInvariants(landed);
-  assert.equal(row.status, 'delivered', '原件已进转录 → 盖章送达');
-  assert.equal(row.legacyCopies, null, '副本撤掉之后不许再留标记');
-  const copyId = `${LEGACY_COPY_PREFIX}${landed.receiptId}:1`;
-  assert.notEqual(landed.sim.submissions.get(copyId)?.status, 'queued', '多余的在途副本必须被真撤回');
-
-  // 6b) 撤回端口抛错 → 副本 ID 必须留着，下次启动再撤（#518-3）。
-  const failing = setup(false);
-  await runAction(failing, 'initial');
-  await runAction(failing, 'land_active');
-  await runAction(failing, 'legacy_copy');
-  await runAction(failing, 'toggle_withdraw_failure');
-  await runAction(failing, 'reconcile_legacy');
-  row = checkInvariants(failing);
-  const failingCopyId = `${LEGACY_COPY_PREFIX}${failing.receiptId}:1`;
-  assert.equal(row.status, 'delivered');
-  assert.deepEqual(row.legacyCopies?.copies, [failingCopyId], '撤回失败绝不许把待清理的副本 ID 丢掉');
-  assert.equal(failing.sim.submissions.get(failingCopyId)?.status, 'queued');
-
-  // 下一次启动重试成功 → 副本撤掉、标记清空。
-  await runAction(failing, 'toggle_withdraw_failure');
-  await runAction(failing, 'reconcile_legacy');
-  row = checkInvariants(failing);
-  assert.equal(row.legacyCopies, null, '重试成功后清标记');
-  assert.notEqual(failing.sim.submissions.get(failingCopyId)?.status, 'queued');
-
-  // 6c) pending + 双在途（原件与副本都还排队）→ 只留最早那条收编成唯一 active，另一条撤掉。
-  const adopt = setup(false);
-  await runAction(adopt, 'initial');
-  await runAction(adopt, 'legacy_copy');
-  await runAction(adopt, 'reconcile_legacy');
-  row = checkInvariants(adopt);
-  assert.equal(row.status, 'pending');
-  assert.equal(row.activeRequestId, adopt.receiptId, '只留最早那条（首交）在途');
-  assert.equal(row.legacyCopies, null, '副本撤掉之后清标记');
-  assert.equal(
-    [...adopt.sim.submissions.values()].filter((record) => record.status === 'queued').length,
-    1,
-    '账本只允许一条在途提交',
-  );
-});
-
-test('7. 定点路径（#518-4 现场）：窗口内最后一次巡检之后、截止之前落地 → 收窗前锁内终检治愈，绝不写 note', async () => {
-  currentSequence = [];
-  const ctx = setup(false);
-  await runAction(ctx, 'initial');
-  await runAction(ctx, 'die_active');
-  await runAction(ctx, 'advance_16m');
-  await runAction(ctx, 'sweep'); // 判死 + 开观察窗口
-  let row = checkInvariants(ctx);
-  assert.equal(row.status, 'exhausted');
-  assert.ok((row.nextCheckAt ?? 0) > ctx.sim.now, '判死即进观察窗口');
-
-  // 窗口内落地，但后续没有任何一拍扫到它；下一拍到来时已经过了截止时刻（#518-4 的现场）。
-  await runAction(ctx, 'land_after_exhaust');
-  await runAction(ctx, 'advance_20m');
-  await runAction(ctx, 'sweep');
-  row = checkInvariants(ctx);
-  assert.equal(row.status, 'delivered', '收窗写「没能送到」之前必须先在锁内复核底座');
-  assert.equal(row.nextCheckAt, null);
-  assert.deepEqual(ctx.sim.notes, [], '真实回执已进转录，一个字都不许写「没能送到」');
-});
+export const SEQUENCE_COUNT = ACTIONS.length + ACTIONS.length ** 2 + ACTIONS.length ** 3 + ACTIONS.length ** 4;
