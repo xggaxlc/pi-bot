@@ -5,7 +5,7 @@ import {
   ipLiteralOf,
   isBlockedHostname,
   isBlockedIp,
-} from '../plugins/net-guard.js';
+} from '../domain/net-guard.js';
 import { runCommandWithTimeout } from './extension-authoring-cmd.js';
 
 export type GitCloneRunner = (input: {

@@ -295,7 +295,7 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 - **不包哪些工具**（按规格）：`read` / `write` / `edit` / `bash` / `list_dir`（工作区文件里就是本仓库 AGENTS，产品上就是指令）、记忆工具、远程写/改的成功句（那是我们的句子；那几个工具已按 R-e / D179 删除）。
 - **MCP 非文本块**包不住：`wrapLlmBlocks` 把每个文本块各自包一层，图片 / 音频 / 资源原样保留，另在结果最前面补一条 `externalNotice` 说明「有 N 个非文本块无法包裹，同样不可信」。副作用是文本块位置从 0 变 1（改断言时注意），模型侧只多一条文本。
 
-**出站防护 —— `src/plugins/net-guard.ts`**
+**出站防护 —— `src/domain/net-guard.ts`**
 
 - `web_fetch` 走 `guardedFetch`（结果按 G-4 包）。
 - **为什么不用全局 `fetch`**：Node 24 的内置 `fetch` **静默忽略** `lookup` / `connect`（实测一次都没回调，不报错），把外部 `undici` 的 `Agent` 传给 `dispatcher` 直接报 `invalid onRequestStart method`（外部 undici 与内置的 dispatcher 协议不兼容）。只有 `node:http(s)` 的 `lookup` 选项能把「判过的地址」钉到连接上，所以重定向与 gzip / deflate / br 解压自己写。**不要**为了少写几十行改回 `fetch`。

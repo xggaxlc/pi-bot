@@ -1,7 +1,7 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { wrapExternal } from '../domain/external-content.js';
-import { guardedFetch, type GuardedFetchOptions } from './net-guard.js';
+import { guardedFetch, type GuardedFetchOptions } from '../domain/net-guard.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /** Real network tools: no canned answers. A failure is reported as a failure, never as fake data. */

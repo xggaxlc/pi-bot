@@ -100,7 +100,7 @@ plugins/extensions-mgmt.ts  ──经 PluginServices──►  ExtensionAuthorin
 threads.ts / platform-boot.ts  ──经 userExtensions 鸭子类型──►  HostService 的两个方法
 
 extension-host-sanitize.ts  ──value──►  domain/external-content.ts   （分层允许清单指向此文件）
-extension-authoring-git.ts  ──value──►  plugins/net-guard.ts          （分层允许清单指向此文件）
+extension-authoring-git.ts  ──value──►  domain/net-guard.ts
 extension-host*  不 import  extension-authoring*
 ```
 
@@ -129,7 +129,7 @@ extension-host*  不 import  extension-authoring*
 | --- | --- |
 | `src/runtime/extension-authoring-paths.ts` | （A1）限额常量、id / 相对路径 / 越界 / 符号链接、`builtinIdConflictError`、`assertSafeExtId`。不依赖其它 authoring 模块。 |
 | `src/runtime/extension-authoring-cmd.ts` | （A3）`scrubProcessEnv`、`runCommandWithTimeout`、语法 / npm / git 超时常量。依赖 `domain/mcp-secrets.ts`。 |
-| `src/runtime/extension-authoring-git.ts` | （A2）三个 `validateGit*`、`GitCloneRunner` / `DnsLookupFn`、`defaultGitCloneRunner`、`InstallFromGitInput`，以及 `resolveGitClonePins`（DNS 解析 + 拒内网，供 `installFromGit` 使用，让 facade 不必再 import `net-guard`）。依赖 `plugins/net-guard.ts` 与 cmd。 |
+| `src/runtime/extension-authoring-git.ts` | （A2）三个 `validateGit*`、`GitCloneRunner` / `DnsLookupFn`、`defaultGitCloneRunner`、`InstallFromGitInput`，以及 `resolveGitClonePins`（DNS 解析 + 拒内网，供 `installFromGit` 使用，让 facade 不必再 import `net-guard`）。依赖 `domain/net-guard.ts` 与 cmd。 |
 | `src/runtime/extension-authoring-fs.ts` | （A4）列举 / 复制 / 体积 / 原子交换、备份上限与克隆体积上限，以及备份列举 / 活目录备份 / 草稿 id 列举。 |
 | `src/runtime/extension-authoring-test.ts` | `testDraft` 实现本体，以及 `TestDraftToolCall` / `TestDraftCardAction` / `TestDraftInput` / `TestDraftResult`。value 导入 `./extension-host.js` 来 `new ExtensionHostService`（这是定案允许的方向；禁止反向依赖）。不 import 旧 authoring facade。 |
 | `src/runtime/extension-authoring.ts`（facade） | （A5）`ExtensionAuthoringService` 与全部 Input/Result 类型（含从 fs / git / test 再导出的类型），以及 `validateDirectory` / `inspect` / `saveDraft` / `applyDraft` / `rollback` / `manage` / `install*`。`testDraft` 是注入 `host` / 草稿目录 / `validateDirectory` 的薄委托。薄装配：注入 `host`、`gitCloneRunner`、`dnsLookup`。继续 value 导入 `./extension-host.js`。 |
@@ -154,7 +154,7 @@ extension-authoring.ts
   → extension-authoring-paths.ts     （无内部依赖）
   → extension-authoring-cmd.ts       → domain/mcp-secrets.ts
   → extension-authoring-fs.ts
-  → extension-authoring-git.ts       → plugins/net-guard.ts
+  → extension-authoring-git.ts       → domain/net-guard.ts
                                      → extension-authoring-cmd.ts
   → extension-authoring-test.ts      → extension-host.ts（value）
                                      → extension-authoring-cmd / fs / paths

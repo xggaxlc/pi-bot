@@ -19,7 +19,7 @@ import {
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 import { refreshProviderCatalog } from '../domain/provider-refresh.js';
-import { guardedFetch } from '../plugins/net-guard.js';
+import { guardedFetch } from '../domain/net-guard.js';
 
 const saveProviderSchema = obj(
   {

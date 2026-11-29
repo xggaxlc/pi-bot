@@ -46,7 +46,7 @@ function exampleIp(parts) {
 }
 
 /** IP 规则不扫的路径：网段判定代码与它们的测试本来就要写各种私网地址。 */
-const IP_EXEMPT = [/^test\//, /^src\/plugins\/net-guard\.ts$/, /^src\/routes\/host-guard\.ts$/];
+const IP_EXEMPT = [/^test\//, /^src\/domain\/net-guard\.ts$/, /^src\/routes\/host-guard\.ts$/];
 
 /** 整个跳过的文件。 */
 const SKIP_FILES = [/(^|\/)package-lock\.json$/, /^AGENTS\.local\.example\.md$/, /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|br|gz|zip|db|sqlite)$/i];

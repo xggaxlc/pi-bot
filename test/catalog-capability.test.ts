@@ -6,7 +6,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { defaultCatalogStorePath, pruneCatalogBackedModels, providerCatalog } from '../src/domain/catalog-coverage.js';
 import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
-import { guardedFetch } from '../src/plugins/net-guard.js';
+import { guardedFetch } from '../src/domain/net-guard.js';
 import { readModelsJson, saveProvider, writeModelsJson } from '../src/domain/providers.js';
 import { ModelManager } from '../src/runtime/models.js';
 

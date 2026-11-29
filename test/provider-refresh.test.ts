@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { registerProviders } from '../src/routes/providers.js';
 import { readModelsJson, writeModelsJson } from '../src/domain/providers.js';
 import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
-import { guardedFetch } from '../src/plugins/net-guard.js';
+import { guardedFetch } from '../src/domain/net-guard.js';
 import type { Platform } from '../src/runtime/platform.js';
 
 // Local fake endpoint only: no account, real key, broker, or external request.
