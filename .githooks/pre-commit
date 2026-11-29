@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# pre-commit：提交前跑全量门禁（typecheck + lint + 全量 test），约 4.5 分钟。
-# 通过 /tmp/pi-gate.lock 串行执行，防止多个 worktree 并发冲突。
+# pre-commit：提交前跑 npm run check 的更快子集（根 typecheck + lint + 全量 test），约 4.5 分钟。
+# 这不是全量 check：不含 check:deploy-facts、check:rg、check:decisions-index、
+# check:docs-links、check:source-guards、check:import-layers、check:test-types、check:web。
+# 不要把本钩子扩成全量 check。通过 /tmp/pi-gate.lock 串行执行，防止多个 worktree 并发冲突。
 # 逃生口：git commit --no-verify
 #
 set -euo pipefail

@@ -61,8 +61,9 @@
 AGENTS 只留交付门禁。其余命令原来在同一节：
 
 ```bash
-npm run check                     # 门禁一条龙：check:deploy-facts + typecheck + check:web + lint + test
-npm run typecheck                 # 只覆盖 src/ 与 test/，不覆盖 web/
+npm run check                     # 本地全量门禁（配方以 package.json 为准；含 decisions-index / docs-links / test tsc / source-guards 等）
+npm run typecheck                 # 只覆盖 src/，不覆盖 test/ 与 web/
+npm run check:test-types          # test/ 的独立 tsc；历史错误走允许清单，只阻断新增
 npm run check:web                 # 前端 tsc --noEmit + vite build 到 mkdtemp 的唯一临时目录 + 预压缩 .gz/.br 校验
 npm run lint                      # oxlint 全仓扫描（约 0.2 秒）
 npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）

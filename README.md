@@ -77,7 +77,7 @@ pi-bot/                               # 核心源码仓
 │   ├── runtime/                      # 持久化运行时（platform, threads, work, receipts, scheduler, desktop, retention）
 │   └── server.ts                     # Hono HTTP API + SSE 事件流与进程启动入口
 ├── docs/                             # 文档体系（索引见 docs/README.md）
-├── .githooks/                        # 本地 git 钩子（pre-push：部署事实扫描 + check:web + lint）
+├── .githooks/                        # 本地 git 钩子（check 的更快子集；见 docs/ops/dev-workflow.md §2.1，不等于全量 check）
 ├── .github/workflows/ci.yml          # GitHub Actions CI
 ├── test/                             # 自动化测试套件
 └── scripts/                          # 门禁与运维脚本（check-deploy-facts, check-docs-links, prompt-snapshot/eval, rollback-check 等）
@@ -168,7 +168,7 @@ pi-bot restart
 | `pi-bot update` | 全自动平滑更新 | 在途检查 → ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活 |
 | `pi-bot status` / `doctor` / `restart` | 运行态诊断与重启 | 查看 PID 锁与端口占用、依赖与库文件自检（doctor 目前检查 `runtime.db` / `bot.db` / `memory.db`，不含 `extensions.db`）、平滑重启 |
 | `pi-bot logs -f` / `--work <id>` | 日志追踪与过滤 | `--work <id>` 按 `taskId` / `conversationId` 过滤日志 |
-| `npm run check` | 本地全量门禁 | 依次运行 `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test` |
+| `npm run check` | 本地全量门禁（权威配方） | 依次运行 `check:deploy-facts` + `check:rg` + `check:decisions-index` + `check:docs-links` + `check:source-guards` + `check:import-layers` + 根 `typecheck`（只覆盖 `src/`）+ `check:test-types` + `check:web` + `lint` + `npm test` |
 | `npm run check:deploy-facts` | 部署事实扫描 | 拦截真实主机名、个人家目录路径与非示例私网 IP |
 | `npm run typecheck` | 后端与测试类型检查 | 覆盖 `src/` 与 `test/`，**不覆盖 `web/`** |
 | `npm run check:web` | 前端类型检查与构建验证 | `web/scripts/check-web.mjs`（web `tsc --noEmit` + `vite build` 到 `mkdtemp` 唯一临时目录 + `.gz/.br` 预压缩校验，不写 `public/`） |

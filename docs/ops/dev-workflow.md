@@ -54,7 +54,7 @@ VITE_API_TARGET=http://localhost:<dev-port> npm run dev:web
 门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run check                                      # = check:deploy-facts + check:rg + typecheck + check:web + lint + test
+npm run check                                      # 本地全量门禁，配方以 package.json 为准（见下）
 ```
 
 拆开跑：
@@ -62,13 +62,18 @@ npm run check                                      # = check:deploy-facts + chec
 ```bash
 npm run check:deploy-facts                         # 部署事实防泄漏扫描
 npm run check:rg                                   # 校验部署前置 ripgrep（>= 14）是否存在且可用
-npm run typecheck                                  # tsc --noEmit（只覆盖 src/ 与 test/，不含 web/）
+npm run check:decisions-index                      # 决策索引与生成结果对拍（不要手改 INDEX.md）
+npm run check:docs-links                           # 仓库文档相对链接
+npm run check:source-guards                        # 库内禁 console.*、uploads 式密码白名单；测试禁写死 web/src 运行时路径（当前 report-only）
+npm run check:import-layers                        # import 分层基线扫描（report-only，完整规则留治理方案第 9 批）
+npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 test/ 与 web/）
+npm run check:test-types                           # test/ 的独立 tsc（tsconfig.test.json）；历史错误走允许清单，只阻断新增
 npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验（约 5 秒）
 npm run lint                                       # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**单 PR 门禁 = `check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
+**单 PR 门禁 = `npm run check`**（D224、D244），现行配方以 `package.json` 为准：`check:deploy-facts` + `check:rg` + `check:decisions-index` + `check:docs-links` + `check:source-guards` + `check:import-layers` + 根 `typecheck` + `check:test-types` + `check:web` + `lint` + `npm test`。不要在文档里另写一份过时清单，也不要把根 `typecheck` 写成已经覆盖 `test/`。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
@@ -87,20 +92,25 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 样例：`test/web-render.test.ts`（工具卡 / `app.task-card` / 报告块 / `report_to_user` 的 `app.note` / MessageRenderer）。
 
-### 2.1 pre-push 钩子（本地门禁）
+### 2.1 本地 git 钩子（`check` 的更快子集，不等于全量 check）
 
-仓库带一个 `.githooks/pre-push`：push 前跑部署事实扫描 + `npm run check:web`（失败即阻断 push，约 5 秒），最后跑一次 `npm run lint`（**只报告、不阻断**）。**每个 clone / worktree 各配一次**：
+仓库带 `.githooks/pre-commit` 与 `.githooks/pre-push`。钩子可以比全量 `npm run check` 更快，但必须写明实际命令，不得写成「等于 check」却漏步。
+
+- **pre-commit**：根 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟）。不含 `check:deploy-facts`、`check:rg`、`check:decisions-index`、`check:docs-links`、`check:source-guards`、`check:import-layers`、`check:test-types`、`check:web`。不要把 pre-commit 扩成全量 `check`。
+- **pre-push**：`check:deploy-facts` + `check:rg` + `check:web`（失败即阻断），最后跑一次 `npm run lint`（**只报告、不阻断**；全量 `check` 里的 lint 是阻断的）。同样不等于全量 check。
+
+**每个 clone / worktree 各配一次**：
 
 ```bash
 cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 ```
 
-**这一条配置同时启用两个钩子**：`pre-commit`（提交前跑 `typecheck` + `lint` + 全量 `test`）与 `pre-push`（下面的 push 前检查）。
+**这一条配置同时启用两个钩子**：上面列出的 `pre-commit` 与 `pre-push` 子集。
 
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
 - 确认无碍时可临时跳过：`git push --no-verify`。纯文档改动、工作区没装 web 依赖时可以用；回执里要写明原因。
-- `npm run lint`（oxlint）**故意不阻断**：现在全仓 0 warning，但 lint 是提醒不是门禁，一个风格问题不该卡住推送。等 warning 能长期保持清零，再考虑给它加 `--deny-warnings` 并改成阻断（D224）。
+- `npm run lint`（oxlint）在 **pre-push 里故意不阻断**（全量 `npm run check` 里 lint 仍是阻断步骤，但当前也不加 `--deny-warnings`）。不要在本波把钩子或 check 改成 deny-warnings。
 - 门禁以本地 `npm run check` 为准。`.github/workflows/ci.yml` 里仍定义了与本地同类的步骤（含 `Web typecheck and build (check:web)`），yaml 对 `master` 的 PR / push 触发器也还在；但该工作流远程开关目前是 `disabled_manually`，这些触发器现在不会实际跑，重新打开不必先改 yaml。最近一次运行：2026-11-11T15:24:51Z（Asia/Shanghai **2026-11-11 23:24:51**），`conclusion=failure`，`event=pull_request`，`head_branch=feat/wf-store`。本波不改 CI yaml、不擅自重新启用。
 
 ### 2.2 空 HOME 跑一遍（防「靠机器状态绿」）——**合并前跑，不是每单跑**

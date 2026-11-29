@@ -59,20 +59,21 @@
 ## 4. 常用命令
 
 ```bash
-npm run check                  # check:deploy-facts + typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
+npm run check                  # 单 PR 门禁，交付前必须绿。配方以 package.json 为准（见下行）
 npm run check:deploy-facts     # 部署事实防泄漏扫描
+npm run check:rg               # 校验 ripgrep >= 14
 npm run check:web              # 前端 tsc + vite 到 /tmp；不要用 build:web 当检查（会清空 public/）
-npm run lint                   # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
+npm run lint                   # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出（不要加 --deny-warnings）
 npm test                       # PI_BOT_TEST=1
 npm run prompt:snapshot        # 改提示词/工具描述后用 `-- --update` 重生成
 npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型配置明确跳过，见 docs/ops/prompt-eval.md）
 ```
 
-**单 PR 门禁 = `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test`**（D224）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
+**单 PR 门禁 = `npm run check`**，现行配方（以 `package.json` 为准）：`check:deploy-facts` + `check:rg` + `check:decisions-index` + `check:docs-links` + `check:source-guards` + `check:import-layers` + 根 `typecheck`（只覆盖 `src/`）+ `check:test-types`（`test/` 的独立 tsc；历史错误暂走允许清单，只阻断新增）+ `check:web` + `lint` + `npm test`。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
 
 一个任务一个 worktree、一个分支、一个 PR。不在 `master` 上改，不在共用工作区切分支或 `npm ci`。谁写谁不合并自己的 PR。生产升级只由运维者按 `AGENTS.local.md` 执行。撞 `turn_limit` 用 continue，不重派。步骤见 `docs/ops/dev-workflow.md`；颗粒度见 `docs/architecture/collab.md`。
 
-**提交门禁（`.githooks/pre-commit`）**：`core.hooksPath` 指向 `.githooks` 后，每次 `git commit` 自动跑 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟）。
+**本地钩子是 `npm run check` 的更快子集，不是全量 check。** `core.hooksPath` 指向 `.githooks` 后：`.githooks/pre-commit` 跑根 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟），不含 `check:deploy-facts` / `check:rg` / `check:decisions-index` / `check:docs-links` / `check:source-guards` / `check:import-layers` / `check:test-types` / `check:web`。`.githooks/pre-push` 跑 `check:deploy-facts` + `check:rg` + `check:web`（失败即阻断），`lint` 只报告不阻断；同样不等于全量 check。不要把钩子写成「等于 check」却漏步。交付前仍须全量 `npm run check` 绿。
 
 - 钩子跑过之后不要再手动重跑一遍全量。
 - review / 合并阶段不重复跑测试；合并不要求 rebase 到最新 `master`，只在 GitHub 报冲突时处理。
@@ -87,6 +88,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 开发实例指到生产端口 / 数据 | 显式另一套 `PI_BOT_PORT` + `PI_BOT_DATA`；前端 dev 设 `VITE_API_TARGET` | `pitfalls.md` / `dev-workflow.md` |
 | `npm install` / 共用工作区 `npm ci` | 一律 `npm ci`；增删依赖才 `npm install <pkg>` 并提交 lock；只在自己 worktree 装 | `pitfalls.md` / `dev-workflow.md` |
 | 根 `typecheck` 不覆盖 `web/` | 改前端必须跑 `npm run check:web`（不写 `public/`） | `pitfalls.md` |
+| 根 `typecheck` 不覆盖 `test/` | `test/` 由 `npm run check:test-types`（`tsconfig.test.json`）检查；历史类型债走允许清单，禁止为凑绿削弱 `src/` strict 或改测试语义 | `dev-workflow.md` |
 | 已读水线权威 | 服务端 `bot_read_watermarks`（`advanceReadWatermark` MAX 合并）是权威；SSE `read` 与 `/api/unread` 是同步路径；浏览器 `localStorage` 只是快缓存。不要写成「只存在浏览器 / 服务端不存」 | `backend-structure.md` |
 | 前端测试写死 `../web/src` | 统一走 `test/helpers/web.ts`（`importWeb` / `readWebSource` / `renderUi`） | `pitfalls.md` |
 | 凭据输入框写成 `type="password"` | 一律用 `components/SecretInput.tsx`（text + 打码 + 三家忽略属性 + Firefox 回退）；登录密码框除外 | `pitfalls.md` |

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# pre-push：push 前跑部署事实扫描 + web 侧门禁（`npm run check:web` = web typecheck + vite build 到 /tmp），
-# 这两步失败即阻断 push；最后再跑一次 `npm run lint`（oxlint），只报告不阻断。
+# pre-push：push 前跑 npm run check 的更快子集：部署事实扫描 + check:rg + check:web
+# （失败即阻断）；最后再跑一次 `npm run lint`（oxlint），只报告不阻断。
+# 这不是全量 check（还缺 decisions-index、docs-links、source-guards、import-layers、
+# 根 typecheck、test-types、全量 test；lint 在全量 check 里是阻断的，这里故意不阻断）。
 #
 # 为什么需要：根目录 `npm run typecheck` 只覆盖 src/，web/ 的类型检查原先只藏在 `web` 包的
 # build 脚本里；而 `npm run build:web` 的 outDir 是 ../public 且 emptyOutDir，会清空生产前端
@@ -50,8 +52,14 @@ if ! node scripts/check-deploy-facts.mjs; then
   exit 1
 fi
 
-# oxlint（全仓 ~0.2s，D224）。**故意不阻断**：现在零 warning，但 lint 是提醒不是门禁 ——
-# 有 finding 时打印出来让人自己决定，别让一个风格问题卡住推送。等 warning 真的一直清零再考虑改成阻断。
+# ripgrep 是部署前置（>= 14），本地 check 已要求；push 前一并拦住
+if ! npm run check:rg; then
+  echo "pre-push: check:rg 失败，push 已阻断。装好 ripgrep >= 14 后再推；确认无碍可 git push --no-verify" >&2
+  exit 1
+fi
+
+# oxlint（全仓 ~0.2s，D224）。**故意不阻断**：有 finding 时打印出来让人自己决定，
+# 别让一个风格问题卡住推送。全量 npm run check 里 lint 是阻断的，但本波不加 --deny-warnings。
 echo "pre-push: npm run lint（oxlint，只报告不阻断）..."
 if ! npm run lint; then
   echo "pre-push: lint 有 finding（不阻断 push）；要看明细直接跑 npm run lint" >&2
