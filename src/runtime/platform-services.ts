@@ -39,7 +39,6 @@ type PlatformForwardedServices = Pick<
   | 'whoIs'
   | 'assignTask'
   | 'messageTask'
-  | 'continueTask'
   | 'cancelTask'
   | 'isBotDm'
   | 'updateTaskProgress'
@@ -50,7 +49,6 @@ type PlatformForwardedServices = Pick<
   | 'evaluateCall'
   | 'requestApproval'
   | 'searchMemory'
-  | 'memoryView'
   | 'listSkills'
   | 'readSkill'
   | 'listSkillFiles'
@@ -59,15 +57,8 @@ type PlatformForwardedServices = Pick<
   | 'promoteSkill'
   | 'sessionRead'
   | 'lastUserMessage'
-  | 'markTaskDriver'
-  | 'clearTaskDriver'
   | 'allowThresholdCompaction'
-  | 'initThread'
-  | 'ensureDmThread'
-  | 'createTaskWorkerConversation'
-  | 'scheduleTaskMemoryDistill'
   | 'enqueueDmDistill'
-  | 'appendJournal'
   | 'listScheduledTasks'
   | 'listScheduledTaskRuns'
   | 'createScheduledTask'
@@ -119,7 +110,6 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     store: deps.store,
     db: deps.db,
     memory: deps.memory,
-    events: deps.events,
     environmentsPool: deps.environmentsPool,
     ...(deps.extensionAuthoring ? { extensionAuthoring: deps.extensionAuthoring } : {}),
     whoIs: (conversationId) => platform.whoIs(conversationId),
@@ -130,7 +120,6 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     },
     assignTask: (input) => platform.assignTask(input),
     messageTask: (input) => platform.messageTask(input),
-    continueTask: (input) => platform.continueTask(input),
     cancelTask: (input) => platform.cancelTask(input),
     stopAllWork: (input) =>
       platform.stopAllWork(input.botId, {
@@ -156,7 +145,6 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     requestApproval: (input) => platform.requestApproval(input),
     deferApproval: (input) => deps.deferApproval(input),
     searchMemory: (input) => platform.searchMemory(input),
-    memoryView: (input) => platform.memoryView(input),
     listSkills: (botId) => platform.listSkills(botId),
     readSkill: (botId, name) => platform.readSkill(botId, name),
     listSkillFiles: (botId, name) => platform.listSkillFiles(botId, name),
@@ -166,19 +154,11 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     sessionRead: (input) => platform.sessionRead(input),
     lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
     refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
-    markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
-    clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
     allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
-    maxTurnsOf: async (conversationId) => (await platform.liveState(conversationId)).maxTurns,
     memoryConfig: (bot) => resolveMemoryConfig(bot),
-    initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
-    ensureDmThread: (botId) => platform.ensureDmThread(botId),
     conversationById: async (conversationId) =>
       deps.harness().conversation(conversationIdOf(conversationId), ctx),
-    createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
-    scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
     enqueueDmDistill: (conversationId, reason) => platform.enqueueDmDistill(conversationId, reason),
-    appendJournal: (input) => platform.appendJournal(input),
     listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
     listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
     createScheduledTask: (input) => platform.createScheduledTask(input),

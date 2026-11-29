@@ -1,8 +1,8 @@
-import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, ThinkingLevel, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
+import type { Conversation } from '@earendil-works/pi-durable';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
 import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
-import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
+import type { MemoryStore } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
 import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
@@ -11,7 +11,6 @@ import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-prom
 import type { PluginMeta } from '../domain/plugins.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { EventBus } from './events.js';
 import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work-stop-all.js';
@@ -23,7 +22,6 @@ export interface PluginServices {
   readonly store: DomainStore;
   readonly db: BotDb;
   readonly memory: MemoryStore;
-  readonly events: EventBus;
   readonly environmentsPool: EnvironmentsPool;
 
   /** Resolve who is speaking for a conversation. */
@@ -35,38 +33,11 @@ export interface PluginServices {
    */
   botIdOf(conversationId: string): string | undefined;
 
-  initThread(
-    tx: Tx,
-    conversationId: ConversationId,
-    init: { botId: string; kind: ThreadKind; title: string; taskId?: string; depth?: number },
-  ): Promise<void>;
-
-  /** The bot's chat conversation: reuse its non-archived dm, create one when missing. */
-  ensureDmThread(botId: string): Promise<Conversation>;
   /**
    * Read one conversation by id. The assignment reads a finished task's answer from the conversation it actually
    * ran in (P1: the worker thread, else the dm — D53). Undefined when the conversation is gone.
    */
   conversationById(conversationId: string): Promise<Conversation | undefined>;
-  /**
-   * Create — or, on a replay after a crash, **find** — the task's own worker conversation (P1/D53).
-   *
-   * `runtimeTaskId` must be the harness task id (`runtime.taskId`), never the board id: it becomes the conversation's
-   * owner edge, which is what `abortTask()` and subtree idle waits walk. A board id would create a conversation whose
-   * owner does not exist.
-   */
-  createTaskWorkerConversation(input: {
-    botId: string;
-    /** Board id, used for the AppThread doc and the "任务 #" line in the prompt. */
-    boardTaskId: string;
-    title: string;
-    depth: number;
-    runtimeTaskId: TaskId;
-    /** Open a new conversation even if this task already owns one (`fresh: true`). */
-    fresh?: boolean;
-    model?: ModelRef;
-    thinkingLevel?: ThinkingLevel;
-  }): Promise<{ conversationId: string; created: boolean }>;
 
   assignTask(input: {
     fromConversationId: string;
@@ -83,18 +54,6 @@ export interface PluginServices {
     fromBotId: string;
     fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }>;
-  /**
-   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
-   *
-   * The one continuation path: `message_task` on such a row calls it, and so does `POST /api/tasks/:id/continue`.
-   * `already: true` means the row was already `running` — a second click of the same button opens no second round.
-   */
-  continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    already?: boolean;
-    round?: number;
-  }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
   /**
    * 「全部停止」(C1-c): the same orchestration the UI button runs (`Platform.stopAllWork`), never a second
@@ -236,7 +195,6 @@ export interface PluginServices {
     /** Audit provenance: the tool or the UI route (D47). */
     via: 'tool' | 'http';
   }): Promise<string>;
-  memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
 
   /** Skills this bot can see, resolved once in `domain/skills.ts` and shared by the tools and the prompt index; the scans are cached per root in `domain/skills-cache.ts` (K-a). */
   listSkills(botId: string): Skill[];
@@ -271,33 +229,13 @@ export interface PluginServices {
   lastUserMessage(conversationId: string): Promise<string>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
-  /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
-  markTaskDriver(conversationId: string, taskId: string): void;
-  clearTaskDriver(conversationId: string, taskId: string): void;
   /**
    * Whether this bot's own compaction line has been crossed. The harness fires at the earliest
    * line of any bot; a bot under its own line declines so the others are not pulled along.
    */
   allowThresholdCompaction(conversationId: string): Promise<boolean>;
-  /**
-   * The conversation's own tool-round cap (`pi.agent.maxTurns`), which is what the harness compares
-   * `pi.live.run.turns` against. Read when a run settles, so the round-cap copy quotes the cap the run actually hit
-   * rather than today's settings. Optional: a unit-test stub without it writes the copy's denominator-free form.
-   */
-  maxTurnsOf?(conversationId: string): Promise<number | undefined>;
   /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
   memoryConfig(bot: BotConfig): MemoryConfig;
-  /**
-   * Schedule post-task memory distillation (`app.memory.distill`) after a completed task reports (D61).
-   * Optional so unit-test stubs of `PluginServices` that exercise unrelated phases need not implement it.
-   */
-  scheduleTaskMemoryDistill?(taskId: string): Promise<void>;
-  /**
-   * Append one line to a Bot's daily journal (M-d, `bots/<id>/memory/journal/YYYY-MM-DD.md`). Best-effort by
-   * contract: `false` means it logged and moved on — the caller's work must not fail because a journal did.
-   * `onceKey` makes it idempotent through `index_state`, so a task/subagent replay writes one line, not two.
-   */
-  appendJournal?(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   /**
    * Enqueue DM distillation before a re-freeze (M-e): the compaction hook and the reset path call this, then refresh.
    * Optional so unit-test stubs need not implement it.
