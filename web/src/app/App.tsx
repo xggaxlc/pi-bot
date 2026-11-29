@@ -9,6 +9,7 @@ import {
   beginTranscriptSwitch,
   loadTranscript,
   nextTranscriptState,
+  resetStaleTranscriptWindow,
 } from '../lib/transcriptLoad';
 import { applyTranscriptLoad } from '../lib/transcriptSync';
 import { TooltipProvider } from '../components/Tooltip';
@@ -243,7 +244,8 @@ export default function App() {
         evictCachedTranscript(cid);
         if (store.get().threads.conversationId === cid) {
           loadedWindowOwnerRef.current = null;
-          const reset = beginTranscriptSwitch();
+          // 作废的只是「这次 fast path」：generation 沿用这一次 load 的值（见该函数的注释）。
+          const reset = resetStaleTranscriptWindow(generation);
           setTranscript(reset.state);
           setEntries(reset.entries);
           setTranscriptTruncated(reset.truncated);

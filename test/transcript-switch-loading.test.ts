@@ -15,6 +15,7 @@ const {
   beginTranscriptSwitch,
   loadTranscript,
   nextTranscriptState,
+  resetStaleTranscriptWindow,
   resolveSyncHint,
   resolveTranscriptPane,
   resolveTranscriptView,
@@ -887,4 +888,116 @@ test('提示条真渲染（SSR）：过 300ms 画「正在同步新消息…」�
   assert.ok(failed.includes(TRANSCRIPT_SYNC_ERROR));
   assert.match(failed, />重试</);
   assert.doesNotMatch(failed, /animate-spin/);
+});
+
+// ------------------------------------------------------------------ fast path 作废后的自愈
+//
+// 回归（PR #552 引入）：`onStaleConversationId` 里的 reset 没带这次 load 的 generation，
+// 状态机把 `syncGeneration` 加了 1，于是同一次 load 后面的 hydrate / success / settle 全被守卫丢掉，
+// `loading` 永远停在 true —— 界面卡在整屏「正在加载聊天记录…」，直到用户再切一次 Bot。
+
+test('fast path 水合作废（200 + thread 缺失 / 404）后回退 list：loading 必须被 onLoaded 清掉，不能卡在骨架', async () => {
+  const generation = 7;
+  let transcript = nextTranscriptState(INITIAL_TRANSCRIPT_STATE, { type: 'switch', generation });
+  let entries: Array<{ id: string }> = [];
+  const stale: string[] = [];
+  const hydrated: string[] = [];
+
+  await loadTranscript({
+    botId: 'bot-a',
+    isCurrent: () => true,
+    knownConversationId: 'c-stale',
+    cachedWindow: {
+      ...cachedWindow,
+      conversationId: 'c-stale',
+      entries: [{ id: 'm0', seq: 9, conversationId: 'c-stale', kind: 'app.chat', role: 'user', text: 'old', ts: 1 }],
+    },
+    listThreads: async () => [{ conversationId: 'c-a', kind: 'dm' }],
+    ensureThread: async () => null,
+    validateFastPathDetail: (detail: { thread?: { botId?: string; kind?: string; archived?: boolean } }, targetBotId: string) =>
+      Boolean(detail.thread && detail.thread.kind === 'dm' && !detail.thread.archived && detail.thread.botId === targetBotId),
+    fetchDetail: async (cid: string) =>
+      cid === 'c-stale'
+        ? // 真实后端在会话被清理时返回 200 + thread: undefined
+          { entries: [], truncated: false }
+        : { thread: { conversationId: cid, botId: 'bot-a', kind: 'dm' }, entries: [{ id: 'm1', seq: 10 }] },
+    onStart: () => {
+      entries = [];
+      transcript = nextTranscriptState(transcript, { type: 'switch', generation });
+    },
+    onHydrateCache: (cached: { conversationId: string; entries: Array<{ id: string }> }) => {
+      hydrated.push(cached.conversationId);
+      entries = cached.entries;
+      transcript = nextTranscriptState(transcript, { type: 'hydrate', generation, at: 1_000 });
+    },
+    onStaleConversationId: (_staleBotId: string, cid: string) => {
+      stale.push(cid);
+      // 与 App.tsx 走同一个函数（不是本用例自己拼一份 reset）：它一旦丢掉 generation，这条用例就会红
+      const reset = resetStaleTranscriptWindow(generation);
+      entries = reset.entries;
+      transcript = reset.state;
+    },
+    onLoaded: (result: { entries: Array<{ id: string }> }) => {
+      entries = result.entries;
+      transcript = nextTranscriptState(transcript, { type: 'success', generation });
+    },
+    onSyncSettled: ({ ok }: { ok: boolean }) => {
+      transcript = nextTranscriptState(transcript, {
+        type: 'sync-settle',
+        generation,
+        error: ok ? null : TRANSCRIPT_SYNC_ERROR,
+      });
+    },
+  } as any);
+
+  assert.deepEqual(stale, ['c-stale'], 'fast path 无效要通知过期');
+  assert.deepEqual(hydrated, ['c-stale'], '只有第一次水合（回退拿到的是 c-a，没有对应缓存）');
+  assert.deepEqual(entries.map((entry) => entry.id), ['m1'], 'onLoaded 的 entries 不能被 generation 守卫丢掉');
+  assert.equal(transcript.error, null);
+  assert.equal(transcript.loading, false, 'success 必须生效：否则界面停在整屏「正在加载聊天记录…」');
+  assert.equal(transcript.syncing, false);
+  assert.equal(transcript.syncInflight, 0);
+  assert.equal(
+    resolveTranscriptView({ loading: transcript.loading, error: transcript.error, hasEntries: entries.length > 0 }).kind,
+    'chat',
+  );
+});
+
+test('fast path 作废的记账：stale reset 不动 generation，第二次水合再 +1，finally 只结算一次', () => {
+  const generation = 7;
+  // 第一次水合：inflight=1
+  let ledger = nextTranscriptState(INITIAL_TRANSCRIPT_STATE, { type: 'switch', generation });
+  ledger = nextTranscriptState(ledger, { type: 'hydrate', generation, at: 1_000 });
+  assert.equal(ledger.syncInflight, 1);
+  assert.equal(ledger.loading, false);
+
+  // stale reset：作废这次 fast path（清 entries/loading/inflight），但 generation 保持不变
+  ledger = nextTranscriptState(ledger, { type: 'switch', generation });
+  assert.equal(ledger.syncGeneration, generation, 'stale reset 不许把 generation 弄歪');
+  assert.equal(ledger.syncInflight, 0);
+  assert.equal(ledger.syncing, false);
+  assert.equal(ledger.loading, true, '回退 list 期间仍是加载态');
+
+  // 没有第二次水合：onLoaded 的 success 必须把 loading 清掉
+  const noSecondHydrate = nextTranscriptState(ledger, { type: 'success', generation });
+  assert.equal(noSecondHydrate.loading, false);
+  assert.equal(nextTranscriptState(noSecondHydrate, { type: 'sync-settle', generation, error: null }).syncing, false);
+
+  // 有第二次水合：再 +1，finally 仍然只结算一次，结束时不卡在 syncing / loading
+  let second = nextTranscriptState(ledger, { type: 'hydrate', generation, at: 2_000 });
+  assert.equal(second.syncInflight, 1);
+  assert.equal(second.loading, false);
+  second = nextTranscriptState(second, { type: 'success', generation });
+  assert.equal(second.loading, false);
+  second = nextTranscriptState(second, { type: 'sync-settle', generation, error: null });
+  assert.equal(second.syncInflight, 0);
+  assert.equal(second.syncing, false);
+  assert.equal(second.loading, false);
+
+  // 接线守卫：App 的 stale reset 必须走上面那个带 generation 的函数，不许自己再手写一次
+  const app = readWebSource('app/App.tsx');
+  const staleAt = app.indexOf('onStaleConversationId:');
+  const staleBlock = app.slice(staleAt, app.indexOf('onLoaded:', staleAt)).replace(/\/\/[^\n]*/g, '');
+  assert.match(staleBlock, /resetStaleTranscriptWindow\(generation\)/);
+  assert.doesNotMatch(staleBlock, /beginTranscriptSwitch\(\)/, '不许退回不带 generation 的写法');
 });

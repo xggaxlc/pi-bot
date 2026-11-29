@@ -240,6 +240,18 @@ export function resolveSyncHint(input: SyncHintInput): SyncHintView {
   return visible ? { kind: 'syncing' } : { kind: 'none' };
 }
 
+/**
+ * fast path 作废（会话被清理 / 校验失败 / 404）时的那次重置。
+ *
+ * 只作废「这次 fast path」：清掉水合出来的窗口、`loading` 回到 true、在飞计数清零，
+ * 但 `syncGeneration` 必须保持这一次 load 的值 —— 否则同一次 load 后面回退 list 的 `hydrate` /
+ * `onLoaded` / `onSyncSettled` 会被 generation 守卫全部丢掉，`loading` 永远停在 true，
+ * 界面卡在整屏「正在加载聊天记录…」直到用户再切一次 Bot。
+ */
+export function resetStaleTranscriptWindow(generation: number): TranscriptSwitchStart {
+  return beginTranscriptSwitch(INITIAL_TRANSCRIPT_STATE, generation);
+}
+
 /** 消息区当前该渲染哪一种形态（加载中 ≠ 空，失败 ≠ 空）。 */
 export type TranscriptPane = 'loading' | 'error' | 'empty' | 'chat';
 
