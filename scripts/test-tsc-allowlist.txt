@@ -78,6 +78,8 @@ test/helpers/desktop-harness.ts: TS2322: Type 'string | NonSharedBuffer' is not 
 test/helpers/desktop-harness.ts: TS2339: Property 'buffer' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
 test/helpers/desktop-harness.ts: TS2339: Property 'byteLength' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
 test/helpers/desktop-harness.ts: TS2339: Property 'byteOffset' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
+test/helpers/turn-limit-harness.ts: TS2345: Argument of type 'number' is not assignable to parameter of type 'ConversationId'.
+test/helpers/turn-limit-harness.ts: TS2741: Property 'abort' is missing in type '{ name: string; version: number; initial: () => { phase: "hold"; }; phases: { hold: (_task: RunningTask<{ tag: string; }, { phase: "hold"; }, void>, runtime: TaskRuntime<{ tag: string; }, { phase: "hold"; }, void, object>) => Promise<...>; }; }' but required in type 'TaskDefinition<{ tag: string; }, { phase: "hold"; }, void, object>'.
 test/helpers/upgrade-guard-harness.ts: TS2554: Expected 1 arguments, but got 0.
 test/helpers/web.ts: TS2305: Module '"node:module"' has no exported member 'NodeRequire'.
 test/hot-path-queries.test.ts: TS2739: Type '{ id: string; botId: string; parentConversationId: string; subagentConversationId: string; runtimeTaskId: string; title: string; spec: string; status: TaskStatus; progress: string; result: string; error: string; createdAt: number; updatedAt: number; completedAt: null; }' is missing the following properties from type 'SubagentRun': continueOf, round
@@ -193,10 +195,8 @@ test/transcript-switch-loading.test.ts: TS7006: Parameter 'r' implicitly has an 
 test/transcript-switch-loading.test.ts: TS7006: Parameter 'result' implicitly has an 'any' type.
 test/transcript-switch-loading.test.ts: TS7006: Parameter 'targetBotId' implicitly has an 'any' type.
 test/trash.test.ts: TS2769: No overload matches this call.
-test/turn-limit.test.ts: TS2345: Argument of type 'number' is not assignable to parameter of type 'ConversationId'.
-test/turn-limit.test.ts: TS2551: Property 'scanSubmissions' does not exist on type 'Tx'. Did you mean 'submission'?
-test/turn-limit.test.ts: TS2741: Property 'abort' is missing in type '{ name: string; version: number; initial: () => { phase: "hold"; }; phases: { hold: (_task: RunningTask<{ tag: string; }, { phase: "hold"; }, void>, runtime: TaskRuntime<{ tag: string; }, { phase: "hold"; }, void, object>) => Promise<...>; }; }' but required in type 'TaskDefinition<{ tag: string; }, { phase: "hold"; }, void, object>'.
-test/turn-limit.test.ts: TS7006: Parameter 'record' implicitly has an 'any' type.
+test/turn-limit-cap.test.ts: TS2551: Property 'scanSubmissions' does not exist on type 'Tx'. Did you mean 'submission'?
+test/turn-limit-cap.test.ts: TS7006: Parameter 'record' implicitly has an 'any' type.
 test/unread-activity.test.ts: TS2339: Property 'closeAllConnections' does not exist on type 'ServerType'.
 test/unread-sync.test.ts: TS7006: Parameter 'slice' implicitly has an 'any' type.
 test/update-badge.test.ts: TS2322: Type 'null' is not assignable to type 'number | undefined'.
