@@ -40,11 +40,7 @@ test/deploy-facts.test.ts: TS7016: Could not find a declaration file for module 
 test/desktop-rfb.test.ts: TS2339: Property 'buffer' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
 test/desktop-rfb.test.ts: TS2339: Property 'byteLength' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
 test/desktop-rfb.test.ts: TS2339: Property 'byteOffset' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
-test/desktop-service-and-routes.test.ts: TS2322: Type 'string | NonSharedBuffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
-test/desktop-service-and-routes.test.ts: TS2339: Property 'buffer' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
-test/desktop-service-and-routes.test.ts: TS2339: Property 'byteLength' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
-test/desktop-service-and-routes.test.ts: TS2339: Property 'byteOffset' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
-test/desktop-service-and-routes.test.ts: TS2353: Object literal may only specify known properties, and 'debug' does not exist in type '{ info: (message: string, extra?: unknown) => void; warn: (message: string, extra?: unknown) => void; error: (message: string, extra?: unknown) => void; }'.
+test/desktop-service.test.ts: TS2353: Object literal may only specify known properties, and 'debug' does not exist in type '{ info: (message: string, extra?: unknown) => void; warn: (message: string, extra?: unknown) => void; error: (message: string, extra?: unknown) => void; }'.
 test/direct-http.test.ts: TS2339: Property 'emit' does not exist on type '{ listen(_port: number, _host: string, cb: () => void): ...; close(): void; closeAllConnections(): void; }'.
 test/direct-http.test.ts: TS2352: Conversion of type '() => Promise<{ ok: false; error: string; body?: undefined; } | { error?: undefined; ok: true; body: string; }>' to type '(target: string, options?: GuardedFetchOptions) => Promise<GuardedFetchResult>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
 test/direct-models.test.ts: TS2352: Conversion of type '() => Promise<{ ok: true; body: string; }>' to type '(target: string, options?: GuardedFetchOptions) => Promise<GuardedFetchResult>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
@@ -78,6 +74,10 @@ test/followup-timer.test.ts: TS7006: Parameter 't' implicitly has an 'any' type.
 test/followup-timer.test.ts: TS7006: Parameter 'tx' implicitly has an 'any' type.
 test/handoff-queue-ui.test.ts: TS2769: No overload matches this call.
 test/handoff-topic-identity.test.ts: TS2345: Argument of type 'number' is not assignable to parameter of type 'ConversationId'.
+test/helpers/desktop-harness.ts: TS2322: Type 'string | NonSharedBuffer' is not assignable to type 'Uint8Array<ArrayBufferLike>'.
+test/helpers/desktop-harness.ts: TS2339: Property 'buffer' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
+test/helpers/desktop-harness.ts: TS2339: Property 'byteLength' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
+test/helpers/desktop-harness.ts: TS2339: Property 'byteOffset' does not exist on type 'string | Uint8Array<ArrayBufferLike>'.
 test/helpers/web.ts: TS2305: Module '"node:module"' has no exported member 'NodeRequire'.
 test/hot-path-queries.test.ts: TS2739: Type '{ id: string; botId: string; parentConversationId: string; subagentConversationId: string; runtimeTaskId: string; title: string; spec: string; status: TaskStatus; progress: string; result: string; error: string; createdAt: number; updatedAt: number; completedAt: null; }' is missing the following properties from type 'SubagentRun': continueOf, round
 test/immediate-work-receipt.test.ts: TS18048: 'live.queue' is possibly 'undefined'.
