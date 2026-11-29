@@ -136,7 +136,7 @@ pi-durable 的 tx.createTask 返回 Promise，在 harness.commit 回调内必须
 
 ### 4.1 Section 渲染顺序
 
-`pi-durable` 按 `PLUGIN_META`（`src/plugins/index.ts`）注册顺序拼装系统提示各段落，保证稳定指令在前、记忆紧随其后、工具能力与技能索引在末尾：
+`pi-durable` 按 `PLUGIN_META`（`src/domain/plugins.ts`）注册顺序拼装系统提示各段落，保证稳定指令在前、记忆紧随其后、工具能力与技能索引在末尾：
 
 1. `soul`（Bot `SOUL.md`）
 2. `workspace-rules`（工作区 `AGENTS.md` / `CLAUDE.md` + 收尾记忆一行提醒 `CLOSING_MEMORY_INSTRUCTION`）

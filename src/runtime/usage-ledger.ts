@@ -40,31 +40,6 @@ const ENTRY_PAGE = 200;
 /** 计进日表的四个 token 列（`reasoning` 已含在 `output` 里、`cacheWrite1h` 已含在 `cacheWrite` 里，都不另算）。 */
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 
-/**
- * 建表。`migrate()` 每次 open 都调一遍：`CREATE TABLE IF NOT EXISTS` 让老 `bot.db` 在进程不停的情况下原地补齐，
- * 新库是 no-op，**不需要停机**。
- *
- * 回滚安全：这两张是纯增量表，旧代码不读它们（回滚口径见 09-spec §2：revert 之后
- * `DROP TABLE usage_daily`），与 `work_items_trash` / `thread_index` 同一条口径。
- */
-export function createUsageSchema(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS usage_daily (
-      day TEXT NOT NULL, bot_id TEXT NOT NULL, model TEXT NOT NULL,
-      input INTEGER NOT NULL, output INTEGER NOT NULL,
-      cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
-      cost REAL NOT NULL, calls INTEGER NOT NULL, estimated INTEGER NOT NULL,
-      PRIMARY KEY (day, bot_id, model)
-    );
-    CREATE TABLE IF NOT EXISTS usage_cursor (
-      conversation_id TEXT PRIMARY KEY,
-      models TEXT NOT NULL,
-      last_entry_id INTEGER NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
-}
-
 /** 表里的五行数字 + `estimated`。差量与写回都在这上面做。 */
 interface Counters {
   input: number;

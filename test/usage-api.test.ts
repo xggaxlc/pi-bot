@@ -20,9 +20,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { resolveDefaultTimezone } = await import('../src/domain/cron.js');
-const { createUsageSchema, shiftUsageDay, usageDayOf, USAGE_DEFAULT_DAYS } = await import(
-  '../src/runtime/usage-ledger.js'
-);
+const { createUsageSchema } = await import('../src/db/schema.js');
+const { shiftUsageDay, usageDayOf, USAGE_DEFAULT_DAYS } = await import('../src/runtime/usage-ledger.js');
 
 after(async () => {
   await platform.stop();

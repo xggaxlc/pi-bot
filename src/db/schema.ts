@@ -1,9 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
-import { createWorkItemTrashSchema } from '../runtime/retention-trash.js';
-import { createThreadIndexSchema } from '../runtime/thread-index.js';
-import { createUsageSchema } from '../runtime/usage-ledger.js';
-import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 
 const log = createLogger('db');
 
@@ -35,6 +31,146 @@ const log = createLogger('db');
  * - 10: record DM card-hold release watermarks independently of card/authorization state (D259).
  */
 export const BOT_DB_SCHEMA_VERSION = 10;
+
+/**
+ * 建回收站表，幂等。
+ *
+ * 列照规格 §4：「原主键、整行 JSON、`trashed_at`」。不建 `bot_id` / `kind` 的影子列——整行 JSON 里有，
+ * 需要按 Bot 数的时候用 `json_extract(row_json, '$.executor_bot_id')`；多存一份就有「两份不一致」的可能。
+ *
+ * **不建索引**（有意）：这张表天生有界——只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天，行数远小于
+ * `work_items`；`WHERE trashed_at <= ?` 扫几千行是微秒级。另一个原因：`test/workitems-write.test.ts` 钉的是
+ * `idx_work_items_%` 这个命名空间里的十个索引（`work_items` 自己的），给它加一个同前缀的索引会让那条断言变成 11。
+ */
+export function createWorkItemTrashSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS work_items_trash (
+      id TEXT PRIMARY KEY,
+      row_json TEXT NOT NULL CHECK (json_valid(row_json)),
+      trashed_at INTEGER NOT NULL
+    );
+  `);
+}
+
+/** 建表 + 建索引，幂等。老库第一次启动时由 `BotDb.migrate()` 调；测试夹具可以直接调它。 */
+export function createThreadIndexSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS thread_index (
+      conversation_id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      task_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      depth INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      -- R-17 段 2（D204）：被「连同对话一起删」清理掉的时间，0 = 没清过。旧代码不读这一列，留着无害。
+      purged_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_thread_index_bot
+      ON thread_index (bot_id, kind, archived, created_at);
+  `);
+  ensureThreadIndexPurgedColumn(db);
+}
+
+/**
+ * 老库补 `purged_at`（R-17 段 2 / D204）。`CREATE TABLE IF NOT EXISTS` 对已经存在的表是 no-op，所以新列
+ * 只能靠 `ALTER`。同 `work_items` 那五列的口径：`PRAGMA table_info` 缺了才加，加过就是空操作；旧代码不 SELECT
+ * 这一列，读到多一列不会读错。
+ */
+export function ensureThreadIndexPurgedColumn(db: DatabaseSync): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(thread_index)').all() as unknown as { name: unknown }[]).map((row) =>
+      String(row.name),
+    ),
+  );
+  if (!columns.has('purged_at')) {
+    db.exec('ALTER TABLE thread_index ADD COLUMN purged_at INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
+/**
+ * 建表。`migrate()` 每次 open 都调一遍：`CREATE TABLE IF NOT EXISTS` 让老 `bot.db` 在进程不停的情况下原地补齐，
+ * 新库是 no-op，**不需要停机**。
+ *
+ * 回滚安全：这两张是纯增量表，旧代码不读它们（回滚口径见 09-spec §2：revert 之后
+ * `DROP TABLE usage_daily`），与 `work_items_trash` / `thread_index` 同一条口径。
+ */
+export function createUsageSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS usage_daily (
+      day TEXT NOT NULL, bot_id TEXT NOT NULL, model TEXT NOT NULL,
+      input INTEGER NOT NULL, output INTEGER NOT NULL,
+      cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+      cost REAL NOT NULL, calls INTEGER NOT NULL, estimated INTEGER NOT NULL,
+      PRIMARY KEY (day, bot_id, model)
+    );
+    CREATE TABLE IF NOT EXISTS usage_cursor (
+      conversation_id TEXT PRIMARY KEY,
+      models TEXT NOT NULL,
+      last_entry_id INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+}
+
+const RECEIPTS_DDL = `
+  CREATE TABLE IF NOT EXISTS receipts (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('assignment', 'subagent', 'routine_run', 'batch')),
+    conversation_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'exhausted', 'waived')),
+    attempt_seq INTEGER NOT NULL DEFAULT 0,
+    active_request_id TEXT NOT NULL,
+    active_submission_id INTEGER,
+    failure_retries INTEGER NOT NULL DEFAULT 0,
+    withdrawn_at INTEGER,
+    next_check_at INTEGER,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    legacy_copies_json TEXT
+  )`;
+
+const RECEIPT_WORK_ITEMS_DDL = `
+  CREATE TABLE IF NOT EXISTS receipt_work_items (
+    receipt_id TEXT NOT NULL,
+    work_id TEXT NOT NULL,
+    PRIMARY KEY (receipt_id, work_id)
+  )`;
+
+const OUTBOX_INDEXES: readonly string[] = [
+  "CREATE INDEX IF NOT EXISTS idx_receipts_pending ON receipts(status, next_check_at) WHERE status = 'pending'",
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_active_req ON receipts(active_request_id)',
+  // 迟到落地观察窗口：`exhausted` 行的 `next_check_at` 兼作「窗口截止时刻」，到点由 sweep 收窗（置回 NULL）。
+  "CREATE INDEX IF NOT EXISTS idx_receipts_late_landing ON receipts(next_check_at) WHERE status = 'exhausted'",
+  'CREATE INDEX IF NOT EXISTS idx_receipt_work_items_work ON receipt_work_items(work_id)',
+];
+
+/** 幂等建表与建索引。可在 `migrateBotDb`、`bootWorkItems` 与单元测试夹具中安全重复调用。 */
+export function createReceiptOutboxSchema(db: DatabaseSync): void {
+  db.exec(RECEIPTS_DDL);
+  db.exec(RECEIPT_WORK_ITEMS_DDL);
+  ensureReceiptWithdrawnColumn(db);
+  for (const sql of OUTBOX_INDEXES) db.exec(sql);
+}
+
+/**
+ * 旧 `receipts` 表补 `withdrawn_at` 列（#512-1）。
+ *
+ * 为什么不靠「内存里的恢复窗口」：`isConversationRecovering` 只是一个进程内计数，Stop 把排队提交撤掉之后、
+ * 恢复意图（`recoverWithdrawn`）跑起来之前进程退出，重启后的巡检只看得到「一条死了的提交 + 早已超过 15 分钟」，
+ * 于是判死并彻底退出扫描——恢复再也不会看它第二眼，回执就这么丢了。这一列把「撤回意图」落库，重启后
+ * 巡检能把它认成 `stop_recovery`。
+ */
+function ensureReceiptWithdrawnColumn(db: DatabaseSync): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(receipts)').all() as { name: unknown }[]).map((column) => String(column.name)),
+  );
+  if (columns.has('withdrawn_at')) return;
+  db.exec('ALTER TABLE receipts ADD COLUMN withdrawn_at INTEGER');
+}
+
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -294,16 +430,16 @@ export function migrateBotDb(db: DatabaseSync): void {
 
   migrateScheduledDelivery(db);
   migrateDeferredApprovals(db);
-  // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
+  // P-e 前半（D176）：终态工单 / 分身的回收站（本文件建表；业务逻辑仍在 `runtime/retention-trash.ts`）。
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
   createWorkItemTrashSchema(db);
-  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到 `runtime/thread-index.ts` 的 `thread_index` 表。
+  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到本文件的 `thread_index` 表（查询 / upsert 仍在 `runtime/thread-index.ts`）。
   //
   // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
   // （`ThreadService.reconcileThreadIndex()`，启动时一次）。
   createThreadIndexSchema(db);
-  // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
+  // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（本文件建表；用量统计仍在 `runtime/usage-ledger.ts`）。同一条纯增量口径：
   // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
   createUsageSchema(db);
   createReceiptOutboxSchema(db);

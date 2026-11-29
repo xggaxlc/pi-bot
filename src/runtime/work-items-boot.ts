@@ -13,8 +13,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { createReceiptOutboxSchema } from '../db/schema.js';
 import { openDb } from '../util/db.js';
-import { createReceiptOutboxSchema, migrateLegacyReceiptsToOutbox } from './receipt-outbox-store.js';
+import { migrateLegacyReceiptsToOutbox } from './receipt-outbox-store.js';
 import { createWorkItemsSchema, ensureWorkItemFiveColumns } from './work-items-write.js';
 import { createWorkItemEventsSchema } from './work-status.js';
 

@@ -69,43 +69,6 @@ const COLUMNS = `conversation_id AS conversationId, bot_id AS botId, kind, task_
 
 const ORDER = 'ORDER BY created_at DESC, conversation_id ASC';
 
-/** 建表 + 建索引，幂等。老库第一次启动时由 `BotDb.migrate()` 调；测试夹具可以直接调它。 */
-export function createThreadIndexSchema(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS thread_index (
-      conversation_id TEXT PRIMARY KEY,
-      bot_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      task_id TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL DEFAULT '',
-      depth INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL,
-      archived INTEGER NOT NULL DEFAULT 0,
-      -- R-17 段 2（D204）：被「连同对话一起删」清理掉的时间，0 = 没清过。旧代码不读这一列，留着无害。
-      purged_at INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_thread_index_bot
-      ON thread_index (bot_id, kind, archived, created_at);
-  `);
-  ensureThreadIndexPurgedColumn(db);
-}
-
-/**
- * 老库补 `purged_at`（R-17 段 2 / D204）。`CREATE TABLE IF NOT EXISTS` 对已经存在的表是 no-op，所以新列
- * 只能靠 `ALTER`。同 `work_items` 那五列的口径：`PRAGMA table_info` 缺了才加，加过就是空操作；旧代码不 SELECT
- * 这一列，读到多一列不会读错。
- */
-export function ensureThreadIndexPurgedColumn(db: DatabaseSync): void {
-  const columns = new Set(
-    (db.prepare(`PRAGMA table_info(${THREAD_INDEX_TABLE})`).all() as unknown as { name: unknown }[]).map((row) =>
-      String(row.name),
-    ),
-  );
-  if (!columns.has('purged_at')) {
-    db.exec(`ALTER TABLE ${THREAD_INDEX_TABLE} ADD COLUMN purged_at INTEGER NOT NULL DEFAULT 0`);
-  }
-}
-
 /** `sqlite_master` 里有没有这张表（老库、还没跑 `migrate()` 的夹具按「没有」处理）。 */
 export function threadIndexExists(db: DatabaseSync): boolean {
   return db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(THREAD_INDEX_TABLE) !== undefined;
