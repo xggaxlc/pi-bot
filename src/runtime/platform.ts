@@ -22,8 +22,7 @@ import type { createDmDistillTask, createMemoryDistillTask } from '../memory/dis
 import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { closeCodemodeSandbox } from '../plugins/codemode.js';
-import { buildExtensions } from '../plugins/index.js';
+import { buildExtensions, closeCodemodeSandbox } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';

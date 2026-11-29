@@ -22,6 +22,7 @@ import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
 import { renderPrompt } from '../prompts/render.js';
 
 export { PLUGIN_META } from '../domain/plugins.js';
+export { closeCodemodeSandbox } from './codemode.js';
 
 export function buildExtensions(services: PluginServices): Map<string, Extension> {
   const extensions = new Map<string, Extension>();
