@@ -26,6 +26,7 @@ import type { ReceiptOutboxPorts, ReceiptTarget, SubmitReceiptResult } from './r
 import type { ReceiptOutboxRow } from './receipt-outbox-store.js';
 import type { SchedulerService } from './scheduler.js';
 import type { PluginServices } from './services.js';
+import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
 import { receiptCopyOf } from './work-delivery.js';
 import { reportExhaustedRequestId } from './work-ids.js';
 
@@ -33,12 +34,11 @@ const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
 /**
- * `work_items.status` 的终态（回执只对终态行有意义）。
+ * 回执只对终态行有意义。集合来自 {@link WORK_TERMINAL_STATUS_SET}（`work-items-map.ts`）。
  *
  * 不在里面的一律不交回执：`queued` / `running` 是「这一轮还没完」，`skipped` / `decision` / `blocked` 是进展
  * 而不是终态（它们的行本身也不会进 Outbox）。
  */
-const WORK_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'timeout', 'cancelled']);
 
 export interface WorkReceiptsDeps {
   readonly db: BotDb;
@@ -132,7 +132,7 @@ export class WorkReceipts {
     // D263 之后 `provider_error` 也能从 `failed` 回到 `running`，而升级前（以及本 PR 之前的）库里可能已经
     // 留下了一条 `pending` 的 `report:<id>`。那一轮的结果已经从卡片上看过了，这一轮会自己交回执，所以
     // 在这里关窗（`waive`）比发一条错形状的「完成」更安全。
-    if (rows.some((item) => !WORK_TERMINAL_STATUSES.has(item.status))) {
+    if (rows.some((item) => !WORK_TERMINAL_STATUS_SET.has(item.status))) {
       return { conversationId: origin, waive: true };
     }
 

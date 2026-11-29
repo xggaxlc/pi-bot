@@ -1,6 +1,5 @@
 import type { PluginServices } from './services.js';
-
-const TERMINAL_PARENT = new Set(['completed', 'failed', 'cancelled', 'timeout']);
+import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
 
 /**
  * True when `parentConversationId` is a dedicated work-order session whose board row is already terminal.
@@ -20,5 +19,5 @@ export function parentWorkOrderIsTerminal(services: Pick<PluginServices, 'db'>, 
     .listTasks({ taskConversationId: parentConversationId })
     .filter((task) => Boolean(task.taskConversationId) && task.taskConversationId !== task.conversationId);
   if (rows.length === 0) return false;
-  return rows.every((task) => TERMINAL_PARENT.has(task.status));
+  return rows.every((task) => WORK_TERMINAL_STATUS_SET.has(task.status));
 }

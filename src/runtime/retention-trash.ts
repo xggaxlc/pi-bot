@@ -7,7 +7,7 @@
  *
  * 三条口径写歪了就会出事：
  *
- * 1. **终态是白名单，不是「不等于 running」**（{@link TERMINAL_STATUSES}）。以后 pi-durable 加一个非终态
+ * 1. **终态是白名单，不是「不等于 running」**（{@link WORK_TERMINAL_STATUSES}）。以后 pi-durable 加一个非终态
  *    状态，白名单让它留在原地；黑名单会把它当终态搬走。搬运不可逆的一半是「看板少一行」，用户看到的是
  *    工单凭空消失。
  * 2. **harness 说还活着就不搬**。看板行说终态、harness 里还在 `running` / `waiting` / `sleeping` 的行，
@@ -21,6 +21,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
+import { WORK_TERMINAL_STATUSES } from './work-items-map.js';
 
 const log = createLogger('retention');
 
@@ -47,12 +48,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const TRASHABLE_KINDS = ['assignment', 'subagent'] as const;
 
 /**
- * 终态白名单（见文件头第 1 条）。
+ * 终态白名单（见文件头第 1 条）。值与顺序来自 {@link WORK_TERMINAL_STATUSES}，本模块不再手写四值。
  *
  * `work_items.status` 的七值里，`queued` / `running` 不是终态；`skipped` 只由定时运行产生
- * （`routine_run`，本模块不碰）。剩下的四个就是这里。
+ * （`routine_run`，本模块不碰）。
  */
-export const TERMINAL_STATUSES = ['completed', 'failed', 'cancelled', 'timeout'] as const;
 
 /**
  * harness 里「还能推进它」的状态（`IN_FLIGHT_STATUSES` 的同一条口径，`src/cli/upgrade-guard.ts:50`）。
@@ -137,7 +137,7 @@ export function selectWorkItemTrashCandidates(
   const minAgeDays = options.minAgeDays ?? WORK_ITEM_TERMINAL_MIN_AGE_DAYS;
   const cutoff = now - minAgeDays * DAY_MS;
   const kinds = TRASHABLE_KINDS.map((kind) => `'${kind}'`).join(', ');
-  const statuses = TERMINAL_STATUSES.map((status) => `'${status}'`).join(', ');
+  const statuses = WORK_TERMINAL_STATUSES.map((status) => `'${status}'`).join(', ');
   // 白名单式的谓词：kind / status 都不在清单里的行永远轮不到（见文件头第 1 条）。
   const eligible = `
     kind IN (${kinds})

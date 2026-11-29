@@ -17,6 +17,7 @@ import type { BotDb } from '../db.js';
 import type { WorkDeps } from './work.js';
 import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
+import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
@@ -559,7 +560,7 @@ export async function cancelSubagentRun(
   if (input.fromBotId && input.fromBotId !== run.botId) {
     return { ok: false, message: `分身 #${run.id} 不属于当前 Bot，不能取消。` };
   }
-  if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled' || run.status === 'timeout') {
+  if (WORK_TERMINAL_STATUS_SET.has(run.status)) {
     return { ok: false, message: `分身 #${run.id} 已结束（${run.status}）。` };
   }
   const harness = deps.harness();

@@ -8,6 +8,7 @@ import { conversationIdOf } from './ids.js';
 import type { WorkDeps } from './work.js';
 import { assignRequestId } from './work-ids.js';
 import { applyWorkStatus } from './work-status.js';
+import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -199,7 +200,7 @@ export async function cancelBoardTask(
   seen.add(input.taskId);
   const task = deps.db.getTask(input.taskId);
   if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
-  if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {
+  if (WORK_TERMINAL_STATUS_SET.has(task.status)) {
     return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），不能再取消。` };
   }
   if (!task.runtimeTaskId) {

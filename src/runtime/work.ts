@@ -22,6 +22,7 @@ import { effectiveThinkingLevel } from './thread-instructions.js';
 import type { ThreadService } from './threads.js';
 import { PROVIDER_ERROR_REASON, TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
+import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
 import {
   configuredInt,
@@ -93,8 +94,6 @@ export const ROUTINE_ASSIGN_REFUSAL =
 export const ROUTINE_MESSAGE_TASK_REFUSAL =
   '定时任务的执行会话里不能给已有任务补话，也不能让停住的任务继续。这一轮做完能做的；要追加要求或要它接着跑的，写进 routine_complete 的 summary（notify: true）交给主对话。';
 
-export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
-
 /** Read a strictly positive numeric bot setting without flooring (preserves fractional test timeouts). */
 function positiveNumberSetting(values: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
   const value = Number(values[key]);
@@ -159,7 +158,7 @@ export class WorkService {
   dispatchDepth(fromConversationId: string): number {
     const registered = this.taskDriver.get(fromConversationId);
     const registeredTask = registered ? this.deps.db.getTask(registered) : undefined;
-    const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
+    const live = registeredTask && !WORK_TERMINAL_STATUS_SET.has(registeredTask.status) ? registeredTask : undefined;
     const driver =
       live ??
       this.deps.db.listTasks({
@@ -400,7 +399,7 @@ export class WorkService {
       return { ok: false, message: `没有任务 ${input.taskId}` };
     }
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
-    if (TERMINAL_TASK_STATUSES.includes(task.status)) {
+    if (WORK_TERMINAL_STATUS_SET.has(task.status)) {
       // The one terminal state that can be resumed in place by *this tool* (D146): stopped at the tool-round cap,
       // context intact. `provider_error` is resumable too (D263), but not from here: it has no text to act on, so a
       // `message_task` on it would silently drop the body — the UI's 「重试」 button (same `/continue` route) is its
@@ -686,7 +685,7 @@ export class WorkService {
 
   private recordPendingChange(taskId: string, token: string): void {
     const board = this.deps.db.getTask(taskId);
-    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
+    if (!board || WORK_TERMINAL_STATUS_SET.has(board.status)) return;
     this.deps.db.setPendingChange(taskId, token);
     const next = this.deps.db.getTask(taskId);
     if (next) this.deps.events.publish({ type: 'task', data: next });
@@ -827,7 +826,7 @@ export class WorkService {
     },
   ): void {
     const existing = this.deps.db.getTask(taskId);
-    if (!existing || TERMINAL_TASK_STATUSES.includes(existing.status)) return;
+    if (!existing || WORK_TERMINAL_STATUS_SET.has(existing.status)) return;
     // The named branches rewrite both lines; the plain and timeout branches keep their existing defaults
     // verbatim (the timeout sentence belongs to the work order, not to D136's bash timeout).
     const failure =
@@ -876,7 +875,7 @@ export class WorkService {
   markCancelled(taskId: string): void {
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
-    if (TERMINAL_TASK_STATUSES.includes(board.status) && board.status !== 'cancelled') return;
+    if (WORK_TERMINAL_STATUS_SET.has(board.status) && board.status !== 'cancelled') return;
     const specific = board.status === 'cancelled' && board.progress.trim() !== '';
     const now = Date.now();
     this.publishTaskUpdate(
@@ -893,7 +892,7 @@ export class WorkService {
 
   markFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void {
     const board = this.deps.db.getTask(taskId);
-    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
+    if (!board || WORK_TERMINAL_STATUS_SET.has(board.status)) return;
     const now = Date.now();
     this.publishTaskUpdate(
       {

@@ -6,7 +6,7 @@
  *
  * | # | 场景 | 期望 |
  * |---|---|---|
- * | 1 | `assignment` | 执行方工单会话 / 派单方回执 / 可续用 / 可再开分身 |
+ * | 1 | `assignment` | 执行方工单会话 / 派单方回执 / 可续用 / 执行会话里不能再开分身（D260；主对话给该工单开分身仍允许） |
  * | 2 | `subagent` | 分身会话 / 父会话回执 / 可续用 / **不能**再开分身 |
  * | 3 | `routine_run` | 定时会话 / Bot DM 回执（D122 静默只作用在这里）/ 不可续用 / 不能开分身 |
  * | 4 | 未知 kind | 抛错，不返回默认值（不静默） |
@@ -31,13 +31,17 @@ const { scheduledRunClock } = await import('../src/runtime/scheduler.js');
 const T0 = 1_700_000_000_000;
 const TIMEOUT = 60_000;
 
-test('assignment：执行方的工单会话、回执给派单方、可续用、可再开分身', () => {
+test('assignment：执行方的工单会话、回执给派单方、可续用、执行会话里不能再开分身', () => {
   const policy = workKindPolicy('assignment');
   assert.equal(policy.kind, 'assignment');
   assert.equal(policy.session, 'executor-task');
   assert.equal(policy.receipt, 'delegator');
   assert.equal(policy.continuable, true);
-  assert.equal(policy.canSpawnSubagent, true);
+  assert.equal(
+    policy.canSpawnSubagent,
+    false,
+    'D260：false 只表示执行会话（任务会话）里不能再开分身，不禁止主对话给该工单开分身',
+  );
 });
 
 test('subagent：同 Bot 的分身会话、回执给父会话、可续用、不能再开分身', () => {

@@ -54,7 +54,12 @@ export interface WorkKindPolicy {
    * 不再 `createTask(app.assignment_resume)` / 不再开新分身（D149 / D133）。
    */
   readonly continuable: boolean;
-  /** 能否在这一轮里再开分身（第四行）。分身与定时运行都是 `false`（不许扇出）。 */
+  /**
+   * 能否在这一轮里再开分身（第四行）。字段定义是「能否在这一轮里再开分身」：
+   * `false` 只表示执行会话（任务会话 / 分身会话 / 定时会话）里不能再开分身（D260），
+   * **不表示禁止从主对话给该工单开分身**。三种 kind 目前均为 `false`。
+   * 生产闸门读的是 `session-kind`（父会话只能是主对话），本字段是文档化政策锁，尚未接到生产闸门。
+   */
   readonly canSpawnSubagent: boolean;
 }
 
@@ -66,7 +71,7 @@ export interface WorkKindPolicy {
  * | 执行会话身份 | 执行方 Bot，工单会话 | 同 Bot，分身会话 | 同 Bot，定时会话 |
  * | 回执目标 | 派单方会话（定时任务不派活，D230） | 父会话 | Bot DM（静默规则 D122） |
  * | 是否可续用 | 是（`continueId`） | 是（`continueId`） | 否 |
- * | 能否再开分身 | 能 | 否 | 否（现状） |
+ * | 能否再开分身 | 否（执行会话里不能再开分身，D260；主对话给该工单开分身仍允许） | 否 | 否 |
  */
 export const WORK_KIND_POLICIES: Readonly<Record<WorkKind, WorkKindPolicy>> = Object.freeze({
   assignment: Object.freeze({
@@ -74,7 +79,7 @@ export const WORK_KIND_POLICIES: Readonly<Record<WorkKind, WorkKindPolicy>> = Ob
     session: 'executor-task' as WorkSessionIdentity,
     receipt: 'delegator' as WorkReceiptTarget,
     continuable: true,
-    canSpawnSubagent: true,
+    canSpawnSubagent: false,
   }),
   subagent: Object.freeze({
     kind: 'subagent' as WorkKind,
