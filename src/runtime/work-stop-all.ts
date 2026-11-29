@@ -5,7 +5,7 @@ import type { BoardTask, SubagentRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
-import type { WorkDeps } from './work.js';
+import type { WorkDeps } from './work-deps.js';
 import { assignRequestId } from './work-ids.js';
 import { applyWorkStatus } from './work-status.js';
 import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';

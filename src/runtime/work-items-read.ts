@@ -85,11 +85,10 @@ export interface WorkItemRow {
   session_conversation_id: string | null;
   runtime_task_id: string | null;
   /**
-   * 七值：`WorkItemStatus`（`tasks` 的六值）加 `'skipped'`。`scheduled_task_runs` 自 D151（S-b）起有第七个状态，
-   * G-47 起写层（A）已把它收进 `WORK_ITEM_STATUSES` 与规格 §1 的 `CHECK`；这里的显式并集与它一致（并集已冗余），
-   * 读侧必须能把它原样读出来。
+   * 七值：`WorkItemStatus`（`tasks` 的六值再加 `'skipped'`）。`scheduled_task_runs` 自 D151（S-b）起有第七个状态，
+   * G-47 起写层（A）已把它收进 `WORK_ITEM_STATUSES` 与规格 §1 的 `CHECK`；读侧必须能把它原样读出来。
    */
-  status: WorkItemStatus | 'skipped';
+  status: WorkItemStatus;
   continue_of: string | null;
   round: number | null;
   title: string;

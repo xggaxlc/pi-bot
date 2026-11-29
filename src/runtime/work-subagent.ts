@@ -14,7 +14,7 @@ import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
 import type { BotDb } from '../db.js';
-import type { WorkDeps } from './work.js';
+import type { WorkDeps } from './work-deps.js';
 import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
 import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';

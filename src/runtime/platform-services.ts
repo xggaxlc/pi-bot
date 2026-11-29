@@ -26,7 +26,9 @@ import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from './thread-index.js';
 import type { ThreadService } from './threads.js';
 import type { UsagePost } from './usage-post.js';
-import type { StopAllResult, WorkService } from './work.js';
+import type { WorkService } from './work.js';
+import type { StopAllResult } from './work-stop-all.js';
+
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');

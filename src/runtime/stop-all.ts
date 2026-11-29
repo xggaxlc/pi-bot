@@ -15,8 +15,16 @@ import { createLogger } from '../log.js';
 import type { ConversationService, QueuedInput } from './conversation-service.js';
 import { conversationIdOf } from './ids.js';
 import type { LiveStateView } from './live-view.js';
-import { stopAllMessage, toStopAllSubagent, toStopAllTask, type WorkService } from './work.js';
-import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
+import type { WorkService } from './work.js';
+import {
+  stopAllMessage,
+  toStopAllSubagent,
+  toStopAllTask,
+  type StopAllFailure,
+  type StopAllLeft,
+  type StopAllPreview,
+  type StopAllResult,
+} from './work-stop-all.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');

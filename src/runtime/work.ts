@@ -2,24 +2,19 @@ import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
-import type { Conversation, Harness, Submission } from '@earendil-works/pi-durable';
+import type { Conversation, Submission } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import { isResumableFailureReason } from '../contracts/work.js';
-import type { BotDb, TaskQuery } from '../db.js';
+import type { TaskQuery } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
-import type { DomainStore } from '../domain/store.js';
-import { THINKING_LEVELS, type BoardTask, type BotConfig, type ModelRef, type SubagentRun, type TaskStatus, type ThinkingLevel } from '../domain/types.js';
+import { THINKING_LEVELS, type BoardTask, type ModelRef, type SubagentRun, type TaskStatus, type ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
-import type { ThreadDoc } from './docs.js';
-import type { EventBus } from './events.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
-import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
-import type { ThreadService } from './threads.js';
 import { PROVIDER_ERROR_REASON, TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
 import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
@@ -36,24 +31,14 @@ import { applyWorkStatus, markStarted, type WorkStatusTransition } from './work-
 import {
   cancelBoardTask,
   listInitiatedWork,
-  stopAllMessage,
   stopInitiatedWork,
-  toStopAllSubagent,
-  toStopAllTask,
   withdrawAssignmentHandoff,
   type StopAllFailure,
-  type StopAllInbound,
   type StopAllInitiated,
-  type StopAllKept,
-  type StopAllLeft,
-  type StopAllPreview,
-  type StopAllResult,
-  type StopAllRoutine,
-  type StopAllSubagent,
-  type StopAllTask,
 } from './work-stop-all.js';
+import type { WorkDeps } from './work-deps.js';
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
-import type { WorkTask, WorkTaskInput } from './work-task.js';
+import type { WorkTaskInput } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 import {
@@ -65,20 +50,6 @@ import {
   isRoutineWorkerSession,
   isSubagentSession,
 } from './session-kind.js';
-
-export type {
-  StopAllFailure,
-  StopAllInbound,
-  StopAllInitiated,
-  StopAllKept,
-  StopAllLeft,
-  StopAllPreview,
-  StopAllResult,
-  StopAllRoutine,
-  StopAllSubagent,
-  StopAllTask,
-};
-export { stopAllMessage, toStopAllSubagent, toStopAllTask };
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -98,36 +69,6 @@ export const ROUTINE_MESSAGE_TASK_REFUSAL =
 function positiveNumberSetting(values: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
   const value = Number(values[key]);
   return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-/**
- * Everything one **board task** needs: dispatch it, steer it, cancel it, and keep the row honest about what the
- * harness is doing (D48, narrowed by D131).
- *
- * Private subagents live here too (`spawnSubagent` / `cancelSubagent`) because they share the harness, but they
- * are not board rows and they are not published as `type: 'task'` events.
- */
-export interface WorkDeps {
-  db: BotDb;
-  store: DomainStore;
-  events: EventBus;
-  models?: ModelManager;
-  threads: ThreadService;
-  /** Late-bound: the harness only exists after `Platform.start()`. */
-  harness(): Harness;
-  /**
-   * `app.work`（G4b-wire 起工单首轮 / 续跑 / 分身都跑在它上面）。同样是 `start()` 里建出来的，晚绑定。
-   */
-  workTask(): WorkTask;
-  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
-  ensureDmThread(botId: string): Promise<Conversation>;
-  /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */
-  refreshBeforeDispatch(conversationId: string): Promise<void>;
-  /**
-   * R-07（D198）：状态变了，让侧栏知道。同步签名、平台侧 fire-and-forget —— 这里的状态写手很多是同步的，
-   * 一个「只是提示」的事件不该把它们变成 async。
-   */
-  noteActivity(botIds: string[]): void;
 }
 
 export class WorkService {

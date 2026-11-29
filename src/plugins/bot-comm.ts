@@ -6,7 +6,7 @@ import { conversationKey } from '../runtime/ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
-import { stopAllMessage } from '../runtime/work.js';
+import { stopAllMessage } from '../runtime/work-stop-all.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /**

@@ -14,7 +14,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
 import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
-import type { StopAllResult } from './work.js';
+import type { StopAllResult } from './work-stop-all.js';
 import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
 

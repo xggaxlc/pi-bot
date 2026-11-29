@@ -11,7 +11,7 @@ import { conversationIdOf } from './ids.js';
 import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS, classifyStaleRunning } from './stale-work.js';
 import type { HarnessTaskView, StaleRunningReport } from './stale-work.js';
 import { TURN_LIMIT_REASON, turnLimitCopy } from './turn-limit.js';
-import type { WorkDeps } from './work.js';
+import type { WorkDeps } from './work-deps.js';
 import { reportRequestId } from './work-ids.js';
 import { applyWorkStatus } from './work-status.js';
 
