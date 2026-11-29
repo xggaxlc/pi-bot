@@ -1,5 +1,6 @@
 import {
   AttachmentKind,
+  DECODE_TIMEOUT_NOTE,
   MAX_ATTACHMENTS,
   MAX_IMAGE_INPUT_BYTES,
   MAX_MATERIALIZE_BYTES,
@@ -23,6 +24,22 @@ export interface PreparedAttachmentItem {
   file: File;
   kind: AttachmentKind;
   shrunk: boolean;
+  /**
+   * 卡片缩略图用的小图（见 `imageShrink` 的 `PREVIEW_EDGE`）。有它就说明可以换掉原图 Object URL，
+   * 让全分辨率位图不再驻留（#548 review A1）。
+   */
+  preview?: Blob;
+}
+
+/**
+ * 「解码超时」的文件：这一轮没进 `prepared`（所以卡片会被摘掉、发送闸门自动放开），
+ * 但文件本身没问题 —— 调用方留着它就能**原地重试**，不必让用户删掉重选、或者再去相册里找一遍。
+ */
+export interface RetryableAttachment {
+  /** 用户选中的原始文件（重试要的是它，不是压缩产物）。 */
+  file: File;
+  name: string;
+  note: string;
 }
 
 export interface PrepareAttachmentsOptions {
@@ -37,13 +54,22 @@ export interface PrepareAttachmentsOptions {
   /** 快照全量读取上限阈值（字节），默认 MAX_MATERIALIZE_BYTES (8MB) */
   maxMaterializeBytes?: number;
   /** 图片压缩函数，可选注入，便于测试或解耦动态 import */
-  shrinkImage?: (file: File) => Promise<{ file: File; shrunk: boolean; note?: string; blocked?: boolean }>;
+  shrinkImage?: (file: File) => Promise<{
+    file: File;
+    shrunk: boolean;
+    note?: string;
+    blocked?: boolean;
+    decodeTimeout?: boolean;
+    preview?: Blob;
+  }>;
 }
 
 export interface PrepareAttachmentsResult {
   prepared: PreparedAttachmentItem[];
   notices: string[];
   errorMessage: string;
+  /** 解码超时（不是坏图、不是超限）的文件：可以原地重试，见 {@link RetryableAttachment}。 */
+  retryable: RetryableAttachment[];
 }
 
 /**
@@ -68,6 +94,7 @@ export async function prepareAttachments(
 
   const notices: string[] = directories.map((name) => directoryDropError(name));
   const prepared: PreparedAttachmentItem[] = [];
+  const retryable: RetryableAttachment[] = [];
 
   let currentTotalBytes = existingFiles.reduce((acc, f) => acc + (f?.size || 0), 0);
   let totalCount = existingFiles.length;
@@ -102,6 +129,8 @@ export async function prepareAttachments(
     let file = original;
     let shrunk = false;
     let note: string | undefined;
+    /** 这一项的小预览（见 `imageShrink` 的 `PREVIEW_EDGE`）：回填时用它换掉原图 Object URL。 */
+    let preview: Blob | undefined;
 
     if (kind === 'image') {
       if (original.size > MAX_IMAGE_INPUT_BYTES) {
@@ -128,9 +157,19 @@ export async function prepareAttachments(
         shrink = (await import('./imageShrink')).shrinkImage;
       }
       const result = await shrink(file);
+      if (result.decodeTimeout === true) {
+        // 解码超时 = 「这台设备/这张图这次没解开」，既不是「图太大」也不是「图坏了」：
+        // 给专属文案 + 记进 retryable（调用方提供原地重试），并且**不入列** —— 卡片摘掉、发送闸门随之放开
+        // （#548 review A2/A3：一张坏图不该把「发一句话」锁满 9 秒）。
+        const timeoutNote = result.note ?? DECODE_TIMEOUT_NOTE;
+        notices.push(`「${original.name}」${timeoutNote}`);
+        retryable.push({ file: original, name: original.name, note: timeoutNote });
+        continue;
+      }
       file = result.file;
       shrunk = result.shrunk;
       note = result.note;
+      preview = result.preview;
       if (result.blocked === true) {
         notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
         continue;
@@ -173,9 +212,9 @@ export async function prepareAttachments(
 
     currentTotalBytes += file.size;
     totalCount += 1;
-    prepared.push({ source: original, file, kind, shrunk });
+    prepared.push({ source: original, file, kind, shrunk, preview });
   }
 
   const errorMessage = notices.join(' ');
-  return { prepared, notices, errorMessage };
+  return { prepared, notices, errorMessage, retryable };
 }

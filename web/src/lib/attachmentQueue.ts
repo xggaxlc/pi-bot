@@ -69,8 +69,8 @@ function makeId(index: number, now: () => number, random: () => number): string 
 export interface StageIncomingOptions {
   /** 单批上限（默认 `MAX_ATTACHMENTS` = 8），含桶里已有的条目。 */
   maxAttachments?: number;
-  /** 立刻出缩略图用的 Object URL 工厂；默认 `URL.createObjectURL`。 */
-  createPreviewUrl?: (file: File) => string;
+  /** 立刻出缩略图用的 Object URL 工厂；默认 `URL.createObjectURL`。入参是原文件，回填阶段换成小图 Blob。 */
+  createPreviewUrl?: (source: Blob) => string;
   now?: () => number;
   random?: () => number;
 }
@@ -106,7 +106,7 @@ export function stageIncomingFiles(
 ): StagedBatch {
   const {
     maxAttachments = MAX_ATTACHMENTS,
-    createPreviewUrl = (file: File) => URL.createObjectURL(file),
+    createPreviewUrl = (source: Blob) => URL.createObjectURL(source),
     now = Date.now,
     random = Math.random,
   } = options;
@@ -147,6 +147,8 @@ export function stageIncomingFiles(
 export interface ApplyPreparedOptions {
   /** 回收 Object URL；默认 `URL.revokeObjectURL`。 */
   revokePreviewUrl?: (url: string) => void;
+  /** 用小预览 Blob 生成新的缩略图 URL；默认 `URL.createObjectURL`。 */
+  createPreviewUrl?: (source: Blob) => string;
 }
 
 export interface ApplyPreparedResult {
@@ -173,7 +175,9 @@ function groupBySource(prepared: readonly PreparedAttachmentItem[]): Map<File, P
 /**
  * 第二段：把准备结果回填到**发起时那个 Bot** 的桶里。
  *
- * - 命中：只换 `file` / `kind` / `shrunk`，`id` 与 `previewUrl` 原样保留（缩略图不闪、不重载）；
+ * - 命中：换 `file` / `kind` / `shrunk`；有 `preview` 小图时把 `previewUrl` 换成它的 URL 并**立刻回收**
+ *   原图 URL —— 否则那张全分辨率位图会在卡片存活期一直驻留（8 张 3000×2000 ≈ 190MB，见 #548 review A1）。
+ *   没有小图时 `id` 与 `previewUrl` 原样保留（缩略图不闪、不重载）；
  * - 没有对应结果的入列项（不支持 / 超大 / 读不出来）：从列表摘掉，交回 id 并回收它的 Object URL；
  * - 用户准备期间点了删除：桶里找不到这个 id，结果直接丢弃（不复活），URL 一并回收（重复回收是幂等的空操作）；
  * - 已经切走的 Bot：`botId` 是闭包里定死的，不会被写到当前 Bot 头上。
@@ -185,7 +189,10 @@ export function applyPreparedAttachments(
   prepared: readonly PreparedAttachmentItem[],
   options: ApplyPreparedOptions = {},
 ): ApplyPreparedResult {
-  const { revokePreviewUrl = (url: string) => URL.revokeObjectURL(url) } = options;
+  const {
+    revokePreviewUrl = (url: string) => URL.revokeObjectURL(url),
+    createPreviewUrl = (source: Blob) => URL.createObjectURL(source),
+  } = options;
   if (staged.length === 0) return { buckets, items: readAttachments(buckets, botId), dropped: [], accepted: [] };
 
   const bySource = groupBySource(prepared);
@@ -220,6 +227,18 @@ export function applyPreparedAttachments(
       shrunk: match.shrunk,
       preparing: false,
     };
+    if (match.preview) {
+      // 先建新 URL 再回收旧的：中途失败还能退回原图 URL，不会出现「卡片没图了」。
+      try {
+        const swapped = createPreviewUrl(match.preview);
+        if (swapped && swapped !== item.previewUrl) {
+          patched.previewUrl = swapped;
+          if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+        }
+      } catch {
+        // 换不了就保留原 URL：缩略图好看与否，重要性远低于「能发出去」。
+      }
+    }
     next.push(patched);
     accepted.push(patched);
   }

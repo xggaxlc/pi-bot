@@ -8,9 +8,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
-const { fetchSubagentsForBot, clearSubagentInflightCache } = await importWeb<{
+const { fetchSubagentsForBot, clearSubagentInflightCache, normalizeSubagentsQuery } = await importWeb<{
   fetchSubagentsForBot: (botId: string, options?: any) => Promise<any[] | null>;
   clearSubagentInflightCache: () => void;
+  normalizeSubagentsQuery: (query?: Record<string, unknown>) => string;
 }>('lib/subagentsFetch');
 
 const { markAuthRequired, resetAuthState } = await importWeb<{
@@ -115,6 +116,76 @@ test('fetchSubagentsForBot: 并发同 botId 复用单次请求，不同 botId �
   assert.equal(await pLocked, null, '跨锁屏周期返回的历史响应必须丢弃');
   assert.equal(synced.filter((s) => s.botId === 'bot-a').length, 1, '锁屏周期前的响应不得在解锁后写回 store');
   resetAuthState();
+});
+
+
+/**
+ * #547 review B2：去重键必须包含 query。
+ *
+ * 原来键只有 `botId`，URL 写死在函数里；今天三个调用方参数一致所以安全，但将来谁加一个 `?status=active`
+ * 就会静默拿到另一个调用方的**全量**列表（键相同 → 复用在途请求 → A 的结果被当成 B 的写回）。
+ * 下面这条用例就是那个「将来」：两个不同 query 并发，必须各发各的、各自拿自己的结果。
+ */
+test('fetchSubagentsForBot: 去重键含规范化后的 query —— 同 botId 不同 query 各发各的', async () => {
+  clearSubagentInflightCache();
+  resetAuthState();
+
+  const calls: string[] = [];
+  const apiMock = async <T,>(path: string): Promise<T> => {
+    calls.push(path);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return (path.includes('status=active')
+      ? [{ id: 'sa_active', botId: 'bot-a' }]
+      : [
+          { id: 'sa_active', botId: 'bot-a' },
+          { id: 'sa_done', botId: 'bot-a' },
+        ]) as unknown as T;
+  };
+
+  const activeOnly = fetchSubagentsForBot('bot-a', { apiImpl: apiMock, query: { status: 'active' }, onSync: () => {} });
+  const everything = fetchSubagentsForBot('bot-a', { apiImpl: apiMock, onSync: () => {} });
+  const [activeRuns, allRuns] = await Promise.all([activeOnly, everything]);
+
+  assert.equal(calls.length, 2, `不同 query 必须各发一次请求（实际：${JSON.stringify(calls)}）`);
+  assert.deepEqual(activeRuns, [{ id: 'sa_active', botId: 'bot-a' }], '带 query 的调用只能拿到自己的结果');
+  assert.deepEqual(
+    allRuns,
+    [
+      { id: 'sa_active', botId: 'bot-a' },
+      { id: 'sa_done', botId: 'bot-a' },
+    ],
+    '不带 query 的调用拿全量，绝不复用/污染另一个 query 的在途请求',
+  );
+  assert.ok(
+    calls.some((path) => path.includes('status=active')),
+    'query 要进 URL，而不是只进键',
+  );
+
+  // 同一份 query 的两次并发调用仍然只发一次（键序不同也算同一份：排序后规范化）。
+  clearSubagentInflightCache();
+  calls.length = 0;
+  let releaseSlow!: (rows: any[]) => void;
+  const slowMock = async <T,>(path: string): Promise<T> => {
+    calls.push(path);
+    return (await new Promise<any[]>((resolve) => {
+      releaseSlow = resolve;
+    })) as T;
+  };
+  const first = fetchSubagentsForBot('bot-a', { apiImpl: slowMock, query: { status: 'active', limit: 5 }, onSync: () => {} });
+  const second = fetchSubagentsForBot('bot-a', { apiImpl: slowMock, query: { limit: 5, status: 'active' }, onSync: () => {} });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(calls.length, 1, '同一份 query（键序不同）只发一次');
+  releaseSlow([{ id: 'sa_active', botId: 'bot-a' }]);
+  assert.deepEqual(await first, [{ id: 'sa_active', botId: 'bot-a' }]);
+  assert.deepEqual(await second, [{ id: 'sa_active', botId: 'bot-a' }]);
+});
+
+test('normalizeSubagentsQuery: 空值丢、键排序、值编码（键与 URL 用同一份字符串）', () => {
+  assert.equal(normalizeSubagentsQuery(), '');
+  assert.equal(normalizeSubagentsQuery({ a: undefined, b: null }), '');
+  assert.equal(normalizeSubagentsQuery({ b: 2, a: 1 }), 'a=1&b=2', '键序不影响命中');
+  assert.equal(normalizeSubagentsQuery({ note: 'a b&c' }), 'note=a%20b%26c', '值要编码');
+  assert.equal(normalizeSubagentsQuery({ flag: false }), 'flag=false', 'false 是有效值，不能当空丢掉');
 });
 
 test('subagentAsTask: 保留 specChars 与 resultChars 供详情弹窗按需补全', () => {

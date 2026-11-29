@@ -21,7 +21,13 @@
  * candidate: an opaque source also gets a jpeg candidate (re-encoding an already
  * well-compressed photo to webp often *grows* it) and the smallest of the two wins.
  */
-import { classifyFile, isServerTranscodedImage, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE } from './attachments';
+import {
+  classifyFile,
+  DECODE_TIMEOUT_NOTE,
+  isServerTranscodedImage,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_EDGE,
+} from './attachments';
 
 /** 代码里用的是同一个常量；对外仍从这里导出，避免老调用方改路径。 */
 export { MAX_IMAGE_EDGE };
@@ -50,6 +56,20 @@ export interface ShrinkResult {
    */
   blocked?: boolean;
   note?: string;
+  /**
+   * 解码超时（不是坏图、也不是超限）。调用方要给**专属文案**并允许原地重试（#548 review A2）：
+   * 老行为是「原样放行」，然后被 `attachmentError` 判成「超过 3.4MB，请缩小后再发」——原因与提示对不上。
+   */
+  decodeTimeout?: boolean;
+  /**
+   * 卡片缩略图用的小图（最长边 {@link PREVIEW_EDGE}）。
+   *
+   * Why: 压缩完成后界面仍然指着**全分辨率原图**的 Object URL，那张位图在卡片存活期一直驻留
+   * （8 张 3000×2000 ≈ 190MB 解码缓冲，只为渲染 32px 的缩略图，4GB 手机有 OOM 风险）。
+   * 有了它，`previewUrl` 就能换成小图、原图 URL 立刻回收（见 `applyPreparedAttachments`）。
+   * `null`/缺失 = 换不了（太小、画不出画布、编码失败）：保留原 URL，绝不因此改变「能不能发」。
+   */
+  preview?: Blob;
 }
 
 const ANIMATED_NOTE = '动图无法自动压缩，请换 png/jpeg 或手动缩小后再发。';
@@ -88,6 +108,27 @@ interface Decoded {
  */
 const DEFAULT_DECODE_TIMEOUT_MS = 9000;
 
+/**
+ * 解码预算怎么分：`createImageBitmap` 拿大头，`<img>` 兜底拿剩下的（默认 9s → 5.85s + 3.15s）。
+ *
+ * 两条路走的是**不同的解码器**：某些机型/编码上 `createImageBitmap` 会挂住（load/error 都不来），
+ * 而 `<img>` 还能出图。所以 bitmap 那一份不能吃掉整个预算，否则兜底永远是 0 毫秒、等于没有。
+ * 总时长仍然守住 `decodeTimeoutMs`：不能为了「多试一条路」让用户多等一倍时间。
+ */
+const BITMAP_BUDGET_RATIO = 0.65;
+
+/**
+ * 卡片缩略图 / 点开预览的边长上限。
+ *
+ * 为什么不按「32px 的卡片只给 160px」：同一个 URL 也是「点开看大图」的来源
+ * （`PendingAttachmentList` → lightbox），160px 在手机上点开就是糊的。512px 在 390pt 视口按 1x
+ * 满屏清晰，解码后约 0.7MB/张，而 12MP 原图是 48MB/张 —— 省的仍然是一个数量级。
+ */
+export const PREVIEW_EDGE = 512;
+
+/** 解码超时的专属文案；定义在 `attachments`（`prepareAttachments` 也要静态引用它），这里转出去方便老调用方。 */
+export { DECODE_TIMEOUT_NOTE };
+
 export interface ShrinkOptions {
   /** 解码超时（毫秒），默认 {@link DEFAULT_DECODE_TIMEOUT_MS}；测试注入小值。 */
   decodeTimeoutMs?: number;
@@ -99,12 +140,25 @@ interface DecodeOutcome {
   timedOut: boolean;
 }
 
-/** createImageBitmap is not everywhere (older Safari); fall back to <img> + objectURL. */
+/**
+ * 解码：`createImageBitmap` 优先，挂住/不支持时换 `<img>` **再试一次**，总时长不超 `timeoutMs`。
+ *
+ * 两条路的解码器不同（#548 review A2）：`createImageBitmap` 卡住时 `<img>` 常常还能出图，
+ * 所以 bitmap 只拿 {@link BITMAP_BUDGET_RATIO} 那份预算，剩下的留给兜底；两边都把时间用光才是真超时。
+ */
 async function decode(file: File, timeoutMs: number): Promise<DecodeOutcome> {
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(0, deadline - Date.now());
+
+  /** bitmap 挂住过（不是报错）。用于 `<img>` 也失败时判「不是坏图、是这块设备解不动」。 */
+  let bitmapTimedOut = false;
+
   if (typeof createImageBitmap === 'function') {
-    const bitmap = await bitmapWithinTimeout(file, timeoutMs);
-    if (bitmap === 'timeout') return { decoded: null, timedOut: true };
-    if (bitmap) {
+    const budget = Math.max(1, Math.round(timeoutMs * BITMAP_BUDGET_RATIO));
+    const bitmap = await bitmapWithinTimeout(file, budget);
+    if (bitmap === 'timeout') {
+      bitmapTimedOut = true;
+    } else if (bitmap) {
       return {
         decoded: {
           source: bitmap,
@@ -117,17 +171,26 @@ async function decode(file: File, timeoutMs: number): Promise<DecodeOutcome> {
     }
     // Unsupported codec or a broken file — try the <img> path before giving up.
   }
+
+  const rest = remaining();
+  if (rest <= 0) return { decoded: null, timedOut: true };
+
   let url: string | null = null;
   try {
     url = URL.createObjectURL(file);
     const objectUrl = url;
-    const image = await imageWithinTimeout(objectUrl, timeoutMs);
+    const image = await imageWithinTimeout(objectUrl, rest);
     if (image === 'timeout') {
       // 挂住的解码：立刻回收 Object URL（解不开时的回收在下面的 catch 里）。
       URL.revokeObjectURL(objectUrl);
       return { decoded: null, timedOut: true };
     }
-    if (!image) throw new Error('decode failed');
+    if (!image) {
+      URL.revokeObjectURL(objectUrl);
+      // bitmap 挂住过、`<img>` 又报错：坏图会立刻 error 而不是挂住，所以这里按超时报（可重试），
+      // 而不是「图片损坏」（提示用户去重新导出）。两种情况该给的动作不一样。
+      return { decoded: null, timedOut: bitmapTimedOut };
+    }
     return {
       decoded: {
         source: image,
@@ -140,7 +203,7 @@ async function decode(file: File, timeoutMs: number): Promise<DecodeOutcome> {
     };
   } catch {
     if (url) URL.revokeObjectURL(url);
-    return { decoded: null, timedOut: false };
+    return { decoded: null, timedOut: bitmapTimedOut };
   }
 }
 
@@ -281,6 +344,28 @@ function sourceHasAlpha(decoded: Decoded, file: File): boolean {
   }
 }
 
+/**
+ * 从已解码的图生成一张小预览（最长边 {@link PREVIEW_EDGE}），用来顶掉卡片上的全分辨率原图 Object URL。
+ *
+ * 只画一次、只编码一次；任何一步失败都返回 `null`（保持原 URL，功能不受影响）。
+ * webp 优先（透明 png 缩下去还要透明），写不出 webp 的老浏览器退回 png。
+ */
+async function makePreview(decoded: Decoded): Promise<Blob | null> {
+  if (decoded.width <= PREVIEW_EDGE && decoded.height <= PREVIEW_EDGE) return null;
+  const scale = Math.min(1, PREVIEW_EDGE / Math.max(decoded.width, decoded.height));
+  const width = Math.max(1, Math.round(decoded.width * scale));
+  const height = Math.max(1, Math.round(decoded.height * scale));
+  const canvas = createCanvas(width, height);
+  if (!canvas) return null;
+  canvas.ctx.imageSmoothingEnabled = true;
+  canvas.ctx.imageSmoothingQuality = 'high';
+  canvas.ctx.drawImage(decoded.source, 0, 0, width, height);
+  const webp = await canvas.encode('image/webp', 0.72);
+  if (webp && webp.type === 'image/webp') return webp;
+  const png = await canvas.encode('image/png', 1);
+  return png && png.type === 'image/png' ? png : null;
+}
+
 interface ScaledCanvas {
   /** 从这一张已经缩好的画布编码一个候选：同画布、不同格式/质量，像素只画一次。 */
   encode: (format: Format, quality: number) => Promise<Encoded | null>;
@@ -346,8 +431,11 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
   const outcome = await decode(file, options.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS);
   const decoded = outcome.decoded;
   if (!decoded) {
-    // 超时 ≠ 坏图：手机解码慢不该变成「拒收」。原样放行，让服务端（sharp）去缩放/转码。
-    if (outcome.timedOut) return untouched;
+    // 超时 ≠ 坏图、也 ≠ 超限：调用方要按**超时**报（专属文案 + 原地重试），不能拿原图去撞
+    // `attachmentError` 的 3.4MB 判据 —— 那条提示会让用户以为是自己图太大。
+    if (outcome.timedOut) {
+      return { file, shrunk: false, decodeTimeout: true, note: DECODE_TIMEOUT_NOTE };
+    }
     // Non-inline / transcodable formats (HEIC, HEIF, BMP, TIFF, AVIF) may lack a browser codec;
     // pass through untouched so the server's sharp pipeline can transcode them.
     if (isServerTranscodedImage(file)) return untouched;
@@ -355,8 +443,13 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
   }
 
   try {
+    // 小预览和「压不压缩」无关：只要解出来了就顺手生成一张，用于把卡片上的原图 URL 换掉（#548 review A1）。
+    // 动图不画（马上要被拒，别做无用功）。
+    const preview = isGif(file) ? null : await makePreview(decoded).catch(() => null);
+    const attach = (result: ShrinkResult): ShrinkResult => (preview ? { ...result, preview } : result);
+
     const withinEdges = decoded.width <= MAX_IMAGE_EDGE && decoded.height <= MAX_IMAGE_EDGE;
-    if (withinEdges && file.size <= MAX_IMAGE_BYTES) return untouched;
+    if (withinEdges && file.size <= MAX_IMAGE_BYTES) return attach(untouched);
     // Flattening an animation into frame 1 would silently lose content: say so instead.
     if (isGif(file)) return { file, shrunk: false, blocked: true, note: ANIMATED_NOTE };
 
@@ -415,7 +508,7 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
       if (!smallest || roundBest.blob.size < smallest.blob.size) smallest = roundBest;
       // Only a strictly smaller file counts as a win (a tie leaves the original alone).
       if (roundBest.blob.size < file.size && roundBest.blob.size <= targetBytes) {
-        return { file: toFile(roundBest, file), shrunk: true };
+        return attach({ file: toFile(roundBest, file), shrunk: true });
       }
     }
 
@@ -425,14 +518,14 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
     // that is accepted until the sharp fallback lands.
     // Not blocked: the original goes out as the user intended, the note is only a hint.
     if (smallest.blob.size >= file.size) {
-      return { file, shrunk: false, note: ORIGINAL_WINS_NOTE };
+      return attach({ file, shrunk: false, note: ORIGINAL_WINS_NOTE });
     }
     // Smaller than the source but still above the inline cap: a win, but not enough.
-    return {
+    return attach({
       file: toFile(smallest, file),
       shrunk: true,
       note: `自动压缩后仍有 ${formatBytes(smallest.blob.size)}，超过 ${formatBytes(MAX_IMAGE_BYTES)} 上限。`,
-    };
+    });
   } catch {
     // Encoding failures must not swallow the rest of the batch: hand back the original
     // and let attachmentError decide what to tell the user.
