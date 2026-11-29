@@ -16,9 +16,6 @@ interface ConfirmDialogProps {
   onConfirm: () => void | Promise<void>;
 }
 
-const MOBILE_SHEET_CLASS =
-  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
-
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   onOpenChange,
@@ -45,7 +42,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       open={open}
       onOpenChange={onOpenChange}
       maxWidthClassName="max-w-sm"
-      contentClassName={MOBILE_SHEET_CLASS}
+      variant="sheet"
       title={
         <div className="flex items-center gap-2.5">
           <div

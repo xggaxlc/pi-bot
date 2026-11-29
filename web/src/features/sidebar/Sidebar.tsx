@@ -12,6 +12,7 @@ import {
 import type { SettingsTab } from '../../store/route';
 import { ApprovalRequest, BotConfig, BotGroup, ScheduledTask } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { Sheet } from '../../ui/Sheet';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { SidebarBotList } from './SidebarBotList';
 import { SidebarBotMenu } from './SidebarBotMenu';
@@ -299,26 +300,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     />
   );
 
-  return (
+  const sidebarColumn = (
     <>
-      {/* 移动端遮罩层 */}
-      <div
-        className={cn(
-          'fixed inset-0 bg-black/45 backdrop-blur-xs z-40 md:hidden transition-opacity duration-200',
-          mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
-        )}
-        onClick={onCloseMobile}
-        onTouchMove={(e) => e.preventDefault()}
-        aria-hidden="true"
-      />
-
-      <aside
-        className={cn(
-          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-all duration-200 ease-out md:static md:h-[calc(100%-1rem)] md:my-2 md:ml-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] md:bg-[var(--bg-surface)] md:shadow-xs md:translate-x-0 overflow-hidden select-none',
-          desktopCollapsed ? 'md:w-[68px]' : 'md:w-[258px]',
-          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
-        )}
-      >
         <SidebarHeader
           visibleBotCount={allVisibleBots.length}
           desktopCollapsed={desktopCollapsed}
@@ -395,6 +378,31 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </Hint>
           }
         />
+    </>
+  );
+
+  return (
+    <>
+      <aside
+        className={cn(
+          'hidden md:flex md:static md:h-[calc(100%-1rem)] md:my-2 md:ml-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] md:bg-[var(--bg-surface)] md:shadow-xs flex-col overflow-hidden select-none text-[var(--text-primary)]',
+          desktopCollapsed ? 'md:w-[68px]' : 'md:w-[258px]',
+        )}
+      >
+        {sidebarColumn}
+      </aside>
+      <Sheet
+        open={mobileOpen}
+        onClose={onCloseMobile}
+        side="left"
+        ariaLabel="智能体列表"
+        hiddenOnDesktop
+        widthClassName="w-[272px]"
+        overlayClassName="bg-black/45 backdrop-blur-xs"
+        className="bg-[var(--bg-canvas)] h-full h-[100dvh] overflow-hidden select-none shadow-lg"
+      >
+        {sidebarColumn}
+      </Sheet>
 
         {/* 删除智能体确认弹窗（R-17 段 3 / D209）：懒加载；里面那个「连对话一起删」的勾选**默认不勾** */}
         {botToDelete ? (
@@ -457,7 +465,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }
           }}
         />
-      </aside>
     </>
   );
 });

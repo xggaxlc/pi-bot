@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../../lib/api';
+import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { useAuthState } from '../../../lib/auth';
 import { sortModelOptions } from '../../../lib/modelOrder';
 import {
@@ -186,8 +187,10 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     }
   };
 
+  const [confirm, setConfirm] = useState<{ description: string; onConfirm: () => void } | null>(null);
+
   const logout = async (providerId: string, confirmText: string, doneText: string) => {
-    if (!window.confirm(confirmText)) return;
+    const proceed = async () => {
     setBusy(true);
     setSnapshot(undefined);
     setError('');
@@ -203,6 +206,11 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     } finally {
       setBusy(false);
     }
+    };
+    setConfirm({
+      description: confirmText,
+      onConfirm: () => void proceed(),
+    });
   };
 
   const refreshDirect = async () => {
@@ -428,6 +436,18 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           </details>
         </>
       )}
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title="请确认"
+        description={confirm?.description ?? ''}
+        confirmText="继续"
+        cancelText="取消"
+        variant="warning"
+        onConfirm={() => confirm?.onConfirm()}
+      />
     </section>
   );
 }

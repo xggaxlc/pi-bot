@@ -373,6 +373,15 @@ export function findMountsIn(
       const wrapperTag = jsxTagOf(ancestor);
       if (wrapperTag !== undefined) {
         if (wrapperTag !== '') wrappers.push(wrapperTag);
+        if (wrapperTag === 'ModalBoundary') {
+          // ChatAreaModals 的共用包裹：ErrorBoundary + Suspense + ModalSkeleton（删除各点复制的包裹）。
+          suspense = true;
+          if (fallback === undefined) {
+            const value = jsxAttribute(ancestor, 'fallbackLabel');
+            fallback = value !== undefined ? flatten(value) : 'ModalSkeleton';
+            skeletonTags = ['ModalSkeleton'];
+          }
+        }
         if (wrapperTag === 'Suspense') {
           suspense = true;
           if (fallback === undefined) {

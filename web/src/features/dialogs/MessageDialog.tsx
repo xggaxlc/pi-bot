@@ -15,9 +15,6 @@ interface MessageDialogProps {
   onSelectBot?: (botId: string) => void;
 }
 
-const MOBILE_SHEET_CLASS =
-  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
-
 /**
  * Bot 间消息的全文弹窗。折叠行只是一条摘要（任务书可能有整屏），点开后在这里按 markdown 渲染，
  * 代码块、列表、表格都正常显示；`Esc` / 遮罩关闭由 Radix 负责。
@@ -35,7 +32,7 @@ export const MessageDialog: React.FC<MessageDialogProps> = ({
     onOpenChange={onOpenChange}
     title={title}
     maxWidthClassName="max-w-2xl"
-    contentClassName={MOBILE_SHEET_CLASS}
+    variant="sheet"
   >
     <div className="select-text pb-safe">
       <MessageRenderer content={content} allBots={allBots} onSelectBot={onSelectBot} />

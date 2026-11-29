@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
 import {
@@ -183,9 +184,11 @@ export function SubscriptionAuthGrid({
 }) {
   const oauthProviders = oauthAuthProviders(methods);
   const extraKeys = extraStoredKeyProviders(methods);
+  const [confirm, setConfirm] = useState<{ description: string; onConfirm: () => void } | null>(null);
   if (!directAvailable && oauthProviders.length === 0 && extraKeys.length === 0) return null;
 
   return (
+    <>
     <div className="space-y-2.5">
       <div
         aria-label="选择要连接的订阅或 OAuth 账号"
@@ -262,12 +265,14 @@ export function SubscriptionAuthGrid({
                   className={connectedOAuth ? providerActionBtn : providerPrimaryBtn}
                   disabled={busy}
                   onClick={() => {
-                    if (
-                      !isConnected ||
-                      window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)
-                    ) {
+                    if (!isConnected) {
                       onStart(provider.providerId, 'oauth');
+                      return;
                     }
+                    setConfirm({
+                      description: `重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`,
+                      onConfirm: () => onStart(provider.providerId, 'oauth'),
+                    });
                   }}
                 >
                   {connectedOAuth ? '重连' : info.isSubscription ? '登录' : '授权'}
@@ -313,5 +318,18 @@ export function SubscriptionAuthGrid({
         </div>
       )}
     </div>
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title="请确认"
+        description={confirm?.description ?? ''}
+        confirmText="继续"
+        cancelText="取消"
+        variant="warning"
+        onConfirm={() => confirm?.onConfirm()}
+      />
+    </>
   );
 }

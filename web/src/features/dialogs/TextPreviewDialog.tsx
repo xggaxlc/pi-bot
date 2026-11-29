@@ -19,9 +19,6 @@ interface TextPreviewDialogProps {
   images?: Array<{ name: string; url: string }>;
 }
 
-const MOBILE_SHEET_CLASS =
-  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
-
 /** 只读文本预览弹窗：内容区限高可滚动，供被截断的摘要展开查看全文。 */
 export const TextPreviewDialog: React.FC<TextPreviewDialogProps> = ({
   open,
@@ -42,7 +39,7 @@ export const TextPreviewDialog: React.FC<TextPreviewDialogProps> = ({
       onOpenChange={onOpenChange}
       title={title}
       maxWidthClassName="max-w-lg"
-      contentClassName={MOBILE_SHEET_CLASS}
+      variant="sheet"
       footer={
         <div className="flex items-center justify-end gap-2 pb-safe">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>

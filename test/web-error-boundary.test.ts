@@ -105,26 +105,39 @@ test('D221 作用域：9 个懒加载挂载点都包了 ErrorBoundary，且边�
     assert.equal(mount.skeleton, site.skeleton, `${site.tag} 的骨架应当是 ${site.skeleton}`);
     assert.equal(mount.bareFallback, false, `${site.condition} 的 Suspense 不能没有骨架`);
 
-    // 由内到外：Suspense 在内、ErrorBoundary 在外 —— 边界必须包住 Suspense，否则 chunk 抛的错没人接。
-    assert.deepEqual(
-      mount.wrappers.slice(0, 2),
-      ['Suspense', 'ErrorBoundary'],
-      `${site.tag} 外面应当是 Suspense → ErrorBoundary，实际 ${mount.wrappers.join(' > ')}`,
-    );
+    const usesModalBoundary = mount.wrappers[0] === 'ModalBoundary';
+    if (usesModalBoundary) {
+      // ModalBoundary = ErrorBoundary + Suspense + ModalSkeleton，作用域仍是「边界里只有这一个挂载点」。
+      const boundary = (mount.ancestors ?? []).find((ancestor) => jsxTagOf(ancestor) === 'ModalBoundary');
+      assert.ok(boundary !== undefined, `${site.tag} 外面找不到 ModalBoundary`);
+      assert.equal(
+        jsxAttrText(site.source, boundary, 'title'),
+        site.title,
+        '边界卡片上的标题（用户据此知道是哪块挂了）',
+      );
+      assert.deepEqual(jsxChildTags(boundary), [site.tag], `${site.condition} 的 ModalBoundary 里应当只有 ${site.tag}`);
+    } else {
+      // 由内到外：Suspense 在内、ErrorBoundary 在外 —— 边界必须包住 Suspense，否则 chunk 抛的错没人接。
+      assert.deepEqual(
+        mount.wrappers.slice(0, 2),
+        ['Suspense', 'ErrorBoundary'],
+        `${site.tag} 外面应当是 Suspense → ErrorBoundary，实际 ${mount.wrappers.join(' > ')}`,
+      );
 
-    const boundary = (mount.ancestors ?? []).find((ancestor) => jsxTagOf(ancestor) === 'ErrorBoundary');
-    assert.ok(boundary !== undefined, `${site.tag} 外面找不到 ErrorBoundary`);
-    assert.equal(
-      jsxAttrText(site.source, boundary, 'title'),
-      site.title,
-      '边界卡片上的标题（用户据此知道是哪块挂了）',
-    );
+      const boundary = (mount.ancestors ?? []).find((ancestor) => jsxTagOf(ancestor) === 'ErrorBoundary');
+      assert.ok(boundary !== undefined, `${site.tag} 外面找不到 ErrorBoundary`);
+      assert.equal(
+        jsxAttrText(site.source, boundary, 'title'),
+        site.title,
+        '边界卡片上的标题（用户据此知道是哪块挂了）',
+      );
 
-    // 作用域最小化：边界里**恰好**只有那个 Suspense，Suspense 里**恰好**只有那一个懒组件。
-    // 一旦有人把边界挪到页面层（顺手包住侧栏、对话区……），这里的直接子元素就会多出别的组件。
-    assert.deepEqual(jsxChildTags(boundary), ['Suspense'], `${site.condition} 的边界里不许再包别的东西`);
-    const suspense = (boundary.children as AstNode[]).find((child) => jsxTagOf(child) === 'Suspense');
-    assert.deepEqual(jsxChildTags(suspense), [site.tag], `${site.condition} 的 Suspense 里应当只有 ${site.tag}`);
+      // 作用域最小化：边界里**恰好**只有那个 Suspense，Suspense 里**恰好**只有那一个懒组件。
+      // 一旦有人把边界挪到页面层（顺手包住侧栏、对话区……），这里的直接子元素就会多出别的组件。
+      assert.deepEqual(jsxChildTags(boundary), ['Suspense'], `${site.condition} 的边界里不许再包别的东西`);
+      const suspense = (boundary.children as AstNode[]).find((child) => jsxTagOf(child) === 'Suspense');
+      assert.deepEqual(jsxChildTags(suspense), [site.tag], `${site.condition} 的 Suspense 里应当只有 ${site.tag}`);
+    }
   }
 });
 

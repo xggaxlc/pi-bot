@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { PanelRightClose, Sparkles } from 'lucide-react';
 import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { Hint } from '../../components/Tooltip';
+import { Sheet } from '../../ui/Sheet';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
@@ -133,36 +134,8 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
   if (!open) return null;
 
-  return (
+  const inspectorBody = (
     <>
-      {/* 移动端遮罩层 */}
-      <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden animate-in fade-in duration-200"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      <aside
-        style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
-        className={`fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-[var(--shadow-lg)] animate-in slide-in-from-right duration-200 md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
-      >
-        {/* 桌面端左边缘拖拽调宽手柄 */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整工作台宽度"
-          onPointerDown={startResize}
-          className="hidden md:flex absolute inset-y-0 -left-1 w-2 cursor-col-resize items-center justify-center group z-30"
-        >
-          <div
-            className={`w-[2px] h-10 rounded-full transition-colors ${
-              resizing
-                ? 'bg-[var(--accent-brand)]'
-                : 'bg-transparent group-hover:bg-[var(--border-strong)]'
-            }`}
-          />
-        </div>
-
         {/* 顶部标题与关闭按钮 */}
         <div className="flex items-center justify-between px-3.5 py-2.5 pt-[calc(0.625rem_+_env(safe-area-inset-top,0px))] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -276,7 +249,45 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           )}
         </div>
+    </>
+  );
+
+  return (
+    <>
+      <aside
+        style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
+        className={`hidden md:flex relative h-full w-[var(--inspector-w,360px)] flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
+      >
+        {/* 桌面端左边缘拖拽调宽手柄 */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整工作台宽度"
+          onPointerDown={startResize}
+          className="hidden md:flex absolute inset-y-0 -left-1 w-2 cursor-col-resize items-center justify-center group z-30"
+        >
+          <div
+            className={`w-[2px] h-10 rounded-full transition-colors ${
+              resizing
+                ? 'bg-[var(--accent-brand)]'
+                : 'bg-transparent group-hover:bg-[var(--border-strong)]'
+            }`}
+          />
+        </div>
+        {inspectorBody}
       </aside>
+      <Sheet
+        open={open}
+        onClose={onClose}
+        side="right"
+        ariaLabel="工作台"
+        hiddenOnDesktop
+        widthClassName="w-[340px]"
+        overlayClassName="bg-black/45 backdrop-blur-[2px]"
+        className="h-[100dvh] overflow-hidden select-none shadow-[var(--shadow-lg)]"
+      >
+        {inspectorBody}
+      </Sheet>
     </>
   );
 };

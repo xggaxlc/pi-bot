@@ -17,6 +17,8 @@ export interface DialogShellProps {
   bodyClassName?: string;
   footerClassName?: string;
   hideCloseButton?: boolean;
+  /** 窄屏改为底栏 sheet，删除各调用方复制的 MOBILE_SHEET_CLASS。 */
+  variant?: 'dialog' | 'sheet';
 }
 
 export const DialogShell: React.FC<DialogShellProps> = ({
@@ -33,6 +35,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   bodyClassName,
   footerClassName,
   hideCloseButton = false,
+  variant = 'dialog',
 }) => (
   <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
@@ -42,6 +45,8 @@ export const DialogShell: React.FC<DialogShellProps> = ({
           'fixed left-1/2 top-1/2 z-50 w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2',
           'flex max-h-[88dvh] flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg outline-none animate-dialog-in',
           maxWidthClassName,
+          variant === 'sheet' &&
+            'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom',
           contentClassName,
         )}
       >

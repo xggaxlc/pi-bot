@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { KeyRound, LogOut, RefreshCw, Sparkles } from 'lucide-react';
 import { subscriptionDisplay, type ProviderAuthMethod } from '../../../lib/providerAuth';
 import { providerActionBtn } from './ProviderAuthParts';
+import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 
 export interface DirectAccountState {
   connected: boolean;
@@ -42,8 +43,10 @@ export function ConnectedProviderAccountsList({
   onLogout: (providerId: string, confirmText: string, doneText: string) => void;
 }) {
   const visibleDirectModels = showAllDirectModels ? directModels : directModels.slice(0, 8);
+  const [confirm, setConfirm] = useState<{ description: string; onConfirm: () => void } | null>(null);
 
   return (
+    <>
     <div className="space-y-2">
       {/* Connected ChatGPT Direct Card */}
       {direct?.connected && (
@@ -92,9 +95,10 @@ export function ConnectedProviderAccountsList({
                 className={providerActionBtn}
                 disabled={busy || running}
                 onClick={() => {
-                  if (window.confirm('更换账号将清空当前订阅目录，API key 不受影响。继续？')) {
-                    onStart('chatgpt-subscription', 'oauth');
-                  }
+                  setConfirm({
+                    description: '更换账号将清空当前订阅目录，API key 不受影响。继续？',
+                    onConfirm: () => onStart('chatgpt-subscription', 'oauth'),
+                  });
                 }}
               >
                 更换账号
@@ -187,9 +191,10 @@ export function ConnectedProviderAccountsList({
                 className={providerActionBtn}
                 disabled={busy || running}
                 onClick={() => {
-                  if (window.confirm(`重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`)) {
-                    onStart(provider.providerId, 'oauth');
-                  }
+                  setConfirm({
+                    description: `重新授权「${info.title}」将替换当前实例凭据，所有使用该厂商的 Bot 都会受影响。继续？`,
+                    onConfirm: () => onStart(provider.providerId, 'oauth'),
+                  });
                 }}
               >
                 重新授权
@@ -248,5 +253,18 @@ export function ConnectedProviderAccountsList({
         </div>
       )}
     </div>
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title="请确认"
+        description={confirm?.description ?? ''}
+        confirmText="继续"
+        cancelText="取消"
+        variant="warning"
+        onConfirm={() => confirm?.onConfirm()}
+      />
+    </>
   );
 }

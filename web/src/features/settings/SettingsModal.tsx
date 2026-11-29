@@ -7,6 +7,8 @@ import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs'
 import { useSettingsForm } from './modal/useSettingsForm';
 import { SettingsTabContent } from './modal/SettingsTabContent';
 import { SettingsFooter } from './modal/SettingsFooter';
+import { WORKBENCH_CONTENT_MOTION_CLASS, WORKBENCH_OVERLAY_CLASS, WORKBENCH_SAFE_AREA_CLASS } from '../../ui/workbenchLayer';
+import { cn } from '../../lib/utils';
 
 interface SettingsModalProps {
   open: boolean;
@@ -53,7 +55,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
+        <Dialog.Overlay className={cn(WORKBENCH_OVERLAY_CLASS, "transition-opacity duration-150")} />
         <Dialog.Content
           onCloseAutoFocus={(event) => {
             if (form.handoffRef.current) {
@@ -61,7 +63,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               event.preventDefault();
             }
           }}
-          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none animate-dialog-in overscroll-contain"
+          className={cn(
+            "fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)]",
+            WORKBENCH_CONTENT_MOTION_CLASS,
+            WORKBENCH_SAFE_AREA_CLASS,
+          )}
         >
           {/* Top workspace header */}
           <div className="flex items-center justify-between px-4 sm:px-6 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] sm:pt-4 pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">

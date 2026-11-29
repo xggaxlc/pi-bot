@@ -19,9 +19,8 @@ import { describeBotMessageTitle } from './chatTitles';
 
 /*
  * 拆包（W-b，07-web-perf F3）：重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
- *（`React.lazy` 是“首次渲染时才下载”），每次挂载包一层 `<Suspense>` + `ModalSkeleton` 兜底。
- * 挂载点外面再包一层 `<ErrorBoundary>`（D221，chunk 404 / 断网不许整页白）—— 本单只补了「全部停止」，
- * 其余几个弹窗的兜底见 PR #301 的跟进清单。
+ *（`React.lazy` 是“首次渲染时才下载”）。每次挂载走 ModalBoundary：ErrorBoundary（D221，chunk 404 /
+ * 断网不许整页白）+ Suspense + ModalSkeleton，不再各写一份包裹。
  */
 const BotHandoffDialog = lazy(() =>
   import('../BotHandoffDialog').then((m) => ({ default: m.BotHandoffDialog })),
@@ -47,6 +46,23 @@ const ScheduleRunsDialog = lazy(() =>
 const StopAllDialog = lazy(() =>
   import('../StopAllDialog').then((m) => ({ default: m.StopAllDialog })),
 );
+
+
+function ModalBoundary({
+  title,
+  fallbackLabel,
+  children,
+}: {
+  title: string;
+  fallbackLabel: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <ErrorBoundary title={title}>
+      <Suspense fallback={<ModalSkeleton label={fallbackLabel} />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export interface ChatAreaModalsProps {
   activeBot: BotConfig | null;
@@ -146,7 +162,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
     <>
       {/* 跨智能体消息往来弹窗 */}
       {handoffOpen ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载工作详情…" />}>
+        <ModalBoundary title="工作详情弹窗加载异常" fallbackLabel="正在加载工作详情…">
           <BotHandoffDialog
             open={handoffOpen}
             onOpenChange={(next) => {
@@ -165,12 +181,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             onOpenBot={onSelectBot}
             onPreviewQueueItem={setHandoffPreviewQueueItem}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 历史话题详情查看器 */}
       {openTopic || historyEntryId ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载话题…" />}>
+        <ModalBoundary title="话题历史弹窗加载异常" fallbackLabel="正在加载话题…">
           <TopicHistoryDialog
             open
             onOpenChange={(next) => {
@@ -190,12 +206,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             showThinking={showThinking}
             onSelectBot={onSelectBot}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 队列消息全文预览弹窗 */}
       {activePreviewQueueItem ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+        <ModalBoundary title="消息弹窗加载异常" fallbackLabel="正在加载消息…">
           <TextPreviewDialog
             open
             onOpenChange={(next) => {
@@ -207,12 +223,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             title={activePreviewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
             content={activePreviewQueueItem.text ?? ''}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* Bot 间结构化消息全文弹窗 */}
       {previewBotMessage ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+        <ModalBoundary title="消息弹窗加载异常" fallbackLabel="正在加载消息…">
           <MessageDialog
             open
             onOpenChange={(open) => {
@@ -223,12 +239,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             allBots={allBots}
             onSelectBot={onSelectBot}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 压缩摘要全文弹窗 */}
       {previewCompaction ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载压缩摘要…" />}>
+        <ModalBoundary title="压缩摘要弹窗加载异常" fallbackLabel="正在加载压缩摘要…">
           <MessageDialog
             open
             onOpenChange={(open) => {
@@ -239,12 +255,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             allBots={allBots}
             onSelectBot={onSelectBot}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 新建 / 编辑定时任务弹窗 */}
       {scheduleModalOpen ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载定时任务…" />}>
+        <ModalBoundary title="定时任务弹窗加载异常" fallbackLabel="正在加载定时任务…">
           <ScheduleTaskModal
             open={scheduleModalOpen}
             onOpenChange={onScheduleModalOpenChange}
@@ -255,12 +271,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
               await onSaveSchedule?.(payload, existingId);
             }}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 定时任务历史运行记录与后台日志弹窗 */}
       {runsDialogSchedule ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载运行记录…" />}>
+        <ModalBoundary title="运行记录弹窗加载异常" fallbackLabel="正在加载运行记录…">
           <ScheduleRunsDialog
             open={runsDialogSchedule !== null}
             onOpenChange={(next) => {
@@ -273,7 +289,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             onSelectBot={onSelectBot}
             onRunNow={onRunScheduleNow}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
 
       {/* 开启新话题（重置上下文）二次确认 */}
@@ -305,8 +321,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 全部停止（C1-c）：先列清单再确认，按需懒加载 */}
       {stopAllDialogOpen ? (
-        <ErrorBoundary title="停止确认弹窗加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载停止确认…" />}>
+        <ModalBoundary title="停止确认弹窗加载异常" fallbackLabel="正在加载停止确认…">
             <StopAllDialog
               open={stopAllOpen}
               onOpenChange={onStopAllOpenChange}
@@ -315,19 +330,18 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
               botNameById={(id) => botById(id)?.name}
               conversationId={stopAllConversationId}
             />
-          </Suspense>
-        </ErrorBoundary>
+        </ModalBoundary>
       ) : null}
 
       {/* 图片放大预览 */}
       {lightbox ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
+        <ModalBoundary title="图片预览加载异常" fallbackLabel="正在加载图片…">
           <ImageLightbox
             images={lightboxImages}
             index={lightbox.index}
             onIndexChange={onLightboxIndexChange}
           />
-        </Suspense>
+        </ModalBoundary>
       ) : null}
     </>
   );

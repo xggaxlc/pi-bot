@@ -14,9 +14,6 @@ interface MemoryHistoryPanelProps {
   onBackToEntries: () => void;
 }
 
-const MOBILE_SHEET_CLASS =
-  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
-
 export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
   history,
   historyError,
@@ -133,7 +130,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         title={detailBadge?.label ?? '变更详情'}
         description={detailItem ? `${sourceLabel(detailItem.source)} · ${formatEventTime(detailItem.ts)}` : undefined}
         maxWidthClassName="max-w-2xl"
-        contentClassName={MOBILE_SHEET_CLASS}
+        variant="sheet"
         bodyClassName="space-y-3"
         footer={
           <div className="flex items-center justify-end gap-2 pb-safe">
