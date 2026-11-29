@@ -7,7 +7,7 @@ import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs'
 import { useSettingsForm } from './modal/useSettingsForm';
 import { SettingsTabContent } from './modal/SettingsTabContent';
 import { SettingsFooter } from './modal/SettingsFooter';
-import { WORKBENCH_CONTENT_MOTION_CLASS, WORKBENCH_OVERLAY_CLASS, WORKBENCH_SAFE_AREA_CLASS } from '../../ui/workbenchLayer';
+import { WORKBENCH_CONTENT_MOTION_CLASS, WORKBENCH_OVERLAY_CLASS } from '../../ui/workbenchLayer';
 import { cn } from '../../lib/utils';
 
 interface SettingsModalProps {
@@ -64,9 +64,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             }
           }}
           className={cn(
+            // 全屏时安全区由页头 / SettingsFooter 负责（与基线一致），外壳不再垫四边 safe-area。
             "fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)]",
             WORKBENCH_CONTENT_MOTION_CLASS,
-            WORKBENCH_SAFE_AREA_CLASS,
           )}
         >
           {/* Top workspace header */}
