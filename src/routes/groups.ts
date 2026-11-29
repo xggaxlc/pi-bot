@@ -1,9 +1,9 @@
 // 分组路由（D129 Step 2）：原 src/server.ts 的 groups 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
-import { obj, opt, str, unknown } from '@earendil-works/pi-schema';
+import { arr, bool, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { Platform } from '../runtime/platform.js';
-import { parseJsonBody } from './http.js';
+import { parseJsonBody, reorderFailure } from './http.js';
 
 const createGroupSchema = obj({
   name: opt(str()),
@@ -14,8 +14,26 @@ const updateGroupSchema = obj({
   pinned: opt(unknown()),
 });
 
+const reorderGroupsSchema = obj({
+  pinned: opt(bool()),
+  groupIds: arr(str(), { minItems: 1, uniqueItems: true }),
+});
+
 export function registerGroups(app: Hono, platform: Platform): void {
   app.get('/api/groups', (c) => c.json(platform.store.listGroups()));
+
+  app.put('/api/groups/reorder', async (c) => {
+    const body = await parseJsonBody(c, reorderGroupsSchema);
+    try {
+      const groups = platform.store.reorderGroups({
+        pinned: body.pinned,
+        groupIds: body.groupIds,
+      });
+      return c.json({ ok: true, groups });
+    } catch (error) {
+      return reorderFailure(c, error);
+    }
+  });
 
   app.post('/api/groups', async (c) => {
     const body = await parseJsonBody(c, createGroupSchema);

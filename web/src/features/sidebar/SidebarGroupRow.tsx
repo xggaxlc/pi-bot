@@ -10,6 +10,12 @@ interface SidebarGroupRowProps {
   botCount: number;
   groupUnread: number;
   isCollapsed: boolean;
+  canDrag?: boolean;
+  isDragging?: boolean;
+  isDropTarget?: boolean;
+  dropHint?: string | null;
+  onHeaderPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onHeaderKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
   onToggleCollapse: () => void;
   onTogglePin: () => void;
   onRename?: () => void;
@@ -23,6 +29,12 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   botCount,
   groupUnread,
   isCollapsed,
+  canDrag = false,
+  isDragging = false,
+  isDropTarget = false,
+  dropHint,
+  onHeaderPointerDown,
+  onHeaderKeyDown,
   onToggleCollapse,
   onTogglePin,
   onRename,
@@ -32,12 +44,28 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   const groupUnreadLabel = `${group.name} 分组内 ${formatUnreadCount(groupUnread)} 条未读`;
 
   return (
-    <div className="space-y-1">
-      <div className="w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors group">
+    <div
+      data-drop-group-id={group.id}
+      data-drop-group-pinned={group.pinned ? 'true' : 'false'}
+      className={cn(
+        'space-y-1 rounded-[var(--radius-md)] transition-colors',
+        isDropTarget && !isCollapsed && 'bg-[color-mix(in_srgb,var(--accent-brand-soft)_25%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
+        isDragging && 'opacity-45',
+      )}
+    >
+      <div
+        data-group-header={group.id}
+        onPointerDown={canDrag ? onHeaderPointerDown : undefined}
+        className={cn(
+          'w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors group rounded-[var(--radius-md)]',
+          isDropTarget && isCollapsed && 'bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)] text-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)]',
+        )}
+      >
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer"
+          onKeyDown={canDrag ? onHeaderKeyDown : undefined}
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer rounded-[var(--radius-xs)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]"
         >
           {group.pinned && <Pin className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />}
           <span className="truncate tracking-wide">{group.name}</span>
@@ -52,6 +80,11 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
             </span>
           )}
           <span className="text-[10px] text-[var(--text-muted)] font-normal tabular-nums">{botCount}</span>
+          {isDropTarget && isCollapsed && (
+            <span className="ml-auto pr-1 text-[10px] font-medium text-[var(--accent-brand)] shrink-0">
+              放入末尾
+            </span>
+          )}
         </button>
 
         <div className="flex items-center gap-0.5">
@@ -61,6 +94,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                 aria-label="分组操作"
                 title="分组操作"
                 type="button"
+                data-no-drag="true"
                 className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
               >
                 <MoreVertical className="w-3 h-3" />
@@ -114,6 +148,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
 
           <button
             type="button"
+            data-no-drag="true"
             onClick={onToggleCollapse}
             aria-label={isCollapsed ? `展开 ${group.name}` : `折叠 ${group.name}`}
             className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -126,8 +161,15 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
       {!isCollapsed && (
         <div className="space-y-0.5">
           {botCount === 0 ? (
-            <div className="px-3 py-2 text-[11px] text-[var(--text-muted)] italic">
-              暂无智能体（可通过右上角菜单移入）
+            <div
+              className={cn(
+                'px-3 py-2 text-[11px] rounded-[var(--radius-sm)] transition-colors',
+                isDropTarget
+                  ? 'border border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_35%,transparent)] text-[var(--accent-brand)] font-medium'
+                  : 'text-[var(--text-muted)] italic',
+              )}
+            >
+              {isDropTarget && dropHint ? dropHint : '暂无智能体（可通过右上角菜单移入）'}
             </div>
           ) : (
             children

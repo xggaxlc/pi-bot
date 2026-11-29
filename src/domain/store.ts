@@ -41,7 +41,16 @@ import { DEFAULT_SECURITY } from './security.js';
 import { deleteBotSecrets } from './secrets.js';
 import { moveBotToTrash } from './trash.js';
 import { normalizeBotConfig, prepareSaveBotConfig, serializeBotConfig } from './bot-schema.js';
-import type { BotConfig, BotGroup, GlobalChange, PluginOverride, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type {
+  BotConfig,
+  BotGroup,
+  GlobalChange,
+  PluginOverride,
+  ReorderBotsRequest,
+  ReorderGroupsRequest,
+  ThinkingLevel,
+  WorkspaceConfig,
+} from './types.js';
 
 export {
   REPO_TEMPLATES_DIR,
@@ -78,6 +87,50 @@ export class BotIdExistsError extends Error {
 }
 
 export class BotDeletionConflictError extends Error {}
+
+export class ReorderBotNotFoundError extends Error {
+  constructor(readonly botId: string) {
+    super(`Bot 不存在: ${botId}`);
+    this.name = 'ReorderBotNotFoundError';
+  }
+}
+
+export class ReorderGroupNotFoundError extends Error {
+  constructor(readonly groupId: string) {
+    super(`组不存在: ${groupId}`);
+    this.name = 'ReorderGroupNotFoundError';
+  }
+}
+
+export class ReorderInvalidError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReorderInvalidError';
+  }
+}
+
+function compareOrderNumbers(a: number | undefined, b: number | undefined): number {
+  if (a !== undefined && b !== undefined) return a - b;
+  if (a !== undefined) return -1;
+  if (b !== undefined) return 1;
+  return 0;
+}
+
+function assertUniqueNonEmptyIds(ids: readonly string[], label: string): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) {
+    throw new ReorderInvalidError(`${label} 列表不能为空`);
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of ids) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (!id) throw new ReorderInvalidError(`${label} 列表中存在空 ID`);
+    if (seen.has(id)) throw new ReorderInvalidError(`${label} 列表中存在重复 ID: ${id}`);
+    seen.add(id);
+    normalized.push(id);
+  }
+  return normalized;
+}
 
 function assertBotNotLocked(bot: BotConfig): void {
   if (bot.locked) throw new BotDeletionConflictError('取消锁定后可删除');
@@ -147,7 +200,12 @@ export class DomainStore {
     return this.readBotIds()
       .map((id) => this.getBot(id))
       .filter((bot): bot is BotConfig => bot !== undefined)
-      .sort((a, b) => a.createdAt - b.createdAt);
+      .sort(
+        (a, b) =>
+          compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
   }
 
   readBotIds(): string[] {
@@ -174,7 +232,7 @@ export class DomainStore {
     return bot;
   }
 
-  saveBot(bot: BotConfig): BotConfig {
+  private writeBotConfig(bot: BotConfig, now: number): BotConfig {
     if (bot.locked && this.deletingBots.has(bot.id)) {
       throw new BotDeletionConflictError('智能体正在删除，无法设为锁定');
     }
@@ -183,13 +241,117 @@ export class DomainStore {
     ensureDir(botSkillsDir(bot.id));
     ensureDir(botHome(bot.id));
     ensureFile(path.join(botMemoryDir(bot.id), 'MEMORY.md'), '');
-    const now = Date.now();
     const next = prepareSaveBotConfig(bot, now);
     writeYaml(path.join(botDir(bot.id), 'bot.yaml'), serializeBotConfig(next, now));
+    return next;
+  }
+
+  saveBot(bot: BotConfig): BotConfig {
+    const next = this.writeBotConfig(bot, Date.now());
     // Every bot write lands here — create, clone, template, rename, model change, security rules — so one hook
     // covers them all (D45).
     this.notify('bots');
     return next;
+  }
+
+  /**
+   * 批量持久化侧栏 Bot 顺序（可选同时跨分组或移出分组）。
+   * 置顶区（`pinned`）与非置顶区（`group` / `ungrouped`）严格隔离；仅写实际变更的文件并触发一次 `bots` 通知。
+   */
+  reorderBots(input: ReorderBotsRequest): BotConfig[] {
+    const botIds = assertUniqueNonEmptyIds(input.botIds, 'botIds');
+    if (input.section !== 'pinned' && input.section !== 'group' && input.section !== 'ungrouped') {
+      throw new ReorderInvalidError(`不支持的排序区域: ${String((input as { section?: unknown }).section)}`);
+    }
+
+    let targetGroupId: string | null = null;
+    if (input.section === 'group') {
+      const gid = typeof input.groupId === 'string' ? input.groupId.trim() : '';
+      if (!gid) throw new ReorderInvalidError('分组排序必须提供有效的 groupId');
+      if (!this.getGroup(gid)) throw new ReorderGroupNotFoundError(gid);
+      targetGroupId = gid;
+    } else if (input.groupId !== undefined && input.groupId !== null && input.groupId !== '') {
+      throw new ReorderInvalidError(
+        input.section === 'pinned' ? '置顶区排序不能指定分组' : '全部智能体排序不能指定分组',
+      );
+    }
+
+    const allBots = this.listBots();
+    const byId = new Map(allBots.map((bot) => [bot.id, bot]));
+    for (const id of botIds) {
+      if (!byId.has(id)) throw new ReorderBotNotFoundError(id);
+    }
+
+    const isPinnedSection = input.section === 'pinned';
+    for (const id of botIds) {
+      const isPinnedBot = byId.get(id)?.pinned === true;
+      if (isPinnedSection && !isPinnedBot) {
+        throw new ReorderInvalidError('置顶区排序只能包含已置顶的智能体');
+      }
+      if (!isPinnedSection && isPinnedBot) {
+        throw new ReorderInvalidError(
+          input.section === 'group' ? '置顶智能体只能保留在置顶区，不能移入分组' : '置顶智能体只能保留在置顶区，不能移入全部智能体',
+        );
+      }
+    }
+
+    const orderField = isPinnedSection ? 'pinnedOrder' : 'sortOrder';
+    const idSet = new Set(botIds);
+    const now = Date.now();
+    let changed = false;
+
+    botIds.forEach((id, index) => {
+      const bot = byId.get(id)!;
+      const groupChanged = !isPinnedSection && (bot.group ?? null) !== targetGroupId;
+      if (groupChanged || bot[orderField] !== index) {
+        this.writeBotConfig(
+          {
+            ...bot,
+            ...(isPinnedSection ? {} : { group: targetGroupId }),
+            [orderField]: index,
+          },
+          now,
+        );
+        changed = true;
+      }
+    });
+
+    // 若同区段内存在未出现在本次列表里的成员（如隐藏 Bot 或并发新建）且带既有序号，顺延到末尾避免撞号
+    const allGroups = this.listGroups();
+    const groupsById = new Map(allGroups.map((g) => [g.id, g]));
+    const firstGroupByName = new Map<string, BotGroup>();
+    for (const g of allGroups) {
+      if (!firstGroupByName.has(g.name)) firstGroupByName.set(g.name, g);
+    }
+    const sameBucket = (bot: BotConfig): boolean => {
+      if (isPinnedSection) return bot.pinned === true;
+      if (bot.pinned === true) return false;
+      if (targetGroupId === null) return !bot.group;
+      if (!bot.group) return false;
+      const byId = groupsById.get(bot.group);
+      if (byId) return byId.id === targetGroupId;
+      return firstGroupByName.get(bot.group)?.id === targetGroupId;
+    };
+
+    const remaining = allBots
+      .filter((bot) => sameBucket(bot) && !idSet.has(bot.id) && bot[orderField] !== undefined)
+      .sort(
+        (a, b) =>
+          compareOrderNumbers(a[orderField], b[orderField]) ||
+          compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
+    remaining.forEach((bot, offset) => {
+      const targetOrder = botIds.length + offset;
+      if (bot[orderField] !== targetOrder) {
+        this.writeBotConfig({ ...bot, [orderField]: targetOrder }, now);
+        changed = true;
+      }
+    });
+
+    if (changed) this.notify('bots');
+    return this.listBots();
   }
 
   readSoul(botId: string): string {
@@ -348,6 +510,8 @@ export class DomainStore {
       id,
       name: options.name,
       locked: undefined,
+      sortOrder: undefined,
+      pinnedOrder: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -416,11 +580,20 @@ export class DomainStore {
         id: String(item.id ?? ''),
         name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : String(item.id ?? ''),
         pinned: item.pinned === true ? true : undefined,
+        sortOrder:
+          typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder) ? item.sortOrder : undefined,
+        pinnedOrder:
+          typeof item.pinnedOrder === 'number' && Number.isFinite(item.pinnedOrder) ? item.pinnedOrder : undefined,
         createdAt: Number(item.createdAt ?? 0),
         updatedAt: Number(item.updatedAt ?? item.createdAt ?? 0),
       }))
       .filter((group) => group.id.length > 0)
-      .sort((a, b) => a.createdAt - b.createdAt);
+      .sort(
+        (a, b) =>
+          compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
   }
 
   getGroup(groupId: string): BotGroup | undefined {
@@ -450,7 +623,8 @@ export class DomainStore {
     if (!current) throw new Error('组不存在');
     const name = trimmed !== undefined ? trimmed : current.name;
     const pinned = patch.pinned !== undefined ? (patch.pinned === true ? true : undefined) : current.pinned;
-    const next: BotGroup = { ...current, name, pinned, updatedAt: Date.now() };
+    const pinnedOrder = pinned === true ? current.pinnedOrder : undefined;
+    const next: BotGroup = { ...current, name, pinned, pinnedOrder, updatedAt: Date.now() };
     this.writeGroups(groups.map((group) => (group.id === groupId ? next : group)));
     return next;
   }
@@ -460,13 +634,65 @@ export class DomainStore {
   }
 
   /**
+   * 批量调整分组顺序：置顶分组（`pinned: true`）与未置顶分组分别在各自区段内排序。
+   */
+  reorderGroups(input: ReorderGroupsRequest): BotGroup[] {
+    const groupIds = assertUniqueNonEmptyIds(input.groupIds, 'groupIds');
+    const groups = this.listGroups();
+    const byId = new Map(groups.map((group) => [group.id, group]));
+    for (const id of groupIds) {
+      if (!byId.has(id)) throw new ReorderGroupNotFoundError(id);
+    }
+
+    const targetPinned = input.pinned === true;
+    for (const id of groupIds) {
+      const group = byId.get(id)!;
+      if (Boolean(group.pinned) !== targetPinned) {
+        throw new ReorderInvalidError(
+          targetPinned ? '置顶分组列表不能包含未置顶分组' : '未置顶分组列表不能包含置顶分组',
+        );
+      }
+    }
+
+    const orderField = targetPinned ? 'pinnedOrder' : 'sortOrder';
+    const orderById = new Map<string, number>();
+    groupIds.forEach((id, index) => orderById.set(id, index));
+
+    const remainingSamePartition = groups
+      .filter((group) => Boolean(group.pinned) === targetPinned && !orderById.has(group.id) && group[orderField] !== undefined)
+      .sort(
+        (a, b) =>
+          compareOrderNumbers(a[orderField], b[orderField]) ||
+          a.createdAt - b.createdAt ||
+          a.id.localeCompare(b.id),
+      );
+    remainingSamePartition.forEach((group, offset) => {
+      orderById.set(group.id, groupIds.length + offset);
+    });
+
+    const now = Date.now();
+    let changed = false;
+    const nextGroups = groups.map((group) => {
+      const nextOrder = orderById.get(group.id);
+      if (nextOrder === undefined || group[orderField] === nextOrder) return group;
+      changed = true;
+      return { ...group, [orderField]: nextOrder, updatedAt: now };
+    });
+
+    if (changed) this.writeGroups(nextGroups);
+    return this.listGroups();
+  }
+
+  /**
    * Remove the folder only. Bots that were in it become ungrouped; nothing else is deleted,
    * including the group it may still belong to.
    */
   deleteGroup(groupId: string): number {
     if (!this.getGroup(groupId)) throw new Error('组不存在');
     const members = this.listBots().filter((bot) => bot.group === groupId);
-    for (const bot of members) this.saveBot({ ...bot, group: null });
+    const now = Date.now();
+    for (const bot of members) this.writeBotConfig({ ...bot, group: null, sortOrder: undefined }, now);
+    if (members.length > 0) this.notify('bots');
     this.writeGroups(this.listGroups().filter((group) => group.id !== groupId));
     return members.length;
   }
@@ -483,6 +709,10 @@ export class DomainStore {
           updatedAt: group.updatedAt,
         };
         if (group.pinned === true) item.pinned = true;
+        if (typeof group.sortOrder === 'number' && Number.isFinite(group.sortOrder)) item.sortOrder = group.sortOrder;
+        if (typeof group.pinnedOrder === 'number' && Number.isFinite(group.pinnedOrder)) {
+          item.pinnedOrder = group.pinnedOrder;
+        }
         return item;
       }),
     );

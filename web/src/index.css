@@ -738,6 +738,14 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+body.pibot-dragging,
+body.pibot-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
 html, body, #root {
   height: 100%;
   height: 100dvh;

@@ -1,4 +1,13 @@
-import type { FollowUpView, MarkBotReadResult, TodoItemView, WorkDecisionQuestionAnswer } from '../../types';
+import type {
+  BotConfig,
+  BotGroup,
+  FollowUpView,
+  MarkBotReadResult,
+  ReorderBotsRequest,
+  ReorderGroupsRequest,
+  TodoItemView,
+  WorkDecisionQuestionAnswer,
+} from '../../types';
 import type { AttachmentKind } from '../attachments';
 import { markAuthRequired } from '../auth';
 import { continuePath } from '../continue';
@@ -143,6 +152,24 @@ export async function renameGroup(
   return api(`/api/groups/${encodeURIComponent(groupId)}`, {
     method: 'PATCH',
     body: { name },
+  });
+}
+
+export async function reorderBots(
+  input: ReorderBotsRequest,
+): Promise<{ ok: true; bots: BotConfig[] }> {
+  return api<{ ok: true; bots: BotConfig[] }>('/api/bots/reorder', {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export async function reorderGroups(
+  input: ReorderGroupsRequest,
+): Promise<{ ok: true; groups: BotGroup[] }> {
+  return api<{ ok: true; groups: BotGroup[] }>('/api/groups/reorder', {
+    method: 'PUT',
+    body: input,
   });
 }
 
