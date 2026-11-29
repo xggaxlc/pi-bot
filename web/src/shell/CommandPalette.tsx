@@ -22,7 +22,7 @@ import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
 import { logoutSession, useAuthState } from '../lib/auth';
 import { resolveExtensionCommands, type ResolvedExtensionCommand } from '../lib/extensionCommands';
-import { useThemeMode, type ThemeMode } from '../lib/theme';
+import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
 import {
   disableNotifications,
   requestAndEnableNotifications,
@@ -55,7 +55,7 @@ export interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  section: 'bots' | 'actions' | 'extensions' | 'theme' | 'settings';
+  section: 'bots' | 'actions' | 'extensions' | 'theme' | 'theme-preset' | 'settings';
   sectionLabel: string;
   label: string;
   keywords: string;
@@ -67,7 +67,14 @@ interface PaletteItem {
   onExecute: () => void;
 }
 
-const SECTION_ORDER: Array<PaletteItem['section']> = ['bots', 'actions', 'extensions', 'theme', 'settings'];
+const SECTION_ORDER: Array<PaletteItem['section']> = [
+  'bots',
+  'actions',
+  'extensions',
+  'theme',
+  'theme-preset',
+  'settings',
+];
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
@@ -93,7 +100,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipCloseFocusRef = useRef(false);
-  const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
+  const { mode: themeMode, isDark: resolvedDark, setMode: setThemeMode } = useThemeMode();
+  const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
   const notifState = useNotificationSettings();
   const authState = useAuthState();
 
@@ -332,6 +340,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    for (const item of THEME_PRESETS) {
+      const palette = resolvedDark ? item.dark : item.light;
+      const isActive = themePreset === item.id;
+      out.push({
+        id: `theme-preset:${item.id}`,
+        section: 'theme-preset',
+        sectionLabel: '主题风格',
+        label: `主题风格：${item.label}`,
+        keywords: `theme preset style 主题 风格 配色 ${item.id} ${item.label} ${item.description}`,
+        description: item.description,
+        icon: (
+          <span
+            aria-hidden="true"
+            className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-strong)]"
+            style={{ backgroundColor: palette.canvas }}
+          >
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: palette.accent }} />
+          </span>
+        ),
+        active: isActive,
+        badge: isActive ? '已启用' : item.id === 'warm-neutral' ? '默认' : undefined,
+        onExecute: () => closeAndRun(() => setThemePreset(item.id)),
+      });
+    }
+
     for (const tab of TABS) {
       const Icon = tab.icon;
       out.push({
@@ -362,7 +395,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onCreateBot,
     onCreateGroup,
     themeMode,
+    resolvedDark,
     setThemeMode,
+    themePreset,
+    setThemePreset,
     closeAndRun,
     onSelectBot,
     onOpenSettings,
@@ -528,7 +564,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                             )}
                           </span>
                           {item.active && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-brand)] shrink-0">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))] shrink-0">
                               <Check className="h-3 w-3" />
                               {item.badge}
                             </span>

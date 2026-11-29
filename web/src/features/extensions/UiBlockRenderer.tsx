@@ -274,7 +274,7 @@ const ChoiceBlockView: React.FC<{
               onClick={() => toggleOption(opt.id)}
               className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                 isSelected
-                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand)]/10 text-[var(--text-primary)]'
+                  ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[var(--text-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
@@ -731,7 +731,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
               >
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60">
+                    <tr className="border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)]">
                       {columns.map((col) => (
                         <th key={col.key} className="px-2.5 py-1.5 font-medium text-[11px] text-[var(--text-muted)]">
                           {col.label}

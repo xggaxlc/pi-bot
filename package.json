@@ -27,7 +27,8 @@
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
     "upgrade:rollback-check": "tsx scripts/rollback-check.ts",
-    "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts"
+    "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts",
+    "design:lint": "designmd lint DESIGN.md"
   },
   "keywords": [],
   "author": "",
@@ -47,6 +48,7 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
+    "@google/design.md": "^0.4.0",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
     "oxc-parser": "0.158.0",

@@ -40,7 +40,7 @@ export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
   onSaveTopic,
   onRequestDeleteTopic,
 }) => (
-  <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden bg-[var(--bg-canvas)]/30">
+  <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden bg-[color-mix(in_srgb,var(--bg-canvas)_30%,transparent)]">
     {/* Left list of L3 topic files */}
     <div className="w-full sm:w-56 border-b sm:border-b-0 sm:border-r border-[var(--border-subtle)] overflow-y-auto overscroll-contain p-3 space-y-2 max-h-44 sm:max-h-none shrink-0 bg-[var(--bg-surface)]">
       <Button variant="primary" size="sm" className="w-full" onClick={onStartCreateTopic}>

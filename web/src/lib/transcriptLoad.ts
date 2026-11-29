@@ -15,11 +15,11 @@ import { transcriptWatermark } from './transcriptSync';
 export const TRANSCRIPT_LOAD_ERROR = '聊天记录加载失败，请检查网络后重试';
 
 /**
- * 屏幕上已有旧消息时，后台补拉的提示文案。展示比这个时间更快的同步不闪提示（见 `syncHintVisible`）。
+ * 屏幕上已有旧消息时，后台补拉的提示文案（展示在顶栏标题旁）。展示比这个时间更快的同步不闪提示（见 `syncHintVisible`）。
  */
 export const TRANSCRIPT_SYNC_HINT = '正在同步新消息…';
 
-/** 后台补拉失败的短句：消息区顶部原地提示 +「重试」，不把已经画出来的记录换成整屏错误。 */
+/** 后台补拉失败的短句：顶栏下方全宽细条提示 +「重试」，不把已经画出来的记录换成整屏错误。 */
 export const TRANSCRIPT_SYNC_ERROR = '没能同步到最新消息';
 
 /** 同步提示的展示延迟：只影响「显示不显示」，不影响状态本身（快于 300ms 的同步不该闪一下）。 */
@@ -30,9 +30,9 @@ export interface TranscriptState {
   loading: boolean;
   /** 上一次加载失败的可读文案；非空时消息区显示错误态 + 重试。 */
   error: string | null;
-  /** 屏幕上已有旧消息时的后台补拉：不清空、不整屏骨架，只在消息区顶部提示一下。 */
+  /** 屏幕上已有旧消息时的后台补拉：不清空、不整屏骨架，只在顶栏标题旁提示。 */
   syncing: boolean;
-  /** 后台补拉失败的可读短句（顶部提示里配「重试」）；非空时消息区照旧显示旧消息。 */
+  /** 后台补拉失败的可读短句（顶栏下方全宽细条里配「重试」）；非空时消息区照旧显示旧消息。 */
   syncError: string | null;
   /**
    * 在飞的补拉数量。用计数而不是「最后一次 start 的 epoch」：A、B 同时在飞时，
@@ -151,7 +151,7 @@ export function nextTranscriptState(state: TranscriptState, event: TranscriptEve
 }
 
 /**
- * 顶部「正在同步新消息…」该不该出现了。
+ * 顶栏「正在同步新消息…」该不该出现了。
  *
  * 只负责展示：`syncing` 一为 false 立刻收起（哪怕刚过 299ms）；失败文案不走这个延迟，一有 `syncError`
  * 就直接显示（由组件自己判断）。`startedAt` 缺失时按「已经该显示」处理，避免提示永远不出现。
@@ -215,7 +215,7 @@ export function beginTranscriptSwitch(
 }
 
 /**
- * 顶部提示条当前该显示什么：`none`（没东西）/ `syncing`（转圈 + 「正在同步新消息…」）/ `failed`（短句 + 重试）。
+ * 顶栏提示当前该显示什么：`none`（没东西）/ `syncing`（转圈 + 「正在同步新消息…」）/ `failed`（短句 + 重试）。
  *
  * 300ms 只属于 `syncing`：失败文案一出现就显示，不等延迟、也不因为刚开同步不到 300ms 就被藏掉。
  */
@@ -357,7 +357,7 @@ export interface LoadTranscriptDeps {
   onHydrateCache?: (cached: CachedTranscriptWindow) => void;
   /**
    * 水合过缓存的那次后台补拉的收口（在 `finally` 里调，中途 return 也跑得到）。
-   * `ok: false` 表示这次没同步到：调用方把顶部提示换成失败短句，已画出的旧记录照旧保留。
+   * `ok: false` 表示这次没同步到：调用方把顶栏提示换成失败短句，已画出的旧记录照旧保留。
    */
   onSyncSettled?: (outcome: { ok: boolean }) => void;
   /** 可选：校验直连 fast path 返回的 detail 是否仍属于目标 Bot 的有效未归档 DM 线程。 */

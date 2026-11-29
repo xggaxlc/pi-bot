@@ -51,7 +51,7 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
 
     <div
       id="edit-bot-memory-summary"
-      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 p-3.5 space-y-2.5"
+      className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] p-3.5 space-y-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">

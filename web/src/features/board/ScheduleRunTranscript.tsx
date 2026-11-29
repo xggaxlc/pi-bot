@@ -116,7 +116,7 @@ const TriggerPromptCard: React.FC<{
       </button>
 
       {expanded && (
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 px-3.5 py-2.5 space-y-2 min-w-0">
+        <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_65%,transparent)] px-3.5 py-2.5 space-y-2 min-w-0">
           {text && (
             <div className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto overscroll-contain select-text">
               {text}
@@ -251,7 +251,7 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
 
   if (visibleEntries.length === 0) {
     return (
-      <div className="py-6 text-center text-xs text-[var(--text-muted)] rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50">
+      <div className="py-6 text-center text-xs text-[var(--text-muted)] rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_50%,transparent)]">
         暂无会话步骤记录
       </div>
     );

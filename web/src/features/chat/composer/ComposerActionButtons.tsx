@@ -40,7 +40,7 @@ const PreparingButton: React.FC = () => (
     disabled
     data-send-preparing="true"
     aria-label="图片处理中，请稍候"
-    className="h-8 sm:h-7 px-2.5 rounded-full flex items-center justify-center gap-1.5 bg-[var(--bg-surface-2)] text-[var(--text-muted)]/70 cursor-not-allowed"
+    className="h-8 sm:h-7 px-2.5 rounded-full flex items-center justify-center gap-1.5 bg-[var(--bg-surface-2)] text-[color-mix(in_srgb,var(--text-muted)_70%,transparent)] cursor-not-allowed"
   >
     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
     <span className="text-[11px] font-medium whitespace-nowrap">处理中…</span>
@@ -72,8 +72,8 @@ export const ComposerActionButtons: React.FC<{
           aria-label="发送"
           className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
             hasContent && !sending && modelsAvailable !== false
-              ? 'bg-[var(--accent-brand)] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
-              : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]/60 cursor-not-allowed'
+              ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
+              : 'bg-[var(--bg-surface-2)] text-[color-mix(in_srgb,var(--text-muted)_60%,transparent)] cursor-not-allowed'
           }`}
         >
           <Send className="w-3.5 h-3.5" />

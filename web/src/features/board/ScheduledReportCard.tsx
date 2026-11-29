@@ -169,7 +169,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
         </div>
 
         {expanded ? (
-          <div className="p-3 bg-[var(--bg-surface-2)]/60 border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs">
+          <div className="p-3 bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs">
             <MessageRenderer
               content={text}
               allBots={allBots}
@@ -210,7 +210,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
 
         {/* 归并：更早的同一计划汇报，一行一次。失败的旧条也留在这叠里，不另占一行。 */}
         {expanded && older.length > 0 && (
-          <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60">
+          <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)]">
             <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1">此前 {older.length} 次</div>
             <ul className="space-y-1">
               {older.map((run, index) => (

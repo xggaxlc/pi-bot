@@ -453,7 +453,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
                       key={i}
                       type="button"
                       onClick={() => onSelectBot?.(bot.id)}
-                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[var(--accent-brand)]/25 hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
+                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
                     >
                       <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
                       <span>{bot.name}</span>
@@ -470,7 +470,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
     },
     blockquote({ children }) {
       return (
-        <blockquote className="border-l-[2.5px] border-[var(--accent-brand)]/60 pl-3.5 my-2.5 text-[var(--text-secondary)] bg-[var(--bg-surface-2)]/50 py-1.5 rounded-r-[var(--radius-sm)]">
+        <blockquote className="border-l-[2.5px] border-[color-mix(in_srgb,var(--accent-brand)_60%,transparent)] pl-3.5 my-2.5 text-[var(--text-secondary)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] py-1.5 rounded-r-[var(--radius-sm)]">
           {children}
         </blockquote>
       );

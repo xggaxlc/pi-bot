@@ -340,7 +340,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
 
       {/* Expanded management panel */}
       {expanded && (
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 space-y-3.5 text-xs">
+        <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_40%,transparent)] p-3 space-y-3.5 text-xs">
           {/* Tools list */}
           {ext.tools.length > 0 && (
             <div className="space-y-1.5">
@@ -944,7 +944,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
     )}
 
     {/* Security & Approval boundary note */}
-    <div className="px-3 py-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-start gap-2 text-[11px] text-[var(--text-muted)] leading-relaxed">
+    <div className="px-3 py-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_60%,transparent)] flex items-start gap-2 text-[11px] text-[var(--text-muted)] leading-relaxed">
       <Shield className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--text-secondary)]" />
       <span>
         扩展在独立子进程中运行以保证平台稳定；Node 扩展代码以当前用户权限执行，请只安装信任来源或由你确认的扩展。扩展工具的审批行为遵循「安全」页签的全局预设（严格 / 标准 / 放行）。

@@ -196,7 +196,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       maxWidthClassName="max-w-lg"
       title={
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center flex-shrink-0">
+          <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] flex items-center justify-center flex-shrink-0">
             <CalendarClock className="w-4 h-4" />
           </div>
           <span className="truncate">{editingSchedule ? '编辑定时任务' : '新建定时任务'}</span>
@@ -294,7 +294,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                   }}
                   className={`px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] border transition-colors cursor-pointer ${
                     cronExpr.trim() === preset.expr
-                      ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border-[var(--accent-brand)]'
+                      ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] border-[var(--accent-brand-fill,var(--accent-brand))]'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -336,7 +336,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                   }}
                   className={`px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] border transition-colors cursor-pointer ${
                     everyText.trim().toLowerCase() === preset.value
-                      ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border-[var(--accent-brand)]'
+                      ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] border-[var(--accent-brand-fill,var(--accent-brand))]'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -421,7 +421,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                     onClick={() => setTimezone(tz)}
                     className={`text-[10.5px] px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
                       timezone.trim() === tz
-                        ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border-[var(--accent-brand)]'
+                        ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] border-[var(--accent-brand-fill,var(--accent-brand))]'
                         : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                     }`}
                   >

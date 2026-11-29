@@ -31,7 +31,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
   onReconnect,
 }) => {
   return (
-    <div className="flex-1 min-h-0 flex items-center justify-center bg-[#111110] overflow-hidden relative p-1 sm:p-2">
+    <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--bg-canvas)] overflow-hidden relative p-1 sm:p-2">
       <canvas
         ref={canvasRef}
         width={desktopSize.width}
@@ -47,12 +47,12 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
         onKeyUp={onKeyUp}
         onBlur={onBlur}
         onContextMenu={(e) => e.preventDefault()}
-        className="max-w-full max-h-full w-auto h-auto rounded-[var(--radius-sm)] shadow-lg bg-black outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/50 touch-none cursor-default"
+        className="max-w-full max-h-full w-auto h-auto rounded-[var(--radius-sm)] shadow-lg bg-black outline-none focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] touch-none cursor-default"
       />
 
       {wsState === 'connecting' && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[1px] pointer-events-none">
-          <div className="inline-flex items-center gap-2 rounded-full bg-[var(--bg-elevated)]/95 border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs text-[var(--text-primary)] shadow-md">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs text-[var(--text-primary)] shadow-md">
             <span
               className="size-3.5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent-brand)]"
               aria-hidden="true"

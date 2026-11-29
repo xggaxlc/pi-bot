@@ -93,22 +93,30 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                   title={topic.preview || `话题 ${topic.index}`}
                   className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[var(--radius-md)] p-2 text-left text-xs transition-all ${
                     topic.isCurrent
-                      ? 'cursor-default bg-emerald-500/10 border border-emerald-500/20 text-[var(--text-secondary)]'
+                      ? 'cursor-default bg-[var(--accent-brand-soft)] border border-[var(--border-user-bubble,var(--accent-brand))] text-[var(--text-secondary)]'
                       : 'cursor-pointer border border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
                   }`}
                 >
                   <div className="flex w-full items-center justify-between gap-1">
                     <span className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] font-semibold text-[var(--text-muted)]">
+                      <span
+                        className={`font-mono text-[10px] font-semibold ${
+                          topic.isCurrent ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
                         #{topic.index}
                       </span>
                       {topic.isCurrent && (
-                        <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.2 text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+                        <span className="rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent-brand-fg)] whitespace-nowrap shrink-0">
                           当前话题
                         </span>
                       )}
                     </span>
-                    <span className="text-[10px] text-[var(--text-muted)]">
+                    <span
+                      className={`text-[10px] ${
+                        topic.isCurrent ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
                       {topic.entryCount} 条{stamp ? ` · ${stamp}` : ''}
                     </span>
                   </div>
