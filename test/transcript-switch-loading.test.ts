@@ -25,7 +25,11 @@ const {
 /** 构造期望状态：`TranscriptState` 现在带同步字段，逐字段写一遍太容易漏，只覆盖关心的。 */
 const state = (patch: Record<string, unknown> = {}) => ({ ...INITIAL_TRANSCRIPT_STATE, ...patch });
 
-const { TranscriptSyncHint } = await importWeb<{ TranscriptSyncHint: any }>('features/chat/area/TranscriptStates');
+const { TranscriptSyncErrorBanner, TranscriptSyncHeaderHint } = await importWeb<{
+  TranscriptSyncErrorBanner: any;
+  TranscriptSyncHeaderHint: any;
+}>('features/chat/area/TranscriptStates');
+const { ChatHeaderBar } = await importWeb<{ ChatHeaderBar: any }>('features/chat/area/ChatHeaderBar');
 
 // ------------------------------------------------------------------ 状态机
 
@@ -743,12 +747,20 @@ test('没有缓存的首次加载：整屏还是「正在加载聊天记录…�
     { kind: 'none' },
   );
 
-  // 接线：提示只挂在 `transcriptView.kind === 'chat'` 分支上，压在滚动区之上。
+  // 接线：同步中进顶栏标题旁（受 `transcriptView.kind === 'chat'` 门控），失败条压在滚动区之上。
   const source = readWebSource('features/chat/ChatArea.tsx');
-  assert.match(source, /transcriptView\.kind === 'chat' \? \(\s*<TranscriptSyncHint/);
-  const hintAt = source.indexOf('<TranscriptSyncHint');
+  assert.match(source, /transcriptSyncing=\{transcriptView\.kind === 'chat' && transcriptSyncing\}/);
+  assert.match(source, /transcriptSyncError=\{transcriptView\.kind === 'chat' \? transcriptSyncError : null\}/);
+  assert.match(source, /transcriptView\.kind === 'chat' \? \(\s*<TranscriptSyncErrorBanner/);
+  const bannerAt = source.indexOf('<TranscriptSyncErrorBanner');
   const scrollAt = source.indexOf('ref={scroll.scrollContainerRef}');
-  assert.ok(hintAt > 0 && scrollAt > hintAt, '提示要放在滚动区之前（滚动区之上），不是盖在消息上');
+  assert.ok(bannerAt > 0 && scrollAt > bannerAt, '失败细条要放在滚动区之前（滚动区之上），不是盖在消息上');
+
+  const headerSource = readWebSource('features/chat/area/ChatHeaderBar.tsx');
+  const titleAt = headerSource.indexOf("activeBot?.name || '选择一个智能体'");
+  const headerHintAt = headerSource.indexOf('<TranscriptSyncHeaderHint');
+  const rightToolbarAt = headerSource.indexOf('sm:gap-1.5 flex-shrink-0');
+  assert.ok(titleAt > 0 && headerHintAt > titleAt && rightToolbarAt > headerHintAt, '同步指示放在标题右侧、右侧工具栏之前');
 });
 
 test('重叠补拉按计数结算：先结束的那个不能收起提示；切 Bot 之后旧 settle 被丢掉', () => {
@@ -867,24 +879,74 @@ test('App.tsx / useAppEvents.ts 接线：水合不算 success，两条后台补�
   assert.doesNotMatch(events, /loadConversation\(botId\);\s*return;\s*\}\s*const sync = beginBackgroundSync/);
 });
 
-test('提示条真渲染（SSR）：过 300ms 画「正在同步新消息…」，失败时同一位置换成短句 + 重试', async () => {
+test('提示真渲染（SSR）：同步中放在顶栏标题旁（<300ms 不画），失败时换成顶栏下方全宽细条 + 重试', async () => {
   const now = Date.now();
 
-  const visible = await renderUi(h(TranscriptSyncHint, { syncing: true, startedAt: now - 1_000, error: null }));
-  assert.match(visible, /role="status"/);
-  assert.match(visible, /aria-live="polite"/);
+  const visible = await renderUi(
+    h(TranscriptSyncHeaderHint, { syncing: true, startedAt: now - 1_000, error: null }),
+  );
+  assert.match(visible, /role="progressbar"/);
+  assert.match(visible, /aria-label="正在同步新消息…"/);
+  assert.match(visible, /data-transcript-sync-hint="header"/);
   assert.ok(visible.includes(TRANSCRIPT_SYNC_HINT), '同步超过 300ms 必须出现提示文案');
   assert.match(visible, /animate-spin/, '同步中带一个小 spinner');
+  assert.match(visible, /hidden sm:inline/, '窄屏只留转圈，文案在 sm 以上显示');
   assert.equal(visible.includes('重试'), false, '同步中不该出现重试');
 
-  // 刚开同步：不画（不是靠文案躲起来，是整个提示条不渲染）。起点取渲染前一瞬间，避免被上面的预热耗时带偏。
-  const fast = await renderUi(h(TranscriptSyncHint, { syncing: true, startedAt: Date.now(), error: null }));
+  // 刚开同步：不画（不是靠文案躲起来，是整个指示不渲染）。起点取渲染前一瞬间，避免被上面的预热耗时带偏。
+  const fast = await renderUi(
+    h(TranscriptSyncHeaderHint, { syncing: true, startedAt: Date.now(), error: null }),
+  );
   assert.equal(fast, '', '快于 300ms 的同步不闪提示');
 
-  // 失败：同一位置换成短句 + 重试，且不再转圈
-  const failed = await renderUi(
-    h(TranscriptSyncHint, { syncing: false, startedAt: null, error: TRANSCRIPT_SYNC_ERROR, onRetry: () => {} }),
+  // 失败时顶栏不再转圈（交给下方全宽细条提示 + 重试）
+  const headerWhenFailed = await renderUi(
+    h(TranscriptSyncHeaderHint, { syncing: true, startedAt: now - 1_000, error: TRANSCRIPT_SYNC_ERROR }),
   );
+  assert.equal(headerWhenFailed, '', '有同步错误时顶栏不叠转圈');
+
+  // 顶栏集成：同步指示紧跟在 Bot 标题后、右侧按钮之前
+  const headerHtml = await renderUi(
+    h(ChatHeaderBar, {
+      activeBot: { id: 'bot-a', name: '平台维护' } as any,
+      unreadTotal: 0,
+      turns: 2,
+      maxTurns: 400,
+      turnBudgetTight: false,
+      contextTokens: null,
+      contextWindow: null,
+      enabledBotSchedulesCount: 0,
+      runningBotSchedulesCount: 0,
+      stoppableCount: 0,
+      rightPanelOpen: false,
+      hasRunningTasks: false,
+      transcriptSyncing: true,
+      transcriptSyncStartedAt: now - 1_000,
+      transcriptSyncError: null,
+      onOpenCommandPalette: () => {},
+      onOpenSchedulesInspector: () => {},
+      onOpenStopAll: () => {},
+      onOpenConfirmReset: () => {},
+      onToggleRightPanel: () => {},
+    }),
+  );
+  const botTitlePos = headerHtml.indexOf('平台维护');
+  const syncHintPos = headerHtml.indexOf(TRANSCRIPT_SYNC_HINT);
+  const cmdPos = headerHtml.indexOf('aria-label="打开命令面板"');
+  assert.ok(botTitlePos > 0 && syncHintPos > botTitlePos && cmdPos > syncHintPos);
+
+  // 无错误时不画失败细条
+  assert.equal(await renderUi(h(TranscriptSyncErrorBanner, { error: null })), '');
+  assert.equal(await renderUi(h(TranscriptSyncErrorBanner, { error: '   ' })), '');
+
+  // 失败：顶栏下方全宽细条 + 重试，且不再转圈
+  const failed = await renderUi(
+    h(TranscriptSyncErrorBanner, { error: TRANSCRIPT_SYNC_ERROR, onRetry: () => {} }),
+  );
+  assert.match(failed, /role="status"/);
+  assert.match(failed, /aria-live="polite"/);
+  assert.match(failed, /data-transcript-sync-hint="error-banner"/);
+  assert.match(failed, /w-full/);
   assert.ok(failed.includes(TRANSCRIPT_SYNC_ERROR));
   assert.match(failed, />重试</);
   assert.doesNotMatch(failed, /animate-spin/);

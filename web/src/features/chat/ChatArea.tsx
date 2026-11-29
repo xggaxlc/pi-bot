@@ -38,7 +38,7 @@ import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ArrowDown, X } from 'lucide-react';
-import { TranscriptErrorState, TranscriptLoadingState, TranscriptSyncHint } from './area/TranscriptStates';
+import { TranscriptErrorState, TranscriptLoadingState, TranscriptSyncErrorBanner } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
 import { useInspectorPanel } from './area/useInspectorPanel';
@@ -458,6 +458,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         desktopOpen={desktopOpen}
         rightPanelOpen={rightPanelOpen}
         hasRunningTasks={tasks.some((t) => t.status === 'running')}
+        transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
+        transcriptSyncStartedAt={transcriptSyncStartedAt}
+        transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
         onOpenMobileMenu={onOpenMobileMenu}
         onOpenCommandPalette={onOpenCommandPalette}
         onOpenSchedulesInspector={openSchedulesInspector}
@@ -476,6 +479,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         <div className="flex-1 flex flex-col min-w-0 h-full">
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+            {/* 后台补拉失败时：顶栏下方全宽细条，有明确边界、不遮消息、不挡输入框。 */}
+            {transcriptView.kind === 'chat' ? (
+              <TranscriptSyncErrorBanner error={transcriptSyncError} onRetry={retryTranscriptView} />
+            ) : null}
+
             {hasTodos || hasFollowUps ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full space-y-1.5">
@@ -495,16 +503,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   ) : null}
                 </div>
               </div>
-            ) : null}
-
-            {/* 后台补拉：只给已经画出来的记录加一条提示，不遮消息、不挡输入框。 */}
-            {transcriptView.kind === 'chat' ? (
-              <TranscriptSyncHint
-                syncing={transcriptSyncing}
-                startedAt={transcriptSyncStartedAt}
-                error={transcriptSyncError}
-                onRetry={retryTranscriptView}
-              />
             ) : null}
 
             <div
