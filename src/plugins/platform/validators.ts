@@ -6,14 +6,13 @@ import {
   type PluginOverride,
   type ThinkingLevel,
 } from '../../domain/types.js';
-import type { PluginServices } from '../../runtime/services.js';
-import type { PlatformPluginsPatch, Validation } from './types.js';
+import type { PlatformPluginServices, PlatformPluginsPatch, Validation } from './types.js';
 
 export function formatModelRef(ref?: ModelRef): string {
   return ref ? `${ref.provider}/${ref.modelId}` : '跟随全局默认';
 }
 
-export function resolveModelRef(services: PluginServices, raw: string): Validation<ModelRef | undefined> {
+export function resolveModelRef(services: PlatformPluginServices, raw: string): Validation<ModelRef | undefined> {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: undefined };
   // 仅从已配置的模型目录（models.list）解析，避免写入未配置厂商的内置目录模型导致运行时鉴权报错（G-14）。
@@ -24,7 +23,7 @@ export function resolveModelRef(services: PluginServices, raw: string): Validati
   return { ok: true, value: { provider: hit.provider, modelId: hit.id } };
 }
 
-export function resolveFallbackModelInput(services: PluginServices, raw: string): Validation<string | undefined> {
+export function resolveFallbackModelInput(services: PlatformPluginServices, raw: string): Validation<string | undefined> {
   const resolved = resolveModelRef(services, raw);
   if (!resolved.ok) return resolved;
   return {
@@ -88,7 +87,7 @@ export function normalizePluginIdList(raw: unknown, field: 'add' | 'remove'): Va
 }
 
 export function resolvePluginsInput(
-  services: PluginServices,
+  services: PlatformPluginServices,
   raw: PlatformPluginsPatch,
   existing?: PluginOverride,
 ): Validation<PluginOverride | undefined> {
@@ -143,7 +142,7 @@ export function resolvePluginsInput(
   return { ok: true, value: next };
 }
 
-export function resolveGroupInput(services: PluginServices, raw: string): Validation<string | null> {
+export function resolveGroupInput(services: PlatformPluginServices, raw: string): Validation<string | null> {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: null };
   if (!services.store.getGroup(trimmed)) {
@@ -153,7 +152,7 @@ export function resolveGroupInput(services: PluginServices, raw: string): Valida
 }
 
 export function resolveWorkspaceInput(
-  services: PluginServices,
+  services: PlatformPluginServices,
   raw: string,
   current?: string | null,
 ): Validation<string | null> {
@@ -170,7 +169,7 @@ export function resolveWorkspaceInput(
 }
 
 /** 对模型返回的安全 Bot 摘要：刻意不暴露 security / approvalMode / overrides 等权限控制字段。 */
-export function botSummary(bot: BotConfig, services: PluginServices, callerBotId?: string) {
+export function botSummary(bot: BotConfig, services: PlatformPluginServices, callerBotId?: string) {
   const workspace = bot.workspace ? services.store.getWorkspace(bot.workspace) : undefined;
   return {
     id: bot.id,

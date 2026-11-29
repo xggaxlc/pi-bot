@@ -19,6 +19,8 @@ import type { PluginServices } from '../runtime/services.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
+type ShellPluginServices = Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>;
+
 /**
  * Upstream's own timeout failure, `Command timed out after 600 seconds`, thrown from `runCommand()` when the
  * environment answers `timeout`. It carries no context (not even which limit applied), so the wrapper keeps only the
@@ -193,7 +195,7 @@ function stripFailedSpillPaths<T>(value: T, failedPaths: ReadonlySet<string>): T
 }
 
 async function resolveExecutionScope(
-  services: (Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>) | undefined,
+  services: ShellPluginServices | undefined,
   api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
   context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
 ): Promise<{ botId?: string; isLocal: boolean }> {
@@ -228,7 +230,7 @@ async function resolveExecutionScope(
  * from streaming output, retained output, spill logs, diagnostics, and thrown errors.
  */
 export function createShellBashTool(
-  services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>,
+  services?: ShellPluginServices,
 ) {
   const upstreamMeta = createBashTool();
   return {
@@ -373,6 +375,6 @@ export function createShellBashTool(
   };
 }
 
-export function createShellPlugin(services?: PluginServices) {
+export function createShellPlugin(services?: ShellPluginServices) {
   return defineExtension({ name: 'shell', tools: [createShellBashTool(services)] });
 }

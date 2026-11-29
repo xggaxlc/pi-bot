@@ -25,7 +25,20 @@ function scopeError(scope: string): string {
   return `Error: 未知作用域 ${scope}（user | bot）`;
 }
 
-export function createMemoryPlugin(services: PluginServices) {
+export function createMemoryPlugin(
+  services: Pick<
+    PluginServices,
+    | 'allowThresholdCompaction'
+    | 'enqueueDmDistill'
+    | 'lastUserMessage'
+    | 'memory'
+    | 'memoryConfig'
+    | 'refreshThreadMemory'
+    | 'searchMemory'
+    | 'sessionRead'
+    | 'whoIs'
+  >,
+) {
   const memoryTool = defineTool({
     name: 'memory',
     description: renderPrompt('tools/memory'),

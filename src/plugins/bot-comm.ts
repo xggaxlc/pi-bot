@@ -13,7 +13,27 @@ import { renderPrompt } from '../prompts/render.js';
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
  * delegator's inbox. Nothing here blocks on another bot.
  */
-export function createBotCommPlugin(services: PluginServices) {
+export function createBotCommPlugin(
+  services: Pick<
+    PluginServices,
+    | 'assignTask'
+    | 'botIdOf'
+    | 'cancelSubagent'
+    | 'cancelTask'
+    | 'getTask'
+    | 'isBotDm'
+    | 'listTasks'
+    | 'messageTask'
+    | 'reportToUser'
+    | 'requestSecret'
+    | 'sendBotMessage'
+    | 'sendFile'
+    | 'spawnSubagent'
+    | 'stopAllWork'
+    | 'store'
+    | 'whoIs'
+  >,
+) {
   const assignTask = defineTool({
     name: 'assign_task',
     description: renderPrompt('tools/assign_task'),

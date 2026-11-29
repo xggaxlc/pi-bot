@@ -54,7 +54,7 @@ const SCOPE_SCHEMA = obj(
  * Built-in `extensions-mgmt` plugin providing the 5 deferred self-authoring & management tools:
  * `ext_inspect`, `ext_save`, `ext_test`, `ext_apply`, `ext_manage`.
  */
-export function createExtensionsMgmtPlugin(services: PluginServices) {
+export function createExtensionsMgmtPlugin(services: Pick<PluginServices, 'extensionAuthoring'>) {
   const getAuthoring = () => {
     const authoring = services.extensionAuthoring;
     if (!authoring) {

@@ -85,7 +85,9 @@ const NESTED_PAUSE_MESSAGE = (ids: readonly string[]): string =>
   `操作需要用户审批，已挂起等待确认（审批编号：${ids.join('、')}）。` +
   `请不要重试该操作或尝试绕过，只需简短告知用户正在等待审批即可。`;
 
-export function createSecurityPlugin(services: PluginServices) {
+export function createSecurityPlugin(
+  services: Pick<PluginServices, 'db' | 'deferApproval' | 'evaluateCall' | 'requestApproval'>,
+) {
   const pendingDeferrals = new Map<string, ApprovalRequest>();
   /** Approval IDs deferred during the current tool round, drained at `GenerationTask.afterTools`. */
   const roundDeferrals = new Map<string, Set<string>>();

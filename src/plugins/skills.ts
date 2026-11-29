@@ -45,7 +45,12 @@ function skillFileError(name: string, result: { reason: 'invalid' | 'missing' | 
  * how a standard `description: >` block lost its text. The per-root scans are cached by mtime
  * (`domain/skills-cache.ts`, K-a), so rendering the index no longer reads every SKILL.md.
  */
-export function createSkillsPlugin(services: PluginServices) {
+export function createSkillsPlugin(
+  services: Pick<
+    PluginServices,
+    'listSkillFiles' | 'listSkills' | 'promoteSkill' | 'readSkill' | 'readSkillFile' | 'saveSkill'
+  >,
+) {
   const skillRead = defineTool({
     name: 'skill_read',
     description: renderPrompt('tools/skill_read'),

@@ -18,7 +18,7 @@ import { conversationKey } from '../runtime/ids.js';
  * 3. **失败吞掉**：钩子抛错会被 harness 记成 `extension_error`，但记账失败不该在日志里冒充成扩展坏了——
  *    `services.recordUsage` 自己已经 `warn` 过，这里只等它。
  */
-export function createUsageHook(services: PluginServices) {
+export function createUsageHook(services: Pick<PluginServices, 'recordUsage'>) {
   return hook(GenerationTask, {
     afterRun: async (_run, api) => {
       await services.recordUsage?.(conversationKey(api.conversationId));

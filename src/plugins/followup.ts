@@ -29,7 +29,7 @@ function formatFollowUpLine(row: FollowUpRecord): string {
 }
 
 async function resolveFollowUpSession(
-  services: PluginServices,
+  services: Pick<PluginServices, 'whoIs'>,
   conversationId: string,
   api: Parameters<Parameters<typeof defineTool>[0]['execute']>[1],
   ctx: Parameters<Parameters<typeof defineTool>[0]['execute']>[2],
@@ -42,7 +42,9 @@ async function resolveFollowUpSession(
   return { ok: true, botId: thread.bot.id };
 }
 
-export function createFollowUpPlugin(services: PluginServices) {
+export function createFollowUpPlugin(
+  services: Pick<PluginServices, 'cancelFollowUp' | 'listFollowUps' | 'scheduleFollowUp' | 'whoIs'>,
+) {
   const followupSet = defineTool({
     name: 'followup_set',
     deferred: true,

@@ -6,7 +6,6 @@
 test/agents-sections.test.ts: TS18048: 'prompt.sectionsChars' is possibly 'undefined'.
 test/assignment-reconcile.test.ts: TS2341: Property 'work' is private and only accessible within class 'Platform'.
 test/auth-session.test.ts: TS2322: Type '{ id: string; api: "openai-completions"; provider: string; reasoning: false; input: ["text"]; contextWindow: number; maxTokens: number; cost: { input: number; output: number; cacheRead: number; cacheWrite: number; }; }' is not assignable to type 'ProviderModel<"openai-completions">'.
-test/bash-timeout.test.ts: TS2740: Type '{ botIdOf: (conversationId: string) => "bot-long-build" | undefined; }' is missing the following properties from type 'PluginServices': store, db, memory, events, and 56 more.
 test/board-abort-progress.test.ts: TS2322: Type '(change: WorkStatusTransition) => { applied: false; } | { applied: true; }' is not assignable to type '(change: WorkStatusTransition) => WorkStatusOutcome'.
 test/bot-status-live.test.ts: TS2339: Property 'closeAllConnections' does not exist on type 'ServerType'.
 test/bot-status-live.test.ts: TS2341: Property 'work' is private and only accessible within class 'Platform'.
@@ -147,9 +146,6 @@ test/scheduler.test.ts: TS2345: Argument of type '{ id: string; botId: string; t
 test/scheduler.test.ts: TS2345: Argument of type '{ id: string; botId: string; title: string; prompt: string; kind: "every"; cronExpr: string; everyMs: number; atMs: null; timezone: string; enabled: true; deleteAfterRun: false; runningRunId: string; runtimeTaskId: string; nextRunAt: number; lastRunAt: null; lastStatus: "running"; ... 6 more ...; updatedAt: number; }' is not assignable to parameter of type 'UpsertScheduledTaskInput'.
 test/security.test.ts: TS2322: Type 'ConversationId' is not assignable to type 'string'.
 test/skill-save.test.ts: TS2561: Object literal may only specify known properties, but 'model' does not exist in type 'ModelRef'. Did you mean to write 'modelId'?
-test/skill-save.test.ts: TS2740: Type 'Platform' is missing the following properties from type 'PluginServices': botIdOf, conversationById, getTask, listTasks, and 13 more.
-test/skills-snapshot.test.ts: TS2740: Type 'Platform' is missing the following properties from type 'PluginServices': botIdOf, conversationById, getTask, listTasks, and 13 more.
-test/skills.test.ts: TS2740: Type 'Platform' is missing the following properties from type 'PluginServices': botIdOf, conversationById, getTask, listTasks, and 13 more.
 test/slash-skill-command.test.ts: TS2769: No overload matches this call.
 test/sse-incremental-and-ondemand.test.ts: TS2339: Property 'closeAllConnections' does not exist on type 'ServerType'.
 test/stale-running.test.ts: TS2322: Type '() => Promise<{ ok: boolean; checkedAt: number; minAgeMs: number; total: number; truncated: boolean; items: { kind: string; id: string; title: string; botId: string; botName: string; runtimeTaskId: string; at: number; ageMs: number; status: 'running'; reason: 'runtime_missing'; detail: string; action: string; }[]; }>' is not assignable to type '() => Promise<StaleRunningReport>'.

@@ -169,7 +169,21 @@ const idParameters = () => obj({ id: str({ description: '定时任务 id（routi
  * 除 `routine_list` 外全部 `deferred: true`（P-d）：它们不进当轮请求，模型先 `tool_search` 载入。名字里的
  * `routine_` 前缀是刻意的——搜索是按描述里的中文词命中的（「暂停定时」→ `routine_pause`）。
  */
-export function createSchedulePlugin(services: PluginServices) {
+export function createSchedulePlugin(
+  services: Pick<
+    PluginServices,
+    | 'cancelScheduledTaskRun'
+    | 'createScheduledTask'
+    | 'deleteScheduledTask'
+    | 'listScheduledTaskRuns'
+    | 'listScheduledTasks'
+    | 'pauseScheduledTask'
+    | 'resumeScheduledTask'
+    | 'triggerScheduledTaskNow'
+    | 'updateScheduledTask'
+    | 'whoIs'
+  >,
+) {
   const routineList = defineTool({
     name: 'routine_list',
     description: renderPrompt('tools/routine_list'),

@@ -7,7 +7,7 @@ import { wrapExternal } from './external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
-export function createRemoteTools(services: PluginServices) {
+export function createRemoteTools(services: Pick<PluginServices, 'botIdOf' | 'environmentsPool'>) {
   // 延迟载入（P-d）：机器清单仍写在提示词里（冻结点渲染），但「现在有哪几台可用」只能现场问——
   // 提示词里的那份可能是建会话那一刻的。它自己也延迟：一个参数为空的工具对象在请求体里仍占 200+ 字符。
   const envList = defineTool({
@@ -125,7 +125,7 @@ export function createRemoteTools(services: PluginServices) {
   };
 }
 
-export function createRemoteToolsPlugin(services: PluginServices) {
+export function createRemoteToolsPlugin(services: Pick<PluginServices, 'botIdOf' | 'environmentsPool'>) {
   const tools = createRemoteTools(services);
   return defineExtension({
     name: 'remote-tools',

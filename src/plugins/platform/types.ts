@@ -1,6 +1,20 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
 import type { PluginServices } from '../../runtime/services.js';
 
+export type PlatformPluginServices = Pick<
+  PluginServices,
+  | 'store'
+  | 'db'
+  | 'whoIs'
+  | 'botIdOf'
+  | 'deleteBot'
+  | 'refreshBotThreads'
+  | 'knownPlugins'
+  | 'listModels'
+  | 'defaultModelRef'
+  | 'recordUsage'
+>;
+
 export interface PlatformPluginsPatch {
   add?: unknown;
   remove?: unknown;
@@ -29,7 +43,7 @@ export interface PlatformToolArgs {
 }
 
 export interface ActionContext {
-  services: PluginServices;
+  services: PlatformPluginServices;
   callerBotId?: string;
   hasConversationId: boolean;
   conversationId?: string | null;
@@ -84,7 +98,7 @@ export function recordPlatformAudit(
 }
 
 export async function resolveCallerBotId(
-  services: PluginServices,
+  services: PlatformPluginServices,
   conversationId: unknown,
 ): Promise<string | undefined> {
   if (conversationId === undefined || conversationId === null) return undefined;

@@ -15,7 +15,7 @@ import type { PluginServices } from '../runtime/services.js';
  * `AGENTS.local.md` appended, all of it capped at `AGENTS_PROMPT_LIMIT` with a documented degradation ladder.
  * The file is cached by `mtime + size`, so a render costs neither a read nor a parse.
  */
-export function createIdentityPlugin(services: PluginServices) {
+export function createIdentityPlugin(services: Pick<PluginServices, 'store'>) {
   const soul = section('soul', async (input, ctx) => {
     const thread = await input.read.snapshot(AppThread, input.conversationId, ctx);
     if (!thread?.botId) return undefined;

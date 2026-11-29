@@ -1,7 +1,6 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../prompts/render.js';
-import type { PluginServices } from '../runtime/services.js';
 import {
   handleBotsClone,
   handleBotsCreate,
@@ -18,6 +17,7 @@ import {
 } from './platform/group-actions.js';
 import {
   type ActionHandler,
+  type PlatformPluginServices,
   type PlatformToolArgs,
   resolveCallerBotId,
   toolError,
@@ -48,7 +48,7 @@ export const ACTION_HANDLERS: Record<string, ActionHandler> = {
   'models.list': handleModelsList,
 };
 
-export function createPlatformPlugin(services: PluginServices) {
+export function createPlatformPlugin(services: PlatformPluginServices) {
   const platformTool = defineTool({
     name: 'platform',
     deferred: true,
