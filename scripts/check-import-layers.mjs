@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-// Baseline scan of import directions under `src/`. Report-only (always exits 0 unless the
-// scanner itself fails). Complete enforceable layer rules land in entropy-governance batch 9;
-// this script records the current graph so later batches can tighten from a known snapshot.
+// Import-direction lint for `src/` (entropy-governance batch 9).
 //
 // Layer map (target shape from docs/specs/entropy-governance.md §2.2, plus existing dirs):
 //   contracts → domain / db / media / memory / prompts / util / config / log
 //     → runtime → routes | plugins | cli → server
-// Known issues the later batches will address are called out explicitly:
-//   runtime must not value-import plugins; routes must not import server.ts;
-//   db must not import runtime; memory must not import plugins.
+//
+// Blocking rules currently have zero hits and fail the check on any new edge.
+// Historical violations that are not yet zero stay report + allowlist: listed
+// edges are tolerated, any *new* edge (or a stale allowlist entry) fails.
+// This batch does not move code to clear those baselines.
+//
+// contracts must not import runtime layers (runtime / routes / plugins / cli /
+// server). That is not extended to “contracts cannot import domain / util / db”.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -67,7 +70,6 @@ function resolveImport(fromFile, specifier) {
     path.join(base, "index.ts"),
     path.join(base, "index.tsx"),
   ];
-  // specifier often ends in .js for ESM; strip and retry
   if (base.endsWith(".js")) {
     const stem = base.slice(0, -3);
     candidates.push(stem + ".ts", stem + ".tsx", stem);
@@ -85,7 +87,6 @@ function resolveImport(fromFile, specifier) {
       // try next
     }
   }
-  // Last resort: classify by the relative specifier without existing-file check
   const approx = path.resolve(path.dirname(fromFile), specifier.replace(/\.js$/, ".ts"));
   if (approx.startsWith(srcRoot + path.sep)) return approx;
   return null;
@@ -102,7 +103,7 @@ function walkAst(node, visit) {
 }
 
 const files = walk(srcRoot, []);
-const matrix = new Map(); // fromLayer -> toLayer -> { value: n, type: n }
+const matrix = new Map();
 const edges = [];
 
 function bump(from, to, kind) {
@@ -129,9 +130,10 @@ for (const file of files) {
   const parsed = parseSync(file, text);
   walkAst(parsed.program, (node) => {
     if (node.type === "ImportDeclaration" && typeof node.source?.value === "string") {
-      const kind = node.importKind === "type" || (node.specifiers ?? []).every((s) => s.importKind === "type")
-        ? "type"
-        : "value";
+      const kind =
+        node.importKind === "type" || (node.specifiers ?? []).every((s) => s.importKind === "type")
+          ? "type"
+          : "value";
       addEdge(file, node.source.value, kind);
     }
     if (node.type === "ExportNamedDeclaration" && node.source && typeof node.source.value === "string") {
@@ -162,58 +164,162 @@ const layers = [
   "server",
 ];
 
-console.log("check:import-layers: baseline scan (report-only; full rules land in batch 9)");
+console.log("check:import-layers: enforceable rules (batch 9); historical leftovers are allowlisted");
 if (verbose) {
-console.log("");
-console.log("Cross-layer import counts (value / type):");
-const header = ["from\\to", ...layers].map((s) => s.padEnd(10)).join(" ");
-console.log(header);
-for (const from of layers) {
-  const row = [from.padEnd(10)];
-  const data = matrix.get(from) ?? new Map();
-  for (const to of layers) {
-    const cell = data.get(to);
-    row.push(cell ? `${cell.value}/${cell.type}`.padEnd(10) : "-".padEnd(10));
+  console.log("");
+  console.log("Cross-layer import counts (value / type):");
+  const header = ["from\\to", ...layers].map((s) => s.padEnd(10)).join(" ");
+  console.log(header);
+  for (const from of layers) {
+    const row = [from.padEnd(10)];
+    const data = matrix.get(from) ?? new Map();
+    for (const to of layers) {
+      const cell = data.get(to);
+      row.push(cell ? `${cell.value}/${cell.type}`.padEnd(10) : "-".padEnd(10));
+    }
+    console.log(row.join(" "));
   }
-  console.log(row.join(" "));
-}
 }
 
-function list(label, pred) {
-  const hits = edges.filter(pred).sort((a, b) => a.fromRel.localeCompare(b.fromRel) || a.toRel.localeCompare(b.toRel));
-  console.log(`${label}: ${hits.length}`);
+function edgeKey(edge) {
+  return `${edge.kind} ${edge.fromRel} → ${edge.toRel}`;
+}
+
+function sortEdges(hits) {
+  return hits.sort((a, b) => a.fromRel.localeCompare(b.fromRel) || a.toRel.localeCompare(b.toRel) || a.kind.localeCompare(b.kind));
+}
+
+/** Frozen at batch 9 head; new edges fail, stale entries fail. Do not grow this by moving code in this batch. */
+const ALLOWLISTS = {
+  "runtime-plugins-value": [
+    "value runtime/collab-service.ts → plugins/external-content.ts",
+    "value runtime/conversation-service.ts → plugins/external-content.ts",
+    "value runtime/direct-models.ts → plugins/net-guard.ts",
+    "value runtime/extension-authoring.ts → plugins/net-guard.ts",
+    "value runtime/extension-host.ts → plugins/external-content.ts",
+    "value runtime/followups.ts → plugins/external-content.ts",
+    "value runtime/mcp-manager.ts → plugins/external-content.ts",
+    "value runtime/message-reply.ts → plugins/external-content.ts",
+    "value runtime/platform-boot.ts → plugins/index.ts",
+    "value runtime/platform.ts → plugins/codemode.ts",
+    "value runtime/platform.ts → plugins/index.ts",
+    "value runtime/routine-delivery.ts → plugins/external-content.ts",
+    "value runtime/task-card-context.ts → plugins/external-content.ts",
+    "value runtime/webhooks.ts → plugins/external-content.ts",
+    "value runtime/work-delivery.ts → plugins/external-content.ts",
+    "value runtime/work-phase-routine.ts → plugins/external-content.ts",
+    "value runtime/work-reconcile.ts → plugins/external-content.ts",
+    "value runtime/work-subagent.ts → plugins/external-content.ts",
+    "value runtime/work-task-phases.ts → plugins/external-content.ts",
+    "value runtime/work.ts → plugins/external-content.ts",
+  ],
+  "db-runtime": [
+    "value db.ts → runtime/thread-index.ts",
+    "value db/schedules.ts → runtime/work-items-mutate.ts",
+    "value db/schedules.ts → runtime/work-items-read.ts",
+    "value db/schema.ts → runtime/receipt-outbox-store.ts",
+    "value db/schema.ts → runtime/retention-trash.ts",
+    "value db/schema.ts → runtime/thread-index.ts",
+    "value db/schema.ts → runtime/usage-ledger.ts",
+    "value db/work-board.ts → runtime/work-items-mutate.ts",
+    "value db/work-board.ts → runtime/work-items-read.ts",
+  ],
+  "memory-plugins": ["value memory/distill-trace.ts → plugins/index.ts"],
+  "domain-plugins-value": ["value domain/provider-refresh.ts → plugins/net-guard.ts"],
+};
+
+const RUNTIME_LAYERS = new Set(["runtime", "routes", "plugins", "cli", "server"]);
+
+const RULES = [
+  {
+    id: "routes-server",
+    mode: "block",
+    label: "routes must not import server.ts",
+    pred: (e) => e.from === "routes" && (e.to === "server" || e.toRel === "server.ts"),
+  },
+  {
+    id: "contracts-runtime-layers",
+    mode: "block",
+    label: "contracts must not import runtime layers (runtime / routes / plugins / cli / server)",
+    pred: (e) => e.from === "contracts" && RUNTIME_LAYERS.has(e.to),
+  },
+  {
+    id: "domain-routes-runtime-value",
+    mode: "block",
+    label: "domain must not value-import routes or runtime",
+    pred: (e) => e.from === "domain" && e.kind === "value" && (e.to === "routes" || e.to === "runtime"),
+  },
+  {
+    id: "runtime-plugins-value",
+    mode: "allowlist",
+    label: "runtime must not value-import plugins (allowlisted historical edges)",
+    pred: (e) => e.from === "runtime" && e.to === "plugins" && e.kind === "value",
+  },
+  {
+    id: "db-runtime",
+    mode: "allowlist",
+    label: "db must not import runtime (allowlisted historical edges)",
+    pred: (e) => e.from === "db" && e.to === "runtime",
+  },
+  {
+    id: "memory-plugins",
+    mode: "allowlist",
+    label: "memory must not import plugins (allowlisted historical edges)",
+    pred: (e) => e.from === "memory" && e.to === "plugins",
+  },
+  {
+    id: "domain-plugins-value",
+    mode: "allowlist",
+    label: "domain must not value-import plugins (allowlisted historical edges)",
+    pred: (e) => e.from === "domain" && e.to === "plugins" && e.kind === "value",
+  },
+];
+
+let failed = false;
+
+for (const rule of RULES) {
+  const hits = sortEdges(edges.filter(rule.pred));
+  if (rule.mode === "block") {
+    console.log(`check:import-layers: ${rule.label}: ${hits.length} (blocking)`);
+    for (const hit of hits) console.error(`  ${edgeKey(hit)}`);
+    if (hits.length) {
+      console.error(`check:import-layers: ${rule.id} is blocking; remove the new edge or move it in a later batch.`);
+      failed = true;
+    }
+    continue;
+  }
+
+  const allowed = new Set(ALLOWLISTS[rule.id] ?? []);
+  const unexpected = hits.filter((hit) => !allowed.has(edgeKey(hit)));
+  const present = new Set(hits.map(edgeKey));
+  const stale = [...allowed].filter((key) => !present.has(key)).sort();
+  console.log(
+    `check:import-layers: ${rule.label}: ${hits.length} baseline, ${unexpected.length} new, ${stale.length} stale (report + allowlist)`,
+  );
   if (verbose) {
-    for (const hit of hits) console.log(`  ${hit.kind} ${hit.fromRel} → ${hit.toRel}`);
+    for (const hit of hits) console.log(`  ${edgeKey(hit)}`);
   }
-  return hits.length;
+  if (unexpected.length) {
+    console.error(`check:import-layers: ${rule.id} has new edges not on the allowlist:`);
+    for (const hit of unexpected) console.error(`  ${edgeKey(hit)}`);
+    failed = true;
+  }
+  if (stale.length) {
+    console.error(`check:import-layers: ${rule.id} allowlist has stale entries (edge is gone; delete it from the list):`);
+    for (const key of stale) console.error(`  ${key}`);
+    failed = true;
+  }
 }
 
-const runtimePluginsValue = list(
-  "runtime value-import plugins (target: forbidden)",
-  (e) => e.from === "runtime" && e.to === "plugins" && e.kind === "value",
-);
-const routesServer = list(
-  "routes import server (target: forbidden)",
-  (e) => e.from === "routes" && (e.to === "server" || e.toRel === "server.ts"),
-);
-const dbRuntime = list(
-  "db import runtime (target: forbidden)",
-  (e) => e.from === "db" && e.to === "runtime",
-);
-const memoryPlugins = list(
-  "memory import plugins (target: forbidden)",
-  (e) => e.from === "memory" && e.to === "plugins",
-);
-const contractsUp = list(
-  "contracts import a higher layer (target: forbidden)",
-  (e) =>
-    e.from === "contracts" &&
-    !["contracts"].includes(e.to) &&
-    !String(e.to).startsWith("other:"),
-);
+if (verbose) {
+  console.log("");
+  console.log("Full matrix also available via: node scripts/check-import-layers.mjs --verbose");
+}
 
-console.log("");
-console.log(
-  `check:import-layers: flagged ${runtimePluginsValue + routesServer + dbRuntime + memoryPlugins + contractsUp} edges on known target rules (report-only, not blocking). Full matrix: node scripts/check-import-layers.mjs --verbose`,
-);
+if (failed) {
+  console.error("check:import-layers: failed");
+  process.exit(1);
+}
+
+console.log("check:import-layers: ok (blocking rules green; allowlists unchanged)");
 process.exit(0);

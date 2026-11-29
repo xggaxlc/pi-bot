@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# pre-push：push 前跑 npm run check 的更快子集：部署事实扫描 + check:rg + check:web
-# （失败即阻断）；最后再跑一次 `npm run lint`（oxlint），只报告不阻断。
-# 这不是全量 check（还缺 decisions-index、docs-links、source-guards、import-layers、
+# pre-push：push 前跑 npm run check 的更快子集：部署事实扫描 + check:rg +
+# check:import-layers + check:web（失败即阻断）；最后再跑一次 `npm run lint`
+# （oxlint），只报告不阻断。
+# 这不是全量 check（还缺 decisions-index、docs-links、source-guards、
 # 根 typecheck、test-types、全量 test；lint 在全量 check 里是阻断的，这里故意不阻断）。
 #
 # 为什么需要：根目录 `npm run typecheck` 只覆盖 src/，web/ 的类型检查原先只藏在 `web` 包的
@@ -55,6 +56,12 @@ fi
 # ripgrep 是部署前置（>= 14），本地 check 已要求；push 前一并拦住
 if ! npm run check:rg; then
   echo "pre-push: check:rg 失败，push 已阻断。装好 ripgrep >= 14 后再推；确认无碍可 git push --no-verify" >&2
+  exit 1
+fi
+
+# import 分层约 1s：已阻断规则与允许清单上的新增边在 push 前拦住
+if ! npm run check:import-layers; then
+  echo "pre-push: check:import-layers 失败，push 已阻断。不要为了走绿搬第 9 批之后才该搬的代码；确认无碍可 git push --no-verify" >&2
   exit 1
 fi
 

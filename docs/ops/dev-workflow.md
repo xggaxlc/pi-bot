@@ -64,8 +64,8 @@ npm run check:deploy-facts                         # 部署事实防泄漏扫描
 npm run check:rg                                   # 校验部署前置 ripgrep（>= 14）是否存在且可用
 npm run check:decisions-index                      # 决策索引与生成结果对拍（不要手改 INDEX.md）
 npm run check:docs-links                           # 仓库文档相对链接
-npm run check:source-guards                        # 库内禁 console.*、uploads 式密码白名单；测试禁写死 web/src 运行时路径（当前 report-only）
-npm run check:import-layers                        # import 分层基线扫描（report-only，完整规则留治理方案第 9 批）
+npm run check:source-guards                        # 库内禁 console.*（阻断）、SecretInput / type=password 白名单（阻断）；测试禁写死 web/src 运行时路径（当前 report-only）
+npm run check:import-layers                        # import 分层：部分规则已阻断，其余 report + 允许清单（见下）
 npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 test/ 与 web/）
 npm run check:test-types                           # test/ 的独立 tsc（tsconfig.test.json）；历史错误走允许清单，只阻断新增
 npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验（约 5 秒）
@@ -74,6 +74,8 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 ```
 
 **单 PR 门禁 = `npm run check`**（D224、D244），现行配方以 `package.json` 为准：`check:deploy-facts` + `check:rg` + `check:decisions-index` + `check:docs-links` + `check:source-guards` + `check:import-layers` + 根 `typecheck` + `check:test-types` + `check:web` + `lint` + `npm test`。不要在文档里另写一份过时清单，也不要把根 `typecheck` 写成已经覆盖 `test/`。
+
+`check:import-layers` 已是可执行分层门禁（不再永远 exit 0）。已阻断：`routes` 不得 import `server.ts`；`contracts` 不得引 runtime / routes / plugins / cli / server（不扩展成不得引 domain / util / db）；`domain` 不得值导入 routes / runtime。仍是 report + 允许清单（新增边失败，清零留给后续搬家批）：`runtime` 值导入 `plugins`（20）、`db` → `runtime`（9）、`memory` → `plugins`（1）、`domain` 值导入 `plugins`（1）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
@@ -97,7 +99,7 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 仓库带 `.githooks/pre-commit` 与 `.githooks/pre-push`。钩子可以比全量 `npm run check` 更快，但必须写明实际命令，不得写成「等于 check」却漏步。
 
 - **pre-commit**：根 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟）。不含 `check:deploy-facts`、`check:rg`、`check:decisions-index`、`check:docs-links`、`check:source-guards`、`check:import-layers`、`check:test-types`、`check:web`。不要把 pre-commit 扩成全量 `check`。
-- **pre-push**：`check:deploy-facts` + `check:rg` + `check:web`（失败即阻断），最后跑一次 `npm run lint`（**只报告、不阻断**；全量 `check` 里的 lint 是阻断的）。同样不等于全量 check。
+- **pre-push**：`check:deploy-facts` + `check:rg` + `check:import-layers` + `check:web`（失败即阻断），最后跑一次 `npm run lint`（**只报告、不阻断**；全量 `check` 里的 lint 是阻断的）。同样不等于全量 check。`check:import-layers` 约 1 秒，所以进了 pre-push，没有进更长的 pre-commit。
 
 **每个 clone / worktree 各配一次**：
 
