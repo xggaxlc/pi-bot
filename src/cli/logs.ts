@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { resolveDataDir } from '../config-data-dir.js';
 import path from 'node:path';
 
 export interface LogOptions {
@@ -63,7 +64,7 @@ export function locateLogFile(customPath?: string): string | null {
     );
   }
 
-  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
+  const dataDir = resolveDataDir();
   candidates.push(
     path.join(dataDir, 'live.log'),
     path.join(dataDir, 'pibot.log'),

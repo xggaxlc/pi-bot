@@ -8,23 +8,36 @@
  * 用法：
  *   node scripts/strip-memory-meta.mjs                 # dry-run：只报告每个文件会改几处
  *   node scripts/strip-memory-meta.mjs --write         # 真改（先自己备份一次数据目录）
- *   node scripts/strip-memory-meta.mjs --data /path    # 指定数据目录，默认 $PI_BOT_DATA 或 ~/.pi-bot
+ *   node scripts/strip-memory-meta.mjs --data /path    # 指定数据目录；默认与 `resolveDataDir` 相同（$PI_BOT_DATA 或 ~/.pi-bot，含测试守卫）
  *
  * 兼容旧参数：`--write` 之外一律不写盘。
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** 与 `src/memory/store.ts` 的 `ENTRY_META_SOURCE` 一致（也剥注释前的空格）；journal 行的 `m:` 是完整 ISO 时间。 */
 const ENTRY_META = /[ \t]*<!--\s*m:\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?\s+src:[^\s>]+(?:\s+pin)?\s*-->/g;
 
+// 与 `src/config-data-dir.ts` 共用同一解析函数。直接 `node scripts/…mjs` 时再 exec 一次带 tsx 的进程。
+const alreadyTsx = process.execArgv.some((arg) => arg.includes('tsx'));
+if (!alreadyTsx) {
+  const self = fileURLToPath(import.meta.url);
+  const result = spawnSync(process.execPath, ['--import', 'tsx', self, ...process.argv.slice(2)], {
+    stdio: 'inherit',
+    env: process.env,
+  });
+  process.exit(result.status ?? 1);
+}
+
+const { resolveDataDir } = await import(new URL('../src/config-data-dir.ts', import.meta.url).href);
+
 const args = process.argv.slice(2);
 const write = args.includes('--write');
 const dataFlag = args.indexOf('--data');
-const dataDir = path.resolve(
-  dataFlag >= 0 && args[dataFlag + 1] ? args[dataFlag + 1] : process.env.PI_BOT_DATA || path.join(os.homedir(), '.pi-bot'),
-);
+const explicit = dataFlag >= 0 && args[dataFlag + 1] ? args[dataFlag + 1] : undefined;
+const dataDir = resolveDataDir(explicit);
 
 if (!fs.existsSync(dataDir)) {
   console.error(`数据目录不存在：${dataDir}`);

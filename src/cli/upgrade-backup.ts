@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveDataDir } from '../config-data-dir.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
 
@@ -84,12 +84,8 @@ export interface VacuumCopy {
   integrity?: string;
 }
 
-export function resolveDataDir(explicit?: string): string {
-  if (explicit?.trim()) return path.resolve(explicit);
-  const fromEnv = process.env.PI_BOT_DATA?.trim();
-  if (fromEnv) return path.resolve(fromEnv);
-  return path.join(os.homedir(), '.pi-bot');
-}
+/** 与权威 {@link resolveDataDir} 同一函数；本模块不 import `config.ts`。 */
+export { resolveDataDir };
 
 /** `2026-11-11T10-20-30-123Z` — sortable, filename-safe, and readable in a directory listing. */
 export function backupStamp(now: number): string {

@@ -23,7 +23,7 @@
  * 进出码：`0` 可以回滚 / `1` 有在途工作 / `2` 无法确认（缺文件、读失败）。**不做**「跳过检查」的开关。
  */
 import fs from 'node:fs';
-import os from 'node:os';
+import { resolveDataDir } from '../config-data-dir.js';
 import path from 'node:path';
 import { checkInFlightWork, formatInFlightReport } from './upgrade-guard.js';
 import type { InFlightReport, InFlightWorkItem } from './upgrade-guard.js';
@@ -86,10 +86,9 @@ export function parseArgs(argv: readonly string[]): { ok: true; args: ParsedArgs
   return { ok: true, args };
 }
 
-/** `PI_BOT_DATA` → `~/.pi-bot`，与 CLI 其余命令同一条默认链。 */
+/** 与权威 {@link resolveDataDir} 同一条链（显式 `--data` 优先，再 `PI_BOT_DATA`，再 `~/.pi-bot`，含测试守卫）。 */
 export function resolveRollbackDataDir(explicit?: string): string {
-  const fromEnv = process.env.PI_BOT_DATA && process.env.PI_BOT_DATA.trim() ? process.env.PI_BOT_DATA : undefined;
-  return path.resolve(explicit ?? fromEnv ?? path.join(os.homedir(), '.pi-bot'));
+  return resolveDataDir(explicit);
 }
 
 /**

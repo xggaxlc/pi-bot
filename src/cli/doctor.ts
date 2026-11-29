@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
+import { resolveDataDir, resolvePort } from '../config-data-dir.js';
 import path from 'node:path';
 import type { DesktopPlatformKind } from '../contracts/desktop.js';
 import { DesktopService } from '../runtime/desktop/service.js';
@@ -189,8 +189,8 @@ export async function runDoctor(options?: {
   port?: number;
   desktopService?: DesktopService;
 }): Promise<DoctorResult> {
-  const dataDir = options?.dataDir ?? process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-  const port = options?.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
+  const dataDir = resolveDataDir(options?.dataDir);
+  const port = resolvePort(options?.port);
 
   const nodeResult = checkNodeVersion();
   const sharpResult = await checkSharp();

@@ -1,31 +1,16 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveDataDir, resolvePort } from './config-data-dir.js';
+
+export { resolveDataDir, resolvePort, DEFAULT_PORT, productionDataDir } from './config-data-dir.js';
 
 /**
  * Every path the platform touches. The whole runtime state lives in the data directory, except
  * the pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
+ *
+ * 数据目录解析在 {@link resolveDataDir}（`config-data-dir.ts`，无模块级副作用）。本模块加载时调用一次，
+ * 赋给 {@link DATA_DIR} / {@link PATHS}。只读升级路径不要 import 本文件。
  */
-export function resolveDataDir(): string {
-  const prodDataDir = path.resolve(path.join(os.homedir(), '.pi-bot'));
-  const rawDataEnv = process.env.PI_BOT_DATA?.trim();
-
-  if (process.env.PI_BOT_TEST === '1') {
-    if (!rawDataEnv) {
-      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
-    }
-    const resolved = path.resolve(rawDataEnv);
-    const relative = path.relative(prodDataDir, resolved);
-    const isInsideOrEqual = !relative.startsWith('..') && !path.isAbsolute(relative);
-    if (resolved === prodDataDir || isInsideOrEqual) {
-      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
-    }
-    return resolved;
-  }
-
-  return rawDataEnv ? path.resolve(rawDataEnv) : prodDataDir;
-}
-
 export const DATA_DIR = resolveDataDir();
 
 export const PATHS = {
@@ -74,7 +59,7 @@ export const PATHS = {
 } as const;
 
 export const DEFAULTS = {
-  port: Number(process.env.PI_BOT_PORT ?? 3210),
+  port: resolvePort(),
   /**
    * Tool rounds one run may take before it is cut off. A circuit breaker against a looping run, not a
    * budget for the workflow: keep it high enough that a long but productive task is never cut.

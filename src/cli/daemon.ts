@@ -1,6 +1,6 @@
 import child_process from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { resolveDataDir } from '../config-data-dir.js';
 import path from 'node:path';
 import { getRuntimeLock } from './status.js';
 
@@ -12,7 +12,7 @@ export interface DaemonConfig {
 
 export function getDefaultDaemonConfig(): DaemonConfig {
   return {
-    dataDir: process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot'),
+    dataDir: resolveDataDir(),
     serviceNameMac: 'com.pibot.live',
     serviceNameLinux: 'pi-bot',
   };

@@ -1,7 +1,6 @@
 import child_process from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
@@ -274,8 +273,8 @@ function resolveServerCommit(): string {
 }
 
 app.get('/api/system/version', (c) => {
-  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const dataDir = PATHS.data;
+  const port = DEFAULTS.port;
   const health = getHealthStatus();
   const commit = resolveServerCommit();
 
@@ -285,7 +284,7 @@ app.get('/api/system/version', (c) => {
     nodeVersion: process.version,
     uptime: health.uptime,
     uptimeFormatted: formatUptime(health.uptime),
-    dataDir: path.resolve(dataDir),
+    dataDir,
     platform: process.platform,
     arch: process.arch,
     pid: process.pid,

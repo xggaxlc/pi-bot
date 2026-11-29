@@ -1,4 +1,4 @@
-import os from 'node:os';
+import { resolveDataDir, resolvePort } from '../config-data-dir.js';
 import path from 'node:path';
 import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
@@ -73,8 +73,8 @@ export async function main(
     return;
   }
 
-  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const dataDir = resolveDataDir();
+  const port = resolvePort();
   const updateTarget: { remote?: string; branch?: string; target?: string } = {};
   let probeTimeoutMs: number | undefined;
   if (cmd === 'update' || cmd === 'upgrade') {

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { resolvePort } from '../config-data-dir.js';
 import path from 'node:path';
 import { checkHttpHealth } from './status.js';
 import type { HealthCheckResult } from './status.js';
@@ -201,7 +202,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const explicitLiveDir = options.liveDir ?? (process.env.PI_BOT_LIVE_DIR ? path.resolve(process.env.PI_BOT_LIVE_DIR) : undefined);
   const isSingleDir = !explicitLiveDir || !fs.existsSync(explicitLiveDir) || path.resolve(explicitLiveDir) === path.resolve(targetDir);
   const liveDir = isSingleDir ? targetDir : path.resolve(explicitLiveDir!);
-  const port = options.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
+  const port = resolvePort(options.port);
   const dataDir = resolveDataDir(options.dataDir);
   const now = options.now ?? Date.now;
   const git = options.execGit ?? execGit;
