@@ -38,7 +38,7 @@ import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ArrowDown, X } from 'lucide-react';
-import { TranscriptErrorState, TranscriptLoadingState } from './area/TranscriptStates';
+import { TranscriptErrorState, TranscriptLoadingState, TranscriptSyncHint } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
 import { useInspectorPanel } from './area/useInspectorPanel';
@@ -94,6 +94,12 @@ export interface ChatAreaProps {
   transcriptLoading?: boolean;
   /** 拉聊天记录失败的可读文案：消息区显示错误态 + 重试，也不能落空态。 */
   transcriptError?: string | null;
+  /** 屏幕上已有旧消息、后台正在补拉：顶部一条提示，不动旧消息。 */
+  transcriptSyncing?: boolean;
+  /** 这一轮后台补拉开始的时刻（300ms 展示延迟由它算）。 */
+  transcriptSyncStartedAt?: number | null;
+  /** 后台补拉失败的短句：顶部原地提示 + 重试，不换成整屏错误态。 */
+  transcriptSyncError?: string | null;
   /** 服务端 `/api/unread` 是否至少水合过一次，防止冷启动无本地缓存时提前覆盖远端水线。 */
   unreadHydrated?: boolean;
   onRetryTranscript?: () => void;
@@ -155,6 +161,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   transcriptTruncated = false,
   transcriptLoading = false,
   transcriptError = null,
+  transcriptSyncing = false,
+  transcriptSyncStartedAt = null,
+  transcriptSyncError = null,
   unreadHydrated = false,
   onRetryTranscript,
   liveState: liveStateProp,
@@ -486,6 +495,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   ) : null}
                 </div>
               </div>
+            ) : null}
+
+            {/* 后台补拉：只给已经画出来的记录加一条提示，不遮消息、不挡输入框。 */}
+            {transcriptView.kind === 'chat' ? (
+              <TranscriptSyncHint
+                syncing={transcriptSyncing}
+                startedAt={transcriptSyncStartedAt}
+                error={transcriptSyncError}
+                onRetry={retryTranscriptView}
+              />
             ) : null}
 
             <div

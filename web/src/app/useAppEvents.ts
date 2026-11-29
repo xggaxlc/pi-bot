@@ -56,10 +56,39 @@ import {
   setEntries,
   setLiveState,
   setMobileMenuOpen,
+  setTranscript,
   writeApprovals,
   writeSchedules,
   writeTasks,
 } from './appStore';
+import { TRANSCRIPT_SYNC_ERROR, nextTranscriptState } from '../lib/transcriptLoad';
+
+/**
+ * 后台补拉（连接建立后的 catch-up / SSE 重连 / 回到前台）只在屏幕上已经有这个会话的记录时才打提示：
+ * 没有记录时整窗 loading 已经是反馈，再叠一条同步提示只会两个 spinner 打架。
+ *
+ * 返回 generation，settle 时带回去 —— 切走 Bot 之后旧请求的 settle 会被状态机丢掉。
+ */
+function beginBackgroundSync(conversationId: string): number | null {
+  const threads = store.get().threads;
+  if (threads.conversationId !== conversationId) return null;
+  if (threads.entries.length === 0) return null;
+  if (threads.transcript.loading) return null;
+  const generation = threads.transcript.syncGeneration;
+  setTranscript((prev) => nextTranscriptState(prev, { type: 'sync-start', generation, at: Date.now() }));
+  return generation;
+}
+
+function settleBackgroundSync(generation: number | null, failed: boolean): void {
+  if (generation === null) return;
+  setTranscript((prev) =>
+    nextTranscriptState(prev, {
+      type: 'sync-settle',
+      generation,
+      error: failed ? TRANSCRIPT_SYNC_ERROR : null,
+    }),
+  );
+}
 
 export interface UseAppEventsOptions {
   conversationId: string | null;
@@ -90,11 +119,14 @@ export function useAppEvents({
     const cid = state.threads.conversationId;
     if (!botId) return;
     if (!cid) {
+      // 没有会话 id：转去整窗加载，那条路自己带 loading 骨架，不要再叠一条同步提示。
       await loadConversation(botId);
       return;
     }
     const seq = ++transcriptSeqRef.current;
     const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
+    const sync = beginBackgroundSync(cid);
+    let syncFailed = false;
     try {
       const detail = await api<{
         entries: ThreadEntry[];
@@ -126,7 +158,10 @@ export function useAppEvents({
         };
       });
     } catch (err) {
+      syncFailed = true;
       console.error('Failed to refresh transcript after reconnect:', err);
+    } finally {
+      settleBackgroundSync(sync, syncFailed);
     }
   }, [loadConversation, transcriptSeqRef]);
 
@@ -134,6 +169,8 @@ export function useAppEvents({
     const botId = store.get().session.activeBotId;
     if (!botId) return;
     let path = catchUpPath(cid, transcriptWatermark(store.get().threads.entries));
+    const sync = beginBackgroundSync(cid);
+    let syncFailed = false;
     try {
       for (let page = 0; page < CATCH_UP_MAX_PAGES; page += 1) {
         const result = await api<{ entries: ThreadEntry[]; prevCursor?: string | null }>(path);
@@ -161,7 +198,11 @@ export function useAppEvents({
         path = catchUpPath(cid, 0, result.prevCursor);
       }
     } catch (err) {
+      syncFailed = true;
       console.error('Failed to catch up the transcript after connect:', err);
+    } finally {
+      // 中途 `return`（切了会话 / 没有下一页）也要把提示收掉，不能把 syncing 卡死。
+      settleBackgroundSync(sync, syncFailed);
     }
   }, []);
 
