@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sidebar } from '../features/sidebar/Sidebar';
+import { Button } from '../ui/Button';
 import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
 import { stoppableCount } from '../lib/stoppableCount';
@@ -96,6 +97,7 @@ export default function App() {
   const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
   const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
   const settingsTab = useSlice((state) => state.ui.settingsTab);
+  const memoryManagerOpenSeq = useSlice((state) => state.ui.memoryManagerOpenSeq);
   const settingsOpen = settingsTab !== null;
   const tasks = useSlice((state) => state.board.tasks);
   const schedules = useSlice((state) => state.board.schedules);
@@ -408,6 +410,12 @@ export default function App() {
     },
     [activeBotId, activeConversationId, conversationId],
   );
+
+  useEffect(() => {
+    if (!memoryManagerOpenSeq || !activeBot) return;
+    void handleOpenBotMemory(activeBot);
+  }, [memoryManagerOpenSeq, activeBot, handleOpenBotMemory]);
+
   const activeStoppableCount = activeBot
     ? stoppableCount({
         botId: activeBot.id,
@@ -477,13 +485,9 @@ export default function App() {
             <div className="text-sm font-semibold text-[var(--text-primary)]">连接工作区失败</div>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">{bootstrapError}</p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadBootstrap()}
-            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
-          >
+          <Button type="button" variant="primary" size="sm" onClick={() => void loadBootstrap()} className="mt-1">
             重新连接
-          </button>
+          </Button>
         </div>
       </div>
     );

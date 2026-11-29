@@ -13,6 +13,7 @@
  */
 
 /** 设置页签的可达值：`SettingsModal` 的 `TabId` 是同一个联合类型。 */
+/** 可见导航（`features/settings/modal/tabs.ts` 的 `TABS`）是页签 SSOT；本名单必须与之对齐。 */
 export const SETTINGS_TABS = [
   'general',
   'providers',
@@ -27,8 +28,10 @@ export const SETTINGS_TABS = [
   'templates',
   'data',
   'about',
-  'memory',
 ] as const;
+
+/** 记忆管理不是设置页签；`#/settings/memory` 与 `#/b/<id>/settings/memory` 打开既有 MemoryManager。 */
+export const SETTINGS_MEMORY_SEGMENT = 'memory';
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -37,6 +40,11 @@ export interface Route {
   /** `null` = 设置关着（hash 里不带 `/settings/…`）。 */
   settingsTab: SettingsTab | null;
   workId: string | null;
+  /**
+   * 命中记忆管理哈希时置位。不是设置页签：打开既有 MemoryManager，并关闭设置。
+   * 仅在为 true 时出现，避免破坏既有 `deepEqual` 断言。
+   */
+  openMemoryManager?: true;
 }
 
 /** 没有 `#/b/…` 时的路由。冻结成常量：解析失败一律返回它，调用方可以按引用判断「还是空路由」。 */
@@ -56,12 +64,16 @@ function decode(segment: string): string {
 
 export function parseHash(hash: string): Route {
   const segments = (hash || '').replace(/^#/, '').split('/').filter(Boolean);
+  if (segments[0] === 'settings' && segments[1] && decode(segments[1]) === SETTINGS_MEMORY_SEGMENT) {
+    return { botId: null, settingsTab: null, workId: null, openMemoryManager: true };
+  }
   if (segments[0] !== 'b' || !segments[1]) return EMPTY_ROUTE;
 
   const route: Route = { botId: decode(segments[1]), settingsTab: null, workId: null };
   if (segments[2] === 'settings' && segments[3]) {
     const tab = decode(segments[3]);
-    if (isSettingsTab(tab)) route.settingsTab = tab;
+    if (tab === SETTINGS_MEMORY_SEGMENT) route.openMemoryManager = true;
+    else if (isSettingsTab(tab)) route.settingsTab = tab;
   } else if (segments[2] === 'work' && segments[3]) {
     route.workId = decode(segments[3]);
   }

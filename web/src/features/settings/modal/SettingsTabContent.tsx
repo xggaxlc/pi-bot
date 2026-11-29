@@ -182,7 +182,7 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       </Suspense>
     );
   }
-  return (
+  if (tab === 'data') return (
     <DataTab
       specs={form.dataSpecs}
       drafts={form.drafts}
@@ -201,5 +201,11 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       onRestoreFromTrash={(dirname) => void form.restoreFromTrash(dirname)}
       bots={form.bots}
     />
+  );
+
+  return (
+    <div className="px-1 py-6 text-xs text-[var(--text-secondary)]" data-testid="settings-unknown-tab">
+      没有这个设置页签。
+    </div>
   );
 };

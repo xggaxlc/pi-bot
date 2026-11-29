@@ -120,6 +120,8 @@ export interface UiSlice {
   mobileMenuOpen: boolean;
   /** 侧栏「查看该 Bot 的定时任务」那一次请求：+1 让 ChatArea 打开检查器并滚过去。 */
   focusSchedulesSeq: number;
+  /** `#/settings/memory` 被消费一次就 +1，App 打开既有 MemoryManager。 */
+  memoryManagerOpenSeq: number;
 }
 
 export interface AppState {
@@ -164,7 +166,7 @@ export const INITIAL_STATE: AppState = {
   approvals: { rows: [] },
   subagents: { runsByBotId: {} },
   unread: { rows: {}, marks: {}, byBotId: {} },
-  ui: { settingsTab: null, work: null, mobileMenuOpen: false, focusSchedulesSeq: 0 },
+  ui: { settingsTab: null, work: null, mobileMenuOpen: false, focusSchedulesSeq: 0, memoryManagerOpenSeq: 0 },
 };
 
 export const store = createStore<AppState>(INITIAL_STATE);
@@ -271,8 +273,18 @@ export function applyRoute(route: Route): void {
     const session = botId === state.session.activeBotId ? state.session : { ...state.session, activeBotId: botId };
     const open = state.ui.work && workIdOf(state.ui.work) === route.workId ? state.ui.work : findWork(state.board.tasks, route.workId);
     const work = route.workId ? open : null;
-    if (session === state.session && state.ui.settingsTab === route.settingsTab && state.ui.work === work) return state;
-    return { ...state, session, ui: { ...state.ui, settingsTab: route.settingsTab, work } };
+    const memoryManagerOpenSeq = route.openMemoryManager
+      ? state.ui.memoryManagerOpenSeq + 1
+      : state.ui.memoryManagerOpenSeq;
+    if (
+      session === state.session &&
+      state.ui.settingsTab === route.settingsTab &&
+      state.ui.work === work &&
+      memoryManagerOpenSeq === state.ui.memoryManagerOpenSeq
+    ) {
+      return state;
+    }
+    return { ...state, session, ui: { ...state.ui, settingsTab: route.settingsTab, work, memoryManagerOpenSeq } };
   });
 }
 
