@@ -506,21 +506,41 @@ test('parseUpgradeRequestTarget: 空正文是 latest，拒绝任意 checkout', a
 
 // ---------------------------------------------------------------- 前端展示与确认流
 
-test('ChangelogCard / VersionStatusCard: 原文展示更新说明，超前发版时说清未发布提交', async () => {
+test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题与列表，超前发版时说清未发布提交', async () => {
   const { ChangelogCard } = await importWeb<{ ChangelogCard: React.FC<any> }>('features/settings/about/ChangelogCard');
   const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
     'features/settings/about/VersionStatusCard',
   );
-  const raw = '## v1.1.0 — 2026-01-01\n\n### 用户可见\n\n- awesome feature\n\n### 升级须知\n\n- read this first\n\n### 内部\n\n- should stay visible\n';
+  const raw = '## v1.1.0 — 2026-01-01\n\n### 用户可见\n\n- **awesome** feature\n\n### 升级须知\n\n- read this first\n\n### 内部\n\n- should stay visible\n';
   const changelogHtml = await renderUi(h(ChangelogCard, { changelogText: raw, hasUpdate: true }));
-  assert.ok(changelogHtml.includes('awesome feature'));
-  assert.ok(changelogHtml.includes('升级须知'));
-  assert.ok(changelogHtml.includes('read this first'));
-  assert.ok(changelogHtml.includes('should stay visible'), '内部说明要原文可见，不能折叠丢掉');
-  assert.ok(changelogHtml.includes('data-testid="changelog-text"'));
+  // 真标题：版本行是 h2，三段小标题是 h3（InlineMarkdown 会把标题降成行内加粗，满足不了这里）。
+  assert.match(changelogHtml, /<h2>v1\.1\.0 — 2026-01-01<\/h2>/);
+  assert.match(changelogHtml, /<h3>用户可见<\/h3>/);
+  assert.match(changelogHtml, /<h3>升级须知<\/h3>/);
+  assert.match(changelogHtml, /<h3>内部<\/h3>/);
+  // 条目渲染成列表项，粗体真的生效。
+  assert.match(changelogHtml, /<li><strong>awesome<\/strong> feature<\/li>/);
+  assert.match(changelogHtml, /<li>read this first<\/li>/);
+  assert.match(changelogHtml, /<li>should stay visible<\/li>/, '内部说明要原文可见，不能折叠丢掉');
+  // 不能再把 Markdown 标记当纯文本漏出来。
+  assert.equal(changelogHtml.includes('## '), false, '标题不该以字面量 ## 出现在页面里');
+  assert.equal(changelogHtml.includes('### '), false, '小标题不该以字面量 ### 出现在页面里');
+  assert.equal(changelogHtml.includes('**'), false, '粗体标记不该当纯文本漏出来');
+  assert.ok(changelogHtml.includes('data-testid="changelog-text"'), '滚动容器仍是 changelog-text 锚点');
+
+  // 更新说明是外部文本：脚本与 javascript: 链接必须被清掉（不开 raw HTML，走默认 urlTransform）。
+  const unsafeHtml = await renderUi(
+    h(ChangelogCard, {
+      changelogText: '## v2.0.0\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))\n',
+      hasUpdate: true,
+    }),
+  );
+  assert.equal(unsafeHtml.includes('<script>'), false, '更新说明不得输出原生 <script> 标签');
+  assert.equal(unsafeHtml.includes('javascript:alert'), false, '更新说明不得保留 javascript: 链接');
 
   const emptyHtml = await renderUi(h(ChangelogCard, { hasUpdate: true }));
-  assert.ok(emptyHtml.includes(MISSING_CHANGELOG_MESSAGE));
+  assert.ok(emptyHtml.includes(MISSING_CHANGELOG_MESSAGE), '空内容仍显示「该版本没有更新说明」');
+  assert.equal(emptyHtml.includes('data-testid="changelog-text"'), false, '空内容不渲染空 markdown');
 
   const aheadHtml = await renderUi(
     h(VersionStatusCard, {
@@ -554,6 +574,19 @@ test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且�
   assert.match(about, /更新到 master（未发布）/);
   assert.match(about, /data-testid="upgrade-to-master"/);
   assert.match(about, /尚未发版的提交/);
+  // 「检查更新」按钮在窄宽度下被左侧说明挤到折行（「检查更」/「新」）：按钮不许收缩、不许折行，
+  // 左侧标题+说明加 min-w-0 flex-1 自己收缩。
+  const checkBtnStart = about.indexOf('onClick={() => void handleCheckUpdate()}');
+  assert.ok(checkBtnStart > 0, '找不到「检查更新」按钮');
+  const checkBtn = about.slice(checkBtnStart, about.indexOf('</button>', checkBtnStart));
+  assert.match(checkBtn, /whitespace-nowrap/, '「检查更新」/「检查中...」必须单行');
+  assert.match(checkBtn, /\bshrink-0\b/, '按钮不能是会被左侧说明挤窄的弹性项');
+  const versionHeader = about.slice(
+    about.indexOf('justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]'),
+    checkBtnStart,
+  );
+  assert.match(versionHeader, /min-w-0 flex-1/, '左侧标题+说明要自己收缩换行，不去挤按钮');
+
   const officialBtn = about.indexOf("handleStartUpgrade('latest')");
   const advanced = about.indexOf('upgrade-to-master');
   assert.ok(officialBtn >= 0 && advanced > officialBtn, '高级选项必须在正式更新按钮之后单独出现');

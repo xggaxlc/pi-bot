@@ -306,7 +306,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       <StaleWorkNotice report={staleWork} error={staleWorkError} />
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
-          <div>
+          {/* min-w-0 flex-1：窄宽度下让标题/说明自己收缩换行，不许去挤右侧按钮（挤到「检查更新」会被折成两行）。 */}
+          <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               版本状态与更新
@@ -321,7 +322,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               type="button"
               disabled={checkingUpdate || upgrading}
               onClick={() => void handleCheckUpdate()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`}
