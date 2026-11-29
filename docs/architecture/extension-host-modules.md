@@ -1,6 +1,6 @@
 # Feature Extensions 内部模块图（`extension-host` / `extension-authoring`）
 
-`src/runtime/extension-host.ts` 和 `src/runtime/extension-authoring.ts` 仍是对外 facade：公开导出集合与调用方 import 路径不变。第一刀已把（H1）–（H4）与（A1）–（A4）整块搬到同目录兄弟文件；服务类本体（H5 / A5）、`handleHostRequest` 与 `testDraft` 仍留在 facade。
+`src/runtime/extension-host.ts` 和 `src/runtime/extension-authoring.ts` 仍是对外 facade：公开导出集合与调用方 import 路径不变。第一刀已把（H1）–（H4）与（A1）–（A4）整块搬到同目录兄弟文件；第二刀再把 Host HTTP 路由搬到 `extension-host-http.ts`、把 `testDraft` 搬到 `extension-authoring-test.ts`。服务类本体（H5 / A5）仍留在 facade，公开 API 只留薄委托或再导出。
 
 这两个模块仍然独立：宿主管运行时与进程，自研管草稿 / 检验 / 导入。不要合成一个包，也不要新建共同的 `src/runtime/extensions/`。只允许 `extension-authoring*` → `extension-host*`；宿主内部模块不要 import 自研模块。协议约定见 [`../../skills/plugin-author/references/host-protocol.md`](../../skills/plugin-author/references/host-protocol.md)；产品行为见 [`../specs/feature-extensions.md`](../specs/feature-extensions.md)。`Platform` 里的挂载位置见 [`backend-structure.md`](backend-structure.md)「`Platform` 的组成」。
 
@@ -13,12 +13,12 @@
 | 导出 | 种类 | 产品代码引用 | 测试引用 |
 | --- | --- | --- | --- |
 | `USER_EXTENSIONS_REMINDER_EXTENSION` | value 常量（`'user-extensions-reminders'`） | **无 TS 导入**。仅文件内 `buildReminderExtension()` 使用。`test/prompt-extract-finish.test.ts` 与 `test/extension-host.test.ts` 用字面量比较扩展名，不 import 该常量 | 无直接导入 |
-| `EXT_NONCE_ENV` | value 常量（`'PI_BOT_EXT_NONCE'`） | **无 TS 导入**。仅文件内写入子进程环境、拼启动失败改法。技能文档与 Changelog 写的是环境变量名本身，不是这个导出 | 测试扩展的 `/health` 读 `process.env.PI_BOT_EXT_NONCE`，不 import 该常量 |
+| `EXT_NONCE_ENV` | value 常量（`'PI_BOT_EXT_NONCE'`） | **无 TS 导入**。facade 只从 `extension-host-process.ts` 再导出；写入子进程环境、以及拼启动失败改法，都在进程管理器里。技能文档与 Changelog 写的是环境变量名本身，不是这个导出 | 测试扩展的 `/health` 读 `process.env.PI_BOT_EXT_NONCE`，不 import 该常量 |
 | `SecretRefStore` | value 类 | 无外部产品导入；`ExtensionHostService.secretRefs` 在类内构造。`invokeCardAction` / `POST /host/secrets/save` 走这个实例 | `test/extension-host.test.ts` **value** 动态导入，单测一次性、作用域绑定与 TTL |
 | `ExtensionConversationContext` | type | `src/runtime/platform-boot.ts` **type-only** 导入，作为 `buildExtensionConversationContext()` 的返回类型。`ExtensionHostRuntimeBindings.conversationContextOf` 也用它 | 无直接导入；`test/extension-host.test.ts` 测的是 `platform-boot` 的 `buildExtensionConversationContext` |
 | `ExtensionHostOptions` | type | **无外部导入**；只作构造函数参数（`platform.ts` 与各测试用对象字面量，靠结构类型） | 无直接导入 |
 | `ExtensionHostRuntimeBindings` | type | **无外部导入**；`start(bindings)` 的参数类型。`platform.ts` 在 `start()` 里传入对象字面量 | 无直接导入 |
-| `ExtensionHostService` | value 类 | **value**：`src/runtime/platform.ts`（构造并挂 `readonly extensionHost`）、`src/runtime/extension-authoring.ts`（`ExtensionAuthoringOptions.host`，以及 `testDraft` 里再 `new` 一只临时宿主）。**type-only**：`src/routes/extensions.ts`（`registerExtensions` 的 `hostProvider.extensionHost`） | value：见下方测试清单 |
+| `ExtensionHostService` | value 类 | **value**：`src/runtime/platform.ts`（构造并挂 `readonly extensionHost`）、`src/runtime/extension-authoring.ts`（`ExtensionAuthoringOptions.host`）、`src/runtime/extension-authoring-test.ts`（`testDraft` 里再 `new` 一只临时宿主）。**type-only**：`src/routes/extensions.ts`（`registerExtensions` 的 `hostProvider.extensionHost`） | value：见下方测试清单 |
 
 未从本文件导入、但经 `Platform.extensionHost` 或注入的鸭子类型调用公开成员的产品代码：
 
@@ -28,7 +28,7 @@
 - `src/routes/extensions.ts`：`listExtensions`、`isSafeMode`、`reload`、`getExtension`、`getLogs`、`getExtensionDir`、`extensionsDir`、`updateExtensionState`、`isBuiltinExtension`、`uninstallExtension`、`assertStateScopeAccess`、`db.getState` / `listState`、`invokeCardAction` / `invokePanelAction` / `invokeCommandAction`、`readInspectorPanelHtml`。
 - `src/server.ts`：bootstrap 的 `listExtensions()`；`extensionHost.db.pruneRetention()`（保留策略）；会话卡片列表走 `db.listRecentCardsForConversation`。
 - `src/runtime/maintenance.ts`：注释里指向 `extensionHost.db.pruneRetention()`，实现由 `server.ts` 注入。
-- `src/runtime/extension-authoring.ts`：还调用 `isReservedBuiltinExtensionId`、`db.getRegistry` / `upsertRegistry`；`testDraft` 对临时宿主调用 `probeExtension` 以及工具 / 卡片动作入口。
+- `src/runtime/extension-authoring.ts`：还调用 `isReservedBuiltinExtensionId`、`db.getRegistry` / `upsertRegistry`。`testDraft` 的实现在 `extension-authoring-test.ts`，对临时宿主调用 `probeExtension` 以及工具 / 卡片动作入口；facade 上只留薄委托。
 
 直接导入本模块的测试：
 
@@ -108,17 +108,18 @@ extension-host*  不 import  extension-authoring*
 
 ## 2. 已落地的文件与职责
 
-按现有函数 / 类 / 状态自然分组后的第一刀结果。下面列的是当前文件，不再用拆分前的行号。
+按现有函数 / 类 / 状态自然分组后的第二刀结果。下面列的是当前文件，不再用拆分前的行号。
 
 ### 2.1 宿主
 
 | 文件 | 职责 |
 | --- | --- |
 | `src/runtime/extension-host-secrets.ts` | （H1）`SecretRefStore` 及其类型、TTL 常量。不依赖其它 host 模块。 |
-| `src/runtime/extension-host-sanitize.ts` | （H4）配置 / reminder / LLM / card 清洗 helper（`sanitizeConfig*`、`appendReminderToMessage`、`sanitizeReminderText`、`sanitizeLlmBlocks`、`extractBlocksFromPanelState`、`isValidCardStatus` 及所属常量 / 正则），以及 `truncateLlmBlocksToBytes`（与同一批 `LlmBlock` 放在一起）。这里是对 `plugins/external-content.ts` 的实际依赖点；facade 需要的 `wrapExternal` / `wrapLlmBlocks` / `neutralize*` / `sanitizeXmlAttr` 也从此再导出，避免 facade 再直接 import 该插件。`buildReminderExtension` **留在 facade**。 |
-| `src/runtime/extension-host-http-io.ts` | （H3）`readJsonBody` / `readLimitedResponseText` / `sendJson` 与体积上限，以及 `timingSafeEquals`。不依赖其它 host 模块。 |
-| `src/runtime/extension-host-process.ts` | （H2）端口、nonce、进程组、启动探测、空闲回收、熔断与并行关闭。抽成 `ExtensionProcessManager` 协作类，由服务构造并注入 `records` / 超时 / `ensureHostServer` / `resolveConfig` 等依赖。自己导入 `domain/mcp-secrets.ts` 的 `isBlockedMcpProcessEnvVar` 做子进程环境清洗；可依赖 http-io，但不 import authoring，也不 import sanitize 的业务策略。公开再导出 `EXT_NONCE_ENV`。 |
-| `src/runtime/extension-host.ts`（facade） | （H5）`ExtensionHostService`、公开类型、`USER_EXTENSIONS_REMINDER_EXTENSION`、`buildReminderExtension`、Registry 同步、Host HTTP 路由装配（`handleHostRequest` 仍在这里）、生命周期与 invoke*。再导出（H1）–（H4）的公开符号；薄装配：构造 `SecretRefStore` / `ExtensionProcessManager` 并注入 bindings。公开字段 `db` / `secretRefs` / `extensionsDir` / 可选 `builtinExtensionsDir` 仍挂在服务上。 |
+| `src/runtime/extension-host-sanitize.ts` | （H4）配置 / reminder / LLM / card 清洗 helper（`sanitizeConfig*`、`appendReminderToMessage`、`sanitizeReminderText`、`sanitizeLlmBlocks`、`extractBlocksFromPanelState`、`isValidCardStatus` 及所属常量 / 正则），以及 `truncateLlmBlocksToBytes`（与同一批 `LlmBlock` 放在一起）。这里是对 `plugins/external-content.ts` 的实际依赖点；facade 与 Host HTTP 协作类需要的 `wrapExternal` / `wrapLlmBlocks` / `neutralize*` / `sanitizeXmlAttr` / `isValidCardStatus` 都从此直导，不经 facade 转一手。`buildReminderExtension` **留在 facade**。 |
+| `src/runtime/extension-host-http-io.ts` | （H3）`readJsonBody` / `readLimitedResponseText` / `sendJson` 与体积上限，以及 `timingSafeEquals`。只做底层 I/O，不承载路由。不依赖其它 host 模块。 |
+| `src/runtime/extension-host-process.ts` | （H2）端口、nonce、进程组、启动探测、空闲回收、熔断与并行关闭。抽成 `ExtensionProcessManager` 协作类，由服务构造并注入 `records` / 超时 / `ensureHostServer` / `getHostPort` / `resolveConfig` 等依赖。自己导入 `domain/mcp-secrets.ts` 的 `isBlockedMcpProcessEnvVar` 做子进程环境清洗；可依赖 http-io，但不 import authoring，也不 import sanitize 的业务策略，更不与 `extension-host-http.ts` 互相 import。公开再导出 `EXT_NONCE_ENV`（写入子进程环境发生在这里）。 |
+| `src/runtime/extension-host-http.ts` | Host HTTP 路由协作类 `ExtensionHostHttp`。搬走 `ensureHostServer`、`authenticateHostRequest`、`assertConversationAccess`、`assertStateScopeAccess`、`handleHostRequest`，以及服务器字段 `hostServer` / `hostServerPromise` / `hostPort`。走已有 http-io 与 sanitize；`db` / `events` / bindings / `listBotSecrets` / `secretRefs` / `saveBotSecret` / `resolveBotIdFallback` / token 查表经 deps 注入。不 import facade、process 或 authoring。 |
+| `src/runtime/extension-host.ts`（facade） | （H5）`ExtensionHostService`、公开类型、`USER_EXTENSIONS_REMINDER_EXTENSION`、`buildReminderExtension`、Registry 同步、生命周期与 invoke*。再导出（H1）–（H4）的公开符号；薄装配：构造 `SecretRefStore` / `ExtensionHostHttp` / `ExtensionProcessManager`，把 process 的 `ensureHostServer` / `getHostPort` 指向协作类，把 token 查表注入 HTTP 协作类。`assertStateScopeAccess` 是转给协作类的薄委托（`GET /api/ext/:extId/state` 与 `/host/state` 共用同一份实现）；`handleHostRequest` 不在 facade 留包装器。`stop()` 请协作类关闭 loopback server。公开字段 `db` / `secretRefs` / `extensionsDir` / 可选 `builtinExtensionsDir` 仍挂在服务上。`resolveBotIdFallback` 仍留服务类（invoke* 也在用）。 |
 
 要点（行为未改）：端口是 bind-close 再交给子进程；`/health` 必须回显启动 nonce，只认 HTTP 200 不够；nonce 不匹配就换端口 + 换 token，最多 squatting 重试 2 次；不回显的旧式扩展直接启动失败。子进程环境会清掉 `isBlockedMcpProcessEnvVar` 命中的键，再注入 `PI_BOT_EXT_*` / Host URL 与 token。`detached: true` 以便 `process.kill(-pid)` 收掉进程组。连续 3 次意外退出熔断为 `tripped` 并发 `notice`。`probeExtension` 仍是 facade 上对已运行进程做健康检查的公开入口，内部走进程管理器的 `ensureProcess`。
 
@@ -130,7 +131,8 @@ extension-host*  不 import  extension-authoring*
 | `src/runtime/extension-authoring-cmd.ts` | （A3）`scrubProcessEnv`、`runCommandWithTimeout`、语法 / npm / git 超时常量。依赖 `domain/mcp-secrets.ts`。 |
 | `src/runtime/extension-authoring-git.ts` | （A2）三个 `validateGit*`、`GitCloneRunner` / `DnsLookupFn`、`defaultGitCloneRunner`、`InstallFromGitInput`，以及 `resolveGitClonePins`（DNS 解析 + 拒内网，供 `installFromGit` 使用，让 facade 不必再 import `net-guard`）。依赖 `plugins/net-guard.ts` 与 cmd。 |
 | `src/runtime/extension-authoring-fs.ts` | （A4）列举 / 复制 / 体积 / 原子交换、备份上限与克隆体积上限，以及备份列举 / 活目录备份 / 草稿 id 列举。 |
-| `src/runtime/extension-authoring.ts`（facade） | （A5）`ExtensionAuthoringService` 与全部 Input/Result 类型（含从 fs / git 再导出的类型），以及 `validateDirectory` / `inspect` / `saveDraft` / `testDraft` / `applyDraft` / `rollback` / `manage` / `install*`。薄装配：注入 `host`、`gitCloneRunner`、`dnsLookup`。继续 value 导入 `./extension-host.js`。 |
+| `src/runtime/extension-authoring-test.ts` | `testDraft` 实现本体，以及 `TestDraftToolCall` / `TestDraftCardAction` / `TestDraftInput` / `TestDraftResult`。value 导入 `./extension-host.js` 来 `new ExtensionHostService`（这是定案允许的方向；禁止反向依赖）。不 import 旧 authoring facade。 |
+| `src/runtime/extension-authoring.ts`（facade） | （A5）`ExtensionAuthoringService` 与全部 Input/Result 类型（含从 fs / git / test 再导出的类型），以及 `validateDirectory` / `inspect` / `saveDraft` / `applyDraft` / `rollback` / `manage` / `install*`。`testDraft` 是注入 `host` / 草稿目录 / `validateDirectory` 的薄委托。薄装配：注入 `host`、`gitCloneRunner`、`dnsLookup`。继续 value 导入 `./extension-host.js`。 |
 
 `validateDirectory` 里对 `manifest.json`、入口文件、inspector HTML 的符号链接与越界检查仍在服务方法上，但规则函数来自 paths。`testDraft` 在 `host.isSafeMode()` 时直接拒绝（临时宿主会以 `safeMode: false` 起，单靠宿主闸门不够）。导入默认不启用（同 id 升级沿用原开关）。
 
@@ -142,7 +144,11 @@ extension-host.ts
   → extension-host-http-io.ts        （无内部依赖）
   → extension-host-sanitize.ts       → plugins/external-content.ts
   → extension-host-process.ts        → domain/mcp-secrets.ts
-                                     （不 import authoring / sanitize）
+                                     （不 import authoring / sanitize / http 路由）
+  → extension-host-http.ts           → extension-host-http-io.ts
+                                     → extension-host-sanitize.ts
+                                     → extension-host-secrets.ts（类型）
+                                     （不 import process / facade / authoring）
 
 extension-authoring.ts
   → extension-authoring-paths.ts     （无内部依赖）
@@ -150,12 +156,14 @@ extension-authoring.ts
   → extension-authoring-fs.ts
   → extension-authoring-git.ts       → plugins/net-guard.ts
                                      → extension-authoring-cmd.ts
+  → extension-authoring-test.ts      → extension-host.ts（value）
+                                     → extension-authoring-cmd / fs / paths
   → extension-host.ts                （value）
 ```
 
 不要新建与 facade 同名的目录（`extension-host.ts` 与 `extension-host/` 并存会让 ESM / TypeScript 解析含糊）。
 
-**必须留在 facade 的：** 两个 `*Service` 类、今日已导出的全部公开符号（含目前没有外部导入的类型与常量）、构造函数与 `start` 装配语义、`ExtensionHostService` 的公开字段（`db` / `secretRefs` / 目录）。`handleHostRequest` 与 `testDraft` 因为要紧耦合服务状态，第一刀仍留在 facade。
+**必须留在 facade 的：** 两个 `*Service` 类、今日已导出的全部公开符号（含目前没有外部导入的类型与常量）、构造函数与 `start` 装配语义、`ExtensionHostService` 的公开字段（`db` / `secretRefs` / 目录）。`assertStateScopeAccess` 与 `testDraft` 作为公开 API，服务类上只留薄委托；`handleHostRequest` 不再出现在 facade。
 
 **调用方 import 路径保持不变。** 现有产品与测试都从 `../runtime/extension-host.js`、`../runtime/extension-authoring.js`（或 `src/runtime/...`）导入。
 
@@ -170,7 +178,7 @@ extension-authoring.ts
 
 ## 5. 后续拆分的 Deletion Test
 
-第一刀已经让（H1）–（H4）与（A1）–（A4）从两个 facade 消失；服务类本体仍在 facade。若再拆 Host HTTP 或继续瘦服务类，每一刀都要能回答「原文件里对应实现是不是已经不在了」，而不是多一层转发。
+第一刀已经让（H1）–（H4）与（A1）–（A4）从两个 facade 消失；第二刀再让 Host HTTP 路由与 `testDraft` 的实现本体离开 facade。服务类本体仍在 facade。若再继续瘦服务类，每一刀都要能回答「原文件里对应实现是不是已经不在了」，而不是多一层转发。
 
 1. **整块搬走，而不是包一层。** 每个新文件必须包含从原文件删掉的那一整块实现。原文件若仍出现同名函数，只允许 `export { ... } from './xxx.js'` 再导出，或构造函数里的薄装配。禁止「facade 方法里再调一发已搬走的原实现」或「新文件 import 旧文件做转发」。
 2. **公开导出集合不变。** 第 1 节表格里的每一个导出都必须仍可从原 facade 路径 import。用 `tsc` 与现有测试的导入语句作门禁。
