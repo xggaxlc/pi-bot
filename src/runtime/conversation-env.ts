@@ -2,8 +2,7 @@ import { ExecutionError, FileError } from '@earendil-works/pi-durable/env';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { HostKeyChangedError, HostKeyUnknownError } from '@earendil-works/pi-env';
-import type { RemoteEnvironmentConfig } from '../domain/environments.js';
-import { resolveRemoteEnvironment } from '../plugins/remote-tools.js';
+import { resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domain/environments.js';
 
 /**
  * Which machine a conversation's tools run on (R-d, D169).

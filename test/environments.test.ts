@@ -13,6 +13,7 @@ const { app, platform } = await import('../src/server.js');
 const {
   validateEnvironmentConfig,
   getEnvironment,
+  resolveRemoteEnvironment,
   upsertEnvironment,
   deleteEnvironment,
   listEnvironments,
@@ -24,7 +25,6 @@ const {
 const { EnvironmentsPool, HostKeyConfirmationRequiredError } = await import('../src/runtime/environments-pool.js');
 const { HostKeyUnknownError, HostKeyChangedError } = await import('@earendil-works/pi-env');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
-const { resolveRemoteEnvironment } = await import('../src/plugins/remote-tools.js');
 
 after(async () => {
   await platform.stop();

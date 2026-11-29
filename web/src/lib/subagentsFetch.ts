@@ -6,34 +6,24 @@
  * HTTP 请求并汇总全部并发调用方的订阅，只要仍存在未取消的调用方就执行一次 `syncSubagentRuns`，
  * 避免前一个副作用 cleanup 导致后续活跃调用方错过同步或永久跳过重试。
  */
-import { api } from './api';
+import { api } from './api/client';
 import { syncSubagentRuns } from '../store/state';
 import type { SubagentRun } from '../types';
+import {
+  clearSubagentInflightCache,
+  inflightByBotId,
+  lockEpoch,
+  type InflightEntry,
+  type SubagentSubscriber,
+} from './subagentsInflightCache';
+
+export { clearSubagentInflightCache };
 
 export interface FetchSubagentsOptions {
   apiImpl?: <T>(path: string) => Promise<T>;
   onSync?: (botId: string, runs: SubagentRun[], requestStartedAt: number) => void;
   /** 锁屏 / 卸载 / 切走时阻止落地写回，由每个调用方各自传入。 */
   shouldSkipSync?: () => boolean;
-}
-
-interface SubagentSubscriber {
-  onSync: (botId: string, runs: SubagentRun[], requestStartedAt: number) => void;
-  shouldSkipSync?: () => boolean;
-}
-
-interface InflightEntry {
-  epoch: number;
-  subscribers: SubagentSubscriber[];
-  promise: Promise<SubagentRun[] | null>;
-}
-
-const inflightByBotId = new Map<string, InflightEntry>();
-let lockEpoch = 0;
-
-export function clearSubagentInflightCache(): void {
-  lockEpoch += 1;
-  inflightByBotId.clear();
 }
 
 export async function fetchSubagentsForBot(

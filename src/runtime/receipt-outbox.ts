@@ -61,7 +61,8 @@ import {
   setLegacyCopies,
   armLateLandingWatch,
 } from './receipt-outbox-store.js';
-import { decideReceiptStep, landingTransition, migrationWatchEligible, observationStep, receiptPhase, reconcilePlan, type ReceiptTrigger } from './receipt-lifecycle.js';
+import { decideReceiptStep, landingTransition, observationStep, receiptPhase, reconcilePlan, type ReceiptTrigger } from './receipt-lifecycle.js';
+import { migrationWatchEligible } from './receipt-outbox-types.js';
 import { receiptBaseIdOf } from './work-ids.js';
 
 const log = createLogger('receipt-outbox');

@@ -286,6 +286,21 @@ export function getEnvironment(id: string): RemoteEnvironmentConfig | undefined 
   return all[id];
 }
 
+/** Look up a machine and throw if it is missing or `enabled: false`. Not the same as {@link getEnvironment}, which returns `undefined`. */
+export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
+  const envs = loadEnvironments();
+  const env = envs[machine];
+  if (!env) {
+    const candidates = Object.keys(envs);
+    const candidateList = candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）';
+    throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
+  }
+  if (env.enabled === false) {
+    throw new Error(`远程机器环境 "${machine}" 已停用`);
+  }
+  return env;
+}
+
 export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnvironmentConfig {
   validateEnvironmentConfig(config);
   const all = loadEnvironments();

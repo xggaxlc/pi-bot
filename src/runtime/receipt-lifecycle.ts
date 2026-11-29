@@ -1,13 +1,8 @@
-import type { ReceiptOutboxRow } from './receipt-outbox-store.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
+import { migrationWatchEligible, type ReceiptOutboxRow } from './receipt-outbox-types.js';
 import { nextReceiptCheckAt, RECEIPT_GIVE_UP_MS } from './delivery-sweep.js';
 import { receiptAttemptRequestId } from './work-ids.js';
 
-const LEGACY_WATCH_MS = 24 * 60 * 60_000;
-
-export function migrationWatchEligible(createdAt: number, now: number) {
-  return createdAt + LEGACY_WATCH_MS >= now;
-}
 type Phase = 'pending' | 'delivered' | 'waived' | 'migration_watch' | 'observing' | 'closed';
 type Snapshot = Pick<ReceiptOutboxRow, 'status' | 'createdAt' | 'nextCheckAt' | 'legacyCopies'>;
 

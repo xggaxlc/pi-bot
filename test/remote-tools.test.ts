@@ -10,10 +10,9 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { saveEnvironments } = await import('../src/domain/environments.js');
+const { resolveRemoteEnvironment, saveEnvironments } = await import('../src/domain/environments.js');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const {
-  resolveRemoteEnvironment,
   createRemoteTools,
 } = await import('../src/plugins/remote-tools.js');
 const { buildExtensions, PLUGIN_META } = await import('../src/plugins/index.js');

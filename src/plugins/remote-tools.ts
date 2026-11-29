@@ -1,25 +1,11 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
-import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { loadEnvironments, resolveRemoteEnvironment } from '../domain/environments.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from './external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
-
-export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
-  const envs = loadEnvironments();
-  const env = envs[machine];
-  if (!env) {
-    const candidates = Object.keys(envs);
-    const candidateList = candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）';
-    throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
-  }
-  if (env.enabled === false) {
-    throw new Error(`远程机器环境 "${machine}" 已停用`);
-  }
-  return env;
-}
 
 export function createRemoteTools(services: PluginServices) {
   // 延迟载入（P-d）：机器清单仍写在提示词里（冻结点渲染），但「现在有哪几台可用」只能现场问——
