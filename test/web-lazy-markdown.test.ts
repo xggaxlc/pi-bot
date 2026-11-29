@@ -16,34 +16,49 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 
-import { h, importWeb, react, readWebSource, renderUi, webRoot, webSrcRoot } from './helpers/web.js';
+import { h, importWeb, react, readWebSource, renderUi, webRoot } from './helpers/web.js';
+import {
+  findCalls,
+  findDynamicImports,
+  findStaticImports,
+  listWebSources,
+  parseWebSource,
+} from './helpers/web-ast.js';
 
-const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
-
-function walk(dir: string): string[] {
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return walk(full);
-    return /\.(ts|tsx)$/.test(entry.name) ? [full] : [];
-  });
+function isHeavyMarkdownSource(source: string): boolean {
+  return (
+    source === 'react-markdown' ||
+    source === 'remark-gfm' ||
+    source.startsWith('react-syntax-highlighter') ||
+    source === './codeLanguages' ||
+    source.endsWith('/codeLanguages') ||
+    source.endsWith('/lib/codeLanguages')
+  );
 }
 
 test('重库只在 markdownRuntimeImpl 里值 import（type import 不算）', () => {
   const offenders: string[] = [];
-  for (const file of walk(webSrcRoot)) {
-    const relative = path.relative(webSrcRoot, file);
-    if (relative === path.join('features', 'chat', 'markdownRuntimeImpl.ts')) continue;
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      if (!/^\s*import\s/.test(line) || /^\s*import\s+type\s/.test(line)) continue;
-      if (relative === path.join('lib', 'codeLanguages.ts') && /react-syntax-highlighter/.test(line)) continue;
-      if (HEAVY.some((pattern) => pattern.test(line))) offenders.push(`${relative}: ${line.trim()}`);
+  for (const rel of listWebSources()) {
+    if (rel.endsWith('.d.ts')) continue;
+    if (rel === 'features/chat/markdownRuntimeImpl.ts') continue;
+    for (const statement of findStaticImports(rel)) {
+      if (statement.typeOnly) continue;
+      if (rel === 'lib/codeLanguages.ts' && statement.source.includes('react-syntax-highlighter')) continue;
+      if (isHeavyMarkdownSource(statement.source)) {
+        offenders.push(`${rel}: ${statement.source}`);
+      }
     }
   }
   assert.deepEqual(offenders, [], '这些 import 会把 markdown / 高亮拖回首屏');
 
-  const runtime = readWebSource('lib/markdownRuntime.ts');
-  assert.match(runtime, /import\('\.\.\/features\/chat\/markdownRuntimeImpl'\)/, '只经动态 import 加载');
-  assert.match(readWebSource('main.tsx'), /loadMarkdownRuntime\(\)/, '启动即预取，与聊天记录请求并行');
+  assert.ok(
+    findDynamicImports('lib/markdownRuntime.ts').some((item) => item.source.includes('markdownRuntimeImpl')),
+    '只经动态 import 加载',
+  );
+  assert.ok(
+    findCalls(parseWebSource('main.tsx'), 'loadMarkdownRuntime').length >= 1,
+    '启动即预取，与聊天记录请求并行',
+  );
 });
 
 test('库没到：MessageRenderer 挂起，Suspense 只画占位，正文一个字都不出现（不做纯文本降级）', async () => {

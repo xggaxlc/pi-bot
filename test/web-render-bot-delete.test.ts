@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { findLazyWirings, findMounts, findStaticImports, jsxAttrText } from './helpers/web-ast.js';
 
 /**
  * Radix `Dialog.Portal` 在服务端渲染 null（container 靠 `useLayoutEffect` 置位），不换掉它整个弹窗都是空字符串。
@@ -370,31 +371,32 @@ test('导出弹窗自己渲染得出来（懒加载的默认态）：不发请�
 // --------------------------------------------------------------- 接线
 
 test('接线：两颗入口都在侧栏 Bot 菜单里，都走 React.lazy（不在首屏闭包里）', () => {
-  const sidebar = readWebSource('features/sidebar/Sidebar.tsx');
-
-  assert.match(
-    sidebar,
-    /const DeleteBotDialog = lazy\(\(\) =>\s*\n?\s*import\('\.\.\/dialogs\/BotDataDialogs'\)\.then\(\(m\) => \(\{ default: m\.DeleteBotDialog \}\)\),?\s*\n?\s*\);/,
-    '删除弹窗必须走 React.lazy（首屏只剩 30.4 KiB）',
-  );
-  assert.match(
-    sidebar,
-    /const ExportBotDialog = lazy\(\(\) =>\s*\n?\s*import\('\.\.\/dialogs\/BotDataDialogs'\)\.then\(\(m\) => \(\{ default: m\.ExportBotDialog \}\)\),?\s*\n?\s*\);/,
-    '导出弹窗同样懒加载',
-  );
-  assert.doesNotMatch(
-    sidebar,
-    /import\s*\{[^}]*\bBotDataDialogs\b[^}]*\}\s*from/,
+  const wirings = findLazyWirings('features/sidebar/Sidebar.tsx');
+  const deleteWiring = wirings.find((item) => item.tag === 'DeleteBotDialog');
+  const exportWiring = wirings.find((item) => item.tag === 'ExportBotDialog');
+  assert.ok(deleteWiring, '删除弹窗必须走 React.lazy（首屏只剩 30.4 KiB）');
+  assert.equal(deleteWiring.module, 'features/dialogs/BotDataDialogs');
+  assert.equal(deleteWiring.exportName, 'DeleteBotDialog');
+  assert.ok(exportWiring, '导出弹窗同样懒加载');
+  assert.equal(exportWiring.module, 'features/dialogs/BotDataDialogs');
+  assert.equal(exportWiring.exportName, 'ExportBotDialog');
+  assert.equal(
+    findStaticImports('features/sidebar/Sidebar.tsx').filter(
+      (statement) => !statement.typeOnly && statement.source.includes('BotDataDialogs'),
+    ).length,
+    0,
     '不许静态 import（那样两个弹窗都进首屏）',
   );
 
+  const sidebar = readWebSource('features/sidebar/Sidebar.tsx');
   assert.ok(sidebar.includes('<span>导出智能体</span>'), 'Bot 菜单里要有「导出智能体」这一项');
-  assert.ok(sidebar.includes('onDelete={onDeleteBot}'), '删除弹窗调的是侧栏传进来的删除函数');
-  // 只在点开时挂载（否则 lazy 的 chunk 一进页面就被拉下来）。
-  assert.match(sidebar, /\{botToDelete \? \(\s*\n\s*<Suspense/, '删除弹窗要 `{botToDelete ? <Suspense>…` 条件挂载');
-  assert.match(sidebar, /\{botToExport \? \(\s*\n\s*<Suspense/, '导出弹窗要 `{botToExport ? <Suspense>…` 条件挂载');
-  assert.match(sidebar, /fallback=\{<ModalSkeleton label="正在加载删除确认…" \/>\}/);
-  assert.match(sidebar, /fallback=\{<ModalSkeleton label="正在准备导出…" \/>\}/);
+  const [deleteMount] = findMounts('features/sidebar/Sidebar.tsx', 'DeleteBotDialog', { withAncestors: true });
+  const [exportMount] = findMounts('features/sidebar/Sidebar.tsx', 'ExportBotDialog', { withAncestors: true });
+  assert.equal(deleteMount?.condition, 'botToDelete', '删除弹窗要条件挂载');
+  assert.equal(exportMount?.condition, 'botToExport', '导出弹窗要条件挂载');
+  assert.equal(deleteMount?.skeleton, 'ModalSkeleton');
+  assert.equal(exportMount?.skeleton, 'ModalSkeleton');
+  assert.equal(jsxAttrText('features/sidebar/Sidebar.tsx', deleteMount?.node, 'onDelete'), 'onDeleteBot', '删除弹窗调的是侧栏传进来的删除函数');
 });
 
 const { executeDeleteBot } = await importWeb<{
@@ -412,10 +414,18 @@ const { resetStore, store } = await importWeb<{
 
 test('接线：App 的删除函数把「勾没勾」原样交给 lib/botData，清掉关联状态并且失败要抛出来', async () => {
   const botActions = readWebSource('app/useBotActions.ts');
-  const app = readWebSource('app/App.tsx');
-
-  assert.match(botActions, /import \{ deleteBot \} from '\.\.\/lib\/botData';/, '删除请求只从 lib/botData 拿（URL 只有一个来源）');
-  assert.match(app, /onDeleteBot=\{botActions\.handleDeleteBot\}/, 'App 必须把 useBotActions.handleDeleteBot 接给侧栏');
+  assert.ok(
+    findStaticImports('app/useBotActions.ts').some(
+      (statement) => statement.names.includes('deleteBot') && statement.source.includes('lib/botData'),
+    ),
+    '删除请求只从 lib/botData 拿（URL 只有一个来源）',
+  );
+  const [sidebarMount] = findMounts('app/App.tsx', 'Sidebar', { withAncestors: true });
+  assert.equal(
+    jsxAttrText('app/App.tsx', sidebarMount?.node, 'onDeleteBot'),
+    'botActions.handleDeleteBot',
+    'App 必须把 useBotActions.handleDeleteBot 接给侧栏',
+  );
   // 中间这一环以前是空的：App→hook 与 hook→lib 两头都钉了，「hook 真的在调那个纯函数」没人管。
   assert.match(
     botActions,

@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { h, importWeb, readWebSource, renderUi, repoRoot } from './helpers/web.js';
-import { findCalls, findEventListenerHandler } from './helpers/web-ast.js';
+import { findCalls, findEventListenerHandler, parseWebSource } from './helpers/web-ast.js';
 
 function readPngDimensions(filePath: string): { width: number; height: number } {
   const buf = fs.readFileSync(filePath);
@@ -568,15 +568,22 @@ test('notification payload builders, visibility gating, deduplication, and SW/No
 });
 
 test('useAppEvents & main.tsx wire SW registration and suppress replay notifications', () => {
-  const mainSrc = readWebSource('main.tsx');
-  assert.match(mainSrc, /registerServiceWorker\(\)/);
+  assert.ok(
+    findCalls(parseWebSource('main.tsx'), 'registerServiceWorker').length >= 1,
+    'main.tsx 必须调用 registerServiceWorker',
+  );
 
-  const eventsSrc = readWebSource('app/useAppEvents.ts');
+  const eventsProgram = parseWebSource('app/useAppEvents.ts');
   // Seeded on refresh, catchUp, and snapshot; never dispatches notifications in snapshot/catchUp/connected
-  const seedCalls = eventsSrc.match(/seedSeenEntries\(/g) ?? [];
-  assert.ok(seedCalls.length >= 3, 'seedSeenEntries must be called in refreshTranscript, catchUpTranscript, and snapshot');
-  const clickHandlerCalls = eventsSrc.match(/attachNotificationClickHandler\(/g) ?? [];
-  assert.equal(clickHandlerCalls.length, 1, 'attachNotificationClickHandler should only be mounted once');
+  assert.ok(
+    findCalls(eventsProgram, 'seedSeenEntries').length >= 3,
+    'seedSeenEntries must be called in refreshTranscript, catchUpTranscript, and snapshot',
+  );
+  assert.equal(
+    findCalls(eventsProgram, 'attachNotificationClickHandler').length,
+    1,
+    'attachNotificationClickHandler should only be mounted once',
+  );
   const entriesListener = findEventListenerHandler('app/useAppEvents.ts', 'entries');
   const approvalListener = findEventListenerHandler('app/useAppEvents.ts', 'approval');
   assert.ok(entriesListener, 'useAppEvents 必须监听 entries');
@@ -589,6 +596,7 @@ test('useAppEvents & main.tsx wire SW registration and suppress replay notificat
     findCalls(approvalListener.handler, 'dispatchNotification').length >= 1,
     'approval 处理器必须 dispatchNotification',
   );
+  const eventsSrc = readWebSource('app/useAppEvents.ts');
   assert.match(eventsSrc, /onActivity:\s*\(rows,\s*reason\)/);
 });
 

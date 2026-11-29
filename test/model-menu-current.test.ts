@@ -17,7 +17,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { importWeb, readWebSource } from './helpers/web.js';
+import { importWeb } from './helpers/web.js';
+import { findStaticImports } from './helpers/web-ast.js';
 import { modelVisibilityKey } from '../src/contracts/model-visibility.js';
 
 const { buildMenuGroups, CURRENT_MODEL_GROUP, CURRENT_MODEL_LABEL } = await importWeb<{
@@ -83,7 +84,14 @@ test('当前模型不在目录里时不凭空造组', () => {
 // P1-4：跨目录 import 统一带 `.js`（`web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 都是这么写的）。
 // 少后缀在 bundler 解析下能过，但换解析方式（node 原生 ESM / 别的 bundler）会直接找不到模块。
 test('ModelSelector 跨目录 import 带 .js 后缀', () => {
-  const source = readWebSource('components/ModelSelector.tsx');
-  assert.match(source, /from '\.\.\/\.\.\/\.\.\/src\/contracts\/model-visibility\.js'/);
-  assert.ok(!/from '\.\.\/\.\.\/\.\.\/src\/contracts\/model-visibility'/.test(source));
+  const imports = findStaticImports('components/ModelSelector.tsx');
+  assert.ok(
+    imports.some((statement) => statement.source === '../../../src/contracts/model-visibility.js'),
+    '跨目录 import 必须带 .js 后缀',
+  );
+  assert.equal(
+    imports.filter((statement) => statement.source === '../../../src/contracts/model-visibility').length,
+    0,
+    '少后缀的跨目录 import 会在 node 原生 ESM / 别的 bundler 下找不到模块',
+  );
 });

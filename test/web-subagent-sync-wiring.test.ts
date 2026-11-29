@@ -13,13 +13,6 @@ test('useAppEvents 必须注册 es.addEventListener("subagent", ...) 且收到�
   const { handler } = listener;
   const upsertCalls = findCalls(handler, 'upsertSubagent');
   assert.ok(upsertCalls.length >= 1, `${EVENTS} 的 subagent 事件监听器必须调用 upsertSubagent 落库`);
-
-  const source = readWebSource(EVENTS);
-  assert.match(
-    source,
-    /upsertSubagent\(next\)/,
-    `${EVENTS} 源码中必须调用 upsertSubagent(next)`,
-  );
 });
 
 test('useAppEvents 的 refreshActiveSubagents 不以 runsByBotId[botId] === undefined 早退，允许折叠态重连重试', () => {

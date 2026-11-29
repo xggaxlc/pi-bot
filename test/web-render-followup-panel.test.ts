@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
-import { findEventListenerHandler } from './helpers/web-ast.js';
+import { findEventListenerHandler, findMounts, jsxAttrText } from './helpers/web-ast.js';
 import type { FollowUpView } from '../src/contracts/followup.js';
 
 installSsrDialogPortal();
@@ -162,17 +162,34 @@ test('BotHandoffDialog：独立任务会话存在跟进提醒时在弹窗内渲�
 test('前端接线检查：ChatArea / RightTaskPanel / useAppEvents / App 完整串联 followUps', () => {
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
   assert.match(chatArea, /const hasFollowUps = Boolean\(liveState\?\.followUps && liveState\.followUps\.length > 0\);/);
-  assert.match(chatArea, /<FollowUpPanel[\s\S]*?followUps=\{liveState!\.followUps!\}/);
-  assert.match(chatArea, /onCancelFollowUp=\{onCancelFollowUp\}/);
+  const [followUpMount] = findMounts('features/chat/ChatArea.tsx', 'FollowUpPanel', { withAncestors: true });
+  assert.ok(followUpMount, 'ChatArea 必须挂载 FollowUpPanel');
+  assert.equal(followUpMount.condition, 'hasFollowUps');
+  assert.equal(
+    jsxAttrText('features/chat/ChatArea.tsx', followUpMount.node, 'followUps'),
+    'liveState!.followUps!',
+  );
+  assert.equal(
+    jsxAttrText('features/chat/ChatArea.tsx', followUpMount.node, 'onCancelFollowUp'),
+    'onCancelFollowUp',
+  );
 
-  const rightPanel = readWebSource('features/board/RightTaskPanel.tsx');
-  assert.match(rightPanel, /<FollowUpsSection[\s\S]*?followUps=\{liveState\.followUps\}/);
+  const [sectionMount] = findMounts('features/board/RightTaskPanel.tsx', 'FollowUpsSection', { withAncestors: true });
+  assert.ok(sectionMount, 'RightTaskPanel 必须挂载 FollowUpsSection');
+  assert.equal(
+    jsxAttrText('features/board/RightTaskPanel.tsx', sectionMount.node, 'followUps'),
+    'liveState.followUps',
+  );
 
   assert.ok(
     findEventListenerHandler('app/useAppEvents.ts', 'followup'),
     'useAppEvents 必须监听 followup（穷举映射里的 handler 亦算接线）',
   );
 
-  const app = readWebSource('app/App.tsx');
-  assert.match(app, /onCancelFollowUp=\{threadActions\.handleCancelFollowUp\}/);
+  const [chatAreaInApp] = findMounts('app/App.tsx', 'ChatArea', { withAncestors: true });
+  assert.equal(
+    jsxAttrText('app/App.tsx', chatAreaInApp?.node, 'onCancelFollowUp'),
+    'threadActions.handleCancelFollowUp',
+    'App 必须把 handleCancelFollowUp 接给 ChatArea',
+  );
 });

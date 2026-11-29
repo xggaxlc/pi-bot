@@ -552,6 +552,23 @@ export function findStaticImports(relPath: string): StaticImport[] {
   });
 }
 
+
+export interface DynamicImport {
+  /** `import('…')` 的模块说明符原文。 */
+  source: string;
+  line: number;
+}
+
+/** 动态 `import()`（`ImportExpression`），用于按需加载接线。 */
+export function findDynamicImports(relPath: string): DynamicImport[] {
+  const { text, program } = webAst(relPath);
+  return findAll(program, 'ImportExpression').flatMap((node) => {
+    const source = unwrap(node.source);
+    if (typeof source?.value !== 'string') return [];
+    return [{ source: source.value, line: lineOf(text, node.start) }];
+  });
+}
+
 function propertyKeyName(prop: AstNode): string | undefined {
   if (prop.type !== 'Property' && prop.type !== 'ObjectProperty') return undefined;
   if (prop.computed === true) return undefined;

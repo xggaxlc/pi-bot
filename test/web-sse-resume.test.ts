@@ -172,15 +172,18 @@ test('useAppEvents 与 App 正确接入前后台恢复、ping 保活和 authRequ
     'useAppEvents 必须走 resolveSseConnectUrl 计算 ?sinceSeq=',
   );
 
-  const eventsSrc = readWebSource('app/useAppEvents.ts');
   for (const eventName of ['visibilitychange', 'pageshow', 'online', 'focus', 'error']) {
-    assert.ok(eventsSrc.includes(`'${eventName}'`), `useAppEvents 缺少 ${eventName} 事件监听`);
+    assert.ok(
+      findEventListenerHandler('app/useAppEvents.ts', eventName),
+      `useAppEvents 缺少 ${eventName} 事件监听`,
+    );
   }
   assert.ok(
     findEventListenerHandler('app/useAppEvents.ts', 'ping'),
     'useAppEvents 必须监听会话流 ping（穷举映射里的 handler 亦算接线）',
   );
 
+  const eventsSrc = readWebSource('app/useAppEvents.ts');
   const appSrc = readWebSource('app/App.tsx');
   assert.match(appSrc, /authRequired:\s*auth\.required/, 'App 必须把 authRequired 传给 useAppEvents');
   assert.ok(eventsSrc.includes("if (!heartbeatTimer)"), 'action=none 时若 watchdog 已被清理需补挂');
@@ -267,13 +270,16 @@ test('resolveSseConnectUrl：同会话且有真实水位时首次建连也带 si
 
 
 test('useAppEvents 在 EventSource error 时立刻 close，改由应用侧重连（D264）', () => {
-  const eventsSrc = readWebSource('app/useAppEvents.ts');
-  assert.ok(eventsSrc.includes("es.addEventListener('error'"), '必须监听 EventSource error');
-  const errorAt = eventsSrc.indexOf("es.addEventListener('error'");
-  assert.ok(errorAt > 0);
-  const errorBlock = eventsSrc.slice(errorAt, errorAt + 800);
-  assert.ok(errorBlock.includes('es.close()'), 'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连');
-  assert.ok(errorBlock.includes('scheduleClosedRetry()'), 'close 之后由应用侧 connect(true) 用当前水位重建');
+  const errorListener = findEventListenerHandler('app/useAppEvents.ts', 'error', 'es');
+  assert.ok(errorListener, '必须监听 EventSource error');
+  assert.ok(
+    findCalls(errorListener.handler, 'es.close').length >= 1,
+    'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连',
+  );
+  assert.ok(
+    findCalls(errorListener.handler, 'scheduleClosedRetry').length >= 1,
+    'close 之后由应用侧 connect(true) 用当前水位重建',
+  );
   const connected = findEventListenerHandler('app/useAppEvents.ts', 'connected');
   assert.ok(connected, '必须监听会话流 connected');
   assert.equal(

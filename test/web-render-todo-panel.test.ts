@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { findLazyWirings, findMounts, jsxAttrText } from './helpers/web-ast.js';
 import type { TodoItemView } from '../src/contracts/thread.js';
 
 const { TodoPanel } = await importWeb<{ TodoPanel: any }>('features/chat/area/TodoPanel');
@@ -89,28 +90,21 @@ test('TodoPanel 空态与零成本：无 todo 时不渲染任何占位（零 DOM
 });
 
 test('ChatArea 集成源码接线：在消息区顶部常驻渲染 TodoPanel，无 todo 时零成本', () => {
+  const wiring = findLazyWirings('features/chat/ChatArea.tsx').find((item) => item.tag === 'TodoPanel');
+  assert.ok(wiring, 'TodoPanel 必须采用 lazy 导入，无 todo 时不拉取该 chunk');
+  assert.equal(wiring.exportName, 'TodoPanel');
+
   const source = readWebSource('features/chat/ChatArea.tsx');
-
-  // lazy 导入
-  assert.match(
-    source,
-    /const TodoPanel = lazy\(\(\) =>\s*import\('\.\/area\/TodoPanel'\)\.then\(\(m\) => \(\{ default: m\.TodoPanel \}\)\)/,
-    'TodoPanel 必须采用 lazy 导入，无 todo 时不拉取该 chunk',
-  );
-
-  // hasTodos 门控
   assert.match(
     source,
     /const hasTodos = Boolean\(liveState\?\.todos && liveState\.todos\.length > 0\);/,
     '必须通过 hasTodos 门控判断是否存在 todo',
   );
 
-  // 挂载在滚动区上方且保持与消息宽度一致
-  assert.match(
-    source,
-    /\{hasTodos \? \([\s\S]*?<TodoPanel todos=\{liveState!\.todos!\}/,
-    '在 hasTodos 成立时渲染 TodoPanel',
-  );
+  const [mount] = findMounts('features/chat/ChatArea.tsx', 'TodoPanel', { withAncestors: true });
+  assert.ok(mount, '在 hasTodos 成立时渲染 TodoPanel');
+  assert.equal(mount.condition, 'hasTodos');
+  assert.equal(jsxAttrText('features/chat/ChatArea.tsx', mount.node, 'todos'), 'liveState!.todos!');
   assert.match(
     source,
     /max-w-\[780px\] mx-auto w-full/,
