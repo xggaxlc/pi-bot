@@ -17,11 +17,15 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
   loading = false,
 }) => {
   const [deciding, setDeciding] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
   const handleDecision = async (decision: 'allow' | 'deny' | 'always') => {
     setDeciding(decision);
+    setError(null);
     try {
       await onDecide(approval.id, decision);
+    } catch {
+      setError('审批提交失败，请重试。');
     } finally {
       setDeciding(null);
     }
@@ -71,13 +75,19 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       </div>
 
       {/* 详细参数预览框 */}
-      <div className="bg-[#191816] text-stone-100 border border-[var(--border-subtle)] rounded-xl p-3 overflow-x-auto text-[11.5px] font-mono shadow-2xs select-text">
+      <div className="bg-[var(--bg-code)] text-[var(--text-code)] border border-[var(--border-subtle)] rounded-xl p-3 overflow-x-auto text-[11.5px] font-mono shadow-2xs select-text">
         <pre className="whitespace-pre-wrap break-all leading-normal">
           {JSON.stringify(approval.args, null, 2)}
         </pre>
       </div>
 
-      {/* 底部审批操作按钮群 */}
+      {error && (
+        <div className="text-xs text-rose-600 dark:text-rose-400" data-testid="approval-submit-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {/* 底部审批操作按钮群（失败后同一组按钮即重试） */}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <button
           type="button"

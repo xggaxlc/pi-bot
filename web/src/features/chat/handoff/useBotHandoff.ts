@@ -270,6 +270,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const [followUps, setFollowUps] = useState<FollowUpView[]>([]);
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [entriesError, setEntriesError] = useState<string | null>(null);
+  const [entriesRetryNonce, setEntriesRetryNonce] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   /** 当前话题的稳定标识（见 `applyExecutionPoll`）；`null` = 还没读到（首屏未回来或服务端没给）。 */
   const [topicSeq, setTopicSeq] = useState<number | null>(null);
@@ -353,6 +355,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setCancelling(false);
     setActionError(null);
     setLoading(false);
+    setEntriesError(null);
     setLoadedKey(null);
     initialScrolledKeyRef.current = null;
   }, [open, task?.id]);
@@ -450,6 +453,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     let cancelled = false;
     const key = `${task.id}:${executionConvId}`;
     setLoading(true);
+    setEntriesError(null);
     api<ThreadDetailResponse>(
       `/api/threads/${encodeURIComponent(executionConvId)}?taskId=${encodeURIComponent(task.id)}`,
     )
@@ -495,10 +499,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       })
       .catch(() => {
         if (cancelled || activeTargetRef.current !== key) return;
-        entriesRef.current = [];
-        setEntries([]);
-        setQueue([]);
-        setFollowUps([]);
+        // 加载失败不得装成「没有轨迹」：不清空成功态空列表，改记错误供重试。
+        setEntriesError('执行轨迹加载失败，请稍后重试。');
       })
       .finally(() => {
         if (!cancelled) {
@@ -509,7 +511,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, executionConvId, canReadTaskQueue, subagent]);
+  }, [open, task?.id, executionConvId, canReadTaskQueue, subagent, entriesRetryNonce]);
 
   // 终态分身/任务从精简列表或时间线卡片打开时，若缺少完整执行结论 `result` 或运行时元数据，向单条详情接口补查一次完整快照。
   const currentId = current?.id;
@@ -815,6 +817,11 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     queueExpanded,
     setQueueExpanded,
     loading,
+    entriesError,
+    retryEntries: () => {
+      setEntriesError(null);
+      setEntriesRetryNonce((n) => n + 1);
+    },
     resultLoading: Boolean(detailKey && detailFetch.key === detailKey && detailFetch.loading),
     resultError: Boolean(detailKey && detailFetch.key === detailKey && detailFetch.error),
     retryResult,

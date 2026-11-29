@@ -27,6 +27,9 @@ import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
+import { WORKBENCH_CONTENT_MOTION_CLASS, WORKBENCH_OVERLAY_CLASS, WORKBENCH_SAFE_AREA_CLASS } from '../../ui/workbenchLayer';
+import { cn } from '../../lib/utils';
+import { Button } from '../../ui/Button';
 
 export { HandoffTraceMessage, type HandoffTraceMessageProps } from './handoff/HandoffTraceItem';
 export { describeHandoff, type HandoffHeadline } from './handoff/handoffDescribe';
@@ -87,6 +90,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     queueExpanded,
     setQueueExpanded,
     loading,
+    entriesError,
+    retryEntries,
     resultLoading,
     resultError,
     retryResult,
@@ -183,7 +188,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const workContext = formatWorkContext(workContextTokens, resolvedContextWindow);
 
   // worker 视角切片：Spec = 实际收到的首条指令（后端单独查，不受窗口大小影响），轨迹从它之后开始（按 id 排除）。
-  const view = selectExecutionView(entries, { showThinking, showTools }, specEntry);  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
+  const view = selectExecutionView(entries, { showThinking, showTools }, specEntry);
+  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec, error: Boolean(entriesError) });
   const traceProcessLayout = buildFoldedProcessLayout(view.trace, { showThinking, showTools });
 
   /** 记下点击前的容器高度，交给上面的验位 effect 把视线拉回来。 */
@@ -196,10 +202,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
+        <Dialog.Overlay className={cn(WORKBENCH_OVERLAY_CLASS, "transition-opacity")} />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none animate-dialog-in"
+          className={cn(
+            "fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)]",
+            WORKBENCH_CONTENT_MOTION_CLASS,
+            WORKBENCH_SAFE_AREA_CLASS,
+          )}
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">
@@ -336,6 +346,13 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)] min-w-0">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
+                </div>
+              ) : specPanel === 'error' ? (
+                <div className="flex flex-col gap-2 py-1 text-xs text-rose-600 dark:text-rose-400 min-w-0" data-testid="handoff-trace-error">
+                  <span className="min-w-0 break-words">{entriesError ?? '执行轨迹加载失败，请稍后重试。'}</span>
+                  <Button type="button" variant="secondary" size="xs" onClick={retryEntries} className="self-start">
+                    重新加载轨迹
+                  </Button>
                 </div>
               ) : (
                 <div className="text-xs text-[var(--text-muted)] py-1">（本次执行未记录首条指令）</div>

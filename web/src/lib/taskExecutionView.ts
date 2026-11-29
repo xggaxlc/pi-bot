@@ -180,7 +180,7 @@ export function selectExecutionView(
 }
 
 /** What the Spec card shows. `waiting` replaces the old "fill it with the delegator's spec" fallback. */
-export type SpecPanelState = 'waiting' | 'loading' | 'spec' | 'missing';
+export type SpecPanelState = 'waiting' | 'loading' | 'spec' | 'missing' | 'error';
 
 /**
  * Spec card state machine.
@@ -193,9 +193,12 @@ export function describeSpecPanel(input: {
   source: ExecutionSource;
   loading: boolean;
   spec: string;
+  /** 轨迹初始加载失败。优先于「没有轨迹」的 missing。 */
+  error?: boolean;
 }): SpecPanelState {
   if (input.source === 'not-started') return 'waiting';
   if (input.loading) return 'loading';
+  if (input.error) return 'error';
   return (input.spec ?? '').trim() ? 'spec' : 'missing';
 }
 

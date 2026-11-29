@@ -217,3 +217,26 @@ test('optimistic addendum cards disappear once the real entry arrives', () => {
     ['local-3'],
   );
 });
+
+test('spec panel: load error is not the missing-trace empty state', () => {
+  assert.equal(
+    describeSpecPanel({ source: 'task-session', loading: false, spec: '', error: true }),
+    'error',
+    'error beats missing',
+  );
+  assert.equal(
+    describeSpecPanel({ source: 'task-session', loading: false, spec: WORKER_SPEC, error: true }),
+    'error',
+    'error also beats a leftover spec string',
+  );
+  assert.equal(
+    describeSpecPanel({ source: 'task-session', loading: true, spec: '', error: true }),
+    'loading',
+    'retrying (loading) beats a previous error',
+  );
+  assert.equal(
+    describeSpecPanel({ source: 'not-started', loading: false, spec: '', error: true }),
+    'waiting',
+    'not-started still wins',
+  );
+});

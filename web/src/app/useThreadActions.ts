@@ -19,6 +19,11 @@ import {
   writeApprovals,
 } from './appStore';
 
+/** 409：这条审批已被其他端处理或状态已变。静默重拉列表，不在卡片上当作提交失败。 */
+export function isStaleApprovalConflict(err: unknown): boolean {
+  return (err as { status?: number })?.status === 409;
+}
+
 export function useThreadActions(params: {
   activeBotId: string | null;
   conversationId: string | null;
@@ -253,12 +258,14 @@ export function useThreadActions(params: {
       });
       if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
     } catch (err: unknown) {
-      if ((err as { status?: number })?.status === 409) {
+      // 409：这条审批已被其他端处理或状态已变。静默重拉列表与权威对齐，不在卡片上当作提交失败。
+      if (isStaleApprovalConflict(err)) {
         api<ApprovalRequest[]>('/api/approvals')
           .then((rows) => writeApprovals(rows))
           .catch(() => {});
+        return;
       }
-      console.error(`审批操作失败:`, err);
+      throw err;
     }
   }, []);
 
