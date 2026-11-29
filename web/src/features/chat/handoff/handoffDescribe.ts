@@ -1,6 +1,7 @@
 import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
 import { formatTokens } from '../../../components/ContextRing';
 import { modelKey, modelLabel } from '../../../lib/modelIdentity';
+import { workStatusHeadlineLabel } from '../../../copy/status';
 
 export type HandoffTask = BoardTask;
 
@@ -365,15 +366,6 @@ export interface HandoffHeadline {
   status: string;
 }
 
-const HEADLINE_STATUS_LABEL: Record<string, string> = {
-  completed: '已完成',
-  running: '执行中',
-  queued: '排队中',
-  failed: '执行失败',
-  cancelled: '已中止',
-  timeout: '执行超时',
-};
-
 export function describeHandoff(
   task: { status: BoardTask['status']; conversationId?: string | null },
   names: { from?: string | null; to?: string | null },
@@ -387,6 +379,6 @@ export function describeHandoff(
     mode: 'record',
     title: `${targetName} · 任务执行`,
     origin: null,
-    status: Object.prototype.hasOwnProperty.call(HEADLINE_STATUS_LABEL, status) ? HEADLINE_STATUS_LABEL[status] : status,
+    status: workStatusHeadlineLabel(status),
   };
 }
