@@ -23,6 +23,7 @@ import {
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
+import { Button } from '../../ui/Button';
 
 export const EnvironmentsTab: React.FC = () => {
   const [environments, setEnvironments] = useState<RemoteEnvironment[]>([]);
@@ -302,17 +303,19 @@ export const EnvironmentsTab: React.FC = () => {
             <span>刷新</span>
           </button>
 
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
             onClick={() => {
               setEditingEnv(null);
               setEditModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
+            className="rounded-xl whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>添加远程机器</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -341,17 +344,19 @@ export const EnvironmentsTab: React.FC = () => {
             登记远程服务器后，Bot 可通过 remote_* 专用工具族在指定机器上执行 shell 命令、读写文件，执行重型编译构建与多机协作。
           </p>
           <div className="mt-5">
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="md"
               onClick={() => {
                 setEditingEnv(null);
                 setEditModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
+              className="rounded-xl whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>添加首台远程机器</span>
-            </button>
+            </Button>
           </div>
         </div>
       ) : (

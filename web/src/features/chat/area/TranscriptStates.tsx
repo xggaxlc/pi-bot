@@ -1,5 +1,6 @@
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
+import { Button } from '../../../ui/Button';
 
 /**
  * 加载态：一个 spinner + 骨架行。加载中 ≠ 空，所以这里绝不能落到「还没有消息」的空态。
@@ -49,15 +50,10 @@ export const TranscriptErrorState: React.FC<{ message: string; onRetry?: () => v
     <h3 className="font-semibold text-[var(--text-primary)] text-sm mb-1">聊天记录没能加载出来</h3>
     <p className="text-xs text-[var(--text-secondary)] max-w-xs leading-relaxed">{message}</p>
     {onRetry && (
-      <button
-        type="button"
-        onClick={onRetry}
-        aria-label="重新加载聊天记录"
-        className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--accent-brand-fg)] bg-[var(--accent-brand)] hover:brightness-110 active:scale-95 transition-all cursor-pointer shadow-xs"
-      >
+      <Button type="button" variant="primary" size="sm" onClick={onRetry} aria-label="重新加载聊天记录" className="mt-4">
         <RefreshCw className="w-3.5 h-3.5" />
         <span>重试</span>
-      </button>
+      </Button>
     )}
   </div>
 );

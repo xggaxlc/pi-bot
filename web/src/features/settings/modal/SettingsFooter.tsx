@@ -28,14 +28,16 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
           <span className="text-amber-700 dark:text-amber-300 truncate" aria-label="需要确认">
             {retentionConfirm}
           </span>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="xs"
             onClick={() => onSave(true)}
             disabled={saving}
-            className="shrink-0 rounded-[var(--radius-md)] border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed cursor-pointer transition-colors"
+            className="shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20"
           >
             确认并保存
-          </button>
+          </Button>
         </>
       ) : error ? (
         <>

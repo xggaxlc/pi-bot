@@ -3,6 +3,7 @@ import { Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { PiBotLogo } from '../../components/PiBotLogo';
 import { loginWithPassword } from '../../lib/auth';
 import { cn } from '../../lib/utils';
+import { Button } from '../../ui/Button';
 
 export interface PasswordLoginScreenProps {
   onAuthenticated: () => void | Promise<void>;
@@ -121,13 +122,16 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
             </div>
           )}
 
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            size="md"
             disabled={submitting || !password.trim()}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-4 py-2 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+            loading={submitting}
+            className="w-full"
           >
             {submitting ? '正在验证…' : '进入工作区'}
-          </button>
+          </Button>
         </form>
 
         <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-[var(--text-muted)]">
