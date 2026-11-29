@@ -99,7 +99,7 @@ platform-services.ts / services.ts  ─type─►  ExtensionAuthoringService
 plugins/extensions-mgmt.ts  ──经 PluginServices──►  ExtensionAuthoringService（不 import 文件）
 threads.ts / platform-boot.ts  ──经 userExtensions 鸭子类型──►  HostService 的两个方法
 
-extension-host-sanitize.ts  ──value──►  plugins/external-content.ts   （分层允许清单指向此文件）
+extension-host-sanitize.ts  ──value──►  domain/external-content.ts   （分层允许清单指向此文件）
 extension-authoring-git.ts  ──value──►  plugins/net-guard.ts          （分层允许清单指向此文件）
 extension-host*  不 import  extension-authoring*
 ```
@@ -115,7 +115,7 @@ extension-host*  不 import  extension-authoring*
 | 文件 | 职责 |
 | --- | --- |
 | `src/runtime/extension-host-secrets.ts` | （H1）`SecretRefStore` 及其类型、TTL 常量。不依赖其它 host 模块。 |
-| `src/runtime/extension-host-sanitize.ts` | （H4）配置 / reminder / LLM / card 清洗 helper（`sanitizeConfig*`、`appendReminderToMessage`、`sanitizeReminderText`、`sanitizeLlmBlocks`、`extractBlocksFromPanelState`、`isValidCardStatus` 及所属常量 / 正则），以及 `truncateLlmBlocksToBytes`（与同一批 `LlmBlock` 放在一起）。这里是对 `plugins/external-content.ts` 的实际依赖点；facade 与 Host HTTP 协作类需要的 `wrapExternal` / `wrapLlmBlocks` / `neutralize*` / `sanitizeXmlAttr` / `isValidCardStatus` 都从此直导，不经 facade 转一手。`buildReminderExtension` **留在 facade**。 |
+| `src/runtime/extension-host-sanitize.ts` | （H4）配置 / reminder / LLM / card 清洗 helper（`sanitizeConfig*`、`appendReminderToMessage`、`sanitizeReminderText`、`sanitizeLlmBlocks`、`extractBlocksFromPanelState`、`isValidCardStatus` 及所属常量 / 正则），以及 `truncateLlmBlocksToBytes`（与同一批 `LlmBlock` 放在一起）。这里是对 `domain/external-content.ts` 的实际依赖点；facade 与 Host HTTP 协作类需要的 `wrapExternal` / `wrapLlmBlocks` / `neutralize*` / `sanitizeXmlAttr` / `isValidCardStatus` 都从此直导，不经 facade 转一手。`buildReminderExtension` **留在 facade**。 |
 | `src/runtime/extension-host-http-io.ts` | （H3）`readJsonBody` / `readLimitedResponseText` / `sendJson` 与体积上限，以及 `timingSafeEquals`。只做底层 I/O，不承载路由。不依赖其它 host 模块。 |
 | `src/runtime/extension-host-process.ts` | （H2）端口、nonce、进程组、启动探测、空闲回收、熔断与并行关闭。抽成 `ExtensionProcessManager` 协作类，由服务构造并注入 `records` / 超时 / `ensureHostServer` / `getHostPort` / `resolveConfig` 等依赖。自己导入 `domain/mcp-secrets.ts` 的 `isBlockedMcpProcessEnvVar` 做子进程环境清洗；可依赖 http-io，但不 import authoring，也不 import sanitize 的业务策略，更不与 `extension-host-http.ts` 互相 import。公开再导出 `EXT_NONCE_ENV`（写入子进程环境发生在这里）。 |
 | `src/runtime/extension-host-http.ts` | Host HTTP 路由协作类 `ExtensionHostHttp`。搬走 `ensureHostServer`、`authenticateHostRequest`、`assertConversationAccess`、`assertStateScopeAccess`、`handleHostRequest`，以及服务器字段 `hostServer` / `hostServerPromise` / `hostPort`。走已有 http-io 与 sanitize；`db` / `events` / bindings / `listBotSecrets` / `secretRefs` / `saveBotSecret` / `resolveBotIdFallback` / token 查表经 deps 注入。不 import facade、process 或 authoring。 |
@@ -142,7 +142,7 @@ extension-host*  不 import  extension-authoring*
 extension-host.ts
   → extension-host-secrets.ts        （无内部依赖）
   → extension-host-http-io.ts        （无内部依赖）
-  → extension-host-sanitize.ts       → plugins/external-content.ts
+  → extension-host-sanitize.ts       → domain/external-content.ts
   → extension-host-process.ts        → domain/mcp-secrets.ts
                                      （不 import authoring / sanitize / http 路由）
   → extension-host-http.ts           → extension-host-http-io.ts

@@ -1,4 +1,4 @@
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../domain/external-content.js';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness, TaskId } from '@earendil-works/pi-durable';

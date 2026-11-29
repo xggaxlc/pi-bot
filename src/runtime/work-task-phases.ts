@@ -55,7 +55,7 @@ import type {
   WorkTerminalStatus,
 } from './work-task-types.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../domain/external-content.js';
 
 export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
 export {

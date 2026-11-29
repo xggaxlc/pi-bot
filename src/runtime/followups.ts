@@ -5,7 +5,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { FollowUpEventPayload, FollowUpRecord, FollowUpStatus, FollowUpView } from '../contracts/followup.js';
 import { createLogger } from '../log.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../domain/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { errorMessage } from './errors.js';

@@ -1,6 +1,6 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import { wrapExternal } from './external-content.js';
+import { wrapExternal } from '../domain/external-content.js';
 import { guardedFetch, type GuardedFetchOptions } from './net-guard.js';
 import { renderPrompt } from '../prompts/render.js';
 

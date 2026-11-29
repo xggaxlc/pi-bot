@@ -1,5 +1,5 @@
 import type { MessageReply } from '../contracts/thread.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../domain/external-content.js';
 
 export function replyContext(reply: MessageReply): string {
   const excerpt = neutralizeIdentityPrefixes(reply.preview).split('\n').map((line) => `> ${line}`).join('\n');

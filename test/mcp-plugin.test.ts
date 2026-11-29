@@ -210,7 +210,7 @@ const {
   withMcpServerLock,
 } = await import('../src/plugins/mcp.js');
 
-const { EXTERNAL_NOTICE } = await import('../src/plugins/external-content.js');
+const { EXTERNAL_NOTICE } = await import('../src/domain/external-content.js');
 const { app, platform } = await import('../src/server.js');
 
 after(async () => {

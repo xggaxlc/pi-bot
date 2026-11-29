@@ -1,5 +1,5 @@
 import type { UserMessage } from '@earendil-works/pi-ai';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../domain/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 
 export interface TaskCardContextInput {

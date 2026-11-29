@@ -40,7 +40,7 @@ import type { WorkDeps } from './work-deps.js';
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
 import type { WorkTaskInput } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../domain/external-content.js';
 import {
   ASSIGNMENT_ASSIGN_REFUSAL,
   ASSIGNMENT_MESSAGE_TASK_REFUSAL,

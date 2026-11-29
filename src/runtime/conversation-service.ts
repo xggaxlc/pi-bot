@@ -37,7 +37,7 @@ import { resolveInstanceTimezone } from '../domain/settings.js';
 import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
-import { neutralizeProtocolTags } from '../plugins/external-content.js';
+import { neutralizeProtocolTags } from '../domain/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';

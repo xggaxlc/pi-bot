@@ -192,26 +192,11 @@ function sortEdges(hits) {
 /** Frozen at batch 9 head; new edges fail, stale entries fail. Do not grow this by moving code in this batch. */
 const ALLOWLISTS = {
   "runtime-plugins-value": [
-    "value runtime/collab-service.ts → plugins/external-content.ts",
-    "value runtime/conversation-service.ts → plugins/external-content.ts",
     "value runtime/direct-models.ts → plugins/net-guard.ts",
     "value runtime/extension-authoring-git.ts → plugins/net-guard.ts",
-    "value runtime/extension-host-sanitize.ts → plugins/external-content.ts",
-    "value runtime/followups.ts → plugins/external-content.ts",
-    "value runtime/mcp-manager.ts → plugins/external-content.ts",
-    "value runtime/message-reply.ts → plugins/external-content.ts",
     "value runtime/platform-boot.ts → plugins/index.ts",
     "value runtime/platform.ts → plugins/codemode.ts",
     "value runtime/platform.ts → plugins/index.ts",
-    "value runtime/routine-delivery.ts → plugins/external-content.ts",
-    "value runtime/task-card-context.ts → plugins/external-content.ts",
-    "value runtime/webhooks.ts → plugins/external-content.ts",
-    "value runtime/work-delivery.ts → plugins/external-content.ts",
-    "value runtime/work-phase-routine.ts → plugins/external-content.ts",
-    "value runtime/work-reconcile.ts → plugins/external-content.ts",
-    "value runtime/work-subagent.ts → plugins/external-content.ts",
-    "value runtime/work-task-phases.ts → plugins/external-content.ts",
-    "value runtime/work.ts → plugins/external-content.ts",
   ],
 };
 

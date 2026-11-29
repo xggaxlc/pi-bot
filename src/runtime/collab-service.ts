@@ -29,7 +29,7 @@ import {
   isAssignmentSession,
   isSubagentSession,
 } from './session-kind.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../domain/external-content.js';
 
 const log = createLogger('collab');
 const ctx: Context = BACKGROUND_CONTEXT;

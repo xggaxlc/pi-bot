@@ -65,7 +65,7 @@ fs.writeFileSync(
 
 const { app, platform } = await import('../src/server.js');
 const { webhookInboxOf, MAX_WEBHOOK_BODY_BYTES } = await import('../src/runtime/webhooks.js');
-const { EXTERNAL_NOTICE } = await import('../src/plugins/external-content.js');
+const { EXTERNAL_NOTICE } = await import('../src/domain/external-content.js');
 
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
 

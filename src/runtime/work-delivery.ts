@@ -35,7 +35,7 @@ import {
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../domain/external-content.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;

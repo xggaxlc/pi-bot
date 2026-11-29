@@ -3,7 +3,7 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, resolveRemoteEnvironment } from '../domain/environments.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
-import { wrapExternal } from './external-content.js';
+import { wrapExternal } from '../domain/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 

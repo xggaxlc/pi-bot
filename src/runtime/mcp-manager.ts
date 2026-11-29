@@ -43,7 +43,7 @@ import {
   restoreMaskedMcpSecrets,
 } from '../domain/mcp-secrets.js';
 import { createLogger } from '../log.js';
-import { wrapLlmBlocks } from '../plugins/external-content.js';
+import { wrapLlmBlocks } from '../domain/external-content.js';
 
 const log = createLogger('mcp');
 

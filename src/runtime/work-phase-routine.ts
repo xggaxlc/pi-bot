@@ -5,7 +5,7 @@
  * 提示渲染、提交轮询与结算；工单 / 分身相位及共享终态写入留在 `work-task-phases.ts`；
  * 两边共用的小件在 [work-phase-common.ts](./work-phase-common.ts)，本文件不 import `work-task-phases.ts`。
  */
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../domain/external-content.js';
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../prompts/render.js';

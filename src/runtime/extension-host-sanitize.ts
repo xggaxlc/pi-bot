@@ -7,7 +7,7 @@ import {
   wrapExternal,
   wrapLlmBlocks,
   type LlmBlock,
-} from '../plugins/external-content.js';
+} from '../domain/external-content.js';
 
 export {
   neutralizeIdentityPrefixes,
