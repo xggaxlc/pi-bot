@@ -8,7 +8,7 @@ import { conversationIdOf } from './ids.js';
 import type { WorkDeps } from './work-deps.js';
 import { assignRequestId } from './work-ids.js';
 import { applyWorkStatus } from './work-status.js';
-import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
+import { WORK_TERMINAL_STATUS_SET } from '../db/work-items-map.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;

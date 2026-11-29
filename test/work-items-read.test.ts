@@ -1,5 +1,5 @@
 /**
- * C1-f2 工单 B：`work_items` → 看板 / 分身 / 定时运行的反向映射（`src/runtime/work-items-read.ts`）。
+ * C1-f2 工单 B：`work_items` → 看板 / 分身 / 定时运行的反向映射（`src/db/work-items-read.ts`）。
  *
  * 方案 `docs/archive/refactor/c1f2-plan.md` §3.2 / §7 B。工单 A 的五列（`failure_reason` / `resume_round` /
  * `scheduled_at` / `skip_reason` / `woken_at`）还没合进 master 时，本文件的 `createTable()` 直接用 §3.1 的 DDL
@@ -47,12 +47,12 @@ const {
   readRoutineRun,
   readSubagent,
   subagentListSql,
-} = await import('../src/runtime/work-items-read.js');
+} = await import('../src/db/work-items-read.js');
 
 const T0 = 1_700_000_000_000;
 
 /** 模块源码（去掉注释）：用例 1 扫的是代码，不是文档里提到的 `UPDATE`。 */
-const sourceText = fs.readFileSync(new URL('../src/runtime/work-items-read.ts', import.meta.url), 'utf8');
+const sourceText = fs.readFileSync(new URL('../src/db/work-items-read.ts', import.meta.url), 'utf8');
 const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 /**

@@ -17,8 +17,8 @@ import type { StaleRunningReport } from './stale-work.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
 import { PROVIDER_ERROR_REASON, TURN_LIMIT_REASON, UNKNOWN_REASON, failureCopy } from './turn-limit.js';
 import { changeRequestId, taskContinueRequestId } from './work-ids.js';
-import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
-import { setWorkItemProgress } from './work-items-mutate.js';
+import { WORK_TERMINAL_STATUS_SET } from '../db/work-items-map.js';
+import { setWorkItemProgress } from '../db/work-items-mutate.js';
 import {
   configuredInt,
   queryStaleRunningWork,

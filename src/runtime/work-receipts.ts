@@ -26,7 +26,7 @@ import type { ReceiptOutboxPorts, ReceiptTarget, SubmitReceiptResult } from './r
 import type { ReceiptOutboxRow } from './receipt-outbox-store.js';
 import type { SchedulerService } from './scheduler.js';
 import type { PluginServices } from './services.js';
-import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
+import { WORK_TERMINAL_STATUS_SET } from '../db/work-items-map.js';
 import { receiptCopyOf } from './work-delivery.js';
 import { reportExhaustedRequestId } from './work-ids.js';
 

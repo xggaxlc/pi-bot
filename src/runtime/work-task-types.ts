@@ -11,7 +11,7 @@ import type { ModelRef, ThinkingLevel } from '../domain/types.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkKind } from './work-kind.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
-import type { WorkTerminalStatus } from './work-items-map.js';
+import type { WorkTerminalStatus } from '../db/work-items-map.js';
 
 /** 能进 `report` 的四个终态（由 `WORK_TERMINAL_STATUSES` 派生）。`skipped` 不经过状态机（D151 由定时运行直接落列）。 */
 export type { WorkTerminalStatus };

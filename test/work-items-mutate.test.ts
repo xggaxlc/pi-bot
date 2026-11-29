@@ -1,5 +1,5 @@
 /**
- * C1-f2 工单 C：`work_items` 的写语句（`src/runtime/work-items-mutate.ts`）。
+ * C1-f2 工单 C：`work_items` 的写语句（`src/db/work-items-mutate.ts`）。
  *
  * 方案 `docs/archive/refactor/c1f2-plan.md` §4 / §7 C；门禁 N8 / N9 / N10 的库级断言——直接调 mutate，
  * **不经 `BotDb`**（接线是工单 D）。
@@ -31,14 +31,14 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-mutate-'));
 process.env.PI_BOT_DATA = data;
 
 const { pruneRoutineRows, upsertAssignment, upsertRoutineRow, upsertSubagentRow, PARENT_CHAIN_LIMIT } =
-  await import('../src/runtime/work-items-mutate.js');
+  await import('../src/db/work-items-mutate.js');
 // 写模块的父链上限与读模块的 `DEPTH_LIMIT` 必须是同一个数（写模块自己不能 import 它，那条会变成运行依赖）。
-const { DEPTH_LIMIT } = await import('../src/runtime/work-items-read.js');
+const { DEPTH_LIMIT } = await import('../src/db/work-items-read.js');
 
 const T0 = 1_700_000_000_000;
 
 /** 模块源码（去掉注释）：用例 1 扫的是代码，不是文档里提到的 `INSERT INTO tasks`。 */
-const sourceText = fs.readFileSync(new URL('../src/runtime/work-items-mutate.ts', import.meta.url), 'utf8');
+const sourceText = fs.readFileSync(new URL('../src/db/work-items-mutate.ts', import.meta.url), 'utf8');
 const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 /**

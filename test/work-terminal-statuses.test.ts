@@ -12,7 +12,7 @@ import {
   isWorkTerminalStatus,
   type WorkItemStatus,
   type WorkTerminalStatus,
-} from '../src/runtime/work-items-map.js';
+} from '../src/db/work-items-map.js';
 
 type NonTerminalStatus = 'queued' | 'running' | 'skipped';
 type DerivedTerminal = Exclude<WorkItemStatus, NonTerminalStatus>;

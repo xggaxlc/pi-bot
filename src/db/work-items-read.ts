@@ -34,7 +34,7 @@
  * `notifiedAt ← delivered_at`、`workerConversationId ← session_conversation_id`，`title` 仍来自
  * `LEFT JOIN scheduled_tasks`（计划表不搬，规格 §2），所以由调用方传进 {@link readRoutineRun}。
  */
-import type { SqlQuery, SubagentQuery, TaskQuery } from '../db/query-types.js';
+import type { SqlQuery, SubagentQuery, TaskQuery } from './query-types.js';
 import type {
   BoardTask,
   ModelRef,

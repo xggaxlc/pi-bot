@@ -213,12 +213,6 @@ const ALLOWLISTS = {
     "value runtime/work-task-phases.ts → plugins/external-content.ts",
     "value runtime/work.ts → plugins/external-content.ts",
   ],
-  "db-runtime": [
-    "value db/schedules.ts → runtime/work-items-mutate.ts",
-    "value db/schedules.ts → runtime/work-items-read.ts",
-    "value db/work-board.ts → runtime/work-items-mutate.ts",
-    "value db/work-board.ts → runtime/work-items-read.ts",
-  ],
 };
 
 const RUNTIME_LAYERS = new Set(["runtime", "routes", "plugins", "cli", "server"]);
@@ -250,8 +244,8 @@ const RULES = [
   },
   {
     id: "db-runtime",
-    mode: "allowlist",
-    label: "db must not import runtime (allowlisted historical edges)",
+    mode: "block",
+    label: "db must not import runtime",
     pred: (e) => e.from === "db" && e.to === "runtime",
   },
   {

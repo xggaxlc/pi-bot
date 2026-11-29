@@ -37,8 +37,8 @@ import { createUsagePost, type UsagePost } from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
-import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
-import { workRuntimeMetaOf } from './work-items-read.js';
+import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from '../db/work-items-mutate.js';
+import { workRuntimeMetaOf } from '../db/work-items-read.js';
 import { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
 

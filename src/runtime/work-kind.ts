@@ -16,7 +16,7 @@
  * **等待不在本文件**：`await` 相位用 `runtime.sleepUntil(now + 切片, checkpoint)` 切片（5 秒），禁止把
  * `defineRunTask` 里 `setTimer` 赛跑那段搬进新任务——那是「重启续满一个窗」的唯一来源。
  */
-import type { WorkItemKind } from './work-items-map.js';
+import type { WorkItemKind } from '../db/work-items-map.js';
 
 /** `work_items.kind`（七值 `status` 之外的三种工作项）。 */
 export type WorkKind = WorkItemKind;

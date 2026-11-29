@@ -15,8 +15,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { AppThread } = await import('../src/runtime/docs.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { readSubagent } = await import('../src/runtime/work-items-read.js');
-const { upsertSubagentRow } = await import('../src/runtime/work-items-mutate.js');
+const { readSubagent } = await import('../src/db/work-items-read.js');
+const { upsertSubagentRow } = await import('../src/db/work-items-mutate.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

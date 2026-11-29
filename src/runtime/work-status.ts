@@ -28,8 +28,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { FAILURE_REASONS, PROVIDER_ERROR_REASON, RESUMABLE_FAILURE_REASONS } from '../contracts/work.js';
 import type { FailureReason } from './turn-limit.js';
-import { WORK_ITEM_STATUSES, type WorkItemStatus } from './work-items-map.js';
-import type { WorkItemRow } from './work-items-read.js';
+import { WORK_ITEM_STATUSES, type WorkItemStatus } from '../db/work-items-map.js';
+import type { WorkItemRow } from '../db/work-items-read.js';
 
 /**
  * 事件表（账本 §2.2 的 DDL，逐字对齐）。**不进** `createWorkItemsSchema()`：G1 只交函数，不在迁移里加表。

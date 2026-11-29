@@ -21,7 +21,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
-import { WORK_TERMINAL_STATUSES } from './work-items-map.js';
+import { WORK_TERMINAL_STATUSES } from '../db/work-items-map.js';
 
 const log = createLogger('retention');
 
@@ -42,7 +42,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * 可以进回收站的行种类：只有工单与分身。
  *
- * `routine_run` **不在这里**：定时运行的保留是「每计划 50 条」（{@link import('./work-items-mutate.js').pruneRoutineRows}），
+ * `routine_run` **不在这里**：定时运行的保留是「每计划 50 条」（{@link import('../db/work-items-mutate.js').pruneRoutineRows}），
  * 不是「每 Bot 500 条」，两套窗口混在一起会让定时历史被工单的额度挤掉，或者反过来。
  */
 export const TRASHABLE_KINDS = ['assignment', 'subagent'] as const;

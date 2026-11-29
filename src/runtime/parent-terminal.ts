@@ -1,5 +1,5 @@
 import type { PluginServices } from './services.js';
-import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
+import { WORK_TERMINAL_STATUS_SET } from '../db/work-items-map.js';
 
 /**
  * True when `parentConversationId` is a dedicated work-order session whose board row is already terminal.

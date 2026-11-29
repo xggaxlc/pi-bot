@@ -17,7 +17,7 @@ import type { BotDb } from '../db.js';
 import type { WorkDeps } from './work-deps.js';
 import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
-import { WORK_TERMINAL_STATUS_SET } from './work-items-map.js';
+import { WORK_TERMINAL_STATUS_SET } from '../db/work-items-map.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';

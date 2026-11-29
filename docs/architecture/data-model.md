@@ -85,7 +85,7 @@
 
 ### `work_items`（统一工作账本，D155 / D232）
 
-历史迁移规格见 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1；`src/db.ts` 不直接建这两张表，由启动闸门 [`src/runtime/work-items-boot.ts`](../../src/runtime/work-items-boot.ts) 的 `bootWorkItems()`（`Platform.start()` 调）与 `createEmptyLedger()` 负责初始化与清理。共享状态/类型常量在 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)，DDL 建表在 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（`createWorkItemsSchema()`、`ensureWorkItemFiveColumns()`），状态转换与事件表 `work_item_events` 在 [`src/runtime/work-status.ts`](../../src/runtime/work-status.ts)。
+历史迁移规格见 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1；`src/db.ts` 不直接建这两张表，由启动闸门 [`src/runtime/work-items-boot.ts`](../../src/runtime/work-items-boot.ts) 的 `bootWorkItems()`（`Platform.start()` 调）与 `createEmptyLedger()` 负责初始化与清理。共享状态/类型常量在 [`src/db/work-items-map.ts`](../../src/db/work-items-map.ts)，DDL 建表在 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（`createWorkItemsSchema()`、`ensureWorkItemFiveColumns()`），状态转换与事件表 `work_item_events` 在 [`src/runtime/work-status.ts`](../../src/runtime/work-status.ts)。
 
 一行是什么：统一承载跨 Bot 工单、私有分身、定时执行记录的工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
 

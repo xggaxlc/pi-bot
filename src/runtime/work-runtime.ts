@@ -42,7 +42,7 @@ import {
   markReceiptWithdrawn,
   receiptIdForWorkItem,
 } from './receipt-outbox-store.js';
-import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
+import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from '../db/work-items-mutate.js';
 import { createWorkDeliveryPorts, deliverTerminalSides, type WorkDeliveryWiring } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { WorkReceipts } from './work-receipts.js';

@@ -25,7 +25,7 @@ process.env.PI_BOT_DATA = scratch;
 const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { revertContinueRow } = await import('../src/runtime/work-reconcile.js');
-const { readAssignment } = await import('../src/runtime/work-items-read.js');
+const { readAssignment } = await import('../src/db/work-items-read.js');
 
 const { formatWorkElapsedLabel, formatWorkDurationParts } = await importWeb<{
   formatWorkElapsedLabel: (input: {

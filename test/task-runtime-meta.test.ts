@@ -14,8 +14,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { patchWorkRuntimeMeta, upsertAssignment } = await import('../src/runtime/work-items-mutate.js');
-const { readAssignment } = await import('../src/runtime/work-items-read.js');
+const { patchWorkRuntimeMeta, upsertAssignment } = await import('../src/db/work-items-mutate.js');
+const { readAssignment } = await import('../src/db/work-items-read.js');
 type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 
 const ctx = BACKGROUND_CONTEXT;
