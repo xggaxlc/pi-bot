@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { registerProviders } from '../src/routes/providers.js';
 import { readModelsJson, writeModelsJson } from '../src/domain/providers.js';
 import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
+import { guardedFetch } from '../src/plugins/net-guard.js';
 import type { Platform } from '../src/runtime/platform.js';
 
 // Local fake endpoint only: no account, real key, broker, or external request.
@@ -124,14 +125,14 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     seed(); mode = 'ok';
     delete process.env.PI_BOT_ALLOW_PRIVATE_FETCH;
     const requests = calls;
-    await assert.rejects(refreshProviderCatalog('fixture', file));
+    await assert.rejects(refreshProviderCatalog('fixture', guardedFetch, file));
     assert.equal(calls, requests, 'SSRF rejects loopback before sending credentialed request');
 
     process.env.PI_BOT_ALLOW_PRIVATE_FETCH = '1';
     writeModelsJson({ providers: { openai: {
       api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: secret,
     } } }, file);
-    await refreshProviderCatalog('openai', file);
+    await refreshProviderCatalog('openai', guardedFetch, file);
     const official = readModelsJson(file).providers!.openai.models as any[];
     assert.ok(official.length > 4, 'implicit built-in models are preserved');
     assert.ok(official.every((m) => !m.baseUrl && !m.api && !m.provider), 'catalog seeding must not bypass saved proxy routing');

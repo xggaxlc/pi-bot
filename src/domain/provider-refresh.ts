@@ -1,12 +1,22 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
-import { guardedFetch } from '../plugins/net-guard.js';
 import { apiCompatible, healCatalogModels, providerCatalog } from './catalog-coverage.js';
 import { resolveProviderModelsRequest } from './provider-probe.js';
 import { buildThinkingLevelMap, extractModelsFromResponse, readModelsJson, STANDARD_THINKING_LEVELS, writeModelsJson } from './providers.js';
 
+// Narrow catalog-fetch port: only the inputs/outputs this function uses.
+// Callers inject the DNS-pinned SSRF guard; domain must not import plugins.
+export type CatalogFetch = (
+  url: string,
+  options: { headers?: Record<string, string>; maxHops?: number },
+) => Promise<{ ok: true; body: string } | { ok: false }>;
+
 // Network requests may overlap; merge against the latest file only AFTER discovery.
 // No await between the final read and atomic write: edits/deletes cannot be resurrected.
-export async function refreshProviderCatalog(id: string, customPath?: string): Promise<{
+export async function refreshProviderCatalog(
+  id: string,
+  fetchCatalog: CatalogFetch,
+  customPath?: string,
+): Promise<{
   added: number; discovered: number; unknown: number;
 }> {
   const before = readModelsJson(customPath).providers?.[id];
@@ -14,7 +24,7 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   const target = resolveProviderModelsRequest({ providerId: id, saved: before });
   if (!target) throw new Error('未配置可用的模型目录端点');
   // Reuse the DNS-pinned SSRF guard. Never forward credentials across redirects.
-  const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0 });
+  const result = await fetchCatalog(target.url, { headers: target.headers, maxHops: 0 });
   // Do not expose remote bodies, URLs or transport errors (may contain credentials).
   if (!result.ok) throw new Error('远端模型目录请求失败，请检查端点、凭据及出站访问限制');
   let raw: unknown;

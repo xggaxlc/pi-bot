@@ -220,7 +220,6 @@ const ALLOWLISTS = {
     "value db/work-board.ts → runtime/work-items-mutate.ts",
     "value db/work-board.ts → runtime/work-items-read.ts",
   ],
-  "domain-plugins-value": ["value domain/provider-refresh.ts → plugins/net-guard.ts"],
 };
 
 const RUNTIME_LAYERS = new Set(["runtime", "routes", "plugins", "cli", "server"]);
@@ -264,8 +263,8 @@ const RULES = [
   },
   {
     id: "domain-plugins-value",
-    mode: "allowlist",
-    label: "domain must not value-import plugins (allowlisted historical edges)",
+    mode: "block",
+    label: "domain must not value-import plugins",
     pred: (e) => e.from === "domain" && e.to === "plugins" && e.kind === "value",
   },
 ];

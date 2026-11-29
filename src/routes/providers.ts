@@ -19,6 +19,7 @@ import {
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 import { refreshProviderCatalog } from '../domain/provider-refresh.js';
+import { guardedFetch } from '../plugins/net-guard.js';
 
 const saveProviderSchema = obj(
   {
@@ -125,7 +126,7 @@ export function registerProviders(app: Hono, platform: Platform): void {
     await parseJsonBody(c, obj({}));
     if (!readModelsJson().providers?.[id]) return c.json({ error: '厂商不存在' }, 404);
     try {
-      const counts = await refreshProviderCatalog(id);
+      const counts = await refreshProviderCatalog(id, guardedFetch);
       await platform.reloadModels();
       // Return counts only. Provider summaries may include user-defined auth headers;
       // discovery must never echo saved credentials back to the browser.
