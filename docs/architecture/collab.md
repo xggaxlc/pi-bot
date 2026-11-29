@@ -9,11 +9,11 @@
 - `conversationId: string | null` —— 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
 - `taskConversationId?: string` —— 这个工单自己的执行会话。`assign_task` 在 `open` 里建好。
 
-**凡是要「拿执行会话」的地方一律走 `executionConversationId(task)`（`src/domain/types.ts`）。** 它做 `taskConversationId || conversationId || null`，空串也会回退。
+**凡是要「拿执行会话」的地方一律走 `executionConversationId(task)`。** 函数定义在 `src/contracts/work.ts`，`src/domain/types.ts` 只是再导出。它做 `taskConversationId || conversationId || null`，空串也会回退。
 
 ## 传话与停止
 
-- **`message_task` 打工单会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，文案含「工单会话还没建好」，不要改去打 DM。调用方必须是主对话：工单会话和分身会话里不能调（D260），定时会话按 D231 拒绝。
+- **`message_task` 打任务会话**（`task.taskConversationId`），不打执行方 DM。会话还没建好就拒绝，现行整句是「任务 #${task.id} 的任务会话还没建好，稍后再试。」（`src/runtime/work.ts`），不要改去打 DM，也不要再写成「工单会话还没建好」。调用方必须是主对话：工单会话和分身会话里不能调（D260），定时会话按 D231 拒绝。
 - **`cancel_task`** 先撤回该会话里排队的 `assign:`，再 `abortTask`。停的是这张工单，不是别人的私有分身。
 - **工单会话和分身会话里不能协作转出**（D260）：运行时拒绝 `assign_task`、`spawn_subagent`、`send_message`、`message_task`，能力清单不列这些工具。主对话仍可派单、开分身、发消息；定时会话仍按 D230 / D231。
   八条拒绝文案（工单 / 分身 × 四个工具）末尾都指 `report_to_user` 这条出路：子会话写进上一级工作卡、`kind: 'decision'` 还能发决定卡要人拍板。这是这两种会话唯一的对外出口，改文案时不许漏（`test/collab-session-ban.test.ts` 逐条断言）。

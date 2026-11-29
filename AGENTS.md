@@ -14,7 +14,7 @@
 2. 起实例：`PI_BOT_DATA=$(mktemp -d)`，`PI_BOT_PORT` 用 **3400+**；只 kill 自己的 PID，禁止 `pkill`。`PI_BOT_TEST=1` 碰到生产目录直接退出。不读工作区外文件（尤其 `/tmp` 截图，会卡 `fs.read.outside`）；临时文件放仓库 `scratch/`。
 3. 禁止 `git push --force`、`reset --hard`、`clean -fd`。禁止连接 `~/.ssh/config` 里的主机；远程测试只做 mock + 隔离 known_hosts。
 4. **SSH 主机密钥不自动信任**（D139）：未知主机 409 `host_key_unknown` + 指纹，只有用户确认后才写入 `known_hosts`。yaml 里的 `hostKey` 不是信任来源。密钥变化永不自动接受。
-5. **出站文件只用 `send_file`**（D113）：`app.bot-file` 是只显示 write（无 `model` / `head`）。不要用 `storeAttachments` / `modelContent` 做出站。uploads URL 无鉴权，storedName 必须随机。
+5. **出站文件只用 `send_file`**（D113）：`app.bot-file` 是只显示 write（无 `model` / `head`）。不要用 `storeAttachments` / `modelContent` 做出站。storedName 必须随机。默认未启用实例密码时，uploads GET 靠不可猜测的 `storedName`；**启用实例密码后**（D236），`GET /api/bots/:id/uploads/:name` 也走 `authGuard`，与其它 `/api/*` 一样（豁免名单不含 uploads）。
 6. **`uploads/` 只许三处动**（D115/D116/D180）：入站上传与 `send_file` 写、按意图删一个附件（**0 引用才 unlink**）、`UploadsGc` 清理。**保留策略 / 配额从来不是 `unlink` 原始路径**：一律先 `rename` 进 `<data>/trash/uploads/<日期>/<botId>/`，满 7 天才物理删，期间能列能移回（D180）。删后 `invalidateUploadsIndex()`。不要当缓存。
 7. **历史 entry 不可改写**。删除附件靠追加 `app.bot-file-removed`，读取时过滤；不要改 `data.attachments`。sqlite 只经 `openDb()` 打开（`runtime.db` 例外）；备份用 `VACUUM INTO`，禁止 `copyFileSync`。
 8. **`bot.yaml` 的 `workspace` 是目录 id，不是路径**（D142）。`migrate:workspace-refs` 默认 dry-run，`--apply` 前备份，启动时不跑。
@@ -87,6 +87,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 开发实例指到生产端口 / 数据 | 显式另一套 `PI_BOT_PORT` + `PI_BOT_DATA`；前端 dev 设 `VITE_API_TARGET` | `pitfalls.md` / `dev-workflow.md` |
 | `npm install` / 共用工作区 `npm ci` | 一律 `npm ci`；增删依赖才 `npm install <pkg>` 并提交 lock；只在自己 worktree 装 | `pitfalls.md` / `dev-workflow.md` |
 | 根 `typecheck` 不覆盖 `web/` | 改前端必须跑 `npm run check:web`（不写 `public/`） | `pitfalls.md` |
+| 已读水线权威 | 服务端 `bot_read_watermarks`（`advanceReadWatermark` MAX 合并）是权威；SSE `read` 与 `/api/unread` 是同步路径；浏览器 `localStorage` 只是快缓存。不要写成「只存在浏览器 / 服务端不存」 | `backend-structure.md` |
 | 前端测试写死 `../web/src` | 统一走 `test/helpers/web.ts`（`importWeb` / `readWebSource` / `renderUi`） | `pitfalls.md` |
 | 凭据输入框写成 `type="password"` | 一律用 `components/SecretInput.tsx`（text + 打码 + 三家忽略属性 + Firefox 回退）；登录密码框除外 | `pitfalls.md` |
 | 测试读 `~/.pi/agent/models.json` | 静态 `import './helpers/hermetic-models.js'`；合并前 `npm run test:empty-home` | `pitfalls.md` / `dev-workflow.md` §2.2 |

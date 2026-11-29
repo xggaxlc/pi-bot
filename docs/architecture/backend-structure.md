@@ -6,7 +6,7 @@
 
 - 后端：Node + TypeScript（ESM），Hono，运行时是 `@earendil-works/pi-durable`（conversation / entry / task 语义）。
 - 前端：`web/` 独立 package（Vite + React + Tailwind），构建产物输出到 `public/`（**不入库**）。
-- 数据目录：`PI_BOT_DATA`，默认 `~/.pi-bot`。三库分工见 [`data-model.md`](data-model.md)。
+- 数据目录：`PI_BOT_DATA`，默认 `~/.pi-bot`。四库分工见 [`data-model.md`](data-model.md)。
 - 端口：`PI_BOT_PORT`，默认 **3210**。开发实例不要用这个端口。
 
 插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向），v2 模块化重构目标结构见 [`../specs/refactor-v2-plan.md`](../specs/refactor-v2-plan.md)。
@@ -23,7 +23,7 @@
 | `work-stop-all.ts` / `work-subagent.ts` / `work-reconcile.ts` | 从 `work.ts` 拆出：「全部停止」预览与执行、分身的派生 / 插话 / 取消、启动对账与陈旧行巡检 |
 | `work-task-phases.ts` | `app.work` 的相位执行器（`open` / `await` / `run` / `drain` / `report` / `abort`），状态机入口与类型留在 `work-task.ts` |
 | `live-view.ts` / `live-view-entries.ts` / `stream-timing.ts` / `live-view-tombstones.ts` | 实时视图状态聚合 / entry 投影格式化（`formatThreadEntry`）与文本/未读辅助 / 流式解码计时与 token 速率（`stream-timing.ts`）/ 附件删除墓碑缓存与排队附件解析（`live-view-tombstones.ts`） |
-| `desktop/`（及 `desktop-*.ts` barrel） | 远程桌面控制服务、环境适配与 RFB/DES 协议实现 |
+| `desktop/` | 远程桌面控制服务、环境适配与 RFB/DES 协议实现。实现只在 `src/runtime/desktop/`，已无 `desktop-*.ts` barrel |
 | `routine-service.ts` / `routine-alarms.ts` / `routine-runs.ts` | 定时运行服务入口 / 闹钟登记与审计（`RoutineAlarms`）/ 运行启动与收口（`RoutineRuns`） |
 | `thread-instructions.ts` | 无状态拼装会话系统指令与 `AgentChange`（`thinking` / `maxTurns` / `renderRemoteEnvironmentsPrompt` / `buildThreadInstructions` / `buildAgentChange`），消费 `threads.ts` 冻结的 `PromptFacts` |
 | `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本与立即直投、回执巡检与升级前遗留清仓、回执重交与放弃 |
@@ -46,7 +46,7 @@
 - **厂商远端目录刷新**：厂商卡「刷新模型」调用 `POST /api/providers/:id/refresh-models`（JSON `{}`），`src/domain/provider-refresh.ts` 仅用服务端已保存连接信息，通过 DNS 固定的 `guardedFetch` 请求远端目录，禁止重定向以免转发凭据，响应仅含计数。此入口不使用订阅凭据，API key / 订阅的可见模型不可互推。私网遵循现有 `PI_BOT_ALLOW_PRIVATE_FETCH` 策略；不为刷新单独放宽。页面顶层「重载配置」只是重新读取本地配置。
   - 成功后按 ID 追加并原子保存、热重载。旧 ID 即使未出现在远端也不删除，已有自定义 metadata、其他厂商、会话与 `ui.visibleModels` 不变；隐式内置目录转换时保留能力而不覆盖已保存的 API / 代理路由。请求完成后重读配置，保留期间的编辑；连接已变或厂商已删除则放弃结果。
   - 新增模型标记 `catalogMetadata: 'unknown'`，厂商卡持久提示「能力待核实」。ID-only 结果不写入猜测的 reasoning / input / context / cost；显式远端上下文和标准 reasoning levels 可以记录，但不视作完整能力已知，运行时底座默认值也不是厂商声明。用户可用已有编辑入口核实配置。条目同时记下写入基线 `catalogBaseline`（写入者自己填的 `name` / `contextWindow` 值）：启动 / 热重载自愈只用基线与当前值逐个比对来决定条目能否丢弃，字段名相同不算「没改过」；用户只改了显示名或只调了上下文窗口时保留条目、只补 `reasoning` / `thinkingLevelMap`（#494）。订阅旧适配器的未知能力问题见 Issue #416，未在此刷新中猜测修正。
-- **`src/db.ts` 与 `src/db/*`**：`src/db.ts` 作为薄 `BotDb` facade 保留公开方法签名与模块重导出；DDL 与迁移收拢至 `src/db/schema.ts`（`BOT_DB_SCHEMA_VERSION = 5`）、健康探活与在途计数在 `src/db/health-probe.ts`、读水位在 `src/db/watermarks.ts`、看板任务与分身仓储在 `src/db/work-board.ts`，其余按表拆分的仓储位于 `src/db/{approvals,audit,decisions,followups,schedules,secret-requests,webhooks}.ts`。
+- **`src/db.ts` 与 `src/db/*`**：`src/db.ts` 作为薄 `BotDb` facade 保留公开方法签名与模块重导出；DDL 与迁移收拢至 `src/db/schema.ts`（`BOT_DB_SCHEMA_VERSION` 现行为 **10**，以该文件为准）、健康探活与在途计数在 `src/db/health-probe.ts`、读水位在 `src/db/watermarks.ts`、看板任务与分身仓储在 `src/db/work-board.ts`，其余按表拆分的仓储位于 `src/db/{approvals,audit,decisions,followups,schedules,secret-requests,webhooks}.ts`。
 - **`src/media/*`（媒体与附件子系统）**：将原根目录的 `image-process.ts`、`attachments.ts`（`inbound-attachments.ts`）、`outbound-files.ts`（`outbound-specs.ts` + `outbound-files.ts`）与 `uploads-gc.ts` 整合进 `src/media/`，并在原根路径保留单行 `export * from './media/...'` barrel。
 - **`src/plugins/coding/*` 与 `src/plugins/platform/*`**：`coding.ts` 拆出 `src/plugins/coding/{image-read,secrets-guard,glob-tool,grep-tool,file-tools}.ts`；`platform.ts` 拆出 `src/plugins/platform/{types,validators,bot-actions,group-actions,workspace-actions}.ts`，入口文件保持薄装配与公开重导出，不改任何工具名、schema、`deferred` 标记或 `renderPrompt('tools/...')` 调用。
 - **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
@@ -70,7 +70,7 @@ npm run prompt:snapshot           # 提示词黄金快照 + 长度预算（改�
 npm run build:web                 # 生产构建，写 public/（只在生产发布链路用；验证构建走 check:web）
 npm run dev                       # watch 模式（会成为 live 实例，慎用）
 node bin/pi-bot.mjs status        # 查看运行时 PID 锁状态与探活
-node bin/pi-bot.mjs doctor        # 系统诊断（Node 版本 / sharp 原生包 / 三库 / 端口占用）
+node bin/pi-bot.mjs doctor        # 系统诊断（Node 版本 / sharp 原生包 / 库文件存在性 / 端口占用；doctor 目前只检查 runtime.db / bot.db / memory.db，不含 extensions.db）
 node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ```
 
@@ -90,9 +90,11 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
   - **升级影响**：v1 的秒级确定性 Cookie 不再接受，无兼容分支；现有浏览器升级后须重新输入一次访问密码。此后 v2 会话跨重启/升级继续有效；改密码使旧签名立即失效。无旧授权数据迁移、删除或凭据改写。丢失会话注册表只导致重新登录，不能从历史副本恢复旧注册表（可能复活已注销身份）；灾备应舍弃该注册表、重新登录。
   - 后续敏感授权 transport 只可使用 `browserSessionOwner(c)`，不可使用前端自报 id，也不可将普通 Bearer、密码未配置时的透明放行视为浏览器 owner。owner 不写登录/status JSON。当前尚未暴露 provider 授权 HTTP/UI；`AuthSessionService` 仍需 transport 将可信 owner 映射为进程内 capability，并接注销取消/到期边界。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、全局 `app.use` 闸门、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
-- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop/` 下的桌面服务与 RFB 模块，经 `desktop-*.ts` barrel 提供 `/api/desktop/*` 及 `/api/desktop/ws`）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
+- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins / desktop（`src/routes/desktop.ts` 配合 `src/runtime/desktop/` 下的桌面服务与 RFB 模块，提供 `/api/desktop/*` 及 `/api/desktop/ws`；已无 `desktop-*.ts` barrel）。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
 ## SSE 事件清单（`GET /api/events`，D45 / R-07）
+
+事件名以 `PlatformEvent['type']`（`src/runtime/events.ts`）为权威来源；下表是现行手写对照，完整可执行对拍见 [架构降熵治理方案第 7 批](../specs/entropy-governance.md)。
 
 一条连接同时带**当前会话**与**全局**事件（D45）：一个页面永远只需要一个 `EventSource`。帧是标准 SSE——
 `event:` 是事件名，`data:` 是 JSON。带 `?conversationId=` 时会话级的那几条才有；不带就是「只看全局」的侧栏连接。
@@ -123,7 +125,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
   `bots` 是**受影响** Bot 的未读行，与 `/api/unread` 的行**同形**——`{ botId, conversationId, latestSeq, recentSeqs }`，
   客户端直接替换本地那一行，再用本窗口的水线重算，就与「刚好拉了一次轮询」完全等价；
   `total` 是这次带了几行（= `bots.length`）；`reason` 说明为什么发。
-- **没有「未读几条」**：已读水线只存在浏览器（localStorage），服务端不存，所以这里给的是**行**，不是计数。
+- **没有「未读几条」**：已读水线的权威在服务端 `bot_read_watermarks`（经 `advanceReadWatermark` 做 `MAX` 合并）；SSE `read` 与 `/api/unread` 是同步路径，浏览器 `localStorage`（`pibot:last_read_watermarks`）只是快缓存。所以这里给的是**行**（`latestSeq` / `recentSeqs`），不是服务端算好的「未读几条」。
 - **挂点**：① 一条**算未读**的 entry（`countsAsUnread()`：有正文的助手轮次 / 跨 Bot 消息 / 定时结果卡 / Bot 发来的文件）
   落到某个 **dm** 上——助手一轮结束、工单回执入库（回执是父会话里的 `app.bot-message`）都走这条，钩子在
   `ConversationService.subscribe` 的追加回调里（`onUnreadAppended`）；② 工单状态变化（`queued→running` / 终态 /

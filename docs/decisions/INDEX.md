@@ -33,13 +33,13 @@
 
 | 编号 | 说明 |
 | --- | --- |
-| D78 | 1–266 之间没有这个标题。正文 L89 提到它【待查】。 |
+| D78 | 1–266 之间没有这个标题（被引用但无标题）。正文 L89 提到它。 |
 | D93 | 1–266 之间没有这个标题，正文也没有提到。 |
 | D94 | 1–266 之间没有这个标题，正文也没有提到。 |
 | D96 | 1–266 之间没有这个标题，正文也没有提到。 |
 | D97 | 1–266 之间没有这个标题，正文也没有提到。 |
 | D143 | 1–266 之间没有这个标题，正文也没有提到。 |
-| D225 | 1–266 之间没有这个标题。正文 L4260、L4283、L4291 提到它【待查】。 |
+| D225 | 1–266 之间没有这个标题（被引用但无标题）。正文 L4260、L4283、L4291 提到它。 |
 
 ### 同号补充（并入主行，不是重号）
 
@@ -298,7 +298,7 @@
 | D235 | 2026-11-14 | 移除命令沙箱、硬禁区、shell 环境变量过滤与 Bot 级 `allowSsh` 设置（推翻 D233 / D234） | 已落地 | [L4505](../archive/decisions-history.md#L4505) |
 | D236 | 2026-11-14 | 可选单密码访问闸门（局域网 / Tailscale 自托管；默认关闭） | 已落地 | [L4522](../archive/decisions-history.md#L4522) |
 | D237 | 2026-11-15 | 对话页顶栏窄屏收纳：只留未读与新话题，其余收进「更多」（CSS 断点，桌面端零改动） | 已落地 | [L4548](../archive/decisions-history.md#L4548) |
-| D238 | 2026-11-15 | 跨会话记忆整理（dream）的模型与思考级别改成全局设置 | 已落地 | [L4573](../archive/decisions-history.md#L4573) |
+| D238 | 2026-11-15 | 跨会话记忆整理（dream）的模型与思考级别改成全局设置 | 已被 D253 取代 | [L4573](../archive/decisions-history.md#L4573) |
 | D239 | 2026-11-15 | 用户用文字回复了，决定卡也要收起（新增关闭原因 `answered_by_text`，只由「用户自己发消息」这条路由触发） | 已落地 | [L4601](../archive/decisions-history.md#L4601) |
 | D240 | 2026-11-15 | 分身回执的排队副本：在「回执真正写进去之后」按 `taskId` 清场（挂点必须是刷桶器，不是终态投递） | 已落地 | [L4628](../archive/decisions-history.md#L4628) |
 | D241 | 2026-11-16 | 能力清单末尾增加「需要先 `tool_search` 才可用的工具」索引节（补齐 21 个内置延迟工具名与极简说明） | 已落地 | [L4652](../archive/decisions-history.md#L4652) |
@@ -352,14 +352,15 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 | D137 | 2554 | 已落地 | 正文「状态」已写已落地。master 的 BotDb.createHotPathIndexes() 与正文一致。 |
 | D138 | 2573 | 已落地 | 正文仍写「已实现，待评审」（写在合并前）。feat/upgrade-guard 已由 PR #98 合入当前 master，src/cli/upgrade-guard.ts 在主线上。原文不改，索引按主线判定为已落地。 |
 | D141 | 2623 | 已落地 | PR #108 已合入（合并提交 64a2143），src/domain/agents-md.ts 之外的五处小修在主线；索引按主线判定。 |
-| D142 | 2641 | 已落地 | PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.mjs 存在。迁移脚本要发版后手动跑，但决定本身已落地。 |
+| D142 | 2641 | 已落地 | PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.ts 存在。迁移脚本要发版后手动跑，但决定本身已落地。 |
 | D144 | 2656 | 已落地 | PR #123 已合入（合并提交 8f9b52f），src/domain/agents-md.ts 的 AGENTS_PROMPT_LIMIT=8000 与【必读】注入在主线。 |
-| D145 | 2675 | 已落地 | PR #118 已合入（合并提交 2b83bd9），web/budget.json、web/scripts/budget.mjs、唯一 outDir 的 check:web 都在主线。 |
+| D145 | 2675 | 已落地 | PR #118 已合入（合并提交 2b83bd9），唯一 outDir 的 check:web 在主线。其后前端体积预算门禁已移除：web/budget.json 与 web/scripts/budget.mjs 不再存在（见 CHANGELOG #318）；现行长度预算在 prompts/budget.json。 |
 | D146 | 2701 | 已落地 | PR #126 已合入（合并提交 1903119），failure_reason 三值与卡片「继续」在主线。 |
 | D147 | 2722 | 已落地 | PR #128 已合入（合并提交 fc47e3a），全部停止的显式逐项取消在主线。 |
 | D148 | 2739 | 已落地 | PR #132 已合入（合并提交 f7b1e04），app.work-progress / work_decisions 在主线。 |
 | D149 | 2756 | 已落地 | PR #133 已合入（合并提交 c1ea212），app.subagent_run v2 与 continueId 在主线。 |
 | D150 | 2776 | 已落地 | PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。 |
+| D238 | 4573 | 已被 D253 取代 | D253 已下线自动记忆整理（dream），本条将 dream 模型与思考级别改成全局设置的功能不再有效。 |
 
 ## 待人工校对清单
 

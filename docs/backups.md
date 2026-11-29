@@ -5,7 +5,7 @@
 
 ## 为什么不是 `cp`
 
-三个库都在 WAL 模式（`openDb()` 设的），`cp bot.db` 会漏掉 `-wal` 里已提交的内容 —— 拷出来是一个
+核心库都在 WAL 模式（`openDb()` 设的；`runtime.db` 由 pi-durable 打开，同样是 WAL），`cp bot.db` 会漏掉 `-wal` 里已提交的内容 —— 拷出来是一个
 **看起来合法**的坏文件。备份一律走 SQLite 自己：`backupDatabases()`（`src/cli/upgrade-guard.ts`）用
 `VACUUM INTO` 生成一份去碎片、自洽的副本，再用 `PRAGMA integrity_check` 验一遍。`runtime.db` 属于
 pi-durable，用只读连接读，不写。
@@ -28,8 +28,7 @@ pi-durable，用只读连接读，不写。
 
 每日一轮产出：
 
-- `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db` —— 三个库。`memory.db` 不在升级备份的
-  `BACKUP_TARGETS` 里（它能重建），但每日归档还要回答「上周删掉的那条记忆」，所以带上。
+- `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db`、`extensions-<stamp>.db` —— 每日备份四库（`DAILY_BACKUP_TARGETS`：`bot.db` / `memory.db` / `runtime.db` / `extensions.db`）。升级备份（`BACKUP_TARGETS`）是三份：`bot.db` / `runtime.db` / `extensions.db`。代码注释把升级备份省略 `memory.db` 当作有意省略（「它是可按需重建的索引」）；是否改为纳入升级备份，仍待仓库维护者授权，确认前不改 `BACKUP_TARGETS`。每日归档还要回答「上周删掉的那条记忆」，所以每日备份仍带上 `memory.db`。
 - `bots-<stamp>.tar` —— 整个 `bots/`（人设、`home/`、`memory/`、`skills/`、`uploads/`）。**先写
   `bots-<stamp>.tar.tmp`，`tar -tf` 自检通过后 `rename` 成最终名**：同目录内 `rename` 是原子的，所以最终
   文件名只指向完整归档。tar 中途失败时 tmp 与最终名都删掉，进程被杀留下的 `*.tar.tmp` 由下一轮清（mtime
@@ -137,9 +136,10 @@ bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类
 mv ~/.pi-bot ~/.pi-bot.before-restore
 # 3. 放回库与 Bot 目录
 mkdir -p ~/.pi-bot/backups
-cp ~/.pi-bot.before-restore/backups/daily/bot-<stamp>.db      ~/.pi-bot/bot.db
-cp ~/.pi-bot.before-restore/backups/daily/memory-<stamp>.db   ~/.pi-bot/memory.db
-cp ~/.pi-bot.before-restore/backups/daily/runtime-<stamp>.db  ~/.pi-bot/runtime.db
+cp ~/.pi-bot.before-restore/backups/daily/bot-<stamp>.db         ~/.pi-bot/bot.db
+cp ~/.pi-bot.before-restore/backups/daily/memory-<stamp>.db      ~/.pi-bot/memory.db
+cp ~/.pi-bot.before-restore/backups/daily/runtime-<stamp>.db     ~/.pi-bot/runtime.db
+cp ~/.pi-bot.before-restore/backups/daily/extensions-<stamp>.db  ~/.pi-bot/extensions.db
 tar -xf ~/.pi-bot.before-restore/backups/daily/bots-<stamp>.tar -C ~/.pi-bot
 # 4. 起服务；/health 的 migrations.version 应当是 1
 ```

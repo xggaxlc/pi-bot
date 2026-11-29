@@ -33,7 +33,7 @@
   },
   "D142": {
     "status": "已落地",
-    "note": "PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.mjs 存在。迁移脚本要发版后手动跑，但决定本身已落地。"
+    "note": "PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.ts 存在。迁移脚本要发版后手动跑，但决定本身已落地。"
   },
   "D144": {
     "status": "已落地",
@@ -41,7 +41,7 @@
   },
   "D145": {
     "status": "已落地",
-    "note": "PR #118 已合入（合并提交 2b83bd9），web/budget.json、web/scripts/budget.mjs、唯一 outDir 的 check:web 都在主线。"
+    "note": "PR #118 已合入（合并提交 2b83bd9），唯一 outDir 的 check:web 在主线。其后前端体积预算门禁已移除：web/budget.json 与 web/scripts/budget.mjs 不再存在（见 CHANGELOG #318）；现行长度预算在 prompts/budget.json。"
   },
   "D146": {
     "status": "已落地",
@@ -62,5 +62,9 @@
   "D150": {
     "status": "已落地",
     "note": "PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。"
+  },
+  "D238": {
+    "status": "已被 D253 取代",
+    "note": "D253 已下线自动记忆整理（dream），本条将 dream 模型与思考级别改成全局设置的功能不再有效。"
   }
 }

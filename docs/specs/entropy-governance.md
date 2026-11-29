@@ -5,7 +5,7 @@
 - **锁定基线**：`master` `ed20b8a67b56b682c59965e4dfc00f14d14fc6fb`（Merge #548 `fix/mobile-attach-feedback`；根与 `web/package.json` 均为 `0.38.18`）。#546（D264）、#547（D265）已在该 SHA。提交时间 2026-11-28 23:35:20 UTC，即 **2026-11-29 07:35（Asia/Shanghai）**。
 - **CHANGELOG**：撰写时对照基线看到顶部已有未发布的 `v0.38.19`。该条目内容是 #547 列表瘦身与 #548 手机附件反馈，不是本治理方案写进去的。
 - **本文性质**：已定案的可实施方案。不是立即重构，也不是各方盘点报告的拼接。实施按本文批次进行：改代码的人按批实现并补测试，不擅自扩大范围；涉及可见界面的变更要做体验复看；每批按 §3.0 验收，合入前跑全量 `npm run check`；实施中不改判本文定案。**是否合并每一批，由仓库维护者决定。**
-- **分析阶段**：未改产品代码、未跑迁移或 CI、未跑 `npm test` / `npm run check`。不得声称当前 SHA 全量 check 已绿（见 §4 第 8 项）。**合并 #550 只着陆本方案与文档地图链接，不等于第 0 批完成**；第 0 批其余现行文档口径对齐仍待后续 PR。本文件在草稿 PR 中提交；分析阶段仅提交方案与地图。
+- **分析阶段**：未改产品代码、未跑迁移或 CI、未跑 `npm test` / `npm run check`。不得声称当前 SHA 全量 check 已绿（见 §4 第 8 项）。**本 PR（#550，分支 `docs/entropy-governance`）是本波集成分支**：方案与文档地图已在本分支，第 0 批及后续批次以单独 commit 叠入；master 仍等仓库维护者明确说合再合并。
 
 ---
 
@@ -230,7 +230,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### 第 0 批 — 文档口径对齐（不改备份行为）
 
-- **范围声明**：**合并 #550 只着陆本方案与文档地图链接，不等于第 0 批完成。** 第 0 批其余现行文档对齐仍待后续 PR。本批下列清单是后续文档 PR 的工作范围，不要把「方案已合入」读成「口径已全部改完」。
+- **范围声明**：**本 PR（#550）是本波集成分支。** 第 0 批及后续批次以单独 commit 叠入本分支，不另开 PR；master 仍等仓库维护者明确说合再合并。本批下列清单是本批工作范围。
 - **目标**：让现行架构文档与代码一致，消除会误导后续重构的谎言。不改运行时行为，不改备份目标，不改 CI yaml。
 - **对应准则**：SSOT（文档向代码对齐）、Enforceable Architecture 的前置（先有真话，第 1 / 7 批再加对拍）。
 - **触及的文件 / 模块**（实施前以 `rg` 再扫一遍，下表是对照基线与盘点的起点）：
@@ -245,7 +245,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   - （可选顺手）`docs/ROADMAP.md` 开篇「当前主线」版本与索引进度各改一句，与现行发版对齐（package `0.38.18`、INDEX 最大 D266），并注明以 `package.json` / INDEX 为准。不重写整份阶段表。
 - **步骤**：
   1. 按上表逐条改现行文档，不改 `docs/archive/` 决策原文。
-  2. 把本文合入 `docs/specs/entropy-governance.md`，并在 `docs/README.md`、`docs/specs/README.md`、architecture README、AGENTS 地图各加一行（#550 已做这一步；其余步骤仍待后续 PR）。
+  2. 把本文合入 `docs/specs/entropy-governance.md`，并在 `docs/README.md`、`docs/specs/README.md`、architecture README、AGENTS 地图各加一行（#550 初稿已加地图链接；本批完成其余口径对齐）。
   3. 备份文档写清两套名单：**每日** `bot.db` / `memory.db` / `runtime.db` / `extensions.db`；**升级** `bot.db` / `runtime.db` / `extensions.db`（代码注释视 `memory.db` 为可重建索引，这是有意省略）。倾向纳入的讨论留在 §4 第 3 项，等仓库维护者授权；不改 `BACKUP_TARGETS`。
   4. 修正上列决策索引具体谎言，并跑 `node scripts/decisions-index.mjs`（不要手改 `INDEX.md`）。
   5. 把 CI 相关文档改成与 §4 第 4 项已核实的分层事实一致，仍不改 yaml。
@@ -609,8 +609,8 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 | 任务 | 批次 | 备注 |
 | --- | --- | --- |
-| 改已读水线、四库、uploads 鉴权叠加、schema 版本口径、collab 过时拒绝文案与 `executionConversationId` 定位、`desktop-*.ts` barrel、已核实的索引谎言（D238/D253、D17/D78、过时 overrides）等文档；CI 文档改成已核实的分层事实 | 0 | 不改备份代码、不改 CI yaml；**#550 只着陆方案与地图，这些仍待后续 PR** |
-| 合入本文到 `docs/specs/entropy-governance.md` 并挂地图 | 0 | #550 已提交文档与地图链接，不等于第 0 批完成 |
+| 改已读水线、四库、uploads 鉴权叠加、schema 版本口径、collab 过时拒绝文案与 `executionConversationId` 定位、`desktop-*.ts` barrel、已核实的索引谎言（D238/D253、D17/D78、过时 overrides）等文档；CI 文档改成已核实的分层事实 | 0 | 不改备份代码、不改 CI yaml；本 PR 是本波集成分支，本批以单独 commit 叠入，master 仍等仓库维护者明确说合再合并 |
+| 合入本文到 `docs/specs/entropy-governance.md` 并挂地图 | 0 | #550 初稿已加方案与地图链接；其余口径对齐叠入同一 PR |
 | （可选）ROADMAP 开篇版本与索引进度各改一句 | 0 | 不重写整份阶段表 |
 | 在 git 工作副本上跑一次当前 `npm run check` 并记录结果 | 准备 | 满足 §4 第 8 项；不声称历史盘点已绿 |
 | 接入 `decisions-index --check`、`check-docs-links`、test tsc，对齐 AGENTS / 钩子说明（允许子集）；库内禁 `console.*`、测试禁写死 `../web/src`（先 report-only）；import 分层基线扫描 | 1 | test tsc 若债深则按第 1 批两步走；SecretInput 白名单不得晚于第 8 批开工 |

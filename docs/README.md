@@ -38,4 +38,4 @@
 1. **新增决策**：当天追加到 [`archive/decisions-history.md`](archive/decisions-history.md) 末尾（编号不重排、不补空号），然后运行 `node scripts/decisions-index.mjs` 重新生成 [`decisions/INDEX.md`](decisions/INDEX.md)，不要手改索引。被推翻的旧结论在原文里标注「已被取代」，不静默删除。
 2. **一致与去重**：协作以 `bot-collaboration-v2.md` 和 [`architecture/collab.md`](architecture/collab.md) 为准。实现与文档不一致时，改代码或改文档，不要留两套事实。会让用户失联或数据不可逆的规则写 [`AGENTS.md`](../AGENTS.md) 红线；具体现象与原因写 [`architecture/pitfalls.md`](architecture/pitfalls.md)，并在 `AGENTS.md` §5 坑表只留一行索引。
 3. **链接检查**：移动文档或改了相对链接，同 PR 运行 `node scripts/check-docs-links.mjs`，必须 0 条失效。
-4. **部署事实脱敏**：不要把真实主机名、绝对路径、端口分配写进仓库。`npm run check:deploy-facts`（CI 与 pre-push 都跑）拦截个人家目录、部署目录、`*.local` / `*.ts.net` 主机名与非示例私网地址；真实值写在 gitignore 的根目录 `AGENTS.local.md`。
+4. **部署事实脱敏**：不要把真实主机名、绝对路径、端口分配写进仓库。`npm run check:deploy-facts`（本地 `npm run check` 与 pre-push 都跑）拦截个人家目录、部署目录、`*.local` / `*.ts.net` 主机名与非示例私网地址；真实值写在 gitignore 的根目录 `AGENTS.local.md`。不要写成「每个 PR 都跑 GitHub CI」：工作流 yaml 仍在，远程开关目前是 `disabled_manually`。

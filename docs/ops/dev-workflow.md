@@ -101,11 +101,11 @@ cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
 - 确认无碍时可临时跳过：`git push --no-verify`。纯文档改动、工作区没装 web 依赖时可以用；回执里要写明原因。
 - `npm run lint`（oxlint）**故意不阻断**：现在全仓 0 warning，但 lint 是提醒不是门禁，一个风格问题不该卡住推送。等 warning 能长期保持清零，再考虑给它加 `--deny-warnings` 并改成阻断（D224）。
-- CI 跑同一个脚本（`.github/workflows/ci.yml` 的 `Web typecheck and build (check:web)` 步骤），本地与 CI 口径一致；但 Actions 免费额度不稳（出现过 jobs = 0 的假失败），**门禁以本地为准**。
+- 门禁以本地 `npm run check` 为准。`.github/workflows/ci.yml` 里仍定义了与本地同类的步骤（含 `Web typecheck and build (check:web)`），yaml 对 `master` 的 PR / push 触发器也还在；但该工作流远程开关目前是 `disabled_manually`，这些触发器现在不会实际跑，重新打开不必先改 yaml。最近一次运行：2026-11-11T15:24:51Z（Asia/Shanghai **2026-11-11 23:24:51**），`conclusion=failure`，`event=pull_request`，`head_branch=feat/wf-store`。本波不改 CI yaml、不擅自重新启用。
 
-### 2.2 CI 等价检查：空 HOME 跑一遍（防「靠机器状态绿」）——**合并前跑，不是每单跑**
+### 2.2 空 HOME 跑一遍（防「靠机器状态绿」）——**合并前跑，不是每单跑**
 
-CI 的 `ubuntu-latest` runner 上 `HOME` 是个干净目录，开发机上却不是：任何**读 `$HOME` 下文件**的测试都会「本地绿、CI 红」。模型目录就是这么中枪的——`resolveModelsJsonPath()` 缺省读 `~/.pi/agent/models.json`，D152（G-14）之后「一个厂商都没配」是**产品正确行为**（目录为空、发送前抛 `NoModelConfiguredError`），于是 CI 上 4 条用例红、开发机上全绿。
+当初引入这条，是因为 GitHub Actions 的 `ubuntu-latest` runner 上 `HOME` 是个干净目录，开发机上却不是：任何**读 `$HOME` 下文件**的测试都会「本地绿、远程红」。模型目录就是这么中枪的——`resolveModelsJsonPath()` 缺省读 `~/.pi/agent/models.json`，D152（G-14）之后「一个厂商都没配」是**产品正确行为**（目录为空、发送前抛 `NoModelConfiguredError`），于是当时远程 CI 上 4 条用例红、开发机上全绿。该工作流远程目前为 `disabled_manually`（见 §2.1），但这个检查本身仍然有用：合并到 `master` 前由维护者跑一次，不依赖远程 CI 是否启用。
 
 **什么时候跑**（D224 从「每单必跑」降级）：合并到 `master` 前由 PM 跑一次，另在有夜间门禁的机器上每天跑；单个 PR 不再强制。改过 `test/` 或 `src/runtime/models.ts` / `src/domain/providers.ts` 的 PR，作者建议自己先跑一遍，省得在合并点才发现：
 
@@ -116,7 +116,7 @@ HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts       
 
 - **不要**把这个 `HOME` 写进 `npm test` 的默认值：那会掩盖「测试依赖了机器状态」这条信息。依赖得由**测试自己声明**，而不是门禁统一喂一个空 HOME。
 - 依赖模型目录的测试写法：在 `await import('../src/server.js')` **之前**加一行 `import './helpers/hermetic-models.js'`——它把 `PI_MODELS_PATH` 钉到 `test/fixtures/models.json` 的**进程私有副本**（纯本地假厂商，不可达 baseUrl；副本是为了让 pi-coding-agent 的 `models-store.json` 落在临时目录而不是仓库里）；已经自己设置 `PI_MODELS_PATH` 的用例（`no-model-guidance` / `providers-api` / `trash` 等）不受影响，因为夹具只填**默认值**。
-- `test/models-hermetic.test.ts` 守着这条：它自己把 `HOME` 换成空目录再断言目录解析到夹具，并静态检查「凡是启动 app 又看模型目录的测试文件都必须显式给出目录」。新写的用例忘了带目录，普通 `npm test` 在开发机上就会红，不用等 CI。
+- `test/models-hermetic.test.ts` 守着这条：它自己把 `HOME` 换成空目录再断言目录解析到夹具，并静态检查「凡是启动 app 又看模型目录的测试文件都必须显式给出目录」。新写的用例忘了带目录，普通 `npm test` 在开发机上就会红，不必等远程 CI。
 
 ### 2.3 工具链（D224）
 
@@ -173,14 +173,14 @@ rm -rf <dev-data-dir>
 ```bash
 git checkout -b feat/<name> origin/master
 # ...改代码...
-npm run check          # check:deploy-facts + typecheck + check:web + lint + test
+npm run check          # 以 package.json 的 check 脚本为准；必须全绿
 git push -u origin feat/<name>
 gh pr create --base master --title "..." --body "..."
-# 本地门禁必须全绿（npm run check），CI 当前停用
+# 门禁以本地 npm run check 为准。GitHub Actions 工作流 CI 远程为 disabled_manually（yaml 触发器仍在）
 gh pr merge <num> --squash --delete-branch
 ```
 
-5. CI 当前停用（workflow `disabled_manually`），门禁全本地串行跑（`npm run check`）：`npm run check:deploy-facts` → `npm run typecheck` → `npm run lint` → `npm run check:web` → `npm test`。
+5. 门禁以本地 `npm run check` 为准（配方见 `package.json`，不要在文档里另写一份过时清单）。GitHub Actions 工作流 `CI` 远程开关目前是 `disabled_manually`；yaml 对 `master` 的 PR / push 触发器仍在，重新打开不必先改 yaml。不要写成「每个 PR 都跑 CI」，也不要把「当前停用」说成 yaml 已被删或改掉。本波不改 CI yaml、不擅自重新启用。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。

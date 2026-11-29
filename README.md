@@ -41,13 +41,13 @@
 
 - **用户上传**：图片可进入模型上下文，其余文档与压缩包落盘并在会话中展示。
 - **Bot 投递（`send_file`）**：从工作区向会话发文件（图片内联预览、其他文件卡片下载），路径越界拦截、扩展名与文件头校验、随机文件名且**不写入模型上下文**。
-- **每日备份与两级回收站**：每日子进程 `VACUUM INTO` 校验三库并打包 `bots/`；删除 Bot 与过期附件分别进入 `trash/` 与 `trash/uploads/` 保留 7 天，可查看与恢复。
+- **每日备份与两级回收站**：每日子进程 `VACUUM INTO` 校验四库（`bot.db` / `memory.db` / `runtime.db` / `extensions.db`）并打包 `bots/`；删除 Bot 与过期附件分别进入 `trash/` 与 `trash/uploads/` 保留 7 天，可查看与恢复。
 
 ### 运维与质量
 
 - CLI：`pi-bot start` / `status` / `logs` / `doctor` / `update` / `restart`。
 - **一键平滑升级**：类型门禁 → 前端构建 → 重启 → 探活（失败自动回滚）；前端产物内容 hash 寻址，无需手动清缓存。
-- 门禁全本地串行（CI 当前停用），在提交与合并前运行安全扫描、类型检查、lint、前端构建验证与全量测试。
+- 门禁以本地 `npm run check` 串行为准（GitHub Actions 工作流 `CI` 远程为 `disabled_manually`，yaml 触发器仍在），在提交与合并前运行安全扫描、类型检查、lint、前端构建验证与全量测试。
 
 ---
 
@@ -83,7 +83,7 @@ pi-bot/                               # 核心源码仓
 └── scripts/                          # 门禁与运维脚本（check-deploy-facts, check-docs-links, prompt-snapshot/eval, rollback-check 等）
 
 ~/.pi-bot/                            # 运行时数据目录（与代码仓物理隔离，支持 PI_BOT_DATA 自定义）
-├── bot.db / runtime.db / memory.db   # 业务/看板库、Durable 运行时库、记忆索引库
+├── bot.db / runtime.db / memory.db / extensions.db  # 业务/看板库、Durable 运行时库、记忆索引库、扩展元数据库
 ├── USER.md / settings.yaml / groups.yaml
 ├── environments.yaml                 # 全局远程机器资产池（0o600 权限）
 ├── mcp.json                          # MCP 服务客户端配置
@@ -166,7 +166,7 @@ pi-bot restart
 | 命令 | 用途 | 说明 |
 |---|---|---|
 | `pi-bot update` | 全自动平滑更新 | 在途检查 → ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活 |
-| `pi-bot status` / `doctor` / `restart` | 运行态诊断与重启 | 查看 PID 锁与端口占用、依赖与三库自检、平滑重启 |
+| `pi-bot status` / `doctor` / `restart` | 运行态诊断与重启 | 查看 PID 锁与端口占用、依赖与库文件自检（doctor 目前检查 `runtime.db` / `bot.db` / `memory.db`，不含 `extensions.db`）、平滑重启 |
 | `pi-bot logs -f` / `--work <id>` | 日志追踪与过滤 | `--work <id>` 按 `taskId` / `conversationId` 过滤日志 |
 | `npm run check` | 本地全量门禁 | 依次运行 `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test` |
 | `npm run check:deploy-facts` | 部署事实扫描 | 拦截真实主机名、个人家目录路径与非示例私网 IP |
@@ -183,18 +183,9 @@ pi-bot restart
 
 ## 🧪 持续集成（CI）
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在每个 PR 与 `master` push 上运行（`ubuntu-latest` / Node 24）：
+门禁以本地 `npm run check` 为准。GitHub Actions 工作流 `CI`（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）的 yaml 仍为 `master` 的 PR / push 定义了触发器（`ubuntu-latest` / Node 24，步骤与本地 check 同类），但远程开关目前是 `disabled_manually`，因此这些触发器现在不会实际跑。重新打开不必先改 yaml。最近一次运行的 `created_at` 为 2026-11-11T15:24:51Z（Asia/Shanghai **2026-11-11 23:24:51**），`conclusion=failure`，`event=pull_request`，`head_branch=feat/wf-store`。本仓库不擅自改 yaml、也不擅自重新启用该工作流。
 
-```bash
-npm ci && cd web && npm ci && cd ..
-npm run check:deploy-facts
-npm run typecheck
-npm run lint
-npm run check:web
-npm test
-```
-
-本地等价门禁为 `npm run check`。如需在本地 `git push` 前自动运行检查，可执行 `git config core.hooksPath .githooks`（用法见 [`docs/ops/dev-workflow.md`](docs/ops/dev-workflow.md) §2.1）。
+如需在本地 `git push` 前自动运行检查，可执行 `git config core.hooksPath .githooks`（用法见 [`docs/ops/dev-workflow.md`](docs/ops/dev-workflow.md) §2.1）。钩子是 `check` 的更快子集，具体命令以钩子文件与 `dev-workflow.md` 为准，不要把它写成「等于全量 check」。
 
 ---
 
@@ -203,7 +194,7 @@ npm test
 1. **生产与开发环境物理隔离**：生产位置与运维负责人写在根目录 `AGENTS.local.md`（不入库；模板 [`AGENTS.local.example.md`](AGENTS.local.example.md)）。日常开发在独立 worktree 与隔离 `PI_BOT_PORT` / `PI_BOT_DATA` 进行，禁止在生产目录修改或构建；Agent 不得自行升级或重启生产。
 2. **真实主机与凭证隔离**：研发与测试严禁向 `~/.ssh/config` 中的真实主机发起未授权连接；私钥明文绝不写入配置或注入模型提示词，SSH 报错与日志自动脱敏。
 3. **远端路径与边界控制**：`remote_bash` 及会话绑定环境后的读写工具均校验工作目录边界；外部网页/搜索/MCP/远端命令输出统一标记不可信边界，防提示注入与 SSRF（详见 [`docs/architecture/backend-structure.md`](docs/architecture/backend-structure.md)）。
-4. **代码协作规范**：独立 worktree 开分支 → 过 `npm run check` → 发 PR → 经 review 与 CI 通过后由维护者合并并按节奏发版。
+4. **代码协作规范**：独立 worktree 开分支 → 过本地 `npm run check` → 发 PR → 经 review 后由维护者合并并按节奏发版。不要写成「每个 PR 都跑 GitHub CI」：工作流 yaml 仍在，但远程目前为 `disabled_manually`（见上文「持续集成」）。
 5. **局域网访问密码（可选，默认关闭）**：将密码写入 `<数据目录>/auth.password` 首行（`chmod 600`），或通过环境变量 `PI_BOT_PASSWORD` 启动服务，即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 D236）。
 
 ---

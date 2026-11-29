@@ -432,7 +432,7 @@ function render(model) {
   for (const id of gaps) {
     const shown = citeLines(lines, id);
     const note = shown.length
-      ? `1–${max} 之间没有这个标题。正文 ${shown.map((n) => `L${n}`).join("、")} 提到它【待查】。`
+      ? `1–${max} 之间没有这个标题（被引用但无标题）。正文 ${shown.map((n) => `L${n}`).join("、")} 提到它。`
       : `1–${max} 之间没有这个标题，正文也没有提到。`;
     out.push(`| ${id} | ${cell(note)} |`);
   }

@@ -1,6 +1,6 @@
 # v2 架构模块化重构方案（M1–M4）
 
-本规格书定义 `pi-bot` v2 架构模块化重构（里程碑 **M1–M4**）的目标结构、模块职责、兼容边界与验收门禁。所有拆分均以**去除历史包袱、单一职责、契约单一数据源、零行为回归**为原则，不引入兼容旧形态的冗余旁路。
+本规格书定义 `pi-bot` v2 架构模块化重构（里程碑 **M1–M4**）的目标结构、模块职责、兼容边界与验收门禁。所有拆分均以**去除历史包袱、单一职责、契约单一数据源、零行为回归**为原则，不引入兼容旧形态的冗余旁路。文中的 `BOT_DB_SCHEMA_VERSION = 5` 是该方案冻结时的值，**不是现行版本**；现行值以 `src/db/schema.ts` 为准。
 
 - 现行红线与协作不变量见 [`../../AGENTS.md`](../../AGENTS.md)、[`../architecture/collab.md`](../architecture/collab.md) 与 [`../architecture/data-model.md`](../architecture/data-model.md)。
 - 架构总览与目录对照见 [`../architecture/backend-structure.md`](../architecture/backend-structure.md)；阶段里程碑见 [`../ROADMAP.md`](../ROADMAP.md)。
@@ -43,7 +43,7 @@
 ### 1.3 收拢桌面虚拟显示模块到 `src/runtime/desktop/`
 
 - 将 `src/runtime/desktop-service.ts`、`desktop-rfb.ts`、`desktop-rfb-wire.ts`、`desktop-env.ts`、`desktop-des.ts` 的实现迁入 `src/runtime/desktop/`（`service.ts`、`rfb.ts`、`rfb-wire.ts`、`env.ts`、`des.ts` 等对应文件）。
-- 在原 `src/runtime/desktop-*.ts` 位置保留轻薄的 `export * from './desktop/...'` barrel，保证 `src/routes/desktop.ts` 与测试导入路径无缝兼容。
+- 在原 `src/runtime/desktop-*.ts` 位置保留轻薄的 `export * from './desktop/...'` barrel，保证 `src/routes/desktop.ts` 与测试导入路径无缝兼容。**这是该方案当时的迁移步骤；现行代码已无这些 barrel，实现只在 `src/runtime/desktop/`。**
 
 ### 1.4 消除 `CollabService` → `WorkService` 冗余透传、收拢 `Platform` 构造装配与移除 WeakMap 旁路
 
@@ -76,7 +76,7 @@
 
 | 模块 | 职责与核心导出 |
 | --- | --- |
-| `src/db/schema.ts` | `BOT_DB_SCHEMA_VERSION`（当前 `5`）、`migrateBotDb(db)`（含主表 DDL、`migrateScheduledDelivery`、`migrateDeferredApprovals`、调用 `createWorkItemTrashSchema` / `createThreadIndexSchema` / `createUsageSchema` 并写入 `PRAGMA user_version`）。**严禁修改任何 SQL DDL 或索引定义**（受 `test/db-schema-version.test.ts` 指纹锁守卫） |
+| `src/db/schema.ts` | `BOT_DB_SCHEMA_VERSION`（方案冻结时为 `5`，非现行值）、`migrateBotDb(db)`（含主表 DDL、`migrateScheduledDelivery`、`migrateDeferredApprovals`、调用 `createWorkItemTrashSchema` / `createThreadIndexSchema` / `createUsageSchema` 并写入 `PRAGMA user_version`）。**严禁修改任何 SQL DDL 或索引定义**（受 `test/db-schema-version.test.ts` 指纹锁守卫） |
 | `src/db/health-probe.ts` | `HEALTH_PROBE_BUSY_TIMEOUT_MS`、`HEALTH_PROBE_BUDGET_MS`、`STALE_RUNNING_LIST_LIMIT`、`StaleRunningCandidate`、`probeBotDbHealth(db, file)`、`countInFlightWork(db)`、`listStaleRunningCandidates(db, cutoff, limit)` |
 | `src/db/watermarks.ts` | 线程已读水位仓储：`getReadWatermark(db, botId)`、`listReadWatermarks(db)`、`advanceReadWatermark(db, botId, seq, now)` |
 | `src/db/work-board.ts` | `BOARD_PAGE`、`SqlQuery`、`TaskQuery`、`SubagentQuery`、`taskQuerySql`、`subagentQuerySql`、`TASK_BY_CONVERSATION_SQL`、`SUBAGENT_BY_CONVERSATION_SQL`，以及看板任务与分身运行仓储方法（`upsertTask`、`pendingChange`、`setPendingChange`、`getTask`、`tasksByRuntimeId`、`listTasks`、`taskByConversation`、`countRunning`、`recentWorkDigest`、`upsertSubagent`、`getSubagent`、`listSubagents`、`subagentByConversation`、`subagentContinuedBy`、`countRunningSubagents`、`referencedConversationIds`） |
@@ -161,6 +161,6 @@
 
 ### 5.2 回滚策略
 
-- M1–M4 为纯代码结构重构与历史遗留任务清理，不涉及数据库 schema 变更（`BOT_DB_SCHEMA_VERSION` 保持 `5`）或磁盘配置格式变更。
+- M1–M4 为纯代码结构重构与历史遗留任务清理，不涉及数据库 schema 变更（方案要求当时将 `BOT_DB_SCHEMA_VERSION` 保持为冻结值 `5`，非现行值）或磁盘配置格式变更。
 - 任意里程碑出现回归时可直接按对应 PR `git revert`，无需数据回迁脚本。
 - **已删除的 4 个旧任务定义**（`app.assignment` / `app.assignment_resume` / `app.subagent_run` / `app.scheduled_run`）：升级后它们不再有定义，历史残留的**非终态**记录只会停在 `blocked`（`missing_task`），既不执行也不恢复，更不会抛「未注册 kind」；指向它们的板行 / 分身行由启动对账收成失败并归还并发名额（`test/legacy-task-kinds.test.ts` 钉住）。所以升级不需要任何清理动作，但**在途的旧任务不会续跑**——有在途时升级闸门会先拦住（`checkInFlightWork` 把所有非终态 harness 任务算在途）。

@@ -76,7 +76,7 @@ D150 把「不往 AGENTS / system 再加一条」写成决定，不是漏做：�
 
 现在不是这样。
 
-- 每日备份在 [`MaintenanceService`](../../src/runtime/maintenance.ts)，不挂 Bot 的调度器（首用没有模型也要跑）。`server.ts:100–108` 启动。目标三个库：`DAILY_BACKUP_TARGETS`（`maintenance.ts:23`）= `bot.db` / `memory.db` / `runtime.db`。目录 `<data>/backups/daily/`（52 行），和升级备份的 `<data>/backups/` 分开，避免 `pruneBackups()` 互相删。
+- 每日备份在 [`MaintenanceService`](../../src/runtime/maintenance.ts)，不挂 Bot 的调度器（首用没有模型也要跑）。`server.ts:100–108` 启动。目标库当时为 `DAILY_BACKUP_TARGETS`（当时 `maintenance.ts:23`）= `bot.db` / `memory.db` / `runtime.db`（这是本复核冻结时的名单，**不是现行**；现行每日四库见 [`../backups.md`](../backups.md) 与 `src/runtime/maintenance.ts`）。目录 `<data>/backups/daily/`（52 行），和升级备份的 `<data>/backups/` 分开，避免 `pruneBackups()` 互相删。
 - 复制方式是 `backupDatabases()` → 子进程 `VACUUM INTO` + `integrity_check`（[`upgrade-guard.ts:797`](../../src/cli/upgrade-guard.ts) 一带，G-36 / D156 搬出主线程）。`maintenance.ts:408–417` 传入 `cleanupOnFailure: true`。保留 **7 份且 7 天**（`DAILY_KEEP` / `DAILY_KEEP_DAYS`，18 与 25 行）。另打一份 `bots-<stamp>.tar`（419 行）。`uploads/` 超过配额 80% 只备元数据。
 - 状态在 `last.json`，不写路径。`/health` 的 `backup` 读它（[`server.ts:148–151`](../../src/server.ts)）。设置「数据」页显示最近一次成功时间（[`SettingsModal.tsx:520–523`](../../web/src/features/settings/SettingsModal.tsx)）。
 - 删 Bot：[`store.ts:316`](../../src/domain/store.ts) 调 `moveBotToTrash`（[`trash.ts:96`](../../src/domain/trash.ts)），`rename` 成 `trash/<id>--<stamp>`，失败则 Bot 留在原处，禁止复制后再删源。保留 7 天（`TRASH_RETENTION_DAYS`，`trash.ts:22`），按**名字里的 stamp** 而不是 mtime。恢复 `POST /api/trash/<dirname>/restore`，目标已存在 409。设置页可恢复（`SettingsModal.tsx:229–235`、552 行一带）。

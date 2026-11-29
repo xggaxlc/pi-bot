@@ -1,16 +1,19 @@
 # 数据模型
 
-`PI_BOT_DATA` 下的三库、entry kinds、任务与分身表。从改写前的 AGENTS（项目速览、entry kinds、sqlite / uploads / workspace）迁出。行为不变量在 [`collab.md`](collab.md)，打开 sqlite 的红线在仓库根 `AGENTS.md`。
+`PI_BOT_DATA` 下的四库、entry kinds、任务与分身表。从改写前的 AGENTS（项目速览、entry kinds、sqlite / uploads / workspace）迁出。行为不变量在 [`collab.md`](collab.md)，打开 sqlite 的红线在仓库根 `AGENTS.md`。
 
-## 三库分工
+## 四库分工
 
-数据目录默认 `~/.pi-bot`，测试和开发实例必须换目录（`PI_BOT_TEST=1` 指到生产目录会直接退出）。路径定义在 `src/config.ts` 的 `PATHS`。
+数据目录默认 `~/.pi-bot`，测试和开发实例必须换目录（`PI_BOT_TEST=1` 指到生产目录会直接退出）。路径定义在 `src/config.ts` 的 `PATHS`。现行核心数据平面是四库：`bot.db` / `runtime.db` / `memory.db` / `extensions.db`。
 
 | 文件 | 谁打开 | 放什么 | 能不能当缓存删 |
 |---|---|---|---|
 | `runtime.db` | **只有 pi-durable**。业务代码不要 `openDb()`，也不要 `new DatabaseSync` | 会话、entry、harness 任务、inbox。进程内一份 | 不能。它是对话日志 |
-| `bot.db` | `src/util/db.ts` 的 `openDb()` | 看板、审批、审计、定时任务、分身跑次。见下表 | 不能。删表等于丢工单 |
+| `bot.db` | `src/util/db.ts` 的 `openDb()` | 看板、审批、审计、定时任务、分身跑次、已读水线。见下表 | 不能。删表等于丢工单 |
 | `memory.db` | 同样走 `openDb()` | 记忆镜像、变更日志、L2 召回索引。可重建 | 重建可以，当唯一副本不行。现状见 [`../memory-system.md`](../memory-system.md) |
+| `extensions.db` | 同样走 `openDb()`（`src/db/extensions.ts`，`PATHS.extensionsDb`） | Feature Extensions 的注册表、状态、交互卡、尾部提醒、entry 遥测 | 不能当唯一副本删。扩展元数据只应写在这里 |
+
+同目录还有辅助库，**不计入核心四库**：`<data>/secrets/.browser-sessions.db`（`src/runtime/browser-sessions.ts`；目录 `0700`、文件 `0600`），用于可选实例密码下的浏览器会话登记。
 
 同目录还有不是库的状态：`settings.yaml`、`groups.yaml`、`environments.yaml`、`bots/<id>/bot.yaml`、`workspaces/`、`USER.md`。`groups.yaml` 只是侧栏分组，**没有 team 层**。
 
@@ -19,7 +22,7 @@
 | 目录 | 放什么 | 保留 |
 |---|---|---|
 | `backups/` | 升级前备份（`pi-bot update`） | 5 份 |
-| `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` 三个 `.db` + `bots-<stamp>.tar` | **7 份且 7 天**，整份删 |
+| `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` / `extensions` 四个 `.db` + `bots-<stamp>.tar` | **7 份且 7 天**，整份删 |
 | `backups/daily-state.json` | 每日备份最近一轮结果（`ok` / `note` / `includesUploads`），写在 `daily/` 外 | 单文件覆盖；`pruneBackups` 按 stamp 匹配，不会误删它 |
 | `backups/retention/` | 物理删 `work_items_trash` 之前的 `bot.db`（D176） | 2 份，按份数留 |
 | `trash/` | 删掉的 Bot，目录名 `<id>--<stamp>` | 7 天，按名字里的 stamp 计 |
@@ -32,7 +35,7 @@
 
 ## `bot.db` 表
 
-列以 `src/db.ts` 的 `CREATE TABLE` 为准。这里只记分工，不抄每一列。
+列以 `src/db/schema.ts` 的 `CREATE TABLE` 为准。这里只记分工，不抄每一列。
 
 | 表 | 一行是什么 | 不要做的事 |
 |---|---|---|
@@ -113,14 +116,14 @@
 
 `work_ledger_meta` 只有一行（`id = 1`）：`phase`（当前固定写为 `'cleaned'`）、三张旧源表指纹计数（`tasks_n` / `subagent_n` / `routine_n`，新装库全为 0）、`migrated_at`。
 
-**新装与老实例（`BOT_DB_SCHEMA_VERSION = 2`，D232）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
+**新装与老实例（D232 当时 `BOT_DB_SCHEMA_VERSION = 2`；现行值以 `src/db/schema.ts` 为准，现为 **10**）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
 
 - 新装库或已清理库：`bootWorkItems()` 确保 `work_items`、`work_item_events`、`work_ledger_meta`（`phase='cleaned'`）就绪；已清理库直接返回 `noop-cleaned`。
 - 残留旧三表但**一行都没有**：没有东西可迁，`bootWorkItems()` 建空账本（已有行与 meta 不动）、删掉空的旧三表、置 `phase='cleaned'`（D232 补充）。
 - 残留旧三表有行且 `work_items` 已存在：只有 `work_ledger_meta.phase` 是 `'backfilled'` / `'cleaned'`（回填已做完）时，`bootWorkItems()` 才自动 `DROP` 残留旧三表并置 `'cleaned'`；没有 meta 行（迁移半截）抛 `WorkItemsBootError`（`exitCode = 5`），不动旧表。
 - 残留旧三表有行且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
 
-`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
+`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db/schema.ts`：现行值为 **10**。新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
 
 ### `receipts` 与 `receipt_work_items`（单写者回执 Outbox，Schema v7，D258）
 
@@ -196,7 +199,7 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 `bots/<id>/uploads/` 只由三个地方动（D115/D116）：
 
-1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/media/outbound-files.ts` 的 `randomStoredName`）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
+1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/media/outbound-files.ts` 的 `randomStoredName`）。默认未启用实例密码时，`GET /api/bots/:id/uploads/:name` 不另做登录校验，靠不可猜测的 `storedName`；把原名当 storedName，等于知道 botId 就能猜 URL。**启用实例密码后**（D236），该 GET 也走 `authGuard`，与其它 `/api/*` 一样（豁免名单只有 `/api/auth/status|login|logout` 与独立 webhook 入口，不含 uploads）。
 2. `DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**。同一个 storedName 可能被多条 entry 或排队中的 InboxDoc 引用，删前 `scanAttachmentReferences`，**只有 0 引用才 unlink**；命中扫描上限按「有人引用」处理。
 3. `UploadsGc`（启动后 2 分钟首次、之后每 24 小时）按保留期 `uploads.retentionDays` 和配额 `uploads.quotaMb` **清理**。
 
