@@ -255,6 +255,7 @@ test('ExtensionsDb manages registry, state, cards, write-through reminders, and 
 
 test('extensions.db is included in upgrade & daily backups and pruned by pruneDailyDir', async () => {
   assert.ok((BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
+  assert.ok((BACKUP_TARGETS as readonly string[]).includes('memory.db'));
   assert.ok((DAILY_BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
 
   const dataDir = path.join(ROOT, 'backup-case');

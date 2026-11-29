@@ -109,7 +109,7 @@
 
 **P6 已读水线：代码已是服务端权威，文档仍写反。** 对照基线，`backend-structure.md` 第 126 行仍写「已读水线只存在浏览器（localStorage），服务端不存」。写口是 `db/watermarks.ts` 的 `advanceReadWatermark`（MAX 合并）、`/api/unread`、SSE `read`；前端 `localStorage`（`pibot:last_read_watermarks`）只是快缓存（来自开发盘点）。
 
-**P7 文档仍写三库，代码已是四库，备份名单两套。** 对照基线：`PATHS.extensionsDb`、`db/extensions.ts`；`maintenance.ts` 的 `DAILY_BACKUP_TARGETS` 为 `bot.db`、`memory.db`、`runtime.db`、`extensions.db`。`upgrade-backup.ts` 的 `BACKUP_TARGETS` 为 `bot.db`、`runtime.db`、`extensions.db`，注释写明：「The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand.」这是代码注释里的有意省略（把它当可重建索引），但是否仍符合产品意图待确认（§4 第 3 项）。倾向把 `memory.db` 纳入升级备份，但不要写得像已经压过这一有意省略；未获仓库维护者授权前不改备份行为。`.browser-sessions.db` 的完整路径是 `<data>/secrets/.browser-sessions.db`（`src/runtime/browser-sessions.ts`；目录 0700、文件 0600），仍是辅助库、不计入核心四库。`BOT_DB_SCHEMA_VERSION` 代码为 **10**（`src/db/schema.ts` 第 37 行）；多处文档仍写 2 或 5（来自调研报告）。
+**P7 文档仍写三库，代码已是四库，备份名单两套。** 对照基线：`PATHS.extensionsDb`、`db/extensions.ts`；`maintenance.ts` 的 `DAILY_BACKUP_TARGETS` 为 `bot.db`、`memory.db`、`runtime.db`、`extensions.db`。`upgrade-backup.ts` 的 `BACKUP_TARGETS` 现为同一顺序的四份：`bot.db`、`memory.db`、`runtime.db`、`extensions.db`。原先注释把升级备份省略 `memory.db` 当作有意省略（「它是可按需重建的索引」）；2026-11-30 仓库维护者已授权改备份行为，第 36 批已把 `memory.db` 纳入升级备份，以便升级回滚时也能恢复记忆索引（§4 第 3 项）。`.browser-sessions.db` 的完整路径是 `<data>/secrets/.browser-sessions.db`（`src/runtime/browser-sessions.ts`；目录 0700、文件 0600），仍是辅助库、不计入核心四库。`BOT_DB_SCHEMA_VERSION` 代码为 **10**（`src/db/schema.ts` 第 37 行）；多处文档仍写 2 或 5（来自调研报告）。
 
 **P8 前端 API 值循环（D265 去重引入）。** 开发盘点：`subagentsFetch.ts` → `api.ts` barrel → `api/system-desktop.ts` → `api/client.ts` → `auth.ts` → `subagentsFetch.ts`。成因是鉴权失败要清分身在途缓存，分身请求又走 API barrel。对照基线：`auth.ts` 确从 `subagentsFetch` 导入 `clearSubagentInflightCache`，`api/client.ts` 导入 `markAuthRequired`。这不是已知功能 bug；后续往 `auth`/`api` 加副作用容易触发 TDZ。只写 pitfalls 不算收口。
 
@@ -502,7 +502,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | --- | --- | --- | --- |
 | 1 | 生产库里 `migrateLegacyReceiptsToOutbox` / `legacy_copies_json` 是否还有旧行（缺现场抽样） | 若长期为零并有抽样证据，可另开「删除遗留迁移」批；否则保持启动迁移 | 删除该迁移（第 3 批明确不删） |
 | 2 | `flushReceiptBatches` 是否被仓库外运维脚本依赖（仓库内测试仍有调用） | 无依赖且测试已改调 `flushPendingOnce` 后，在约定的下一正式版本删别名 | 删除弃用别名（不是第 3 批完成的前提） |
-| 3 | `upgrade-backup` 不含 `memory.db` 是否仍有意（代码注释把它当可重建索引才省略；每日备份仍含它） | 这是产品权衡（有意省略 vs 升级回滚时是否需要记忆镜像），不是「漏了第四库」。倾向纳入，但须等仓库维护者授权后再改 `BACKUP_TARGETS` 与文档，不要写得像已经压过该注释 | **未确认前不改备份行为**（第 0 批只写清现状与待确认） |
+| 3 | `upgrade-backup` 不含 `memory.db` 是否仍有意（代码注释把它当可重建索引才省略；每日备份仍含它） | 这是产品权衡（有意省略 vs 升级回滚时是否需要记忆镜像），不是「漏了第四库」。倾向纳入，但须等仓库维护者授权后再改 `BACKUP_TARGETS` 与文档，不要写得像已经压过该注释 | **未确认前不改备份行为**（第 0 批只写清现状与待确认）。2026-11-30 仓库维护者授权，已在第 36 批落地 |
 | 4 | （已核实，不再当作未知）GitHub Actions 工作流 `CI` 的远程开关与 yaml 定义，见本表下的分层事实。未查的只剩谁在何时手动停用、是否计划重新打开——那是运维意向，不影响当前远程状态 | 第 0 批把文档改成该分层事实；**本波仍不改 CI yaml、不擅自重新启用** | 文档口吻；不阻塞第 1 批接入本地 check |
 | 5 | 生产日志如何落到 `live.log`（logger 本身写 stdout/stderr；`pi-bot logs` 读已有文件；测试盘点未连生产） | 需要时补运维文档；不在本波改 logger | 无代码批依赖 |
 | 6 | 可见状态文案是否改字。须一并决定下列四组分叉（`queued` / `completed` 已是「排队中」「已完成」，不必改）：`running` 进行中 vs 执行中；`failed` 没完成 vs 执行失败；`cancelled` 已停止 vs 已中止；`timeout` 超时 vs 执行超时 | 确认后删除第 8 批的临时映射，让四处用词一致；并同步更新 `handoffDescribe.ts` 的 `GENERIC_RUNNING_PROGRESS`（「执行中」/「后台执行中」会被当占位筛掉） | 第 8 批「改字」；不阻塞词表收口与失败可见性 |
@@ -529,7 +529,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### EG-2 文档按四库书写；升级备份名单未确认前不改行为
 
-**决定**：现行数据平面写为 `bot.db` / `runtime.db` / `memory.db` / `extensions.db` 四库；`.browser-sessions.db` 位于 `<data>/secrets/.browser-sessions.db`，是辅助库，不计入核心四库。每日备份四份、升级备份三份（缺 `memory.db`）照实记录。代码注释把升级备份省略 `memory.db` 当作有意省略（可重建索引）；是否改为纳入，等仓库维护者授权，确认前不改 `BACKUP_TARGETS`。倾向可以讨论，但不得写得像已经压过该注释。
+**决定**：现行数据平面写为 `bot.db` / `runtime.db` / `memory.db` / `extensions.db` 四库；`.browser-sessions.db` 位于 `<data>/secrets/.browser-sessions.db`，是辅助库，不计入核心四库。每日备份四份、升级备份三份（缺 `memory.db`）照实记录。代码注释把升级备份省略 `memory.db` 当作有意省略（可重建索引）；是否改为纳入，等仓库维护者授权，确认前不改 `BACKUP_TARGETS`。倾向可以讨论，但不得写得像已经压过该注释。后续已授权并落地：2026-11-30 仓库维护者授权改备份行为，第 36 批已将 `memory.db` 纳入升级备份（现与每日名单同一顺序）。
 
 **理由**：代码与每日备份已含第四库；升级省略有源码注释。这是产品权衡，不是「漏了第四库」，不能在授权前改保护范围。
 
@@ -643,7 +643,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | --- | --- | --- |
 | 删除 `migrateLegacyReceiptsToOutbox` | §4 第 1 项抽样 | 现在不能定删除条件 |
 | 删除 `flushReceiptBatches` | §4 第 2 项 + 弃用周期结束 | |
-| 把 `memory.db` 纳入 `upgrade-backup` 的 `BACKUP_TARGETS` | §4 第 3 项 + 仓库维护者授权改备份行为 | 倾向可讨论，但代码注释是有意省略；未授权前不动 |
+| 把 `memory.db` 纳入 `upgrade-backup` 的 `BACKUP_TARGETS` | §4 第 3 项 + 仓库维护者授权改备份行为；已在第 36 批落地 | 升级备份现含 `memory.db`，与每日名单同一顺序 |
 | 补「生产日志如何进 live.log」运维说明 | §4 第 5 项 | |
 | 去掉状态词四组临时映射，四处可见用词统一改字，并同步 `GENERIC_RUNNING_PROGRESS` | §4 第 6 项 | 第 8 批可先收口调用、先不改字 |
 | `user-scalable` / `select-none` / `tabIndex` / 设置移动端 IA | §4 第 7 项 | 不进第 8 批 |

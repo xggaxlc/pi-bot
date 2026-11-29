@@ -28,7 +28,7 @@ pi-durable，用只读连接读，不写。
 
 每日一轮产出：
 
-- `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db`、`extensions-<stamp>.db` —— 每日备份四库（`DAILY_BACKUP_TARGETS`：`bot.db` / `memory.db` / `runtime.db` / `extensions.db`）。升级备份（`BACKUP_TARGETS`）是三份：`bot.db` / `runtime.db` / `extensions.db`。代码注释把升级备份省略 `memory.db` 当作有意省略（「它是可按需重建的索引」）；是否改为纳入升级备份，仍待仓库维护者授权，确认前不改 `BACKUP_TARGETS`。每日归档还要回答「上周删掉的那条记忆」，所以每日备份仍带上 `memory.db`。
+- `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db`、`extensions-<stamp>.db` —— 每日备份四库（`DAILY_BACKUP_TARGETS`：`bot.db` / `memory.db` / `runtime.db` / `extensions.db`）。升级备份（`BACKUP_TARGETS`）现为同一顺序的四份，含 `memory.db`，以便升级回滚时也能恢复记忆索引。每日归档还要回答「上周删掉的那条记忆」，所以每日备份仍带上 `memory.db`。
 - `bots-<stamp>.tar` —— 整个 `bots/`（人设、`home/`、`memory/`、`skills/`、`uploads/`）。**先写
   `bots-<stamp>.tar.tmp`，`tar -tf` 自检通过后 `rename` 成最终名**：同目录内 `rename` 是原子的，所以最终
   文件名只指向完整归档。tar 中途失败时 tmp 与最终名都删掉，进程被杀留下的 `*.tar.tmp` 由下一轮清（mtime

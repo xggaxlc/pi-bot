@@ -177,7 +177,7 @@ extension-authoring.ts
 - **安全边界不得放宽。** 至少包括：`SecretRefStore` 的单次消费、TTL 与 `(botId, extId, cardId)` 绑定，卡片 secret 只按服务器 schema 拦截；Host Bearer 的 timing-safe 比对；`/health` nonce（不回显即失败，不匹配则换端口换 token）；子进程环境清洗与入口文件不得越出扩展目录；git URL/ref/subpath 校验、DNS 钉死、克隆体积上限、禁用 hooks / symlink / 凭据 / SSH；路径越界与符号链接拒绝；`PI_BOT_SAFE_MODE=1` 覆盖 `testDraft`；导入默认不启用。
 - **不要把 host 和 authoring 合成一个包**，也不要新建共同的 `src/runtime/extensions/` 把两边揉在一起。
 - **不要顺手收缩 `PluginServices`**。当年拆 module 时改到真正 import 文件的边，现已落到 `runtime/extension-host-sanitize.ts → domain/external-content.ts`、`runtime/extension-authoring-git.ts → domain/net-guard.ts`。分层门禁已无允许清单；`runtime` 不得值导入 `plugins`、`db` 不得导入 `runtime`、`domain` 不得值导入 `plugins` 均为阻断规则且均为 0 边。
-- **不要改** ci.yml、`BACKUP_TARGETS`、可见状态用词、DDL / schema、`markdownRuntime`，也不要改 `docs/specs/entropy-governance.md` 正文。
+- **不要改** ci.yml、可见状态用词、DDL / schema、`markdownRuntime`，也不要改 `docs/specs/entropy-governance.md` 正文。`BACKUP_TARGETS` 已在第 36 批纳入 `memory.db`，本段不再冻结它。
 
 ## 5. 后续拆分的 Deletion Test
 

@@ -21,8 +21,7 @@ const MEASURE_STAT_BATCH = 64;
 /** How many daily backup sets are kept, this one included. */
 export const DAILY_KEEP = 7;
 /**
- * What the daily pass copies. `BACKUP_TARGETS` (the upgrade pair) deliberately omits `memory.db` — it is rebuildable
- * — but a daily archive is also the answer to "I deleted something last week", so the memory index goes in too.
+ * What the daily pass copies. Upgrade backups (`BACKUP_TARGETS`) and daily backups both include `memory.db`.
  */
 export const DAILY_BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db', 'extensions.db'] as const;
 /** How many days a daily backup set stays on disk. Count and age are both enforced. */

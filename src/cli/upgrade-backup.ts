@@ -10,8 +10,8 @@ const log = createLogger('upgrade-guard');
 /** Backup sets kept in the data directory's `backups/` folder; older ones are deleted, newest kept. */
 export const BACKUP_KEEP = 5;
 
-/** The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
-export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'extensions.db'] as const;
+/** 升级备份覆盖核心四库（含 `memory.db`），以便升级回滚时也能恢复记忆索引（§4 第 3 项已授权，第 36 批落地）。 */
+export const BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db', 'extensions.db'] as const;
 
 export interface BackupFile {
   target: string;
