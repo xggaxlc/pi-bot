@@ -3,9 +3,9 @@
 - **合入仓库路径**：[`docs/specs/entropy-governance.md`](entropy-governance.md)
 - **为何放在 `docs/specs/`，而不是 `docs/architecture/` 或 `docs/plans/`**：基线没有 `docs/plans/`；`docs/architecture/` 只写与代码一致的现行地图。本文是尚未全部落地的目标形状与可验证递进路径，与 `refactor-v2-plan.md` 同类，因此放在 `docs/specs/`。合入后挂进 `docs/README.md`、`docs/specs/README.md`、`docs/architecture/README.md` 与 `AGENTS.md` 文档地图，并在文首保留本提示，避免被当成现行实现说明书。
 - **锁定基线**：`master` `ed20b8a67b56b682c59965e4dfc00f14d14fc6fb`（Merge #548 `fix/mobile-attach-feedback`；根与 `web/package.json` 均为 `0.38.18`）。#546（D264）、#547（D265）已在该 SHA。提交时间 2026-11-28 23:35:20 UTC，即 **2026-11-29 07:35（Asia/Shanghai）**。
-- **CHANGELOG**：该 SHA 的 `CHANGELOG.md` 顶部已有未发布的 `v0.38.19` 条目（来自架构盘点，实施前对照基线核对）。
+- **CHANGELOG**：撰写时对照基线看到顶部已有未发布的 `v0.38.19`。该条目内容是 #547 列表瘦身与 #548 手机附件反馈，不是本治理方案写进去的。
 - **本文性质**：已定案的可实施方案。不是立即重构，也不是各方盘点报告的拼接。实施按本文批次进行：改代码的人按批实现并补测试，不擅自扩大范围；涉及可见界面的变更要做体验复看；每批按 §3.0 验收，合入前跑全量 `npm run check`；实施中不改判本文定案。**是否合并每一批，由仓库维护者决定。**
-- **分析阶段**：未改产品代码、未跑迁移或 CI、未跑 `npm test` / `npm run check`。不得声称当前 SHA 全量 check 已绿（见 §4 第 8 项）。本文件仅作为治理方案以草稿 PR 提交；第 0 批中其它现行文档口径对齐，按本文后续实施。
+- **分析阶段**：未改产品代码、未跑迁移或 CI、未跑 `npm test` / `npm run check`。不得声称当前 SHA 全量 check 已绿（见 §4 第 8 项）。**合并 #550 只着陆本方案与文档地图链接，不等于第 0 批完成**；第 0 批其余现行文档口径对齐仍待后续 PR。本文件在草稿 PR 中提交；分析阶段仅提交方案与地图。
 
 ---
 
@@ -109,19 +109,19 @@
 
 **P6 已读水线：代码已是服务端权威，文档仍写反。** 对照基线，`backend-structure.md` 第 126 行仍写「已读水线只存在浏览器（localStorage），服务端不存」。写口是 `db/watermarks.ts` 的 `advanceReadWatermark`（MAX 合并）、`/api/unread`、SSE `read`；前端 `localStorage`（`pibot:last_read_watermarks`）只是快缓存（来自开发盘点）。
 
-**P7 文档仍写三库，代码已是四库，备份名单两套。** 对照基线：`PATHS.extensionsDb`、`db/extensions.ts`；`maintenance.ts` 的 `DAILY_BACKUP_TARGETS` 为 `bot.db`、`memory.db`、`runtime.db`、`extensions.db`。`upgrade-backup.ts` 的 `BACKUP_TARGETS` 为 `bot.db`、`runtime.db`、`extensions.db`，注释写明：「The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand.」这是「可能有意省略」的代码证据，但是否仍符合产品意图待确认（§4 第 3 项）。建议默认把 `memory.db` 纳入升级备份；**未确认前不改备份行为**。`.browser-sessions.db` 由 `runtime/browser-sessions.ts` 写在数据目录下，是辅助库，不是第四核心库。`BOT_DB_SCHEMA_VERSION` 代码为 **10**（`src/db/schema.ts` 第 37 行）；多处文档仍写 2 或 5（来自调研报告）。
+**P7 文档仍写三库，代码已是四库，备份名单两套。** 对照基线：`PATHS.extensionsDb`、`db/extensions.ts`；`maintenance.ts` 的 `DAILY_BACKUP_TARGETS` 为 `bot.db`、`memory.db`、`runtime.db`、`extensions.db`。`upgrade-backup.ts` 的 `BACKUP_TARGETS` 为 `bot.db`、`runtime.db`、`extensions.db`，注释写明：「The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand.」这是代码注释里的有意省略（把它当可重建索引），但是否仍符合产品意图待确认（§4 第 3 项）。倾向把 `memory.db` 纳入升级备份，但不要写得像已经压过这一有意省略；未获仓库维护者授权前不改备份行为。`.browser-sessions.db` 的完整路径是 `<data>/secrets/.browser-sessions.db`（`src/runtime/browser-sessions.ts`；目录 0700、文件 0600），仍是辅助库、不计入核心四库。`BOT_DB_SCHEMA_VERSION` 代码为 **10**（`src/db/schema.ts` 第 37 行）；多处文档仍写 2 或 5（来自调研报告）。
 
 **P8 前端 API 值循环（D265 去重引入）。** 开发盘点：`subagentsFetch.ts` → `api.ts` barrel → `api/system-desktop.ts` → `api/client.ts` → `auth.ts` → `subagentsFetch.ts`。成因是鉴权失败要清分身在途缓存，分身请求又走 API barrel。对照基线：`auth.ts` 确从 `subagentsFetch` 导入 `clearSubagentInflightCache`，`api/client.ts` 导入 `markAuthRequired`。这不是已知功能 bug；后续往 `auth`/`api` 加副作用容易触发 TDZ。只写 pitfalls 不算收口。
 
 **P9 跨层与值环。** `conversation-env.ts` 值导入 `plugins/remote-tools.js` 的 `resolveRemoteEnvironment`（该函数本身只是对 `loadEnvironments()` 的查找 + 停用检查）。对照基线：`src/domain/environments.ts` **已经存在**，负责远程机器 YAML 的读写与校验；`remote-tools.ts` 已从该模块取值。应将 `resolveRemoteEnvironment` 迁入这个既有模块，而不是新建同名文件。`receipt-outbox-store.ts` 值导入 `receipt-lifecycle.ts` 的 `migrationWatchEligible`；`receipt-lifecycle.ts` 对 store 是 `import type { ReceiptOutboxRow }`。开发盘点记为值环；对照基线，运行时可能因 type import 被擦除而不成环，但双向引用仍在，后续加副作用仍危险，按定案切断。
 
-**P10 门禁配方分裂，可执行约束没有全部接到本地 check。** 对照基线，`package.json` 的 `check` 为：`check:deploy-facts && check:rg && typecheck && check:web && lint && test`。`AGENTS.md` 的单 PR 公式漏了 `check:rg`（测试盘点）。根 `tsconfig.json` 只含 `src/**/*`，不含 `test/`，与部分文档「typecheck 覆盖 src 与 test」不符。`decisions-index.mjs --check`、`check-docs-links.mjs` 已有脚本，但不在本地 `check` 里（后者只写在 CI yaml）。hooks（需 `core.hooksPath .githooks`）：pre-commit 是 `typecheck && lint && npm test`；pre-push 是 `check:deploy-facts`（阻断）→ lint（只报告）→ `check:web`（阻断）。三套集合不一致。oxlint 的 `correctness` 为 warn，warning 退出码为 0。文档对「CI 是否停用」互相矛盾（§4 第 4 项）；**门禁以本地 `npm run check` 为准，不先改 CI yaml**。
+**P10 门禁配方分裂，可执行约束没有全部接到本地 check。** 对照基线，`package.json` 的 `check` 为：`check:deploy-facts && check:rg && typecheck && check:web && lint && test`。`AGENTS.md` 的单 PR 公式漏了 `check:rg`（测试盘点）。根 `tsconfig.json` 只含 `src/**/*`，不含 `test/`，与部分文档「typecheck 覆盖 src 与 test」不符。`decisions-index.mjs --check`、`check-docs-links.mjs` 已有脚本，但不在本地 `check` 里（后者只写在 CI yaml）。hooks（需 `core.hooksPath .githooks`）：pre-commit 是 `typecheck && lint && npm test`；pre-push 是 `check:deploy-facts`（阻断）→ lint（只报告）→ `check:web`（阻断）。三套集合不一致。oxlint 的 `correctness` 为 warn，warning 退出码为 0。GitHub Actions 的远程开关与 yaml 定义是分层事实（§4 第 4 项已核实），不再当作未知；**门禁以本地 `npm run check` 为准，本波不改 CI yaml**。
 
-**P11 D260 与政策表冲突。** 对照基线：`WORK_KIND_POLICIES.assignment.canSpawnSubagent === true`，注释表仍写「能」；`test/work-kind.test.ts` 断言该值为 `true`。运行时闸门是 `session-kind`（父会话只能是主对话），调研报告称该字段在生产路径上未被读作闸门（引用只落在 `work-kind.ts` 与其测试，实施前再扫一次）。测试正在锁死过时格。
+**P11 D260 与政策表冲突。** 对照基线：`WORK_KIND_POLICIES.assignment.canSpawnSubagent === true`，注释表仍写「能」；`test/work-kind.test.ts` 断言该值为 `true`。运行时闸门是 `session-kind`（父会话只能是主对话），调研报告称该字段在生产路径上未被读作闸门（引用只落在 `work-kind.ts` 与其测试，实施前再扫一次）。测试正在锁死过时格。改该字段时的含义见第 2 批与 EG-11：`false` 只表示执行会话（任务会话）里不能再开分身，不表示禁止从主对话给该工单开分身；本批不要把它接到新的生产闸门上。
 
 **P12 UI：原语已有但未成为标准，词表分叉，失败不可见，设置路由不同源。** 来自 UI 设计报告（完整版），实施前对照基线核对调用次数：`copy/status.ts` 自称状态词唯一来源，工作详情的 `HandoffStatusBadge` / `handoffDescribe.ts` 另写「执行中 / 执行失败 / 已中止」。审批提交失败只 `console.error`；工作详情轨迹初始加载失败被吞成空列表。`ui/Sheet.tsx` 对照基线无业务调用方（死原语）。`ui/Button` / `DialogShell` 调用面窄，旁边继续手写。设置路由 `SETTINGS_TABS` 含 `memory`，设置 UI 没有对应页签（记忆走 `MemoryManagerModal`），`#/settings/memory` 会落到 `DataTab`。代码块多处写死深色 `#191816` / `#22201d` / `#181816`。工作卡、决定卡、审批卡语义不同，只该收 chrome，不该合成一张通用卡。
 
-**其它已知熵，本波只做文档或不在前 8 批改代码：** `PluginServices` 过大、`extension-host.ts` / `extension-authoring.ts` 体量、`db` 层反向依赖 `runtime`、`memory/distill-trace` → `plugins` 越界、HTTP 错误形状不统一、决策索引大量「未知」、`ROADMAP` 版本落后。这些进入第 9 批或任务池，且必须先有 import 方向约束再搬代码。
+**其它已知熵：** `PluginServices` 过大、`extension-host.ts` / `extension-authoring.ts` 体量、`db` 层反向依赖 `runtime`、`memory/distill-trace` → `plugins` 越界——这些进入第 9 批之后的 Deep Module 小批，且必须先有 import 方向约束再搬代码。HTTP 错误形状不统一、决策索引 128 条「未知」的全面校对、整份 `ROADMAP` 阶段表的日常同步，**本波不排期，见 §6.3**。已核实的具体索引与结构文档谎言（D238 仍标已落地但已被 D253 下线、D17 指向空号 D78、overrides 仍写已删的 `migrate-workspace-refs.mjs` 与 `web/budget.json`、`backend-structure.md` 仍写已删的 `desktop-*.ts` barrel）单列进第 0 批，不挂到第 9 批。
 
 ### 1.3 有意保留的分层与双轨（不是问题）
 
@@ -134,6 +134,7 @@
 - 对内技术用语可用「工单」；模型可见文本、拒绝文案、提示词走 D228（「任务会话」等）。现行 `collab.md` 若仍引用已改掉的模型可见旧句，属于文档口径问题（第 0 批修），不是要取消双轨。
 - 「排队」三词（工单 `queued`、durable submission queued、会话输入排队）文档已澄清，标识符可继续叫 queue。
 - 设置域对废弃字段「静默忽略、不迁移不删除」与 D24「不留兼容层」的张力，已是记录在案的产品取舍，逐项判断，不搞一刀切。
+- 安全档位预设（strict / standard / open）住在 `security.yaml`（`src/domain/security.ts`），`SETTINGS` 另有可覆盖的 `security.autoMode`。这是有意拆分，本波不要把安全预设折进 `SETTINGS` 注册表。不是阻断项。
 
 ---
 
@@ -148,7 +149,7 @@
 - **配置**：数据目录与展示用端口一律经过 `resolveDataDir` / `PATHS` / `DEFAULTS.port`。手写 `homedir + '.pi-bot'` 只允许出现在 `resolveDataDir` 的定义处。`upgrade-backup` 等必须分享**同一套测试守卫**，但不得被迫吃下 `config.ts` 的模块级副作用。
 - **模块边界**：`WorkDeps` 住在中性模块，切断与 `work-subagent` 的 type 环。停止原语从 `work-stop-all.ts`（或同层）直接导出，不再经 `work.ts` 跳转。`resolveRemoteEnvironment` 住在已有的 `src/domain/environments.ts`。receipt 的生命周期纯函数与 store 类型不再双向引用。前端用 `sessionReset.ts`（或同等中性模块）打断 `auth` ↔ `subagentsFetch`。
 - **前端 UI**：状态词一个词表、两种外观。失败必须可见（审批提交、handoff 轨迹加载）。语义 token（含代码表面）为色值 SSOT。`Button` 为默认 CTA；弹窗分确认层与工作台层；激活 `Sheet`；Settings / Handoff **禁止**塞进默认 `max-w-lg` 的 `DialogShell`。设置 hash 与可见页签同一源，`#/settings/memory` 不得掉进数据页。
-- **门禁**：唯一权威是本地 `npm run check`。它包含现有步骤，并接入 `decisions-index --check`、`check-docs-links`、test `tsc`。AGENTS、开发文档与钩子说明与这个配方对齐。分层 lint、password AST、`console.*` 禁令在第 9 批以可执行规则落地，先 report-only 再视情况转阻断。前端验收构建只走 `check:web` 的临时 `--outDir`，禁止用 `build:web` 覆盖正在用的 `public/`。
+- **门禁**：唯一权威是本地 `npm run check`。它包含现有步骤，并接入 `decisions-index --check`、`check-docs-links`、test `tsc`。AGENTS、开发文档与钩子说明与这个配方对齐；钩子可以是更快子集，但说明必须与真实命令一致。误伤面小的可执行规则提前：库内禁 `console.*`、测试禁写死 `../web/src` 放进第 1 批（先 report-only，若基线已为零可立即阻断）；`type="password"` / SecretInput 白名单赶在第 8 批 UI 之前或当批开头做。import 分层在第 1 批先做基线扫描；完整分层与把稳定接线从 `readWebSource` 迁到 `web-ast` 仍留第 9 批。前端验收构建只走 `check:web` 的临时 `--outDir`，禁止用 `build:web` 覆盖正在用的 `public/`。
 
 ### 2.2 写路径与模块边界（目标）
 
@@ -183,7 +184,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | 合并 `cleanUserMessageText` 与 `cleanMessageText` | 语义不同。合并会悄悄改变用户可见文本或入库文本。 |
 | 改 bind / 上传鉴权模型 / 密码政策 | 已记录的安全取舍。本波只把文档写成与现行叠加行为一致。 |
 | 仅为统一而合并 YAML+JSON，或合并 SSE 与独立 WebSocket | 协议与生命周期不同，统一没有行为收益，只有回归成本。 |
-| 先改 GitHub CI，或立刻 `oxlint --deny-warnings` | 仓库约定门禁以本地 `check` 为准；CI 是否停用仍待确认。warning 基线未统计，立刻 deny 会把无关噪音变成阻断。 |
+| 先改 GitHub CI，或立刻 `oxlint --deny-warnings` | 仓库约定门禁以本地 `check` 为准。GitHub Actions 工作流 `CI` 远程为 `disabled_manually`，yaml 触发器仍在，本波不改 yaml、不擅自启用。warning 基线未统计，立刻 deny 会把无关噪音变成阻断。 |
 | 无行为改变的目录重排（例如只把 `src/runtime` 按前缀建子目录） | 违反 Deletion Test 与 Locality：搬迁本身不删重复、不减少调用方知识，却全面改 import、放大冲突面。先有分层 lint，再在第 9 批按运行时边界、带着探针搬。 |
 
 ---
@@ -213,7 +214,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 **第 7 批或更早（只要开始动 SSE / 列表合并 / 工作详情）：** 补上并此后每批必跑「已展开的工具结果 / 工单或分身详情正文，在 snapshot 或 entries 刷新后仍保留展开态与已加载正文」的探针。测试盘点确认基线**没有**与思考正文 `mergeEntries` 对等的这类测试。该探针本身可在第 7 批落地前先作为独立测试 PR 合入（更稳），但不得晚于第 7 批。
 
-**不能只靠现有单测、需在合并前按风险补强的场景**（来自测试盘点，不强制本波引入 Playwright）：真 UI 快速切换且 SSE/GET 乱序、已展开详情被刷新、删附件后预览/缩略图/重连、Reset 后向前翻页、合并前由维护者跑 `test:empty-home`。`smoke:web` 可选，但须避开覆盖正在用的 `public/`。
+**墓碑直接单测与前端附件缓存失效：** 给 `live-view-tombstones.ts`（或同等）过滤函数补直接单测；并契约测试「墓碑或全量回退后，前端不得残留旧预览 / 缩略图 / blob URL」。截止不得晚于第 7 批 SSE 对拍，或本波第一次改附件投影之时，以较早者为准。该探针一旦落地，此后相关批次必跑。
+
+**不能只靠现有单测、需在合并前按风险补强的场景**（来自测试盘点，不强制本波引入 Playwright）：真 UI 快速切换且 SSE/GET 乱序、已展开详情被刷新、删附件后预览/缩略图/重连（上款已规定截止批次）、Reset 后向前翻页、合并前由维护者跑 `test:empty-home`。`smoke:web` 可选，但须避开覆盖正在用的 `public/`。
 
 **Deletion Test（每个新抽象、每个新文件必须书面回答，写在该批 PR 说明里）：**
 
@@ -227,32 +230,38 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### 第 0 批 — 文档口径对齐（不改备份行为）
 
+- **范围声明**：**合并 #550 只着陆本方案与文档地图链接，不等于第 0 批完成。** 第 0 批其余现行文档对齐仍待后续 PR。本批下列清单是后续文档 PR 的工作范围，不要把「方案已合入」读成「口径已全部改完」。
 - **目标**：让现行架构文档与代码一致，消除会误导后续重构的谎言。不改运行时行为，不改备份目标，不改 CI yaml。
 - **对应准则**：SSOT（文档向代码对齐）、Enforceable Architecture 的前置（先有真话，第 1 / 7 批再加对拍）。
 - **触及的文件 / 模块**（实施前以 `rg` 再扫一遍，下表是对照基线与盘点的起点）：
-  - `docs/architecture/backend-structure.md`（已读水线第 126 行；三库表述；SSE 表可先加「以 `PlatformEvent` 为准、完整对拍见治理方案第 7 批」的指向，避免本批手补后再漂）
-  - `docs/architecture/data-model.md`（四库；`extensions.db`；`.browser-sessions.db` 为辅助库；`BOT_DB_SCHEMA_VERSION` 历史切点须标明「当时为 2」，现行以 `src/db/schema.ts` 为准，现为 10）
+  - `docs/architecture/backend-structure.md`（已读水线第 126 行；三库表述；SSE 表可先加「以 `PlatformEvent` 为准、完整对拍见治理方案第 7 批」的指向，避免本批手补后再漂；仍写已删的 `desktop-*.ts` barrel，实现只在 `src/runtime/desktop/`，一并改口）
+  - `docs/architecture/data-model.md`（四库；`extensions.db`；`.browser-sessions.db` 完整路径为 `<data>/secrets/.browser-sessions.db`，仍是辅助库、不计入核心四库；`BOT_DB_SCHEMA_VERSION` 历史切点须标明「当时为 2」，现行以 `src/db/schema.ts` 为准，现为 10）
   - `docs/architecture/README.md`（「三库」索引改为四库；加入本文合入后的条目）
-  - `docs/backups.md`、根 `README.md` 中每日备份「三库」表述（每日实际四库；升级备份三份及代码注释中的理由照实写，并注明「是否把 `memory.db` 纳入升级备份」待确认）
-  - `docs/architecture/collab.md` 中已过时的模型可见拒绝文案（调研报告：仍写「工单会话还没建好」，代码 `work.ts` 已用「任务会话」；以代码为准改现行文档，不改决策原文）
+  - `docs/backups.md`、根 `README.md` 中每日备份「三库」表述（每日实际四库；升级备份三份及代码注释中「把 `memory.db` 当可重建索引」的有意省略照实写，并注明是否纳入升级备份仍待仓库维护者授权，不写成已经压过该注释）
+  - `docs/architecture/collab.md`：过时的模型可见拒绝文案须改引现行整句「任务 #${task.id} 的任务会话还没建好，稍后再试。」（对照基线 `work.ts` 约 L431）；不要再要求「工单会话还没建好」。顺手把 `executionConversationId` 的定位改为定义在 `src/contracts/work.ts`（约 L122），`domain/types.ts` 只是再导出。不改决策原文。
   - `AGENTS.md`：已读水线口径；uploads「URL 无鉴权」改为与 D236 叠加后的真实行为（默认关密码时仍靠不可猜测的 `storedName`；**启用实例密码后**该 GET 走 `authGuard`，与其它 `/api/*` 一样，豁免名单不含 uploads）
   - 其它仍写死 schema=5 的现行文档（如 `backend-structure.md`；`docs/specs/refactor-v2-plan.md` 若作为历史方案保留，加一句「冻结值，非现行」即可，不必把方案书改写成现行手册）
+  - 决策索引已核实的具体谎言（必要）：D238 仍标「已落地」但功能已被 D253 下线，应标为已被 D253 取代；D17 指向空号 D78，在编号异常处写清「被引用但无标题」；`status-overrides.json` 仍写已删的 `scripts/migrate-workspace-refs.mjs`（现行是 `.ts`）与 `web/budget.json` / `web/scripts/budget.mjs`。改完跑 `node scripts/decisions-index.mjs`。128 条「未知」的全面校对仍留本波窗外。
+  - （可选顺手）`docs/ROADMAP.md` 开篇「当前主线」版本与索引进度各改一句，与现行发版对齐（package `0.38.18`、INDEX 最大 D266），并注明以 `package.json` / INDEX 为准。不重写整份阶段表。
 - **步骤**：
   1. 按上表逐条改现行文档，不改 `docs/archive/` 决策原文。
-  2. 把本文合入 `docs/specs/entropy-governance.md`，并在 `docs/README.md`、`docs/specs/README.md`、architecture README、AGENTS 地图各加一行（本 PR 已做）。
-  3. 备份文档写清两套名单：**每日** `bot.db` / `memory.db` / `runtime.db` / `extensions.db`；**升级** `bot.db` / `runtime.db` / `extensions.db`（代码注释视 `memory.db` 为可重建索引）。建议默认纳入 `memory.db` 的产品意向写在待确认，不改 `BACKUP_TARGETS`。
+  2. 把本文合入 `docs/specs/entropy-governance.md`，并在 `docs/README.md`、`docs/specs/README.md`、architecture README、AGENTS 地图各加一行（#550 已做这一步；其余步骤仍待后续 PR）。
+  3. 备份文档写清两套名单：**每日** `bot.db` / `memory.db` / `runtime.db` / `extensions.db`；**升级** `bot.db` / `runtime.db` / `extensions.db`（代码注释视 `memory.db` 为可重建索引，这是有意省略）。倾向纳入的讨论留在 §4 第 3 项，等仓库维护者授权；不改 `BACKUP_TARGETS`。
+  4. 修正上列决策索引具体谎言，并跑 `node scripts/decisions-index.mjs`（不要手改 `INDEX.md`）。
+  5. 把 CI 相关文档改成与 §4 第 4 项已核实的分层事实一致，仍不改 yaml。
+  6. （可选）ROADMAP 开篇版本与索引进度各改一句。
 - **迁移范围**：仅文档与地图链接。无数据迁移。
 - **删除清单**：删除或改写「服务端不存已读水线」「只有三库」「uploads URL 无鉴权」（作为无条件陈述）等过时句子。不删服务端水线表，不删 `extensions.db`，不删升级备份注释。
-- **测试 / 验证**：本批无行为变化。若第 1 批尚未接入 `check-docs-links`，至少手跑 `node scripts/check-docs-links.mjs`（来自测试盘点的路径）。全量 `npm run check` 仍建议跑（文档链接若已有测试覆盖会被抓住）；**不得**用本批结果回溯声称「盘点时 SHA 已绿」。
+- **测试 / 验证**：本批无行为变化。若第 1 批尚未接入 `check-docs-links`，至少手跑 `node scripts/check-docs-links.mjs`（来自测试盘点的路径）。与 §3.0 相同：合入前（含纯文档批）须在真实 git 工作副本上跑全量 `npm run check`。**不得**用本批结果回溯声称「盘点时 SHA 已绿」。
 - **风险与回滚**：把历史方案书里的数字改成现行值，可能让「当时决定」难读——历史数字保留并标明时间。回滚即还原文档 PR。
 - **任务闭环**：无旧实现可删。Deletion Test：本批不加新抽象。
-- **不阻塞**：§4 各项未确认也可以合本批；CI 是否停用只在文档里并列两种说法并指向待确认，不擅自改口。
+- **不阻塞**：§4 其余未确认项不阻塞本批。CI 远程状态已核实（§4 第 4 项），本批按该分层事实改文档口吻，仍不改 yaml、不擅自启用。
 
 ---
 
 ### 第 1 批 — 本地 check 接入缺检查，对齐文档与钩子（不改 CI yaml）
 
-- **目标**：本地 `npm run check` 成为唯一门禁配方，并真正跑到已经存在、但未接入的检查；根测试得到独立 `tsc`；AGENTS / 开发文档 / 钩子说明与配方一致。
+- **目标**：本地 `npm run check` 成为唯一门禁配方，并真正跑到已经存在、但未接入的检查；根测试得到独立 `tsc`；AGENTS / 开发文档与钩子说明与真实命令对齐（允许钩子是更快子集，不得写成「等于 check」却漏步）。
 - **对应准则**：Enforceable Architecture、SSOT（门禁配方）。
 - **触及的文件 / 模块**：
   - `package.json` 的 `check` 脚本
@@ -261,14 +270,18 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   - `AGENTS.md` 单 PR 公式（补上已存在的 `check:rg`，以及本批新步骤）
   - `docs/ops/dev-workflow.md`、`README.md`、`docs/architecture/backend-structure.md` 中互相矛盾的 check 列表（测试盘点：同一 `dev-workflow.md` 内部也有两套写法，以 `package.json` 落地后的 `check` 为准全部改齐）
   - `.githooks/pre-commit`、`.githooks/pre-push` 及描述它们的文档：钩子可以是 `check` 的更快子集，但**必须写明子集内容**，不得再写成「等于 check」却漏步
+  - 误伤面小的可执行规则（本批接入，先 report-only）：库代码（`src/**`，排除 `src/cli/**` 与 `src/log.ts`）禁 `console.*`；测试禁止写死 `../web/src` 运行时路径（type-only 除外，应走 `test/helpers/web.ts`）
+  - import 分层的**基线扫描**脚本或报告（完整分层规则与 `readWebSource`→`web-ast` 仍留第 9 批）
 - **步骤**：
   1. 先在该 SHA 上单独跑 `decisions-index.mjs --check`、`check-docs-links.mjs`，以及 `tsc -p tsconfig.test.json --noEmit`，把错误数记入 PR 说明（本方案撰写时未跑，不臆造数量）。
   2. 若 test `tsc` 错误面很大：本批先合入 tsconfig 与脚本，把现有错误列成允许清单或先修明显损坏的测试类型，**再**让 `check` 阻断。不得为凑绿削弱 `src/` 的 strict，也不得把测试语义改掉只为过类型。
   3. 将上述检查接到 `npm run check`，顺序建议：`deploy-facts`、`rg`、`decisions-index --check`、`check-docs-links`、根 `typecheck`、test `tsc`、`check:web`、`lint`、`npm test`（若决策索引检查在文档 PR 频繁改 INDEX 生成结果，保持「不手改 INDEX、改历史后重跑生成器」的既有约定）。
-  4. 对齐 AGENTS 与 dev-workflow / README。钩子：至少在文档中列出真实命令；建议 pre-push 增加 `check:rg`（本地 `check` 已要求 rg ≥ 14）。**不要**把 pre-commit 扩成全量 `check`（测试盘点：现有 pre-commit 已约数分钟）。不要改 `.github/workflows/ci.yml`。
-  5. **不要**上 oxlint `--deny-warnings`。可在 PR 说明里附一次 warning 计数，作为第 9 批的基线，不当门禁。
+  4. 对齐 AGENTS 与 dev-workflow / README。钩子：至少在文档中列出真实命令；建议 pre-push 增加 `check:rg`（本地 `check` 已要求 rg ≥ 14）。**不要**把 pre-commit 扩成全量 `check`（测试盘点：现有 pre-commit 已约数分钟）。不要改 `.github/workflows/ci.yml`。把 CI 相关文档改成与 §4 第 4 项已核实的分层事实一致（远程手动停用、yaml 定义仍在、本波不改 yaml）。
+  5. **不要**上 oxlint `--deny-warnings`。可在 PR 说明里附一次 warning 计数，作为后续基线，不当门禁。
+  6. 接入库内禁 `console.*`、测试禁写死 `../web/src` 运行时路径：先 report-only；若基线扫描已为零违规，可立即阻断。把 import 分层的基线扫描结果记入 PR 说明，本批不把完整分层规则改为阻断。
+  7. SecretInput / `type="password"` AST 白名单（仅登录页 + SecretInput 回退）宜在本批或第 8 批开头落地，**不得晚于第 8 批 UI 收口开工**。不要等到第 9 批才上。
 - **迁移范围**：工具链与文档。无运行时行为变化。无数据迁移。
-- **删除清单**：删除文档里「typecheck 覆盖 test/」却与 tsconfig 不符的夸大句（在 test tsc 真正接入之后，改成新的真实覆盖）。删除「CI 当前停用」或「每个 PR 都跑 CI」中与待确认冲突的断言——在 §4 第 4 项确认前，改为「门禁以本地 check 为准；GitHub Actions 开关待确认，本批不改 yaml」。
+- **删除清单**：删除文档里「typecheck 覆盖 test/」却与 tsconfig 不符的夸大句（在 test tsc 真正接入之后，改成新的真实覆盖）。删除「每个 PR 都跑 CI」这类与远程开关不符的断言，改为 §4 第 4 项的分层事实；不要再并列两种互搏说法。
 - **测试 / 验证**：全量 `npm run check` 必须在本批结束后定义下变绿（若本批第一次接入 test tsc，以「错误已清或已有明确豁免计划」为完成定义）。抽查：故意弄脏 `INDEX.md` 或断一个文档相对链接，`check` 应非零。
 - **风险与回滚**：test tsc 可能暴露大量历史类型债，阻塞所有后续 PR。缓解：分两步合入（先报告、再阻断），或极小范围的测试类型修补。回滚：把 `check` 脚本还原，保留 tsconfig 文件亦可。`check:deploy-facts` 在无 `.git` 的 tarball 目录会失败（测试盘点），验收必须在 git 仓库内做。
 - **任务闭环 / Deletion Test**：本批几乎不新增运行时抽象。新 tsconfig 删除的是「文档说谎、测试类型漂移无人抓」的状态，不是一段代码。
@@ -289,9 +302,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   1. 定义例如 `WORK_TERMINAL_STATUSES = ['completed', 'failed', 'cancelled', 'timeout'] as const`，`type WorkTerminalStatus = (typeof WORK_TERMINAL_STATUSES)[number]`，需要 `Set` 的调用方由该数组构造。选定并写死一个顺序（建议与 `work.ts` / `retention-trash` 现顺序一致），不要保留第二份顺序不同的字面量。
   2. 所有读终态的地方改用该常量；旧名字若有外部测试引用，可做本批内的再导出，并在本批结束时删除再导出（能删就删，不必刻意留弃用周期）。
   3. 补测试：从 `WorkItemStatus` 推导终态集合（不含 `queued` / `running` / `skipped`），与该 `as const` 对拍。
-  4. D260：将 `assignment.canSpawnSubagent` 改为 `false`，修正 `work-kind.ts` 注释表「能否再开分身」一行；测试改为断言 `false`。再扫生产代码，确认闸门仍是 `session-kind`（若确认该字段仍无生产读取，保留字段作为文档化政策锁是可接受的；**禁止**再写断言 `true` 的测试）。不要在本批重新设计政策表结构。
-- **迁移范围**：常量与一处政策布尔值。无数据迁移，无 API 形状变化。运行时派单禁令本已由 `session-kind` 执行，本批对齐的是政策表和测试，不应改变已拒绝的请求。
-- **删除清单**：四（五）处手写终态字面量；政策注释中与 D260 相反的「能」；`work-kind.test.ts` 中 `canSpawnSubagent === true` 的断言。
+  4. D260：将 `assignment.canSpawnSubagent` 改为 `false`，修正 `work-kind.ts` 注释表「能否再开分身」一行，并写清字段含义。该字段定义是「能否在这一轮里再开分身」：`false` **只表示执行会话（任务会话）里不能再开分身**（D260），**不表示禁止从主对话给该工单开分身**。目前生产闸门并未读取该字段，改布尔值不会立刻改变拒绝行为。本批不要把它接到新的生产闸门上。测试改为断言 `false`。实施前保留 `rg canSpawnSubagent`，确认闸门仍是 `session-kind`（若确认仍无生产读取，保留字段作为文档化政策锁是可接受的；**禁止**再写断言 `true` 的测试）。不要在本批重新设计政策表结构。
+- **迁移范围**：常量与一处政策布尔值。无数据迁移，无 API 形状变化。运行时派单禁令本已由 `session-kind` 执行；本批对齐的是政策表、注释与测试，在不把该字段接到新闸门的前提下，不应改变已拒绝或仍允许的请求（主对话给工单开分身的路径须保持可走）。
+- **删除清单**：四（五）处手写终态字面量；政策注释中与「任务会话里不能再开分身」相反的「能」（不要改成「assignment 一律不许有分身」）；`work-kind.test.ts` 中 `canSpawnSubagent === true` 的断言。
 - **测试 / 验证**：§3.0 探针；`test/work-status*.ts`、`test/work-items-*.ts`、`stop-all*`、`retention-*`（来自开发盘点的建议名，实施前 `ls test/` 核对）；`test/work-kind.test.ts`；既有 `session-kind` 扫描测试必须仍红于违规前缀判断。相关提示词 / 拒绝文案测试若触及「不能在任务会话开分身」，应仍绿。
 - **风险与回滚**：改 `Set` 与数组的包含判断时注意只读类型与 `BoardTask['status']`（无 `skipped`）的赋值兼容。D260 字段改 `false` 若存在未扫到的读取点，可能改变那条支路——故本批必须先 `rg`。回滚该 PR 即可。
 - **任务闭环 / Deletion Test**：新常量模块（若新建文件）必须同时删掉旧字面量，不允许「新旧并存一个周期」却两边都手写。`WorkTerminalStatus` 改为派生类型，删除重复的 `Extract<…>` 手写成员列表（派生本身可保留）。
@@ -332,7 +345,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **触及的文件 / 模块**（对照基线已列出的手写点）：
   - `src/config.ts` 的 `resolveDataDir`、`DATA_DIR`、`PATHS`、`DEFAULTS.port`
   - `src/server.ts`（version 接口约第 277–278 行）
-  - `src/cli/index.ts`、`daemon.ts`、`logs.ts`、`doctor.ts`
+  - `src/cli/index.ts`、`daemon.ts`、`logs.ts`、`doctor.ts`（手写默认链在 `doctor.ts` 约 L192：`options?.dataDir ?? process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot')`）
   - `src/cli/rollback-check.ts` 的 `resolveRollbackDataDir`
   - `src/cli/upgrade-backup.ts` 自己的 `resolveDataDir`（第 91–96 行；该文件注释写明只读打开要避开 `config.ts` import）
   - `scripts/strip-memory-meta.mjs`（对照基线也手写了同一默认链；纳入本批删除条件，除非脚本明确声明不在测试守卫范围内——即便如此，生产默认仍应与 `resolveDataDir` 一致）
@@ -340,9 +353,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   1. **先处理副作用**：`config.ts` 在模块加载时执行 `export const DATA_DIR = resolveDataDir()`。`upgrade-backup.ts` / 只读升级路径有意不 import 该模块。本批第一步应把 `resolveDataDir`（以及纯函数式的 port 默认读取，若需要）抽到**无模块级副作用**的小文件（例如 `src/config-data-dir.ts`）。`config.ts` 继续导出 `PATHS` / `DATA_DIR`，内部改调该函数。这不是「环境变量登记表」，登记表仍后续。
   2. 所有手写默认链改为调用该函数。允许保留「显式 `--data` / `options.dataDir` 优先」的参数，但回落到环境变量与 `~/.pi-bot` 时必须走同一守卫。
   3. `version` 接口的 `dataDir` 与 `port` 分别来自 `resolveDataDir()`（或 `PATHS.data`）与 `DEFAULTS.port`，不要再本地 `Number(process.env.PI_BOT_PORT ?? 3210)`。
-  4. 补对拍测试：生产默认与 `resolveDataDir` 一致；`PI_BOT_TEST=1` 且 `PI_BOT_DATA` 为空或指向 `~/.pi-bot`（及其子路径）时，CLI / version / upgrade-backup 解析必须失败或拒绝，不得悄悄落进家目录。可复用 `test/cli-doctor.test.ts` 已有的生产路径断言思路。
+  4. 补对拍测试：生产默认与 `resolveDataDir` 一致；`PI_BOT_TEST=1` 且 `PI_BOT_DATA` 为空或指向 `~/.pi-bot`（及其子路径）时，CLI / version / upgrade-backup 解析必须失败或拒绝，不得悄悄落进家目录。注意：`test/cli-doctor.test.ts` 里出现的 `homedir + '.pi-bot'` **主要是在测 import `config.js` 的守卫**，不是另一套默认链；手写默认链在 `doctor.ts` L192。本批不要误改该测试的期望，只改 `doctor.ts` 的解析路径并让既有守卫测试继续锁住 `resolveDataDir`。
 - **迁移范围**：解析路径与测试。不改默认端口数值（对照基线默认 3210），不改数据目录布局，不改备份目标。
-- **删除清单**：各文件本地的 `resolveDataDir` / `resolveRollbackDataDir` 与手写 `path.join(os.homedir(), '.pi-bot')`。**删除条件（本批完成定义）：** `rg` 在 `src/` 与 `scripts/` 中，`homedir()` 与 `'.pi-bot'` 的组合**仅剩**权威 `resolveDataDir` 的定义处。测试文件里作为「期望生产路径」的字符串可以保留，但必须从同一函数推导或与它对拍，而不是复制一套默认逻辑。
+- **删除清单**：各文件本地的 `resolveDataDir` / `resolveRollbackDataDir` 与手写 `path.join(os.homedir(), '.pi-bot')`。**删除条件（本批完成定义）：** `rg` 在 `src/` 与 `scripts/` 中，`homedir()` 与 `'.pi-bot'` 的组合**仅剩**权威 `resolveDataDir` 的定义处。测试文件里作为「期望生产路径」的字符串可以保留；尤其不要为了「测试里不能出现该字符串」而改掉 `test/cli-doctor.test.ts` 对 `config.js` 守卫的既有期望。
 - **测试 / 验证**：§3.0 探针；新建或扩展的 CLI / version / 守卫对拍；既有 doctor / upgrade-guard / rollback-check 测试。全量 `check`。
 - **风险与回滚**：upgrade-backup 若误 import `config.ts`，可能在不该解析数据目录的上下文触发 FATAL 或读到错误目录。缓解即第 1 步的无副作用模块。doctor 的 `options.dataDir` 覆盖语义必须保留。回滚该 PR。
 - **任务闭环 / Deletion Test**：无副作用小模块只有在本地副本函数被删除、守卫测试锁住之后才算通过。不允许 `config.resolveDataDir` 与 `upgrade-backup.resolveDataDir` 长期并存。
@@ -408,12 +421,12 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **步骤**：
   1. 以 `PlatformEvent['type']` 生成或对拍文档表格；测试失败当文档缺项或多项。不要手写第二份事件名数组作为权威——若需要数组，从该联合类型派生（`satisfies` / 穷举映射）。
   2. 前端把 listener 收成对 `PlatformEvent['type']` 的穷举（例如满足 `Record<PlatformEvent['type'], …>` 的映射，或带 `never` 检查的 switch）。新增事件未接线则 `check:web` 的 `tsc` 变红。会话流 typenames 单独建模，不混入该映射。
-  3. 收集 `ThreadEntry.kind` 的完整集合：以 `formatThreadEntry` 与写入点为准，对照 `data-model.md` 与 AGENTS 精简红线（红线可保持短，完整表只留一处：contracts 联合类型 + data-model 对拍）。隐藏 kind（如 `work-answer`、`secret-answer`、`ext-action-reply`、墓碑、wake 版 scheduled-report 等）必须进入联合，即使 UI 不渲染。把 `kind` 从 `string` 改为该联合。补测试：写入点字面量与联合类型对拍，未知 kind 在投影层的行为保持现状（应仍安全降级，而不是抛崩），并明确「加 kind 必须改联合」。
-  4. 本批同时落地 §3.0 要求的「已展开工具 / 工单 / 分身详情不被 SSE 冲掉」探针（若尚未单独合入）。
+  3. 收集 `ThreadEntry.kind` 的完整集合：以 `formatThreadEntry` 与写入点为准，对照 `data-model.md` 与 AGENTS 精简红线（红线可保持短，完整表只留一处：contracts 联合类型 + data-model 对拍）。隐藏 kind（如 `work-answer`、`secret-answer`、`ext-action-reply`、墓碑、wake 版 scheduled-report 等）必须进入联合，即使 UI 不渲染。把 `kind` 从 `string` 改为该联合。方向对，但历史库中的旧 kind 风险高：实施必须覆盖写入点与 `formatThreadEntry`，并对未知 kind **安全降级**（投影层不抛崩，行为与现状一致），同时用测试锁住「加 kind 必须改联合」。不要用重新引入 `kind: string` 来回避历史值。
+  4. 本批同时落地 §3.0 要求的「已展开工具 / 工单 / 分身详情不被 SSE 冲掉」探针（若尚未单独合入）。若此时墓碑直接单测与「墓碑后不得残留旧预览 / 缩略图 / blob URL」的契约测试尚未落地，本批必须补上（不得晚于本批，或第一次改附件投影时——以较早者为准）。
 - **迁移范围**：类型收紧 + 文档对拍 + 测试。理想情况无运行时行为变化；若发现未文档化的发布事件，只补类型与文档，不擅自删除发布点。
 - **删除清单**：文档中过时或不完整的手写事件表（改为对拍生成或「此表由测试锁定」）。`kind: string`。禁止删除会话流事件或把它们合并进 `PlatformEvent`。
 - **测试 / 验证**：§3.0 探针 + 新展开态探针；`global-events` / SSE 相关；前端 `check:web`；涉及 entry 投影与未读的测试（`unreadAnchor` / `countsAsUnread` 等，来自开发盘点 Locality 例子，实施前核对）。全量 `check`。
-- **风险与回滚**：穷举 `kind` 时漏掉写入点或历史库中的旧 kind，会导致类型以为不可能、运行时仍出现。缓解：联合包含现行写入与 `formatThreadEntry` 已处理的全部 kind，并保留一个经过明确评审的遗留成员（若有证据），而不是用 `string` 偷懒。回滚该 PR（类型放宽是安全回滚）。
+- **风险与回滚**：穷举 `kind` 时漏掉写入点或历史库中的旧 kind，会导致类型以为不可能、运行时仍出现。缓解：联合包含现行写入与 `formatThreadEntry` 已处理的全部 kind；未知值必须安全降级；若有证据的历史成员经评审后可列入联合，而不是用 `string` 偷懒。回滚该 PR（类型放宽是安全回滚）。
 - **任务闭环 / Deletion Test**：对拍脚本/测试删除「靠人记着改文档」的过程。若新增 `ALL_EVENT_TYPES` 手写数组却不从联合派生，是新的双源，本批失败。
 - **依赖**：建议在第 1 批之后（test tsc / check:web 更严）。不依赖第 8 批。
 
@@ -424,14 +437,20 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **目标**：把已经声明却未被遵守的 UI 权威收口。可见状态用词等待 §4 第 6 项，本批先做到「只有一处词表、调用方不再各写一份」；失败可见性、token、按钮与弹窗原语、设置路由可以（在不改状态用词的前提下）前进。
 - **对应准则**：SSOT、Canonical Implementation（原语真正成为默认实现）、Deletion over Accumulation、禁止合并语义不同的卡片。
 - **触及的文件 / 模块**（来自 UI 设计报告，实施前对照基线核对）：
-  - 词表：`web/src/copy/status.ts`、`HandoffStatusBadge.tsx`、`handoffDescribe.ts` 的 `HEADLINE_STATUS_LABEL`、`ui/StatusBadge.tsx`
+  - 词表：`web/src/copy/status.ts`、`HandoffStatusBadge.tsx`、`handoffDescribe.ts` 的 `HEADLINE_STATUS_LABEL` 与 `GENERIC_RUNNING_PROGRESS`、`ui/StatusBadge.tsx`
   - 失败可见性：`useBotHandoff.ts`（轨迹初始加载失败被吞）、`useThreadActions.ts` 的 `handleDecideApproval`、`ChatAreaModals.tsx` 的 ErrorBoundary 缺口、可抽出的 `ErrorState` / `EmptyState`（若能删除重复才建）
   - token：`web/src/index.css`；写死 `#191816` / `#22201d` / `#181816` 的 `MessageRenderer.tsx`、`ProcessStepGroup.tsx`、`ToolExecutionCard.tsx`、`SafetyApprovalCard.tsx`、`ErrorBoundary.tsx`、`DesktopSetupGuide.tsx`
   - 按钮：`ui/Button.tsx`；优先迁移 `TranscriptStates`、App 引导失败、`PasswordLoginScreen`、`EnvironmentsTab` 空态 CTA、设置 Tab 主操作。不要一次改光所有手写 `<button>`
   - 弹窗：`ui/DialogShell.tsx`、`ui/Sheet.tsx`（对照基线无业务调用方）、五处 `MOBILE_SHEET_CLASS` 复制、`Sidebar.tsx` / `RightTaskPanel.tsx` 抽屉；`SettingsModal` / `BotHandoffDialog` 只抽 Overlay，不塞进 `DialogShell`；三处 `window.confirm`（`ConnectedAccountsList.tsx`、`ProviderAccounts.tsx`、`ProviderAuthParts.tsx`）
   - 设置路由：`web/src/store/route.ts` 的 `SETTINGS_TABS`、`SettingsModal.tsx`、`useSettingsForm.ts`、`SettingsTabContent.tsx`
 - **步骤**（建议在本批内再分成多个小 PR，但仍属第 8 批）：
-  1. **词表**：`copy/status.ts` 保持唯一词表。详情头徽标改为 `StatusBadge` 的外观变体（允许更重的图标），删除内嵌色板。`HEADLINE_STATUS_LABEL` 改为调用同一词表函数。**在 §4 第 6 项确认前，详情头若当前显示「执行失败」而词表是「没完成」，先用词表模块内的显式现状映射保住可见字符串，并在代码注释标明「确认后删除映射」。禁止再开第二张永久词表。** 未知 status 仍渲染 `null`（D189）。
+  0. 若第 1 批尚未落地 SecretInput / `type="password"` AST 白名单（仅登录页 + SecretInput 回退），本批开头先做，再改 UI 调用面。
+  1. **词表**：`copy/status.ts` 保持唯一词表。详情头徽标改为 `StatusBadge` 的外观变体（允许更重的图标），删除内嵌色板。`HEADLINE_STATUS_LABEL` 改为调用同一词表函数。**在 §4 第 6 项确认前，用词表模块内的显式现状映射保住可见字符串**，并在代码注释标明「确认后删除映射」。禁止再开第二张永久词表。必须写死的四组分叉（`queued` / `completed` 两侧已是「排队中」「已完成」，不必进映射）：
+     - `running`：`copy/status.ts`「进行中」vs 详情「执行中」（词表注释已写不要说「执行中」）
+     - `failed`：「没完成」vs「执行失败」
+     - `cancelled`：「已停止」vs「已中止」
+     - `timeout`：「超时」vs「执行超时」
+     缺省 / 未知值口径须收窄，不要把三类兜底混为一谈：`StatusBadge` 的 D189 只覆盖 `status === undefined` → 渲染 `null`；`workStatusLabel` 对未知枚举落到 `LABELS.running`；`HandoffStatusBadge` / `HEADLINE_STATUS_LABEL` 对未识别值展示原始 `status` 字符串。第 8 批不要把后两类兜底改成 `null` 或「进行中」，除非另行规定并加测试。
   2. **失败可见性**：handoff 轨迹加载失败不得再变成「没有轨迹」；审批提交失败（含非 409）要在卡片或明确错误区可见并可重试；409 的静默重拉若保留，须在注释与测试中写清。这是行为缺口，允许新增简短错误文案（这不是第 6 项要冻结的「状态词」）。
   3. **token**：新增代码/日志表面 token（如 `--bg-code` / `--text-code`），替换上述硬编码色。不改布局，不删 SyntaxHighlighter 主题。可加 `rg` 或简易检查，禁止再引入这组字面量。
   4. **Button**：表单提交、对话框页脚、空态 CTA、重试、设置主/次操作走 `Button`。侧栏 Bot 行、气泡复制、Composer 发送区等独特布局不要强行吞掉。按域分 PR，不追求清零所有 `<button>`。
@@ -440,9 +459,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **迁移范围**：前端展示与路由规范化。不改后端 API，不改工作/决定/审批的业务语义。
 - **删除清单**：`HEADLINE_STATUS_LABEL` 与 Handoff 内嵌 switch 色板（在映射取消后）；复制的 `MOBILE_SHEET_CLASS`；无调用方的死 `Sheet` 状态（激活后「有原语无人用」消失）；设置路由里无页面的 `memory` tab（或把它变成真正入口，二者择一，不可继续「类型里有、UI 没有、掉进 Data」）。
 - **测试 / 验证**：§3.0 探针 + 展开态探针；既有 `web-render-*`、工作卡 / 审批静态渲染、设置表单、handoff / 工作详情滚动（含「加载更早的步骤」验位）。新增：词表四处位置一致（在改字前断言「走同一函数」，改字后断言可见字符串）；`#/settings/memory` 规范化；审批失败可见；handoff 轨迹失败可见。`check:web` 验收。合入前复看浅色/深色代码块与抽屉手势 / 安全区 / Esc。
-- **风险与回滚**：误改可见状态词；把工作台塞进过小对话框破坏设置与详情；Button 迁移影响焦点环或 Composer。缓解：词表本批不改字；Settings/Handoff 不进 DialogShell；按域小 PR。回滚单个小 PR。
+- **风险与回滚**：误改可见状态词；把工作台塞进过小对话框破坏设置与详情；Button 迁移影响焦点环或 Composer。缓解：词表本批不改字；Settings/Handoff 不进 DialogShell；按域小 PR。回滚单个小 PR。§4 第 6 项一旦改字，还须同步更新 `handoffDescribe.ts` 的 `GENERIC_RUNNING_PROGRESS`（「执行中」/「后台执行中」会被当无信息占位筛掉）；本批先不改字时不必动这张集合。
 - **任务闭环 / Deletion Test**：每个新原语包装必须删掉一处复制（class 字符串、词表、空态模板）。禁止发明第四种转圈加载。禁止把工作卡、决定卡、审批卡合成「通用卡」。
-- **明确不做（待 §4 第 7 项）**：`user-scalable`、全局 `select-none`、登录显隐密码 `tabIndex={-1}`、设置页签在移动端的信息架构，本批不改。
+- **明确不做（待 §4 第 7 项，或本波窗外另开）**：`user-scalable`、全局 `select-none`、登录显隐密码 `tabIndex={-1}`、设置页签在移动端的信息架构，本批不改。下列同样不塞进第 8 批，见 §4 追踪与 §6.3 窗外项：`EnvironmentsTab` 空态出现的 `remote_*` 工具家族名；`ChatMessageList` 空态混用「Bot」与「智能体」、以及无 Bot 时「先在左侧创建一个 Bot」（手机上侧栏不在左侧）；`SafetyApprovalCard` 把 `JSON.stringify(approval.args)` 铺在主路径、`ErrorBoundary` 默认展示 `error.stack`；工作详情打开/关闭与 decision-answer 接线扇出。
 - **依赖**：第 1 批（`check:web` 配方稳定）之后。与第 7 批若同时改 `useAppEvents` / 详情展开，应错开或由同一开发者连续接手。
 
 ---
@@ -456,12 +475,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   - `.oxlintrc.json`（若用 oxlint 表达规则；不要在本批改 `--deny-warnings`）
   - `test/helpers/web-ast.ts` 与仍用 `readWebSource` 正则的接线测试
   - 后续搬家批才会改到的大文件：`src/runtime/extension-host.ts`、`extension-authoring.ts`、`src/runtime/services.ts`（`PluginServices`）、`src/db/schema.ts` 与其反向依赖的 runtime DDL、`memory` / `distill-trace` 相关模块——**启动批只扫描与记基线，不搬这些文件**
-- **本启动批包含的约束（建议一律先报告、记基线，再逐条转阻断）**：
-  1. 库代码（`src/**`，排除 `src/cli/**` 与 `src/log.ts`）禁止 `console.*`。
-  2. `web/src` 中 JSX `type="password"` 白名单：仅登录页 + `SecretInput` 回退。
-  3. 测试禁止写死 `../web/src` 运行时路径（type-only 除外），应走 `test/helpers/web.ts`（测试盘点称仍有至少 14 个文件违规，实施前重数）。
-  4. import 方向：`contracts` 不依赖运行时；`domain` 不值导入 `plugins` / `routes` /（目标态下的）runtime 实现细节；`routes` 不 import `server.ts`；`runtime` 不值导入 `plugins`（第 6 批后 `resolveRemoteEnvironment` 已迁走，这条应可逐步收紧）；纠正 `db` → `runtime` 与 `memory/distill-trace` → `plugins` 属于后续搬家的目标，**先在 lint 里标违规，再单独成批搬**。
-  5. 把稳定接线断言从 `readWebSource` 正则迁到 `web-ast`（已有约 9 个测试文件用 AST，来自测试盘点）。
+- **本启动批包含的约束**（库内禁 `console.*`、测试禁写死 `../web/src`、SecretInput 白名单应已在第 1 / 8 批接入；本批不再当作首次引入。下列以完整分层与 AST 迁移为主，建议先报告、记基线，再逐条转阻断）：
+  1. import 方向：`contracts` 不依赖运行时；`domain` 不值导入 `plugins` / `routes` /（目标态下的）runtime 实现细节；`routes` 不 import `server.ts`；`runtime` 不值导入 `plugins`（第 6 批后 `resolveRemoteEnvironment` 已迁走，这条应可逐步收紧）；纠正 `db` → `runtime` 与 `memory/distill-trace` → `plugins` 属于后续搬家的目标，**先在 lint 里标违规，再单独成批搬**。
+  2. 把稳定接线断言从 `readWebSource` 正则迁到 `web-ast`（已有约 9 个测试文件用 AST，来自测试盘点）。
 - **后续各自成批的 Deep Module 工作（每项单独 PR，带着探针；不要塞进启动批）**：
   - 小心拆分 `extension-host.ts` / `extension-authoring.ts`（架构盘点：体量最大；未在本次各方盘点中细读内部边界，拆前要先补模块内地图）
   - 收缩 `PluginServices`（完整接口只留装配点，插件参数用 `Pick` 或能力面）
@@ -471,7 +487,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **步骤**：启动批只加约束脚本/lint 与基线报告，以及 1–2 条已无违规、可以立刻阻断的规则（例如 `routes` 不 import `server.ts`，开发盘点称本 SHA 已为零）。其它规则 report-only。后续搬家批必须在 PR 里写 Deletion Test，且不夹带目录美学重排。
 - **迁移范围**：启动批无产品行为变化。后续搬家批以「对外 export 与行为不变」为完成定义。
 - **删除清单**：启动批删除「只有注释、没有门禁」的状态。搬家批必须删除旧路径上的实现，不得长期双轨。
-- **测试 / 验证**：每次全量 `check` + §3.0 探针 + 展开态探针。涉及扩展时加 `extension-host` 相关测试（文件很大，见测试盘点风险）。涉及附件墓碑时加 `uploads-delete`，并考虑给 `live-view-tombstones.ts` 补直接单测（测试盘点缺口）。
+- **测试 / 验证**：每次全量 `check` + §3.0 探针 + 展开态探针。涉及扩展时加 `extension-host` 相关测试（文件很大，见测试盘点风险）。墓碑直接单测与前端附件缓存失效不得晚于第 7 批（或更早的附件投影改动），本批若仍碰到附件路径则加跑 `uploads-delete` 与该直接单测，不再把它们当作「考虑补」。
 - **风险与回滚**：过早把 report-only 改成阻断，会把历史违规变成全员阻塞。分层规则写错会误伤合法调用。搬家批的最大风险是「看起来只是 mv」。回滚单个规则或单个搬家 PR。
 - **任务闭环 / Deletion Test**：禁止「先建 `src/runtime/work/` 子目录再谈约束」。没有规则先落地，就不搬。
 - **依赖**：第 6 批切环完成后再收紧 `runtime` ↛ `plugins`。第 1 批的 check 配方已稳定。
@@ -486,14 +502,16 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | --- | --- | --- | --- |
 | 1 | 生产库里 `migrateLegacyReceiptsToOutbox` / `legacy_copies_json` 是否还有旧行（缺现场抽样） | 若长期为零并有抽样证据，可另开「删除遗留迁移」批；否则保持启动迁移 | 删除该迁移（第 3 批明确不删） |
 | 2 | `flushReceiptBatches` 是否被仓库外运维脚本依赖（仓库内测试仍有调用） | 无依赖且测试已改调 `flushPendingOnce` 后，在约定的下一正式版本删别名 | 删除弃用别名（不是第 3 批完成的前提） |
-| 3 | `upgrade-backup` 不含 `memory.db` 是否仍有意（对照基线注释：视为可按需重建的索引；每日备份仍含它） | 若产品确认「升级也应带上」，再改 `BACKUP_TARGETS` 与文档；建议默认纳入 | **未确认前不改备份行为**（第 0 批只写清现状与建议） |
-| 4 | GitHub Actions 是否停用（调研报告：本基线 `ci.yml` 对 `master` 的 PR/push **没有** `disabled_manually`，而 README / dev-workflow 有「CI 当前停用」；未查远程开关） | 只改文档表述；**仍不把「先改 CI yaml」当作本波工作** | 文档口吻；不阻塞第 1 批接入本地 check |
+| 3 | `upgrade-backup` 不含 `memory.db` 是否仍有意（代码注释把它当可重建索引才省略；每日备份仍含它） | 这是产品权衡（有意省略 vs 升级回滚时是否需要记忆镜像），不是「漏了第四库」。倾向纳入，但须等仓库维护者授权后再改 `BACKUP_TARGETS` 与文档，不要写得像已经压过该注释 | **未确认前不改备份行为**（第 0 批只写清现状与待确认） |
+| 4 | （已核实，不再当作未知）GitHub Actions 工作流 `CI` 的远程开关与 yaml 定义，见本表下的分层事实。未查的只剩谁在何时手动停用、是否计划重新打开——那是运维意向，不影响当前远程状态 | 第 0 批把文档改成该分层事实；**本波仍不改 CI yaml、不擅自重新启用** | 文档口吻；不阻塞第 1 批接入本地 check |
 | 5 | 生产日志如何落到 `live.log`（logger 本身写 stdout/stderr；`pi-bot logs` 读已有文件；测试盘点未连生产） | 需要时补运维文档；不在本波改 logger | 无代码批依赖 |
-| 6 | 可见状态文案是否改字（词表收口后，详情「执行失败」与全局「没完成」选哪一套） | 确认后删除第 8 批的临时映射，让四处用词一致 | 第 8 批「改字」；不阻塞词表收口与失败可见性 |
-| 7 | 移动端 `user-scalable`、body `select-none`、登录显隐密码 `tabIndex={-1}`、设置页签在窄屏上的发现性 | 单独 UX 批，不塞进第 8 批原语收口 | 第 8 批明确不做这些 |
+| 6 | 可见状态文案是否改字。须一并决定下列四组分叉（`queued` / `completed` 已是「排队中」「已完成」，不必改）：`running` 进行中 vs 执行中；`failed` 没完成 vs 执行失败；`cancelled` 已停止 vs 已中止；`timeout` 超时 vs 执行超时 | 确认后删除第 8 批的临时映射，让四处用词一致；并同步更新 `handoffDescribe.ts` 的 `GENERIC_RUNNING_PROGRESS`（「执行中」/「后台执行中」会被当占位筛掉） | 第 8 批「改字」；不阻塞词表收口与失败可见性 |
+| 7 | 移动端 `user-scalable`、body `select-none`、登录显隐密码 `tabIndex={-1}`、设置页签在窄屏上的发现性；以及本波窗外的 UI 残余（`EnvironmentsTab` 空态工具家族名、`ChatMessageList` 的 Bot/智能体与手机端「先在左侧创建」、审批卡 `JSON.stringify(args)` 与 ErrorBoundary 的 `error.stack`、工作详情开关与 decision-answer 接线扇出） | 单独 UX / 接线批，不塞进第 8 批原语收口；见 §6.3 窗外项 | 第 8 批明确不做这些 |
 | 8 | 当前锁定 SHA 上 `npm run check` 是否绿（各方盘点未跑；开发盘点仅称 #547 合入时门禁绿，本 SHA 还含 #548） | 实施第 1 批前先在 git 工作副本上跑一次并记录 | 不改本文定案；若红，先修与本波无关的断裂再开始，或把断裂记入该次实施报告 |
 | 9 | `serve({ port })` 未传 `hostname` 时，运行实例上 `@hono/node-server` 是否默认 `0.0.0.0`（开发盘点未在实例上核对） | 只补充观测，**不改监听策略** | 无 |
 | 10 | `WorkItemRow.status` 冗余并集是否还有旧 typings / 文档依赖 | 无依赖则第 5 批直接改正；有则留一个周期别名 | 第 5 批删除并集写法的方式，不阻塞抽 `WorkDeps` |
+
+**§4 第 4 项已核实的分层事实**（架构师用 `gh api` 查阅，本波当作既成事实，不再并列互搏说法）：门禁以本地 `npm run check` 为准。GitHub Actions 工作流 `CI`（`.github/workflows/ci.yml`）远程 `state` 为 `disabled_manually`；yaml 对 `master` 的 PR/push 触发器仍在，重新打开不必先改 yaml。最近一次运行 `created_at` 为 2026-11-11T15:24:51Z（Asia/Shanghai **2026-11-11 23:24:51**），`conclusion=failure`，`event=pull_request`，`head_branch=feat/wf-store`。本波仍不改 CI yaml，也不擅自重新启用。
 
 ---
 
@@ -511,9 +529,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### EG-2 文档按四库书写；升级备份名单未确认前不改行为
 
-**决定**：现行数据平面写为 `bot.db` / `runtime.db` / `memory.db` / `extensions.db` 四库；`.browser-sessions.db` 是辅助库，不计入核心四库。每日备份四份、升级备份三份（缺 `memory.db`）照实记录。建议默认把 `memory.db` 纳入升级备份；确认前不改 `BACKUP_TARGETS`。
+**决定**：现行数据平面写为 `bot.db` / `runtime.db` / `memory.db` / `extensions.db` 四库；`.browser-sessions.db` 位于 `<data>/secrets/.browser-sessions.db`，是辅助库，不计入核心四库。每日备份四份、升级备份三份（缺 `memory.db`）照实记录。代码注释把升级备份省略 `memory.db` 当作有意省略（可重建索引）；是否改为纳入，等仓库维护者授权，确认前不改 `BACKUP_TARGETS`。倾向可以讨论，但不得写得像已经压过该注释。
 
-**理由**：代码与每日备份已含第四库；升级省略有源码注释（可重建索引），但产品意图仍待确认，不能在确认前改保护范围。
+**理由**：代码与每日备份已含第四库；升级省略有源码注释。这是产品权衡，不是「漏了第四库」，不能在授权前改保护范围。
 
 ### EG-3 回执以 Outbox 为唯一写权威，删除死合批
 
@@ -555,9 +573,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### EG-9 门禁以本地 `npm run check` 为准
 
-**决定**：把已有的 `decisions-index --check`、`check-docs-links`、以及 test `tsc` 接入本地 `check`。对齐 AGENTS（含已存在的 `check:rg`）与钩子/文档。不先改 GitHub CI yaml。不上 oxlint `--deny-warnings`。后续用 lint/AST 守 `console.*`、password 白名单、import 方向，并把稳定接线断言迁到 `web-ast`。前端验收禁止 `build:web`。每批必跑指定探针，合入前全量 `check`。补「已展开详情被 SSE 冲掉」探针。
+**决定**：把已有的 `decisions-index --check`、`check-docs-links`、以及 test `tsc` 接入本地 `check`。对齐 AGENTS（含已存在的 `check:rg`）与钩子说明（允许钩子是更快子集）。不先改 GitHub CI yaml。不上 oxlint `--deny-warnings`。误伤面小的规则提前：库内禁 `console.*`、测试禁写死 `../web/src` 放进第 1 批（先 report-only，基线为零可立即阻断）；SecretInput 白名单赶在第 8 批之前或当批开头。import 分层基线扫描也在第 1 批；完整分层与 `readWebSource`→`web-ast` 留第 9 批。前端验收禁止 `build:web`。每批必跑指定探针，合入前全量 `check`。补「已展开详情被 SSE 冲掉」探针，以及不得晚于第 7 批的墓碑直接单测与前端附件缓存失效测试。
 
-**理由**：仓库已选择本地串行门禁作为权威；缺的是把已有脚本接上。CI 状态待确认。立刻 deny-warnings 会把未治理的 warning 变成全局阻塞。
+**理由**：仓库已选择本地串行门禁作为权威；缺的是把已有脚本接上。GitHub Actions 工作流 `CI` 远程为 `disabled_manually`，yaml 定义仍在，本波不改 yaml。立刻 deny-warnings 会把未治理的 warning 变成全局阻塞。
 
 ### EG-10 UI 收口原语与词表，但不合并不同业务卡片
 
@@ -567,9 +585,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### EG-11 D260 的政策表必须与运行时闸门一致
 
-**决定**：禁止 `assignment.canSpawnSubagent = true` 继续被测试锁死。政策字段改为与「父会话只能是主对话」一致（`false`），放在较早批次（第 2 批）以免后续重构被过时测试钉住。
+**决定**：禁止 `assignment.canSpawnSubagent = true` 继续被测试锁死。第 2 批将该字段改为 `false`，并写清含义：字段定义是「能否在这一轮里再开分身」；`false` 只表示执行会话（任务会话）里不能再开分身（D260），不表示禁止从主对话给该工单开分身。目前生产闸门并未读取该字段，改布尔值不会立刻改变拒绝行为。本批不要把它接到新的生产闸门上。实施前保留 `rg canSpawnSubagent`。
 
-**理由**：两套权威中，运行时与协作文档已按 D260 拒绝；政策表与测试仍描述旧世界。这是可执行的谎言。
+**理由**：两套权威中，运行时与协作文档已按 D260 拒绝任务会话/分身会话再开分身；政策表与测试仍描述旧世界。这是可执行的谎言。但若注释写成「assignment 一律不许有分身」，会与仍允许的主对话路径冲突。
 
 ### EG-12 先有 import 方向约束，再做 Deep Module 拆分
 
@@ -579,7 +597,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### 覆盖「已收口、不要反改」的确认（不另开长 ADR）
 
-下列作为本方案的约束条款，实施时视同已批准：`src/contracts/` 为类型 SSOT；失败原因 allowlist 保持在 `contracts/work.ts`（D263）；不再引入 IndexedDB 聊天缓存（D264）；D265 瘦身保持在 `client-work.ts`；`SETTINGS` 注册表保持；压缩阈值本波不强行折进；路由不 import `server.ts`；保留 `legacyTaskRef`；不合并两种 `clean*Text`；可保留本地 `VALID_THINKING_LEVELS`；保留 TaskStatus / WorkItemStatus 分层；不改 D236 / D113 / bind / D139；保持 `markdownRuntime` 动态 import。
+下列作为本方案的约束条款，实施时视同已批准：`src/contracts/` 为类型 SSOT；失败原因 allowlist 保持在 `contracts/work.ts`（D263）；不再引入 IndexedDB 聊天缓存（D264）；D265 瘦身保持在 `client-work.ts`；`SETTINGS` 注册表保持；压缩阈值本波不强行折进；`security.yaml` 安全档位预设与 `SETTINGS.security.autoMode` 的拆分本波不要折进注册表；路由不 import `server.ts`；保留 `legacyTaskRef`；不合并两种 `clean*Text`；可保留本地 `VALID_THINKING_LEVELS`；保留 TaskStatus / WorkItemStatus 分层；不改 D236 / D113 / bind / D139；保持 `markdownRuntime` 动态 import。
 
 ---
 
@@ -591,15 +609,17 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 | 任务 | 批次 | 备注 |
 | --- | --- | --- |
-| 改已读水线、四库、uploads 鉴权叠加、schema 版本口径、collab 过时拒绝文案等文档 | 0 | 不改备份代码 |
-| 合入本文到 `docs/specs/entropy-governance.md` 并挂地图 | 0 | 本 PR 已提交文档与地图链接 |
+| 改已读水线、四库、uploads 鉴权叠加、schema 版本口径、collab 过时拒绝文案与 `executionConversationId` 定位、`desktop-*.ts` barrel、已核实的索引谎言（D238/D253、D17/D78、过时 overrides）等文档；CI 文档改成已核实的分层事实 | 0 | 不改备份代码、不改 CI yaml；**#550 只着陆方案与地图，这些仍待后续 PR** |
+| 合入本文到 `docs/specs/entropy-governance.md` 并挂地图 | 0 | #550 已提交文档与地图链接，不等于第 0 批完成 |
+| （可选）ROADMAP 开篇版本与索引进度各改一句 | 0 | 不重写整份阶段表 |
 | 在 git 工作副本上跑一次当前 `npm run check` 并记录结果 | 准备 | 满足 §4 第 8 项；不声称历史盘点已绿 |
-| 接入 `decisions-index --check`、`check-docs-links`、test tsc，对齐 AGENTS / 钩子文档 | 1 | test tsc 若债深则按第 1 批两步走 |
+| 接入 `decisions-index --check`、`check-docs-links`、test tsc，对齐 AGENTS / 钩子说明（允许子集）；库内禁 `console.*`、测试禁写死 `../web/src`（先 report-only）；import 分层基线扫描 | 1 | test tsc 若债深则按第 1 批两步走；SecretInput 白名单不得晚于第 8 批开工 |
 | 终态四值收口 + 推导测试 | 2 | 建议紧跟第 1 批 |
 | D260 政策与测试对齐 | 2 | 与终态同一批，改动面小 |
 | 迁出 `isMergeable`、删除死合批、标注 `flushReceiptBatches` 弃用 | 3 | 不删遗留迁移 |
 | 抽无副作用的 `resolveDataDir`，收口 CLI / version / upgrade-backup | 4 | 可与 2–3 并行，但单独 PR |
 | 在第 7 批前先合入「展开详情不被 SSE 冲掉」探针 | 7 的前置，鼓励提前 | 不改产品行为 |
+| 墓碑过滤函数直接单测，以及墓碑后不得残留旧预览/缩略图/blob URL | 不得晚于第 7 批，或第一次改附件投影时（以较早者为准） | 不改产品行为 |
 
 ### 6.2 被依赖阻塞
 
@@ -609,9 +629,9 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | `sessionReset` 切前端环 | 无硬阻塞，建议等第 1 批 | 第 6 批前半 |
 | `resolveRemoteEnvironment` 迁入 `domain/environments.ts` | 无硬阻塞 | 第 6 批；不要新建第二文件 |
 | 切断 receipt store / lifecycle 双向引用 | 第 3 批 | 避免双改 store |
-| SSE 对拍 + `ThreadEntry.kind` 穷举 | 第 1 批 | 第 7 批；展开态探针不得晚于本批 |
-| UI 词表 / token / 原语 / 设置路由 | 第 1 批；与第 7 批错开文件冲突 | 第 8 批；改字另见 6.3 |
-| 分层 lint 启动（report-only） | 第 1 批 | 第 9 批启动 |
+| SSE 对拍 + `ThreadEntry.kind` 穷举（含未知 kind 安全降级）；墓碑直接单测若尚未提前合入则本批必须补上 | 第 1 批 | 第 7 批；展开态与墓碑探针不得晚于本批 |
+| UI 词表 / token / 原语 / 设置路由（含四组临时映射与收窄的 D189 口径） | 第 1 批；与第 7 批错开文件冲突；SecretInput 白名单须已落地 | 第 8 批；改字另见 6.3 |
+| 完整 import 分层与 `readWebSource`→`web-ast`（report-only 起步） | 第 1 批基线扫描；第 6 批后再收紧部分规则 | 第 9 批启动 |
 | 收紧 `runtime` ↛ `plugins` 为阻断规则 | 第 6 批 | 迁层完成后再阻断 |
 | 拆 `extension-host`、收缩 `PluginServices`、下沉 DDL、纠 `distill-trace` | 第 9 批启动（lint 先于搬家） | 每项单独成批 + 探针 |
 | 删除 `flushReceiptBatches` 别名 | 第 3 批 + 一个发布周期 + §4 第 2 项 | 见 6.3 |
@@ -622,15 +642,15 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | --- | --- | --- |
 | 删除 `migrateLegacyReceiptsToOutbox` | §4 第 1 项抽样 | 现在不能定删除条件 |
 | 删除 `flushReceiptBatches` | §4 第 2 项 + 弃用周期结束 | |
-| 把 `memory.db` 纳入 `upgrade-backup` 的 `BACKUP_TARGETS` | §4 第 3 项 + 用户授权改备份行为 | 建议方向已写，但未授权前不动 |
-| 把文档里「CI 停用 / 每个 PR 跑 CI」改成单一事实 | §4 第 4 项 | 仍不先改 yaml |
+| 把 `memory.db` 纳入 `upgrade-backup` 的 `BACKUP_TARGETS` | §4 第 3 项 + 仓库维护者授权改备份行为 | 倾向可讨论，但代码注释是有意省略；未授权前不动 |
 | 补「生产日志如何进 live.log」运维说明 | §4 第 5 项 | |
-| 去掉状态词临时映射，四处可见用词统一改字 | §4 第 6 项 | 第 8 批可先收口 |
+| 去掉状态词四组临时映射，四处可见用词统一改字，并同步 `GENERIC_RUNNING_PROGRESS` | §4 第 6 项 | 第 8 批可先收口调用、先不改字 |
 | `user-scalable` / `select-none` / `tabIndex` / 设置移动端 IA | §4 第 7 项 | 不进第 8 批 |
+| `EnvironmentsTab` 空态工具家族名；`ChatMessageList` 的 Bot/智能体与手机端「先在左侧创建」；审批卡 `JSON.stringify(args)` 与 ErrorBoundary 的 `error.stack`；工作详情开关与 decision-answer 接线扇出 | 可另开 UX / 接线批，本波可留窗外 | 不进第 8 批；见 §4 第 7 项 |
 | 按实例观测补写 bind 默认地址 | §4 第 9 项 | 不改策略 |
 | `WorkItemRow.status` 若存在外部 typings 依赖时的别名周期 | §4 第 10 项 | 无依赖则可在第 5 批直接删 |
 
-环境变量登记表、HTTP 错误形状统一、决策索引 128 条「未知」的校对、单文件 ADR 机制、`ROADMAP` 版本号日常同步，**不是本波已排期的必须项**，确认有维护窗口后再单开，不得塞进第 0–8 批。
+环境变量登记表、HTTP 错误形状统一、决策索引 128 条「未知」的全面校对、单文件 ADR 机制，**不是本波已排期的必须项**，确认有维护窗口后再单开，不得塞进第 0–8 批。`ROADMAP` 开篇版本与索引进度各改一句已作为第 0 批可选一步；不把整份阶段表重写纳入本波。已核实的具体索引谎言（D238/D253、D17/D78、过时 overrides）属于第 0 批必要项，不在此窗外包里。
 
 ---
 
