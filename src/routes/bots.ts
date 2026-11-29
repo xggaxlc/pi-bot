@@ -1,7 +1,7 @@
 // Bot 域路由（D129 Step 2）：原 src/server.ts 的 `// ---- bots` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
-import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
+import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -10,7 +10,7 @@ import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
 import type { BotPurgeResult } from '../runtime/delete-cascade.js';
 import { createZip } from '../util/zip.js';
 import { createLogger } from '../log.js';
-import { parseJsonBody, templateFailure } from './http.js';
+import { parseJsonBody, reorderFailure, templateFailure } from './http.js';
 
 const log = createLogger('bot-export');
 
@@ -54,6 +54,8 @@ const updateBotSchema = obj(
     approvalMode: opt(nullable(str())),
     pinned: opt(unknown()),
     locked: opt(bool()),
+    sortOrder: opt(nullable(num())),
+    pinnedOrder: opt(nullable(num())),
     group: opt(nullable(str())),
     workspace: opt(nullable(unknown())),
     plugins: opt(nullable(obj({}, { open: true }))),
@@ -73,6 +75,12 @@ const cloneBotSchema = obj({
   name: opt(str()),
   copyMemory: opt(bool()),
   copySkills: opt(bool()),
+});
+
+const reorderBotsSchema = obj({
+  section: oneOf(['pinned', 'group', 'ungrouped'] as const),
+  groupId: opt(nullable(str())),
+  botIds: arr(str(), { minItems: 1, uniqueItems: true }),
 });
 
 /**
@@ -103,6 +111,20 @@ export function registerBots(app: Hono, platform: Platform): void {
   }
 
   app.get('/api/bots', (c) => c.json(platform.store.listBots()));
+
+  app.put('/api/bots/reorder', async (c) => {
+    const body = await parseJsonBody(c, reorderBotsSchema);
+    try {
+      const bots = platform.store.reorderBots({
+        section: body.section,
+        groupId: body.groupId,
+        botIds: body.botIds,
+      });
+      return c.json({ ok: true, bots });
+    } catch (error) {
+      return reorderFailure(c, error);
+    }
+  });
 
   app.get('/api/bots/:id', (c) => {
     const bot = platform.store.getBot(c.req.param('id'));
@@ -211,15 +233,21 @@ export function registerBots(app: Hono, platform: Platform): void {
     if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
     if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
     let targetPinned = existing.pinned;
+    let targetPinnedOrder = existing.pinnedOrder;
     if ('pinned' in patch) {
       targetPinned = patch.pinned === true ? true : undefined;
+      if (targetPinned === undefined) targetPinnedOrder = undefined;
       delete patch.pinned;
     }
+    let targetSortOrder = existing.sortOrder;
     if ('group' in patch) {
       const group = typeof patch.group === 'string' ? patch.group.trim() : '';
       if (!group) patch.group = null;
       else if (!platform.store.getGroup(group)) return c.json({ error: '组不存在' }, 400);
       else patch.group = group;
+      if ((patch.group ?? null) !== (existing.group ?? null)) {
+        targetSortOrder = undefined;
+      }
     }
     if ('workspace' in patch) {
       // Sending back the value already in `bot.yaml` is never an error, even when it is a legacy path: editing an
@@ -245,6 +273,15 @@ export function registerBots(app: Hono, platform: Platform): void {
       });
       if (!written.ok) return c.json({ error: written.message }, 400);
     }
+    const resolvedPinnedOrder =
+      targetPinned === true
+        ? 'pinnedOrder' in patch
+          ? (patch.pinnedOrder ?? undefined)
+          : targetPinnedOrder
+        : undefined;
+    const resolvedSortOrder =
+      'sortOrder' in patch ? (patch.sortOrder ?? undefined) : targetSortOrder;
+
     let next: BotConfig;
     try {
       next = platform.store.saveBot({
@@ -252,6 +289,8 @@ export function registerBots(app: Hono, platform: Platform): void {
         ...patch,
         id,
         pinned: targetPinned,
+        pinnedOrder: resolvedPinnedOrder,
+        sortOrder: resolvedSortOrder,
         model: resolvedModel,
       });
     } catch (error) {
@@ -261,7 +300,10 @@ export function registerBots(app: Hono, platform: Platform): void {
     if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
     // Sidebar metadata does not change the prompt. Model, thinking, persona, name, and memory do.
-    const onlySidebarMetadata = Object.keys(body).every((key) => key === 'group' || key === 'pinned' || key === 'locked');
+    const onlySidebarMetadata = Object.keys(body).every(
+      (key) =>
+        key === 'group' || key === 'pinned' || key === 'locked' || key === 'sortOrder' || key === 'pinnedOrder',
+    );
     if (!onlySidebarMetadata) {
       const threads = await platform.listThreads(id);
       for (const thread of threads) {

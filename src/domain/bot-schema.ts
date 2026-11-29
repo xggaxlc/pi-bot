@@ -31,6 +31,10 @@ function trimNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+function finiteOrderNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 const DEFAULT_AVATAR = { icon: 'bot', color: '#10b981', shape: 'squircle' as BotShape };
 
 /**
@@ -98,6 +102,14 @@ const BOT_FIELD_SPECS = {
   locked: {
     read: ({ raw }) => (raw.locked === true ? true : undefined),
     prepareWrite: (bot) => (bot.locked === true ? true : undefined),
+  },
+  sortOrder: {
+    read: ({ raw }) => finiteOrderNumber(raw.sortOrder),
+    prepareWrite: (bot) => finiteOrderNumber(bot.sortOrder),
+  },
+  pinnedOrder: {
+    read: ({ raw }) => finiteOrderNumber(raw.pinnedOrder),
+    prepareWrite: (bot) => finiteOrderNumber(bot.pinnedOrder),
   },
   createdAt: {
     read: ({ file, raw }) => raw.createdAt ?? fs.statSync(file).mtimeMs,

@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Download, Lock, LockOpen, Trash2 } from 'lucide-react';
+import { Download, Folder, Lock, LockOpen, Pin, Trash2 } from 'lucide-react';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import { cn } from '../../lib/utils';
@@ -10,7 +11,14 @@ import {
   useNotificationSettings,
 } from '../../lib/notifications';
 import type { SettingsTab } from '../../store/route';
-import { ApprovalRequest, BotConfig, BotGroup, ScheduledTask } from '../../types';
+import {
+  ApprovalRequest,
+  BotConfig,
+  BotGroup,
+  ReorderBotsRequest,
+  ReorderGroupsRequest,
+  ScheduledTask,
+} from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { SidebarBotList } from './SidebarBotList';
@@ -24,10 +32,12 @@ import {
   groupSchedulesByBot,
   groupUnpinnedBots,
   isBotCurrentlyActive,
+  sortPinnedBots,
   sortSidebarGroups,
   unreadOfBot,
 } from './sidebarHelpers';
 import { useSidebarDialogs } from './useSidebarDialogs';
+import { useSidebarDrag } from './useSidebarDrag';
 
 export {
   formatUnreadCount,
@@ -83,6 +93,8 @@ interface SidebarProps {
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;
+  onReorderBots?: (input: ReorderBotsRequest, optimisticBots?: BotConfig[]) => Promise<void> | void;
+  onReorderGroups?: (input: ReorderGroupsRequest, optimisticGroups?: BotGroup[]) => Promise<void> | void;
   onEditBot: (bot: BotConfig) => void;
   onCloneBot: (bot: BotConfig) => void;
   /** 第二个参数是删除弹窗的勾选（R-17 段 3 / D209）：不传 = 与以前逐字相同。 */
@@ -120,6 +132,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onCreateBot,
   onCreateGroup,
   onMoveBot,
+  onReorderBots,
+  onReorderGroups,
   onEditBot,
   onCloneBot,
   onDeleteBot,
@@ -143,6 +157,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     setGroupToRename,
     isGroupCollapsed,
     toggleGroup,
+    expandGroup,
+    collapseKey,
   } = useSidebarDialogs(groups, activeBot);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -210,9 +226,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const sortedGroups = useMemo(() => sortSidebarGroups(groups), [groups]);
   const hiddenBots = useMemo(() => bots.filter((b) => b.hidden), [bots]);
   const allVisibleBots = useMemo(() => bots.filter((b) => !b.hidden), [bots]);
-  const pinnedBots = useMemo(() => allVisibleBots.filter((b) => b.pinned), [allVisibleBots]);
+  const pinnedBots = useMemo(() => sortPinnedBots(allVisibleBots.filter((b) => b.pinned)), [allVisibleBots]);
   const unpinnedBots = useMemo(() => allVisibleBots.filter((b) => !b.pinned), [allVisibleBots]);
-  const { groupMap, ungroupedBots } = useMemo(() => groupUnpinnedBots(unpinnedBots), [unpinnedBots]);
+  const { groupMap, ungroupedBots } = useMemo(
+    () => groupUnpinnedBots(unpinnedBots, groups),
+    [unpinnedBots, groups],
+  );
   const pendingApprovalsByBotId = useMemo(() => countPendingApprovals(approvals), [approvals]);
   const schedulesByBotId = useMemo(() => groupSchedulesByBot(schedules), [schedules]);
 
@@ -225,17 +244,40 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     });
   }, [bots, normalizedQuery]);
 
-  const renderBotItem = (bot: BotConfig) => (
-    <SidebarBotRow
-      key={bot.id}
-      bot={bot}
-      isActive={bot.id === activeBotId}
-      running={isBotCurrentlyActive(bot.id, activeBotId, isLiveRunning, runningBotIds, botStatuses)}
-      waitingForUser={botStatuses[bot.id] === 'waiting'}
-      unread={unreadOfBot(bot.id, unreadByBot, activeBotId)}
-      pendingApprovalsCount={pendingApprovalsByBotId.get(bot.id) ?? 0}
-      botSchedules={schedulesByBotId.get(bot.id) ?? []}
-      onSelect={() => {
+  const dragEnabled = !normalizedQuery && !desktopCollapsed;
+  const drag = useSidebarDrag({
+    enabled: dragEnabled,
+    collapseKey,
+    bots,
+    groups,
+    pinnedBots,
+    sortedGroups,
+    groupMap,
+    ungroupedBots,
+    isGroupCollapsed,
+    onExpandGroup: expandGroup,
+    onReorderBots,
+    onReorderGroups,
+  });
+
+  const renderBotItem = (bot: BotConfig, itemOptions?: { draggable?: boolean }) => {
+    const canDrag = itemOptions?.draggable === true && dragEnabled && Boolean(onReorderBots);
+    const isDragging = drag.activeDrag?.kind === 'bot' && drag.activeDrag.bot.id === bot.id;
+    return (
+      <SidebarBotRow
+        key={bot.id}
+        bot={bot}
+        isActive={bot.id === activeBotId}
+        running={isBotCurrentlyActive(bot.id, activeBotId, isLiveRunning, runningBotIds, botStatuses)}
+        waitingForUser={botStatuses[bot.id] === 'waiting'}
+        unread={unreadOfBot(bot.id, unreadByBot, activeBotId)}
+        pendingApprovalsCount={pendingApprovalsByBotId.get(bot.id) ?? 0}
+        botSchedules={schedulesByBotId.get(bot.id) ?? []}
+        canDrag={canDrag}
+        isDragging={isDragging}
+        onPointerDown={canDrag ? (event) => drag.startBotDrag(bot, event) : undefined}
+        onDragKeyDown={canDrag ? (event) => drag.handleBotKeyDown(bot, event) : undefined}
+        onSelect={() => {
         onSelectBot(bot.id);
         onCloseMobile?.();
       }}
@@ -297,7 +339,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         />
       }
     />
-  );
+    );
+  };
 
   return (
     <>
@@ -358,6 +401,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             onRenameGroup={onRenameGroup ? (group) => setGroupToRename(group) : undefined}
             onDeleteGroup={onDeleteGroup ? (group) => setGroupToDelete(group) : undefined}
             renderBotItem={renderBotItem}
+            scrollContainerRef={drag.scrollContainerRef}
+            activeDrag={drag.activeDrag}
+            dropPreview={drag.dropPreview}
+            announcement={drag.announcement}
+            canReorderGroups={dragEnabled && Boolean(onReorderGroups)}
+            onGroupPointerDown={onReorderGroups ? drag.startGroupDrag : undefined}
+            onGroupKeyDown={onReorderGroups ? drag.handleGroupKeyDown : undefined}
           />
         )}
 
@@ -458,6 +508,38 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           }}
         />
       </aside>
+
+      {drag.activeDrag && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: `${Math.max(8, Math.min(typeof window !== 'undefined' ? window.innerWidth - 220 : 800, drag.activeDrag.pointerX + 12))}px`,
+            top: `${Math.max(8, Math.min(typeof window !== 'undefined' ? window.innerHeight - 52 : 800, drag.activeDrag.pointerY + 12))}px`,
+          }}
+          className="fixed z-[70] pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-lg text-xs max-w-[220px]"
+        >
+          {drag.activeDrag.kind === 'bot' ? (
+            <>
+              <BotAvatarIcon avatar={drag.activeDrag.bot.avatar} name={drag.activeDrag.bot.name} size="sm" />
+              <span className="truncate font-medium">{drag.activeDrag.bot.name}</span>
+            </>
+          ) : (
+            <>
+              {drag.activeDrag.group.pinned ? (
+                <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+              ) : (
+                <Folder className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              )}
+              <span className="truncate font-medium">{drag.activeDrag.group.name}</span>
+            </>
+          )}
+          {drag.dropPreview?.hintLabel && (
+            <span className="ml-1 text-[10px] text-[var(--accent-brand)] whitespace-nowrap shrink-0">
+              · {drag.dropPreview.hintLabel}
+            </span>
+          )}
+        </div>
+      )}
     </>
   );
 });

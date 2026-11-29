@@ -537,6 +537,8 @@ export default function App() {
           onCreateBot={handleCreateBotOpen}
           onCreateGroup={handleCreateGroupOpen}
           onMoveBot={botActions.handleMoveBot}
+          onReorderBots={botActions.handleReorderBots}
+          onReorderGroups={botActions.handleReorderGroups}
           onEditBot={handleEditBot}
           onCloneBot={handleCloneBot}
           onDeleteBot={botActions.handleDeleteBot}

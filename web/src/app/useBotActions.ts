@@ -1,14 +1,15 @@
-import { useCallback } from 'react';
-import { api, renameGroup } from '../lib/api';
+import { useCallback, useRef } from 'react';
+import { api, renameGroup, reorderBots, reorderGroups } from '../lib/api';
 import { avatarDiffers } from '../lib/avatar';
 import { deleteBot } from '../lib/botData';
 import { store } from '../store/state';
-import type { BotAvatar, BotConfig } from '../types';
+import type { BotAvatar, BotConfig, BotGroup, ReorderBotsRequest, ReorderGroupsRequest } from '../types';
 import {
   setActiveBotId,
   setBots,
   setConversationId,
   setEntries,
+  setGroups,
   setLiveState,
   setTranscriptTruncated,
   writeApprovals,
@@ -49,11 +50,58 @@ export async function executeDeleteBot(
   await context.loadBootstrap();
 }
 
+async function runOptimisticReorder<T>(params: {
+  inFlightRef: { current: number };
+  seqRef: { current: number };
+  confirmedRef: { current: T[] | null };
+  getCurrent: () => T[];
+  apply: (next: T[]) => void;
+  optimistic?: T[];
+  request: () => Promise<T[] | undefined>;
+  reload: () => Promise<void>;
+  errorLabel: string;
+}): Promise<void> {
+  if (params.inFlightRef.current === 0) {
+    params.confirmedRef.current = params.getCurrent();
+  }
+  params.inFlightRef.current += 1;
+  const seq = ++params.seqRef.current;
+  if (params.optimistic) {
+    params.apply(params.optimistic);
+  }
+  try {
+    const confirmed = await params.request();
+    params.inFlightRef.current -= 1;
+    if (seq !== params.seqRef.current) return;
+    if (Array.isArray(confirmed)) {
+      params.confirmedRef.current = confirmed;
+      params.apply(confirmed);
+    } else {
+      await params.reload();
+    }
+  } catch (err: unknown) {
+    params.inFlightRef.current -= 1;
+    if (seq === params.seqRef.current) {
+      if (params.confirmedRef.current) {
+        params.apply(params.confirmedRef.current);
+      }
+      await params.reload();
+    }
+    console.error(params.errorLabel, err);
+  }
+}
+
 export function useBotActions(params: {
   loadBootstrap: () => Promise<void>;
   onCreatedFromTemplate: () => void;
 }) {
   const { loadBootstrap, onCreatedFromTemplate } = params;
+  const reorderBotsSeqRef = useRef(0);
+  const reorderBotsInFlightRef = useRef(0);
+  const confirmedBotsRef = useRef<BotConfig[] | null>(null);
+  const reorderGroupsSeqRef = useRef(0);
+  const reorderGroupsInFlightRef = useRef(0);
+  const confirmedGroupsRef = useRef<BotGroup[] | null>(null);
 
   const handleCreateBot = useCallback(
     async (input: {
@@ -209,11 +257,57 @@ export function useBotActions(params: {
         method: 'PATCH',
         body: patch,
       });
-      setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, ...updated } : b)));
+      setBots((prev) =>
+        prev.map((b) =>
+          b.id === botId
+            ? { ...b, ...updated, sortOrder: updated.sortOrder, pinnedOrder: updated.pinnedOrder }
+            : b,
+        ),
+      );
     } catch (err: unknown) {
       console.error(`更新设置失败:`, err);
     }
   }, []);
+
+  const handleReorderBots = useCallback(
+    async (input: ReorderBotsRequest, optimisticBots?: BotConfig[]) => {
+      await runOptimisticReorder({
+        inFlightRef: reorderBotsInFlightRef,
+        seqRef: reorderBotsSeqRef,
+        confirmedRef: confirmedBotsRef,
+        getCurrent: () => store.get().session.bots,
+        apply: setBots,
+        optimistic: optimisticBots,
+        request: async () => {
+          const res = await reorderBots(input);
+          return res?.bots;
+        },
+        reload: loadBootstrap,
+        errorLabel: '调整智能体顺序失败:',
+      });
+    },
+    [loadBootstrap],
+  );
+
+  const handleReorderGroups = useCallback(
+    async (input: ReorderGroupsRequest, optimisticGroups?: BotGroup[]) => {
+      await runOptimisticReorder({
+        inFlightRef: reorderGroupsInFlightRef,
+        seqRef: reorderGroupsSeqRef,
+        confirmedRef: confirmedGroupsRef,
+        getCurrent: () => store.get().session.groups,
+        apply: setGroups,
+        optimistic: optimisticGroups,
+        request: async () => {
+          const res = await reorderGroups(input);
+          return res?.groups;
+        },
+        reload: loadBootstrap,
+        errorLabel: '调整分组顺序失败:',
+      });
+    },
+    [loadBootstrap],
+  );
 
   return {
     handleCreateBot,
@@ -227,5 +321,7 @@ export function useBotActions(params: {
     handleCloneBot,
     handleDeleteBot,
     handleUpdateBot,
+    handleReorderBots,
+    handleReorderGroups,
   };
 }

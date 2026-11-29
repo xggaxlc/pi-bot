@@ -22,6 +22,10 @@ interface SidebarBotRowProps {
   unread: number;
   pendingApprovalsCount: number;
   botSchedules: ScheduledTask[];
+  canDrag?: boolean;
+  isDragging?: boolean;
+  onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onDragKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
   onSelect: () => void;
   onOpenSchedules?: () => void;
   menuContent: React.ReactNode;
@@ -36,6 +40,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   unread,
   pendingApprovalsCount,
   botSchedules,
+  canDrag = false,
+  isDragging = false,
+  onPointerDown,
+  onDragKeyDown,
   onSelect,
   onOpenSchedules,
   menuContent,
@@ -76,6 +84,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         <Hint label={scheduleTooltip}>
           <button
             type="button"
+            data-no-drag="true"
             aria-label={`${bot.name} 的定时任务`}
             onClick={(e) => {
               e.stopPropagation();
@@ -100,16 +109,32 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
 
   return (
     <div
+      data-bot-row={canDrag ? bot.id : undefined}
+      tabIndex={canDrag ? 0 : undefined}
       onClick={onSelect}
+      onPointerDown={canDrag ? onPointerDown : undefined}
+      onKeyDown={
+        canDrag
+          ? (event) => {
+              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                onSelect();
+                return;
+              }
+              onDragKeyDown?.(event);
+            }
+          : undefined
+      }
       onContextMenu={(event) => {
         event.preventDefault();
         setMenuOpen(true);
       }}
       className={cn(
-        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border',
+        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/45',
         isActive
           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-xs font-medium'
           : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+        isDragging && 'opacity-40 border-dashed border-[var(--border-strong)]',
       )}
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -177,7 +202,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       </div>
 
       {/* 操作菜单 ··· */}
-      <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+      <div className="ml-1 flex-shrink-0" data-no-drag="true" onClick={(e) => e.stopPropagation()}>
         <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenu.Trigger asChild>
             <button
