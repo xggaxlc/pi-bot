@@ -19,6 +19,7 @@
 | 提示词行为评测（真模型） | [`ops/prompt-eval.md`](ops/prompt-eval.md) | 改夹具 / 脚本 / 判据时 |
 | 路线图、阶段状态与待办收口 | [`ROADMAP.md`](ROADMAP.md) | 阶段或版本里程碑变化时 |
 | v2 架构模块化重构方案（M1–M4） | [`specs/refactor-v2-plan.md`](specs/refactor-v2-plan.md) | 模块边界或重构里程碑变化时 |
+| 架构降熵与规范化治理方案（目标形状与分批路径，尚未全部落地） | [`specs/entropy-governance.md`](specs/entropy-governance.md) | 治理定案或批次范围变化时 |
 | 决策索引 | [`decisions/INDEX.md`](decisions/INDEX.md)（原文 [`archive/decisions-history.md`](archive/decisions-history.md)） | 追加原文末尾后跑 `node scripts/decisions-index.mjs` |
 
 ## 目录骨架
@@ -28,7 +29,7 @@
 | [`architecture/`](architecture/README.md) | 现行架构、数据模型、提示词术语与已知坑 | 与代码保持一致，同 PR 更新 |
 | [`ops/`](ops/README.md) | 开发工作流、门禁工具链、提示词评测、守护建议 | 通用操作指南，不写真实主机与部署路径 |
 | [`decisions/`](decisions/README.md) | 决策索引与状态覆盖表 | 索引由脚本自动生成，禁止手改 |
-| [`specs/`](specs/README.md) | 现行重构方案（`refactor-v2-plan.md`）与历史专项复核/拆单（`G-4…G-6`、`R-01…R-18`） | 现行方案随重构推进更新；历史单已结项留档 |
+| [`specs/`](specs/README.md) | 现行重构方案（`refactor-v2-plan.md`）、架构降熵治理方案（`entropy-governance.md`）与历史专项复核/拆单（`G-4…G-6`、`R-01…R-18`） | 现行方案随推进更新；历史单已结项留档 |
 | [`release/`](release/README.md) | 历史大版本停机/切换发版交接单（`v0.3` / `v0.4` / `v0.6`） | 只读留档，新发版流程见 [`ops/dev-workflow.md`](ops/dev-workflow.md) |
 | [`archive/`](archive/README.md)（含 [`archive/refactor/`](archive/refactor/00-overview.md) 方案原文） | 只读历史归档（早期架构稿、`TODO.md`、`refactor/` 重构方案、决策原文） | 除在 `decisions-history.md` 末尾追加外不改 |
 

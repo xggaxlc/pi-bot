@@ -50,6 +50,7 @@
 | 定时任务 | `docs/scheduled-tasks.md` |
 | 备份与回收站 | `docs/backups.md` |
 | 开发、门禁与发布步骤 | `docs/ops/dev-workflow.md`；真模型评测 `docs/ops/prompt-eval.md`；本机事实 `AGENTS.local.md` |
+| 架构降熵治理方案（目标，尚未全部落地） | `docs/specs/entropy-governance.md` |
 | 路线图 / 阶段状态 | `docs/ROADMAP.md`（方案原文 `docs/archive/refactor/00-overview.md`） |
 | 决策 | 追加 `docs/archive/decisions-history.md` 后跑 `node scripts/decisions-index.mjs`，**不手改** `docs/decisions/INDEX.md`。编号不重排 |
 

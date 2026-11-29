@@ -15,5 +15,6 @@
 | 底座授权交互桥（AuthInteraction → 可序列化步骤、隔离启动器） | [`auth-interaction.md`](auth-interaction.md) |
 | 其余产品行为 | [`../prd-bot-messaging.md`](../prd-bot-messaging.md)（§7 / §8 / §14.4 已被协作 v2 取代） |
 | 路线图与待办状态 | [`../ROADMAP.md`](../ROADMAP.md) |
+| 架构降熵与规范化治理方案（目标形状，尚未全部落地） | [`../specs/entropy-governance.md`](../specs/entropy-governance.md) |
 
 [`../archive/`](../archive/README.md) 里的旧架构稿只读，不要当成现状。总目录见 [`../README.md`](../README.md)。
