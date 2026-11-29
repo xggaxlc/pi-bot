@@ -157,7 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </nav>
 
             {/* Right main content pane + sticky save footer */}
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)]/40">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[color-mix(in_srgb,var(--bg-canvas)_40%,transparent)]">
               <div className="hidden sm:flex items-center gap-2 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)] flex-shrink-0">
                 <ActiveTabIcon className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
                 <h2 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-tight">

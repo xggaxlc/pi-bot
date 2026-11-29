@@ -118,7 +118,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 {!isCreate && form.models.length > 0 && (
                   <details
                     open={form.models.some((m) => m.unknownMetadata)}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/50 p-2.5"
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] p-2.5"
                   >
                     <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none">
                       已保存的模型定义 ({form.models.length})

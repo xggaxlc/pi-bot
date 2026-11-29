@@ -41,7 +41,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         aria-busy={loading || undefined}
         className={cn(
           'inline-flex items-center justify-center font-medium select-none whitespace-nowrap transition-colors',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)]',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)]',
           'disabled:opacity-50 disabled:pointer-events-none cursor-pointer',
           VARIANT_CLASSES[variant],
           SIZE_CLASSES[size],

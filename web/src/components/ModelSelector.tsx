@@ -266,7 +266,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
                         {/* 内联折叠展开区：思考深度选项 */}
                         {hasThinking && isExpanded && (
-                          <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 duration-150">
+                          <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_80%,transparent)] duration-150">
                             {/* 提示：若所请求的思考等级不被支持 */}
                             {isSelected && thinkingUnsupported && requestedThinking && (
                               <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">

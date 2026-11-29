@@ -13,7 +13,7 @@ const VARIANT_CLASSES: Record<SurfaceVariant, string> = {
   surface: 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)]',
   sunken: 'bg-[var(--bg-surface-2)] text-[var(--text-primary)] border border-[var(--border-subtle)]',
   elevated: 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-sm',
-  inset: 'bg-[var(--bg-surface-2)]/70 text-[var(--text-secondary)] border border-[var(--border-subtle)]',
+  inset: 'bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] text-[var(--text-secondary)] border border-[var(--border-subtle)]',
 };
 
 export const Surface = React.forwardRef<HTMLDivElement, SurfaceProps>(

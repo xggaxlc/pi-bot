@@ -287,7 +287,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             <div
               className={`rounded-xl border p-3.5 space-y-2.5 ${
                 running
-                  ? 'border-[var(--accent-brand)]/50 bg-[var(--bg-surface-2)]'
+                  ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[var(--bg-surface-2)]'
                   : snapshot?.state === 'succeeded'
                   ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30'
                   : 'border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30'
@@ -360,7 +360,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
 
           {/* Expandable Picker: shown only on user click */}
           {pickerOpen && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 p-3 space-y-2.5">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--text-secondary)]">
                   选择要授权连接的订阅或 OAuth 账号：
@@ -386,7 +386,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           {/* Connected Accounts List (only connected items!) */}
           {connectedCount === 0 && extraKeys.length === 0 ? (
             !pickerOpen && (
-              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-[var(--text-secondary)]">尚未连接订阅账号</p>
                   <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
