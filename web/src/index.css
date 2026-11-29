@@ -3,14 +3,17 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    /* Warm Neutral Semantic Tokens (Light) */
+  :root,
+  :root[data-theme-preset="warm-neutral"] {
+    /* Warm Neutral Semantic Tokens (Light - Default) */
     --bg-canvas: #f5f3ee;
     --bg-surface: #fcfbf8;
     --bg-surface-2: #efece6;
     --bg-elevated: #ffffff;
+    --bg-subtle: rgba(24, 23, 21, 0.05);
     --bg-user-bubble: #e3f2eb;
     --border-user-bubble: rgba(5, 150, 105, 0.22);
+    --text-user-bubble: #181715;
     --bg-hover: rgba(24, 23, 21, 0.045);
     --bg-active: rgba(24, 23, 21, 0.08);
 
@@ -19,11 +22,21 @@
 
     --text-primary: #181715;
     --text-secondary: #57534e;
-    --text-muted: #8a847c;
+    --text-muted: #736d65;
 
     --accent-brand: #059669;
+    --accent-brand-fill: #047857;
     --accent-brand-fg: #ffffff;
     --accent-brand-soft: rgba(5, 150, 105, 0.11);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #1f1e1b;
+    --text-tooltip: #f5f3ee;
+
+    --scrollbar-thumb: rgba(24, 23, 21, 0.14);
+    --scrollbar-thumb-hover: rgba(24, 23, 21, 0.28);
 
     /* Shadows */
     --shadow-xs: 0 1px 2px rgba(24, 23, 21, 0.04);
@@ -40,21 +53,21 @@
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Warm Neutral */
-    --background: 42 26% 95%;
-    --foreground: 36 8% 9%;
-    --card: 45 43% 99%;
-    --card-foreground: 36 8% 9%;
+    --background: 43 26% 95%;
+    --foreground: 40 7% 9%;
+    --card: 45 40% 98%;
+    --card-foreground: 40 7% 9%;
     --popover: 0 0% 100%;
-    --popover-foreground: 36 8% 9%;
-    --primary: 161 94% 30%;
+    --popover-foreground: 40 7% 9%;
+    --primary: 163 94% 24%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 40 20% 92%;
-    --secondary-foreground: 36 8% 9%;
-    --muted: 40 20% 92%;
-    --muted-foreground: 32 7% 45%;
-    --accent: 40 20% 92%;
-    --accent-foreground: 36 8% 9%;
-    --destructive: 0 72% 51%;
+    --secondary: 40 22% 92%;
+    --secondary-foreground: 40 7% 9%;
+    --muted: 40 22% 92%;
+    --muted-foreground: 34 6% 42%;
+    --accent: 40 22% 92%;
+    --accent-foreground: 40 7% 9%;
+    --destructive: 347 77% 50%;
     --destructive-foreground: 0 0% 100%;
     --border: 36 12% 87%;
     --input: 36 12% 85%;
@@ -62,14 +75,17 @@
     --radius: 0.75rem;
   }
 
-  .dark {
-    /* Warm Neutral Semantic Tokens (Dark) */
+  .dark,
+  :root.dark[data-theme-preset="warm-neutral"] {
+    /* Warm Neutral Semantic Tokens (Dark - Default) */
     --bg-canvas: #111110;
     --bg-surface: #181816;
     --bg-surface-2: #21201d;
     --bg-elevated: #252421;
+    --bg-subtle: rgba(242, 240, 236, 0.07);
     --bg-user-bubble: #162e24;
     --border-user-bubble: rgba(16, 185, 129, 0.26);
+    --text-user-bubble: #f2f0ec;
     --bg-hover: rgba(242, 240, 236, 0.06);
     --bg-active: rgba(242, 240, 236, 0.11);
 
@@ -78,11 +94,21 @@
 
     --text-primary: #f2f0ec;
     --text-secondary: #b5b0a8;
-    --text-muted: #7c7770;
+    --text-muted: #8d877f;
 
     --accent-brand: #10b981;
+    --accent-brand-fill: #10b981;
     --accent-brand-fg: #051b11;
     --accent-brand-soft: rgba(16, 185, 129, 0.15);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #2a2925;
+    --text-tooltip: #f5f3ee;
+
+    --scrollbar-thumb: rgba(242, 240, 236, 0.16);
+    --scrollbar-thumb-hover: rgba(242, 240, 236, 0.28);
 
     /* Shadows */
     --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
@@ -92,24 +118,399 @@
 
     /* Tailwind / Radix HSL tokens aligned to Warm Neutral Dark */
     --background: 60 3% 6%;
-    --foreground: 40 14% 94%;
+    --foreground: 40 19% 94%;
     --card: 60 4% 9%;
-    --card-foreground: 40 14% 94%;
+    --card-foreground: 40 19% 94%;
     --popover: 45 6% 14%;
-    --popover-foreground: 40 14% 94%;
+    --popover-foreground: 40 19% 94%;
     --primary: 160 84% 39%;
-    --primary-foreground: 152 69% 6%;
-    --secondary: 45 6% 13%;
-    --secondary-foreground: 40 14% 94%;
-    --muted: 45 6% 13%;
-    --muted-foreground: 36 7% 65%;
+    --primary-foreground: 153 69% 6%;
+    --secondary: 45 6% 12%;
+    --secondary-foreground: 40 19% 94%;
+    --muted: 45 6% 12%;
+    --muted-foreground: 34 6% 53%;
     --accent: 45 6% 15%;
-    --accent-foreground: 40 14% 94%;
-    --destructive: 0 68% 45%;
-    --destructive-foreground: 0 0% 98%;
+    --accent-foreground: 40 19% 94%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
     --border: 40 6% 18%;
     --input: 40 6% 20%;
     --ring: 160 84% 39%;
+  }
+
+  :root[data-theme-preset="cool-slate"] {
+    /* Cool Slate Semantic Tokens (Light) */
+    --bg-canvas: #f1f5f9;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #e6ecf3;
+    --bg-elevated: #ffffff;
+    --bg-subtle: rgba(15, 23, 42, 0.05);
+    --bg-user-bubble: #e0ecff;
+    --border-user-bubble: rgba(37, 99, 235, 0.22);
+    --text-user-bubble: #0f172a;
+    --bg-hover: rgba(15, 23, 42, 0.045);
+    --bg-active: rgba(15, 23, 42, 0.08);
+
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.18);
+
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #5b6778;
+
+    --accent-brand: #2563eb;
+    --accent-brand-fill: #1d4ed8;
+    --accent-brand-fg: #ffffff;
+    --accent-brand-soft: rgba(37, 99, 235, 0.11);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #0f172a;
+    --text-tooltip: #f8fafc;
+
+    --scrollbar-thumb: rgba(15, 23, 42, 0.15);
+    --scrollbar-thumb-hover: rgba(15, 23, 42, 0.3);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 8px 24px -4px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+    --shadow-lg: 0 20px 48px -12px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.06);
+
+    /* Tailwind / Radix HSL tokens aligned to Cool Slate */
+    --background: 210 40% 96%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 224 76% 48%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 212 35% 93%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 212 35% 93%;
+    --muted-foreground: 215 14% 41%;
+    --accent: 212 35% 93%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 22% 88%;
+    --input: 214 22% 85%;
+    --ring: 221 83% 53%;
+  }
+
+  .dark[data-theme-preset="cool-slate"],
+  :root.dark[data-theme-preset="cool-slate"] {
+    /* Cool Slate Semantic Tokens (Dark) */
+    --bg-canvas: #0b0f14;
+    --bg-surface: #12171f;
+    --bg-surface-2: #1b222c;
+    --bg-elevated: #202936;
+    --bg-subtle: rgba(241, 245, 249, 0.07);
+    --bg-user-bubble: #172740;
+    --border-user-bubble: rgba(96, 165, 250, 0.28);
+    --text-user-bubble: #f1f5f9;
+    --bg-hover: rgba(241, 245, 249, 0.06);
+    --bg-active: rgba(241, 245, 249, 0.11);
+
+    --border-subtle: rgba(241, 245, 249, 0.09);
+    --border-strong: rgba(241, 245, 249, 0.18);
+
+    --text-primary: #f1f5f9;
+    --text-secondary: #a8b4c4;
+    --text-muted: #8492a6;
+
+    --accent-brand: #60a5fa;
+    --accent-brand-fill: #60a5fa;
+    --accent-brand-fg: #071529;
+    --accent-brand-soft: rgba(96, 165, 250, 0.15);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #232d3b;
+    --text-tooltip: #f1f5f9;
+
+    --scrollbar-thumb: rgba(241, 245, 249, 0.16);
+    --scrollbar-thumb-hover: rgba(241, 245, 249, 0.3);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-md: 0 10px 28px -4px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32);
+    --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.68), 0 6px 16px rgba(0, 0, 0, 0.42);
+
+    /* Tailwind / Radix HSL tokens aligned to Cool Slate Dark */
+    --background: 213 29% 6%;
+    --foreground: 210 40% 96%;
+    --card: 217 27% 10%;
+    --card-foreground: 210 40% 96%;
+    --popover: 215 26% 17%;
+    --popover-foreground: 210 40% 96%;
+    --primary: 213 94% 68%;
+    --primary-foreground: 215 71% 9%;
+    --secondary: 215 24% 14%;
+    --secondary-foreground: 210 40% 96%;
+    --muted: 215 24% 14%;
+    --muted-foreground: 215 16% 58%;
+    --accent: 215 25% 17%;
+    --accent-foreground: 210 40% 96%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 216 20% 18%;
+    --input: 216 20% 20%;
+    --ring: 213 94% 68%;
+  }
+
+  :root[data-theme-preset="ocean-indigo"] {
+    /* Ocean Indigo Semantic Tokens (Light) */
+    --bg-canvas: #eef2f9;
+    --bg-surface: #f8faff;
+    --bg-surface-2: #e3e9f5;
+    --bg-elevated: #ffffff;
+    --bg-subtle: rgba(20, 25, 45, 0.05);
+    --bg-user-bubble: #e2e7ff;
+    --border-user-bubble: rgba(79, 70, 229, 0.22);
+    --text-user-bubble: #14192d;
+    --bg-hover: rgba(20, 25, 45, 0.045);
+    --bg-active: rgba(20, 25, 45, 0.08);
+
+    --border-subtle: rgba(20, 25, 45, 0.09);
+    --border-strong: rgba(20, 25, 45, 0.18);
+
+    --text-primary: #14192d;
+    --text-secondary: #47506e;
+    --text-muted: #5c6687;
+
+    --accent-brand: #4f46e5;
+    --accent-brand-fill: #4338ca;
+    --accent-brand-fg: #ffffff;
+    --accent-brand-soft: rgba(79, 70, 229, 0.11);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #151b30;
+    --text-tooltip: #eef2f9;
+
+    --scrollbar-thumb: rgba(20, 25, 45, 0.15);
+    --scrollbar-thumb-hover: rgba(20, 25, 45, 0.28);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(20, 25, 45, 0.04);
+    --shadow-sm: 0 1px 3px rgba(20, 25, 45, 0.06), 0 1px 2px rgba(20, 25, 45, 0.04);
+    --shadow-md: 0 8px 24px -4px rgba(20, 25, 45, 0.09), 0 2px 6px rgba(20, 25, 45, 0.04);
+    --shadow-lg: 0 20px 48px -12px rgba(20, 25, 45, 0.17), 0 4px 12px rgba(20, 25, 45, 0.06);
+
+    /* Tailwind / Radix HSL tokens aligned to Ocean Indigo */
+    --background: 218 48% 95%;
+    --foreground: 228 38% 13%;
+    --card: 223 100% 99%;
+    --card-foreground: 228 38% 13%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 228 38% 13%;
+    --primary: 245 58% 51%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 47% 93%;
+    --secondary-foreground: 228 38% 13%;
+    --muted: 220 47% 93%;
+    --muted-foreground: 226 19% 45%;
+    --accent: 220 47% 93%;
+    --accent-foreground: 228 38% 13%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 222 30% 88%;
+    --input: 222 30% 85%;
+    --ring: 243 75% 59%;
+  }
+
+  .dark[data-theme-preset="ocean-indigo"],
+  :root.dark[data-theme-preset="ocean-indigo"] {
+    /* Ocean Indigo Semantic Tokens (Dark) */
+    --bg-canvas: #090d1a;
+    --bg-surface: #101629;
+    --bg-surface-2: #172038;
+    --bg-elevated: #1c2642;
+    --bg-subtle: rgba(238, 242, 255, 0.07);
+    --bg-user-bubble: #1b254b;
+    --border-user-bubble: rgba(129, 140, 248, 0.28);
+    --text-user-bubble: #eef2ff;
+    --bg-hover: rgba(238, 242, 255, 0.06);
+    --bg-active: rgba(238, 242, 255, 0.11);
+
+    --border-subtle: rgba(238, 242, 255, 0.1);
+    --border-strong: rgba(238, 242, 255, 0.2);
+
+    --text-primary: #eef2ff;
+    --text-secondary: #adb7d6;
+    --text-muted: #8894ba;
+
+    --accent-brand: #818cf8;
+    --accent-brand-fill: #818cf8;
+    --accent-brand-fg: #0b1026;
+    --accent-brand-soft: rgba(129, 140, 248, 0.16);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #1f2a47;
+    --text-tooltip: #eef2ff;
+
+    --scrollbar-thumb: rgba(238, 242, 255, 0.16);
+    --scrollbar-thumb-hover: rgba(238, 242, 255, 0.3);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.26);
+    --shadow-md: 0 10px 28px -4px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.34);
+    --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.7), 0 6px 16px rgba(0, 0, 0, 0.44);
+
+    /* Tailwind / Radix HSL tokens aligned to Ocean Indigo Dark */
+    --background: 226 49% 7%;
+    --foreground: 226 100% 97%;
+    --card: 226 44% 11%;
+    --card-foreground: 226 100% 97%;
+    --popover: 224 40% 18%;
+    --popover-foreground: 226 100% 97%;
+    --primary: 234 89% 74%;
+    --primary-foreground: 229 55% 10%;
+    --secondary: 224 42% 15%;
+    --secondary-foreground: 226 100% 97%;
+    --muted: 224 42% 15%;
+    --muted-foreground: 226 27% 63%;
+    --accent: 224 41% 18%;
+    --accent-foreground: 226 100% 97%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 224 32% 19%;
+    --input: 224 32% 22%;
+    --ring: 234 89% 74%;
+  }
+
+  :root[data-theme-preset="botanical-sage"] {
+    /* Botanical Sage Semantic Tokens (Light) */
+    --bg-canvas: #eff3ef;
+    --bg-surface: #f8faf7;
+    --bg-surface-2: #e4ebe4;
+    --bg-elevated: #ffffff;
+    --bg-subtle: rgba(22, 32, 26, 0.05);
+    --bg-user-bubble: #dcebe0;
+    --border-user-bubble: rgba(47, 125, 92, 0.24);
+    --text-user-bubble: #16201a;
+    --bg-hover: rgba(22, 32, 26, 0.045);
+    --bg-active: rgba(22, 32, 26, 0.08);
+
+    --border-subtle: rgba(22, 32, 26, 0.09);
+    --border-strong: rgba(22, 32, 26, 0.18);
+
+    --text-primary: #16201a;
+    --text-secondary: #46564b;
+    --text-muted: #5a6b60;
+
+    --accent-brand: #2f7d5c;
+    --accent-brand-fill: #276a4d;
+    --accent-brand-fg: #ffffff;
+    --accent-brand-soft: rgba(47, 125, 92, 0.12);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #17221b;
+    --text-tooltip: #eff3ef;
+
+    --scrollbar-thumb: rgba(22, 32, 26, 0.14);
+    --scrollbar-thumb-hover: rgba(22, 32, 26, 0.28);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(22, 32, 26, 0.04);
+    --shadow-sm: 0 1px 3px rgba(22, 32, 26, 0.06), 0 1px 2px rgba(22, 32, 26, 0.04);
+    --shadow-md: 0 8px 24px -4px rgba(22, 32, 26, 0.08), 0 2px 6px rgba(22, 32, 26, 0.04);
+    --shadow-lg: 0 20px 48px -12px rgba(22, 32, 26, 0.16), 0 4px 12px rgba(22, 32, 26, 0.06);
+
+    /* Tailwind / Radix HSL tokens aligned to Botanical Sage */
+    --background: 120 14% 95%;
+    --foreground: 144 19% 11%;
+    --card: 100 23% 97%;
+    --card-foreground: 144 19% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 144 19% 11%;
+    --primary: 154 46% 28%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 120 15% 91%;
+    --secondary-foreground: 144 19% 11%;
+    --muted: 120 15% 91%;
+    --muted-foreground: 141 9% 39%;
+    --accent: 120 15% 91%;
+    --accent-foreground: 144 19% 11%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 130 14% 86%;
+    --input: 130 14% 83%;
+    --ring: 155 45% 34%;
+  }
+
+  .dark[data-theme-preset="botanical-sage"],
+  :root.dark[data-theme-preset="botanical-sage"] {
+    /* Botanical Sage Semantic Tokens (Dark) */
+    --bg-canvas: #0d1310;
+    --bg-surface: #141c18;
+    --bg-surface-2: #1c2621;
+    --bg-elevated: #212e27;
+    --bg-subtle: rgba(237, 243, 238, 0.07);
+    --bg-user-bubble: #193025;
+    --border-user-bubble: rgba(94, 194, 143, 0.26);
+    --text-user-bubble: #edf3ee;
+    --bg-hover: rgba(237, 243, 238, 0.06);
+    --bg-active: rgba(237, 243, 238, 0.11);
+
+    --border-subtle: rgba(237, 243, 238, 0.09);
+    --border-strong: rgba(237, 243, 238, 0.18);
+
+    --text-primary: #edf3ee;
+    --text-secondary: #a8b8ad;
+    --text-muted: #839589;
+
+    --accent-brand: #5ec28f;
+    --accent-brand-fill: #5ec28f;
+    --accent-brand-fg: #071d12;
+    --accent-brand-soft: rgba(94, 194, 143, 0.15);
+
+    --danger-fill: #e11d48;
+    --danger-fill-hover: #be123c;
+
+    --bg-tooltip: #223029;
+    --text-tooltip: #edf3ee;
+
+    --scrollbar-thumb: rgba(237, 243, 238, 0.16);
+    --scrollbar-thumb-hover: rgba(237, 243, 238, 0.28);
+
+    /* Shadows */
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-md: 0 10px 28px -4px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.32);
+    --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.68), 0 6px 16px rgba(0, 0, 0, 0.42);
+
+    /* Tailwind / Radix HSL tokens aligned to Botanical Sage Dark */
+    --background: 150 19% 6%;
+    --foreground: 130 20% 94%;
+    --card: 150 17% 9%;
+    --card-foreground: 130 20% 94%;
+    --popover: 148 16% 15%;
+    --popover-foreground: 130 20% 94%;
+    --primary: 149 45% 56%;
+    --primary-foreground: 150 61% 7%;
+    --secondary: 150 15% 13%;
+    --secondary-foreground: 130 20% 94%;
+    --muted: 150 15% 13%;
+    --muted-foreground: 140 8% 55%;
+    --accent: 148 16% 16%;
+    --accent-foreground: 130 20% 94%;
+    --destructive: 347 77% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 146 14% 18%;
+    --input: 146 14% 21%;
+    --ring: 149 45% 56%;
   }
 
   body {
@@ -128,17 +529,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(24, 23, 21, 0.14);
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
-.dark ::-webkit-scrollbar-thumb {
-  background: rgba(242, 240, 236, 0.16);
-}
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(24, 23, 21, 0.28);
-}
-.dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(242, 240, 236, 0.28);
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* Markdown typography styling */
