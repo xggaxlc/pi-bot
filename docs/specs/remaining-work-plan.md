@@ -270,7 +270,7 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 | 项 | 实际状态 | 证据 |
 |---|---|---|
 | **G-2** 没挂工作目录的 Bot 借用别人的 | **已完成**（T-b，D141，PR #108） | `src/domain/store.ts` 的 `resolveCwd` 不再回退 `listWorkspaces()[0]`；`test/resolve-cwd.test.ts` 存在，且它是**突变可控**的：把 `resolveCwd` 改回旧写法，该用例必红 |
-| **G-3** 升级不装依赖、探活失败不回滚 | **已完成**（并入 P-h，D138） | `src/cli/update.ts` 的 `UPGRADE_STEPS` 已是 `['preflight','backup','pull','deps','typecheck','build','sync','restart','probe','rollback']`（`:330`）；`:568` 判 lockfile 是否变化、`:700` 走 `npm ci`；`:580` 的 `rollback()` 回旧 commit + 恢复两份库 + 重启 + 二次探活，失败时把手工步骤逐条打印（`:655`）。`test/upgrade-guard.test.ts` 存在 |
+| **G-3** 升级不装依赖、探活失败不回滚 | **已完成**（并入 P-h，D138） | `src/cli/update.ts` 的 `UPGRADE_STEPS` 已是 `['preflight','backup','pull','deps','typecheck','build','sync','restart','probe','rollback']`（`:330`）；`:568` 判 lockfile 是否变化、`:700` 走 `npm ci`；`:580` 的 `rollback()` 回旧 commit + 恢复两份库 + 重启 + 二次探活，失败时把手工步骤逐条打印（`:655`）。`test/upgrade-guard-in-flight.test.ts`、`test/upgrade-guard-pipeline.test.ts` 存在 |
 
 **剩下的是什么**：只剩文档口径。`00-overview.md` 第 29 行（「G-2 … 待评审」「G-3 … 待评审」）与第 127 行（G-3 标「已完成」）**自相矛盾**，两处都要改成已完成并指向 D141 / D138。这是 R-13 的唯一实事。
 
@@ -401,7 +401,7 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 | W-c / W-e / W-w / W-f / W-h0 / W-k / W-j（卡）已落地 | `web/src/features/chat/{LiveBubble,ChatEntryRow}.tsx`、`web/src/lib/{stoppableCount,legacyTaskRef,workCard,workDecision}.ts`、`web/src/store/*`、`web/src/features/board/{WorkCard,DecisionCard,ScheduledReportCard}.tsx` |
 | W-i 未做；W-n / W-l 已落地；W-m 阻塞 | `WorkCard.tsx:85` 的 `canContinue` 只覆盖 `turn_limit`（W-i 仍未做）；W-n 见 R-07 / R-08（SSE `activity`）；W-l 见 R-10（`web/src/features/settings/MemoryTab.tsx`）；`src/routes/skills.ts:12` 只有 `GET` |
 | G-2 已修（D141 / PR #108） | `test/resolve-cwd.test.ts` |
-| G-3 已修（D138 / P-h） | `src/cli/update.ts:330`、`:568`、`:580`、`:655`、`:700`；`test/upgrade-guard.test.ts` |
+| G-3 已修（D138 / P-h） | `src/cli/update.ts:330`、`:568`、`:580`、`:655`、`:700`；`test/upgrade-guard-in-flight.test.ts`、`test/upgrade-guard-pipeline.test.ts` |
 | `fallbackModel` 不存在 | `grep -rn fallbackModel src/` → 无结果 |
 | 日志没有关联字段、`logs` 没有 `--work` | `src/log.ts:6-11`、`src/cli/logs.ts` |
 | 没有 Playwright | `web/package.json:29-40`、`package.json:43-48`、`.githooks/pre-push` |

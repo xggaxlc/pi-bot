@@ -99,7 +99,7 @@
 - `work-receipts.ts` `WORK_TERMINAL_STATUSES`：`completed, failed, timeout, cancelled`（`timeout` 与 `cancelled` 对调）
 - `work-task-types.ts` `WorkTerminalStatus`：`Extract<WorkItemStatus, 'completed' \| 'failed' \| 'timeout' \| 'cancelled'>`
 
-改终态集合或可恢复失败原因时，要同时改 contracts、turn-limit、work-status、多份字面量与前端 continue（来自开发盘点的 Locality 反例）。`WorkItemRow.status` 写成 `WorkItemStatus | 'skipped'`，而 `WorkItemStatus` 已含 `skipped`，是冗余并集（`work-items-read.ts` 注释已承认）。
+改终态集合或可恢复失败原因时，要同时改 contracts、turn-limit、work-status、多份字面量与前端 continue（来自开发盘点的 Locality 反例）。`WorkItemRow.status` 现为 `WorkItemStatus`（`src/db/work-items-read.ts` 第 91 行）；`WorkItemStatus` 已含 `skipped`，曾经的 `WorkItemStatus | 'skipped'` 冗余并集已去掉。
 
 **P3 `WorkDeps` 锚在 `work.ts`，与 `work-subagent` 形成 type/值环。** 对照基线：`WorkDeps` 定义在 `work.ts` 第 111 行。开发盘点：`work-stop-all` / `work-reconcile` / `work-subagent` 的 type import 指回它，同时 `work.ts` 对 `work-subagent` 做值导入。`stop-all.ts` 编排与 `work-stop-all.ts` 原语的拆分合理，但停止相关符号经 `work.ts` 再导出；`stop-all.ts` 与 `plugins/bot-comm.ts` 从 `work.js` 取 `stopAllMessage` 等（对照基线）。本波不拆 `WorkService`、不重写 `Platform`（Platform 约 127 个公开方法几乎全是转发，来自开发盘点，实施前可再数）。
 
@@ -121,7 +121,7 @@
 
 **P12 UI：原语已有但未成为标准，词表分叉，失败不可见，设置路由不同源。** 来自 UI 设计报告（完整版），实施前对照基线核对调用次数：`copy/status.ts` 自称状态词唯一来源，工作详情的 `HandoffStatusBadge` / `handoffDescribe.ts` 另写「执行中 / 执行失败 / 已中止」。审批提交失败只 `console.error`；工作详情轨迹初始加载失败被吞成空列表。`ui/Sheet.tsx` 对照基线无业务调用方（死原语）。`ui/Button` / `DialogShell` 调用面窄，旁边继续手写。设置路由 `SETTINGS_TABS` 含 `memory`，设置 UI 没有对应页签（记忆走 `MemoryManagerModal`），`#/settings/memory` 会落到 `DataTab`。代码块多处写死深色 `#191816` / `#22201d` / `#181816`。工作卡、决定卡、审批卡语义不同，只该收 chrome，不该合成一张通用卡。
 
-**其它已知熵：** `PluginServices` 过大、`extension-host.ts` / `extension-authoring.ts` 体量、`db` 层反向依赖 `runtime`、`memory/distill-trace` → `plugins` 越界——这些进入第 9 批之后的 Deep Module 小批，且必须先有 import 方向约束再搬代码。HTTP 错误形状不统一、决策索引 128 条「未知」的全面校对、整份 `ROADMAP` 阶段表的日常同步，**本波不排期，见 §6.3**。已核实的具体索引与结构文档谎言（D238 仍标已落地但已被 D253 下线、D17 指向空号 D78、overrides 仍写已删的 `migrate-workspace-refs.mjs` 与 `web/budget.json`、`backend-structure.md` 仍写已删的 `desktop-*.ts` barrel）单列进第 0 批，不挂到第 9 批。
+**其它已知熵：** `PluginServices` 过大、`extension-host.ts` / `extension-authoring.ts` 体量——这些进入第 9 批之后的 Deep Module 小批，且必须先有 import 方向约束再搬代码。`db` 层反向依赖 `runtime`、`memory/distill-trace` → `plugins` 越界已收口（清零并改为阻断）。HTTP 错误形状不统一、决策索引 128 条「未知」的全面校对、整份 `ROADMAP` 阶段表的日常同步，**本波不排期，见 §6.3**。已核实的具体索引与结构文档谎言（D238 仍标已落地但已被 D253 下线、D17 指向空号 D78、overrides 仍写已删的 `migrate-workspace-refs.mjs` 与 `web/budget.json`、`backend-structure.md` 仍写已删的 `desktop-*.ts` barrel）单列进第 0 批，不挂到第 9 批。
 
 ### 1.3 有意保留的分层与双轨（不是问题）
 
@@ -294,7 +294,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 - **目标**：终态四值只留一处 `as const`；类型与集合由它派生。`WORK_KIND_POLICIES.assignment.canSpawnSubagent` 不得再为 `true` 并被测试锁死，与 D260 一致。
 - **对应准则**：SSOT、Canonical Implementation、Enforceable Architecture（用推导测试锁住集合）、Deletion over Accumulation。
 - **触及的文件 / 模块**（对照基线起点）：
-  - 新增或选定一处中性定义，优先靠近 `WorkItemStatus`（例如 `src/runtime/work-items-map.ts` 或 `src/contracts/work.ts` 旁的运行时常量模块）。若放进 `contracts/`，须遵守 contracts 无运行时依赖的既有纯度测试。
+  - 新增或选定一处中性定义，优先靠近 `WorkItemStatus`（例如 `src/db/work-items-map.ts` 或 `src/contracts/work.ts` 旁的运行时常量模块）。若放进 `contracts/`，须遵守 contracts 无运行时依赖的既有纯度测试。
   - 删除并改为再导出或直接改用该常量：`work.ts` 的 `TERMINAL_TASK_STATUSES`、`parent-terminal.ts` 的 `TERMINAL_PARENT`、`work-receipts.ts` 的 `WORK_TERMINAL_STATUSES`、`retention-trash.ts` 的 `TERMINAL_STATUSES`、`work-task-types.ts` 的 `WorkTerminalStatus`。
   - `src/runtime/work-kind.ts` 政策表与注释表；`test/work-kind.test.ts`。
   - 实施前再 `rg canSpawnSubagent`、`rg TERMINAL_` 确认无遗漏。
@@ -371,7 +371,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
   - `src/runtime/work.ts`（`WorkDeps` 约第 111 行；对 `work-stop-all` 的再导出约第 68–80 行）
   - `work-stop-all.ts`、`work-reconcile.ts`、`work-subagent.ts`、`stop-all.ts`
   - `plugins/bot-comm.ts`（从 `work.js` 取 `stopAllMessage`）
-  - `src/runtime/work-items-read.ts` 第 92 行 `status: WorkItemStatus | 'skipped'`
+  - `src/db/work-items-read.ts` 第 91 行 `status: WorkItemStatus`（冗余并集已不在）
   - 其它 `import type { WorkDeps } from './work.js'` 的调用方（实施前 `rg`）
 - **步骤**：
   1. 把 `WorkDeps` 接口迁到中性模块（例如 `work-deps.ts`），该模块不得值导入 `work-subagent.ts` / `work.ts`。调用方改 type import。用 import 图或 `madge`（若用）确认 `work.ts` → `work-subagent` 的值导入不再与反向 type 导入构成环。
@@ -632,7 +632,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | SSE 对拍 + `ThreadEntry.kind` 穷举（含未知 kind 安全降级）；墓碑直接单测若尚未提前合入则本批必须补上 | 第 1 批 | 第 7 批；展开态与墓碑探针不得晚于本批 |
 | UI 词表 / token / 原语 / 设置路由（含四组临时映射与收窄的 D189 口径） | 第 1 批；与第 7 批错开文件冲突；SecretInput 白名单须已落地 | 第 8 批；改字另见 6.3 |
 | 完整 import 分层与 `readWebSource`→`web-ast`（report-only 起步） | 第 1 批基线扫描；第 6 批后再收紧部分规则 | 第 9 批启动 |
-| 收紧 `runtime` ↛ `plugins` 为阻断规则 | 第 6 批 | 迁层完成后再阻断 |
+| 收紧 `runtime` ↛ `plugins` 为阻断规则 | 已在第 33 批落地 | 0 边、blocking |
 | 拆 `extension-host`、收缩 `PluginServices`、下沉 DDL、纠 `distill-trace` | 第 9 批启动（lint 先于搬家） | 每项单独成批 + 探针 |
 | 删除 `flushReceiptBatches` 别名 | 第 3 批 + 一个发布周期 + §4 第 2 项 | 见 6.3 |
 

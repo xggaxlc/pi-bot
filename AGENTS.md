@@ -75,7 +75,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 
 **本地钩子是 `npm run check` 的更快子集，不是全量 check。** `core.hooksPath` 指向 `.githooks` 后：`.githooks/pre-commit` 跑根 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟），不含 `check:deploy-facts` / `check:rg` / `check:decisions-index` / `check:docs-links` / `check:source-guards` / `check:import-layers` / `check:test-types` / `check:web`。`.githooks/pre-push` 跑 `check:deploy-facts` + `check:rg` + `check:import-layers` + `check:web`（失败即阻断），`lint` 只报告不阻断；同样不等于全量 check。不要把钩子写成「等于 check」却漏步。交付前仍须全量 `npm run check` 绿。
 
-`check:import-layers`（`scripts/check-import-layers.mjs`）已是可执行分层门禁，不再是「永远 exit 0 的基线扫描」。已阻断：`routes` 不得 import `server.ts`；`contracts` 不得引 runtime / routes / plugins / cli / server（不扩展成不得引 domain / util / db）；`domain` 不得值导入 routes / runtime；`memory` 不得导入 `plugins`。仍是 report + 允许清单（新增边失败，清零留给后续搬家批）：`runtime` 值导入 `plugins`（20）、`db` → `runtime`（5）、`domain` 值导入 `plugins`（1）。库内禁 `console.*`、测试禁写死 `web/src` 运行时路径、SecretInput / `type="password"` 白名单见 `check:source-guards`，不在本脚本。
+`check:import-layers`（`scripts/check-import-layers.mjs`）已是可执行分层门禁，不再是「永远 exit 0 的基线扫描」。已阻断：`routes` 不得 import `server.ts`；`contracts` 不得引 runtime / routes / plugins / cli / server（不扩展成不得引 domain / util / db）；`domain` 不得值导入 routes / runtime；`memory` 不得导入 `plugins`；`runtime` 不得值导入 `plugins`（0）；`db` 不得导入 `runtime`（0）；`domain` 不得值导入 `plugins`（0）。已无允许清单。库内禁 `console.*`、测试禁写死 `web/src` 运行时路径、SecretInput / `type="password"` 白名单见 `check:source-guards`，不在本脚本。
 
 - 钩子跑过之后不要再手动重跑一遍全量。
 - review / 合并阶段不重复跑测试；合并不要求 rebase 到最新 `master`，只在 GitHub 报冲突时处理。

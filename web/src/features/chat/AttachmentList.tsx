@@ -150,7 +150,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   const imageRows = rows.filter(({ att }) => att.kind === 'image' && att.url);
   // 「下载」胶囊用 emerald-700/800（亮）/ emerald-300/200（暗）：`--accent-brand` 压在 `--accent-brand-soft` 上只有
   // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
-  // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
+  // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments-ui.test.ts）。
   const downloadPillClass = isBot
     ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
     : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';

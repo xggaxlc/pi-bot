@@ -12,10 +12,10 @@
 
 | 导出 | 种类 | 产品代码引用 | 测试引用 |
 | --- | --- | --- | --- |
-| `USER_EXTENSIONS_REMINDER_EXTENSION` | value 常量（`'user-extensions-reminders'`） | **无 TS 导入**。仅文件内 `buildReminderExtension()` 使用。`test/prompt-extract-finish.test.ts` 与 `test/extension-host.test.ts` 用字面量比较扩展名，不 import 该常量 | 无直接导入 |
+| `USER_EXTENSIONS_REMINDER_EXTENSION` | value 常量（`'user-extensions-reminders'`） | **无 TS 导入**。仅文件内 `buildReminderExtension()` 使用。`test/prompt-extract-finish.test.ts` 与 `test/extension-host-lifecycle.test.ts` 用字面量比较扩展名，不 import 该常量 | 无直接导入 |
 | `EXT_NONCE_ENV` | value 常量（`'PI_BOT_EXT_NONCE'`） | **无 TS 导入**。facade 只从 `extension-host-process.ts` 再导出；写入子进程环境、以及拼启动失败改法，都在进程管理器里。技能文档与 Changelog 写的是环境变量名本身，不是这个导出 | 测试扩展的 `/health` 读 `process.env.PI_BOT_EXT_NONCE`，不 import 该常量 |
-| `SecretRefStore` | value 类 | 无外部产品导入；`ExtensionHostService.secretRefs` 在类内构造。`invokeCardAction` / `POST /host/secrets/save` 走这个实例 | `test/extension-host.test.ts` **value** 动态导入，单测一次性、作用域绑定与 TTL |
-| `ExtensionConversationContext` | type | `src/runtime/platform-boot.ts` **type-only** 导入，作为 `buildExtensionConversationContext()` 的返回类型。`ExtensionHostRuntimeBindings.conversationContextOf` 也用它 | 无直接导入；`test/extension-host.test.ts` 测的是 `platform-boot` 的 `buildExtensionConversationContext` |
+| `SecretRefStore` | value 类 | 无外部产品导入；`ExtensionHostService.secretRefs` 在类内构造。`invokeCardAction` / `POST /host/secrets/save` 走这个实例 | `test/extension-host-store-and-context.test.ts` **value** 动态导入，单测一次性、作用域绑定与 TTL |
+| `ExtensionConversationContext` | type | `src/runtime/platform-boot.ts` **type-only** 导入，作为 `buildExtensionConversationContext()` 的返回类型。`ExtensionHostRuntimeBindings.conversationContextOf` 也用它 | 无直接导入；`test/extension-host-store-and-context.test.ts` 测的是 `platform-boot` 的 `buildExtensionConversationContext` |
 | `ExtensionHostOptions` | type | **无外部导入**；只作构造函数参数（`platform.ts` 与各测试用对象字面量，靠结构类型） | 无直接导入 |
 | `ExtensionHostRuntimeBindings` | type | **无外部导入**；`start(bindings)` 的参数类型。`platform.ts` 在 `start()` 里传入对象字面量 | 无直接导入 |
 | `ExtensionHostService` | value 类 | **value**：`src/runtime/platform.ts`（构造并挂 `readonly extensionHost`）、`src/runtime/extension-authoring.ts`（`ExtensionAuthoringOptions.host`）、`src/runtime/extension-authoring-test.ts`（`testDraft` 里再 `new` 一只临时宿主）。**type-only**：`src/routes/extensions.ts`（`registerExtensions` 的 `hostProvider.extensionHost`） | value：见下方测试清单 |
@@ -34,11 +34,14 @@
 
 | 文件 | 导入方式 | 符号 |
 | --- | --- | --- |
-| `test/extension-host.test.ts` | 动态 `import()` | `ExtensionHostService`、`SecretRefStore`；另从 `platform-boot.js` 测 `buildExtensionConversationContext` |
+| `test/extension-host-lifecycle.test.ts` | 动态 `import()` | `ExtensionHostService` |
+| `test/extension-host-store-and-context.test.ts` | 动态 `import()` | `SecretRefStore`；另从 `platform-boot.js` 测 `buildExtensionConversationContext` |
+| `test/extension-host-regressions-and-caps.test.ts` | 动态 `import()` | `ExtensionHostService` |
 | `test/extensions-host-hardening.test.ts` | 动态 `import()` | `ExtensionHostService`（同文件也导入 authoring） |
 | `test/extensions-review-hardening.test.ts` | 动态 `import()` | `ExtensionHostService` |
 | `test/extensions-routes-and-cards.test.ts` | 动态 `import()` | `ExtensionHostService` |
-| `test/extensions-phase3.test.ts` | 动态 `import()` | `ExtensionHostService` |
+| `test/extensions-phase3-authoring-and-routes.test.ts` | 经 phase3 harness 再导出（harness 内动态 `import()`） | `ExtensionHostService` |
+| `test/extensions-phase3-frontend-and-regressions.test.ts` | 经 phase3 harness 再导出（harness 内动态 `import()`） | `ExtensionHostService` |
 | `test/extensions-authoring.test.ts` | 动态 `import()` | `ExtensionHostService` |
 | `test/extensions-import-git.test.ts` | 静态 value | `ExtensionHostService` |
 | `test/extensions-builtin-perf-metrics.test.ts` | 静态 value | `ExtensionHostService` |
@@ -82,7 +85,7 @@
 | `test/extensions-import-git.test.ts` | 静态 | `ExtensionAuthoringService`、`validateGitCloneUrl`、`validateGitRef`、`validateGitSubpath`、`type GitCloneRunner` |
 | `test/extensions-builtin-perf-metrics.test.ts` | 静态 value | `ExtensionAuthoringService` |
 | `test/extensions-review-hardening.test.ts` | 动态 `import()` | `ExtensionAuthoringService` |
-| `test/extensions-phase3.test.ts` | 动态 `import()` | `ExtensionAuthoringService` |
+| `test/extensions-phase3-authoring-and-routes.test.ts` | 经 phase3 harness 再导出（harness 内动态 `import()`） | `ExtensionAuthoringService` |
 | `test/extensions-routes-and-cards.test.ts` | 动态 `import()` | `ExtensionAuthoringService` |
 | `test/extensions-host-hardening.test.ts` | 动态 `import()` | `ExtensionAuthoringService` |
 | `test/extensions-authoring.test.ts` | 动态 `import()` | `ExtensionAuthoringService` |
@@ -99,7 +102,7 @@ platform-services.ts / services.ts  ─type─►  ExtensionAuthoringService
 plugins/extensions-mgmt.ts  ──经 PluginServices──►  ExtensionAuthoringService（不 import 文件）
 threads.ts / platform-boot.ts  ──经 userExtensions 鸭子类型──►  HostService 的两个方法
 
-extension-host-sanitize.ts  ──value──►  domain/external-content.ts   （分层允许清单指向此文件）
+extension-host-sanitize.ts  ──value──►  domain/external-content.ts
 extension-authoring-git.ts  ──value──►  domain/net-guard.ts
 extension-host*  不 import  extension-authoring*
 ```
@@ -173,7 +176,7 @@ extension-authoring.ts
 - **测试语义。** 上表里的测试直接 `new` 服务、注入 `gitCloneRunner` / 密钥函数 / 短超时，并断言 nonce、熔断、safeMode、git 拒绝规则、草稿与卡片路径。拆分不得改这些断言所锁的行为，也不得把静态 / 动态导入改成深路径「图省事」。
 - **安全边界不得放宽。** 至少包括：`SecretRefStore` 的单次消费、TTL 与 `(botId, extId, cardId)` 绑定，卡片 secret 只按服务器 schema 拦截；Host Bearer 的 timing-safe 比对；`/health` nonce（不回显即失败，不匹配则换端口换 token）；子进程环境清洗与入口文件不得越出扩展目录；git URL/ref/subpath 校验、DNS 钉死、克隆体积上限、禁用 hooks / symlink / 凭据 / SSH；路径越界与符号链接拒绝；`PI_BOT_SAFE_MODE=1` 覆盖 `testDraft`；导入默认不启用。
 - **不要把 host 和 authoring 合成一个包**，也不要新建共同的 `src/runtime/extensions/` 把两边揉在一起。
-- **不要顺手收缩 `PluginServices`**，不要改剩余分层允许清单的条数。runtime→plugins 里这两条已改到真正 import 的文件：`runtime/extension-host-sanitize.ts → plugins/external-content.ts`、`runtime/extension-authoring-git.ts → plugins/net-guard.ts`。条数仍是 runtime→plugins 20、db→runtime 5、domain→plugins 1。
+- **不要顺手收缩 `PluginServices`**。当年拆 module 时改到真正 import 文件的边，现已落到 `runtime/extension-host-sanitize.ts → domain/external-content.ts`、`runtime/extension-authoring-git.ts → domain/net-guard.ts`。分层门禁已无允许清单；`runtime` 不得值导入 `plugins`、`db` 不得导入 `runtime`、`domain` 不得值导入 `plugins` 均为阻断规则且均为 0 边。
 - **不要改** ci.yml、`BACKUP_TARGETS`、可见状态用词、DDL / schema、`markdownRuntime`，也不要改 `docs/specs/entropy-governance.md` 正文。
 
 ## 5. 后续拆分的 Deletion Test

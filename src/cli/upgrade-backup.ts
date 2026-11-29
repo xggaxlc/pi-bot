@@ -64,7 +64,7 @@ export interface BackupOptions {
    * Remove the files this run already wrote when it aborts.
    *
    * Off for the upgrade path on purpose: a corrupt upgrade backup is kept so a human can look at *how* it is
-   * corrupt (`upgrade-guard.test.ts` pins that). On for the daily pass, where nobody inspects the directory and a
+   * corrupt (`upgrade-guard-pipeline.test.ts` pins that). On for the daily pass, where nobody inspects the directory and a
    * dead file would keep occupying one of the seven retention slots.
    */
   cleanupOnFailure?: boolean;
