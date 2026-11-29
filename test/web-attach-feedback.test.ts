@@ -9,7 +9,10 @@
  *   被拒绝的项摘掉、中途删除不复活、切 Bot 不回错桶；
  * - B：`shrinkImage` 只画一次中间画布（不再每个候选重画原图），jpeg 源免 alpha 探测，
  *   「永不更大」/`blocked`/webp 不可用时退回 jpeg 的语义不变；
- * - C：`decode()` 超时兜底 —— 超时是「原样放行」，**不是** `blocked`，且 `blob:` URL 被回收。
+ * - C：`decode()` 超时兜底 —— 超时是**独立结果**（`decodeTimeout`，专属文案 + 原地重试），**不是** `blocked`，
+ *   `<img>` 兜底解码器会在 bitmap 挂住时顶上，`blob:` URL 该回收的回收；
+ * - F（#548 review A1/A2/A3）：压缩后把卡片缩略图换成小预览并回收原图 URL、解码超时走专属文案并摘掉卡片
+ *   （发送闸门随之放开）、被摘掉的原文件仍可原地重试。
  *
  * 渲染沿用 W-c0 的 SSR 基座（`renderToStaticMarkup`：不跑 effect、点不了按钮）：状态机放在纯逻辑
  * `lib/attachmentQueue.ts` 里直接测，卡片长相用 `PendingAttachmentList` 的受控 props 渲染断言 ——
@@ -35,7 +38,10 @@ const { prepareAttachments } = await importWeb<typeof import('../web/src/lib/pre
 const { isSyncRejectedAttachment } = await importWeb<typeof import('../web/src/lib/attachments.js')>(
   'lib/attachments',
 );
-const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
+const { shrinkImage, PREVIEW_EDGE } = await importWeb<
+  typeof import('../web/src/lib/imageShrink.js')
+>('lib/imageShrink');
+const { DECODE_TIMEOUT_NOTE } = await importWeb<{ DECODE_TIMEOUT_NOTE: string }>('lib/attachments');
 const { readAttachments, removeAttachment } = await importWeb<
   typeof import('../web/src/lib/pendingAttachments.js')
 >('lib/pendingAttachments');
@@ -421,9 +427,18 @@ test('B1: jpeg 源跳过 alpha 探测，原图只画一次，每个候选只编�
     assert.equal(res.file.type, 'image/jpeg', 'jpeg 比 webp 小 → 取 jpeg');
     assert.equal(res.file.name, 'photo.jpg');
 
-    // 老实现：每个候选新建 1568px 画布、重画一遍原图（最多 6 次）。现在只有一次缩图绘制。
-    assert.deepEqual(env.draws, [{ width: 1568, height: 1176 }], '原图只画一次（no alpha probe for jpeg）');
-    assert.deepEqual(env.encodes, ['image/webp', 'image/jpeg'], '同一轮 webp + jpeg 各编码一次');
+    // 老实现：每个候选新建 1568px 画布、重画一遍原图（最多 6 次）。现在只有一次缩图绘制，
+    // 外加一次给缩略图用的小预览（`makePreview`，512px；jpeg 源免 alpha 探测）。
+    assert.deepEqual(
+      env.draws,
+      [{ width: PREVIEW_EDGE, height: 384 }, { width: 1568, height: 1176 }],
+      '原图只画一次 + 一次小预览（no alpha probe for jpeg）',
+    );
+    assert.deepEqual(
+      env.encodes,
+      ['image/webp', 'image/webp', 'image/jpeg'],
+      '小预览一次 webp + 同一轮 webp/jpeg 各编码一次',
+    );
     assert.equal(env.fills.length, 1, 'jpeg 候选填一次白底（frame 已在下面，destination-over）');
   } finally {
     env.restore();
@@ -443,9 +458,13 @@ test('B2: 透明 png 仍只出 webp 候选，不画白底', async () => {
     assert.equal(res.shrunk, true);
     assert.equal(res.file.type, 'image/webp');
     assert.equal(res.file.name, 'shot.webp');
-    assert.deepEqual(env.draws, [{ width: 64, height: 64 }, { width: 1568, height: 1176 }], '一次 64px 探测 + 一次缩图');
+    assert.deepEqual(
+      env.draws,
+      [{ width: PREVIEW_EDGE, height: 384 }, { width: 64, height: 64 }, { width: 1568, height: 1176 }],
+      '一次小预览 + 一次 64px 探测 + 一次缩图',
+    );
     assert.equal(env.fills.length, 0, '有 alpha 时不会走 jpeg 候选，不填白底');
-    assert.deepEqual(env.encodes, ['image/webp']);
+    assert.deepEqual(env.encodes, ['image/webp', 'image/webp'], '小预览 + 候选各一次 webp');
   } finally {
     env.restore();
   }
@@ -484,7 +503,11 @@ test('B4: 浏览器写不出 webp 时退回 jpeg（透明源填白底），不�
     assert.equal(res.shrunk, true);
     assert.equal(res.file.type, 'image/jpeg');
     assert.equal(res.file.name, 'shot.jpg');
-    assert.equal(env.draws.length, 2, '探测一次 + 缩图一次（老实现是每个候选再画一次）');
+    assert.equal(
+      env.draws.filter((d) => d.width === 1568).length,
+      1,
+      '缩图只画一次（老实现是每个候选再画一次）',
+    );
     assert.equal(env.fills.length, 1);
   } finally {
     env.restore();
@@ -507,26 +530,39 @@ test('B5: blocked 语义不变 —— 动图不压扁、直接拒绝', async () 
 
 // ------------------------------------------------------------------ C：decode 超时兜底
 
-test('C1: createImageBitmap 永不 resolve → 超时后原样放行（不是 blocked）', async () => {
+test('C1: 两条解码器都解不出来 → decodeTimeout（专属文案），不是 blocked、也不是「超限」', async () => {
   const globals = globalThis as unknown as Record<string, unknown>;
   const originalBitmap = globals.createImageBitmap;
   const originalCanvas = globals.OffscreenCanvas;
+  const originalImage = globals.Image;
   globals.createImageBitmap = () => new Promise(() => {});
   globals.OffscreenCanvas = undefined;
+  // `<img>` 也挂住：两条路都用光预算才是真超时（bitmap 那份预算 + 兜底那份预算 = decodeTimeoutMs）。
+  globals.Image = class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) {}
+  };
   try {
     for (const [name, type] of [
       ['stuck.jpg', 'image/jpeg'],
       ['stuck.heic', 'image/heic'],
     ] as const) {
       const file = fakeFile(name, type);
-      const res = await shrinkImage(file, { decodeTimeoutMs: 20 });
-      assert.equal(res.file, file, `${name} 必须原样放行`);
+      const startedAt = Date.now();
+      const res = await shrinkImage(file, { decodeTimeoutMs: 60 });
+      const elapsed = Date.now() - startedAt;
+      assert.equal(res.file, file, `${name} 原文件拿回去重试`);
       assert.equal(res.shrunk, false);
       assert.notEqual(res.blocked, true, `${name} 不能因为手机慢就被拒收`);
+      assert.equal(res.decodeTimeout, true, `${name} 必须标成超时，让调用方给专属文案`);
+      assert.equal(res.note, DECODE_TIMEOUT_NOTE);
+      assert.ok(elapsed < 60 * 3, `总耗时仍守住一个预算（实际 ${elapsed}ms）`);
     }
   } finally {
     globals.createImageBitmap = originalBitmap;
     globals.OffscreenCanvas = originalCanvas;
+    globals.Image = originalImage;
   }
 });
 
@@ -557,7 +593,8 @@ test('C2: <img> 的 onload/onerror 都不触发 → 超时放行并回收 blob: 
     assert.equal(res.file, file);
     assert.equal(res.shrunk, false);
     assert.notEqual(res.blocked, true, '超时不是「坏图」，不许 blocked');
-    assert.equal(res.note, undefined);
+    assert.equal(res.decodeTimeout, true, '超时要能被调用方识别（专属文案 + 原地重试）');
+    assert.equal(res.note, DECODE_TIMEOUT_NOTE, '文案是超时那条，不是「超过 3.4MB」');
     assert.deepEqual(revoked, ['blob:stuck-1'], '超时后立刻回收 Object URL');
   } finally {
     globals.createImageBitmap = originalBitmap;
@@ -565,6 +602,157 @@ test('C2: <img> 的 onload/onerror 都不触发 → 超时放行并回收 blob: 
     URL.createObjectURL = originalCreate;
     restoreRevoke();
   }
+});
+
+
+// ------------------------------------------------------------------ F：A1 小预览 / A2 二次解码 / A3 闸门放开
+
+test('F1: 回填时用小预览换掉缩略图并立刻回收原图 URL（全分辨率位图不再驻留）', () => {
+  const photo = fakeFile('DSC_0001.jpg', 'image/jpeg', 5 * 1024 * 1024);
+  const staged = stageIncomingFiles(new Map(), 'bot-a', [photo], {
+    createPreviewUrl: (source) => `blob:original-${(source as File).name}`,
+  });
+  const shrunkFile = new File([blobOf(120_000, 'image/webp')], 'DSC_0001.webp', { type: 'image/webp' });
+  const thumb = blobOf(9_000, 'image/webp');
+  const revoked: string[] = [];
+  const created: Blob[] = [];
+
+  const applied = applyPreparedAttachments(
+    staged.buckets,
+    'bot-a',
+    staged.entries,
+    [{ source: photo, file: shrunkFile, kind: 'image', shrunk: true, preview: thumb }],
+    {
+      createPreviewUrl: (source) => {
+        created.push(source);
+        return `blob:thumb-${(source as Blob).size}`;
+      },
+      revokePreviewUrl: (url) => revoked.push(url),
+    },
+  );
+
+  const patched = applied.items[0]!;
+  assert.equal(created.length, 1, '小预览只建一次 URL');
+  assert.equal(created[0], thumb, '建的是小预览 blob，不是原文件');
+  assert.equal(patched.previewUrl, 'blob:thumb-9000', '卡片缩略图换成小预览');
+  assert.deepEqual(revoked, ['blob:original-DSC_0001.jpg'], '原图 Object URL 立刻回收（这是内存收益本身）');
+  assert.equal(patched.id, staged.entries[0]!.id, 'id 不变：同一张卡片、不重挂');
+  assert.equal(patched.file, shrunkFile);
+  assert.equal(patched.preparing, false);
+});
+
+test('F1b: 没有小预览时 URL 原样保留且不回收（换不了 ≠ 把图弄丢）', () => {
+  const photo = fakeFile('DSC_0002.jpg', 'image/jpeg', 5 * 1024 * 1024);
+  const staged = stageIncomingFiles(new Map(), 'bot-a', [photo], {
+    createPreviewUrl: () => 'blob:original-DSC_0002.jpg',
+  });
+  const revoked: string[] = [];
+  const applied = applyPreparedAttachments(
+    staged.buckets,
+    'bot-a',
+    staged.entries,
+    [{ source: photo, file: photo, kind: 'image', shrunk: false }],
+    { revokePreviewUrl: (url) => revoked.push(url) },
+  );
+  assert.equal(applied.items[0]!.previewUrl, 'blob:original-DSC_0002.jpg');
+  assert.deepEqual(revoked, [], '没换 URL 就不许回收');
+});
+
+test('F2: createImageBitmap 挂住时换 <img> 解码器再试一次，仍然能出图（A2）', async () => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const originalBitmap = globals.createImageBitmap;
+  const originalImage = globals.Image;
+  const originalCanvas = globals.OffscreenCanvas;
+  const originalCreate = URL.createObjectURL;
+
+  // bitmap 永远不解 —— 只能靠 `<img>` 那条路。
+  globals.createImageBitmap = () => new Promise(() => {});
+  URL.createObjectURL = () => 'blob:via-img';
+  globals.Image = class {
+    naturalWidth = 4000;
+    naturalHeight = 3000;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) {
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+  const env = installFakeDecode({ width: 4000, height: 3000, encode: (mime) => blobOf(800, mime) });
+  // installFakeDecode 会把 createImageBitmap 换成「立刻成功」的假实现：装回去，让这条路继续挂着。
+  globals.createImageBitmap = () => new Promise(() => {});
+
+  try {
+    const file = new File([blobOf(5 * 1024 * 1024, 'image/jpeg')], 'big.jpg', { type: 'image/jpeg' });
+    const res = await shrinkImage(file, { decodeTimeoutMs: 400 });
+    assert.notEqual(res.decodeTimeout, true, 'bitmap 挂住不等于超时：<img> 顶上来了');
+    assert.equal(res.shrunk, true, '换了解码器照样压缩成功');
+    assert.equal(res.file.type, 'image/webp');
+    assert.ok(env.draws.some((d) => d.width === 1568), `<img> 解出来的 4000x3000 照样缩到 1568（实际 ${JSON.stringify(env.draws)}）`);
+  } finally {
+    globals.createImageBitmap = originalBitmap;
+    globals.Image = originalImage;
+    globals.OffscreenCanvas = originalCanvas;
+    URL.createObjectURL = originalCreate;
+    env.restore();
+    globals.createImageBitmap = originalBitmap;
+    globals.OffscreenCanvas = originalCanvas;
+  }
+});
+
+test('F3: 解码超时 → 专属文案 + 卡片摘掉（闸门放开）+ 原文件可原地重试（A2/A3）', async () => {
+  const photo = fakeFile('photo4000x3000.jpg', 'image/jpeg', 5 * 1024 * 1024);
+  const staged = stageIncomingFiles(new Map(), 'bot-a', [photo], {
+    createPreviewUrl: () => 'blob:photo4000x3000.jpg',
+  });
+  assert.equal(pendingAttachmentSendError(staged.entries), PREPARING_SEND_ERROR, '准备中本来就该拦住发送');
+
+  // 压缩层：这张图解码超时（两条解码器都用光预算）。
+  const prepared = await prepareAttachments([photo], {
+    shrinkImage: async () => ({
+      file: photo,
+      shrunk: false,
+      decodeTimeout: true,
+      note: DECODE_TIMEOUT_NOTE,
+    }),
+  });
+
+  assert.equal(prepared.prepared.length, 0, '没解开的图不该入列');
+  assert.match(prepared.errorMessage, /图片解码超时，请重试或换一张/, '提示必须是超时那条');
+  assert.doesNotMatch(prepared.errorMessage, /超过 3\.4MB/, '不许再说成「大小超限」');
+  assert.equal(prepared.retryable.length, 1, '把原文件留下来给「重试解码」');
+  assert.equal(prepared.retryable[0]!.file, photo);
+  assert.equal(prepared.retryable[0]!.name, 'photo4000x3000.jpg');
+
+  // 闸门：卡片摘掉之后没有 preparing / uploading 的残留，纯文本立刻能发。
+  const revoked: string[] = [];
+  const applied = applyPreparedAttachments(staged.buckets, 'bot-a', staged.entries, prepared.prepared, {
+    revokePreviewUrl: (url) => revoked.push(url),
+  });
+  assert.equal(applied.items.length, 0, '超时那张卡片摘掉');
+  assert.deepEqual(applied.dropped, [staged.entries[0]!.id]);
+  assert.deepEqual(revoked, ['blob:photo4000x3000.jpg'], '连同它的 Object URL 一起回收');
+  assert.equal(pendingAttachmentSendError(applied.items), null, '9 秒之后闸门必须自动放开：纯文本能发');
+
+  // 原地重试：拿同一个 File 再走一遍，这次解开了（桩换掉即可）。
+  const retried = await prepareAttachments([prepared.retryable[0]!.file], {
+    shrinkImage: async () => ({
+      file: new File([blobOf(120_000, 'image/webp')], 'photo4000x3000.webp', { type: 'image/webp' }),
+      shrunk: true,
+      preview: blobOf(4096, 'image/webp'),
+    }),
+  });
+  assert.equal(retried.prepared.length, 1, '重试走的是同一条准备链路');
+  assert.equal(retried.retryable.length, 0);
+  assert.ok(retried.prepared[0]!.preview, '重试成功后照样带小预览');
+});
+
+test('F4: 兜底路径（准备阶段整体抛错）也不留「处理中」——闸门同样放开', async () => {
+  const photo = fakeFile('broken.jpg', 'image/jpeg', 4096);
+  const staged = stageIncomingFiles(new Map(), 'bot-a', [photo], { createPreviewUrl: () => 'blob:broken.jpg' });
+  // 调用方在 catch 里按「一条结果都没有」回填：等价于所有条目被摘掉。
+  const applied = applyPreparedAttachments(staged.buckets, 'bot-a', staged.entries, []);
+  assert.equal(applied.items.length, 0);
+  assert.equal(pendingAttachmentSendError(applied.items), null);
 });
 
 // ------------------------------------------------------------------ 接线：先入列、再 await 准备

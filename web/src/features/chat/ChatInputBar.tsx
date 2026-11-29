@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { BotConfig, MessageReply, ModelInfo, SendMode, SkillCatalog, SkillEntry, ThreadAttachment } from '../../types';
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
@@ -26,6 +27,8 @@ import {
 } from '../../lib/pendingAttachments';
 
 const EMPTY_SKILLS: SkillEntry[] = [];
+/** 共享的空数组：`retryableFiles` 的初值，省掉每次渲染一个新引用。 */
+const EMPTY_FILES: readonly File[] = [];
 const EMPTY_EXT_COMMANDS: readonly ResolvedExtensionCommand[] = [];
 
 export interface ChatInputBarProps {
@@ -89,6 +92,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   /** 当前 `pendingFiles` 是谁的。切换时靠它判断要不要换手。 */
   const currentBotIdRef = useRef<string | undefined>(activeBot?.id);
   const [attachError, setAttachError] = useState('');
+  /**
+   * 解码超时（不是坏图、也不是超限）的文件：给「重试解码」按钮用。
+   *
+   * (#548 review A2) 超时后这张卡片会被摘掉（闸门随之放开，见 A3），但没有它用户就只能自己回想
+   * 「刚才选的是哪一张」再回相册找一遍 —— 原地重试是超时这种**可恢复**失败该给的出口。
+   */
+  const [retryableFiles, setRetryableFiles] = useState<readonly File[]>(EMPTY_FILES);
   const [sending, setSending] = useState(false);
   const [brokenPreviews, setBrokenPreviews] = useState<Record<string, true>>({});
   const [skillsState, setSkillsState] = useState<{
@@ -317,7 +327,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     // 第二段（异步）：逐文件准备仍委托给 prepareAttachments 纯逻辑：
     // 执行 classifyAttachmentWithReadCheck、materializeReadableFile、probeFileReadable、大文件切片探测、图片压缩及待发总量拦截。
     try {
-      const { prepared, errorMessage } = await prepareAttachments(list, {
+      const { prepared, errorMessage, retryable } = await prepareAttachments(list, {
         existingFiles,
         directories,
       });
@@ -329,8 +339,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         return;
       }
 
-      if (errorMessage && isCurrent()) {
-        setAttachError(errorMessage);
+      if (isCurrent()) {
+        setRetryableFiles(retryable.map((item) => item.file));
+        if (errorMessage) setAttachError(errorMessage);
       }
 
       const applied = applyPreparedAttachments(bucketsRef.current, botId, staged.entries, prepared);
@@ -346,10 +357,25 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       bucketsRef.current = applied.buckets;
       if (isCurrent()) {
         setPendingFiles(applied.items);
+        setRetryableFiles(EMPTY_FILES);
         setAttachError(sendErrorMessage(error));
       }
     }
   }, [activeBot?.id, startStageUpload]);
+
+  /**
+   * 「重试解码」：拿上一轮因为解码超时被摘掉的原文件，原样再走一遍 `addFiles`。
+   *
+   * 不要求用户删掉重选 —— 超时是设备/编码的偶然（同一张图第二次常常就解开了，见 `imageShrink` 里
+   * 「换 `<img>` 解码器再试一次」那段），把重试的代价压到一次点击。
+   */
+  const retryPrepare = useCallback(() => {
+    const files = retryableFiles;
+    if (files.length === 0) return;
+    setRetryableFiles(EMPTY_FILES);
+    setAttachError('');
+    void addFiles([...files]);
+  }, [addFiles, retryableFiles]);
 
   const removePending = useCallback((id: string) => {
     const botId = currentBotIdRef.current;
@@ -465,6 +491,22 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
     : `给 ${activeBot?.name || '智能体'} 发消息...`;
 
+  /** 附件错误提示旁的动作（现在只有「重试解码」）：把可恢复的失败做成一次点击，而不是让用户删掉重选。 */
+  const attachErrorAction = useMemo(() => {
+    if (retryableFiles.length === 0) return undefined;
+    return (
+      <button
+        type="button"
+        onClick={retryPrepare}
+        data-action="retry-prepare"
+        className="ml-1.5 inline-flex items-center gap-1 rounded-full border border-rose-400/40 px-1.5 py-0.5 text-[10.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+      >
+        <RefreshCw className="w-2.5 h-2.5" />
+        重试解码
+      </button>
+    );
+  }, [retryPrepare, retryableFiles.length]);
+
   return (
     <div>
       <Composer
@@ -477,6 +519,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         running={running}
         onAbort={onAbort}
         attachError={attachError}
+        attachErrorAction={attachErrorAction}
         placeholder={placeholder}
         onSend={handleSendText}
         onFiles={(files, directories) => void addFiles(files, directories)}

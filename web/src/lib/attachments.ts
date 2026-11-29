@@ -11,6 +11,15 @@ export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;
  * 整个 canvas 编码器留在首屏闭包里（perf/web-headroom，见 `docs/archive/refactor/07-spec-web-batch2.md` §4.4）。
  */
 export const MAX_IMAGE_EDGE = 1568;
+
+/**
+ * 解码超时的专属文案（#548 review A2）。
+ *
+ * 必须和「超过 3.4MB，请缩小后再发」分开：超时的原因是这台设备/这张图**解不出来**，
+ * 让用户去缩图是错的建议，正确动作是重试或换一张。放这里（而不是 `imageShrink`）是因为
+ * `prepareAttachments` 要静态引用它，而 `imageShrink` 是按需动态 import 的。
+ */
+export const DECODE_TIMEOUT_NOTE = '图片解码超时，请重试或换一张。';
 export const MAX_TEXT_BYTES = 500 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 500 * 1024 * 1024;
 /** 小文件转内存快照的上限阈值（8MB），大于此阈值改走 64 字节切片探查，避免多附件常驻导致内存暴涨。 */

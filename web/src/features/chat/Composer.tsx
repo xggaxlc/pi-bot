@@ -116,6 +116,11 @@ interface ComposerProps {
   onDropRejected?: (message: string) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
+  /**
+   * 提示旁的动作按钮（例如「重试解码」）。上层渲染好传进来 —— 本组件不碰附件状态。
+   * 只在 `attachError` 非空时显示。
+   */
+  attachErrorAction?: React.ReactNode;
   /** 正在生成：决定是否显示停止生成按钮。 */
   running?: boolean;
   /** 停止生成回调。 */
@@ -167,6 +172,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onFiles,
   onDropRejected,
   attachError,
+  attachErrorAction,
   running = false,
   onAbort,
   attachments,
@@ -726,7 +732,13 @@ export const Composer: React.FC<ComposerProps> = ({
           />
         </div>
         {attachError && (
-          <p role="alert" className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{attachError}</p>
+          <p
+            role="alert"
+            className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400 flex items-center flex-wrap gap-y-1"
+          >
+            <span>{attachError}</span>
+            {attachErrorAction}
+          </p>
         )}
       </div>
     </div>
