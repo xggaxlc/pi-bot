@@ -5,6 +5,35 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.39.0 — 2026-11-29
+
+### 用户可见
+
+- **四套主题预设**：设置 → 通用 → 主题风格（或在 `Cmd+K` 里搜「主题风格」）可切换 暖调纸墨（默认）/ 极简冷灰 / 深海靛蓝 / 松烟鼠尾，每套都含浅色与深色；选择会记住、跨标签页同步，刷新首屏不再闪白。
+- **默认主题补齐 WCAG AA**：主按钮绿加深（白字对比 3.77:1 → 5.48:1）、危险按钮统一玫红（4.70:1）、浅色辅助文字加深、深色模式次要文字调整、Tooltip 与滚动条收进同一套语义变量。
+- **「正在同步新消息…」搬到顶栏**：紧跟当前 Bot 名字右侧，不再占消息区高度、不再顶动消息列表；同步失败改为顶栏下方全宽细条 +「重试」，窄屏也完整可见。
+- **侧栏 Bot 与分组支持拖拽排序**：上下拖动调序、拖进/拖出分组、拖到折叠分组标题上松手即放入、悬停约 400ms 自动展开；置顶区与普通区互相隔离；支持 `Esc` 取消、拖到边缘自动滚动、`Alt+↑/↓` 键盘调序并保持焦点。
+- **约 72 处「本该有底色却透明」的界面修好了**：聊天顶栏、侧栏底部、设置页底部、输入框置灰按钮等处的半透明背景/边框/文字，以前被构建工具静默丢弃，现在按设计值渲染。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：主题、顶栏、侧栏拖拽是前后端配套改动，旧页面可能显示异常。
+- **默认主题有色值变化**：主按钮绿色变深、危险按钮由正红改玫红、深色模式次要文字变暗（都是对比度修复）；可在设置里换主题。
+- **`GET /api/bots` 排序规则变了**（对外行为变化）：改为 `sortOrder` → `createdAt` → `id`；依赖该接口数组顺序的外部脚本会看到新顺序。旧数据未设置排序时仍按 `createdAt` 升序，同毫秒按 id 稳定。
+- **菜单「移动分组」的落点变了**：现在会清掉旧组内位置，Bot 落到目标组末尾。
+- **一批界面背景开始真正渲染**：顶栏、侧栏底部、设置页底部会比以前更有底色（视觉变化，不是故障）。
+- **新增两个写接口**：`PUT /api/bots/reorder` 与 `PUT /api/groups/reorder`（侧栏排序用），不需要排序的外部集成可以忽略。
+
+### 内部
+
+- #554 多主题预设引擎：`ThemePresetId` / `THEME_PRESETS` / `useThemePreset`（`useSyncExternalStore`），`html[data-theme-preset]`、`meta[theme-color]` 与沙箱 iframe 主题变量同步；新增 `DESIGN.md` 规范基线与 `@google/design.md` devDependency（`npm run design:lint`）；`test/web-theme.test.ts` 覆盖预设元数据、SSR/存储回退、组件渲染与 4 套预设 × 浅/深的 WCAG AA。
+- #555 同步提示拆成 `TranscriptSyncHeaderHint`（顶栏、300ms 延迟、`aria-live`）与 `TranscriptSyncErrorBanner`（全宽细条 + 重试），状态机与 `retryTranscriptView` 不变。
+- #557 72 处 `-[var(--x)]/NN` 改用 `color-mix(in srgb, …)`（Tailwind 对 `var()` 不生成透明度规则）；新增 `test/web-tailwind-color-mix.test.ts` 真跑 tailwind 逐条断言；`--danger-fill-hover` 接入 Button；DESIGN.md 对比度数字由测试守护；顶栏左区 `overflow-hidden` 修掉 640–730px 挤压重叠。
+- #556 `sortOrder`/`pinnedOrder` 可选字段（缺省 `createdAt` → `id` 稳定排序）、`PUT /api/bots/reorder` 与 `PUT /api/groups/reorder`、`reorderBots()`/`reorderGroups()` 单次通知；前端 `sidebarHelpers` 纯函数 + `useSidebarDrag`（5px 阈值 / 220ms 触摸长按 / 折叠组悬停展开 / 边缘滚动 / 键盘调序）+ 乐观更新与失败回滚；`test/sidebar-reorder.test.ts`。
+- 门禁：v0.39.0 全量 2762 tests 绿。
+
 ## v0.38.21 — 2026-11-29
 
 ### 用户可见
