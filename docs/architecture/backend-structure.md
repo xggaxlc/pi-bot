@@ -35,7 +35,7 @@
 | `compaction-gate.ts` | 交给 harness 的压缩策略与每个 Bot 的阈值闸 |
 | `platform-boot.ts` / `platform-wiring.ts` | `platform-boot.ts` 负责 `start()` 的各段（runtime 锁、注册表与任务定义 `app.work` / `app.routine`、开 harness、线程目录、启动修复、存储坏掉后自重启）；`platform-wiring.ts`（`createPlatformCollaborators`）负责 `Platform` 构造期协作服务实例化与依赖接线 |
 | `memory/service.ts`、`uploads-service.ts`、`scheduler.ts`、`thread-query.ts` | 记忆、附件、定时任务、只读线程视图 |
-| `extension-host.ts` / `extension-authoring.ts` | Feature Extensions 宿主（进程、Host HTTP、卡片/工具调用）与自研/导入（草稿、检验、git 克隆）。内部职责与建议拆分边界见 [`extension-host-modules.md`](extension-host-modules.md)（本文只链到地图，文件尚未拆分） |
+| `extension-host.ts` / `extension-authoring.ts` | Feature Extensions 宿主（进程、Host HTTP、卡片/工具调用）与自研/导入（草稿、检验、git 克隆）的 facade。内部实现已拆到同目录兄弟文件，地图见 [`extension-host-modules.md`](extension-host-modules.md) |
 
 新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
 `threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。

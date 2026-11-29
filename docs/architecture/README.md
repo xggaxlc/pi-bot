@@ -9,7 +9,7 @@
 | 提示词术语表、禁用词门禁数据源与规则归属 | [`prompts.md`](prompts.md)（D228，`test/prompt-terms.test.ts` 动态读取本表） |
 | 四库、entry kinds、任务表与分身表 | [`data-model.md`](data-model.md) |
 | 路由、设置、插件边界、SSE 事件清单（含 `activity`）、构建命令 | [`backend-structure.md`](backend-structure.md) |
-| Feature Extensions 宿主 / 自研两个大文件的内部模块图（拆分前） | [`extension-host-modules.md`](extension-host-modules.md) |
+| Feature Extensions 宿主 / 自研的内部模块图（第一刀已拆到兄弟文件，facade 路径不变） | [`extension-host-modules.md`](extension-host-modules.md) |
 | 坑的现象与原因（仓库全表） | [`pitfalls.md`](pitfalls.md) |
 | 记忆 | [`../memory-system.md`](../memory-system.md) |
 | 定时任务 | [`../scheduled-tasks.md`](../scheduled-tasks.md) |
