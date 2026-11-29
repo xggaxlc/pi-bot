@@ -49,7 +49,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
       data-drop-group-pinned={group.pinned ? 'true' : 'false'}
       className={cn(
         'space-y-1 rounded-[var(--radius-md)] transition-colors',
-        isDropTarget && !isCollapsed && 'bg-[var(--accent-brand-soft)]/25 ring-1 ring-[var(--accent-brand)]/40',
+        isDropTarget && !isCollapsed && 'bg-[color-mix(in_srgb,var(--accent-brand-soft)_25%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
         isDragging && 'opacity-45',
       )}
     >
@@ -58,14 +58,14 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
         onPointerDown={canDrag ? onHeaderPointerDown : undefined}
         className={cn(
           'w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors group rounded-[var(--radius-md)]',
-          isDropTarget && isCollapsed && 'bg-[var(--accent-brand-soft)]/50 text-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)]',
+          isDropTarget && isCollapsed && 'bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)] text-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)]',
         )}
       >
         <button
           type="button"
           onClick={onToggleCollapse}
           onKeyDown={canDrag ? onHeaderKeyDown : undefined}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer rounded-[var(--radius-xs)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/45"
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer rounded-[var(--radius-xs)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]"
         >
           {group.pinned && <Pin className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />}
           <span className="truncate tracking-wide">{group.name}</span>
@@ -165,7 +165,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
               className={cn(
                 'px-3 py-2 text-[11px] rounded-[var(--radius-sm)] transition-colors',
                 isDropTarget
-                  ? 'border border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/35 text-[var(--accent-brand)] font-medium'
+                  ? 'border border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_35%,transparent)] text-[var(--accent-brand)] font-medium'
                   : 'text-[var(--text-muted)] italic',
               )}
             >

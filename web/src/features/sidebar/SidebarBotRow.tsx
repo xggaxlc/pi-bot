@@ -130,7 +130,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         setMenuOpen(true);
       }}
       className={cn(
-        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/45',
+        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
         isActive
           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-xs font-medium'
           : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',

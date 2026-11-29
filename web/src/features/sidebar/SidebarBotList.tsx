@@ -161,7 +161,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   'space-y-1 rounded-[var(--radius-md)] transition-colors',
                   highlightUngrouped &&
                     ungroupedBots.length > 0 &&
-                    'bg-[var(--accent-brand-soft)]/25 ring-1 ring-[var(--accent-brand)]/40',
+                    'bg-[color-mix(in_srgb,var(--accent-brand-soft)_25%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
                 )}
               >
                 <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
@@ -173,7 +173,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                     className={cn(
                       'px-3 py-2.5 text-[11px] rounded-[var(--radius-sm)] border border-dashed text-center transition-colors',
                       highlightUngrouped
-                        ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/35 text-[var(--accent-brand)] font-medium'
+                        ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_35%,transparent)] text-[var(--accent-brand)] font-medium'
                         : 'border-[var(--border-subtle)] text-[var(--text-muted)]',
                     )}
                   >
