@@ -159,7 +159,7 @@ test('边界 1：一批两条共享同一个 Outbox 批回执，Stop 撤回后�
     now: completedAt,
   });
 
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   assert.equal(submissionIdOf(fx, batchId) !== undefined, true, '批回执已入队');
 
   // Stop 撤回整批：Outbox 推进到 `:re`，不拆批、不消耗故障配额
@@ -196,7 +196,7 @@ test('边界 2：超 15 分钟 stopAllWork 恢复窗口与并发 sweepReceiptsOn
     now: completedAt,
   });
 
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   assert.equal(submissionIdOf(fx, receiptId) !== undefined, true);
 
   let sweepInsideRecoverySkipped = 0;

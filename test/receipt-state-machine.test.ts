@@ -243,7 +243,7 @@ test('1. 排队中的 `:re` 到 15 分钟不判死；落地之后才算送达，
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
 
   await queuePlainInput(fx, '用户自己还没发出去的那句话', { author: 'user' });
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   const firstId = submissionIdOf(fx, receiptId);
   assert.ok(firstId !== undefined);
@@ -366,7 +366,7 @@ test('5. 停止 → Stop 恢复 → 后续送达：推进到 :re、failure_retri
   await fakeRunning(fx.dmId);
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
 
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   assert.ok(submissionIdOf(fx, receiptId) !== undefined);
 
   await platform.abortThread(fx.dmKey);
@@ -394,7 +394,7 @@ test('6. Stop 恢复出来的新提交也遭无恢复死亡且重交也死 → �
   const workId = 'sa-requeue-exhausted';
   await fakeRunning(fx.dmId);
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   await platform.abortThread(fx.dmKey);
 
   const subRe = submissionIdOf(fx, `${receiptId}:re`);
@@ -427,7 +427,7 @@ test('7. 已经 delivered 的回执不受后续用户 Stop 或队列消息干扰
   const workId = 'sa-requeue-after-delivery';
   await fakeRunning(fx.dmId);
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   await landQueued(fx, receiptId, workId);
   ageReceipt(receiptId, 1);
   await platform.sweepReceiptsOnce();
@@ -461,7 +461,7 @@ test('8. Sibling 1：`work-batch` 批量回执被 Stop 撤回时按整批以 `:r
   });
 
   await fakeRunning(fx.dmId);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   await platform.abortThread(fx.dmKey);
 
   const r = getReceipt(platform.db.db, batchId)!;
@@ -499,7 +499,7 @@ test('10. Sibling 3：连续 10 次 abortThread 突破原副本上限 8 → atte
   const workId = 'sa-10stops';
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
   await fakeRunning(fx.dmId);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   for (let i = 1; i <= 10; i += 1) {
     await platform.abortThread(fx.dmKey);
@@ -517,7 +517,7 @@ test('11. Sibling 4：16 分钟 stop_recovery（即使 createdAt 超 15m）也�
   const workId = 'sa-16m-stop';
   const receiptId = seedCompletedSubagent(fx, workId, Date.now() - 60_000);
   await fakeRunning(fx.dmId);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   // 把 created_at 拨回 16 分钟前，再执行用户 abortThread
   platform.db.db

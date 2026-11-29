@@ -300,6 +300,10 @@ export class Platform {
   saveSecurity(policy: SecurityPolicy): void { saveSecurityPolicy(policy); this.markGlobal('settings'); }
   async saveUserProfile(text: string): Promise<void> { return await this.memoryService.saveUserProfile(text); }
   saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> { const s = writeBotOverrides(botId, patch); this.markGlobal('bots'); return s; }
+  async flushPendingOnce(): Promise<void> { await this.workRuntime.flushPendingOnce(); }
+  /**
+   * @deprecated 等价于 {@link Platform.flushPendingOnce}。计划在本批（架构降熵第 3 批）合入后的下一个正式发布版本删除，且须先满足方案 §4 第 2 项（确认无仓库外依赖，仓库内测试已改调 `flushPendingOnce`）。
+   */
   async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> { await this.workRuntime.flushReceiptBatches(options); }
   async sweepReceiptsOnce() { return this.workRuntime.sweepReceiptsOnce(); }
 

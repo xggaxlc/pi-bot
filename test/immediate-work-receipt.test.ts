@@ -6,11 +6,11 @@
  * | 1 | Outbox 单测：assignment / subagent initial 派发 | 在 Outbox 内原子登记并直投；落地即盖 `delivered_at` 与 `status='delivered'` |
  * | 2 | Outbox 单测：`resolveTarget` 返回 `waive: true` | `receipts.status` 置为 `waived`，退出待巡检队列 |
  * | 3 | Outbox 单测：`ReceiptSweep` + `sweepDueOnce` 重交 | 缺失记录按原 id、已死记录按 `:re` 重交 |
- * | 4 | 真 Platform：单个分身完成 | 不调用 `flushReceiptBatches`，立即收到 `subagent-done`，Outbox `delivered` 与 `delivered_at` 落库 |
+ * | 4 | 真 Platform：单个分身完成 | 不调用 `flushPendingOnce`，立即收到 `subagent-done`，Outbox `delivered` 与 `delivered_at` 落库 |
  * | 5 | 真 Platform：并发两个分身同时完成 | 各自立即收到 `subagent-done`，零 `work-batch` / `report-batch:` 合批 |
- * | 6 | 真 Platform：工单完成 | 不调用 `flushReceiptBatches`，立即收到 `report:<id>`，Outbox `delivered` 与 `delivered_at` 落库 |
+ * | 6 | 真 Platform：工单完成 | 不调用 `flushPendingOnce`，立即收到 `report:<id>`，Outbox `delivered` 与 `delivered_at` 落库 |
  * | 7 | 真 Platform：工单会话不能再开分身（D260）；父终态丢回投见用例 9 / work-wire |
- * | 8 | 真 Platform：历史/未决 pending 行 | `flushReceiptBatches()` 无等待立即清仓补投 |
+ * | 8 | 真 Platform：历史/未决 pending 行 | `flushPendingOnce()` 无等待立即清仓补投 |
  * | 9 | 真 Platform：巡检重交分身时父工单已终态 | `sweepReceiptsOnce()` 将其置为 `waived` |
  * | 10 | 真 Platform：父 DM 忙碌时分身直投 + Stop 撤回 | 队列仅有一条回执，Stop 后原位推进 `:re`，`failure_retries` 为 0 |
  * | 11 | 真 Platform：运行期 pending 孤儿回执兜底 | 无需手动 flush，由 `PI_RECEIPT_SWEEP_*` 周期巡检时钟自动交付 |
@@ -279,7 +279,7 @@ test('3. 直投阶段提交缺失（原 id）或死亡（:re）时 ReceiptSweep 
 
 // ------------------------------------------------------------------ 4-9: 真 Platform 立即直投验证
 
-test('4. 真 Platform：单个分身完成后立即收到 subagent-done，不等 60s 也不调用 flushReceiptBatches', async () => {
+test('4. 真 Platform：单个分身完成后立即收到 subagent-done，不等 60s 也不调用 flushPendingOnce', async () => {
   const bot = await newBot();
   const spawned = await platform.work.spawnSubagent({
     conversationId: bot.dm,
@@ -331,7 +331,7 @@ test('5. 真 Platform：并发两个分身各自立即投递 subagent-done，零
     '不再合成 work-batch 批量回执',
   );
   // 若其中一条入队时父会话正在处理上一条，等它进转录后清扫即可同步落 delivered（绝不重交）
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   for (const runId of [a.runId!, b.runId!]) {
     const out = getReceiptForWork(platform.db.db, runId)!;
     assert.equal(out.activeRequestId, `subagent-report:${runId}`);
@@ -339,7 +339,7 @@ test('5. 真 Platform：并发两个分身各自立即投递 subagent-done，零
   }
 });
 
-test('6. 真 Platform：工单完成后立即交付到派单方 DM，不调用 flushReceiptBatches', async () => {
+test('6. 真 Platform：工单完成后立即交付到派单方 DM，不调用 flushPendingOnce', async () => {
   const pm = await newBot();
   const worker = await newBot();
   const assigned = await platform.assignTask({
@@ -392,7 +392,7 @@ test('7. 真 Platform：工单会话不能再开分身（D260）；父终态丢�
   assert.equal(platform.db.listSubagents({ botId: worker.id, limit: 1000 }).length, before, '不建分身行');
 });
 
-test('8. pending 未决行：flushReceiptBatches() 默认无等待立即清仓', async () => {
+test('8. pending 未决行：flushPendingOnce() 默认无等待立即清仓', async () => {
   const bot = await newBot();
   const now = Date.now();
   const legacyId = 'sa-legacy-unclaimed';
@@ -415,7 +415,7 @@ test('8. pending 未决行：flushReceiptBatches() 默认无等待立即清仓',
     now,
   });
 
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   const row = platform.db.db.prepare('SELECT delivered_at FROM work_items WHERE id = ?').get(legacyId) as {
     delivered_at: number | null;

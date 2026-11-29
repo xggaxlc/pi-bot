@@ -91,7 +91,7 @@ const PLATFORM_PUBLIC = [
   'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
   'editQueueItem', 'enqueueDmDistill', 'ensureDmThread', 'ensureHome',
-  'evaluateCall', 'finalizeUserMessageCards', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
+  'evaluateCall', 'finalizeUserMessageCards', 'flushPendingOnce', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
   'getScheduledTask', 'getScheduledTaskRun', 'harnessInstance', 'historyPage',
   'initThread', 'interruptQueueItem', 'isBotDm', 'lastUserMessage',
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',

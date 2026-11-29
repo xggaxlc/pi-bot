@@ -206,7 +206,7 @@ const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { taskContinueRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
 const { enqueueReceipt, getReceipt, markReceiptDelivered } = await import('../src/runtime/receipt-outbox-store.js');
-const { isMergeable } = await import('../src/runtime/delivery-batch.js');
+const { isMergeable } = await import('../src/runtime/receipt-merge-policy.js');
 const { turnLimitCopy } = await import('../src/runtime/turn-limit.js');
 type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 
@@ -952,11 +952,11 @@ test('P0-1：provider_error → 重试 → 第 1 轮撞 turn_limit，report:<id>
  *
  * 两层都要在：
  * 1. `provider_error` 不再进 `MERGEABLE_FAILURE_REASONS`（新数据根本不会有这种 pending 行）；
- * 2. 重投时看到行已经不是终态就**作废这一轮**（升级前留下的 pending 行，`test/delivery-batch.test.ts` 用例 8/9
+ * 2. 重投时看到行已经不是终态就**作废这一轮**（升级前留下的 pending 行，`test/receipt-merge-policy.test.ts`
  *    钉的是第 1 层，这里钉第 2 层）。
  */
 test('P0-2：report:<id> 还是 pending 时点重试，不许发出假的「[任务 #<id> 完成]」', async () => {
-  // 第一层：可续跑的失败一律不进可合并集合（`delivery-batch.ts`）。把 `provider_error` 放回那张表 → 这一条先红。
+  // 第一层：可续跑的失败一律不进可合并集合（`receipt-merge-policy.ts`）。把 `provider_error` 放回那张表 → 这一条先红。
   assert.equal(
     isMergeable({ kind: 'assignment', status: 'failed', failureReason: 'provider_error' }),
     false,

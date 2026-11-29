@@ -22,6 +22,7 @@ const {
   getReceiptForWork,
 } = await import('../src/runtime/receipt-outbox-store.js');
 const { applyWorkStatus } = await import('../src/runtime/work-status.js');
+type WorkStatusTransition = import('../src/runtime/work-status.js').WorkStatusTransition;
 const { receiptRetryRequestId, scheduledReportRequestId } = await import('../src/runtime/work-ids.js');
 
 const S = 1_000;
@@ -140,6 +141,60 @@ test('3. receiptForTransition / receiptForMerge 口径与 workItemKindOf', () =>
   );
   assert.equal(
     receiptForMerge({ workId: 'task1', from: 'running', to: 'completed', result: 'ok', now: T0 }, 'assignment', delivers),
+    'required',
+  );
+});
+
+test('3b. receiptForMerge 合并/不合并矩阵与 isMergeable 迁前一致', () => {
+  const mergeChange = (to: string, failureReason?: string): WorkStatusTransition =>
+    ({
+      workId: 'task1',
+      from: 'running',
+      to: to as WorkStatusTransition['to'],
+      now: T0,
+      ...(failureReason === undefined ? {} : { failureReason: failureReason as WorkStatusTransition['failureReason'] }),
+    });
+
+  for (const kind of ['assignment', 'subagent']) {
+    assert.equal(receiptForMerge(mergeChange('completed'), kind, delivers), 'required', `${kind} completed`);
+    assert.equal(receiptForMerge(mergeChange('timeout'), kind, delivers), 'required', `${kind} timeout`);
+    for (const failureReason of ['', 'unknown'] as const) {
+      assert.equal(
+        receiptForMerge(mergeChange('failed', failureReason), kind, delivers),
+        'required',
+        `${kind} failed ${failureReason}`,
+      );
+    }
+    assert.equal(receiptForMerge(mergeChange('failed'), kind, delivers), 'required', `${kind} failed 缺 reason`);
+    for (const failureReason of ['turn_limit', 'provider_error'] as const) {
+      assert.equal(
+        receiptForMerge(mergeChange('failed', failureReason), kind, delivers),
+        undefined,
+        `${kind} failed ${failureReason}`,
+      );
+    }
+    assert.equal(receiptForMerge(mergeChange('cancelled'), kind, delivers), undefined, `${kind} cancelled`);
+    for (const status of ['queued', 'running', 'skipped', 'decision', 'blocked', 'whatever']) {
+      assert.equal(receiptForMerge(mergeChange(status), kind, delivers), undefined, `${kind} ${status}`);
+    }
+  }
+
+  assert.equal(receiptForMerge(mergeChange('completed'), undefined, delivers), undefined, 'kind 缺失');
+  assert.equal(
+    receiptForMerge(
+      { workId: RUN, from: 'running', to: 'completed', result: '', notify: false, now: T0 },
+      'routine_run',
+      delivers,
+    ),
+    'silent',
+    'routine_run 走 receiptForTransition，不走 isMergeable',
+  );
+  assert.equal(
+    receiptForMerge(
+      { workId: RUN, from: 'running', to: 'completed', result: '有内容', now: T0 },
+      'routine_run',
+      delivers,
+    ),
     'required',
   );
 });

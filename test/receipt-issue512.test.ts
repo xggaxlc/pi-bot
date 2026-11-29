@@ -247,7 +247,7 @@ async function seedReceipt(fx: Fixture, workId: string, completedAt: number): Pr
     createdAt: completedAt,
     now: completedAt,
   });
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
   assert.equal(submissionOf(fx, receiptId)?.status, 'queued', '首交应该排队中');
   return receiptId;
 }

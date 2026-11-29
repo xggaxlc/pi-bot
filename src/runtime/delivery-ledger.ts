@@ -10,7 +10,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SubmissionRecord } from '@earendil-works/pi-durable';
 import type { BatchFlushRow } from './delivery-batch-flush.js';
-import { isMergeable } from './delivery-batch.js';
+import { isMergeable } from './receipt-merge-policy.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
 import {
   OUTBOX_QUERY_CHUNK_SIZE,

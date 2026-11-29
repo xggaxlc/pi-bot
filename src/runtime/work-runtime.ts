@@ -4,7 +4,7 @@
  *
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`；回执的落点 / 正文 / 重交 /
  * 放弃在 `work-receipts.ts`）。`Platform` 只在 `start()` 里调一次 `buildWorkTask()`，在 `start()` / `stop()` 里
- * 起停巡检钟，并保留 `flushReceiptBatches` / `sweepReceiptsOnce` 两个同名转发（测试与运维钩子）。
+ * 起停巡检钟，并保留 `flushPendingOnce` / `sweepReceiptsOnce` 转发；`flushReceiptBatches` 是前者的弃用别名（测试与运维钩子）。
  *
  * 依赖全部以函数字段注入、调用时才取：`harness` / `services` 要等 `start()` 才有；其余指回 `Platform` 的同名
  * 方法，所以测试对 `Platform` 方法的替换在这里照样生效。
@@ -335,12 +335,19 @@ export class WorkRuntime {
   /**
    * 立即强制扫一遍所有 `pending` 回执（测试与「启动/手工强制清仓」用；D258 收口到 Outbox `flushPendingOnce`）。
    */
-  async flushReceiptBatches(_options?: { readonly now?: number }): Promise<void> {
+  async flushPendingOnce(): Promise<void> {
     await this.outbox.flushPendingOnce();
   }
 
   /**
-   * 现在就把回执巡检跑一次（与 `flushReceiptBatches` 对称：测试与「启动后立刻对账」用）。
+   * @deprecated 等价于 {@link WorkRuntime.flushPendingOnce}。计划在本批（架构降熵第 3 批）合入后的下一个正式发布版本删除，且须先满足方案 §4 第 2 项（确认无仓库外依赖，仓库内测试已改调 `flushPendingOnce`）。
+   */
+  async flushReceiptBatches(_options?: { readonly now?: number }): Promise<void> {
+    await this.flushPendingOnce();
+  }
+
+  /**
+   * 现在就把回执巡检跑一次（与 `flushPendingOnce` 对称：测试与「启动后立刻对账」用）。
    *
    * 收口逻辑挂在巡检的 `resubmit` / `exhaust` 两条口上，所以没有这个钩子就只能干等 30 秒首扫。
    * 重叠的那一次就地返回（`skipped`），与 timer 那一次是同一条路径。

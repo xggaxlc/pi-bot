@@ -163,7 +163,7 @@ test('1. 分身回执进队列后遭 abortThread 撤回 → Outbox 原子推进�
   });
 
   const receiptId = seedCompletedSubagent(fx, RUN_ID, now - 120_000);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   let queued = await queue(fx);
   assert.equal(queued.length, 3, 'decoy + 用户消息 + 真回执共 3 项');
@@ -206,7 +206,7 @@ test('2. 连续 Stop 五次：attemptSeq 顺滑推进到 5（:a5），failureRet
   await fakeRunning(fx.dmId);
 
   const receiptId = seedCompletedSubagent(fx, runId, now - 60_000);
-  await platform.flushReceiptBatches();
+  await platform.flushPendingOnce();
 
   for (let round = 1; round <= 5; round += 1) {
     await platform.abortThread(fx.dmKey);
