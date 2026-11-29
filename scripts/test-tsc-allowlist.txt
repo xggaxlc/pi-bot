@@ -51,8 +51,8 @@ test/entry-merge.test.ts: TS7006: Parameter 'entry' implicitly has an 'any' type
 test/env-routing.test.ts: TS2322: Type '{ getRemoteExecutionEnv: (config: { id: string; cwd: string; }) => unknown; acceptHostKey: () => Promise<void>; }' is not assignable to type '{ getRemoteExecutionEnv(config: RemoteEnvironmentConfig): ExecutionEnv; }'.
 test/env-routing.test.ts: TS2339: Property 'buildEnv' does not exist on type 'Harness'.
 test/env-routing.test.ts: TS2341: Property 'harness' is private and only accessible within class 'Platform'.
-test/extension-host.test.ts: TS18048: 'getRes.output' is possibly 'undefined'.
-test/extension-host.test.ts: TS18048: 'setRes.output' is possibly 'undefined'.
+test/extension-host-lifecycle.test.ts: TS18048: 'getRes.output' is possibly 'undefined'.
+test/extension-host-lifecycle.test.ts: TS18048: 'setRes.output' is possibly 'undefined'.
 test/extensions-authoring.test.ts: TS2554: Expected 3 arguments, but got 2.
 test/extensions-foundation.test.ts: TS2769: No overload matches this call.
 test/extensions-host-hardening.test.ts: TS18048: 'result.output' is possibly 'undefined'.
