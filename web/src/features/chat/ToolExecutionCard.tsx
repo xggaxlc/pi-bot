@@ -135,7 +135,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         )}
 
         {expanded && (
-          <div className="p-3 bg-[#191816] text-stone-300 font-mono text-[11px] leading-relaxed border-t border-[var(--border-subtle)] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+          <div className="p-3 bg-[var(--bg-code)] text-[var(--text-code)] font-mono text-[11px] leading-relaxed border-t border-[var(--border-subtle)] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
             {error ? (
               <span className="inline-flex items-center gap-2 text-rose-300">
                 <span>{error}</span>

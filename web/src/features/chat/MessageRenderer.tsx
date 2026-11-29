@@ -314,7 +314,7 @@ export const MessageRenderer = React.memo(MessageRendererImpl, messageRendererPr
 const CODE_BLOCK_STYLE: React.CSSProperties = {
   margin: 0,
   padding: '13px 15px',
-  backgroundColor: '#191816',
+  backgroundColor: 'var(--bg-code)',
   fontSize: '12.5px',
   lineHeight: 1.55,
 };
@@ -353,9 +353,9 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
     // 还原成透明容器。改这里等于改代码块外框，先看 `.prose > pre:has(> [data-code-block])`。
     <div
       data-code-block=""
-      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[#191816] text-stone-200 text-xs shadow-xs"
+      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[var(--bg-code)] text-[var(--text-code)] text-xs shadow-xs"
     >
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#22201d] border-b border-stone-800/80 text-stone-400 select-none">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[var(--bg-code-header)] border-b border-stone-800/80 text-stone-400 select-none">
         <span className="text-[11px] font-mono tracking-wider lowercase text-stone-400 flex items-center gap-1.5">
           <FileCode className="w-3.5 h-3.5 text-stone-500" />
           {language || 'code'}

@@ -80,7 +80,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   <ChevronDown className="w-3 h-3 transition-transform group-open:rotate-180" />
                   <span>错误调用栈详情</span>
                 </summary>
-                <pre className="mt-2 p-2.5 bg-[#181816] text-[#d6d3cd] border border-[var(--border-subtle)] rounded-lg overflow-x-auto text-[10px] leading-relaxed max-h-36">
+                <pre className="mt-2 p-2.5 bg-[var(--bg-code-deep)] text-[var(--text-code)] border border-[var(--border-subtle)] rounded-lg overflow-x-auto text-[10px] leading-relaxed max-h-36">
                   {errorStack}
                 </pre>
               </details>

@@ -8,6 +8,9 @@
 //    Baseline at introduction was not zero, so this rule is report-only until the hits are gone.
 // 3. `type="password"` / `'password'` as a JSX input type is only allowed on the login page
 //    and in the SecretInput fallback (`web/src/lib/secretInput.ts`). This rule blocks.
+// 4. Code-surface hex `#191816` / `#22201d` / `#181816` must use `--bg-code` / `--text-code` tokens.
+//    Allowed only in the token definition (`web/src/index.css`) and the iframe theme map.
+//    This rule blocks.
 //
 // Usage: node scripts/check-source-guards.mjs
 
@@ -181,6 +184,33 @@ if (passwordHits.length) {
   failed = true;
 } else {
   console.log("check:source-guards: SecretInput / password whitelist ok (0 hits, blocking)");
+}
+
+const CODE_HEX_RE = /#191816|#22201d|#181816/gi;
+const CODE_HEX_ALLOW = new Set(["web/src/index.css", "web/src/lib/sandboxedIframe.ts"]);
+const codeHexHits = [];
+const webSrcFiles = walk(path.join(root, "web/src"), [], (full, name) =>
+  /\.(?:ts|tsx|js|jsx|css)$/.test(name),
+);
+for (const file of webSrcFiles) {
+  const relFile = rel(file);
+  if (CODE_HEX_ALLOW.has(relFile)) continue;
+  const text = readFileSync(file, "utf8");
+  for (const match of text.matchAll(CODE_HEX_RE)) {
+    const index = match.index ?? 0;
+    const line = text.slice(0, index).split("\n").length;
+    codeHexHits.push(`${relFile}:${line}: ${match[0]}`);
+  }
+}
+console.log(`check:source-guards: code-surface hex literals outside token files: ${codeHexHits.length}`);
+for (const hit of codeHexHits) console.error(`  ${hit}`);
+if (codeHexHits.length) {
+  console.error(
+    "check:source-guards: #191816 / #22201d / #181816 must use --bg-code / --bg-code-header / --bg-code-deep / --text-code. This rule blocks.",
+  );
+  failed = true;
+} else {
+  console.log("check:source-guards: code-surface tokens ok (0 hits, blocking)");
 }
 
 process.exit(failed ? 1 : 0);

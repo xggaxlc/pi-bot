@@ -168,7 +168,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                   {status.setup.error}
                 </div>
               )}
-              <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] bg-[#181816] text-[#d6d3cd] border border-[var(--border-subtle)] p-3 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all select-text">
+              <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--bg-code-deep)] text-[var(--text-code)] border border-[var(--border-subtle)] p-3 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all select-text">
                 {status.setup.logs.length > 0 ? status.setup.logs.join('\n') : '等待安装输出…'}
               </pre>
             </div>

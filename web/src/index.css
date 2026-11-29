@@ -25,6 +25,12 @@
     --accent-brand-fg: #ffffff;
     --accent-brand-soft: rgba(5, 150, 105, 0.11);
 
+    /* 代码 / 日志表面：两端主题都沿用原先写死的深色底，避免改布局或高亮主题 */
+    --bg-code: #191816;
+    --bg-code-header: #22201d;
+    --bg-code-deep: #181816;
+    --text-code: #d6d3cd;
+
     /* Shadows */
     --shadow-xs: 0 1px 2px rgba(24, 23, 21, 0.04);
     --shadow-sm: 0 1px 3px rgba(24, 23, 21, 0.06), 0 1px 2px rgba(24, 23, 21, 0.04);
