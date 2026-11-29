@@ -51,7 +51,7 @@ test('执行中 + 有 progress：只留一行紧凑的进度，不再有「正�
   const html = await render(task({ progress: '第 3 轮 · 正在跑门禁' }));
 
   assert.match(html, /第 3 轮 · 正在跑门禁/, '真实进度照旧可见');
-  assert.equal(html.includes('正在执行中'), false, '顶部徽标已经说了「执行中」，这里不再说一遍');
+  assert.equal(html.includes('正在执行中'), false, '顶部徽标已经说了「进行中」，这里不再说一遍');
   assert.equal(html.includes('正在调用工具'), false, '没有 progress 时才出现的那句兜底文案不该在此时出现');
   assert.equal(html.includes('animate-spin'), true, '紧凑的一行仍有一个小小的转圈，表示还活着');
 });
@@ -68,6 +68,7 @@ test('progress 只有空白或通用占位词（执行中 / 后台执行中）�
   assert.equal((await render(task({ progress: '   \n  ' }))).trim(), '', '全是空白等于没有进度');
   assert.equal((await render(task({ progress: '执行中' }))).trim(), '', '顶部徽标已显示「进行中」，不再重复「执行中」');
   assert.equal((await render(task({ progress: '后台执行中' }))).trim(), '', '不再重复旧占位词「后台执行中」');
+  assert.equal((await render(task({ progress: '进行中' }))).trim(), '', '徽标已是「进行中」，进度行不再重复占位');
 });
 
 test('终态的情况一个字不改：已完成仍然有结论卡', async () => {

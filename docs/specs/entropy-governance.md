@@ -26,7 +26,7 @@
 | 职责 | 做什么 |
 | --- | --- |
 | 实现 | 按批次改代码与测试；不擅自扩大范围；不改安全绑定策略；不先改 GitHub CI yaml |
-| 界面复看 | 第 8 批及任何可见界面变更的体验复看；可见状态文案改字前等待 §4 第 6 项 |
+| 界面复看 | 第 8 批及任何可见界面变更的体验复看；可见状态文案改字已在第 37 批落地（§4 第 6 项） |
 | 验收 | 每批按 §3.0 做验收；合入前确认全量 `npm run check`；补齐本方案要求的新探针 |
 | 方案维护 | 汇总偏差与待确认项；不在实施中改判本文定案 |
 | 仓库维护者 | 决定是否合并每一批 |
@@ -505,7 +505,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | 3 | `upgrade-backup` 不含 `memory.db` 是否仍有意（代码注释把它当可重建索引才省略；每日备份仍含它） | 这是产品权衡（有意省略 vs 升级回滚时是否需要记忆镜像），不是「漏了第四库」。倾向纳入，但须等仓库维护者授权后再改 `BACKUP_TARGETS` 与文档，不要写得像已经压过该注释 | **未确认前不改备份行为**（第 0 批只写清现状与待确认）。2026-11-30 仓库维护者授权，已在第 36 批落地 |
 | 4 | （已核实，不再当作未知）GitHub Actions 工作流 `CI` 的远程开关与 yaml 定义，见本表下的分层事实。未查的只剩谁在何时手动停用、是否计划重新打开——那是运维意向，不影响当前远程状态 | 第 0 批把文档改成该分层事实；**本波仍不改 CI yaml、不擅自重新启用** | 文档口吻；不阻塞第 1 批接入本地 check |
 | 5 | 生产日志如何落到 `live.log`（logger 本身写 stdout/stderr；`pi-bot logs` 读已有文件；测试盘点未连生产） | 需要时补运维文档；不在本波改 logger | 无代码批依赖 |
-| 6 | 可见状态文案是否改字。须一并决定下列四组分叉（`queued` / `completed` 已是「排队中」「已完成」，不必改）：`running` 进行中 vs 执行中；`failed` 没完成 vs 执行失败；`cancelled` 已停止 vs 已中止；`timeout` 超时 vs 执行超时 | 确认后删除第 8 批的临时映射，让四处用词一致；并同步更新 `handoffDescribe.ts` 的 `GENERIC_RUNNING_PROGRESS`（「执行中」/「后台执行中」会被当占位筛掉） | 第 8 批「改字」；不阻塞词表收口与失败可见性 |
+| 6 | 可见状态文案是否改字。须一并决定下列四组分叉（`queued` / `completed` 已是「排队中」「已完成」，不必改）：`running` 进行中 vs 执行中；`failed` 没完成 vs 执行失败；`cancelled` 已停止 vs 已中止；`timeout` 超时 vs 执行超时 | 确认后删除第 8 批的临时映射，让四处用词一致；并同步更新 `handoffDescribe.ts` 的 `GENERIC_RUNNING_PROGRESS`（「执行中」/「后台执行中」会被当占位筛掉） | 第 8 批「改字」；不阻塞词表收口与失败可见性。2026-11-30 仓库维护者授权按词表改字，已在第 37 批落地 |
 | 7 | 移动端 `user-scalable`、body `select-none`、登录显隐密码 `tabIndex={-1}`、设置页签在窄屏上的发现性；以及本波窗外的 UI 残余（`EnvironmentsTab` 空态工具家族名、`ChatMessageList` 的 Bot/智能体与手机端「先在左侧创建」、审批卡 `JSON.stringify(args)` 与 ErrorBoundary 的 `error.stack`、工作详情开关与 decision-answer 接线扇出） | 单独 UX / 接线批，不塞进第 8 批原语收口；见 §6.3 窗外项 | 第 8 批明确不做这些 |
 | 8 | 当前锁定 SHA 上 `npm run check` 是否绿（各方盘点未跑；开发盘点仅称 #547 合入时门禁绿，本 SHA 还含 #548） | 实施第 1 批前先在 git 工作副本上跑一次并记录 | 不改本文定案；若红，先修与本波无关的断裂再开始，或把断裂记入该次实施报告 |
 | 9 | `serve({ port })` 未传 `hostname` 时，运行实例上 `@hono/node-server` 是否默认 `0.0.0.0`（开发盘点未在实例上核对） | 只补充观测，**不改监听策略** | 无 |
@@ -579,7 +579,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 
 ### EG-10 UI 收口原语与词表，但不合并不同业务卡片
 
-**决定**：第 8 批做词表 SSOT、失败可见性、代码表面 token、`Button` / 对话框原语（激活 `Sheet`）、设置路由 SSOT。可见状态文案改字待确认，可先收口调用点。禁止把 Settings / Handoff 塞进 `DialogShell`。工作卡 ≠ 决定卡 ≠ 审批卡。其它 UX 项（缩放、选择、tabIndex、设置移动端信息架构）另候确认。
+**决定**：第 8 批做词表 SSOT、失败可见性、代码表面 token、`Button` / 对话框原语（激活 `Sheet`）、设置路由 SSOT。可见状态文案改字待确认，可先收口调用点。禁止把 Settings / Handoff 塞进 `DialogShell`。工作卡 ≠ 决定卡 ≠ 审批卡。其它 UX 项（缩放、选择、tabIndex、设置移动端信息架构）另候确认。后续已授权并落地：2026-11-30 仓库维护者授权按词表改字，第 37 批已删除临时映射，四处可见用词与词表一致。
 
 **理由**：最大的 UI 熵是「有标准实现却不走」。合并不同语义的卡片或把工作台塞进确认框，会损害任务完成，只换来表面一致。
 
@@ -645,7 +645,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | 删除 `flushReceiptBatches` | §4 第 2 项 + 弃用周期结束 | |
 | 把 `memory.db` 纳入 `upgrade-backup` 的 `BACKUP_TARGETS` | §4 第 3 项 + 仓库维护者授权改备份行为；已在第 36 批落地 | 升级备份现含 `memory.db`，与每日名单同一顺序 |
 | 补「生产日志如何进 live.log」运维说明 | §4 第 5 项 | |
-| 去掉状态词四组临时映射，四处可见用词统一改字，并同步 `GENERIC_RUNNING_PROGRESS` | §4 第 6 项 | 第 8 批可先收口调用、先不改字 |
+| 去掉状态词四组临时映射，四处可见用词统一改字，并同步 `GENERIC_RUNNING_PROGRESS` | §4 第 6 项；已在第 37 批落地 | 第 8 批可先收口调用、先不改字 |
 | `user-scalable` / `select-none` / `tabIndex` / 设置移动端 IA | §4 第 7 项 | 不进第 8 批 |
 | `EnvironmentsTab` 空态工具家族名；`ChatMessageList` 的 Bot/智能体与手机端「先在左侧创建」；审批卡 `JSON.stringify(args)` 与 ErrorBoundary 的 `error.stack`；工作详情开关与 decision-answer 接线扇出 | 可另开 UX / 接线批，本波可留窗外 | 不进第 8 批；见 §4 第 7 项 |
 | 按实例观测补写 bind 默认地址 | §4 第 9 项 | 不改策略 |

@@ -7,8 +7,8 @@
  * 用词按 C7-8 术语表：`failed` 对用户说「没完成」（不说「失败」），`cancelled` 说「已停止」（不说「已取消」），
  * `running` 说「进行中」（不说「执行中」）。同一个状态在时间线、检查器、工作卡里必须是同一个词。
  *
- * 详情头 / Handoff 徽标在 §4 第 6 项确认前走 {@link workStatusHeadlineLabel} 的现状映射（执行中 / 执行失败 / 已中止 / 执行超时）。
- * **确认后删除该映射**，四处改走 {@link workStatusLabel}。禁止再开第二张永久词表。
+ * 词表为唯一来源。详情头 / Handoff 徽标走 {@link workStatusHeadlineLabel}：已知状态与 {@link workStatusLabel} 相同；
+ * 未识别值仍展示原始 `status` 字符串，不改成「进行中」或空。禁止再开第二张词表。
  */
 import type { BoardTask } from '../types';
 
@@ -23,18 +23,6 @@ const LABELS: Record<WorkStatus, string> = {
   timeout: '超时',
 };
 
-/**
- * 详情头 / Handoff 在 §4 第 6 项确认前的现状映射。
- * `queued` / `completed` 两侧已是「排队中」「已完成」，不必进映射。
- * **确认后删除本映射。**
- */
-const HEADLINE_STATUS_OVERRIDES: Partial<Record<WorkStatus, string>> = {
-  running: '执行中',
-  failed: '执行失败',
-  cancelled: '已中止',
-  timeout: '执行超时',
-};
-
 export function isWorkStatus(value: string): value is WorkStatus {
   return Object.prototype.hasOwnProperty.call(LABELS, value);
 }
@@ -45,12 +33,12 @@ export function workStatusLabel(status: WorkStatus | string): string {
 }
 
 /**
- * 详情头 / Handoff 徽标文案。已知状态走词表（再套现状映射）；未识别值展示原始 `status` 字符串，
- * 不改成「进行中」或空。§4 第 6 项确认后删除映射，改走 {@link workStatusLabel}。
+ * 详情头 / Handoff 徽标文案。已知状态与 {@link workStatusLabel} 相同；未识别值展示原始 `status` 字符串，
+ * 不改成「进行中」或空。
  */
 export function workStatusHeadlineLabel(status: string): string {
   if (!isWorkStatus(status)) return status;
-  return HEADLINE_STATUS_OVERRIDES[status] ?? LABELS[status];
+  return workStatusLabel(status);
 }
 
 /** 卡片副标题 / 悬停提示的一句话（§3 第三列）。只写这张卡真能拿到的事实，不知道就不编。 */

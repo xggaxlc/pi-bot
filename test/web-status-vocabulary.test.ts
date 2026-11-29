@@ -1,5 +1,5 @@
 /**
- * 第 8 批：状态词表唯一来源。四处调用走同一函数；§4 第 6 项确认前用现状映射保住可见字符串。
+ * 状态词表唯一来源。四处调用走同一函数；已知状态的 headline / Handoff 与词表用词相同。
  * 三类兜底口径分开锁住，禁止把未知枚举或 headline 未识别值改成 null /「进行中」。
  */
 import assert from 'node:assert/strict';
@@ -36,22 +36,14 @@ const DEFAULT_LABELS = {
   timeout: '超时',
 } as const;
 
-const HEADLINE_LABELS = {
-  queued: '排队中',
-  running: '执行中',
-  completed: '已完成',
-  failed: '执行失败',
-  cancelled: '已中止',
-  timeout: '执行超时',
-} as const;
-
 const STATUSES = Object.keys(DEFAULT_LABELS) as Array<keyof typeof DEFAULT_LABELS>;
 
 test('词表默认与详情头映射：queued/已完成两侧一致，四组分叉按现状锁住', () => {
   for (const status of STATUSES) {
     assert.equal(isWorkStatus(status), true);
     assert.equal(workStatusLabel(status), DEFAULT_LABELS[status], `default ${status}`);
-    assert.equal(workStatusHeadlineLabel(status), HEADLINE_LABELS[status], `headline ${status}`);
+    assert.equal(workStatusHeadlineLabel(status), DEFAULT_LABELS[status], `headline ${status}`);
+    assert.equal(workStatusHeadlineLabel(status), workStatusLabel(status), `headline equals label ${status}`);
   }
 });
 
@@ -62,14 +54,14 @@ test('四处位置走同一函数：Badge 默认 / Badge 详情头 / Handoff 徽
     assert.doesNotMatch(defaultHtml, /执行中|执行失败|已中止|执行超时/);
 
     const headlineHtml = await renderUi(h(StatusBadge, { status, surface: 'headline', appearance: 'icon' }));
-    assert.match(headlineHtml, new RegExp(HEADLINE_LABELS[status]));
+    assert.match(headlineHtml, new RegExp(DEFAULT_LABELS[status]));
 
     const handoffHtml = await renderUi(h(HandoffStatusBadge, { status }));
     assert.equal(handoffHtml, headlineHtml, `HandoffStatusBadge 必须是 StatusBadge headline+icon，status=${status}`);
 
     const described = describeHandoff({ status }, { to: '开发' });
     assert.equal(described.status, workStatusHeadlineLabel(status));
-    assert.equal(described.status, HEADLINE_LABELS[status]);
+    assert.equal(described.status, DEFAULT_LABELS[status]);
   }
 });
 
@@ -97,8 +89,8 @@ test('三类兜底口径分开：undefined→null；未知枚举→进行中；h
 
 test('源码收口：同一词表函数、映射标了确认后删除、内嵌色板与 HEADLINE_STATUS_LABEL 已删', () => {
   const statusSrc = fs.readFileSync(path.join(webSrcRoot, 'copy/status.ts'), 'utf8');
-  assert.match(statusSrc, /确认后删除本映射/);
-  assert.match(statusSrc, /HEADLINE_STATUS_OVERRIDES/);
+  assert.doesNotMatch(statusSrc, /HEADLINE_STATUS_OVERRIDES/);
+  assert.doesNotMatch(statusSrc, /确认后删除本映射|确认后删除该映射/);
   assert.match(statusSrc, /export function workStatusHeadlineLabel/);
 
   const describeSrc = fs.readFileSync(path.join(webSrcRoot, 'features/chat/handoff/handoffDescribe.ts'), 'utf8');

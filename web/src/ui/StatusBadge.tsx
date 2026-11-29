@@ -2,7 +2,8 @@
  * 状态徽标（07-web §2.1 的 `ui/` 设计系统原语）。
  *
  * 时间线、检查器、工作卡以前各写一份状态色（ChatMessageList / CollaborationsSection / SubagentsSection），
- * 同一个「已完成」三种类名、三个词。这里收成一份：**文案来自 `copy/status.ts`，颜色只在本文件**。
+ * 同一个「已完成」三种类名、三个词。这里收成一份：**文案来自 `copy/status.ts`（词表为唯一来源），颜色只在本文件**。
+ * `headline` 已知状态与词表相同，未识别值仍展示原始 `status`。
  *
  * 文字 + 圆点一起用：状态不只靠颜色区分（07-web-ux §2.9 可访问性），`animate-pulse` 只在运行中出现。
  * `appearance="icon"` 是详情头更重的变体（图标替代圆点），色板仍是这一份，禁止再内嵌一份。
@@ -88,7 +89,7 @@ export interface StatusBadgeProps {
   hint?: string;
   /**
    * `default`：时间线 / 检查器 / 工作卡，走 {@link workStatusLabel}。
-   * `headline`：详情头 / Handoff，走 {@link workStatusHeadlineLabel}（含 §4 第 6 项前的现状映射）。
+   * `headline`：详情头 / Handoff，走 {@link workStatusHeadlineLabel}（已知状态与词表相同，未识别值仍展示原始 `status`）。
    */
   surface?: 'default' | 'headline';
   /** `icon` 是详情头更重的外观（图标 + 略大字号），色板不变。 */

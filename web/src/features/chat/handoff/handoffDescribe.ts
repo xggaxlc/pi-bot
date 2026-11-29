@@ -13,11 +13,12 @@ export const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 
 
 const trimmed = (value?: string | null) => (value ?? '').trim();
 
-const GENERIC_RUNNING_PROGRESS = new Set(['执行中', '后台执行中']);
+const GENERIC_RUNNING_PROGRESS = new Set(['执行中', '后台执行中', '进行中']);
 
 /**
- * 过滤掉没有信息量的通用运行态占位文案（「执行中」「后台执行中」与空白）。
+ * 过滤掉没有信息量的通用运行态占位文案（「执行中」「后台执行中」「进行中」与空白）。
  * 卡片与弹窗顶部已有「进行中」徽标，只有真正具体的进度文案才值得再占一行。
+ * 后端 `work_items.progress` 仍会写「执行中」等旧占位串，必须继续被筛掉。
  */
 export function meaningfulProgress(progress?: string | null): string {
   const text = trimmed(progress);

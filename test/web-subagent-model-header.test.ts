@@ -478,6 +478,7 @@ test('SubagentsSection：进行中卡片不重复展示「执行中」或兜底�
 test('SubagentsSection：进行中卡片有具体 progress 时仍展示；meaningfulProgress 过滤通用占位词', async () => {
   assert.equal(meaningfulProgress('执行中'), '');
   assert.equal(meaningfulProgress('后台执行中'), '');
+  assert.equal(meaningfulProgress('进行中'), '');
   assert.equal(meaningfulProgress('  \n '), '');
   assert.equal(meaningfulProgress('正在检查构建输出'), '正在检查构建输出');
 
