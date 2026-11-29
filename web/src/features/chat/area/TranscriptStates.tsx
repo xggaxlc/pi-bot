@@ -112,8 +112,9 @@ export const TranscriptSyncHeaderHint: React.FC<TranscriptSyncHeaderHintProps> =
       <span
         role="progressbar"
         aria-label={TRANSCRIPT_SYNC_HINT}
+        aria-live="polite"
         data-transcript-sync-hint="header"
-        className="inline-flex items-center gap-1.5 min-w-0 shrink-[3] text-[11px] font-normal text-[var(--text-muted)]"
+        className="inline-flex items-center gap-1.5 min-w-0 shrink-[3] overflow-hidden text-[11px] font-normal text-[var(--text-muted)]"
       >
         <span
           className="w-3 h-3 shrink-0 rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-secondary)] animate-spin"

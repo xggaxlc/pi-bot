@@ -363,7 +363,7 @@ const HistoryEntry: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const stamp = stampOf(entry.ts);
   const { icon: Icon, text } = summaryOf(entry);
   return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)]/70 px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+    <div className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
       <Icon className="h-3 w-3 flex-shrink-0 text-[var(--text-muted)]" />
       <span className="min-w-0 flex-1 truncate">{text}</span>
       {stamp && <span className="flex-shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}

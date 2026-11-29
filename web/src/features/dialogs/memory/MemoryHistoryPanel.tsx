@@ -38,7 +38,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
 
   return (
     <>
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-2.5 bg-[var(--bg-canvas)]/40">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-2.5 bg-[color-mix(in_srgb,var(--bg-canvas)_40%,transparent)]">
         {historyError && (
           <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
             {historyError}
@@ -112,7 +112,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
                         setDetailItem(item);
                       }
                     }}
-                    className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)]/70 bg-[var(--bg-surface-2)] px-2.5 py-2 cursor-pointer hover:border-[var(--border-strong)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
+                    className="rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--border-subtle)_70%,transparent)] bg-[var(--bg-surface-2)] px-2.5 py-2 cursor-pointer hover:border-[var(--border-strong)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]"
                   >
                     <pre className="max-h-28 overflow-y-auto text-[11px] leading-[1.55] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
                       {preview}

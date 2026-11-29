@@ -166,7 +166,7 @@ export const NotificationSettingsCard: React.FC = () => {
           'flex items-start gap-2 rounded-[var(--radius-md)] px-3 py-2 text-[11px] leading-relaxed',
           unavailable
             ? 'bg-amber-500/8 border border-amber-500/20 text-amber-800 dark:text-amber-200'
-            : 'bg-[var(--bg-subtle)]/60 text-[var(--text-muted)]',
+            : 'bg-[color-mix(in_srgb,var(--bg-subtle)_60%,transparent)] text-[var(--text-muted)]',
         )}
       >
         <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />

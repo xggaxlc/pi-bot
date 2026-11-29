@@ -43,7 +43,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
         <label
           className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
             approvalMode === 'inherit'
-              ? 'border-[var(--accent-brand)]/50 bg-[var(--accent-brand-soft)]/50'
+              ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
           }`}
         >
@@ -78,7 +78,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
         <label
           className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
             approvalMode === 'off'
-              ? 'border-[var(--accent-brand)]/50 bg-[var(--accent-brand-soft)]/50'
+              ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
           }`}
         >

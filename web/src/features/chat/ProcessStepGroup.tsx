@@ -204,7 +204,7 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
     : item.status === 'running'
       ? 'bg-amber-500 animate-pulse'
       : item.status === 'pending'
-        ? 'bg-[var(--text-muted)]/40'
+        ? 'bg-[color-mix(in_srgb,var(--text-muted)_40%,transparent)]'
         : 'bg-[var(--border-strong)]';
 
   return (

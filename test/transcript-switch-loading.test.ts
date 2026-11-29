@@ -886,6 +886,7 @@ test('提示真渲染（SSR）：同步中放在顶栏标题旁（<300ms 不画�
     h(TranscriptSyncHeaderHint, { syncing: true, startedAt: now - 1_000, error: null }),
   );
   assert.match(visible, /role="progressbar"/);
+  assert.match(visible, /aria-live="polite"/, '顶栏提示要能被读屏播报（polite，不打断当前朗读）');
   assert.match(visible, /aria-label="正在同步新消息…"/);
   assert.match(visible, /data-transcript-sync-hint="header"/);
   assert.ok(visible.includes(TRANSCRIPT_SYNC_HINT), '同步超过 300ms 必须出现提示文案');

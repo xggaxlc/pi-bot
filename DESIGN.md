@@ -115,13 +115,13 @@ colors:
 | `--border-strong` | `rgba(24, 23, 21, 0.17)` | `rgba(242, 240, 236, 0.18)` | 描边按钮、聚焦边框、键盘按键边框 |
 | `--text-primary` | `#181715` | `#f2f0ec` | 主标题、正文、输入框文本 |
 | `--text-secondary` | `#57534e` | `#b5b0a8` | 次要文案、未选中导航、按钮常规文字 |
-| `--text-muted` | `#736d65` | `#8d877f` | 时间戳、占位符、辅助说明（已提升至 WCAG AA `>= 4.5:1`） |
+| `--text-muted` | `#736d65` | `#8d877f` | 时间戳、占位符、辅助说明（压 `--bg-surface` / `--bg-canvas` 满足 AA `>= 4.5:1`；压 `--bg-surface-2` 时 `warm-neutral` 浅色为 `4.34:1`，只用于这类非正文辅助信息） |
 | `--accent-brand` | `#059669` | `#10b981` | 品牌强调色（图标、激活线、进度条、链接） |
 | `--accent-brand-fill` | `#047857` | `#10b981` | 实心主动作按钮填充底色（Tailwind `bg-brand-fill`） |
 | `--accent-brand-fg` | `#ffffff` | `#051b11` | 品牌填充上的前景色 |
 | `--accent-brand-soft` | `rgba(5, 150, 105, 0.11)` | `rgba(16, 185, 129, 0.15)` | 轻强调胶囊底色、激活微光圈、拖拽上传提示层 |
 | `--danger-fill` | `#e11d48` | `#e11d48` | 危险按钮实心填充（与 `#ffffff` 对比度 `4.70:1`） |
-| `--danger-fill-hover` | `#be123c` | `#be123c` | 危险按钮悬停填充（对比度 `6.14:1`） |
+| `--danger-fill-hover` | `#be123c` | `#be123c` | 危险按钮悬停填充（与 `#ffffff` 对比度 `6.29:1`；`Button` 的 `danger` 变体悬停即用它） |
 | `--bg-tooltip` / `--text-tooltip` | `#1f1e1b` / `#f5f3ee` | `#2a2925` / `#f5f3ee` | 全局 `Hint` 悬浮提示底色与文字色 |
 | `--scrollbar-thumb` / `-hover` | `rgba(24, 23, 21, 0.14)` / `0.28` | `rgba(242, 240, 236, 0.16)` / `0.28` | 自定义细滚动条滑块及悬停态 |
 | `StatusBadge` 胶囊底色 | `bg-{sky,emerald,rose,amber}-500/10` | `dark:bg-{sky,emerald,rose,amber}-500/15` | 工作状态徽标浅底（叠加于表面色之上） |
@@ -144,7 +144,9 @@ colors:
 - **WCAG AA 对比度门禁（已全预设修复并通过 `design:lint`）**：
   - `button-primary`（`warm-neutral` 浅色）：`--accent-brand-fg`（`#ffffff`）on `--accent-brand-fill`（`#047857`）= `5.48:1`（取代原 `#059669` 的 `3.77:1`）；深色 `#051b11` on `#10b981` = `7.07:1`。
   - `button-danger` / `button-danger-dark`：浅深两色统一使用 `--danger-fill`（`#e11d48`）+ `#ffffff` = `4.70:1`（取代原深色 `dark:bg-rose-500` 的 `3.67:1`）。
-  - `caption-muted` / `--text-muted`：`warm-neutral` 浅色 `#736d65` on `#fcfbf8` = `4.94:1`（on `#f5f3ee` = `4.61:1`），深色 `#8d877f` on `#181816` = `5.00:1`（on `#111110` = `5.43:1`）；全部 4 套预设浅/深模式的文本、实心主按钮与危险按钮均满足 `>= 4.5:1`。
+  - `caption-muted` / `--text-muted`：`warm-neutral` 浅色 `#736d65` on `#fcfbf8` = `4.94:1`（on `#f5f3ee` = `4.61:1`），深色 `#8d877f` on `#181816` = `5.00:1`（on `#111110` = `5.31:1`）；压 `--bg-surface-2` 时 `warm-neutral` 浅色为 `4.34:1`（8 个浅/深组合里唯一低于 4.5 的一处，只用于时间戳、占位符这类非正文辅助信息），其余组合 `>= 4.58:1`。
+  - `--accent-brand` 只作图标、激活线、进度条与边框用色，不当正文或按钮文字：它压画布时 `warm-neutral` 浅色 `3.40:1`、`botanical-sage` 浅色 `4.45:1`（其余 6 个组合 `>= 4.72:1`）。要可读文字请用 `--accent-brand-fill` 或 `--text-*`。
+  - 因此「满足 WCAG AA `>= 4.5:1`」的准确范围是：正文与次级文字（`--text-primary` / `--text-secondary`）、`--text-muted` 压 `--bg-surface` 与 `--bg-canvas`、实心主按钮（`--accent-brand-fill` + `--accent-brand-fg`）、危险按钮（`--danger-fill` / `--danger-fill-hover` + `#ffffff`）；`--text-muted` 压 `--bg-surface-2`、以及把 `--accent-brand` 当文字用的场景不在其中。
 
 ## Typography
 
@@ -539,7 +541,7 @@ components:
 ## Do's and Don'ts
 
 - **Do** 优先复用 `web/src/ui/` 原语（`Button`、`DialogShell`、`Sheet`、`SegmentedControl`、`StatusBadge`、`Surface`、`ThemePresetPicker`）和 CSS 变量 Token，不要在业务组件里散落裸写的 `bg-[#...]` 或重复状态样式。
-- **Do** 实心品牌按钮统一使用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`，实心危险按钮统一使用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`，确保所有内置主题在浅/深模式下均满足 WCAG AA（`>= 4.5:1`）；图标、边框、细进度条与链接继续使用 `--accent-brand`。
+- **Do** 实心品牌按钮统一使用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`，实心危险按钮统一使用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`、悬停用 `hover:bg-[var(--danger-fill-hover,#be123c)]`，确保所有内置主题在浅/深模式下均满足 WCAG AA（`>= 4.5:1`）；图标、边框、细进度条与链接继续使用 `--accent-brand`。
 - **Do** 新增主题预设时同步维护 `@web/src/index.css`（`:root[data-theme-preset=...]` 与 `.dark` 规则）、`@web/src/lib/theme.ts`（`THEME_PRESETS` 与 `themeColorLight` / `themeColorDark`）、`@web/index.html`（首屏防闪烁映射）与 `@web/src/lib/sandboxedIframe.ts`（`SYNCED_THEME_CSS_VARS`），确保宿主页面、浏览器顶栏与沙盒微件一致切换。
 - **Don't** 把纯 Tailwind 色板（如硬编码 `emerald-500`、`rose-500`、`#111110`）当作不可覆盖的实心底色散落各处；非状态语义区域（进度条、选中话题、拖拽上传层、Tooltip）应优先消费 `--accent-brand*`、`--bg-tooltip` 与 `--bg-canvas`。
 - **Don't** 单独用颜色区分状态；状态徽标必须保留圆点 + 文本标签，凭据输入框必须使用 `@web/src/components/SecretInput.tsx`。

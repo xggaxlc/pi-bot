@@ -40,7 +40,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
         ? '当前分身已结束，不可再追加指示'
         : '当前任务已完结，不可再追加指示';
   return (
-  <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-xs p-3 sm:p-4 select-none">
+  <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs p-3 sm:p-4 select-none">
     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
       {/* 追加输入框：移动端排在上方独占整行，桌面端位于中间 flex-1 */}
       <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">
@@ -52,7 +52,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
           onChange={(e) => onInstructionChange(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder={placeholder}
-          className="block w-full min-h-10 resize-none rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/25 disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-all max-h-24 overflow-y-auto"
+          className="block w-full min-h-10 resize-none rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs leading-[18px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-all max-h-24 overflow-y-auto"
         />
       </div>
 

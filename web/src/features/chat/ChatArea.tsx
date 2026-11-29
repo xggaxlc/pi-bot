@@ -576,7 +576,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   type="button"
                   onClick={scroll.handleScrollToBottomClick}
                   aria-label="回到底部"
-                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-elevated)]/95 backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
@@ -587,7 +587,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
           </div>
 
-          <div className="px-3 sm:px-6 lg:px-10 pt-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[var(--bg-surface)] via-[var(--bg-surface)]/95 to-transparent">
+          <div className="px-3 sm:px-6 lg:px-10 pt-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[var(--bg-surface)] via-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] to-transparent">
             <div className="max-w-[780px] mx-auto w-full">
               {liveState?.queue && liveState.queue.length > 0 && (
                 <QueuedMessagesPanel

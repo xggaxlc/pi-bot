@@ -64,7 +64,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
   savingEntry,
   deleteError,
 }) => (
-  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3 bg-[var(--bg-canvas)]/40">
+  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3 bg-[color-mix(in_srgb,var(--bg-canvas)_40%,transparent)]">
     {deleteError && (
       <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
         {deleteError}

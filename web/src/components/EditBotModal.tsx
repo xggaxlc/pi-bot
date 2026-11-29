@@ -55,7 +55,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       }
       description={<span id="edit-bot-description">按分区配置基础信息、人设记忆、模型运行与安全技能。ID 不可修改。</span>}
       subheader={
-        <div className="px-4 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70">
+        <div className="px-4 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_70%,transparent)]">
           <div
             role="tablist"
             aria-label="编辑智能体分区"
@@ -78,7 +78,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   tabIndex={selected ? 0 : -1}
                   onClick={() => form.setActiveTab(item.id)}
                   onKeyDown={(e) => form.handleTabKeyDown(e, idx)}
-                  className={`inline-flex items-center justify-center gap-1.5 min-h-8 sm:min-h-7 px-1.5 sm:px-2.5 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11.5px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40 ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-8 sm:min-h-7 px-1.5 sm:px-2.5 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11.5px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
                     selected
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'

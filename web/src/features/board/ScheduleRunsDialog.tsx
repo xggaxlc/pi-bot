@@ -346,8 +346,8 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                         className={cn(
                           'w-full text-left p-3 sm:p-2.5 rounded-[var(--radius-lg)] border transition-colors cursor-pointer space-y-1.5',
                           active
-                            ? 'bg-[var(--bg-elevated)] border-[var(--accent-brand)]/45 ring-1 ring-[var(--accent-brand)]/15 shadow-[var(--shadow-xs)]'
-                            : 'bg-[var(--bg-elevated)]/70 sm:bg-transparent border-[var(--border-subtle)]/80 sm:border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]',
+                            ? 'bg-[var(--bg-elevated)] border-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_15%,transparent)] shadow-[var(--shadow-xs)]'
+                            : 'bg-[color-mix(in_srgb,var(--bg-elevated)_70%,transparent)] sm:bg-transparent border-[color-mix(in_srgb,var(--border-subtle)_80%,transparent)] sm:border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]',
                         )}
                       >
                         <div className="flex items-center justify-between gap-1.5">
@@ -356,7 +356,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                             <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
                               {run.status === 'skipped' ? '—' : formatRunDuration(run.startedAt, run.completedAt)}
                             </span>
-                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]/70 sm:hidden shrink-0" />
+                            <ChevronRight className="w-3.5 h-3.5 text-[color-mix(in_srgb,var(--text-muted)_70%,transparent)] sm:hidden shrink-0" />
                           </div>
                         </div>
                         {/* 优先显示「这一档该跑的时间」：停机补跑时它和 startedAt 可能差很远。 */}
@@ -396,7 +396,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
             <div
               data-schedule-runs-detail=""
               className={cn(
-                'flex-1 min-w-0 min-h-0 flex-col bg-[var(--bg-canvas)]/55',
+                'flex-1 min-w-0 min-h-0 flex-col bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]',
                 mobilePane === 'detail' ? 'flex' : 'hidden sm:flex',
               )}
             >

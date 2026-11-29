@@ -345,7 +345,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
         </div>
 
         {expanded && (
-          <ol className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 divide-y divide-[var(--border-subtle)]">
+          <ol className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] divide-y divide-[var(--border-subtle)]">
             {card.stages.map((stage) => (
               <li key={stage.entryId} className="px-3 py-2" data-work-stage="">
                 <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
