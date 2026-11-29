@@ -20,7 +20,7 @@ import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
-import { PLUGIN_META } from '../plugins/index.js';
+import { PLUGIN_META } from '../domain/plugins.js';
 import { buildConversationEnv, isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread, type ThreadDoc } from './docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';

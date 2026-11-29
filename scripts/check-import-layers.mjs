@@ -192,7 +192,6 @@ function sortEdges(hits) {
 /** Frozen at batch 9 head; new edges fail, stale entries fail. Do not grow this by moving code in this batch. */
 const ALLOWLISTS = {
   "runtime-plugins-value": [
-    "value runtime/platform-boot.ts → plugins/index.ts",
     "value runtime/platform.ts → plugins/codemode.ts",
     "value runtime/platform.ts → plugins/index.ts",
   ],
