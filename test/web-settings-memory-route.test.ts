@@ -6,13 +6,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const {
   parseHash,
   formatHash,
   SETTINGS_TABS,
   SETTINGS_MEMORY_SEGMENT,
+  consumeMemoryManagerOpenSeq,
 } = await importWeb<{
   parseHash: (hash: string) => {
     botId: string | null;
@@ -28,6 +29,11 @@ const {
   }) => string;
   SETTINGS_TABS: readonly string[];
   SETTINGS_MEMORY_SEGMENT: string;
+  consumeMemoryManagerOpenSeq: (
+    prevSeq: number,
+    seq: number,
+    hasBot: boolean,
+  ) => { open: boolean; nextPrev: number };
 }>('store/route');
 
 const { applyRoute, resetStore, store, actions } = await importWeb<{
@@ -112,4 +118,37 @@ test('SettingsTabContent: 未识别 tab 不渲染 DataTab', async () => {
   assert.match(html, /settings-unknown-tab/);
   assert.match(html, /没有这个设置页签/);
   assert.doesNotMatch(html, /数据导出|备份|回收站/);
+});
+
+test('consumeMemoryManagerOpenSeq: seq 不变时不应再次打开（opener / activeBot 引用 / 会话变化等同 seq）', () => {
+  const opened = consumeMemoryManagerOpenSeq(0, 1, true);
+  assert.deepEqual(opened, { open: true, nextPrev: 1 });
+
+  // 关掉弹窗后 seq 不会清零；opener 因 conversationId / activeConversationId 换新、
+  // bots 数组换新引用导致 activeBot 引用变化，都会重跑 effect，但不得重开。
+  const sameSeqNewBotRef = consumeMemoryManagerOpenSeq(opened.nextPrev, 1, true);
+  assert.deepEqual(sameSeqNewBotRef, { open: false, nextPrev: 1 });
+  const sameSeqAfterRerender = consumeMemoryManagerOpenSeq(1, 1, true);
+  assert.deepEqual(sameSeqAfterRerender, { open: false, nextPrev: 1 });
+  assert.equal(consumeMemoryManagerOpenSeq(0, 0, true).open, false);
+});
+
+test('consumeMemoryManagerOpenSeq: seq 再递增才打开；尚无 bot 时不消费 seq', () => {
+  assert.deepEqual(consumeMemoryManagerOpenSeq(0, 1, false), { open: false, nextPrev: 0 }, '没有 bot 先不消费，等列表到达');
+  assert.deepEqual(consumeMemoryManagerOpenSeq(0, 1, true), { open: true, nextPrev: 1 }, 'bot 出现后打开一次');
+  assert.deepEqual(consumeMemoryManagerOpenSeq(1, 1, true), { open: false, nextPrev: 1 });
+  assert.deepEqual(consumeMemoryManagerOpenSeq(1, 2, true), { open: true, nextPrev: 2 }, 'seq 再递增才打开');
+  assert.deepEqual(consumeMemoryManagerOpenSeq(2, 2, true), { open: false, nextPrev: 2 });
+});
+
+test('App.tsx 只在 seq 增加时打开记忆管理，不把 opener / activeBot 单独当作打开条件', () => {
+  const src = readWebSource('app/App.tsx');
+  assert.match(src, /consumeMemoryManagerOpenSeq/);
+  assert.match(src, /memoryManagerOpenSeqRef/);
+  assert.match(src, /useRef\(0\)/);
+  // 不得再写成「有 seq 且有 bot 就打开」——那会在会话加载完成后把已关闭的弹窗重开。
+  assert.doesNotMatch(
+    src,
+    /if \(!memoryManagerOpenSeq \|\| !activeBot\) return;\s*void handleOpenBotMemory\(activeBot\);/,
+  );
 });

@@ -30,7 +30,7 @@ import { useAuthState } from '../lib/auth';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
-import type { SettingsTab } from '../store/route';
+import { consumeMemoryManagerOpenSeq, type SettingsTab } from '../store/route';
 import type { BotConfig, LiveStateView, ThreadEntry } from '../types';
 import type { ResolvedExtensionCommand } from '../lib/extensionCommands';
 import {
@@ -411,8 +411,17 @@ export default function App() {
     [activeBotId, activeConversationId, conversationId],
   );
 
+  // seq 是事件计数，关掉记忆管理后不会清零。只在 seq 增加时打开一次，
+  // 不因 opener / activeBot 引用或会话 id 变化而重开。
+  const memoryManagerOpenSeqRef = useRef(0);
   useEffect(() => {
-    if (!memoryManagerOpenSeq || !activeBot) return;
+    const { open, nextPrev } = consumeMemoryManagerOpenSeq(
+      memoryManagerOpenSeqRef.current,
+      memoryManagerOpenSeq,
+      Boolean(activeBot),
+    );
+    if (!open || !activeBot) return;
+    memoryManagerOpenSeqRef.current = nextPrev;
     void handleOpenBotMemory(activeBot);
   }, [memoryManagerOpenSeq, activeBot, handleOpenBotMemory]);
 

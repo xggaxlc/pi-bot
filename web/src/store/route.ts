@@ -98,3 +98,18 @@ export function pickBotId(requested: string | null, botIds: readonly string[]): 
   if (requested && botIds.includes(requested)) return requested;
   return botIds[0] ?? null;
 }
+
+/**
+ * 记忆管理哈希用 `memoryManagerOpenSeq` 做事件计数：关掉 MemoryManager 后不会清零。
+ * 只在 seq 增加时打开一次。opener / `activeBot` 引用 / 会话 id 变化不得重开。
+ * 尚无 bot 时不消费 seq，等 bot 出现后再打开。
+ */
+export function consumeMemoryManagerOpenSeq(
+  prevSeq: number,
+  seq: number,
+  hasBot: boolean,
+): { open: boolean; nextPrev: number } {
+  if (!seq || seq === prevSeq) return { open: false, nextPrev: prevSeq };
+  if (!hasBot) return { open: false, nextPrev: prevSeq };
+  return { open: true, nextPrev: seq };
+}
