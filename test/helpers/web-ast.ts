@@ -543,7 +543,23 @@ export function findStaticImports(relPath: string): StaticImport[] {
   });
 }
 
-/** `x.addEventListener('connected', handler)` 这类接线的回调；拿不到返回 undefined。 */
+function propertyKeyName(prop: AstNode): string | undefined {
+  if (prop.type !== 'Property' && prop.type !== 'ObjectProperty') return undefined;
+  if (prop.computed === true) return undefined;
+  const key = unwrap(prop.key);
+  if (!key) return undefined;
+  if (key.type === 'Identifier') return key.name;
+  if (typeof key.value === 'string') return key.value;
+  return undefined;
+}
+
+/**
+ * `x.addEventListener('connected', handler)` 这类接线的回调；拿不到返回 undefined。
+ *
+ * 也认穷举映射：`const handlers = { connected: (e) => { … } } satisfies Record<…>` 再
+ * `for (const [type, handler] of Object.entries(handlers)) es.addEventListener(type, …)`。
+ * 回调取映射里的函数，接收者取动态 `addEventListener` 调用的对象（通常是 `es`）。
+ */
 export function findEventListenerHandler(
   relPath: string,
   event: string,
@@ -558,6 +574,42 @@ export function findEventListenerHandler(
     const owner = memberPath(unwrap(call.callee)?.object);
     if (receiver !== undefined && owner !== receiver) continue;
     return { call, handler: second, ...(owner === undefined ? {} : { receiver: owner }) };
+  }
+
+  const dynamicCalls = findCalls(program, /(^|\.)addEventListener$/).filter((call) => {
+    const first = unwrap(call.arguments?.[0]);
+    return first?.type === 'Identifier' && typeof first.name === 'string';
+  });
+  if (dynamicCalls.length === 0) return undefined;
+
+  const registeredObjects = new Map<string, { object: AstNode; call: AstNode; receiver?: string }>();
+  for (const entriesCall of findCalls(program, 'Object.entries')) {
+    const arg = unwrap(entriesCall.arguments?.[0]);
+    if (arg?.type !== 'Identifier' || typeof arg.name !== 'string') continue;
+    const call = dynamicCalls[0]!;
+    const owner = memberPath(unwrap(call.callee)?.object);
+    registeredObjects.set(arg.name, { object: arg, call, receiver: owner });
+  }
+
+  for (const decl of findAll(program, 'VariableDeclarator')) {
+    const id = unwrap(decl.id);
+    const name = id?.type === 'Identifier' ? id.name : undefined;
+    if (!name || !registeredObjects.has(name)) continue;
+    const object = unwrap(decl.init);
+    if (object?.type !== 'ObjectExpression') continue;
+    for (const prop of object.properties ?? []) {
+      if (propertyKeyName(prop) !== event) continue;
+      const handler = unwrap(prop.value);
+      if (!handler) continue;
+      if (handler.type !== 'ArrowFunctionExpression' && handler.type !== 'FunctionExpression') continue;
+      const binding = registeredObjects.get(name)!;
+      if (receiver !== undefined && binding.receiver !== receiver) continue;
+      return {
+        call: binding.call,
+        handler,
+        ...(binding.receiver === undefined ? {} : { receiver: binding.receiver }),
+      };
+    }
   }
   return undefined;
 }

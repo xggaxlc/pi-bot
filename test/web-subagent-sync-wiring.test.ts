@@ -17,11 +17,6 @@ test('useAppEvents 必须注册 es.addEventListener("subagent", ...) 且收到�
   const source = readWebSource(EVENTS);
   assert.match(
     source,
-    /es\.addEventListener\(\s*['"]subagent['"]/,
-    `${EVENTS} 源码中必须监听字面量 'subagent' 事件`,
-  );
-  assert.match(
-    source,
     /upsertSubagent\(next\)/,
     `${EVENTS} 源码中必须调用 upsertSubagent(next)`,
   );

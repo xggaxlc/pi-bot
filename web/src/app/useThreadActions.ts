@@ -55,7 +55,7 @@ export function useThreadActions(params: {
         const tempUserEntry: ThreadEntry = {
           id: `temp-${Date.now()}`,
           conversationId: conversationId || '',
-          kind: 'text',
+          kind: 'app.chat',
           role: 'user',
           text: shown,
           reply,

@@ -4,7 +4,7 @@ import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/typ
 import { conversationKey } from './ids.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
+import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry, ThreadEntryKind } from '../contracts/thread.js';
 import {
   extractEntryTelemetry,
   formatExtCardEntry,
@@ -119,6 +119,12 @@ export interface FormatThreadEntryDeps {
  * Internal model-resume / wake entries that are never rendered as user-visible rows
  * (neither in the transcript nor in the pending composer queue while waiting in `pi.inbox`).
  */
+
+/** Durable `EntryRecord.kind` is a string; unknown values are kept at runtime and degraded without throwing. */
+function asThreadEntryKind(raw: string): ThreadEntryKind {
+  return raw as ThreadEntryKind;
+}
+
 export function isHiddenInternalEntry(
   entry: { kind?: unknown; data?: { wake?: unknown } } | undefined,
 ): boolean {
@@ -142,7 +148,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   const base = {
     id,
     conversationId: conversationKey(record.conversationId),
-    kind: record.kind,
+    kind: asThreadEntryKind(record.kind),
     ts: entryTime(record),
     seq: Number(record.id),
     taskId: record.byTaskId ? String(record.byTaskId) : undefined,

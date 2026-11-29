@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { findEventListenerHandler } from './helpers/web-ast.js';
 import type { FollowUpView } from '../src/contracts/followup.js';
 
 installSsrDialogPortal();
@@ -167,8 +168,10 @@ test('前端接线检查：ChatArea / RightTaskPanel / useAppEvents / App 完整
   const rightPanel = readWebSource('features/board/RightTaskPanel.tsx');
   assert.match(rightPanel, /<FollowUpsSection[\s\S]*?followUps=\{liveState\.followUps\}/);
 
-  const appEvents = readWebSource('app/useAppEvents.ts');
-  assert.match(appEvents, /es\.addEventListener\('followup'/);
+  assert.ok(
+    findEventListenerHandler('app/useAppEvents.ts', 'followup'),
+    'useAppEvents 必须监听 followup（穷举映射里的 handler 亦算接线）',
+  );
 
   const app = readWebSource('app/App.tsx');
   assert.match(app, /onCancelFollowUp=\{threadActions\.handleCancelFollowUp\}/);

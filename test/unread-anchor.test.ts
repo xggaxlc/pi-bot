@@ -37,7 +37,7 @@ const BOT = {
 function makeEntry(partial: Partial<ThreadEntry> & { id: string; seq: number; role: ThreadEntry['role'] }): ThreadEntry {
   return {
     conversationId: 'conv-1',
-    kind: partial.role === 'user' ? 'app.chat' : 'pi.message',
+    kind: partial.role === 'user' ? 'app.chat' : 'pi.assistant',
     text: '',
     ts: 1700000000000 + partial.seq * 1000,
     ...partial,

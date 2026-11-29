@@ -158,7 +158,7 @@
 
 ## Entry kinds
 
-`platform.toThreadEntry` 认 kind，不认正文。**禁止**用正则推断发给谁。
+`platform.toThreadEntry` 认 kind，不认正文。**禁止**用正则推断发给谁。完整集合以 `src/contracts/thread.ts` 的 `ThreadEntryKind` 为权威，本表由 `test/thread-entry-kind.test.ts` 对拍锁定（含隐藏 kind 与墓碑，即使 UI 不渲染）。
 
 | kind | role | 用途 |
 |---|---|---|
@@ -171,8 +171,22 @@
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要。以 `type: 'write'` 写入（永不叫醒会话）：执行方 DM（`inbound` 开单与交付）以及非工具触发（`fromTool !== true`，如 UI/API 手动派单）的 `outbound` 卡会附带一条极简被动的 `<event kind="task_card" sender="system">` `model` 消息供主对话按需知情（不改变 UI 卡片投影与未读计数） |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'video'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
+| `app.bot-file-removed` | （不投影） | 删除附件的墓碑（D115）：追加在被删附件之后，读取时先 warm 再过滤，不在时间线渲染 |
+| `app.secret-request` | `secret-request` | Bot 向用户索要密钥的卡片 |
+| `app.secret-answer` | （不投影） | 用户对密钥请求的回答，只推进卡片，不在时间线插气泡 |
+| `app.ext-card` | `ext-card` | 扩展互动卡投影 |
+| `app.ext-action-reply` | （不投影） | 用户对扩展卡的操作回复，隐藏内部 input |
+| `app.followup-wake` | `note`（或隐藏） | 跟进提醒醒来：有摘要时投影为 `note`，仅 `wake: true` 时不投影 |
+| `app.webhook-event` | `note` | 入站 Webhook 事件摘要 |
+| `app.compaction` | `divider` | `pi.compaction` 投影后的 kind，前端折叠摘要 |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
-| `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
+| `pi.compaction` | `divider`（投影为 `kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
+| `pi.user` | `user` | durable 原生用户消息；本仓库用户消息通常写 `app.chat`，历史/底层记录仍可能是 `pi.user` |
+| `pi.assistant` | `assistant` | durable 原生模型回复 |
+| `pi.tool` | `tool` | durable 工具调用（在途 / 历史） |
+| `pi.tool-result` | `tool` | durable 工具结果 |
+| `pi.system` | （按 model 降级） | durable 系统提示变化；本仓库不主动写，历史转录中可能出现 |
+
 
 **线程的只读视图在 `src/runtime/thread-query.ts`（D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
 

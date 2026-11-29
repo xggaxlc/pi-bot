@@ -277,7 +277,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     );
   }
 
-  if (entry.kind === 'app.compaction' || (entry.role === 'divider' && entry.kind === 'app.compaction')) {
+  if (entry.kind === 'app.compaction') {
     return <CompactionDividerRow entry={entry} onOpenCompaction={onOpenCompaction} />;
   }
 

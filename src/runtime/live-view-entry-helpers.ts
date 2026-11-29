@@ -8,7 +8,7 @@ import type {
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';
 import type { EntryTelemetry, ExtCardView, UiBlock } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type { ThreadEntry, ThreadNestedCall } from '../contracts/thread.js';
+import type { ThreadEntry, ThreadEntryKind, ThreadNestedCall } from '../contracts/thread.js';
 import {
   cacheHitRatioOf,
   cacheReadTokensOf,
@@ -23,7 +23,7 @@ import {
 export interface EntryBase {
   id: string;
   conversationId: string;
-  kind: string;
+  kind: ThreadEntryKind;
   ts: number;
   seq: number;
   taskId: string | undefined;

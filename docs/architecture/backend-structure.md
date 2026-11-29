@@ -95,10 +95,12 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## SSE 事件清单（`GET /api/events`，D45 / R-07）
 
-事件名以 `PlatformEvent['type']`（`src/runtime/events.ts`）为权威来源；下表是现行手写对照，完整可执行对拍见 [架构降熵治理方案第 7 批](../specs/entropy-governance.md)。
+全局事件名以 `PlatformEvent['type']`（`src/contracts/platform-events.ts`，由 `src/runtime/events.ts` 再导出）为唯一源；会话流 typenames 单独建模，**不**进入该联合。下面两张表由 `test/platform-event-docs.test.ts` 对拍锁定，缺项或多列了不在源里的名字则测试失败。
 
 一条连接同时带**当前会话**与**全局**事件（D45）：一个页面永远只需要一个 `EventSource`。帧是标准 SSE——
 `event:` 是事件名，`data:` 是 JSON。带 `?conversationId=` 时会话级的那几条才有；不带就是「只看全局」的侧栏连接。
+
+### 会话流 typenames（不是 `PlatformEvent`）
 
 | 事件 | 何时发 | 事件体 |
 |---|---|---|
@@ -107,14 +109,26 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `entries` | 该会话有新 entry 落库 | `{ conversationId, entries }` |
 | `live` | 该会话的运行态变了 | `LiveStateView` |
 | `ping` | 20 秒一次 keep-alive（`data: 1`；客户端断线靠它认出连接已死） | — |
+
+### 全局事件（`PlatformEvent['type']`）
+
+| 事件 | 何时发 | 事件体 |
+|---|---|---|
 | `task` | 看板行变化：派发 / `queued→running`（D187）/ 进度 / 结算 | `BoardTask` |
 | `subagent` | 分身运行态变化：创建 / 状态流转 / 终态结算（PR #379 / D248） | `SubagentRun` |
 | `schedule` | 定时计划增删改 | `{ botId, schedule?, deletedId? }` |
 | `approval` | 出现一条待审批 | `ApprovalRequest` |
 | `approval_resolved` | 审批收尾 | `{ id, status }` |
-| `notice` | 运行时错误提示 | `{ level, message }` |
-| `global` | 别处改了 app 级数据（`bots` / `groups` / `settings`），客户端只需重拉 bootstrap | `{ what, revision }` |
+| `secret_request_resolved` | 密钥请求收尾 | `{ id, botId, conversationId, keyName, status, resolvedAt }` |
+| `decision_resolved` | 决定卡关闭（点选回答或用户直接用文字回复） | `{ conversationId, workId, progressId, answer?, closedReason? }` |
+| `notice` | 运行时错误提示（harness report / 扩展熔断等） | `{ level, message }` |
+| `global` | 别处改了 app 级数据（`bots` / `groups` / `settings` / `extensions`），客户端只需重拉 bootstrap | `{ what, revision }` |
 | `activity` | **侧栏未读可能变了**（R-07 段 1 / D198） | 见下 |
+| `read` | 跨端已读水线推进 | `{ botId, readSeq, updatedAt }` |
+| `bot_status` | 某个 Bot 在全局视角下进入/离开工作态 | `{ botId, status: 'idle' \| 'busy' \| 'waiting' }` |
+| `ext_state` | 扩展受控状态更新 | `ExtensionStateEventPayload` |
+| `ext_card` | 扩展互动卡投影更新 | `ExtensionCardEventPayload` |
+| `followup` | 会话跟进计时器变化（设置 / 取消 / 触发 / 失败） | `FollowUpEventPayload` |
 
 ### `activity`（R-07 / D198）
 

@@ -34,6 +34,8 @@ import type {
   ThreadEntry,
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
+  PlatformEventType,
+  SessionStreamEventType,
 } from '../types';
 import {
   applySnapshotEntries,
@@ -333,82 +335,221 @@ export function useAppEvents({
         touchActivity();
       });
 
-      es.addEventListener('ping', () => {
+      const onSseEvent = (handler: (e: MessageEvent) => void) => (e: MessageEvent) => {
         if (disposed || currentEs !== es) return;
         touchActivity();
-      });
+        handler(e);
+      };
 
-      es.addEventListener('snapshot', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        try {
-          const data = JSON.parse(e.data);
-          if (data && data.conversationId === conversationId) {
-            const incoming: ThreadEntry[] = data.entries || [];
-            seedSeenEntries(incoming);
-            sseLiveRef.current = conversationId;
-            applySnapshotEntries(incoming, Boolean(data.truncated), data.live, {
-              entriesCursor: data.entriesCursor,
-              topicSeq: data.topicSeq,
-            });
+      let sawConnected = false;
+      const sessionStreamHandlers = {
+        ping: () => {},
+        snapshot: (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (data && data.conversationId === conversationId) {
+              const incoming: ThreadEntry[] = data.entries || [];
+              seedSeenEntries(incoming);
+              sseLiveRef.current = conversationId;
+              applySnapshotEntries(incoming, Boolean(data.truncated), data.live, {
+                entriesCursor: data.entriesCursor,
+                topicSeq: data.topicSeq,
+              });
+            }
+          } catch (err) {
+            console.error('Error parsing snapshot:', err);
           }
-        } catch (err) {
-          console.error('Error parsing snapshot:', err);
-        }
-      });
-
-      es.addEventListener('entries', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        try {
-          const data = JSON.parse(e.data);
-          if (data && data.conversationId === conversationId) {
-            const incoming: ThreadEntry[] = data.entries || [];
-            if (incoming.length === 0) return;
-            sseLiveRef.current = conversationId;
-            ingestTranscriptEntries(incoming);
-            for (const payload of collectEntriesNotifications(incoming, conversationId)) {
-              void dispatchNotification(payload);
+        },
+        entries: (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (data && data.conversationId === conversationId) {
+              const incoming: ThreadEntry[] = data.entries || [];
+              if (incoming.length === 0) return;
+              sseLiveRef.current = conversationId;
+              ingestTranscriptEntries(incoming);
+              for (const payload of collectEntriesNotifications(incoming, conversationId)) {
+                void dispatchNotification(payload);
+              }
+            }
+          } catch (err) {
+            console.error('Error parsing entries event:', err);
+          }
+        },
+        live: (e) => {
+          const data = parseEventData<LiveStateView>(e, 'live');
+          if (!data) return;
+          sseLiveRef.current = conversationId;
+          setLiveState((prev) => mergeLiveState(prev, data));
+        },
+        connected: (e) => {
+          retryAttempt = 0;
+          clearRetryTimer();
+          const first = !sawConnected;
+          sawConnected = true;
+          void catchUpTranscriptRef.current(conversationId);
+          if (typeof e.data === 'string' && e.data.trim().startsWith('{')) {
+            try {
+              const payload = JSON.parse(e.data) as { statuses?: Record<string, string> };
+              if (payload?.statuses && typeof payload.statuses === 'object') {
+                setBotStatuses(payload.statuses);
+              }
+            } catch {
+              /* ignore non-JSON test payloads */
             }
           }
-        } catch (err) {
-          console.error('Error parsing entries event:', err);
-        }
-      });
+          if (first && isReconnect) {
+            bumpSseReconnectSeq();
+            void loadBootstrapRef.current();
+            void loadTasksAndApprovals();
+            void refreshActiveSubagents();
+          }
+          if (first) return;
+          // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
+          bumpSseReconnectSeq();
+          void loadBootstrapRef.current();
+          void loadTasksAndApprovals();
+          void refreshActiveSubagents();
+        },
+      } satisfies Record<SessionStreamEventType, (e: MessageEvent) => void>;
 
-      es.addEventListener('live', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const data = parseEventData<LiveStateView>(e, 'live');
-        if (!data) return;
-        sseLiveRef.current = conversationId;
-        setLiveState((prev) => mergeLiveState(prev, data));
-      });
-
-      es.addEventListener('followup', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const data = parseEventData<FollowUpEventPayload>(e, 'followup');
-        if (!data || data.conversationId !== conversationId) return;
-        const nextFollowUps = Array.isArray(data.followUps) && data.followUps.length > 0 ? data.followUps : undefined;
-        setLiveState((prev) => {
-          if (!prev) {
-            if (!nextFollowUps) return prev;
+      const platformEventHandlers = {
+        followup: (e) => {
+          const data = parseEventData<FollowUpEventPayload>(e, 'followup');
+          if (!data || data.conversationId !== conversationId) return;
+          const nextFollowUps = Array.isArray(data.followUps) && data.followUps.length > 0 ? data.followUps : undefined;
+          setLiveState((prev) => {
+            if (!prev) {
+              if (!nextFollowUps) return prev;
+              return {
+                conversationId: data.conversationId,
+                running: false,
+                partial: '',
+                tools: [],
+                followUps: nextFollowUps,
+              };
+            }
+            if (prev.conversationId && prev.conversationId !== data.conversationId) return prev;
             return {
-              conversationId: data.conversationId,
-              running: false,
-              partial: '',
-              tools: [],
+              ...prev,
               followUps: nextFollowUps,
             };
+          });
+        },
+        activity: () => {},
+        read: () => {},
+        task: (e) => {
+          const next = parseEventData<BoardTask>(e, 'task');
+          if (next?.id) writeTasks((prev) => upsertTask(prev, next));
+        },
+        subagent: (e) => {
+          const next = parseEventData<SubagentRun>(e, 'subagent');
+          if (next?.id && next.botId) upsertSubagent(next);
+        },
+        approval: (e) => {
+          const next = parseEventData<ApprovalRequest>(e, 'approval');
+          if (next?.id) {
+            writeApprovals((prev) => upsertApproval(prev, next));
+            const payload = buildApprovalEventNotification(next);
+            if (payload) void dispatchNotification(payload);
           }
-          if (prev.conversationId && prev.conversationId !== data.conversationId) return prev;
-          return {
-            ...prev,
-            followUps: nextFollowUps,
-          };
-        });
-      });
+        },
+        approval_resolved: (e) => {
+          const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
+          if (patch?.id) writeApprovals((prev) => patchApprovalStatus(prev, patch));
+        },
+        secret_request_resolved: (e) => {
+          const patch = parseEventData<{ id: string; conversationId: string; status: SecretRequestStatus; resolvedAt?: number }>(
+            e,
+            'secret_request_resolved',
+          );
+          if (!patch?.id || patch.conversationId !== conversationId) return;
+          setEntries((prev) =>
+            prev.map((entry) =>
+              entry.role === 'secret-request' && entry.secretRequest?.id === patch.id
+                ? {
+                    ...entry,
+                    secretRequest: {
+                      ...entry.secretRequest,
+                      status: patch.status,
+                      resolvedAt: patch.resolvedAt ?? entry.secretRequest.resolvedAt,
+                    },
+                  }
+                : entry,
+            ),
+          );
+        },
+        decision_resolved: (e) => {
+          const patch = parseEventData<{
+            conversationId: string;
+            workId: string;
+            progressId: string;
+            answer?: WorkDecisionAnswer;
+            closedReason?: WorkDecisionClosedReason;
+          }>(e, 'decision_resolved');
+          // 两种事件共用一个名字（D239）：点选回答带 `answer`，用户直接发文字消息只带 `closedReason`。
+          if (!patch?.progressId || patch.conversationId !== conversationId) return;
+          if (!patch.answer && !patch.closedReason) return;
+          setEntries((prev) =>
+            prev.map((entry) =>
+              entry.id === patch.progressId && entry.role === 'work-progress' && entry.progressKind === 'decision'
+                ? {
+                    ...entry,
+                    ...(patch.answer ? { answeredWith: patch.answer } : {}),
+                    ...(patch.closedReason ? { closedReason: patch.closedReason } : {}),
+                  }
+                : entry,
+            ),
+          );
+        },
+        ext_card: (e) => {
+          const payload = parseEventData<ExtensionCardEventPayload>(e, 'ext_card');
+          if (!payload?.card?.cardId || payload.card.conversationId !== conversationId) return;
+          patchExtCardInEntries(payload.card);
+        },
+        ext_state: (e) => {
+          const payload = parseEventData<ExtensionStateEventPayload>(e, 'ext_state');
+          if (!payload?.extId || !payload.scopeType || !payload.scopeId || !payload.key) return;
+          patchExtState(
+            payload.extId,
+            payload.scopeType,
+            payload.scopeId,
+            payload.key,
+            payload.value,
+            payload.updatedAt,
+          );
+        },
+        schedule: (e) => {
+          const data = parseEventData<{
+            botId?: string;
+            schedule?: ScheduledTask;
+            deletedId?: string;
+          }>(e, 'schedule');
+          if (data) writeSchedules((prev) => reduceScheduleEvent(prev, data));
+        },
+        bot_status: (e) => {
+          const patch = parseEventData<{ botId?: string; status?: string }>(e, 'bot_status');
+          if (patch?.botId && typeof patch.status === 'string') {
+            patchBotStatus(patch.botId, patch.status);
+          }
+        },
+        global: () => {
+          if (bootstrapTimer) clearTimeout(bootstrapTimer);
+          bootstrapTimer = setTimeout(() => {
+            bootstrapTimer = undefined;
+            void loadBootstrapRef.current();
+          }, 250);
+        },
+        // 服务端会发布（harness report / 扩展熔断）。此前前端未接线，本批只收口类型，不新增 UI 行为。
+        notice: () => {},
+      } satisfies Record<PlatformEventType, (e: MessageEvent) => void>;
+
+      for (const [type, handler] of Object.entries(sessionStreamHandlers) as [
+        SessionStreamEventType,
+        (e: MessageEvent) => void,
+      ][]) {
+        es.addEventListener(type, onSseEvent(handler));
+      }
 
       attachUnreadFeed(es, {
         pull: refreshUnread,
@@ -419,181 +560,13 @@ export function useAppEvents({
           }
         },
       });
-      es.addEventListener('activity', () => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-      });
-      es.addEventListener('read', () => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-      });
 
-      es.addEventListener('task', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const next = parseEventData<BoardTask>(e, 'task');
-        if (next?.id) writeTasks((prev) => upsertTask(prev, next));
-      });
-
-      es.addEventListener('subagent', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const next = parseEventData<SubagentRun>(e, 'subagent');
-        if (next?.id && next.botId) upsertSubagent(next);
-      });
-
-      es.addEventListener('approval', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const next = parseEventData<ApprovalRequest>(e, 'approval');
-        if (next?.id) {
-          writeApprovals((prev) => upsertApproval(prev, next));
-          const payload = buildApprovalEventNotification(next);
-          if (payload) void dispatchNotification(payload);
-        }
-      });
-
-      es.addEventListener('approval_resolved', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
-        if (patch?.id) writeApprovals((prev) => patchApprovalStatus(prev, patch));
-      });
-      es.addEventListener('secret_request_resolved', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const patch = parseEventData<{ id: string; conversationId: string; status: SecretRequestStatus; resolvedAt?: number }>(
-          e,
-          'secret_request_resolved',
-        );
-        if (!patch?.id || patch.conversationId !== conversationId) return;
-        setEntries((prev) =>
-          prev.map((entry) =>
-            entry.role === 'secret-request' && entry.secretRequest?.id === patch.id
-              ? {
-                  ...entry,
-                  secretRequest: {
-                    ...entry.secretRequest,
-                    status: patch.status,
-                    resolvedAt: patch.resolvedAt ?? entry.secretRequest.resolvedAt,
-                  },
-                }
-              : entry,
-          ),
-        );
-      });
-
-      es.addEventListener('decision_resolved', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const patch = parseEventData<{
-          conversationId: string;
-          workId: string;
-          progressId: string;
-          answer?: WorkDecisionAnswer;
-          closedReason?: WorkDecisionClosedReason;
-        }>(e, 'decision_resolved');
-        // 两种事件共用一个名字（D239）：点选回答带 `answer`，用户直接发文字消息只带 `closedReason`。
-        if (!patch?.progressId || patch.conversationId !== conversationId) return;
-        if (!patch.answer && !patch.closedReason) return;
-        setEntries((prev) =>
-          prev.map((entry) =>
-            entry.id === patch.progressId && entry.role === 'work-progress' && entry.progressKind === 'decision'
-              ? {
-                  ...entry,
-                  ...(patch.answer ? { answeredWith: patch.answer } : {}),
-                  ...(patch.closedReason ? { closedReason: patch.closedReason } : {}),
-                }
-              : entry,
-          ),
-        );
-      });
-
-      es.addEventListener('ext_card', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const payload = parseEventData<ExtensionCardEventPayload>(e, 'ext_card');
-        if (!payload?.card?.cardId || payload.card.conversationId !== conversationId) return;
-        patchExtCardInEntries(payload.card);
-      });
-
-      es.addEventListener('ext_state', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const payload = parseEventData<ExtensionStateEventPayload>(e, 'ext_state');
-        if (!payload?.extId || !payload.scopeType || !payload.scopeId || !payload.key) return;
-        patchExtState(
-          payload.extId,
-          payload.scopeType,
-          payload.scopeId,
-          payload.key,
-          payload.value,
-          payload.updatedAt,
-        );
-      });
-
-      es.addEventListener('schedule', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const data = parseEventData<{
-          botId?: string;
-          schedule?: ScheduledTask;
-          deletedId?: string;
-        }>(e, 'schedule');
-        if (data) writeSchedules((prev) => reduceScheduleEvent(prev, data));
-      });
-
-      es.addEventListener('bot_status', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        const patch = parseEventData<{ botId?: string; status?: string }>(e, 'bot_status');
-        if (patch?.botId && typeof patch.status === 'string') {
-          patchBotStatus(patch.botId, patch.status);
-        }
-      });
-
-      es.addEventListener('global', () => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        if (bootstrapTimer) clearTimeout(bootstrapTimer);
-        bootstrapTimer = setTimeout(() => {
-          bootstrapTimer = undefined;
-          void loadBootstrapRef.current();
-        }, 250);
-      });
-
-      let sawConnected = false;
-      es.addEventListener('connected', (e: MessageEvent) => {
-        if (disposed || currentEs !== es) return;
-        touchActivity();
-        retryAttempt = 0;
-        clearRetryTimer();
-        const first = !sawConnected;
-        sawConnected = true;
-        void catchUpTranscriptRef.current(conversationId);
-        if (typeof e.data === 'string' && e.data.trim().startsWith('{')) {
-          try {
-            const payload = JSON.parse(e.data) as { statuses?: Record<string, string> };
-            if (payload?.statuses && typeof payload.statuses === 'object') {
-              setBotStatuses(payload.statuses);
-            }
-          } catch {
-            /* ignore non-JSON test payloads */
-          }
-        }
-        if (first && isReconnect) {
-          bumpSseReconnectSeq();
-          void loadBootstrapRef.current();
-          void loadTasksAndApprovals();
-          void refreshActiveSubagents();
-        }
-        if (first) return;
-        // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
-        bumpSseReconnectSeq();
-        void loadBootstrapRef.current();
-        void loadTasksAndApprovals();
-        void refreshActiveSubagents();
-      });
+      for (const [type, handler] of Object.entries(platformEventHandlers) as [
+        PlatformEventType,
+        (e: MessageEvent) => void,
+      ][]) {
+        es.addEventListener(type, onSseEvent(handler));
+      }
 
       es.addEventListener('error', () => {
         if (disposed || currentEs !== es) return;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { h, importWeb, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import { findCalls, findEventListenerHandler } from './helpers/web-ast.js';
 
 function readPngDimensions(filePath: string): { width: number; height: number } {
   const buf = fs.readFileSync(filePath);
@@ -576,8 +577,18 @@ test('useAppEvents & main.tsx wire SW registration and suppress replay notificat
   assert.ok(seedCalls.length >= 3, 'seedSeenEntries must be called in refreshTranscript, catchUpTranscript, and snapshot');
   const clickHandlerCalls = eventsSrc.match(/attachNotificationClickHandler\(/g) ?? [];
   assert.equal(clickHandlerCalls.length, 1, 'attachNotificationClickHandler should only be mounted once');
-  assert.match(eventsSrc, /es\.addEventListener\('entries'[\s\S]*?dispatchNotification/);
-  assert.match(eventsSrc, /es\.addEventListener\('approval'[\s\S]*?dispatchNotification/);
+  const entriesListener = findEventListenerHandler('app/useAppEvents.ts', 'entries');
+  const approvalListener = findEventListenerHandler('app/useAppEvents.ts', 'approval');
+  assert.ok(entriesListener, 'useAppEvents 必须监听 entries');
+  assert.ok(approvalListener, 'useAppEvents 必须监听 approval');
+  assert.ok(
+    findCalls(entriesListener.handler, 'dispatchNotification').length >= 1,
+    'entries 处理器必须 dispatchNotification',
+  );
+  assert.ok(
+    findCalls(approvalListener.handler, 'dispatchNotification').length >= 1,
+    'approval 处理器必须 dispatchNotification',
+  );
   assert.match(eventsSrc, /onActivity:\s*\(rows,\s*reason\)/);
 });
 

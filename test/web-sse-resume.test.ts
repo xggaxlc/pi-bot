@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importWeb, readWebSource } from './helpers/web.js';
-import { findCalls, parseWebSource } from './helpers/web-ast.js';
+import { findCalls, findEventListenerHandler, parseWebSource } from './helpers/web-ast.js';
 
 const {
   SSE_CLOSED,
@@ -173,9 +173,13 @@ test('useAppEvents 与 App 正确接入前后台恢复、ping 保活和 authRequ
   );
 
   const eventsSrc = readWebSource('app/useAppEvents.ts');
-  for (const eventName of ['visibilitychange', 'pageshow', 'online', 'focus', 'ping', 'error']) {
+  for (const eventName of ['visibilitychange', 'pageshow', 'online', 'focus', 'error']) {
     assert.ok(eventsSrc.includes(`'${eventName}'`), `useAppEvents 缺少 ${eventName} 事件监听`);
   }
+  assert.ok(
+    findEventListenerHandler('app/useAppEvents.ts', 'ping'),
+    'useAppEvents 必须监听会话流 ping（穷举映射里的 handler 亦算接线）',
+  );
 
   const appSrc = readWebSource('app/App.tsx');
   assert.match(appSrc, /authRequired:\s*auth\.required/, 'App 必须把 authRequired 传给 useAppEvents');
@@ -270,12 +274,11 @@ test('useAppEvents 在 EventSource error 时立刻 close，改由应用侧重连
   const errorBlock = eventsSrc.slice(errorAt, errorAt + 800);
   assert.ok(errorBlock.includes('es.close()'), 'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连');
   assert.ok(errorBlock.includes('scheduleClosedRetry()'), 'close 之后由应用侧 connect(true) 用当前水位重建');
-  const connectedAt = eventsSrc.indexOf("es.addEventListener('connected'");
-  assert.ok(connectedAt > 0);
-  const connectedBlock = eventsSrc.slice(connectedAt, eventsSrc.indexOf("es.addEventListener('error'"));
+  const connected = findEventListenerHandler('app/useAppEvents.ts', 'connected');
+  assert.ok(connected, '必须监听会话流 connected');
   assert.equal(
-    connectedBlock.includes('refreshTranscriptRef.current()'),
-    false,
+    findCalls(connected.handler, 'refreshTranscriptRef.current').length,
+    0,
     'connected 重复握手不得再整窗 refreshTranscript（无本地窗口时的 sync 路径仍可 refresh）',
   );
 });

@@ -132,6 +132,14 @@ export type {
   ThinkingLevel,
   ThreadAttachment,
   ThreadEntry,
+  ThreadEntryKind,
+  PlatformEvent,
+  PlatformEventType,
+  SessionStreamEventType,
+  ActivityEvent,
+  ActivityReason,
+  DmActivity,
+  ReadWatermarkEvent,
   ThreadNestedCall,
   ThreadKind,
   TodoItemStatus,
@@ -193,8 +201,3 @@ export interface MarkBotReadResult {
   updatedAt: number;
 }
 
-export interface ReadWatermarkEvent {
-  botId: string;
-  readSeq: number;
-  updatedAt: number;
-}

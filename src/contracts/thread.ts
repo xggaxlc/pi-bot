@@ -49,13 +49,90 @@ export interface MessageReply {
   preview: string;
 }
 
+/**
+ * Transcript entry kinds this build writes, projects, or must still recognize.
+ *
+ * This union is the authority. Hidden kinds (`app.work-answer`, `app.secret-answer`,
+ * `app.ext-action-reply`, `app.approval-resume`, wake-style `app.scheduled-report`,
+ * and the `app.bot-file-removed` tombstone) stay in the union even when
+ * `formatThreadEntry` returns `undefined`. `app.compaction` is the projected kind
+ * for a raw `pi.compaction` record. Durable-native kinds (`pi.user` / `pi.assistant` /
+ * `pi.tool` / `pi.tool-result` / `pi.system`) are included because they appear as
+ * `ThreadEntry.kind` (or may already exist in historical transcripts).
+ *
+ * Unknown runtime strings must be degraded in the projection layer without throwing;
+ * do not widen this field back to `string`.
+ */
+export type ThreadEntryKind =
+  | 'app.chat'
+  | 'app.note'
+  | 'app.work-progress'
+  | 'app.work-answer'
+  | 'app.approval-resume'
+  | 'app.bot-message'
+  | 'app.task-card'
+  | 'app.scheduled-report'
+  | 'app.bot-file'
+  | 'app.bot-file-removed'
+  | 'app.secret-request'
+  | 'app.secret-answer'
+  | 'app.ext-card'
+  | 'app.ext-action-reply'
+  | 'app.followup-wake'
+  | 'app.webhook-event'
+  | 'app.compaction'
+  | 'pi.reset'
+  | 'pi.compaction'
+  | 'pi.assistant'
+  | 'pi.user'
+  | 'pi.tool'
+  | 'pi.tool-result'
+  | 'pi.system';
+
+/**
+ * Derived from {@link ThreadEntryKind}. Adding a union member without a key here fails `tsc`.
+ * This is not a second authority.
+ */
+export const THREAD_ENTRY_KIND_FLAGS = {
+  'app.chat': true,
+  'app.note': true,
+  'app.work-progress': true,
+  'app.work-answer': true,
+  'app.approval-resume': true,
+  'app.bot-message': true,
+  'app.task-card': true,
+  'app.scheduled-report': true,
+  'app.bot-file': true,
+  'app.bot-file-removed': true,
+  'app.secret-request': true,
+  'app.secret-answer': true,
+  'app.ext-card': true,
+  'app.ext-action-reply': true,
+  'app.followup-wake': true,
+  'app.webhook-event': true,
+  'app.compaction': true,
+  'pi.reset': true,
+  'pi.compaction': true,
+  'pi.assistant': true,
+  'pi.user': true,
+  'pi.tool': true,
+  'pi.tool-result': true,
+  'pi.system': true,
+} as const satisfies Record<ThreadEntryKind, true>;
+
+export const THREAD_ENTRY_KINDS = Object.keys(THREAD_ENTRY_KIND_FLAGS) as ThreadEntryKind[];
+
+export function isThreadEntryKind(value: string): value is ThreadEntryKind {
+  return Object.prototype.hasOwnProperty.call(THREAD_ENTRY_KIND_FLAGS, value);
+}
+
 export interface ThreadEntry {
   reply?: MessageReply;
   replyable?: true;
   id: string;
   conversationId: string;
-  /** 原始 entry kind：`app.chat` / `app.bot-message` / `pi.reset` …；压缩摘要折行记为 `app.compaction`。 */
-  kind: string;
+  /** 原始或投影后的 entry kind：`app.chat` / `app.bot-message` / `pi.reset` …；压缩摘要折行记为 `app.compaction`。 */
+  kind: ThreadEntryKind;
   /**
    * Structured entries: bot-to-bot messages, task cards, context resets and compaction summaries come with
    * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
