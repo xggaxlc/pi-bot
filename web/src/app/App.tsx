@@ -502,7 +502,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void loadBootstrap()}
-            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
+            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
           >
             重新连接
           </button>

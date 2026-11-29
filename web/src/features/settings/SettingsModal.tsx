@@ -66,7 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Top workspace header */}
           <div className="flex items-center justify-between px-4 sm:px-6 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] sm:pt-4 pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)] shrink-0">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)] shrink-0">
                 <Cpu className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -105,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => setTab(item.id)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
+                      ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >

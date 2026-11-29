@@ -34,10 +34,10 @@ export const Hint: React.FC<HintProps> = ({ label, side = 'top', children }) => 
           side={side}
           sideOffset={6}
           collisionPadding={8}
-          className="z-[60] max-w-[280px] pointer-events-none whitespace-pre-line rounded-lg bg-[#1f1e1b]/95 dark:bg-[#2a2925]/95 border border-white/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-[#f5f3ee] shadow-md select-none data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in data-[state=delayed-open]:duration-150 data-[state=instant-open]:animate-in data-[state=instant-open]:fade-in data-[state=instant-open]:duration-150"
+          className="z-[60] max-w-[280px] pointer-events-none whitespace-pre-line rounded-lg bg-[var(--bg-tooltip,rgba(31,30,27,0.95))] border border-white/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--text-tooltip,#f5f3ee)] shadow-md select-none data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in data-[state=delayed-open]:duration-150 data-[state=instant-open]:animate-in data-[state=instant-open]:fade-in data-[state=instant-open]:duration-150"
         >
           {label}
-          <TooltipPrimitive.Arrow className="fill-[#1f1e1b]/95 dark:fill-[#2a2925]/95" width={10} height={5} />
+          <TooltipPrimitive.Arrow className="fill-[var(--bg-tooltip,rgba(31,30,27,0.95))]" width={10} height={5} />
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>

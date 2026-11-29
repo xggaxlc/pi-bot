@@ -31,7 +31,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
   onReconnect,
 }) => {
   return (
-    <div className="flex-1 min-h-0 flex items-center justify-center bg-[#111110] overflow-hidden relative p-1 sm:p-2">
+    <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--bg-canvas)] overflow-hidden relative p-1 sm:p-2">
       <canvas
         ref={canvasRef}
         width={desktopSize.width}
