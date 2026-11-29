@@ -5,6 +5,35 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.38.20 — 2026-11-29
+
+### 用户可见
+
+- **慢网络下先看到旧消息时，会告诉你「正在同步新消息…」**：打开会话时如果本机缓存能立刻上屏，你会先看到缓存里的记录、新消息在后台补拉；以前补拉慢的时候完全没提示，看起来就像「新消息没来」。现在补拉超过 300 毫秒还没完成，消息区上方（不遮消息、不挡输入框）会出现一行「正在同步新消息…」，补完自动消失；快于 300 毫秒的同步不会闪一下。本机没有缓存时仍是原来的整屏加载。
+
+### 修复
+
+- **后台补拉失败不再把整屏换成错误页**：屏幕上已经有旧消息时，如果这次同步失败，现在只在同一位置显示「没能同步到最新消息」，旁边给「重试」按钮，已经画出来的记录原样留着，点一下原地重试即可。
+- **加载中途切会话不再卡在骨架屏**：切 Bot / 会话时如果本地缓存已经作废，这次加载会走完整拉取，不会停在骨架屏上不动。
+- **迟到的结果不会串到别的会话**：加载没结束就切到另一个 Bot（或退到登录页）时，上一个会话迟到的成功 / 失败结果会被丢掉，不会把旧会话的消息画到新会话上。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：本版是纯前端改动（`public/` 已随包更新），旧页面不会出现同步提示。
+- 接口、SSE 消息格式、默认行为均未变化，外部脚本 / 集成不需要跟着改。
+
+### 内部
+
+- 状态机扩充：`web/src/lib/transcriptLoad.ts` 新增 `hydrate` / `sync-start` / `sync-settle` 事件与 `syncing` / `syncStartedAt` / `syncError` 字段；`success` 只在一次加载真正结束（`onLoaded` / `onError` / `onIdle`）时落，缓存水合不再被当成加载成功。
+- 展示判定抽成纯函数 `syncHintVisible()` / `resolveSyncHint()`，延迟常量 `TRANSCRIPT_SYNC_HINT_DELAY_MS = 300`，文案常量 `TRANSCRIPT_SYNC_HINT`（正在同步新消息…）/ `TRANSCRIPT_SYNC_ERROR`（没能同步到最新消息），文案放在 `transcriptLoad` 以免组件里散字符串。
+- `web/src/app/App.tsx` 新增 `transcriptGenerationRef`（只在水合 / 切 Bot / 退登录时递增），给 `beginTranscriptSwitch(INITIAL_TRANSCRIPT_STATE, generation)`、`resetStaleTranscriptWindow(generation)` 与 `nextTranscriptState({ type: 'success' | 'failure', generation })` 用来丢弃过期 settle —— 不复用 `transcriptSeqRef`，因为后台补拉也会推它，拿它当 generation 会把在飞的加载误判过期。
+- `web/src/app/useAppEvents.ts` 的后台补拉（连接 catch-up / SSE 重连 / 回到前台）只在屏幕上已有该会话记录、且不在整窗 loading 时打提示（`beginBackgroundSync` / `settleBackgroundSync`），否则整窗 spinner 已经足够，不叠两层。
+- 新增 `TranscriptSyncHint` 组件（`role="status"`、`aria-live="polite"`）挂在消息滚动区上方，失败态在同位置换成短句 +「重试」按钮（`onRetry` 复用 `handleRetryTranscript`）。
+- 判据：#552 的 `test/transcript-switch-loading.test.ts` 扩充 446 行，覆盖 300ms 阈值、失败后原地重试、迟到 settle 丢弃、缓存作废后走全量拉取等路径。
+- 门禁：pre-commit 全量 + `test:empty-home` + `prompt:snapshot` + `check:web` 发版时执行。
+
 ## v0.38.19 — 2026-11-29
 
 ### 用户可见
