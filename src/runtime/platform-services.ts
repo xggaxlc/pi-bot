@@ -23,7 +23,7 @@ import type { FollowUpService } from './followups.js';
 import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
 import type { PluginServices } from './services.js';
-import type { ThreadIndexRow } from './thread-index.js';
+import type { ThreadIndexRow } from '../db/thread-index.js';
 import type { ThreadService } from './threads.js';
 import type { UsagePost } from './usage-post.js';
 import type { WorkService } from './work.js';

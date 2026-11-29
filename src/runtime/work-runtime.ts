@@ -20,7 +20,7 @@ import { conversationIdOf } from './ids.js';
 import type { LiveStateView } from './live-view.js';
 import type { PluginServices } from './services.js';
 import { shouldDeliverRunResult, type ScheduledRunDelivery, type SchedulerService } from './scheduler.js';
-import { threadIndexRows } from './thread-index.js';
+import { threadIndexRows } from '../db/thread-index.js';
 import type { UsagePost } from './usage-post.js';
 import type { WorkService } from './work.js';
 import { stampOpenColumns } from './work-status.js';

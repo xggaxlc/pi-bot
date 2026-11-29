@@ -21,7 +21,7 @@ fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 
 const { app, platform } = await import('../src/server.js');
 const { MaintenanceService } = await import('../src/runtime/maintenance.js');
-const { countPurgedThreadIndexRows } = await import('../src/runtime/thread-index.js');
+const { countPurgedThreadIndexRows } = await import('../src/db/thread-index.js');
 const {
   TRASH_RETENTION_DAYS,
   TrashEntryNotFoundError,

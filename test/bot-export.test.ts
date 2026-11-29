@@ -29,7 +29,7 @@ process.env.PI_MODELS_PATH = path.join(data, 'models.json');
 fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 
 const { app, platform } = await import('../src/server.js');
-const { upsertThreadIndexRows } = await import('../src/runtime/thread-index.js');
+const { upsertThreadIndexRows } = await import('../src/db/thread-index.js');
 const { exportFileName } = await import('../src/runtime/bot-export.js');
 
 after(async () => {

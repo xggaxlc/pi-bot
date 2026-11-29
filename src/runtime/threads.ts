@@ -18,7 +18,7 @@ import {
   threadIndexRow,
   threadIndexRows,
   upsertThreadIndexRows,
-} from './thread-index.js';
+} from '../db/thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { loadEnvironments } from '../domain/environments.js';
 import { loadMcpConfig } from '../domain/mcp-config.js';
@@ -433,7 +433,7 @@ export class ThreadService {
    * 启动补齐：把 `app.thread-index` 文档（写路径仍然在每次 commit 里更新它）同步进 SQL 表。
    *
    * 一次快照、336 行元数据，**不扫 entries**。表空（老库第一次升上来）就是灌一次全量；表里已经有行时这一步
-   * 修的是两步写之间的崩溃窗口（缺行 / `archived` 落后）。见 `thread-index.ts` 文件头第 3 条：这里 upsert、
+   * 修的是两步写之间的崩溃窗口（缺行 / `archived` 落后）。见 `db/thread-index.ts` 文件头第 3 条：这里 upsert、
    * 不删行。
    */
   async reconcileThreadIndex(): Promise<{ entries: number; changed: number }> {

@@ -214,7 +214,6 @@ const ALLOWLISTS = {
     "value runtime/work.ts → plugins/external-content.ts",
   ],
   "db-runtime": [
-    "value db.ts → runtime/thread-index.ts",
     "value db/schedules.ts → runtime/work-items-mutate.ts",
     "value db/schedules.ts → runtime/work-items-read.ts",
     "value db/work-board.ts → runtime/work-items-mutate.ts",

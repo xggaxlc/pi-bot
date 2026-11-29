@@ -434,7 +434,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
   createWorkItemTrashSchema(db);
-  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到本文件的 `thread_index` 表（查询 / upsert 仍在 `runtime/thread-index.ts`）。
+  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到本文件的 `thread_index` 表（查询 / upsert 仍在 `db/thread-index.ts`）。
   //
   // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
   // （`ThreadService.reconcileThreadIndex()`，启动时一次）。

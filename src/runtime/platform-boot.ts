@@ -31,7 +31,7 @@ import type { ModelManager } from './models.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-timing.js';
-import { threadIndexBotId } from './thread-index.js';
+import { threadIndexBotId } from '../db/thread-index.js';
 import { ThreadService } from './threads.js';
 
 const log = createLogger('platform');
