@@ -1,5 +1,3 @@
-import { spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,68 +15,59 @@ import type {
 } from '../contracts/extensions.js';
 import { evalSafeExpr, renderSafeTemplate } from '../domain/extensions-expr.js';
 import {
-  EXTENSION_ID_RE,
   normalizeExtensionScope,
   validateExtensionManifest,
 } from '../domain/extensions-manifest.js';
-import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
-import { createLogger } from '../log.js';
-import {
-  PRIVATE_FETCH_ENV,
-  ipLiteralOf,
-  isBlockedHostname,
-  isBlockedIp,
-} from '../plugins/net-guard.js';
-import { fsStamp } from '../util/files.js';
 import { EventBus } from './events.js';
+import {
+  GIT_CLONE_TIMEOUT_MS,
+  NPM_INSTALL_TIMEOUT_MS,
+  SYNTAX_CHECK_TIMEOUT_MS,
+  runCommandWithTimeout,
+} from './extension-authoring-cmd.js';
+import {
+  MAX_GIT_CLONE_BYTES,
+  backupLiveDirectory as backupLiveDirectoryOnDisk,
+  copyDirectoryTree,
+  directoryBytes,
+  listDraftIds as listDraftIdsOnDisk,
+  listExtensionBackups,
+  listFilesRecursive,
+  swapDirectoryAtomic,
+  type ExtensionBackupInfo,
+} from './extension-authoring-fs.js';
+import {
+  defaultGitCloneRunner,
+  resolveGitClonePins,
+  validateGitCloneUrl,
+  validateGitRef,
+  validateGitSubpath,
+  type DnsLookupFn,
+  type GitCloneRunner,
+  type InstallFromGitInput,
+} from './extension-authoring-git.js';
+import {
+  MAX_DRAFT_FILES,
+  MAX_FILE_BYTES,
+  MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_FILES,
+  MAX_READ_BYTES,
+  MAX_TOTAL_DRAFT_BYTES,
+  assertSafeExtId,
+  builtinIdConflictError,
+  hasSymlinkInRelativePath,
+  isInsideDir,
+  normalizeRelativeFilePath,
+} from './extension-authoring-paths.js';
 import { ExtensionHostService } from './extension-host.js';
 
-const log = createLogger('extension-authoring');
+export type { DnsLookupFn, GitCloneRunner, InstallFromGitInput };
+export { validateGitCloneUrl, validateGitRef, validateGitSubpath };
+export type { ExtensionBackupInfo } from './extension-authoring-fs.js';
 
-const MAX_DRAFT_FILES = 64;
-const MAX_FILE_BYTES = 256 * 1024;
-const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
-const MAX_IMPORT_FILES = 256;
-const MAX_IMPORT_FILE_BYTES = 1024 * 1024;
-const MAX_READ_BYTES = 128 * 1024;
-const MAX_BACKUPS_PER_EXT = 3;
-const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
-const NPM_INSTALL_TIMEOUT_MS = 60_000;
-const GIT_CLONE_TIMEOUT_MS = 30_000;
-/**
- * 克隆后的目录体检上限（#446 m10）。`--depth=1` 只限制历史，不限制工作树：一个仓库可以把几 GB 的文件塞进
- * 一次浅克隆，磁盘和后续的 `copyDirectoryTree` 都在这之后才知道。
- */
-const MAX_GIT_CLONE_BYTES = 50 * 1024 * 1024;
 const TEST_STARTUP_TIMEOUT_MS = 8_000;
 const TEST_CALL_TIMEOUT_MS = 15_000;
 const TEST_SHUTDOWN_TIMEOUT_MS = 2_000;
-
-/** Shared rejection message for user extensions that would take over a built-in extension id. */
-function builtinIdConflictError(id: string): string {
-  return `该 id 属于内置扩展：${id}（内置扩展不可被用户扩展覆盖，请改用其他 id）`;
-}
-
-export type GitCloneRunner = (input: {
-  url: string;
-  ref?: string;
-  destDir: string;
-  timeoutMs: number;
-  /**
-   * 我们自己解析出来的 `host → address` 结果，交给 git 用 `http.curloptResolve` 钉死（#446 m10）。
-   * 只在这一层能挡住 DNS rebinding：URL 校验与真实连接之间还隔一次解析，攻击者的域名可以在第二次解析时翻到内网。
-   */
-  resolvePins?: ReadonlyArray<{ hostname: string; port: number; address: string }>;
-}) => Promise<{ ok: boolean; error?: string }>;
-
-export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string }>>;
-
-export interface InstallFromGitInput {
-  url: string;
-  ref?: string;
-  subpath?: string;
-  enable?: boolean;
-}
 
 export interface ExtensionAuthoringOptions {
   host: ExtensionHostService;
@@ -89,13 +78,6 @@ export interface ExtensionAuthoringOptions {
   now?: () => number;
   gitCloneRunner?: GitCloneRunner;
   dnsLookup?: DnsLookupFn;
-}
-
-export interface ExtensionBackupInfo {
-  id: string;
-  stamp: string;
-  version?: string;
-  name?: string;
 }
 
 export interface ExtensionValidationReport {
@@ -261,371 +243,6 @@ const DEFAULT_SAMPLE_TELEMETRY: EntryTelemetry = {
   model: 'claude-sonnet',
 };
 
-function assertSafeExtId(raw: string): string {
-  const id = String(raw ?? '').trim();
-  if (!id || path.basename(id) !== id || !EXTENSION_ID_RE.test(id)) {
-    throw new Error(`扩展 ID 不合法（需匹配 ^[a-z][a-z0-9-]{1,47}$）：${raw}`);
-  }
-  return id;
-}
-
-function normalizeRelativeFilePath(raw: string, options?: { allowNodeModules?: boolean }): string {
-  const normalized = String(raw ?? '').replace(/\\/g, '/').trim();
-  if (!normalized || normalized.includes('\0')) {
-    throw new Error(`文件路径不合法：${raw}`);
-  }
-  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
-    throw new Error(`不允许使用绝对路径：${raw}`);
-  }
-  const segments = normalized.split('/').filter((s) => s.length > 0);
-  if (segments.length === 0) {
-    throw new Error(`文件路径为空：${raw}`);
-  }
-  for (const seg of segments) {
-    if (seg === '.' || seg === '..') {
-      throw new Error(`文件路径不允许包含 . 或 ..：${raw}`);
-    }
-  }
-  const top = segments[0]!;
-  if (top === '.git' || (!options?.allowNodeModules && top === 'node_modules')) {
-    throw new Error(`不允许读写受保护目录 ${top}：${raw}`);
-  }
-  return segments.join('/');
-}
-
-function isInsideDir(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-/** Checks every path segment from `rootDir` down to `relPath` via `lstatSync` to detect any symlink. */
-function hasSymlinkInRelativePath(rootDir: string, relPath: string): boolean {
-  const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!cleaned) return false;
-  const segments = cleaned.split('/').filter(Boolean);
-  let cur = rootDir;
-  for (const seg of segments) {
-    cur = path.join(cur, seg);
-    try {
-      const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink()) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function scrubProcessEnv(options?: { stripPrefixes?: readonly string[] }): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  const upperPrefixes = options?.stripPrefixes?.map((p) => p.toUpperCase()) ?? [];
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (isBlockedMcpProcessEnvVar(k)) continue;
-    const upper = k.toUpperCase();
-    if (upperPrefixes.some((prefix) => upper.startsWith(prefix))) continue;
-    env[k] = v;
-  }
-  return env;
-}
-
-function listFilesRecursive(root: string, options?: { excludeTopDirs?: ReadonlySet<string> }): string[] {
-  if (!fs.existsSync(root)) return [];
-  const out: string[] = [];
-  const walk = (dir: string, prefix: string, depth: number) => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      if (depth === 0 && options?.excludeTopDirs?.has(entry.name)) continue;
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full, rel, depth + 1);
-      } else if (entry.isFile()) {
-        out.push(rel);
-      }
-    }
-  };
-  walk(root, '', 0);
-  return out;
-}
-
-function copyDirectoryTree(
-  src: string,
-  dest: string,
-  options?: { excludeTopDirs?: ReadonlySet<string>; maxBytes?: number; maxFiles?: number; maxFileBytes?: number },
-): void {
-  fs.mkdirSync(dest, { recursive: true });
-  let totalBytes = 0;
-  let totalFiles = 0;
-  const walk = (curSrc: string, curDest: string, depth: number) => {
-    const entries = fs.readdirSync(curSrc, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      if (depth === 0 && options?.excludeTopDirs?.has(entry.name)) continue;
-      const srcPath = path.join(curSrc, entry.name);
-      const destPath = path.join(curDest, entry.name);
-      if (entry.isDirectory()) {
-        fs.mkdirSync(destPath, { recursive: true });
-        walk(srcPath, destPath, depth + 1);
-      } else if (entry.isFile()) {
-        totalFiles += 1;
-        if (options?.maxFiles !== undefined && totalFiles > options.maxFiles) {
-          throw new Error(`文件数量超过上限（${options.maxFiles} 个）`);
-        }
-        const st = fs.statSync(srcPath);
-        if (options?.maxFileBytes !== undefined && st.size > options.maxFileBytes) {
-          throw new Error(`单文件超过体积上限（${options.maxFileBytes} 字节）：${entry.name}`);
-        }
-        totalBytes += st.size;
-        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
-          throw new Error(`目录体积超过上限（${options.maxBytes} 字节）`);
-        }
-        fs.copyFileSync(srcPath, destPath);
-      }
-    }
-  };
-  walk(src, dest, 0);
-}
-
-/** 目录里所有普通文件的字节总数（不跟随符号链接）。克隆后的体积体检用（#446 m10）。 */
-function directoryBytes(dir: string): number {
-  let total = 0;
-  const walk = (cur: string): void => {
-    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
-      if (entry.isSymbolicLink()) continue;
-      const full = path.join(cur, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) total += fs.statSync(full).size;
-    }
-  };
-  walk(dir);
-  return total;
-}
-
-const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/**
- * Validates an external Git repository URL for shallow-clone extension import.
- * Strictly allows `https://` and `http://` only (blocks `file://`, `ssh://`, `ext::`, local paths,
- * option-injection leading `-`, embedded credentials, and private/loopback/metadata addresses).
- */
-export function validateGitCloneUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
-  const url = raw.trim();
-  if (!url) return { ok: false, error: 'Git 仓库地址不能为空' };
-  if (url.length > 512) return { ok: false, error: 'Git 仓库地址过长（最多 512 字符）' };
-  if (url.startsWith('-')) return { ok: false, error: 'Git 仓库地址格式非法' };
-  if (/\s/.test(url) || hasControlChar(url)) return { ok: false, error: 'Git 仓库地址不能包含空白或控制字符' };
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { ok: false, error: '请输入合法的 https:// 或 http:// Git 仓库地址' };
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { ok: false, error: `不支持的协议 '${parsed.protocol}'，仅支持 https:// 或 http://` };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, error: '请勿在 Git URL 中嵌入账号或密钥凭据' };
-  }
-  if (!parsed.hostname || !parsed.pathname || parsed.pathname === '/') {
-    return { ok: false, error: 'Git 仓库地址必须包含完整仓库路径' };
-  }
-  if (process.env[PRIVATE_FETCH_ENV] !== '1') {
-    if (isBlockedHostname(parsed.hostname)) {
-      return { ok: false, error: `出于安全限制，不允许从本机或内网主机克隆：${parsed.hostname}` };
-    }
-    const ip = ipLiteralOf(parsed.hostname);
-    if (ip && isBlockedIp(ip)) {
-      return { ok: false, error: `出于安全限制，不允许从私网或环回地址克隆：${ip}` };
-    }
-  }
-  return { ok: true, url };
-}
-
-export function validateGitRef(raw: string): { ok: true; ref: string } | { ok: false; error: string } {
-  const ref = raw.trim();
-  if (!ref) return { ok: false, error: '分支或标签名不能为空' };
-  if (ref.startsWith('-') || ref.includes('..') || ref.includes('@{') || ref.includes('\\')) {
-    return { ok: false, error: `非法的分支或标签名：${ref}` };
-  }
-  if (!GIT_REF_RE.test(ref)) {
-    return { ok: false, error: `非法的分支或标签名：${ref}` };
-  }
-  return { ok: true, ref };
-}
-
-export function validateGitSubpath(raw: string): { ok: true; subpath: string } | { ok: false; error: string } {
-  const cleaned = raw.trim().replace(/^\/+|\/+$/g, '');
-  if (!cleaned) return { ok: false, error: '子目录路径不能为空' };
-  if (cleaned.length > 256 || cleaned.includes('\\') || hasControlChar(cleaned)) {
-    return { ok: false, error: `非法的子目录路径：${raw}` };
-  }
-  const segments = cleaned.split('/');
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg === '.git') {
-      return { ok: false, error: `非法的子目录路径：${raw}` };
-    }
-  }
-  return { ok: true, subpath: segments.join('/') };
-}
-
-function runCommandWithTimeout(
-  cmd: string,
-  args: string[],
-  options: {
-    cwd: string;
-    timeoutMs: number;
-    extraEnv?: Record<string, string>;
-    stripEnvPrefixes?: readonly string[];
-  },
-): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
-  return new Promise((resolve) => {
-    const baseEnv = scrubProcessEnv({ stripPrefixes: options.stripEnvPrefixes });
-    const child = spawn(cmd, args, {
-      cwd: options.cwd,
-      env: options.extraEnv ? { ...baseEnv, ...options.extraEnv } : baseEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    const cap = 8_000;
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length < cap) stdout += chunk.toString('utf8').slice(0, cap - stdout.length);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < cap) stderr += chunk.toString('utf8').slice(0, cap - stderr.length);
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* ignore */
-      }
-    }, options.timeoutMs);
-    timer.unref?.();
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: `${stderr}\n${error.message}`.trim(), timedOut });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout: stdout.trim(), stderr: stderr.trim(), timedOut });
-    });
-  });
-}
-
-async function defaultGitCloneRunner(input: {
-  url: string;
-  ref?: string;
-  destDir: string;
-  timeoutMs: number;
-  resolvePins?: ReadonlyArray<{ hostname: string; port: number; address: string }>;
-}): Promise<{ ok: boolean; error?: string }> {
-  // `http.curloptResolve`（git >= 2.31 的 curl 透传）把校验时的 `host → address` 钉在这次克隆上，
-  // 让「校验时解析到公网、连接时解析到内网」的 rebinding 没有第二次解析可用（#446 m10）。
-  // 老版本 git 不认识这个键会直接忽略（不报错），所以下面还有一条克隆后的体积体检兜底。
-  const resolveArgs = (input.resolvePins ?? []).flatMap((pin) => [
-    '-c',
-    `http.curloptResolve=${pin.hostname}:${pin.port}:${pin.address}`,
-  ]);
-  const args = [
-    '-c',
-    'core.hooksPath=/dev/null',
-    '-c',
-    'core.symlinks=false',
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'credential.helper=',
-    '-c',
-    'filter.lfs.smudge=',
-    '-c',
-    'filter.lfs.process=',
-    '-c',
-    'http.followRedirects=false',
-    '-c',
-    'protocol.allow=never',
-    '-c',
-    'protocol.https.allow=always',
-    '-c',
-    'protocol.http.allow=always',
-    ...resolveArgs,
-    'clone',
-    '--depth=1',
-    '--single-branch',
-    '--no-recurse-submodules',
-    ...(input.ref ? ['--branch', input.ref] : []),
-    '--',
-    input.url,
-    input.destDir,
-  ];
-  const res = await runCommandWithTimeout('git', args, {
-    cwd: path.dirname(input.destDir),
-    timeoutMs: input.timeoutMs,
-    stripEnvPrefixes: ['GIT_'],
-    extraEnv: {
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: os.devNull,
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ASKPASS: '',
-      GIT_SSH_COMMAND: 'false',
-    },
-  });
-  if (res.timedOut) {
-    return { ok: false, error: `git clone 超时（>${Math.round(input.timeoutMs / 1000)}s）` };
-  }
-  if (res.code !== 0) {
-    return { ok: false, error: `git clone 失败：${res.stderr || res.stdout || `exit ${res.code}`}` };
-  }
-  return { ok: true };
-}
-
-function swapDirectoryAtomic(stagingDir: string, targetDir: string): void {
-  const parent = path.dirname(targetDir);
-  fs.mkdirSync(parent, { recursive: true });
-  const backupTmp = path.join(parent, `.swap-${path.basename(targetDir)}-${crypto.randomBytes(4).toString('hex')}`);
-  const existed = fs.existsSync(targetDir);
-  if (existed) {
-    fs.renameSync(targetDir, backupTmp);
-  }
-  try {
-    fs.renameSync(stagingDir, targetDir);
-  } catch (error) {
-    if (existed && fs.existsSync(backupTmp) && !fs.existsSync(targetDir)) {
-      try {
-        fs.renameSync(backupTmp, targetDir);
-      } catch {
-        /* best effort rollback */
-      }
-    }
-    throw error;
-  }
-  if (existed && fs.existsSync(backupTmp)) {
-    try {
-      fs.rmSync(backupTmp, { recursive: true, force: true });
-    } catch {
-      /* ignore cleanup warning */
-    }
-  }
-}
-
 /**
  * Self-authoring, isolated testing, backup/rollback, and lifecycle management service
  * backing `ext_inspect` / `ext_save` / `ext_test` / `ext_apply` / `ext_manage` and UI routes.
@@ -665,31 +282,7 @@ export class ExtensionAuthoringService {
 
   listBackups(rawId: string): ExtensionBackupInfo[] {
     const id = assertSafeExtId(rawId);
-    const dir = this.backupsDirOf(id);
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    const items: ExtensionBackupInfo[] = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
-      let version: string | undefined;
-      let name: string | undefined;
-      try {
-        const raw = JSON.parse(fs.readFileSync(path.join(dir, entry.name, 'manifest.json'), 'utf8')) as {
-          version?: unknown;
-          name?: unknown;
-        };
-        if (typeof raw.version === 'string') version = raw.version;
-        if (typeof raw.name === 'string') name = raw.name;
-      } catch {
-        /* ignore unreadable manifest */
-      }
-      items.push({ id, stamp: entry.name, version, name });
-    }
-    return items.sort((a, b) => b.stamp.localeCompare(a.stamp));
+    return listExtensionBackups(this.backupsDirOf(id), id);
   }
 
   async validateDirectory(dir: string, expectedId: string): Promise<ExtensionValidationReport> {
@@ -1277,41 +870,12 @@ export class ExtensionAuthoringService {
   }
 
   private backupLiveDirectory(id: string): string | undefined {
-    const liveDir = this.liveDirOf(id);
-    if (!fs.existsSync(liveDir)) return undefined;
-    const extBackupsRoot = this.backupsDirOf(id);
-    fs.mkdirSync(extBackupsRoot, { recursive: true });
-    let stamp = fsStamp(this.now());
-    let dest = path.join(extBackupsRoot, stamp);
-    for (let i = 1; fs.existsSync(dest); i += 1) {
-      stamp = `${fsStamp(this.now())}-${i}`;
-      dest = path.join(extBackupsRoot, stamp);
-    }
-    const staging = fs.mkdtempSync(path.join(extBackupsRoot, `.bak-${id}-`));
-    try {
-      copyDirectoryTree(liveDir, staging, {
-        excludeTopDirs: new Set(['.git']),
-      });
-      fs.renameSync(staging, dest);
-    } catch (error) {
-      try {
-        fs.rmSync(staging, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
-      throw error;
-    }
-
-    // Prune older backups beyond MAX_BACKUPS_PER_EXT
-    const all = this.listBackups(id);
-    for (const stale of all.slice(MAX_BACKUPS_PER_EXT)) {
-      try {
-        fs.rmSync(path.join(extBackupsRoot, stale.stamp), { recursive: true, force: true });
-      } catch (error) {
-        log.warn(`清理旧扩展备份失败 ${id}/${stale.stamp}`, error);
-      }
-    }
-    return stamp;
+    return backupLiveDirectoryOnDisk({
+      liveDir: this.liveDirOf(id),
+      backupsRoot: this.backupsDirOf(id),
+      id,
+      now: this.now,
+    });
   }
 
   async applyDraft(input: ApplyDraftInput): Promise<ApplyDraftResult> {
@@ -1551,38 +1115,11 @@ export class ExtensionAuthoringService {
     // 先解析一次，既拦内网地址，也把结果交给 git 钉死（`http.curloptResolve`，见 `defaultGitCloneRunner`）。
     // **残余风险**（#446 m10）：老版本 git 不认识这个键会静默忽略，此时「校验时解析到公网、连接时解析到内网」的
     // DNS rebinding 依然成立；那种情况下只有克隆后的体积体检（`MAX_GIT_CLONE_BYTES`）能限制损失，挡不住读内网。
-    const resolvePins: Array<{ hostname: string; port: number; address: string }> = [];
-    if (process.env[PRIVATE_FETCH_ENV] !== '1') {
-      const parsed = new URL(urlCheck.url);
-      if (!ipLiteralOf(parsed.hostname)) {
-        let resolved: Array<{ address: string }>;
-        try {
-          resolved = await this.dnsLookup(parsed.hostname);
-        } catch (error) {
-          return {
-            ok: false,
-            id: '',
-            errors: [`DNS 解析失败（${parsed.hostname}）：${error instanceof Error ? error.message : String(error)}`],
-          };
-        }
-        if (resolved.length === 0) {
-          return { ok: false, id: '', errors: [`DNS 未返回有效地址：${parsed.hostname}`] };
-        }
-        for (const addr of resolved) {
-          if (isBlockedIp(addr.address)) {
-            return {
-              ok: false,
-              id: '',
-              errors: [`出于安全限制，目标主机解析到内网或环回地址（${addr.address}），已拒绝克隆`],
-            };
-          }
-        }
-        const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-        for (const addr of resolved) {
-          resolvePins.push({ hostname: parsed.hostname, port, address: addr.address });
-        }
-      }
+    const pinCheck = await resolveGitClonePins(urlCheck.url, this.dnsLookup);
+    if (!pinCheck.ok) {
+      return { ok: false, id: '', errors: [pinCheck.error] };
     }
+    const resolvePins = pinCheck.resolvePins;
     let ref: string | undefined;
     if (input.ref !== undefined && input.ref.trim().length > 0) {
       const refCheck = validateGitRef(input.ref);
@@ -1661,15 +1198,6 @@ export class ExtensionAuthoringService {
   }
 
   private listDraftIds(): string[] {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(this.draftsDir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    return entries
-      .filter((e) => e.isDirectory() && !e.isSymbolicLink() && EXTENSION_ID_RE.test(e.name))
-      .map((e) => e.name)
-      .sort();
+    return listDraftIdsOnDisk(this.draftsDir);
   }
 }
