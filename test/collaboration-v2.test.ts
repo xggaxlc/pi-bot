@@ -15,6 +15,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
+const { recentWorkDigest } = await import('../src/runtime/recent-work-digest.js');
 
 const noModel = { provider: 'nope', modelId: 'nope' };
 const alpha = platform.store.createBot({ name: 'ALPHA', model: noModel });
@@ -306,8 +307,8 @@ test('the dm prompt no longer carries the recent work digest (D134 / D168)', asy
     updatedAt: now,
     completedAt: now,
   });
-  // 摘要函数还在（08-spec：不删 `recentWorkDigest`），但已没有调用点；它现在只是这张表的读法。
-  const digest = platform.db.recentWorkDigest(beta.id);
+  // 摘要函数仍保留（迁到 runtime；08-spec：不删 `recentWorkDigest`），仍无生产调用点，格式不变。
+  const digest = recentWorkDigest(platform.db.db, beta.id);
   assert.match(digest, /#tdigestv2 \| 刚做完的工单 \| completed \| 结论：索引重建已完成/);
   const change = platform.threadService.agentChangeFor(platform.store.getBot(beta.id)!, {
     kind: 'dm',

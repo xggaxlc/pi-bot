@@ -220,6 +220,12 @@ const RULES = [
     pred: (e) => e.from === "db" && e.to === "runtime",
   },
   {
+    id: "db-prompts",
+    mode: "block",
+    label: "db must not import prompts",
+    pred: (e) => e.from === "db" && e.to === "prompts",
+  },
+  {
     id: "memory-plugins",
     mode: "block",
     label: "memory must not import plugins",

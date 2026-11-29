@@ -81,7 +81,6 @@ export class BotDb {
   listTasks(filter: TaskQuery = {}): BoardTask[] { return workBoardRepo.listTasks(this.db, filter); }
   taskByConversation(conversationId: string): BoardTask | undefined { return workBoardRepo.taskByConversation(this.db, conversationId); }
   countRunning(botId: string): number { return workBoardRepo.countRunning(this.db, botId); }
-  recentWorkDigest(botId: string, limit = 5): string { return workBoardRepo.recentWorkDigest(this.db, botId, limit); }
 
   // ------------------------------------------------------------ subagents
   upsertSubagent(run: SubagentRun): SubagentRun { return workBoardRepo.upsertSubagent(this.db, run); }

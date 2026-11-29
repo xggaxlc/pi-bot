@@ -633,6 +633,7 @@ contracts  ──►  domain（纯领域：settings / environments / session 规
 | UI 词表 / token / 原语 / 设置路由（含四组临时映射与收窄的 D189 口径） | 第 1 批；与第 7 批错开文件冲突；SecretInput 白名单须已落地 | 第 8 批；改字另见 6.3 |
 | 完整 import 分层与 `readWebSource`→`web-ast`（report-only 起步） | 第 1 批基线扫描；第 6 批后再收紧部分规则 | 第 9 批启动 |
 | 收紧 `runtime` ↛ `plugins` 为阻断规则 | 已在第 33 批落地 | 0 边、blocking |
+| 收紧 db ⇏ prompts 为阻断规则 | 已在第 35 批落地 | 0 边、blocking |
 | 拆 `extension-host`、收缩 `PluginServices`、下沉 DDL、纠 `distill-trace` | 第 9 批启动（lint 先于搬家） | 每项单独成批 + 探针 |
 | 删除 `flushReceiptBatches` 别名 | 第 3 批 + 一个发布周期 + §4 第 2 项 | 见 6.3 |
 

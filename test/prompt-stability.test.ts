@@ -28,6 +28,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
+const { recentWorkDigest } = await import('../src/runtime/recent-work-digest.js');
 const { PATHS } = await import('../src/config.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { AppThread } = await import('../src/runtime/docs.js');
@@ -129,8 +130,8 @@ test('DM 的 instructions 里没有近期工单列表，只有按需拉取的那
   assert.equal(instructions.split(hint).length - 1, 1, '只出现一次');
 
   // 收益的口径（PR 里报的数就是这个）：旧版会追加的那一段有多长，现在就是省下的量。
-  const legacy = platform.db.recentWorkDigest(digestBot.id);
-  assert.ok(legacy.startsWith('## 近期任务'), '旧格式的摘要还在 db 里（08-spec 明确不删这个函数）');
+  const legacy = recentWorkDigest(platform.db.db, digestBot.id);
+  assert.ok(legacy.startsWith('## 近期任务'), '旧格式的摘要仍保留（迁到 runtime，08-spec 明确不删这个函数，仍无生产调用点，格式不变）');
   assert.ok(legacy.length > 400, `5 张工单的摘要 ${legacy.length} 字符，够大到值得搬走`);
   console.log(
     `# P-c 收益（test/prompt-stability）：instructions ${instructions.length} 字符，旧版会再拼 ${legacy.length + 1} 字符`,
@@ -261,7 +262,7 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
   });
 
   // 装成旧版写下的样子：instructions 里多一段摘要，thread doc 上没有冻结记录。
-  const legacy = platform.db.recentWorkDigest(bot.id);
+  const legacy = recentWorkDigest(platform.db.db, bot.id);
   const staleInstructions = `${String((await agentDocOf(dm))?.instructions)}\n${legacy}`;
   await platform.harnessInstance.commit(async (tx) => {
     await configure(tx, conversationIdOf(dm), { instructions: staleInstructions });

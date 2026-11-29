@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { BoardTask, SubagentRun } from '../domain/types.js';
-import { renderPrompt } from '../prompts/render.js';
 import {
   EXECUTION_CONVERSATION_SQL as WORK_ITEM_EXECUTION_SQL,
   assignmentByIdSql,
@@ -155,7 +154,7 @@ export function countRunning(db: DatabaseSync, botId: string): number {
  * The last few work orders this bot executed, as a prompt digest (D131). One line each, conclusion clipped,
  * so a dm can answer "what did you just do" without dragging the work-order session into its context.
  */
-export function recentWorkDigest(db: DatabaseSync, botId: string, limit = 5): string {
+export function listRecentWorkDigestLines(db: DatabaseSync, botId: string, limit = 5): string[] {
   const rows = db
     .prepare(
       `SELECT id, title, status, result FROM work_items
@@ -164,15 +163,11 @@ export function recentWorkDigest(db: DatabaseSync, botId: string, limit = 5): st
        LIMIT ?`,
     )
     .all(botId, limit) as { id: string; title: string; status: string; result: string }[];
-  if (rows.length === 0) return '';
-  const lines = rows.map((row) => {
+  if (rows.length === 0) return [];
+  return rows.map((row) => {
     const summary = String(row.result ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
     return `- #${row.id} | ${row.title} | ${row.status} | ${summary || '（无文本结论）'}`;
   });
-  return [
-    renderPrompt('kernel/recent-work'),
-    ...lines,
-  ].join('\n');
 }
 
 // ------------------------------------------------------------ subagents
