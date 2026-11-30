@@ -9,12 +9,10 @@ import {
 } from 'lucide-react';
 import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
-import { api } from '../../lib/api';
-import { entryContentPath, thinkingPath } from '../../lib/entryThinking';
 import { formatProcessDuration, getToolLabel, type ProcessGroupItem } from '../../lib/processGroup';
 import { formatToolCombinedCopyText, hasToolArgsContent } from '../../lib/toolDisplay';
-import { patchEntryText, patchEntryThinking } from '../../app/appStore';
 import { store } from '../../store/state';
+import { useProcessDetailFetch } from './useProcessDetailFetch';
 import { cn } from '../../lib/utils';
 import {
   NestedToolsList,
@@ -47,99 +45,23 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   const safeInitial = items.length > 0 ? Math.min(Math.max(0, initialIndex), items.length - 1) : 0;
   const [activeIndex, setActiveIndex] = useState(safeInitial);
   const [wrapOutput, setWrapOutput] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [fetchedTextByKey, setFetchedTextByKey] = useState<Record<string, string>>({});
-  const [fetchedArgsByKey, setFetchedArgsByKey] = useState<Record<string, Record<string, unknown>>>({});
   const { copiedKey, copyText } = useCopyFeedback();
 
   useEffect(() => {
     if (open) {
       setActiveIndex(safeInitial);
-      setError(null);
     }
   }, [open, safeInitial]);
 
   const item = items[activeIndex];
   const cid = item ? item.conversationId || store.get().threads.conversationId : '';
-
-  const resolvedThinkingOrText = item
-    ? item.text?.trim()
-      ? item.text
-      : (fetchedTextByKey[item.key] ?? item.text ?? '')
-    : '';
-
-  const resolvedArgs = item
-    ? item.toolArgs && Object.keys(item.toolArgs).length > 0
-      ? item.toolArgs
-      : fetchedArgsByKey[item.key]
-    : undefined;
-
-  const hasDeferredText = Boolean(
-    item &&
-      (item.kind === 'thinking'
-        ? !item.text?.trim() && Boolean(item.entryId)
-        : !item.text?.trim() && typeof item.textChars === 'number' && item.textChars > 0),
-  );
-  const hasDeferredArgs = Boolean(
-    item &&
-      item.kind === 'tool' &&
-      !resolvedArgs &&
-      typeof item.toolArgsChars === 'number' &&
-      item.toolArgsChars > 0,
-  );
-
-  useEffect(() => {
-    if (!open || !item) return;
-    if (item.status === 'running' || item.status === 'pending') return;
-    const entryId = item.entryId;
-    if (!entryId || !cid) return;
-
-    const alreadyFetchedText = fetchedTextByKey[item.key] !== undefined;
-    const needText = item.kind === 'thinking'
-      ? !item.text?.trim() && !alreadyFetchedText
-      : hasDeferredText && !alreadyFetchedText;
-    const needArgs = item.kind === 'tool' && hasDeferredArgs && fetchedArgsByKey[item.key] === undefined;
-    if (!needText && !needArgs) return;
-
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    const path = item.kind === 'thinking' ? thinkingPath(cid, entryId) : entryContentPath(cid, entryId);
-    void api<{ thinking?: string; text?: string; toolArgs?: Record<string, unknown> }>(path)
-      .then((res) => {
-        if (cancelled) return;
-        if (item.kind === 'thinking') {
-          const text = res?.thinking ?? '';
-          setFetchedTextByKey((prev) => ({ ...prev, [item.key]: text }));
-          patchEntryThinking(entryId, text, cid);
-        } else {
-          const text = res?.text ?? '';
-          const nextArgs =
-            res?.toolArgs && typeof res.toolArgs === 'object' && !Array.isArray(res.toolArgs)
-              ? res.toolArgs
-              : undefined;
-          setFetchedTextByKey((prev) => ({ ...prev, [item.key]: text }));
-          if (nextArgs) {
-            setFetchedArgsByKey((prev) => ({ ...prev, [item.key]: nextArgs }));
-          }
-          patchEntryText(entryId, text, cid, nextArgs);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError(item.kind === 'thinking' ? '思考内容加载失败，请稍后重试' : '工具详情加载失败，请稍后重试');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, item, cid, hasDeferredText, hasDeferredArgs, fetchedTextByKey, fetchedArgsByKey, retryNonce]);
+  // 延迟正文 / 延迟入参的补拉都在这个 hook 里：同一条步骤只请求一次，失败或 miss 都不自动重发（#567 P1）。
+  const { text: resolvedThinkingOrText, args: resolvedArgs, loading, error, retry } = useProcessDetailFetch({
+    open,
+    items,
+    item,
+    conversationId: cid,
+  });
 
   if (!item) return null;
 
@@ -198,10 +120,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                   variant="outline"
                   size="sm"
                   disabled={activeIndex <= 0}
-                  onClick={() => {
-                    setError(null);
-                    setActiveIndex((i) => Math.max(0, i - 1));
-                  }}
+                  onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>上一步</span>
@@ -210,10 +129,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                   variant="outline"
                   size="sm"
                   disabled={activeIndex >= items.length - 1}
-                  onClick={() => {
-                    setError(null);
-                    setActiveIndex((i) => Math.min(items.length - 1, i + 1));
-                  }}
+                  onClick={() => setActiveIndex((i) => Math.min(items.length - 1, i + 1))}
                 >
                   <span>下一步</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -281,10 +197,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
             <span>{error}</span>
             <button
               type="button"
-              onClick={() => {
-                setError(null);
-                setRetryNonce((n) => n + 1);
-              }}
+              onClick={retry}
               className="underline hover:opacity-80 cursor-pointer"
             >
               重试

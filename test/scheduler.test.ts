@@ -270,6 +270,50 @@ test('scheduled run executes in an isolated worker and delivers a straight-to-ch
   const entriesBody = (await entriesRes.json()) as { entries: { role: string; text: string }[] };
   assert.ok(entriesBody.entries.some((e) => e.role === 'assistant' && e.text.includes('所有服务健康')));
 
+  // #567 P2：这条路由以前直接 `c.json({ entries })`，没走客户端投影 —— 一次 `toolArgs` 上百 KB 的工具调用
+  // 会整包塞进轮询响应。现在必须和 `/api/threads` 一样投影成 `toolArgsChars`（大参数由 `/content` 按需拉）。
+  const workerCid = conversationIdOf(run.workerConversationId!);
+  const bigArgs = { path: 'report.md', content: 'x'.repeat(4000) };
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(workerCid, {
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'call_big_args', name: 'write', arguments: bigArgs }],
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        },
+      ],
+      data: { at: Date.now() },
+    } as never);
+    await tx.appendEntry(workerCid, {
+      kind: 'pi.tool-result',
+      model: [
+        {
+          role: 'toolResult',
+          toolCallId: 'call_big_args',
+          toolName: 'write',
+          content: [{ type: 'text', text: '已写入 report.md' }],
+          isError: false,
+          timestamp: Date.now(),
+        },
+      ],
+      data: { at: Date.now() },
+    } as never);
+  }, ctx);
+  const projectedRes = await app.request(`/api/schedules/${schedule.id}/runs/${run.id}/entries`);
+  assert.equal(projectedRes.status, 200);
+  const projected = (await projectedRes.json()) as {
+    entries: { toolName?: string; toolArgs?: Record<string, unknown>; toolArgsChars?: number; text: string; textChars?: number }[];
+  };
+  const bigEntry = projected.entries.find((e) => e.toolName === 'write');
+  assert.ok(bigEntry, `运行记录里应有刚写入的 write 工具条目（实际：${JSON.stringify(projected.entries.map((e) => e.toolName))}）`);
+  assert.equal(bigEntry!.toolArgs, undefined, '大参数不许整包下发（#567 P2 的回归点）');
+  assert.equal(bigEntry!.toolArgsChars, JSON.stringify(bigArgs).length, '改下发 `toolArgsChars` 让前端按需补拉');
+  assert.equal(bigEntry!.text, '', '工具输出同样投影成 `textChars`');
+  assert.ok((bigEntry!.textChars ?? 0) > 0);
+
   // Owning Bot's DM received the structured `scheduled-report` card — and nothing else: no wake-up round, so no
   // assistant carrying a summary of it (D151 §5 #1).
   await waitFor(async () => {
