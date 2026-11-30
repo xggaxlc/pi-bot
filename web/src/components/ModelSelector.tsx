@@ -69,10 +69,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      setSearchQuery('');
       // 打开弹窗时，如果当前选中的模型支持思考，默认纵向展开当前选中的模型；普通模型不展开
       setExpandedModelKey(currentHasThinking ? currentModelKey : null);
-    } else {
-      setSearchQuery('');
     }
     setOpen(nextOpen);
   };
@@ -124,7 +123,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               {formatThinkingLabel(currentThinking)}
             </span>
           )}
-          <ChevronUp className="w-3 h-3 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
+          <ChevronUp
+            className={`w-3 h-3 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0 transition-transform duration-150 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
         </button>
       </DropdownMenu.Trigger>
 
@@ -133,7 +136,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="w-80 max-w-[calc(100vw-24px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] p-2 z-50 text-xs animate-dialog-in outline-none select-none flex flex-col"
+          className="w-80 max-w-[calc(100vw-24px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] p-2 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none flex flex-col"
         >
           {/* 搜索框 */}
           <div className="relative mb-2 shrink-0">
@@ -266,7 +269,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
                         {/* 内联折叠展开区：思考深度选项 */}
                         {hasThinking && isExpanded && (
-                          <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_80%,transparent)] duration-150">
+                          <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_80%,transparent)] animate-in fade-in">
                             {/* 提示：若所请求的思考等级不被支持 */}
                             {isSelected && thinkingUnsupported && requestedThinking && (
                               <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">

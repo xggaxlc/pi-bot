@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { PanelRightClose, Sparkles } from 'lucide-react';
 import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
+import { usePresence } from '../../lib/usePresence';
 import { Hint } from '../../components/Tooltip';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
@@ -104,6 +105,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 }) => {
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
   const [resizing, setResizing] = useState(false);
+  const { present, visible } = usePresence(open, 170);
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window === 'undefined') return;
@@ -134,20 +136,26 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
     window.addEventListener('pointerup', onUp);
   };
 
-  if (!open) return null;
+  if (!present) return null;
 
   return (
     <>
       {/* 移动端遮罩层 */}
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-30 md:hidden animate-in fade-in duration-200"
-        onClick={onClose}
+        className={`fixed inset-0 bg-black/45 backdrop-blur-[2px] z-30 md:hidden ${
+          visible ? 'animate-in fade-in' : 'animate-out fade-out pointer-events-none'
+        }`}
+        onClick={visible ? onClose : undefined}
         aria-hidden="true"
       />
 
       <aside
         style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
-        className={`fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg animate-in slide-in-from-right duration-200 md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
+        className={`fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${
+          visible
+            ? 'animate-sheet-right md:animate-in md:fade-in'
+            : 'animate-sheet-right-out md:animate-out md:fade-out pointer-events-none'
+        } ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
       >
         {/* 桌面端左边缘拖拽调宽手柄 */}
         <div

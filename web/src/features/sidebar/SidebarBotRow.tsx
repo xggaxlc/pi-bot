@@ -243,7 +243,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
               align="end"
               sideOffset={4}
               onContextMenu={(event) => event.stopPropagation()}
-              className="w-48 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs animate-in fade-in outline-none select-none"
+              className="w-48 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none"
             >
               {menuContent}
             </DropdownMenu.Content>

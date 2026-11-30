@@ -61,7 +61,7 @@ export const SidebarBotMenu: React.FC<SidebarBotMenuProps> = ({
       <DropdownMenu.Portal>
         <DropdownMenu.SubContent
           sideOffset={6}
-          className="w-44 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs animate-in fade-in outline-none select-none"
+          className="w-44 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none"
         >
           <DropdownMenu.Item
             onClick={() => onMoveBot(bot.id, null)}

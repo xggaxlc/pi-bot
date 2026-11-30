@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, GripVertical, MoreVertical, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { BotGroup } from '../../types';
 import { formatUnreadCount } from './sidebarHelpers';
@@ -44,13 +45,40 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   children,
 }) => {
   const groupUnreadLabel = `${group.name} 分组内 ${formatUnreadCount(groupUnread)} 条未读`;
+  const isExpanded = !isCollapsed;
+  const { present, visible } = usePresence(isExpanded, 200);
+  const [expandedVisual, setExpandedVisual] = useState<boolean>(isExpanded);
+
+  useEffect(() => {
+    if (!visible) {
+      setExpandedVisual(false);
+      return;
+    }
+    if (expandedVisual) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setExpandedVisual(true);
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setExpandedVisual(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [visible, expandedVisual]);
+
+  const isOpenVisual = visible && expandedVisual;
 
   return (
     <div
       data-drop-group-id={group.id}
       data-drop-group-pinned={group.pinned ? 'true' : 'false'}
       className={cn(
-        'space-y-1 rounded-[var(--radius-md)] border transition-colors motion-reduce:transition-none',
+        'rounded-[var(--radius-md)] border transition-colors motion-reduce:transition-none',
         isDragging
           ? 'border-dashed border-[color-mix(in_srgb,var(--accent-brand)_65%,transparent)] bg-[var(--bg-surface-2)]'
           : 'border-transparent',
@@ -144,7 +172,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
               <DropdownMenu.Content
                 align="end"
                 sideOffset={4}
-                className="w-36 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-md)] shadow-lg border border-[var(--border-subtle)] p-1 z-50 text-xs animate-in fade-in outline-none select-none"
+                className="w-36 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-md)] shadow-lg border border-[var(--border-subtle)] p-1 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none"
               >
                 <DropdownMenu.Item
                   onClick={onTogglePin}
@@ -193,27 +221,35 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
             aria-label={isCollapsed ? `展开 ${group.name}` : `折叠 ${group.name}`}
             className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <ChevronDown className={cn('w-3.5 h-3.5 transition-transform', isCollapsed && '-rotate-90')} />
+            <ChevronDown className={cn('w-3.5 h-3.5 transition-transform duration-150', isCollapsed && '-rotate-90')} />
           </button>
         </div>
       </div>
 
-      {!isCollapsed && (
-        <div className={cn('space-y-0.5', isDragging && 'opacity-45')}>
-          {botCount === 0 ? (
-            <div
-              className={cn(
-                'px-3 py-2 text-[11px] rounded-[var(--radius-sm)] transition-colors',
-                isDropTarget
-                  ? 'border-2 border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_16%,transparent)] text-[var(--text-primary)] font-semibold text-center py-2.5'
-                  : 'text-[var(--text-muted)] italic',
+      {present && (
+        <div
+          className={cn('pibot-collapse', !visible && 'pointer-events-none')}
+          data-open={isOpenVisual ? 'true' : 'false'}
+          aria-hidden={!visible || undefined}
+        >
+          <div className="pibot-collapse-inner">
+            <div className={cn('pt-1 space-y-0.5', isDragging && 'opacity-45')}>
+              {botCount === 0 ? (
+                <div
+                  className={cn(
+                    'px-3 py-2 text-[11px] rounded-[var(--radius-sm)] transition-colors',
+                    isDropTarget
+                      ? 'border-2 border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_16%,transparent)] text-[var(--text-primary)] font-semibold text-center py-2.5'
+                      : 'text-[var(--text-muted)] italic',
+                  )}
+                >
+                  {isDropTarget && dropHint ? dropHint : '暂无智能体（可通过右上角菜单移入）'}
+                </div>
+              ) : (
+                children
               )}
-            >
-              {isDropTarget && dropHint ? dropHint : '暂无智能体（可通过右上角菜单移入）'}
             </div>
-          ) : (
-            children
-          )}
+          </div>
         </div>
       )}
     </div>

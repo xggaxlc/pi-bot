@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Monitor, Pause, Play, RefreshCw } from 'lucide-react';
 import type { DesktopStatus } from '../../types';
+import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { Button } from '../../ui/Button';
 import { DesktopCanvasView } from './DesktopCanvasView';
@@ -27,6 +28,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   initialStatus = null,
   initialPaused = false,
 }) => {
+  const { present, visible } = usePresence(open, 170);
   const [fullscreen, setFullscreen] = useState<boolean>(false);
   const [width, setWidth] = useState<number>(() => readStoredDesktopWidth());
   const [resizing, setResizing] = useState<boolean>(false);
@@ -105,7 +107,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  if (!open) return null;
+  if (!present) return null;
 
   const { status, statusLoading, statusError, paused, actionBusy, actionError } = connection;
 
@@ -115,6 +117,9 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
       aria-label="电脑桌面"
       className={cn(
         'flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] select-none',
+        visible
+          ? 'animate-sheet-right md:animate-in md:fade-in'
+          : 'animate-sheet-right-out md:animate-out md:fade-out pointer-events-none',
         fullscreen
           ? 'fixed inset-0 z-50 w-full h-[100dvh]'
           : cn(
