@@ -60,7 +60,7 @@ export function SegmentedControl<T extends string>({
               }
             }}
             className={cn(
-              'inline-flex items-center justify-center rounded-[calc(var(--radius-md)-2px)] font-medium whitespace-nowrap select-none transition-all cursor-pointer',
+              'inline-flex items-center justify-center rounded-[calc(var(--radius-md)-2px)] font-medium whitespace-nowrap select-none transition-all duration-150 active:scale-[0.98] cursor-pointer',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
               'disabled:opacity-45 disabled:pointer-events-none',
               SIZE_CLASSES[size],
