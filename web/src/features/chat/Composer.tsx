@@ -631,7 +631,7 @@ export const Composer: React.FC<ComposerProps> = ({
         className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-all p-2.5 ${
           dragging
             ? 'border-[var(--accent-brand)] ring-2 ring-[var(--accent-brand-soft)] shadow-md'
-            : 'border-[var(--border-subtle)] shadow-[var(--shadow-sm)] focus-within:border-[var(--border-strong)] focus-within:shadow-[var(--shadow-md)]'
+            : 'border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--border-strong)] focus-within:shadow-md'
         }`}
         onDragOver={(event) => {
           if (!hasFileDataTransfer(event.dataTransfer)) return;
@@ -664,7 +664,7 @@ export const Composer: React.FC<ComposerProps> = ({
         }}
       >
         {dragging && (
-          <div className="pointer-events-none absolute inset-1 z-20 rounded-2xl border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
+          <div className="pointer-events-none absolute inset-1 z-20 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
             <Upload className="w-4 h-4" />
             <span>松开以上传文件</span>
           </div>

@@ -62,7 +62,7 @@ export const MessageCopyButton: React.FC<MessageCopyButtonProps> = React.memo(({
         className="text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 transition-colors cursor-pointer flex items-center justify-center"
       >
         {copied ? (
-          <Check className="w-3.5 h-3.5 text-emerald-500" />
+          <Check className="w-3.5 h-3.5 text-[var(--accent-brand-fill,var(--accent-brand))]" />
         ) : (
           <Copy className="w-3.5 h-3.5" />
         )}

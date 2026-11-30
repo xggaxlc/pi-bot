@@ -1,24 +1,29 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
-export type ThemePresetId = 'warm-neutral' | 'cool-slate' | 'ocean-indigo' | 'botanical-sage';
+export type ThemePresetId = 'warm-neutral' | 'cool-slate' | 'ocean-indigo' | 'plum-violet';
+
+export interface ThemePresetPalette {
+  canvas: string;
+  sidebar: string;
+  surface: string;
+  accent: string;
+  userBubble: string;
+  code: string;
+  border: string;
+}
 
 export interface ThemePresetMeta {
   id: ThemePresetId;
   label: string;
   description: string;
-  light: {
-    canvas: string;
-    surface: string;
-    accent: string;
-    userBubble: string;
+  radii: {
+    sm: number;
+    md: number;
+    lg: number;
   };
-  dark: {
-    canvas: string;
-    surface: string;
-    accent: string;
-    userBubble: string;
-  };
+  light: ThemePresetPalette;
+  dark: ThemePresetPalette;
   themeColorLight: string;
   themeColorDark: string;
 }
@@ -35,77 +40,105 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'warm-neutral',
     label: '暖调纸墨',
     description: '暖米灰纸感画布与克制翡翠绿强调',
+    radii: { sm: 8, md: 12, lg: 16 },
     light: {
       canvas: '#f5f3ee',
+      sidebar: '#edeae2',
       surface: '#fcfbf8',
       accent: '#059669',
       userBubble: '#e3f2eb',
+      code: '#191816',
+      border: 'rgba(24, 23, 21, 0.17)',
     },
     dark: {
       canvas: '#111110',
+      sidebar: '#141311',
       surface: '#181816',
       accent: '#10b981',
       userBubble: '#162e24',
+      code: '#191816',
+      border: 'rgba(242, 240, 236, 0.18)',
     },
     themeColorLight: '#f5f3ee',
     themeColorDark: '#111110',
   },
   {
     id: 'cool-slate',
-    label: '极简冷灰',
-    description: '冷峻利落的石板灰层阶与钴蓝主色',
+    label: '锐利石墨',
+    description: '高对比纯正石墨单色阶与锐利直角轮廓',
+    radii: { sm: 4, md: 6, lg: 8 },
     light: {
-      canvas: '#f1f5f9',
+      canvas: '#e5e7eb',
+      sidebar: '#eef0f3',
       surface: '#ffffff',
-      accent: '#2563eb',
-      userBubble: '#e0ecff',
+      accent: '#1f2937',
+      userBubble: '#111827',
+      code: '#111317',
+      border: 'rgba(17, 24, 39, 0.32)',
     },
     dark: {
-      canvas: '#0b0f14',
-      surface: '#12171f',
-      accent: '#60a5fa',
-      userBubble: '#172740',
+      canvas: '#090a0c',
+      sidebar: '#0e1014',
+      surface: '#12151a',
+      accent: '#d1d5db',
+      userBubble: '#282e3a',
+      code: '#0d0f13',
+      border: 'rgba(243, 244, 246, 0.32)',
     },
-    themeColorLight: '#f1f5f9',
-    themeColorDark: '#0b0f14',
+    themeColorLight: '#e5e7eb',
+    themeColorDark: '#090a0c',
   },
   {
     id: 'ocean-indigo',
-    label: '深海靛蓝',
-    description: '澄净冰蓝浅底与深邃夜海靛蓝配色',
+    label: '深海蔚蓝',
+    description: '清澈蔚蓝浅底与深潜海蓝夜色调',
+    radii: { sm: 10, md: 14, lg: 18 },
     light: {
-      canvas: '#eef2f9',
-      surface: '#f8faff',
-      accent: '#4f46e5',
-      userBubble: '#e2e7ff',
+      canvas: '#d8e6f8',
+      sidebar: '#e4eefb',
+      surface: '#f4f8fe',
+      accent: '#1d4ed8',
+      userBubble: '#cde0fc',
+      code: '#081429',
+      border: 'rgba(15, 45, 95, 0.24)',
     },
     dark: {
-      canvas: '#090d1a',
-      surface: '#101629',
-      accent: '#818cf8',
-      userBubble: '#1b254b',
+      canvas: '#060f21',
+      sidebar: '#0a1730',
+      surface: '#0e1e3d',
+      accent: '#38bdf8',
+      userBubble: '#193c7a',
+      code: '#050e1f',
+      border: 'rgba(147, 197, 253, 0.28)',
     },
-    themeColorLight: '#eef2f9',
-    themeColorDark: '#090d1a',
+    themeColorLight: '#d8e6f8',
+    themeColorDark: '#060f21',
   },
   {
-    id: 'botanical-sage',
-    label: '松烟鼠尾',
-    description: '松烟青灰与鼠尾草绿的静谧自然色调',
+    id: 'plum-violet',
+    label: '暮光紫韵',
+    description: '淡紫雾感浅底与黑曜梅紫高对比层次',
+    radii: { sm: 8, md: 12, lg: 15 },
     light: {
-      canvas: '#eff3ef',
-      surface: '#f8faf7',
-      accent: '#2f7d5c',
-      userBubble: '#dcebe0',
+      canvas: '#ece4f8',
+      sidebar: '#e5daf6',
+      surface: '#faf7ff',
+      accent: '#7c3aed',
+      userBubble: '#e7d6ff',
+      code: '#160d26',
+      border: 'rgba(76, 29, 149, 0.29)',
     },
     dark: {
-      canvas: '#0d1310',
-      surface: '#141c18',
-      accent: '#5ec28f',
-      userBubble: '#193025',
+      canvas: '#0e0917',
+      sidebar: '#140d21',
+      surface: '#1a112b',
+      accent: '#a78bfa',
+      userBubble: '#36215c',
+      code: '#110a1f',
+      border: 'rgba(196, 181, 253, 0.32)',
     },
-    themeColorLight: '#eff3ef',
-    themeColorDark: '#0d1310',
+    themeColorLight: '#ece4f8',
+    themeColorDark: '#0e0917',
   },
 ] as const;
 
@@ -128,7 +161,7 @@ export function isValidThemePreset(value: unknown): value is ThemePresetId {
     value === 'warm-neutral' ||
     value === 'cool-slate' ||
     value === 'ocean-indigo' ||
-    value === 'botanical-sage'
+    value === 'plum-violet'
   );
 }
 

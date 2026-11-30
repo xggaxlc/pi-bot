@@ -35,14 +35,14 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       : null;
 
   return (
-    <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-in fade-in zoom-in-98 duration-150">
+    <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-in fade-in zoom-in-98 duration-150">
       {/* 头部标题与状态胶囊 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 sm:gap-2 text-[var(--text-primary)] font-semibold text-xs sm:text-[13.5px] min-w-0">
           <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
           <span className="truncate">
             <strong className="font-semibold text-[var(--text-primary)]">{botName || approval.botId}</strong> 申请执行{' '}
-            <code className="text-[11px] sm:text-xs bg-amber-500/12 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded-md font-mono">
+            <code className="text-[11px] sm:text-xs bg-amber-500/12 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-mono">
               {approval.tool}
             </code>
           </span>
@@ -71,7 +71,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       </div>
 
       {/* 详细参数预览框 */}
-      <div className="bg-[#191816] text-stone-100 border border-[var(--border-subtle)] rounded-xl p-3 overflow-x-auto text-[11.5px] font-mono shadow-2xs select-text">
+      <div className="bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] rounded-[var(--radius-md)] p-3 overflow-x-auto text-[11.5px] font-mono shadow-xs select-text">
         <pre className="whitespace-pre-wrap break-all leading-normal">
           {JSON.stringify(approval.args, null, 2)}
         </pre>
@@ -83,7 +83,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           type="button"
           onClick={() => handleDecision('allow')}
           disabled={loading || Boolean(deciding)}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-[var(--radius-sm)] text-xs font-medium transition-all shadow-xs cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{deciding === 'allow' ? '允许中…' : '允许'}</span>
@@ -93,7 +93,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           type="button"
           onClick={() => handleDecision('always')}
           disabled={loading || Boolean(deciding)}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-xl text-xs font-medium transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-50"
         >
           <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <span>{deciding === 'always' ? '设置中…' : '此 Bot 始终允许'}</span>
@@ -103,7 +103,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           type="button"
           onClick={() => handleDecision('deny')}
           disabled={loading || Boolean(deciding)}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 rounded-xl text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 rounded-[var(--radius-sm)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
         >
           <X className="w-3.5 h-3.5" />
           <span>{deciding === 'deny' ? '拒绝中…' : '拒绝'}</span>

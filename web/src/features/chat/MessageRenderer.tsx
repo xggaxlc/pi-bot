@@ -314,14 +314,39 @@ export const MessageRenderer = React.memo(MessageRendererImpl, messageRendererPr
 const CODE_BLOCK_STYLE: React.CSSProperties = {
   margin: 0,
   padding: '13px 15px',
-  backgroundColor: '#191816',
+  backgroundColor: 'var(--bg-code,#191816)',
+  color: 'var(--text-code,#e7e5e4)',
   fontSize: '12.5px',
   lineHeight: 1.55,
 };
 
+/**
+ * Strip hardcoded background hexes from Prism theme objects so code blocks follow `--bg-code` / `--text-code`
+ * across all theme presets without conflicting shorthand `background` + longhand `backgroundColor` styles.
+ */
+function buildThemedCodeStyle(baseStyle: Record<string, React.CSSProperties>): Record<string, React.CSSProperties> {
+  const preStyle = baseStyle['pre[class*="language-"]'] ?? {};
+  const codeTagStyle = baseStyle['code[class*="language-"]'] ?? {};
+  const { background: _preBg, backgroundColor: _preBgColor, ...preRest } = preStyle;
+  const { background: _codeBg, backgroundColor: _codeBgColor, ...codeRest } = codeTagStyle;
+  return {
+    ...baseStyle,
+    'pre[class*="language-"]': {
+      ...preRest,
+      color: 'var(--text-code,#e7e5e4)',
+    },
+    'code[class*="language-"]': {
+      ...codeRest,
+      backgroundColor: 'transparent',
+      color: 'var(--text-code,#e7e5e4)',
+    },
+  };
+}
+
 const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
   // 只会在 `MessageRenderer` 已经拿到库之后渲染，这里必然是同步返回。
   const { SyntaxHighlighter, codeStyle, resolveCodeLanguage } = readMarkdownRuntime();
+  const themedCodeStyle = useMemo(() => buildThemedCodeStyle(codeStyle), [codeStyle]);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 只有已注册语言才交给 refractor；判不出来（mermaid / toml / text / 空标签…）走纯文本，不抛异常（W-b）。
@@ -353,11 +378,11 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
     // 还原成透明容器。改这里等于改代码块外框，先看 `.prose > pre:has(> [data-code-block])`。
     <div
       data-code-block=""
-      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[#191816] text-stone-200 text-xs shadow-xs"
+      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-[var(--border-code,rgba(255,255,255,0.1))] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] text-xs shadow-xs"
     >
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#22201d] border-b border-stone-800/80 text-stone-400 select-none">
-        <span className="text-[11px] font-mono tracking-wider lowercase text-stone-400 flex items-center gap-1.5">
-          <FileCode className="w-3.5 h-3.5 text-stone-500" />
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[var(--bg-code-header,#22201d)] border-b border-[var(--border-code,rgba(255,255,255,0.1))] text-[var(--text-code-muted,#a8a29e)] select-none">
+        <span className="text-[11px] font-mono tracking-wider lowercase text-[var(--text-code-muted,#a8a29e)] flex items-center gap-1.5">
+          <FileCode className="w-3.5 h-3.5 text-[var(--text-code-muted,#a8a29e)]" />
           {language || 'code'}
         </span>
         <Hint label="复制代码">
@@ -365,12 +390,12 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
             aria-label="复制代码"
             type="button"
             onClick={onCopy}
-            className="flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] hover:bg-stone-700/60 text-stone-400 hover:text-stone-100 transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] hover:bg-white/10 text-[var(--text-code-muted,#a8a29e)] hover:text-[var(--text-code,#e7e5e4)] transition-colors cursor-pointer"
           >
             {copied ? (
               <>
-                <Check className="w-3 h-3 text-emerald-400" />
-                <span className="text-emerald-400 font-medium">已复制</span>
+                <Check className="w-3 h-3 text-[var(--text-code,#e7e5e4)]" />
+                <span className="text-[var(--text-code,#e7e5e4)] font-medium">已复制</span>
               </>
             ) : (
               <>
@@ -386,7 +411,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
         {resolvedLanguage ? (
           <SyntaxHighlighter
             language={resolvedLanguage}
-            style={codeStyle}
+            style={themedCodeStyle}
             customStyle={CODE_BLOCK_STYLE}
             wrapLongLines={false}
           >
@@ -453,7 +478,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
                       key={i}
                       type="button"
                       onClick={() => onSelectBot?.(bot.id)}
-                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
+                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
                     >
                       <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
                       <span>{bot.name}</span>

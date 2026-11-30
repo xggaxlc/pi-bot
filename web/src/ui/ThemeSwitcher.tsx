@@ -18,8 +18,8 @@ const MODE_LABELS: Record<ThemeMode, string> = {
 
 const OPTIONS: readonly SegmentedOption<ThemeMode>[] = [
   { value: 'auto', label: '自动', icon: <Monitor className="w-3 h-3" />, title: '跟随系统外观' },
-  { value: 'light', label: '浅色', icon: <Sun className="w-3 h-3" />, title: '暖调浅色' },
-  { value: 'dark', label: '深色', icon: <Moon className="w-3 h-3" />, title: '暖调深色' },
+  { value: 'light', label: '浅色', icon: <Sun className="w-3 h-3" />, title: '浅色模式' },
+  { value: 'dark', label: '深色', icon: <Moon className="w-3 h-3" />, title: '深色模式' },
 ];
 
 export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
@@ -66,6 +66,25 @@ export interface ThemePresetPickerProps {
   className?: string;
 }
 
+interface PresetPreviewPalette {
+  canvas: string;
+  surface: string;
+  accent: string;
+  userBubble: string;
+  sidebar?: string;
+  code?: string;
+  border?: string;
+}
+
+interface PresetPreviewMeta {
+  id: string;
+  radii?: {
+    sm?: number;
+    md?: number;
+    lg?: number;
+  };
+}
+
 /**
  * SSR-safe preset palette selector (`warm-neutral` default + built-in presets).
  */
@@ -81,7 +100,17 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
     >
       {THEME_PRESETS.map((item) => {
         const selected = item.id === preset;
-        const palette = isDark ? item.dark : item.light;
+        const palette: PresetPreviewPalette = isDark ? item.dark : item.light;
+        const meta: PresetPreviewMeta = item;
+        const sidebarColor = palette.sidebar ?? palette.canvas;
+        const borderColor = palette.border ?? 'var(--border-subtle)';
+        const codeColor = palette.code ?? '#191816';
+        const radiusLg = meta.radii?.lg ?? 12;
+        const radiusMd = meta.radii?.md ?? 10;
+        const radiusSm = meta.radii?.sm ?? 6;
+        const frameRadius = Math.max(3, Math.round(radiusLg * 0.6));
+        const paneRadius = Math.max(2, Math.round(radiusMd * 0.6));
+        const chipRadius = Math.max(2, Math.round(radiusSm * 0.55));
         return (
           <button
             key={item.id}
@@ -94,30 +123,96 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
               'group flex flex-col justify-between rounded-[var(--radius-md)] border p-3 text-left transition-all cursor-pointer select-none',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)]',
               selected
-                ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] shadow-[var(--shadow-xs)]'
+                ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] shadow-xs'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]',
             )}
           >
+            {/* 迷你工作台色板预览：展示画布 / 侧边栏 / 主表面 / 用户气泡 / 代码块 / 品牌色 / 圆角与描边 */}
+            <div
+              aria-hidden="true"
+              data-theme-swatch={item.id}
+              className="w-full h-14 p-1.5 flex gap-1.5 border overflow-hidden mb-2.5"
+              style={{
+                backgroundColor: palette.canvas,
+                borderColor,
+                borderRadius: `${frameRadius}px`,
+              }}
+            >
+              {/* 迷你侧边栏 */}
+              <div
+                className="w-[30%] h-full border p-1 flex flex-col justify-between shrink-0"
+                style={{
+                  backgroundColor: sidebarColor,
+                  borderColor,
+                  borderRadius: `${paneRadius}px`,
+                }}
+              >
+                <div className="flex items-center gap-1">
+                  <span
+                    className="w-2 h-2 shrink-0"
+                    style={{
+                      backgroundColor: palette.accent,
+                      borderRadius: `${Math.max(2, Math.round(chipRadius * 0.75))}px`,
+                    }}
+                  />
+                  <span
+                    className="h-1 flex-1 rounded-full opacity-55"
+                    style={{ backgroundColor: borderColor }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span
+                    className="block h-1 w-4/5 rounded-full opacity-45"
+                    style={{ backgroundColor: borderColor }}
+                  />
+                  <span
+                    className="block h-1 w-3/5 rounded-full opacity-35"
+                    style={{ backgroundColor: borderColor }}
+                  />
+                </div>
+              </div>
+
+              {/* 迷你主对话表面 + 气泡 + 代码条 + 品牌强调 */}
+              <div
+                className="flex-1 h-full border p-1.5 flex flex-col justify-between min-w-0"
+                style={{
+                  backgroundColor: palette.surface,
+                  borderColor,
+                  borderRadius: `${paneRadius}px`,
+                }}
+              >
+                <div className="flex justify-end">
+                  <span
+                    className="h-2.5 w-1/2 border"
+                    style={{
+                      backgroundColor: palette.userBubble,
+                      borderColor,
+                      borderRadius: `${chipRadius}px`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className="h-2.5 flex-1 border"
+                    style={{
+                      backgroundColor: codeColor,
+                      borderColor,
+                      borderRadius: `${Math.max(2, chipRadius - 1)}px`,
+                    }}
+                  />
+                  <span
+                    className="h-2.5 w-5 shrink-0"
+                    style={{
+                      backgroundColor: palette.accent,
+                      borderRadius: `${chipRadius}px`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-2 w-full">
               <div className="flex items-center gap-2 min-w-0">
-                <span
-                  aria-hidden="true"
-                  className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-1.5 py-1 shrink-0"
-                  style={{ backgroundColor: palette.canvas }}
-                >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full border border-black/10 dark:border-white/15"
-                    style={{ backgroundColor: palette.surface }}
-                  />
-                  <span
-                    className="w-2.5 h-2.5 rounded-full border border-black/10 dark:border-white/15"
-                    style={{ backgroundColor: palette.userBubble }}
-                  />
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: palette.accent }}
-                  />
-                </span>
                 <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
                   {item.label}
                 </span>

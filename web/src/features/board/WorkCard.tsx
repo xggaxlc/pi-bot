@@ -174,7 +174,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   return (
     <>
       <div className="my-2 pl-11 flex justify-start max-w-full min-w-0" data-work-card="">
-      <div className={`border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full`}>
+      <div className={`border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)] w-full`}>
         <div className="p-3">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">

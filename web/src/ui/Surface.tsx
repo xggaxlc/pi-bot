@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '../lib/utils';
 
-export type SurfaceVariant = 'canvas' | 'surface' | 'sunken' | 'elevated' | 'inset';
+export type SurfaceVariant = 'canvas' | 'sidebar' | 'surface' | 'sunken' | 'elevated' | 'inset';
 
 export interface SurfaceProps extends React.HTMLAttributes<HTMLDivElement> {
   variant?: SurfaceVariant;
@@ -10,6 +10,7 @@ export interface SurfaceProps extends React.HTMLAttributes<HTMLDivElement> {
 
 const VARIANT_CLASSES: Record<SurfaceVariant, string> = {
   canvas: 'bg-[var(--bg-canvas)] text-[var(--text-primary)]',
+  sidebar: 'bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-xs',
   surface: 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)]',
   sunken: 'bg-[var(--bg-surface-2)] text-[var(--text-primary)] border border-[var(--border-subtle)]',
   elevated: 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-sm',

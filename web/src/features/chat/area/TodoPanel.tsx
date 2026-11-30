@@ -108,7 +108,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
               title={`完成进度 ${percent}%`}
             >
               <div
-                className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                className="h-full bg-[var(--accent-brand)] rounded-full transition-all duration-300"
                 style={{ width: `${percent}%` }}
               />
             </div>

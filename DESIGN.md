@@ -3,30 +3,30 @@ version: alpha
 name: Pi-bot Warm Neutral
 description: >
   Pi-bot 多主题设计系统规范（默认主题 Warm Neutral「暖调纸墨」）：以暖调中性色为画布基底、翡翠绿为克制的品牌强调色，
-  配合极简冷灰（cool-slate）、深海靛蓝（ocean-indigo）、松烟鼠尾（botanical-sage）四套浅/深协调预设，
-  适配桌面三栏工作台与移动端安全区的聊天、任务编排与设置界面。
+  配合锐利石墨（cool-slate）、深海蔚蓝（ocean-indigo）、暮光紫韵（plum-violet）四套浅/深协调预设，
+  统一驱动画布、侧边栏、主表面、代码块与圆角轮廓，适配桌面三栏工作台与移动端安全区的聊天、任务编排与设置界面。
 ---
 
 # Pi-bot Design System (Multi-Theme & Warm Neutral Default)
 
 ## Overview
 
-Pi-bot 是一个面向个人与多智能体协作的对话式工作台（`React 18` + `Tailwind CSS v3` + `Radix UI` 无头原语 + `web/src/ui/` 自建基础组件）。界面默认视觉定位为 **Warm Neutral（暖调纸墨 / `warm-neutral`）**，并在同一语义 Token 体系上提供多套内置浅/深双模式主题预设：
+Pi-bot 是一个面向个人与多智能体协作的对话式工作台（`React 18` + `Tailwind CSS v3` + `Radix UI` 无头原语 + `web/src/ui/` 自建基础组件）。界面默认视觉定位为 **Warm Neutral（暖调纸墨 / `warm-neutral`）**，并在同一语义 Token 体系上提供四套在色相、表面层阶、边框阴影对比度与圆角锐度上鲜明区分的浅/深双模式主题预设：
 
-- **克制、低眩光的阅读底座**：默认预设 `warm-neutral` 舍弃冷峻的纯白与纯黑，采用暖米灰（`#f5f3ee` / `#fcfbf8`）与暖炭黑（`#111110` / `#181816`）分层承托长对话流与密集任务信息。
-- **信息分层优先**：左侧智能体导航、中间流式对话与卡片时间线、右侧可调宽工作台通过圆角浮层卡片与微弱发丝边框分隔，减少厚重阴影与视觉噪音。
-- **单一品牌交互色**：以 `--accent-brand`（图标/边框/轻强调）与 `--accent-brand-fill`（实心主按钮，确保 WCAG AA `>= 4.5:1`）聚焦主动作与激活态；状态反馈严格区分运行（`sky`）、完成（`emerald`）、警告/等待（`amber`）与错误/未读（`rose`）。
-- **多主题预设架构**：通过 `localStorage` 键 `pibot:theme-preset` 持久化当前风格，并将 `data-theme-preset` 属性写入 `<html>` 根节点（支持 `warm-neutral`、`cool-slate`、`ocean-indigo`、`botanical-sage`），由 `@web/index.html` 首屏防闪烁脚本、`@web/src/lib/theme.ts`、`@web/src/index.css`、设置面板 `ThemePresetPicker` 与 `Cmd+K` 命令面板共同驱动。
+- **克制、低眩光的阅读底座**：默认预设 `warm-neutral` 舍弃冷峻的纯白与纯黑，采用暖米灰（`#f5f3ee` / `#fcfbf8`）与暖炭黑（`#111110` / `#181816`）分层承托长对话流与密集任务信息；其余三套预设分别呈现纯正无蓝偏石墨（`cool-slate`）、深海蔚蓝（`ocean-indigo`）与暮光紫韵（`plum-violet`）。
+- **信息分层优先**：左侧智能体导航（`--bg-sidebar`）、中间流式对话与卡片时间线（`--bg-surface`）、右侧可调宽工作台（`--bg-sidebar`）与代码块（`--bg-code`）通过专属表面色阶、圆角轮廓与边框/阴影对比度清晰分隔。
+- **单一品牌交互色**：以 `--accent-brand`（图标/边框/轻强调）与 `--accent-brand-fill` / `--accent-brand-fg`（实心主按钮与胶囊交互，确保全预设 WCAG AA `>= 4.5:1`）聚焦主动作与激活态；状态反馈严格区分运行（`sky`）、完成（`emerald`）、警告/等待（`amber`）与错误/未读（`rose`）。
+- **多主题预设架构**：通过 `localStorage` 键 `pibot:theme-preset` 持久化当前风格，并将 `data-theme-preset` 属性写入 `<html>` 根节点（支持 `warm-neutral`、`cool-slate`、`ocean-indigo`、`plum-violet`），由 `@web/index.html` 首屏防闪烁脚本、`@web/src/lib/theme.ts`、`@web/src/index.css`、设置面板 `ThemePresetPicker`（含迷你工作台双栏预览色卡 `data-theme-swatch`）与 `Cmd+K` 命令面板共同驱动。
 
 ## Colors
 
 色彩体系分为两层：
-1. **语义化 CSS 变量层**（定义于 `@web/src/index.css`、映射至 `@web/tailwind.config.js` 并同步到沙盒微件 `@web/src/lib/sandboxedIframe.ts`）：按 `data-theme-preset` × `.dark` 切换画布/表面层级、文本墨水层级、品牌描边与实心填充色、危险操作填充色、气泡、提示框与滚动条样式。
-2. **功能语义色与固定暗色域**：状态徽标、错误告警与代码块（`#191816`）在浅/深主题下分别保证清晰辨识；Bot 头像采用 10 色高饱和调色板（`@web/src/lib/botIcons.ts`）。
+1. **语义化 CSS 变量层**（定义于 `@web/src/index.css`、映射至 `@web/tailwind.config.js` 并同步到沙盒微件 `@web/src/lib/sandboxedIframe.ts`）：按 `data-theme-preset` × `.dark` 切换画布/侧边栏/表面/代码块层级、文本墨水层级、品牌描边与实心填充色、危险操作填充色、气泡、提示框、边框阴影、圆角与滚动条样式。
+2. **功能语义色与主题化代码域**：状态徽标、错误告警（`--danger-fill`）在浅/深主题下分别保证清晰辨识；代码块与工具输出（`--bg-code` / `--bg-code-header` / `--text-code` / `--text-code-muted` / `--border-code`）随预设联动切换专属暗色域；Bot 头像采用 10 色高饱和调色板（`@web/src/lib/botIcons.ts`）。
 
 > **说明（命名与半透明色合成）：**
 > 1. 为同时兼容 `@google/design.md` 的 `lint` 与 `export --format css-tailwind`（v0.4.0 要求扁平标识符，不支持嵌套分组路径中的 `.`），下方 YAML 记录默认预设 `warm-neutral` 的颜色 Token，使用 `light-*` / `dark-*` 扁平命名。
-> 2. `contrast-ratio` 规则会将颜色转为不透明 Hex 后计算对比度，因此下方为 `brand-soft-surface` 与 `status-*-bg` 记录了压在 `--bg-surface` 上的实际合成色值（对应源码中的 `*/10` / `*/15` 与 `rgba(...)`），原始半透明 CSS 变量定义列于下方对照表。
+> 2. `contrast-ratio` 规则会将颜色转为不透明 Hex 后计算对比度，因此下方为 `brand-soft-surface` 与 `status-*-bg` 记录了压在 `--bg-elevated` / `--bg-surface` 上的实际合成色值（对应源码中的 `*/10` / `*/15` 与 `rgba(...)`），原始半透明 CSS 变量定义列于下方对照表。
 
 ```yaml
 colors:
@@ -42,17 +42,18 @@ colors:
   code-text: "#e7e5e4"
   code-muted: "#a8a29e"
   light-canvas: "#f5f3ee"
+  light-sidebar: "#edeae2"
   light-surface: "#fcfbf8"
   light-surface-2: "#efece6"
   light-elevated: "#ffffff"
   light-user-bubble: "#e3f2eb"
   light-text-primary: "#181715"
   light-text-secondary: "#57534e"
-  light-text-muted: "#736d65"
+  light-text-muted: "#6c665e"
   light-brand: "#059669"
   light-brand-fill: "#047857"
   light-brand-fg: "#ffffff"
-  light-brand-soft-surface: "#e1f0e8"
+  light-brand-soft-surface: "#e4f2eb"
   light-tooltip-bg: "#1f1e1b"
   light-tooltip-fg: "#f5f3ee"
   light-danger: "#e11d48"
@@ -69,17 +70,18 @@ colors:
   light-guide-amber-bg: "#fffbeb"
   light-guide-amber-text: "#78350f"
   dark-canvas: "#111110"
+  dark-sidebar: "#141311"
   dark-surface: "#181816"
   dark-surface-2: "#21201d"
   dark-elevated: "#252421"
   dark-user-bubble: "#162e24"
   dark-text-primary: "#f2f0ec"
   dark-text-secondary: "#b5b0a8"
-  dark-text-muted: "#8d877f"
+  dark-text-muted: "#958f86"
   dark-brand: "#10b981"
   dark-brand-fill: "#10b981"
   dark-brand-fg: "#051b11"
-  dark-brand-soft-surface: "#173026"
+  dark-brand-soft-surface: "#223a2f"
   dark-tooltip-bg: "#2a2925"
   dark-tooltip-fg: "#f5f3ee"
   dark-danger: "#e11d48"
@@ -102,23 +104,27 @@ colors:
 | CSS 变量 / Tailwind 表达 | 浅色模式值（`:root`） | 深色模式值（`.dark`） | 用途 |
 | --- | --- | --- | --- |
 | `--bg-canvas` | `#f5f3ee` | `#111110` | 全局底层画布、移动端状态栏 `theme-color` |
-| `--bg-surface` | `#fcfbf8` | `#181816` | 侧边栏卡片、主聊天区背景 |
+| `--bg-sidebar` | `#edeae2` | `#141311` | 左侧智能体导航栏、右侧任务工作台背景（Tailwind `bg-sidebar`） |
+| `--bg-surface` | `#fcfbf8` | `#181816` | 主聊天区背景、基础卡片底面 |
 | `--bg-surface-2` | `#efece6` | `#21201d` | 次级按钮底色、标签槽位、表头、行内代码底色 |
-| `--bg-elevated` | `#ffffff` | `#252421` | 弹窗、输入框、工作卡、检查器卡片、选中侧栏行 |
+| `--bg-elevated` | `#ffffff` | `#252421` | 弹窗、输入框、工作卡、附件卡、检查器卡片、选中侧栏行 |
 | `--bg-subtle` | `rgba(24, 23, 21, 0.05)` | `rgba(242, 240, 236, 0.07)` | 轻量衬底、分组与徽标微弱底色 |
 | `--bg-user-bubble` | `#e3f2eb` | `#162e24` | 用户发送消息气泡背景 |
 | `--border-user-bubble` | `rgba(5, 150, 105, 0.22)` | `rgba(16, 185, 129, 0.26)` | 用户消息气泡与胶囊描边 |
 | `--text-user-bubble` | `#181715` | `#f2f0ec` | 用户消息气泡前景色 |
 | `--bg-hover` | `rgba(24, 23, 21, 0.045)` | `rgba(242, 240, 236, 0.06)` | 列表项与幽灵按钮 Hover 叠加 |
 | `--bg-active` | `rgba(24, 23, 21, 0.08)` | `rgba(242, 240, 236, 0.11)` | 按压与设置页侧栏当前项底色 |
+| `--bg-code` / `--bg-code-header` | `#191816` / `#22201d` | `#191816` / `#22201d` | 代码块、工具输出与审批命令面板主底色及顶栏底色 |
+| `--text-code` / `--text-code-muted` | `#e7e5e4` / `#a8a29e` | `#e7e5e4` / `#a8a29e` | 代码区正文与语言标签/行号辅助文字 |
+| `--border-code` | `rgba(242, 240, 236, 0.12)` | `rgba(242, 240, 236, 0.12)` | 代码块与工具输出暗色域边框 |
 | `--border-subtle` | `rgba(24, 23, 21, 0.085)` | `rgba(242, 240, 236, 0.09)` | 常规分割线、卡片与栏位发丝边框 |
-| `--border-strong` | `rgba(24, 23, 21, 0.17)` | `rgba(242, 240, 236, 0.18)` | 描边按钮、聚焦边框、键盘按键边框 |
+| `--border-strong` | `rgba(24, 23, 21, 0.17)` | `rgba(242, 240, 236, 0.18)` | 描边按钮、聚焦边框、键盘按键与悬停强化边框 |
 | `--text-primary` | `#181715` | `#f2f0ec` | 主标题、正文、输入框文本 |
 | `--text-secondary` | `#57534e` | `#b5b0a8` | 次要文案、未选中导航、按钮常规文字 |
-| `--text-muted` | `#736d65` | `#8d877f` | 时间戳、占位符、辅助说明（压 `--bg-surface` / `--bg-canvas` 满足 AA `>= 4.5:1`；压 `--bg-surface-2` 时 `warm-neutral` 浅色为 `4.34:1`，只用于这类非正文辅助信息） |
-| `--accent-brand` | `#059669` | `#10b981` | 品牌强调色（图标、激活线、进度条、链接） |
-| `--accent-brand-fill` | `#047857` | `#10b981` | 实心主动作按钮填充底色（Tailwind `bg-brand-fill`） |
-| `--accent-brand-fg` | `#ffffff` | `#051b11` | 品牌填充上的前景色 |
+| `--text-muted` | `#6c665e` | `#958f86` | 时间戳、占位符、辅助说明（压 `--bg-surface` / `--bg-canvas` / `--bg-sidebar` / `--bg-surface-2` / `--bg-elevated` 全场景满足 AA `>= 4.5:1`） |
+| `--accent-brand` | `#059669` | `#10b981` | 品牌强调色（图标、激活线、进度条、边框） |
+| `--accent-brand-fill` | `#047857` | `#10b981` | 实心主动作按钮与下载胶囊填充底色/前景色（Tailwind `bg-brand-fill`） |
+| `--accent-brand-fg` | `#ffffff` | `#051b11` | 品牌实心填充上的前景色 |
 | `--accent-brand-soft` | `rgba(5, 150, 105, 0.11)` | `rgba(16, 185, 129, 0.15)` | 轻强调胶囊底色、激活微光圈、拖拽上传提示层 |
 | `--danger-fill` | `#e11d48` | `#e11d48` | 危险按钮实心填充（与 `#ffffff` 对比度 `4.70:1`） |
 | `--danger-fill-hover` | `#be123c` | `#be123c` | 危险按钮悬停填充（与 `#ffffff` 对比度 `6.29:1`；`Button` 的 `danger` 变体悬停即用它） |
@@ -128,25 +134,26 @@ colors:
 
 ### 多主题预设体系（Multi-Theme Presets）
 
-应用通过 `data-theme-preset`（`<html data-theme-preset="...">`）与 `.dark` 组合选择器切换整套主题变量；本地持久化键为 `pibot:theme-preset`（外观明暗键为 `pibot:theme`），默认值 `DEFAULT_THEME_PRESET = 'warm-neutral'`。
+应用通过 `data-theme-preset`（`<html data-theme-preset="...">`）与 `.dark` 组合选择器切换整套主题变量；本地持久化键为 `pibot:theme-preset`（外观明暗键为 `pibot:theme`），默认值 `DEFAULT_THEME_PRESET = 'warm-neutral'`。8 个主题块全部定义完全一致的 62 个 CSS 变量（含侧栏、代码块与圆角几何 Token）。
 
-| 预设 ID（`ThemePresetId`） | 中文名称 | 浅色画布 / 表面 / 强调 / 实心填充 / 气泡 | 深色画布 / 表面 / 强调 / 实心填充 / 气泡 | 定位说明 |
+| 预设 ID（`ThemePresetId`） | 中文名称 | 浅色画布 / 侧栏 / 表面 / 强调 / 实心 / 气泡 / 代码 | 深色画布 / 侧栏 / 表面 / 强调 / 实心 / 气泡 / 代码 | 圆角尺度（`xs..2xl`）与边框阴影性格 |
 | --- | --- | --- | --- | --- |
-| `warm-neutral`（默认） | 暖调纸墨 | `#f5f3ee` / `#fcfbf8` / `#059669` / `#047857` / `#e3f2eb` | `#111110` / `#181816` / `#10b981` / `#10b981` / `#162e24` | 暖米灰纸感画布与克制翡翠绿强调 |
-| `cool-slate` | 极简冷灰 | `#f1f5f9` / `#ffffff` / `#2563eb` / `#1d4ed8` / `#e0ecff` | `#0b0f14` / `#12171f` / `#60a5fa` / `#60a5fa` / `#172740` | 冷峻利落的石板灰层阶与钴蓝主色 |
-| `ocean-indigo` | 深海靛蓝 | `#eef2f9` / `#f8faff` / `#4f46e5` / `#4338ca` / `#e2e7ff` | `#090d1a` / `#101629` / `#818cf8` / `#939dfd` / `#1b254b` | 澄净冰蓝浅底与深邃夜海靛蓝配色 |
-| `botanical-sage` | 松烟鼠尾 | `#eff3ef` / `#f8faf7` / `#2f7d5c` / `#276a4d` / `#dcebe0` | `#0d1310` / `#141c18` / `#5ec28f` / `#5ec28f` / `#193025` | 松烟青灰与鼠尾草绿的静谧自然色调 |
+| `warm-neutral`（默认） | 暖调纸墨 | `#f5f3ee` / `#edeae2` / `#fcfbf8` / `#059669` / `#047857` / `#e3f2eb` / `#191816` | `#111110` / `#141311` / `#181816` / `#10b981` / `#10b981` / `#162e24` / `#191816` | `6/8/12/16/20/20px`；暖米灰纸感画布、柔纸边框与温润阴影 |
+| `cool-slate` | 锐利石墨 | `#e5e7eb` / `#eef0f3` / `#ffffff` / `#1f2937` / `#111827` / `#111827` / `#111317` | `#090a0c` / `#0e1014` / `#12151a` / `#d1d5db` / `#f3f4f6` / `#282e3a` / `#0d0f13` | `2/4/6/8/10/10px`；纯正无蓝偏高对比石墨单色阶、高对比 1px 边框与平直利落阴影 |
+| `ocean-indigo` | 深海蔚蓝 | `#d8e6f8` / `#e4eefb` / `#f4f8fe` / `#1d4ed8` / `#1e40af` / `#cde0fc` / `#081429` | `#060f21` / `#0a1730` / `#0e1e3d` / `#38bdf8` / `#38bdf8` / `#193c7a` / `#050e1f` | `8/10/14/18/24/24px`；清澈蔚蓝浅底与深海藏蓝夜景、蓝调氛围阴影 |
+| `plum-violet` | 暮光紫韵 | `#ece4f8` / `#e5daf6` / `#faf7ff` / `#7c3aed` / `#6d28d9` / `#e7d6ff` / `#160d26` | `#0e0917` / `#140d21` / `#1a112b` / `#a78bfa` / `#a78bfa` / `#36215c` / `#110a1f` | `6/8/12/15/18/18px`；淡紫雾感浅底与黑曜梅紫夜景、高对比紫韵边框与阴影 |
 
-- **持久化与首屏防闪烁**：`@web/index.html` 内联脚本在首帧渲染前同时读取 `pibot:theme` 与 `pibot:theme-preset`，设置 `html.classList`（`dark`）、`data-theme`、`data-theme-preset` 与 `<meta name="theme-color">`；`@web/src/lib/theme.ts` 提供 `useThemeMode()` 与 `useThemePreset()`（均基于 `useSyncExternalStore` 实现跨组件与跨标签页同步及 SSR 安全回退）。
-- **用户切换入口**：设置 → 通用（`@web/src/features/settings/modal/GeneralTab.tsx`）提供 `ThemeSwitcher` + `ThemePresetPicker` 色卡网格；全局 `Cmd+K` 命令面板（`@web/src/shell/CommandPalette.tsx`）支持直接检索并切换「主题风格：*」。
-- **Tailwind / Radix HSL 桥接变量**：`--background`、`--foreground`、`--card`、`--popover`、`--primary`、`--secondary`、`--muted`、`--accent`、`--destructive`、`--border`、`--input`、`--ring` 在 `@web/src/index.css` 中随各预设浅/深规则同步覆盖。
-- **沙盒微件同步列表**：`SYNCED_THEME_CSS_VARS`（`@web/src/lib/sandboxedIframe.ts`）会在主题明暗或风格变化时将 17 个核心 CSS 变量（含 `--accent-brand-fill`）推送至扩展 iframe；`SandboxedIframeBlock` 的 `MutationObserver` 同时监听 `class`、`data-theme`、`data-theme-preset` 与 `style`。
-- **WCAG AA 对比度门禁（已全预设修复并通过 `design:lint`）**：
-  - `button-primary`（`warm-neutral` 浅色）：`--accent-brand-fg`（`#ffffff`）on `--accent-brand-fill`（`#047857`）= `5.48:1`（取代原 `#059669` 的 `3.77:1`）；深色 `#051b11` on `#10b981` = `7.07:1`。
-  - `button-danger` / `button-danger-dark`：浅深两色统一使用 `--danger-fill`（`#e11d48`）+ `#ffffff` = `4.70:1`（取代原深色 `dark:bg-rose-500` 的 `3.67:1`）。
-  - `caption-muted` / `--text-muted`：`warm-neutral` 浅色 `#736d65` on `#fcfbf8` = `4.94:1`（on `#f5f3ee` = `4.61:1`），深色 `#8d877f` on `#181816` = `5.00:1`（on `#111110` = `5.31:1`）；压 `--bg-surface-2` 时 `warm-neutral` 浅色为 `4.34:1`（8 个浅/深组合里唯一低于 4.5 的一处，只用于时间戳、占位符这类非正文辅助信息），其余组合 `>= 4.58:1`。
-  - `--accent-brand` 只作图标、激活线、进度条与边框用色，不当正文或按钮文字：它压画布时 `warm-neutral` 浅色 `3.40:1`、`botanical-sage` 浅色 `4.45:1`（其余 6 个组合 `>= 4.72:1`）。要可读文字请用 `--accent-brand-fill` 或 `--text-*`。
-  - 因此「满足 WCAG AA `>= 4.5:1`」的准确范围是：正文与次级文字（`--text-primary` / `--text-secondary`）、`--text-muted` 压 `--bg-surface` 与 `--bg-canvas`、实心主按钮（`--accent-brand-fill` + `--accent-brand-fg`）、危险按钮（`--danger-fill` / `--danger-fill-hover` + `#ffffff`）；`--text-muted` 压 `--bg-surface-2`、以及把 `--accent-brand` 当文字用的场景不在其中。
+- **持久化与首屏防闪烁**：`@web/index.html` 内联脚本在首帧渲染前同时读取 `pibot:theme` 与 `pibot:theme-preset`，设置 `html.classList`（`dark`）、`data-theme`、`data-theme-preset` 与 `<meta name="theme-color">`；`@web/src/lib/theme.ts` 提供 `useThemeMode()` 与 `useThemePreset()`（均基于 `useSyncExternalStore` 实现跨组件与跨标签页同步及 SSR 安全回退），`ThemePresetMeta` 同时提供 `radii` 与包含 `sidebar`、`code`、`border` 的完整 `light`/`dark` 色板字段。
+- **用户切换入口**：设置 → 通用（`@web/src/features/settings/modal/GeneralTab.tsx`）提供 `ThemeSwitcher` + `ThemePresetPicker`（每个选项内嵌 `data-theme-swatch` 迷你双栏工作台色卡，直观呈现画布、侧栏、表面、用户气泡、代码块、品牌色与圆角锐度）；全局 `Cmd+K` 命令面板（`@web/src/shell/CommandPalette.tsx`）支持直接检索并切换「主题风格：*」。
+- **Tailwind / Radix HSL 桥接变量**：`--background`、`--foreground`、`--card`、`--popover`、`--primary`、`--secondary`、`--muted`、`--accent`、`--destructive`、`--border`、`--input`、`--ring` 在 `@web/src/index.css` 中随各预设浅/深规则同步覆盖；`@web/tailwind.config.js` 新增 `colors.sidebar`（`var(--bg-sidebar)`）与 `borderRadius.2xl`（`var(--radius-2xl)`）。
+- **沙盒微件同步列表**：`SYNCED_THEME_CSS_VARS`（`@web/src/lib/sandboxedIframe.ts`）会在主题明暗或风格变化时将 **27** 个核心 CSS 变量（含 `--bg-sidebar`、`--bg-code*`、`--text-code*`、`--border-code`、`--accent-brand-fill` 与 `--radius-xs`..`--radius-2xl`）推送至扩展 iframe；`SandboxedIframeBlock` 的 `MutationObserver` 同时监听 `class`、`data-theme`、`data-theme-preset` 与 `style`。
+- **WCAG AA 对比度门禁（全 8 组预设/明暗均通过 `>= 4.5:1` 校验）**：
+  - `button-primary`（`--accent-brand-fg` on `--accent-brand-fill`）：`warm-neutral` 浅色 `#ffffff` on `#047857` = `5.48:1`（深色 `#051b11` on `#10b981` = `7.07:1`）；`cool-slate` 为 `17.74:1` / `18.00:1`；`ocean-indigo` 为 `8.72:1` / `8.59:1`；`plum-violet` 为 `7.10:1` / `7.09:1`。
+  - `attachment-download-pill`（`--accent-brand-fill` on `--accent-brand-soft` 压 `--bg-elevated`）：`warm-neutral` 浅色 `4.80:1`、深色 `4.83:1`（压 `--bg-surface` 为 `4.66:1` / `5.57:1`）；`cool-slate` 为 `14.77:1` / `9.47:1`；`ocean-indigo` 为 `7.37:1` / `4.66:1`；`plum-violet` 为 `6.03:1` / `4.60:1`；悬停态反色使用 `--accent-brand-fg` on `--accent-brand-fill`（全预设 `>= 5.48:1`）。
+  - `button-danger` / `button-danger-dark`：浅深两色统一使用 `--danger-fill`（`#e11d48`）+ `#ffffff` = `4.70:1`，悬停 `--danger-fill-hover`（`#be123c`）+ `#ffffff` = `6.29:1`。
+  - `caption-muted` / `--text-muted`：`warm-neutral` 浅色 `#6c665e` 压 `--bg-surface`（`#fcfbf8`）= `5.48:1`、压 `--bg-canvas`（`#f5f3ee`）= `5.12:1`、压 `--bg-sidebar`（`#edeae2`）= `4.72:1`、压 `--bg-surface-2`（`#efece6`）= `4.81:1`、压 `--bg-elevated`（`#ffffff`）= `5.68:1`；深色 `#958f86` 压 `--bg-surface`（`#181816`）= `5.55:1`、压 `--bg-canvas`（`#111110`）= `5.89:1`、压 `--bg-sidebar`（`#141311`）= `5.79:1`、压 `--bg-surface-2`（`#21201d`）= `5.08:1`、压 `--bg-elevated`（`#252421`）= `4.84:1`。全 8 块的所有正文、次级、辅助、侧栏、气泡、代码块（`>= 14.13:1` / 次要 `>= 6.44:1`）与 Tooltip 组合均 `>= 4.5:1`。
+  - `--accent-brand` 只作图标、激活线、进度条与边框用色，不当正文或按钮文字：在 `warm-neutral` 浅色下压 `--bg-canvas` 为 `3.40:1`（压 `--bg-surface` 为 `3.64:1`；其余 7 个组合压 `--bg-canvas` 均 `>= 4.62:1`）。要可读文字请用 `--accent-brand-fill` 或 `--text-*`。
+  - 因此「满足 WCAG AA `>= 4.5:1`」的范围覆盖全 8 块的所有正文与次级文字（`--text-primary` / `--text-secondary`）、`--text-muted` 压五类表面（`--bg-surface` / `--bg-canvas` / `--bg-sidebar` / `--bg-surface-2` / `--bg-elevated`）、实心主按钮与下载胶囊（`--accent-brand-fill` + `--accent-brand-fg` / `--accent-brand-soft`）、危险按钮（`--danger-fill` / `--danger-fill-hover` + `#ffffff`）、用户气泡与代码块；只有把 `--accent-brand` 当文字用的场景不在其中。
 
 ## Typography
 
@@ -262,19 +269,23 @@ spacing:
 
 ## Elevation & Depth
 
-界面采用「发丝边框为主、轻柔暖调阴影为辅」的层次体系，不依靠强对比纯黑投影：
+界面采用「主题化边框对比度 + 分级阴影」的层次体系，四套预设在边线锐度与阴影氛围上各自独立调校：
 
-- **浅色模式阴影**：
+- **默认主题 `warm-neutral` 浅色模式阴影与边框**：边框采用轻柔暖纸发丝线（`--border-subtle: rgba(24, 23, 21, 0.085)`、`--border-strong: rgba(24, 23, 21, 0.17)`），阴影克制柔和：
   - `--shadow-xs`: `0 1px 2px rgba(24, 23, 21, 0.04)`（按钮、选中态侧栏项、工具卡片）
   - `--shadow-sm`: `0 1px 3px rgba(24, 23, 21, 0.06), 0 1px 2px rgba(24, 23, 21, 0.04)`（输入框静止态、Elevated 卡片）
   - `--shadow-md`: `0 8px 24px -4px rgba(24, 23, 21, 0.08), 0 2px 6px rgba(24, 23, 21, 0.04)`（输入框聚焦态、Tooltip、回到底部悬浮胶囊）
   - `--shadow-lg`: `0 20px 48px -12px rgba(24, 23, 21, 0.16), 0 4px 12px rgba(24, 23, 21, 0.06)`（模态弹窗、移动端抽屉）
-- **深色模式阴影**：改用阶梯式暖炭色亮度区分层级（`#111110` → `#181816` → `#21201d` → `#252421`），同时将阴影不透明度加深至 `0.25–0.65` 以维持浮层分离感。
+- **其他三套预设的边框与阴影性格**：
+  - `cool-slate`：高对比无偏色 1px 边框（`--border-subtle` / `--border-strong` 不透明度提升至 `0.16` / `0.32`），搭配平直利落的无漫散阴影（`--shadow-xs: 0 1px 0 ...`、`--shadow-sm: 0 1px 2px ...`）。
+  - `ocean-indigo`：中等对比海蓝边框（浅 `0.13/0.24`、深 `0.15/0.28`），搭配带蔚蓝冷调的环境光阴影（深色带 `rgba(56, 189, 248, 0.06..0.1)` 微光边缘）。
+  - `plum-violet`：高对比紫韵边框（浅 `0.16/0.29`、深 `0.18/0.32`），搭配浓郁梅紫调纵深阴影。
+- **深色模式层级**：除阴影加深至 `0.4–0.8` 维持浮层分离感外，表面明度随 `--bg-canvas` → `--bg-sidebar` → `--bg-surface` → `--bg-surface-2` → `--bg-elevated` 逐级抬升。
 - **毛玻璃与遮罩**：顶部聊天栏采用 `bg-[var(--bg-surface)]/85 backdrop-blur-md`；弹窗遮罩统一使用 `bg-black/45 backdrop-blur-xs`（或轻量抽屉 `bg-black/40 backdrop-blur-xs`）。
 
 ## Shapes
 
-圆角尺度遵循「外大内小」的嵌套原则，使用统一 CSS 圆角 Token，除状态点、切换开关、发送按钮与徽标胶囊使用全圆角外，其余容器避免尖锐直角。
+圆角尺度遵循「外大内小」的嵌套原则，8 个主题块全部显式定义 `--radius`、`--radius-xs`、`--radius-sm`、`--radius-md`、`--radius-lg`、`--radius-xl`、`--radius-2xl` 与 `--radius-pill`（Tailwind `rounded-2xl` 映射 `--radius-2xl`），让卡片与气泡轮廓随主题同步切换锐利度。下方 YAML 记录默认预设 `warm-neutral` 的基准圆角：
 
 ```yaml
 rounded:
@@ -288,10 +299,14 @@ rounded:
 
 ### 形状规则
 
-- **Token 对应关系**：`--radius-xs: 0.375rem`（`6px`）、`--radius-sm: 0.5rem`（`8px`）、`--radius-md: 0.75rem`（`12px`）、`--radius-lg: 1rem`（`16px`）、`--radius-xl: 1.25rem`（`20px`）、`--radius-pill: 9999px`。
+- **四套预设圆角尺度对照（`xs / sm / md / lg / xl / 2xl`）**：
+  - `warm-neutral`（均衡纸墨）：`6px / 8px / 12px / 16px / 20px / 20px`（`--radius: 12px`）
+  - `cool-slate`（锐利石墨）：`2px / 4px / 6px / 8px / 10px / 10px`（`--radius: 6px`，硬朗建筑直角感）
+  - `ocean-indigo`（深海蔚蓝）：`8px / 10px / 14px / 18px / 24px / 24px`（`--radius: 14px`，大弧度海湾柔角）
+  - `plum-violet`（暮光紫韵）：`6px / 8px / 12px / 15px / 18px / 18px`（`--radius: 12px`，适中丰润曲线）
 - **智能体头像（Squircle）**：所有 Bot 统一采用圆角方形容器（`xs: 5px`、`sm: 6px`、`md: 8px`、`lg: 12px`、`xl: 16px`），只通过图标与背景色区分职能，不做圆形/方形混用。
-- **用户消息气泡**：左下/左上/右下使用 `--radius-xl`（`20px`），右上角收紧为 `--radius-xs`（`6px`），形成清晰的右对齐对话方向感。
-- **工作卡与代码块**：外框使用 `rounded-2xl`（`16px`）或 `--radius-lg`，工作卡左侧附加 `3px` 状态色强调条。
+- **用户消息气泡**：左下/左上/右下使用 `--radius-xl`，右上角收紧为 `--radius-xs`，形成清晰的右对齐对话方向感。
+- **工作卡与代码块**：工作卡外框使用 `rounded-[var(--radius-lg)]`（左侧附加 `3px` 状态色强调条），附件卡使用 `--radius-lg`（Bot 交付）/ `--radius-md`（普通附件），输入框使用 `rounded-2xl`（`--radius-2xl`），代码块使用 `--radius-lg`。
 
 ## Motion & Micro-interaction
 
@@ -336,6 +351,14 @@ components:
     backgroundColor: "{colors.dark-canvas}"
     textColor: "{colors.dark-text-primary}"
     typography: "{typography.body-md}"
+  sidebar:
+    backgroundColor: "{colors.light-sidebar}"
+    textColor: "{colors.light-text-primary}"
+    typography: "{typography.body-sm}"
+  sidebar-dark:
+    backgroundColor: "{colors.dark-sidebar}"
+    textColor: "{colors.dark-text-primary}"
+    typography: "{typography.body-sm}"
   button-primary:
     backgroundColor: "{colors.light-brand-fill}"
     textColor: "{colors.light-brand-fg}"
@@ -426,12 +449,22 @@ components:
     typography: "{typography.label-sm}"
   attachment-download-pill:
     backgroundColor: "{colors.light-brand-soft-surface}"
-    textColor: "{colors.light-success-text}"
+    textColor: "{colors.light-brand-fill}"
     typography: "{typography.label-sm}"
     rounded: "{rounded.sm}"
   attachment-download-pill-dark:
     backgroundColor: "{colors.dark-brand-soft-surface}"
-    textColor: "{colors.dark-success-text}"
+    textColor: "{colors.dark-brand-fill}"
+    typography: "{typography.label-sm}"
+    rounded: "{rounded.sm}"
+  attachment-download-pill-hover:
+    backgroundColor: "{colors.light-brand-fill}"
+    textColor: "{colors.light-brand-fg}"
+    typography: "{typography.label-sm}"
+    rounded: "{rounded.sm}"
+  attachment-download-pill-hover-dark:
+    backgroundColor: "{colors.dark-brand-fill}"
+    textColor: "{colors.dark-brand-fg}"
     typography: "{typography.label-sm}"
     rounded: "{rounded.sm}"
   user-bubble:
@@ -540,9 +573,10 @@ components:
 
 ## Do's and Don'ts
 
-- **Do** 优先复用 `web/src/ui/` 原语（`Button`、`DialogShell`、`Sheet`、`SegmentedControl`、`StatusBadge`、`Surface`、`ThemePresetPicker`）和 CSS 变量 Token，不要在业务组件里散落裸写的 `bg-[#...]` 或重复状态样式。
-- **Do** 实心品牌按钮统一使用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`，实心危险按钮统一使用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`、悬停用 `hover:bg-[var(--danger-fill-hover,#be123c)]`，确保所有内置主题在浅/深模式下均满足 WCAG AA（`>= 4.5:1`）；图标、边框、细进度条与链接继续使用 `--accent-brand`。
-- **Do** 新增主题预设时同步维护 `@web/src/index.css`（`:root[data-theme-preset=...]` 与 `.dark` 规则）、`@web/src/lib/theme.ts`（`THEME_PRESETS` 与 `themeColorLight` / `themeColorDark`）、`@web/index.html`（首屏防闪烁映射）与 `@web/src/lib/sandboxedIframe.ts`（`SYNCED_THEME_CSS_VARS`），确保宿主页面、浏览器顶栏与沙盒微件一致切换。
-- **Don't** 把纯 Tailwind 色板（如硬编码 `emerald-500`、`rose-500`、`#111110`）当作不可覆盖的实心底色散落各处；非状态语义区域（进度条、选中话题、拖拽上传层、Tooltip）应优先消费 `--accent-brand*`、`--bg-tooltip` 与 `--bg-canvas`。
+- **Do** 优先复用 `web/src/ui/` 原语（`Button`、`DialogShell`、`Sheet`、`SegmentedControl`、`StatusBadge`、`Surface`（含 `variant="sidebar"`）、`ThemePresetPicker`）和 CSS 变量 Token，侧边栏/工作台使用 `--bg-sidebar`、代码块与工具输出使用 `--bg-code` / `--bg-code-header` / `--border-code`，卡片轮廓使用 `rounded-[var(--radius-*)]` 或 `rounded-2xl`（`--radius-2xl`），不要在业务组件里散落裸写的 `bg-[#...]` 或重复状态样式。
+- **Do** 实心品牌按钮统一使用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`，交付附件下载胶囊静置用 `bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill)]`、悬停反色用 `--accent-brand-fill` + `--accent-brand-fg`，实心危险按钮统一使用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`（悬停 `hover:bg-[var(--danger-fill-hover,#be123c)]`），确保全预设浅/深模式下均满足 WCAG AA（`>= 4.5:1`）；图标、边框、细进度条与链接继续使用 `--accent-brand`。
+- **Do** 压在半透明品牌底上的文字（`--accent-brand-soft`，或 `color-mix(in_srgb,var(--accent-brand)_N%,transparent)`）用 `text-[var(--text-primary)]`，不要用 `--accent-brand-fill`：后者叠在侧栏底色上时 warm 浅色只有 4.05:1、plum 浅色 4.58:1，过不了 AA；徽标仍保持 `bg-[var(--accent-brand-fill)] text-[var(--accent-brand-fg)]`。同理，落在侧栏里的描边/落点线 ring 用 `ring-[var(--bg-sidebar,var(--bg-surface))]`（侧栏底色已独立于 `--bg-surface`），否则浅色预设会出现表面色描边晕。
+- **Do** 新增主题预设时同步维护 `@web/src/index.css`（8 个 `:root[data-theme-preset=...]` / `.dark` 规则须保持完全一致的 Token 键集，含 `--bg-sidebar`、`--bg-code*` 与 `--radius*`）、`@web/src/lib/theme.ts`（`THEME_PRESETS` 与 `themeColorLight` / `themeColorDark`）、`@web/index.html`（首屏防闪烁映射）与 `@web/src/lib/sandboxedIframe.ts`（`SYNCED_THEME_CSS_VARS`），确保宿主页面、浏览器顶栏与沙盒微件一致切换。
+- **Don't** 把纯 Tailwind 色板（如非状态语义的硬编码 `emerald-*`、`stone-*`、`#191816`、`#111110`）当作不可覆盖的底色或边框散落各处；非状态语义区域（进度条、开关轨道、附件下载胶囊、拖拽上传层、代码块、Tooltip）应消费 `--accent-brand*`、`--bg-code*`、`--bg-tooltip` 与 `--border-subtle`/`--border-strong`。
 - **Don't** 单独用颜色区分状态；状态徽标必须保留圆点 + 文本标签，凭据输入框必须使用 `@web/src/components/SecretInput.tsx`。
 - **Don't** 用 JS 视口判断替代 CSS 断点，也不把流式高频状态塞回消息列表树。
