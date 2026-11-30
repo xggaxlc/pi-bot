@@ -37,7 +37,8 @@ const PRESET_OPTIONS: PresetOption[] = [
     title: '标准',
     subtitle: 'Standard',
     badge: '推荐',
-    badgeTone: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25',
+    badgeTone:
+      'bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)]',
     icon: Shield,
     description: '常规开发放行，工作区外写入拒绝，高危命令（如 rm -rf、sudo、force push 等）需审批。平衡安全与效率。',
   },

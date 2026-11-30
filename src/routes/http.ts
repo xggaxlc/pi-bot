@@ -3,7 +3,13 @@
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { compile, type Schema, type Static, type ValidationError, type Validator } from '@earendil-works/pi-schema';
-import { TemplateExistsError, TemplateNotFoundError } from '../domain/store.js';
+import {
+  ReorderBotNotFoundError,
+  ReorderGroupNotFoundError,
+  ReorderInvalidError,
+  TemplateExistsError,
+  TemplateNotFoundError,
+} from '../domain/store.js';
 
 export interface ParseJsonOptions<T = unknown> {
   fallback?: T;
@@ -139,4 +145,21 @@ export function templateFailure(c: Context, error: unknown) {
   // By type, not by message: the wording is not an API contract (D51).
   if (error instanceof TemplateNotFoundError) return c.json({ error: message, code: 'template_not_found' as const }, 404);
   return c.json({ error: message, code: 'template_invalid' as const }, 400);
+}
+
+/**
+ * 排序接口共用错误映射：不存在的 Bot / 分组返回 404，非法区段或重复 ID 返回 400。
+ */
+export function reorderFailure(c: Context, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof ReorderBotNotFoundError) {
+    return c.json({ error: message, code: 'bot_not_found' as const }, 404);
+  }
+  if (error instanceof ReorderGroupNotFoundError) {
+    return c.json({ error: message, code: 'group_not_found' as const }, 404);
+  }
+  if (error instanceof ReorderInvalidError) {
+    return c.json({ error: message, code: 'reorder_invalid' as const }, 400);
+  }
+  return c.json({ error: message, code: 'bad_request' as const }, 400);
 }

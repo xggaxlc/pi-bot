@@ -1,6 +1,6 @@
 {
   "name": "pi-bot",
-  "version": "0.38.18",
+  "version": "0.40.1",
   "description": "类 Grok Bot 的个人 Bot 平台：Bot 是一等公民，多 Bot 组队协作，pi-durable 持久化运行时",
   "main": "index.js",
   "bin": {
@@ -27,7 +27,8 @@
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
     "upgrade:rollback-check": "tsx scripts/rollback-check.ts",
-    "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts"
+    "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts",
+    "design:lint": "designmd lint DESIGN.md"
   },
   "keywords": [],
   "author": "",
@@ -47,6 +48,7 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
+    "@google/design.md": "^0.4.0",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
     "oxc-parser": "0.158.0",

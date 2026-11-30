@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { SettingSpec } from '../../types';
+import { Switch } from '../../ui/Switch';
 
 /** 千 token 显示：整数就写整数，非整数保留一位（402517 → 402.5）。 */
 export function formatTokensAsK(tokens: number): string {
@@ -103,23 +104,13 @@ export const SettingControl: React.FC<SettingControlProps> = ({
       </div>
 
       {spec.type === 'boolean' ? (
-        <button
+        <Switch
           id={id}
-          type="button"
-          role="switch"
-          aria-checked={draft === true}
+          checked={draft === true}
           disabled={disabled}
           onClick={() => onChange(draft !== true)}
-          className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed mt-0.5 ${
-            draft === true ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
-          }`}
-        >
-          <span
-            className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
-              draft === true ? 'translate-x-4' : ''
-            }`}
-          />
-        </button>
+          className="mt-0.5"
+        />
       ) : spec.type === 'enum' ? (
         <div className="relative flex-shrink-0">
           <select

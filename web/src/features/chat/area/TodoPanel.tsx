@@ -86,7 +86,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
           data-todo-toggle=""
           aria-expanded={expanded}
           aria-label={expanded ? '收起待办清单' : '展开待办清单'}
-          className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left cursor-pointer select-none rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
+          className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left cursor-pointer select-none rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-1.5 shrink-0">
@@ -108,7 +108,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
               title={`完成进度 ${percent}%`}
             >
               <div
-                className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                className="h-full bg-[var(--accent-brand)] rounded-full transition-all duration-300"
                 style={{ width: `${percent}%` }}
               />
             </div>
@@ -195,7 +195,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                 data-todo-status={item.status}
                 className={cn(
                   'group flex items-start gap-2 py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] transition-colors',
-                  isInProgress ? 'bg-[var(--bg-surface-2)]/70' : 'hover:bg-[var(--bg-surface-2)]/40',
+                  isInProgress ? 'bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)]' : 'hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_40%,transparent)]',
                 )}
               >
                 {onUpdateTodos ? (

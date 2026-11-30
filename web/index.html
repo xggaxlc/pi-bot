@@ -15,10 +15,21 @@
     <script>
       (function () {
         var mode = 'auto';
+        var preset = 'warm-neutral';
+        var themeColors = {
+          'warm-neutral': { light: '#f5f3ee', dark: '#111110' },
+          'cool-slate': { light: '#f0f3f6', dark: '#0d1117' },
+          'ocean-indigo': { light: '#d8e6f8', dark: '#060f21' },
+          'plum-violet': { light: '#ece4f8', dark: '#0e0917' },
+        };
         try {
           var stored = localStorage.getItem('pibot:theme');
           if (stored === 'light' || stored === 'dark' || stored === 'auto') {
             mode = stored;
+          }
+          var storedPreset = localStorage.getItem('pibot:theme-preset');
+          if (storedPreset && Object.prototype.hasOwnProperty.call(themeColors, storedPreset)) {
+            preset = storedPreset;
           }
         } catch (e) {}
         var isDark =
@@ -30,13 +41,17 @@
         var root = document.documentElement;
         root.classList.toggle('dark', isDark);
         root.dataset.theme = mode;
+        root.dataset.themePreset = preset;
         root.style.colorScheme = isDark ? 'dark' : 'light';
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute('content', isDark ? '#111110' : '#f5f3ee');
+        if (meta) {
+          var colors = themeColors[preset] || themeColors['warm-neutral'];
+          meta.setAttribute('content', isDark ? colors.dark : colors.light);
+        }
       })();
     </script>
   </head>
-  <body class="bg-[#f5f3ee] dark:bg-[#111110] text-[#181715] dark:text-[#f2f0ec] antialiased select-none font-sans overflow-hidden">
+  <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased select-none font-sans overflow-hidden">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

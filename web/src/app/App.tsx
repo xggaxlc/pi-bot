@@ -5,9 +5,12 @@ import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
 import { stoppableCount } from '../lib/stoppableCount';
 import {
+  INITIAL_TRANSCRIPT_STATE,
+  TRANSCRIPT_SYNC_ERROR,
   beginTranscriptSwitch,
   loadTranscript,
   nextTranscriptState,
+  resetStaleTranscriptWindow,
 } from '../lib/transcriptLoad';
 import { applyTranscriptLoad } from '../lib/transcriptSync';
 import { TooltipProvider } from '../components/Tooltip';
@@ -135,6 +138,9 @@ export default function App() {
 
   const sseLiveRef = useRef<string | null>(null);
   const transcriptSeqRef = useRef(0);
+  // 只在水合缓存 / 切 Bot 时递增：用来把「切走之后旧请求的 settle」丢掉。
+  // 不能跟 `transcriptSeqRef` 合用 —— 后台补拉也会推 `transcriptSeqRef`，拿它当 generation 会把在飞的加载误判过期。
+  const transcriptGenerationRef = useRef(0);
   const loadedWindowOwnerRef = useRef<{ botId: string; conversationId: string } | null>(null);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
@@ -160,6 +166,7 @@ export default function App() {
   // 切 Bot 时先清空再拉取，等待期不能挂着上一个 Bot 的对话；命中本地缓存时瞬间恢复当前 Bot 窗口并走增量同步。
   const loadConversation = useCallback(async (botId: string) => {
     const seq = ++transcriptSeqRef.current;
+    const generation = ++transcriptGenerationRef.current;
     const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
 
     const prevOwner = loadedWindowOwnerRef.current;
@@ -214,7 +221,7 @@ export default function App() {
         Boolean(detail.thread && detail.thread.kind === 'dm' && !detail.thread.archived && detail.thread.botId === targetBotId),
       onStart: () => {
         loadedWindowOwnerRef.current = null;
-        const started = beginTranscriptSwitch();
+        const started = beginTranscriptSwitch(INITIAL_TRANSCRIPT_STATE, generation);
         setTranscript(started.state);
         setEntries(started.entries);
         setTranscriptTruncated(started.truncated);
@@ -230,7 +237,19 @@ export default function App() {
         setTranscriptTruncated(cached.truncated);
         setEntriesCursor(cached.entriesCursor);
         setTopicSeq(cached.topicSeq);
-        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+        // 旧消息上屏，但这次加载还没结束：不是 success，而是「后台同步中」。
+        // success 只表示这一次加载真的结束（onLoaded / onError / onIdle），否则 loading 会提前落掉。
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'hydrate', generation, at: Date.now() }));
+      },
+      onSyncSettled: ({ ok }) => {
+        // 水合过缓存的那次增量同步结束：成功就收起提示，失败就在原地挂短句 + 重试，已画出的记录不动。
+        setTranscript((prev) =>
+          nextTranscriptState(prev, {
+            type: 'sync-settle',
+            generation,
+            error: ok ? null : TRANSCRIPT_SYNC_ERROR,
+          }),
+        );
       },
       onResolvedConversationId: (resolvedBotId, cid) => {
         setCachedDmConversationId(resolvedBotId, cid);
@@ -240,7 +259,8 @@ export default function App() {
         evictCachedTranscript(cid);
         if (store.get().threads.conversationId === cid) {
           loadedWindowOwnerRef.current = null;
-          const reset = beginTranscriptSwitch();
+          // 作废的只是「这次 fast path」：generation 沿用这一次 load 的值（见该函数的注释）。
+          const reset = resetStaleTranscriptWindow(generation);
           setTranscript(reset.state);
           setEntries(reset.entries);
           setTranscriptTruncated(reset.truncated);
@@ -271,7 +291,7 @@ export default function App() {
         setEntriesCursor(window.entriesCursor ?? null);
         setTopicSeq(window.topicSeq ?? null);
         setLiveState(window.live);
-        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'success', generation }));
         const nextSnapshot = {
           botId,
           conversationId: result.conversationId,
@@ -291,10 +311,11 @@ export default function App() {
         setEntriesCursor(null);
         setTopicSeq(null);
         setLiveState(null);
-        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'success', generation }));
       },
       onError: (message, cause, meta) => {
         if (meta?.hydratedFromCache) {
+          // 屏幕上还有旧消息：不整屏报错、不清空，失败由 `onSyncSettled` 写成顶部短句。
           console.warn('Background transcript sync failed; keeping cached window:', cause ?? message);
           return;
         }
@@ -306,7 +327,7 @@ export default function App() {
         setEntriesCursor(null);
         setTopicSeq(null);
         setLiveState(null);
-        setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message }));
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message, generation }));
       },
     });
   }, []);
@@ -331,8 +352,9 @@ export default function App() {
   useEffect(() => {
     if (!auth.required) return;
     transcriptSeqRef.current += 1;
+    transcriptGenerationRef.current += 1;
     loadedWindowOwnerRef.current = null;
-    const cleared = beginTranscriptSwitch();
+    const cleared = beginTranscriptSwitch(INITIAL_TRANSCRIPT_STATE, transcriptGenerationRef.current);
     setTranscript(cleared.state);
     setEntries(cleared.entries);
     setTranscriptTruncated(cleared.truncated);
@@ -527,7 +549,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void loadBootstrap()}
-            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
+            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
           >
             重新连接
           </button>
@@ -562,6 +584,8 @@ export default function App() {
           onCreateBot={handleCreateBotOpen}
           onCreateGroup={handleCreateGroupOpen}
           onMoveBot={botActions.handleMoveBot}
+          onReorderBots={botActions.handleReorderBots}
+          onReorderGroups={botActions.handleReorderGroups}
           onEditBot={handleEditBot}
           onCloneBot={handleCloneBot}
           onDeleteBot={botActions.handleDeleteBot}
@@ -578,6 +602,9 @@ export default function App() {
           transcriptTruncated={transcriptTruncated}
           transcriptLoading={transcript.loading}
           transcriptError={transcript.error}
+          transcriptSyncing={transcript.syncing}
+          transcriptSyncStartedAt={transcript.syncStartedAt}
+          transcriptSyncError={transcript.syncError}
           unreadHydrated={unreadHydrated}
           onRetryTranscript={handleRetryTranscript}
           tasks={tasks}

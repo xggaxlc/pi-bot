@@ -115,7 +115,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
 
   return (
     <div className="my-1.5 w-full max-w-xl min-w-0 text-xs select-none">
-      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/75 overflow-hidden shadow-xs min-w-0">
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_75%,transparent)] overflow-hidden shadow-xs min-w-0">
         {hasDetail ? (
           <button
             type="button"
@@ -135,7 +135,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         )}
 
         {expanded && (
-          <div className="p-3 bg-[#191816] text-stone-300 font-mono text-[11px] leading-relaxed border-t border-[var(--border-subtle)] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+          <div className="p-3 bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] font-mono text-[11px] leading-relaxed border-t border-[var(--border-code,rgba(255,255,255,0.1))] max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
             {error ? (
               <span className="inline-flex items-center gap-2 text-rose-300">
                 <span>{error}</span>

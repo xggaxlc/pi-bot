@@ -45,6 +45,8 @@ export function subagentAsTask(run: SubagentRun): HandoffTask {
     depth: 1,
     progress: run.progress,
     result: run.result,
+    ...(run.specChars !== undefined ? { specChars: run.specChars } : {}),
+    ...(run.resultChars !== undefined ? { resultChars: run.resultChars } : {}),
     error: run.error,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,

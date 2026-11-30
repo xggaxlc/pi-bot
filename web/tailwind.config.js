@@ -41,8 +41,9 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
-        // Warm Neutral semantic design tokens
+        // Semantic design tokens (multi-theme CSS variables)
         canvas: 'var(--bg-canvas)',
+        sidebar: 'var(--bg-sidebar)',
         surface: {
           DEFAULT: 'var(--bg-surface)',
           2: 'var(--bg-surface-2)',
@@ -60,6 +61,7 @@ export default {
         },
         brand: {
           DEFAULT: 'var(--accent-brand)',
+          fill: 'var(--accent-brand-fill)',
           foreground: 'var(--accent-brand-fg)',
           soft: 'var(--accent-brand-soft)',
         },
@@ -71,6 +73,7 @@ export default {
         lg: 'var(--shadow-lg)',
       },
       borderRadius: {
+        '2xl': 'var(--radius-2xl)',
         xl: 'var(--radius-xl)',
         lg: 'var(--radius-lg)',
         md: 'var(--radius-md)',

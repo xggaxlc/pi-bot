@@ -19,6 +19,7 @@ import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-s
 import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { projectClientThreadEntries } from './runtime/client-entry.js';
+import { projectClientWorkEvent } from './runtime/client-work.js';
 import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
 import { inspectSinceSeqSafety } from './runtime/since-seq-safety.js';
 import { registerApprovals } from './routes/approvals.js';
@@ -470,13 +471,14 @@ app.get('/api/events', async (c) => {
         // Global events go to every subscriber: one connection per tab carries this conversation *and* the
         // rest-of-app facts, so a page never needs a second EventSource (D45).
         if (botId && 'botId' in event.data && event.data.botId !== botId) return;
+        const projected = projectClientWorkEvent(event.type, event.data);
         if (initializing) {
           if (event.type === 'ext_card' || event.type === 'ext_state' || event.type === 'followup') {
-            pendingEvents.push({ type: event.type, data: event.data });
+            pendingEvents.push({ type: event.type, data: projected });
           }
           return;
         }
-        void send(event.type, event.data);
+        void send(event.type, projected);
       });
 
     let maxSentSeq = sinceSeq;

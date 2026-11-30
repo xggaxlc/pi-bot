@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronDown, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
-import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
+import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
 
@@ -105,10 +105,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   return (
     <div className="space-y-6">
       {/* 外观主题 */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3">
+      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] flex items-center justify-center shrink-0">
               <Palette className="w-4 h-4" />
             </div>
             <div>
@@ -121,6 +121,14 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <div className="shrink-0">
             <ThemeSwitcher size="sm" />
           </div>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[var(--text-primary)]">主题风格</span>
+            <span className="text-[11px] text-[var(--text-muted)]">点击卡片即时切换浅/深协调配色</span>
+          </div>
+          <ThemePresetPicker />
         </div>
       </section>
 

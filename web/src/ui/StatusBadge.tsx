@@ -36,7 +36,7 @@ const TONES: Record<WorkStatus, Tone> = {
   },
   cancelled: {
     pill: 'text-[var(--text-muted)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
-    dot: 'bg-[var(--text-muted)]/70',
+    dot: 'bg-[color-mix(in_srgb,var(--text-muted)_70%,transparent)]',
   },
   timeout: {
     pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',

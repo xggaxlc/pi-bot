@@ -11,9 +11,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
-import { api } from '../../lib/api';
+import { getAuthState } from '../../lib/auth';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
+import { fetchSubagentsForBot } from '../../lib/subagentsFetch';
+import { store } from '../../store/state';
 import { syncSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
@@ -63,14 +65,10 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
     function load() {
       // 页面在后台：一个请求都不发。切回前台由 `visibilitychange` 立刻补一次，不会留下空洞。
       if (!pageVisible(document.visibilityState)) return;
-      const startedAt = Date.now();
-      void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(botId)}`)
-        .then((list) => {
-          if (!cancelled) onSyncRuns(botId, Array.isArray(list) ? list : [], startedAt);
-        })
-        .catch(() => {
-          // 瞬时请求失败时保留已有 SSE / 缓存状态，不把运行中的分身清空
-        });
+      void fetchSubagentsForBot(botId, {
+        onSync: onSyncRuns,
+        shouldSkipSync: () => cancelled || getAuthState().required,
+      });
     }
 
     // 链式 `setTimeout` 而不是 `setInterval`：请求慢过间隔时不会叠请求，换档位也不会有旧定时器残留。
@@ -127,6 +125,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   const catalogModels = availableModels ?? storeModels;
 
   const activeBotId = activeBot?.id ?? null;
+  const transcriptLoading = useSlice((state) => state.threads.transcript.loading);
   // 分身缓存按 Bot 分桶：收起时挂在标题栏仍能展示当前运行中的分身（首次挂载拉一次 + SSE `subagent` 事件实时推送）；
   // 展开时才挂载 `SubagentRunsPoller` 做周期兜底轮询。
   const runs = useSlice(
@@ -138,29 +137,33 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     setSectionOpen(next);
   }, []);
 
-  // 折叠状态下首次挂载或切换 Bot 时单次同步当前分身快照（不设定时器，0 轮询），之后由 SSE `subagent` 事件实时驱动。
+  // 折叠状态下等主聊天首屏完成后单次同步当前分身快照（不设定时器、与 ChatMessageList 去重），避免切 Bot 时抢占带宽；之后由 SSE `subagent` 事件驱动。
   useEffect(() => {
     if (!activeBotId) return undefined;
     if (sectionOpen) {
       fetchedBotIdsRef.current.add(activeBotId);
       return undefined;
     }
+    if (transcriptLoading) return undefined;
     if (fetchedBotIdsRef.current.has(activeBotId)) return undefined;
     let cancelled = false;
-    const startedAt = Date.now();
-    void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(activeBotId)}`)
-      .then((list) => {
-        if (cancelled) return;
-        fetchedBotIdsRef.current.add(activeBotId);
-        syncSubagentRuns(activeBotId, Array.isArray(list) ? list : [], startedAt);
-      })
-      .catch(() => {
-        // 保持已有缓存/SSE 推送，允许后续切换或展开时重试
+    // 切 Bot 首帧子组件 effect 早于父组件 `loadConversation` 把 `transcript.loading` 置为 true；
+    // 让出一个 macrotask 确认主聊天窗口没有进入加载态后再拉取，避免无谓发请求又被取消。
+    const timer = setTimeout(() => {
+      if (cancelled || store.get().threads.transcript.loading) return;
+      void fetchSubagentsForBot(activeBotId, {
+        shouldSkipSync: () => cancelled || getAuthState().required,
+      }).then((list) => {
+        if (!cancelled && list !== null) {
+          fetchedBotIdsRef.current.add(activeBotId);
+        }
       });
+    }, 0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [activeBotId, sectionOpen]);
+  }, [activeBotId, sectionOpen, transcriptLoading]);
 
   // 有东西在动吗：分身运行/排队中，或当前会话正在生成。决定用 15 秒还是 60 秒那一档（见 `lib/pollSchedule`）。
   const busy = botBusy || runs.some((run) => run.status === 'running' || run.status === 'queued');

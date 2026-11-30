@@ -365,10 +365,10 @@ function composite(
   return [0, 1, 2].map((i) => Math.round(fg[i]! * alpha + bg[i]! * (1 - alpha))) as [number, number, number];
 }
 
-const EMERALD_700: [number, number, number] = [4, 120, 87]; // #047857
-const EMERALD_800: [number, number, number] = [6, 95, 70]; // #065f46
-const EMERALD_300: [number, number, number] = [110, 231, 183]; // #6ee7b7
-const EMERALD_200: [number, number, number] = [167, 243, 208]; // #a7f3d0
+const BRAND_FILL_LIGHT: [number, number, number] = [4, 120, 87]; // --accent-brand-fill 亮色 #047857
+const BRAND_FG_LIGHT: [number, number, number] = [255, 255, 255]; // --accent-brand-fg 亮色 #ffffff
+const BRAND_FILL_DARK: [number, number, number] = [16, 185, 129]; // --accent-brand-fill 暗色 #10b981
+const BRAND_FG_DARK: [number, number, number] = [5, 27, 17]; // --accent-brand-fg 暗色 #051b11
 const BRAND_LIGHT: [number, number, number] = [5, 150, 105]; // --accent-brand 亮色 #059669
 const BRAND_DARK: [number, number, number] = [16, 185, 129]; // --accent-brand 暗色 #10b981
 const CARD_LIGHT: [number, number, number] = [255, 255, 255]; // --bg-elevated 亮色
@@ -381,46 +381,70 @@ test('附件卡「下载」胶囊、删除点击区与焦点环：亮色 AA 达�
       entryId: 'e-1',
       conversationId: 'conv-1',
       deletable: true,
-      attachments: [{ name: 'report.csv', kind: 'text', url: '/api/bots/b1/uploads/report.csv', bytes: 2048 }],
+      attachments: [
+        { name: 'report.csv', kind: 'text', url: '/api/bots/b1/uploads/report.csv', bytes: 2048 },
+        { name: 'artifact.bin', kind: 'file', url: '/api/bots/b1/uploads/artifact.bin', bytes: 512 },
+      ],
     }),
   );
 
-  // A1 前景色改了档：亮色 emerald-700 / 暗色 emerald-300，hover 再深一档（emerald-800 / emerald-200）。
+  // A1 下载胶囊统一走品牌填充/前景 token，随多主题预设切换且全预设 WCAG AA >= 4.5:1。
+  const downloadPillMatch = botHtml.match(
+    /<span class="([^"]+)">\s*<svg[^>]*lucide-download[\s\S]*?<\/svg>\s*<span[^>]*>下载<\/span>\s*<\/span>/,
+  );
+  assert.ok(downloadPillMatch, '应渲染 bot 下载胶囊');
+  const pillClass = downloadPillMatch[1]!;
+
+  assert.ok(pillClass.includes('bg-[var(--accent-brand-soft)]'), '下载胶囊静置底色应使用 --accent-brand-soft');
+  assert.ok(pillClass.includes('text-[var(--accent-brand-fill)]'), '下载胶囊静置前景应使用 --accent-brand-fill');
   assert.ok(
-    botHtml.includes('text-emerald-700 dark:text-emerald-300'),
-    '胶囊前景必须换成 emerald-700 / dark:emerald-300',
+    pillClass.includes('group-hover/download:bg-[var(--accent-brand-fill)]'),
+    '下载胶囊 hover 底色应使用 --accent-brand-fill',
   );
-  assert.equal(
-    /font-semibold text-\[var\(--accent-brand\)\]/.test(botHtml),
-    false,
-    '胶囊不再直接用 --accent-brand 当亮色前景（#059669 压 soft 只有 3.26:1）',
+  assert.ok(
+    pillClass.includes('group-hover/download:text-[var(--accent-brand-fg)]'),
+    '下载胶囊 hover 前景应使用 --accent-brand-fg',
   );
-  assert.ok(botHtml.includes('group-hover/download:text-emerald-800'), 'hover 用更深一档前景');
-  assert.ok(botHtml.includes('dark:group-hover/download:text-emerald-200'), '暗色 hover 用更浅一档前景');
-  assert.equal(
-    botHtml.includes('group-hover/download:bg-[var(--accent-brand)]'),
-    false,
-    'hover 反色（白字压 #059669 = 3.77:1）必须去掉',
+  for (const forbidden of [
+    'text-emerald-700',
+    'dark:text-emerald-300',
+    'group-hover/download:text-emerald-800',
+    'dark:group-hover/download:text-emerald-200',
+    'text-[var(--accent-brand)]',
+    'group-hover/download:bg-[var(--accent-brand)]',
+  ]) {
+    assert.equal(pillClass.includes(forbidden), false, `下载胶囊不应再使用硬编码或低对比类 ${forbidden}`);
+  }
+  // 未知扩展名的 bot 附件图标与卡片边框也不应硬编码 emerald-500/25 或 stone-400/70
+  assert.ok(
+    botHtml.includes('border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)]'),
+    'bot 默认附件图标使用基于 --accent-brand 的混色边框',
   );
+  const unknownBotCard = botHtml.match(/<a[^>]*data-attachment-file="artifact\.bin"[\s\S]*?<\/a>/)?.[0] ?? '';
+  assert.ok(unknownBotCard.length > 0, '应渲染 artifact.bin 附件卡');
+  assert.equal(unknownBotCard.includes('border-emerald-500/25'), false, 'bot 默认附件图标不再硬编码 border-emerald-500/25');
+  assert.equal(botHtml.includes('stone-400/70'), false, '附件卡片 hover 边框不再硬编码 stone-400/70');
+  assert.ok(botHtml.includes('var(--border-subtle)'), '附件卡片边框使用 --border-subtle');
+  assert.ok(botHtml.includes('var(--border-strong)'), '附件卡片 hover 边框使用 --border-strong');
 
-  // 实测色值算的对比度（背景是 rgba 令牌压在 --bg-elevated 上的合成色）。
+  // 实测色值算的对比度（静置为 --accent-brand-fill on --accent-brand-soft@elevated，hover 为 --accent-brand-fg on --accent-brand-fill）。
   const lightRestBg = composite(BRAND_LIGHT, 0.11, CARD_LIGHT);
-  const lightHoverBg = composite(BRAND_LIGHT, 0.2, CARD_LIGHT);
   const darkRestBg = composite(BRAND_DARK, 0.15, CARD_DARK);
-  const darkHoverBg = composite(BRAND_DARK, 0.25, CARD_DARK);
 
-  const lightRest = contrastRatio(EMERALD_700, lightRestBg);
-  const lightHover = contrastRatio(EMERALD_800, lightHoverBg);
-  const darkRest = contrastRatio(EMERALD_300, darkRestBg);
-  const darkHover = contrastRatio(EMERALD_200, darkHoverBg);
+  const lightRest = contrastRatio(BRAND_FILL_LIGHT, lightRestBg);
+  const lightHover = contrastRatio(BRAND_FG_LIGHT, BRAND_FILL_LIGHT);
+  const darkRest = contrastRatio(BRAND_FILL_DARK, darkRestBg);
+  const darkHover = contrastRatio(BRAND_FG_DARK, BRAND_FILL_DARK);
   const previousLightRest = contrastRatio(BRAND_LIGHT, lightRestBg);
+  const previousLightHover = contrastRatio(BRAND_FG_LIGHT, BRAND_LIGHT);
 
   assert.ok(lightRest >= 4.5, `亮色静置 ${lightRest.toFixed(2)}:1 需 ≥ 4.5`);
   assert.ok(lightHover >= 4.5, `亮色 hover ${lightHover.toFixed(2)}:1 需 ≥ 4.5`);
   assert.ok(darkRest >= 4.5, `暗色静置 ${darkRest.toFixed(2)}:1 需 ≥ 4.5`);
   assert.ok(darkHover >= 4.5, `暗色 hover ${darkHover.toFixed(2)}:1 需 ≥ 4.5`);
-  // 负对照的算式基线：旧配色确实不过线，否则上面四条断言等于没测。
+  // 负对照的算式基线：若直接使用 --accent-brand 当前景或 hover 底色，在亮色下确实不过线。
   assert.ok(previousLightRest < 4.5, `旧配色亮色静置 ${previousLightRest.toFixed(2)}:1 本就不达标`);
+  assert.ok(previousLightHover < 4.5, `旧配色亮色 hover ${previousLightHover.toFixed(2)}:1 本就不达标`);
 
   // A2 窄容器：`sm:min-w-[260px]` 会压过 max-w-full，下限降到 200px。
   assert.equal(botHtml.includes('sm:min-w-[260px]'), false, '不再用 260px 的 min-width');

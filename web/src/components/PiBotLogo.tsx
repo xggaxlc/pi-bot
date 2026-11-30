@@ -26,13 +26,13 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
       >
         <defs>
           <linearGradient id="pibot-glyph-grad" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#10b981" />
-            <stop offset="100%" stopColor="#059669" />
+            <stop offset="0%" stopColor="var(--accent-brand, #10b981)" />
+            <stop offset="100%" stopColor="var(--accent-brand-fill, #059669)" />
           </linearGradient>
         </defs>
         {/* Antenna */}
-        <line x1="50" y1="15" x2="50" y2="25" stroke="#10b981" strokeWidth="4.5" strokeLinecap="round" />
-        <circle cx="50" cy="13" r="5" fill="#34d399" />
+        <line x1="50" y1="15" x2="50" y2="25" stroke="var(--accent-brand, #10b981)" strokeWidth="4.5" strokeLinecap="round" />
+        <circle cx="50" cy="13" r="5" fill="color-mix(in srgb, var(--accent-brand, #34d399) 75%, white)" />
         <circle cx="51.5" cy="11.5" r="1.8" fill="#ffffff" />
 
         {/* Left Pi Leg */}
@@ -63,11 +63,17 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
         {/* Robot Eyes */}
         <circle cx="36" cy="51" r="5.5" fill="#ffffff" />
         <circle cx="64" cy="51" r="5.5" fill="#ffffff" />
-        <circle cx="37.5" cy="50" r="2.2" fill="#047857" />
-        <circle cx="65.5" cy="50" r="2.2" fill="#047857" />
+        <circle cx="37.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
+        <circle cx="65.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
 
         {/* Smile */}
-        <path d="M 46 56 Q 50 60 54 56" stroke="#34d399" strokeWidth="3" strokeLinecap="round" fill="none" />
+        <path
+          d="M 46 56 Q 50 60 54 56"
+          stroke="color-mix(in srgb, var(--accent-brand, #34d399) 75%, white)"
+          strokeWidth="3"
+          strokeLinecap="round"
+          fill="none"
+        />
       </svg>
     );
   }
@@ -84,21 +90,29 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
     >
       <defs>
         <linearGradient id="pibot-badge-grad" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#10b981" />
-          <stop offset="100%" stopColor="#059669" />
+          <stop offset="0%" stopColor="color-mix(in srgb, var(--accent-brand, #10b981) 80%, white)" />
+          <stop offset="100%" stopColor="var(--accent-brand, #059669)" />
         </linearGradient>
         <linearGradient id="pibot-badge-bg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1f1e1b" />
-          <stop offset="100%" stopColor="#111110" />
+          <stop offset="0%" stopColor="var(--bg-code-header, #1f1e1b)" />
+          <stop offset="100%" stopColor="var(--bg-code, #111110)" />
         </linearGradient>
       </defs>
       {/* Background container */}
       <rect width="100" height="100" rx="24" fill="url(#pibot-badge-bg)" />
-      <rect x="1" y="1" width="98" height="98" rx="23" stroke="#33312c" strokeWidth="2" />
+      <rect x="1" y="1" width="98" height="98" rx="23" stroke="var(--border-code, #33312c)" strokeWidth="2" />
 
       {/* Antenna */}
-      <line x1="50" y1="15" x2="50" y2="25" stroke="#10b981" strokeWidth="4.5" strokeLinecap="round" />
-      <circle cx="50" cy="13" r="5" fill="#34d399" />
+      <line
+        x1="50"
+        y1="15"
+        x2="50"
+        y2="25"
+        stroke="color-mix(in srgb, var(--accent-brand, #10b981) 85%, white)"
+        strokeWidth="4.5"
+        strokeLinecap="round"
+      />
+      <circle cx="50" cy="13" r="5" fill="color-mix(in srgb, var(--accent-brand, #34d399) 70%, white)" />
       <circle cx="51.5" cy="11.5" r="1.8" fill="#ffffff" />
 
       {/* Left Pi Leg */}
@@ -129,11 +143,17 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
       {/* Robot Eyes */}
       <circle cx="36" cy="51" r="5.5" fill="#ffffff" />
       <circle cx="64" cy="51" r="5.5" fill="#ffffff" />
-      <circle cx="37.5" cy="50" r="2.2" fill="#047857" />
-      <circle cx="65.5" cy="50" r="2.2" fill="#047857" />
+      <circle cx="37.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
+      <circle cx="65.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
 
       {/* Smile */}
-      <path d="M 46 56 Q 50 60 54 56" stroke="#34d399" strokeWidth="3" strokeLinecap="round" fill="none" />
+      <path
+        d="M 46 56 Q 50 60 54 56"
+        stroke="color-mix(in srgb, var(--accent-brand, #34d399) 70%, white)"
+        strokeWidth="3"
+        strokeLinecap="round"
+        fill="none"
+      />
     </svg>
   );
 };

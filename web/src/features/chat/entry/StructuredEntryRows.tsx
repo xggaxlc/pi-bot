@@ -35,7 +35,7 @@ export const SystemNoteRow: React.FC<{
 
   return (
     <div className="my-2 flex justify-center px-4" role="note" data-thread-note="">
-      <span className="inline-block max-w-xl rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 px-3.5 py-1 text-center text-[11.5px] text-[var(--text-muted)] whitespace-pre-wrap break-words">
+      <span className="inline-block max-w-xl rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] px-3.5 py-1 text-center text-[11.5px] text-[var(--text-muted)] whitespace-pre-wrap break-words">
         {noteText}
       </span>
     </div>
@@ -307,7 +307,7 @@ export const LegacyTaskReportRow: React.FC<{
       <div className="border border-[var(--border-subtle)] bg-[var(--bg-elevated)] rounded-[var(--radius-lg)] shadow-xs overflow-hidden">
         <div
           onClick={() => onToggleReport(rowKey)}
-          className="flex items-center justify-between p-2.5 bg-[var(--bg-surface-2)]/50 hover:bg-[var(--bg-hover)] cursor-pointer select-none transition-colors"
+          className="flex items-center justify-between p-2.5 bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] hover:bg-[var(--bg-hover)] cursor-pointer select-none transition-colors"
         >
           <div className="flex items-center gap-2 overflow-hidden pr-2">
             {expanded ? (

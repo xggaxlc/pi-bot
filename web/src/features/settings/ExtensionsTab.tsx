@@ -322,7 +322,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
             onClick={onToggleEnabled}
             className={`px-2.5 py-1 rounded-md border text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
               ext.enabled
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                ? 'border-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
@@ -340,7 +340,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
 
       {/* Expanded management panel */}
       {expanded && (
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 space-y-3.5 text-xs">
+        <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_40%,transparent)] p-3 space-y-3.5 text-xs">
           {/* Tools list */}
           {ext.tools.length > 0 && (
             <div className="space-y-1.5">
@@ -399,6 +399,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                     name={`ext-scope-${ext.id}`}
                     checked={scopeDraft.scope === opt.value}
                     onChange={() => setScopeDraft((prev) => ({ ...prev, scope: opt.value }))}
+                    className="accent-[var(--accent-brand)]"
                   />
                   <span>{opt.label}</span>
                 </label>
@@ -418,6 +419,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleBotInList('bots', bot.id)}
+                        className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                       />
                       <span>{bot.name}</span>
                     </label>
@@ -441,6 +443,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                           type="checkbox"
                           checked={excluded}
                           onChange={() => toggleBotInList('deny', bot.id)}
+                          className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                         />
                         <span>排除 {bot.name}</span>
                       </label>
@@ -485,6 +488,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                             onChange={(e) =>
                               setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.checked }))
                             }
+                            className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                           />
                           <span>{val ? '开启' : '关闭'}</span>
                         </label>
@@ -944,7 +948,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
     )}
 
     {/* Security & Approval boundary note */}
-    <div className="px-3 py-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 flex items-start gap-2 text-[11px] text-[var(--text-muted)] leading-relaxed">
+    <div className="px-3 py-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_60%,transparent)] flex items-start gap-2 text-[11px] text-[var(--text-muted)] leading-relaxed">
       <Shield className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--text-secondary)]" />
       <span>
         扩展在独立子进程中运行以保证平台稳定；Node 扩展代码以当前用户权限执行，请只安装信任来源或由你确认的扩展。扩展工具的审批行为遵循「安全」页签的全局预设（严格 / 标准 / 放行）。

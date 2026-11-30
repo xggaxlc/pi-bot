@@ -20,7 +20,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
   disabled,
   onSave,
 }) => (
-  <div className="sticky bottom-0 z-10 px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-sm flex items-center justify-between gap-3 flex-shrink-0">
+  <div className="sticky bottom-0 z-10 px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-sm flex items-center justify-between gap-3 flex-shrink-0">
     <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
       {retentionConfirm ? (
         <>

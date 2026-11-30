@@ -5,6 +5,7 @@ import { ContextRing } from '../../../components/ContextRing';
 import { Hint } from '../../../components/Tooltip';
 import { Kbd } from '../../../ui/Kbd';
 import { ChatHeaderMoreMenu } from './ChatHeaderMoreMenu';
+import { TranscriptSyncHeaderHint } from './TranscriptStates';
 import {
   CalendarClock,
   Menu,
@@ -30,6 +31,9 @@ export interface ChatHeaderBarProps {
   desktopOpen?: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
+  transcriptSyncing?: boolean;
+  transcriptSyncStartedAt?: number | null;
+  transcriptSyncError?: string | null;
   /** 窄屏「更多」菜单的受控开合（静态渲染测试与截图证据用）；不传则菜单自己管。 */
   moreMenuOpen?: boolean;
   onMoreMenuOpenChange?: (open: boolean) => void;
@@ -64,6 +68,9 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   desktopOpen = false,
   rightPanelOpen,
   hasRunningTasks,
+  transcriptSyncing = false,
+  transcriptSyncStartedAt = null,
+  transcriptSyncError = null,
   moreMenuOpen,
   onMoreMenuOpenChange,
   onOpenMobileMenu,
@@ -74,8 +81,8 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onToggleDesktop,
   onToggleRightPanel,
 }) => (
-  <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
-    <div className="flex items-center gap-2 min-w-0">
+  <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_85%,transparent)] backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
+    <div className="flex items-center gap-2 min-w-0 overflow-hidden">
       <Hint label="打开智能体列表">
         <button
           type="button"
@@ -96,6 +103,12 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
         {activeBot?.name || '选择一个智能体'}
       </span>
+
+      <TranscriptSyncHeaderHint
+        syncing={transcriptSyncing}
+        startedAt={transcriptSyncStartedAt}
+        error={transcriptSyncError}
+      />
     </div>
 
     <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
@@ -139,7 +152,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
               type="button"
               onClick={onOpenCommandPalette}
               aria-label="打开命令面板"
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <Search className="w-3 h-3 text-[var(--text-muted)]" />
               <Kbd>⌘K</Kbd>
@@ -165,7 +178,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
                 runningBotSchedulesCount > 0
                   ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25'
                   : enabledBotSchedulesCount > 0
-                    ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[var(--accent-brand)]/25 hover:brightness-95'
+                    ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >

@@ -229,7 +229,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             type="button"
             onClick={handleSave}
             disabled={saving || !nameDraft.trim() || !valueDraft.trim()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             {saving ? '保存中…' : '保存凭据'}

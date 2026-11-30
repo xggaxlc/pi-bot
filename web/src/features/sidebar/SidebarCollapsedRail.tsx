@@ -54,7 +54,8 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
               <span
                 aria-hidden="true"
                 className={cn(
-                  'absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-canvas)]',
+                  'absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full ring-2',
+                  isActive ? 'ring-[var(--bg-elevated)]' : 'ring-[var(--bg-sidebar,var(--bg-surface))]',
                   status === 'running' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500',
                 )}
               />

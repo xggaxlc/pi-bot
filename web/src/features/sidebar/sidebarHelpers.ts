@@ -1,4 +1,11 @@
-import { ApprovalRequest, BotConfig, BotGroup, ScheduledTask } from '../../types';
+import {
+  ApprovalRequest,
+  BotConfig,
+  BotGroup,
+  ReorderBotsRequest,
+  ReorderGroupsRequest,
+  ScheduledTask,
+} from '../../types';
 import { UNREAD_COUNT_CAP } from '../../lib/unread';
 
 /**
@@ -65,7 +72,36 @@ export const botStatusHint = (status: BotStatus, unread: number): string =>
       ? '正在思考与执行工作中'
       : status === 'waiting' ? '等待你的答复' : '空闲：没有未读，也没有正在执行的工作';
 
-/** 分组排序：置顶分组排在前面，组内保持原顺序。 */
+/** 升序序号比较：已明确排序的项排在未设置排序（`undefined`）的新增项之前。 */
+export function compareOrderNumbers(a: number | undefined, b: number | undefined): number {
+  if (a !== undefined && b !== undefined) return a - b;
+  if (a !== undefined) return -1;
+  if (b !== undefined) return 1;
+  return 0;
+}
+
+/** 置顶 Bot 排序：优先按 `pinnedOrder`，再按 `sortOrder`、`createdAt`、`id`。 */
+export function sortPinnedBots(bots: readonly BotConfig[]): BotConfig[] {
+  return [...bots].sort(
+    (a, b) =>
+      compareOrderNumbers(a.pinnedOrder, b.pinnedOrder) ||
+      compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+/** 分组内 / 未分组区 Bot 排序：按 `sortOrder`、`createdAt`、`id`。 */
+export function sortSectionBots(bots: readonly BotConfig[]): BotConfig[] {
+  return [...bots].sort(
+    (a, b) =>
+      compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+/** 分组排序：置顶分组排在前面（按 `pinnedOrder`），未置顶分组在后（按 `sortOrder`），缺省按创建时间。 */
 export function sortSidebarGroups(groups: BotGroup[]): BotGroup[] {
   const pinned: BotGroup[] = [];
   const unpinned: BotGroup[] = [];
@@ -73,26 +109,214 @@ export function sortSidebarGroups(groups: BotGroup[]): BotGroup[] {
     if (group.pinned) pinned.push(group);
     else unpinned.push(group);
   }
+  pinned.sort(
+    (a, b) =>
+      compareOrderNumbers(a.pinnedOrder, b.pinnedOrder) ||
+      compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
+  unpinned.sort(
+    (a, b) =>
+      compareOrderNumbers(a.sortOrder, b.sortOrder) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
   return [...pinned, ...unpinned];
 }
 
-/** 按置顶、分组、未分组拆分可见 Bot 列表。 */
-export function groupUnpinnedBots(unpinnedBots: BotConfig[]): {
+/**
+ * 解析 Bot 所属的规范分组 ID（优先精确匹配 `group.id`，其次回退旧数据 `group.name`）。
+ * 确保同名/跨 ID 分组不会互相抢占成员，且统一归并到规范 `group.id`。
+ */
+export function resolveBotGroupId(
+  bot: Pick<BotConfig, 'group'> | undefined,
+  groups: readonly BotGroup[],
+): string | null {
+  const raw = bot?.group;
+  if (!raw) return null;
+  const byId = groups.find((g) => g.id === raw);
+  if (byId) return byId.id;
+  const byName = groups.find((g) => g.name === raw);
+  return byName ? byName.id : raw;
+}
+
+/** 按置顶、分组、未分组拆分可见 Bot 列表（每组内已按顺序排好）。 */
+export function groupUnpinnedBots(
+  unpinnedBots: BotConfig[],
+  groups?: readonly BotGroup[],
+): {
   groupMap: Map<string, BotConfig[]>;
   ungroupedBots: BotConfig[];
 } {
   const groupMap = new Map<string, BotConfig[]>();
   const ungroupedBots: BotConfig[] = [];
-  for (const bot of unpinnedBots) {
-    if (bot.group) {
-      const list = groupMap.get(bot.group) || [];
+  for (const bot of sortSectionBots(unpinnedBots)) {
+    const resolvedGroup = groups ? resolveBotGroupId(bot, groups) : bot.group || null;
+    if (resolvedGroup) {
+      const list = groupMap.get(resolvedGroup) || [];
       list.push(bot);
-      groupMap.set(bot.group, list);
+      groupMap.set(resolvedGroup, list);
     } else {
       ungroupedBots.push(bot);
     }
   }
   return { groupMap, ungroupedBots };
+}
+
+export type BotDropTarget =
+  | { section: 'pinned'; index: number }
+  | { section: 'group'; groupId: string; index: number }
+  | { section: 'ungrouped'; index: number };
+
+export type BotReorderPlan =
+  | { ok: false }
+  | { ok: true; changed: false }
+  | {
+      ok: true;
+      changed: true;
+      payload: ReorderBotsRequest;
+      nextBots: BotConfig[];
+      insertIndex: number;
+    };
+
+/** 计算 Bot 拖拽或键盘移位后的重排请求与乐观状态；强制隔离置顶区与非置顶区。 */
+export function planBotReorder(params: {
+  bots: readonly BotConfig[];
+  groups: readonly BotGroup[];
+  botId: string;
+  target: BotDropTarget;
+}): BotReorderPlan {
+  const { bots, groups, botId, target } = params;
+  const dragged = bots.find((bot) => bot.id === botId);
+  if (!dragged || dragged.hidden) return { ok: false };
+
+  const isPinnedBot = dragged.pinned === true;
+  if (target.section === 'pinned' && !isPinnedBot) return { ok: false };
+  if (target.section !== 'pinned' && isPinnedBot) return { ok: false };
+
+  let current: BotConfig[];
+  let targetGroup: BotGroup | undefined;
+  if (target.section === 'pinned') {
+    current = sortPinnedBots(bots.filter((bot) => !bot.hidden && bot.pinned === true));
+  } else if (target.section === 'group') {
+    targetGroup = groups.find((group) => group.id === target.groupId);
+    if (!targetGroup) return { ok: false };
+    current = sortSectionBots(
+      bots.filter(
+        (bot) =>
+          !bot.hidden &&
+          bot.pinned !== true &&
+          resolveBotGroupId(bot, groups) === targetGroup!.id,
+      ),
+    );
+  } else {
+    current = sortSectionBots(bots.filter((bot) => !bot.hidden && bot.pinned !== true && !bot.group));
+  }
+
+  const oldIndex = current.findIndex((bot) => bot.id === botId);
+  const clampedTarget = Math.max(0, Math.min(target.index, current.length));
+  const insertAt = oldIndex !== -1 && clampedTarget > oldIndex ? clampedTarget - 1 : clampedTarget;
+  if (oldIndex !== -1 && insertAt === oldIndex) {
+    return { ok: true, changed: false };
+  }
+
+  const reordered = current.filter((bot) => bot.id !== botId);
+  reordered.splice(insertAt, 0, dragged);
+  const botIds = reordered.map((bot) => bot.id);
+  const idToOrder = new Map(botIds.map((id, idx) => [id, idx]));
+  const orderField = target.section === 'pinned' ? 'pinnedOrder' : 'sortOrder';
+
+  const sameHiddenBucket = (bot: BotConfig): boolean => {
+    if (!bot.hidden || idToOrder.has(bot.id)) return false;
+    if (target.section === 'pinned') return bot.pinned === true;
+    if (target.section === 'group') {
+      return bot.pinned !== true && resolveBotGroupId(bot, groups) === targetGroup!.id;
+    }
+    return bot.pinned !== true && !bot.group;
+  };
+  const hiddenWithOrder = sortSectionBots(
+    bots.filter((bot) => sameHiddenBucket(bot) && bot[orderField] !== undefined),
+  );
+  hiddenWithOrder.forEach((bot, offset) => {
+    idToOrder.set(bot.id, botIds.length + offset);
+  });
+
+  const targetGroupId = target.section === 'group' ? target.groupId : target.section === 'ungrouped' ? null : undefined;
+  const nextBots = sortSectionBots(
+    bots.map((bot) => {
+      const nextOrder = idToOrder.get(bot.id);
+      if (nextOrder === undefined) return bot;
+      return {
+        ...bot,
+        ...(targetGroupId !== undefined ? { group: targetGroupId } : {}),
+        [orderField]: nextOrder,
+      };
+    }),
+  );
+
+  return {
+    ok: true,
+    changed: true,
+    payload: {
+      section: target.section,
+      ...(target.section === 'group' ? { groupId: target.groupId } : {}),
+      botIds,
+    },
+    nextBots,
+    insertIndex: insertAt,
+  };
+}
+
+export type GroupReorderPlan =
+  | { ok: false }
+  | { ok: true; changed: false }
+  | {
+      ok: true;
+      changed: true;
+      payload: ReorderGroupsRequest;
+      nextGroups: BotGroup[];
+      insertIndex: number;
+    };
+
+/** 计算分组拖拽或键盘移位后的重排请求与乐观状态；置顶分组与未置顶分组各自独立排序。 */
+export function planGroupReorder(params: {
+  groups: readonly BotGroup[];
+  groupId: string;
+  targetIndex: number;
+}): GroupReorderPlan {
+  const { groups, groupId, targetIndex } = params;
+  const dragged = groups.find((group) => group.id === groupId);
+  if (!dragged) return { ok: false };
+
+  const isPinned = dragged.pinned === true;
+  const partition = sortSidebarGroups([...groups]).filter((group) => (group.pinned === true) === isPinned);
+  const oldIndex = partition.findIndex((group) => group.id === groupId);
+  if (oldIndex === -1) return { ok: false };
+
+  const clampedTarget = Math.max(0, Math.min(targetIndex, partition.length));
+  const insertAt = clampedTarget > oldIndex ? clampedTarget - 1 : clampedTarget;
+  if (insertAt === oldIndex) return { ok: true, changed: false };
+
+  const reordered = partition.filter((group) => group.id !== groupId);
+  reordered.splice(insertAt, 0, dragged);
+  const groupIds = reordered.map((group) => group.id);
+  const idToOrder = new Map(groupIds.map((id, idx) => [id, idx]));
+  const orderField = isPinned ? 'pinnedOrder' : 'sortOrder';
+
+  const nextGroups = groups.map((group) => {
+    const nextOrder = idToOrder.get(group.id);
+    if (nextOrder === undefined) return group;
+    return { ...group, [orderField]: nextOrder };
+  });
+
+  return {
+    ok: true,
+    changed: true,
+    payload: { pinned: isPinned, groupIds },
+    nextGroups,
+    insertIndex: insertAt,
+  };
 }
 
 /** 统计每个 Bot 待审批数量。 */

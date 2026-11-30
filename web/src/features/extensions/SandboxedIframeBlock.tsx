@@ -186,7 +186,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
         : null;
     observer?.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'data-theme', 'style'],
+      attributeFilter: ['class', 'data-theme', 'data-theme-preset', 'style'],
     });
 
     const media = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;

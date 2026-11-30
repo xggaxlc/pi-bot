@@ -300,7 +300,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           </Button>
           {readyContent !== null && (
             <Button variant="secondary" size="sm" onClick={handleCopy}>
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-brand-fill,var(--accent-brand))]" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? '已复制' : '复制'}</span>
             </Button>
           )}
@@ -308,7 +308,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             <a
               href={attachmentDownloadHref(url, attachment.name)}
               download={attachment.name}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               <span>下载</span>
@@ -332,7 +332,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             <a
               href={attachmentDownloadHref(url, attachment.name)}
               download={attachment.name}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               <span>下载文件</span>

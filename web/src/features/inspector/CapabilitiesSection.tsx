@@ -128,7 +128,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
           </span>
         }
         collapsedBarPercent={memPercent}
-        collapsedBarColor={memPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'}
+        collapsedBarColor={memPercent >= 80 ? 'bg-amber-500' : 'bg-[var(--accent-brand)]'}
         badge={
           <span
             className={cn(
@@ -178,7 +178,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
 
             <div className="h-1.5 w-full bg-[var(--bg-surface-2)] rounded-full overflow-hidden">
               <div
-                className={cn('h-full rounded-full', memPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-500')}
+                className={cn('h-full rounded-full', memPercent >= 80 ? 'bg-amber-500' : 'bg-[var(--accent-brand)]')}
                 style={{ width: `${Math.max(memPercent, memUsed > 0 ? 2 : 0)}%` }}
               />
             </div>
@@ -201,7 +201,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 <span>可用技能</span>
               </span>
               <div className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
-                <span className="text-[var(--accent-brand)] bg-[var(--accent-brand-soft)] px-1.5 py-0.5 rounded font-medium">
+                <span className="text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] px-1.5 py-0.5 rounded font-medium">
                   私有 {privateCount}
                 </span>
                 <span className="text-[var(--text-secondary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded">
@@ -233,7 +233,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 {skills?.private.map((s) => (
                   <span
                     key={`p-${s.name}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] border border-[var(--accent-brand)]/25 text-[10.5px] font-medium text-[var(--accent-brand)]"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] border border-[var(--border-user-bubble,var(--accent-brand))] text-[10.5px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))]"
                     title={`${s.name} (私有技能)`}
                   >
                     <FolderGit2 className="size-2.5" />

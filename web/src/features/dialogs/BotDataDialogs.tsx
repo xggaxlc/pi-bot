@@ -242,7 +242,7 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => void onExport()}
-            className="inline-flex items-center justify-center font-medium select-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)] disabled:opacity-50 disabled:pointer-events-none cursor-pointer bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border border-transparent shadow-xs hover:brightness-110 active:brightness-95 h-8 px-3 text-xs rounded-[var(--radius-sm)] gap-1.5"
+            className="inline-flex items-center justify-center font-medium select-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)] disabled:opacity-50 disabled:pointer-events-none cursor-pointer bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border border-transparent shadow-xs hover:brightness-110 active:brightness-95 h-8 px-3 text-xs rounded-[var(--radius-sm)] gap-1.5"
           >
             {busy ? (
               <span

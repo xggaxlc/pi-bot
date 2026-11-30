@@ -1,18 +1,19 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { BotConfig, MessageReply, ModelInfo, SendMode, SkillCatalog, SkillEntry, ThreadAttachment } from '../../types';
 import { Composer } from './Composer';
 import { ModelSelector } from '../../components/ModelSelector';
-import { Hint } from '../../components/Tooltip';
-import { FileText, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
 import { api, deleteStagedUpload, stageUpload } from '../../lib/api';
 import { activeSkillsFromCatalog } from '../../lib/slashCommands';
 import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
 import { prepareAttachments } from '../../lib/prepareAttachments';
 import {
-  canBrowserPreviewImage,
-  MAX_IMAGE_EDGE,
-  type AttachmentKind,
-} from '../../lib/attachments';
+  applyPreparedAttachments,
+  pendingAttachmentSendError,
+  stageIncomingFiles,
+  type PendingAttachment,
+} from '../../lib/attachmentQueue';
+import { PendingAttachmentList } from './PendingAttachmentList';
 import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
@@ -26,19 +27,9 @@ import {
 } from '../../lib/pendingAttachments';
 
 const EMPTY_SKILLS: SkillEntry[] = [];
+/** 共享的空数组：`retryableFiles` 的初值，省掉每次渲染一个新引用。 */
+const EMPTY_FILES: readonly File[] = [];
 const EMPTY_EXT_COMMANDS: readonly ResolvedExtensionCommand[] = [];
-
-interface PendingAttachment {
-  id: string;
-  file: File;
-  kind: AttachmentKind;
-  previewUrl?: string;
-  shrunk?: boolean;
-  uploadStatus: 'uploading' | 'ready' | 'error';
-  progress: number;
-  stageId?: string;
-  uploadError?: string;
-}
 
 export interface ChatInputBarProps {
   activeBot: BotConfig | null;
@@ -101,6 +92,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   /** 当前 `pendingFiles` 是谁的。切换时靠它判断要不要换手。 */
   const currentBotIdRef = useRef<string | undefined>(activeBot?.id);
   const [attachError, setAttachError] = useState('');
+  /**
+   * 解码超时（不是坏图、也不是超限）的文件：给「重试解码」按钮用。
+   *
+   * (#548 review A2) 超时后这张卡片会被摘掉（闸门随之放开，见 A3），但没有它用户就只能自己回想
+   * 「刚才选的是哪一张」再回相册找一遍 —— 原地重试是超时这种**可恢复**失败该给的出口。
+   */
+  const [retryableFiles, setRetryableFiles] = useState<readonly File[]>(EMPTY_FILES);
   const [sending, setSending] = useState(false);
   const [brokenPreviews, setBrokenPreviews] = useState<Record<string, true>>({});
   const [skillsState, setSkillsState] = useState<{
@@ -115,6 +113,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const activeBotIdRef = useRef(activeBot?.id);
   activeBotIdRef.current = activeBot?.id;
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  /** 卸载后迟到的准备结果不许再写回桶（桶已经清空，写回去只会漏 Object URL）。 */
+  const mountedRef = useRef(true);
 
   const loadBotSkills = useCallback(async (botId: string, showLoading: boolean) => {
     if (inFlightRef.current.has(botId)) return;
@@ -231,14 +231,20 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
   // 卸载才回收：切走时**不能** revoke（切回来预览还得能用），但组件都没了就没处显示，
   // 留着只会泄漏 blob。老实现完全没有这一步，等于每次切会话/退出都漏一批 Object URL。
-  useEffect(() => () => {
-    cleanupAllStaged();
-    for (const items of bucketsRef.current.values()) {
-      for (const item of items) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  useEffect(() => {
+    // React 18 StrictMode 在开发环境会 mount → unmount → 再 mount：挂载时置回 true，
+    // 否则重挂之后 addFiles 里那次 `mountedRef` 判断会把所有准备结果都丢掉。
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cleanupAllStaged();
+      for (const items of bucketsRef.current.values()) {
+        for (const item of items) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
       }
-    }
-    bucketsRef.current.clear();
+      bucketsRef.current.clear();
+    };
   }, [cleanupAllStaged]);
 
   const updatePendingItem = useCallback(
@@ -308,42 +314,68 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     const isCurrent = () => currentBotIdRef.current === botId;
     setAttachError('');
 
-    // 逐文件准备委托给 prepareAttachments 纯逻辑：
-    // 执行 classifyAttachmentWithReadCheck、materializeReadableFile、probeFileReadable、大文件切片探测及待发总量拦截
-    const existing = readAttachments(bucketsRef.current, botId);
-    const { prepared, errorMessage } = await prepareAttachments(list, {
-      existingFiles: existing.map((item) => item.file),
-      directories,
-    });
-
-    if (errorMessage && isCurrent()) {
-      setAttachError(errorMessage);
+    // 第一段（同步）：立刻入列。手机上一张 12MP 照片要 3–10 秒才能解码 + 重编码完，
+    // 这段时间必须有缩略图 + 「处理中」——老实现是「全部准备完再入列」，用户看到的就是没反应。
+    // id 与 previewUrl 在这里定死，第二段只换 `file`/`kind`/`shrunk`，缩略图不会闪一下再重载。
+    const existingFiles = readAttachments(bucketsRef.current, botId).map((item) => item.file);
+    const staged = stageIncomingFiles(bucketsRef.current, botId, list);
+    bucketsRef.current = staged.buckets;
+    if (staged.entries.length > 0 && isCurrent()) {
+      setPendingFiles(readAttachments(bucketsRef.current, botId));
     }
 
-    if (prepared.length > 0) {
-      const latest = readAttachments(bucketsRef.current, botId);
-      const next = [...latest];
-      const added: PendingAttachment[] = [];
-      for (const item of prepared) {
-        const entry: PendingAttachment = {
-          id: `${Date.now()}-${next.length}-${Math.random().toString(36).slice(2, 7)}`,
-          file: item.file,
-          kind: item.kind,
-          shrunk: item.shrunk,
-          previewUrl: item.kind === 'image' && canBrowserPreviewImage(item.file) ? URL.createObjectURL(item.file) : undefined,
-          uploadStatus: 'uploading',
-          progress: 0,
-        };
-        next.push(entry);
-        added.push(entry);
+    // 第二段（异步）：逐文件准备仍委托给 prepareAttachments 纯逻辑：
+    // 执行 classifyAttachmentWithReadCheck、materializeReadableFile、probeFileReadable、大文件切片探测、图片压缩及待发总量拦截。
+    try {
+      const { prepared, errorMessage, retryable } = await prepareAttachments(list, {
+        existingFiles,
+        directories,
+      });
+      if (!mountedRef.current) {
+        // 组件已经卸载：桶也被清了，别把结果写回去（只会漏一批 Object URL）。
+        for (const entry of staged.entries) {
+          if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+        }
+        return;
       }
-      bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
-      if (isCurrent()) setPendingFiles(next);
-      for (const entry of added) {
+
+      if (isCurrent()) {
+        setRetryableFiles(retryable.map((item) => item.file));
+        if (errorMessage) setAttachError(errorMessage);
+      }
+
+      const applied = applyPreparedAttachments(bucketsRef.current, botId, staged.entries, prepared);
+      bucketsRef.current = applied.buckets;
+      if (isCurrent()) setPendingFiles(applied.items);
+      // 准备完成后才起 staging 上传（`uploadStatus`/`progress` 语义不变：仍从 0% 开始）。
+      for (const entry of applied.accepted) {
         void startStageUpload(botId, entry.id, entry.file);
+      }
+    } catch (error) {
+      // 准备阶段整体失败（例如压缩模块加载失败）：不能把「处理中」永远挂在界面上。
+      const applied = applyPreparedAttachments(bucketsRef.current, botId, staged.entries, []);
+      bucketsRef.current = applied.buckets;
+      if (isCurrent()) {
+        setPendingFiles(applied.items);
+        setRetryableFiles(EMPTY_FILES);
+        setAttachError(sendErrorMessage(error));
       }
     }
   }, [activeBot?.id, startStageUpload]);
+
+  /**
+   * 「重试解码」：拿上一轮因为解码超时被摘掉的原文件，原样再走一遍 `addFiles`。
+   *
+   * 不要求用户删掉重选 —— 超时是设备/编码的偶然（同一张图第二次常常就解开了，见 `imageShrink` 里
+   * 「换 `<img>` 解码器再试一次」那段），把重试的代价压到一次点击。
+   */
+  const retryPrepare = useCallback(() => {
+    const files = retryableFiles;
+    if (files.length === 0) return;
+    setRetryableFiles(EMPTY_FILES);
+    setAttachError('');
+    void addFiles([...files]);
+  }, [addFiles, retryableFiles]);
 
   const removePending = useCallback((id: string) => {
     const botId = currentBotIdRef.current;
@@ -381,12 +413,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     const botId = activeBot?.id;
     const files = pendingFiles.map((item) => item.file);
     if ((!text && files.length === 0) || sending || !activeBot) return;
-    if (pendingFiles.some((item) => item.uploadStatus === 'uploading')) {
-      setAttachError('附件仍在上传中，请稍候再发送。');
-      return;
-    }
-    if (pendingFiles.some((item) => item.uploadStatus === 'error')) {
-      setAttachError('有附件上传失败，请重试或移除后再发送。');
+    // 准备中 / 上传中 / 上传失败都不许发（文案与判据只有 `pendingAttachmentSendError` 一处）。
+    const blocked = pendingAttachmentSendError(pendingFiles);
+    if (blocked) {
+      setAttachError(blocked);
       return;
     }
 
@@ -419,103 +449,23 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     }
   }, [pendingFiles, sending, activeBot, onBeforeSend, onSendMessage, reply]);
 
-  const imagePendingFiles = useMemo(
-    () => pendingFiles.filter((f) => f.kind === 'image' && f.previewUrl && !brokenPreviews[f.id]),
-    [pendingFiles, brokenPreviews]
-  );
+  const markPreviewBroken = useCallback((id: string) => {
+    setBrokenPreviews((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
 
   const attachmentsNode = useMemo(() => {
     if (pendingFiles.length === 0) return null;
-
     return (
-      <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
-        {pendingFiles.map((item) => {
-          const hasPreview = Boolean(item.previewUrl && !brokenPreviews[item.id]);
-          const imageIndex = item.kind === 'image' && hasPreview
-            ? imagePendingFiles.findIndex((f) => f.id === item.id)
-            : -1;
-
-          return (
-            <li
-              key={item.id}
-              className="flex items-center gap-1.5 max-w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-1.5 py-1"
-            >
-              {hasPreview ? (
-                <Hint label="点击查看大图">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (imageIndex >= 0 && onOpenLightbox) {
-                        const images: ThreadAttachment[] = imagePendingFiles.map((f) => ({
-                          name: f.file.name,
-                          kind: 'image' as const,
-                          url: f.previewUrl!,
-                        }));
-                        onOpenLightbox(images, imageIndex);
-                      }
-                    }}
-                    className="cursor-zoom-in block flex-shrink-0"
-                    aria-label={`查看图片 ${item.file.name}`}
-                  >
-                    <img
-                      src={item.previewUrl}
-                      alt=""
-                      onError={() => setBrokenPreviews((prev) => (prev[item.id] ? prev : { ...prev, [item.id]: true }))}
-                      className="w-8 h-8 rounded-lg object-cover hover:opacity-90 transition-opacity"
-                    />
-                  </button>
-                </Hint>
-              ) : (
-                <span className="w-8 h-8 rounded-lg bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
-                  {item.kind === 'image' ? <ImageIcon className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
-                </span>
-              )}
-              <span className="truncate max-w-[160px] text-[11px] text-[var(--text-primary)]">{item.file.name}</span>
-              {item.shrunk && (
-                <Hint label={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}>
-                  <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 text-[10px] leading-4 text-emerald-700 dark:text-emerald-300">
-                    已压缩
-                  </span>
-                </Hint>
-              )}
-              {item.uploadStatus === 'uploading' && (
-                <span className="shrink-0 rounded-full bg-[var(--bg-hover)] px-1.5 text-[10px] leading-4 tabular-nums text-[var(--text-muted)]">
-                  {item.progress}%
-                </span>
-              )}
-              {item.uploadStatus === 'error' && (
-                <>
-                  <Hint label={item.uploadError || '上传失败'}>
-                    <span className="shrink-0 rounded-full bg-rose-500/12 px-1.5 text-[10px] leading-4 text-rose-600 dark:text-rose-400">
-                      失败
-                    </span>
-                  </Hint>
-                  <Hint label="重试上传">
-                    <button
-                      type="button"
-                      onClick={() => retryUpload(item.id)}
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                      aria-label={`重试上传 ${item.file.name}`}
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                    </button>
-                  </Hint>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => removePending(item.id)}
-                className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label={`移除 ${item.file.name}`}
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <PendingAttachmentList
+        items={pendingFiles}
+        brokenPreviews={brokenPreviews}
+        onPreviewBroken={markPreviewBroken}
+        onRemove={removePending}
+        onRetryUpload={retryUpload}
+        onOpenLightbox={onOpenLightbox}
+      />
     );
-  }, [pendingFiles, brokenPreviews, imagePendingFiles, onOpenLightbox, removePending, retryUpload]);
+  }, [pendingFiles, brokenPreviews, markPreviewBroken, onOpenLightbox, removePending, retryUpload]);
 
   const handleRunExtensionCommand = useCallback(
     async (command: ResolvedExtensionCommand, args: string) => {
@@ -541,6 +491,22 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
     : `给 ${activeBot?.name || '智能体'} 发消息...`;
 
+  /** 附件错误提示旁的动作（现在只有「重试解码」）：把可恢复的失败做成一次点击，而不是让用户删掉重选。 */
+  const attachErrorAction = useMemo(() => {
+    if (retryableFiles.length === 0) return undefined;
+    return (
+      <button
+        type="button"
+        onClick={retryPrepare}
+        data-action="retry-prepare"
+        className="ml-1.5 inline-flex items-center gap-1 rounded-full border border-rose-400/40 px-1.5 py-0.5 text-[10.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+      >
+        <RefreshCw className="w-2.5 h-2.5" />
+        重试解码
+      </button>
+    );
+  }, [retryPrepare, retryableFiles.length]);
+
   return (
     <div>
       <Composer
@@ -549,9 +515,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         inputRef={inputRef}
         sending={sending}
         pendingCount={pendingFiles.length}
+        preparing={pendingFiles.some((item) => item.preparing === true)}
         running={running}
         onAbort={onAbort}
         attachError={attachError}
+        attachErrorAction={attachErrorAction}
         placeholder={placeholder}
         onSend={handleSendText}
         onFiles={(files, directories) => void addFiles(files, directories)}

@@ -76,7 +76,7 @@ const INLINE_COMPONENTS: Components = {
     );
   },
   pre: ({ children }) => (
-    <pre className="my-1 max-w-full whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 px-2 py-1.5 font-mono text-[11px] leading-[1.5] [overflow-wrap:anywhere]">
+    <pre className="my-1 max-w-full whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] px-2 py-1.5 font-mono text-[11px] leading-[1.5] [overflow-wrap:anywhere]">
       {children}
     </pre>
   ),

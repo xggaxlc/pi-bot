@@ -38,7 +38,7 @@ import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ArrowDown, X } from 'lucide-react';
-import { TranscriptErrorState, TranscriptLoadingState } from './area/TranscriptStates';
+import { TranscriptErrorState, TranscriptLoadingState, TranscriptSyncErrorBanner } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
 import { useInspectorPanel } from './area/useInspectorPanel';
@@ -94,6 +94,12 @@ export interface ChatAreaProps {
   transcriptLoading?: boolean;
   /** 拉聊天记录失败的可读文案：消息区显示错误态 + 重试，也不能落空态。 */
   transcriptError?: string | null;
+  /** 屏幕上已有旧消息、后台正在补拉：顶部一条提示，不动旧消息。 */
+  transcriptSyncing?: boolean;
+  /** 这一轮后台补拉开始的时刻（300ms 展示延迟由它算）。 */
+  transcriptSyncStartedAt?: number | null;
+  /** 后台补拉失败的短句：顶部原地提示 + 重试，不换成整屏错误态。 */
+  transcriptSyncError?: string | null;
   /** 服务端 `/api/unread` 是否至少水合过一次，防止冷启动无本地缓存时提前覆盖远端水线。 */
   unreadHydrated?: boolean;
   onRetryTranscript?: () => void;
@@ -155,6 +161,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   transcriptTruncated = false,
   transcriptLoading = false,
   transcriptError = null,
+  transcriptSyncing = false,
+  transcriptSyncStartedAt = null,
+  transcriptSyncError = null,
   unreadHydrated = false,
   onRetryTranscript,
   liveState: liveStateProp,
@@ -449,6 +458,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         desktopOpen={desktopOpen}
         rightPanelOpen={rightPanelOpen}
         hasRunningTasks={tasks.some((t) => t.status === 'running')}
+        transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
+        transcriptSyncStartedAt={transcriptSyncStartedAt}
+        transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
         onOpenMobileMenu={onOpenMobileMenu}
         onOpenCommandPalette={onOpenCommandPalette}
         onOpenSchedulesInspector={openSchedulesInspector}
@@ -467,6 +479,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         <div className="flex-1 flex flex-col min-w-0 h-full">
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+            {/* 后台补拉失败时：顶栏下方全宽细条，有明确边界、不遮消息、不挡输入框。 */}
+            {transcriptView.kind === 'chat' ? (
+              <TranscriptSyncErrorBanner error={transcriptSyncError} onRetry={retryTranscriptView} />
+            ) : null}
+
             {hasTodos || hasFollowUps ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full space-y-1.5">
@@ -559,7 +576,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   type="button"
                   onClick={scroll.handleScrollToBottomClick}
                   aria-label="回到底部"
-                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-elevated)]/95 backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
@@ -570,7 +587,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
           </div>
 
-          <div className="px-3 sm:px-6 lg:px-10 pt-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[var(--bg-surface)] via-[var(--bg-surface)]/95 to-transparent">
+          <div className="px-3 sm:px-6 lg:px-10 pt-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[var(--bg-surface)] via-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] to-transparent">
             <div className="max-w-[780px] mx-auto w-full">
               {liveState?.queue && liveState.queue.length > 0 && (
                 <QueuedMessagesPanel

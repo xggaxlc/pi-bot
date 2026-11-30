@@ -105,6 +105,8 @@ interface ComposerProps {
   sending: boolean;
   /** 待发附件数量，只参与「有没有内容」「能不能发」的判断。 */
   pendingCount: number;
+  /** 有附件还在准备（解码 / 压缩）：发送按钮换成置灰的「处理中…」。 */
+  preparing?: boolean;
   placeholder?: string;
   /** 取文本 → 交给上层发送；返回的 Promise reject 表示没发出去，文本留在输入框里。 */
   onSend: (text: string, mode?: SendMode) => Promise<void> | void;
@@ -114,6 +116,11 @@ interface ComposerProps {
   onDropRejected?: (message: string) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
+  /**
+   * 提示旁的动作按钮（例如「重试解码」）。上层渲染好传进来 —— 本组件不碰附件状态。
+   * 只在 `attachError` 非空时显示。
+   */
+  attachErrorAction?: React.ReactNode;
   /** 正在生成：决定是否显示停止生成按钮。 */
   running?: boolean;
   /** 停止生成回调。 */
@@ -159,11 +166,13 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
   sending,
   pendingCount,
+  preparing = false,
   placeholder,
   onSend,
   onFiles,
   onDropRejected,
   attachError,
+  attachErrorAction,
   running = false,
   onAbort,
   attachments,
@@ -621,8 +630,8 @@ export const Composer: React.FC<ComposerProps> = ({
       <div
         className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-all p-2.5 ${
           dragging
-            ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-md'
-            : 'border-[var(--border-subtle)] shadow-[var(--shadow-sm)] focus-within:border-[var(--border-strong)] focus-within:shadow-[var(--shadow-md)]'
+            ? 'border-[var(--accent-brand)] ring-2 ring-[var(--accent-brand-soft)] shadow-md'
+            : 'border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--border-strong)] focus-within:shadow-md'
         }`}
         onDragOver={(event) => {
           if (!hasFileDataTransfer(event.dataTransfer)) return;
@@ -655,7 +664,7 @@ export const Composer: React.FC<ComposerProps> = ({
         }}
       >
         {dragging && (
-          <div className="pointer-events-none absolute inset-1 z-20 rounded-2xl border-2 border-dashed border-emerald-500/70 bg-emerald-500/10 backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+          <div className="pointer-events-none absolute inset-1 z-20 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
             <Upload className="w-4 h-4" />
             <span>松开以上传文件</span>
           </div>
@@ -716,13 +725,20 @@ export const Composer: React.FC<ComposerProps> = ({
             hasContent={hasContent}
             sending={sending}
             modelsAvailable={modelsAvailable}
+            preparing={preparing}
             onSubmit={() => void submit()}
             onFollowUp={() => void submit('followUp')}
             onAbort={() => void onAbort?.()}
           />
         </div>
         {attachError && (
-          <p role="alert" className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{attachError}</p>
+          <p
+            role="alert"
+            className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400 flex items-center flex-wrap gap-y-1"
+          >
+            <span>{attachError}</span>
+            {attachErrorAction}
+          </p>
         )}
       </div>
     </div>

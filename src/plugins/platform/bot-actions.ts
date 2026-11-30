@@ -220,6 +220,9 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
   const f = resolved.value;
 
   if (f.presentKeys.has('group')) {
+    if ((f.group ?? null) !== (existing.group ?? null)) {
+      next.sortOrder = undefined;
+    }
     next.group = f.group;
     patchKeys.push('group');
   }
@@ -254,6 +257,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
 
   if (args.pinned !== undefined) {
     next.pinned = args.pinned === true ? true : undefined;
+    if (next.pinned === undefined) next.pinnedOrder = undefined;
     patchKeys.push('pinned');
   }
 

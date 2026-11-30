@@ -88,7 +88,8 @@ const DEFAULT_FILE_VISUAL: FileVisual = {
 
 const BOT_DEFAULT_FILE_VISUAL: FileVisual = {
   Icon: File,
-  badgeClass: 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border-emerald-500/25',
+  badgeClass:
+    'bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)]',
 };
 
 function extensionOf(name: string): string {
@@ -148,11 +149,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     .map((att, index) => ({ att, index }))
     .filter(({ index }) => !removed[index]);
   const imageRows = rows.filter(({ att }) => att.kind === 'image' && att.url);
-  // 「下载」胶囊用 emerald-700/800（亮）/ emerald-300/200（暗）：`--accent-brand` 压在 `--accent-brand-soft` 上只有
-  // 3.30:1（亮色 AA 要 4.5），hover 反色（白字压 #059669）也只有 3.77:1。改成固定深/浅两档后亮色静置 4.80:1、
-  // hover 6.02:1，暗色静置 8.04:1、hover 7.08:1（算式见 test/web-attachments.test.ts）。
+  // 「下载」胶囊统一走主题品牌填充与反色文字 token（静置 --accent-brand-fill on --accent-brand-soft，
+  // 悬停 --accent-brand-fg on --accent-brand-fill），所有预设浅/深均保证 WCAG AA >= 4.5:1。
   const downloadPillClass = isBot
-    ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-emerald-700 dark:text-emerald-300 transition-colors group-hover/download:bg-emerald-600/20 group-hover/download:text-emerald-800 dark:group-hover/download:bg-emerald-400/25 dark:group-hover/download:text-emerald-200'
+    ? 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] px-2 py-1 text-[11px] sm:px-2.5 font-semibold text-[var(--accent-brand-fill)] transition-colors group-hover/download:bg-[var(--accent-brand-fill)] group-hover/download:text-[var(--accent-brand-fg)]'
     : 'inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors group-hover/download:text-[var(--text-primary)]';
 
   const confirm = async () => {
@@ -343,8 +343,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const canPreview = Boolean(att.url && previewKindFor(att.name) !== null);
           const hasDownloadUrl = Boolean(att.url);
           const cardClass = isBot
-            ? 'flex items-stretch overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:border-y-stone-400/70 hover:border-r-stone-400/70 dark:hover:border-y-stone-500/70 dark:hover:border-r-stone-500/70'
-            : 'flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs transition-colors hover:border-stone-400/70 dark:hover:border-stone-500/70';
+            ? 'flex items-stretch overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:border-y-[var(--border-strong)] hover:border-r-[var(--border-strong)]'
+            : 'flex items-stretch overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs transition-colors hover:border-[var(--border-strong)]';
 
           // 非图片：类型色标 + 文件名/元信息 + 显眼下载动作；可预览与删除按钮内嵌右侧分段栏，避免悬浮圆钮压边。
           // 移动端（`sm:` 以下）三块动作区只留图标：文字标签占掉的宽度本来会把 `flex-1` 的文件名压成「PLA…」，

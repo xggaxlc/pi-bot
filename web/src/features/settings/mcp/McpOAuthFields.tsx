@@ -83,7 +83,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
         type="checkbox"
         checked={oauthEnabled}
         onChange={(e) => onOAuthEnabledChange(e.target.checked)}
-        className="rounded border-[var(--border-subtle)]"
+        className="rounded border-[var(--border-subtle)] accent-[var(--accent-brand)]"
       />
     </label>
 

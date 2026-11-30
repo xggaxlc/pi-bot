@@ -274,6 +274,15 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   /** 当前话题的稳定标识（见 `applyExecutionPoll`）；`null` = 还没读到（首屏未回来或服务端没给）。 */
   const [topicSeq, setTopicSeq] = useState<number | null>(null);
   const [liveTask, setLiveTask] = useState<HandoffTask | null>(null);
+  const [detailFetch, setDetailFetch] = useState<{ key: string | null; loading: boolean; error: boolean }>({
+    key: null,
+    loading: false,
+    error: false,
+  });
+  const [detailRetry, setDetailRetry] = useState<{ taskId: string | undefined; nonce: number }>({
+    taskId: undefined,
+    nonce: 0,
+  });
   const [sessionRuntime, setSessionRuntime] = useState<{
     model?: ModelRef;
     thinkingLevel?: ThinkingLevel;
@@ -289,6 +298,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const initialScrolledKeyRef = useRef<string | null>(null);
+  const fetchedDetailKeysRef = useRef<Set<string>>(new Set());
   const entriesRef = useRef<ThreadEntry[]>(entries);
   entriesRef.current = entries;
   const olderCursorRef = useRef<string | null>(olderCursor);
@@ -298,7 +308,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const topicSeqRef = useRef<number | null>(topicSeq);
   topicSeqRef.current = topicSeq;
 
-  const current = liveTask ?? task;
+  const current = liveTask && liveTask.id === task?.id ? liveTask : task;
   // 会话目标：任务专用会话优先，否则执行方 dm。私有分身的会话写在 taskConversationId 上。`task.spec` 不读。
   const target = resolveExecutionTarget(current);
   const subagent = isSubagentId(current?.id);
@@ -334,6 +344,9 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setFollowUps([]);
     setQueueExpanded(false);
     setLiveTask(null);
+    fetchedDetailKeysRef.current.clear();
+    setDetailFetch({ key: null, loading: false, error: false });
+    setDetailRetry({ taskId: undefined, nonce: 0 });
     setSessionRuntime(null);
     setInstructionText('');
     setSending(false);
@@ -498,23 +511,62 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     };
   }, [open, task?.id, executionConvId, canReadTaskQueue, subagent]);
 
-  // 终态分身/任务从时间线卡片打开且尚未携带完整模型或上下文元数据时，补查一次持久化快照。
+  // 终态分身/任务从精简列表或时间线卡片打开时，若缺少完整执行结论 `result` 或运行时元数据，向单条详情接口补查一次完整快照。
+  const currentId = current?.id;
+  const currentStatus = current?.status;
+  const isSyntheticHandoff = currentId === 'handoff';
+  const currentHasResult = Boolean(current?.result?.trim());
+  const currentResultChars = current?.resultChars ?? 0;
+  const needsDeferredResult = Boolean(
+    current && !isSyntheticHandoff && !currentHasResult && Number.isFinite(currentResultChars) && currentResultChars > 0,
+  );
+  const needsRuntimeMeta = Boolean(
+    current && !isSyntheticHandoff && !(current.model && current.contextTokens !== undefined),
+  );
+  const effectiveRetryNonce = detailRetry.taskId === currentId ? detailRetry.nonce : 0;
+  const detailKey = currentId && currentStatus ? `${currentId}:${currentStatus}:${effectiveRetryNonce}` : null;
+
   useEffect(() => {
-    if (!open || !task || !TERMINAL_STATUSES.includes(task.status)) return;
-    if (task.model && task.contextTokens !== undefined) return;
+    if (!open || !currentId || !currentStatus || !detailKey || !TERMINAL_STATUSES.includes(currentStatus)) return;
+    if (!needsDeferredResult && !needsRuntimeMeta) return;
+    if (fetchedDetailKeysRef.current.has(detailKey)) return;
+    fetchedDetailKeysRef.current.add(detailKey);
     let cancelled = false;
-    const req = subagent
-      ? api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`).then(subagentAsTask)
-      : api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`);
+    if (needsDeferredResult) {
+      setDetailFetch({ key: detailKey, loading: true, error: false });
+    }
+    const req = isSubagentId(currentId)
+      ? api<SubagentRun>(`/api/subagents/${encodeURIComponent(currentId)}`).then(subagentAsTask)
+      : api<BoardTask>(`/api/tasks/${encodeURIComponent(currentId)}`);
     void req
       .then((updated) => {
-        if (!cancelled) setLiveTask(updated);
+        if (cancelled) return;
+        if (TERMINAL_STATUSES.includes(updated.status)) {
+          fetchedDetailKeysRef.current.add(`${updated.id}:${updated.status}:${effectiveRetryNonce}`);
+        }
+        setLiveTask(updated);
+        if (needsDeferredResult) {
+          setDetailFetch({ key: detailKey, loading: false, error: false });
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cancelled) return;
+        if (needsDeferredResult) {
+          setDetailFetch({ key: detailKey, loading: false, error: true });
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, task?.status, task?.model, task?.contextTokens, subagent]);
+  }, [open, currentId, currentStatus, detailKey, effectiveRetryNonce, needsDeferredResult, needsRuntimeMeta]);
+
+  const retryResult = useCallback(() => {
+    if (!currentId) return;
+    setDetailRetry((prev) => ({
+      taskId: currentId,
+      nonce: (prev.taskId === currentId ? prev.nonce : 0) + 1,
+    }));
+  }, [currentId]);
 
   const entriesReady = Boolean(open && task && (!executionConvId || (loadedKey === targetKey && !loading)));
 
@@ -555,6 +607,10 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     const fetchLatest = () => {
       const apply = (updated: BoardTask) => {
         if (cancelled) return;
+        if (TERMINAL_STATUSES.includes(updated.status)) {
+          // 轮询已取回单条接口的终态完整快照，标记跳过重复补查（即使该记录不含 contextTokens）
+          fetchedDetailKeysRef.current.add(`${updated.id}:${updated.status}:0`);
+        }
         setLiveTask(updated);
         const resolved = resolveExecutionTarget(updated);
         if (resolved.conversationId) {
@@ -759,6 +815,9 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     queueExpanded,
     setQueueExpanded,
     loading,
+    resultLoading: Boolean(detailKey && detailFetch.key === detailKey && detailFetch.loading),
+    resultError: Boolean(detailKey && detailFetch.key === detailKey && detailFetch.error),
+    retryResult,
     current,
     target,
     subagent,

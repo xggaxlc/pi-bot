@@ -204,7 +204,7 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
     : item.status === 'running'
       ? 'bg-amber-500 animate-pulse'
       : item.status === 'pending'
-        ? 'bg-[var(--text-muted)]/40'
+        ? 'bg-[color-mix(in_srgb,var(--text-muted)_40%,transparent)]'
         : 'bg-[var(--border-strong)]';
 
   return (
@@ -250,7 +250,7 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
       <NestedToolsList nestedTools={item.nestedTools} />
 
       {detailOpen && hasDetail && (
-        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
           {textError ? (
             <span className="inline-flex items-center gap-2 text-rose-300">
               <span>{textError}</span>
@@ -403,7 +403,7 @@ function SingleToolContent({ item }: { item: ProcessGroupItem }) {
     <div className="space-y-1.5">
       <NestedToolsList nestedTools={item.nestedTools} />
       {error ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-rose-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed">
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-rose-300 border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed">
           <span className="inline-flex items-center gap-2">
             <span>{error}</span>
             <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
@@ -412,11 +412,11 @@ function SingleToolContent({ item }: { item: ProcessGroupItem }) {
           </span>
         </div>
       ) : resolvedText ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
           {resolvedText}
         </div>
       ) : loading ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-400 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed">
+        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code-muted,#a8a29e)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed">
           正在加载详情…
         </div>
       ) : !item.nestedTools?.length && (item.status === 'running' || item.status === 'pending') ? (

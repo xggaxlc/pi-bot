@@ -49,7 +49,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   subtitle,
   collapsedSummary,
   collapsedBarPercent = null,
-  collapsedBarColor = 'bg-emerald-500',
+  collapsedBarColor = 'bg-[var(--accent-brand)]',
   badge,
   defaultOpen = true,
   open: controlledOpen,
@@ -85,7 +85,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   return (
     <section
       data-inspector-section={id}
-      className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden shadow-[var(--shadow-xs)] transition-all ${className}`}
+      className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden shadow-xs transition-all ${className}`}
     >
       <button
         type="button"
@@ -94,7 +94,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
         className="flex items-center justify-between gap-2 w-full px-3 py-2 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none text-left"
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="w-5 h-5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+          <div className="w-5 h-5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
             <Icon className="w-3 h-3" />
           </div>
           <div className="min-w-0 flex-1 truncate">

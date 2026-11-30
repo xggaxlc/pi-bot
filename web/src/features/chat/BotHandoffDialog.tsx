@@ -87,6 +87,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     queueExpanded,
     setQueueExpanded,
     loading,
+    resultLoading,
+    resultError,
+    retryResult,
     current,
     target,
     subagent,
@@ -277,7 +280,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           {/* 工作流内容透视区：初始 Spec -> 思考过程 -> 工具折叠轨迹 -> 中途追加 -> 最终结论 */}
           <div
             ref={scrollContainerRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[var(--bg-canvas)]/55"
+            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]"
           >
             {/* 1. 初始执行目标卡片 (Spec) */}
             <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-xs space-y-2 min-w-0 break-words">
@@ -305,7 +308,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     {!specExpanded && specOverflows && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-elevated)] via-[var(--bg-elevated)]/75 to-transparent rounded-b-[var(--radius-md)]"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-elevated)] via-[color-mix(in_srgb,var(--bg-elevated)_75%,transparent)] to-transparent rounded-b-[var(--radius-md)]"
                       />
                     )}
                   </div>
@@ -386,12 +389,19 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             })}
 
             {/* 4 & 5. 实时执行状态与终态结论卡片 */}
-            <HandoffOutcomeCards current={current} allBots={allBots} onOpenBot={onOpenBot} />
+            <HandoffOutcomeCards
+              current={current}
+              allBots={allBots}
+              onOpenBot={onOpenBot}
+              resultLoading={resultLoading}
+              resultError={resultError}
+              onRetryResult={retryResult}
+            />
           </div>
 
           {/* 独立任务会话的待触发跟进提醒 */}
           {target.source === 'task-session' && effectiveFollowUps.length > 0 && (
-            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
+            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)]">
               <FollowUpPanel
                 key={executionConvId ?? ''}
                 followUps={effectiveFollowUps}
@@ -402,7 +412,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
           {/* 尚未生效的待处理队列（仅限独立任务/分身会话）：关闭重开不丢，可取消或打断立即执行 */}
           {target.source === 'task-session' && effectiveQueue.length > 0 && (
-            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95">
+            <div className="px-3.5 sm:px-4 pt-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)]">
               <QueuedMessagesPanel
                 queue={effectiveQueue}
                 expanded={queueExpanded}

@@ -89,6 +89,10 @@ export interface BotConfig {
   maxDepth?: number;
   pinned?: boolean;
   locked?: boolean;
+  /** 侧栏分组内或「全部智能体」内的显示排序（升序）；缺省按 `createdAt` 兜底。 */
+  sortOrder?: number;
+  /** 侧栏「置顶」区内的显示排序（升序）；与 `sortOrder` 独立，取消置顶时仍保留原分组内位置。 */
+  pinnedOrder?: number;
   createdAt: number;
   updatedAt: number;
   hidden?: boolean;
@@ -102,8 +106,25 @@ export interface BotGroup {
   id: string;
   name: string;
   pinned?: boolean;
+  /** 未置顶分组之间的显示排序（升序）；缺省按 `createdAt` 兜底。 */
+  sortOrder?: number;
+  /** 置顶分组之间的显示排序（升序）；与 `sortOrder` 独立。 */
+  pinnedOrder?: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export type BotReorderSection = 'pinned' | 'group' | 'ungrouped';
+
+export interface ReorderBotsRequest {
+  section: BotReorderSection;
+  groupId?: string | null;
+  botIds: string[];
+}
+
+export interface ReorderGroupsRequest {
+  pinned?: boolean;
+  groupIds: string[];
 }
 
 export interface WorkspaceConfig {

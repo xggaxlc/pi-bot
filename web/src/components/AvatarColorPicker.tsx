@@ -25,7 +25,7 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
 }) => {
   return (
     <div
-      className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 ${className}`}
+      className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] ${className}`}
     >
       {/* 实时头像预览 */}
       <div className="flex flex-col items-center gap-1 flex-shrink-0 pt-0.5">

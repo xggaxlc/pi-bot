@@ -21,6 +21,165 @@
 
 - D265：只读接口 `GET /api/editor/target`、`EditorOpenTarget` 契约、`src/domain/editor-target.ts`（URI / 别名 / 主机名）、两条设置项 `editor.localSshTarget` / `editor.sshAliases`；工作台 `ProjectSection` + 命令面板入口。路径口径按会话环境（local → workspace / bot-home，远程 → env.cwd），URI 逐段编码，非 22 端口标 `requiresAlias`。
 
+## v0.40.1 — 2026-11-30
+
+### 用户可见
+
+- **「锐利石墨」换成 GitHub Primer 浅 / 深色板**：浅色下侧栏 `#f6f8fa`、主表面纯白、画布 `#f0f3f6`、用户气泡冰蓝、点睛改为 GitHub 钴蓝；深色下是 `#0d1117` 一整套；仍然保留 2 / 4 / 6 / 8 / 10px 的锐利圆角。
+- **开关、勾选框、主按钮统一跟随主题**：以前同一页里有的开关是翡翠绿、有的是浏览器默认蓝，勾选框也不跟随主题；现在统一消费品牌色，四套预设的浅色与深色一致。
+- **原生表单控件（checkbox / radio）的选中色跟随主题**：不再出现浏览器蓝。
+- **@Bot 胶囊、Logo、代码块底色、凭据卡片等非状态元素接入主题变量**：换主题后不再残留固定绿 / 蓝；成功、错误、警告、在线状态这些语义色保持不变。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：主题变量与开关控件都在 `public/` 里，旧页面会混用两套变量。
+- **「锐利石墨」色值变了**：选过这套预设的，升级后直接看到新的 GitHub 风格浅 / 深色板；圆角档位不变。其余三套预设不受影响。
+- **一批交互控件颜色变化**：开关、勾选框、主按钮，以及 MCP / 远程机器 / 通知 / 定时任务里的控件从固定绿 / 蓝改为跟随主题；这是视觉变化，不是故障。
+
+### 内部
+
+- #560 → #562：「锐利石墨」先改钛灰 + 铜橙（#560），再按实机反馈整体替换为 GitHub Primer Light / Dark 色板（#562）；62 个变量全量替换，#560 的铜橙 / 琥珀值零残留，浅深键集合相等；`ThemePresetMeta`、`web/index.html` 首屏 map、`DESIGN.md` 与 `test/web-theme.test.ts` 同步。
+- #563 统一开关与表单控件：新增 `web/src/ui/Switch.tsx`（轨道 `--accent-brand-fill`、滑块 `--accent-brand-fg`、关态 `--border-strong`），5 处 `role="switch"` 复用；原生 checkbox / radio 改 `accent-[var(--accent-brand)]`；清理 19 个文件里的非状态硬编码绿 / 蓝；`test/web-theme.test.ts` 增加 Switch 渲染与源码守卫。
+- 门禁：全量 2775 tests 通过；design:lint / check:web / deploy-facts / rg / lint 全绿。
+
+## v0.40.0 — 2026-11-30
+
+### 用户可见
+
+- **四套主题预设全部重做**：暖调纸墨（默认，暖纸底 + 墨绿强调）、锐利石墨（去掉蓝调的真灰阶、更锐的边与角）、深海蔚蓝（天空冰蓝 / 深海军蓝）、暮光紫韵（淡紫雾 / 黑曜紫，替换原来的松烟鼠尾）。每套预设现在有自己的画布、侧栏、卡片、代码块底色和圆角档位（石墨 2–10px 最锐，蔚蓝 8–24px 最圆），浅色预设下的代码块统一为深色主题。
+- **主题选择器重做**：设置 → 通用 → 主题风格改成双栏迷你工作区色卡，直接预览画布、侧栏、卡片、用户气泡、代码块、强调色与实际圆角。
+- **侧栏拖拽提示更清楚**：可拖拽的 Bot 行和分组左侧加了把手；落点线加粗到 3px 并带「第 N 位 / 移至第 N 位」徽标；拖到分组显示「移入此组」，拖到折叠分组区分「放入末尾 / 悬停展开」，拖到「全部智能体」显示「移出分组」；拖进置顶 / 已隐藏等不可放置区域会显示琥珀色提示；跟随浮层改成双行并按有效 / 禁放 / 取消配色，宽屏停靠在侧栏外侧，窄屏不再遮住落点线。
+- **拖拽高亮真正看得见了**：以前目标区域的品牌色被二次稀释到 3% 左右，现在按设计值渲染（浅色 11%、深色 15%），并带 2px 外环。
+- 拖拽逻辑本身不变：5px 起拖、`Esc` 取消、`Alt+↑/↓` 键盘调序、折叠组悬停展开都保持原样。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移；接口与 SSE 格式未变化。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：主题变量、侧栏与代码块样式都在 `public/` 里，旧页面会混用两套变量。
+- **主题预设变了**：原来的「松烟鼠尾」（`botanical-sage`）被「暮光紫韵」（`plum-violet`）替换。之前选过松烟鼠尾的，升级后会自动回落到默认「暖调纸墨」；本地旧值不会自动清除，重新选一次主题即可。其余预设的色值、圆角、代码块底色也有调整。
+- **浅色预设下代码块统一改成深色底**：以前浅色主题里代码块跟卡片同色，现在按预设走独立深色代码主题（行号、header、复制按钮一起适配）。
+
+### 内部
+
+- #558 侧栏拖拽提示：`SidebarBotRow` / `SidebarGroupRow` 增加把手（`data-drag-grip`，静止 35%、悬停/聚焦 90%），`SidebarBotList` 落点线升级为 3px 主线 + 光晕 + 空心锚点 + 位次徽标，`useSidebarDrag` 的 `DropLineRect` 增加视口坐标 `viewportTop`、`ActiveSidebarDrag` 记录 `containerRight`；浮层几何抽成 `web/src/features/sidebar/sidebarDragOverlay.ts` 的 `computeOverlayTop()`（按落点线相对指针选边 + 视口 clamp），新增 `test/sidebar-drag-overlay.test.ts` 9 条几何/接线用例；禁放区 `blockedSection`（置顶 / 已隐藏）琥珀提示；同组/跨组位置文案统一为「移至…」。修掉对已半透明 `--accent-brand-soft` 的二次 `color-mix` 稀释（2.75% → 11%/15%）。
+- #559 主题预设：8 个预设 × 模式块统一为 62 个 CSS 变量，新增 `--bg-sidebar` / `--bg-code` / `--bg-code-header` / `--text-code` / `--text-code-muted` / `--border-code` 与每预设 `--radius-xs..2xl`；`ThemePresetMeta.radii`、`SYNCED_THEME_CSS_VARS`（27 个）、`web/index.html` 首屏 map 同步；`tailwind.config.js` 暴露 `colors.sidebar` 与 `borderRadius['2xl']`；`ThemeSwitcher` 双栏迷你工作区色卡；20 个消费组件迁移到 `--bg-sidebar` / `--bg-code*` / `--radius-*`；`DESIGN.md` 更新设计 token 与 AA 数字；`test/web-theme.test.ts` 新增定量区分度断言（canvas/sidebar/surface/code 唯一性、cool-slate 通道极差、预设色相分离、边界对比、圆角单调），`test/web-attachments.test.ts` 改 token。
+- 组合态适配 #558 × #559：落点线 3 处 ring 改用 `var(--bg-sidebar, var(--bg-surface))`；压在品牌软底/18% 底上的拖拽高亮文字改用 `--text-primary`（warm 浅色 4.05:1 → 11.49:1），徽标仍用 fill/fg；`test/web-theme.test.ts` 增加「soft / brand18% / brand16% 压 `--bg-sidebar` ≥ 4.5」真实计算断言与源码守卫。
+- 门禁：全量测试通过（见下），typecheck / check:web / lint / check:deploy-facts / check:rg / design:lint 全绿。
+
+## v0.39.0 — 2026-11-29
+
+### 用户可见
+
+- **四套主题预设**：设置 → 通用 → 主题风格（或在 `Cmd+K` 里搜「主题风格」）可切换 暖调纸墨（默认）/ 极简冷灰 / 深海靛蓝 / 松烟鼠尾，每套都含浅色与深色；选择会记住、跨标签页同步，刷新首屏不再闪白。
+- **默认主题补齐 WCAG AA**：主按钮绿加深（白字对比 3.77:1 → 5.48:1）、危险按钮统一玫红（4.70:1）、浅色辅助文字加深、深色模式次要文字调整、Tooltip 与滚动条收进同一套语义变量。
+- **「正在同步新消息…」搬到顶栏**：紧跟当前 Bot 名字右侧，不再占消息区高度、不再顶动消息列表；同步失败改为顶栏下方全宽细条 +「重试」，窄屏也完整可见。
+- **侧栏 Bot 与分组支持拖拽排序**：上下拖动调序、拖进/拖出分组、拖到折叠分组标题上松手即放入、悬停约 400ms 自动展开；置顶区与普通区互相隔离；支持 `Esc` 取消、拖到边缘自动滚动、`Alt+↑/↓` 键盘调序并保持焦点。
+- **约 72 处「本该有底色却透明」的界面修好了**：聊天顶栏、侧栏底部、设置页底部、输入框置灰按钮等处的半透明背景/边框/文字，以前被构建工具静默丢弃，现在按设计值渲染。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：主题、顶栏、侧栏拖拽是前后端配套改动，旧页面可能显示异常。
+- **默认主题有色值变化**：主按钮绿色变深、危险按钮由正红改玫红、深色模式次要文字变暗（都是对比度修复）；可在设置里换主题。
+- **`GET /api/bots` 排序规则变了**（对外行为变化）：改为 `sortOrder` → `createdAt` → `id`；依赖该接口数组顺序的外部脚本会看到新顺序。旧数据未设置排序时仍按 `createdAt` 升序，同毫秒按 id 稳定。
+- **菜单「移动分组」的落点变了**：现在会清掉旧组内位置，Bot 落到目标组末尾。
+- **一批界面背景开始真正渲染**：顶栏、侧栏底部、设置页底部会比以前更有底色（视觉变化，不是故障）。
+- **新增两个写接口**：`PUT /api/bots/reorder` 与 `PUT /api/groups/reorder`（侧栏排序用），不需要排序的外部集成可以忽略。
+
+### 内部
+
+- #554 多主题预设引擎：`ThemePresetId` / `THEME_PRESETS` / `useThemePreset`（`useSyncExternalStore`），`html[data-theme-preset]`、`meta[theme-color]` 与沙箱 iframe 主题变量同步；新增 `DESIGN.md` 规范基线与 `@google/design.md` devDependency（`npm run design:lint`）；`test/web-theme.test.ts` 覆盖预设元数据、SSR/存储回退、组件渲染与 4 套预设 × 浅/深的 WCAG AA。
+- #555 同步提示拆成 `TranscriptSyncHeaderHint`（顶栏、300ms 延迟、`aria-live`）与 `TranscriptSyncErrorBanner`（全宽细条 + 重试），状态机与 `retryTranscriptView` 不变。
+- #557 72 处 `-[var(--x)]/NN` 改用 `color-mix(in srgb, …)`（Tailwind 对 `var()` 不生成透明度规则）；新增 `test/web-tailwind-color-mix.test.ts` 真跑 tailwind 逐条断言；`--danger-fill-hover` 接入 Button；DESIGN.md 对比度数字由测试守护；顶栏左区 `overflow-hidden` 修掉 640–730px 挤压重叠。
+- #556 `sortOrder`/`pinnedOrder` 可选字段（缺省 `createdAt` → `id` 稳定排序）、`PUT /api/bots/reorder` 与 `PUT /api/groups/reorder`、`reorderBots()`/`reorderGroups()` 单次通知；前端 `sidebarHelpers` 纯函数 + `useSidebarDrag`（5px 阈值 / 220ms 触摸长按 / 折叠组悬停展开 / 边缘滚动 / 键盘调序）+ 乐观更新与失败回滚；`test/sidebar-reorder.test.ts`。
+- 门禁：v0.39.0 全量 2762 tests 绿。
+
+## v0.38.21 — 2026-11-29
+
+### 用户可见
+
+- **更新说明按 Markdown 显示**：关于页的更新说明不再把 `##`、`###`、`**粗体**` 当纯文本贴出来。版本号是标题，「用户可见 / 升级须知 / 内部」是小标题，条目是列表，粗体按粗体显示。没有更新说明时仍是「该版本没有更新说明」。
+- **「检查更新」按钮不再折行**：窄宽度下按钮以前会被挤成「检查更」一行、「新」一行。现在按钮保持一行，说明文字自己换行。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：本版是纯前端改动（`public/` 已随包更新），旧页面仍是纯文本更新说明，按钮也会继续折行。
+- 接口、SSE 消息格式、默认行为均未变化，外部脚本 / 集成不需要跟着改。
+
+### 内部
+
+- #553：`ChangelogCard` 用已有的 `MessageRenderer` 渲染 CHANGELOG 区间原文（`showThinking={false}`、`parseThink={false}`，卡片内 Suspense + ErrorBoundary）。不新增 markdown 库，不开 raw HTML。
+- #553：关于页「检查更新」按钮 `whitespace-nowrap shrink-0`，左侧说明 `min-w-0 flex-1`。
+- 判据：`test/upgrade-by-release-tag.test.ts`（标题/列表渲染、脚本与 javascript: 链接被清掉、按钮不折行）。
+
+## v0.38.20 — 2026-11-29
+
+### 用户可见
+
+- **慢网络下先看到旧消息时，会告诉你「正在同步新消息…」**：打开会话时如果本机缓存能立刻上屏，你会先看到缓存里的记录、新消息在后台补拉；以前补拉慢的时候完全没提示，看起来就像「新消息没来」。现在补拉超过 300 毫秒还没完成，消息区上方（不遮消息、不挡输入框）会出现一行「正在同步新消息…」，补完自动消失；快于 300 毫秒的同步不会闪一下。本机没有缓存时仍是原来的整屏加载。
+
+### 修复
+
+- **后台补拉失败不再把整屏换成错误页**：屏幕上已经有旧消息时，如果这次同步失败，现在只在同一位置显示「没能同步到最新消息」，旁边给「重试」按钮，已经画出来的记录原样留着，点一下原地重试即可。
+- **加载中途切会话不再卡在骨架屏**：切 Bot / 会话时如果本地缓存已经作废，这次加载会走完整拉取，不会停在骨架屏上不动。
+- **迟到的结果不会串到别的会话**：加载没结束就切到另一个 Bot（或退到登录页）时，上一个会话迟到的成功 / 失败结果会被丢掉，不会把旧会话的消息画到新会话上。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：本版是纯前端改动（`public/` 已随包更新），旧页面不会出现同步提示。
+- 接口、SSE 消息格式、默认行为均未变化，外部脚本 / 集成不需要跟着改。
+
+### 内部
+
+- 状态机扩充：`web/src/lib/transcriptLoad.ts` 新增 `hydrate` / `sync-start` / `sync-settle` 事件与 `syncing` / `syncStartedAt` / `syncError` 字段；`success` 只在一次加载真正结束（`onLoaded` / `onError` / `onIdle`）时落，缓存水合不再被当成加载成功。
+- 展示判定抽成纯函数 `syncHintVisible()` / `resolveSyncHint()`，延迟常量 `TRANSCRIPT_SYNC_HINT_DELAY_MS = 300`，文案常量 `TRANSCRIPT_SYNC_HINT`（正在同步新消息…）/ `TRANSCRIPT_SYNC_ERROR`（没能同步到最新消息），文案放在 `transcriptLoad` 以免组件里散字符串。
+- `web/src/app/App.tsx` 新增 `transcriptGenerationRef`（只在水合 / 切 Bot / 退登录时递增），给 `beginTranscriptSwitch(INITIAL_TRANSCRIPT_STATE, generation)`、`resetStaleTranscriptWindow(generation)` 与 `nextTranscriptState({ type: 'success' | 'failure', generation })` 用来丢弃过期 settle —— 不复用 `transcriptSeqRef`，因为后台补拉也会推它，拿它当 generation 会把在飞的加载误判过期。
+- `web/src/app/useAppEvents.ts` 的后台补拉（连接 catch-up / SSE 重连 / 回到前台）只在屏幕上已有该会话记录、且不在整窗 loading 时打提示（`beginBackgroundSync` / `settleBackgroundSync`），否则整窗 spinner 已经足够，不叠两层。
+- 新增 `TranscriptSyncHint` 组件（`role="status"`、`aria-live="polite"`）挂在消息滚动区上方，失败态在同位置换成短句 +「重试」按钮（`onRetry` 复用 `handleRetryTranscript`）。
+- 判据：#552 的 `test/transcript-switch-loading.test.ts` 扩充 446 行，覆盖 300ms 阈值、失败后原地重试、迟到 settle 丢弃、缓存作废后走全量拉取等路径。
+- 门禁：pre-commit 全量 + `test:empty-home` + `prompt:snapshot` + `check:web` 发版时执行。
+
+## v0.38.19 — 2026-11-29
+
+### 用户可见
+
+- **任务与分身列表大幅瘦身**：看板任务（`/api/tasks`）与分身列表（`/api/subagents`）以及实时推送不再附带整段 `spec` 与 `result` 正文，仅在打开具体执行详情弹窗时按需加载执行结论，大幅降低弱网切 Bot 与冷启动带宽占用；折叠的分身栏会避让聊天首屏并对并发拉取去重。
+- **手机选完图片立刻能看到它**：以前在手机上点「+」选一张相册照片，输入框要等几秒到十几秒才有反应（缩略图是压缩完成之后才出现的），现在选完**立刻**出缩略图并盖上「处理中」角标，压缩在后台做完后原地变成可发送状态，不再有「点了没反应」的空白期。
+- **处理中会明确告诉你还要等**：图片还在压缩时，发送按钮置灰显示「处理中…」（回车发送也会提示「图片还在处理，请稍候再发送。」），不会再出现「点了没反应」。
+- **手机上的压缩快了一截**：同一张照片只解码、缩放一次就编码出所有候选格式（以前每个候选都重画一遍原图）；解不动的图不再卡死，超过 9 秒会停下、把那张图摘出待发列表并提示可以重试（详见下面两条）。
+- **一次选 9 个文件、其中 1 个不合规时，合法的 8 个都会留下**（以前坏文件会占掉一个名额）。
+- **任务 / 分身卡片不再背着整张原图**：卡片缩略图改用 512px 小图，原图位图当场回收 —— 一次贴 8 张大图时卡片驻留的内存从约 197MB 降到 11MB，长会话不再越用越卡，低内存手机也不会因为一张缩略图被浏览器回收页面。
+- **图片解码超时会说清是「解码超时」，并且能原地重试**：以前解不动的图被误报成「超过 3.4MB，请缩小后再发」（原因和提示对不上），只能删掉重选；现在提示「图片解码超时，请重试或换一张。」并给「重试解码」按钮，点一下原地再来一遍（后台会先换一个解码器重试，总等待时间不变）。
+- **坏图不再占住输入框**：解码超时或失败的图片会自己从待发列表摘掉、立刻放开发送闸门，不会让一张坏图把「处理中」锁满 9 秒。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- **列表接口不再返回 `spec` / `result` 正文**（响应体形状变化，外部脚本 / 集成要跟着改）：`GET /api/tasks`、`GET /api/subagents` 以及 SSE 的 `task` / `subagent` 事件里，这两个字段一律变成空字符串，只保留 `specChars` / `resultChars` 两个字数字段。读列表接口拿这两个字段的客户端会拿到空串，要正文请改用单条详情接口 `GET /api/tasks/:id`、`GET /api/subagents/:id`（仍返回完整正文），或者改读 `specChars` / `resultChars`。
+- **`?limit=0` 现在返回 400 `invalid_limit`**（对外行为变化）：以前 `limit` 被忽略、照旧返回全量，现在必须是正整数，`0`、负数、非整数一律 400。不传 `limit` 仍是原默认值；`/api/tasks` 上限 500，`/api/subagents` 上限 200。另外 `/api/subagents` 新增 `?status=`（`queued` / `running` / `active` 等），非法值返回 400 `invalid_status`。
+- **准备附件期间（压缩 / 解码）发送按钮是禁用的，连纯文本消息也发不出去**（既有设计，不是卡死）：选完图片后要等后台压缩完成，最长约 9 秒（解码超时的图会被摘出待发列表，发送按钮随即恢复），期间输入框上的发送按钮显示置灰的「处理中…」，回车发送会提示「图片还在处理，请稍候再发送。」。急着发纯文本请先移除待发图片。
+- **图片解码超时的提示文案变了、并且可以原地重试**（对外行为变化）：解不动的图现在提示「图片解码超时，请重试或换一张。」并给「重试解码」按钮，不再误报成「超过 3.4MB，请缩小后再发」（后者只在文件真的超限时出现）；超时 / 失败的图会直接从待发列表移除、发送按钮随即恢复。
+
+### 内部
+
+- D265：`GET /api/tasks`、`GET /api/subagents` 与 SSE `task` / `subagent` 事件剥离 `spec`/`result` 正文并附带 `specChars`/`resultChars`（单条详情接口 `/api/tasks/:id`、`/api/subagents/:id` 仍返回完整正文）；支持 `?limit=` 与 `/api/subagents?status=active`；`BotHandoffDialog` 终态缺少正文且 `resultChars > 0` 时按需拉取单条详情并支持重试；新增 `fetchSubagentsForBot` 对同 Bot 并发请求去重，`SubagentsSection` 折叠态等待聊天首屏完成后单次拉取。
+- D266：待发附件改成「先入列、后准备」两段式 —— `web/src/lib/attachmentQueue.ts` 的 `stageIncomingFiles()` 同步入列（`preparing` + Object URL 缩略图），`applyPreparedAttachments()` 按原始 `File` 引用 FIFO 回填同一 id（只换 `file`/`kind`/`shrunk`，缩略图不闪）；名额按「同步能确定合法」计算（`isSyncRejectedAttachment()`），非法文件不再占格。发送闸门收敛到 `pendingAttachmentSendError()` 一处，处理中时发送/排队按钮换成置灰的「处理中…」胶囊。
+- D266：`shrinkImage` 解码后**只画一次**到 1568px 中间画布，所有候选从同一张画布编码；jpeg 源跳过 alpha 探测；`decode()` 加 9s 超时（超时放行原图，不是 `blocked`），迟到的 bitmap 自行 `close()`、`blob:` 立刻回收。
+- D266 判据：`test/web-attach-feedback.test.ts`（26 例：即时反馈 / 闸门 / 拒绝 / 中途删除 / 名额 / 压缩等价性 / 解码超时 / 按钮置灰 / 重试解码）。
+- #551（D266 评审）：压缩完成后把卡片缩略图换成 512px 预览（`imageShrink.makePreview` → `preview` → `applyPreparedAttachments` 换 `previewUrl` 并立刻回收原图 Object URL），全分辨率位图不再在卡片存活期驻留 —— 8 张 3000×2000 的缩略图驻留 197MB → 11MB（同批图、同样 32px 渲染，只换 URL 来源）；`PREVIEW_EDGE = 512`，兼顾点开 lightbox 的清晰度。
+- #551：解码超时返回独立结果 `decodeTimeout` + 专属文案 `attachments.DECODE_TIMEOUT_NOTE`（放 `attachments` 是因为 `prepareAttachments` 要静态引用，而 `imageShrink` 是按需动态 import）；`createImageBitmap` 挂住 / 不支持时换 `<img>` 解码器再试一次（预算 65%/35%，总时长仍守 9 秒）；错误旁给「重试解码」按钮（`prepareAttachments.retryable` → `ChatInputBar`）。
+- #551：超时 / 失败项不入列 —— 卡片摘掉、Object URL 回收、发送闸门随即放开；D266 的「处理中不许发文本」保持不变，只是不让一张坏图把输入框锁满 9 秒。
+- #551：`useBotHandoff` 详情补查补 hook 级用例（`test/web-handoff-detail-backfill.test.ts` 5 例，react-test-renderer 真渲染真跑 effect + fetch 打桩：补查一次 / 运行中不补查 / 失败可重试 / 150ms 连切不串 / 重开再查）；`fetchSubagentsForBot` 去重键改为 `botId` + 规范化 query（同 botId 不同 query 各发各的请求）。web 新增 devDependency `react-test-renderer@18.3.1`（与 react 同版本；原前端测试只有 SSR 静态渲染，跑不了 effect）。
+
 ## v0.38.18 — 2026-11-28
 
 ### 用户可见
