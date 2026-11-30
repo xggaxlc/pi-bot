@@ -25,6 +25,7 @@ import {
   formatShortScheduleTime,
   resolveScheduleVisualState,
 } from './scheduleCardHelpers';
+import { useDetailNow } from './useDetailNow';
 
 export interface ScheduleDetailModalProps {
   open: boolean;
@@ -60,6 +61,8 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const copyTimerRef = useRef<number | null>(null);
+  // 弹窗常开时倒计时也要走（分钟刻度，走共享 liveClock）；`Date.now()` 只在渲染那一刻取会冻住。
+  const nowMs = useDetailNow(open);
 
   useEffect(() => {
     setCopiedPrompt(false);
@@ -78,7 +81,6 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   const isRunning = state === 'running';
   const deliverOption = describeScheduleDeliver(schedule.deliver);
   const hasFailure = (schedule.lastStatus === 'failed' || schedule.lastStatus === 'timeout') && Boolean(schedule.lastError);
-  const nowMs = Date.now();
 
   const statusBadgeClass =
     state === 'running'
@@ -323,10 +325,11 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             <div className="font-medium text-[var(--text-primary)] break-words">
               {schedule.scheduleSummary}
             </div>
-            {(schedule.kind === 'cron' || schedule.kind !== 'every') && (
+            {/* 只有 cron 才有「表达式 + 时区」这对有意义的组合：`every` 是间隔、`at` 是一次性时间戳，
+                再挂一行时区是噪音（旧条件 `kind === 'cron' || kind !== 'every'` 恒为真）。 */}
+            {schedule.kind === 'cron' && (
               <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums truncate">
-                {schedule.kind === 'cron' ? `${schedule.cronExpr} · ` : ''}
-                {schedule.timezone}
+                {`${schedule.cronExpr} · ${schedule.timezone}`}
               </div>
             )}
           </div>
