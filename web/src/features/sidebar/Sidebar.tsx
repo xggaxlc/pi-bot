@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Download, Folder, Lock, LockOpen, Pin, Trash2 } from 'lucide-react';
+import { ArrowDownUp, Ban, Download, Folder, GripVertical, Lock, LockOpen, Pin, Trash2, X } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
@@ -36,6 +36,7 @@ import {
   sortSidebarGroups,
   unreadOfBot,
 } from './sidebarHelpers';
+import { computeOverlayTop } from './sidebarDragOverlay';
 import { useSidebarDialogs } from './useSidebarDialogs';
 import { useSidebarDrag } from './useSidebarDrag';
 
@@ -509,37 +510,85 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         />
       </aside>
 
-      {drag.activeDrag && (
-        <div
-          aria-hidden="true"
-          style={{
-            left: `${Math.max(8, Math.min(typeof window !== 'undefined' ? window.innerWidth - 220 : 800, drag.activeDrag.pointerX + 12))}px`,
-            top: `${Math.max(8, Math.min(typeof window !== 'undefined' ? window.innerHeight - 52 : 800, drag.activeDrag.pointerY + 12))}px`,
-          }}
-          className="fixed z-[70] pointer-events-none flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-lg text-xs max-w-[220px]"
-        >
-          {drag.activeDrag.kind === 'bot' ? (
-            <>
-              <BotAvatarIcon avatar={drag.activeDrag.bot.avatar} name={drag.activeDrag.bot.name} size="sm" />
-              <span className="truncate font-medium">{drag.activeDrag.bot.name}</span>
-            </>
-          ) : (
-            <>
-              {drag.activeDrag.group.pinned ? (
-                <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
-              ) : (
-                <Folder className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+      {drag.activeDrag && (() => {
+        const hintTone = drag.dropPreview?.hintTone ?? 'neutral';
+        const hintText = drag.dropPreview?.hintLabel ?? '上下拖动调整位置';
+        const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const sidebarRight = drag.activeDrag.containerRight ?? 266;
+        const dockRightOfSidebar = viewportW >= sidebarRight + 220;
+        const maxLeft = Math.max(8, viewportW - 268);
+        // 停靠侧栏外侧时沿用旧 clamp（卡片高 48 + 16 边距）；窄屏跟指针时交给 computeOverlayTop
+        const dockedMaxTop = Math.max(8, viewportH - 64);
+        const lineTop = drag.dropPreview?.line?.viewportTop ?? null;
+        const cardLeft = dockRightOfSidebar
+          ? Math.max(8, Math.min(maxLeft, Math.max(sidebarRight + 14, drag.activeDrag.pointerX + 16)))
+          : Math.max(8, Math.min(maxLeft, drag.activeDrag.pointerX + 14));
+        const cardTop = dockRightOfSidebar
+          ? Math.max(8, Math.min(dockedMaxTop, drag.activeDrag.pointerY - 22))
+          : computeOverlayTop({
+              pointerY: drag.activeDrag.pointerY,
+              viewportHeight: viewportH,
+              lineTop,
+            });
+        const isBlocked = hintTone === 'blocked';
+        const isCancel = hintTone === 'cancel';
+        const isValid = hintTone === 'valid';
+        return (
+          <div
+            aria-hidden="true"
+            data-drag-overlay="true"
+            style={{ left: `${cardLeft}px`, top: `${cardTop}px` }}
+            className={cn(
+              'fixed z-[70] pointer-events-none flex items-center gap-2 px-2.5 py-2 rounded-[var(--radius-md)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg border min-w-[172px] max-w-[260px]',
+              isValid &&
+                'border-[var(--accent-brand)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)]',
+              isBlocked && 'border-amber-500/70 ring-1 ring-amber-500/25',
+              isCancel && 'border-rose-500/45 opacity-95',
+              !isValid && !isBlocked && !isCancel && 'border-[var(--border-strong)]',
+            )}
+          >
+            <GripVertical
+              className={cn(
+                'w-3.5 h-3.5 shrink-0',
+                isBlocked
+                  ? 'text-amber-500'
+                  : isCancel
+                    ? 'text-rose-500'
+                    : isValid
+                      ? 'text-[var(--accent-brand)]'
+                      : 'text-[var(--text-muted)]',
               )}
-              <span className="truncate font-medium">{drag.activeDrag.group.name}</span>
-            </>
-          )}
-          {drag.dropPreview?.hintLabel && (
-            <span className="ml-1 text-[10px] text-[var(--accent-brand)] whitespace-nowrap shrink-0">
-              · {drag.dropPreview.hintLabel}
-            </span>
-          )}
-        </div>
-      )}
+            />
+            {drag.activeDrag.kind === 'bot' ? (
+              <BotAvatarIcon avatar={drag.activeDrag.bot.avatar} name={drag.activeDrag.bot.name} size="sm" />
+            ) : drag.activeDrag.group.pinned ? (
+              <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold leading-tight text-[var(--text-primary)]">
+                {drag.activeDrag.kind === 'bot' ? drag.activeDrag.bot.name : drag.activeDrag.group.name}
+              </div>
+              <div
+                className={cn(
+                  'mt-0.5 flex items-center gap-1 truncate text-[10.5px] leading-tight',
+                  isValid && 'text-[var(--accent-brand-fill,var(--accent-brand))] font-medium',
+                  isBlocked && 'text-amber-700 dark:text-amber-300 font-medium',
+                  isCancel && 'text-rose-600 dark:text-rose-400 font-medium',
+                  !isValid && !isBlocked && !isCancel && 'text-[var(--text-muted)]',
+                )}
+              >
+                {isBlocked && <Ban className="w-2.5 h-2.5 shrink-0" />}
+                {isCancel && <X className="w-2.5 h-2.5 shrink-0" />}
+                {isValid && <ArrowDownUp className="w-2.5 h-2.5 shrink-0" />}
+                <span className="truncate">{hintText}</span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 });
