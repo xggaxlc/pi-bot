@@ -4,6 +4,7 @@ import {
   Bot,
   CalendarClock,
   CheckCircle2,
+  ChevronRight,
   Clock,
   History,
   Pause,
@@ -16,13 +17,20 @@ import {
 import type { BotConfig, ScheduledTask } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
+import {
+  formatRelativeCountdown,
+  formatShortScheduleTime,
+  resolveScheduleVisualState,
+} from '../board/scheduleCardHelpers';
 import { InspectorSection } from './InspectorSection';
 
 interface ScheduledTasksSectionProps {
   schedules: ScheduledTask[];
   activeBot: BotConfig | null;
+  defaultOpen?: boolean;
   focusSchedulesSeq?: number;
   onCreateClick: () => void;
+  onViewClick?: (schedule: ScheduledTask) => void;
   onEditClick: (schedule: ScheduledTask) => void;
   onOpenRuns: (schedule: ScheduledTask) => void;
   onToggleEnabled: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
@@ -31,48 +39,13 @@ interface ScheduledTasksSectionProps {
   onDelete: (scheduleId: string) => Promise<void>;
 }
 
-function formatShortTime(ts: number | null | undefined, tz?: string): string {
-  if (!ts) return '—';
-  try {
-    return new Date(ts).toLocaleString('zh-CN', {
-      ...(tz ? { timeZone: tz } : {}),
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    return new Date(ts).toLocaleString('zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  }
-}
-
-function formatRelativeCountdown(targetMs: number | null | undefined, nowMs: number): string {
-  if (!targetMs) return '';
-  const diff = targetMs - nowMs;
-  if (diff <= 0) return '即将触发';
-  const mins = Math.ceil(diff / 60_000);
-  if (mins < 60) return `${mins} 分钟后`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  if (hours < 24) {
-    return remMins > 0 ? `${hours} 小时 ${remMins} 分后` : `${hours} 小时后`;
-  }
-  const days = Math.floor(hours / 24);
-  return `${days} 天后`;
-}
-
 export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   schedules,
   activeBot,
+  defaultOpen = false,
   focusSchedulesSeq = 0,
   onCreateClick,
+  onViewClick,
   onEditClick,
   onOpenRuns,
   onToggleEnabled,
@@ -138,7 +111,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
     if (!schedule.lastRunAt || !schedule.lastStatus) {
       return <span className="text-[var(--text-muted)]">尚未执行</span>;
     }
-    const timeText = formatShortTime(schedule.lastRunAt, schedule.timezone);
+    const timeText = formatShortScheduleTime(schedule.lastRunAt, schedule.timezone);
     if (schedule.lastStatus === 'completed') {
       return (
         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 tabular-nums">
@@ -168,7 +141,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       </span>
     ) : earliestNext ? (
       <span className="tabular-nums text-[var(--text-secondary)]">
-        下次：{formatRelativeCountdown(earliestNext, nowMs)}（{formatShortTime(earliestNext)}）
+        下次：{formatRelativeCountdown(earliestNext, nowMs)}（{formatShortScheduleTime(earliestNext)}）
       </span>
     ) : botSchedules.length > 0 ? (
       <span>全部已暂停 · 共 {botSchedules.length} 项</span>
@@ -182,7 +155,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         id="scheduled-tasks"
         icon={CalendarClock}
         title="定时任务"
-        defaultOpen={false}
+        defaultOpen={defaultOpen}
         openSignal={focusSchedulesSeq}
         subtitle={
           activeBot
@@ -212,7 +185,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
               {earliestNext
-                ? `最近触发：${formatRelativeCountdown(earliestNext, nowMs)}（${formatShortTime(earliestNext)}）`
+                ? `最近触发：${formatRelativeCountdown(earliestNext, nowMs)}（${formatShortScheduleTime(earliestNext)}）`
                 : botSchedules.length > 0
                   ? '当前全部已暂停或已结束'
                   : '支持 Cron、固定间隔、单次提醒'}
@@ -221,7 +194,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
               <button
                 type="button"
                 onClick={onCreateClick}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] text-[10.5px] font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity shrink-0 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] text-[10.5px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-all shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3 shrink-0" />
                 <span>新建</span>
@@ -237,13 +210,17 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           ) : (
             <div className="space-y-2">
               {botSchedules.map((schedule) => {
-                const isRunning = Boolean(schedule.runningRunId);
+                const { state, label: statusLabel } = resolveScheduleVisualState(schedule);
+                const isRunning = state === 'running';
                 const isBusy = busyId === schedule.id;
-                const isFinishedOneShot = !schedule.enabled && schedule.kind === 'at' && schedule.runCount > 0;
+                const hasFailure =
+                  (schedule.lastStatus === 'failed' || schedule.lastStatus === 'timeout') &&
+                  Boolean(schedule.lastError);
 
                 return (
                   <div
                     key={schedule.id}
+                    data-schedule-card={schedule.id}
                     className={`rounded-[var(--radius-lg)] border p-2.5 space-y-2 transition-all ${
                       isRunning
                         ? 'bg-sky-500/10 border-sky-500/25 shadow-[var(--shadow-xs)]'
@@ -252,91 +229,100 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                           : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    {/* 第一行：标题 + 状态 */}
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <h5 className="text-xs font-medium text-[var(--text-primary)] truncate">
+                    {/* 主体可点击区：标题、关键排期、任务指令预览 → 点开只读详情 */}
+                    <button
+                      type="button"
+                      onClick={() => onViewClick?.(schedule)}
+                      aria-label={`查看定时任务「${schedule.title}」详情`}
+                      className="block w-full text-left space-y-2 rounded-[var(--radius-md)] cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]"
+                    >
+                      {/* 第一行：完整可读标题（最多两行）+ 自建标识 + 状态徽标 */}
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                          <h5 className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words">
                             {schedule.title}
                           </h5>
                           {schedule.createdBy === 'bot' && (
-                            <Hint label="由 Bot 在对话中自动创建">
-                              <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] text-[9.5px] flex-shrink-0">
-                                <Bot className="w-2.5 h-2.5" />
-                                <span>自建</span>
-                              </span>
-                            </Hint>
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] text-[9.5px] shrink-0">
+                              <Bot className="w-2.5 h-2.5" />
+                              <span>自建</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="shrink-0">
+                          {isRunning ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-sky-700 dark:text-sky-300 bg-sky-500/15 border border-sky-500/25 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                              <span>{statusLabel}</span>
+                            </span>
+                          ) : schedule.enabled ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/25 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                              <span>{statusLabel}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
+                              {statusLabel}
+                            </span>
                           )}
                         </div>
                       </div>
 
-                      <div className="shrink-0">
-                        {isRunning ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-sky-700 dark:text-sky-300 bg-sky-500/15 border border-sky-500/25 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-                            <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
-                            <span>执行中</span>
+                      {/* 第二行：重点排期信息（周期 + 下次触发倒计时 + 上次结果） */}
+                      <div className="space-y-1 text-[10.5px]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+                          <span className="font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded-[var(--radius-sm)]">
+                            {schedule.scheduleSummary}
                           </span>
-                        ) : schedule.enabled ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/25 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                            <span>启用中</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-                            {isFinishedOneShot ? '单次已执行' : '已暂停'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                          {schedule.enabled && schedule.nextRunAt ? (
+                            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                              <Clock className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" />
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {formatRelativeCountdown(schedule.nextRunAt, nowMs)}
+                              </span>
+                              <span className="text-[var(--text-muted)]">
+                                ({formatShortScheduleTime(schedule.nextRunAt, schedule.timezone)})
+                              </span>
+                            </span>
+                          ) : isRunning ? (
+                            <span className="text-sky-600 dark:text-sky-400 font-medium">正在执行本次计划</span>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">
+                              {state === 'finished' ? '单次计划已结束' : '自动触发已暂停'}
+                            </span>
+                          )}
+                        </div>
 
-                    {/* 第二行：计划表达式与时区 */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                      <span className="font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded-[var(--radius-sm)]">
-                        {schedule.scheduleSummary}
-                      </span>
-                      {schedule.kind === 'cron' && (
-                        <span className="font-mono tabular-nums text-[10px] text-[var(--text-muted)]">
-                          {schedule.cronExpr}
-                        </span>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)] tabular-nums">
+                          <div className="truncate">
+                            <span>上次：</span>
+                            {renderLastOutcome(schedule)}
+                          </div>
+                          <span className="shrink-0">共 {schedule.runCount} 次</span>
+                        </div>
+                      </div>
+
+                      {/* 第三行：错误告警或可点击「任务内容」预览槽 */}
+                      {hasFailure && (
+                        <div className="text-[10.5px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-[var(--radius-md)] px-2 py-1 line-clamp-2 break-words">
+                          {schedule.lastError}
+                        </div>
                       )}
-                      {schedule.kind !== 'every' && (
-                        <span className="text-[10px] text-[var(--text-muted)] ml-auto truncate max-w-[100px]">
-                          {schedule.timezone}
-                        </span>
-                      )}
-                    </div>
 
-                    {/* 第三行：下次运行 & 上次状态 */}
-                    <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 space-y-1 text-[10.5px]">
-                      <div className="flex items-center justify-between gap-2 tabular-nums">
-                        <span className="text-[var(--text-muted)] flex items-center gap-1 flex-shrink-0">
-                          <Clock className="w-2.5 h-2.5" />
-                          <span>下次触发</span>
-                        </span>
-                        <span className="text-[var(--text-secondary)] font-medium truncate">
-                          {schedule.enabled && schedule.nextRunAt
-                            ? `${formatShortTime(schedule.nextRunAt, schedule.timezone)}（${formatRelativeCountdown(schedule.nextRunAt, nowMs)}）`
-                            : '—'}
-                        </span>
+                      <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] group-hover:border-[var(--border-strong)] group-hover:bg-[var(--bg-hover)] px-2.5 py-2 space-y-1 transition-colors">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-medium text-[var(--text-muted)]">任务内容</span>
+                          <span className="inline-flex items-center gap-0.5 font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
+                            <span>查看详情</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-primary)] line-clamp-3 leading-relaxed break-words">
+                          {schedule.prompt}
+                        </p>
                       </div>
-                      <div className="flex items-center justify-between gap-2 tabular-nums">
-                        <span className="text-[var(--text-muted)] flex-shrink-0">
-                          上次（共 {schedule.runCount} 次）
-                        </span>
-                        <div className="truncate">{renderLastOutcome(schedule)}</div>
-                      </div>
-                    </div>
-
-                    {/* 第四行：最近错误或指令预览 */}
-                    {(schedule.lastStatus === 'failed' || schedule.lastStatus === 'timeout') && schedule.lastError ? (
-                      <div className="text-[10.5px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-[var(--radius-md)] px-2 py-1 line-clamp-2">
-                        {schedule.lastError}
-                      </div>
-                    ) : (
-                      <div className="text-[10.5px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
-                        {schedule.prompt}
-                      </div>
-                    )}
+                    </button>
 
                     {actionError?.id === schedule.id ? (
                       <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600 dark:text-rose-400" data-testid="schedule-action-error">
@@ -344,7 +330,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                       </p>
                     ) : null}
 
-                    {/* 第五行：快捷操作栏 */}
+                    {/* 底部：快捷操作栏 */}
                     <div className="flex items-center justify-between pt-1 border-t border-[var(--border-subtle)]">
                       <div className="flex items-center gap-1">
                         {isRunning ? (

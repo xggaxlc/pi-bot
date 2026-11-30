@@ -19,6 +19,7 @@ export interface EvaluatedRuntimeMetricCard {
   extId: string;
   id: string;
   label: string;
+  shortLabel?: string;
   icon?: string;
   meta?: string;
   value: string | null;
@@ -177,6 +178,7 @@ export function evaluateRuntimeMetricCards(
         extId: ext.id,
         id: item.id,
         label: item.label,
+        shortLabel: item.shortLabel,
         icon: item.icon,
         meta,
         value,

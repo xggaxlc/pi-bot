@@ -1,15 +1,20 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
-import type { BotConfig, SkillCatalog } from '../../types';
+import type { BotConfig, SkillCatalog, SkillEntry } from '../../types';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { SKILL_INDEX_NAME_ONLY_ABOVE } from '../settings/SkillRow';
+import type { SkillsFilter } from '../dialogs/BotSkillsModal';
 import { InspectorSection } from './InspectorSection';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
 const MemoryManagerModal = lazy(() =>
   import('../dialogs/MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
+);
+const BotSkillsModal = lazy(() =>
+  import('../dialogs/BotSkillsModal').then((m) => ({ default: m.BotSkillsModal })),
 );
 
 interface CapabilitiesSectionProps {
@@ -37,6 +42,11 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   const [memory, setMemory] = useState<MemoryData | null>(initialMemory);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const [skillsModalState, setSkillsModalState] = useState<{
+    open: boolean;
+    filter: SkillsFilter;
+    selectedSkill: { source: SkillEntry['source']; name: string } | null;
+  }>({ open: false, filter: 'all', selectedSkill: null });
 
   // 1. 获取技能列表
   useEffect(() => {
@@ -114,6 +124,13 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   const totalSkills = privateCount + sharedCount;
 
   const collapsedSummaryText = `核心记忆 ${memPercent}% (${memUsed}/${memLimit} 字符) · ${entriesCount} 条常用记忆`;
+
+  const openSkillsModal = (
+    filter: SkillsFilter = 'all',
+    selectedSkill: { source: SkillEntry['source']; name: string } | null = null,
+  ) => {
+    setSkillsModalState({ open: true, filter, selectedSkill });
+  };
 
   return (
     <>
@@ -193,22 +210,28 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             </div>
           </button>
 
-          {/* 2. 技能库概览 */}
+          {/* 2. 技能库概览（可点击查看全部技能与详情） */}
           <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-            <div className="flex items-center justify-between text-[11px]">
+            <button
+              type="button"
+              onClick={() => openSkillsModal('all')}
+              aria-label="查看可用技能列表"
+              className="w-full text-left flex items-center justify-between gap-2 rounded-[var(--radius-md)] px-2 py-1.5 -mx-2 text-[11px] hover:bg-[var(--bg-hover)] transition-colors group cursor-pointer"
+            >
               <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
                 <Sparkles className="size-3 text-[var(--text-muted)]" />
                 <span>可用技能</span>
               </span>
-              <div className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
-                <span className="text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] px-1.5 py-0.5 rounded font-medium">
+              <span className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
+                <span className="text-[var(--text-primary)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] px-1.5 py-0.5 rounded font-medium">
                   私有 {privateCount}
                 </span>
                 <span className="text-[var(--text-secondary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded">
                   共享 {sharedCount}
                 </span>
-              </div>
-            </div>
+                <ChevronRight className="size-3 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors" />
+              </span>
+            </button>
 
             {skills && skills.counts.indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE && (
               <div
@@ -225,34 +248,47 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             {skillsLoading && !skills ? (
               <div className="h-8 animate-pulse rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]" />
             ) : totalSkills === 0 ? (
-              <p className="text-[10.5px] text-[var(--text-muted)] py-1 text-pretty">
-                当前暂未挂载自定义技能目录。
-              </p>
+              <button
+                type="button"
+                onClick={() => openSkillsModal('all')}
+                className="w-full text-left text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] py-1 text-pretty cursor-pointer transition-colors"
+              >
+                当前暂未挂载自定义技能目录 · 点击查看目录说明
+              </button>
             ) : (
               <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto pt-0.5 pr-0.5">
                 {skills?.private.map((s) => (
-                  <span
+                  <button
                     key={`p-${s.name}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] border border-[var(--border-user-bubble,var(--accent-brand))] text-[10.5px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))]"
-                    title={`${s.name} (私有技能)`}
+                    type="button"
+                    onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_35%,transparent)] text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
+                    title={`${s.name} (私有技能 · 点击查看详情)`}
                   >
-                    <FolderGit2 className="size-2.5" />
+                    <FolderGit2 className="size-2.5 text-[var(--accent-brand)]" />
                     <span>{s.name}</span>
-                  </span>
+                  </button>
                 ))}
                 {skills?.shared.slice(0, 8).map((s) => (
-                  <span
+                  <button
                     key={`s-${s.source}-${s.name}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)]"
-                    title={`${s.name} (${s.source === 'builtin' ? '内置技能' : '共享技能'})`}
+                    type="button"
+                    onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    title={`${s.name} (${s.source === 'builtin' ? '内置技能' : '共享技能'} · 点击查看详情)`}
                   >
                     {s.name}
-                  </span>
+                  </button>
                 ))}
                 {(skills?.shared.length ?? 0) > 8 && (
-                  <span className="text-[10px] text-[var(--text-muted)] px-1 self-center tabular-nums">
-                    +{skills!.shared.length - 8} 更多
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openSkillsModal('shared')}
+                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors tabular-nums cursor-pointer"
+                  >
+                    <span>+{skills!.shared.length - 8} 更多</span>
+                    <ChevronRight className="size-2.5" />
+                  </button>
                 )}
               </div>
             )}
@@ -261,17 +297,37 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
       </InspectorSection>
 
       {memoryModalOpen ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
-          <MemoryManagerModal
-            open={memoryModalOpen}
-            onOpenChange={setMemoryModalOpen}
-            activeBot={activeBot}
-            conversationId={conversationId ?? null}
-            onChanged={() => {
-              reloadMemory();
-            }}
-          />
-        </Suspense>
+        <ErrorBoundary title="记忆管理弹窗加载异常">
+          <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
+            <MemoryManagerModal
+              open={memoryModalOpen}
+              onOpenChange={setMemoryModalOpen}
+              activeBot={activeBot}
+              conversationId={conversationId ?? null}
+              onChanged={() => {
+                reloadMemory();
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
+
+      {skillsModalState.open ? (
+        <ErrorBoundary title="技能列表弹窗加载异常">
+          <Suspense fallback={<ModalSkeleton label="正在加载可用技能…" />}>
+            <BotSkillsModal
+              open={skillsModalState.open}
+              onOpenChange={(open) =>
+                setSkillsModalState((prev) => ({ ...prev, open }))
+              }
+              activeBot={activeBot}
+              initialCatalog={skills}
+              initialFilter={skillsModalState.filter}
+              initialSelectedSkill={skillsModalState.selectedSkill}
+              onCatalogLoaded={(next) => setSkills(next)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </>
   );

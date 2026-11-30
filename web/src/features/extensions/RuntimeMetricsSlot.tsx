@@ -30,10 +30,11 @@ interface RuntimeMetricsSlotProps {
  */
 export const RuntimeMetricsSlot: React.FC<RuntimeMetricsSlotProps> = ({ cards }) => {
   if (cards.length === 0) return null;
+  const cols = cards.length === 1 ? '1' : cards.length === 2 ? '2' : '3';
 
   return (
     <div className="runtime-metrics-container pt-1.5 border-t border-[var(--border-subtle)]">
-      <div className="runtime-metrics-grid gap-1.5">
+      <div className="runtime-metrics-grid gap-1.5" data-cols={cols}>
         {cards.map((card) => {
           const Icon = (card.icon && METRIC_ICONS[card.icon]) || Activity;
           const toneClass = VALUE_TONE_CLASS[card.tone] ?? VALUE_TONE_CLASS.neutral;
@@ -43,27 +44,39 @@ export const RuntimeMetricsSlot: React.FC<RuntimeMetricsSlotProps> = ({ cards })
               data-ui={card.id}
               data-ext-id={card.extId}
               data-span-full={card.spanFullOnTwoCol ? 'true' : undefined}
-              className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
+              title={card.label}
+              className="runtime-metric-card rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
             >
               <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)] min-w-0">
                 <span className="inline-flex items-center gap-1 min-w-0">
-                  <Icon className="w-2.5 h-2.5 shrink-0" />
-                  <span className="truncate">{card.label}</span>
+                  <Icon className="runtime-metric-icon w-2.5 h-2.5 shrink-0" />
+                  {card.shortLabel ? (
+                    <>
+                      <span className="runtime-metric-label-full truncate">{card.label}</span>
+                      <span className="runtime-metric-label-short truncate" aria-hidden="true">
+                        {card.shortLabel}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="truncate">{card.label}</span>
+                  )}
                 </span>
                 {card.meta && (
-                  <span className="font-mono text-[9.5px] text-[var(--text-muted)] shrink-0">
+                  <span className="runtime-metric-meta font-mono text-[9.5px] text-[var(--text-muted)] shrink-0">
                     {card.meta}
                   </span>
                 )}
               </div>
-              <div className="font-mono text-xs font-semibold tabular-nums truncate">
+              <div className="runtime-metric-value font-mono text-xs font-semibold tabular-nums truncate">
                 {card.value !== null ? (
                   <span className={toneClass}>
                     {card.value}
                     {card.unit && (
                       <>
                         {' '}
-                        <span className="text-[10px] font-normal text-[var(--text-muted)]">{card.unit}</span>
+                        <span className="runtime-metric-unit text-[10px] font-normal text-[var(--text-muted)]">
+                          {card.unit}
+                        </span>
                       </>
                     )}
                   </span>

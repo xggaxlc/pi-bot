@@ -346,10 +346,46 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['新建定时任务', '执行指令（Prompt）', 'ALPHA'],
   },
   {
+    module: 'features/board/ScheduleDetailModal',
+    exportName: 'ScheduleDetailModal',
+    props: { open: true, onOpenChange: noop, schedule: SCHEDULE, bot: BOT },
+    landmarks: ['每天巡检', '任务内容（执行指令）', '通知方式'],
+  },
+  {
     module: 'features/board/ScheduleRunsDialog',
     exportName: 'ScheduleRunsDialog',
     props: { open: true, onOpenChange: noop, schedule: SCHEDULE, allBots: [BOT] },
     landmarks: ['每天巡检', '暂无执行记录'],
+  },
+  {
+    module: 'features/dialogs/BotSkillsModal',
+    exportName: 'BotSkillsModal',
+    props: {
+      open: true,
+      onOpenChange: noop,
+      activeBot: BOT,
+      initialCatalog: {
+        botId: BOT.id,
+        private: [],
+        shared: [
+          {
+            name: 'agent-browser',
+            description: '浏览器自动化技能',
+            source: 'agents',
+            hidden: false,
+            dir: '/tmp/skills/agent-browser',
+          },
+        ],
+        counts: { private: 0, shared: 1, indexVisible: 1 },
+        roots: {
+          private: '/tmp/bot-skills',
+          shared: '/tmp/shared-skills',
+          agents: '/tmp/agents-skills',
+          builtin: '/tmp/builtin-skills',
+        },
+      },
+    },
+    landmarks: ['可用技能', 'ALPHA', 'agent-browser'],
   },
   {
     module: 'features/chat/BotHandoffDialog',

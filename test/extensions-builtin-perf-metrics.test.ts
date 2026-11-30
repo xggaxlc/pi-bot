@@ -137,12 +137,15 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.ok(htmlEnabled.includes('data-ui="runtime-cache-hit"'));
   assert.ok(htmlEnabled.includes('82.4%'));
   assert.ok(htmlEnabled.includes('33.0k'));
+  assert.ok(htmlEnabled.includes('缓存'));
   assert.ok(htmlEnabled.includes('data-ui="runtime-ttft"'));
   assert.ok(htmlEnabled.includes('1.4s'));
+  assert.ok(htmlEnabled.includes('首字'));
   assert.ok(htmlEnabled.includes('data-ui="runtime-tps"'));
   assert.ok(htmlEnabled.includes('data-span-full="true"'));
   assert.ok(htmlEnabled.includes('45.6'));
   assert.ok(htmlEnabled.includes('tok/s'));
+  assert.ok(htmlEnabled.includes('速度'));
 
   // 4b. Empty liveState renders em-dash cleanly without NaN/undefined
   const htmlEmpty = await renderUi(
@@ -274,7 +277,7 @@ test('ui.runtimeMetrics is completely general: any extension can declare custom 
     ui: {
       runtimeMetrics: {
         items: [
-          { id: 'dup-id', label: 'A', valueTemplate: '{{ live.turns }}', toneExpr: 'evil()' },
+          { id: 'dup-id', label: 'A', shortLabel: '太长了超过二十个字符的缩写标签会直接被拒绝掉', valueTemplate: '{{ live.turns }}', toneExpr: 'evil()' },
           { id: 'dup-id', label: 'B', valueTemplate: '{{ live.turns }}' },
         ],
       },
@@ -282,6 +285,7 @@ test('ui.runtimeMetrics is completely general: any extension can declare custom 
   });
   assert.equal(invalid.ok, false);
   assert.ok(invalid.errors.some((e) => e.includes('toneExpr')));
+  assert.ok(invalid.errors.some((e) => e.includes('shortLabel')));
   assert.ok(invalid.errors.some((e) => e.includes('duplicate runtime metric id')));
 
   // 2. Arbitrary custom extension renders custom metric card cleanly in RuntimeSection

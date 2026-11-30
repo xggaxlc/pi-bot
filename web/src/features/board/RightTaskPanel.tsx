@@ -50,6 +50,7 @@ export interface RightTaskPanelProps {
   activeBot: BotConfig | null;
   onSelectTask: (task: BoardTask) => void;
   onCreateSchedule?: () => void;
+  onViewSchedule?: (schedule: ScheduledTask) => void;
   onEditSchedule?: (schedule: ScheduledTask) => void;
   onOpenScheduleRuns?: (schedule: ScheduledTask) => void;
   onToggleScheduleEnabled?: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
@@ -83,6 +84,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   activeBot,
   onSelectTask,
   onCreateSchedule,
+  onViewSchedule,
   onEditSchedule,
   onOpenScheduleRuns,
   onToggleScheduleEnabled,
@@ -138,14 +140,14 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
     <>
       {/* 移动端遮罩层 */}
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 md:hidden animate-in fade-in duration-200"
+        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-30 md:hidden animate-in fade-in duration-200"
         onClick={onClose}
         aria-hidden="true"
       />
 
       <aside
         style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
-        className={`fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg animate-in slide-in-from-right duration-200 md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
+        className={`fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg animate-in slide-in-from-right duration-200 md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
       >
         {/* 桌面端左边缘拖拽调宽手柄 */}
         <div
@@ -254,6 +256,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               activeBot={activeBot}
               focusSchedulesSeq={focusSchedulesSeq}
               onCreateClick={() => onCreateSchedule?.()}
+              onViewClick={onViewSchedule ? (s) => onViewSchedule(s) : undefined}
               onEditClick={(s) => onEditSchedule?.(s)}
               onOpenRuns={(s) => onOpenScheduleRuns?.(s)}
               onToggleEnabled={async (s, en) => {

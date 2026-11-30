@@ -121,6 +121,7 @@ export function useInspectorPanel(focusSchedulesSeq: number) {
 
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<ScheduledTask | null>(null);
+  const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [runsDialogTarget, setRunsDialogTarget] = useState<{ scheduleId: string; runId?: string | null } | null>(null);
   const scrollerRef = useRef<InspectorScroller | null>(null);
 
@@ -157,6 +158,8 @@ export function useInspectorPanel(focusSchedulesSeq: number) {
     setScheduleModalOpen,
     editingSchedule,
     setEditingSchedule,
+    detailScheduleId,
+    setDetailScheduleId,
     runsDialogTarget,
     setRunsDialogTarget,
     openSchedulesInspector,
