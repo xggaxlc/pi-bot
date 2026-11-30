@@ -210,7 +210,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
       <Dialog.Portal forceMount>
         <Dialog.Overlay
           forceMount
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         {/* 移动端整屏覆盖（100dvh），桌面居中卡片 */}
         <Dialog.Content

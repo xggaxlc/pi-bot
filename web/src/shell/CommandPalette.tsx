@@ -491,7 +491,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       <Dialog.Portal forceMount>
         <Dialog.Overlay
           forceMount
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
           forceMount

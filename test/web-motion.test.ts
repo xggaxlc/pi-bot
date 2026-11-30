@@ -310,6 +310,42 @@ test('web/src/index.css 定义全套进出场动画类、折叠类与 prefers-re
   assert.match(scaleInMatch[0], /\bscale:\s*0\.96;/);
   assert.match(scaleInMatch[0], /\btranslate:\s*0 8px;/);
   assert.equal(/\btransform\s*:/.test(scaleInMatch[0]), false, 'pibot-scale-in 不应使用 transform 属性');
+
+  // 退场 Dialog.Overlay 必须用 !important 覆盖 Radix 内联 pointerEvents: "auto"
+  assert.ok(css.includes('[data-state="closed"].animate-out'));
+  assert.ok(css.includes('[data-state="closed"].animate-dialog-out'));
+  assert.match(
+    css,
+    /\[data-state="closed"\]\.animate-out[\s\S]*?pointer-events:\s*none\s*!important/,
+  );
+});
+
+test('所有带 forceMount 的 Dialog.Overlay 与 ImageLightbox 退场态都带 !pointer-events-none 防阻塞点击', () => {
+  const overlays: string[] = [];
+  const offenders: string[] = [];
+
+  for (const file of scanWebSources(webSrcRoot)) {
+    if (!file.endsWith('.tsx')) continue;
+    const content = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(webRoot, file);
+    for (const match of content.matchAll(/<Dialog\.Overlay\b[\s\S]*?\/>/g)) {
+      const tag = match[0];
+      if (!tag.includes('forceMount')) continue;
+      overlays.push(rel);
+      if (!tag.includes('!pointer-events-none') && !tag.includes('pointerEvents')) {
+        offenders.push(`${rel}: <Dialog.Overlay forceMount> 缺少 !pointer-events-none`);
+      }
+    }
+  }
+
+  assert.equal(overlays.length, 15, `预期 15 处 <Dialog.Overlay forceMount>，实际 ${overlays.length}`);
+  assert.deepEqual(offenders, []);
+
+  const lightboxSource = readWebSource('features/dialogs/ImageLightbox.tsx');
+  assert.match(
+    lightboxSource,
+    /<Dialog\.Content[\s\S]*?forceMount[\s\S]*?data-\[state=closed\]:!pointer-events-none/,
+  );
 });
 
 test('web/src/** 不残留任何无效的 tailwindcss-animate 类名', () => {

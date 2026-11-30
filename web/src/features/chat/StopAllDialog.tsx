@@ -197,7 +197,7 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
       <Dialog.Portal forceMount>
         <Dialog.Overlay
           forceMount
-          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
           forceMount

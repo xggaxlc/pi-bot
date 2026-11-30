@@ -1220,6 +1220,14 @@ dialog::backdrop {
   overflow: hidden;
 }
 
+/* Override Radix Dialog.Overlay inline pointer-events: auto while exiting */
+[data-state="closed"].animate-out,
+[data-state="closed"].animate-dialog-out,
+[data-state="closed"][class*="animate-out"],
+[data-state="closed"][class*="animate-dialog-out"] {
+  pointer-events: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-in,
   .animate-out,

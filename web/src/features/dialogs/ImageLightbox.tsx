@@ -44,7 +44,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
         <Dialog.Content
           forceMount
           aria-describedby={undefined}
-          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center outline-none data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center outline-none data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
           onClick={(event) => {
             if (event.target === event.currentTarget) onIndexChange(null);
           }}
