@@ -418,3 +418,169 @@ test('懒加载与分层：展示层和图表组件不发请求，UsageTab SSR �
   assert.ok(html.includes('data-testid="usage-loading"'));
   assert.ok(html.includes('正在读用量…'));
 });
+
+// ---------------------------------------------------------------- #569 P2：日期筛选体验 / 图表读数一致 / 页签集合
+
+/** 从整页 HTML 里抠出某个 `data-testid` 元素后面的一段（断言够用，不引 DOM 解析）。 */
+const blockOf = (html: string, needle: string, span = 600): string => {
+  const at = html.indexOf(needle);
+  assert.ok(at >= 0, `找不到 ${needle}`);
+  return html.slice(at, at + span);
+};
+
+/** 快捷窗口按钮自己的 HTML（用来断言 `aria-pressed`）。 */
+const presetButtonHtml = (html: string, label: string): string => {
+  const at = html.indexOf(`>${label}</button>`);
+  assert.ok(at >= 0, `找不到快捷按钮「${label}」`);
+  return html.slice(html.lastIndexOf('<button', at), at + label.length + 10);
+};
+
+const presetPressed = (html: string, label: string): string | undefined =>
+  /aria-pressed="(true|false)"/.exec(presetButtonHtml(html, label))?.[1];
+
+test('#569 快捷窗口：手选 7 天（今天-6 ~ 今天）要认成「最近 7 天」，不是自定义', async () => {
+  const payload = payloadOf(WEEK); // 2026-11-06 ~ 2026-11-12
+  const at = (from: string) =>
+    render(
+      { status: 'ready', payload },
+      { filters: { from, to: '2026-11-12', botId: '' }, todayAnchor: '2026-11-12' },
+    );
+
+  const week = await at('2026-11-06');
+  assert.equal(presetPressed(week, '最近 7 天'), 'true', '7 天窗口要亮起「最近 7 天」');
+  assert.equal(presetPressed(week, '最近 14 天'), 'false');
+
+  assert.equal(presetPressed(await at('2026-10-30'), '最近 14 天'), 'true', '14 天照旧');
+  assert.equal(presetPressed(await at('2026-10-14'), '最近 30 天'), 'true', '30 天照旧');
+
+  // 任意窗口仍是自定义：三个按钮都不亮
+  const custom = await at('2026-11-08');
+  for (const label of ['最近 7 天', '最近 14 天', '最近 30 天']) {
+    assert.equal(presetPressed(custom, label), 'false', `${label} 不该亮`);
+  }
+
+  // `todayAnchor` 是连服务那层每 60 秒喂进来的「今天」：跨零点后快捷窗口跟着走，而不是停在首次渲染那天
+  const stale = await render(
+    { status: 'ready', payload },
+    { filters: { from: '2026-11-07', to: '2026-11-13', botId: '' }, todayAnchor: '2026-11-13' },
+  );
+  assert.equal(presetPressed(stale, '最近 7 天'), 'true', '跨零点后按新的今天算窗口');
+});
+
+test('#569 只填「到」：按默认 7 天窗口补出「从」，不再把用户推给「开始日期不能晚于结束日期」', () => {
+  // 服务端口径是 from 缺省 today-6 / to 缺省 today；只填「到」= 过去的某天时 from > to → invalid_range，
+  // 而用户根本没填开始日期。前端先补出同长的默认窗口。
+  const filled = usageLib.checkUsageDateRange('', '2026-11-01');
+  assert.equal(filled.error, undefined);
+  assert.deepEqual({ from: filled.from, to: filled.to }, { from: '2026-10-26', to: '2026-11-01' });
+
+  // 两个都填且倒序：不发请求，直接给那句人话
+  const reversed = usageLib.checkUsageDateRange('2026-11-10', '2026-11-01');
+  assert.equal(reversed.error, usageLib.USAGE_ERROR_TEXT.invalid_range);
+
+  // 都没填 / 只填「从」：原样交给服务端（to 缺省 = 今天）
+  assert.deepEqual(usageLib.checkUsageDateRange('', ''), { from: '', to: '' });
+  assert.deepEqual(usageLib.checkUsageDateRange('2026-11-01', ''), { from: '2026-11-01', to: '' });
+});
+
+test('#569 日期校验的展示：倒序日期给那句人话，不当成请求失败', async () => {
+  const html = await render(
+    { status: 'ready', payload: payloadOf(WEEK) },
+    { filterError: usageLib.USAGE_ERROR_TEXT.invalid_range },
+  );
+  assert.ok(blockOf(html, 'data-testid="usage-filter-error"', 1_200).includes('开始日期不能晚于结束日期'));
+  assert.ok(!html.includes('data-testid="usage-error"'), '筛选条件的问题不是请求失败');
+});
+
+test('#569 回填：服务端默认窗口的响应把实际 from/to 写回输入框，用户填过的日期不动', () => {
+  const payload = payloadOf(WEEK);
+  assert.deepEqual(usageLib.backfillUsageDateFilter({ from: '', to: '', botId: '' }, payload), {
+    from: '2026-11-06',
+    to: '2026-11-12',
+    botId: '',
+  });
+  assert.deepEqual(
+    usageLib.backfillUsageDateFilter({ from: '2026-11-08', to: '2026-11-09', botId: 'bot-dj7z' }, payload),
+    { from: '2026-11-08', to: '2026-11-09', botId: 'bot-dj7z' },
+    '用户自己填的窗口不许被回填覆盖',
+  );
+});
+
+test('#569 接线：连服务那层用同一套校验 / 回填，并每 60 秒喂一次「今天」', () => {
+  const src = readWebSource('features/settings/UsageTab.tsx');
+  assert.ok(src.includes('checkUsageDateRange'), '日期校验要走 lib 里的同一个函数');
+  assert.ok(src.includes('backfillUsageDateFilter'), '回填要走 lib 里的同一个函数');
+  assert.match(src, /setInterval\([\s\S]{0,80}60_000/, '跨零点要 60 秒刷一次「今天」');
+  assert.ok(src.includes('todayAnchor'), '「今天」由连服务那层传下来，展示层不自己起定时器');
+});
+
+test('#569 图表读数一致：关掉「缓存读」后，读数栏与 a11y 读数都是「可见序列合计」', async () => {
+  const only = payloadOf([
+    row('2026-11-12', { input: 1_000, output: 2_000, cacheRead: 500_000, cacheWrite: 3_000, cacheHitRatio: 0.9 }),
+  ]);
+  const visible = 1_000 + 2_000 + 3_000;
+  const full = visible + 500_000;
+  assert.notEqual(
+    usageLib.formatCompactTokens(visible),
+    usageLib.formatCompactTokens(full),
+    '夹具要让两种口径读得出差别',
+  );
+
+  const filtered = await renderUi(
+    h(UsageChart, { payload: only, metric: 'tokens', defaultVisibleSeries: { cacheRead: false } }),
+  );
+  const readout = blockOf(filtered, 'data-testid="usage-chart-readout"', 1_400);
+  assert.ok(
+    readout.includes(usageLib.formatCompactTokens(visible)),
+    `读数栏应是可见序列合计 ${visible}：${readout}`,
+  );
+  assert.ok(
+    !readout.includes(usageLib.formatCompactTokens(full)),
+    `读数栏不许用 totalTokens（含被关掉的缓存读）：${readout}`,
+  );
+  assert.ok(readout.includes('可见合计'), '口径不是全量时，标签要写明「可见合计」');
+
+  const aria = /aria-label="2026-11-12[^"]*"/.exec(filtered)?.[0] ?? '';
+  assert.ok(
+    aria.includes(usageLib.formatCompactTokens(visible)),
+    `a11y 读数要与读数栏同口径：${aria}`,
+  );
+  assert.ok(aria.includes('可见序列合计'), `a11y label 要写明「可见序列合计」：${aria}`);
+
+  // 全选时两个口径本来就相同：标签回到「总计」，不出现「可见」二字
+  const all = await renderUi(h(UsageChart, { payload: only, metric: 'tokens' }));
+  const allReadout = blockOf(all, 'data-testid="usage-chart-readout"', 1_400);
+  assert.ok(allReadout.includes(usageLib.formatCompactTokens(full)), '全选时读数就是 totalTokens');
+  assert.ok(!allReadout.includes('可见'), '全选时不许出现「可见」字样');
+});
+
+const routeLib = await importWeb<{ parseHash: (hash: string) => any; SETTINGS_TABS: readonly string[] }>(
+  'store/route',
+);
+
+test('#569 页签集合一致：`SETTINGS_TABS` 与 `TABS` 一一对应，没有落不到页签的死值（memory）', () => {
+  assert.deepEqual(
+    [...routeLib.SETTINGS_TABS].sort(),
+    TABS.map((item) => item.id).sort(),
+    '两处页签集合必须一致：不一致就会有一页 hash 能写却打不开',
+  );
+  assert.ok(
+    !routeLib.SETTINGS_TABS.includes('memory'),
+    'memory 没有对应页签，留着会让 #/settings/memory 静默落到别的页签',
+  );
+  assert.equal(routeLib.parseHash('#/b/bot-a/settings/memory').settingsTab, null, '不认识的页签当没写');
+  assert.equal(routeLib.parseHash('#/b/bot-a/settings/usage').settingsTab, 'usage', '真页签照旧解析');
+});
+
+test('#569 空态的重置按钮：默认 7 天窗口（回填后 from/to 有值）不算「自定义筛选」', async () => {
+  const empty = payloadOf([]);
+  const at = (filters: Record<string, string>) =>
+    render({ status: 'ready', payload: empty }, { filters: { ...filters, botId: filters.botId ?? '' }, todayAnchor: '2026-11-12' });
+
+  const def = await at({ from: '2026-11-06', to: '2026-11-12' });
+  assert.ok(def.includes('data-testid="usage-empty"'));
+  assert.ok(!def.includes('重置筛选'), '默认窗口没有可重置的筛选');
+
+  assert.ok((await at({ from: '2026-11-06', to: '2026-11-12', botId: 'bot-dj7z' })).includes('重置筛选'), '按 Bot 筛过就能重置');
+  assert.ok((await at({ from: '2026-10-14', to: '2026-11-12' })).includes('重置筛选'), '30 天窗口仍可一键回默认 7 天');
+});

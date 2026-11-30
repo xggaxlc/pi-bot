@@ -115,12 +115,26 @@ function defaultFocusRow(series: readonly UsageDayRow[]): UsageDayRow | null {
   return series[series.length - 1] ?? null;
 }
 
-function formatDayAriaLabel(row: UsageDayRow, metric: UsageChartMetric, visibleTotal: number): string {
+function formatDayAriaLabel(
+  row: UsageDayRow,
+  metric: UsageChartMetric,
+  tokens: number,
+  visibleOnly: boolean,
+): string {
   const estimateNote = row.estimated === 1 ? '（估算）' : '';
-  if (metric === 'tokens') return `${row.day}${estimateNote}：${formatCompactTokens(visibleTotal)} tokens`;
+  if (metric === 'tokens') {
+    // 图里只画可见序列：关掉某项后读数只能算剩下的那几项，并写明口径（#569）。
+    const note = visibleOnly ? '（可见序列合计）' : '';
+    return `${row.day}${estimateNote}：${formatCompactTokens(tokens)} tokens${note}`;
+  }
   if (metric === 'calls') return `${row.day}：${formatUsageTokens(row.calls)} 次调用`;
   if (metric === 'cost') return `${row.day}${estimateNote}：${formatUsageCost(row.cost)}`;
   return `${row.day}：缓存命中率 ${formatCacheHitRatio(row.cacheHitRatio)}`;
+}
+
+/** Token 堆叠的可见合计：全选时等于 `totalTokens`，关掉某项后就是图上那几项之和。 */
+function visibleTokensOf(row: UsageDayRow, keys: readonly TokenSeriesSpec[]): number {
+  return keys.reduce((sum, spec) => sum + row[spec.key], 0);
 }
 
 export interface UsageChartProps {
@@ -128,12 +142,19 @@ export interface UsageChartProps {
   /** 可选受控指标（单测可直接传）；不传时默认展示 Token 构成趋势。 */
   metric?: UsageChartMetric;
   onMetricChange?: (metric: UsageChartMetric) => void;
+  /** 可选初始序列可见性（单测直传，省掉模拟点击）；不传就是四项全开。 */
+  defaultVisibleSeries?: Partial<Record<TokenSeriesKey, boolean>>;
 }
 
 /**
  * 每日用量趋势图：纯 SVG 响应式渲染（零第三方图表库依赖，自动跟随全站 4 套主题与深浅模式）。
  */
-export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: controlledMetric, onMetricChange }) => {
+export const UsageChart: React.FC<UsageChartProps> = ({
+  payload,
+  metric: controlledMetric,
+  onMetricChange,
+  defaultVisibleSeries,
+}) => {
   const [uncontrolledMetric, setUncontrolledMetric] = useState<UsageChartMetric>('tokens');
   const metric = controlledMetric ?? uncontrolledMetric;
   const setMetric = (next: UsageChartMetric) => {
@@ -141,12 +162,13 @@ export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: control
     onMetricChange?.(next);
   };
 
-  const [visibleSeries, setVisibleSeries] = useState<Record<TokenSeriesKey, boolean>>({
+  const [visibleSeries, setVisibleSeries] = useState<Record<TokenSeriesKey, boolean>>(() => ({
     output: true,
     input: true,
     cacheWrite: true,
     cacheRead: true,
-  });
+    ...defaultVisibleSeries,
+  }));
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
 
   const series = useMemo(() => buildUsageChartSeries(payload), [payload]);
@@ -224,6 +246,14 @@ export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: control
 
   const isEmptyChart =
     (metric === 'cost' && !hasAnyCost) || (metric === 'cacheHitRatio' && !hasAnyRatio);
+
+  // 读数口径与柱子同一套：tokens 指标下关掉某项，图上就没有它，读数也不能把它算进去（#569）。
+  const tokensFiltered = metric === 'tokens' && activeTokensKeys.length < TOKEN_SERIES.length;
+  const readoutTokens = focusedRow
+    ? metric === 'tokens'
+      ? visibleTokensOf(focusedRow, activeTokensKeys)
+      : focusedRow.totalTokens
+    : 0;
 
   return (
     <figure
@@ -500,12 +530,13 @@ export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: control
             aria-label={`按天查看${METRIC_OPTIONS.find((item) => item.value === metric)?.label ?? ''}明细（${payload.from} 至 ${payload.to}）`}
           >
             {series.map((row) => {
-              const visibleTotal = activeTokensKeys.reduce((sum, spec) => sum + row[spec.key], 0);
+              const tokensTotal = metric === 'tokens' ? visibleTokensOf(row, activeTokensKeys) : row.totalTokens;
+              const visibleOnly = metric === 'tokens' && activeTokensKeys.length < TOKEN_SERIES.length;
               return (
                 <button
                   key={`hit-${row.day}`}
                   type="button"
-                  aria-label={formatDayAriaLabel(row, metric, visibleTotal)}
+                  aria-label={formatDayAriaLabel(row, metric, tokensTotal, visibleOnly)}
                   onMouseEnter={() => setHoveredDay(row.day)}
                   onFocus={() => setHoveredDay(row.day)}
                   onClick={() => setHoveredDay(row.day)}
@@ -526,7 +557,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: control
           <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
             <span>{focusedRow.day}</span>
             {focusedRow.estimated === 1 && (
-              <span className="rounded bg-amber-500/15 px-1 py-0.2 text-[9.5px] font-normal text-amber-700 dark:text-amber-300">
+              <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-normal text-amber-700 dark:text-amber-300">
                 估算
               </span>
             )}
@@ -536,7 +567,8 @@ export const UsageChart: React.FC<UsageChartProps> = ({ payload, metric: control
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-secondary)]">
             <span>
-              总计 <strong className="font-medium text-[var(--text-primary)]">{formatCompactTokens(focusedRow.totalTokens)}</strong>
+              {tokensFiltered ? '可见合计' : '总计'}{' '}
+              <strong className="font-medium text-[var(--text-primary)]">{formatCompactTokens(readoutTokens)}</strong>
             </span>
             <span>输入 {formatCompactTokens(focusedRow.input)}</span>
             <span>输出 {formatCompactTokens(focusedRow.output)}</span>

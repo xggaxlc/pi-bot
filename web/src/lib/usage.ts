@@ -47,6 +47,43 @@ export interface UsagePayload {
   total: UsageCounters;
 }
 
+/** 服务端默认窗口长度（`resolveUsageWindow`：`from` 缺省 = 今天 - 6，`to` 缺省 = 今天）。前端补默认日期时照这个口径，不另立一套。 */
+export const USAGE_DEFAULT_WINDOW_DAYS = 7;
+
+/** 日期筛选的最小校验结果：`error` 有值就不发请求，页面直接显示这句。 */
+export interface UsageDateRange {
+  from: string;
+  to: string;
+  error?: string;
+}
+
+/**
+ * 用户手填日期的校验（#569）：
+ *
+ * - **只填「到」**：服务端 `from` 缺省是今天 - 6，选一个过去的「到」就会 `from > to` → `invalid_range`，
+ *   文案「开始日期不能晚于结束日期」说的却是用户没填的那一头。这里按同一个默认窗口长度把「从」补出来
+ *   （`to - 6`），窗口有效、输入框里也看得见实际范围。
+ * - **两个都填且倒序**：不发请求，直接给 `invalid_range` 那句人话（省一次 400）。
+ * - 都没填 / 只填「从」：原样交给服务端（`to` 缺省 = 今天）。
+ */
+export function checkUsageDateRange(from: string, to: string): UsageDateRange {
+  const start = from.trim();
+  const end = to.trim();
+  if (!end) return { from: start, to: end };
+  if (!start) return { from: shiftUsageDay(end, -(USAGE_DEFAULT_WINDOW_DAYS - 1)), to: end };
+  if (start > end) return { from: start, to: end, error: USAGE_ERROR_TEXT.invalid_range };
+  return { from: start, to: end };
+}
+
+/**
+ * 首次响应后把**实际生效**的窗口回填进输入框（#569）：空输入框其实查的是服务端默认 7 天，不写回来就会
+ * 「输入框是空的、图上是 7 天」。用户自己填过日期（或只看某个 Bot）就原样返回，不覆盖。
+ */
+export function backfillUsageDateFilter<F extends { from: string; to: string }>(filters: F, payload: UsagePayload): F {
+  if (filters.from.trim() || filters.to.trim()) return filters;
+  return { ...filters, from: payload.from, to: payload.to };
+}
+
 /** `api()` 会把服务端的 `code` 挂到 `Error` 上（`withErrorCode`，D152），页面只认它、不认正文。 */
 export interface UsageFailure {
   code?: string;
