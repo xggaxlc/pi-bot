@@ -51,7 +51,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
         return (
           <li
             key={item.id}
-            className="flex items-center gap-1.5 max-w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-1.5 py-1"
+            className="flex items-center gap-1.5 max-w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-1.5 py-1"
           >
             <span className="relative inline-flex flex-shrink-0" data-preparing={preparing ? 'true' : undefined}>
               {hasPreview ? (
@@ -75,18 +75,18 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
                       src={item.previewUrl}
                       alt=""
                       onError={() => onPreviewBroken(item.id)}
-                      className="w-8 h-8 rounded-lg object-cover hover:opacity-90 transition-opacity"
+                      className="w-8 h-8 rounded-[var(--radius-sm)] object-cover hover:opacity-90 transition-opacity"
                     />
                   </button>
                 </Hint>
               ) : (
-                <span className="w-8 h-8 rounded-lg bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+                <span className="w-8 h-8 rounded-[var(--radius-sm)] bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                   {item.kind === 'image' ? <ImageIcon className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
                 </span>
               )}
               {preparing && (
                 <span
-                  className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-black/40"
+                  className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-[var(--radius-sm)] bg-black/40"
                   aria-hidden="true"
                 >
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
@@ -104,7 +104,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
             )}
             {!preparing && item.shrunk && (
               <Hint label={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}>
-                <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 text-[10px] leading-4 text-emerald-700 dark:text-emerald-300">
+                <span className="shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 text-[10px] leading-4 font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
                   已压缩
                 </span>
               </Hint>

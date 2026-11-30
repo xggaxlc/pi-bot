@@ -253,7 +253,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                   onClick={() => setKind(tab.id)}
                   className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-[var(--radius-sm)] text-xs font-medium transition-all cursor-pointer ${
                     active
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -419,7 +419,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                     key={tz}
                     type="button"
                     onClick={() => setTimezone(tz)}
-                    className={`text-[10.5px] px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
+                    className={`text-[10.5px] px-1.5 py-0.5 rounded-[var(--radius-xs)] border cursor-pointer transition-colors ${
                       timezone.trim() === tz
                         ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] border-[var(--accent-brand-fill,var(--accent-brand))]'
                         : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
@@ -506,12 +506,12 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             aria-label="立即启用调度"
             onClick={() => setEnabled((prev) => !prev)}
             className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer ${
-              enabled ? 'bg-emerald-600' : 'bg-[var(--border-strong)]'
+              enabled ? 'bg-[var(--accent-brand-fill,var(--accent-brand))]' : 'bg-[var(--border-strong)]'
             }`}
           >
             <span
-              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
-                enabled ? 'translate-x-4' : 'translate-x-0'
+              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full shadow-xs transition-transform ${
+                enabled ? 'translate-x-4 bg-[var(--accent-brand-fg)]' : 'translate-x-0 bg-white'
               }`}
             />
           </button>

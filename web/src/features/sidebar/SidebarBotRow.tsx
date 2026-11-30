@@ -146,7 +146,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
               aria-hidden="true"
               className={cn(
                 'absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full ring-2',
-                isActive ? 'ring-[var(--bg-elevated)]' : 'ring-[var(--bg-canvas)]',
+                isActive ? 'ring-[var(--bg-elevated)]' : 'ring-[var(--bg-sidebar,var(--bg-surface))]',
               )}
             >
               {status === 'running' ? (
