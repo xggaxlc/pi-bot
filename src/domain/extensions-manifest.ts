@@ -392,6 +392,15 @@ export function validateExtensionManifest(
               if (!mLabel || mLabel.length > 40) {
                 errors.push(`ui.runtimeMetrics.items[${i}].label must be a non-empty string (<= 40 chars)`);
               }
+              let mShortLabel: string | undefined;
+              if (item.shortLabel !== undefined) {
+                const rawShort = typeof item.shortLabel === 'string' ? item.shortLabel.trim() : '';
+                if (!rawShort || rawShort.length > 20) {
+                  errors.push(`ui.runtimeMetrics.items[${i}].shortLabel must be a non-empty string (<= 20 chars)`);
+                } else {
+                  mShortLabel = rawShort;
+                }
+              }
               if (typeof item.valueTemplate !== 'string' || !item.valueTemplate.trim()) {
                 errors.push(`ui.runtimeMetrics.items[${i}].valueTemplate must be a non-empty string`);
               } else {
@@ -433,6 +442,7 @@ export function validateExtensionManifest(
               items.push({
                 id: mId,
                 label: mLabel,
+                ...(mShortLabel ? { shortLabel: mShortLabel } : {}),
                 ...(typeof item.icon === 'string' && item.icon.trim() ? { icon: item.icon.trim().slice(0, 32) } : {}),
                 ...(typeof item.metaTemplate === 'string' ? { metaTemplate: item.metaTemplate } : {}),
                 valueTemplate: typeof item.valueTemplate === 'string' ? item.valueTemplate : '',

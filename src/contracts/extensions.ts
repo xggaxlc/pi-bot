@@ -158,6 +158,8 @@ export interface ExtensionRuntimeMetricItem {
   /** Stable card id rendered as `data-ui` (e.g. `runtime-cache-hit`). */
   id: string;
   label: string;
+  /** Optional compact label used in narrow 3-column mobile containers when full `label` would clip. */
+  shortLabel?: string;
   /** Optional semantic icon key (`cache` | `timer` | `flame` | `gauge` | `activity` | `zap`). */
   icon?: string;
   /** Optional safe template for top-right metadata evaluated against `{ live, config }`. */

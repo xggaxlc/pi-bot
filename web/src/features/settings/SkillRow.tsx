@@ -57,19 +57,30 @@ const chip = 'flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium';
  * One skill row: a tap toggles the description between one clamped line and the full text. Read-only —
  * skills are files on disk, this panel only shows where they are.
  */
-export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
-  const [expanded, setExpanded] = useState(false);
+export const SkillRow: React.FC<{
+  skill: SkillEntry;
+  defaultExpanded?: boolean;
+  highlighted?: boolean;
+  showDir?: boolean;
+}> = ({ skill, defaultExpanded = false, highlighted = false, showDir = false }) => {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true);
+  }, [defaultExpanded]);
   const own = skill.source === 'bot';
 
   return (
     <button
       type="button"
+      data-skill-key={`${skill.source}:${skill.name}`}
       onClick={() => setExpanded((prev) => !prev)}
       aria-expanded={expanded}
       title={expanded ? '收起描述' : '展开全文'}
-      className={`block w-full min-w-0 px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] ${
+      className={`block w-full min-w-0 px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer ${
         // 被私有同名覆盖的共享项：整行降透明度，一眼看出它不会进提示词
         skill.overriddenBy ? 'opacity-60' : ''
+      } ${
+        highlighted ? 'bg-[color-mix(in_srgb,var(--accent-brand-soft)_65%,transparent)]' : ''
       }`}
     >
       <span className="flex min-w-0 items-start gap-1.5">
@@ -115,11 +126,16 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
       </span>
       <span
         className={`mt-0.5 ml-[18px] break-words text-[11px] leading-relaxed text-[var(--text-secondary)] ${
-          expanded ? 'line-clamp-none' : 'line-clamp-1'
+          expanded ? 'block line-clamp-none' : 'line-clamp-1'
         }`}
       >
         {skill.description || '（无描述）'}
       </span>
+      {expanded && showDir && skill.dir && (
+        <span className="mt-1 ml-[18px] block font-mono text-[10px] text-[var(--text-muted)] break-all">
+          {skill.dir}
+        </span>
+      )}
     </button>
   );
 };

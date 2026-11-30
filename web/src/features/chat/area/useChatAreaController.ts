@@ -35,6 +35,7 @@ export interface UseChatAreaControllerParams {
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
   snapToBottomForSend: () => void;
+  detailScheduleId?: string | null;
   setRunsDialogTarget: (target: { scheduleId: string; runId?: string | null } | null) => void;
   runsDialogTarget: { scheduleId: string; runId?: string | null } | null;
   openResetSeq?: number;
@@ -57,6 +58,7 @@ export function useChatAreaController({
   onResetThread,
   onAbortThread,
   snapToBottomForSend,
+  detailScheduleId = null,
   setRunsDialogTarget,
   runsDialogTarget,
   openResetSeq = 0,
@@ -272,6 +274,9 @@ export function useChatAreaController({
   const runsDialogSchedule = runsDialogTarget
     ? schedules.find((s) => s.id === runsDialogTarget.scheduleId) ?? null
     : null;
+  const detailSchedule = detailScheduleId
+    ? schedules.find((s) => s.id === detailScheduleId) ?? null
+    : null;
 
   return {
     setPreviewQueueId,
@@ -319,5 +324,6 @@ export function useChatAreaController({
     enabledBotSchedulesCount,
     runningBotSchedulesCount,
     runsDialogSchedule,
+    detailSchedule,
   };
 }

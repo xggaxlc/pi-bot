@@ -267,6 +267,10 @@ test('同一次请求内对拍：接口返回的正文与系统提示词同 prov
   assert.match(markup, /<details[^>]*data-ui="turn-prompt-preview"[^>]*>/, '本轮提示词应使用 details 折叠');
   assert.doesNotMatch(markup, /<details[^>]*data-ui="system-prompt-preview"[^>]*\bopen(?:\s|>|=)/, '系统提示词默认折叠');
   assert.doesNotMatch(markup, /<details[^>]*data-ui="turn-prompt-preview"[^>]*\bopen(?:\s|>|=)/, '本轮提示词默认折叠');
+  const systemSummary = markup.match(/<details[^>]*data-ui="system-prompt-preview"[^>]*>[\s\S]*?<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? '';
+  const turnSummary = markup.match(/<details[^>]*data-ui="turn-prompt-preview"[^>]*>[\s\S]*?<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? '';
+  assert.equal((systemSummary.match(/<svg\b/g) ?? []).length, 2, '系统提示词折叠行只保留展开 chevron 与复制图标，无重复前缀 icon');
+  assert.equal((turnSummary.match(/<svg\b/g) ?? []).length, 2, '本轮提示词折叠行只保留展开 chevron 与复制图标，无重复前缀 icon');
 
   // ---- 哪一轮：时间 + 序号（两者都在标签里，且标签与画出来的正文对应）
   const label = promptPreviewLabel(second.body);

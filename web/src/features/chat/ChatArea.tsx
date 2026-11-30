@@ -210,6 +210,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setScheduleModalOpen,
     editingSchedule,
     setEditingSchedule,
+    detailScheduleId,
+    setDetailScheduleId,
     runsDialogTarget,
     setRunsDialogTarget,
     openSchedulesInspector,
@@ -269,6 +271,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     onResetThread,
     onAbortThread,
     snapToBottomForSend: scroll.snapToBottomForSend,
+    detailScheduleId,
     setRunsDialogTarget,
     runsDialogTarget,
     openResetSeq,
@@ -692,6 +695,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setEditingSchedule(null);
                   setScheduleModalOpen(true);
                 }}
+                onViewSchedule={(schedule: ScheduledTask) => {
+                  setDetailScheduleId(schedule.id);
+                }}
                 onEditSchedule={(schedule: ScheduledTask) => {
                   setEditingSchedule(schedule);
                   setScheduleModalOpen(true);
@@ -737,6 +743,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onScheduleModalOpenChange={setScheduleModalOpen}
         editingSchedule={editingSchedule}
         onSaveSchedule={onSaveSchedule}
+        detailSchedule={ctrl.detailSchedule}
+        onCloseDetailSchedule={() => setDetailScheduleId(null)}
+        onEditFromDetail={(schedule: ScheduledTask) => {
+          setEditingSchedule(schedule);
+          setScheduleModalOpen(true);
+        }}
+        onOpenRunsFromDetail={(schedule: ScheduledTask) => {
+          setRunsDialogTarget({ scheduleId: schedule.id });
+        }}
+        onToggleScheduleEnabled={onToggleScheduleEnabled}
+        onCancelScheduleRun={onCancelScheduleRun}
         runsDialogSchedule={ctrl.runsDialogSchedule}
         runsDialogRunId={runsDialogTarget?.runId ?? null}
         onCloseRunsDialog={() => setRunsDialogTarget(null)}

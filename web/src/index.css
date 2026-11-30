@@ -945,8 +945,7 @@ textarea::placeholder {
 
 /*
  * 运行状态扩展指标卡（由已启用扩展通过 ui.runtimeMetrics 声明，例如内置 perf-metrics）：
- * 移动端抽屉（max-w-[85vw]）与窄版工作台下 3 列会挤压裁剪标签或数值；
- * 按容器自身宽度自适应：极窄单列 → 常规手机/窄面板 2 列（带 spanFullOnTwoCol 占满整行）→ 宽面板 3 列。
+ * 移动端与桌面工作台均保持 3 项并排一排；窄容器自动切换为缩写标签（shortLabel）并收紧字号，避免裁切。
  */
 .runtime-metrics-container {
   container: runtime-metrics / inline-size;
@@ -954,56 +953,95 @@ textarea::placeholder {
 
 .runtime-metrics-grid {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.runtime-metrics-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.runtime-metrics-grid[data-cols="2"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.runtime-metrics-grid > [data-span-full="true"],
-.runtime-metrics-grid > [data-ui="runtime-tps"] {
-  grid-column: 1 / -1;
+.runtime-metric-label-full {
+  display: none;
+}
+
+.runtime-metric-label-short {
+  display: inline;
 }
 
 @media (min-width: 768px) {
-  .runtime-metrics-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .runtime-metric-label-full {
+    display: inline;
   }
 
-  .runtime-metrics-grid > [data-span-full="true"],
-  .runtime-metrics-grid > [data-ui="runtime-tps"] {
-    grid-column: auto;
+  .runtime-metric-label-short {
+    display: none;
   }
 }
 
 @supports (container-type: inline-size) {
   @media (min-width: 768px) {
-    .runtime-metrics-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .runtime-metric-label-full {
+      display: none;
     }
 
-    .runtime-metrics-grid > [data-span-full="true"],
-    .runtime-metrics-grid > [data-ui="runtime-tps"] {
-      grid-column: 1 / -1;
+    .runtime-metric-label-short {
+      display: inline;
     }
   }
 
-  @container runtime-metrics (max-width: 199px) {
-    .runtime-metrics-grid {
+  @container runtime-metrics (max-width: 179px) {
+    .runtime-metrics-grid,
+    .runtime-metrics-grid[data-cols="2"],
+    .runtime-metrics-grid[data-cols="3"] {
       grid-template-columns: minmax(0, 1fr);
     }
 
-    .runtime-metrics-grid > [data-span-full="true"],
-    .runtime-metrics-grid > [data-ui="runtime-tps"] {
-      grid-column: auto;
+    .runtime-metric-label-full {
+      display: inline;
+    }
+
+    .runtime-metric-label-short {
+      display: none;
     }
   }
 
-  @container runtime-metrics (min-width: 308px) {
-    .runtime-metrics-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+  @container runtime-metrics (max-width: 235px) {
+    .runtime-metric-meta {
+      display: none;
+    }
+  }
+
+  @container runtime-metrics (max-width: 274px) {
+    .runtime-metric-icon {
+      display: none;
+    }
+  }
+
+  @container runtime-metrics (max-width: 319px) {
+    .runtime-metric-meta {
+      font-size: 9px;
     }
 
-    .runtime-metrics-grid > [data-span-full="true"],
-    .runtime-metrics-grid > [data-ui="runtime-tps"] {
-      grid-column: auto;
+    .runtime-metric-value {
+      font-size: 11px;
+    }
+
+    .runtime-metric-unit {
+      font-size: 9px;
+    }
+  }
+
+  @container runtime-metrics (min-width: 350px) {
+    .runtime-metric-label-full {
+      display: inline;
+    }
+
+    .runtime-metric-label-short {
+      display: none;
     }
   }
 }

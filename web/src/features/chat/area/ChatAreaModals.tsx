@@ -41,6 +41,9 @@ const ImageLightbox = lazy(() =>
 const ScheduleTaskModal = lazy(() =>
   import('../../board/ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
 );
+const ScheduleDetailModal = lazy(() =>
+  import('../../board/ScheduleDetailModal').then((m) => ({ default: m.ScheduleDetailModal })),
+);
 const ScheduleRunsDialog = lazy(() =>
   import('../../board/ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
 );
@@ -74,6 +77,12 @@ export interface ChatAreaModalsProps {
   onScheduleModalOpenChange: (open: boolean) => void;
   editingSchedule: ScheduledTask | null;
   onSaveSchedule?: (payload: ScheduleDraftPayload, existingId?: string) => Promise<void>;
+  detailSchedule?: ScheduledTask | null;
+  onCloseDetailSchedule?: () => void;
+  onEditFromDetail?: (schedule: ScheduledTask) => void;
+  onOpenRunsFromDetail?: (schedule: ScheduledTask) => void;
+  onToggleScheduleEnabled?: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
+  onCancelScheduleRun?: (scheduleId: string) => Promise<void>;
   runsDialogSchedule: ScheduledTask | null;
   runsDialogRunId: string | null;
   onCloseRunsDialog: () => void;
@@ -119,6 +128,12 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onScheduleModalOpenChange,
   editingSchedule,
   onSaveSchedule,
+  detailSchedule = null,
+  onCloseDetailSchedule,
+  onEditFromDetail,
+  onOpenRunsFromDetail,
+  onToggleScheduleEnabled,
+  onCancelScheduleRun,
   runsDialogSchedule,
   runsDialogRunId,
   onCloseRunsDialog,
@@ -256,6 +271,27 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             }}
           />
         </Suspense>
+      ) : null}
+
+      {/* 定时任务只读详情弹窗 */}
+      {detailSchedule ? (
+        <ErrorBoundary title="定时任务详情加载异常">
+          <Suspense fallback={<ModalSkeleton label="正在加载定时任务详情…" />}>
+            <ScheduleDetailModal
+              open={detailSchedule !== null}
+              onOpenChange={(next) => {
+                if (!next) onCloseDetailSchedule?.();
+              }}
+              schedule={detailSchedule}
+              bot={botById(detailSchedule.botId) ?? activeBot}
+              onEdit={onEditFromDetail}
+              onOpenRuns={onOpenRunsFromDetail}
+              onToggleEnabled={onToggleScheduleEnabled}
+              onRunNow={onRunScheduleNow}
+              onCancelRun={onCancelScheduleRun}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
 
       {/* 定时任务历史运行记录与后台日志弹窗 */}

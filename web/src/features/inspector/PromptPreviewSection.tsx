@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ChevronRight, Copy, FileText, Terminal } from 'lucide-react';
+import { Check, ChevronRight, Copy } from 'lucide-react';
 import type { PromptPreviewView } from '../../types';
 
 interface PromptPreviewSectionProps {
@@ -84,10 +84,9 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
           data-ui="system-prompt-preview"
           className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
         >
-          <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none hover:bg-[var(--bg-hover)] transition-colors">
-            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
-              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] transition-transform group-open:rotate-90" />
-              <Terminal className="w-3 h-3 text-[var(--text-muted)]" />
+          <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-[var(--bg-hover)] transition-colors">
+            <span className="flex items-center gap-1.5 text-[var(--text-secondary)] font-medium shrink-0">
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" />
               <span>系统提示词</span>
             </span>
             <span className="flex items-center gap-1.5 min-w-0">
@@ -130,8 +129,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
       {error ? (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
-              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+            <span className="text-[var(--text-secondary)] font-medium shrink-0">
               本轮提示词
             </span>
           </div>
@@ -144,10 +142,9 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
           data-ui="turn-prompt-preview"
           className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
         >
-          <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none hover:bg-[var(--bg-hover)] transition-colors">
-            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
-              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] transition-transform group-open:rotate-90" />
-              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+          <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-[var(--bg-hover)] transition-colors">
+            <span className="flex items-center gap-1.5 text-[var(--text-secondary)] font-medium shrink-0">
+              <ChevronRight className="w-3 h-3 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" />
               <span>本轮提示词</span>
             </span>
             <span className="flex items-center gap-1.5 min-w-0">
@@ -184,8 +181,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
       ) : (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
-              <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+            <span className="text-[var(--text-secondary)] font-medium shrink-0">
               本轮提示词
             </span>
             <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" data-ui="prompt-preview-meta">
