@@ -102,13 +102,13 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
         >
           <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-2.5 rounded-full bg-[color-mix(in_srgb,var(--accent-brand)_20%,transparent)]" />
           <span className="relative h-2.5 w-2.5 -ml-1 rounded-full bg-[var(--bg-surface)] border-2 border-[var(--accent-brand)] shadow-xs shrink-0" />
-          <span className="relative flex-1 h-[3px] rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-surface)]" />
+          <span className="relative flex-1 h-[3px] rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-sidebar,var(--bg-surface))]" />
           {dropPreview.lineLabel ? (
-            <span className="relative ml-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none whitespace-nowrap shadow-sm ring-2 ring-[var(--bg-surface)] shrink-0">
+            <span className="relative ml-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none whitespace-nowrap shadow-sm ring-2 ring-[var(--bg-sidebar,var(--bg-surface))] shrink-0">
               {dropPreview.lineLabel}
             </span>
           ) : (
-            <span className="relative h-2 w-2 -mr-0.5 rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-surface)] shrink-0" />
+            <span className="relative h-2 w-2 -mr-0.5 rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-sidebar,var(--bg-surface))] shrink-0" />
           )}
         </div>
       )}
@@ -204,9 +204,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                 <div
                   className={cn(
                     'px-2 py-1 text-[11px] font-semibold uppercase tracking-wider flex items-center justify-between gap-2',
-                    highlightUngrouped
-                      ? 'text-[var(--accent-brand-fill,var(--accent-brand))]'
-                      : 'text-[var(--text-muted)]',
+                    highlightUngrouped ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]',
                   )}
                 >
                   <span className="flex items-center gap-1.5">
@@ -224,7 +222,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                     className={cn(
                       'px-3 py-2.5 text-[11px] rounded-[var(--radius-sm)] border-2 border-dashed text-center transition-colors',
                       highlightUngrouped
-                        ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--accent-brand-fill,var(--accent-brand))] font-semibold shadow-xs'
+                        ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--text-primary)] font-semibold shadow-xs'
                         : 'border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,transparent)] text-[var(--text-secondary)] font-medium',
                     )}
                   >

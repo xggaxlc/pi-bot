@@ -67,9 +67,9 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
           canDrag ? 'pl-1 pr-2 gap-1' : 'px-2',
           isDragging && 'opacity-55',
           isDropTarget && isCollapsed
-            ? 'bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--accent-brand-fill,var(--accent-brand))] ring-2 ring-[var(--accent-brand)] shadow-xs'
+            ? 'bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--text-primary)] ring-2 ring-[var(--accent-brand)] shadow-xs'
             : isDropTarget && !isCollapsed
-              ? 'text-[var(--accent-brand-fill,var(--accent-brand))]'
+              ? 'text-[var(--text-primary)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]',
         )}
       >
@@ -205,7 +205,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
               className={cn(
                 'px-3 py-2 text-[11px] rounded-[var(--radius-sm)] transition-colors',
                 isDropTarget
-                  ? 'border-2 border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_16%,transparent)] text-[var(--accent-brand-fill,var(--accent-brand))] font-semibold text-center py-2.5'
+                  ? 'border-2 border-dashed border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_16%,transparent)] text-[var(--text-primary)] font-semibold text-center py-2.5'
                   : 'text-[var(--text-muted)] italic',
               )}
             >

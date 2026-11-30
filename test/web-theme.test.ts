@@ -808,3 +808,51 @@ test('DESIGN.md 写死的对比度数字与 index.css 实际值一致（且覆�
     assert.equal(markdown.includes(stale), false, `DESIGN.md 里残留过时值或预设名 ${stale}`);
   }
 });
+
+test('侧栏拖拽高亮文字压品牌软底达 AA，且落点线 ring 跟随 --bg-sidebar（#559 适配 #558 组合态）', () => {
+  const blocks = readThemeBlocks();
+  for (const block of blocks) {
+    const sidebarHex = block.vars['--bg-sidebar']!;
+    const sidebarRgb = parseHexRgb(sidebarHex);
+    const brandRgb = parseHexRgb(block.vars['--accent-brand']!);
+    const textPrimary = parseHexRgb(block.vars['--text-primary']!);
+    const brandOverSidebar = (alpha: number): Rgb => [
+      Math.round(brandRgb[0] * alpha + sidebarRgb[0] * (1 - alpha)),
+      Math.round(brandRgb[1] * alpha + sidebarRgb[1] * (1 - alpha)),
+      Math.round(brandRgb[2] * alpha + sidebarRgb[2] * (1 - alpha)),
+    ];
+
+    const bottoms: Array<[string, Rgb]> = [
+      ['--accent-brand-soft 合成在 --bg-sidebar 上', resolveCssColorOver(block.vars['--accent-brand-soft']!, sidebarHex)],
+      ['--accent-brand 18% 合成在 --bg-sidebar 上', brandOverSidebar(0.18)],
+      ['--accent-brand 16% 合成在 --bg-sidebar 上', brandOverSidebar(0.16)],
+    ];
+    for (const [bottomLabel, bottom] of bottoms) {
+      const ratio = contrastRatio(textPrimary, bottom);
+      assert.ok(
+        ratio >= 4.5,
+        `${block.label} 拖拽高亮的 --text-primary 压 ${bottomLabel} 为 ${ratio.toFixed(2)}:1，低于 WCAG AA 4.5:1`,
+      );
+    }
+  }
+
+  // 源码守卫：拖拽高亮文字不得再退回品牌实心色（warm 浅色 4.05:1 / plum 浅色 4.58:1，压 soft 与 18% 底均不达标）
+  for (const file of ['features/sidebar/SidebarBotList.tsx', 'features/sidebar/SidebarGroupRow.tsx']) {
+    const src = readWebSource(file);
+    const offenders = [...src.matchAll(/text-\[var\(--accent-brand-fill/g)];
+    assert.equal(
+      offenders.length,
+      0,
+      `${file} 里仍有 ${offenders.length} 处高亮文字用 text-[var(--accent-brand-fill,...)]，压品牌软底不到 AA，请改用 text-[var(--text-primary)]`,
+    );
+  }
+
+  // 落点线（空心点之外的 3px 主线 / 位次徽标 / 尾点）的 ring 必须跟随侧栏底色，否则浅色预设会出现表面色描边晕
+  const listSrc = readWebSource('features/sidebar/SidebarBotList.tsx');
+  assert.equal(listSrc.includes('ring-[var(--bg-surface)]'), false, '落点线 ring 不得再用 --bg-surface（应为 --bg-sidebar）');
+  assert.equal(
+    [...listSrc.matchAll(/ring-\[var\(--bg-sidebar,var\(--bg-surface\)\)\]/g)].length,
+    3,
+    '落点线的 3px 主线、位次徽标、尾点三处 ring 都应写成 ring-[var(--bg-sidebar,var(--bg-surface))]',
+  );
+});
