@@ -117,6 +117,10 @@ export function execGit(
       cwd: options?.cwd ?? process.cwd(),
       timeout: options?.timeout ?? 10000,
       encoding: 'utf8',
+      // git 的 stderr 必须与下面的英文分类表（MISSING_REMOTE_REF_PATTERNS / UNREACHABLE_PATTERNS）解耦：
+      // 用户 locale 是 zh_CN 时 git 打印「无法找到远程引用」，英文正则匹配不到，
+      // 会把「远端分支被删」误报成网络/笼统失败。固定 C locale 让分类只依赖英文文案。
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
     });
     return {
       code: res.status ?? (res.error ? 1 : 0),

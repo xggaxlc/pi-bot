@@ -485,6 +485,24 @@ test('index.html 首屏脚本与 Button 原语使用多主题预设及高对比�
   assert.equal(buttonSrc.includes('dark:bg-rose-500'), false);
 });
 
+test('@Bot 药丸前景用 --text-primary：--accent-brand-fill 压在 --accent-brand-soft 上在 cool-slate 浅色只有 4.16:1，低于 AA', () => {
+  const source = readWebSource('features/chat/MessageRenderer.tsx');
+  const pillLines = source
+    .split('\n')
+    .filter((line) => line.includes('bg-[var(--accent-brand-soft)]'));
+  assert.equal(pillLines.length, 1, 'MessageRenderer 应只有一处 @Bot 药丸用 --accent-brand-soft 作底色');
+  const pillLine = pillLines[0]!;
+  assert.ok(
+    pillLine.includes('text-[var(--text-primary)]'),
+    '`@Bot` 药丸前景应改用 --text-primary（brand-fill on brand-soft 在 cool-slate 浅色只有 4.16:1，低于 AA 4.5:1）',
+  );
+  assert.equal(
+    pillLine.includes('text-[var(--accent-brand-fill'),
+    false,
+    '`@Bot` 药丸前景不得再用 --accent-brand-fill（soft 底上对比度不足）',
+  );
+});
+
 // ---------------------------------------------------------------------------
 // 主题 token 的横向一致性：多预设 / 明暗 / 消费方三方对齐（#554 #555 审稿补的防线）
 // ---------------------------------------------------------------------------
