@@ -278,7 +278,7 @@ test('theme.ts 预设 API 在 SSR 下安全返回默认值，在模拟 DOM 下�
     themeMod.setStoredThemePreset('cool-slate');
     assert.equal(themeMod.getStoredThemePreset(), 'cool-slate');
     assert.equal(dataset.themePreset, 'cool-slate');
-    assert.equal(metaAttrs.get('content'), '#090a0c');
+    assert.equal(metaAttrs.get('content'), '#101114');
 
     // 恢复默认内存态以免影响同文件后续子测试
     (globalThis as any).window.localStorage = {
@@ -644,21 +644,17 @@ test('4 套预设在色相/明度、侧栏与代码块表面、边框阴影对�
     const ocean = blockOf(blocks, 'ocean-indigo', mode);
     const plum = blockOf(blocks, 'plum-violet', mode);
 
-    // cool-slate 保持纯正无蓝偏石墨灰（画布/表面通道极差 <= 12；气泡与强调色保持低饱和石墨灰）
-    for (const surfaceVar of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-surface-2'] as const) {
+    // cool-slate 保持钛灰中性表面与气泡（通道极差 <= 12），搭配铜橙/琥珀点睛强调色（H 10°–45°, S >= 70%）
+    for (const surfaceVar of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-surface-2', '--bg-user-bubble'] as const) {
       const rgb = parseHexRgb(cool.vars[surfaceVar]!);
       const spread = Math.max(...rgb) - Math.min(...rgb);
-      assert.ok(spread <= 12, `${cool.label} 的 ${surfaceVar}=${cool.vars[surfaceVar]} 通道极差 ${spread} 过大，不应偏蓝`);
+      assert.ok(spread <= 12, `${cool.label} 的 ${surfaceVar}=${cool.vars[surfaceVar]} 通道极差 ${spread} 过大，应保持中性钛灰`);
     }
-    for (const graphiteVar of ['--bg-user-bubble', '--accent-brand-fill'] as const) {
-      const rgb = parseHexRgb(cool.vars[graphiteVar]!);
-      const spread = Math.max(...rgb) - Math.min(...rgb);
-      const hsl = rgbToHsl(rgb);
-      assert.ok(
-        spread <= 24 && hsl.s <= 45,
-        `${cool.label} 的 ${graphiteVar}=${cool.vars[graphiteVar]} 应保持中性石墨色（spread=${spread}, S=${hsl.s.toFixed(1)}%）`,
-      );
-    }
+    const coolBrandHsl = rgbToHsl(parseHexRgb(cool.vars['--accent-brand-fill']!));
+    assert.ok(
+      coolBrandHsl.h >= 10 && coolBrandHsl.h <= 45 && coolBrandHsl.s >= 70,
+      `${cool.label} 的 --accent-brand-fill=${cool.vars['--accent-brand-fill']} 应呈现克制铜橙/琥珀强调色（H=${coolBrandHsl.h.toFixed(1)}, S=${coolBrandHsl.s.toFixed(1)}%）`,
+    );
 
     // ocean-indigo 显式呈海蓝色相（B > R & G，饱和度高）
     for (const blueVar of ['--bg-canvas', '--bg-sidebar', '--bg-code'] as const) {
