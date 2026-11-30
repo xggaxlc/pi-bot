@@ -15,15 +15,23 @@ installSsrDialogPortal();
 
 interface ThemePresetPalette {
   canvas: string;
+  sidebar: string;
   surface: string;
   accent: string;
   userBubble: string;
+  code: string;
+  border: string;
 }
 
 interface ThemePresetMeta {
   id: string;
   label: string;
   description: string;
+  radii: {
+    sm: number;
+    md: number;
+    lg: number;
+  };
   light: ThemePresetPalette;
   dark: ThemePresetPalette;
   themeColorLight: string;
@@ -97,6 +105,45 @@ function contrastRatio(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+function rgbToHsl([r, g, b]: Rgb): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l: l * 100 };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return { h: h * 60, s: s * 100, l: l * 100 };
+}
+
+function hueDistanceDeg(a: number, b: number): number {
+  const diff = Math.abs(a - b) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
+function parseColorAlpha(color: string): number {
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) return 1;
+  const rgbaMatch = trimmed.match(/^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)$/);
+  assert.ok(rgbaMatch, `无法解析 CSS 颜色透明度: ${color}`);
+  return rgbaMatch[1] !== undefined ? Number(rgbaMatch[1]) : 1;
+}
+
+function parseCssPixels(value: string): number {
+  const trimmed = value.trim();
+  const pxMatch = trimmed.match(/^(-?[\d.]+)px$/);
+  if (pxMatch) return Number(pxMatch[1]);
+  const remMatch = trimmed.match(/^(-?[\d.]+)rem$/);
+  if (remMatch) return Number(remMatch[1]) * 16;
+  throw new Error(`无法解析 CSS 长度值: ${value}`);
+}
+
 function extractCssVarBlock(css: string, selectorHeader: string): Record<string, string> {
   const idx = css.indexOf(selectorHeader);
   assert.notEqual(idx, -1, `index.css 缺少选择器块: ${selectorHeader}`);
@@ -119,16 +166,23 @@ test('THEME_PRESETS 元数据完整，包含 warm-neutral 作为默认主题与�
   assert.equal(themeMod.THEME_PRESET_STORAGE_KEY, 'pibot:theme-preset');
 
   const ids = themeMod.THEME_PRESETS.map((item) => item.id);
-  assert.deepEqual(ids, ['warm-neutral', 'cool-slate', 'ocean-indigo', 'botanical-sage']);
+  assert.deepEqual(ids, ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet']);
 
   for (const item of themeMod.THEME_PRESETS) {
     assert.ok(item.label.trim().length > 0, `${item.id} 应有中文名称`);
     assert.ok(item.description.trim().length > 0, `${item.id} 应有描述`);
+    assert.ok(item.radii.sm > 0 && item.radii.md > item.radii.sm && item.radii.lg > item.radii.md, `${item.id} radii 应递增`);
+    for (const modePalette of [item.light, item.dark]) {
+      for (const field of ['canvas', 'sidebar', 'surface', 'accent', 'userBubble', 'code', 'border'] as const) {
+        assert.ok(modePalette[field].trim().length > 0, `${item.id} 缺少调色板字段 ${field}`);
+      }
+    }
     assert.match(item.themeColorLight, /^#[0-9a-f]{6}$/i);
     assert.match(item.themeColorDark, /^#[0-9a-f]{6}$/i);
     assert.equal(themeMod.isValidThemePreset(item.id), true);
   }
 
+  assert.equal(themeMod.isValidThemePreset('botanical-sage'), false);
   assert.equal(themeMod.isValidThemePreset('unknown-theme'), false);
   assert.equal(themeMod.isValidThemePreset(''), false);
   assert.equal(themeMod.isValidThemePreset(null), false);
@@ -194,17 +248,21 @@ test('theme.ts 预设 API 在 SSR 下安全返回默认值，在模拟 DOM 下�
     assert.equal(store.get('pibot:theme-preset'), 'ocean-indigo');
     assert.equal(themeMod.getStoredThemePreset(), 'ocean-indigo');
     assert.equal(dataset.themePreset, 'ocean-indigo');
-    assert.equal(metaAttrs.get('content'), '#eef2f9');
+    assert.equal(metaAttrs.get('content'), '#d8e6f8');
 
     // 切换深色模式时同步更新对应预设的 themeColorDark
     assert.equal(themeMod.applyThemeToDocument('dark'), true);
     assert.equal(dataset.themePreset, 'ocean-indigo');
-    assert.equal(metaAttrs.get('content'), '#090d1a');
+    assert.equal(metaAttrs.get('content'), '#060f21');
 
-    // 显式 applyThemePresetToDocument + 非法值回退
-    themeMod.applyThemePresetToDocument('botanical-sage', 'light');
-    assert.equal(dataset.themePreset, 'botanical-sage');
-    assert.equal(metaAttrs.get('content'), '#eff3ef');
+    // 显式 applyThemePresetToDocument + 已移除预设/非法值回退（D24 无兼容兜底）
+    themeMod.applyThemePresetToDocument('plum-violet', 'light');
+    assert.equal(dataset.themePreset, 'plum-violet');
+    assert.equal(metaAttrs.get('content'), '#ece4f8');
+
+    themeMod.applyThemePresetToDocument('botanical-sage', 'dark');
+    assert.equal(dataset.themePreset, 'warm-neutral');
+    assert.equal(metaAttrs.get('content'), '#111110');
 
     themeMod.applyThemePresetToDocument('invalid-preset', 'dark');
     assert.equal(dataset.themePreset, 'warm-neutral');
@@ -220,7 +278,7 @@ test('theme.ts 预设 API 在 SSR 下安全返回默认值，在模拟 DOM 下�
     themeMod.setStoredThemePreset('cool-slate');
     assert.equal(themeMod.getStoredThemePreset(), 'cool-slate');
     assert.equal(dataset.themePreset, 'cool-slate');
-    assert.equal(metaAttrs.get('content'), '#0b0f14');
+    assert.equal(metaAttrs.get('content'), '#090a0c');
 
     // 恢复默认内存态以免影响同文件后续子测试
     (globalThis as any).window.localStorage = {
@@ -246,6 +304,7 @@ test('ThemeSwitcher 与 ThemePresetPicker 在 SSR 下正常渲染主题模式与
 
   for (const preset of themeMod.THEME_PRESETS) {
     assert.ok(pickerHtml.includes(`data-theme-preset-option="${preset.id}"`), `应包含选项 ${preset.id}`);
+    assert.ok(pickerHtml.includes(`data-theme-swatch="${preset.id}"`), `应包含迷你工作台预览色卡 ${preset.id}`);
     assert.ok(pickerHtml.includes(preset.label), `应包含预设标签 ${preset.label}`);
   }
   assert.match(pickerHtml, /role="radio"[^>]*aria-checked="true"[^>]*data-theme-preset-option="warm-neutral"/);
@@ -285,15 +344,24 @@ test('GeneralTab 与 CommandPalette 集成主题风格切换入口', async () =>
   }
 });
 
-test('web/src/index.css 全预设浅/深主题变量完整，且正文/次级文字与实心按钮组合满足 WCAG AA (>= 4.5:1)', () => {
+test('web/src/index.css 全预设浅/深主题变量完整，且全部表面/侧栏/代码块/气泡/实心按钮满足 WCAG AA (>= 4.5:1)', () => {
   const css = readWebSource('index.css');
   const requiredTokens = [
     '--bg-canvas',
+    '--bg-sidebar',
     '--bg-surface',
     '--bg-surface-2',
     '--bg-elevated',
     '--bg-user-bubble',
+    '--border-user-bubble',
     '--text-user-bubble',
+    '--bg-code',
+    '--bg-code-header',
+    '--text-code',
+    '--text-code-muted',
+    '--border-code',
+    '--border-subtle',
+    '--border-strong',
     '--text-primary',
     '--text-secondary',
     '--text-muted',
@@ -305,6 +373,18 @@ test('web/src/index.css 全预设浅/深主题变量完整，且正文/次级文
     '--danger-fill-hover',
     '--bg-tooltip',
     '--text-tooltip',
+    '--shadow-xs',
+    '--shadow-sm',
+    '--shadow-md',
+    '--shadow-lg',
+    '--radius',
+    '--radius-xs',
+    '--radius-sm',
+    '--radius-md',
+    '--radius-lg',
+    '--radius-xl',
+    '--radius-2xl',
+    '--radius-pill',
     '--scrollbar-thumb',
     '--scrollbar-thumb-hover',
   ];
@@ -316,8 +396,8 @@ test('web/src/index.css 全预设浅/深主题变量完整，且正文/次级文
     { label: 'cool-slate dark', selector: ':root.dark[data-theme-preset="cool-slate"]' },
     { label: 'ocean-indigo light', selector: ':root[data-theme-preset="ocean-indigo"]' },
     { label: 'ocean-indigo dark', selector: ':root.dark[data-theme-preset="ocean-indigo"]' },
-    { label: 'botanical-sage light', selector: ':root[data-theme-preset="botanical-sage"]' },
-    { label: 'botanical-sage dark', selector: ':root.dark[data-theme-preset="botanical-sage"]' },
+    { label: 'plum-violet light', selector: ':root[data-theme-preset="plum-violet"]' },
+    { label: 'plum-violet dark', selector: ':root.dark[data-theme-preset="plum-violet"]' },
   ];
 
   for (const block of blocks) {
@@ -327,36 +407,61 @@ test('web/src/index.css 全预设浅/深主题变量完整，且正文/次级文
     }
 
     const canvas = parseHexRgb(vars['--bg-canvas']!);
+    const sidebar = parseHexRgb(vars['--bg-sidebar']!);
     const surface = parseHexRgb(vars['--bg-surface']!);
+    const surface2 = parseHexRgb(vars['--bg-surface-2']!);
     const elevated = parseHexRgb(vars['--bg-elevated']!);
     const userBubble = parseHexRgb(vars['--bg-user-bubble']!);
     const tooltipBg = parseHexRgb(vars['--bg-tooltip']!);
+    const codeBg = parseHexRgb(vars['--bg-code']!);
+    const codeHeaderBg = parseHexRgb(vars['--bg-code-header']!);
 
     const brandFg = parseHexRgb(vars['--accent-brand-fg']!);
     const brandFill = parseHexRgb(vars['--accent-brand-fill']!);
     const dangerFill = parseHexRgb(vars['--danger-fill']!);
     const dangerHover = parseHexRgb(vars['--danger-fill-hover']!);
+    const textPrimary = parseHexRgb(vars['--text-primary']!);
+    const textSecondary = parseHexRgb(vars['--text-secondary']!);
+    const textMuted = parseHexRgb(vars['--text-muted']!);
+    const textCode = parseHexRgb(vars['--text-code']!);
+    const textCodeMuted = parseHexRgb(vars['--text-code-muted']!);
     const white: Rgb = [255, 255, 255];
 
     const checks: Array<[string, Rgb, Rgb]> = [
       ['--accent-brand-fg on --accent-brand-fill', brandFg, brandFill],
       ['#ffffff on --danger-fill', white, dangerFill],
       ['#ffffff on --danger-fill-hover', white, dangerHover],
-      ['--text-primary on --bg-surface', parseHexRgb(vars['--text-primary']!), surface],
-      ['--text-primary on --bg-canvas', parseHexRgb(vars['--text-primary']!), canvas],
-      ['--text-secondary on --bg-surface', parseHexRgb(vars['--text-secondary']!), surface],
-      ['--text-secondary on --bg-canvas', parseHexRgb(vars['--text-secondary']!), canvas],
-      ['--text-muted on --bg-surface', parseHexRgb(vars['--text-muted']!), surface],
-      ['--text-muted on --bg-canvas', parseHexRgb(vars['--text-muted']!), canvas],
-      ['--text-user-bubble on --bg-user-bubble', parseHexRgb(vars['--text-user-bubble']!), userBubble],
-      ['--text-tooltip on --bg-tooltip', parseHexRgb(vars['--text-tooltip']!), tooltipBg],
       [
         '--accent-brand-fill on --accent-brand-soft (over --bg-elevated)',
         brandFill,
         resolveCssColorOver(vars['--accent-brand-soft']!, vars['--bg-elevated']!),
       ],
-      ['--text-primary on --bg-elevated', parseHexRgb(vars['--text-primary']!), elevated],
+      [
+        '--accent-brand-fill on --accent-brand-soft (over --bg-surface)',
+        brandFill,
+        resolveCssColorOver(vars['--accent-brand-soft']!, vars['--bg-surface']!),
+      ],
+      ['--text-user-bubble on --bg-user-bubble', parseHexRgb(vars['--text-user-bubble']!), userBubble],
+      ['--text-tooltip on --bg-tooltip', parseHexRgb(vars['--text-tooltip']!), tooltipBg],
+      ['--text-code on --bg-code', textCode, codeBg],
+      ['--text-code on --bg-code-header', textCode, codeHeaderBg],
+      ['--text-code-muted on --bg-code', textCodeMuted, codeBg],
+      ['--text-code-muted on --bg-code-header', textCodeMuted, codeHeaderBg],
     ];
+
+    for (const [bgName, bgRgb] of [
+      ['--bg-surface', surface],
+      ['--bg-canvas', canvas],
+      ['--bg-sidebar', sidebar],
+      ['--bg-surface-2', surface2],
+      ['--bg-elevated', elevated],
+    ] as const) {
+      checks.push(
+        [`--text-primary on ${bgName}`, textPrimary, bgRgb],
+        [`--text-secondary on ${bgName}`, textSecondary, bgRgb],
+        [`--text-muted on ${bgName}`, textMuted, bgRgb],
+      );
+    }
 
     for (const [pairLabel, fg, bg] of checks) {
       const ratio = contrastRatio(fg, bg);
@@ -398,25 +503,17 @@ const THEME_BLOCK_LIST: ThemeBlock[] = [
   { label: 'cool-slate dark', selector: ':root.dark[data-theme-preset="cool-slate"]', preset: 'cool-slate', mode: 'dark' },
   { label: 'ocean-indigo light', selector: ':root[data-theme-preset="ocean-indigo"]', preset: 'ocean-indigo', mode: 'light' },
   { label: 'ocean-indigo dark', selector: ':root.dark[data-theme-preset="ocean-indigo"]', preset: 'ocean-indigo', mode: 'dark' },
-  { label: 'botanical-sage light', selector: ':root[data-theme-preset="botanical-sage"]', preset: 'botanical-sage', mode: 'light' },
-  { label: 'botanical-sage dark', selector: ':root.dark[data-theme-preset="botanical-sage"]', preset: 'botanical-sage', mode: 'dark' },
+  { label: 'plum-violet light', selector: ':root[data-theme-preset="plum-violet"]', preset: 'plum-violet', mode: 'light' },
+  { label: 'plum-violet dark', selector: ':root.dark[data-theme-preset="plum-violet"]', preset: 'plum-violet', mode: 'dark' },
 ];
 
 /**
- * `:root` 基础块（同时也是 warm-neutral 浅色）额外提供的几何 token。
+ * 曾只写在 `:root` 基础块的几何 token 列表。
  *
- * 圆角只有一份、不随预设与明暗变化，写在基础块里是设计意图，所以键集合比较时先把它摘掉，
- * 再单独断言基础块多出来的正好是这 7 个。
+ * 现在 `--radius*` 随主题预设独立调校（cool-slate 锐利 / ocean-indigo 圆润等），
+ * 8 个主题块必须全部显式定义，不再允许只在基础块存在差异键。
  */
-const GEOMETRY_ONLY_TOKENS = [
-  '--radius',
-  '--radius-xs',
-  '--radius-sm',
-  '--radius-md',
-  '--radius-lg',
-  '--radius-xl',
-  '--radius-pill',
-];
+const GEOMETRY_ONLY_TOKENS: readonly string[] = [];
 
 /** 不是主题 token、但会以 `var()` 形式出现的变量：逐个写明为什么允许它不在 8 个主题块里。 */
 const NON_THEME_VARS: Record<string, string> = {
@@ -451,7 +548,7 @@ function scanWebSources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('4 套预设的浅色块、深色块之间以及浅/深之间的变量键集合完全一致（半径几何 token 单独放行）', () => {
+test('4 套预设的浅色块、深色块之间以及浅/深之间的变量键集合完全一致（含全部 --radius* 与侧栏/代码 token）', () => {
   const blocks = readThemeBlocks();
   const keySet = (vars: Record<string, string>) => Object.keys(vars).sort();
   const core = keySet(blockOf(blocks, 'cool-slate', 'light').vars).filter((key) => !GEOMETRY_ONLY_TOKENS.includes(key));
@@ -462,11 +559,7 @@ test('4 套预设的浅色块、深色块之间以及浅/深之间的变量键�
   }
 
   const baseExtras = keySet(blockOf(blocks, 'warm-neutral', 'light').vars).filter((key) => !core.includes(key));
-  assert.deepEqual(
-    baseExtras,
-    [...GEOMETRY_ONLY_TOKENS].sort(),
-    '基础块额外提供的应只有半径几何 token（新增几何 token 请同时加进 GEOMETRY_ONLY_TOKENS）',
-  );
+  assert.deepEqual(baseExtras, [...GEOMETRY_ONLY_TOKENS].sort(), '8 个主题块之间不应存在仅单块声明的多余变量');
 });
 
 test('web/src 与 index.html 里出现的每个 var(--x) 都在 8 种预设/明暗组合下有定义（例外逐条注明）', () => {
@@ -499,46 +592,205 @@ test('index.html 首屏 themeColors 与 THEME_PRESETS 的 themeColorLight/Dark �
   const expected = new Map(
     themeMod.THEME_PRESETS.map((preset) => [preset.id, { light: preset.themeColorLight.toLowerCase(), dark: preset.themeColorDark.toLowerCase() }]),
   );
-  assert.deepEqual([...map.keys()].sort(), [...expected.keys()].sort(), '第 5 套预设忘了同步 index.html 首屏 themeColors');
+  assert.deepEqual([...map.keys()].sort(), [...expected.keys()].sort(), '预设列表与 index.html 首屏 themeColors 不同步');
   for (const [id, colors] of expected) {
     assert.deepEqual(map.get(id), colors, `${id} 的首屏 theme-color 与 THEME_PRESETS 不一致`);
   }
 });
 
-test('SYNCED_THEME_CSS_VARS 含 --accent-brand-fill，且每个变量在 8 种组合下都有定义', async () => {
+test('SYNCED_THEME_CSS_VARS 含 --accent-brand-fill / --bg-sidebar / --bg-code / --radius-xl，且每个变量在 8 种组合下都有定义', async () => {
   const { SYNCED_THEME_CSS_VARS } = await importWeb<{ SYNCED_THEME_CSS_VARS: readonly string[] }>('lib/sandboxedIframe');
-  assert.ok(SYNCED_THEME_CSS_VARS.includes('--accent-brand-fill'), '沙盒 iframe 要拿到实心按钮底色');
+  for (const expectedVar of ['--accent-brand-fill', '--bg-sidebar', '--bg-code', '--radius-xl', '--radius-2xl']) {
+    assert.ok(SYNCED_THEME_CSS_VARS.includes(expectedVar), `沙盒 iframe 同步列表缺少 ${expectedVar}`);
+  }
 
   const blocks = readThemeBlocks();
   const defined = new Set<string>();
   for (const block of blocks) for (const key of Object.keys(block.vars)) defined.add(key);
   for (const name of SYNCED_THEME_CSS_VARS) {
     assert.ok(defined.has(name), `index.css 里没有任何一个主题块定义 ${name}，沙盒 iframe 会拿到空值`);
-    // 半径几何 token 只在基础块声明一次（`:root` 对每个组合都生效），其余必须 8 个组合各自定义
-    if (GEOMETRY_ONLY_TOKENS.includes(name)) continue;
     for (const block of blocks) {
       assert.ok(block.vars[name], `${block.label} 缺少要同步给沙盒 iframe 的 ${name}`);
     }
   }
 });
 
-test('DESIGN.md 写死的对比度数字与 index.css 实际值一致（两处已知短板也钉住）', () => {
+test('4 套预设在色相/明度、侧栏与代码块表面、边框阴影对比度与圆角锐度上具备可量化差异', () => {
+  const blocks = readThemeBlocks();
+  const presetIds = ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet'] as const;
+
+  // 1. 浅/深模式下四套预设的画布/侧栏/主表面/代码块互相区分，且每套预设内部侧栏与主表面分离
+  for (const mode of ['light', 'dark'] as const) {
+    const modeBlocks = presetIds.map((id) => blockOf(blocks, id, mode));
+    for (const token of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-code', '--shadow-sm'] as const) {
+      const unique = new Set(modeBlocks.map((b) => b.vars[token]!.toLowerCase()));
+      assert.equal(unique.size, 4, `${mode} 模式下 4 套预设的 ${token} 必须各不相同`);
+    }
+    for (const b of modeBlocks) {
+      assert.notEqual(
+        b.vars['--bg-sidebar']!.toLowerCase(),
+        b.vars['--bg-surface']!.toLowerCase(),
+        `${b.label} 的侧栏色不应与主聊天表面完全相同`,
+      );
+      assert.notEqual(
+        b.vars['--bg-canvas']!.toLowerCase(),
+        b.vars['--bg-surface']!.toLowerCase(),
+        `${b.label} 的画布底色不应与主聊天表面完全相同`,
+      );
+    }
+
+    const warm = blockOf(blocks, 'warm-neutral', mode);
+    const cool = blockOf(blocks, 'cool-slate', mode);
+    const ocean = blockOf(blocks, 'ocean-indigo', mode);
+    const plum = blockOf(blocks, 'plum-violet', mode);
+
+    // cool-slate 保持纯正无蓝偏石墨灰（画布/表面通道极差 <= 12；气泡与强调色保持低饱和石墨灰）
+    for (const surfaceVar of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-surface-2'] as const) {
+      const rgb = parseHexRgb(cool.vars[surfaceVar]!);
+      const spread = Math.max(...rgb) - Math.min(...rgb);
+      assert.ok(spread <= 12, `${cool.label} 的 ${surfaceVar}=${cool.vars[surfaceVar]} 通道极差 ${spread} 过大，不应偏蓝`);
+    }
+    for (const graphiteVar of ['--bg-user-bubble', '--accent-brand-fill'] as const) {
+      const rgb = parseHexRgb(cool.vars[graphiteVar]!);
+      const spread = Math.max(...rgb) - Math.min(...rgb);
+      const hsl = rgbToHsl(rgb);
+      assert.ok(
+        spread <= 24 && hsl.s <= 45,
+        `${cool.label} 的 ${graphiteVar}=${cool.vars[graphiteVar]} 应保持中性石墨色（spread=${spread}, S=${hsl.s.toFixed(1)}%）`,
+      );
+    }
+
+    // ocean-indigo 显式呈海蓝色相（B > R & G，饱和度高）
+    for (const blueVar of ['--bg-canvas', '--bg-sidebar', '--bg-code'] as const) {
+      const [r, g, b] = parseHexRgb(ocean.vars[blueVar]!);
+      assert.ok(b > r && b > g, `${ocean.label} 的 ${blueVar} 必须明显偏蓝`);
+    }
+    const oceanCanvasHsl = rgbToHsl(parseHexRgb(ocean.vars['--bg-canvas']!));
+    assert.ok(
+      oceanCanvasHsl.h >= 200 && oceanCanvasHsl.h <= 230 && oceanCanvasHsl.s >= 55,
+      `${ocean.label} 画布色相/饱和度不符合蔚蓝预期: H=${oceanCanvasHsl.h.toFixed(1)} S=${oceanCanvasHsl.s.toFixed(1)}`,
+    );
+
+    // plum-violet 显式呈梅紫色相（R & B > G），且与 ocean-indigo 色相充分分离（>= 35°）
+    for (const violetVar of ['--bg-canvas', '--bg-sidebar', '--bg-code'] as const) {
+      const [r, g, b] = parseHexRgb(plum.vars[violetVar]!);
+      assert.ok(r > g && b > g, `${plum.label} 的 ${violetVar} 必须明显呈紫调`);
+    }
+    const plumCanvasHsl = rgbToHsl(parseHexRgb(plum.vars['--bg-canvas']!));
+    assert.ok(
+      plumCanvasHsl.h >= 255 && plumCanvasHsl.h <= 290 && plumCanvasHsl.s >= 40,
+      `${plum.label} 画布色相/饱和度不符合紫韵预期: H=${plumCanvasHsl.h.toFixed(1)} S=${plumCanvasHsl.s.toFixed(1)}`,
+    );
+    assert.ok(
+      hueDistanceDeg(oceanCanvasHsl.h, plumCanvasHsl.h) >= 35,
+      `${mode} 模式下 ocean-indigo 与 plum-violet 画布色相角距需 >= 35°（实测 ${hueDistanceDeg(oceanCanvasHsl.h, plumCanvasHsl.h).toFixed(1)}°）`,
+    );
+
+    // warm-neutral 浅色画布维持暖纸调与明度区分
+    if (mode === 'light') {
+      const [wr, wg, wb] = parseHexRgb(warm.vars['--bg-canvas']!);
+      assert.ok(wr >= wg && wg > wb, 'warm-neutral 浅色画布应维持暖米纸色倾向');
+      const lums = modeBlocks.map((b) => relativeLuminance(parseHexRgb(b.vars['--bg-canvas']!)));
+      assert.ok(Math.max(...lums) - Math.min(...lums) >= 0.1, '浅色画布在 4 套预设间应具备明显明度层级差');
+    }
+
+    // 2. 卡片边框对比度（alpha）与阴影差异：cool-slate / plum-violet / ocean-indigo 边框强于 warm-neutral 柔纸边框
+    const warmStrongAlpha = parseColorAlpha(warm.vars['--border-strong']!);
+    const coolStrongAlpha = parseColorAlpha(cool.vars['--border-strong']!);
+    const oceanStrongAlpha = parseColorAlpha(ocean.vars['--border-strong']!);
+    const plumStrongAlpha = parseColorAlpha(plum.vars['--border-strong']!);
+    assert.ok(coolStrongAlpha > warmStrongAlpha, `${mode} cool-slate 强边框透明度应高于 warm-neutral`);
+    assert.ok(oceanStrongAlpha > warmStrongAlpha, `${mode} ocean-indigo 强边框透明度应高于 warm-neutral`);
+    assert.ok(plumStrongAlpha > warmStrongAlpha, `${mode} plum-violet 强边框透明度应高于 warm-neutral`);
+    assert.ok(
+      parseColorAlpha(cool.vars['--border-subtle']!) > parseColorAlpha(warm.vars['--border-subtle']!),
+      `${mode} cool-slate 常规边框透明度应高于 warm-neutral`,
+    );
+  }
+
+  // 3. 圆角锐度分化：cool-slate < plum-violet < warm-neutral < ocean-indigo，且与 THEME_PRESETS.radii 同步
+  const radiusKeys = ['--radius-xs', '--radius-sm', '--radius-md', '--radius-lg', '--radius-xl', '--radius-2xl'] as const;
+  const radiiByPreset = new Map<string, Record<string, number>>();
+  for (const id of presetIds) {
+    const lightVars = blockOf(blocks, id, 'light').vars;
+    const darkVars = blockOf(blocks, id, 'dark').vars;
+    const pxMap: Record<string, number> = {};
+    for (const rk of radiusKeys) {
+      assert.equal(lightVars[rk], darkVars[rk], `${id} 浅/深模式的 ${rk} 必须一致`);
+      pxMap[rk] = parseCssPixels(lightVars[rk]!);
+    }
+    assert.ok(
+      pxMap['--radius-xs']! < pxMap['--radius-sm']! &&
+        pxMap['--radius-sm']! < pxMap['--radius-md']! &&
+        pxMap['--radius-md']! < pxMap['--radius-lg']! &&
+        pxMap['--radius-lg']! <= pxMap['--radius-xl']! &&
+        pxMap['--radius-xl']! <= pxMap['--radius-2xl']!,
+      `${id} 圆角阶梯必须单调递增`,
+    );
+    radiiByPreset.set(id, pxMap);
+
+    const meta = themeMod.THEME_PRESETS.find((item) => item.id === id)!;
+    assert.equal(meta.radii.sm, pxMap['--radius-sm'], `${id} THEME_PRESETS.radii.sm 应与 CSS --radius-sm 一致`);
+    assert.equal(meta.radii.md, pxMap['--radius-md'], `${id} THEME_PRESETS.radii.md 应与 CSS --radius-md 一致`);
+    assert.equal(meta.radii.lg, pxMap['--radius-lg'], `${id} THEME_PRESETS.radii.lg 应与 CSS --radius-lg 一致`);
+  }
+
+  assert.ok(
+    radiiByPreset.get('cool-slate')!['--radius-lg']! < radiiByPreset.get('plum-violet')!['--radius-lg']! &&
+      radiiByPreset.get('plum-violet')!['--radius-lg']! < radiiByPreset.get('warm-neutral')!['--radius-lg']! &&
+      radiiByPreset.get('warm-neutral')!['--radius-lg']! < radiiByPreset.get('ocean-indigo')!['--radius-lg']!,
+    '4 套预设的大圆角锐度必须呈现 cool-slate < plum-violet < warm-neutral < ocean-indigo 明显梯度',
+  );
+  assert.ok(
+    radiiByPreset.get('cool-slate')!['--radius-xs']! < radiiByPreset.get('warm-neutral')!['--radius-xs']! &&
+      radiiByPreset.get('warm-neutral')!['--radius-xs']! < radiiByPreset.get('ocean-indigo')!['--radius-xs']!,
+    '小圆角同样应呈现 cool-slate 锐利 < warm-neutral 均衡 < ocean-indigo 圆润',
+  );
+});
+
+test('DESIGN.md 写死的对比度数字与 index.css 实际值一致（且覆盖侧栏、代码块与附件胶囊）', () => {
   const blocks = readThemeBlocks();
   const warmLight = blockOf(blocks, 'warm-neutral', 'light');
   const warmDark = blockOf(blocks, 'warm-neutral', 'dark');
-  const botanicalLight = blockOf(blocks, 'botanical-sage', 'light');
+  const plumLight = blockOf(blocks, 'plum-violet', 'light');
   const markdown = fs.readFileSync(path.join(webRoot, '..', 'DESIGN.md'), 'utf8');
 
   // 文档里点名的每个数字都必须等于用同一套 WCAG 公式算出来的值：token 一动、文档不改就红。
   const pinned: Array<[string, number]> = [
+    ['--accent-brand-fg on --accent-brand-fill（warm 浅色）', ratioIn(warmLight, '--accent-brand-fg', '--accent-brand-fill')],
+    ['--accent-brand-fg on --accent-brand-fill（warm 深色）', ratioIn(warmDark, '--accent-brand-fg', '--accent-brand-fill')],
+    [
+      '--accent-brand-fill on --accent-brand-soft over --bg-elevated（warm 浅色）',
+      Number(
+        contrastRatio(
+          parseHexRgb(warmLight.vars['--accent-brand-fill']!),
+          resolveCssColorOver(warmLight.vars['--accent-brand-soft']!, warmLight.vars['--bg-elevated']!),
+        ).toFixed(2),
+      ),
+    ],
+    [
+      '--accent-brand-fill on --accent-brand-soft over --bg-elevated（warm 深色）',
+      Number(
+        contrastRatio(
+          parseHexRgb(warmDark.vars['--accent-brand-fill']!),
+          resolveCssColorOver(warmDark.vars['--accent-brand-soft']!, warmDark.vars['--bg-elevated']!),
+        ).toFixed(2),
+      ),
+    ],
     ['--text-muted on --bg-surface（warm 浅色）', ratioIn(warmLight, '--text-muted', '--bg-surface')],
     ['--text-muted on --bg-canvas（warm 浅色）', ratioIn(warmLight, '--text-muted', '--bg-canvas')],
-    ['--text-muted on --bg-surface-2（warm 浅色，已知低于 4.5）', ratioIn(warmLight, '--text-muted', '--bg-surface-2')],
+    ['--text-muted on --bg-sidebar（warm 浅色）', ratioIn(warmLight, '--text-muted', '--bg-sidebar')],
+    ['--text-muted on --bg-surface-2（warm 浅色）', ratioIn(warmLight, '--text-muted', '--bg-surface-2')],
+    ['--text-muted on --bg-elevated（warm 浅色）', ratioIn(warmLight, '--text-muted', '--bg-elevated')],
     ['--text-muted on --bg-surface（warm 深色）', ratioIn(warmDark, '--text-muted', '--bg-surface')],
     ['--text-muted on --bg-canvas（warm 深色）', ratioIn(warmDark, '--text-muted', '--bg-canvas')],
+    ['--text-muted on --bg-sidebar（warm 深色）', ratioIn(warmDark, '--text-muted', '--bg-sidebar')],
+    ['--text-muted on --bg-surface-2（warm 深色）', ratioIn(warmDark, '--text-muted', '--bg-surface-2')],
+    ['--text-muted on --bg-elevated（warm 深色）', ratioIn(warmDark, '--text-muted', '--bg-elevated')],
+    ['#ffffff on --danger-fill', Number(contrastRatio([255, 255, 255], parseHexRgb(warmLight.vars['--danger-fill']!)).toFixed(2))],
     ['#ffffff on --danger-fill-hover', Number(contrastRatio([255, 255, 255], parseHexRgb(warmLight.vars['--danger-fill-hover']!)).toFixed(2))],
-    ['--accent-brand on --bg-canvas（warm 浅色，已知低于 4.5）', ratioIn(warmLight, '--accent-brand', '--bg-canvas')],
-    ['--accent-brand on --bg-canvas（botanical 浅色，已知低于 4.5）', ratioIn(botanicalLight, '--accent-brand', '--bg-canvas')],
+    ['--accent-brand on --bg-canvas（warm 浅色，仅图标/边框用色）', ratioIn(warmLight, '--accent-brand', '--bg-canvas')],
+    ['--accent-brand on --bg-surface（warm 浅色，仅图标/边框用色）', ratioIn(warmLight, '--accent-brand', '--bg-surface')],
   ];
   for (const [what, value] of pinned) {
     assert.ok(
@@ -547,10 +799,12 @@ test('DESIGN.md 写死的对比度数字与 index.css 实际值一致（两处�
     );
   }
 
-  // 已知短板必须真的低于 4.5，否则文档里那段「准确范围」的措辞就该删掉。
-  assert.ok(ratioIn(warmLight, '--text-muted', '--bg-surface-2') < 4.5, 'warm 浅色 muted on surface-2 已不再低于 4.5，删掉 DESIGN.md 的说明');
-  assert.ok(ratioIn(botanicalLight, '--accent-brand', '--bg-canvas') < 4.5, 'botanical 浅色 accent-brand 当文字已达标，删掉 DESIGN.md 的说明');
+  // warm 浅色 muted 压五类表面已全面达标（>= 4.5），仅 warm 浅色 --accent-brand 仍属仅图标/边框用色
+  assert.ok(ratioIn(warmLight, '--text-muted', '--bg-surface-2') >= 4.5, 'warm 浅色 muted on surface-2 应达标 >= 4.5');
+  assert.ok(ratioIn(plumLight, '--accent-brand', '--bg-canvas') >= 4.5, 'plum-violet 浅色 accent-brand 压画布 >= 4.5');
+  assert.ok(ratioIn(warmLight, '--accent-brand', '--bg-canvas') < 4.5, 'warm 浅色 --accent-brand 仍低于 4.5，不得当正文使用');
   assert.ok(markdown.includes('--accent-brand` 只作图标'), 'DESIGN.md 应说明 --accent-brand 只用于图标/边框');
-  assert.equal(markdown.includes('6.14:1'), false, 'DESIGN.md 里残留错误的 --danger-fill-hover 对比度 6.14');
-  assert.equal(markdown.includes('5.43:1'), false, 'DESIGN.md 里残留错误的 --text-muted 深色对比度 5.43');
+  for (const stale of ['botanical-sage', '736d65', '8d877f', '4.34:1', '4.45:1', '6.14:1', '5.43:1']) {
+    assert.equal(markdown.includes(stale), false, `DESIGN.md 里残留过时值或预设名 ${stale}`);
+  }
 });
