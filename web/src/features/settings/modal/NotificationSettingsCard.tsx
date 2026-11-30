@@ -8,6 +8,7 @@ import {
   type NotificationSupportStatus,
 } from '../../../lib/notifications';
 import { cn } from '../../../lib/utils';
+import { Switch } from '../../../ui/Switch';
 
 function statusBadge(support: NotificationSupportStatus, active: boolean): {
   label: string;
@@ -136,28 +137,12 @@ export const NotificationSettingsCard: React.FC = () => {
               发送测试通知
             </button>
           )}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={state.active}
+          <Switch
+            checked={state.active}
             aria-label={state.active ? '关闭浏览器通知' : '开启浏览器通知'}
             disabled={unavailable || busy}
             onClick={() => void handleToggle()}
-            className={cn(
-              'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors',
-              state.active
-                ? 'bg-[var(--accent-brand)] border-[var(--accent-brand)]'
-                : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)]',
-              unavailable || busy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
-            )}
-          >
-            <span
-              className={cn(
-                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-                state.active ? 'translate-x-4' : 'translate-x-0.5',
-              )}
-            />
-          </button>
+          />
         </div>
       </div>
 

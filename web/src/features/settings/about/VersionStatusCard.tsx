@@ -128,7 +128,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
           <button
             type="button"
             onClick={onStartUpgrade}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-[var(--shadow-xs)] transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-semibold text-[var(--accent-brand-fg)] bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-110 active:brightness-95 shadow-[var(--shadow-xs)] transition-all cursor-pointer shrink-0 self-end sm:self-auto"
           >
             <ArrowUpCircle className="w-4 h-4" />
             立即更新

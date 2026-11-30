@@ -322,7 +322,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
             onClick={onToggleEnabled}
             className={`px-2.5 py-1 rounded-md border text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
               ext.enabled
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                ? 'border-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
@@ -399,6 +399,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                     name={`ext-scope-${ext.id}`}
                     checked={scopeDraft.scope === opt.value}
                     onChange={() => setScopeDraft((prev) => ({ ...prev, scope: opt.value }))}
+                    className="accent-[var(--accent-brand)]"
                   />
                   <span>{opt.label}</span>
                 </label>
@@ -418,6 +419,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleBotInList('bots', bot.id)}
+                        className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                       />
                       <span>{bot.name}</span>
                     </label>
@@ -441,6 +443,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                           type="checkbox"
                           checked={excluded}
                           onChange={() => toggleBotInList('deny', bot.id)}
+                          className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                         />
                         <span>排除 {bot.name}</span>
                       </label>
@@ -485,6 +488,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = ({
                             onChange={(e) =>
                               setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.checked }))
                             }
+                            className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                           />
                           <span>{val ? '开启' : '关闭'}</span>
                         </label>

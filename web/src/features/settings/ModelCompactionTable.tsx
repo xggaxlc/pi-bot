@@ -58,7 +58,11 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                       {modelKey}
                     </span>
                   </Hint>
-                  {overridden && <span className="text-[10px] text-emerald-600 dark:text-emerald-400">已覆盖</span>}
+                  {overridden && (
+                    <span className="mt-0.5 inline-block rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
+                      已覆盖
+                    </span>
+                  )}
                 </td>
                 <td className="px-2.5 py-1.5 text-right">
                   <input

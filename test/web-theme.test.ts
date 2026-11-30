@@ -852,3 +852,59 @@ test('侧栏拖拽高亮文字压品牌软底达 AA，且落点线 ring 跟随 -
     '落点线的 3px 主线、位次徽标、尾点三处 ring 都应写成 ring-[var(--bg-sidebar,var(--bg-surface))]',
   );
 });
+
+test('Switch 原语与全站开关、表单勾选框及非状态交互控件统一消费主题品牌色变量', async () => {
+  const { Switch } = await importWeb<{ Switch: any }>('ui/Switch');
+  const onHtml = await renderUi(h(Switch, { checked: true, 'aria-label': '测试开关' }));
+  assert.match(onHtml, /role="switch"/);
+  assert.match(onHtml, /aria-checked="true"/);
+  assert.ok(onHtml.includes('var(--accent-brand-fill,var(--accent-brand))'));
+  assert.ok(onHtml.includes('var(--accent-brand-fg)'));
+  assert.equal(onHtml.includes('disabled'), false, '空闲态 class 不得出现 disabled 字样');
+
+  const pendingHtml = await renderUi(h(Switch, { checked: false, disabled: true, pending: true, 'aria-label': '切换中' }));
+  assert.match(pendingHtml, /aria-checked="false"/);
+  assert.ok(pendingHtml.includes('disabled'));
+  assert.ok(pendingHtml.includes('cursor-wait'));
+
+  // 全部 5 处开关统一使用 Switch，不得再手写 bg-emerald-500 开关轨道
+  for (const file of [
+    'features/settings/mcp/McpServerCard.tsx',
+    'features/settings/SettingControl.tsx',
+    'features/settings/EnvironmentsTab.tsx',
+    'features/settings/modal/NotificationSettingsCard.tsx',
+    'features/board/ScheduleTaskModal.tsx',
+  ]) {
+    const src = readWebSource(file);
+    assert.ok(src.includes('Switch'), `${file} 应复用 ui/Switch`);
+    assert.equal(src.includes('role="switch"'), false, `${file} 不应再重复手写 role="switch"`);
+    assert.equal(/['"\s]bg-emerald-500['"\s]/.test(src) && file !== 'features/settings/mcp/McpServerCard.tsx' && file !== 'features/settings/EnvironmentsTab.tsx', false, `${file} 仍有独立 bg-emerald-500`);
+  }
+  assert.equal(readWebSource('features/settings/SettingControl.tsx').includes('bg-emerald-500'), false);
+  assert.equal(readWebSource('features/settings/mcp/McpServerCard.tsx').includes("enabled ? 'bg-emerald-500'"), false);
+  assert.equal(readWebSource('features/settings/EnvironmentsTab.tsx').includes("env.enabled ? 'bg-emerald-500'"), false);
+  assert.equal(readWebSource('features/settings/EnvironmentsTab.tsx').includes('bg-blue-500'), false, '探测圆点应统一用 sky-500');
+
+  // 非状态按钮/标签/表单勾选与 Logo/凭据卡不再写死绿色或默认蓝
+  assert.equal(readWebSource('features/board/ScheduleTaskModal.tsx').includes('text-[var(--accent-brand)]'), false, 'checkbox 不能写 text-*（应为 accent-*）');
+  assert.ok(readWebSource('features/settings/mcp/McpOAuthFields.tsx').includes('accent-[var(--accent-brand)]'));
+  assert.equal(readWebSource('features/settings/ExtensionsTab.tsx').includes('border-emerald-500/35'), false);
+  assert.equal([...readWebSource('features/settings/ExtensionsTab.tsx').matchAll(/accent-\[var\(--accent-brand\)\]/g)].length >= 4, true);
+
+  assert.equal(readWebSource('features/settings/about/VersionStatusCard.tsx').includes('bg-emerald-600'), false);
+  assert.equal(readWebSource('features/settings/AboutTab.tsx').includes('bg-emerald-600'), false);
+  assert.ok(readWebSource('features/settings/AboutTab.tsx').includes('Sparkles className="w-4 h-4 text-[var(--accent-brand)]"'));
+  assert.equal(readWebSource('features/settings/provider/ModelListEditor.tsx').includes('bg-blue-50'), false);
+  assert.equal(readWebSource('features/settings/ModelCompactionTable.tsx').includes('text-emerald-600'), false);
+  assert.equal(readWebSource('features/settings/SecurityTab.tsx').includes('bg-emerald-500/15'), false);
+  assert.equal(readWebSource('features/settings/provider/ProviderAccounts.tsx').includes('text-emerald-500'), false);
+
+  const secretCardSrc = readWebSource('features/chat/SecretRequestCard.tsx');
+  const pendingPart = secretCardSrc.slice(secretCardSrc.indexOf('data-secret-request-status="pending"'));
+  assert.equal(pendingPart.includes('emerald-'), false, '凭据卡片待输入态边框与顶栏应跟随主题品牌色');
+
+  const logoSrc = readWebSource('components/PiBotLogo.tsx');
+  assert.ok(logoSrc.includes('var(--accent-brand'), 'PiBotLogo 应接入 --accent-brand 变量');
+  assert.equal(readWebSource('components/ErrorBoundary.tsx').includes('#181816'), false);
+  assert.equal(readWebSource('features/desktop/DesktopSetupGuide.tsx').includes('#181816'), false);
+});

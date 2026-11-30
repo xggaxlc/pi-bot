@@ -139,21 +139,21 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       data-secret-request-card=""
       data-secret-request-status="pending"
     >
-      <div className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-emerald-600/35 dark:border-emerald-400/30 bg-[var(--bg-elevated)] shadow-md ring-1 ring-emerald-500/10">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-emerald-600/15 dark:border-emerald-400/15 bg-emerald-500/[0.08] dark:bg-emerald-400/[0.08]">
+      <div className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] bg-[var(--bg-elevated)] shadow-md ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_14%,transparent)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] bg-[var(--accent-brand-soft)]">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-emerald-600/15 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300 shrink-0">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] shrink-0">
               <KeyRound className="w-3.5 h-3.5" />
             </span>
-            <span className="text-[12px] font-semibold tracking-tight text-emerald-900 dark:text-emerald-200">
+            <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
               安全凭据输入
             </span>
             {showId ? (
               <span className="text-[11px] text-[var(--text-secondary)] font-mono truncate">#{effective.id}</span>
             ) : null}
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600/[0.12] dark:bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 shrink-0">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))] shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" aria-hidden="true" />
             <span>待输入</span>
           </span>
         </div>
@@ -173,7 +173,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
                 </>
               ) : (
                 <h4 className="inline-flex items-start gap-1.5 max-w-full min-w-0 font-mono text-[15px] font-semibold leading-[1.45] text-[var(--text-primary)] break-all">
-                  <Lock className="w-3.5 h-3.5 mt-1 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <Lock className="w-3.5 h-3.5 mt-1 text-[var(--accent-brand)] shrink-0" />
                   <span className="min-w-0 break-all">{effective.keyName}</span>
                 </h4>
               )}
@@ -199,7 +199,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             />
             <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              <Lock className="w-3 h-3 mt-0.5 text-emerald-600/80 dark:text-emerald-400/80 shrink-0" />
+              <Lock className="w-3 h-3 mt-0.5 text-[var(--accent-brand)] shrink-0" />
               <span>提交后仅存于本机隔离凭据库，模型不可见原文，仅用于本地 bash 执行并自动清空输入</span>
             </p>
           </div>

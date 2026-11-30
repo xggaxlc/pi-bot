@@ -21,6 +21,7 @@ import {
   upsertEnvironment,
 } from '../../lib/api';
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
+import { Switch } from '../../ui/Switch';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
 
@@ -384,7 +385,7 @@ export const EnvironmentsTab: React.FC = () => {
                     {/* 在线状态极简圆点指示 */}
                     {isProbing ? (
                       <span
-                        className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse shrink-0"
+                        className="w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse shrink-0"
                         title="探测中..."
                       />
                     ) : env.enabled && probeRes?.ok ? (
@@ -476,24 +477,14 @@ export const EnvironmentsTab: React.FC = () => {
 
                     {/* 机器开关 Switch */}
                     <div className="flex items-center gap-1.5 pl-1 border-l border-[var(--border-subtle)] ml-0.5">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={env.enabled}
+                      <Switch
+                        checked={env.enabled}
+                        aria-label={`${env.enabled ? '停用' : '启用'} ${env.name}`}
                         disabled={isToggling}
+                        pending={isToggling}
                         onClick={() => void handleToggleEnabled(env)}
-                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          env.enabled ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
-                        } ${isToggling ? 'opacity-50 cursor-wait' : ''}`}
                         title={env.enabled ? '点击停用机器' : '点击启用机器'}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                            env.enabled ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
+                      />
                     </div>
                   </div>
                 </div>
