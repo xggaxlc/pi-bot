@@ -5,6 +5,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.0 — 2026-11-30
+
+### 用户可见
+
+- **四套主题预设全部重做**：暖调纸墨（默认，暖纸底 + 墨绿强调）、锐利石墨（去掉蓝调的真灰阶、更锐的边与角）、深海蔚蓝（天空冰蓝 / 深海军蓝）、暮光紫韵（淡紫雾 / 黑曜紫，替换原来的松烟鼠尾）。每套预设现在有自己的画布、侧栏、卡片、代码块底色和圆角档位（石墨 2–10px 最锐，蔚蓝 8–24px 最圆），浅色预设下的代码块统一为深色主题。
+- **主题选择器重做**：设置 → 通用 → 主题风格改成双栏迷你工作区色卡，直接预览画布、侧栏、卡片、用户气泡、代码块、强调色与实际圆角。
+- **侧栏拖拽提示更清楚**：可拖拽的 Bot 行和分组左侧加了把手；落点线加粗到 3px 并带「第 N 位 / 移至第 N 位」徽标；拖到分组显示「移入此组」，拖到折叠分组区分「放入末尾 / 悬停展开」，拖到「全部智能体」显示「移出分组」；拖进置顶 / 已隐藏等不可放置区域会显示琥珀色提示；跟随浮层改成双行并按有效 / 禁放 / 取消配色，宽屏停靠在侧栏外侧，窄屏不再遮住落点线。
+- **拖拽高亮真正看得见了**：以前目标区域的品牌色被二次稀释到 3% 左右，现在按设计值渲染（浅色 11%、深色 15%），并带 2px 外环。
+- 拖拽逻辑本身不变：5px 起拖、`Esc` 取消、`Alt+↑/↓` 键盘调序、折叠组悬停展开都保持原样。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移；接口与 SSE 格式未变化。
+- **升级后请强制刷新前端**（`Ctrl+Shift+R`）：主题变量、侧栏与代码块样式都在 `public/` 里，旧页面会混用两套变量。
+- **主题预设变了**：原来的「松烟鼠尾」（`botanical-sage`）被「暮光紫韵」（`plum-violet`）替换。之前选过松烟鼠尾的，升级后会自动回落到默认「暖调纸墨」；本地旧值不会自动清除，重新选一次主题即可。其余预设的色值、圆角、代码块底色也有调整。
+- **浅色预设下代码块统一改成深色底**：以前浅色主题里代码块跟卡片同色，现在按预设走独立深色代码主题（行号、header、复制按钮一起适配）。
+
+### 内部
+
+- #558 侧栏拖拽提示：`SidebarBotRow` / `SidebarGroupRow` 增加把手（`data-drag-grip`，静止 35%、悬停/聚焦 90%），`SidebarBotList` 落点线升级为 3px 主线 + 光晕 + 空心锚点 + 位次徽标，`useSidebarDrag` 的 `DropLineRect` 增加视口坐标 `viewportTop`、`ActiveSidebarDrag` 记录 `containerRight`；浮层几何抽成 `web/src/features/sidebar/sidebarDragOverlay.ts` 的 `computeOverlayTop()`（按落点线相对指针选边 + 视口 clamp），新增 `test/sidebar-drag-overlay.test.ts` 9 条几何/接线用例；禁放区 `blockedSection`（置顶 / 已隐藏）琥珀提示；同组/跨组位置文案统一为「移至…」。修掉对已半透明 `--accent-brand-soft` 的二次 `color-mix` 稀释（2.75% → 11%/15%）。
+- #559 主题预设：8 个预设 × 模式块统一为 62 个 CSS 变量，新增 `--bg-sidebar` / `--bg-code` / `--bg-code-header` / `--text-code` / `--text-code-muted` / `--border-code` 与每预设 `--radius-xs..2xl`；`ThemePresetMeta.radii`、`SYNCED_THEME_CSS_VARS`（27 个）、`web/index.html` 首屏 map 同步；`tailwind.config.js` 暴露 `colors.sidebar` 与 `borderRadius['2xl']`；`ThemeSwitcher` 双栏迷你工作区色卡；20 个消费组件迁移到 `--bg-sidebar` / `--bg-code*` / `--radius-*`；`DESIGN.md` 更新设计 token 与 AA 数字；`test/web-theme.test.ts` 新增定量区分度断言（canvas/sidebar/surface/code 唯一性、cool-slate 通道极差、预设色相分离、边界对比、圆角单调），`test/web-attachments.test.ts` 改 token。
+- 组合态适配 #558 × #559：落点线 3 处 ring 改用 `var(--bg-sidebar, var(--bg-surface))`；压在品牌软底/18% 底上的拖拽高亮文字改用 `--text-primary`（warm 浅色 4.05:1 → 11.49:1），徽标仍用 fill/fg；`test/web-theme.test.ts` 增加「soft / brand18% / brand16% 压 `--bg-sidebar` ≥ 4.5」真实计算断言与源码守卫。
+- 门禁：全量测试通过（见下），typecheck / check:web / lint / check:deploy-facts / check:rg / design:lint 全绿。
+
 ## v0.39.0 — 2026-11-29
 
 ### 用户可见
