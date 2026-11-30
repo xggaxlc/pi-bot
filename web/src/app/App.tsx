@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
@@ -14,7 +15,15 @@ import { PiBotLogo } from '../components/PiBotLogo';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
-import { api, getBotThreadId } from '../lib/api';
+import {
+  api,
+  fetchEditorTarget,
+  getBotThreadId,
+  openEditorUri,
+  vscodeOpenFailureText,
+  vscodeOpenSuccessText,
+  VSCODE_OPEN_NOTICE_MS,
+} from '../lib/api';
 import {
   evictDmConversationId,
   getCachedDmConversationId,
@@ -113,6 +122,12 @@ export default function App() {
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [cloningBot, setCloningBot] = useState<BotConfig | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  /**
+   * 命令面板「在 VS Code 中打开当前项目」的结果提示（仓库里没有全局 toast 基础设施，这里用底部一条，不进布局）：
+   * `error` 红条 `role="alert"` 留 6s（6s 自动消失，可手动关）；`info` 中性色 `role="status"` 留 1.5s ——
+   * **不弹浏览器原生弹窗**，也不改顶栏布局。文案里的目录来源与工作台「项目」区同源（`lib/api/editor.ts`）。
+   */
+  const [vscodeOpenNotice, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
   const [toggleDesktopSeq, setToggleDesktopSeq] = useState(0);
@@ -372,8 +387,40 @@ export default function App() {
   const handleReloadTopics = useCallback(() => {
     void loadTopics();
   }, [loadTopics]);
-  const handleNoopOpenTopic = useCallback(() => {}, []);
 
+  /**
+   * 命令面板「在 VS Code 中打开当前项目」：与工作台「项目」区共用同一个接口（`GET /api/editor/target`），
+   * 拿到 `vscodeUri` 后直接交给浏览器（`window.location.href`，不开新标签）。
+   * 失败走底部那条 `role="alert"`，不弹浏览器原生弹窗。
+   */
+  const handleOpenInVscode = useCallback(() => {
+    const current = store.get();
+    const botId = current.session.activeBotId;
+    if (!botId) return;
+    void fetchEditorTarget({ botId, conversationId: current.threads.conversationId })
+      .then((target) => {
+        // 跳转成功才说「已打开」：协议不对（`openEditorUri` 的 scheme 守门）就不报好。
+        const opened = openEditorUri(target.vscodeUri);
+        setVscodeOpenNotice({
+          tone: opened ? 'info' : 'error',
+          text: opened
+            ? vscodeOpenSuccessText(target.pathSource)
+            : '无法在 VS Code 中打开项目：链接协议异常，已阻止跳转',
+        });
+      })
+      .catch((error: unknown) => {
+        // 404 与工作台空态说同一句话（判定与文案都在 `classifyProjectLoadError`）。
+        setVscodeOpenNotice({ tone: 'error', text: vscodeOpenFailureText(error) });
+      });
+  }, []);
+
+  // 底部提示自灭：失败 6s（够看清原因），成功 1.5s（只是确认一下）。用户可以提前关。
+  useEffect(() => {
+    if (!vscodeOpenNotice) return undefined;
+    const timer = setTimeout(() => setVscodeOpenNotice(null), VSCODE_OPEN_NOTICE_MS[vscodeOpenNotice.tone]);
+    return () => clearTimeout(timer);
+  }, [vscodeOpenNotice]);
+  const handleNoopOpenTopic = useCallback(() => {}, []);
   const handleOpenTopics = useCallback(() => {
     ensureTopicsLoaded();
   }, [ensureTopicsLoaded]);
@@ -695,7 +742,32 @@ export default function App() {
               ? (command) => setExtCommandRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, command }))
               : undefined
           }
+          onOpenInVscode={handleOpenInVscode}
         />
+
+        {/* 命令面板「在 VS Code 中打开」的就近提示：成功 1.5s / 失败 6s，固定底部、不进布局，层级低于命令面板与弹窗（z-50） */}
+        {vscodeOpenNotice ? (
+          <div
+            role={vscodeOpenNotice.tone === 'error' ? 'alert' : 'status'}
+            data-ui={vscodeOpenNotice.tone === 'error' ? 'vscode-open-error' : 'vscode-open-info'}
+            data-tone={vscodeOpenNotice.tone}
+            className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 z-40 flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2 rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-[var(--shadow-lg)] animate-in fade-in ${
+              vscodeOpenNotice.tone === 'error'
+                ? 'border-rose-500/30 text-rose-700 dark:text-rose-300'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'
+            }`}
+          >
+            <span className="min-w-0 flex-1 break-words">{vscodeOpenNotice.text}</span>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => setVscodeOpenNotice(null)}
+              className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
       </div>
     </TooltipProvider>
   );

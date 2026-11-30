@@ -1,0 +1,122 @@
+import type { EditorOpenTarget } from '../../types';
+import { api } from './client';
+
+/**
+ * 「项目」区与命令面板「在 VS Code 中打开当前项目」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
+ *
+ * 业务口径全在后端（`GET /api/editor/target`）：路径怎么选（workspace → bot-home → env-cwd）、`vscodeUri`
+ * 怎么拼、要不要配 ssh 别名，前端都不重算 —— 前端只把 `vscodeUri` 交给浏览器，把 `hint` 原样显示。
+ *
+ * 这个模块同时是这条链路上**用户可见文案的唯一来源**：目录来源怎么说、失败怎么说、404 算空态还是错误，
+ * 工作台「项目」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
+ */
+export interface EditorTargetQuery {
+  botId: string;
+  /** 当前会话（可选）：后端据此判断这个 Bot 实际跑在哪个环境里。 */
+  conversationId?: string | null;
+  signal?: AbortSignal;
+}
+
+/** `GET /api/editor/target` 的路径（含查询串）。抽出来是为了让「参数怎么编码」可被单测钉住。 */
+export function editorTargetPath(query: Pick<EditorTargetQuery, 'botId' | 'conversationId'>): string {
+  const params = new URLSearchParams();
+  params.set('botId', query.botId);
+  const conversationId = query.conversationId?.trim();
+  if (conversationId) params.set('conversationId', conversationId);
+  return `/api/editor/target?${params.toString()}`;
+}
+
+/**
+ * 读当前 Bot 在它运行环境里的项目目录。
+ *
+ * 404 有两种（`Bot 不存在` / `运行环境不存在或已停用`），文案由服务端定；调用方按 404 走「当前没有可打开的项目目录」
+ * 空态，别的错走「读取失败 + 重试」—— 判定只在 `classifyProjectLoadError` 一处。
+ */
+export function fetchEditorTarget(query: EditorTargetQuery): Promise<EditorOpenTarget> {
+  return api<EditorOpenTarget>(editorTargetPath(query), { signal: query.signal });
+}
+
+/** 没有可打开目录时的抬头（工作台空态与命令面板提示共用同一句）。 */
+export const PROJECT_UNSUPPORTED_TEXT = '当前没有可打开的项目目录';
+
+/**
+ * 取数失败归一：404 是「没有这个 Bot / 环境」→ 空态；其它（5xx、断网、超时）→ 错误态 + 重试。
+ * 文案用服务端原话（`Bot 不存在` / `运行环境不存在或已停用`），前端只补「读取失败」这层抬头；
+ * `TypeError` 是 `fetch` 连不上（断网 / 服务没起），不给用户看 `Failed to fetch`。
+ */
+export function classifyProjectLoadError(error: unknown): { status: 'empty' | 'error'; message: string } {
+  const status =
+    typeof (error as { status?: unknown } | null)?.status === 'number' ? (error as { status: number }).status : 0;
+  return { status: status === 404 ? 'empty' : 'error', message: editorTargetErrorMessage(error) };
+}
+
+/**
+ * 取数失败给用户看的一句话：服务端原话优先（`Bot 不存在` / `运行环境不存在或已停用`），
+ * `fetch` 连不上（`TypeError`，断网 / 服务没起）翻成中文，绝不空着。
+ * 工作台「项目」区与命令面板的失败提示共用这一句（不在两处各写一套翻译）。
+ */
+export function editorTargetErrorMessage(error: unknown): string {
+  if (error instanceof TypeError) return '连不上服务，请检查网络或服务是否在运行';
+  if (error instanceof Error && error.message) return error.message;
+  return '读取项目目录失败';
+}
+
+/**
+ * `pathSource` 的用户可见说法（三个值一个来源）：工作台「项目」区路径下方的小字、命令面板打开成功后的提示都用它，
+ * 不在两处各写一套中文（否则以后加一个来源值必然漏一处）。
+ */
+export const PROJECT_PATH_SOURCE_LABELS: Record<EditorOpenTarget['pathSource'], string> = {
+  workspace: '工作目录',
+  'bot-home': 'Bot 主目录（未挂载工作目录）',
+  'env-cwd': '环境默认目录',
+};
+
+/** 目录来源的一句话；缺值（老接口 / 测试桩）时给空串，调用方不显示这一行。 */
+export function projectPathSourceLabel(source: EditorOpenTarget['pathSource'] | null | undefined): string {
+  if (!source) return '';
+  return PROJECT_PATH_SOURCE_LABELS[source] ?? '';
+}
+
+/** 命令面板入口的底部提示留多久：失败 6s（够看清原因），成功 1.5s（只是确认一下，不挡后续操作）。 */
+export const VSCODE_OPEN_NOTICE_MS = { error: 6000, info: 1500 } as const;
+
+/** 命令面板入口打开成功的那一句（含目录来源，和「项目」区路径下方那行同源）。 */
+export function vscodeOpenSuccessText(source: EditorOpenTarget['pathSource'] | null | undefined): string {
+  const label = projectPathSourceLabel(source);
+  return label ? `已在 VS Code 中打开：${label}` : '已在 VS Code 中打开';
+}
+
+/**
+ * 命令面板入口失败的那一句：404 说成和「项目」区空态一样的话（同一个 404 两处不许两种呈现），
+ * 其余才说「无法在 VS Code 中打开项目」+ 服务端原话。
+ */
+export function vscodeOpenFailureText(error: unknown): string {
+  const result = classifyProjectLoadError(error);
+  if (result.status === 'empty') {
+    return result.message ? `${PROJECT_UNSUPPORTED_TEXT}：${result.message}` : PROJECT_UNSUPPORTED_TEXT;
+  }
+  return `无法在 VS Code 中打开项目：${result.message}`;
+}
+
+/** 只认 `vscode:` 协议：别的 scheme（`http:` / `javascript:` / 相对路径）一律不交给 `location.href`。 */
+const VSCODE_URI_PATTERN = /^vscode:\/\//i;
+
+/**
+ * 用系统里注册的 VS Code 打开这条 `vscode://` 链接。
+ *
+ * 只改 `window.location.href`：不用 `window.open` / `target="_blank"`，也不进 iframe —— 浏览器把自定义协议交给
+ * 系统处理器（VS Code）就够了，多开一个标签页只会留下一个空白页。`/^vscode:\/\//i` 之外的 uri 不跳（守卫）。
+ * SSR 下（没有 `window`）安静返回 `false`。
+ *
+ * 返回 `false` 表示「这次没跳」（服务端渲染 / 空 uri / 协议不对），不代表 VS Code 一定起来了：协议拉起是异步的，
+ * 浏览器不会回报结果，所以 UI 只说「已尝试唤起…」。
+ */
+export function openEditorUri(
+  uri: string,
+  target: { href: string } | undefined = typeof window !== 'undefined' ? window.location : undefined,
+): boolean {
+  if (!uri || !target) return false;
+  if (!VSCODE_URI_PATTERN.test(uri.trim())) return false;
+  target.href = uri;
+  return true;
+}
