@@ -1,7 +1,8 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { groupModelOptions } from '../lib/modelGroups';
+import { usePresence } from '../lib/usePresence';
 
 /**
  * 选择器要的模型形状：`name` 可以缺省（目录里不是每个模型都有名字），组件内部用 id 兜底。
@@ -31,8 +32,12 @@ interface Props {
 export function SettingsModelPicker({ id, label, value, models, disabled, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const { present, visible } = usePresence(open, 150);
   const radioName = useId();
   const searchRef = React.useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!present) setQuery('');
+  }, [present]);
   const options = models.map((model) => ({ ...model, name: model.name || model.id }));
   const groups = groupModelOptions(options, query);
   const selected = options.find((model) => `${model.provider}/${model.id}` === value);
@@ -44,7 +49,7 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
    * 「自动选择」正好是 key 与 value 不同的一行：key 是 `__auto__`，值必须是空串。
    */
   const option = (optionKey: string, title: string, detail?: string, optionValue: string = optionKey) => (
-    <label key={optionKey} className="flex items-center gap-3 rounded-xl px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
+    <label key={optionKey} className="flex items-center gap-3 rounded-xl px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors duration-75 focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
       <input type="radio" name={radioName} value={optionValue} checked={value === optionValue}
         onChange={() => select(optionValue)} className="shrink-0 accent-[var(--accent-brand)]" />
       <span className="min-w-0 flex-1"><span className="block text-xs font-medium break-words">{title}</span>
@@ -53,36 +58,45 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
       {value === optionValue && <Check aria-hidden="true" className="w-4 h-4 shrink-0 text-[var(--accent-brand)]" />}
     </label>
   );
-  return <Dialog.Root open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(''); }}>
+  return <Dialog.Root open={visible} onOpenChange={setOpen}>
     <Dialog.Trigger asChild>
       <button id={id} type="button" disabled={disabled} aria-label={`${label}：${summary}`}
         className="w-full min-h-9 flex items-center gap-2 text-left px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
-        <span className="truncate flex-1">{summary}</span><ChevronDown aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate flex-1">{summary}</span><ChevronDown aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
       </button>
     </Dialog.Trigger>
-    <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[100]" />
-      <Dialog.Content onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }} className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-24px)] max-w-lg max-h-[calc(100dvh-32px)] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] z-[101] p-4 outline-none">
-        <div className="flex items-center justify-between gap-3">
-          <Dialog.Title className="text-sm font-semibold">{label}</Dialog.Title>
-          <Dialog.Close aria-label="关闭模型选择" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
-        </div>
-        <Dialog.Description className="text-xs text-[var(--text-muted)] mt-1 mb-3">按厂商浏览，或搜索模型名称、ID。包含聊天菜单中隐藏的模型。</Dialog.Description>
-        <div className="relative mb-3 shrink-0">
-          <Search aria-hidden="true" className="absolute left-3 top-3 w-4 h-4 text-[var(--text-muted)]" />
-          <input ref={searchRef} type="search" aria-label="搜索模型或厂商" placeholder="搜索模型或厂商…" value={query} onChange={(e) => setQuery(e.target.value)}
-            className="w-full h-10 pl-9 pr-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
-        </div>
-        <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
-          {option(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE)}
-          {value && !selected && option(value, value, '当前不可用；保留此值直到你主动更改')}
-          {groups.map((group) => <fieldset key={group.provider} className="border-t border-[var(--border-subtle)] pt-2">
-            <legend title={group.provider} className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>
-            {group.models.map((model) => option(`${model.provider}/${model.id}`, model.name, `${model.provider} / ${model.id}`))}
-          </fieldset>)}
-          {groups.length === 0 && <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂无可用模型，请先配置厂商'}</p>}
-        </div>
-      </Dialog.Content>
-    </Dialog.Portal>
+    {present ? (
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/40 z-[100] data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
+        <Dialog.Content
+          forceMount
+          onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-24px)] max-w-lg max-h-[calc(100dvh-32px)] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] z-[101] p-4 outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <Dialog.Title className="text-sm font-semibold">{label}</Dialog.Title>
+            <Dialog.Close aria-label="关闭模型选择" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
+          </div>
+          <Dialog.Description className="text-xs text-[var(--text-muted)] mt-1 mb-3">按厂商浏览，或搜索模型名称、ID。包含聊天菜单中隐藏的模型。</Dialog.Description>
+          <div className="relative mb-3 shrink-0">
+            <Search aria-hidden="true" className="absolute left-3 top-3 w-4 h-4 text-[var(--text-muted)]" />
+            <input ref={searchRef} type="search" aria-label="搜索模型或厂商" placeholder="搜索模型或厂商…" value={query} onChange={(e) => setQuery(e.target.value)}
+              className="w-full h-10 pl-9 pr-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
+          </div>
+          <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
+            {option(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE)}
+            {value && !selected && option(value, value, '当前不可用；保留此值直到你主动更改')}
+            {groups.map((group) => <fieldset key={group.provider} className="border-t border-[var(--border-subtle)] pt-2">
+              <legend title={group.provider} className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>
+              {group.models.map((model) => option(`${model.provider}/${model.id}`, model.name, `${model.provider} / ${model.id}`))}
+            </fieldset>)}
+            {groups.length === 0 && <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂无可用模型，请先配置厂商'}</p>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    ) : null}
   </Dialog.Root>;
 }

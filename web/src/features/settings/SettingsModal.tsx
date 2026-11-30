@@ -2,6 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Cpu, X } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
+import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
 import { useSettingsForm } from './modal/useSettingsForm';
@@ -43,6 +44,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUseTemplate,
   onTabChange,
 }) => {
+  const { present, visible } = usePresence(open, 150);
   const form = useSettingsForm({ open, initialTab, activeBot, allBots, onTabChange });
   const { tab, setTab } = form;
   const activeTabMeta = TABS.find((t) => t.id === tab);
@@ -50,18 +52,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const ActiveTabIcon = activeTabMeta?.icon ?? Cpu;
   const tabById = new Map(TABS.map((item) => [item.id, item]));
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
         <Dialog.Content
+          forceMount
           onCloseAutoFocus={(event) => {
             if (form.handoffRef.current) {
               form.handoffRef.current = false;
               event.preventDefault();
             }
           }}
-          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none animate-dialog-in overscroll-contain"
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           {/* Top workspace header */}
           <div className="flex items-center justify-between px-4 sm:px-6 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] sm:pt-4 pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
@@ -168,14 +176,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-xs">
                 <div className="max-w-3xl mx-auto">
                   <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
-                    <SettingsTabContent
-                      form={form}
-                      activeBot={activeBot}
-                      templates={templates}
-                      onTemplatesChanged={onTemplatesChanged}
-                      onProvidersChanged={onProvidersChanged}
-                      onUseTemplate={onUseTemplate}
-                    />
+                    <div key={tab} className="animate-in fade-in">
+                      <SettingsTabContent
+                        form={form}
+                        activeBot={activeBot}
+                        templates={templates}
+                        onTemplatesChanged={onTemplatesChanged}
+                        onProvidersChanged={onProvidersChanged}
+                        onUseTemplate={onUseTemplate}
+                      />
+                    </div>
                   </ErrorBoundary>
                 </div>
               </div>

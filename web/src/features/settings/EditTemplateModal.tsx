@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Palette, Pencil, Plus, X } from 'lucide-react';
 import { api } from '../../lib/api';
+import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import type { BotTemplateDetail } from '../../types';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
@@ -19,7 +20,10 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   onOpenChange,
   onSaved,
 }) => {
-  const isCreate = !templateId;
+  const { present, visible } = usePresence(open, 150);
+  const retainedTemplateId = usePresenceValue(open ? templateId : null, 150);
+  const activeTemplateId = open ? templateId : (retainedTemplateId.value ?? null);
+  const isCreate = !activeTemplateId;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -93,7 +97,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           },
         });
       } else {
-        await api(`/api/templates/${encodeURIComponent(templateId!)}`, {
+        await api(`/api/templates/${encodeURIComponent(activeTemplateId!)}`, {
           method: 'PUT',
           body: {
             name: trimmedName,
@@ -111,12 +115,18 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
     }
   };
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in" />
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain"
+          forceMount
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
           aria-describedby="edit-template-description"
         >
           <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-[var(--border-subtle)] flex-shrink-0">

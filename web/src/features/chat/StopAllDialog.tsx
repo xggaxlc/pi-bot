@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { api } from '../../lib/api';
+import { usePresence } from '../../lib/usePresence';
 
 /**
  * 「全部停止」的确认弹窗（C1-c，07-web §2 第 3 条 / 07-web-copy §2.3）。
@@ -183,15 +184,25 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
     }
   }, [botId, conversationId, onOpenChange, onStopped, stopping]);
 
+  const { present, visible } = usePresence(open, 150);
+
   const taskCount = preview?.willStop.tasks.length ?? 0;
   const subagentCount = preview?.willStop.subagents.length ?? 0;
   const nothingToStop = Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0;
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] p-4 sm:p-5 shadow-lg border border-[var(--border-subtle)] z-50 animate-dialog-in focus:outline-none">
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
+        <Dialog.Content
+          forceMount
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] p-4 sm:p-5 shadow-lg border border-[var(--border-subtle)] z-50 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none focus:outline-none"
+        >
           <div className="flex items-start gap-3.5">
             <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center flex-shrink-0 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
               <AlertTriangle className="w-4 h-4" />

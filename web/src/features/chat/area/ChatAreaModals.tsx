@@ -14,6 +14,7 @@ import { patchEntryText } from '../../../app/appStore';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
+import { usePresence, usePresenceValue } from '../../../lib/usePresence';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
 
@@ -152,18 +153,49 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onSelectBot,
 }) => {
   const [handoffPreviewQueueItem, setHandoffPreviewQueueItem] = useState<QueuedSubmission | null>(null);
-  const handoffOpen = currentHandoffTask !== null;
-  const stopAllDialogOpen = Boolean(activeBot && stopAllOpen);
+  const handoffPresence = usePresenceValue(currentHandoffTask, 160);
+  const handoffTask = handoffPresence.value ?? null;
+  const topicTarget =
+    openTopic || historyEntryId
+      ? {
+          topic: historyEntryId ? null : openTopic,
+          anchorEntryId: historyEntryId,
+          nextTopicId: historyEntryId ? undefined : openTopicNextId,
+        }
+      : null;
+  const topicPresence = usePresenceValue(topicTarget, 160);
+  const activeTopicTarget = topicPresence.value;
   const activePreviewQueueItem = previewQueueItem ?? handoffPreviewQueueItem;
-  const compactionSummaryContent = useCompactionSummaryContent(previewCompaction);
+  const previewQueuePresence = usePresenceValue(activePreviewQueueItem, 160);
+  const retainedPreviewQueueItem = previewQueuePresence.value;
+  const previewBotMsgPresence = usePresenceValue(previewBotMessage, 160);
+  const retainedPreviewBotMessage = previewBotMsgPresence.value;
+  const previewCompactionPresence = usePresenceValue(previewCompaction, 160);
+  const retainedPreviewCompaction = previewCompactionPresence.value ?? null;
+  const compactionSummaryContent = useCompactionSummaryContent(retainedPreviewCompaction);
+  const scheduleModalPresence = usePresence(scheduleModalOpen, 160);
+  const editingSchedulePresence = usePresenceValue(editingSchedule, 160);
+  const retainedEditingSchedule = scheduleModalOpen ? editingSchedule : (editingSchedulePresence.value ?? null);
+  const detailSchedulePresence = usePresenceValue(detailSchedule, 160);
+  const retainedDetailSchedule = detailSchedulePresence.value ?? null;
+  const runsDialogTarget = runsDialogSchedule ? { schedule: runsDialogSchedule, runId: runsDialogRunId } : null;
+  const runsDialogPresence = usePresenceValue(runsDialogTarget, 160);
+  const retainedRunsTarget = runsDialogPresence.value;
+  const stopAllTarget = activeBot && stopAllOpen ? { bot: activeBot, conversationId: stopAllConversationId } : null;
+  const stopAllPresence = usePresenceValue(stopAllTarget, 160);
+  const stopAllDialogOpen = stopAllPresence.present && stopAllPresence.value !== null;
+  const retainedStopAll = stopAllPresence.value;
+  const lightboxTarget = lightbox ? { images: lightboxImages, index: lightbox.index } : null;
+  const lightboxPresence = usePresenceValue(lightboxTarget, 160);
+  const retainedLightbox = lightboxPresence.value;
 
   return (
     <>
       {/* 跨智能体消息往来弹窗 */}
-      {handoffOpen ? (
+      {handoffPresence.present && handoffTask ? (
         <Suspense fallback={<ModalSkeleton label="正在加载工作详情…" />}>
           <BotHandoffDialog
-            open={handoffOpen}
+            open={handoffPresence.visible}
             onOpenChange={(next) => {
               // 关掉 = 清 store；DOM 里 hash 的 `work/:id` 部分由 App 的同步 effect 跟着写回去。
               if (!next) {
@@ -171,9 +203,9 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
                 closeWork();
               }
             }}
-            task={currentHandoffTask}
-            fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
-            toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
+            task={handoffTask}
+            fromBot={allBots.find((b) => b.id === handoffTask.fromBotId) || null}
+            toBot={allBots.find((b) => b.id === handoffTask.toBotId) || null}
             allBots={allBots}
             showTools={showTools}
             showThinking={showThinking}
@@ -184,22 +216,22 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 历史话题详情查看器 */}
-      {openTopic || historyEntryId ? (
+      {topicPresence.present && activeTopicTarget ? (
         <Suspense fallback={<ModalSkeleton label="正在加载话题…" />}>
           <TopicHistoryDialog
-            open
+            open={topicPresence.visible}
             onOpenChange={(next) => {
               if (!next) {
-                if (historyEntryId) onCloseHistoryEntry?.();
+                if (historyEntryId || activeTopicTarget.anchorEntryId) onCloseHistoryEntry?.();
                 else onCloseTopic();
               }
             }}
             conversationId={conversationId}
             activeBot={activeBot}
-            topic={historyEntryId ? null : openTopic}
-            anchorEntryId={historyEntryId}
+            topic={activeTopicTarget.topic}
+            anchorEntryId={activeTopicTarget.anchorEntryId}
             onHighlightEntry={onHighlightHistoryEntry}
-            nextTopicId={historyEntryId ? undefined : openTopicNextId}
+            nextTopicId={activeTopicTarget.nextTopicId}
             allBots={allBots}
             showTools={showTools}
             showThinking={showThinking}
@@ -209,32 +241,32 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 队列消息全文预览弹窗 */}
-      {activePreviewQueueItem ? (
+      {previewQueuePresence.present && retainedPreviewQueueItem ? (
         <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
           <TextPreviewDialog
-            open
+            open={previewQueuePresence.visible}
             onOpenChange={(next) => {
               if (!next) {
                 onClosePreviewQueue();
                 setHandoffPreviewQueueItem(null);
               }
             }}
-            title={activePreviewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
-            content={activePreviewQueueItem.text ?? ''}
+            title={retainedPreviewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
+            content={retainedPreviewQueueItem.text ?? ''}
           />
         </Suspense>
       ) : null}
 
       {/* Bot 间结构化消息全文弹窗 */}
-      {previewBotMessage ? (
+      {previewBotMsgPresence.present && retainedPreviewBotMessage ? (
         <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
           <MessageDialog
-            open
+            open={previewBotMsgPresence.visible}
             onOpenChange={(open) => {
               if (!open) onClosePreviewBotMessage();
             }}
-            title={describeBotMessageTitle(previewBotMessage, activeBot?.id, botById)}
-            content={previewBotMessage.text ?? ''}
+            title={describeBotMessageTitle(retainedPreviewBotMessage, activeBot?.id, botById)}
+            content={retainedPreviewBotMessage.text ?? ''}
             allBots={allBots}
             onSelectBot={onSelectBot}
           />
@@ -242,10 +274,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 压缩摘要全文弹窗 */}
-      {previewCompaction ? (
+      {previewCompactionPresence.present && retainedPreviewCompaction ? (
         <Suspense fallback={<ModalSkeleton label="正在加载压缩摘要…" />}>
           <MessageDialog
-            open
+            open={previewCompactionPresence.visible}
             onOpenChange={(open) => {
               if (!open) onClosePreviewCompaction();
             }}
@@ -258,13 +290,13 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 新建 / 编辑定时任务弹窗 */}
-      {scheduleModalOpen ? (
+      {scheduleModalPresence.present ? (
         <Suspense fallback={<ModalSkeleton label="正在加载定时任务…" />}>
           <ScheduleTaskModal
-            open={scheduleModalOpen}
+            open={scheduleModalPresence.visible}
             onOpenChange={onScheduleModalOpenChange}
             bot={activeBot}
-            editingSchedule={editingSchedule}
+            editingSchedule={retainedEditingSchedule}
             defaultTimezone={defaultTimezone}
             onSave={async (payload, existingId) => {
               await onSaveSchedule?.(payload, existingId);
@@ -274,16 +306,16 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 定时任务只读详情弹窗 */}
-      {detailSchedule ? (
+      {detailSchedulePresence.present && retainedDetailSchedule ? (
         <ErrorBoundary title="定时任务详情加载异常">
           <Suspense fallback={<ModalSkeleton label="正在加载定时任务详情…" />}>
             <ScheduleDetailModal
-              open={detailSchedule !== null}
+              open={detailSchedulePresence.visible}
               onOpenChange={(next) => {
                 if (!next) onCloseDetailSchedule?.();
               }}
-              schedule={detailSchedule}
-              bot={botById(detailSchedule.botId) ?? activeBot}
+              schedule={retainedDetailSchedule}
+              bot={botById(retainedDetailSchedule.botId) ?? activeBot}
               onEdit={onEditFromDetail}
               onOpenRuns={onOpenRunsFromDetail}
               onToggleEnabled={onToggleScheduleEnabled}
@@ -295,15 +327,15 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
       ) : null}
 
       {/* 定时任务历史运行记录与后台日志弹窗 */}
-      {runsDialogSchedule ? (
+      {runsDialogPresence.present && retainedRunsTarget ? (
         <Suspense fallback={<ModalSkeleton label="正在加载运行记录…" />}>
           <ScheduleRunsDialog
-            open={runsDialogSchedule !== null}
+            open={runsDialogPresence.visible}
             onOpenChange={(next) => {
               if (!next) onCloseRunsDialog();
             }}
-            schedule={runsDialogSchedule}
-            initialRunId={runsDialogRunId}
+            schedule={retainedRunsTarget.schedule}
+            initialRunId={retainedRunsTarget.runId}
             allBots={allBots}
             showThinking={showThinking}
             onSelectBot={onSelectBot}
@@ -344,23 +376,23 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
         <ErrorBoundary title="停止确认弹窗加载异常">
           <Suspense fallback={<ModalSkeleton label="正在加载停止确认…" />}>
             <StopAllDialog
-              open={stopAllOpen}
+              open={stopAllPresence.visible}
               onOpenChange={onStopAllOpenChange}
-              botId={activeBot!.id}
-              botName={activeBot!.name}
+              botId={retainedStopAll!.bot.id}
+              botName={retainedStopAll!.bot.name}
               botNameById={(id) => botById(id)?.name}
-              conversationId={stopAllConversationId}
+              conversationId={retainedStopAll!.conversationId}
             />
           </Suspense>
         </ErrorBoundary>
       ) : null}
 
       {/* 图片放大预览 */}
-      {lightbox ? (
+      {lightboxPresence.present && retainedLightbox ? (
         <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
           <ImageLightbox
-            images={lightboxImages}
-            index={lightbox.index}
+            images={retainedLightbox.images}
+            index={lightboxPresence.visible ? retainedLightbox.index : null}
             onIndexChange={onLightboxIndexChange}
           />
         </Suspense>

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { getSshConfig, upsertEnvironment } from '../../lib/api';
+import { usePresence } from '../../lib/usePresence';
 import type {
   RemoteEnvironment,
   RemoteEnvironmentInput,
@@ -74,12 +75,16 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const { present, visible } = usePresence(open, 150);
+
   // 打开弹窗重置与加载逻辑
   useEffect(() => {
     if (!open) {
-      setError(null);
-      setImportedNotice(null);
-      setSearchQuery('');
+      if (!present) {
+        setError(null);
+        setImportedNotice(null);
+        setSearchQuery('');
+      }
       return;
     }
 
@@ -125,7 +130,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
         });
     }
     setError(null);
-  }, [open, environment]);
+  }, [open, present, environment]);
 
   // 即时过滤候选列表
   const filteredHosts = useMemo(() => {
@@ -245,11 +250,19 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     }
   };
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[560px] max-h-[88vh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col border border-[var(--border-subtle)] outline-none animate-in zoom-in-95 duration-150 overscroll-contain p-4 sm:p-5">
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
+        <Dialog.Content
+          forceMount
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[560px] max-h-[88vh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col border border-[var(--border-subtle)] outline-none overscroll-contain p-4 sm:p-5 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+        >
           {/* Header */}
           <div className="flex items-start justify-between pb-3 border-b border-[var(--border-subtle)] shrink-0">
             <div className="flex items-center gap-2.5">
@@ -421,7 +434,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
               <div className="flex-1 overflow-y-auto min-h-0 space-y-3.5 py-3 pr-1 text-xs">
                 {/* 导入成功提示 */}
                 {importedNotice && (
-                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs animate-in fade-in duration-150">
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs animate-in fade-in">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <div className="flex-1">{importedNotice}</div>
                     <button
@@ -436,7 +449,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
 
                 {/* Error notice */}
                 {error && (
-                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs animate-in fade-in duration-150">
+                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
                     <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                     <div className="flex-1 leading-snug">{error}</div>
                   </div>

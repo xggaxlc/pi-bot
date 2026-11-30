@@ -2,6 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, Pencil, Plus, X } from 'lucide-react';
 import type { ProviderSummary } from '../../types';
+import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { isPresetProvider } from './presetProviders';
 import { CustomEndpointSection } from './provider/CustomEndpointSection';
 import { ModelListEditor } from './provider/ModelListEditor';
@@ -25,15 +26,24 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   configuredIds,
   onSaved,
 }) => {
-  const form = useProviderForm({ open, onOpenChange, provider, onSaved });
+  const { present, visible } = usePresence(open, 150);
+  const retainedProvider = usePresenceValue(open ? (provider ?? null) : null, 150);
+  const activeProvider = open ? provider : retainedProvider.value;
+  const form = useProviderForm({ open, onOpenChange, provider: activeProvider, onSaved });
   const { isCreate } = form;
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in" />
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:pointer-events-none"
+        />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain text-xs"
+          forceMount
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain text-xs data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
           aria-describedby="edit-provider-description"
         >
           {/* Header */}
@@ -44,7 +54,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
-                  {isCreate ? '添加模型厂商' : `编辑厂商：${provider?.name || provider?.id}`}
+                  {isCreate ? '添加模型厂商' : `编辑厂商：${activeProvider?.name || activeProvider?.id}`}
                 </Dialog.Title>
                 <p id="edit-provider-description" className="text-[11px] text-[var(--text-muted)] mt-1">
                   {isCreate
@@ -104,7 +114,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               <>
                 <PresetCredentialsSection
                   id={form.id}
-                  provider={provider}
+                  provider={activeProvider}
                   selectedPreset={form.selectedPreset}
                   apiKey={form.apiKey}
                   onApiKeyChange={form.setApiKey}
@@ -143,7 +153,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               </>
             )}
 
-            {form.mode === 'custom' && (!provider || !isPresetProvider(provider.id)) && (
+            {form.mode === 'custom' && (!activeProvider || !isPresetProvider(activeProvider.id)) && (
               <div className="space-y-3 pt-1">
                 <CustomEndpointSection
                   isCreate={isCreate}
@@ -159,7 +169,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                   onApiKeyChange={form.setApiKey}
                   showApiKey={form.showApiKey}
                   onToggleShowApiKey={() => form.setShowApiKey(!form.showApiKey)}
-                  provider={provider}
+                  provider={activeProvider}
                   onQuickTemplate={form.handleQuickTemplate}
                 />
                 <ModelListEditor
