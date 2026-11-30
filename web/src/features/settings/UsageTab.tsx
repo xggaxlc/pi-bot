@@ -15,6 +15,7 @@ import {
 } from '../../lib/usage';
 import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
 import { Hint } from '../../components/Tooltip';
+import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 
@@ -534,9 +535,11 @@ export const UsageTab: React.FC<UsageTabProps> = ({ bots = [] }) => {
     void load(EMPTY_USAGE_FILTERS);
   }, [load]);
 
+  // 走共享的 liveClock 分钟刻度，不在 features/ 里自建定时器（web-render-sidebar-status 门禁）。
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
+    const startedAt = Date.now();
+    setNow(startedAt);
+    return subscribeElapsedMinuteTick(startedAt, () => setNow(Date.now()));
   }, []);
 
   const timezone = view.status === 'ready' ? view.payload.timezone : undefined;

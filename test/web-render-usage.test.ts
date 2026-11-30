@@ -510,7 +510,8 @@ test('#569 接线：连服务那层用同一套校验 / 回填，并每 60 秒�
   const src = readWebSource('features/settings/UsageTab.tsx');
   assert.ok(src.includes('checkUsageDateRange'), '日期校验要走 lib 里的同一个函数');
   assert.ok(src.includes('backfillUsageDateFilter'), '回填要走 lib 里的同一个函数');
-  assert.match(src, /setInterval\([\s\S]{0,80}60_000/, '跨零点要 60 秒刷一次「今天」');
+  assert.ok(src.includes('subscribeElapsedMinuteTick'), '跨零点要按分钟刻度刷「今天」，走共享 liveClock');
+  assert.ok(!src.includes('setInterval'), 'features/ 里不许自建定时器（web-render-sidebar-status 门禁）');
   assert.ok(src.includes('todayAnchor'), '「今天」由连服务那层传下来，展示层不自己起定时器');
 });
 
