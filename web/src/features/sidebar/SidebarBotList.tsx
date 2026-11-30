@@ -62,6 +62,14 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
   const showUngroupedDropZone =
     activeDrag?.kind === 'bot' && !activeDrag.isPinned && activeDrag.sourceGroupId !== null;
   const highlightUngrouped = dropPreview?.kind === 'bot' && dropPreview.highlightUngrouped;
+  const blockedPinned = dropPreview?.kind === 'bot' && dropPreview.blockedSection === 'pinned';
+  const blockedHidden = dropPreview?.kind === 'bot' && dropPreview.blockedSection === 'hidden';
+  const highlightPinned =
+    activeDrag?.kind === 'bot' &&
+    activeDrag.isPinned &&
+    dropPreview?.kind === 'bot' &&
+    dropPreview.target?.section === 'pinned' &&
+    Boolean(dropPreview.line);
 
   return (
     <div
@@ -84,14 +92,24 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
       {dropPreview?.line && (
         <div
           aria-hidden="true"
+          data-drop-line="true"
           style={{
             top: `${dropPreview.line.top}px`,
             left: `${dropPreview.line.left}px`,
             width: `${dropPreview.line.width}px`,
           }}
-          className="pointer-events-none absolute z-20 h-[2px] -translate-y-1/2 rounded-full bg-[var(--accent-brand)]"
+          className="pointer-events-none absolute z-30 -translate-y-1/2 flex items-center"
         >
-          <span className="absolute -left-1 -top-[2px] h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" />
+          <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-2.5 rounded-full bg-[color-mix(in_srgb,var(--accent-brand)_20%,transparent)]" />
+          <span className="relative h-2.5 w-2.5 -ml-1 rounded-full bg-[var(--bg-surface)] border-2 border-[var(--accent-brand)] shadow-xs shrink-0" />
+          <span className="relative flex-1 h-[3px] rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-surface)]" />
+          {dropPreview.lineLabel ? (
+            <span className="relative ml-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none whitespace-nowrap shadow-sm ring-2 ring-[var(--bg-surface)] shrink-0">
+              {dropPreview.lineLabel}
+            </span>
+          ) : (
+            <span className="relative h-2 w-2 -mr-0.5 rounded-full bg-[var(--accent-brand)] ring-2 ring-[var(--bg-surface)] shrink-0" />
+          )}
         </div>
       )}
 
@@ -113,13 +131,27 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
         ) : (
           <>
             {pinnedBots.length > 0 && (
-              <div data-drop-section="pinned" className="space-y-1">
+              <div
+                data-drop-section="pinned"
+                className={cn(
+                  'space-y-1 rounded-[var(--radius-md)] transition-colors',
+                  blockedPinned && 'bg-amber-500/10 ring-1 ring-amber-500/50',
+                  highlightPinned &&
+                    'bg-[var(--accent-brand-soft)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
+                )}
+              >
                 <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
                     <span>置顶</span>
                   </span>
-                  <span className="text-[10px] font-normal tabular-nums">{pinnedBots.length}</span>
+                  {blockedPinned ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium leading-none normal-case tracking-normal">
+                      不可移入
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-normal tabular-nums">{pinnedBots.length}</span>
+                  )}
                 </div>
                 <div className="space-y-0.5">{pinnedBots.map((bot) => renderBotItem(bot, { draggable: true }))}</div>
               </div>
@@ -139,6 +171,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   canDrag={canReorderGroups}
                   isDragging={isGroupDragging}
                   isDropTarget={isGroupDropTarget}
+                  canDropIntoCollapsed={isGroupDropTarget ? Boolean(dropPreview.target) : true}
                   dropHint={isGroupDropTarget ? dropPreview.hintLabel : null}
                   onHeaderPointerDown={
                     onGroupPointerDown ? (event) => onGroupPointerDown(group, event) : undefined
@@ -161,23 +194,37 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   'space-y-1 rounded-[var(--radius-md)] transition-colors',
                   highlightUngrouped &&
                     ungroupedBots.length > 0 &&
-                    'bg-[color-mix(in_srgb,var(--accent-brand-soft)_25%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
+                    'bg-[var(--accent-brand-soft)] ring-2 ring-[color-mix(in_srgb,var(--accent-brand)_65%,transparent)]',
                 )}
               >
-                <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
-                  <span>全部智能体</span>
+                <div
+                  className={cn(
+                    'px-2 py-1 text-[11px] font-semibold uppercase tracking-wider flex items-center justify-between gap-2',
+                    highlightUngrouped
+                      ? 'text-[var(--accent-brand-fill,var(--accent-brand))]'
+                      : 'text-[var(--text-muted)]',
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span>全部智能体</span>
+                    {highlightUngrouped && ungroupedBots.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none normal-case tracking-normal">
+                        移出分组
+                      </span>
+                    )}
+                  </span>
                   <span className="text-[10px] font-normal tabular-nums">{ungroupedBots.length}</span>
                 </div>
                 {ungroupedBots.length === 0 ? (
                   <div
                     className={cn(
-                      'px-3 py-2.5 text-[11px] rounded-[var(--radius-sm)] border border-dashed text-center transition-colors',
+                      'px-3 py-2.5 text-[11px] rounded-[var(--radius-sm)] border-2 border-dashed text-center transition-colors',
                       highlightUngrouped
-                        ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_35%,transparent)] text-[var(--accent-brand)] font-medium'
-                        : 'border-[var(--border-subtle)] text-[var(--text-muted)]',
+                        ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--accent-brand-fill,var(--accent-brand))] font-semibold shadow-xs'
+                        : 'border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,transparent)] text-[var(--text-secondary)] font-medium',
                     )}
                   >
-                    松手移出分组到「全部智能体」
+                    {highlightUngrouped ? '松手移出分组到「全部智能体」' : '拖到此处移出分组'}
                   </div>
                 ) : (
                   <div className="space-y-0.5">{ungroupedBots.map((bot) => renderBotItem(bot, { draggable: true }))}</div>
@@ -186,16 +233,28 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
             )}
 
             {hiddenBots.length > 0 && (
-              <div data-drop-section="hidden" className="pt-1">
+              <div
+                data-drop-section="hidden"
+                className={cn(
+                  'pt-1 rounded-[var(--radius-md)] transition-colors',
+                  blockedHidden && 'bg-amber-500/10 ring-1 ring-amber-500/50 pb-1',
+                )}
+              >
                 <button
                   type="button"
                   onClick={onToggleShowHidden}
                   className="w-full flex items-center justify-between px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   <span>已隐藏 ({hiddenBots.length})</span>
-                  <ChevronDown
-                    className={cn('w-3.5 h-3.5 transition-transform', showHidden && 'rotate-180')}
-                  />
+                  {blockedHidden ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium leading-none">
+                      不支持拖入
+                    </span>
+                  ) : (
+                    <ChevronDown
+                      className={cn('w-3.5 h-3.5 transition-transform', showHidden && 'rotate-180')}
+                    />
+                  )}
                 </button>
                 {showHidden && (
                   <div className="space-y-0.5 mt-1">
