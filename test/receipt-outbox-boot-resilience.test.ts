@@ -23,7 +23,7 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 
 const T0 = 1_700_000_000_000;
 /** 毒行的目标会话：`readRecord` 对这个 id 一律抛错。 */

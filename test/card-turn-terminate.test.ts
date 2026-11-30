@@ -193,7 +193,7 @@ fs.writeFileSync(
   }),
 );
 
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 const { registerThreads } = await import('../src/routes/threads.js');
 const { listBotSecrets } = await import('../src/domain/secrets.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');

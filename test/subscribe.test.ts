@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = data;
 const unhandled: unknown[] = [];
 process.on('unhandledRejection', (reason) => unhandled.push(reason));
 
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 const platform = createPlatform();
 
 before(async () => {

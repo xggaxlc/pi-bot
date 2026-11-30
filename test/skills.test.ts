@@ -16,7 +16,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { createSkillsPlugin } = await import('../src/plugins/skills.js');
 const { renderSkillIndex } = await import('../src/domain/skills-index.js');
 const { botSkillsDir } = await import('../src/config.js');
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 
 const platform = createPlatform();
 await platform.start();

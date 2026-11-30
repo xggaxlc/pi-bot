@@ -21,7 +21,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { createSkillsPlugin } = await import('../src/plugins/skills.js');
 const { createSecurityPlugin } = await import('../src/plugins/security.js');
 const { botSkillsDir, PATHS } = await import('../src/config.js');
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 const { saveSecurityPolicy, effectiveRules, SECURITY_PRESETS } = await import('../src/domain/security.js');
 
 const platform = createPlatform();

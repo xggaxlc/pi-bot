@@ -10,7 +10,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stop-'));
 process.env.PI_BOT_DATA = data;
 
-const { createPlatform, Platform } = await import('../src/cli/create-platform.js');
+const { createPlatform } = await import('../src/cli/create-platform.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
