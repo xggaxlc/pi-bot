@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy, FolderGit2, RefreshCw, Server } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, FolderGit2, FolderOpen, RefreshCw } from 'lucide-react';
 import type { EditorOpenTarget } from '../../types';
 import {
   classifyProjectLoadError,
@@ -258,10 +258,16 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           role="status"
           aria-busy="true"
           aria-label="正在读取项目目录"
-          className="space-y-2 py-0.5"
+          className="space-y-2"
         >
-          <div className="h-3 w-3/4 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] animate-pulse" />
-          <div className="h-6 w-40 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] animate-pulse" />
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1.5">
+            <div className="h-3.5 w-4/5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] animate-pulse" />
+            <div className="h-3 w-2/5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] animate-pulse" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="h-7 flex-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] animate-pulse" />
+            <div className="h-7 w-20 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] animate-pulse" />
+          </div>
         </div>
       ) : null}
 
@@ -278,7 +284,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
         <div
           data-ui="project-error"
           role="alert"
-          className="flex items-start justify-between gap-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-2 py-1.5"
+          className="flex items-start justify-between gap-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-2"
         >
           <div className="min-w-0">
             <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">读取项目目录失败</p>
@@ -294,7 +300,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
             disabled={retrying}
             aria-busy={retrying ? true : undefined}
             data-ui="project-retry"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] hover:border-[var(--border-strong)] transition-colors cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <RefreshCw className={`w-3 h-3 shrink-0${retrying ? ' animate-spin' : ''}`} />
             <span>{retrying ? '重试中…' : '重试'}</span>
@@ -304,47 +310,49 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
 
       {target ? (
         <div data-ui="project-ready" className="space-y-2">
-          {/* 1. 路径：等宽小字、单行截断，完整路径挂 title */}
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Server className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
-            <span
-              data-ui="project-path"
-              title={target.path}
-              className="font-mono text-[10.5px] text-[var(--text-secondary)] truncate min-w-0"
-            >
-              {target.path}
-            </span>
-          </div>
+          {/* 1. 目录路径与来源槽（收进 --bg-surface 凹槽里统一左对齐，消除缩进孤行） */}
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span
+                data-ui="project-path"
+                title={target.path}
+                className="font-mono text-[11px] font-medium text-[var(--text-primary)] truncate min-w-0"
+              >
+                {target.path}
+              </span>
+            </div>
 
-          {/* 1.5 路径来路：`workspace` / `bot-home` / `env-cwd` 翻成一句人话（用户得知道为什么是这个目录） */}
-          {pathSourceLabel ? (
-            <p
-              data-ui="project-path-source"
-              className="pl-[18px] text-[10px] text-[var(--text-muted)] leading-relaxed"
-            >
-              {pathSourceLabel}
-            </p>
-          ) : null}
+            {/* 1.5 路径来路：`workspace` / `bot-home` / `env-cwd` 翻成一句人话（排在路径下面、别名提示上面） */}
+            {pathSourceLabel ? (
+              <p
+                data-ui="project-path-source"
+                className="text-[10.5px] text-[var(--text-muted)] leading-snug"
+              >
+                {pathSourceLabel}
+              </p>
+            ) : null}
+          </div>
 
           {/* 2. 配别名的黄色提示（后端 hint 原话优先） */}
           {aliasHint ? (
             <div
               data-ui="project-alias-hint"
-              className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-amber-800 dark:text-amber-200"
+              className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-200"
             >
               <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-amber-500" />
               <span className="min-w-0 text-[10.5px] leading-relaxed break-words">{aliasHint}</span>
             </div>
           ) : null}
 
-          {/* 3. 按钮：桌面「打开 + 复制」，触摸/窄屏只留「复制链接」 */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* 3. 按钮：桌面「打开 + 复制」铺满整行，触摸/窄屏全宽「复制链接」 */}
+          <div className="flex items-center gap-1.5">
             {copyOnly ? (
               <button
                 type="button"
                 onClick={onCopy}
                 data-ui="project-copy"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer"
               >
                 {copied ? <Check className="w-3 h-3 shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
                 <span>{copied ? '已复制' : '复制链接'}</span>
@@ -355,18 +363,18 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
                   type="button"
                   onClick={onOpen}
                   data-ui="project-open"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                  className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer"
                 >
-                  <FolderGit2 className="w-3 h-3 shrink-0" />
-                  <span>{launched ? '已尝试唤起…' : '在 VS Code 中打开'}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{launched ? '已尝试唤起…' : '在 VS Code 中打开'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onCopy}
                   data-ui="project-copy"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] text-[11px] text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {copied ? <Check className="w-3 h-3 shrink-0 text-emerald-500" /> : <Copy className="w-3 h-3 shrink-0" />}
+                  {copied ? <Check className="w-3 h-3 shrink-0 text-emerald-500" /> : <Copy className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />}
                   <span>{copied ? '已复制' : '复制链接'}</span>
                 </button>
               </>
