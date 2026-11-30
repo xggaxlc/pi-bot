@@ -204,12 +204,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           {activeCompactions.length > 0 ? (
             <div className="p-2 bg-amber-500/10 border border-amber-500/25 rounded-[var(--radius-md)] text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
               <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin flex-shrink-0" />
-              <div className="min-w-0">
-                <span className="font-medium">上下文压缩进行中</span>
-                <span className="text-[10px] text-amber-700 dark:text-amber-300 block truncate">
-                  触发原因: {activeCompactions[0].trigger}
-                </span>
-              </div>
+              <span className="font-medium min-w-0 truncate">上下文压缩进行中</span>
             </div>
           ) : compactionFailure ? (
             <div className="p-2 bg-rose-500/10 border border-rose-500/25 rounded-[var(--radius-md)] text-[11px] text-rose-800 dark:text-rose-200 flex items-center gap-2">
