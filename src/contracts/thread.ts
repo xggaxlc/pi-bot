@@ -77,6 +77,10 @@ export interface ThreadEntry {
     | 'ext-card';
   text: string;
   toolName?: string;
+  /** `tool` only: input arguments from the matching assistant `toolCall` block (`ToolCall.arguments`). */
+  toolArgs?: Record<string, unknown>;
+  /** `tool` only: serialized length when `toolArgs` is omitted from compact payloads (D264); loaded via `/content`. */
+  toolArgsChars?: number;
   /**
    * `tool` only: this tool result is a hand-off between bots (`assign_task`).
    *
@@ -318,7 +322,14 @@ export interface LiveStateView {
    */
   partialThinking?: string;
   failure?: string;
-  tools: { callId: string; name: string; status: string; output?: string }[];
+  tools: {
+    callId: string;
+    name: string;
+    status: string;
+    output?: string;
+    args?: Record<string, unknown>;
+    entryId?: string;
+  }[];
   nestedTools?: LiveNestedToolProgress[];
   queue?: QueuedSubmission[];
   /** Tool rounds this run has taken. Resets to 0 on every run. */

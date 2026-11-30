@@ -4,13 +4,15 @@ import type { Components } from 'react-markdown';
 // `React.lazy` 语义挂起，绝不先画纯文本再替换（替换那一下高度会跳，打断滚动跟随）。见 `lib/markdownRuntime.ts`。
 import { readMarkdownRuntime } from '../../lib/markdownRuntime';
 import { formatProcessDuration } from '../../lib/processGroup';
-import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
+import { Check, Copy, ChevronDown, ChevronRight, Maximize2, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotConfig } from '../../types';
 import { Hint } from '../../components/Tooltip';
 import { api } from '../../lib/api';
 import { thinkingPath } from '../../lib/entryThinking';
 import { patchEntryThinking } from '../../app/appStore';
+import { useCopyFeedback } from './ToolInvocationPanel';
+import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 
 export interface MessageRendererProps {
   content: string;
@@ -173,10 +175,12 @@ function MessageRendererImpl({
   });
 
   const [thinkOpen, setThinkOpen] = useState(false);
+  const [thinkZoomOpen, setThinkZoomOpen] = useState(false);
   const [thinkingLoading, setThinkingLoading] = useState(false);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
   const [thinkingRetryNonce, setThinkingRetryNonce] = useState(0);
+  const { copiedKey, copyText } = useCopyFeedback();
 
   useEffect(() => {
     setFetchedThinking(null);
@@ -240,42 +244,101 @@ function MessageRendererImpl({
       {/* 思考过程轻量折叠块（当开启思考过程展示时渲染） */}
       {showThinkingCard && (
         <div className="min-w-0">
-          <button
-            type="button"
-            onClick={() => setThinkOpen(!thinkOpen)}
-            className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-          >
-            <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${thinkingStreaming ? 'animate-spin' : ''}`} />
-            <span className="font-medium">{thinkingStreaming ? '正在深度思考…' : '已完成深度思考'}</span>
-            {thinkingDurationLabel && (
-              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
-                · {thinkingDurationLabel}
-              </span>
-            )}
-            {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
-          </button>
+          <div className="inline-flex items-center gap-1 max-w-full">
+            <button
+              type="button"
+              onClick={() => setThinkOpen(!thinkOpen)}
+              className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+            >
+              <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${thinkingStreaming ? 'animate-spin' : ''}`} />
+              <span className="font-medium">{thinkingStreaming ? '正在深度思考…' : '已完成深度思考'}</span>
+              {thinkingDurationLabel && (
+                <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                  · {thinkingDurationLabel}
+                </span>
+              )}
+              {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setThinkZoomOpen(true)}
+              title="放大查看"
+              aria-label="放大查看"
+              className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
           {thinkOpen && (
-            <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-[var(--border-strong)] text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
-              {thinkingError ? (
-                <span className="inline-flex items-center gap-2">
-                  <span>{thinkingError}</span>
+            <div className="mt-1.5 ml-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden shadow-xs">
+              <div className="flex items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] select-none">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">思考内容</span>
+                <div className="flex items-center gap-1">
+                  {(reasoningText || fetchedThinking) && (
+                    <button
+                      type="button"
+                      onClick={() => copyText(reasoningText || fetchedThinking || '', 'mr-thinking')}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                    >
+                      {copiedKey === 'mr-thinking' ? (
+                        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedKey === 'mr-thinking' ? '已复制' : '复制'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setThinkingError(null);
-                      setThinkingRetryNonce((n) => n + 1);
-                    }}
-                    className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+                    onClick={() => setThinkZoomOpen(true)}
+                    aria-label="放大查看"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
-                    重试
+                    <Maximize2 className="w-3 h-3" />
+                    <span>放大</span>
                   </button>
-                </span>
-              ) : reasoningText || fetchedThinking
-                ? (reasoningText || fetchedThinking)
-                : thinkingLoading
-                  ? '正在加载思考…'
-                  : ''}
+                </div>
+              </div>
+              <div className="p-2.5 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono leading-relaxed max-h-60 overflow-y-auto detail-scrollbar overscroll-contain select-text">
+                {thinkingError ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span>{thinkingError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setThinkingError(null);
+                        setThinkingRetryNonce((n) => n + 1);
+                      }}
+                      className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+                    >
+                      重试
+                    </button>
+                  </span>
+                ) : reasoningText || fetchedThinking
+                  ? (reasoningText || fetchedThinking)
+                  : thinkingLoading
+                    ? '正在加载思考…'
+                    : ''}
+              </div>
             </div>
+          )}
+          {thinkZoomOpen && (
+            <ProcessStepDetailDialog
+              open={thinkZoomOpen}
+              onOpenChange={setThinkZoomOpen}
+              items={[
+                {
+                  key: thinkingEntryId || 'message-thinking',
+                  kind: 'thinking',
+                  text: reasoningText || fetchedThinking || '',
+                  entryId: thinkingEntryId,
+                  conversationId: thinkingConversationId,
+                  thinkingChars,
+                  durationMs: thinkingDurationMs,
+                  status: thinkingStreaming ? 'running' : 'done',
+                },
+              ]}
+            />
           )}
         </div>
       )}

@@ -1073,6 +1073,7 @@ export class ConversationService {
     };
 
     const processWatchEntries = (records: readonly EntryRecord[]) => {
+      this.deps.live.warmToolCalls(records);
       const appended: ThreadEntry[] = [];
       for (const record of records) {
         const id = String(record.id);

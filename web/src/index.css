@@ -663,6 +663,35 @@
   background: var(--scrollbar-thumb-hover);
 }
 
+.detail-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+@supports not (scrollbar-color: auto) {
+  .detail-scrollbar {
+    scrollbar-width: auto;
+  }
+  .detail-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .detail-scrollbar::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  .detail-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* Markdown typography styling */
 .prose {
   max-width: 100%;

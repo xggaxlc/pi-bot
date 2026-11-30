@@ -112,6 +112,8 @@ export interface ProcessGroupItem {
   conversationId?: string;
   thinkingChars?: number;
   textChars?: number;
+  toolArgs?: Record<string, unknown>;
+  toolArgsChars?: number;
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
@@ -199,6 +201,8 @@ export interface LiveToolProgress {
   name: string;
   status: string;
   output?: string;
+  args?: Record<string, unknown>;
+  entryId?: string;
 }
 
 export interface ProcessGroupLayout {
@@ -383,6 +387,8 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       entryId: entry.id,
       ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
       ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
+      ...(entry.toolArgs ? { toolArgs: entry.toolArgs } : {}),
+      ...(typeof entry.toolArgsChars === 'number' ? { toolArgsChars: entry.toolArgsChars } : {}),
       failed: entry.failed,
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
@@ -486,6 +492,12 @@ export function buildProcessGroupLayout(
   return { anchors, hidden };
 }
 
+function toolArgsEqual(a?: Record<string, unknown>, b?: Record<string, unknown>): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** `ChatEntryRow` memo 比较用：只在组内容真变了时返回 false。 */
 export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): boolean {
   if (a === b) return true;
@@ -513,6 +525,8 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.conversationId !== y.conversationId ||
       x.thinkingChars !== y.thinkingChars ||
       x.textChars !== y.textChars ||
+      x.toolArgsChars !== y.toolArgsChars ||
+      !toolArgsEqual(x.toolArgs, y.toolArgs) ||
       x.failed !== y.failed ||
       x.status !== y.status ||
       x.durationMs !== y.durationMs ||
@@ -609,7 +623,13 @@ export function mergeLiveProcessGroup(params: {
     }
   }
 
+  const persistedEntryIds = new Set<string>();
+  for (const item of items) {
+    if (item.entryId) persistedEntryIds.add(item.entryId);
+  }
+
   for (const tool of visibleTools) {
+    if (tool.entryId && persistedEntryIds.has(tool.entryId)) continue;
     const status: ProcessGroupItem['status'] =
       tool.status === 'running' ? 'running' : tool.status === 'pending' ? 'pending' : 'done';
     const nestedTools = nestedByParent.get(tool.callId);
@@ -618,6 +638,8 @@ export function mergeLiveProcessGroup(params: {
       kind: 'tool',
       toolName: tool.name,
       text: tool.output ?? '',
+      ...(tool.entryId ? { entryId: tool.entryId } : {}),
+      ...(tool.args ? { toolArgs: tool.args } : {}),
       status,
       nestedTools: nestedTools && nestedTools.length > 0 ? nestedTools : undefined,
     });

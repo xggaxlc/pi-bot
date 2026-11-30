@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Cursor, EntryId, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
-import { conversationIdOf, entryIdOf } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import type { createLiveView } from './live-view.js';
 import type { ThreadEntry } from './live-view.js';
@@ -273,8 +273,10 @@ export class ThreadQuery {
     // entry it removes, so mapping in display order on a cold process would render the deleted attachment once
     // before the tombstone was ever read. Two passes over an in-memory array, no extra IO.
     this.live.warmAttachmentTombstones(newestFirst);
-    const entries = newestFirst
-      .reverse()
+    const rawChronological = [...newestFirst].reverse();
+    this.live.warmToolCalls(rawChronological);
+    await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+    const entries = rawChronological
       .map((record) => this.live.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined);
 
@@ -383,8 +385,10 @@ export class ThreadQuery {
 
     // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
     this.live.warmAttachmentTombstones(scanned);
-    const chronological = scanned
-      .reverse()
+    const rawChronological = [...scanned].reverse();
+    this.live.warmToolCalls(rawChronological);
+    await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+    const chronological = rawChronological
       .map((record) => this.live.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined);
     // 先按原始时间序切一页，再重排显示序，避免 `anchorSeq` 前移把压缩分隔条挤进被裁掉的前半段而漏页。
@@ -684,6 +688,8 @@ export class ThreadQuery {
     const oldest = chronological[0];
     const newest = chronological[chronological.length - 1];
     this.live.warmAttachmentTombstones(records);
+    this.live.warmToolCalls(chronological);
+    await this.warmPrecedingToolCallsIfNeeded(conversation, chronological);
     return {
       ok: true,
       page: {
@@ -714,6 +720,39 @@ export class ThreadQuery {
       ctx,
     );
     return probe.next ?? null;
+  }
+
+  /**
+   * When a slice starts on a `pi.tool-result` whose preceding `pi.assistant` (`toolCall.arguments`) fell just
+   * older than the scan boundary (or on single-entry `/content` reads), peek up to 50 older entries once so
+   * `toThreadEntry` still resolves `toolArgs`.
+   */
+  private async warmPrecedingToolCallsIfNeeded(
+    conversation: Conversation,
+    chronological: readonly EntryRecord[],
+  ): Promise<void> {
+    if (chronological.length === 0) return;
+    const cid = conversationKey(conversation.id);
+    let missing = false;
+    for (const record of chronological) {
+      const msg = (record as { model?: ReadonlyArray<{ role?: unknown; toolCallId?: unknown }> }).model?.[0];
+      if (!msg) continue;
+      if (msg.role === 'assistant') break;
+      if (msg.role === 'toolResult') {
+        const callId = typeof msg.toolCallId === 'string' ? msg.toolCallId : '';
+        if (callId && !this.live.hasToolCall(cid, callId)) {
+          missing = true;
+          break;
+        }
+      }
+    }
+    if (!missing) return;
+    const lookbackCursor = await this.cursorBeyond(conversation, 'descending', chronological[0].id);
+    if (!lookbackCursor) return;
+    const older = await this.entriesPage(conversation, { order: 'descending' }, 50, lookbackCursor);
+    if (older && older.items.length > 0) {
+      this.live.warmToolCalls(older.items);
+    }
   }
 
   /**

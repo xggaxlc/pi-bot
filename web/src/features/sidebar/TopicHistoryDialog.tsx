@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
-import { alignSendFileEntries, buildFoldedProcessLayout } from '../../lib/processGroup';
+import { alignSendFileEntries, buildFoldedProcessLayout, getToolLabel } from '../../lib/processGroup';
+import { getToolInputSummary } from '../../lib/toolDisplay';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
 import { Button } from '../../ui/Button';
 import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
@@ -343,7 +344,10 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
 
 const summaryOf = (entry: ThreadEntry): { icon: React.ComponentType<{ className?: string }>; text: string } => {
   if (entry.role === 'tool') {
-    return { icon: Wrench, text: `${entry.toolName ?? '工具'}${entry.text ? ` · ${entry.text}` : ''}` };
+    const label = getToolLabel(entry.toolName);
+    const argPreview = getToolInputSummary(entry.toolName, entry.toolArgs);
+    const parts = [label, argPreview, entry.text].filter((part): part is string => Boolean(part));
+    return { icon: Wrench, text: parts.join(' · ') };
   }
   if (entry.role === 'bot-message') {
     const head = entry.direction === 'reply' ? '回复' : `发给 ${entry.to ?? ''}`.trim();

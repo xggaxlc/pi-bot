@@ -1,0 +1,223 @@
+/**
+ * Pure helpers for summarizing and structuring tool call input arguments (`ThreadEntry.toolArgs`)
+ * for timeline previews, inline invocation panels, and the enlarged detail modal.
+ */
+
+export type ToolInputView =
+  | {
+      kind: 'shell';
+      command: string;
+      machine?: string;
+      timeoutSec?: number;
+      workdir?: string;
+      extras: Array<{ key: string; value: string }>;
+    }
+  | {
+      kind: 'code';
+      path?: string;
+      language?: string;
+      code: string;
+      extras: Array<{ key: string; value: string }>;
+    }
+  | {
+      kind: 'params';
+      entries: Array<{ key: string; value: string; multiline?: boolean }>;
+    };
+
+const SHELL_TOOL_NAMES = new Set(['bash', 'powershell', 'remote_bash']);
+
+export function isShellToolName(toolName?: string): boolean {
+  return Boolean(toolName && SHELL_TOOL_NAMES.has(toolName));
+}
+
+export function hasToolArgsContent(
+  toolArgs?: Record<string, unknown>,
+  toolArgsChars?: number,
+): boolean {
+  if (toolArgs && Object.keys(toolArgs).length > 0) return true;
+  return typeof toolArgsChars === 'number' && Number.isFinite(toolArgsChars) && toolArgsChars > 0;
+}
+
+function formatArgScalar(value: unknown): { text: string; multiline: boolean } {
+  if (value === null) return { text: 'null', multiline: false };
+  if (value === undefined) return { text: '', multiline: false };
+  if (typeof value === 'string') {
+    return { text: value, multiline: value.includes('\n') || value.length > 90 };
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return { text: String(value), multiline: false };
+  }
+  try {
+    const json = JSON.stringify(value, null, 2);
+    return { text: json, multiline: json.includes('\n') || json.length > 90 };
+  } catch {
+    return { text: String(value), multiline: false };
+  }
+}
+
+function singleLineClip(raw: string, maxLen = 72): string {
+  const compact = raw.replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  return compact.length > maxLen ? `${compact.slice(0, maxLen - 1)}…` : compact;
+}
+
+function inferLanguageFromPath(filePath?: string): string | undefined {
+  if (!filePath) return undefined;
+  const idx = filePath.lastIndexOf('.');
+  if (idx < 0 || idx === filePath.length - 1) return undefined;
+  return filePath.slice(idx + 1).toLowerCase();
+}
+
+/** Concise one-line preview shown beside a tool row label so users can scan steps at a glance. */
+export function getToolInputSummary(
+  toolName?: string,
+  toolArgs?: Record<string, unknown>,
+): string {
+  if (!toolArgs || Object.keys(toolArgs).length === 0) return '';
+
+  if (isShellToolName(toolName) && typeof toolArgs.command === 'string') {
+    const cmd = singleLineClip(toolArgs.command, 68);
+    if (!cmd) return '';
+    const machine = typeof toolArgs.machine === 'string' && toolArgs.machine.trim() ? toolArgs.machine.trim() : '';
+    return machine ? `@${machine} $ ${cmd}` : `$ ${cmd}`;
+  }
+
+  if ((toolName === 'read' || toolName === 'read_file' || toolName === 'write' || toolName === 'edit' || toolName === 'list_dir') && typeof toolArgs.path === 'string') {
+    const pathText = singleLineClip(toolArgs.path, 64);
+    if (!pathText) return '';
+    const offset = typeof toolArgs.offset === 'number' && Number.isFinite(toolArgs.offset) ? toolArgs.offset : undefined;
+    return offset !== undefined ? `${pathText}:L${offset}` : pathText;
+  }
+
+  if ((toolName === 'grep' || toolName === 'glob') && typeof toolArgs.pattern === 'string') {
+    const pat = singleLineClip(toolArgs.pattern, 44);
+    const scope = typeof toolArgs.path === 'string' && toolArgs.path.trim() ? ` · ${singleLineClip(toolArgs.path, 28)}` : '';
+    return pat ? `${pat}${scope}` : '';
+  }
+
+  if (toolName === 'codemode' && typeof toolArgs.code === 'string') {
+    const lines = toolArgs.code.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return '';
+    return singleLineClip(lines[0]!, 64);
+  }
+
+  const preferredKeys = ['title', 'name', 'query', 'url', 'path', 'command', 'reason', 'action', 'to', 'id'];
+  for (const key of preferredKeys) {
+    const val = toolArgs[key];
+    if (typeof val === 'string' && val.trim()) {
+      return singleLineClip(val, 64);
+    }
+  }
+
+  for (const [key, val] of Object.entries(toolArgs)) {
+    if (val === undefined || val === null) continue;
+    const formatted = formatArgScalar(val).text;
+    const clipped = singleLineClip(formatted, 52);
+    if (clipped) return `${key}: ${clipped}`;
+  }
+  return '';
+}
+
+/** Structured representation for rendering tool inputs inside `ToolInvocationPanel` and modal dialogs. */
+export function formatToolInputView(
+  toolName?: string,
+  toolArgs?: Record<string, unknown>,
+): ToolInputView | null {
+  if (!toolArgs || Object.keys(toolArgs).length === 0) return null;
+
+  if (isShellToolName(toolName) && typeof toolArgs.command === 'string') {
+    const machine = typeof toolArgs.machine === 'string' && toolArgs.machine.trim() ? toolArgs.machine.trim() : undefined;
+    const workdir = typeof toolArgs.workdir === 'string' && toolArgs.workdir.trim() ? toolArgs.workdir.trim() : undefined;
+    const timeoutSec =
+      typeof toolArgs.timeout === 'number' && Number.isFinite(toolArgs.timeout) && toolArgs.timeout > 0
+        ? toolArgs.timeout
+        : undefined;
+    const extras: Array<{ key: string; value: string }> = [];
+    for (const [key, val] of Object.entries(toolArgs)) {
+      if (key === 'command' || key === 'machine' || key === 'timeout' || key === 'workdir') continue;
+      if (val === undefined) continue;
+      extras.push({ key, value: formatArgScalar(val).text });
+    }
+    return {
+      kind: 'shell',
+      command: toolArgs.command,
+      machine,
+      timeoutSec,
+      workdir,
+      extras,
+    };
+  }
+
+  if (toolName === 'write' && typeof toolArgs.content === 'string') {
+    const filePath = typeof toolArgs.path === 'string' ? toolArgs.path : undefined;
+    const extras: Array<{ key: string; value: string }> = [];
+    for (const [key, val] of Object.entries(toolArgs)) {
+      if (key === 'content' || key === 'path' || val === undefined) continue;
+      extras.push({ key, value: formatArgScalar(val).text });
+    }
+    return {
+      kind: 'code',
+      path: filePath,
+      language: inferLanguageFromPath(filePath),
+      code: toolArgs.content,
+      extras,
+    };
+  }
+
+  if (toolName === 'codemode' && typeof toolArgs.code === 'string') {
+    const extras: Array<{ key: string; value: string }> = [];
+    for (const [key, val] of Object.entries(toolArgs)) {
+      if (key === 'code' || val === undefined) continue;
+      extras.push({ key, value: formatArgScalar(val).text });
+    }
+    return {
+      kind: 'code',
+      language: 'javascript',
+      code: toolArgs.code,
+      extras,
+    };
+  }
+
+  const entries: Array<{ key: string; value: string; multiline?: boolean }> = [];
+  for (const [key, val] of Object.entries(toolArgs)) {
+    if (val === undefined) continue;
+    const formatted = formatArgScalar(val);
+    entries.push({
+      key,
+      value: formatted.text,
+      multiline: formatted.multiline,
+    });
+  }
+  return entries.length > 0 ? { kind: 'params', entries } : null;
+}
+
+export function formatToolArgsCopyText(
+  toolName?: string,
+  toolArgs?: Record<string, unknown>,
+): string {
+  if (!toolArgs || Object.keys(toolArgs).length === 0) return '';
+  if (isShellToolName(toolName) && typeof toolArgs.command === 'string') {
+    return toolArgs.command;
+  }
+  try {
+    return JSON.stringify(toolArgs, null, 2);
+  } catch {
+    return String(toolArgs);
+  }
+}
+
+export function formatToolCombinedCopyText(params: {
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  output?: string;
+}): string {
+  const parts: string[] = [];
+  const inputText = formatToolArgsCopyText(params.toolName, params.toolArgs);
+  if (inputText) {
+    parts.push(isShellToolName(params.toolName) ? `$ ${inputText}` : `输入参数:\n${inputText}`);
+  }
+  if (params.output?.trim()) {
+    parts.push(parts.length > 0 ? `输出结果:\n${params.output}` : params.output);
+  }
+  return parts.join('\n\n');
+}
