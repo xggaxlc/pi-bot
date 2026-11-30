@@ -5,6 +5,7 @@ import {
   markEntryActivitySeen,
   type NotificationPayload,
 } from '../lib/notifications';
+import { toolArgsEqual } from '../lib/toolArgsJson';
 import { applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
 import { normalizeForCompare } from '../store/reducers';
@@ -62,15 +63,6 @@ function uiBlocksEqual(a?: readonly UiBlock[], b?: readonly UiBlock[]): boolean 
   return true;
 }
 
-function toolArgsEqual(
-  a?: Record<string, unknown>,
-  b?: Record<string, unknown>,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -83,6 +75,7 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       left.text !== right.text ||
       (left.textChars ?? 0) !== (right.textChars ?? 0) ||
       (left.toolArgsChars ?? 0) !== (right.toolArgsChars ?? 0) ||
+      Boolean(left.toolArgsTruncated) !== Boolean(right.toolArgsTruncated) ||
       !toolArgsEqual(left.toolArgs, right.toolArgs) ||
       (left.thinking ?? '') !== (right.thinking ?? '') ||
       (left.thinkingChars ?? 0) !== (right.thinkingChars ?? 0) ||

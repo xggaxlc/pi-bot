@@ -1,6 +1,7 @@
 import type { LiveNestedToolProgress, ThreadEntry, ThreadNestedCall } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
 import { entryHasThinking } from './entryThinking';
+import { toolArgsEqual } from './toolArgsJson';
 
 /**
  * 内部工具名 → 面向用户的简短中文标签。**界面不显示工具原名**（用语约定：不对用户报工具名），
@@ -114,6 +115,8 @@ export interface ProcessGroupItem {
   textChars?: number;
   toolArgs?: Record<string, unknown>;
   toolArgsChars?: number;
+  /** 手里这份 `toolArgs` 只是截断预览（实时行）：不能当完整参数展示/复制，需 `/content` 补拉。 */
+  toolArgsTruncated?: boolean;
   failed?: boolean;
   /** 进行中条目的实时状态；已落库条目省略此字段，视为已完成。 */
   status?: 'pending' | 'running' | 'done';
@@ -202,6 +205,10 @@ export interface LiveToolProgress {
   status: string;
   output?: string;
   args?: Record<string, unknown>;
+  /** `args` 是截断预览（服务端裁剪过），完整参数要按需补拉。 */
+  argsTruncated?: boolean;
+  /** 完整参数的序列化长度，用于「共 N 字符」提示。 */
+  argsChars?: number;
   entryId?: string;
 }
 
@@ -389,6 +396,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
       ...(entry.toolArgs ? { toolArgs: entry.toolArgs } : {}),
       ...(typeof entry.toolArgsChars === 'number' ? { toolArgsChars: entry.toolArgsChars } : {}),
+      ...(entry.toolArgsTruncated ? { toolArgsTruncated: true } : {}),
       failed: entry.failed,
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
@@ -492,12 +500,6 @@ export function buildProcessGroupLayout(
   return { anchors, hidden };
 }
 
-function toolArgsEqual(a?: Record<string, unknown>, b?: Record<string, unknown>): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 /** `ChatEntryRow` memo 比较用：只在组内容真变了时返回 false。 */
 export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): boolean {
   if (a === b) return true;
@@ -526,6 +528,7 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.thinkingChars !== y.thinkingChars ||
       x.textChars !== y.textChars ||
       x.toolArgsChars !== y.toolArgsChars ||
+      Boolean(x.toolArgsTruncated) !== Boolean(y.toolArgsTruncated) ||
       !toolArgsEqual(x.toolArgs, y.toolArgs) ||
       x.failed !== y.failed ||
       x.status !== y.status ||
@@ -640,6 +643,10 @@ export function mergeLiveProcessGroup(params: {
       text: tool.output ?? '',
       ...(tool.entryId ? { entryId: tool.entryId } : {}),
       ...(tool.args ? { toolArgs: tool.args } : {}),
+      ...(tool.argsTruncated ? { toolArgsTruncated: true } : {}),
+      ...(tool.argsTruncated && typeof tool.argsChars === 'number' && tool.argsChars > 0
+        ? { toolArgsChars: tool.argsChars }
+        : {}),
       status,
       nestedTools: nestedTools && nestedTools.length > 0 ? nestedTools : undefined,
     });

@@ -28,6 +28,8 @@ const { act, create } = requireFromWeb('react-test-renderer');
 interface DetailState {
   text: string;
   args?: Record<string, unknown>;
+  argsIncomplete: boolean;
+  argsUnavailable: boolean;
   loading: boolean;
   error: string | null;
   retry: () => void;
@@ -345,4 +347,88 @@ test('P1-7: 运行中的步骤不补拉；纯判据在缺定位 / 进行中 / �
     true,
     '思考正文缺失同样按需补拉',
   );
+});
+
+test('P2-1: 判据 —— 截断预览（有 toolArgs 但 toolArgsTruncated）同样算「缺入参」，终态才补拉', () => {
+  const truncated = {
+    kind: 'tool' as const,
+    entryId: 'entry-1',
+    conversationId: 'c1',
+    text: '',
+    toolArgs: { command: 'x'.repeat(4000) },
+    toolArgsTruncated: true,
+    toolArgsChars: 9000,
+    attempted: false,
+  };
+  assert.equal(
+    planDetailFetch({ ...truncated, status: 'done' }).needArgs,
+    true,
+    '截断预览有值但不完整：必须补拉（修复前被当完整参数，needArgs=false）',
+  );
+  assert.equal(planDetailFetch({ ...truncated, status: 'running' }).request, false, '运行中的步骤仍不补拉');
+  assert.equal(
+    planDetailFetch({ ...truncated, status: 'done', fetchedArgs: { command: 'full' } }).needArgs,
+    false,
+    '补到完整入参后不再请求',
+  );
+  assert.equal(
+    planDetailFetch({ ...truncated, status: 'done', toolArgsTruncated: false }).needArgs,
+    false,
+    '没有截断标记的完整入参不该触发请求',
+  );
+});
+
+test('P2-2: 截断预览 + `/content` 只回 text（没入参）→ 露出「参数暂不可用」，且只发一次、重试才再发', async () => {
+  const truncatedItem = () => ({
+    key: 'step-trunc',
+    kind: 'tool' as const,
+    toolName: 'bash',
+    text: '',
+    entryId: 'entry-trunc',
+    conversationId: 'c1',
+    toolArgs: { command: 'x'.repeat(4000) },
+    toolArgsTruncated: true,
+    toolArgsChars: 9000,
+    status: 'done' as const,
+  });
+
+  const restore = installFetch(() => ({ text: '命令输出若干行' }));
+  try {
+    const harness = await mount(true, [truncatedItem()]);
+    await settle(30);
+
+    assert.equal(contentCalls().length, 1, '截断预览只补拉一次');
+    assert.equal(harness.latest().argsIncomplete, true, '入参仍不完整：UI 要标注');
+    assert.equal(harness.latest().argsUnavailable, true, '拿不到就要露出可重试的失败态，不能静默留空壳');
+    assert.equal(
+      harness.latest().args?.command.length,
+      4000,
+      '补不到时回落到截断预览（有标记、不许复制），而不是空',
+    );
+
+    // 重渲染若干轮不许自激
+    for (let i = 0; i < 12; i += 1) {
+      await harness.update(true, [truncatedItem()]);
+      await settle(1);
+    }
+    assert.equal(contentCalls().length, 1, 'miss 后重渲染不许再发请求');
+
+    // 点重试 → 允许再发一次；这次后端给到完整入参
+    const restoreFull = installFetch(() => ({ text: '命令输出若干行', toolArgs: { command: 'x'.repeat(9000) } }));
+    try {
+      await act(async () => {
+        harness.latest().retry();
+      });
+      await settle(30);
+      assert.equal(contentCalls().length, 1, '重试只发一次');
+      assert.equal(harness.latest().argsIncomplete, false, '拿到完整入参后不再是「不完整」');
+      assert.equal(harness.latest().argsUnavailable, false);
+      assert.equal(harness.latest().args?.command.length, 9000);
+    } finally {
+      restoreFull();
+    }
+    harness.unmount();
+  } finally {
+    restore();
+  }
 });

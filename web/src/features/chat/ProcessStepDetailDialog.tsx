@@ -10,7 +10,11 @@ import {
 import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
 import { formatProcessDuration, getToolLabel, type ProcessGroupItem } from '../../lib/processGroup';
-import { formatToolCombinedCopyText, hasToolArgsContent } from '../../lib/toolDisplay';
+import {
+  formatToolCombinedCopyText,
+  hasToolArgsContent,
+  toolArgsIncompleteNotice,
+} from '../../lib/toolDisplay';
 import { store } from '../../store/state';
 import { useProcessDetailFetch } from './useProcessDetailFetch';
 import { cn } from '../../lib/utils';
@@ -56,7 +60,15 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   const item = items[activeIndex];
   const cid = item ? item.conversationId || store.get().threads.conversationId : '';
   // 延迟正文 / 延迟入参的补拉都在这个 hook 里：同一条步骤只请求一次，失败或 miss 都不自动重发（#567 P1）。
-  const { text: resolvedThinkingOrText, args: resolvedArgs, loading, error, retry } = useProcessDetailFetch({
+  const {
+    text: resolvedThinkingOrText,
+    args: resolvedArgs,
+    argsIncomplete,
+    argsUnavailable,
+    loading,
+    error,
+    retry,
+  } = useProcessDetailFetch({
     open,
     items,
     item,
@@ -70,11 +82,19 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
   const hasMultiple = items.length > 1;
+  const argsNotice = isThinking
+    ? null
+    : toolArgsIncompleteNotice({
+        toolArgsChars: item.toolArgsChars,
+        toolArgsTruncated: item.toolArgsTruncated,
+        unavailable: argsUnavailable,
+      });
+  // 参数不完整时「复制全文」只复制输出：把截断预览复制出去等于给了用户假参数（#567 P2）。
   const copyAllPayload = isThinking
     ? resolvedThinkingOrText
     : formatToolCombinedCopyText({
         toolName: item.toolName,
-        toolArgs: resolvedArgs,
+        toolArgs: argsIncomplete ? undefined : resolvedArgs,
         output: resolvedThinkingOrText,
       });
 
@@ -172,16 +192,25 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
       }
     >
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain detail-scrollbar divide-y divide-[var(--border-subtle)]">
-        {!isThinking && hasToolArgsContent(resolvedArgs, item.toolArgsChars) && (
+        {!isThinking && (hasToolArgsContent(resolvedArgs, item.toolArgsChars) || argsIncomplete) && (
           <div className="bg-[color-mix(in_srgb,var(--bg-surface-2)_42%,var(--bg-surface))]">
             <ToolInputSection
               toolName={item.toolName}
               toolArgs={resolvedArgs}
               loadingArgs={loading && !resolvedArgs}
               spacious
+              incomplete={argsIncomplete}
               onCopyInput={(val) => copyText(val, 'modal-input')}
               copied={copiedKey === 'modal-input'}
             />
+            {argsNotice && (
+              <div className="flex items-center gap-2 px-4 pb-2.5 text-[11px] text-[var(--text-muted)]">
+                <span>{argsNotice}</span>
+                <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
+                  重试
+                </button>
+              </div>
+            )}
           </div>
         )}
 

@@ -65,14 +65,21 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
       next = { ...next, text: existing.text };
       delete next.textChars;
     }
-    if (
-      existing?.toolArgs &&
-      !next.toolArgs &&
-      typeof next.toolArgsChars === 'number' &&
-      next.toolArgsChars > 0
-    ) {
+    // 入参同理，但多一条：**截断预览不算完整参数**（#567 P2）。
+    // - existing 有完整参数（非截断）且 incoming 只有长度 / 只有截断预览 → 保留 existing；
+    // - existing 本身就是截断预览、incoming 也没给完整值 → 用 incoming（它带着 truncated 标记），
+    //   前端才知道该去 `/content` 补，而不会把截断值当完整值展示/复制。
+    const existingArgsComplete =
+      Boolean(existing?.toolArgs) && existing?.toolArgsTruncated !== true;
+    const incomingArgsComplete = Boolean(next.toolArgs) && next.toolArgsTruncated !== true;
+    const incomingWantsFullArgs =
+      !incomingArgsComplete &&
+      (next.toolArgsTruncated === true ||
+        (typeof next.toolArgsChars === 'number' && next.toolArgsChars > 0));
+    if (existing && existingArgsComplete && incomingWantsFullArgs) {
       next = { ...next, toolArgs: existing.toolArgs };
       delete next.toolArgsChars;
+      delete next.toolArgsTruncated;
     }
     byId.set(entry.id, next);
   }

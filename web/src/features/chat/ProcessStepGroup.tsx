@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -15,7 +15,12 @@ import {
   type ProcessGroupItem,
   type ProcessGroupView,
 } from '../../lib/processGroup';
-import { getToolInputSummary, hasToolArgsContent } from '../../lib/toolDisplay';
+import {
+  getToolInputSummary,
+  hasToolArgsContent,
+  toolArgsIncompleteNotice,
+  toolArgsNeedFetch,
+} from '../../lib/toolDisplay';
 import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
@@ -55,28 +60,37 @@ function useDeferredEntryField(params: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  // 补拉过但响应里没有入参：给「参数暂不可用 + 重试」，不再静默留空（#567 P2）。
+  const [argsMissed, setArgsMissed] = useState(false);
+  // 「这条 item 已经请求过」：同一 item 不自动重发，只有重试能解锁（与 useProcessDetailFetch 同一纪律）。
+  const attemptedRef = useRef(false);
   const cid = item.conversationId || store.get().threads.conversationId;
   const inline = mode === 'thinking' ? (item.text ?? '').trim() : item.text ?? '';
   const hasInline = Boolean((item.text ?? '').trim());
-  const hasInlineArgs = Boolean(item.toolArgs && Object.keys(item.toolArgs).length > 0);
+  // 截断预览有值但**不是完整参数**：仍要补拉，也不能当完整值展示/复制。
+  const hasInlineArgs = Boolean(
+    item.toolArgs && item.toolArgsTruncated !== true && Object.keys(item.toolArgs).length > 0,
+  );
   const canFetchText =
     mode === 'thinking' ||
     (typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0);
-  const canFetchArgs =
-    mode === 'text' &&
-    typeof item.toolArgsChars === 'number' &&
-    Number.isFinite(item.toolArgsChars) &&
-    item.toolArgsChars > 0;
+  const canFetchArgs = mode === 'text' && toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
   const needTextFetch = canFetchText && !hasInline && fetched === null;
   const needArgsFetch = canFetchArgs && !hasInlineArgs && fetchedArgs === null;
   const resolvedText = hasInline ? inline : (fetched ?? '');
-  const resolvedArgs = hasInlineArgs ? item.toolArgs : (fetchedArgs ?? undefined);
+  const resolvedArgs = hasInlineArgs
+    ? item.toolArgs
+    : (fetchedArgs ?? (item.toolArgsTruncated ? item.toolArgs : undefined));
+  const argsIncomplete = canFetchArgs && !hasInlineArgs && !fetchedArgs;
+  const argsUnavailable = argsIncomplete && argsMissed;
 
   useEffect(() => {
+    attemptedRef.current = false;
     setFetched(null);
     setFetchedArgs(null);
     setError(null);
     setLoading(false);
+    setArgsMissed(false);
     setRetryNonce(0);
   }, [item.entryId, cid, mode]);
 
@@ -86,6 +100,8 @@ function useDeferredEntryField(params: {
     if (!needTextFetch && !needArgsFetch) return;
     const entryId = item.entryId;
     if (!entryId || !cid) return;
+    if (attemptedRef.current) return;
+    attemptedRef.current = true;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -105,6 +121,7 @@ function useDeferredEntryField(params: {
               : undefined;
           setFetched(text);
           if (nextArgs) setFetchedArgs(nextArgs);
+          else if (needArgsFetch) setArgsMissed(true);
           patchEntryText(entryId, text, cid, nextArgs);
         }
       })
@@ -122,25 +139,33 @@ function useDeferredEntryField(params: {
   }, [open, enabled, mode, item.status, needTextFetch, needArgsFetch, item.entryId, cid, retryNonce]);
 
   const retry = () => {
+    attemptedRef.current = false;
+    setArgsMissed(false);
     setError(null);
     setRetryNonce((n) => n + 1);
   };
 
-  return { resolvedText, resolvedArgs, loading, error, retry };
+  return { resolvedText, resolvedArgs, argsIncomplete, argsUnavailable, loading, error, retry };
 }
 
 function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
-  const hasDeferredArgs =
-    typeof item.toolArgsChars === 'number' && Number.isFinite(item.toolArgsChars) && item.toolArgsChars > 0;
+  const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
   // 只有**真有内容可看**（输入 / 输出 / 延迟字段 / 子步骤）时才给「详情」入口，避免空容器。
   const hasDetail = hasToolDetailContent(item);
   const canToggleDetail = hasDetail;
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
-  const { resolvedText, resolvedArgs, loading: textLoading, error: textError, retry: retryText } =
-    useDeferredEntryField({
+  const {
+    resolvedText,
+    resolvedArgs,
+    argsIncomplete,
+    argsUnavailable,
+    loading: textLoading,
+    error: textError,
+    retry: retryText,
+  } = useDeferredEntryField({
       open: detailOpen,
       mode: 'text',
       item,
@@ -220,6 +245,12 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
             toolName={item.toolName}
             toolArgs={resolvedArgs}
             toolArgsChars={item.toolArgsChars}
+            argsIncomplete={argsIncomplete}
+            argsNotice={toolArgsIncompleteNotice({
+              toolArgsChars: item.toolArgsChars,
+              toolArgsTruncated: item.toolArgsTruncated,
+              unavailable: argsUnavailable,
+            })}
             output={resolvedText}
             loading={textLoading}
             error={textError}
@@ -426,9 +457,9 @@ function SingleThinkingContent({ item, onZoom }: { item: ProcessGroupItem; onZoo
 
 function SingleToolContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
-  const hasDeferredArgs =
-    typeof item.toolArgsChars === 'number' && Number.isFinite(item.toolArgsChars) && item.toolArgsChars > 0;
-  const { resolvedText, resolvedArgs, loading, error, retry } = useDeferredEntryField({
+  const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
+  const { resolvedText, resolvedArgs, argsIncomplete, argsUnavailable, loading, error, retry } =
+    useDeferredEntryField({
     open: true,
     mode: 'text',
     item,
@@ -449,6 +480,12 @@ function SingleToolContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: (
           toolName={item.toolName}
           toolArgs={resolvedArgs}
           toolArgsChars={item.toolArgsChars}
+          argsIncomplete={argsIncomplete}
+          argsNotice={toolArgsIncompleteNotice({
+            toolArgsChars: item.toolArgsChars,
+            toolArgsTruncated: item.toolArgsTruncated,
+            unavailable: argsUnavailable,
+          })}
           output={resolvedText}
           loading={loading}
           error={error}
