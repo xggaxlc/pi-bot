@@ -176,17 +176,31 @@ export const patchEntryThinking = (entryId: string, thinking: string, conversati
     return changed ? { ...threads, entries } : threads;
   });
 
-/** 按需把工具输出 / 压缩摘要正文补回窗口里的那一条，按会话隔离。 */
-export const patchEntryText = (entryId: string, text: string, conversationId?: string) =>
+/** 按需把工具输出 / 入参 / 压缩摘要正文补回窗口里的那一条，按会话隔离。 */
+export const patchEntryText = (
+  entryId: string,
+  text: string,
+  conversationId?: string,
+  toolArgs?: Record<string, unknown>,
+) =>
   actions.threads((threads) => {
     if (conversationId && threads.conversationId !== conversationId) return threads;
     let changed = false;
     const entries = threads.entries.map((entry) => {
       if (entry.id !== entryId) return entry;
-      if (entry.text === text && entry.textChars === undefined) return entry;
+      const textAlreadyFresh = entry.text === text && entry.textChars === undefined;
+      const argsAlreadyFresh =
+        toolArgs === undefined
+          ? entry.toolArgsChars === undefined || entry.toolArgs !== undefined
+          : entry.toolArgs === toolArgs && entry.toolArgsChars === undefined;
+      if (textAlreadyFresh && argsAlreadyFresh) return entry;
       changed = true;
       const next: typeof entry = { ...entry, text };
       delete next.textChars;
+      if (toolArgs !== undefined) {
+        next.toolArgs = toolArgs;
+        delete next.toolArgsChars;
+      }
       return next;
     });
     return changed ? { ...threads, entries } : threads;

@@ -65,6 +65,15 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
       next = { ...next, text: existing.text };
       delete next.textChars;
     }
+    if (
+      existing?.toolArgs &&
+      !next.toolArgs &&
+      typeof next.toolArgsChars === 'number' &&
+      next.toolArgsChars > 0
+    ) {
+      next = { ...next, toolArgs: existing.toolArgs };
+      delete next.toolArgsChars;
+    }
     byId.set(entry.id, next);
   }
   return orderEntries(Array.from(byId.values()));

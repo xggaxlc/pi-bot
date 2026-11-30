@@ -1,0 +1,479 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, FileText, Globe, Maximize2, Paperclip, Terminal, Wrench } from 'lucide-react';
+import {
+  getToolLabel,
+  type ProcessGroupItem,
+  type ProcessNestedToolItem,
+} from '../../lib/processGroup';
+import {
+  formatToolArgsCopyText,
+  formatToolCombinedCopyText,
+  formatToolInputView,
+  hasToolArgsContent,
+} from '../../lib/toolDisplay';
+import { cn } from '../../lib/utils';
+
+export function ToolStepIcon({ toolName }: { toolName?: string }) {
+  switch (toolName) {
+    case 'bash':
+    case 'powershell':
+    case 'remote_bash':
+      return <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+    case 'read':
+    case 'read_file':
+    case 'write':
+    case 'edit':
+    case 'list_dir':
+    case 'grep':
+    case 'glob':
+      return <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+    case 'web_search':
+    case 'web_fetch':
+      return <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+    case 'send_file':
+      return <Paperclip className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+    default:
+      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+  }
+}
+
+export function StatusTag({ failed, status }: { failed?: boolean; status?: ProcessGroupItem['status'] }) {
+  if (status === 'running') {
+    return (
+      <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
+        执行中
+      </span>
+    );
+  }
+  if (status === 'pending') {
+    return (
+      <span className="inline-flex items-center text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+        等待中
+      </span>
+    );
+  }
+  if (failed) {
+    return (
+      <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+        失败
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+      完成
+    </span>
+  );
+}
+
+export function NestedToolsList({
+  nestedTools,
+  compact = true,
+}: {
+  nestedTools?: readonly ProcessNestedToolItem[];
+  compact?: boolean;
+}) {
+  if (!nestedTools || nestedTools.length === 0) return null;
+  return (
+    <div
+      className={cn(
+        'border-l border-[var(--border-subtle)] space-y-1',
+        compact ? 'mt-1 ml-2 pl-2.5' : 'mt-1 pl-3',
+      )}
+      data-nested-tools=""
+    >
+      {nestedTools.map((sub) => (
+        <div key={sub.key} className="min-w-0 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ToolStepIcon toolName={sub.name} />
+            <span className="font-medium text-[var(--text-primary)] truncate">
+              {getToolLabel(sub.name)}
+            </span>
+            <StatusTag
+              failed={sub.status === 'error'}
+              status={sub.status === 'error' ? 'done' : sub.status}
+            />
+            {typeof sub.durationMs === 'number' && (
+              <span className="text-[10px] text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                {sub.durationMs}ms
+              </span>
+            )}
+          </div>
+          {sub.args && (
+            <div
+              className={cn(
+                'mt-0.5 pl-5 font-mono text-[10.5px] text-[var(--text-muted)] select-text',
+                compact ? 'truncate' : 'whitespace-pre-wrap [overflow-wrap:anywhere]',
+              )}
+            >
+              {sub.args}
+            </div>
+          )}
+          {sub.error && (
+            <div className="mt-0.5 pl-5 text-[10.5px] text-rose-600 dark:text-rose-400 break-words select-text">
+              {sub.error}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function useCopyFeedback() {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const copyText = (value: string, key = 'default') => {
+    if (!value || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedKey(key);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopiedKey(null), 1600);
+    }).catch(() => {});
+  };
+
+  return { copiedKey, copyText };
+}
+
+export function ToolInputSection({
+  toolName,
+  toolArgs,
+  loadingArgs = false,
+  spacious = false,
+  onCopyInput,
+  copied = false,
+}: {
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  loadingArgs?: boolean;
+  spacious?: boolean;
+  onCopyInput?: (text: string) => void;
+  copied?: boolean;
+}) {
+  const inputView = formatToolInputView(toolName, toolArgs);
+  if (!inputView) {
+    if (!loadingArgs) return null;
+    return (
+      <div className="px-3 py-2 text-[11px] font-mono text-[var(--text-muted)]">
+        正在加载调用参数…
+      </div>
+    );
+  }
+
+  const copyPayload = formatToolArgsCopyText(toolName, toolArgs);
+
+  if (inputView.kind === 'shell') {
+    return (
+      <div className={cn('space-y-1.5', spacious ? 'px-4 py-3' : 'px-3 py-2')}>
+        <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+            <span className="font-medium text-[var(--text-secondary)]">执行命令</span>
+            {inputView.machine && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
+                @{inputView.machine}
+              </span>
+            )}
+            {inputView.workdir && (
+              <span className="font-mono text-[10px] truncate max-w-[18rem]" title={inputView.workdir}>
+                {inputView.workdir}
+              </span>
+            )}
+            {inputView.timeoutSec !== undefined && (
+              <span className="text-[10px] tabular-nums">超时 {inputView.timeoutSec}s</span>
+            )}
+          </div>
+          {onCopyInput && copyPayload && (
+            <button
+              type="button"
+              onClick={() => onCopyInput(copyPayload)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? '已复制' : '复制命令'}</span>
+            </button>
+          )}
+        </div>
+        <div
+          className={cn(
+            'flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[var(--text-primary)] select-text detail-scrollbar overscroll-contain',
+            spacious ? 'text-[12.5px] leading-[1.6] max-h-[34dvh] overflow-auto' : 'text-[11.5px] leading-[1.55] max-h-36 overflow-auto',
+          )}
+        >
+          <span aria-hidden="true" className="text-[var(--accent-brand)] font-semibold select-none shrink-0">
+            $
+          </span>
+          <pre className="m-0 min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-inherit">
+            {inputView.command}
+          </pre>
+        </div>
+        {inputView.extras.length > 0 && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-[var(--text-muted)] font-mono">
+            {inputView.extras.map((extra) => (
+              <span key={extra.key} className="truncate max-w-full">
+                {extra.key}={extra.value}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (inputView.kind === 'code') {
+    return (
+      <div className={cn('space-y-1.5', spacious ? 'px-4 py-3' : 'px-3 py-2')}>
+        <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-medium text-[var(--text-secondary)]">
+              {inputView.path ? '写入文件' : '执行代码'}
+            </span>
+            {inputView.path && (
+              <span className="font-mono text-[var(--text-primary)] truncate" title={inputView.path}>
+                {inputView.path}
+              </span>
+            )}
+            {inputView.language && !inputView.path && (
+              <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono">
+                {inputView.language}
+              </span>
+            )}
+          </div>
+          {onCopyInput && copyPayload && (
+            <button
+              type="button"
+              onClick={() => onCopyInput(copyPayload)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? '已复制' : '复制入参'}</span>
+            </button>
+          )}
+        </div>
+        <pre
+          className={cn(
+            'm-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 font-mono text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere] select-text detail-scrollbar overscroll-contain',
+            spacious ? 'text-[12px] leading-[1.6] max-h-[34dvh] overflow-auto' : 'text-[11px] leading-[1.55] max-h-36 overflow-auto',
+          )}
+        >
+          {inputView.code}
+        </pre>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn('space-y-1.5', spacious ? 'px-4 py-3' : 'px-3 py-2')}>
+      <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
+        <span className="font-medium text-[var(--text-secondary)]">调用参数</span>
+        {onCopyInput && copyPayload && (
+          <button
+            type="button"
+            onClick={() => onCopyInput(copyPayload)}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? '已复制' : '复制入参'}</span>
+          </button>
+        )}
+      </div>
+      <div
+        className={cn(
+          'rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] select-text detail-scrollbar overscroll-contain',
+          spacious ? 'max-h-[34dvh] overflow-auto' : 'max-h-36 overflow-auto',
+        )}
+      >
+        {inputView.entries.map((param) => (
+          <div
+            key={param.key}
+            className={cn(
+              'px-2.5 py-1.5 font-mono',
+              spacious ? 'text-[12px]' : 'text-[11px]',
+              param.multiline ? 'space-y-1' : 'flex items-baseline gap-2',
+            )}
+          >
+            <span className="text-[var(--text-muted)] shrink-0">{param.key}</span>
+            <span className="min-w-0 flex-1 text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {param.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export interface ToolInvocationPanelProps {
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  toolArgsChars?: number;
+  output: string;
+  loading?: boolean;
+  error?: string | null;
+  retrySlot?: React.ReactNode;
+  failed?: boolean;
+  status?: ProcessGroupItem['status'];
+  nestedTools?: readonly ProcessNestedToolItem[];
+  onEnlarge?: () => void;
+  embedded?: boolean;
+  showNestedTools?: boolean;
+}
+
+/**
+ * 统一的工具调用详情面板：承接输入参数（命令/路径/JSON）与输出结果，自适应主题色板，
+ * 并内置复制与放大入口，消弭浅色模式下黑底裸块与换行断字问题。
+ */
+export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
+  toolName,
+  toolArgs,
+  toolArgsChars,
+  output,
+  loading = false,
+  error = null,
+  retrySlot,
+  failed = false,
+  status,
+  nestedTools,
+  onEnlarge,
+  embedded = false,
+  showNestedTools = false,
+}) => {
+  const { copiedKey, copyText } = useCopyFeedback();
+  const hasInput = hasToolArgsContent(toolArgs, toolArgsChars);
+  const hasOutputText = Boolean(output.trim());
+  const combinedCopyText = formatToolCombinedCopyText({
+    toolName,
+    toolArgs,
+    output: hasOutputText ? output : undefined,
+  });
+
+  return (
+    <div
+      className={cn(
+        'min-w-0 overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)]',
+        embedded
+          ? 'border-t border-[var(--border-subtle)]'
+          : 'rounded-[var(--radius-md)] border border-[var(--border-subtle)] shadow-xs',
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_72%,var(--bg-surface))] select-none">
+        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-secondary)]">
+          <ToolStepIcon toolName={toolName} />
+          <span className="font-medium truncate">
+            {hasInput && hasOutputText ? '输入与输出' : hasInput ? '调用输入' : '输出结果'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {combinedCopyText && (
+            <button
+              type="button"
+              onClick={() => copyText(combinedCopyText, 'all')}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {copiedKey === 'all' ? (
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>{copiedKey === 'all' ? '已复制' : '复制'}</span>
+            </button>
+          )}
+          {onEnlarge && (
+            <button
+              type="button"
+              onClick={onEnlarge}
+              aria-label="放大查看"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>放大</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hasInput && (
+        <div
+          className={cn(
+            'bg-[color-mix(in_srgb,var(--bg-surface-2)_42%,var(--bg-surface))]',
+            (hasOutputText || loading || Boolean(error) || (showNestedTools && Boolean(nestedTools?.length))) &&
+              'border-b border-[var(--border-subtle)]',
+          )}
+        >
+          <ToolInputSection
+            toolName={toolName}
+            toolArgs={toolArgs}
+            loadingArgs={loading && (!toolArgs || Object.keys(toolArgs).length === 0)}
+            onCopyInput={(val) => copyText(val, 'input')}
+            copied={copiedKey === 'input'}
+          />
+        </div>
+      )}
+
+      {showNestedTools && nestedTools && nestedTools.length > 0 && (
+        <div
+          className={cn(
+            'px-3 py-2 bg-[var(--bg-surface)]',
+            (hasOutputText || loading || Boolean(error)) && 'border-b border-[var(--border-subtle)]',
+          )}
+        >
+          <NestedToolsList nestedTools={nestedTools} compact={false} />
+        </div>
+      )}
+
+      {error ? (
+        <div className="px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300 bg-rose-500/8 flex items-center gap-2">
+          <span>{error}</span>
+          {retrySlot}
+        </div>
+      ) : hasOutputText ? (
+        <div>
+          {hasInput && (
+            <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1 text-[10.5px] text-[var(--text-muted)] select-none">
+              <span>{failed ? '错误输出' : '输出结果'}</span>
+              <button
+                type="button"
+                onClick={() => copyText(output, 'output')}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                {copiedKey === 'output' ? (
+                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                <span>{copiedKey === 'output' ? '已复制' : '复制输出'}</span>
+              </button>
+            </div>
+          )}
+          <pre
+            className={cn(
+              'm-0 px-3 font-mono text-[11.5px] leading-[1.6] max-h-56 overflow-auto detail-scrollbar overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] select-text',
+              hasInput ? 'pb-2.5 pt-0.5' : 'py-2.5',
+              failed ? 'text-rose-700 dark:text-rose-300 bg-rose-500/5' : 'text-[var(--text-primary)]',
+            )}
+          >
+            {output}
+          </pre>
+        </div>
+      ) : loading ? (
+        <div className="px-3 py-2.5 font-mono text-[11px] text-[var(--text-muted)]">
+          正在加载详情…
+        </div>
+      ) : hasInput && status !== 'running' && status !== 'pending' && !nestedTools?.length ? (
+        <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          无输出结果
+        </div>
+      ) : !hasInput && nestedTools?.length ? (
+        <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+          已记录以上子步骤调用
+        </div>
+      ) : null}
+    </div>
+  );
+};

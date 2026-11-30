@@ -285,6 +285,12 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
               <ToolExecutionCard
                 toolName={entry.toolName}
                 text={entry.text}
+                textChars={entry.textChars}
+                toolArgs={entry.toolArgs}
+                toolArgsChars={entry.toolArgsChars}
+                durationMs={entry.durationMs}
+                entryId={entry.id}
+                conversationId={entry.conversationId}
                 status={entry.failed ? 'error' : 'success'}
               />
             </div>

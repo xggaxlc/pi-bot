@@ -27,6 +27,11 @@ import type {
 } from '../contracts/thread.js';
 import { normalizeTodoItems } from './todos.js';
 import {
+  createToolCallArgsCache,
+  extractAssistantToolCalls,
+  sanitizeLiveToolArgs,
+} from './live-view-entry-helpers.js';
+import {
   cacheHitRatioOf,
   cacheReadTokensOf,
   cleanCompactionSummary,
@@ -207,6 +212,7 @@ export interface LiveViewDeps {
  */
 export function createLiveView(deps: LiveViewDeps) {
   const tombstones = createAttachmentTombstoneCache();
+  const toolCallArgs = createToolCallArgsCache();
 
   const view = {
     store: deps.store,
@@ -245,6 +251,21 @@ export function createLiveView(deps: LiveViewDeps) {
       tombstones.warmAttachmentTombstones(records);
     },
 
+    warmToolCalls(records: readonly EntryRecord[]): void {
+      for (const record of records) {
+        const msg = (record as { model?: ReadonlyArray<{ role?: unknown; content?: unknown }> }).model?.[0];
+        if (!msg || msg.role !== 'assistant') continue;
+        const calls = extractAssistantToolCalls(msg.content);
+        if (calls.length > 0) {
+          toolCallArgs.remember(conversationKey(record.conversationId), calls);
+        }
+      }
+    },
+
+    hasToolCall(conversationId: string, callId: string): boolean {
+      return toolCallArgs.get(conversationId, callId) !== undefined;
+    },
+
     attachmentsFor(
       conversationId: string,
       entryId: string,
@@ -258,7 +279,7 @@ export function createLiveView(deps: LiveViewDeps) {
         | {
             run?: LiveRun;
             generation?: { message?: { content?: unknown } };
-            tools?: { callId: string; name: string; status: string; output?: string }[];
+            tools?: { callId: string; name: string; status: string; output?: string; entry?: unknown }[];
             nestedTools?: {
               callId: string;
               parentCallId: string;
@@ -423,20 +444,57 @@ export function createLiveView(deps: LiveViewDeps) {
         };
       });
 
+      const cid = conversationKey(conversationView.conversation.id);
+      if (Array.isArray(conversationView.entries)) {
+        this.warmToolCalls(conversationView.entries);
+      }
+      const streamedCalls = extractAssistantToolCalls(live?.generation?.message?.content);
+      const streamedArgsById = new Map<string, Record<string, unknown>>();
+      for (const call of streamedCalls) {
+        if (call.args) streamedArgsById.set(call.callId, call.args);
+      }
+      const liveTools =
+        live?.tools && live.tools.length > 0
+          ? live.tools.map((tool) => {
+              const args = sanitizeLiveToolArgs(
+                streamedArgsById.get(tool.callId) ?? toolCallArgs.get(cid, tool.callId),
+              );
+              const entryId =
+                typeof tool.entry === 'string' || typeof tool.entry === 'number'
+                  ? String(tool.entry)
+                  : undefined;
+              return {
+                callId: tool.callId,
+                name: tool.name,
+                status: tool.status,
+                output: tool.output,
+                ...(args ? { args } : {}),
+                ...(entryId ? { entryId } : {}),
+              };
+            })
+          : live?.run !== undefined
+            ? streamedCalls
+                .filter((call) => Boolean(call.name))
+                .map((call) => {
+                  const args = sanitizeLiveToolArgs(call.args);
+                  return {
+                    callId: call.callId,
+                    name: call.name,
+                    status: 'pending',
+                    ...(args ? { args } : {}),
+                  };
+                })
+            : [];
+
       return {
-        conversationId: conversationKey(conversationView.conversation.id),
+        conversationId: cid,
         running: live?.run !== undefined,
         ...(live?.run?.afterRun !== undefined ? { waitingForUser: true } : {}),
         failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
         partial: extractText(partialContent),
         // Reasoning arrives before the body: without this the card has nothing to show while the model thinks.
         partialThinking: extractThinking(partialContent),
-        tools: (live?.tools ?? []).map((tool) => ({
-          callId: tool.callId,
-          name: tool.name,
-          status: tool.status,
-          output: tool.output,
-        })),
+        tools: liveTools,
         ...(nestedTools.length > 0 ? { nestedTools } : {}),
         queue,
         compactions: (live?.compactions ?? []).map((item) => {
@@ -572,6 +630,8 @@ export function createLiveView(deps: LiveViewDeps) {
         entryTelemetryOf: deps.entryTelemetryOf,
         decodeTiming: deps.decodeTiming,
         dispatchToolName: DISPATCH_TOOL_NAME,
+        rememberToolCalls: (conversationId, calls) => toolCallArgs.remember(conversationId, calls),
+        resolveToolArgs: (conversationId, callId) => toolCallArgs.get(conversationId, callId),
       });
     },
 

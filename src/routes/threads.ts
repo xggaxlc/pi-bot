@@ -360,6 +360,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     return c.json({
       text: entry.text ?? '',
       thinking: (entry.thinking ?? '').trim(),
+      ...(entry.toolArgs ? { toolArgs: entry.toolArgs } : {}),
     });
   });
 

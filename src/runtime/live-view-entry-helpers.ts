@@ -20,6 +20,104 @@ import {
   type DecodeTimingResolver,
 } from './stream-timing.js';
 
+const LIVE_TOOL_ARG_MAX_CHARS = 4000;
+
+export interface ExtractedToolCall {
+  callId: string;
+  name: string;
+  args?: Record<string, unknown>;
+}
+
+/**
+ * Extract `toolCall` blocks from an assistant message `content` array (`AssistantMessage.content`).
+ * Only retains plain non-empty objects as `args`.
+ */
+export function extractAssistantToolCalls(content: unknown): ExtractedToolCall[] {
+  if (!Array.isArray(content)) return [];
+  const calls: ExtractedToolCall[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue;
+    const item = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+    if (item.type !== 'toolCall' || typeof item.id !== 'string' || !item.id) continue;
+    const rawArgs = item.arguments;
+    const args =
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) && Object.keys(rawArgs).length > 0
+        ? (rawArgs as Record<string, unknown>)
+        : undefined;
+    calls.push({
+      callId: item.id,
+      name: typeof item.name === 'string' ? item.name : '',
+      ...(args ? { args } : {}),
+    });
+  }
+  return calls;
+}
+
+function trimLiveArgValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= LIVE_TOOL_ARG_MAX_CHARS) return value;
+    return `${value.slice(0, LIVE_TOOL_ARG_MAX_CHARS)}…（共 ${value.length} 字符，完成后可在详情查看全文）`;
+  }
+  if (depth >= 3 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => trimLiveArgValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = trimLiveArgValue(v, depth + 1);
+  }
+  return out;
+}
+
+export function sanitizeLiveToolArgs(
+  args: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!args || Object.keys(args).length === 0) return undefined;
+  return trimLiveArgValue(args, 0) as Record<string, unknown>;
+}
+
+export interface ToolCallArgsCache {
+  remember(conversationId: string, calls: ReadonlyArray<{ callId: string; args?: Record<string, unknown> }>): void;
+  get(conversationId: string, callId: string): Record<string, unknown> | undefined;
+}
+
+/** Bounded per-conversation cache mapping `toolCallId` -> `ToolCall.arguments`. */
+export function createToolCallArgsCache(
+  maxConversations = 500,
+  maxCallsPerConversation = 400,
+): ToolCallArgsCache {
+  const byConversation = new Map<string, Map<string, Record<string, unknown>>>();
+
+  return {
+    remember(conversationId, calls) {
+      let entries = byConversation.get(conversationId);
+      for (const call of calls) {
+        if (!call.callId || !call.args || Object.keys(call.args).length === 0) continue;
+        if (!entries) {
+          entries = new Map();
+          byConversation.set(conversationId, entries);
+          if (byConversation.size > maxConversations) {
+            const oldestKey = byConversation.keys().next().value;
+            if (oldestKey !== undefined) byConversation.delete(oldestKey);
+          }
+        }
+        entries.delete(call.callId);
+        entries.set(call.callId, call.args);
+        while (entries.size > maxCallsPerConversation) {
+          const oldestCallId = entries.keys().next().value;
+          if (oldestCallId === undefined) break;
+          entries.delete(oldestCallId);
+        }
+      }
+    },
+
+    get(conversationId, callId) {
+      if (!callId) return undefined;
+      return byConversation.get(conversationId)?.get(callId);
+    },
+  };
+}
+
 export interface EntryBase {
   id: string;
   conversationId: string;
@@ -254,9 +352,10 @@ export function formatSecretRequestEntry(
 
 export function formatToolResultEntry(
   base: EntryBase,
-  message: { role: string; content?: unknown; toolName?: string },
+  message: { role: string; content?: unknown; toolName?: string; toolCallId?: unknown },
   dispatchToolName: string,
   extractText: (content: unknown) => string,
+  resolveToolArgs?: (callId: string) => Record<string, unknown> | undefined,
 ): ThreadEntry {
   // A tool result carries its own verdict (`isError`, pi-ai `ToolResultMessage`), so the UI never has to
   // guess "failed" from the absence of something else (see D44).
@@ -267,6 +366,9 @@ export function formatToolResultEntry(
     details?: { taskId?: unknown; to?: unknown; title?: unknown; calls?: unknown } | null;
   };
   const details = result.details ?? {};
+  const toolCallId = typeof message.toolCallId === 'string' ? message.toolCallId : '';
+  const rawToolArgs = toolCallId ? resolveToolArgs?.(toolCallId) : undefined;
+  const toolArgs = rawToolArgs && Object.keys(rawToolArgs).length > 0 ? rawToolArgs : undefined;
   // `base.taskId` is `byTaskId`: the task that *ran* this call, not the task it dispatched. A hand-off id
   // comes from the tool's own `details` (set by `assign_task`), so a tool entry takes it from there only.
   const taskId = typeof details.taskId === 'string' && details.taskId ? details.taskId : undefined;
@@ -315,6 +417,7 @@ export function formatToolResultEntry(
     ...base,
     role: 'tool',
     toolName: message.toolName ?? 'tool',
+    ...(toolArgs ? { toolArgs } : {}),
     // 结构化判定，紧挨着写入点：前端只读这个布尔，不解析工具名 / 正文（W-w）。
     isDispatch: message.toolName === dispatchToolName,
     text: extractText(message.content).slice(0, 4000),

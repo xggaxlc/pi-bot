@@ -6,6 +6,7 @@ import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
 import {
+  extractAssistantToolCalls,
   extractEntryTelemetry,
   formatExtCardEntry,
   formatSecretRequestEntry,
@@ -113,6 +114,11 @@ export interface FormatThreadEntryDeps {
   ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
   decodeTiming?: DecodeTimingResolver;
   dispatchToolName: string;
+  rememberToolCalls?(
+    conversationId: string,
+    calls: ReadonlyArray<{ callId: string; args?: Record<string, unknown> }>,
+  ): void;
+  resolveToolArgs?(conversationId: string, callId: string): Record<string, unknown> | undefined;
 }
 
 /**
@@ -335,6 +341,8 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return { ...base, role: 'user', text, attachments, reply: record.kind === 'app.chat' ? data.reply : undefined };
   }
   if (message.role === 'assistant') {
+    const calls = extractAssistantToolCalls(message.content);
+    if (calls.length > 0) deps.rememberToolCalls?.(base.conversationId, calls);
     const text = extractText(message.content);
     const thinking = extractThinking(message.content);
     const anyMsg = message as { errorMessage?: unknown; stopReason?: unknown };
@@ -386,7 +394,13 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     };
   }
   if (message.role === 'toolResult') {
-    return formatToolResultEntry(base, message, deps.dispatchToolName, extractText);
+    return formatToolResultEntry(
+      base,
+      message,
+      deps.dispatchToolName,
+      extractText,
+      (callId) => deps.resolveToolArgs?.(base.conversationId, callId),
+    );
   }
   return undefined;
 }

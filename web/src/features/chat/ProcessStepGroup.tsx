@@ -1,13 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronDown,
   ChevronRight,
-  FileText,
-  Globe,
-  Paperclip,
+  Copy,
+  Maximize2,
   Sparkles,
-  Terminal,
   Wrench,
 } from 'lucide-react';
 import {
@@ -15,8 +14,8 @@ import {
   getToolLabel,
   type ProcessGroupItem,
   type ProcessGroupView,
-  type ProcessNestedToolItem,
 } from '../../lib/processGroup';
+import { getToolInputSummary, hasToolArgsContent } from '../../lib/toolDisplay';
 import type { BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
@@ -24,93 +23,23 @@ import { api } from '../../lib/api';
 import { entryContentPath, thinkingPath } from '../../lib/entryThinking';
 import { patchEntryText, patchEntryThinking } from '../../app/appStore';
 import { store } from '../../store/state';
+import {
+  NestedToolsList,
+  StatusTag,
+  ToolInvocationPanel,
+  ToolStepIcon,
+  useCopyFeedback,
+} from './ToolInvocationPanel';
+import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 
-function ToolStepIcon({ toolName }: { toolName?: string }) {
-  switch (toolName) {
-    case 'bash':
-    case 'powershell':
-      return <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
-    case 'read':
-    case 'read_file':
-    case 'write':
-    case 'edit':
-    case 'list_dir':
-    case 'grep':
-    case 'glob':
-      return <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
-    case 'web_search':
-    case 'web_fetch':
-      return <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
-    case 'send_file':
-      return <Paperclip className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
-    default:
-      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
-  }
-}
-
-function StatusTag({ failed, status }: { failed?: boolean; status?: ProcessGroupItem['status'] }) {
-  if (status === 'running') {
-    return (
-      <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
-        执行中
-      </span>
-    );
-  }
-  if (status === 'pending') {
-    return (
-      <span className="inline-flex items-center text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-        等待中
-      </span>
-    );
-  }
-  if (failed) {
-    return (
-      <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-        失败
-      </span>
-    );
-  }
+function hasToolDetailContent(item: ProcessGroupItem): boolean {
+  const hasDeferredText =
+    typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   return (
-    <span className="inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-      完成
-    </span>
-  );
-}
-
-function NestedToolsList({ nestedTools }: { nestedTools?: readonly ProcessNestedToolItem[] }) {
-  if (!nestedTools || nestedTools.length === 0) return null;
-  return (
-    <div className="mt-1 ml-2 pl-2.5 border-l border-[var(--border-subtle)] space-y-1" data-nested-tools="">
-      {nestedTools.map((sub) => (
-        <div key={sub.key} className="min-w-0 text-[11px] text-[var(--text-secondary)]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <ToolStepIcon toolName={sub.name} />
-            <span className="font-medium text-[var(--text-primary)] truncate">
-              {getToolLabel(sub.name)}
-            </span>
-            <StatusTag
-              failed={sub.status === 'error'}
-              status={sub.status === 'error' ? 'done' : sub.status}
-            />
-            {typeof sub.durationMs === 'number' && (
-              <span className="text-[10px] text-[var(--text-muted)] tabular-nums flex-shrink-0">
-                {sub.durationMs}ms
-              </span>
-            )}
-          </div>
-          {sub.args && (
-            <div className="mt-0.5 pl-5 font-mono text-[10.5px] text-[var(--text-muted)] truncate select-text">
-              {sub.args}
-            </div>
-          )}
-          {sub.error && (
-            <div className="mt-0.5 pl-5 text-[10.5px] text-rose-600 dark:text-rose-400 break-words select-text">
-              {sub.error}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
+    Boolean(item.text?.trim()) ||
+    hasDeferredText ||
+    hasToolArgsContent(item.toolArgs, item.toolArgsChars) ||
+    Boolean(item.nestedTools?.length)
   );
 }
 
@@ -122,18 +51,30 @@ function useDeferredEntryField(params: {
 }) {
   const { open, mode, item, enabled = true } = params;
   const [fetched, setFetched] = useState<string | null>(null);
+  const [fetchedArgs, setFetchedArgs] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const cid = item.conversationId || store.get().threads.conversationId;
   const inline = mode === 'thinking' ? (item.text ?? '').trim() : item.text ?? '';
   const hasInline = Boolean((item.text ?? '').trim());
+  const hasInlineArgs = Boolean(item.toolArgs && Object.keys(item.toolArgs).length > 0);
   const canFetchText =
-    mode === 'thinking' || (typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0);
+    mode === 'thinking' ||
+    (typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0);
+  const canFetchArgs =
+    mode === 'text' &&
+    typeof item.toolArgsChars === 'number' &&
+    Number.isFinite(item.toolArgsChars) &&
+    item.toolArgsChars > 0;
+  const needTextFetch = canFetchText && !hasInline && fetched === null;
+  const needArgsFetch = canFetchArgs && !hasInlineArgs && fetchedArgs === null;
   const resolvedText = hasInline ? inline : (fetched ?? '');
+  const resolvedArgs = hasInlineArgs ? item.toolArgs : (fetchedArgs ?? undefined);
 
   useEffect(() => {
     setFetched(null);
+    setFetchedArgs(null);
     setError(null);
     setLoading(false);
     setRetryNonce(0);
@@ -142,14 +83,14 @@ function useDeferredEntryField(params: {
   useEffect(() => {
     if (!open || !enabled) return;
     if (item.status === 'running' || item.status === 'pending') return;
-    if (hasInline || fetched !== null || !canFetchText) return;
+    if (!needTextFetch && !needArgsFetch) return;
     const entryId = item.entryId;
     if (!entryId || !cid) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
     const path = mode === 'thinking' ? thinkingPath(cid, entryId) : entryContentPath(cid, entryId);
-    void api<{ thinking?: string; text?: string }>(path)
+    void api<{ thinking?: string; text?: string; toolArgs?: Record<string, unknown> }>(path)
       .then((result) => {
         if (cancelled) return;
         if (mode === 'thinking') {
@@ -158,8 +99,13 @@ function useDeferredEntryField(params: {
           patchEntryThinking(entryId, text, cid);
         } else {
           const text = result?.text ?? '';
+          const nextArgs =
+            result?.toolArgs && typeof result.toolArgs === 'object' && !Array.isArray(result.toolArgs)
+              ? result.toolArgs
+              : undefined;
           setFetched(text);
-          patchEntryText(entryId, text, cid);
+          if (nextArgs) setFetchedArgs(nextArgs);
+          patchEntryText(entryId, text, cid, nextArgs);
         }
       })
       .catch(() => {
@@ -173,31 +119,34 @@ function useDeferredEntryField(params: {
     return () => {
       cancelled = true;
     };
-  }, [open, enabled, mode, item.status, hasInline, fetched, canFetchText, item.entryId, cid, retryNonce]);
+  }, [open, enabled, mode, item.status, needTextFetch, needArgsFetch, item.entryId, cid, retryNonce]);
 
   const retry = () => {
     setError(null);
     setRetryNonce((n) => n + 1);
   };
 
-  return { resolvedText, loading, error, retry };
+  return { resolvedText, resolvedArgs, loading, error, retry };
 }
 
-function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
+function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const [detailOpen, setDetailOpen] = useState(false);
-  const hasDeferred = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
-  // 只有**真有内容可看**时才给「详情」入口。以前这里把「已完成」也算成可展开的理由，
-  // 于是没有输出（被中断 / 超时的 bash 之类）的完成项也能点开，展开后只剩一个带 padding 的空黑块。
-  const hasDetail = Boolean(item.text?.trim()) || hasDeferred || Boolean(item.nestedTools?.length);
+  const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
+  const hasDeferredArgs =
+    typeof item.toolArgsChars === 'number' && Number.isFinite(item.toolArgsChars) && item.toolArgsChars > 0;
+  // 只有**真有内容可看**（输入 / 输出 / 延迟字段 / 子步骤）时才给「详情」入口，避免空容器。
+  const hasDetail = hasToolDetailContent(item);
   const canToggleDetail = hasDetail;
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
-  const { resolvedText, loading: textLoading, error: textError, retry: retryText } = useDeferredEntryField({
-    open: detailOpen,
-    mode: 'text',
-    item,
-    enabled: hasDeferred,
-  });
+  const { resolvedText, resolvedArgs, loading: textLoading, error: textError, retry: retryText } =
+    useDeferredEntryField({
+      open: detailOpen,
+      mode: 'text',
+      item,
+      enabled: hasDeferredText || hasDeferredArgs,
+    });
+  const inputSummary = getToolInputSummary(item.toolName, resolvedArgs ?? item.toolArgs);
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -209,30 +158,46 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
 
   return (
     <div className="min-w-0 pl-3">
-      <div className="relative">
+      <div className="relative flex items-center gap-1 min-w-0">
         <span
           aria-hidden="true"
           className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${dotColor}`}
         />
         {canToggleDetail ? (
-          <button
-            type="button"
-            onClick={() => setDetailOpen((prev) => !prev)}
-            className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
-              <ToolStepIcon toolName={item.toolName} />
-              <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
-              <StatusTag failed={item.failed} status={item.status} />
-            </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-              {durationText && <span className="tabular-nums">{durationText}</span>}
-              <span className="inline-flex items-center gap-0.5">
-                <span>{detailOpen ? '收起' : '详情'}</span>
-                {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <>
+            <button
+              type="button"
+              onClick={() => setDetailOpen((prev) => !prev)}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+                <ToolStepIcon toolName={item.toolName} />
+                <span className="font-medium text-[var(--text-primary)] shrink-0">{getToolLabel(item.toolName)}</span>
+                <StatusTag failed={item.failed} status={item.status} />
+                {inputSummary && (
+                  <span className="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
+                    {inputSummary}
+                  </span>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+                {durationText && <span className="tabular-nums">{durationText}</span>}
+                <span className="inline-flex items-center gap-0.5">
+                  <span>{detailOpen ? '收起' : '详情'}</span>
+                  {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+            <button
+              type="button"
+              onClick={onZoom}
+              title="放大查看"
+              aria-label="放大查看"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </>
         ) : (
           <div className="w-full flex items-center justify-between gap-2 py-1 px-2 min-w-0 text-xs text-[var(--text-secondary)]">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -250,17 +215,24 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
       <NestedToolsList nestedTools={item.nestedTools} />
 
       {detailOpen && hasDetail && (
-        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-          {textError ? (
-            <span className="inline-flex items-center gap-2 text-rose-300">
-              <span>{textError}</span>
+        <div className="mt-1">
+          <ToolInvocationPanel
+            toolName={item.toolName}
+            toolArgs={resolvedArgs}
+            toolArgsChars={item.toolArgsChars}
+            output={resolvedText}
+            loading={textLoading}
+            error={textError}
+            retrySlot={
               <button type="button" onClick={retryText} className="underline hover:opacity-80 cursor-pointer">
                 重试
               </button>
-            </span>
-          ) : (
-            resolvedText || (textLoading ? '正在加载详情…' : item.nestedTools?.length ? '已记录以上子步骤调用' : '')
-          )}
+            }
+            failed={item.failed}
+            status={item.status}
+            nestedTools={item.nestedTools}
+            onEnlarge={onZoom}
+          />
         </div>
       )}
     </div>
@@ -360,7 +332,76 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
   return { text: '处理中…', includesToolLabel: false };
 }
 
-function SingleThinkingContent({ item }: { item: ProcessGroupItem }) {
+function ThinkingContentBox({
+  text,
+  loading,
+  error,
+  onRetry,
+  onZoom,
+  maxHeightClassName = 'max-h-56',
+}: {
+  text: string;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onZoom: () => void;
+  maxHeightClassName?: string;
+}) {
+  const { copiedKey, copyText } = useCopyFeedback();
+
+  return (
+    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden shadow-xs">
+      <div className="flex items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] select-none">
+        <span className="text-[11px] font-medium text-[var(--text-secondary)]">思考内容</span>
+        <div className="flex items-center gap-1">
+          {text.trim() && (
+            <button
+              type="button"
+              onClick={() => copyText(text, 'thinking')}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {copiedKey === 'thinking' ? (
+                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>{copiedKey === 'thinking' ? '已复制' : '复制'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onZoom}
+            aria-label="放大查看"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span>放大</span>
+          </button>
+        </div>
+      </div>
+      <div
+        className={`p-2.5 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono leading-relaxed ${maxHeightClassName} overflow-y-auto detail-scrollbar overscroll-contain select-text`}
+      >
+        {error ? (
+          <span className="inline-flex items-center gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+            >
+              重试
+            </button>
+          </span>
+        ) : (
+          text || (loading ? '正在加载思考…' : '')
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SingleThinkingContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const {
     resolvedText: thinkingText,
     loading: thinkingLoading,
@@ -372,53 +413,55 @@ function SingleThinkingContent({ item }: { item: ProcessGroupItem }) {
     item,
   });
   return (
-    <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
-      {thinkingError ? (
-        <span className="inline-flex items-center gap-2">
-          <span>{thinkingError}</span>
-          <button
-            type="button"
-            onClick={retryThinking}
-            className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
-          >
-            重试
-          </button>
-        </span>
-      ) : (
-        thinkingText || (thinkingLoading ? '正在加载思考…' : '')
-      )}
-    </div>
+    <ThinkingContentBox
+      text={thinkingText}
+      loading={thinkingLoading}
+      error={thinkingError}
+      onRetry={retryThinking}
+      onZoom={onZoom}
+      maxHeightClassName="max-h-56"
+    />
   );
 }
 
-function SingleToolContent({ item }: { item: ProcessGroupItem }) {
-  const hasDeferred = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
-  const { resolvedText, loading, error, retry } = useDeferredEntryField({
+function SingleToolContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
+  const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
+  const hasDeferredArgs =
+    typeof item.toolArgsChars === 'number' && Number.isFinite(item.toolArgsChars) && item.toolArgsChars > 0;
+  const { resolvedText, resolvedArgs, loading, error, retry } = useDeferredEntryField({
     open: true,
     mode: 'text',
     item,
-    enabled: hasDeferred,
+    enabled: hasDeferredText || hasDeferredArgs,
   });
+  const hasAnyContent =
+    Boolean(resolvedText.trim()) ||
+    Boolean(resolvedArgs && Object.keys(resolvedArgs).length > 0) ||
+    hasToolArgsContent(item.toolArgs, item.toolArgsChars) ||
+    Boolean(error) ||
+    loading;
+
   return (
     <div className="space-y-1.5">
       <NestedToolsList nestedTools={item.nestedTools} />
-      {error ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-rose-300 border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed">
-          <span className="inline-flex items-center gap-2">
-            <span>{error}</span>
+      {hasAnyContent ? (
+        <ToolInvocationPanel
+          toolName={item.toolName}
+          toolArgs={resolvedArgs}
+          toolArgsChars={item.toolArgsChars}
+          output={resolvedText}
+          loading={loading}
+          error={error}
+          retrySlot={
             <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
               重试
             </button>
-          </span>
-        </div>
-      ) : resolvedText ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
-          {resolvedText}
-        </div>
-      ) : loading ? (
-        <div className="p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code-muted,#a8a29e)] border border-[var(--border-code,rgba(255,255,255,0.1))] font-mono text-[11px] leading-relaxed">
-          正在加载详情…
-        </div>
+          }
+          failed={item.failed}
+          status={item.status}
+          nestedTools={item.nestedTools}
+          onEnlarge={onZoom}
+        />
       ) : !item.nestedTools?.length && (item.status === 'running' || item.status === 'pending') ? (
         // 已完成又没有输出：没有可展示的内容，渲染层不留空容器。
         <div className="py-1 text-xs text-[var(--text-muted)]">
@@ -429,7 +472,7 @@ function SingleToolContent({ item }: { item: ProcessGroupItem }) {
   );
 }
 
-function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
+function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const isRunning = item.status === 'running';
   const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
@@ -446,7 +489,7 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
 
   return (
     <div className="min-w-0 pl-3">
-      <div className="relative">
+      <div className="relative flex items-center gap-1 min-w-0">
         <span
           aria-hidden="true"
           className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
@@ -456,7 +499,7 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
         <button
           type="button"
           onClick={() => setDetailOpen((prev) => !prev)}
-          className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+          className="flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
         >
           <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
             <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 flex-shrink-0 ${isRunning ? 'animate-pulse' : ''}`} />
@@ -475,24 +518,27 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
             </span>
           </span>
         </button>
+        <button
+          type="button"
+          onClick={onZoom}
+          title="放大查看"
+          aria-label="放大查看"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
+        >
+          <Maximize2 className="w-3 h-3" />
+        </button>
       </div>
 
       {detailOpen && (
-        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
-          {thinkingError ? (
-            <span className="inline-flex items-center gap-2">
-              <span>{thinkingError}</span>
-              <button
-                type="button"
-                onClick={retryThinking}
-                className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
-              >
-                重试
-              </button>
-            </span>
-          ) : (
-            thinkingText || (thinkingLoading ? '正在加载思考…' : '')
-          )}
+        <div className="mt-1">
+          <ThinkingContentBox
+            text={thinkingText}
+            loading={thinkingLoading}
+            error={thinkingError}
+            onRetry={retryThinking}
+            onZoom={onZoom}
+            maxHeightClassName="max-h-48"
+          />
         </div>
       )}
     </div>
@@ -526,10 +572,17 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   turnHeader,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
+  const [zoomIndex, setZoomIndex] = useState<number | null>(null);
 
   const singleItem = group.items.length === 1 ? group.items[0] : null;
   const isSingleTool = singleItem?.kind === 'tool';
   const isSingleThinking = singleItem?.kind === 'thinking';
+  const singleHasExpandableBody = !isSingleTool
+    ? true
+    : hasToolDetailContent(singleItem) || singleItem.status === 'running' || singleItem.status === 'pending';
+  const singleInputSummary = isSingleTool
+    ? getToolInputSummary(singleItem.toolName, singleItem.toolArgs)
+    : '';
   const stats = getGroupActivityStats(group);
   const summary = !singleItem ? formatGroupSummary(group, stats) : null;
 
@@ -571,20 +624,13 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       (turnHeader.timestamp > 0 || Boolean(turnHeader.timestampFallback))) ||
       Boolean(turnHeader?.timestampLabel));
 
-  const groupBody = (
-    <div
-      className={turnHeader || flush ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'}
-      data-process-group=""
-    >
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className={`inline-flex items-center gap-1.5 max-w-full py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left`}
-      >
-        {renderLeadIcon()}
-        {isSingleTool ? (
-          singleItem.status === 'running' ? (
-            <span className="font-medium text-[var(--text-secondary)] truncate">
+  const headerInner = (
+    <>
+      {renderLeadIcon()}
+      {isSingleTool ? (
+        singleItem.status === 'running' ? (
+          <>
+            <span className="font-medium text-[var(--text-secondary)] shrink-0">
               {getToolLabel(singleItem.toolName)} 执行中…
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
                 <span className="font-normal text-[var(--text-muted)]">
@@ -593,83 +639,144 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                 </span>
               )}
             </span>
-          ) : (
-            <>
-              <span className="font-medium text-[var(--text-secondary)] truncate">
-                {getToolLabel(singleItem.toolName)}
-                {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
-                  <span className="font-normal text-[var(--text-muted)]">
-                    {' '}
-                    · {singleItem.nestedTools.length} 步
-                  </span>
-                )}
-              </span>
-              <StatusTag failed={singleItem.failed} status={singleItem.status} />
-              {groupDuration && (
-                <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
-                  {groupDuration}
-                </span>
-              )}
-            </>
-          )
-        ) : isSingleThinking ? (
-          <>
-            <span className="font-medium text-[var(--text-secondary)] truncate">
-              {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
-            </span>
-            {groupDuration && (
-              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
-                · {groupDuration}
+            {singleInputSummary && (
+              <span className="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
+                {singleInputSummary}
               </span>
             )}
           </>
         ) : (
           <>
-            <span className="font-medium text-[var(--text-secondary)] truncate">
-              {summary?.text}
-              {toolPreview && (
-                <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
+            <span className="font-medium text-[var(--text-secondary)] shrink-0">
+              {getToolLabel(singleItem.toolName)}
+              {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
+                <span className="font-normal text-[var(--text-muted)]">
+                  {' '}
+                  · {singleItem.nestedTools.length} 步
+                </span>
               )}
             </span>
-            {groupDuration && (
-              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
-                · {groupDuration}
+            <StatusTag failed={singleItem.failed} status={singleItem.status} />
+            {singleInputSummary && (
+              <span className="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
+                {singleInputSummary}
               </span>
             )}
-            {group.failedCount > 0 && (
-              <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-                {group.failedCount} 项失败
+            {groupDuration && (
+              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+                {groupDuration}
               </span>
             )}
           </>
-        )}
-        {showInlineProcessingBadge && (
-          <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-            <span>处理中</span>
+        )
+      ) : isSingleThinking ? (
+        <>
+          <span className="font-medium text-[var(--text-secondary)] truncate">
+            {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
           </span>
-        )}
+          {groupDuration && (
+            <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+              · {groupDuration}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className="font-medium text-[var(--text-secondary)] truncate">
+            {summary?.text}
+            {toolPreview && (
+              <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
+            )}
+          </span>
+          {groupDuration && (
+            <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+              · {groupDuration}
+            </span>
+          )}
+          {group.failedCount > 0 && (
+            <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+              {group.failedCount} 项失败
+            </span>
+          )}
+        </>
+      )}
+      {showInlineProcessingBadge && (
+        <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+          <span>处理中</span>
+        </span>
+      )}
+      {singleHasExpandableBody && (
         <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0 ml-0.5">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
-      </button>
+      )}
+    </>
+  );
 
-      {open && (
+  const canZoomSingleItem = Boolean(singleItem && (isSingleThinking || hasToolDetailContent(singleItem)));
+
+  const groupBody = (
+    <div
+      className={turnHeader || flush ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'}
+      data-process-group=""
+    >
+      <div className="inline-flex items-center gap-1 max-w-full">
+        {singleHasExpandableBody ? (
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left`}
+          >
+            {headerInner}
+          </button>
+        ) : (
+          <div
+            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] text-left`}
+          >
+            {headerInner}
+          </div>
+        )}
+        {canZoomSingleItem && (
+          <button
+            type="button"
+            onClick={() => setZoomIndex(0)}
+            title="放大查看"
+            aria-label="放大查看"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+
+      {open && singleHasExpandableBody && (
         <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
           {isSingleTool ? (
-            <SingleToolContent item={singleItem} />
+            <SingleToolContent item={singleItem} onZoom={() => setZoomIndex(0)} />
           ) : isSingleThinking ? (
-            <SingleThinkingContent item={singleItem} />
+            <SingleThinkingContent item={singleItem} onZoom={() => setZoomIndex(0)} />
           ) : (
-            group.items.map((item) =>
+            group.items.map((item, idx) =>
               item.kind === 'thinking' ? (
-                <ThinkingDetailRow key={item.key} item={item} />
+                <ThinkingDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
               ) : (
-                <ToolDetailRow key={item.key} item={item} />
+                <ToolDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
               ),
             )
           )}
         </div>
+      )}
+
+      {zoomIndex !== null && (
+        <ProcessStepDetailDialog
+          open
+          items={group.items}
+          initialIndex={zoomIndex}
+          onOpenChange={(next) => {
+            if (!next) setZoomIndex(null);
+          }}
+        />
       )}
     </div>
   );
