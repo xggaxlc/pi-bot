@@ -3,15 +3,25 @@ import { AlertTriangle, Check, Copy, FolderGit2, RefreshCw, Server } from 'lucid
 import type { EditorOpenTarget } from '../../types';
 import {
   classifyProjectLoadError,
+  copyProjectLink,
   fetchEditorTarget,
   openEditorUri,
   projectPathSourceLabel,
+  PROJECT_COMPACT_WIDTH,
   PROJECT_UNSUPPORTED_TEXT,
+  resolveProjectOpenMode,
 } from '../../lib/api';
 import { InspectorSection } from './InspectorSection';
 
-// 失败判定 / 空态抬头已经收进 `lib/api/editor.ts`（与 `App.tsx` 的命令面板共用一份），这里 re-export 保持既有 import。
-export { classifyProjectLoadError, PROJECT_UNSUPPORTED_TEXT };
+// 失败判定 / 空态抬头 / 打开方式 / 复制都已收进 `lib/api/editor.ts`（与 `App.tsx` 的命令面板共用一份），
+// 这里 re-export 保持既有 import（测试与调用方）不断。
+export {
+  classifyProjectLoadError,
+  copyProjectLink,
+  PROJECT_COMPACT_WIDTH,
+  PROJECT_UNSUPPORTED_TEXT,
+  resolveProjectOpenMode,
+};
 
 /**
  * 工作台「项目」区：当前 Bot 在**当前运行环境**里的项目目录，一键交给本机 VS Code（Remote-SSH）。
@@ -40,9 +50,6 @@ export const DEFAULT_ALIAS_HINT =
 export const LAUNCH_FEEDBACK_MS = 1500;
 /** 复制成功/失败的反馈保留多久。 */
 export const COPY_FEEDBACK_MS = 1500;
-/** 窄于这个宽度就按移动端出（主按钮改为复制）。 */
-export const PROJECT_COMPACT_WIDTH = 640;
-
 /** 这一块的四种形态。`empty` 与 `error` 的区别：前者是「本来就没有」，后者是「这次没读到，可以重试」。 */
 export type ProjectLoadState =
   | { status: 'loading' }
@@ -53,15 +60,6 @@ export type ProjectLoadState =
 /** 环境徽标文案：只认 `env.isLocal`，不按 host 字符串猜。 */
 export function projectEnvBadge(env: EditorOpenTarget['env']): '本机' | '远程' {
   return env.isLocal ? '本机' : '远程';
-}
-
-/** 主按钮该「直接打开」还是「只给复制」：触摸设备或窄屏一律复制（手机点 `vscode://` 打不开）。 */
-export function resolveProjectOpenMode(options: { touch?: boolean; width?: number } = {}): 'open' | 'copy' {
-  if (options.touch) return 'copy';
-  if (typeof options.width === 'number' && Number.isFinite(options.width) && options.width > 0) {
-    return options.width < PROJECT_COMPACT_WIDTH ? 'copy' : 'open';
-  }
-  return 'open';
 }
 
 /** 黄色提示条该显示什么：`requiresAlias` 或后端给了 `hint` 才有条；没有 hint 时用默认句。 */
@@ -173,41 +171,6 @@ function useCopyOnlyMode(forced: boolean): boolean {
   }, [forced]);
 
   return forced || copyOnly;
-}
-
-/**
- * 写剪贴板：先 `navigator.clipboard`，失败再退回 `document.execCommand('copy')`（老浏览器 / 非安全上下文）。
- * 仍失败就返回 `false`，由调用方把链接摊出来让用户手动复制 —— 不弹浏览器原生弹窗。
- */
-export async function copyProjectLink(uri: string): Promise<boolean> {
-  if (!uri) return false;
-
-  const nav = typeof navigator === 'undefined' ? undefined : navigator;
-  try {
-    if (nav?.clipboard?.writeText) {
-      await nav.clipboard.writeText(uri);
-      return true;
-    }
-  } catch {
-    // 继续走 execCommand 兜底
-  }
-
-  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
-  try {
-    const area = document.createElement('textarea');
-    area.value = uri;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.top = '-1000px';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 function envBadgeClass(badge: '本机' | '远程'): string {

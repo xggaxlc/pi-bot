@@ -5,6 +5,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## 未发布
+
+### 用户可见
+
+- **工作台新增「项目」区**：显示当前智能体在当前运行环境里的项目目录，点「在 VS Code 中打开」直接在你自己的 VS Code 里用 Remote-SSH 打开（本机和远程机器都支持）；手机 / 触摸屏显示「复制链接」，可以复制到电脑上打开。命令面板（Ctrl/Cmd+K）也有同一入口。
+- **项目区路径来源不再误标**：工作区 id 失效、或挂载目录被删退回 Bot 主目录时，如实显示「Bot 主目录（未挂载工作目录）」，不再把 Bot 主目录说成项目目录。
+- **切 Bot / 切会话时不再短暂显示上一台机器的目录**：新目录读回来之前，不会先露出上一台的路径。
+- **命令面板在手机 / 窄屏上改为复制链接**：不再点一下报「已打开」却什么都没发生。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- 需要你自己电脑装好 VS Code 与 Remote-SSH；远程机器不是 22 端口或使用独立密钥时，要在这台电脑的 ssh config 里给它配一个 Host 别名，并在设置里按「环境ID=别名」填好。
+- 通过 localhost 或端口转发访问 pi-bot 时，请在设置里填「VS Code 远程目标（本机）」，否则链接里的 localhost 在你自己电脑上连不到服务器。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）。
+
+### 内部
+
+- D267：只读接口 `GET /api/editor/target`、`EditorOpenTarget` 契约、`src/domain/editor-target.ts`（URI / 别名 / 主机名）、两条设置项 `editor.localSshTarget` / `editor.sshAliases`；工作台 `ProjectSection` + 命令面板入口。路径口径按会话环境（local → workspace / bot-home，远程 → env.cwd），URI 逐段编码，非 22 端口标 `requiresAlias`。
+- `pathSource` 以解析后的 `workspacePath` 为唯一判据（`workspacePath === cwd` 才算 workspace），补「失效 workspace id」回归用例。
+- `conversationEnvId` 校验会话文档的 `botId` 属于当前 Bot：跨 Bot 的会话 id 不参与环境解析。
+- 命令面板与工作台共用 `resolveProjectOpenMode` / `copyProjectLink`（移到 `lib/api/editor.ts`），移动端降级只有一处判定。
+- 前端 fixture 的 Remote-SSH URI 统一为后端产出的裸 `@` 形态（`ssh-remote+root@host/path`）；该形态已由真机连通 VS Code Server 验证。
+
 ## v0.40.2 — 2026-11-30
 
 ### 用户可见
@@ -24,22 +49,6 @@
 - `execGit` 调 git 时固定 `env: { ...process.env, LC_ALL: 'C', LANG: 'C' }`，把 git 的 stderr 与 `MISSING_REMOTE_REF_PATTERNS` / `UNREACHABLE_PATTERNS` 的英文分类表解耦；新增假 `git` 单测，验证子进程确实拿到 `LC_ALL=C`（去掉 env 会变红）。
 - `MessageRenderer` 的 @Bot 药丸前景改用 `--text-primary`；`test/web-theme.test.ts` 增加源码守卫，退回 `--accent-brand-fill` 会变红。
 - 门禁：全量 2777 tests（新增 2 条）、`test:empty-home` 2777、design:lint 0 error；在 macOS `zh_CN.UTF-8` 下验证，不再依赖 `LC_ALL=C` 兜底。
-
-## 未发布
-
-### 用户可见
-
-- **工作台新增「项目」区**：显示当前智能体在当前运行环境里的项目目录，点「在 VS Code 中打开」直接在你自己的 VS Code 里用 Remote-SSH 打开（本机和远程机器都支持）；手机 / 触摸屏显示「复制链接」，可以复制到电脑上打开。命令面板（Ctrl/Cmd+K）也有同一入口。
-
-### 升级须知
-
-- 无数据库结构变更、无数据迁移、无配置迁移。
-- 需要你自己电脑装好 VS Code 与 Remote-SSH；远程机器不是 22 端口或使用独立密钥时，要在这台电脑的 ssh config 里给它配一个 Host 别名，并在设置里按「环境ID=别名」填好。
-- 通过 localhost 或端口转发访问 pi-bot 时，请在设置里填「VS Code 远程目标（本机）」，否则链接里的 localhost 在你自己电脑上连不到服务器。
-
-### 内部
-
-- D265：只读接口 `GET /api/editor/target`、`EditorOpenTarget` 契约、`src/domain/editor-target.ts`（URI / 别名 / 主机名）、两条设置项 `editor.localSshTarget` / `editor.sshAliases`；工作台 `ProjectSection` + 命令面板入口。路径口径按会话环境（local → workspace / bot-home，远程 → env.cwd），URI 逐段编码，非 22 端口标 `requiresAlias`。
 
 ## v0.40.1 — 2026-11-30
 

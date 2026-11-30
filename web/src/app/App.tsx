@@ -20,9 +20,11 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
 import {
   api,
+  copyProjectLink,
   fetchEditorTarget,
   getBotThreadId,
   openEditorUri,
+  resolveProjectOpenMode,
   vscodeOpenFailureText,
   vscodeOpenSuccessText,
   VSCODE_OPEN_NOTICE_MS,
@@ -421,6 +423,18 @@ export default function App() {
     if (!botId) return;
     void fetchEditorTarget({ botId, conversationId: current.threads.conversationId })
       .then((target) => {
+        // 手机 / 触摸屏 / 窄屏：`vscode://` 打不开，改复制链接（与工作台「项目」区同一个判定）。
+        const width = typeof window !== 'undefined' ? window.innerWidth : undefined;
+        const touch =
+          typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
+        if (resolveProjectOpenMode({ touch, width }) === 'copy') {
+          return copyProjectLink(target.vscodeUri).then((ok) => {
+            setVscodeOpenNotice({
+              tone: ok ? 'info' : 'error',
+              text: ok ? '已复制链接，请在电脑上打开' : '复制链接失败，请手动复制链接',
+            });
+          });
+        }
         // 跳转成功才说「已打开」：协议不对（`openEditorUri` 的 scheme 守门）就不报好。
         const opened = openEditorUri(target.vscodeUri);
         setVscodeOpenNotice({
@@ -429,6 +443,7 @@ export default function App() {
             ? vscodeOpenSuccessText(target.pathSource)
             : '无法在 VS Code 中打开项目：链接协议异常，已阻止跳转',
         });
+        return undefined;
       })
       .catch((error: unknown) => {
         // 404 与工作台空态说同一句话（判定与文案都在 `classifyProjectLoadError`）。
