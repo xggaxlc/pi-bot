@@ -993,6 +993,11 @@ textarea::placeholder {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+/* `spanFullOnTwoCol` 契约：仅 2 列布局时占满整行；1 列本就满宽，3 列保持一排在位。 */
+.runtime-metrics-grid[data-cols="2"] > [data-span-full="true"] {
+  grid-column: 1 / -1;
+}
+
 .runtime-metric-label-full {
   display: none;
 }
