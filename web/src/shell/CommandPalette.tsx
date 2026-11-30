@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   Check,
+  FolderGit2,
   Lock,
   Monitor,
   Moon,
@@ -49,6 +50,11 @@ export interface CommandPaletteProps {
   onStopAll?: () => void;
   onCreateBot?: () => void;
   onCreateGroup?: () => void;
+  /**
+   * 「在 VS Code 中打开当前项目」：由 `App` 取 `GET /api/editor/target` 后跳 `vscodeUri`（与工作台「项目」区同一个接口）。
+   * 没接这个回调或没选中 Bot 时这一条不出现（所以不会多出第二个入口）。
+   */
+  onOpenInVscode?: () => void;
   inspectorOpen?: boolean;
   sidebarOpen?: boolean;
 }
@@ -92,6 +98,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onStopAll,
   onCreateBot,
   onCreateGroup,
+  onOpenInVscode,
   inspectorOpen,
   sidebarOpen,
 }) => {
@@ -166,6 +173,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         description: '开启新的对话上下文，保留长期记忆',
         icon: <RotateCcw className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onNewTopic),
+      });
+    }
+
+    if (onOpenInVscode && activeBotId) {
+      out.push({
+        id: 'action:open-in-vscode',
+        section: 'actions',
+        sectionLabel: '快捷操作',
+        label: '在 VS Code 中打开当前项目',
+        keywords: 'vscode code 编辑器 打开项目 当前目录 remote ssh',
+        description: '用本机 VS Code（Remote-SSH）打开当前智能体的项目目录',
+        icon: <FolderGit2 className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(onOpenInVscode),
       });
     }
 
@@ -394,6 +414,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onStopAll,
     onCreateBot,
     onCreateGroup,
+    onOpenInVscode,
     themeMode,
     resolvedDark,
     setThemeMode,

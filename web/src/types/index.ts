@@ -180,6 +180,12 @@ export type {
   DesktopStatus,
 } from '../../../src/contracts/desktop.js';
 
+/**
+ * `GET /api/editor/target`（工作台「项目」区 / 命令面板「在 VS Code 中打开当前项目」）的响应体。
+ * 形状只有一份：后端 `src/contracts/editor.ts`；前端不在这里重复定义（曾经本地临时复制过一份，契约落地后已改回 re-export）。
+ */
+export type { EditorOpenTarget } from '../../../src/contracts/editor.js';
+
 export interface PluginSelection {
   scope: 'global' | 'selected' | 'off';
   bots?: string[];

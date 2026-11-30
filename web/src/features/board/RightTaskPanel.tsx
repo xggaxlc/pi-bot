@@ -4,6 +4,7 @@ import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, Sch
 import { Hint } from '../../components/Tooltip';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
+import { ProjectSection } from '../inspector/ProjectSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
 import { FollowUpsSection } from '../inspector/FollowUpsSection';
 import { SubagentsSection } from '../inspector/SubagentsSection';
@@ -199,6 +200,14 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             extensions={extensions}
             botId={activeBot?.id}
             developerMode={developerMode}
+          />
+
+          {/* 1.5 项目（当前 Bot 在当前运行环境里的目录，一键在 VS Code 打开；自己取数，不占这份 props） */}
+          {/* refetchKey：改了 Bot 的 workspace / defaultEnv 后目录会变，让它重新取一次，别一直显示旧路径 */}
+          <ProjectSection
+            botId={activeBot?.id ?? null}
+            conversationId={conversationId || liveState?.conversationId || null}
+            refetchKey={`${activeBot?.workspace ?? ''}|${activeBot?.defaultEnv ?? ''}`}
           />
 
           {/* 扩展面板（由已启用功能扩展的 ui.inspectorPanel 声明渲染） */}

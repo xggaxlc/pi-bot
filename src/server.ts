@@ -27,6 +27,7 @@ import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
+import { registerEditor } from './routes/editor.js';
 import { registerEnvironments } from './routes/environments.js';
 import { registerExtensions } from './routes/extensions.js';
 import { registerGroups } from './routes/groups.js';
@@ -348,6 +349,9 @@ registerGroups(app, platform);
 
 // --------------------------------------------------------------- workspaces
 registerWorkspaces(app, platform);
+
+// ------------------------------------------------------------ editor (VS Code)
+registerEditor(app, platform);
 
 // ------------------------------------------------------------------ threads
 registerThreads(app, platform);
