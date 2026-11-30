@@ -38,10 +38,16 @@ function currentUsername(): string {
 /**
  * 会话文档里的 `env`（R-d / D169）：会话级选择优先于 Bot 的 `defaultEnv`。
  * 会话不存在、读不出来、文档没有这个键，都当「没选环境」—— 这条接口是只读的，不该因此报错。
+ * `botId` 对不上（会话 id 属于别的 Bot）同样当没选环境：会话 id 由前端传入，不能让 B 的 `env` 改掉 A 的项目路径。
  */
-async function conversationEnvId(platform: Platform, conversationId: string): Promise<string | undefined> {
+async function conversationEnvId(
+  platform: Platform,
+  conversationId: string,
+  botId: string,
+): Promise<string | undefined> {
   try {
     const doc = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(conversationId), BACKGROUND_CONTEXT);
+    if (doc?.botId && doc.botId !== botId) return undefined;
     return doc?.env;
   } catch {
     return undefined;
@@ -56,7 +62,7 @@ export function registerEditor(app: Hono, platform: Platform): void {
     if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
 
     const conversationId = c.req.query('conversationId')?.trim() ?? '';
-    const threadEnv = conversationId ? await conversationEnvId(platform, conversationId) : undefined;
+    const threadEnv = conversationId ? await conversationEnvId(platform, conversationId, bot.id) : undefined;
     const envId = resolveConversationEnvId(threadEnv, bot.defaultEnv);
 
     if (isLocalEnvId(envId)) {

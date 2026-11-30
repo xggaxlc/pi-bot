@@ -65,7 +65,7 @@ function makeTarget(overrides: Partial<EditorOpenTarget> = {}): EditorOpenTarget
     path: '/mnt/www/pi-bot',
     pathSource: 'workspace',
     sshTarget: 'root@192.168.9.123',
-    vscodeUri: 'vscode://vscode-remote/ssh-remote+root%40192.168.9.123/mnt/www/pi-bot',
+    vscodeUri: 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot',
     requiresAlias: false,
     hint: null,
   };
@@ -197,8 +197,8 @@ test('editorTargetPath：botId 必带，conversationId 有才带，都按 URL �
 
 test('openEditorUri：只改 location.href，不开新窗口；SSR（没有 location）安静返回 false', () => {
   const location = { href: 'http://localhost/' };
-  assert.equal(openEditorUri('vscode://vscode-remote/ssh-remote+root%40host/mnt/x', location), true);
-  assert.equal(location.href, 'vscode://vscode-remote/ssh-remote+root%40host/mnt/x');
+  assert.equal(openEditorUri('vscode://vscode-remote/ssh-remote+root@host/mnt/x', location), true);
+  assert.equal(location.href, 'vscode://vscode-remote/ssh-remote+root@host/mnt/x');
   assert.equal(openEditorUri('', location), false);
   assert.equal(openEditorUri('vscode://x'), false, '没有 location（服务端）时不跳也不抛');
 });

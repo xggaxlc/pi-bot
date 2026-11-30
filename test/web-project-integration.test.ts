@@ -249,6 +249,26 @@ test('App：handleOpenInVscode 先取后端算好的 uri 再交给浏览器；�
   assert.deepEqual(deps?.elements ?? [], [], 'useCallback 依赖为空（store.get() 现读）');
 });
 
+test('App：handleOpenInVscode 在手机 / 窄屏走复制分支，且排在 openEditorUri 之前', () => {
+  const program = programOf(APP);
+  const declarator = findFirst(program, 'VariableDeclarator', (node) => node.id?.name === 'handleOpenInVscode');
+  assert.ok(declarator, 'App 应当有 handleOpenInVscode');
+  const callback = unwrap(unwrap(declarator!.init)?.arguments?.[0]);
+  const body = textOf(APP, callback);
+
+  const modeAt = body.indexOf('resolveProjectOpenMode');
+  const copyAt = body.indexOf('copyProjectLink');
+  const openAt = body.indexOf('openEditorUri(target.vscodeUri)');
+
+  assert.ok(modeAt >= 0, '命令面板也要按触摸 / 窄屏判定打开方式');
+  assert.ok(copyAt >= 0, '复制分支要真的调 copyProjectLink');
+  assert.ok(openAt >= 0, '桌面分支仍然直接交给浏览器');
+  assert.ok(
+    modeAt < openAt && copyAt < openAt,
+    '复制分支必须在 openEditorUri 之前（否则手机上会先误跳、再报「已打开」）',
+  );
+});
+
 test('App：底部提示是单容器 + tone（失败 alert 6s / 成功 status 1.5s），卸载时清定时器（AST）', () => {
   const program = programOf(APP);
 

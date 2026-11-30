@@ -128,6 +128,7 @@ test('localEditorTarget: mounted workspace → pathSource=workspace, no alias ne
     envId: 'local',
     name: 'tider-workspace',
     workspace: 'pi-bot-dev',
+    workspacePath: '/mnt/www/pi-bot-dev',
     cwd: '/mnt/www/pi-bot-dev',
     sshTarget: 'root@192.168.9.123',
   });
@@ -188,6 +189,20 @@ test('localEditorTarget: 挂载目录被删、cwd 退回 bot-home 时不再标 w
   });
   assert.equal(target.pathSource, 'bot-home');
   assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-architect/bot-home');
+});
+
+test('localEditorTarget: workspace id 失效（workspacePath=null）时退回 bot-home，不谎称工作区', () => {
+  // bot.yaml 里还写着 `ws-does-not-exist`，但登记表里没有这一项：`resolveBotWorkspace` 给 null，`resolveCwd` 退回 home。
+  const target = localEditorTarget({
+    envId: 'local',
+    name: 'tider-workspace',
+    workspace: 'ws-does-not-exist',
+    workspacePath: null,
+    cwd: '/root/.pi-bot/bots/x/home',
+    sshTarget: 'root@192.168.9.123',
+  });
+  assert.equal(target.pathSource, 'bot-home', 'workspace id 失效时不能声称是工作区');
+  assert.equal(target.path, '/root/.pi-bot/bots/x/home');
 });
 
 test('remoteEditorTarget: 22 port + no key → plain user@host, no alias required', () => {

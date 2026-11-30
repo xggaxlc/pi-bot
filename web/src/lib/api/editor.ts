@@ -120,3 +120,53 @@ export function openEditorUri(
   target.href = uri;
   return true;
 }
+
+/** 窄于这个宽度就按移动端出（主按钮改为复制）。工作台「项目」区与命令面板共用这一个阈值。 */
+export const PROJECT_COMPACT_WIDTH = 640;
+
+/**
+ * 主按钮该「直接打开」还是「只给复制」：触摸设备或窄屏一律复制（手机点 `vscode://` 打不开）。
+ * 命令面板与工作台「项目」区走同一个判定，免得手机上一边降级一边误报「已打开」。
+ */
+export function resolveProjectOpenMode(options: { touch?: boolean; width?: number } = {}): 'open' | 'copy' {
+  if (options.touch) return 'copy';
+  if (typeof options.width === 'number' && Number.isFinite(options.width) && options.width > 0) {
+    return options.width < PROJECT_COMPACT_WIDTH ? 'copy' : 'open';
+  }
+  return 'open';
+}
+
+/**
+ * 写剪贴板：先 `navigator.clipboard`，失败再退回 `document.execCommand('copy')`（老浏览器 / 非安全上下文）。
+ * 仍失败就返回 `false`，由调用方把链接摊出来让用户手动复制 —— 不弹浏览器原生弹窗。
+ */
+export async function copyProjectLink(uri: string): Promise<boolean> {
+  if (!uri) return false;
+
+  const nav = typeof navigator === 'undefined' ? undefined : navigator;
+  try {
+    if (nav?.clipboard?.writeText) {
+      await nav.clipboard.writeText(uri);
+      return true;
+    }
+  } catch {
+    // 继续走 execCommand 兜底
+  }
+
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
+  try {
+    const area = document.createElement('textarea');
+    area.value = uri;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}

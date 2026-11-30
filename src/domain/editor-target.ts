@@ -126,8 +126,8 @@ export interface EditorLocalInput {
 
 /** 本机分支：路径取自 Bot 的 cwd，`pathSource` 由「工作区是否真的就是 cwd」决定，永远不需要别名。 */
 export function localEditorTarget(input: EditorLocalInput): EditorOpenTarget {
-  // 目录没了时 `resolveCwd` 退回 bot-home：只要 cwd 不等于登记路径，就不能声称这是工作区。
-  const mounted = Boolean(input.workspace) && (!input.workspacePath || input.workspacePath === input.cwd);
+  // `workspacePath` 是解析后的唯一判据：为 null（失效 id / 未登记）或与 cwd 不一致时都不能声称 workspace。
+  const mounted = Boolean(input.workspacePath) && input.workspacePath === input.cwd;
   return {
     env: { id: input.envId, name: input.name, isLocal: true, cwd: input.cwd },
     path: input.cwd,

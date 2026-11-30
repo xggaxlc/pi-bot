@@ -76,8 +76,8 @@ interface RouteState {
   workspaces: Map<string, FakeWorkspace>;
   /** `resolveCwd(bot)` 的返回值（工作区路径，或 Bot 自己的 home）。 */
   cwd: Map<string, string>;
-  /** 会话文档：`{ env }` / `undefined` / 抛错都合法（最后一种由用例自己 throw）。 */
-  snapshot: (conversationId: number) => Promise<{ env?: string } | undefined>;
+  /** 会话文档：`{ env, botId }` / `undefined` / 抛错都合法（最后一种由用例自己 throw）。 */
+  snapshot: (conversationId: number) => Promise<{ env?: string; botId?: string } | undefined>;
   snapshotCalls: SnapshotCall[];
 }
 
@@ -456,6 +456,27 @@ test('会话 env 为「本机」时压过远程 defaultEnv：回到本机分支'
   assert.equal(body.env.isLocal, true);
   assert.equal(body.path, '/data/bots/bot-r/home');
   assert.equal(body.pathSource, 'bot-home');
+});
+
+test('会话 id 属于别的 Bot（doc.botId 对不上）→ 忽略它的 env，走自己的 defaultEnv', async () => {
+  // 会话 id 是前端传的：拿 B 的会话 id 问 A 的项目路径时，不能让 B 的环境改掉 A 的结果。
+  const state = freshState({ snapshot: async () => ({ env: 'remote-b', botId: 'bot-b' }) });
+  state.bots.set('bot-a', { id: 'bot-a', defaultEnv: 'tider-workspace2' });
+  state.cwd.set('bot-a', '/data/bots/bot-a/home');
+  setSettings({ sshAliases: '' });
+  setEnvironments([
+    remoteEnv(),
+    remoteEnv({ id: 'remote-b', host: '10.9.9.9', port: 2200, cwd: '/srv/b' }),
+  ]);
+
+  const res = await getTarget(makeApp(state), { botId: 'bot-a', conversationId: '99' });
+  assert.equal(res.status, 200);
+  const body = res.body as Target;
+  assert.equal(body.env.id, 'tider-workspace2', '别的 Bot 的会话环境不许改这台 Bot 的项目路径');
+  assert.notEqual(body.env.id, 'remote-b');
+  assert.equal(body.path, '/mnt/rust');
+  assert.notEqual(body.path, '/srv/b');
+  assert.equal(state.snapshotCalls.length, 1, '仍然读了会话文档，只是把它判为不适用');
 });
 
 test('会话文档读不出来（snapshot 抛错）→ 回落 defaultEnv，200 不 500', async () => {
