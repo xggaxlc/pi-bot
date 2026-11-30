@@ -171,7 +171,11 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   canDrag={canReorderGroups}
                   isDragging={isGroupDragging}
                   isDropTarget={isGroupDropTarget}
-                  canDropIntoCollapsed={isGroupDropTarget ? Boolean(dropPreview.target) : true}
+                  canDropIntoCollapsed={
+                    dropPreview?.kind === 'bot' && dropPreview.highlightGroupId === group.id
+                      ? dropPreview.target !== null
+                      : true
+                  }
                   dropHint={isGroupDropTarget ? dropPreview.hintLabel : null}
                   onHeaderPointerDown={
                     onGroupPointerDown ? (event) => onGroupPointerDown(group, event) : undefined

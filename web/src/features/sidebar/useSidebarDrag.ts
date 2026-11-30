@@ -47,9 +47,13 @@ export type ActiveSidebarDrag =
     };
 
 export interface DropLineRect {
+  /** 相对滚动容器的 Y（渲染指示线用）。 */
   top: number;
+  /** 相对滚动容器的 X。 */
   left: number;
   width: number;
+  /** 视口坐标里的指示线中线 Y（提示浮层选边用，不受容器滚动/偏移影响）。 */
+  viewportTop: number;
 }
 
 export type DropHintTone = 'valid' | 'blocked' | 'cancel' | 'neutral';
@@ -201,6 +205,12 @@ export function evaluateSidebarDropPreview(params: {
   const lineLeft = 10;
   const lineWidth = Math.max(120, clientWidth - 20);
   const toRelTop = (viewportY: number) => viewportY - containerRect.top + scrollTop;
+  const toLineRect = (viewportY: number): DropLineRect => ({
+    top: toRelTop(viewportY),
+    left: lineLeft,
+    width: lineWidth,
+    viewportTop: viewportY,
+  });
 
   // 拖出侧栏水平或垂直边界时，视为取消态（松手不落地任何变更）
   if (
@@ -266,7 +276,7 @@ export function evaluateSidebarDropPreview(params: {
         preview: {
           kind: 'bot',
           target,
-          line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+          line: edgeY !== null ? toLineRect(edgeY) : null,
           lineLabel: posLabel,
           highlightGroupId: null,
           highlightUngrouped: false,
@@ -334,7 +344,7 @@ export function evaluateSidebarDropPreview(params: {
           preview: {
             kind: 'bot',
             target,
-            line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+            line: edgeY !== null ? toLineRect(edgeY) : null,
             lineLabel: posLabel,
             highlightGroupId: null,
             highlightUngrouped: rows.length === 0 || isDetaching,
@@ -410,15 +420,13 @@ export function evaluateSidebarDropPreview(params: {
         preview: {
           kind: 'bot',
           target,
-          line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+          line: edgeY !== null ? toLineRect(edgeY) : null,
           lineLabel: posLabel,
           highlightGroupId: isCrossGroup ? group.id : null,
           highlightUngrouped: false,
           blockedSection: null,
           hintLabel: changed
-            ? isCrossGroup
-              ? `移入「${group.name}」${posLabel}`
-              : `移至「${group.name}」${posLabel}`
+            ? `移至「${group.name}」${posLabel}`
             : isCrossGroup
               ? `移至「${group.name}」`
               : '当前位置（上下拖动调整）',
@@ -458,7 +466,7 @@ export function evaluateSidebarDropPreview(params: {
       preview: {
         kind: 'bot',
         target,
-        line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+        line: edgeY !== null ? toLineRect(edgeY) : null,
         lineLabel: posLabel,
         highlightGroupId: null,
         highlightUngrouped: isDetaching,
@@ -518,10 +526,10 @@ export function evaluateSidebarDropPreview(params: {
       kind: 'group',
       isPinned: drag.isPinned,
       targetIndex,
-      line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+      line: edgeY !== null ? toLineRect(edgeY) : null,
       lineLabel: posLabel,
       hintLabel: changed
-        ? `分组${posLabel}`
+        ? posLabel
         : samePartition.length <= 1
           ? '当前分区仅 1 个分组'
           : '当前位置（上下拖动调序）',

@@ -36,6 +36,7 @@ import {
   sortSidebarGroups,
   unreadOfBot,
 } from './sidebarHelpers';
+import { computeOverlayTop } from './sidebarDragOverlay';
 import { useSidebarDialogs } from './useSidebarDialogs';
 import { useSidebarDrag } from './useSidebarDrag';
 
@@ -517,13 +518,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         const sidebarRight = drag.activeDrag.containerRight ?? 266;
         const dockRightOfSidebar = viewportW >= sidebarRight + 220;
         const maxLeft = Math.max(8, viewportW - 268);
-        const maxTop = Math.max(8, viewportH - 64);
+        // 停靠侧栏外侧时沿用旧 clamp（卡片高 48 + 16 边距）；窄屏跟指针时交给 computeOverlayTop
+        const dockedMaxTop = Math.max(8, viewportH - 64);
+        const lineTop = drag.dropPreview?.line?.viewportTop ?? null;
         const cardLeft = dockRightOfSidebar
           ? Math.max(8, Math.min(maxLeft, Math.max(sidebarRight + 14, drag.activeDrag.pointerX + 16)))
           : Math.max(8, Math.min(maxLeft, drag.activeDrag.pointerX + 14));
         const cardTop = dockRightOfSidebar
-          ? Math.max(8, Math.min(maxTop, drag.activeDrag.pointerY - 22))
-          : Math.max(8, Math.min(maxTop, drag.activeDrag.pointerY - 64));
+          ? Math.max(8, Math.min(dockedMaxTop, drag.activeDrag.pointerY - 22))
+          : computeOverlayTop({
+              pointerY: drag.activeDrag.pointerY,
+              viewportHeight: viewportH,
+              lineTop,
+            });
         const isBlocked = hintTone === 'blocked';
         const isCancel = hintTone === 'cancel';
         const isValid = hintTone === 'valid';

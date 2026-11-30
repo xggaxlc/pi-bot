@@ -864,7 +864,7 @@ test('拖拽激活态渲染：落点线位置标签、分组移入徽标、禁�
       dropPreview: {
         kind: 'bot',
         target: { section: 'group', groupId: 'g2', index: 1 },
-        line: { top: 64, left: 8, width: 220 },
+        line: { top: 64, left: 8, width: 220, viewportTop: 64 },
         lineLabel: '第 1 位',
         highlightGroupId: 'g2',
         highlightUngrouped: false,
