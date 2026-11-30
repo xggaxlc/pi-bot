@@ -16,7 +16,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 /**
  * W-j 全局定时任务页（R-09 / D199）：设置里的一个**页签**，把那四条现成路由画成一张跨 Bot 的总表。
  *
- * 两层结构（同 `UsageSection`，不是为了分层而分层）：
+ * 两层结构（同 `UsageTab`，不是为了分层而分层）：
  * - `ScheduleTableView` 是纯展示：状态进、HTML 出，**没有 effect、不发请求** —— 单测用
  *   `renderToStaticMarkup` 直接喂状态就能钉住显示口径（`test/web-render-schedule-tab.test.ts`）。
  * - `ScheduleTab` 只是把 `lib/scheduleRun` 的 store 接到 React 上：什么时候发请求全在 store 里，

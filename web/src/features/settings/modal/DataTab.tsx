@@ -1,18 +1,12 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import type {
   BackupStatusPayload,
-  BotConfig,
   SettingSpec,
   SettingsPayload,
   TrashPayload,
   UploadsUsagePayload,
 } from '../../../types';
 import { SettingControl, displayValue } from '../SettingControl';
-
-/**
- * 用量视图（R-03 / D193）：自己的 chunk。设置弹窗本体不直接打包，保持与 `SettingsModal` 解耦。
- */
-const UsageSection = lazy(() => import('../UsageSection').then((m) => ({ default: m.UsageSection })));
 
 /** 占用展示（数据 tab）：与后端 `formatBytes` 同一个口径，只用来给人看。 */
 export const formatUsageBytes = (bytes: number): string => {
@@ -49,7 +43,6 @@ interface DataTabProps {
   restoring: string;
   onReloadMaintenance: () => void;
   onRestoreFromTrash: (dirname: string) => void;
-  bots: BotConfig[];
 }
 
 export const DataTab: React.FC<DataTabProps> = ({
@@ -68,7 +61,6 @@ export const DataTab: React.FC<DataTabProps> = ({
   restoring,
   onReloadMaintenance,
   onRestoreFromTrash,
-  bots,
 }) => (
   <div className="space-y-4">
     <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
@@ -223,13 +215,6 @@ export const DataTab: React.FC<DataTabProps> = ({
           {trashError}
         </p>
       )}
-    </div>
-
-    {/* 用量（R-03 / D193）：懒加载 chunk，挂在「数据」页签里，不新增 tab。 */}
-    <div className="border-t border-[var(--border-subtle)] pt-4">
-      <Suspense fallback={<p className="text-[11px] text-[var(--text-muted)]">正在读用量…</p>}>
-        <UsageSection bots={bots} />
-      </Suspense>
     </div>
   </div>
 );

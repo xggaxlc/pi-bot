@@ -298,7 +298,6 @@ test('Copy pass: SETTINGS and settings tabs contain no internal developer jargon
       restoring: '',
       onReloadMaintenance: () => {},
       onRestoreFromTrash: () => {},
-      bots: [],
     }),
   );
   const generalHtml = await renderUi(

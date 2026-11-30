@@ -1163,7 +1163,6 @@ test('DataTab distinguishes archive_cap vs quota omission reasons clearly', asyn
     restoring: '',
     onReloadMaintenance: () => undefined,
     onRestoreFromTrash: () => undefined,
-    bots: [],
   };
 
   const capHtml = await renderUi(
