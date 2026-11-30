@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { CalendarClock, MoreVertical, ShieldAlert } from 'lucide-react';
+import { CalendarClock, GripVertical, MoreVertical, ShieldAlert } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
@@ -111,6 +111,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
     <div
       data-bot-row={canDrag ? bot.id : undefined}
       tabIndex={canDrag ? 0 : undefined}
+      aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onClick={onSelect}
       onPointerDown={canDrag ? onPointerDown : undefined}
       onKeyDown={
@@ -130,14 +131,32 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         setMenuOpen(true);
       }}
       className={cn(
-        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
-        isActive
-          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-xs font-medium'
-          : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
-        isDragging && 'opacity-40 border-dashed border-[var(--border-strong)]',
+        'group relative w-full flex items-center justify-between rounded-[var(--radius-md)] text-left transition-all motion-reduce:transition-none cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
+        canDrag ? 'pl-4 pr-2 py-2' : 'px-2.5 py-2',
+        isDragging
+          ? 'bg-[var(--bg-surface-2)] border-dashed border-[color-mix(in_srgb,var(--accent-brand)_65%,transparent)] text-[var(--text-secondary)] shadow-none'
+          : isActive
+            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-xs font-medium'
+            : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
       )}
     >
-      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      {canDrag && (
+        <span
+          aria-hidden="true"
+          data-drag-grip="bot"
+          title="拖拽排序（键盘聚焦按 Alt+↑/↓）"
+          className={cn(
+            'absolute left-0.5 top-1/2 -translate-y-1/2 flex h-6 w-3 items-center justify-center rounded-[var(--radius-xs)] cursor-grab active:cursor-grabbing transition-opacity motion-reduce:transition-none',
+            isDragging
+              ? 'opacity-100 text-[var(--accent-brand)]'
+              : 'opacity-35 text-[var(--text-muted)] group-hover:opacity-90 group-hover:text-[var(--text-secondary)] group-focus-visible:opacity-90',
+          )}
+        >
+          <GripVertical className="w-3 h-3" />
+        </span>
+      )}
+
+      <div className={cn('flex items-center gap-2.5 min-w-0 flex-1', isDragging && 'opacity-45')}>
         {/* 头像 + 集成状态圆点 */}
         <div className="relative shrink-0">
           <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
@@ -202,7 +221,11 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       </div>
 
       {/* 操作菜单 ··· */}
-      <div className="ml-1 flex-shrink-0" data-no-drag="true" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={cn('ml-1 flex-shrink-0', isDragging && 'opacity-35 pointer-events-none')}
+        data-no-drag="true"
+        onClick={(e) => e.stopPropagation()}
+      >
         <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenu.Trigger asChild>
             <button

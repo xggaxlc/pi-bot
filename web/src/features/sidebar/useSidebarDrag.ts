@@ -33,6 +33,7 @@ export type ActiveSidebarDrag =
       pointerX: number;
       pointerY: number;
       width: number;
+      containerRight?: number;
     }
   | {
       kind: 'group';
@@ -42,29 +43,41 @@ export type ActiveSidebarDrag =
       pointerX: number;
       pointerY: number;
       width: number;
+      containerRight?: number;
     };
 
 export interface DropLineRect {
+  /** 相对滚动容器的 Y（渲染指示线用）。 */
   top: number;
+  /** 相对滚动容器的 X。 */
   left: number;
   width: number;
+  /** 视口坐标里的指示线中线 Y（提示浮层选边用，不受容器滚动/偏移影响）。 */
+  viewportTop: number;
 }
+
+export type DropHintTone = 'valid' | 'blocked' | 'cancel' | 'neutral';
 
 export type DropPreview =
   | {
       kind: 'bot';
       target: BotDropTarget | null;
       line: DropLineRect | null;
+      lineLabel?: string | null;
       highlightGroupId: string | null;
       highlightUngrouped: boolean;
+      blockedSection?: 'pinned' | 'hidden' | null;
       hintLabel: string | null;
+      hintTone?: DropHintTone;
     }
   | {
       kind: 'group';
       isPinned: boolean;
       targetIndex: number | null;
       line: DropLineRect | null;
+      lineLabel?: string | null;
       hintLabel: string | null;
+      hintTone?: DropHintTone;
     };
 
 export interface SidebarLayoutSnapshot {
@@ -189,9 +202,15 @@ export function evaluateSidebarDropPreview(params: {
   const { drag, clientX, clientY, layout, bots, groups, groupMap, isGroupCollapsed } = params;
   const { containerRect, scrollTop, clientWidth, pinnedSection, groupSections, ungroupedSection, hiddenRect } =
     layout;
-  const lineLeft = 8;
-  const lineWidth = Math.max(120, clientWidth - 16);
+  const lineLeft = 10;
+  const lineWidth = Math.max(120, clientWidth - 20);
   const toRelTop = (viewportY: number) => viewportY - containerRect.top + scrollTop;
+  const toLineRect = (viewportY: number): DropLineRect => ({
+    top: toRelTop(viewportY),
+    left: lineLeft,
+    width: lineWidth,
+    viewportTop: viewportY,
+  });
 
   // 拖出侧栏水平或垂直边界时，视为取消态（松手不落地任何变更）
   if (
@@ -208,16 +227,21 @@ export function evaluateSidebarDropPreview(params: {
               kind: 'bot',
               target: null,
               line: null,
+              lineLabel: null,
               highlightGroupId: null,
               highlightUngrouped: false,
+              blockedSection: null,
               hintLabel: '移出侧栏松手可取消',
+              hintTone: 'cancel',
             }
           : {
               kind: 'group',
               isPinned: drag.isPinned,
               targetIndex: null,
               line: null,
+              lineLabel: null,
               hintLabel: '移出侧栏松手可取消',
+              hintTone: 'cancel',
             },
     };
   }
@@ -232,25 +256,33 @@ export function evaluateSidebarDropPreview(params: {
             kind: 'bot',
             target: null,
             line: null,
+            lineLabel: null,
             highlightGroupId: null,
             highlightUngrouped: false,
+            blockedSection: null,
             hintLabel: '置顶区只能组内改顺序',
+            hintTone: 'blocked',
           },
         };
       }
       const index = computeIndexFromRects(pinnedSection.rowRects, clientY);
       const target: BotDropTarget = { section: 'pinned', index };
       const plan = planBotReorder({ bots, groups, botId: drag.bot.id, target });
-      const edgeY = plan.ok && plan.changed ? computeLineYForRects(pinnedSection.rowRects, index) : null;
+      const changed = plan.ok && plan.changed;
+      const edgeY = changed ? computeLineYForRects(pinnedSection.rowRects, index) : null;
+      const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
       return {
         hoverExpandGroupId: null,
         preview: {
           kind: 'bot',
           target,
-          line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+          line: edgeY !== null ? toLineRect(edgeY) : null,
+          lineLabel: posLabel,
           highlightGroupId: null,
           highlightUngrouped: false,
-          hintLabel: null,
+          blockedSection: null,
+          hintLabel: changed ? `置顶区 · ${posLabel}` : '当前位置（上下拖动调整）',
+          hintTone: changed ? 'valid' : 'neutral',
         },
       };
     }
@@ -263,9 +295,12 @@ export function evaluateSidebarDropPreview(params: {
           kind: 'bot',
           target: null,
           line: null,
+          lineLabel: null,
           highlightGroupId: null,
           highlightUngrouped: false,
+          blockedSection: 'pinned',
           hintLabel: '置顶区不接收拖拽移入',
+          hintTone: 'blocked',
         },
       };
     }
@@ -276,9 +311,12 @@ export function evaluateSidebarDropPreview(params: {
           kind: 'bot',
           target: null,
           line: null,
+          lineLabel: null,
           highlightGroupId: null,
           highlightUngrouped: false,
+          blockedSection: 'hidden',
           hintLabel: '已隐藏区不支持拖拽',
+          hintTone: 'blocked',
         },
       };
     }
@@ -297,16 +335,28 @@ export function evaluateSidebarDropPreview(params: {
         const rows = ungroupedSection.rowRects;
         const target: BotDropTarget = { section: 'ungrouped', index: rows.length };
         const plan = planBotReorder({ bots, groups, botId: drag.bot.id, target });
-        const edgeY = plan.ok && plan.changed ? computeLineYForRects(rows, rows.length) : null;
+        const changed = plan.ok && plan.changed;
+        const edgeY = changed ? computeLineYForRects(rows, rows.length) : null;
+        const isDetaching = drag.sourceGroupId !== null;
+        const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
         return {
           hoverExpandGroupId: null,
           preview: {
             kind: 'bot',
             target,
-            line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+            line: edgeY !== null ? toLineRect(edgeY) : null,
+            lineLabel: posLabel,
             highlightGroupId: null,
-            highlightUngrouped: rows.length === 0 || drag.sourceGroupId !== null,
-            hintLabel: drag.sourceGroupId !== null ? '移至「全部智能体」' : null,
+            highlightUngrouped: rows.length === 0 || isDetaching,
+            blockedSection: null,
+            hintLabel: changed
+              ? isDetaching
+                ? `移出分组 · ${posLabel}`
+                : `放到「全部智能体」${posLabel}`
+              : isDetaching
+                ? '移至「全部智能体」'
+                : '当前位置（上下拖动调整）',
+            hintTone: changed || isDetaching ? 'valid' : 'neutral',
           },
         };
       }
@@ -330,9 +380,12 @@ export function evaluateSidebarDropPreview(params: {
             kind: 'bot',
             target: willMoveIntoGroup ? target : null,
             line: null,
+            lineLabel: null,
             highlightGroupId: group.id,
             highlightUngrouped: false,
+            blockedSection: null,
             hintLabel: willMoveIntoGroup ? `放入「${group.name}」末尾` : `已在「${group.name}」（悬停展开排序）`,
+            hintTone: willMoveIntoGroup ? 'valid' : 'neutral',
           },
         };
       }
@@ -345,9 +398,12 @@ export function evaluateSidebarDropPreview(params: {
             kind: 'bot',
             target,
             line: null,
+            lineLabel: null,
             highlightGroupId: group.id,
             highlightUngrouped: false,
+            blockedSection: null,
             hintLabel: `放入「${group.name}」`,
+            hintTone: 'valid',
           },
         };
       }
@@ -355,16 +411,26 @@ export function evaluateSidebarDropPreview(params: {
       const index = computeIndexFromRects(rowRects, clientY);
       const target: BotDropTarget = { section: 'group', groupId: group.id, index };
       const plan = planBotReorder({ bots, groups, botId: drag.bot.id, target });
-      const edgeY = plan.ok && plan.changed ? computeLineYForRects(rowRects, index) : null;
+      const changed = plan.ok && plan.changed;
+      const edgeY = changed ? computeLineYForRects(rowRects, index) : null;
+      const isCrossGroup = drag.sourceGroupId !== group.id;
+      const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
       return {
         hoverExpandGroupId: null,
         preview: {
           kind: 'bot',
           target,
-          line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
-          highlightGroupId: drag.sourceGroupId !== group.id ? group.id : null,
+          line: edgeY !== null ? toLineRect(edgeY) : null,
+          lineLabel: posLabel,
+          highlightGroupId: isCrossGroup ? group.id : null,
           highlightUngrouped: false,
-          hintLabel: drag.sourceGroupId !== group.id ? `移至「${group.name}」` : null,
+          blockedSection: null,
+          hintLabel: changed
+            ? `移至「${group.name}」${posLabel}`
+            : isCrossGroup
+              ? `移至「${group.name}」`
+              : '当前位置（上下拖动调整）',
+          hintTone: changed || isCrossGroup ? 'valid' : 'neutral',
         },
       };
     }
@@ -378,9 +444,12 @@ export function evaluateSidebarDropPreview(params: {
           kind: 'bot',
           target,
           line: null,
+          lineLabel: null,
           highlightGroupId: null,
           highlightUngrouped: true,
+          blockedSection: null,
           hintLabel: '移出分组到「全部智能体」',
+          hintTone: 'valid',
         },
       };
     }
@@ -388,16 +457,28 @@ export function evaluateSidebarDropPreview(params: {
     const index = computeIndexFromRects(rows, clientY);
     const target: BotDropTarget = { section: 'ungrouped', index };
     const plan = planBotReorder({ bots, groups, botId: drag.bot.id, target });
-    const edgeY = plan.ok && plan.changed ? computeLineYForRects(rows, index) : null;
+    const changed = plan.ok && plan.changed;
+    const edgeY = changed ? computeLineYForRects(rows, index) : null;
+    const isDetaching = drag.sourceGroupId !== null;
+    const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
     return {
       hoverExpandGroupId: null,
       preview: {
         kind: 'bot',
         target,
-        line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
+        line: edgeY !== null ? toLineRect(edgeY) : null,
+        lineLabel: posLabel,
         highlightGroupId: null,
-        highlightUngrouped: drag.sourceGroupId !== null,
-        hintLabel: drag.sourceGroupId !== null ? '移出分组到「全部智能体」' : null,
+        highlightUngrouped: isDetaching,
+        blockedSection: null,
+        hintLabel: changed
+          ? isDetaching
+            ? `移出分组 · ${posLabel}`
+            : `移至${posLabel}`
+          : isDetaching
+            ? '移出分组到「全部智能体」'
+            : '当前位置（上下拖动调整）',
+        hintTone: changed || isDetaching ? 'valid' : 'neutral',
       },
     };
   }
@@ -424,7 +505,9 @@ export function evaluateSidebarDropPreview(params: {
         isPinned: drag.isPinned,
         targetIndex: null,
         line: null,
+        lineLabel: null,
         hintLabel,
+        hintTone: 'blocked',
       },
     };
   }
@@ -433,16 +516,24 @@ export function evaluateSidebarDropPreview(params: {
   const hitRects = samePartition.map((s) => s.headerRect ?? s.rect);
   const targetIndex = computeIndexFromRects(hitRects, clientY);
   const plan = planGroupReorder({ groups, groupId: drag.group.id, targetIndex });
+  const changed = plan.ok && plan.changed;
   const blockRects = samePartition.map((s) => s.rect);
-  const edgeY = plan.ok && plan.changed ? computeLineYForRects(blockRects, targetIndex) : null;
+  const edgeY = changed ? computeLineYForRects(blockRects, targetIndex) : null;
+  const posLabel = changed ? `移至第 ${plan.insertIndex + 1} 位` : null;
   return {
     hoverExpandGroupId: null,
     preview: {
       kind: 'group',
       isPinned: drag.isPinned,
       targetIndex,
-      line: edgeY !== null ? { top: toRelTop(edgeY), left: lineLeft, width: lineWidth } : null,
-      hintLabel: null,
+      line: edgeY !== null ? toLineRect(edgeY) : null,
+      lineLabel: posLabel,
+      hintLabel: changed
+        ? posLabel
+        : samePartition.length <= 1
+          ? '当前分区仅 1 个分组'
+          : '当前位置（上下拖动调序）',
+      hintTone: changed ? 'valid' : 'neutral',
     },
   };
 }
@@ -650,14 +741,15 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
     [clearHoverExpand, scheduleHoverExpand],
   );
 
-  // 折叠分组悬停自动展开（collapseKey 变化）或列表更新后，下一帧按最新布局重算指示线落点
+  const hasActiveDrag = Boolean(activeDrag);
+  // 折叠分组悬停自动展开（collapseKey 变化）、起拖后挂载空未分组区或列表更新后，下一帧按最新布局重算指示线落点
   useEffect(() => {
     if (!activeDragRef.current) return;
     const raf = requestAnimationFrame(() => {
       updateDropPreview(lastPointerRef.current.x, lastPointerRef.current.y);
     });
     return () => cancelAnimationFrame(raf);
-  }, [sortedGroups, groupMap, ungroupedBots, collapseKey, updateDropPreview]);
+  }, [hasActiveDrag, sortedGroups, groupMap, ungroupedBots, collapseKey, updateDropPreview]);
 
   // 键盘 Alt+↑/↓ 调序导致 DOM 节点移动后恢复焦点并滚入可视区
   useEffect(() => {
@@ -782,6 +874,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
 
   const activatePendingDrag = useCallback(
     (pending: PendingDrag, x: number, y: number) => {
+      const containerRight = scrollContainerRef.current?.getBoundingClientRect().right;
       if (pending.kind === 'bot' && pending.bot) {
         const drag: ActiveSidebarDrag = {
           kind: 'bot',
@@ -792,6 +885,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
           pointerX: x,
           pointerY: y,
           width: pending.width,
+          containerRight,
         };
         activeDragRef.current = drag;
         setActiveDrag(drag);
@@ -804,6 +898,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
           pointerX: x,
           pointerY: y,
           width: pending.width,
+          containerRight,
         };
         activeDragRef.current = drag;
         setActiveDrag(drag);

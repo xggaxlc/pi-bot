@@ -14,6 +14,8 @@ const { app, platform } = await import('../src/server.js');
 const { DomainStore } = await import('../src/domain/store.js');
 
 const { Sidebar } = await importWeb<{ Sidebar: any }>('features/sidebar/Sidebar');
+const { SidebarBotList } = await importWeb<{ SidebarBotList: any }>('features/sidebar/SidebarBotList');
+const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
 const {
   groupUnpinnedBots,
   planBotReorder,
@@ -491,6 +493,9 @@ test('Sidebar SSR 渲染：按 pinnedOrder / sortOrder 输出正确 DOM 顺序�
   assert.ok(html.indexOf('未分组一') < html.indexOf('未分组二'), '全部智能体按 sortOrder 渲染');
   assert.ok(html.indexOf('工作组') < html.indexOf('第二组'), '置顶分组优先于未置顶分组');
   assert.ok(html.includes('data-bot-row="b-first"'), '可见 Bot 行带有拖拽标记');
+  assert.ok(html.includes('data-drag-grip="bot"'), '可拖拽 Bot 行应渲染拖拽把手图标');
+  assert.ok(html.includes('data-drag-grip="group"'), '可拖拽分组标题应渲染拖拽把手图标');
+  assert.ok(html.includes('aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'), '可拖拽项声明键盘调序快捷键');
   assert.ok(html.includes('data-drop-group-id="g-work"'), '分组带有放置目标标记');
   assert.ok(html.includes('aria-live="polite"'), '包含排序播报 live region');
 });
@@ -638,6 +643,7 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     isGroupCollapsed: (id) => id === 'g2',
   });
   assert.equal(outX.preview?.kind === 'bot' && outX.preview.target, null);
+  assert.equal(outX.preview?.hintTone, 'cancel');
   assert.equal(outX.hoverExpandGroupId, null);
 
   // 2. 拖到折叠分组 g2 标题栏 → 既支持松手进末尾，又触发 hoverExpandGroupId='g2'
@@ -652,6 +658,7 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     isGroupCollapsed: (id) => id === 'g2',
   });
   assert.equal(overCollapsed.hoverExpandGroupId, 'g2');
+  assert.equal(overCollapsed.preview?.hintTone, 'valid');
   assert.deepEqual(overCollapsed.preview?.kind === 'bot' && overCollapsed.preview.target, {
     section: 'group',
     groupId: 'g2',
@@ -684,6 +691,8 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     index: 0,
   });
   assert.ok(afterExpand.preview?.line, '展开后应算出精确指示线');
+  assert.equal(afterExpand.preview?.lineLabel, '第 1 位');
+  assert.equal(afterExpand.preview?.hintTone, 'valid');
 
   // 4. 拖到空「全部智能体」虚线区 → target.section='ungrouped'
   const overUngrouped = evaluateSidebarDropPreview({
@@ -701,7 +710,7 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     index: 0,
   });
 
-  // 5. 拖到「已隐藏」区域不应误落入全部智能体
+  // 5. 拖到「已隐藏」与「置顶」区域不应误落入全部智能体，且应标明 blockedSection 与 blocked 语气
   const overHidden = evaluateSidebarDropPreview({
     drag: draggingB1,
     clientX: 100,
@@ -713,6 +722,22 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     isGroupCollapsed: () => false,
   });
   assert.equal(overHidden.preview?.kind === 'bot' && overHidden.preview.target, null);
+  assert.equal(overHidden.preview?.kind === 'bot' && overHidden.preview.blockedSection, 'hidden');
+  assert.equal(overHidden.preview?.hintTone, 'blocked');
+
+  const overPinnedBlocked = evaluateSidebarDropPreview({
+    drag: draggingB1,
+    clientX: 100,
+    clientY: 40,
+    layout: baseLayout,
+    bots,
+    groups,
+    groupMap,
+    isGroupCollapsed: () => false,
+  });
+  assert.equal(overPinnedBlocked.preview?.kind === 'bot' && overPinnedBlocked.preview.target, null);
+  assert.equal(overPinnedBlocked.preview?.kind === 'bot' && overPinnedBlocked.preview.blockedSection, 'pinned');
+  assert.equal(overPinnedBlocked.preview?.hintTone, 'blocked');
 
   // 6. 置顶 Bot 拖出置顶区 → target=null
   const draggingPinned = {
@@ -736,6 +761,7 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
     isGroupCollapsed: () => false,
   });
   assert.equal(pinnedOut.preview?.kind === 'bot' && pinnedOut.preview.target, null);
+  assert.equal(pinnedOut.preview?.hintTone, 'blocked');
 
   // 7. 分组拖拽按标题栏中线换位（高展开分组也能在拖过标题栏后就换位）
   const draggingGroupG1 = {
@@ -759,10 +785,119 @@ test('拖拽几何落点与结构校验：水平越界取消、折叠分组悬�
   });
   assert.equal(groupReorder.preview?.kind === 'group' && groupReorder.preview.targetIndex, 2);
   assert.ok(groupReorder.preview?.line);
+  assert.equal(groupReorder.preview?.lineLabel, '移至第 2 位');
+  assert.equal(groupReorder.preview?.hintTone, 'valid');
 
   // 8. 结构检查：SidebarBotList 中 absolute 指示线与 sr-only 必须位于 space-y-4 外层，避免被注入 +16px margin-top
   const listSrc = readWebSource('features/sidebar/SidebarBotList.tsx');
   const lineIdx = listSrc.indexOf('dropPreview?.line');
   const spaceY4Idx = listSrc.indexOf('<div className="space-y-4">');
   assert.ok(lineIdx > 0 && spaceY4Idx > lineIdx, '指示线与 sr-only 必须放在 space-y-4 外部');
+  const groupSrc = readWebSource('features/sidebar/SidebarGroupRow.tsx');
+  assert.equal(
+    listSrc.includes('var(--accent-brand-soft)_') || groupSrc.includes('var(--accent-brand-soft)_'),
+    false,
+    '高亮背景不得再对已半透明的 --accent-brand-soft 二次稀释导致透明到看不见',
+  );
+});
+
+test('拖拽激活态渲染：落点线位置标签、分组移入徽标、禁放区提示与被拖行占位框', async () => {
+  const groups = [
+    { id: 'g1', name: '工作', createdAt: 1, updatedAt: 1 },
+    { id: 'g2', name: '项目', createdAt: 2, updatedAt: 2 },
+  ];
+  const pinnedBot = { id: 'p1', name: '置顶一号', pinned: true, group: null, createdAt: 1, updatedAt: 1 };
+  const bot1 = { id: 'b1', name: '工作甲', group: 'g1', sortOrder: 0, createdAt: 2, updatedAt: 2 };
+  const bot2 = { id: 'b2', name: '项目甲', group: 'g2', sortOrder: 0, createdAt: 3, updatedAt: 3 };
+  const hiddenBot = { id: 'h1', name: '隐藏甲', hidden: true, group: null, createdAt: 4, updatedAt: 4 };
+  const groupMap = new Map([
+    ['g1', [bot1]],
+    ['g2', [bot2]],
+  ]);
+
+  const baseListProps = {
+    normalizedQuery: '',
+    filteredBots: [],
+    pinnedBots: [pinnedBot],
+    sortedGroups: groups,
+    groupMap,
+    ungroupedBots: [],
+    hiddenBots: [hiddenBot],
+    showHidden: false,
+    onToggleShowHidden: () => {},
+    unreadByBot: {},
+    activeBotId: 'b1',
+    isGroupCollapsed: (id: string) => id === 'g2',
+    onToggleGroup: () => {},
+    onToggleGroupPin: () => {},
+    canReorderGroups: true,
+    activeDrag: {
+      kind: 'bot' as const,
+      bot: bot1,
+      isPinned: false,
+      sourceGroupId: 'g1',
+      pointerId: 1,
+      pointerX: 80,
+      pointerY: 140,
+      width: 220,
+    },
+    renderBotItem: (bot: any, opts?: { draggable?: boolean }) =>
+      h(SidebarBotRow, {
+        key: bot.id,
+        bot,
+        isActive: bot.id === 'b1',
+        running: false,
+        unread: 0,
+        pendingApprovalsCount: 0,
+        botSchedules: [],
+        canDrag: Boolean(opts?.draggable),
+        isDragging: bot.id === 'b1',
+        onSelect: () => {},
+        menuContent: null,
+      }),
+  };
+
+  // 1. 移入折叠分组：显示「放入末尾」、落点指示线与位置徽标、空未分组区「拖到此处移出分组」
+  const collapsedHtml = await renderUi(
+    h(SidebarBotList, {
+      ...baseListProps,
+      dropPreview: {
+        kind: 'bot',
+        target: { section: 'group', groupId: 'g2', index: 1 },
+        line: { top: 64, left: 8, width: 220, viewportTop: 64 },
+        lineLabel: '第 1 位',
+        highlightGroupId: 'g2',
+        highlightUngrouped: false,
+        blockedSection: null,
+        hintLabel: '放入「项目」末尾',
+        hintTone: 'valid',
+      },
+    }),
+  );
+  assert.ok(collapsedHtml.includes('data-drop-line="true"'), '应渲染显式落点指示线');
+  assert.ok(collapsedHtml.includes('第 1 位'), '指示线旁应显示落点位次徽标');
+  assert.ok(collapsedHtml.includes('放入末尾'), '折叠分组作为可移入目标时应显示「放入末尾」');
+  assert.ok(collapsedHtml.includes('拖到此处移出分组'), '未悬停空未分组区应提示可拖入移出分组');
+  assert.ok(collapsedHtml.includes('border-dashed'), '被拖动的 Bot 原始行应显示虚线占位框');
+
+  // 2. 移入展开的非空分组：显示「移入此组」；悬停禁放置顶区：显示「不可移入」
+  const expandedAndBlockedHtml = await renderUi(
+    h(SidebarBotList, {
+      ...baseListProps,
+      isGroupCollapsed: () => false,
+      dropPreview: {
+        kind: 'bot',
+        target: null,
+        line: null,
+        lineLabel: null,
+        highlightGroupId: 'g2',
+        highlightUngrouped: false,
+        blockedSection: 'pinned',
+        hintLabel: '置顶区不接收拖拽移入',
+        hintTone: 'blocked',
+      },
+    }),
+  );
+  assert.ok(expandedAndBlockedHtml.includes('移入此组'), '展开分组作为跨组目标时应在标题栏显示「移入此组」');
+  assert.ok(expandedAndBlockedHtml.includes('不可移入'), '非置顶 Bot 悬停置顶区时应显示「不可移入」');
 });
