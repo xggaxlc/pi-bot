@@ -37,6 +37,7 @@ import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { ArrowDown, X } from 'lucide-react';
 import { TranscriptErrorState, TranscriptLoadingState, TranscriptSyncErrorBanner } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
@@ -204,7 +205,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const storeLiveState = useSlice((state) => state.threads.live);
   const liveState = liveStateProp !== undefined ? liveStateProp : storeLiveState;
   const {
-    rightPanelOpen,
+    rightPanelOpen: rightPanelOpenRaw,
     updateRightPanelOpen,
     scheduleModalOpen,
     setScheduleModalOpen,
@@ -217,16 +218,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     openSchedulesInspector,
   } = useInspectorPanel(focusSchedulesSeq);
 
-  const [desktopOpen, setDesktopOpen] = useState(false);
+  const [desktopOpenRaw, setDesktopOpenRaw] = useState(false);
+  const desktopPresence = usePresence(desktopOpenRaw, 170);
+  const rightPanelPresence = usePresence(rightPanelOpenRaw, 170);
+  const desktopOpen = desktopPresence.present;
+  const rightPanelOpen = rightPanelPresence.present;
   const updateDesktopOpen = useCallback((next: boolean) => {
-    setDesktopOpen(next);
+    setDesktopOpenRaw(next);
   }, []);
   const lastToggleDesktopSeqRef = useRef(toggleDesktopSeq);
   useEffect(() => {
     if (toggleDesktopSeq !== lastToggleDesktopSeqRef.current) {
       lastToggleDesktopSeqRef.current = toggleDesktopSeq;
       if (toggleDesktopSeq > 0) {
-        setDesktopOpen((prev) => !prev);
+        setDesktopOpenRaw((prev) => !prev);
       }
     }
   }, [toggleDesktopSeq]);
@@ -315,6 +320,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const reply = replyTarget && replyTarget.conversationId === activeConversationId
     ? { entryId: replyTarget.id, preview: replyTarget.text.trim().slice(0, 2000) }
     : undefined;
+  const replyPresence = usePresenceValue(reply, 120);
+  const scrollToBottomPresence = usePresence(scroll.showScrollToBottom, 130);
   useEffect(() => {
     setReplyTarget(null);
     setHistoryTarget(null);
@@ -343,6 +350,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [composerPrefill, setComposerPrefill] = useState<{ seq: number; text: string } | null>(null);
   const prefillSeqRef = useRef(0);
   const [extCommandError, setExtCommandError] = useState<string | null>(null);
+  const extCommandErrorPresence = usePresenceValue(extCommandError || null, 120);
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
   useEffect(() => {
@@ -458,8 +466,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
         runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
         stoppableCount={ctrl.stoppableCount}
-        desktopOpen={desktopOpen}
-        rightPanelOpen={rightPanelOpen}
+        desktopOpen={desktopOpenRaw}
+        rightPanelOpen={rightPanelOpenRaw}
         hasRunningTasks={tasks.some((t) => t.status === 'running')}
         transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
         transcriptSyncStartedAt={transcriptSyncStartedAt}
@@ -469,8 +477,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onOpenSchedulesInspector={openSchedulesInspector}
         onOpenStopAll={() => ctrl.setStopAllOpen(true)}
         onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
-        onToggleDesktop={() => updateDesktopOpen(!desktopOpen)}
-        onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpen)}
+        onToggleDesktop={() => updateDesktopOpen(!desktopOpenRaw)}
+        onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
       />
 
       <OtherApprovalsBanner
@@ -573,13 +581,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </div>
             </div>
 
-            {scroll.showScrollToBottom && (
+            {scrollToBottomPresence.present && (
               <Hint label="回到底部">
                 <button
                   type="button"
                   onClick={scroll.handleScrollToBottomClick}
                   aria-label="回到底部"
-                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+                  aria-hidden={!scrollToBottomPresence.visible || undefined}
+                  tabIndex={!scrollToBottomPresence.visible ? -1 : undefined}
+                  className={`absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-[color,background-color,transform] duration-150 cursor-pointer select-none ${
+                    scrollToBottomPresence.visible ? 'animate-toast-in' : 'animate-toast-out pointer-events-none'
+                  }`}
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
@@ -607,24 +619,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 />
               )}
 
-              {reply && (
-                <div className="mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] py-0.5 pl-3 pr-2.5 text-xs text-[var(--text-secondary)]">
-                  <button type="button" onClick={() => handleLocateReply(reply.entryId)}
-                    className="min-w-0 flex-1 truncate py-1.5 text-left cursor-pointer hover:text-[var(--text-primary)]">
-                    回复：{reply.preview}
+              {replyPresence.present && replyPresence.value && (
+                <div
+                  aria-hidden={!replyPresence.visible || undefined}
+                  className={`mb-1.5 flex items-center gap-1 rounded-md border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] py-0.5 pl-3 pr-2.5 text-xs text-[var(--text-secondary)] ${
+                    replyPresence.visible ? 'animate-banner-in' : 'animate-banner-out pointer-events-none'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleLocateReply(replyPresence.value!.entryId)}
+                    className="min-w-0 flex-1 truncate py-1.5 text-left cursor-pointer hover:text-[var(--text-primary)]"
+                  >
+                    回复：{replyPresence.value.preview}
                   </button>
-                  <button type="button" aria-label="取消回复" onClick={() => setReplyTarget(null)}
-                    className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer">
+                  <button
+                    type="button"
+                    aria-label="取消回复"
+                    onClick={() => setReplyTarget(null)}
+                    className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
-              {extCommandError && (
+              {extCommandErrorPresence.present && extCommandErrorPresence.value && (
                 <div
                   role="alert"
-                  className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300"
+                  aria-hidden={!extCommandErrorPresence.visible || undefined}
+                  className={`mb-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300 ${
+                    extCommandErrorPresence.visible ? 'animate-banner-in' : 'animate-banner-out pointer-events-none'
+                  }`}
                 >
-                  <span className="min-w-0 truncate">{extCommandError}</span>
+                  <span className="min-w-0 truncate">{extCommandErrorPresence.value}</span>
                   <button
                     type="button"
                     aria-label="关闭错误提示"
@@ -664,7 +691,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <ErrorBoundary title="电脑桌面面板加载异常">
             <Suspense fallback={<InspectorSkeleton />}>
               <DesktopPanel
-                open={desktopOpen}
+                open={desktopPresence.visible}
                 onClose={() => updateDesktopOpen(false)}
               />
             </Suspense>
@@ -676,7 +703,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <ErrorBoundary title="工作台面板加载异常">
             <Suspense fallback={<InspectorSkeleton />}>
               <RightTaskPanel
-                open={rightPanelOpen}
+                open={rightPanelPresence.visible}
                 onClose={() => updateRightPanelOpen(false)}
                 tasks={tasks}
                 allBots={allBots}

@@ -24,6 +24,7 @@ import {
 } from '../../lib/extensionCommands';
 import { Clock, OctagonX, Plus, RotateCcw, Settings2, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
+import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
 import { SlashCommandMenu, type SlashActionItem } from './composer/SlashCommandMenu';
 
@@ -202,6 +203,7 @@ export const Composer: React.FC<ComposerProps> = ({
   // 切换草稿 / 首次挂载后要按内容重算一次高度（长草稿不能显示成单行，空草稿不能撑高）。
   const measureAfterSwapRef = useRef(true);
   const [dragging, setDragging] = useState(false);
+  const draggingOverlay = usePresence(dragging, 120);
   const localTextareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef ?? localTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -663,8 +665,13 @@ export const Composer: React.FC<ComposerProps> = ({
           onDropRejected?.(EMPTY_DROP_ERROR);
         }}
       >
-        {dragging && (
-          <div className="pointer-events-none absolute inset-1 z-20 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
+        {draggingOverlay.present && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-1 z-20 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] transition-transform duration-150 ease-out ${
+              draggingOverlay.visible ? 'animate-in fade-in scale-100' : 'animate-out fade-out scale-[0.98]'
+            }`}
+          >
             <Upload className="w-4 h-4" />
             <span>松开以上传文件</span>
           </div>

@@ -9,7 +9,7 @@
  * 状态文案与颜色分别来自 `copy/status.ts` 与 `ui/StatusBadge`，不在这里另写一套。
  */
 import React from 'react';
-import { ChevronDown, ChevronRight, Bot, Cpu, Sparkles, Gauge } from 'lucide-react';
+import { ChevronDown, Bot, Cpu, Sparkles, Gauge } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
@@ -174,7 +174,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   return (
     <>
       <div className="my-2 pl-11 flex justify-start max-w-full min-w-0" data-work-card="">
-      <div className={`border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)] w-full`}>
+      <div className={`border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)] w-full transition-[border-color,box-shadow] duration-200`}>
         <div className="p-3">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -273,7 +273,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 aria-expanded={expanded}
                 className="flex items-center gap-0.5 hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
               >
-                {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                <ChevronDown
+                  className={`w-3 h-3 transition-transform duration-150 ${expanded ? 'rotate-0' : '-rotate-90'}`}
+                />
                 <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
               </button>
               {elapsedLabel ? (

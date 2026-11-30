@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Maximize2 } from 'lucide-react';
+import { ChevronDown, Maximize2 } from 'lucide-react';
 import { getToolLabel } from '../../lib/processGroup';
 import { getToolInputSummary, hasToolArgsContent } from '../../lib/toolDisplay';
 import { api } from '../../lib/api';
@@ -7,6 +7,7 @@ import { entryContentPath } from '../../lib/entryThinking';
 import { patchEntryText } from '../../app/appStore';
 import { StatusTag, ToolInvocationPanel, ToolStepIcon } from './ToolInvocationPanel';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
+import { CollapsibleContent } from './ProcessStepGroup';
 
 interface ToolExecutionCardProps {
   toolName?: string;
@@ -120,7 +121,9 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               {header}
               <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] flex-shrink-0">
                 <span>{open ? '收起' : '详情'}</span>
-                {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${open ? 'rotate-0' : '-rotate-90'}`}
+                />
               </div>
             </button>
             <button
@@ -138,31 +141,33 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
           <div className="w-full flex items-center px-3 py-1.5 text-left">{header}</div>
         )}
 
-        {expanded && (
-          <ToolInvocationPanel
-            embedded
-            toolName={toolName}
-            toolArgs={resolvedArgs}
-            toolArgsChars={toolArgsChars}
-            output={resolvedText}
-            loading={loading}
-            error={error}
-            retrySlot={
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setRetryNonce((n) => n + 1);
-                }}
-                className="underline hover:opacity-80 cursor-pointer"
-              >
-                重试
-              </button>
-            }
-            failed={isFailed}
-            status={mappedStatus}
-            onEnlarge={() => setZoomOpen(true)}
-          />
+        {hasDetail && (
+          <CollapsibleContent open={open}>
+            <ToolInvocationPanel
+              embedded
+              toolName={toolName}
+              toolArgs={resolvedArgs}
+              toolArgsChars={toolArgsChars}
+              output={resolvedText}
+              loading={loading}
+              error={error}
+              retrySlot={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setRetryNonce((n) => n + 1);
+                  }}
+                  className="underline hover:opacity-80 cursor-pointer"
+                >
+                  重试
+                </button>
+              }
+              failed={isFailed}
+              status={mappedStatus}
+              onEnlarge={() => setZoomOpen(true)}
+            />
+          </CollapsibleContent>
         )}
       </div>
 
