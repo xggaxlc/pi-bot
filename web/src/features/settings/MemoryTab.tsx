@@ -17,7 +17,7 @@ import type { MemoryEntryMeta } from '../../lib/memoryMeta';
  * 2. **journal**：`bots/<id>/memory/journal/YYYY-MM-DD.md` 按日期**倒序**列出来，一天一段。空目录给一句
  *    人话 + 目录路径，不许白屏、不许「undefined」。
  *
- * 分两层（同 `UsageSection` / `ScheduleTab`）：`MemoryTabView` 只吃三态、没有 effect、不发请求，
+ * 分两层（同 `UsageTab` / `ScheduleTab`）：`MemoryTabView` 只吃三态、没有 effect、不发请求，
  * 单测用 `renderToStaticMarkup` 直接喂状态就能钉住显示口径（`test/web-render-memory-tab.test.ts`）；
  * `MemoryTab` 才是拿数据的那一层。整个文件在 `SettingsModal` 里是 `lazy(() => import('./MemoryTab'))`
  * 的独立 chunk —— 设置弹窗本体已经 38.4 KiB（预算 42.0），不能再往里塞。

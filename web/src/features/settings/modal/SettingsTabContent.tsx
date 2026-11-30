@@ -17,6 +17,7 @@ const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.Sk
 const TemplatesPanel = lazy(() => import('../TemplatesPanel').then((m) => ({ default: m.TemplatesPanel })));
 const AboutTab = lazy(() => import('../AboutTab').then((m) => ({ default: m.AboutTab })));
 const ScheduleTab = lazy(() => import('../ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
+const UsageTab = lazy(() => import('../UsageTab').then((m) => ({ default: m.UsageTab })));
 
 interface SettingsTabContentProps {
   form: ReturnType<typeof useSettingsForm>;
@@ -95,6 +96,13 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label="正在读定时任务…" />}>
         <ScheduleTab bots={form.bots} />
+      </Suspense>
+    );
+  }
+  if (tab === 'usage') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在读用量…" />}>
+        <UsageTab bots={form.bots} />
       </Suspense>
     );
   }
@@ -199,7 +207,6 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       restoring={form.restoring}
       onReloadMaintenance={() => void form.loadMaintenance()}
       onRestoreFromTrash={(dirname) => void form.restoreFromTrash(dirname)}
-      bots={form.bots}
     />
   );
 };

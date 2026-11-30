@@ -1,12 +1,12 @@
 /**
- * R-03（G-7 用量视图 / D193）的显示口径。
+ * G-7 用量页签（`UsageTab` / `UsageChart`）的显示口径、趋势计算与接线断言。
  *
  * 基座是 W-c0 的 `test/helpers/web.ts`（`react-dom/server.renderToStaticMarkup`：不跑 effect、不处理点击），
- * 所以这里测的是**纯展示**那一层 `UsageTableView`（三态进、HTML 出）。连服务的 `UsageSection` 只多一个
- * `useEffect` + `api()`，挂的就是这个组件，显示口径一模一样。
+ * 所以这里测的是**纯展示**那一层 `UsageTabView` / `UsageChart`（三态进、HTML 出）与纯函数工具。连服务的 `UsageTab`
+ * 只多一个 `useEffect` + `api()`，挂的就是这个组件，显示口径一模一样。
  *
- * 四条口径各有用例，其中三条是**反控**（写错就红）：
- * 1. `cacheHitRatio: null`（零分母）→ `—`，页面上**不许出现 `0%`**。零分母不是零命中。
+ * 四条反控（写错就红）：
+ * 1. `cacheHitRatio: null`（零分母）→ `—`，页面上**不许出现 `0%`**（含汇总条、图表、表格）。零分母不是零命中。
  * 2. `estimated: 1` 的行必须有「估算」标记，精确行不许有。
  * 3. 500 `usage_unavailable` 只给「稍后重试」，页面上**不许出现** `SQLITE_` / `no such table` / 表名。
  * 4. 400 `invalid_range` 给对应那句，不许串到 500 的文案上。
@@ -15,14 +15,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
-import { findLazyWirings, findMounts, findStaticImports } from './helpers/web-ast.js';
+import { findMounts, findStaticImports } from './helpers/web-ast.js';
+import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
-const { UsageTableView } = await importWeb<{ UsageTableView: any }>('features/settings/UsageSection');
+const { UsageTab, UsageTabView } = await importWeb<{ UsageTab: any; UsageTabView: any }>(
+  'features/settings/UsageTab',
+);
+const { UsageChart } = await importWeb<{ UsageChart: any }>('features/settings/UsageChart');
 const usageLib = await importWeb<{
+  buildLineSegments: <T>(items: readonly T[], getValue: (item: T) => number | null | undefined) => any[];
+  buildUsageChartSeries: (payload: any) => any[];
+  formatAxisCost: (value: number) => string;
   formatCacheHitRatio: (ratio: number | null | undefined) => string;
+  formatCompactTokens: (value: number) => string;
+  formatShortChartDay: (day: string) => string;
   formatTtft: (ttftMs: number | null | undefined) => { value: string; unit: 'ms' | 's' } | null;
   formatUsageCost: (value: number) => string;
   formatUsageTokens: (value: number) => string;
+  niceAxisScale: (maxValue: number, options?: { tickCount?: number; minStep?: number }) => { max: number; ticks: number[] };
+  shiftUsageDay: (day: string, deltaDays: number) => string;
   usageErrorText: (code?: string) => string;
   USAGE_ERROR_TEXT: Record<string, string>;
 }>('lib/usage');
@@ -81,65 +92,105 @@ const payloadOf = (rows: any[]): any => ({
   total: totalOf(rows),
 });
 
-const render = (view: any): Promise<string> =>
-  renderUi(h(UsageTableView, { view, bots: BOTS, filters: FILTERS }));
+const render = (view: any, extra: Record<string, unknown> = {}): Promise<string> =>
+  renderUi(h(UsageTabView, { view, bots: BOTS, filters: FILTERS, ...extra }));
 
 const countOf = (html: string, needle: string): number => html.split(needle).length - 1;
 
-/**
- * 某一行自己的 HTML（从那个 `<tr>` 到它的 `</tr>`）。
- *
- * `needle` 按 `>${needle}` 找：标题里也有「2026-11-12 ~」这种字样，直接 `indexOf(day)` 会命中标题、切错行。
- */
-const rowHtml = (html: string, needle: string): string => {
-  const at = html.indexOf(`>${needle}`);
-  assert.ok(at >= 0, `页面上找不到 ${needle} 这一行：${html.slice(0, 400)}`);
-  const start = html.lastIndexOf('<tr', at);
-  const end = html.indexOf('</tr>', at);
+/** 截取明细表 HTML，避免图表或标题里的相同日期/文字干扰行序断言。 */
+const tableHtmlOf = (html: string): string => {
+  const start = html.indexOf('data-testid="usage-table"');
+  assert.ok(start >= 0, '找不到 usage-table');
+  const end = html.indexOf('</table>', start);
   return html.slice(start, end);
 };
 
-/** 7 天，倒序（服务端 `ORDER BY day DESC`）；只有 11-09 那天有一笔是估的。 */
+/** 表格内某一行自己的 HTML（从 `<tr>` 到 `</tr>`）。 */
+const rowHtml = (html: string, needle: string): string => {
+  const tableHtml = tableHtmlOf(html);
+  const at = tableHtml.indexOf(`>${needle}`);
+  assert.ok(at >= 0, `表格里找不到 ${needle} 这一行：${tableHtml.slice(0, 400)}`);
+  const start = tableHtml.lastIndexOf('<tr', at);
+  const end = tableHtml.indexOf('</tr>', at);
+  return tableHtml.slice(start, end);
+};
+
+/** 7 天，倒序（服务端 `ORDER BY day DESC`）；只有 11-09 那天有一笔是估的，含千万/十亿级体量验证 B/M 展示。 */
 const DAYS = ['2026-11-12', '2026-11-11', '2026-11-10', '2026-11-09', '2026-11-08', '2026-11-07', '2026-11-06'];
 const WEEK = DAYS.map((day, index) =>
   row(day, {
-    input: 1_000 + index * 100,
-    cacheRead: 4_000,
-    cost: 0.5,
-    calls: index + 1,
+    input: 8_746_959 + index * 1_000_000,
+    output: 1_236_972,
+    cacheRead: 195_247_104,
+    cacheWrite: 0,
+    cost: index === 0 ? 0.0119 : 0,
+    calls: 1_985 + index * 100,
     estimated: index === 3 ? 1 : 0,
-    cacheHitRatio: 4_000 / 5_050,
+    cacheHitRatio: 0.957,
   }),
 );
 
-test('正常数据：7 行按天倒序、8 列、底部合计行', async () => {
+test('大数单位格式化：B / M / K 与进位边界不出现 1000K / 1000M', () => {
+  assert.equal(usageLib.formatCompactTokens(0), '0');
+  assert.equal(usageLib.formatCompactTokens(-10), '0');
+  assert.equal(usageLib.formatCompactTokens(Number.NaN), '0');
+  assert.equal(usageLib.formatCompactTokens(340), '340');
+  assert.equal(usageLib.formatCompactTokens(999.6), '1K');
+  assert.equal(usageLib.formatCompactTokens(1_200), '1.2K');
+  assert.equal(usageLib.formatCompactTokens(12_340), '12.3K');
+  assert.equal(usageLib.formatCompactTokens(699_681), '700K');
+  assert.equal(usageLib.formatCompactTokens(999_900), '1M');
+  assert.equal(usageLib.formatCompactTokens(8_746_959), '8.75M');
+  assert.equal(usageLib.formatCompactTokens(68_644_735), '68.6M');
+  assert.equal(usageLib.formatCompactTokens(195_247_104), '195M');
+  assert.equal(usageLib.formatCompactTokens(999_900_000), '1B');
+  assert.equal(usageLib.formatCompactTokens(1_378_356_992), '1.38B');
+  assert.equal(usageLib.formatCompactTokens(12_345_678_901), '12.3B');
+});
+
+test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、8 列、B/M 简写与精确 tooltip、底部合计行', async () => {
   const payload = payloadOf(WEEK);
   const html = await render({ status: 'ready', payload });
   const total = payload.total as any;
 
-  assert.equal(countOf(html, 'data-testid="usage-row"'), 7, '应当渲染出 7 行');
-  // 倒序：越新的日期越靠前（服务端已排好，前端只按给到的顺序画）。
-  const positions = DAYS.map((day) => html.indexOf(`>${day}`));
-  assert.ok(positions.every((at) => at >= 0), `7 天都要出现：${JSON.stringify(positions)}`);
+  // 汇总条 + 趋势图同时存在
+  assert.ok(html.includes('data-testid="usage-summary"'), '应当渲染汇总指标条');
+  assert.ok(html.includes('data-testid="usage-chart"'), '应当渲染趋势图表');
+  assert.ok(html.includes('<svg'), '趋势图应当渲染 SVG');
+  assert.ok(html.includes(usageLib.formatCompactTokens(total.totalTokens)), '汇总条展示总 Token（B/M 简写）');
+
+  // 表格：7 行倒序 + 8 列 + 底部合计
+  const tableHtml = tableHtmlOf(html);
+  assert.equal(countOf(tableHtml, 'data-testid="usage-row"'), 7, '应当渲染出 7 行');
+  const positions = DAYS.map((day) => tableHtml.indexOf(`>${day}`));
+  assert.ok(positions.every((at) => at >= 0), `7 天都要出现在表格中：${JSON.stringify(positions)}`);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, '行序必须与接口一致（倒序）');
 
-  // 合计行：第一列写「合计」，数字列是各行相加（不是最后一行的值）。
   const totalRow = rowHtml(html, '合计');
   assert.ok(totalRow.includes('data-testid="usage-total"'), '底部必须有合计行');
-  assert.equal(countOf(html, '</th>'), 8, '列数：日期 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 花费 / 缓存命中率');
+  assert.equal(countOf(tableHtml, '</th>'), 8, '列数：日期 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 花费 / 缓存命中率');
   for (const label of ['日期', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率']) {
-    assert.ok(html.includes(`>${label}</th>`), `表头缺列：${label}`);
+    assert.ok(tableHtml.includes(`>${label}</th>`), `表头缺列：${label}`);
   }
-  assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.input)), `合计行的输入列应当是 ${total.input}`);
+  // 默认简写模式展示 B / M，title 保留精确千分位数字
+  assert.ok(totalRow.includes(usageLib.formatCompactTokens(total.input)), `合计行输入应为简写 ${usageLib.formatCompactTokens(total.input)}`);
+  assert.ok(totalRow.includes(usageLib.formatCompactTokens(total.cacheRead)), `合计行缓存读应为 B 级简写 ${usageLib.formatCompactTokens(total.cacheRead)}`);
+  assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.cacheRead)), '简写态 cell title 应保留精确千分位数字');
   assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.calls)), `合计行的调用次数应当是 ${total.calls}`);
   assert.ok(totalRow.includes(usageLib.formatUsageCost(total.cost)), '合计行的花费应当是各行相加');
   assert.ok(totalRow.includes(usageLib.formatCacheHitRatio(total.cacheHitRatio)), '合计行的命中率用求和后的分子分母重算');
+
+  // 精确模式：切到 exact 时单元格展示完整千分位数字
+  const exactHtml = await render({ status: 'ready', payload }, { numberMode: 'exact' });
+  const exactTotalRow = rowHtml(exactHtml, '合计');
+  assert.ok(exactTotalRow.includes(`>${usageLib.formatUsageTokens(total.cacheRead)}</td>`));
 });
 
 test('估算标记：`estimated: 1` 的那一行有，精确行没有', async () => {
   const html = await render({ status: 'ready', payload: payloadOf(WEEK) });
+  const tableHtml = tableHtmlOf(html);
 
-  assert.equal(countOf(html, 'data-testid="usage-estimated"'), 1, '7 行里只有一天是估的');
+  assert.equal(countOf(tableHtml, 'data-testid="usage-estimated"'), 1, '7 行里只有一天是估的');
   assert.ok(rowHtml(html, '2026-11-09').includes('估算'), 'estimated: 1 的行必须带「估算」');
   for (const day of ['2026-11-12', '2026-11-11', '2026-11-10']) {
     assert.ok(!rowHtml(html, day).includes('估算'), `${day} 是实报，不许带「估算」`);
@@ -147,17 +198,65 @@ test('估算标记：`estimated: 1` 的那一行有，精确行没有', async ()
   assert.ok(html.includes('估算'), '页面上要能看见「估算」这两个字');
 });
 
-test('零分母：`cacheHitRatio: null` 显示 `—`，页面上不许出现 `0%`', async () => {
-  // 两天都有调用、但 cacheRead 与 prompt 都是 0（供应商没报缓存字段）→ 分母 0 → null。
+test('零分母：`cacheHitRatio: null` 显示 `—`，页面上（含汇总/图表/表格）不许出现 `0%`', async () => {
   const rows = [
     row('2026-11-12', { input: 0, cacheRead: 0, cacheWrite: 0, cacheHitRatio: null }),
     row('2026-11-11', { input: 0, cacheRead: 0, cacheWrite: 0, cacheHitRatio: null }),
   ];
-  const html = await render({ status: 'ready', payload: payloadOf(rows) });
+  const payload = payloadOf(rows);
 
-  // 两行 + 合计行，三处都必须是 —（合计行的分母同样是 0）。
-  assert.equal(countOf(html, '—'), 3, '行与合计行的命中率都该是 —');
-  assert.ok(!html.includes('0%'), `零分母不是零命中，页面上不许出现 0%：${html}`);
+  for (const metric of ['tokens', 'cacheHitRatio'] as const) {
+    const html = await render({ status: 'ready', payload }, { chartMetric: metric });
+    const tableHtml = tableHtmlOf(html);
+    assert.equal(countOf(tableHtml, '—'), 3, '表格两行与合计行的命中率都该是 —');
+    assert.doesNotMatch(
+      html,
+      /(?:^|[^0-9])0(?:\.0+)?%/,
+      `零分母不是零命中，metric=${metric} 时页面不许出现 0% / 0.0%：${html}`,
+    );
+  }
+});
+
+test('趋势图多指标（tokens / calls / cost / cacheHitRatio）与纯函数计算口径', async () => {
+  // 1. 时序补齐：服务端倒序且跳过无用量日，图表序列须转为正序并按天补 0
+  const sparse = payloadOf([
+    row('2026-11-12', { input: 200, cacheRead: 800, cacheHitRatio: 0.8 }),
+    row('2026-11-10', { input: 100, cacheRead: 0, cacheHitRatio: 0 }),
+  ]);
+  const series = usageLib.buildUsageChartSeries({ ...sparse, from: '2026-11-09', to: '2026-11-12' });
+  assert.deepEqual(series.map((item) => item.day), ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12']);
+  assert.equal(series[0].totalTokens, 0);
+  assert.equal(series[0].cacheHitRatio, null, '空缺日命中率必须是 null，不是 0');
+  assert.equal(series[2].totalTokens, 0);
+  assert.equal(series[3].input, 200);
+
+  // 2. 折线断点：null 不连成 0，只把非 null 段各自连线
+  const segments = usageLib.buildLineSegments(series, (item: any) => item.cacheHitRatio);
+  assert.equal(segments.length, 2, '11-10 与 11-12 被 11-11 的 null 断开成两段');
+  assert.equal(segments[0][0].value, 0);
+  assert.equal(segments[1][0].value, 0.8);
+
+  // 3. 坐标轴刻度：0 值稳健、整数最小步长生效、大数刻度整洁
+  assert.deepEqual(usageLib.niceAxisScale(0), { max: 0, ticks: [0] });
+  const bigScale = usageLib.niceAxisScale(255_854_720, { tickCount: 4, minStep: 1 });
+  assert.equal(bigScale.ticks[0], 0);
+  assert.equal(bigScale.ticks[3], 300_000_000);
+  const smallIntScale = usageLib.niceAxisScale(1, { tickCount: 4, minStep: 1 });
+  assert.ok(smallIntScale.ticks[1]! >= 1, '整数指标刻度不出现小数');
+
+  // 4. 四个指标模式 SSR 均正常渲染
+  const payload = payloadOf(WEEK);
+  for (const metric of ['tokens', 'calls', 'cost', 'cacheHitRatio'] as const) {
+    const chartHtml = await renderUi(h(UsageChart, { payload, metric }));
+    assert.ok(chartHtml.includes('data-testid="usage-chart"'));
+    assert.ok(chartHtml.includes('<svg'), `metric=${metric} 应渲染 SVG 趋势图`);
+  }
+
+  // 5. 全 $0 时花费图给出明确空提示而不是空白坐标
+  const zeroCostPayload = payloadOf([row('2026-11-12', { cost: 0 })]);
+  const zeroCostHtml = await renderUi(h(UsageChart, { payload: zeroCostPayload, metric: 'cost' }));
+  assert.ok(zeroCostHtml.includes('data-testid="usage-chart-empty-metric"'));
+  assert.ok(zeroCostHtml.includes('$0'));
 });
 
 test('命中率：`0` 是真的 0%（一次没命中），只有 `null` 才是 —；部分命中不四舍五入成 0.0% 或 100.0%', () => {
@@ -177,13 +276,21 @@ test('命中率：`0` 是真的 0%（一次没命中），只有 `null` 才是 �
   assert.deepEqual(usageLib.formatTtft(1420), { value: '1.4', unit: 's' });
 });
 
-test('空态：没有数据给一句人话，不画空表', async () => {
+test('空态：没有数据给一句人话，不画空图和空表', async () => {
   const html = await render({ status: 'ready', payload: payloadOf([]) });
 
   assert.ok(html.includes('data-testid="usage-empty"'), '空态要有一个可断言的标记');
   assert.ok(html.includes('这段时间没有用量记录'), '空态文案');
   assert.ok(!html.includes('<table'), '不许渲染空表');
+  assert.ok(!html.includes('data-testid="usage-chart"'), '空态不画空图');
   assert.ok(!html.includes('data-testid="usage-total"'), '空态没有合计行');
+
+  // 带筛选条件命中空态时提供一键重置按钮
+  const filteredEmpty = await render(
+    { status: 'ready', payload: payloadOf([]) },
+    { filters: { from: '', to: '', botId: 'bot-dj7z' } },
+  );
+  assert.ok(filteredEmpty.includes('重置筛选'));
 });
 
 test('500 `usage_unavailable`：只说「稍后重试」，SQLite 原文一个字都不许进页面', async () => {
@@ -191,7 +298,6 @@ test('500 `usage_unavailable`：只说「稍后重试」，SQLite 原文一个�
 
   assert.ok(html.includes('data-testid="usage-error"'), '错误态要有一个可断言的标记');
   assert.ok(html.includes('稍后重试'), '500 要提示稍后重试');
-  // 反控：服务端把 SQLite 原文咽下去了（D191 / G-16），前端也不许自己造一个。
   for (const forbidden of ['SQLITE_', 'no such table', 'usage_daily', 'SQLITE_BUSY']) {
     assert.ok(!html.includes(forbidden), `页面上不许出现 ${forbidden}：${html}`);
   }
@@ -217,7 +323,7 @@ test('错误码：四种码各不相同，未知码 / 没有码走兜底', () =>
   assert.ok(usageLib.usageErrorText(undefined).includes('稍后重试'));
 });
 
-test('加载态：一句话，不占版式', async () => {
+test('加载态：有加载标记且不渲染空表格', async () => {
   const html = await render({ status: 'loading' });
 
   assert.ok(html.includes('data-testid="usage-loading"'));
@@ -226,48 +332,58 @@ test('加载态：一句话，不占版式', async () => {
   assert.ok(!html.includes('data-testid="usage-error"'));
 });
 
-const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
+const { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER } = await importWeb<{
+  TABS: Array<{ id: string; label: string }>;
+  TAB_GROUPS: Array<{ title: string; tabIds: string[] }>;
+  TABS_WITHOUT_FOOTER: Set<string>;
+}>('features/settings/modal/tabs');
 
-test('页签数守卫：`TABS` 13 项（12 → 13 新增 `extensions`「功能扩展」页签），用量仍挂在 `data` 页签里', () => {
-  // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 曾是 R-10 的「记忆」（后移除回到 12）；
-  // 12 → 13 现为 Feature Extensions 的「功能扩展」（extensions）。
-  // 新增页签必须先改这条断言并在 PR 里写明从几到几。
-  assert.equal(TABS.length, 13, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
+test('页签接线与守卫：`TABS` 14 项（13 → 14 独立出 `usage`「用量」页签），只读页隐藏底部保存栏', () => {
+  // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）。
+  assert.equal(TABS.length, 14, '页签数变了：13 → 14 新增独立用量页签');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
-  assert.ok(ids.includes('extensions'), 'extensions 页签在位');
-  assert.ok(!ids.includes('usage'), '没有新增 usage 页签');
-
-  // D226：用量区块挂在 data 页签的 DataTab 里（不是 SettingsTabContent 的早退分支里）。
-  const [usageMount] = findMounts('features/settings/modal/DataTab.tsx', 'UsageSection');
-  assert.ok(usageMount !== undefined, '用量区块挂在 data 页签里');
+  assert.ok(ids.includes('usage'), 'usage 页签已独立');
   assert.ok(
-    (usageMount.fallback ?? '').includes('正在读用量'),
-    `data 页签里用量区块的兜底那句没了：${usageMount.fallback ?? '（没有 Suspense）'}`,
+    TABS.some((item) => item.id === 'usage' && item.label === '用量'),
+    'TABS 里要有一项 usage「用量」',
   );
+  const dataGroup = TAB_GROUPS.find((g) => g.title === '数据管理');
+  assert.deepEqual(dataGroup?.tabIds, ['data', 'usage'], '「用量」归属「数据管理」分组');
+  assert.equal(TABS_WITHOUT_FOOTER.has('usage'), true, '只读用量页不显示「保存更改」底栏');
+
+  // 独立页签接线：React.lazy + 不静态 import + SettingsTabContent 早退分支 + TabSkeleton + SETTINGS_TABS
+  assertSettingsTabWiring({
+    tabId: 'usage',
+    tag: 'UsageTab',
+    module: 'features/settings/UsageTab',
+    why: '用量趋势图与每日明细随 usage 页签按需加载，不进设置弹窗主 chunk',
+  });
+
+  // DataTab 里不再挂载旧的 UsageSection
+  assert.deepEqual(findMounts('features/settings/modal/DataTab.tsx', 'UsageSection'), []);
+  assert.deepEqual(findMounts('features/settings/modal/DataTab.tsx', 'UsageTab'), []);
 });
 
-test('懒加载接线：用量视图是独立 chunk，不是设置弹窗的静态依赖', () => {
-  const section = readWebSource('features/settings/UsageSection.tsx');
-  const DATA_TAB = 'features/settings/modal/DataTab.tsx';
+test('懒加载与分层：展示层和图表组件不发请求，UsageTab SSR 首帧是加载态', async () => {
+  const usageTabSrc = readWebSource('features/settings/UsageTab.tsx');
+  const usageChartSrc = readWebSource('features/settings/UsageChart.tsx');
 
-  // D226：接线用 AST 看（哪条 lazy、指向哪个模块、外面有没有 Suspense），不再钉那一行源码的排版。
-  const wiring = findLazyWirings(DATA_TAB).find((item) => item.tag === 'UsageSection');
-  assert.ok(wiring !== undefined, '必须走 React.lazy（否则表格进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）');
-  assert.equal(wiring.module, 'features/settings/UsageSection', '懒加载的模块路径');
-  assert.equal(wiring.exportName, 'UsageSection', '.then 里取的具名导出');
-
-  const statics = ['features/settings/SettingsModal.tsx', 'features/settings/modal/SettingsTabContent.tsx', DATA_TAB].flatMap(
-    (file) =>
-      findStaticImports(file).filter((statement) => !statement.typeOnly && statement.names.includes('UsageSection')),
+  const statics = [
+    'features/settings/SettingsModal.tsx',
+    'features/settings/modal/SettingsTabContent.tsx',
+    'features/settings/modal/DataTab.tsx',
+  ].flatMap((file) =>
+    findStaticImports(file).filter((statement) => !statement.typeOnly && statement.names.includes('UsageTab')),
   );
-  assert.deepEqual(statics, [], '不许静态 import UsageSection（那它就进了设置弹窗的 chunk）');
+  assert.deepEqual(statics, [], '不许静态 import UsageTab');
 
-  const [usageMount] = findMounts(DATA_TAB, 'UsageSection');
-  assert.ok(usageMount?.suspense === true, 'lazy 组件外面必须有 Suspense（chunk 还没下完时给一行字）');
-  assert.equal(usageMount.bareFallback, false, 'Suspense 要有真兜底，不能是空 fallback');
+  assert.equal(countOf(usageTabSrc, 'api<UsagePayload>'), 1, '只有连服务那层发一次请求');
+  assert.equal(countOf(usageChartSrc, 'api('), 0, '图表组件不许自己发请求');
+  assert.match(usageTabSrc, /data-testid="usage-table"/);
 
-  // 展示层不发请求：请求只在连服务的那一层（`api(` 只出现在 UsageSection 里）。
-  assert.equal(countOf(section, 'api<UsagePayload>'), 1, '只有连服务那层发一次请求');
-  assert.match(section, /data-testid="usage-table"/);
+  const html = await renderUi(h(UsageTab, { bots: BOTS }));
+  assert.ok(html.includes('data-testid="usage-section"'));
+  assert.ok(html.includes('data-testid="usage-loading"'));
+  assert.ok(html.includes('正在读用量…'));
 });

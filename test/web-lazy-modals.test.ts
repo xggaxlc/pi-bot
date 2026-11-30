@@ -54,8 +54,6 @@ const mountsByTag = buildMountIndex(allWiring.map((wiring) => wiring.tag));
 const ALWAYS_MOUNTED: Record<string, string> = {
   'features/chat/area/QueuedMessagesPanel.tsx#QueuedMessageRow':
     '排队行由 QueuedMessagesPanel 渲染，而它开头就 `if (!queue || queue.length === 0) return null`：没有排队消息时整个面板不挂载，chunk 不随首屏下。',
-  'features/settings/modal/DataTab.tsx#UsageSection':
-    'DataTab 只在「数据」页签激活时由 SettingsModal 渲染，而设置弹窗自己就是懒加载的：用量表格跟着 data 页签一起到，不进首屏。',
   'features/settings/modal/ContextTab.tsx#ModelCompactionTable':
     '同上：ContextTab 只在「上下文」页签激活时渲染，按模型覆盖那张表跟着页签一起到。',
 };
@@ -72,7 +70,7 @@ const keyOf = (entry: { relPath: string; tag: string }): string => `${entry.relP
 /** 别处已经有「本体静态渲染」用例的懒加载模块 —— 值是那个测试文件，改坏了知道去哪找。 */
 const SSR_COVERED_ELSEWHERE: Record<string, string> = {
   'features/chat/ChatArea.tsx#TodoPanel': 'test/web-render-todo-panel.test.ts',
-  'features/settings/modal/DataTab.tsx#UsageSection': 'test/web-render-usage.test.ts',
+  'features/settings/modal/SettingsTabContent.tsx#UsageTab': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#McpTab': 'test/web-render-mcp-tab.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ExtensionsTab': 'test/extensions-web.test.ts',

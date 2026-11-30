@@ -1,5 +1,5 @@
 /**
- * G-7 用量视图（R-03）的形状与显示口径。
+ * G-7 用量视图的形状、格式化与趋势序列工具。
  *
  * 唯一数据源是 `GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）：`{ timezone, from, to,
  * botId?, rows[], total }`，`rows` 一天一行**倒序**，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。两个派生值
@@ -103,9 +103,41 @@ export function formatTtft(ttftMs: number | null | undefined): { value: string; 
   return { value: (roundedMs / 1000).toFixed(1), unit: 's' };
 }
 
-/** 千分位整数：表里的数字要对得齐、看得准，不做 `1.2M` 这类缩写。 */
+/** 千分位整数：用于精确数值视图、hover 详情与无障碍读数。 */
 export function formatUsageTokens(value: number): string {
   return Number.isFinite(value) ? Math.round(value).toLocaleString('en-US') : '0';
+}
+
+const COMPACT_UNITS = [
+  { threshold: 1e3, suffix: 'K' },
+  { threshold: 1e6, suffix: 'M' },
+  { threshold: 1e9, suffix: 'B' },
+  { threshold: 1e12, suffix: 'T' },
+] as const;
+
+/**
+ * 紧凑大数格式化：`K` / `M` / `B` / `T`（默认 3 位有效数字，避免 `1000K` 等进位溢出）。
+ * 例如 `8_746_959` → `8.75M`、`68_644_735` → `68.6M`、`195_247_104` → `195M`、`1_378_356_992` → `1.38B`。
+ */
+export function formatCompactTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value < 1000) {
+    const rounded = Math.round(value);
+    if (rounded < 1000) return String(rounded);
+  }
+  for (let i = 0; i < COMPACT_UNITS.length; i += 1) {
+    const unit = COMPACT_UNITS[i]!;
+    const next = COMPACT_UNITS[i + 1];
+    if (next && value >= next.threshold) continue;
+    const scaled = value / unit.threshold;
+    const decimals = scaled < 10 ? 2 : scaled < 100 ? 1 : 0;
+    const rounded = Number(scaled.toFixed(decimals));
+    if (rounded >= 1000 && next) {
+      return `1${next.suffix}`;
+    }
+    return `${rounded}${unit.suffix}`;
+  }
+  return String(Math.round(value));
 }
 
 /**
@@ -118,5 +150,151 @@ export function formatUsageCost(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
+/** 坐标轴上的美元刻度：去掉无意义的尾部 0，避免把 0.015 显示成 `$0.0150` 过宽。 */
+export function formatAxisCost(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '$0';
+  if (value >= 10) return `$${Number(value.toFixed(1))}`;
+  if (value >= 1) return `$${Number(value.toFixed(2))}`;
+  return `$${Number(value.toFixed(4))}`;
+}
+
 /** 「估算」标记的 hover 说明。 */
 export const USAGE_ESTIMATED_HINT = '这一天里至少有一笔不是供应商实报，花费与用量按目录价估算。';
+
+const DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_GAP_FILL_DAYS = 120;
+
+function parseDayUtcMs(day: string): number | null {
+  const match = DAY_PATTERN.exec(day.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, date, 12);
+  const check = new Date(ms);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== date) {
+    return null;
+  }
+  return ms;
+}
+
+/** 纯日期加减（UTC 中午避免夏令时偏移），非法日期返回原值。 */
+export function shiftUsageDay(day: string, deltaDays: number): string {
+  const ms = parseDayUtcMs(day);
+  if (ms === null) return day;
+  return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** 按给定 IANA 时区取「今天」（`YYYY-MM-DD`），时区不可用时退回本机时区。 */
+export function todayInTimezone(timezone?: string, now = Date.now()): string {
+  const format = (tz?: string): string => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      ...(tz ? { timeZone: tz } : {}),
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(now));
+    const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+    return `${pick('year')}-${pick('month')}-${pick('day')}`;
+  };
+  const trimmed = timezone?.trim();
+  if (trimmed) {
+    try {
+      return format(trimmed);
+    } catch {
+      // 忽略无效时区字符串，退回本机时区
+    }
+  }
+  return format();
+}
+
+/** 图表 X 轴短日期：`2026-11-30` → `11-30`。 */
+export function formatShortChartDay(day: string): string {
+  return DAY_PATTERN.test(day) ? day.slice(5) : day;
+}
+
+/**
+ * 把接口返回的倒序 `rows` 转成按时间正序（左旧右新）的趋势序列。
+ * 窗口在 120 天内且 `from <= to` 时按天补齐空缺日（0 用量且 `cacheHitRatio: null`），
+ * 避免无用量日期被直接跳过而掩盖真实波动；超出 120 天则仅按已有行正序排列。
+ */
+export function buildUsageChartSeries(payload: UsagePayload): UsageDayRow[] {
+  const ascRows = [...payload.rows].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  const fromMs = parseDayUtcMs(payload.from);
+  const toMs = parseDayUtcMs(payload.to);
+  if (fromMs === null || toMs === null || fromMs > toMs) return ascRows;
+
+  const spanDays = Math.round((toMs - fromMs) / 86_400_000) + 1;
+  if (spanDays <= 0 || spanDays > MAX_GAP_FILL_DAYS) return ascRows;
+
+  const byDay = new Map(ascRows.map((row) => [row.day, row]));
+  const series: UsageDayRow[] = [];
+  for (let i = 0; i < spanDays; i += 1) {
+    const day = new Date(fromMs + i * 86_400_000).toISOString().slice(0, 10);
+    series.push(
+      byDay.get(day) ?? {
+        day,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+        calls: 0,
+        estimated: 0,
+        totalTokens: 0,
+        cacheHitRatio: null,
+      },
+    );
+  }
+  return series;
+}
+
+const NICE_FRACTIONS = [1, 1.2, 1.5, 2, 2.5, 4, 5, 8, 10] as const;
+
+/** 计算坐标轴整洁刻度（`ticks` 含 `0` 到 `max`，共 `tickCount` 档；全零返回 `[0]`）。 */
+export function niceAxisScale(
+  maxValue: number,
+  options: { tickCount?: number; minStep?: number } = {},
+): { max: number; ticks: number[] } {
+  const tickCount = Math.max(2, options.tickCount ?? 4);
+  const minStep = options.minStep ?? 0;
+  if (!Number.isFinite(maxValue) || maxValue <= 0) {
+    return { max: 0, ticks: [0] };
+  }
+  const intervals = tickCount - 1;
+  const rawStep = maxValue / intervals;
+  const exponent = Math.floor(Math.log10(rawStep));
+  const magnitude = 10 ** exponent;
+  const fraction = rawStep / magnitude;
+  const niceFraction = NICE_FRACTIONS.find((candidate) => candidate >= fraction - 1e-12) ?? 10;
+  const step = Math.max(minStep, Number((niceFraction * magnitude).toPrecision(12)));
+  const max = Number((step * intervals).toPrecision(12));
+  const ticks = Array.from({ length: tickCount }, (_, index) => Number((step * index).toPrecision(12)));
+  return { max, ticks };
+}
+
+export interface ChartLinePoint<T> {
+  index: number;
+  item: T;
+  value: number;
+}
+
+/** 按 `null` 断点把序列拆成多段连续折线，避免把缺失/零分母点（如 `cacheHitRatio: null`）连成 0。 */
+export function buildLineSegments<T>(
+  items: readonly T[],
+  getValue: (item: T) => number | null | undefined,
+): Array<Array<ChartLinePoint<T>>> {
+  const segments: Array<Array<ChartLinePoint<T>>> = [];
+  let current: Array<ChartLinePoint<T>> = [];
+  items.forEach((item, index) => {
+    const val = getValue(item);
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      current.push({ index, item, value: val });
+    } else if (current.length > 0) {
+      segments.push(current);
+      current = [];
+    }
+  });
+  if (current.length > 0) segments.push(current);
+  return segments;
+}

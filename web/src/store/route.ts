@@ -26,6 +26,7 @@ export const SETTINGS_TABS = [
   'skills',
   'templates',
   'data',
+  'usage',
   'about',
   'memory',
 ] as const;

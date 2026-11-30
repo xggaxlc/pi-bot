@@ -71,9 +71,9 @@
 
 为什么必须是差量而不是「这一轮的花费」：文档是累积值，没有事件流可切；「重叠的两次读」与「重放的收尾」都得靠游标挡住，否则同一段花费会被记两遍。写入包在 [`src/runtime/usage-post.ts`](../../src/runtime/usage-post.ts) 里：一次 `runtime.db` 的 commit 里读 `app.thread` 拿 `bot_id`、再调差量函数（`recordUsageDelta` 自带 `BEGIN IMMEDIATE` 写 `bot.db`，**不能**再嵌进调用方的 `bot.db` 事务）；同一会话的入账按 promise 链串行（差量在 `BEGIN IMMEDIATE` 之前读游标，并发会各读一次旧水位）；失败只 `warn`，绝不影响收尾。`day` 取的是**入账那一刻**的墙钟，所以跨零点才收尾的一轮落在次日那行。
 
-### 用量视图（R-03 / D193）：读哪个接口、两个标记的语义
+### 用量视图（`UsageTab`）：读哪个接口、两个标记的语义
 
-设置 · 「数据」页签里的「用量」区块只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做格式化，组件在 [`UsageSection.tsx`](../../web/src/features/settings/UsageSection.tsx)）。
+设置 · 独立「用量」页签（`usage`）只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做 `B`/`M`/`K` 与千分位格式化及图表坐标序列整理，组件在 [`UsageTab.tsx`](../../web/src/features/settings/UsageTab.tsx) 与 [`UsageChart.tsx`](../../web/src/features/settings/UsageChart.tsx)）。
 
 - **`cacheHitRatio === null` 显示 `—`**：分母是 prompt token（`input + cacheRead + cacheWrite`），为 0 说明这段窗口里没有调用 —— 不是「命中率 0%」。`0.0%` 只在真的有调用、一次没命中时出现，两者不许合并成一个分支。
 - **`estimated === 1` 显示「估算」**：这一天里至少有一笔不是供应商实报，花费与用量是按目录价估的（`MAX(estimated)`，与写侧同一口径），不能当精确值展示。
