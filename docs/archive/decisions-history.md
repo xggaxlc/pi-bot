@@ -5291,3 +5291,30 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不引 jsdom / 第二套渲染器（状态机放纯逻辑、卡片长相用受控 props 的 SSR 断言）；不做「处理中就允许只发文本」；不改服务端上传协议与 staging 语义（准备完成后才起上传）。
 - **验证**：`test/web-attach-feedback.test.ts` 21 例（A 即时反馈与闸门、B 压缩等价性「永不更大 / 动图 blocked / webp 不可用退回 jpeg」、C 解码超时、D 名额同步预判、E 按钮置灰）；UI 走查（dev 实例 + Chromium）：选完 79ms 出卡片、12MP 图处理 2.96s 后原地变「已压缩」、处理中点发送有明确提示、上传失败可重试、全页「添加图片」入口仍只有 1 个。
 - **回滚**：revert 对应提交。无 schema / 迁移 / 配置变更；`PreparedAttachmentItem.source` 是唯一的接口新增（消费方只有 `ChatInputBar`）。
+
+### D267. 工作台「项目」区：一键用 VS Code（Remote-SSH）打开当前 Bot 的项目
+
+- **日期**：2026-11-30
+- **状态**：已落地
+- **背景**：
+  1. 用户在工作台看任务时想直接打开项目改代码，但平台此前只有「工作目录」登记（workspace）与远程环境（D169），没有任何「在编辑器里打开」的入口；
+  2. Bot 可能跑在远程机器上：本机环境的工作目录是 `store.resolveCwd(bot)`（挂载的 workspace，未挂载则是 Bot 的 `bot-home`），远程环境是 `env.cwd`；会话还可以用 `env` 覆盖 Bot 的 `defaultEnv`（D169 / `resolveConversationEnvId`）。前端拿不到会话 `env`，不能自己猜；
+  3. 做过功能扩展的可行性评估：`inspectorPanel` 能把面板挂进工作台，但 `UiBlock` 没有链接 / 打开外部 URL 的类型，面板 markdown 只渲染粗体与行内代码（`UiBlockRenderer.tsx` 的 `renderInlineTokens`），沙盒 iframe 是 `sandbox="allow-scripts allow-forms"`（无 popups / 顶层导航，CSP 禁外链），扩展后端也调不通用户本机 VSCode —— Remote-SSH 的 `remote-cli/code` 依赖用户窗口的 IPC socket。因此「点击即开」只能做在平台核心；
+  4. 备选：code-server 需要每台机器部署 + 端口 / 鉴权 + 一个可写代码环境；服务器桌面 VSCode 只覆盖 pi-bot 所在的那台机器。多机场景成本高。
+- **决定**：
+  1. **只读接口** `GET /api/editor/target?botId=&conversationId=` 返回 `EditorOpenTarget`（`src/contracts/editor.ts`）：`env`（id / name / isLocal / host / port / user / cwd）、`path`、`pathSource`（workspace / bot-home / env-cwd）、`sshTarget`、`vscodeUri`、`requiresAlias`、`hint`。环境解析复用 `resolveConversationEnvId(thread.env, bot.defaultEnv)`（会话优先、再 Bot 默认、最后 local）；会话不存在或 snapshot 失败按「没选环境」处理，不报错；
+  2. **路径口径**：本机 = `platform.store.resolveCwd(bot)`；远程 = `env.cwd`。`pathSource` 必须诚实：挂载目录被删、`resolveCwd` 退回 bot-home 时标 `bot-home`（用 `resolveBotWorkspace` 与 `resolveCwd` 同一口径判断，`bot.yaml` 里是失效 id 时同样不能谎报 workspace）；
+  3. **URI**：`vscode://vscode-remote/ssh-remote+<target><path>`，路径逐段 `encodeURIComponent`（`/` 保留，空格 / 中文 / `#` / `?` / `%` 都编码），target 不编码（`user@host` 的 `@` 合法）；Windows 远端的 `C:\Users\user` 归一成 `/C:/Users/user`（反斜杠转 `/`、补前导 `/`，未在真实 Windows 远端实测）。本机 target 默认「系统用户@用户访问 pi-bot 的主机名」，**只认已过 host-guard 白名单的 `Host` 头**（去端口；不采信客户端可伪造的 `x-forwarded-host`），可用 `editor.localSshTarget` 覆盖；Host 是回环地址（`localhost` / `127.0.0.1` / `[::1]`）且没填设置时给 hint，提示去设置里填远程目标。远程默认 `user@host`；
+  4. **别名**：`editor.sshAliases`（`envId=别名`，换行 / 逗号 / 分号分隔，因为设置页是单行输入框）里配了就用别名；别名只接受 `[\w.@:-]+`，含空白 / `/` / `#` / `?` 的一律丢弃并回退 `user@host`（否则 URI 会多切一段、指错目录或截断）。非 22 端口或带独立密钥又没别名时 `requiresAlias=true` 并给一句可操作 hint。URI 带不了端口 / 密钥，这类机器必须靠用户本机 ssh config 的 Host 别名；
+  5. **前端**：工作台 `ProjectSection`（RuntimeSection 之后、扩展面板之前）+ 命令面板「在 VS Code 中打开当前项目」。路径下方按 `pathSource` 显示来源（工作目录 / Bot 主目录（未挂载工作目录）/ 环境默认目录），主按钮 `window.location.href = vscodeUri`（不开新标签，避免空白页；`/^vscode:\/\//i` 之外的 uri 不跳），次按钮复制链接（clipboard → `execCommand` 兜底）；`pointer: coarse` 或宽度 <640 时主按钮改为复制并提示「手机请复制链接到电脑打开」；loading / 空 / 错误 + 重试（`AbortController` + 请求序号，先发响应不得覆盖后发）；命令面板与工作台共用 `classifyProjectLoadError` / `vscodeOpenFailureText`（同一个 404 两处同一句话），底部提示单容器带 `tone`（失败 6s、成功 1.5s），`z-40`、带 `env(safe-area-inset-bottom)`；
+  6. **不做**：code-server、服务器桌面 VSCode、功能扩展实现、远端目录探测（连不上时由 VS Code 报错）、自动打开 / 记住上次目标、在平台里嵌入 VSCode 窗口。
+- **与旧决策的关系**：不新增写路径、不改 D132 写闸门；只读接口沿用 `host-guard`（D185）与既有设置层（global → bot → 运行时），两条设置都是 `overridable: false`（一台机器的 ssh 目标与别名对每个 Bot 都一样，Bot 级覆盖只会给出互相矛盾的连接方式）。
+- **验证**：
+  - `test/editor-target.test.ts` 18 条（URI 逐段编码 / Windows 归一 / 别名解析与非法别名 / `requiresAlias` / 回环 hint / `pathSource` 诚实）；
+  - `test/editor-route.test.ts` 21 条（真 Hono + 假 Platform，设置与环境真读临时数据目录）：400 / 404、本机 workspace 精确 uri、空格与中文编码、无工作区 → bot-home、目录被删不谎报、**只认 `Host` 头**（端口剥离 / IPv6 / 缺省 localhost / `x-forwarded-host` 不生效）、回环 hint、远程 22 / 非 22、`identityFile` 不泄漏、别名与非法别名、Windows 路径、会话 `env` 压过 `defaultEnv`、snapshot 抛错不 500、停用环境 404、响应仅契约 7 键；
+  - `test/web-project-section.test.ts` 20 条 + `test/web-project-integration.test.ts` 16 条（SSR/AST/纯函数）：项目区位置（运行状态之后、扩展之前）、来源三文案、移动降级、重试并发、命令面板入口唯一与显隐、App 接线、底部提示 tone/时长/安全区/z-index、scheme 守卫；
+  - 真服务 E2E（临时数据目录 + 端口 34xx）17 条；真浏览器（Chrome + CDP）13 条：真点击选中 Bot、展开工作台、位置与像素双证、桌面/390×844 触摸两种按钮态、复制反馈、Cmd+K 入口、500 → 错误 + 重试、404 → 空态零按钮、点主按钮 46–115ms 出现「已尝试唤起…」且只取数一次、全程零未捕获异常；
+  - 负对照 5 条（去掉逐段编码 / `requiresAlias` 恒 false / 移动降级去掉 / 采信 `x-forwarded-host` / 回环 hint 关掉）逐条变红并已还原；
+  - 门禁：`npm run typecheck`、`npm run check:web`、`npm run lint`、`npm run check:deploy-facts`、`npm run check:rg`、`npm run test:empty-home`（`--test-concurrency=3`）、`node scripts/decisions-index.mjs --check`。
+- **已知限制**：真机 `vscode://` 唤起需要用户本机装 VS Code + Remote-SSH（未在自动化里验证，由用户手测）；触屏笔记本（`pointer: coarse`）会走「复制链接」；非 22 端口 / 独立密钥的远程机器必须在本机 ssh config 配别名；远程目录不存在时链接仍会拉起 VS Code，由 VSCode 报错。
+- **回滚**：删掉 `ProjectSection` 挂载、路由注册与两条设置 spec 即回到旧行为；无数据库 schema、无数据迁移、无配置迁移，已填的 `editor.*` 设置留在 `settings.yaml` 里也不会被读。

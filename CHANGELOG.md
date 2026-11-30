@@ -25,6 +25,22 @@
 - `MessageRenderer` 的 @Bot 药丸前景改用 `--text-primary`；`test/web-theme.test.ts` 增加源码守卫，退回 `--accent-brand-fill` 会变红。
 - 门禁：全量 2777 tests（新增 2 条）、`test:empty-home` 2777、design:lint 0 error；在 macOS `zh_CN.UTF-8` 下验证，不再依赖 `LC_ALL=C` 兜底。
 
+## 未发布
+
+### 用户可见
+
+- **工作台新增「项目」区**：显示当前智能体在当前运行环境里的项目目录，点「在 VS Code 中打开」直接在你自己的 VS Code 里用 Remote-SSH 打开（本机和远程机器都支持）；手机 / 触摸屏显示「复制链接」，可以复制到电脑上打开。命令面板（Ctrl/Cmd+K）也有同一入口。
+
+### 升级须知
+
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- 需要你自己电脑装好 VS Code 与 Remote-SSH；远程机器不是 22 端口或使用独立密钥时，要在这台电脑的 ssh config 里给它配一个 Host 别名，并在设置里按「环境ID=别名」填好。
+- 通过 localhost 或端口转发访问 pi-bot 时，请在设置里填「VS Code 远程目标（本机）」，否则链接里的 localhost 在你自己电脑上连不到服务器。
+
+### 内部
+
+- D265：只读接口 `GET /api/editor/target`、`EditorOpenTarget` 契约、`src/domain/editor-target.ts`（URI / 别名 / 主机名）、两条设置项 `editor.localSshTarget` / `editor.sshAliases`；工作台 `ProjectSection` + 命令面板入口。路径口径按会话环境（local → workspace / bot-home，远程 → env.cwd），URI 逐段编码，非 22 端口标 `requiresAlias`。
+
 ## v0.40.1 — 2026-11-30
 
 ### 用户可见
