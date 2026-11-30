@@ -43,6 +43,7 @@ export default {
         },
         // Semantic design tokens (multi-theme CSS variables)
         canvas: 'var(--bg-canvas)',
+        sidebar: 'var(--bg-sidebar)',
         surface: {
           DEFAULT: 'var(--bg-surface)',
           2: 'var(--bg-surface-2)',
@@ -72,6 +73,7 @@ export default {
         lg: 'var(--shadow-lg)',
       },
       borderRadius: {
+        '2xl': 'var(--radius-2xl)',
         xl: 'var(--radius-xl)',
         lg: 'var(--radius-lg)',
         md: 'var(--radius-md)',
