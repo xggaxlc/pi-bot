@@ -278,7 +278,7 @@ test('theme.ts 预设 API 在 SSR 下安全返回默认值，在模拟 DOM 下�
     themeMod.setStoredThemePreset('cool-slate');
     assert.equal(themeMod.getStoredThemePreset(), 'cool-slate');
     assert.equal(dataset.themePreset, 'cool-slate');
-    assert.equal(metaAttrs.get('content'), '#101114');
+    assert.equal(metaAttrs.get('content'), '#0d1117');
 
     // 恢复默认内存态以免影响同文件后续子测试
     (globalThis as any).window.localStorage = {
@@ -644,16 +644,16 @@ test('4 套预设在色相/明度、侧栏与代码块表面、边框阴影对�
     const ocean = blockOf(blocks, 'ocean-indigo', mode);
     const plum = blockOf(blocks, 'plum-violet', mode);
 
-    // cool-slate 保持钛灰中性表面与气泡（通道极差 <= 12），搭配铜橙/琥珀点睛强调色（H 10°–45°, S >= 70%）
-    for (const surfaceVar of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-surface-2', '--bg-user-bubble'] as const) {
+    // cool-slate 保持 GitHub 风格低饱和中性石墨表面（通道极差 <= 12），搭配清晰钴蓝点睛（与高饱和 ocean-indigo 画布区分）
+    for (const surfaceVar of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-surface-2'] as const) {
       const rgb = parseHexRgb(cool.vars[surfaceVar]!);
       const spread = Math.max(...rgb) - Math.min(...rgb);
-      assert.ok(spread <= 12, `${cool.label} 的 ${surfaceVar}=${cool.vars[surfaceVar]} 通道极差 ${spread} 过大，应保持中性钛灰`);
+      assert.ok(spread <= 12, `${cool.label} 的 ${surfaceVar}=${cool.vars[surfaceVar]} 通道极差 ${spread} 过大，应保持低饱和石墨表面`);
     }
     const coolBrandHsl = rgbToHsl(parseHexRgb(cool.vars['--accent-brand-fill']!));
     assert.ok(
-      coolBrandHsl.h >= 10 && coolBrandHsl.h <= 45 && coolBrandHsl.s >= 70,
-      `${cool.label} 的 --accent-brand-fill=${cool.vars['--accent-brand-fill']} 应呈现克制铜橙/琥珀强调色（H=${coolBrandHsl.h.toFixed(1)}, S=${coolBrandHsl.s.toFixed(1)}%）`,
+      coolBrandHsl.h >= 200 && coolBrandHsl.h <= 225 && coolBrandHsl.s >= 75,
+      `${cool.label} 的 --accent-brand-fill=${cool.vars['--accent-brand-fill']} 应呈现 GitHub 钴蓝点睛色（H=${coolBrandHsl.h.toFixed(1)}, S=${coolBrandHsl.s.toFixed(1)}%）`,
     );
 
     // ocean-indigo 显式呈海蓝色相（B > R & G，饱和度高）
