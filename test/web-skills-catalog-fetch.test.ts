@@ -305,3 +305,122 @@ test('hook：在途请求期间的重渲染与手动刷新都不叠加请求；�
     restore();
   }
 });
+
+// ------------------------------------------------------------------ 竞态与重复 set
+
+/** 可控 resolve 的 fetch 桩：每个 URL 一个在途 promise，由测试决定谁先回。 */
+function installDeferredFetch() {
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  const resolvers = new Map<string, (body: unknown) => void>();
+  (globalThis as unknown as Record<string, unknown>).fetch = async (input: any) => {
+    const url = String(input);
+    urls.push(url);
+    const body = await new Promise<unknown>((resolve) => {
+      resolvers.set(url, resolve);
+    });
+    const text = JSON.stringify(body ?? {});
+    return { ok: true, status: 200, json: async () => body ?? {}, text: async () => text };
+  };
+  return {
+    urls,
+    resolve(url: string, body: unknown) {
+      const resolver = resolvers.get(url);
+      assert.ok(resolver, `没有在途的请求：${url}`);
+      resolvers.delete(url);
+      resolver!(body);
+    },
+    restore() {
+      (globalThis as unknown as Record<string, unknown>).fetch = original;
+    },
+  };
+}
+
+test('hook：切 Bot 时旧请求后到不覆盖新目录，也不提前关掉新请求的 loading', async () => {
+  const deferred = installDeferredFetch();
+  states.length = 0;
+  delivered.length = 0;
+  let tree: any;
+  try {
+    await act(async () => {
+      tree = create(h(Harness, { open: true, botId: 'bot-a', n: 0 }));
+    });
+    await settle(5);
+    assert.deepEqual(deferred.urls, ['/api/skills/bot-a']);
+    assert.equal(latest().loading, true);
+
+    // 弹窗还开着，换成另一个 Bot：新周期 + 新请求，旧的还在路上
+    await act(async () => {
+      tree.update(h(Harness, { open: true, botId: 'bot-b', n: 1 }));
+    });
+    await settle(5);
+    assert.deepEqual(deferred.urls, ['/api/skills/bot-a', '/api/skills/bot-b']);
+    assert.equal(latest().loading, true);
+
+    // 旧 Bot 的响应先回：目录与 loading 都必须原样不动（generation 不等 → 丢弃）
+    await act(async () => {
+      deferred.resolve('/api/skills/bot-a', catalogOf('bot-a'));
+    });
+    await settle(5);
+    assert.equal(latest().catalog, null, '旧 Bot 的目录后到不该被收下（会把新 Bot 的覆盖掉）');
+    assert.equal(latest().loading, true, '旧请求回来不该把新请求的 loading 提前关掉');
+    assert.equal(delivered.length, 0, '旧请求的结果也不该回给父组件');
+
+    // 新 Bot 的响应到：这才是当前周期的结果
+    await act(async () => {
+      deferred.resolve('/api/skills/bot-b', catalogOf('bot-b'));
+    });
+    await settle(5);
+    assert.equal(latest().catalog?.botId, 'bot-b');
+    assert.equal(latest().loading, false);
+    assert.equal(latest().error, '');
+    assert.deepEqual(
+      delivered.map((catalog) => catalog.botId),
+      ['bot-b'],
+    );
+
+    await act(async () => {
+      tree.unmount();
+    });
+  } finally {
+    deferred.restore();
+  }
+});
+
+test('hook：同一 Bot 的 initialCatalog 换对象身份但内容相同 → 不请求、不重复 setCatalog', async () => {
+  const restore = installFetch(() => catalogOf('bot-d'));
+  states.length = 0;
+  delivered.length = 0;
+  const fed = catalogOf('bot-d', 2);
+  let tree: any;
+  try {
+    await act(async () => {
+      tree = create(h(Harness, { open: true, botId: 'bot-d', n: 0, initialCatalog: fed }));
+    });
+    await settle(5);
+    assert.deepEqual(calls, [], '父组件喂了同一 Bot 的目录就不该再拉');
+    assert.equal(latest().catalog, fed, '喂来的目录应原样收下');
+
+    const rendersBefore = states.length;
+    for (let n = 1; n <= 3; n += 1) {
+      // 每次都是新对象、同内容、同 botId（父组件内联构造的目录就是这样）
+      await act(async () => {
+        tree.update(h(Harness, { open: true, botId: 'bot-d', n, initialCatalog: catalogOf('bot-d', 2) }));
+      });
+      await settle(3);
+    }
+    assert.deepEqual(calls, [], '同一 Bot 的目录换对象身份不该再请求');
+    assert.equal(latest().catalog, fed, '不该把目录换成新对象身份（说明白跑了一次 setCatalog）');
+    assert.equal(
+      states.length - rendersBefore,
+      3,
+      `每次 update 只该有一次渲染；多出来的就是多余的 setCatalog（实际 ${states.length - rendersBefore} 次）`,
+    );
+
+    await act(async () => {
+      tree.unmount();
+    });
+  } finally {
+    restore();
+  }
+});
