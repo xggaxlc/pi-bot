@@ -53,67 +53,211 @@ export function extractAssistantToolCalls(content: unknown): ExtractedToolCall[]
   return calls;
 }
 
-function trimLiveArgValue(value: unknown, depth = 0): unknown {
+/**
+ * 裁剪一次实时预览参数时的「是否裁过」标记。**提示语绝不能塞进参数值里**：前端会把参数当原文展示与复制，
+ * 内嵌的「…（共 N 字符）」会被用户当成真实输入复制走（reviewer #567 P2）。截断只靠 `truncated` 标记 + `chars`
+ * 数字告诉前端「这不是完整值，去 `/content` 补」。
+ */
+interface TrimState {
+  truncated: boolean;
+}
+
+function trimLiveArgValue(value: unknown, state: TrimState, depth = 0): unknown {
   if (typeof value === 'string') {
     if (value.length <= LIVE_TOOL_ARG_MAX_CHARS) return value;
-    return `${value.slice(0, LIVE_TOOL_ARG_MAX_CHARS)}…（共 ${value.length} 字符，完成后可在详情查看全文）`;
+    state.truncated = true;
+    return value.slice(0, LIVE_TOOL_ARG_MAX_CHARS);
   }
   if (depth >= 3 || !value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    return value.slice(0, 50).map((item) => trimLiveArgValue(item, depth + 1));
+    if (value.length > 50) state.truncated = true;
+    return value.slice(0, 50).map((item) => trimLiveArgValue(item, state, depth + 1));
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = trimLiveArgValue(v, depth + 1);
+    out[k] = trimLiveArgValue(v, state, depth + 1);
   }
   return out;
 }
 
+export interface SanitizedLiveToolArgs {
+  /** 预览参数（可能被裁剪，裁剪与否看 `truncated`）。空参数时省略。 */
+  args?: Record<string, unknown>;
+  /** 这份预览被裁剪过：调用方必须把它标记给前端，前端不得当完整值展示/复制。 */
+  truncated: boolean;
+  /** 完整参数的序列化长度（字符），供前端提示「共 N 字符」；无法序列化时为 0。 */
+  chars: number;
+}
+
+/** 序列化长度：`JSON.stringify` 失败（循环引用等）返回 0，调用方按「不知道长度」处理。 */
+export function serializedToolArgsChars(args: Record<string, unknown> | undefined): number {
+  if (!args || Object.keys(args).length === 0) return 0;
+  try {
+    const json = JSON.stringify(args);
+    return typeof json === 'string' ? json.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function sanitizeLiveToolArgs(
   args: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (!args || Object.keys(args).length === 0) return undefined;
-  return trimLiveArgValue(args, 0) as Record<string, unknown>;
+): SanitizedLiveToolArgs {
+  if (!args || Object.keys(args).length === 0) return { truncated: false, chars: 0 };
+  const chars = serializedToolArgsChars(args);
+  const state: TrimState = { truncated: false };
+  const trimmed = trimLiveArgValue(args, state, 0) as Record<string, unknown>;
+  return { args: trimmed, truncated: state.truncated, chars };
+}
+
+export interface ToolCallArgsCacheStats {
+  /** 当前占用的字节数（按序列化长度估）。 */
+  bytes: number;
+  conversations: number;
+  calls: number;
+  /** 因为单条太大 / 无法计量而没有进缓存的次数。 */
+  skipped: number;
 }
 
 export interface ToolCallArgsCache {
   remember(conversationId: string, calls: ReadonlyArray<{ callId: string; args?: Record<string, unknown> }>): void;
   get(conversationId: string, callId: string): Record<string, unknown> | undefined;
+  stats(): ToolCallArgsCacheStats;
 }
 
-/** Bounded per-conversation cache mapping `toolCallId` -> `ToolCall.arguments`. */
+export interface ToolCallArgsCacheOptions {
+  /** 整份缓存的字节预算，默认 32MB。 */
+  maxBytes?: number;
+  /** 单条上限，默认 2MB：超过就不缓存，避免一条超大参数把整份缓存冲掉。 */
+  maxEntryBytes?: number;
+  /** 计量函数，默认 `JSON.stringify(...).length`；单测可注入。 */
+  measure?: (args: Record<string, unknown>) => number;
+}
+
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+
+function positiveOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+/**
+ * `toolCallId` -> `ToolCall.arguments` 的进程级缓存（实时视图给运行中的工具补参数用）。
+ *
+ * 三条边界，改的时候别退回去（reviewer #567 P2）：
+ * 1. **字节预算**：只按「会话数 × 条数」限流的话，400 条 × 500 会话的超大参数照样能把内存打满；
+ * 2. **真 LRU**：`get` 命中要刷新顺序，`remember` 也要刷新会话，否则热会话会被冷会话挤掉；
+ * 3. **单条降级**：一条参数超过 `maxEntryBytes`（默认 2MB）就不进缓存——宁可这次实时预览没有参数
+ *    （前端会提示可按需补拉），也不让一条巨参数把整份缓存清空。
+ */
 export function createToolCallArgsCache(
   maxConversations = 500,
   maxCallsPerConversation = 400,
+  options: ToolCallArgsCacheOptions = {},
 ): ToolCallArgsCache {
-  const byConversation = new Map<string, Map<string, Record<string, unknown>>>();
+  const maxBytes = positiveOr(options.maxBytes, DEFAULT_MAX_BYTES);
+  const maxEntryBytes = positiveOr(options.maxEntryBytes, DEFAULT_MAX_ENTRY_BYTES);
+  const measure = options.measure ?? serializedToolArgsChars;
+  // 同一次转录读出来的 args 对象会被反复 warm：按对象身份记长度，避免每次重新 stringify。
+  const measured = new WeakMap<object, number>();
+  const bytesOf = (args: Record<string, unknown>): number => {
+    const hit = measured.get(args);
+    if (hit !== undefined) return hit;
+    const value = measure(args);
+    const normalized = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    measured.set(args, normalized);
+    return normalized;
+  };
+
+  const byConversation = new Map<string, Map<string, { args: Record<string, unknown>; bytes: number }>>();
+  let totalBytes = 0;
+  let skipped = 0;
+
+  const dropCall = (conversationId: string, callId: string): boolean => {
+    const entries = byConversation.get(conversationId);
+    const hit = entries?.get(callId);
+    if (!entries || !hit) return false;
+    entries.delete(callId);
+    totalBytes -= hit.bytes;
+    if (entries.size === 0) byConversation.delete(conversationId);
+    return true;
+  };
+
+  /** 淘汰最旧（LRU 队首）会话里最旧的一条。 */
+  const evictOldestCall = (): boolean => {
+    for (const [conversationId, entries] of byConversation) {
+      const oldestCallId = entries.keys().next().value;
+      if (oldestCallId === undefined) {
+        byConversation.delete(conversationId);
+        continue;
+      }
+      return dropCall(conversationId, oldestCallId);
+    }
+    return false;
+  };
+
+  const touchConversation = (conversationId: string): Map<string, { args: Record<string, unknown>; bytes: number }> => {
+    const existing = byConversation.get(conversationId);
+    if (existing) {
+      byConversation.delete(conversationId);
+      byConversation.set(conversationId, existing);
+      return existing;
+    }
+    const fresh = new Map<string, { args: Record<string, unknown>; bytes: number }>();
+    byConversation.set(conversationId, fresh);
+    return fresh;
+  };
 
   return {
     remember(conversationId, calls) {
-      let entries = byConversation.get(conversationId);
+      let entries: Map<string, { args: Record<string, unknown>; bytes: number }> | undefined;
       for (const call of calls) {
         if (!call.callId || !call.args || Object.keys(call.args).length === 0) continue;
-        if (!entries) {
-          entries = new Map();
-          byConversation.set(conversationId, entries);
-          if (byConversation.size > maxConversations) {
-            const oldestKey = byConversation.keys().next().value;
-            if (oldestKey !== undefined) byConversation.delete(oldestKey);
-          }
+        const bytes = bytesOf(call.args);
+        if (bytes <= 0 || bytes > maxEntryBytes || bytes > maxBytes) {
+          skipped += 1;
+          // 以前缓过同 id 的旧值就一并清掉，避免「小值残留 + 大值不缓存」两条路给出不同答案。
+          if (dropCall(conversationId, call.callId)) entries = byConversation.get(conversationId);
+          continue;
         }
-        entries.delete(call.callId);
-        entries.set(call.callId, call.args);
+        entries = entries ?? touchConversation(conversationId);
+        const previous = entries.get(call.callId);
+        if (previous) {
+          entries.delete(call.callId);
+          totalBytes -= previous.bytes;
+        }
+        entries.set(call.callId, { args: call.args, bytes });
+        totalBytes += bytes;
         while (entries.size > maxCallsPerConversation) {
           const oldestCallId = entries.keys().next().value;
           if (oldestCallId === undefined) break;
+          const dropped = entries.get(oldestCallId);
           entries.delete(oldestCallId);
+          if (dropped) totalBytes -= dropped.bytes;
         }
+      }
+      while (byConversation.size > maxConversations || totalBytes > maxBytes) {
+        if (!evictOldestCall()) break;
       }
     },
 
     get(conversationId, callId) {
       if (!callId) return undefined;
-      return byConversation.get(conversationId)?.get(callId);
+      const entries = byConversation.get(conversationId);
+      const hit = entries?.get(callId);
+      if (!entries || !hit) return undefined;
+      // 命中即刷新：会话与条目都挪到队尾，热数据不会被冷数据先淘汰。
+      byConversation.delete(conversationId);
+      byConversation.set(conversationId, entries);
+      entries.delete(callId);
+      entries.set(callId, hit);
+      return hit.args;
+    },
+
+    stats() {
+      let calls = 0;
+      for (const entries of byConversation.values()) calls += entries.size;
+      return { bytes: totalBytes, conversations: byConversation.size, calls, skipped };
     },
   };
 }

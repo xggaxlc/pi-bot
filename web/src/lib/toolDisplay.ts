@@ -38,6 +38,48 @@ export function hasToolArgsContent(
   return typeof toolArgsChars === 'number' && Number.isFinite(toolArgsChars) && toolArgsChars > 0;
 }
 
+/**
+ * 参数还需要按需补拉（`/content`）：
+ * - `toolArgsTruncated`：手里这份只是截断预览，有值但不完整（实时行就是这个形态）；
+ * - `toolArgsChars > 0` 且没有 `toolArgs`：投影把大参数整段省掉了（D264）。
+ *
+ * 两个判据必须分开看：前者有值但**不能**当完整值展示/复制，后者连值都没有（#567 P2）。
+ */
+export function toolArgsNeedFetch(
+  toolArgs?: Record<string, unknown>,
+  toolArgsChars?: number,
+  toolArgsTruncated?: boolean,
+): boolean {
+  if (toolArgsTruncated) return true;
+  if (toolArgs && Object.keys(toolArgs).length > 0) return false;
+  return typeof toolArgsChars === 'number' && Number.isFinite(toolArgsChars) && toolArgsChars > 0;
+}
+
+function formatCharsCount(chars: number): string {
+  return chars.toLocaleString('en-US');
+}
+
+/**
+ * 参数不完整时给用户看的一句话（`null` = 参数完整，不用提示）。
+ * `unavailable`：已经补拉过但没拿到（后端也没存），要给重试入口而不是静默留空。
+ */
+export function toolArgsIncompleteNotice(input: {
+  toolArgsChars?: number;
+  toolArgsTruncated?: boolean;
+  unavailable?: boolean;
+}): string | null {
+  const chars = input.toolArgsChars;
+  const hasChars = typeof chars === 'number' && Number.isFinite(chars) && chars > 0;
+  if (input.unavailable) return '参数暂不可用，可重试';
+  if (input.toolArgsTruncated) {
+    return hasChars
+      ? `参数较长（共 ${formatCharsCount(chars)} 字符），以上仅为截断预览，未完整展示`
+      : '以上仅为截断预览，未完整展示参数';
+  }
+  if (hasChars) return `参数较长（共 ${formatCharsCount(chars)} 字符），需按需加载`;
+  return null;
+}
+
 function formatArgScalar(value: unknown): { text: string; multiline: boolean } {
   if (value === null) return { text: 'null', multiline: false };
   if (value === undefined) return { text: '', multiline: false };

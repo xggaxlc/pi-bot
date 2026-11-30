@@ -189,10 +189,14 @@ export const patchEntryText = (
     const entries = threads.entries.map((entry) => {
       if (entry.id !== entryId) return entry;
       const textAlreadyFresh = entry.text === text && entry.textChars === undefined;
+      // 截断预览与「只剩长度」都算未补全，拿到真值后必须把两个标记都清掉。
+      const argsPending = entry.toolArgsTruncated === true || entry.toolArgsChars !== undefined;
       const argsAlreadyFresh =
         toolArgs === undefined
-          ? entry.toolArgsChars === undefined || entry.toolArgs !== undefined
-          : entry.toolArgs === toolArgs && entry.toolArgsChars === undefined;
+          ? !argsPending || entry.toolArgs !== undefined
+          : entry.toolArgs === toolArgs &&
+            entry.toolArgsChars === undefined &&
+            entry.toolArgsTruncated === undefined;
       if (textAlreadyFresh && argsAlreadyFresh) return entry;
       changed = true;
       const next: typeof entry = { ...entry, text };
@@ -200,6 +204,7 @@ export const patchEntryText = (
       if (toolArgs !== undefined) {
         next.toolArgs = toolArgs;
         delete next.toolArgsChars;
+        delete next.toolArgsTruncated;
       }
       return next;
     });

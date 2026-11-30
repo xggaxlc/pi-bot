@@ -24,8 +24,8 @@
 |---|---|---|---|---|---|---|---|
 | R-01 | G-7 用量采集：`usage_daily` 表 + run 结束写差量 | P1 | 1.5 人日（3 段） | — | `src/domain/db.ts`、`src/runtime/usage-ledger.ts`（新）、`work-task.ts`、`routine-settle.ts`、`conversation-service.ts`、`test/usage-daily.test.ts`（新） | ① DM 一轮 + 一条定时运行各写出一行，`calls` = 助手响应次数（不是会话数）；② 脚本化模型两轮，第二轮 `cacheRead` 进了日表**也**进了比例分子；③ 同一 run 重放两次，`calls` 与四列 token 都不变（幂等键=run 的 entry 区间）；④ 负差量 → 只写一行 warn 日志、该笔不入账、已有行不变；⑤ 中间发生压缩时差量里含压缩调用 | 09-spec-g7-g13 §2 |
 | R-02 | G-7 用量接口 `GET /api/usage` | P1 | 0.5 人日（1 段） | R-01 | `src/routes/settings.ts`、`src/runtime/usage-ledger.ts`、`test/usage-api.test.ts`（新） | ① 默认最近 7 天闭区间、带 `timezone`；② `from`/`to` 非法或 `from > to` → 400 且 body 有固定 `code`；③ `totalTokens = input+output+cacheRead+cacheWrite`，`cacheHitRatio` 分母为 0 时是 `null` 不是 `0`；④ 读失败时 body **不含** `SQLITE_` / `no such table`（G-16 的教训） | 09-spec-g7-g13 §2 |
-| R-03 | G-7 用量 UI（设置 · 「数据」页签里的用量区块） | P1 | 1.5 人日（3 段） | R-02 | `web/src/features/settings/UsageSection.tsx`（新）、`SettingsModal.tsx`、`web/src/lib/usage.ts`（新）、`test/web-render-usage.test.ts`（新） | ① `renderUi` 给 7 行夹具渲染出 7 行、按天倒序；② `cacheHitRatio: null` 显示 `—`，不是 `0%`；③ `costTotalFromProvider === false` 的行有「估算」标记；④ **不新增 tab**：断言 `TABS.length` 不变（11）；⑤ `npm run check:web` 绿，首屏仍在 `web/budget.json` 的硬线内 | 09-spec-g7-g13 §2、07-web |
-| R-04 | ~~G-7 日预算与超限排队~~（**D195：不做**） | ~~P1~~ **不做** | 2.0 人日 | R-01、**C9-2 拍板** | `src/runtime/usage-ledger.ts`、`src/runtime/work.ts`、`web/src/features/settings/UsageSection.tsx` | 超预算后**新的后台工作**入队不启动、DM 照常跑；断言：把当日 `cost` 加到预算以上 → 派工单后 `work_items` 停在 `queued`，同一时刻 DM 仍能跑完一轮 | 09-gaps §G-7 第 3 条 |
+| R-03 | G-7 用量 UI（设置 · 「数据」页签里的用量区块） | P1 | 1.5 人日（3 段） | R-02 | `web/src/features/settings/UsageTab.tsx`（新，当时的计划名是 `UsageSection.tsx`）、`SettingsModal.tsx`、`web/src/lib/usage.ts`（新）、`test/web-render-usage.test.ts`（新） | ① `renderUi` 给 7 行夹具渲染出 7 行、按天倒序；② `cacheHitRatio: null` 显示 `—`，不是 `0%`；③ `costTotalFromProvider === false` 的行有「估算」标记；④ **当时不新增 tab**：`TABS.length` 不变（11 项）——后续 #569 已把用量拆成独立的 `usage` 页签，现 14 项；⑤ `npm run check:web` 绿，首屏仍在 `web/budget.json` 的硬线内 | 09-spec-g7-g13 §2、07-web |
+| R-04 | ~~G-7 日预算与超限排队~~（**D195：不做**） | ~~P1~~ **不做** | 2.0 人日 | R-01、**C9-2 拍板** | `src/runtime/usage-ledger.ts`、`src/runtime/work.ts`、`web/src/features/settings/UsageTab.tsx` | 超预算后**新的后台工作**入队不启动、DM 照常跑；断言：把当日 `cost` 加到预算以上 → 派工单后 `work_items` 停在 `queued`，同一时刻 DM 仍能跑完一轮 | 09-gaps §G-7 第 3 条 |
 | R-05 | W-i 继续交代：接口与状态纯函数 | P1 | 0.5 人日（1 段） | —（C1-e/D149 已合，`POST /api/tasks/:id/continue` 已在 `src/routes/tasks.ts:86`） | `web/src/lib/continue.ts`（新）、`web/src/lib/api.ts`、`test/continue-state.test.ts`（新） | 纯函数单测：`status=running` → `'interject'`；`failed && failure_reason='turn_limit'` → `'continue'`（其它失败原因与 `completed` → `null`，D190 收窄）；`cancelled` → `null`；把 `running` 判成 `'continue'`、把 `turn_limit` 判定去掉的突变必须变红 | 07-web W-i、07-web-ux §3.4 |
 | R-06 | W-i 继续交代：卡片入口与两态文案 | P1（**已落地**，D192） | 1.0 人日（2 段） | R-05 | `web/src/features/board/WorkCard.tsx`、`WorkCardDetail.tsx`（新）、`web/src/lib/workGesture.ts`（新）、`web/src/features/chat/ChatEntryRow.tsx`、`test/web-render-workdetail.test.ts`（新） | `renderUi`：运行中的卡显示「插话」、`failed + turn_limit` 的卡显示「继续交代」（D190：别的终态不给按钮）；点击后 `fetch` 只打一次 `/api/tasks/:id/continue`（stub 计数）；失败时卡上出现错误行而不是空 `catch`；现有 `test/web-render-workcard.test.ts` 12 例断言不改。**落地口径（D192）**：D146 的「继续」与 `continueAffordance()` 是同一个判据、同一条路由 → 合并成一个入口，详情里消费同一个函数 | 07-web W-i |
 | R-07 | W-n 未读改推送：`activity` 事件替代 60 秒轮询 | P2 | 1.0 人日（2 段） | — | `src/runtime/live-view.ts`、`src/server.ts`（SSE 事件名）、`web/src/store/createStore.ts`、`web/src/lib/unread.ts`、`test/unread-activity.test.ts`（新） | ① 空闲 60 秒，`/api/unread` 请求数为 **0**（stub fetch 计数，`pollSchedule.ts` 的定时器不再排这个）；② 一条助手回复后侧栏未读数 +1，**不重连** SSE；③ `/api/unread` 路由保留（回归：老页面仍能拿数） | 07-web W-n、07-web-ux |
@@ -64,7 +64,7 @@
 |---|---|---|
 | 「跟 C1-f2，不单独开 PR」 | C1-f2 的写路径 #184 已进 master，`work_items` 已有 `cost`；C1-i #237 也已合 | 约束作废。G-7 可以单独开 PR，拆 R-01 / R-02 / R-03 |
 | 「日表放在同一个 PR 的后一个提交，挂到那时唯一的 run 结束点」 | 现在有**三个**结束点，不是「唯一」：`work-task.ts:901` `settleAssignmentRun`（工单/分身）、`routine-settle.ts:100` `settleRoutine`（定时）、DM 轮末（`conversation-service.ts`） | R-01 拆成三段：表 + 差量函数（段 1）→ 挂两个后台结束点（段 2）→ 挂 DM（段 3）。每段单独可跑 |
-| 「UI 本篇不做」「设置不加 tab」 | 设置页已经有 **`data`（数据）页签**（`SettingsModal.tsx` 的 `TabId` 有 11 项，含 `data`） | 用量做成 `data` 页签里的一个区块（R-03），**不新增 tab**；「上下文用量」的环仍进开发者视图，两者不画在同一个组件里 |
+| 「UI 本篇不做」「设置不加 tab」 | 设置页已经有 **`data`（数据）页签**（`SettingsModal.tsx` 的 `TabId` 当时 11 项，含 `data`；现 14 项，用量已是独立的 `usage` 页签） | 用量最初做成 `data` 页签里的一个区块（R-03），当时**不新增 tab**；#569 起拆成独立的 `usage`「用量」页签（`UsageTab.tsx`）。「上下文用量」的环仍进开发者视图，两者不画在同一个组件里 |
 
 ### 2.3 表与幂等（R-01 的实现要点）
 
@@ -416,7 +416,7 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 |---|---|---|
 | R-01 | **已完成**（段 1 + 段 2 接线；DM 走同一个钩子） | 段 1 `dc393ef`（#254：建表 + 差量，D187 / D188）；段 2 `47aba97`（#264：`afterRun` 钩子 + 工单 / 定时两个终态口，D197）；DM 由 `src/plugins/usage.ts` 的 `afterRun` 覆盖（pi-durable 里没有别的 DM 轮末回调）；`test/usage-daily.test.ts` |
 | R-02 | **已完成** | `b034266`（#258，D191）：`GET /api/usage`；`test/usage-api.test.ts` |
-| R-03 | **已完成** | `9bf65c8`（#261，D193）：`web/src/features/settings/UsageSection.tsx`、`web/src/lib/usage.ts`；`test/web-render-usage.test.ts` |
+| R-03 | **已完成** | `9bf65c8`（#261，D193）：`web/src/features/settings/UsageTab.tsx`（当时叫 `UsageSection.tsx`，后拆成独立页签）、`web/src/lib/usage.ts`；`test/web-render-usage.test.ts` |
 | R-04 | **不做**（D195） | 没有实现提交；`usage_daily` 只读不拦 |
 | R-05 | **已完成** | `60ed15d`（#255）+ `7af3e01`（#256，口径收窄，D190）：`web/src/lib/continue.ts`、`test/continue-state.test.ts` |
 | R-06 | **已完成** | `91e1a96`（#259，D192）：`WorkCardDetail.tsx`、`web/src/lib/workGesture.ts`、`test/web-render-workdetail.test.ts` |

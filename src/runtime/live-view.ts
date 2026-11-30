@@ -456,7 +456,7 @@ export function createLiveView(deps: LiveViewDeps) {
       const liveTools =
         live?.tools && live.tools.length > 0
           ? live.tools.map((tool) => {
-              const args = sanitizeLiveToolArgs(
+              const preview = sanitizeLiveToolArgs(
                 streamedArgsById.get(tool.callId) ?? toolCallArgs.get(cid, tool.callId),
               );
               const entryId =
@@ -468,7 +468,10 @@ export function createLiveView(deps: LiveViewDeps) {
                 name: tool.name,
                 status: tool.status,
                 output: tool.output,
-                ...(args ? { args } : {}),
+                ...(preview.args ? { args: preview.args } : {}),
+                // 截断必须显式告诉前端：预览值既不能当完整参数展示，也不能被复制（#567 P2）。
+                ...(preview.truncated ? { argsTruncated: true } : {}),
+                ...(preview.truncated && preview.chars > 0 ? { argsChars: preview.chars } : {}),
                 ...(entryId ? { entryId } : {}),
               };
             })
@@ -476,12 +479,14 @@ export function createLiveView(deps: LiveViewDeps) {
             ? streamedCalls
                 .filter((call) => Boolean(call.name))
                 .map((call) => {
-                  const args = sanitizeLiveToolArgs(call.args);
+                  const preview = sanitizeLiveToolArgs(call.args);
                   return {
                     callId: call.callId,
                     name: call.name,
                     status: 'pending',
-                    ...(args ? { args } : {}),
+                    ...(preview.args ? { args: preview.args } : {}),
+                    ...(preview.truncated ? { argsTruncated: true } : {}),
+                    ...(preview.truncated && preview.chars > 0 ? { argsChars: preview.chars } : {}),
                   };
                 })
             : [];

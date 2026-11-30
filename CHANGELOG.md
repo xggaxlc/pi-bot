@@ -5,6 +5,60 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.5 — 2026-11-30
+
+### 用户可见
+
+- **工具详情里的大参数更可信**：参数被截断时明确标注「以上仅为截断预览」，不再把截断值伪装成完整参数，也不提供复制；补拉失败会显示「参数暂不可用，可重试」，不会静默留一个空壳。实时运行中的大参数也能按需补全。
+- **技能列表不再重复请求**：打开「可用技能」弹窗只自动拉取一次；刷新按钮仍可手动刷新；切换 Bot 时旧请求的迟到结果不会覆盖新 Bot 的目录。
+- **定时任务详情的倒计时会自己走**：弹窗常开时，「下次触发」按分钟刷新；任务卡片的标题 / 内容区支持键盘打开详情；只有 cron 任务显示表达式与时区，间隔 / 一次性任务不再挂无意义的时区行。
+- **用量筛选更顺**：只填结束日期时自动补出开始日期；手选最近 7 天会被识别成快捷窗口；首次打开会把服务端实际生效的日期回填到输入框；趋势图读数和无障碍标签统一按「可见序列」口径。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：工具详情、技能弹窗、工作台与用量页的改动都在 `public/` 里，旧页面会混用两套资源。
+
+### 内部
+
+- #567 P2：截断参数不再把提示语塞进参数值，新增 `toolArgsTruncated` / `argsTruncated` / `argsChars` 显式标记；`mergeEntries` 只把完整参数当完整值；`ToolInputSection` / 弹窗在参数不完整时禁用复制。`createToolCallArgsCache` 加 32MB 进程预算、单条 2MB 上限与真 LRU；`projectClientThreadEntry` 按对象身份缓存序列化长度；`/content` miss 给「暂不可用 + 重试」。
+- #568 P2：`BotSkillsModal` 目录补拉收进 `lib/skillsCatalogGate.ts` + `useSkillsCatalog`（auto 每开合一次、manual 随时重拉、在途复用、切 Bot 代际守卫）；`ScheduleDetailModal` 走 `useDetailNow` 分钟刻度；`ScheduledTasksSection` 卡片改 `div[role=button]`；`InspectorSkeleton` 层级对齐。
+- #569 P2：`checkUsageDateRange` / `backfillUsageDateFilter` 统一日期校验与回填；7 天快捷窗口识别；`UsageChart` 可见序列读数；移除 `SETTINGS_TABS` 里不存在的 `memory`；`py-0.2` 修为有效类；同步 `remaining-work-plan.md`。
+- 门禁修复：`UsageTab` 的 60 秒「今天」刷新改用共享 `subscribeElapsedMinuteTick`，不在 `features/` 自建定时器；`web-render-usage` 补源码守卫。
+- 门禁：全量 2903 / 2903、`test:empty-home` 2903 / 2903、`prompt:snapshot` 5 场景、`design:lint` 0 error；`typecheck` / `check:web` / `lint` / `check:deploy-facts` / `check:rg` 全过。
+
+## v0.40.4 — 2026-11-30
+
+### 用户可见
+
+- **聊天里的工具调用现在能看到「输入」**：终端命令、远程机器与工作目录、写入文件路径、调用参数 JSON 都会显示在详情里；没有输出结果的工具也能展开看参数，不再只能看到一个空条目。参数特别大时首屏只给摘要，展开详情再按需读取全文。
+- **工具详情面板与放大弹窗重做**：输入 / 输出分区、复制命令 / 复制参数 / 复制全文、自动换行开关、同组步骤上一步 / 下一步；浅色主题下不再出现黑底裸块。
+- **工具详情的大参数补拉更稳**：展开详情时同一条步骤只请求一次；服务端返回只有正文、没有参数时不会反复请求。
+- **工作台定时任务可点开只读详情**：卡片不再只能进编辑表单，点开就能看完整执行指令、计划、下次触发、送达方式和最近结果 / 错误。
+- **当前 Bot 的可用技能可以一次看全**：新增技能全览弹窗，支持按名称 / 描述搜索、私有 / 共享筛选、展开看完整描述与目录路径，并提示提示词索引是否已超限降级。
+- **移动端运行状态更紧凑**：缓存命中率、首字耗时、输出速度保持一排三项；窄容器自动改用「缓存 / 首字 / 速度」缩写，不再裁切。
+- **设置新增「用量」页签**：按天查看 Token、调用次数、花费与缓存命中率，支持 7 / 14 / 30 天快捷窗口、自定义日期与 Bot 筛选；趋势图可在 Token / 调用 / 花费 / 命中率之间切换，数值支持 B/M 简写与完整千分位切换。
+- **用量趋势图 Y 轴改为整数刻度**：调用次数 / Token 不再出现落在小数上的网格线，也不会出现标签与线错位（例如峰值 4 次时标签 0|2|3|5）。
+- **运行状态里的压缩提示不再暴露内部枚举**：进行中只显示「上下文压缩进行中」，不再出现「触发原因: threshold」这类中英混排的内部值。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：新页签、工具详情、弹窗与样式都在 `public/` 里，旧页面会混用两套资源。
+- 用量页签默认用 B/M 简写，可在表格上方切回完整数值；趋势图 Y 轴改为整数刻度后，峰值 4 / 7 的轴上限会比以前略高（视觉上更扁一点），这是显示变化，不是数据变化。
+- 工具调用详情第一次展开大参数时会按需读取一次全文，属于正常加载，不是卡住。
+
+### 内部
+
+- #567：`live-view-entry-helpers` 提取 Assistant `toolCall.arguments`，`client-entry` 对 ≤2000 字符参数内联、超出用 `toolArgsChars` + `/content` 补全；新增 `toolDisplay` 输入视图、`ToolInvocationPanel`、`ProcessStepDetailDialog`，过程组按 entryId 去重。
+- #568：`ScheduleDetailModal`、`BotSkillsModal`、`shortLabel` 指标字段与移动端三列布局；恢复 `spanFullOnTwoCol` 在 2 列布局下占满整行的规则，并补 `manifest-schema` 文档。
+- #569 / #571：设置弹窗拆出独立 `UsageTab` / `UsageChart` / `lib/usage`，页签数 13 → 14；`niceAxisScale` 在 `minStep >= 1` 时把步长向上取整，补整数轴反回测试。
+- #570：运行状态压缩提示移除 `trigger` 展示，补 `web-runtime-compaction` 单测。
+- #567 P1：补拉逻辑抽到 `useProcessDetailFetch`，用 `attemptedRef` / 缓存 ref 驱动，`/content` miss 不自动重试、只有点重试才再发一次；`/api/schedules/:id/runs/:runId/entries` 套 `projectClientThreadEntries`，避免 300 条完整 `toolArgs` 下发。
+- 门禁：全量 2874 / 2874、`test:empty-home` 2874 / 2874、`prompt:snapshot` 5 场景、`design:lint` 0 error；`typecheck` / `check:web` / `lint` / `check:deploy-facts` / `check:rg` 全过。
+
 ## v0.40.3 — 2026-11-30
 
 ### 用户可见

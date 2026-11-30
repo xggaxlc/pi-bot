@@ -149,6 +149,7 @@ export function ToolInputSection({
   spacious = false,
   onCopyInput,
   copied = false,
+  incomplete = false,
 }: {
   toolName?: string;
   toolArgs?: Record<string, unknown>;
@@ -156,6 +157,11 @@ export function ToolInputSection({
   spacious?: boolean;
   onCopyInput?: (text: string) => void;
   copied?: boolean;
+  /**
+   * 手里这份参数不完整（截断预览 / 只拿到长度）：**不提供复制**。
+   * 复制出去的若是截断值，用户会以为那是真参数（#567 P2）。
+   */
+  incomplete?: boolean;
 }) {
   const inputView = formatToolInputView(toolName, toolArgs);
   if (!inputView) {
@@ -167,7 +173,7 @@ export function ToolInputSection({
     );
   }
 
-  const copyPayload = formatToolArgsCopyText(toolName, toolArgs);
+  const copyPayload = incomplete ? '' : formatToolArgsCopyText(toolName, toolArgs);
 
   if (inputView.kind === 'shell') {
     return (
@@ -313,6 +319,10 @@ export interface ToolInvocationPanelProps {
   toolName?: string;
   toolArgs?: Record<string, unknown>;
   toolArgsChars?: number;
+  /** 入参不完整（截断预览 / 只有长度）：不提供复制，并显示 `argsNotice`。 */
+  argsIncomplete?: boolean;
+  /** 参数状态说明（截断提示 / 「参数暂不可用，可重试」）。 */
+  argsNotice?: string | null;
   output: string;
   loading?: boolean;
   error?: string | null;
@@ -333,6 +343,8 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
   toolName,
   toolArgs,
   toolArgsChars,
+  argsIncomplete = false,
+  argsNotice = null,
   output,
   loading = false,
   error = null,
@@ -345,11 +357,13 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
   showNestedTools = false,
 }) => {
   const { copiedKey, copyText } = useCopyFeedback();
-  const hasInput = hasToolArgsContent(toolArgs, toolArgsChars);
+  // 入参不完整时也要渲染参数区（否则截断/延迟状态只剩一片空白，用户看不出还有内容）。
+  const hasInput = hasToolArgsContent(toolArgs, toolArgsChars) || argsIncomplete;
   const hasOutputText = Boolean(output.trim());
   const combinedCopyText = formatToolCombinedCopyText({
     toolName,
-    toolArgs,
+    // 截断值不进「复制」内容：复制出去的必须是真参数（或干脆只有输出）。
+    toolArgs: argsIncomplete ? undefined : toolArgs,
     output: hasOutputText ? output : undefined,
   });
 
@@ -412,7 +426,14 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
             loadingArgs={loading && (!toolArgs || Object.keys(toolArgs).length === 0)}
             onCopyInput={(val) => copyText(val, 'input')}
             copied={copiedKey === 'input'}
+            incomplete={argsIncomplete}
           />
+          {argsNotice && (
+            <div className="flex items-center gap-2 px-3 pb-2 text-[11px] text-[var(--text-muted)]">
+              <span>{argsNotice}</span>
+              {retrySlot}
+            </div>
+          )}
         </div>
       )}
 

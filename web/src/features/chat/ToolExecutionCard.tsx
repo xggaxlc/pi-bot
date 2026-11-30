@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Maximize2 } from 'lucide-react';
 import { getToolLabel } from '../../lib/processGroup';
-import { getToolInputSummary, hasToolArgsContent } from '../../lib/toolDisplay';
+import {
+  getToolInputSummary,
+  hasToolArgsContent,
+  toolArgsIncompleteNotice,
+  toolArgsNeedFetch,
+} from '../../lib/toolDisplay';
 import { api } from '../../lib/api';
 import { entryContentPath } from '../../lib/entryThinking';
 import { patchEntryText } from '../../app/appStore';
@@ -15,6 +20,8 @@ interface ToolExecutionCardProps {
   textChars?: number;
   toolArgs?: Record<string, unknown>;
   toolArgsChars?: number;
+  /** `toolArgs` 只是截断预览：不得当完整值展示/复制，需按需补拉（#567 P2）。 */
+  toolArgsTruncated?: boolean;
   durationMs?: number;
   entryId?: string;
   conversationId?: string;
@@ -27,6 +34,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   textChars,
   toolArgs,
   toolArgsChars,
+  toolArgsTruncated,
   durationMs,
   entryId,
   conversationId,
@@ -39,31 +47,47 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  // 补拉过但响应里没有入参：显示「参数暂不可用 + 重试」，不再静默留空壳（#567 P2）。
+  const [argsMissed, setArgsMissed] = useState(false);
+  // 同一条 entry 只自动请求一次；只有「重试」解锁（避免 miss 后自激重发）。
+  const attemptedRef = useRef(false);
 
   useEffect(() => {
+    attemptedRef.current = false;
     setFetchedText(null);
     setFetchedArgs(null);
     setError(null);
     setLoading(false);
+    setArgsMissed(false);
     setRetryNonce(0);
   }, [conversationId, entryId]);
 
   const hasDeferredText = typeof textChars === 'number' && Number.isFinite(textChars) && textChars > 0;
-  const hasDeferredArgs =
-    typeof toolArgsChars === 'number' && Number.isFinite(toolArgsChars) && toolArgsChars > 0;
+  const hasDeferredArgs = toolArgsNeedFetch(toolArgs, toolArgsChars, toolArgsTruncated);
   const hasInline = text.trim().length > 0;
-  const hasInlineArgs = Boolean(toolArgs && Object.keys(toolArgs).length > 0);
-  const hasDetail = hasInline || hasDeferredText || hasToolArgsContent(toolArgs, toolArgsChars);
+  // 截断预览有值但不是完整参数：不能当完整值展示/复制，仍要补拉。
+  const hasInlineArgs = Boolean(toolArgs && toolArgsTruncated !== true && Object.keys(toolArgs).length > 0);
+  const hasDetail =
+    hasInline || hasDeferredText || hasToolArgsContent(toolArgs, toolArgsChars) || Boolean(toolArgsTruncated);
   const expanded = open && hasDetail;
   const resolvedText = hasInline ? text : (fetchedText ?? '');
-  const resolvedArgs = hasInlineArgs ? toolArgs : (fetchedArgs ?? undefined);
+  const resolvedArgs = hasInlineArgs ? toolArgs : (fetchedArgs ?? (toolArgsTruncated ? toolArgs : undefined));
   const needTextFetch = hasDeferredText && !hasInline && fetchedText === null;
   const needArgsFetch = hasDeferredArgs && !hasInlineArgs && fetchedArgs === null;
+  const argsIncomplete = hasDeferredArgs && !hasInlineArgs && !fetchedArgs;
+  const argsUnavailable = argsIncomplete && argsMissed;
+  const argsNotice = toolArgsIncompleteNotice({
+    toolArgsChars,
+    toolArgsTruncated,
+    unavailable: argsUnavailable,
+  });
 
   useEffect(() => {
     if (!expanded) return;
     if (!needTextFetch && !needArgsFetch) return;
     if (!conversationId || !entryId) return;
+    if (attemptedRef.current) return;
+    attemptedRef.current = true;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -77,6 +101,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
             : undefined;
         setFetchedText(nextText);
         if (nextArgs) setFetchedArgs(nextArgs);
+        else if (needArgsFetch) setArgsMissed(true);
         patchEntryText(entryId, nextText, conversationId, nextArgs);
       })
       .catch(() => {
@@ -148,6 +173,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               toolName={toolName}
               toolArgs={resolvedArgs}
               toolArgsChars={toolArgsChars}
+              argsIncomplete={argsIncomplete}
+              argsNotice={argsNotice}
               output={resolvedText}
               loading={loading}
               error={error}
@@ -155,6 +182,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    attemptedRef.current = false;
+                    setArgsMissed(false);
                     setError(null);
                     setRetryNonce((n) => n + 1);
                   }}
@@ -186,6 +215,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               textChars,
               toolArgs: resolvedArgs,
               toolArgsChars,
+              toolArgsTruncated: argsIncomplete ? toolArgsTruncated : undefined,
               failed: isFailed,
               status: mappedStatus,
               durationMs,

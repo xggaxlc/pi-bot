@@ -229,12 +229,30 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                           : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    {/* 主体可点击区：标题、关键排期、任务指令预览 → 点开只读详情 */}
-                    <button
-                      type="button"
-                      onClick={() => onViewClick?.(schedule)}
-                      aria-label={`查看定时任务「${schedule.title}」详情`}
-                      className="block w-full text-left space-y-2 rounded-[var(--radius-md)] cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]"
+                    {/* 主体可点击区：标题、关键排期、任务指令预览 → 点开只读详情。
+                        `div[role=button]` 而不是 `<button>`：里面装着 `<h5>` / `<p>` / 分块 `<div>`，
+                        `<button>` 的内容模型只允许短语内容（HTML 校验会报，读屏也会当成一个长名字）。
+                        父组件没传 `onViewClick` 时整块退成普通容器：不可点、不可聚焦、不报「查看详情」。 */}
+                    <div
+                      {...(onViewClick
+                        ? {
+                            role: 'button' as const,
+                            tabIndex: 0,
+                            onClick: () => onViewClick(schedule),
+                            onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+                              if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                                event.preventDefault();
+                                onViewClick(schedule);
+                              }
+                            },
+                            'aria-label': `查看定时任务「${schedule.title}」详情`,
+                          }
+                        : {})}
+                      className={`block w-full text-left space-y-2 rounded-[var(--radius-md)] ${
+                        onViewClick
+                          ? 'cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]'
+                          : ''
+                      }`}
                     >
                       {/* 第一行：完整可读标题（最多两行）+ 自建标识 + 状态徽标 */}
                       <div className="flex items-start justify-between gap-1.5">
@@ -313,16 +331,18 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                       <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] group-hover:border-[var(--border-strong)] group-hover:bg-[var(--bg-hover)] px-2.5 py-2 space-y-1 transition-colors">
                         <div className="flex items-center justify-between gap-2 text-[10px]">
                           <span className="font-medium text-[var(--text-muted)]">任务内容</span>
-                          <span className="inline-flex items-center gap-0.5 font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
-                            <span>查看详情</span>
-                            <ChevronRight className="w-3 h-3" />
-                          </span>
+                          {onViewClick && (
+                            <span className="inline-flex items-center gap-0.5 font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
+                              <span>查看详情</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-[var(--text-primary)] line-clamp-3 leading-relaxed break-words">
                           {schedule.prompt}
                         </p>
                       </div>
-                    </button>
+                    </div>
 
                     {actionError?.id === schedule.id ? (
                       <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600 dark:text-rose-400" data-testid="schedule-action-error">

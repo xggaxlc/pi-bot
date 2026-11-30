@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import type { BotConfig, SkillCatalog, SkillEntry } from '../../types';
-import { api } from '../../lib/api';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from '../settings/SkillRow';
+import { useSkillsCatalog } from './useSkillsCatalog';
 
 export type SkillsFilter = 'all' | 'private' | 'shared';
 
@@ -35,43 +35,22 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
   initialSelectedSkill = null,
   onCatalogLoaded,
 }) => {
-  const [catalog, setCatalog] = useState<SkillCatalog | null>(initialCatalog);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [filter, setFilter] = useState<SkillsFilter>(initialFilter);
   const [query, setQuery] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
+  // 目录数据与「一次开合只自动补拉一次」的守门都在 hook 里（`lib/skillsCatalogGate.ts` 定规则）。
+  const { catalog, loading, error, reload } = useSkillsCatalog({
+    open,
+    botId: activeBot.id,
+    initialCatalog,
+    onCatalogLoaded,
+  });
 
   useEffect(() => {
     if (!open) return;
     setFilter(initialFilter);
     setQuery('');
-    setError('');
-    if (initialCatalog) {
-      setCatalog(initialCatalog);
-    }
-  }, [open, initialFilter, initialCatalog]);
-
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const next = await api<SkillCatalog>(`/api/skills/${encodeURIComponent(activeBot.id)}`);
-      setCatalog(next);
-      onCatalogLoaded?.(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '读取技能失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [activeBot.id, onCatalogLoaded]);
-
-  useEffect(() => {
-    if (!open) return;
-    if (!initialCatalog || initialCatalog.botId !== activeBot.id) {
-      void reload();
-    }
-  }, [open, activeBot.id, initialCatalog, reload]);
+  }, [open, initialFilter]);
 
   useEffect(() => {
     if (!open || !initialSelectedSkill || !listRef.current) return;
@@ -183,7 +162,7 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
                 type="button"
                 aria-label="刷新技能列表"
                 disabled={loading}
-                onClick={() => void reload()}
+                onClick={reload}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -228,7 +207,7 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
             <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
               {error}
             </p>
-            <Button variant="outline" size="xs" onClick={() => void reload()}>
+            <Button variant="outline" size="xs" onClick={reload}>
               <RefreshCw className="h-3 w-3" />
               <span>重试</span>
             </Button>

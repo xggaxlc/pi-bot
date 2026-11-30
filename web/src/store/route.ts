@@ -12,7 +12,12 @@
  * hash 不动服务端、刷新也不丢 Bot（§3.3）。
  */
 
-/** 设置页签的可达值：`SettingsModal` 的 `TabId` 是同一个联合类型。 */
+/**
+ * 设置页签的可达值：`SettingsModal` 的 `TabId` 是同一个联合类型。
+ *
+ * 必须与 `features/settings/modal/tabs.ts` 的 `TABS` 一一对应（`test/web-render-usage.test.ts` 钉住集合相等）：
+ * 这里多一项就是「hash 能写、点开却没有那一页」（旧值 `memory` 就是这样落到别的页签上，D-569）。
+ */
 export const SETTINGS_TABS = [
   'general',
   'providers',
@@ -28,7 +33,6 @@ export const SETTINGS_TABS = [
   'data',
   'usage',
   'about',
-  'memory',
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];

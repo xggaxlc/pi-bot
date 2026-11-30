@@ -3,6 +3,8 @@ import { AlertCircle, BarChart3, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
 import {
   USAGE_ESTIMATED_HINT,
+  backfillUsageDateFilter,
+  checkUsageDateRange,
   formatCacheHitRatio,
   formatCompactTokens,
   formatUsageCost,
@@ -13,6 +15,7 @@ import {
 } from '../../lib/usage';
 import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
 import { Hint } from '../../components/Tooltip';
+import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 
@@ -76,6 +79,8 @@ const RANGE_PRESETS: ReadonlyArray<{ id: '7d' | '14d' | '30d'; label: string; da
 function activeRangePreset(filters: UsageFilters, anchorToday: string): RangePreset {
   if (!filters.from && !filters.to) return '7d';
   if (filters.to === anchorToday) {
+    // 手选 7 天（今天 - 6 ~ 今天）与服务端默认窗口是同一个区间，也要认成「最近 7 天」（#569）。
+    if (filters.from === shiftUsageDay(anchorToday, -6)) return '7d';
     if (filters.from === shiftUsageDay(anchorToday, -13)) return '14d';
     if (filters.from === shiftUsageDay(anchorToday, -29)) return '30d';
   }
@@ -97,6 +102,10 @@ export interface UsageTabViewProps {
   /** 改了日期 / Bot 就重新查（由连服务那层接）；不传就是只读展示（单测）。 */
   onQuery?: (next: UsageFilters) => void;
   onReload?: () => void;
+  /** 日期对不上时的提示（倒序，或补不出来的窗口）；由连服务那层算，展示层只负责显示。 */
+  filterError?: string | null;
+  /** 连服务那层每 60 秒喂一次「今天」：跨零点后快捷窗口才不会差一天。不传就按 payload 的时区自己算。 */
+  todayAnchor?: string;
 }
 
 /** 一行数据。token 列按 `numberMode` 渲染，并在简写态通过 `title` 保留完整千分位数字。 */
@@ -194,6 +203,8 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   onChartMetricChange,
   onQuery,
   onReload,
+  filterError,
+  todayAnchor,
 }) => {
   const [uncontrolledNumberMode, setUncontrolledNumberMode] = useState<UsageNumberMode>('compact');
   const numberMode = controlledNumberMode ?? uncontrolledNumberMode;
@@ -207,10 +218,8 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   const change = (patch: Partial<UsageFilters>) => onQuery?.({ ...filters, ...patch });
 
   // 计算快捷窗口时对齐服务端时区，防止跨零点本地与服务端差一天。
-  const anchorToday = useMemo(
-    () => todayInTimezone(payload?.timezone),
-    [payload?.timezone],
-  );
+  const computedToday = useMemo(() => todayInTimezone(payload?.timezone), [payload?.timezone]);
+  const anchorToday = todayAnchor ?? computedToday;
   const currentPreset = activeRangePreset(filters, anchorToday);
 
   const selectPreset = (presetId: '7d' | '14d' | '30d') => {
@@ -222,7 +231,8 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
     change({ from: shiftUsageDay(anchorToday, -(days - 1)), to: anchorToday });
   };
 
-  const hasCustomFilter = Boolean(filters.from || filters.to || filters.botId);
+  // 默认窗口（最近 7 天）与手选的 7 天是同一个区间，没有可重置的东西（#569 回填后 from/to 总是有值）。
+  const hasCustomFilter = Boolean(filters.botId) || currentPreset !== '7d';
 
   return (
     <div className="space-y-4" data-testid="usage-section">
@@ -308,6 +318,18 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
           </label>
         </div>
       </div>
+
+      {/* 日期对不上就当场说清楚，不白发一次注定 400 的请求 */}
+      {filterError && (
+        <div
+          role="alert"
+          data-testid="usage-filter-error"
+          className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+        >
+          <AlertCircle className="mt-0.5 w-3.5 h-3.5 flex-shrink-0" />
+          <span className="min-w-0">{filterError}</span>
+        </div>
+      )}
 
       {view.status === 'loading' && (
         <div className="space-y-3" data-testid="usage-loading">
@@ -456,12 +478,21 @@ export interface UsageTabProps {
  * 连服务的那一层（`usage` 页签）：拿筛选条件与三态，展示交给 {@link UsageTabView}。
  *
  * 第一次挂载不带任何 query —— 服务端默认窗口是「最近 7 天、闭区间、含今天」（D191），前端不自己算一遍日期，
- * 免得和服务端时区切天不一致。响应里的 `from` / `to` 是**实际生效**的窗口，直接显示在标题里。
+ * 免得和服务端时区切天不一致。响应里的 `from` / `to` 是**实际生效**的窗口，拿到后回填进输入框（`backfillUsageDateFilter`），
+ * 否则「输入框空着、图上是 7 天」会让人以为查的是全部历史（#569）。
+ *
+ * 三个容易写错的地方都在这一层，不在展示层：
+ * - 只填「到」时补出默认窗口的「从」、倒序不发请求（`checkUsageDateRange`）；
+ * - 「今天」每 60 秒刷一次并传给展示层，跨零点后快捷窗口不会差一天；
+ * - 请求序号（`reqSeqRef`）让迟到的旧响应不覆盖新响应。
  */
 export const UsageTab: React.FC<UsageTabProps> = ({ bots = [] }) => {
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
   const [view, setView] = useState<UsageView>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
+  const [filterError, setFilterError] = useState<string | null>(null);
+  /** 60 秒一刷的「现在」：快捷窗口按服务端时区的今天算，跨零点不刷新就会差一天。 */
+  const [now, setNow] = useState(() => Date.now());
   const hasPayloadRef = useRef(false);
   const reqSeqRef = useRef(0);
 
@@ -485,6 +516,8 @@ export const UsageTab: React.FC<UsageTabProps> = ({ bots = [] }) => {
       if (seq !== reqSeqRef.current) return;
       hasPayloadRef.current = true;
       setView({ status: 'ready', payload });
+      // 空输入框其实查的是服务端默认窗口：把实际生效的 from/to 写回来，免得「输入框空着、图上是 7 天」。
+      setFilters((prev) => backfillUsageDateFilter(prev, payload));
     } catch (error) {
       if (seq !== reqSeqRef.current) return;
       hasPayloadRef.current = false;
@@ -502,15 +535,32 @@ export const UsageTab: React.FC<UsageTabProps> = ({ bots = [] }) => {
     void load(EMPTY_USAGE_FILTERS);
   }, [load]);
 
+  // 走共享的 liveClock 分钟刻度，不在 features/ 里自建定时器（web-render-sidebar-status 门禁）。
+  useEffect(() => {
+    const startedAt = Date.now();
+    setNow(startedAt);
+    return subscribeElapsedMinuteTick(startedAt, () => setNow(Date.now()));
+  }, []);
+
+  const timezone = view.status === 'ready' ? view.payload.timezone : undefined;
+  const todayAnchor = useMemo(() => todayInTimezone(timezone, now), [timezone, now]);
+
   return (
     <UsageTabView
       view={view}
       bots={bots}
       filters={filters}
       refreshing={refreshing}
+      filterError={filterError}
+      todayAnchor={todayAnchor}
       onQuery={(next) => {
-        setFilters(next);
-        void load(next);
+        // 只填「到」时补出默认窗口的「从」；倒序就不发请求，当场说清那句人话（#569）。
+        const checked = checkUsageDateRange(next.from, next.to);
+        const normalized: UsageFilters = { ...next, from: checked.from, to: checked.to };
+        setFilters(normalized);
+        setFilterError(checked.error ?? null);
+        if (checked.error) return;
+        void load(normalized);
       }}
       onReload={() => void load(filters)}
     />

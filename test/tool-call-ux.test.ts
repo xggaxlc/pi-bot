@@ -30,16 +30,28 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { createLiveView } = await import('../src/runtime/live-view.js');
 const { projectClientThreadEntry } = await import('../src/runtime/client-entry.js');
+const { sanitizeLiveToolArgs } = await import('../src/runtime/live-view-entry-helpers.js');
 
 const { mergeLiveProcessGroup, buildProcessGroupLayout } = await importWeb<{
   mergeLiveProcessGroup: (params: any) => any;
   buildProcessGroupLayout: (entries: any[], hidden: Set<number>, opts: { showThinking: boolean; showTools: boolean }) => any;
 }>('lib/processGroup');
-const { getToolInputSummary, formatToolInputView, hasToolArgsContent } = await importWeb<{
-  getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
-  formatToolInputView: (toolName?: string, toolArgs?: Record<string, unknown>) => any;
-  hasToolArgsContent: (toolArgs?: Record<string, unknown>, toolArgsChars?: number) => boolean;
-}>('lib/toolDisplay');
+const { getToolInputSummary, formatToolInputView, hasToolArgsContent, toolArgsNeedFetch, toolArgsIncompleteNotice } =
+  await importWeb<{
+    getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
+    formatToolInputView: (toolName?: string, toolArgs?: Record<string, unknown>) => any;
+    hasToolArgsContent: (toolArgs?: Record<string, unknown>, toolArgsChars?: number) => boolean;
+    toolArgsNeedFetch: (
+      toolArgs?: Record<string, unknown>,
+      toolArgsChars?: number,
+      toolArgsTruncated?: boolean,
+    ) => boolean;
+    toolArgsIncompleteNotice: (input: {
+      toolArgsChars?: number;
+      toolArgsTruncated?: boolean;
+      unavailable?: boolean;
+    }) => string | null;
+  }>('lib/toolDisplay');
 const { mergeEntries } = await importWeb<{
   mergeEntries: (prev: any[], incoming: any[]) => any[];
 }>('lib/entryOrder');
@@ -440,4 +452,144 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
   const topicSrc = readWebSource('features/sidebar/TopicHistoryDialog.tsx');
   assert.ok(topicSrc.includes('getToolLabel(entry.toolName)'), 'TopicHistoryDialog 必须调用 getToolLabel');
   assert.equal(topicSrc.includes("${entry.toolName ?? '工具'}"), false, '不再回退裸工具名');
+});
+
+test('#567 P2 截断参数显式标记：不进参数值、不被当完整值展示/复制，merge 只认完整参数', async () => {
+  // 1. 服务端裁剪：只裁值，不把「共 N 字符」塞进参数里（前端会把它当原文复制走）
+  const longCommand = 'y'.repeat(5000);
+  const preview = sanitizeLiveToolArgs({ command: longCommand, machine: 'prod' });
+  assert.equal(preview.truncated, true, '裁剪过必须显式标记');
+  assert.equal(preview.chars, JSON.stringify({ command: longCommand, machine: 'prod' }).length);
+  assert.equal((preview.args as any).command.length, 4000, '预览只留前 4000 字符');
+  assert.equal((preview.args as any).command.includes('字符'), false, '参数值里不许再夹提示语');
+  assert.equal((preview.args as any).machine, 'prod', '短字段原样保留');
+
+  const small = sanitizeLiveToolArgs({ command: 'git status' });
+  assert.equal(small.truncated, false);
+  assert.deepEqual(small.args, { command: 'git status' });
+  assert.ok(small.chars > 0, '未截断也给完整长度，前端可自行判断');
+  assert.deepEqual(sanitizeLiveToolArgs(undefined), { truncated: false, chars: 0 });
+
+  // 2. liveFrom 把标记透传出去：前端不靠猜
+  const liveView = createLiveView({
+    store: platform.store,
+    models: platform.models,
+    threads: { botIdOf: () => undefined },
+    memoryDb: { indexChunk: () => {} },
+    decisionOf: () => undefined,
+  });
+  const truncatedLive = liveView.liveFrom({
+    conversation: { id: 99 },
+    entries: [],
+    docs: {
+      'pi.live': {
+        run: { taskId: 'r9', model: { provider: 'fake', id: 'm1' }, startedAt: 1, generation: 1 },
+        generation: {
+          message: {
+            content: [{ type: 'toolCall', id: 'call_big', name: 'bash', arguments: { command: longCommand } }],
+          },
+        },
+        tools: [{ callId: 'call_big', name: 'bash', status: 'running', entry: 501 }],
+      },
+    },
+  } as never);
+  const liveTool = truncatedLive.tools[0]!;
+  assert.equal(liveTool.argsTruncated, true, 'live 行必须带 argsTruncated');
+  assert.ok((liveTool.argsChars ?? 0) > 4000, '同时给完整长度');
+  assert.equal(JSON.stringify(liveTool.args).includes('共 '), false, 'live 参数里没有提示语');
+
+  // 3. mergeLiveProcessGroup 把标记落到 ProcessGroupItem 上
+  const merged = mergeLiveProcessGroup({
+    liveTools: truncatedLive.tools,
+    showThinking: true,
+    showTools: true,
+    hasMainContent: false,
+  });
+  const liveItem = merged!.items[0]!;
+  assert.equal(liveItem.toolArgsTruncated, true);
+  assert.equal(liveItem.toolArgsChars, liveTool.argsChars);
+  assert.equal(liveItem.toolArgs?.command.length, 4000, '预览值仍在（可以看个开头）');
+
+  // 4. 纯判据：截断预览算「要补拉」，完整参数不算
+  assert.equal(toolArgsNeedFetch(liveItem.toolArgs, liveItem.toolArgsChars, true), true);
+  assert.equal(toolArgsNeedFetch({ command: 'ls' }, undefined, undefined), false);
+  assert.equal(toolArgsNeedFetch(undefined, 2400, undefined), true);
+  assert.equal(toolArgsNeedFetch(undefined, undefined, undefined), false);
+  assert.equal(toolArgsIncompleteNotice({ toolArgsChars: 5000, toolArgsTruncated: true })?.includes('截断预览'), true);
+  assert.equal(toolArgsIncompleteNotice({ unavailable: true }), '参数暂不可用，可重试');
+  assert.equal(toolArgsIncompleteNotice({ toolArgsChars: 0 }), null);
+
+  // 5. mergeEntries：existing 是截断预览时不许冒充完整参数；existing 完整时 incoming 的截断/省略都盖不掉它
+  const truncatedEntry = {
+    id: 'e9',
+    seq: 9,
+    conversationId: 'c9',
+    kind: 'pi.tool-result',
+    role: 'tool' as const,
+    toolName: 'bash',
+    toolArgs: { command: longCommand.slice(0, 4000) },
+    toolArgsTruncated: true,
+    toolArgsChars: 5000,
+    text: '',
+    ts: 1,
+  };
+  const incomingSameTruncated = { ...truncatedEntry, text: '', textChars: 12 };
+  const keptTruncated = mergeEntries([truncatedEntry], [incomingSameTruncated])[0]!;
+  assert.equal(keptTruncated.toolArgsTruncated, true, '截断标记必须留下，前端才知道该补拉');
+  assert.equal(keptTruncated.toolArgsChars, 5000);
+
+  const fullEntry = {
+    ...truncatedEntry,
+    toolArgs: { command: longCommand },
+    toolArgsTruncated: undefined,
+    toolArgsChars: undefined,
+  };
+  const keptFull = mergeEntries([fullEntry], [incomingSameTruncated])[0]!;
+  assert.deepEqual(keptFull.toolArgs, { command: longCommand }, '完整参数不被截断投影盖掉');
+  assert.equal(keptFull.toolArgsTruncated, undefined);
+  assert.equal(keptFull.toolArgsChars, undefined);
+
+  // 6. entriesEquivalent 认这个标记：只差截断与否也必须判「变了」
+  assert.equal(entriesEquivalent([fullEntry as any], [incomingSameTruncated as any]), false);
+
+  // 7. 补到真值后两个标记都要清掉（否则 UI 永远显示「参数不完整」）
+  resetStore();
+  setConversationId('c9');
+  setEntries([truncatedEntry as any]);
+  patchEntryText('e9', '', 'c9', { command: longCommand });
+  assert.deepEqual(store.get().threads.entries[0].toolArgs, { command: longCommand });
+  assert.equal(store.get().threads.entries[0].toolArgsTruncated, undefined);
+  assert.equal(store.get().threads.entries[0].toolArgsChars, undefined);
+
+  // 8. SSR：弹窗对截断参数给提示、且**不提供复制**（复制截断值 = 给用户假参数）
+  const dialogHtml = await renderUi(
+    h(ProcessStepDetailDialog, {
+      open: true,
+      onOpenChange: () => {},
+      items: [{ ...liveItem, entryId: '501', conversationId: 'c9', status: 'done' }],
+      initialIndex: 0,
+    }),
+  );
+  assert.ok(dialogHtml.includes('截断预览'), '弹窗必须说明这只是截断预览');
+  assert.equal(dialogHtml.includes('复制入参'), false, '截断值不许复制');
+  assert.equal(dialogHtml.includes('复制命令'), false, '截断命令同样不许复制');
+  assert.equal(dialogHtml.includes('复制全文'), false, '没有完整参数时也不给「复制全文」');
+
+  // 9. SSR：过程组单条工具行同样标注截断
+  const groupHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group: {
+        id: 'g-trunc',
+        thinkingCount: 0,
+        toolCount: 1,
+        failedCount: 0,
+        toolLabels: ['终端命令调用'],
+        live: true,
+        items: [{ ...liveItem, entryId: '501', conversationId: 'c9', status: 'done' }],
+      },
+      defaultOpen: true,
+    }),
+  );
+  assert.ok(groupHtml.includes('截断预览'), '过程组里也要标注');
+  assert.equal(groupHtml.includes('复制命令'), false);
 });

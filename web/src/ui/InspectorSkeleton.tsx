@@ -9,14 +9,14 @@ import React from 'react';
 export const InspectorSkeleton: React.FC = () => (
   <>
     <div
-      className="fixed inset-0 bg-black/40 backdrop-blur-xs z-40 md:hidden"
+      className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-30 md:hidden"
       aria-hidden="true"
     />
     <aside
       role="status"
       aria-live="polite"
       aria-label="正在加载工作台面板"
-      className="fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-lg md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none"
+      className="fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-lg md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none"
     >
       <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0">
         <div className="flex items-center gap-2.5">

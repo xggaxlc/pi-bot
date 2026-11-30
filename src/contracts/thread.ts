@@ -82,6 +82,12 @@ export interface ThreadEntry {
   /** `tool` only: serialized length when `toolArgs` is omitted from compact payloads (D264); loaded via `/content`. */
   toolArgsChars?: number;
   /**
+   * `tool` only: `toolArgs` is **not** the full input — it is a clipped preview (live view) or could not be
+   * serialized. The UI must never present/copy it as the real arguments; it has to load the full value from
+   * `/content` (D264 / #567 P2). Absent = `toolArgs` is complete.
+   */
+  toolArgsTruncated?: boolean;
+  /**
    * `tool` only: this tool result is a hand-off between bots (`assign_task`).
    *
    * The verdict is decided **here and only here** — the server compares the tool name (a protocol field it already
@@ -328,6 +334,10 @@ export interface LiveStateView {
     status: string;
     output?: string;
     args?: Record<string, unknown>;
+    /** `args` is a clipped preview: load the full input from `/content` (never copy the preview). */
+    argsTruncated?: boolean;
+    /** Serialized length of the **full** args, for the「共 N 字符」hint. Only set together with `argsTruncated`. */
+    argsChars?: number;
     entryId?: string;
   }[];
   nestedTools?: LiveNestedToolProgress[];

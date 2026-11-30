@@ -288,6 +288,7 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
                 textChars={entry.textChars}
                 toolArgs={entry.toolArgs}
                 toolArgsChars={entry.toolArgsChars}
+                toolArgsTruncated={entry.toolArgsTruncated}
                 durationMs={entry.durationMs}
                 entryId={entry.id}
                 conversationId={entry.conversationId}

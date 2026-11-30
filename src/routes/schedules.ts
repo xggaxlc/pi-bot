@@ -4,6 +4,7 @@ import type { Hono } from 'hono';
 import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from '../runtime/scheduler.js';
 import type { Platform } from '../runtime/platform.js';
+import { projectClientThreadEntries } from '../runtime/client-entry.js';
 import { parseJsonBody } from './http.js';
 
 const createScheduleSchema = obj(
@@ -135,12 +136,14 @@ export function registerSchedules(app: Hono, platform: Platform): void {
     return c.json({ followed: true });
   });
 
-  app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {    const schedule = platform.getScheduledTask(c.req.param('id'));
+  // 运行记录条目同样要走客户端投影：`toolArgs` 可能有上百 KB，整包下发会让这次轮询变成下载（#567 P2）。
+  app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {
+    const schedule = platform.getScheduledTask(c.req.param('id'));
     if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
     const run = platform.getScheduledTaskRun(c.req.param('runId'));
     if (!run || run.scheduleId !== schedule.id) return c.json({ error: '运行记录不存在' }, 404);
     if (!run.workerConversationId) return c.json({ entries: [] });
     const entries = await platform.transcript(run.workerConversationId, 300);
-    return c.json({ entries });
+    return c.json({ entries: projectClientThreadEntries(entries) });
   });
 }
