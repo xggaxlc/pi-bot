@@ -11,6 +11,7 @@
 
 - **聊天里的工具调用现在能看到「输入」**：终端命令、远程机器与工作目录、写入文件路径、调用参数 JSON 都会显示在详情里；没有输出结果的工具也能展开看参数，不再只能看到一个空条目。参数特别大时首屏只给摘要，展开详情再按需读取全文。
 - **工具详情面板与放大弹窗重做**：输入 / 输出分区、复制命令 / 复制参数 / 复制全文、自动换行开关、同组步骤上一步 / 下一步；浅色主题下不再出现黑底裸块。
+- **工具详情的大参数补拉更稳**：展开详情时同一条步骤只请求一次；服务端返回只有正文、没有参数时不会反复请求。
 - **工作台定时任务可点开只读详情**：卡片不再只能进编辑表单，点开就能看完整执行指令、计划、下次触发、送达方式和最近结果 / 错误。
 - **当前 Bot 的可用技能可以一次看全**：新增技能全览弹窗，支持按名称 / 描述搜索、私有 / 共享筛选、展开看完整描述与目录路径，并提示提示词索引是否已超限降级。
 - **移动端运行状态更紧凑**：缓存命中率、首字耗时、输出速度保持一排三项；窄容器自动改用「缓存 / 首字 / 速度」缩写，不再裁切。
@@ -32,7 +33,8 @@
 - #568：`ScheduleDetailModal`、`BotSkillsModal`、`shortLabel` 指标字段与移动端三列布局；恢复 `spanFullOnTwoCol` 在 2 列布局下占满整行的规则，并补 `manifest-schema` 文档。
 - #569 / #571：设置弹窗拆出独立 `UsageTab` / `UsageChart` / `lib/usage`，页签数 13 → 14；`niceAxisScale` 在 `minStep >= 1` 时把步长向上取整，补整数轴反回测试。
 - #570：运行状态压缩提示移除 `trigger` 展示，补 `web-runtime-compaction` 单测。
-- 门禁：全量 2867 / 2867、`test:empty-home` 2867 / 2867、`prompt:snapshot` 5 场景、`design:lint` 0 error；`typecheck` / `check:web` / `lint` / `check:deploy-facts` / `check:rg` 全过。
+- #567 P1：补拉逻辑抽到 `useProcessDetailFetch`，用 `attemptedRef` / 缓存 ref 驱动，`/content` miss 不自动重试、只有点重试才再发一次；`/api/schedules/:id/runs/:runId/entries` 套 `projectClientThreadEntries`，避免 300 条完整 `toolArgs` 下发。
+- 门禁：全量 2874 / 2874、`test:empty-home` 2874 / 2874、`prompt:snapshot` 5 场景、`design:lint` 0 error；`typecheck` / `check:web` / `lint` / `check:deploy-facts` / `check:rg` 全过。
 
 ## v0.40.3 — 2026-11-30
 
