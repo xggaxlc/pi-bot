@@ -117,7 +117,7 @@
 ```
 
 - 可用变量：`live.*`（当前会话实时运行态：`contextTokens`、`contextWindow`、`turns`、`maxTurns`、`cacheReadTokens`、`cacheHitRatio`、`ttftMs`、`tokensPerSecond`、`running` 等）与 `config.<key>`。
-- 可选字段：`icon`（`cache` / `timer` / `flame` / `gauge` / `activity` / `zap`）、`metaTemplate`、`unit`、`emptyText`（默认 `—`）、`tone` / `toneExpr`、`summaryTemplate`、`when`、`spanFullOnTwoCol`（窄容器两列布局时占满整行）。
+- 可选字段：`icon`（`cache` / `timer` / `flame` / `gauge` / `activity` / `zap`）、`shortLabel`（≤20 字符，窄容器下替代 `label` 显示）、`metaTemplate`、`unit`、`emptyText`（默认 `—`）、`tone` / `toneExpr`、`summaryTemplate`、`when`、`spanFullOnTwoCol`（仅 2 列布局时占满整行）。
 
 ### 可用内置函数
 - 数学：`round(x)`、`floor(x)`、`ceil(x)`、`abs(x)`、`min(a, b)`、`max(a, b)`

@@ -244,6 +244,37 @@ test('趋势图多指标（tokens / calls / cost / cacheHitRatio）与纯函数�
   const smallIntScale = usageLib.niceAxisScale(1, { tickCount: 4, minStep: 1 });
   assert.ok(smallIntScale.ticks[1]! >= 1, '整数指标刻度不出现小数');
 
+  // 整数轴反回对照：峰值 4 / 7 曾让步长落到 1.5 / 2.5，网格线落在小数上，
+  // 而标签被 `formatCompactTokens` 四舍五入成整数（0|2|3|5 / 0|3|5|8），两者对不上。
+  assert.deepEqual(usageLib.niceAxisScale(4, { tickCount: 4, minStep: 1 }), {
+    max: 6,
+    ticks: [0, 2, 4, 6],
+  });
+  assert.deepEqual(usageLib.niceAxisScale(7, { tickCount: 4, minStep: 1 }), {
+    max: 9,
+    ticks: [0, 3, 6, 9],
+  });
+  for (let peak = 1; peak <= 200; peak += 1) {
+    const scale = usageLib.niceAxisScale(peak, { tickCount: 4, minStep: 1 });
+    assert.ok(
+      scale.ticks.every((tick) => Number.isInteger(tick)),
+      `peak=${peak} 整数轴刻不应出现小数：${scale.ticks.join(', ')}`,
+    );
+    assert.ok(scale.max >= peak, `peak=${peak} 轴上限 ${scale.max} 应覆盖峰值`);
+    assert.deepEqual(
+      scale.ticks.map((tick) => usageLib.formatCompactTokens(tick)),
+      scale.ticks.map((tick) => String(tick)),
+      `peak=${peak} 标签应与整数刻度一一对应`,
+    );
+  }
+
+  // 小数轴（花费，`minStep: 0`）行为不变：仍允许 0.25 / 1.5 这类整洁步长。
+  assert.deepEqual(usageLib.niceAxisScale(12.5, { tickCount: 4 }), { max: 15, ticks: [0, 5, 10, 15] });
+  assert.deepEqual(usageLib.niceAxisScale(0.001, { tickCount: 4 }), {
+    max: 0.0012,
+    ticks: [0, 0.0004, 0.0008, 0.0012],
+  });
+
   // 4. 四个指标模式 SSR 均正常渲染
   const payload = payloadOf(WEEK);
   for (const metric of ['tokens', 'calls', 'cost', 'cacheHitRatio'] as const) {

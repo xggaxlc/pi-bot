@@ -263,4 +263,18 @@ test('4. RuntimeMetricsSlot 保持 1 排 3 列并提供窄容器缩写标签', a
   assert.ok(html.includes('>缓存命中率<') && html.includes('>缓存<'));
   assert.ok(html.includes('>首字耗时<') && html.includes('>首字<'));
   assert.ok(html.includes('>输出速度<') && html.includes('>速度<'));
+
+  // `spanFullOnTwoCol` 契约（#568 收口）：不得硬编码 `runtime-tps`，只按属性在 2 列布局占满整行
+  assert.ok(html.includes('data-span-full="true"'), 'spanFullOnTwoCol 卡片应输出 data-span-full');
+  const indexCss = readWebSource('index.css');
+  assert.match(
+    indexCss,
+    /\.runtime-metrics-grid\[data-cols="2"\]\s*>\s*\[data-span-full="true"\]\s*\{\s*grid-column:\s*1 \/ -1;/,
+    '2 列布局下 data-span-full 卡片占满整行',
+  );
+  assert.doesNotMatch(
+    indexCss,
+    /\[data-ui="runtime-tps"\]/,
+    'span 规则不得按指标 id 硬编码',
+  );
 });

@@ -267,7 +267,12 @@ export function niceAxisScale(
   const magnitude = 10 ** exponent;
   const fraction = rawStep / magnitude;
   const niceFraction = NICE_FRACTIONS.find((candidate) => candidate >= fraction - 1e-12) ?? 10;
-  const step = Math.max(minStep, Number((niceFraction * magnitude).toPrecision(12)));
+  const rawNiceStep = Number((niceFraction * magnitude).toPrecision(12));
+  const stepped = Math.max(minStep, rawNiceStep);
+  // 整数轴（`calls` / `tokens` 传 `minStep: 1`）：步长必须向上取整。
+  // 否则 `rawStep ∈ (1, 1.5]` / `(2, 2.5]` 时 `NICE_FRACTIONS` 会给出 1.5 / 2.5,
+  // 网格线落在小数上而标签（`formatCompactTokens`）又被四舍五入成整数，两者对不上。
+  const step = minStep >= 1 ? Math.ceil(stepped - 1e-12) : stepped;
   const max = Number((step * intervals).toPrecision(12));
   const ticks = Array.from({ length: tickCount }, (_, index) => Number((step * index).toPrecision(12)));
   return { max, ticks };
