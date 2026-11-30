@@ -59,7 +59,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
           type="button"
           disabled={fetchingModels}
           onClick={onFetchModels}
-          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-950/70 border border-blue-200/60 dark:border-blue-800/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           title="向上游 Base URL 请求 /models 自动提取模型、上下文与深度思考能力"
         >
           <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''} shrink-0`} />

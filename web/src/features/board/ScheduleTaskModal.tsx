@@ -11,6 +11,7 @@ import {
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
+import { Switch } from '../../ui/Switch';
 
 interface ScheduleTaskModalProps {
   open: boolean;
@@ -395,7 +396,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                 type="checkbox"
                 checked={deleteAfterRun}
                 onChange={(e) => setDeleteAfterRun(e.target.checked)}
-                className="rounded border-[var(--border-strong)] text-[var(--accent-brand)] focus:ring-0"
+                className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] focus:ring-0"
               />
               <span>执行成功后自动移除此单次任务</span>
             </label>
@@ -499,22 +500,11 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
               关闭后将暂停自动触发，仍可在侧边栏手动点「立即运行」
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
+          <Switch
+            checked={enabled}
             aria-label="立即启用调度"
             onClick={() => setEnabled((prev) => !prev)}
-            className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer ${
-              enabled ? 'bg-[var(--accent-brand-fill,var(--accent-brand))]' : 'bg-[var(--border-strong)]'
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full shadow-xs transition-transform ${
-                enabled ? 'translate-x-4 bg-[var(--accent-brand-fg)]' : 'translate-x-0 bg-white'
-              }`}
-            />
-          </button>
+          />
         </div>
 
         {error && (

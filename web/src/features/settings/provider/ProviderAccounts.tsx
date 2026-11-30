@@ -237,7 +237,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0" />
               <span>订阅账号 (OAuth)</span>
             </h4>
             {canManageAuth && (

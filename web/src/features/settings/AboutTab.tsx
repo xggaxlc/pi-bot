@@ -309,7 +309,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           {/* min-w-0 flex-1：窄宽度下让标题/说明自己收缩换行，不许去挤右侧按钮（挤到「检查更新」会被折成两行）。 */}
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <Sparkles className="w-4 h-4 text-[var(--accent-brand)]" />
               版本状态与更新
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
@@ -358,7 +358,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-500 text-[11px] cursor-pointer shrink-0"
+                  className="px-2.5 py-1 rounded bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] font-medium hover:brightness-110 text-[11px] cursor-pointer shrink-0"
                 >
                   立即刷新
                 </button>
