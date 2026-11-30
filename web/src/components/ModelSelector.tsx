@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
+import { ChevronUp, ChevronDown, ChevronRight, Check, Sparkles, Cpu, Search, SlidersHorizontal, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
 import { buildMenuGroups } from '../lib/modelMenu';
@@ -322,12 +322,21 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             )}
           </div>
           {onManageModels && (
-            <DropdownMenu.Item
-              onSelect={() => { handleOpenChange(false); onManageModels(); }}
-              className="mt-1 shrink-0 cursor-pointer rounded-lg border-t border-[var(--border-subtle)] px-2.5 py-2 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-            >
-              管理显示模型
-            </DropdownMenu.Item>
+            <div className="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)] shrink-0">
+              <DropdownMenu.Item
+                onSelect={() => {
+                  handleOpenChange(false);
+                  onManageModels();
+                }}
+                className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-hover)] data-[highlighted]:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span className="truncate">管理显示模型</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              </DropdownMenu.Item>
+            </div>
           )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
