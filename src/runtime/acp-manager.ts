@@ -94,6 +94,29 @@ export interface AcpClientManagerOptions {
   clientVersion?: string;
 }
 
+export type AcpPromptStreamEvent =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
+  | {
+      type: 'tool_call';
+      callId: string;
+      title: string;
+      name?: string;
+      kind?: string;
+      status?: string;
+      rawInput?: unknown;
+    }
+  | {
+      type: 'tool_call_update';
+      callId: string;
+      title?: string;
+      name?: string;
+      kind?: string;
+      status?: string;
+      output?: string;
+      isError?: boolean;
+    };
+
 export interface AcpRunPromptInput {
   agentId: string;
   prompt: string;
@@ -103,6 +126,7 @@ export interface AcpRunPromptInput {
   thinkingLevel?: string;
   timeoutSec?: number;
   onProgress?: (chunk: string) => void;
+  onUpdate?: (event: AcpPromptStreamEvent) => void;
   signal?: AbortSignal;
   customPath?: string;
 }
@@ -110,6 +134,7 @@ export interface AcpRunPromptInput {
 export interface AcpRunPromptResult {
   sessionId: string;
   text: string;
+  thinking?: string;
   stopReason: StopReason | string;
   toolCalls: string[];
 }
@@ -654,6 +679,7 @@ export class AcpClientManager {
             needsAuth: true,
             ...(agentInfo ? { agentInfo } : {}),
             authMethods,
+            terminalEnvByMethod: mapped.terminalEnvByMethod,
             supportsLogout,
             supportsLoadSession,
             supportsCloseSession,
@@ -824,6 +850,10 @@ export class AcpClientManager {
       // ignore
     }
     await terminateProcess(entry.child);
+  }
+
+  async evictSession(agentId: string, sessionId: string): Promise<void> {
+    await this.evictWarmSession(this.warmKey(agentId, sessionId));
   }
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
@@ -1059,8 +1089,46 @@ export class AcpClientManager {
     }
 
     const textChunks: string[] = [];
+    const thinkingChunks: string[] = [];
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
+
+    const extractToolUpdateOutput = (update: {
+      rawOutput?: unknown;
+      content?: unknown;
+    }): string | undefined => {
+      const parts: string[] = [];
+      if (Array.isArray(update.content)) {
+        for (const item of update.content) {
+          if (!item || typeof item !== 'object') continue;
+          const typed = item as {
+            type?: unknown;
+            path?: unknown;
+            content?: { type?: unknown; text?: unknown };
+          };
+          if (
+            typed.type === 'content' &&
+            typed.content &&
+            typeof typed.content.text === 'string' &&
+            typed.content.text
+          ) {
+            parts.push(typed.content.text);
+          } else if (typed.type === 'diff' && typeof typed.path === 'string' && typed.path) {
+            parts.push(`修改文件: ${typed.path}`);
+          }
+        }
+      }
+      if (parts.length > 0) return parts.join('\n');
+      if (typeof update.rawOutput === 'string') return update.rawOutput;
+      if (update.rawOutput !== undefined && update.rawOutput !== null) {
+        try {
+          return JSON.stringify(update.rawOutput, null, 2);
+        } catch {
+          return String(update.rawOutput);
+        }
+      }
+      return undefined;
+    };
 
     entry.activeListener = (notification: SessionNotification) => {
       if (notification.sessionId !== entry.sessionId) return;
@@ -1068,6 +1136,10 @@ export class AcpClientManager {
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         textChunks.push(update.content.text);
         input.onProgress?.(update.content.text);
+        input.onUpdate?.({ type: 'text', text: update.content.text });
+      } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
+        thinkingChunks.push(update.content.text);
+        input.onUpdate?.({ type: 'thinking', text: update.content.text });
       } else if (update.sessionUpdate === 'tool_call') {
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
@@ -1075,6 +1147,32 @@ export class AcpClientManager {
           toolCalls.push(label);
         }
         input.onProgress?.(`\n[ACP 工具] ${label}\n`);
+        input.onUpdate?.({
+          type: 'tool_call',
+          callId: update.toolCallId,
+          title: label,
+          name: typeof update.name === 'string' && update.name ? update.name : undefined,
+          kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
+          status: typeof update.status === 'string' && update.status ? update.status : 'running',
+          rawInput: update.rawInput,
+        });
+      } else if (update.sessionUpdate === 'tool_call_update') {
+        const label = typeof update.title === 'string' && update.title ? update.title : undefined;
+        if (label && !seenToolIds.has(update.toolCallId)) {
+          seenToolIds.add(update.toolCallId);
+          toolCalls.push(label);
+        }
+        const output = extractToolUpdateOutput(update);
+        input.onUpdate?.({
+          type: 'tool_call_update',
+          callId: update.toolCallId,
+          title: label,
+          name: typeof update.name === 'string' && update.name ? update.name : undefined,
+          kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
+          status: typeof update.status === 'string' && update.status ? update.status : undefined,
+          output,
+          isError: update.status === 'failed',
+        });
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
         if (parsed.modelConfigId) entry.modelConfigId = parsed.modelConfigId;
@@ -1125,9 +1223,11 @@ export class AcpClientManager {
       );
 
       this.armIdleTimer(entry);
+      const thinking = thinkingChunks.join('');
       return {
         sessionId: entry.sessionId,
         text: textChunks.join(''),
+        ...(thinking ? { thinking } : {}),
         stopReason: response.stopReason,
         toolCalls,
       };

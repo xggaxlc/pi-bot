@@ -3,6 +3,7 @@ import type { SettingsTab } from '../store/route';
 import type { TranscriptState } from '../lib/transcriptLoad';
 import { extStateCacheKey } from '../lib/extExpr';
 import type {
+  AcpAgentStatus,
   ApprovalRequest,
   BoardTask,
   BotConfig,
@@ -74,6 +75,17 @@ export const setExtensions = (next: ExtensionView[]) =>
       return session;
     }
     return { ...session, extensions: next };
+  });
+
+export const setAcpAgents = (next: AcpAgentStatus[]) =>
+  actions.session((session) => {
+    if (
+      session.acpAgents.length === next.length &&
+      JSON.stringify(session.acpAgents) === JSON.stringify(next)
+    ) {
+      return session;
+    }
+    return { ...session, acpAgents: next };
   });
 
 export const patchExtState = (

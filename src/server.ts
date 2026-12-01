@@ -22,6 +22,7 @@ import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { projectClientWorkEvent } from './runtime/client-work.js';
 import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
 import { inspectSinceSeqSafety } from './runtime/since-seq-safety.js';
+import { listAcpAgentsStatus } from './runtime/acp-manager.js';
 import { registerAcp } from './routes/acp.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
@@ -233,6 +234,7 @@ app.get('/api/bootstrap', async (c) => {
     dmConversationIds,
     schedules: platform.listScheduledTasks(),
     extensions: platform.extensionHost.listExtensions(),
+    acpAgents: listAcpAgentsStatus(),
     defaultTimezone: resolveDefaultTimezone(),
   });
 });

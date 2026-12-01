@@ -6,6 +6,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
@@ -14,6 +15,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  setAcpAgents,
+  setActiveBotId,
+  setBots,
+  setSettingsTab,
+} from '../../app/appStore';
+import {
+  api,
   deleteAcpAgent,
   listAcpAgents,
   logoutAcpAuth,
@@ -21,7 +29,8 @@ import {
   testAcpAgent,
   upsertAcpAgent,
 } from '../../lib/api';
-import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
+import { useSlice } from '../../store/useStore';
+import type { AcpAgentStatus, AcpPermissionMode, BotConfig } from '../../types';
 import { Switch } from '../../ui/Switch';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { AcpAuthModal } from './AcpAuthModal';
@@ -48,10 +57,13 @@ export interface AcpTabViewProps {
   togglingId?: string | null;
   logoutId?: string | null;
   addingPresetId?: string | null;
+  creatingChatId?: string | null;
+  directBotIdByAgent?: Record<string, string>;
   testResultMsg: Record<string, AcpTestResult | undefined>;
   onRefresh: () => void;
   onAdd: (preset?: AcpPreset) => void;
   onQuickAdd?: (preset: AcpPreset) => void;
+  onOpenDirectChat?: (agent: AcpAgentStatus) => void;
   onEdit: (agent: AcpAgentStatus) => void;
   onDelete: (agent: AcpAgentStatus) => void;
   onTest: (agent: AcpAgentStatus) => void;
@@ -69,10 +81,13 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
   togglingId,
   logoutId,
   addingPresetId,
+  creatingChatId,
+  directBotIdByAgent,
   testResultMsg,
   onRefresh,
   onAdd,
   onQuickAdd,
+  onOpenDirectChat,
   onEdit,
   onDelete,
   onTest,
@@ -190,7 +205,13 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           const isTesting = testingId === agent.id;
           const isToggling = togglingId === agent.id;
           const isLoggingOut = logoutId === agent.id;
+          const isCreatingChat = creatingChatId === agent.id;
+          const directBotId = directBotIdByAgent?.[agent.id];
+          const isReady =
+            enabled && agent.authenticated === true && agent.connected && !agent.needsAuth;
           const testResult = testResultMsg[agent.id];
+          const visibleTestResult =
+            testResult && !(isReady && !testResult.ok) ? testResult : undefined;
           const cmdLine = [agent.command, ...agent.args].join(' ');
 
           return (
@@ -271,30 +292,30 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     </div>
                   )}
 
-                  {testResult && (
+                  {visibleTestResult && (
                     <p
                       className={`text-[11px] flex items-center gap-1 ${
-                        testResult.ok
+                        visibleTestResult.ok
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {testResult.ok ? (
+                      {visibleTestResult.ok ? (
                         <Check className="w-3 h-3 shrink-0" />
                       ) : (
                         <AlertCircle className="w-3 h-3 shrink-0" />
                       )}
-                      <span>{testResult.msg}</span>
+                      <span>{visibleTestResult.msg}</span>
                     </p>
                   )}
 
-                  {!testResult && agent.error && (
+                  {!visibleTestResult && agent.error && (
                     <p className="text-[11px] text-amber-600 dark:text-amber-400 break-all">
                       {agent.error}
                     </p>
                   )}
 
-                  {enabled && agent.needsAuth && !testResult && !agent.error && (
+                  {enabled && agent.needsAuth && !visibleTestResult && !agent.error && (
                     <p className="text-[11px] text-amber-600 dark:text-amber-400">
                       需要登录账号后才能委派任务，请点击右侧「授权登录」。
                     </p>
@@ -308,6 +329,21 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     onCheckedChange={() => onToggleEnabled(agent)}
                     aria-label={`${enabled ? '禁用' : '启用'} ${agent.name}`}
                   />
+                  {enabled && onOpenDirectChat && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDirectChat(agent)}
+                      disabled={Boolean(creatingChatId)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                    >
+                      {isCreatingChat ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <MessageSquare className="w-3 h-3" />
+                      )}
+                      <span>{directBotId ? '去对话' : '创建直连对话'}</span>
+                    </button>
+                  )}
                   {enabled && (
                     <button
                       type="button"
@@ -392,7 +428,19 @@ export const AcpTab: React.FC = () => {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [logoutId, setLogoutId] = useState<string | null>(null);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
+  const [creatingChatId, setCreatingChatId] = useState<string | null>(null);
   const [testResultMsg, setTestResultMsg] = useState<Record<string, AcpTestResult | undefined>>({});
+
+  const bots = useSlice((state) => state.session.bots);
+  const directBotIdByAgent = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const bot of bots) {
+      if (bot.acpAgentId && !map[bot.acpAgentId]) {
+        map[bot.acpAgentId] = bot.id;
+      }
+    }
+    return map;
+  }, [bots]);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editingAgent, setEditingAgent] = useState<AcpAgentStatus | null>(null);
@@ -402,6 +450,21 @@ export const AcpTab: React.FC = () => {
   const [deletingAgent, setDeletingAgent] = useState<AcpAgentStatus | null>(null);
 
   const configuredIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
+
+  useEffect(() => {
+    if (!loading) {
+      setAcpAgents(agents);
+    }
+  }, [loading, agents]);
+
+  const clearTestResult = useCallback((agentId: string) => {
+    setTestResultMsg((prev) => {
+      if (!(agentId in prev)) return prev;
+      const next = { ...prev };
+      delete next[agentId];
+      return next;
+    });
+  }, []);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -457,6 +520,7 @@ export const AcpTab: React.FC = () => {
   }, []);
 
   const handleTest = async (agent: AcpAgentStatus) => {
+    clearTestResult(agent.id);
     setTestingId(agent.id);
     try {
       await probeAgentById(agent.id);
@@ -486,7 +550,36 @@ export const AcpTab: React.FC = () => {
     }
   };
 
+  const handleOpenDirectChat = async (agent: AcpAgentStatus) => {
+    const existingBotId = directBotIdByAgent[agent.id];
+    if (existingBotId) {
+      setSettingsTab(null);
+      setActiveBotId(existingBotId);
+      return;
+    }
+    setCreatingChatId(agent.id);
+    setError(null);
+    try {
+      const created = await api<BotConfig>('/api/bots', {
+        method: 'POST',
+        body: {
+          name: agent.name,
+          acpAgentId: agent.id,
+          avatar: { icon: 'bot', color: '#3b82f6', shape: 'squircle' },
+        },
+      });
+      setBots((prev) => (prev.some((b) => b.id === created.id) ? prev : [...prev, created]));
+      setSettingsTab(null);
+      setActiveBotId(created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建 ACP 直连智能体失败');
+    } finally {
+      setCreatingChatId(null);
+    }
+  };
+
   const handleToggleEnabled = async (agent: AcpAgentStatus) => {
+    clearTestResult(agent.id);
     setTogglingId(agent.id);
     try {
       const res = await setAcpAgentEnabled(agent.id, agent.enabled === false);
@@ -520,6 +613,7 @@ export const AcpTab: React.FC = () => {
     setDeletingAgent(null);
     try {
       await deleteAcpAgent(target.id);
+      clearTestResult(target.id);
       setAgents((prev) => prev.filter((item) => item.id !== target.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除 ACP 智能体失败');
@@ -537,6 +631,8 @@ export const AcpTab: React.FC = () => {
         togglingId={togglingId}
         logoutId={logoutId}
         addingPresetId={addingPresetId}
+        creatingChatId={creatingChatId}
+        directBotIdByAgent={directBotIdByAgent}
         testResultMsg={testResultMsg}
         onRefresh={() => void load(true)}
         onAdd={(preset) => {
@@ -545,6 +641,7 @@ export const AcpTab: React.FC = () => {
           setEditOpen(true);
         }}
         onQuickAdd={(preset) => void handleQuickAdd(preset)}
+        onOpenDirectChat={(agent) => void handleOpenDirectChat(agent)}
         onEdit={(agent) => {
           setEditingAgent(agent);
           setInitialPreset(null);
@@ -576,7 +673,11 @@ export const AcpTab: React.FC = () => {
         open={authOpen}
         onOpenChange={setAuthOpen}
         agent={authAgent}
-        onAuthorized={() => load(true)}
+        onAuthorized={async (authorizedId) => {
+          const targetId = authorizedId ?? authAgent?.id;
+          if (targetId) clearTestResult(targetId);
+          await load(true);
+        }}
       />
 
       <ConfirmDialog

@@ -16,9 +16,12 @@ fs.mkdirSync(workspaceDir, { recursive: true });
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
+const { AgentDoc, configure } = await import('@earendil-works/pi-durable');
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
+const { expandAcpSlashCommand } = await import('../src/domain/acp-config.js');
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
+const { AppThread } = await import('../src/runtime/docs.js');
 const { renderAcpAgentsPrompt } = await import('../src/runtime/thread-instructions.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
@@ -268,4 +271,206 @@ test('renderAcpAgentsPrompt: 空配置返回空串、启用项渲染且过滤尖
   });
   assert.ok(rendered.includes('antigravity（Google ＜Antigravity＞）：排查 ＜system＞ 架构问题'));
   assert.equal(/\bacp_list\b|\bacp_run\b/.test(rendered), false);
+});
+
+test('Layer 1+2: frozenAcp 持久化与补冻、bootstrap 下发 acpAgents、斜杠指令展开', async () => {
+  const putRes = await apiJson('PUT', '/api/acp/fake-coder', {
+    name: 'Fake Coder',
+    description: '端到端编程',
+    command: process.execPath,
+    args: [fixturePath],
+    cwd: workspaceDir,
+  });
+  assert.equal(putRes.status, 200);
+
+  // 1. Bootstrap includes acpAgents
+  const bootRes = await apiJson('GET', '/api/bootstrap');
+  assert.equal(bootRes.status, 200);
+  assert.ok(Array.isArray(bootRes.data.acpAgents));
+  assert.ok(bootRes.data.acpAgents.some((a: { id: string }) => a.id === 'fake-coder'));
+
+  // 2. Slash command expansion
+  const expanded = expandAcpSlashCommand('/fake-coder 修复 auth 报错');
+  assert.ok(expanded.includes('fake-coder'));
+  assert.ok(expanded.includes('acp_run'));
+  assert.ok(expanded.includes('修复 auth 报错'));
+  const expandedPrefixed = expandAcpSlashCommand('/acp:fake-coder check tests');
+  assert.ok(expandedPrefixed.includes('check tests'));
+  assert.equal(expandAcpSlashCommand('/unknown-cmd hello'), '/unknown-cmd hello');
+  assert.equal(expandAcpSlashCommand('/skill:foo bar'), '/skill:foo bar');
+
+  // 3. frozenAcp persists and backfills pre-upgrade threads
+  const bot = platform.store.createBot({ name: '冻结校验 Bot' });
+  const dm = await platform.ensureDmThread(bot.id);
+  const dmId = String(dm.id);
+  const cid = conversationIdOf(dmId);
+
+  const initialThreadDoc = await platform.harnessInstance.snapshot(AppThread, cid, BACKGROUND_CONTEXT);
+  assert.ok(initialThreadDoc?.frozenAcp?.includes('fake-coder'));
+  const initialAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
+  assert.ok(String(initialAgent?.instructions).includes('fake-coder'));
+
+  // Normal ensureAgentChange keeps frozenAcp intact
+  assert.equal(await platform.threadService.ensureAgentChange(dmId), false);
+  const intactAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
+  assert.ok(String(intactAgent?.instructions).includes('fake-coder'));
+
+  // Simulate legacy thread before frozenAcp existed (frozenAt > 0, frozenAcp === undefined)
+  await platform.harnessInstance.commit(async (tx) => {
+    await configure(tx, cid, { instructions: 'stale pre-acp instructions' });
+    const doc = await tx.doc(AppThread, cid);
+    doc.frozenAt = Date.now() - 10_000;
+    delete doc.frozenAcp;
+  }, BACKGROUND_CONTEXT);
+
+  assert.equal(await platform.threadService.ensureAgentChange(dmId), true);
+  const backfilledDoc = await platform.harnessInstance.snapshot(AppThread, cid, BACKGROUND_CONTEXT);
+  assert.ok(backfilledDoc?.frozenAcp?.includes('fake-coder'));
+  const backfilledAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
+  assert.ok(String(backfilledAgent?.instructions).includes('fake-coder'));
+});
+
+test('Layer 3: ACP 直连对话 Bot 创建、流式事件、多轮复用、重置与取消（无底座大模型可用）', async () => {
+  const putRes = await apiJson('PUT', '/api/acp/fake-direct', {
+    name: 'Fake Direct ACP',
+    description: '直连流式编程',
+    command: process.execPath,
+    args: [fixturePath],
+    cwd: workspaceDir,
+  });
+  assert.equal(putRes.status, 200);
+
+  // Create direct-chat bot without configuring any LLM provider model
+  const createRes = await apiJson('POST', '/api/bots', {
+    name: 'Antigravity 直连',
+    acpAgentId: 'fake-direct',
+  });
+  assert.equal(createRes.status, 200);
+  assert.equal(createRes.data.acpAgentId, 'fake-direct');
+  const botId: string = createRes.data.id;
+
+  // Switching acpModel and clearing it back to empty string -> undefined
+  const setModelRes = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {
+    acpModel: 'model-a',
+  });
+  assert.equal(setModelRes.status, 200);
+  assert.equal(setModelRes.data.acpModel, 'model-a');
+  const clearModelRes = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {
+    acpModel: '',
+  });
+  assert.equal(clearModelRes.status, 200);
+  assert.equal(clearModelRes.data.acpModel, undefined);
+
+  // Send message #1 with THINK_AND_TOOL marker
+  const msg1Res = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'hello THINK_AND_TOOL',
+  });
+  assert.equal(msg1Res.status, 200);
+  const cid: string = msg1Res.data.conversationId;
+  assert.ok(cid);
+
+  // Wait for turn #1 completion
+  let threadData: any;
+  for (let i = 0; i < 80; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    const res = await apiJson('GET', `/api/threads/${encodeURIComponent(cid)}`);
+    threadData = res.data;
+    const hasReply = Array.isArray(threadData?.entries) &&
+      threadData.entries.some((e: any) => e.role === 'assistant' && e.text.includes('turn=1'));
+    if (hasReply && !threadData.live?.running) break;
+  }
+
+  assert.equal(threadData.live.running, false);
+  const userEntry = threadData.entries.find((e: any) => e.role === 'user');
+  const toolEntry = threadData.entries.find((e: any) => e.role === 'tool');
+  const assistantEntry1 = threadData.entries.find((e: any) => e.role === 'assistant');
+  assert.equal(userEntry?.text, 'hello THINK_AND_TOOL');
+  assert.equal(toolEntry?.toolName, 'read');
+  assert.ok(typeof toolEntry?.textChars === 'number' && toolEntry.textChars > 0);
+  const toolContentRes = await apiJson(
+    'GET',
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(toolEntry.id)}/content`,
+  );
+  assert.equal(toolContentRes.status, 200);
+  assert.ok(String(toolContentRes.data?.text ?? '').includes('file contents ok'));
+  assert.ok(typeof assistantEntry1?.thinkingChars === 'number' && assistantEntry1.thinkingChars > 0);
+  const thinkingRes = await apiJson(
+    'GET',
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(assistantEntry1.id)}/thinking`,
+  );
+  assert.equal(thinkingRes.status, 200);
+  assert.equal(thinkingRes.data?.thinking, 'Thinking carefully...');
+  assert.ok(assistantEntry1?.text.includes('turn=1'));
+  assert.equal(assistantEntry1?.replyable, true);
+
+  const docAfter1 = await platform.harnessInstance.snapshot(
+    AppThread,
+    conversationIdOf(cid),
+    BACKGROUND_CONTEXT,
+  );
+  assert.ok(docAfter1?.acpSessionId?.startsWith('sess-'));
+
+  // Send message #2 -> should reuse warm ACP session (turn=2)
+  const msg2Res = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'second direct message',
+  });
+  assert.equal(msg2Res.status, 200);
+
+  for (let i = 0; i < 80; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    const res = await apiJson('GET', `/api/threads/${encodeURIComponent(cid)}`);
+    threadData = res.data;
+    const hasTurn2 = Array.isArray(threadData?.entries) &&
+      threadData.entries.some((e: any) => e.role === 'assistant' && e.text.includes('turn=2'));
+    if (hasTurn2 && !threadData.live?.running) break;
+  }
+  const assistantEntries = threadData.entries.filter((e: any) => e.role === 'assistant');
+  assert.ok(assistantEntries.some((e: any) => e.text.includes('turn=2')));
+
+  // Reset thread clears acpSessionId and starts fresh session (turn=1)
+  const resetRes = await apiJson('POST', `/api/threads/${encodeURIComponent(cid)}/reset`, {});
+  assert.equal(resetRes.status, 200);
+  const docAfterReset = await platform.harnessInstance.snapshot(
+    AppThread,
+    conversationIdOf(cid),
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(docAfterReset?.acpSessionId, undefined);
+
+  const msg3Res = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'after reset turn',
+  });
+  assert.equal(msg3Res.status, 200);
+  for (let i = 0; i < 80; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    const res = await apiJson('GET', `/api/threads/${encodeURIComponent(cid)}`);
+    threadData = res.data;
+    const hasResetTurn1 = Array.isArray(threadData?.entries) &&
+      threadData.entries.some((e: any) => e.role === 'assistant' && e.text.includes('after reset turn'));
+    if (hasResetTurn1 && !threadData.live?.running) break;
+  }
+  const replyAfterReset = threadData.entries.find(
+    (e: any) => e.role === 'assistant' && e.text.includes('after reset turn'),
+  );
+  assert.ok(replyAfterReset?.text.includes('turn=1'));
+
+  // Test abort on in-flight SLEEP_FOR_CANCEL
+  const cancelSend = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'SLEEP_FOR_CANCEL',
+  });
+  assert.equal(cancelSend.status, 200);
+  await new Promise((r) => setTimeout(r, 120));
+  const abortRes = await apiJson('POST', `/api/threads/${encodeURIComponent(cid)}/abort`, {});
+  assert.equal(abortRes.status, 200);
+
+  for (let i = 0; i < 60; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    const res = await apiJson('GET', `/api/threads/${encodeURIComponent(cid)}`);
+    threadData = res.data;
+    if (!threadData.live?.running) break;
+  }
+  assert.equal(threadData.live.running, false);
+  assert.ok(
+    threadData.entries.some((e: any) => e.role === 'note' && e.text.includes('已停止外部 ACP 智能体执行')),
+  );
 });

@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Bot, RefreshCw } from 'lucide-react';
+import { useSlice } from '../../store/useStore';
 import {
   BotConfig,
   MessageReply,
@@ -68,6 +69,8 @@ export interface ChatInputBarProps {
   onBeforeSend?: () => void;
   /** 打开设置的「模型厂商」页：没配模型时引导卡上的按钮用它（G-14）。 */
   onOpenProviders?: () => void;
+  /** 打开设置的「ACP 智能体」页。 */
+  onOpenAcpSettings?: () => void;
   /** 斜杠快捷命令回调 */
   onSlashNewTopic?: () => void;
   onSlashStopAll?: () => void;
@@ -94,6 +97,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onOpenLightbox,
   onBeforeSend,
   onOpenProviders,
+  onOpenAcpSettings,
   onSlashNewTopic,
   onSlashStopAll,
   onSlashSchedule,
@@ -540,6 +544,80 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
     : `给 ${activeBot?.name || '智能体'} 发消息...`;
 
+  const acpAgents = useSlice((state) => state.session.acpAgents);
+  const enabledAcpAgents = useMemo(
+    () => acpAgents.filter((agent) => agent.enabled !== false),
+    [acpAgents],
+  );
+  const isAcpDirectBot = Boolean(activeBot?.acpAgentId);
+  const linkedAcpAgent = useMemo(
+    () =>
+      activeBot?.acpAgentId
+        ? acpAgents.find((agent) => agent.id === activeBot.acpAgentId)
+        : undefined,
+    [acpAgents, activeBot?.acpAgentId],
+  );
+
+  const [mergedPrefill, setMergedPrefill] = useState<{ seq: number; text: string } | null>(prefillRequest);
+  const nextPrefillSeqRef = useRef(1);
+  useEffect(() => {
+    if (!prefillRequest) return;
+    setMergedPrefill({ seq: ++nextPrefillSeqRef.current, text: prefillRequest.text });
+  }, [prefillRequest]);
+  const triggerLocalPrefill = useCallback((text: string) => {
+    setMergedPrefill({ seq: ++nextPrefillSeqRef.current, text });
+  }, []);
+
+  const primaryAcpAgent = enabledAcpAgents[0];
+
+  const acpSelectorControl = useMemo(() => {
+    if (!activeBot || !isAcpDirectBot) return null;
+    const displayName = linkedAcpAgent?.name || activeBot.acpAgentId || 'ACP';
+    return (
+      <div className="flex items-center gap-1.5 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenAcpSettings}
+          title="前往「设置 → ACP 智能体」管理外部智能体"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 truncate max-w-[160px] cursor-pointer"
+        >
+          <Bot className="w-3 h-3 shrink-0" />
+          <span className="truncate">ACP · {displayName}</span>
+        </button>
+
+        {linkedAcpAgent?.needsAuth ? (
+          <button
+            type="button"
+            onClick={onOpenAcpSettings}
+            className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:opacity-90 cursor-pointer shrink-0"
+          >
+            去授权
+          </button>
+        ) : (
+          linkedAcpAgent &&
+          linkedAcpAgent.models.length > 0 && (
+            <select
+              aria-label="选择 ACP 模型"
+              value={activeBot.acpModel ?? ''}
+              onChange={(e) => {
+                const next = e.target.value;
+                void onUpdateBot(activeBot.id, { acpModel: next });
+              }}
+              className="h-6 px-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)] cursor-pointer max-w-[140px] truncate"
+            >
+              <option value="">账号默认模型</option>
+              {linkedAcpAgent.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name || m.id}
+                </option>
+              ))}
+            </select>
+          )
+        )}
+      </div>
+    );
+  }, [activeBot, isAcpDirectBot, linkedAcpAgent, onOpenAcpSettings, onUpdateBot]);
+
   /** 附件错误提示旁的动作（现在只有「重试解码」）：把可恢复的失败做成一次点击，而不是让用户删掉重选。 */
   const attachErrorAction = useMemo(() => {
     if (retryableFiles.length === 0) return undefined;
@@ -574,7 +652,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         onFiles={(files, directories) => void addFiles(files, directories)}
         onDropRejected={(message) => setAttachError(message)}
         attachments={attachmentsNode}
-        modelsAvailable={availableModels.length > 0}
+        modelsAvailable={isAcpDirectBot ? true : availableModels.length > 0}
         onOpenProviders={onOpenProviders}
         onSlashNewTopic={onSlashNewTopic}
         onSlashStopAll={onSlashStopAll}
@@ -585,17 +663,55 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         onSlashMenuOpen={refreshSlashSkills}
         extensionCommands={extensionCommands}
         onRunExtensionCommand={onRunExtensionCommand ? handleRunExtensionCommand : undefined}
-        prefillRequest={prefillRequest}
+        acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}
+        prefillRequest={mergedPrefill}
         modelSelector={
-          <ModelSelector
-            activeBot={activeBot}
-            availableModels={availableModels}
-            onSelectModel={handleSelectModel}
-            conversationId={conversationId}
-            runtimeModel={runtimeModel}
-            runtimeThinkingLevel={runtimeThinkingLevel}
-            onManageModels={onOpenProviders}
-          />
+          isAcpDirectBot ? (
+            acpSelectorControl
+          ) : (
+            <div className="flex items-center gap-1 min-w-0">
+              <ModelSelector
+                activeBot={activeBot}
+                availableModels={availableModels}
+                onSelectModel={handleSelectModel}
+                conversationId={conversationId}
+                runtimeModel={runtimeModel}
+                runtimeThinkingLevel={runtimeThinkingLevel}
+                onManageModels={onOpenProviders}
+              />
+              {primaryAcpAgent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (enabledAcpAgents.length > 1) {
+                      triggerLocalPrefill('/acp:');
+                      return;
+                    }
+                    if (primaryAcpAgent.needsAuth && onOpenAcpSettings) {
+                      onOpenAcpSettings();
+                      return;
+                    }
+                    triggerLocalPrefill(`/${primaryAcpAgent.id} `);
+                  }}
+                  title={
+                    enabledAcpAgents.length > 1
+                      ? '选择外部 ACP 智能体（/acp:）'
+                      : primaryAcpAgent.needsAuth
+                        ? `前往设置授权外部智能体 ${primaryAcpAgent.name}`
+                        : `一键委派给外部 ACP 智能体 /${primaryAcpAgent.id}`
+                  }
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0 max-w-[145px]"
+                >
+                  <Bot className="w-3 h-3 text-[var(--accent-brand)] shrink-0" />
+                  <span className="truncate">
+                    {enabledAcpAgents.length === 1
+                      ? primaryAcpAgent.name
+                      : `ACP · ${enabledAcpAgents.length}`}
+                  </span>
+                </button>
+              )}
+            </div>
+          )
         }
       />
 

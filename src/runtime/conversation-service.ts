@@ -34,11 +34,13 @@ import {
 import { executionConversationId } from '../domain/types.js';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
+import { expandAcpSlashCommand } from '../domain/acp-config.js';
 import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
+import { AcpDirectChatRunner } from './acp-direct-chat.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
@@ -327,6 +329,7 @@ export class ConversationService {
   }
 
   private readonly queue: ConversationQueue;
+  private readonly acpDirect: AcpDirectChatRunner;
 
   constructor(private readonly deps: ConversationServiceDeps) {
     this.queue = new ConversationQueue({
@@ -340,6 +343,23 @@ export class ConversationService {
         : { recoverWithdrawnReceipt: deps.recoverWithdrawnReceipt }),
       ...(deps.markWithdrawnReceipt === undefined ? {} : { markWithdrawnReceipt: deps.markWithdrawnReceipt }),
       ...(deps.clearWithdrawnReceipt === undefined ? {} : { clearWithdrawnReceipt: deps.clearWithdrawnReceipt }),
+    });
+    this.acpDirect = new AcpDirectChatRunner({
+      harness: deps.harness,
+      store: deps.store,
+      onLiveUpdate: (cid, botId, live) => {
+        this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
+        const sub = this.deps.subscriptions.get(cid);
+        if (sub) {
+          for (const target of sub.listeners) {
+            try {
+              target.onLive(live);
+            } catch (error) {
+              log.warn(`ACP direct live listener failed for ${cid}`, error);
+            }
+          }
+        }
+      },
     });
   }
 
@@ -519,8 +539,14 @@ export class ConversationService {
    * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
    */
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
-    // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
-    await this.deps.enqueueDmDistill(conversationId, 'reset');
+    const botId = this.deps.threads.botIdOf(conversationId);
+    const bot = botId ? this.deps.store.getBot(botId) : undefined;
+    if (bot?.acpAgentId) {
+      await this.acpDirect.resetSession(conversationId, bot);
+    } else {
+      // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
+      await this.deps.enqueueDmDistill(conversationId, 'reset');
+    }
     await this.deps.threads.refreshMemory(conversationId);
     const cid = conversationIdOf(conversationId);
     const conversation = await this.deps.harness().conversation(cid, ctx);
@@ -590,7 +616,8 @@ export class ConversationService {
       // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
       // no `models.json` keeps working exactly as before.
       const bot = this.deps.store.getBot(input.botId);
-      if (bot && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+      const isAcpDirect = Boolean(bot?.acpAgentId);
+      if (bot && !isAcpDirect && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
       if (input.replyToEntryId !== undefined && (!input.threadId || (await this.thread(input.threadId))?.botId !== input.botId)) {
         throw new InvalidMessageReplyError();
       }
@@ -611,8 +638,10 @@ export class ConversationService {
         this.startCommitObserver();
         // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
         if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
-        // Check the effective thread model, not a mutable global selection or only bot.model.
-        await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
+        if (!isAcpDirect) {
+          // Check the effective thread model, not a mutable global selection or only bot.model.
+          await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
+        }
         // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
         // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
         // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
@@ -627,7 +656,26 @@ export class ConversationService {
           input.files ?? [],
           reply,
           input.stagedUploads ?? [],
+          { skipModelExpansion: isAcpDirect },
         );
+
+        if (isAcpDirect && bot) {
+          const attachmentsNote =
+            prepared.savedPaths.length > 0
+              ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
+              : '';
+          const modelPrompt = `${reply ? replyContext(reply) : ''}${input.text.trim()}${attachmentsNote}`;
+          return await this.acpDirect.sendMessage({
+            conversation,
+            conversationId,
+            bot,
+            displayEntry: prepared.entry,
+            modelPrompt,
+            displayText: displayMessage(input.text, prepared.saved),
+            attachments: prepared.attachments,
+            mode: input.mode,
+          });
+        }
 
         if (input.mode === 'interrupt') {
           // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
@@ -669,7 +717,14 @@ export class ConversationService {
     files: IncomingFile[],
     reply?: MessageReply,
     stagedUploads: readonly string[] = [],
-  ): Promise<{ content: UserContent; entry: JsonValue }> {
+    options: { skipModelExpansion?: boolean } = {},
+  ): Promise<{
+    content: UserContent;
+    entry: JsonValue;
+    saved: SavedAttachment[];
+    savedPaths: string[];
+    attachments: ThreadAttachment[];
+  }> {
     if (files.length + stagedUploads.length > MAX_ATTACHMENTS) {
       throw new AttachmentError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
     }
@@ -691,9 +746,14 @@ export class ConversationService {
       throw error;
     }
     const saved = [...savedDirect, ...savedStaged];
-    // `/skill:<name> ...` 在发给模型前展开为技能全文；聊天记录里仍保留用户原始输入。
-    // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
-    const expandedText = parseSkillCommand(text) ? expandSkillCommand(skillIndexCache.indexFor(botId), text) : text;
+    let expandedText = text;
+    if (!options.skipModelExpansion) {
+      // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入。
+      // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
+      expandedText = parseSkillCommand(text)
+        ? expandSkillCommand(skillIndexCache.indexFor(botId), text)
+        : expandAcpSlashCommand(text);
+    }
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
     // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
     const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText)}`;
@@ -709,7 +769,13 @@ export class ConversationService {
     if (attachments.length > 0) {
       entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
     }
-    return { content: built.content, entry };
+    return {
+      content: built.content,
+      entry,
+      saved,
+      savedPaths: saved.map((item) => item.path),
+      attachments,
+    };
   }
 
   async abortWithQueueRecovery(
@@ -717,6 +783,10 @@ export class ConversationService {
     conversationId: string,
     options: { queued?: QueuedInput[] } = {},
   ): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
+    if (this.acpDirect.hasActiveRun(conversationId)) {
+      await this.acpDirect.abort(conversationId);
+      return { interrupted: [], withdrawn: [] };
+    }
     return this.queue.abortWithQueueRecovery(conversation, conversationId, options);
   }
 
@@ -741,7 +811,7 @@ export class ConversationService {
 
   /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
   async queuedUserMessageCount(conversationId: string): Promise<number> {
-    return this.queue.queuedUserMessageCount(conversationId);
+    return this.acpDirect.queuedUserMessageCount(conversationId) + (await this.queue.queuedUserMessageCount(conversationId));
   }
 
   /** A display-only `app.note` — the same shape `noteInterruptedHandoffs` uses: visible in the chat, never an input. */
@@ -755,6 +825,10 @@ export class ConversationService {
   async abortThread(conversationId: string): Promise<void> {
     // R-15（D205）：停这一轮写出的日志带会话；`botId` 由线程缓存顺手带上（没有就不写空串）。
     return await runWithLogContext({ conversationId, botId: this.deps.threads.botIdOf(conversationId) }, async () => {
+      if (this.acpDirect.hasActiveRun(conversationId)) {
+        await this.acpDirect.abort(conversationId);
+        return;
+      }
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
       if (!conversation) return;
       // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
@@ -965,6 +1039,8 @@ export class ConversationService {
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
+    const acpLive = this.acpDirect.getLiveState(conversationId);
+    if (acpLive) return acpLive;
     const cid = conversationIdOf(conversationId);
     const conversation = await this.deps.harness().conversation(cid, ctx);
     if (!conversation) {
@@ -1061,7 +1137,7 @@ export class ConversationService {
 
     const pushLive = () => {
       if (!lastWatchValue) return;
-      const live = this.liveFrom(lastWatchValue, currentTodos);
+      const live = this.acpDirect.getLiveState(conversationId) ?? this.liveFrom(lastWatchValue, currentTodos);
       reportRunning(live.running, lastWatchValue, live.waitingForUser);
       for (const target of listeners) {
         try {

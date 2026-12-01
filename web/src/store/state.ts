@@ -28,6 +28,7 @@ import {
 } from '../lib/unread';
 import { resolveConfirmableReadSeq } from '../lib/unreadAnchor';
 import type {
+  AcpAgentStatus,
   ApprovalRequest,
   BoardTask,
   BotConfig,
@@ -66,6 +67,7 @@ export interface SessionSlice {
   activeBotId: string | null;
   extensions: ExtensionView[];
   extStates: Record<string, { value: unknown; updatedAt: number }>;
+  acpAgents: AcpAgentStatus[];
   sseReconnectSeq: number;
 }
 
@@ -145,6 +147,7 @@ export const INITIAL_STATE: AppState = {
     activeBotId: null,
     extensions: [],
     extStates: {},
+    acpAgents: [],
     sseReconnectSeq: 0,
   },
   threads: {

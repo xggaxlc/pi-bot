@@ -233,16 +233,52 @@ if (isLoginMode) {
             : ` perm=${permRes.outcome.outcome}`;
       }
 
-      await ctx.client.notify(CLIENT_METHODS.session_update, {
-        sessionId,
-        update: {
-          sessionUpdate: 'tool_call',
-          toolCallId: `tool-${state.turns}`,
-          title: 'Inspecting project',
-          kind: 'read',
-          status: 'completed',
-        },
-      });
+      if (promptText.includes('THINK_AND_TOOL')) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'Thinking carefully...' },
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: `tool-${state.turns}`,
+            title: 'Read README',
+            kind: 'read',
+            status: 'in_progress',
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: `tool-${state.turns}`,
+            title: 'Read README',
+            kind: 'read',
+            status: 'completed',
+            content: [
+              {
+                type: 'content',
+                content: { type: 'text', text: 'file contents ok' },
+              },
+            ],
+          },
+        });
+      } else {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: `tool-${state.turns}`,
+            title: 'Inspecting project',
+            kind: 'read',
+            status: 'completed',
+          },
+        });
+      }
 
       const envEcho = promptText.includes('CHECK_ENV')
         ? ` env=${process.env.ACP_TEST_SECRET ?? 'missing'}`

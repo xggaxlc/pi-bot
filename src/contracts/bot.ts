@@ -59,6 +59,12 @@ export interface BotConfig {
    */
   fallbackModel?: string;
   thinkingLevel?: ThinkingLevel;
+  /** 若非空，表示该智能体直连此外部 ACP 智能体，不经过底座 LLM 循环。 */
+  acpAgentId?: string;
+  /** 外部 ACP 直连时的默认模型覆写。 */
+  acpModel?: string;
+  /** 外部 ACP 直连时的思考等级覆写。 */
+  acpThinkingLevel?: string;
   /**
    * Sidebar folder. A group is only a name: it does not share memory or assign tasks.
    * `null` means the bot sits in no group.

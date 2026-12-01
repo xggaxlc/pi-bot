@@ -2,6 +2,7 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
+import { loadAcpConfig } from '../domain/acp-config.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -33,6 +34,9 @@ const createBotSchema = obj(
     soul: opt(nullable(str())),
     model: opt(nullable(union([str(), modelRefSchema]))),
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
+    acpAgentId: opt(nullable(str())),
+    acpModel: opt(nullable(str())),
+    acpThinkingLevel: opt(nullable(str())),
     group: opt(nullable(str())),
     template: opt(nullable(str())),
   },
@@ -50,6 +54,9 @@ const updateBotSchema = obj(
     fallbackModel: opt(nullable(union([str(), modelRefSchema]))),
     defaultEnv: opt(nullable(str())),
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
+    acpAgentId: opt(nullable(str())),
+    acpModel: opt(nullable(str())),
+    acpThinkingLevel: opt(nullable(str())),
     approvalMode: opt(nullable(str())),
     pinned: opt(unknown()),
     locked: opt(bool()),
@@ -151,6 +158,9 @@ export function registerBots(app: Hono, platform: Platform): void {
       soul?: string | null;
       model?: BotConfig['model'] | string | null;
       thinkingLevel?: BotConfig['thinkingLevel'] | null;
+      acpAgentId?: string | null;
+      acpModel?: string | null;
+      acpThinkingLevel?: string | null;
       group?: string | null;
       template?: string | null;
     };
@@ -159,12 +169,23 @@ export function registerBots(app: Hono, platform: Platform): void {
     if (body.id !== undefined && typeof body.id !== 'string') {
       return c.json({ error: 'id 必须是字符串' }, 400);
     }
+    const acpAgentId = typeof body.acpAgentId === 'string' && body.acpAgentId.trim() ? body.acpAgentId.trim() : undefined;
+    if (acpAgentId && !loadAcpConfig().acpAgents?.[acpAgentId]) {
+      return c.json({ error: `ACP 智能体 "${acpAgentId}" 不存在` }, 400);
+    }
+    const acpModel = typeof body.acpModel === 'string' && body.acpModel.trim() ? body.acpModel.trim() : undefined;
+    const acpThinkingLevel =
+      typeof body.acpThinkingLevel === 'string' && body.acpThinkingLevel.trim()
+        ? body.acpThinkingLevel.trim()
+        : undefined;
     const id = typeof body.id === 'string' ? (body.id.trim() || body.id) : undefined;
     try {
-      const resolvedModel = body.model
-        ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
-        : platform.models.defaultModelRef();
-      const template = body.template ?? undefined;
+      const resolvedModel = acpAgentId
+        ? undefined
+        : body.model
+          ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
+          : platform.models.defaultModelRef();
+      const template = acpAgentId ? undefined : (body.template ?? undefined);
       const bot = template
         ? platform.store.createBotFromTemplate(template, {
             name: body.name,
@@ -181,6 +202,9 @@ export function registerBots(app: Hono, platform: Platform): void {
             soul: body.soul ?? undefined,
             model: resolvedModel,
             thinkingLevel: body.thinkingLevel ?? undefined,
+            acpAgentId,
+            acpModel,
+            acpThinkingLevel,
             group: body.group ?? null,
           });
       return c.json(bot);
@@ -218,6 +242,22 @@ export function registerBots(app: Hono, platform: Platform): void {
     }
     if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
     if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
+    if ('acpAgentId' in patch) {
+      const nextAcpId = typeof patch.acpAgentId === 'string' && patch.acpAgentId.trim() ? patch.acpAgentId.trim() : undefined;
+      if (nextAcpId && !loadAcpConfig().acpAgents?.[nextAcpId]) {
+        return c.json({ error: `ACP 智能体 "${nextAcpId}" 不存在` }, 400);
+      }
+      patch.acpAgentId = nextAcpId;
+    }
+    if ('acpModel' in patch) {
+      patch.acpModel = typeof patch.acpModel === 'string' && patch.acpModel.trim() ? patch.acpModel.trim() : undefined;
+    }
+    if ('acpThinkingLevel' in patch) {
+      patch.acpThinkingLevel =
+        typeof patch.acpThinkingLevel === 'string' && patch.acpThinkingLevel.trim()
+          ? patch.acpThinkingLevel.trim()
+          : undefined;
+    }
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;
     if ('pinned' in patch) {

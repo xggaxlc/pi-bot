@@ -143,6 +143,13 @@ export function getToolInputSummary(
     return singleLineClip(lines[0]!, 64);
   }
 
+  if (toolName === 'acp_run' && typeof toolArgs.agent === 'string' && typeof toolArgs.prompt === 'string') {
+    const agent = singleLineClip(toolArgs.agent, 24);
+    const model = typeof toolArgs.model === 'string' && toolArgs.model.trim() ? ` (${singleLineClip(toolArgs.model, 24)})` : '';
+    const prompt = singleLineClip(toolArgs.prompt, 56);
+    if (agent && prompt) return `${agent}${model} · ${prompt}`;
+  }
+
   const preferredKeys = ['title', 'name', 'query', 'url', 'path', 'command', 'reason', 'action', 'to', 'id'];
   for (const key of preferredKeys) {
     const val = toolArgs[key];

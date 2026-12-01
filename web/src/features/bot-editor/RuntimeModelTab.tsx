@@ -53,24 +53,37 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
     hidden={!active}
     className={active ? 'space-y-4' : 'hidden'}
   >
-    <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
-      <p>
-        模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
-        {bot?.model ? (
-          <span className="block text-[10.5px] text-[var(--text-muted)]">
-            当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
-          </span>
-        ) : (
-          <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
-        )}
-      </p>
-    </Surface>
+    {bot?.acpAgentId ? (
+      <Surface variant="inset" className="px-3 py-2.5 text-[11px] text-[var(--text-secondary)] leading-relaxed space-y-1">
+        <p className="font-medium text-[var(--text-primary)]">
+          当前智能体直连外部 ACP 智能体（{bot.acpAgentId}）
+        </p>
+        <p className="text-[10.5px] text-[var(--text-muted)]">
+          直接由外部官方进程执行并返回流式过程，不经过底座大模型循环、不消耗其他模型厂商额度。模型可在对话窗口底部切换。
+        </p>
+      </Surface>
+    ) : (
+      <>
+        <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
+          <p>
+            模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
+            {bot?.model ? (
+              <span className="block text-[10.5px] text-[var(--text-muted)]">
+                当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+              </span>
+            ) : (
+              <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
+            )}
+          </p>
+        </Surface>
 
-    <FallbackModelField
-      value={fallbackDraft}
-      error={fallbackError}
-      onChange={onFallbackChange}
-    />
+        <FallbackModelField
+          value={fallbackDraft}
+          error={fallbackError}
+          onChange={onFallbackChange}
+        />
+      </>
+    )}
 
     <div className="border-t border-[var(--border-subtle)] pt-3.5 space-y-3.5">
       <div>
