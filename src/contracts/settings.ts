@@ -112,6 +112,7 @@ export type Capability =
   | 'bot.message'
   | 'memory.write.user'
   | 'platform.write'
+  | 'acp.delegate'
   | 'skill.promote'
   | 'extension.manage'
   | 'extension.tool.read'

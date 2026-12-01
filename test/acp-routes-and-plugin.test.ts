@@ -221,20 +221,71 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   assert.equal(secretsOut.isError, true);
   assert.ok(secretsOut.output[0].text.includes('secrets'));
 
-  // Security gate classifies acp_run as shell and blocks secrets cwd even under open preset
+  // Refuses the platform data dir (other bots' homes / runtime db / secrets all live there)
+  const dataOut = await acpRunTool.execute(
+    { agent: 'fake-coder', prompt: 'sneaky', cwd: PATHS.data },
+    { conversationId: conversationIdOf(dm.id), output: () => {} },
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(dataOut.isError, true);
+  assert.ok(dataOut.output[0].text.includes('平台数据目录'));
+
+  // Refuses a cwd that does not exist instead of falling back to process.cwd()
+  const missingOut = await acpRunTool.execute(
+    { agent: 'fake-coder', prompt: 'sneaky', cwd: path.join(testDir, 'no-such-dir') },
+    { conversationId: conversationIdOf(dm.id), output: () => {} },
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(missingOut.isError, true);
+  assert.ok(missingOut.output[0].text.includes('工作目录不存在'));
+
+  // Refuses a file (a cwd must be a directory)
+  const filePath = path.join(testDir, 'not-a-dir.txt');
+  fs.writeFileSync(filePath, 'x');
+  const fileOut = await acpRunTool.execute(
+    { agent: 'fake-coder', prompt: 'sneaky', cwd: filePath },
+    { conversationId: conversationIdOf(dm.id), output: () => {} },
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(fileOut.isError, true);
+  assert.ok(fileOut.output[0].text.includes('不是目录'));
+
+  // Security gate classifies acp_run as its own `acp.delegate` capability, blocks secrets cwd even under open preset,
+  // and always asks: an external CLI runs as this user and bypasses the platform's fs/shell sandbox.
   const prevPolicy = loadSecurityPolicy();
   try {
-    saveSecurityPolicy({ ...prevPolicy, preset: 'balanced' });
+    saveSecurityPolicy({ ...prevPolicy, preset: 'standard' });
     const evalNormal = await platform.evaluateCall({
       conversationId: dm.id,
       taskId: 't-acp-1',
       tool: 'acp_run',
       args: { agent: 'fake-coder', prompt: 'refactor app' },
     });
-    assert.equal(evalNormal.capability, 'shell');
+    assert.equal(evalNormal.capability, 'acp.delegate');
+    assert.equal(evalNormal.decision, 'ask');
     assert.ok(evalNormal.reason.includes('[acp:fake-coder]'));
 
+    // Bot-level 「不审批」 cannot turn it into a silent allow either.
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, approvalMode: 'off' });
+    const evalApprovalOff = await platform.evaluateCall({
+      conversationId: dm.id,
+      taskId: 't-acp-3',
+      tool: 'acp_run',
+      args: { agent: 'fake-coder', prompt: 'refactor app' },
+    });
+    assert.equal(evalApprovalOff.decision, 'ask');
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, approvalMode: undefined });
+
     saveSecurityPolicy({ ...prevPolicy, preset: 'open' });
+    const evalOpen = await platform.evaluateCall({
+      conversationId: dm.id,
+      taskId: 't-acp-4',
+      tool: 'acp_run',
+      args: { agent: 'fake-coder', prompt: 'refactor app' },
+    });
+    assert.equal(evalOpen.capability, 'acp.delegate');
+    assert.equal(evalOpen.decision, 'ask', 'open 预设也必须审批委派');
+
     const evalSecret = await platform.evaluateCall({
       conversationId: dm.id,
       taskId: 't-acp-2',
@@ -242,7 +293,7 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
       args: { agent: 'fake-coder', prompt: 'sneaky', cwd: PATHS.secrets },
     });
     assert.equal(evalSecret.decision, 'deny');
-    assert.equal(evalSecret.capability, 'shell');
+    assert.equal(evalSecret.capability, 'acp.delegate');
   } finally {
     saveSecurityPolicy(prevPolicy);
   }

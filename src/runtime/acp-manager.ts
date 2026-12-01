@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { PATHS } from '../config.js';
@@ -48,6 +49,35 @@ const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const MAX_STDERR_BYTES = 4096;
 const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think', 'fetch']);
+
+/**
+ * Environment keys that belong to the platform and must never reach an external ACP CLI. `PI_BOT_DATA` alone hands it
+ * every bot's memory, the secrets vault and the runtime DB; `PI_MODELS_PATH` / `PI_ACP_CONFIG_PATH` are our config
+ * pointers; `PI_BOT_EXT_*` are extension trust boundaries. Provider keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, …) are
+ * deliberately kept: the CLI needs its own login. Pattern-matched so future `PI_BOT_*` additions are covered by default.
+ */
+export function isPlatformOnlyEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return (
+    upper === 'PI_BOT_DATA' ||
+    upper.startsWith('PI_BOT_') ||
+    upper === 'PI_MODELS_PATH' ||
+    upper === 'PI_ACP_CONFIG_PATH' ||
+    upper === 'PI_MCP_CONFIG_PATH'
+  );
+}
+
+/** The child environment of every ACP process: our own env minus platform-only keys, then the agent's `env`. */
+export function buildAcpChildEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!isPlatformOnlyEnvKey(key)) env[key] = value;
+  }
+  for (const [key, value] of Object.entries(extraEnv ?? {})) {
+    if (!isPlatformOnlyEnvKey(key)) env[key] = value;
+  }
+  return env;
+}
 
 type AcpChildProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -580,6 +610,31 @@ async function runWithTimeout<T>(
   }
 }
 
+/**
+ * Signals the child's **whole process group**. Spawned with `detached: true` it is its own group leader, so `kill(-pid)`
+ * reaches `npx`/shell wrappers and every process they forked — killing only the direct child used to leave the real
+ * agent (and its file watchers) behind. Windows has no negative-pid semantics; there we fall back to the direct child.
+ */
+export function killAcpProcessGroup(
+  child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean },
+  signal: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (pid && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // group already gone, or the child was not a group leader: fall through
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // ignore
+  }
+}
+
 async function terminateProcess(child: AcpChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
@@ -588,27 +643,23 @@ async function terminateProcess(child: AcpChildProcess): Promise<void> {
     // ignore
   }
   await new Promise<void>((resolve) => {
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(killTimer);
+      if (killTimer) clearTimeout(killTimer);
       resolve();
     };
     child.once('exit', done);
-    try {
-      child.kill('SIGTERM');
-    } catch {
+    if (child.pid === undefined) {
       done();
       return;
     }
-    const killTimer = setTimeout(() => {
+    killAcpProcessGroup(child, 'SIGTERM');
+    killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
+        killAcpProcessGroup(child, 'SIGKILL');
       }
       done();
     }, 1000);
@@ -640,11 +691,36 @@ export class AcpClientManager {
     return this.statusCache.get(agentId)?.terminalEnvByMethod?.[methodId];
   }
 
+  /**
+   * The working directory of an ACP child process. A configured path must exist and be a directory; a wrong path is an
+   * error, never a silent `process.cwd()` (that used to hand the server's own repo to an external CLI). Only when
+   * nothing is configured at all do we fall back to a neutral scratch dir — `session/new` requires one, and probing an
+   * agent before its first edit must stay possible.
+   */
   private resolveWorkingDir(preferred?: string): string {
-    if (preferred && path.isAbsolute(preferred) && fs.existsSync(preferred)) {
-      return preferred;
+    const wanted = preferred?.trim();
+    if (!wanted) {
+      const fallback = path.join(os.tmpdir(), 'pi-bot-acp');
+      try {
+        fs.mkdirSync(fallback, { recursive: true });
+      } catch {
+        return os.tmpdir();
+      }
+      return fallback;
     }
-    return process.cwd();
+    if (!path.isAbsolute(wanted)) {
+      throw new AcpClientError('runtime', `ACP 工作目录必须是绝对路径：${wanted}`);
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(wanted);
+    } catch {
+      throw new AcpClientError('runtime', `ACP 工作目录不存在：${wanted}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new AcpClientError('runtime', `ACP 工作目录不是目录：${wanted}`);
+    }
+    return wanted;
   }
 
   async spawnAndInitialize(
@@ -658,12 +734,13 @@ export class AcpClientManager {
     } = {},
   ): Promise<SpawnedConnection> {
     const cwd = this.resolveWorkingDir(options.cwd ?? config.cwd);
-    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...config.env };
     const child = spawn(config.command, config.args ?? [], {
       cwd,
-      env: mergedEnv,
+      env: buildAcpChildEnv(config.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // Its own process group, so `terminateProcess` can kill a wrapper together with everything it forked.
+      detached: process.platform !== 'win32',
     }) as AcpChildProcess;
 
     let stderrBuf = '';
@@ -1162,7 +1239,7 @@ export class AcpClientManager {
       throw new AcpClientError('disabled', `ACP 智能体 "${input.agentId}" 已停用`);
     }
 
-    const cwd = path.resolve(input.cwd || config.cwd || process.cwd());
+    const cwd = this.resolveWorkingDir(input.cwd || config.cwd);
     const timeoutSec = Math.max(
       1,
       input.timeoutSec && Number.isFinite(input.timeoutSec)

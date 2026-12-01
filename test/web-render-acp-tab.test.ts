@@ -6,9 +6,9 @@ import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 installSsrDialogPortal();
 
-const { ACP_PRESETS } = await importWeb<{ ACP_PRESETS: Array<{ id: string; name: string }> }>(
-  'features/settings/acp/presets',
-);
+const { ACP_PRESETS } = await importWeb<{
+  ACP_PRESETS: Array<{ id: string; name: string; command: string; args: string[]; permissionMode: string; hint?: string }>;
+}>('features/settings/acp/presets');
 const { AcpTab, AcpTabView } = await importWeb<{ AcpTab: any; AcpTabView: any }>(
   'features/settings/AcpTab',
 );
@@ -75,6 +75,12 @@ test('ACP 预设列表仅保留已实测的 Antigravity', () => {
     ACP_PRESETS.map((p) => p.id),
     ['antigravity'],
   );
+  // Antigravity 用户协议：只能用**未修改的**官方 harness，因此预设必须是 `agy acp`（正式 ACP 入口），
+  // 不能加绕过 runtime 的参数。
+  const antigravity = ACP_PRESETS[0];
+  assert.equal(antigravity.command, 'agy');
+  assert.deepEqual(antigravity.args, ['acp']);
+  assert.equal(antigravity.args.some((arg) => /token|oauth|proxy|api[-_]?key/i.test(arg)), false);
 });
 
 test('ACP 智能体页签接线：懒加载 + 路由 + 骨架', () => {
@@ -115,6 +121,11 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   );
   assert.ok(emptyHtml.includes('尚未接入外部 ACP 智能体'));
   assert.ok(emptyHtml.includes('Google Antigravity'));
+  // 信任模型要写在页面上，不能只在代码注释里：高信任委派 + 不委派机密 + 授权不共享
+  assert.ok(emptyHtml.includes('当前用户身份'));
+  assert.ok(emptyHtml.includes('需要你审批'));
+  assert.ok(emptyHtml.includes('密钥'));
+  assert.ok(emptyHtml.includes('不要多人共享'));
   assert.ok(emptyHtml.includes('agy acp'));
   assert.ok(emptyHtml.includes('一键添加'));
   assert.ok(emptyHtml.includes('推荐'));
