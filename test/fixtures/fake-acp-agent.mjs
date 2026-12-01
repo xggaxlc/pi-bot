@@ -56,8 +56,22 @@ if (isLoginMode) {
   const cancelledSessions = new Set();
   const cancelWaiters = new Map();
 
+  const THINKING_BY_MODEL = {
+    'gemini-4-neon': [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Extra' },
+    ],
+    'gemini-4-hydrogen': [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  };
+
   function buildConfigOptions(state) {
-    return [
+    const options = [
       {
         id: 'model',
         name: 'Model',
@@ -67,21 +81,22 @@ if (isLoginMode) {
         options: [
           { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
           { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+          { value: 'no-think-model', name: 'No Think Model' },
         ],
       },
-      {
+    ];
+    const thinkingChoices = THINKING_BY_MODEL[state.model];
+    if (thinkingChoices && thinkingChoices.length > 0) {
+      options.push({
         id: 'thought_level',
         name: 'Thinking level',
         category: 'thought_level',
         type: 'select',
-        currentValue: state.thinkingLevel,
-        options: [
-          { value: 'low', name: 'Low' },
-          { value: 'medium', name: 'Medium' },
-          { value: 'high', name: 'High' },
-        ],
-      },
-    ];
+        currentValue: state.thinkingLevel || thinkingChoices[0].value,
+        options: thinkingChoices,
+      });
+    }
+    return options;
   }
 
   const app = agent({ name: 'fake-acp-agent' })
@@ -166,8 +181,18 @@ if (isLoginMode) {
       };
       if (ctx.params.configId === 'model' && typeof ctx.params.value === 'string') {
         state.model = ctx.params.value;
+        const choices = THINKING_BY_MODEL[state.model];
+        if (!choices || choices.length === 0) {
+          state.thinkingLevel = '';
+        } else if (!choices.some((c) => c.value === state.thinkingLevel)) {
+          state.thinkingLevel = choices[choices.length - 1].value;
+        }
       }
       if (ctx.params.configId === 'thought_level' && typeof ctx.params.value === 'string') {
+        const choices = THINKING_BY_MODEL[state.model];
+        if (!choices || !choices.some((c) => c.value === ctx.params.value)) {
+          throw RequestError.invalidParams('unsupported thought_level');
+        }
         state.thinkingLevel = ctx.params.value;
       }
       sessionStates.set(ctx.params.sessionId, state);

@@ -229,9 +229,9 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         description: description.trim() || undefined,
         command: trimmedCmd,
         args: splitArgsText(argsText),
-        cwd: cwd.trim() || undefined,
-        defaultModel: defaultModel.trim() || undefined,
-        defaultThinkingLevel: defaultThinkingLevel.trim() || undefined,
+        cwd: cwd.trim(),
+        defaultModel: defaultModel.trim(),
+        defaultThinkingLevel: defaultThinkingLevel.trim(),
         permissionMode,
         timeoutSec: Math.floor(parsedTimeout),
         ...(Object.keys(envPatch).length > 0 ? { env: envPatch } : {}),
@@ -306,29 +306,72 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
           <label htmlFor="acp-model" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             默认模型（可选）
           </label>
-          <input
-            id="acp-model"
-            type="text"
-            value={defaultModel}
-            disabled={submitting}
-            onChange={(e) => setDefaultModel(e.target.value)}
-            placeholder="留空用账号默认"
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
-          />
+          {agent && agent.models.length > 0 ? (
+            <select
+              id="acp-model"
+              value={defaultModel}
+              disabled={submitting}
+              onChange={(e) => setDefaultModel(e.target.value)}
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            >
+              <option value="">留空用账号默认</option>
+              {defaultModel && !agent.models.some((m) => m.id === defaultModel) && (
+                <option value={defaultModel}>{defaultModel}（当前已填）</option>
+              )}
+              {agent.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name || m.id}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="acp-model"
+              type="text"
+              value={defaultModel}
+              disabled={submitting}
+              onChange={(e) => setDefaultModel(e.target.value)}
+              placeholder="留空用账号默认"
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            />
+          )}
         </div>
         <div>
           <label htmlFor="acp-thinking" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             默认思考等级（可选）
           </label>
-          <input
-            id="acp-thinking"
-            type="text"
-            value={defaultThinkingLevel}
-            disabled={submitting}
-            onChange={(e) => setDefaultThinkingLevel(e.target.value)}
-            placeholder="high / medium"
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
-          />
+          {agent && agent.thinkingLevels.length > 0 ? (
+            <select
+              id="acp-thinking"
+              value={defaultThinkingLevel}
+              disabled={submitting}
+              onChange={(e) => setDefaultThinkingLevel(e.target.value)}
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            >
+              <option value="">留空用默认</option>
+              {defaultThinkingLevel &&
+                !agent.thinkingLevels.some((t) => t.id === defaultThinkingLevel) && (
+                  <option value={defaultThinkingLevel}>
+                    {defaultThinkingLevel}（当前已填）
+                  </option>
+                )}
+              {agent.thinkingLevels.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name || t.id}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="acp-thinking"
+              type="text"
+              value={defaultThinkingLevel}
+              disabled={submitting}
+              onChange={(e) => setDefaultThinkingLevel(e.target.value)}
+              placeholder="high / medium"
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            />
+          )}
         </div>
         <div>
           <label htmlFor="acp-timeout" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">

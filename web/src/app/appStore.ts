@@ -88,6 +88,20 @@ export const setAcpAgents = (next: AcpAgentStatus[]) =>
     return { ...session, acpAgents: next };
   });
 
+export const upsertAcpAgentStatus = (status: AcpAgentStatus) =>
+  actions.session((session) => {
+    const idx = session.acpAgents.findIndex((item) => item.id === status.id);
+    if (idx === -1) {
+      return { ...session, acpAgents: [...session.acpAgents, status] };
+    }
+    if (JSON.stringify(session.acpAgents[idx]) === JSON.stringify(status)) {
+      return session;
+    }
+    const next = [...session.acpAgents];
+    next[idx] = status;
+    return { ...session, acpAgents: next };
+  });
+
 export const patchExtState = (
   extId: string,
   scopeType: 'global' | 'bot' | 'conversation',

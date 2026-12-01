@@ -25,6 +25,7 @@ const { getToolInputSummary } = await importWeb<{
   getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
 }>('lib/toolDisplay');
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
+const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
 
 const noop = () => {};
 
@@ -52,7 +53,10 @@ const READY_AGENT = {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
   ],
-  thinkingLevels: [{ id: 'medium', name: 'Medium' }],
+  thinkingLevels: [
+    { id: 'medium', name: 'Medium' },
+    { id: 'high', name: 'High' },
+  ],
 };
 
 const NEEDS_AUTH_AGENT = {
@@ -62,6 +66,7 @@ const NEEDS_AUTH_AGENT = {
   authenticated: false as const,
   needsAuth: true,
   models: [],
+  thinkingLevels: [],
 };
 
 test('ACP 预设列表仅保留 Antigravity / Claude / Codex，已移除 Gemini CLI', () => {
@@ -151,13 +156,11 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
       refreshing: false,
       error: null,
       testingId: null,
-      directBotIdByAgent: { antigravity: 'bot-direct-1' },
       testResultMsg: {
         antigravity: { ok: false, msg: '已接入，请点击「授权登录」完成账号登录' },
       },
       onRefresh: noop,
       onAdd: noop,
-      onOpenDirectChat: noop,
       onEdit: noop,
       onDelete: noop,
       onTest: noop,
@@ -167,8 +170,8 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
     }),
   );
   assert.ok(readyWithStalePromptHtml.includes('已就绪'));
-  assert.ok(readyWithStalePromptHtml.includes('去对话'));
-  assert.ok(readyWithStalePromptHtml.includes('创建直连对话'));
+  assert.equal(readyWithStalePromptHtml.includes('去对话'), false);
+  assert.equal(readyWithStalePromptHtml.includes('创建直连对话'), false);
   assert.equal(readyWithStalePromptHtml.includes('请点击「授权登录」完成账号登录'), false);
 });
 
@@ -198,6 +201,22 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   assert.ok(editHtml.includes('编辑 ACP 智能体'));
   assert.ok(editHtml.includes('GEMINI_API_KEY=••••'));
   assert.ok(editHtml.includes('高级设置'));
+  assert.ok(editHtml.includes('<select id="acp-model"'));
+  assert.ok(editHtml.includes('留空用账号默认'));
+  assert.ok(editHtml.includes('Gemini 4 Neon'));
+  assert.ok(editHtml.includes('<select id="acp-thinking"'));
+  assert.ok(editHtml.includes('High'));
+
+  const unprobedEditHtml = await renderUi(
+    h(EditAcpModal, {
+      open: true,
+      onOpenChange: noop,
+      agent: NEEDS_AUTH_AGENT,
+      onSaved: noop,
+    }),
+  );
+  assert.ok(unprobedEditHtml.includes('<input id="acp-model" type="text"'));
+  assert.ok(unprobedEditHtml.includes('<input id="acp-thinking" type="text"'));
 
   const editSource = readWebSource('features/settings/EditAcpModal.tsx');
   const authSource = readWebSource('features/settings/AcpAuthModal.tsx');
@@ -382,4 +401,51 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
   );
   assert.ok(modalHtml.includes('标准智能体'));
   assert.ok(modalHtml.includes('外部 ACP 直连'));
+
+  const directControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: {
+        id: 'bot-acp',
+        name: 'Antigravity',
+        acpAgentId: 'antigravity',
+        acpModel: 'gemini-4-hydrogen',
+        acpThinkingLevel: 'high',
+      },
+      linkedAcpAgent: READY_AGENT,
+      onUpdateBot: async () => {},
+      onOpenAcpSettings: noop,
+    }),
+  );
+  assert.ok(directControlsHtml.includes('ACP · Google Antigravity'));
+  assert.ok(directControlsHtml.includes('aria-label="选择 ACP 模型"'));
+  assert.ok(directControlsHtml.includes('aria-label="选择 ACP 思考等级"'));
+  assert.ok(directControlsHtml.includes('Gemini 4 Neon'));
+  assert.ok(directControlsHtml.includes('High'));
+
+  const unauthedControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: { id: 'bot-acp', name: 'Antigravity', acpAgentId: 'agy-unauthed' },
+      linkedAcpAgent: NEEDS_AUTH_AGENT,
+      onUpdateBot: async () => {},
+      onOpenAcpSettings: noop,
+    }),
+  );
+  assert.ok(unauthedControlsHtml.includes('去授权'));
+  assert.equal(unauthedControlsHtml.includes('选择 ACP 模型'), false);
+
+  const probingControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: { id: 'bot-acp', name: 'Antigravity', acpAgentId: 'antigravity' },
+      linkedAcpAgent: READY_AGENT,
+      probing: true,
+      onUpdateBot: async () => {},
+      onOpenAcpSettings: noop,
+    }),
+  );
+  assert.ok(probingControlsHtml.includes('同步模型中…'));
+
+  const chatInputBarSource = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.equal(chatInputBarSource.includes('primaryAcpAgent'), false);
+  assert.equal(chatInputBarSource.includes('ACP · ${enabledAcpAgents.length}'), false);
+  assert.ok(chatInputBarSource.includes('acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}'));
 });
