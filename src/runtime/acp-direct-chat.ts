@@ -25,12 +25,36 @@ import { AppThread } from './docs.js';
 import { conversationIdOf } from './ids.js';
 import { sanitizeLiveToolArgs } from './live-view-entry-helpers.js';
 import type { PluginServices } from './services.js';
+import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, sessionTaskId } from './session-kind.js';
 
 const log = createLogger('acp-direct');
 const ctx = BACKGROUND_CONTEXT;
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const ABORT_WAIT_TIMEOUT_MS = 5000;
 const USAGE_CACHE_MAX = 256;
+
+/**
+ * 会话种类以**会话文档**为准（D230 / D231 / D260）：`thread.taskId` 是 `sched:` → 定时执行会话，`sa` → 分身，
+ * 其他非空 → 工单会话，空 → 主对话。入队时记下的那个只是缓存，每轮开跑前重新看一次——重启后残留的
+ * `running` 行、或者从别的入口（系统投递）塞进来的消息，都不会把工单 / 分身会话提权成主对话。
+ */
+function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
+  const probe = { taskId };
+  if (isRoutineWorkerSession(probe)) return 'routine';
+  if (isSubagentSession(probe)) return 'subagent';
+  if (isAssignmentSession(probe)) return 'assignment';
+  return 'dm';
+}
+
+/** 会话里新消息该用哪种身份跑：读 `app.thread` 的 `taskId`。 */
+async function sessionKindOfThread(
+  harness: () => Harness,
+  conversationId: string,
+): Promise<{ sessionKind: AcpBridgeSessionKind; taskId?: string }> {
+  const thread = await harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
+  const taskId = sessionTaskId(thread).trim();
+  return { sessionKind: sessionKindOfTaskId(taskId), ...(taskId ? { taskId } : {}) };
+}
 
 function realpathOrResolved(target: string): string {
   const resolved = path.resolve(target);
@@ -54,6 +78,19 @@ function isProtectedSecretsCwd(targetCwd: string): boolean {
   const authPassword = realpathOrResolved(path.join(PATHS.data, 'auth.password'));
   const resolved = realpathOrResolved(targetCwd);
   return isEqualOrChild(resolved, secretsRoot) || isEqualOrChild(resolved, authPassword);
+}
+
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 平台数据目录（`~/.pi-bot`）：Bot 配置、会话/任务库、凭据都在里面，外部智能体一律不许进。 */
+function dataRoot(): string {
+  return realpathOrResolved(PATHS.data);
 }
 
 const KNOWN_PLATFORM_TOOL_NAMES = new Set([
@@ -260,6 +297,8 @@ export class AcpDirectChatRunner {
             const active = this.runs.get(conversationId);
             if (active) active.routineCompletion = completion;
           },
+          // `send_file` 的相对路径根要与智能体自己的 cwd 一致，所以桥得读同一份 `acp.json`。
+          ...(deps.customAcpPath ? { acpConfigPath: deps.customAcpPath } : {}),
         })
       : undefined;
     this.unhookCleanup = registerAcpAuthCleanupHooks({
@@ -353,16 +392,35 @@ export class AcpDirectChatRunner {
     run.flushTimer.unref?.();
   }
 
+  /**
+   * 外部智能体在哪个目录里跑（P0 边界）：默认是 Bot 自己的工作区；配置了 `cwd` 就必须
+   * **在平台数据目录（`~/.pi-bot`）之外**——唯一的例外是本 Bot 自己的工作区。
+   *
+   * 以前只挡 `secrets/` 和 `auth.json`，于是 `cwd` 指到别的 Bot 的 home、`bots/`、`runtime.db` 所在目录，
+   * 都能把平台的配置、会话库和别的 Bot 的记忆摊给外部进程。这里按目录前缀判（含真身，符号链接绕不过去），
+   * 不存在 / 不是目录也直接报错，不做「悄悄换成工作区」的降级。
+   */
   private resolveWorkingDir(bot: BotConfig, agentId: string): string {
+    const ownWorkspace = realpathOrResolved(this.deps.store.resolveCwd(bot));
     const cfg = loadAcpConfig(this.deps.customAcpPath).acpAgents?.[agentId];
     const configuredCwd = cfg?.cwd?.trim();
-    if (configuredCwd) {
-      if (isProtectedSecretsCwd(configuredCwd)) {
-        throw new AcpClientError('runtime', '安全限制：禁止在平台凭据目录内运行外部 ACP 智能体');
-      }
-      return path.resolve(configuredCwd);
+    if (!configuredCwd) return ownWorkspace;
+
+    // 先判边界、再看存不存在：指到凭据目录 / 数据目录里的路径，哪怕目录还没建起来也是违规。
+    const target = realpathOrResolved(configuredCwd);
+    if (isProtectedSecretsCwd(target)) {
+      throw new AcpClientError('runtime', '安全限制：禁止在平台凭据目录内运行外部 ACP 智能体');
     }
-    return this.deps.store.resolveCwd(bot);
+    if (isEqualOrChild(target, dataRoot()) && !isEqualOrChild(target, ownWorkspace)) {
+      throw new AcpClientError(
+        'runtime',
+        `安全限制：外部 ACP 智能体的工作目录必须在平台数据目录之外，只有本 Bot 自己的工作区例外：${target}`,
+      );
+    }
+    if (!isDirectory(target)) {
+      throw new AcpClientError('runtime', `安全限制：外部 ACP 智能体的工作目录不存在或不是目录：${target}`);
+    }
+    return target;
   }
 
   private async readStoredSessionId(conversationId: string): Promise<string | undefined> {
@@ -472,7 +530,19 @@ export class AcpDirectChatRunner {
       images: input.images,
     };
 
-    this.enqueueTurn(conversation, conversationId, bot, item, input.mode, 'dm');
+    // P0：会话种类不能写死 `dm`——用户在工单 / 分身 / 定时执行会话里插一句话，那条路径以前会把 ACP 工具的
+    // DM 全集（派单、开分身、改定时任务）重新发给模型。按会话文档反查，读不到才退回 `dm`。
+    let sessionKind: AcpBridgeSessionKind = 'dm';
+    let taskId: string | undefined;
+    try {
+      const resolved = await sessionKindOfThread(this.deps.harness, conversationId);
+      sessionKind = resolved.sessionKind;
+      taskId = resolved.taskId;
+    } catch (error) {
+      log.warn(`reading session kind of ${conversationId} failed; falling back to dm:`, error);
+    }
+
+    this.enqueueTurn(conversation, conversationId, bot, item, input.mode, sessionKind, taskId);
     return { conversationId, submissionId, interruptedTasks: 0 };
   }
 
@@ -659,15 +729,24 @@ export class AcpDirectChatRunner {
     const startedAt = Date.now();
     let firstChunkAt: number | undefined;
     let storedSessionId = await this.readStoredSessionId(conversationId);
+    // 每一轮都按会话文档重新定身份：入队时那个值只是缓存，它决定了这一轮能看到哪些工具。
+    const session = await sessionKindOfThread(this.deps.harness, conversationId).catch((error) => {
+      log.warn(`reading session kind of ${conversationId} failed; using the queued one:`, error);
+      return { sessionKind: run.sessionKind, ...(run.taskId ? { taskId: run.taskId } : {}) };
+    });
+    run.sessionKind = session.sessionKind;
+    const turnTaskId = session.taskId ?? run.taskId;
     let mcpServers: McpServer[] | undefined;
     if (this.bridge && this.deps.services?.()) {
       try {
         const server = await this.bridge.getOrCreateSessionServer({
           botId: bot.id,
           conversationId,
-          sessionKind: run.sessionKind,
+          sessionKind: session.sessionKind,
         });
         mcpServers = [server];
+        // 等审批的远程命令要跟着这一轮的中止一起收，不能等满 5 分钟。
+        this.bridge.trackTurnAbort(conversationId, abortController.signal);
       } catch (err) {
         log.warn(`failed to start ACP platform MCP bridge for ${conversationId}:`, err);
       }
@@ -678,8 +757,8 @@ export class AcpDirectChatRunner {
         bot,
         store: this.deps.store,
         memory: this.deps.memory,
-        sessionKind: run.sessionKind,
-        taskId: run.taskId,
+        sessionKind: session.sessionKind,
+        taskId: turnTaskId,
         fromBotId: item.fromBotId,
       });
 
@@ -928,6 +1007,8 @@ export class AcpDirectChatRunner {
         ctx,
       );
       run.lastTurnResult = { ok: false, text: '', error: message };
+    } finally {
+      this.bridge?.clearTurnAbort(conversationId, abortController.signal);
     }
   }
 

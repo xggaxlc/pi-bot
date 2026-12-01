@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { McpServerStdio } from '@agentclientprotocol/sdk';
 import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
+import { PATHS } from '../config.js';
+import { loadAcpConfig } from '../domain/acp-config.js';
 import {
   scheduledDeliveryOf,
   type BotConfig,
@@ -12,7 +15,7 @@ import {
   type ScheduledTaskRun,
 } from '../domain/types.js';
 import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
-import { executeRemoteBash, formatEnvListText } from '../plugins/remote-tools.js';
+import { executeRemoteBash, formatEnvListText, resolveRemoteEnvironment } from '../plugins/remote-tools.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';
 import type { RoutineCompletion } from './routine-outcome.js';
@@ -32,6 +35,14 @@ const log = createLogger('acp-platform-bridge');
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_BRIDGE_SESSIONS = 512;
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
+/**
+ * 桥 token 的有效期与轮换点（P2）：老 token 一直用到它自己的 `expiresAt`，新 token 从下一轮起生效。
+ * 会话是热的（`session/load` 会重新下发 mcpServers），但智能体也可能保留旧子进程，所以轮换点留半天余量。
+ */
+const BRIDGE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+/** 审批卡等多久；超时按拒绝处理并撤回卡片（fail-closed，绝不“先跑后批”）。 */
+const ACP_APPROVAL_WAIT_MS = 5 * 60 * 1000;
+const ACP_APPROVAL_POLL_MS = 250;
 
 const ROUTINE_WORKER_REFUSAL =
   '不能在定时任务执行会话内部新建、修改、触发或删除定时任务（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
@@ -47,6 +58,12 @@ const NON_ROUTINE_COMPLETE_REFUSAL = 'routine_complete 只能在定时任务的�
 
 export interface AcpPlatformBridgeOptions {
   onRoutineComplete?: (conversationId: string, completion: RoutineCompletion) => void;
+  /** 审批卡等多久（测试用；默认 `ACP_APPROVAL_WAIT_MS`）。 */
+  approvalWaitMs?: number;
+  /** `acp.json` 的自定义路径（测试 / `PI_ACP_CONFIG_PATH`）；与 `AcpDirectChatRunner` 用同一份配置。 */
+  acpConfigPath?: string;
+  /** 桥 token 有效期（测试用；默认 `BRIDGE_TOKEN_TTL_MS`，轮换点是它的一半）。 */
+  tokenTtlMs?: number;
 }
 
 export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine';
@@ -97,6 +114,7 @@ const DM_ONLY_TOOL_NAMES = new Set([
   'routine_cancel_run',
 ]);
 
+/** 工单 / 分身会话唯一的对外出口（D260）；主对话也能用，写进当前对话本身。 */
 const WORKER_ONLY_TOOL_NAMES = new Set([
   'report_to_user',
 ]);
@@ -119,6 +137,8 @@ function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<str
   const allowed = new Set<string>(COMMON_TOOL_NAMES);
   if (sessionKind === 'dm') {
     for (const name of DM_ONLY_TOOL_NAMES) allowed.add(name);
+    // 主对话也允许 `report_to_user`（P2）：它写进当前对话，不进工作卡，和工单/分身里的那条同义。
+    for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
   if (sessionKind === 'assignment' || sessionKind === 'subagent') {
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
@@ -127,6 +147,13 @@ function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<str
     for (const name of ROUTINE_ONLY_TOOL_NAMES) allowed.add(name);
   }
   return allowed;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 function formatTs(ts: number | null | undefined, tz?: string): string {
@@ -612,11 +639,25 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, u
     : {};
 }
 
+interface BridgeSession {
+  token: string;
+  context: AcpBridgeSessionContext;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+interface BridgeToken {
+  context: AcpBridgeSessionContext;
+  expiresAt: number;
+}
+
 export class AcpPlatformBridge {
   private readonly stdioScriptPath = fileURLToPath(new URL('./acp-mcp-stdio.mjs', import.meta.url));
   private readonly allTools = buildToolDefinitions();
-  private readonly sessionsByConversation = new Map<string, { token: string; context: AcpBridgeSessionContext }>();
-  private readonly tokensByValue = new Map<string, AcpBridgeSessionContext>();
+  private readonly sessionsByConversation = new Map<string, BridgeSession>();
+  private readonly tokensByValue = new Map<string, BridgeToken>();
+  /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
+  private readonly turnAborts = new Map<string, AbortSignal>();
   private server: http.Server | undefined;
   private startPromise: Promise<string> | undefined;
 
@@ -624,6 +665,14 @@ export class AcpPlatformBridge {
     private readonly getServices: () => PluginServices | undefined,
     private readonly options: AcpPlatformBridgeOptions = {},
   ) {}
+
+  private get tokenTtlMs(): number {
+    return Math.max(50, this.options.tokenTtlMs ?? BRIDGE_TOKEN_TTL_MS);
+  }
+
+  private get tokenRotateAfterMs(): number {
+    return this.tokenTtlMs / 2;
+  }
 
   private ensureListening(): Promise<string> {
     if (this.startPromise) return this.startPromise;
@@ -654,26 +703,16 @@ export class AcpPlatformBridge {
   async getOrCreateSessionServer(context: AcpBridgeSessionContext): Promise<McpServerStdio> {
     const baseUrl = await this.ensureListening();
     const existing = this.sessionsByConversation.get(context.conversationId);
-    if (existing) {
+    if (existing && Date.now() - existing.issuedAt < this.tokenRotateAfterMs) {
       this.sessionsByConversation.delete(context.conversationId);
       existing.context = { ...context };
       this.sessionsByConversation.set(context.conversationId, existing);
-      this.tokensByValue.set(existing.token, existing.context);
-      return {
-        name: 'pibot-platform',
-        command: process.execPath,
-        args: [this.stdioScriptPath],
-        env: [
-          { name: 'PI_BOT_ACP_MCP_URL', value: baseUrl },
-          { name: 'PI_BOT_ACP_MCP_TOKEN', value: existing.token },
-        ],
-      };
+      // 只刷新上下文，不动 `expiresAt`：老 token 照旧到期，不因热会话续命。
+      this.tokensByValue.set(existing.token, { context: existing.context, expiresAt: existing.expiresAt });
+      return this.sessionServerSpec(baseUrl, existing.token);
     }
 
-    const token = crypto.randomBytes(32).toString('hex');
-    const savedContext = { ...context };
-    this.sessionsByConversation.set(context.conversationId, { token, context: savedContext });
-    this.tokensByValue.set(token, savedContext);
+    const session = this.issueToken(context, existing);
     while (this.sessionsByConversation.size > MAX_BRIDGE_SESSIONS) {
       const oldest = this.sessionsByConversation.keys().next().value;
       if (oldest === undefined) break;
@@ -682,6 +721,33 @@ export class AcpPlatformBridge {
       if (evicted) this.tokensByValue.delete(evicted.token);
     }
 
+    return this.sessionServerSpec(baseUrl, session.token);
+  }
+
+  /**
+   * 发一枚新 token。被轮换的旧 token 保留到它自己的 `expiresAt`：热会话里可能还有 MCP 子进程拿着它。
+   */
+  private issueToken(context: AcpBridgeSessionContext, previous?: BridgeSession): BridgeSession {
+    const now = Date.now();
+    const token = crypto.randomBytes(32).toString('hex');
+    const session: BridgeSession = {
+      token,
+      context: { ...context },
+      issuedAt: now,
+      expiresAt: now + this.tokenTtlMs,
+    };
+    if (previous) {
+      this.tokensByValue.set(previous.token, {
+        context: previous.context,
+        expiresAt: Math.min(previous.expiresAt, now + this.tokenTtlMs),
+      });
+    }
+    this.tokensByValue.set(token, { context: session.context, expiresAt: session.expiresAt });
+    this.sessionsByConversation.set(context.conversationId, session);
+    return session;
+  }
+
+  private sessionServerSpec(baseUrl: string, token: string): McpServerStdio {
     return {
       name: 'pibot-platform',
       command: process.execPath,
@@ -693,8 +759,21 @@ export class AcpPlatformBridge {
     };
   }
 
+  /**
+   * 把这一轮的中止信号登记进来：等审批时用它收尾（`cancel_subagent` / 停止按钮 / 重置会话都会 abort）。
+   * 同一会话同时只有一轮在跑，所以一个槽位就够。
+   */
+  trackTurnAbort(conversationId: string, signal: AbortSignal): void {
+    this.turnAborts.set(conversationId, signal);
+  }
+
+  clearTurnAbort(conversationId: string, signal: AbortSignal): void {
+    if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
+  }
+
   revokeConversation(conversationId: string): void {
     const existing = this.sessionsByConversation.get(conversationId);
+    this.turnAborts.delete(conversationId);
     if (!existing) return;
     this.sessionsByConversation.delete(conversationId);
     this.tokensByValue.delete(existing.token);
@@ -703,6 +782,7 @@ export class AcpPlatformBridge {
   async dispose(): Promise<void> {
     this.sessionsByConversation.clear();
     this.tokensByValue.clear();
+    this.turnAborts.clear();
     this.startPromise = undefined;
     const server = this.server;
     this.server = undefined;
@@ -717,9 +797,14 @@ export class AcpPlatformBridge {
     if (!auth || !auth.startsWith('Bearer ')) return undefined;
     const supplied = auth.slice('Bearer '.length).trim();
     if (!supplied) return undefined;
-    for (const [expectedToken, context] of this.tokensByValue.entries()) {
+    const now = Date.now();
+    for (const [expectedToken, entry] of this.tokensByValue.entries()) {
+      if (entry.expiresAt <= now) {
+        this.tokensByValue.delete(expectedToken);
+        continue;
+      }
       if (safeEqualToken(supplied, expectedToken)) {
-        return context;
+        return entry.context;
       }
     }
     return undefined;
@@ -853,11 +938,11 @@ export class AcpPlatformBridge {
       case 'memory_search':
         return await this.runMemorySearchTool(services, context.conversationId, args);
       case 'send_file':
-        return await this.runSendFileTool(services, bot.id, context.conversationId, args);
+        return await this.runSendFileTool(services, bot, context.conversationId, args);
       case 'env_list':
         return { text: formatEnvListText() };
       case 'remote_bash':
-        return await this.runRemoteBashTool(services, context.conversationId, args);
+        return await this.runRemoteBashTool(services, context, args);
       case 'list_bots':
         return this.runListBotsTool(services, bot.id);
       case 'list_tasks':
@@ -1026,22 +1111,53 @@ export class AcpPlatformBridge {
 
   private async runSendFileTool(
     services: PluginServices,
-    botId: string,
+    bot: BotConfig,
     conversationId: string,
     args: Record<string, unknown>,
   ): Promise<BridgeToolResult> {
     const result = await services.sendFile({
-      botId,
+      botId: bot.id,
       conversationId,
       rawPath: typeof args.path === 'string' ? args.path.trim() : '',
       caption: typeof args.caption === 'string' ? args.caption : undefined,
+      // 相对路径跟着外部智能体的 cwd 走（它刚写下的文件就在那儿），否则按工作区。
+      ...(this.acpSendFileRoot(bot) ? { root: this.acpSendFileRoot(bot)! } : {}),
     });
     return { text: result.message, isError: !result.ok };
   }
 
+  /**
+   * `send_file` 相对路径的根（P2）：`acpAgents[<id>].cwd` 与智能体自己的 cwd 一致；没配就用工作区。
+   *
+   * 配到平台数据目录里就退回工作区：那里的 cwd 只可能是本 Bot 自己的工作区（direct-chat 那一层已经拦掉了别的），
+   * 两个值本来就一样；真配成 `secrets/`、`bots/`、`runtime.db` 所在目录的，也不该因为一句“投递文件”被读到底。
+   */
+  private acpSendFileRoot(bot: BotConfig): string | undefined {
+    const agentId = bot.acpAgentId?.trim();
+    if (!agentId) return undefined;
+    const configured = loadAcpConfig(this.options.acpConfigPath).acpAgents?.[agentId]?.cwd?.trim();
+    if (!configured) return undefined;
+    const resolved = path.resolve(configured);
+    const dataRoot = path.resolve(PATHS.data);
+    const withSep = dataRoot.endsWith(path.sep) ? dataRoot : `${dataRoot}${path.sep}`;
+    if (resolved === dataRoot || resolved.startsWith(withSep)) {
+      log.warn('ACP cwd points inside the platform data directory; send_file falls back to the bot workspace');
+      return undefined;
+    }
+    return resolved;
+  }
+
+  /**
+   * `remote_bash` 走平台同一条评价链（`evaluateCall`）：`allow` 直接跑，`deny` 拒，`ask` 弹审批卡并等回执。
+   *
+   * 原生工具里这一步由 `plugins/security.ts` 的 `beforeTool` 钩子完成；桥里的调用来自外部 ACP 智能体，不走那条钩子，
+   * 所以在这里手接一遍：同一个 `evaluateCall`（全局策略 + Bot 覆盖 + 风险分类器）、同一个审批队列。
+   * 审批回传：`deferApproval` 建卡后轮询库里那行（UI 用 `POST /api/approvals/:id` 落定），超过等待窗口就按拒绝处理
+   * 并撤回卡片——宁可不跑，也不留一条“先跑着、再审”的旁路。
+   */
   private async runRemoteBashTool(
     services: PluginServices,
-    conversationId: string,
+    context: AcpBridgeSessionContext,
     args: Record<string, unknown>,
   ): Promise<BridgeToolResult> {
     const machine = typeof args.machine === 'string' ? args.machine.trim() : '';
@@ -1052,14 +1168,132 @@ export class AcpPlatformBridge {
     if (!command.trim()) {
       return { text: 'Error: command 必填', isError: true };
     }
-    const timeout = args.timeout as number | undefined;
-    return await executeRemoteBash({
+    // 先确认机器存在且未停用：审批卡不该为一条注定失败的调用弹给用户。
+    try {
+      resolveRemoteEnvironment(machine);
+    } catch (error) {
+      return { text: error instanceof Error ? error.message : String(error), isError: true };
+    }
+
+    const verdict = await services.evaluateCall({
+      conversationId: context.conversationId,
+      taskId: '',
+      tool: 'remote_bash',
+      args,
+    });
+    if (verdict.decision === 'deny') {
+      return {
+        text: verdict.refused ?? `策略禁止该操作（${verdict.capability}）：${verdict.reason}`,
+        isError: true,
+      };
+    }
+    if (verdict.decision === 'ask') {
+      const gate = await this.awaitRemoteApproval(services, context, verdict, args);
+      if (gate.status !== 'approved') return { text: gate.message, isError: true };
+    }
+
+    const res = await executeRemoteBash({
       services,
-      conversationId,
+      conversationId: context.conversationId,
       machine,
       command,
-      timeout,
+      timeout: args.timeout as number | undefined,
     });
+    // 执行后留一行审计：与原生工具同一个 capability，额外记下发到哪台机器、放行方式。
+    services.db.audit({
+      botId: context.botId,
+      conversationId: context.conversationId,
+      tool: 'remote_bash',
+      capability: verdict.capability,
+      decision: 'allow',
+      detail: `${verdict.decision === 'ask' ? '审批后执行' : '策略放行'}：[ssh:${machine}] ${command.slice(0, 120)}`,
+    });
+    return res;
+  }
+
+  /** 审批卡创建 + 等回执；每一条失败路径都是“不执行”。 */
+  private async awaitRemoteApproval(
+    services: PluginServices,
+    context: AcpBridgeSessionContext,
+    verdict: { capability: string; reason: string },
+    args: Record<string, unknown>,
+  ): Promise<{ status: 'approved' } | { status: 'refused'; message: string }> {
+    const request = {
+      conversationId: context.conversationId,
+      taskId: '',
+      tool: 'remote_bash',
+      capability: verdict.capability,
+      args,
+      reason: verdict.reason,
+    };
+    const deferred = services.deferApproval
+      ? await services.deferApproval(request)
+      : (await services.requestApproval(request))
+        ? ({ status: 'approved' } as const)
+        : undefined;
+    if (!deferred) {
+      return {
+        status: 'refused',
+        message:
+          '策略要求这条远程命令先经人确认，但当前会话没有可回传的审批通道，命令没有执行。请在主对话里由用户决定（或先把安全策略调松）。',
+      };
+    }
+    if (deferred.status === 'approved') return { status: 'approved' };
+
+    const approval = deferred.approval;
+    const decision = await this.waitForApproval(services, context.conversationId, approval.id);
+    if (decision === 'allowed') return { status: 'approved' };
+    if (decision === 'denied') {
+      return {
+        status: 'refused',
+        message: `用户拒绝了这次远程命令（${approval.capability}），命令没有执行。不要重试同一条命令，把要做什么写进回复里问用户。`,
+      };
+    }
+    if (decision === 'aborted') {
+      return { status: 'refused', message: '本轮已中止，等待审批的远程命令没有执行。' };
+    }
+    const minutes = Math.max(1, Math.round((this.options.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS) / 60_000));
+    return {
+      status: 'refused',
+      message: `等待用户审批超过 ${minutes} 分钟，远程命令没有执行；审批卡已撤回。要跑就重新发起，等用户在场时确认。`,
+    };
+  }
+
+  private async waitForApproval(
+    services: PluginServices,
+    conversationId: string,
+    approvalId: string,
+  ): Promise<'allowed' | 'denied' | 'aborted' | 'timeout'> {
+    const waitMs = Math.max(1, this.options.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS);
+    const deadline = Date.now() + waitMs;
+    const signal = this.turnAborts.get(conversationId);
+    for (;;) {
+      const row = services.db.getApproval(approvalId);
+      if (!row) return 'denied';
+      if (row.status === 'allowed') return 'allowed';
+      if (row.status === 'denied' || row.status === 'expired') return 'denied';
+      if (signal?.aborted) {
+        this.releaseApprovals(services, conversationId);
+        return 'aborted';
+      }
+      if (Date.now() >= deadline) {
+        this.releaseApprovals(services, conversationId);
+        return 'timeout';
+      }
+      await delay(ACP_APPROVAL_POLL_MS);
+    }
+  }
+
+  /** 撤回这个会话里还挂着的审批卡（超时 / 中止）：之后再点“批准”是 409，而不是一条没人等的放行。 */
+  private releaseApprovals(services: PluginServices, conversationId: string): void {
+    try {
+      const released = services.db.releasePendingApprovalsForConversation(conversationId);
+      for (const row of released) {
+        services.events.publish({ type: 'approval_resolved', data: { id: row.id, status: row.status } });
+      }
+    } catch (error) {
+      log.warn(`releasing pending approvals of ${conversationId} failed:`, error);
+    }
   }
 
   private runListBotsTool(services: PluginServices, currentBotId: string): BridgeToolResult {

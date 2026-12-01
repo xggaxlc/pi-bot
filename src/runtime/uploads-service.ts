@@ -129,6 +129,11 @@ export class UploadsService {
     rawPath: string;
     caption?: string;
     /**
+     * 相对路径的解析根（R-f 的老朋友）：默认是 Bot 工作区。ACP 会话传外部智能体自己的 cwd——相对路径跟着它跑，
+     * 否则智能体刚写下的 `report.md` 在 `send_file` 里会“找不到”。绝对路径与越界判定不受影响。
+     */
+    root?: string;
+    /**
      * Remote execution environment (R-f): streamed directly into `uploads/` in 1 MB chunks after archived and
      * round-quota checks, never reading this server's local filesystem.
      */
@@ -165,7 +170,7 @@ export class UploadsService {
           ? await prepareOutboundBytesAsync({ botId: bot.id, archived, round, source: input.source, maxFileBytes })
           : await prepareOutboundFileAsync({
               botId: bot.id,
-              root: this.deps.store.resolveCwd(bot),
+              root: input.root ?? this.deps.store.resolveCwd(bot),
               rawPath: input.rawPath,
               archived,
               round,
