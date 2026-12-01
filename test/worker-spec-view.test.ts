@@ -3,19 +3,22 @@ import test from 'node:test';
 import { importWeb } from './helpers/web.js';
 
 /**
- * Worker-perspective task console (D111).
+ * Worker-perspective task console (D111), now rendered as a **timeline** (see `lib/taskExecutionView`).
  *
- * The dialog used to fill its Spec card with the board row's `spec` (the delegator's work order) and dedupe the
- * worker's own first instruction by exact text equality. The pair below is the real one from task `#tmw8n5wxtq3x`
- * (executor self-made spec 2038 chars, board `spec` 1377 chars), so the equality test provably never fired and the
- * first instruction showed up as a "mid-run addendum".
+ * Two things this pins, unchanged by the timeline rewrite:
+ * 1. the Spec is what the **worker** was told — never the board row's `spec`. The old code deduped the worker's first
+ *    instruction by exact text equality against that spec; the pair below is the real one from task `#tmw8n5wxtq3x`
+ *    (executor self-made spec 2038 chars, board `spec` 1377 chars), so the equality test provably never fired;
+ * 2. which instruction opens the round is decided **by id** (the backend's `specEntry`, keyed by task id), not by
+ *    position in the window and not by text — the round's opener is marked「本轮开始」and every other instruction is
+ *    a delegator message like any other.
  */
 const {
   resolveExecutionTarget,
   isInstructionEntry,
   isTraceEntry,
   describeTraceKind,
-  selectExecutionView,
+  selectExecutionTimeline,
   describeSpecPanel,
   reconcileOptimistic,
 } = await importWeb('lib/taskExecutionView');
@@ -45,6 +48,8 @@ const UPSTREAM_SPEC = '【工单 · UI bug 修复】admin 后台「接入应用�
 /** The instruction the worker actually received (self-contained: the executor rewrote it). */
 const WORKER_SPEC = '## 我的任务\n修掉 BotHandoffDialog 的 worker 视角问题：Spec 卡片要显示我自己收到的首条指令。';
 
+const traceOf = (view: { rows: Array<{ entry: Entry }> }): Entry[] => view.rows.map((row) => row.entry);
+
 const transcript = (): Entry[] => [
   entry({ id: '8306-1', role: 'bot-message', direction: 'request', text: WORKER_SPEC }),
   entry({ id: '8306-2', role: 'assistant', text: '先读组件，再抽纯函数。' }),
@@ -65,66 +70,73 @@ test('spec comes from the transcript, never from the board row', () => {
   // The two texts really do differ by construction (this is why the old text comparison never matched).
   assert.notEqual(WORKER_SPEC, UPSTREAM_SPEC);
 
-  const view = selectExecutionView(transcript());
-  assert.equal(view.spec, WORKER_SPEC, 'Spec card = first instruction the worker received');
-  assert.equal(view.handoffId, '8306-1');
+  const view = selectExecutionTimeline(transcript());
+  assert.equal(view.spec, WORKER_SPEC, 'Spec = first instruction the worker received');
+  assert.equal(view.roundStartId, '8306-1');
+  assert.deepEqual(
+    view.rows.filter((row) => row.roundStart).map((row) => row.entry.id),
+    ['8306-1'],
+    'the opener is the row carrying the 本轮开始 marker',
+  );
 
-  // Even if the text equality *would* have matched, the hand-off is still taken out exactly once.
-  const echoed = selectExecutionView([
+  // A transcript that happens to echo the delegator's own spec still opens on that entry, once.
+  const echoed = selectExecutionTimeline([
     entry({ id: 'echo-1', role: 'bot-message', direction: 'request', text: UPSTREAM_SPEC }),
     entry({ id: 'echo-2', role: 'assistant', text: 'ok' }),
   ]);
   assert.equal(echoed.spec, UPSTREAM_SPEC);
   assert.deepEqual(
-    echoed.trace.map((e) => e.id),
-    ['echo-2'],
+    traceOf(echoed).map((e) => e.id),
+    ['echo-1', 'echo-2'],
+    'the opener stays in the timeline (it is the first thing the worker was told, in order)',
   );
 });
 
-test('the first instruction is not an addendum; the second one still is', () => {
-  const view = selectExecutionView(transcript());
+test('both instructions are delegator messages; only the opener is marked as this round', () => {
+  const view = selectExecutionTimeline(transcript());
 
-  assert.equal(
-    view.trace.some((e) => e.id === '8306-1'),
-    false,
-    'the hand-off entry must not render in the trace',
-  );
-
-  // Everything left that is an instruction is a genuine mid-run addendum.
-  const addenda = view.trace.filter((e) => describeTraceKind(e) === 'addendum');
+  const delegators = view.rows.filter((row) => describeTraceKind(row.entry) === 'delegator');
   assert.deepEqual(
-    addenda.map((e) => e.id),
-    ['8306-4'],
-    'only the second request / user instruction is a 中途追加',
+    delegators.map((row) => row.entry.id),
+    ['8306-1', '8306-4'],
+    'the spec and the later correction are the same kind of message: the delegator talking',
   );
-  assert.equal(addenda[0]?.text, '顺带把测试补上。');
-
-  // Full shape with tool steps on (the prop is `ui.showTools`): the only instruction left is the addendum.
   assert.deepEqual(
-    selectExecutionView(transcript(), { showTools: true }).trace.map((e) => [e.id, describeTraceKind(e)]),
+    delegators.filter((row) => row.roundStart).map((row) => row.entry.id),
+    ['8306-1'],
+    'only the round opener carries the marker; a later correction is an ordinary delegator message',
+  );
+  assert.equal(delegators[1]?.entry.text, '顺带把测试补上。');
+
+  // Full shape with tool steps on (the prop is `ui.showTools`): every entry, in transcript order.
+  assert.deepEqual(
+    selectExecutionTimeline(transcript(), { showTools: true }).rows.map((row) => [row.entry.id, describeTraceKind(row.entry)]),
     [
+      ['8306-1', 'delegator'],
       ['8306-2', 'message'],
       ['8306-3', 'tool'],
-      ['8306-4', 'addendum'],
+      ['8306-4', 'delegator'],
       ['8306-5', 'message'],
     ],
   );
 });
 
-test('hand-off is excluded by position, not by text', () => {
-  // A worker whose first instruction is a single character long and whose later addendum repeats it verbatim:
-  // text-based dedupe would keep both or drop both, position-based keeps the addendum.
-  const view = selectExecutionView([
+test('the round opener is picked by id, not by text', () => {
+  // A worker whose first instruction is a single character long and whose later correction repeats it verbatim:
+  // a text-based marker would mark both or neither, an id-keyed one marks exactly the opener.
+  const view = selectExecutionTimeline([
     entry({ id: 'p1', role: 'bot-message', direction: 'request', text: '继续' }),
     entry({ id: 'p2', role: 'assistant', text: '好的' }),
     entry({ id: 'p3', role: 'user', text: '继续' }),
   ]);
   assert.equal(view.spec, '继续');
+  assert.equal(view.roundStartId, 'p1');
   assert.deepEqual(
-    view.trace.map((e) => e.id),
-    ['p2', 'p3'],
-    'the later identical instruction survives: it was sent twice',
+    view.rows.filter((row) => row.roundStart).map((row) => row.entry.id),
+    ['p1'],
+    'the later identical instruction is a second message, not a second opener',
   );
+  assert.deepEqual(traceOf(view).map((e) => e.id), ['p1', 'p2', 'p3'], 'neither message is dropped');
 });
 
 test('a historical row with only the executor dm still reads that dm', () => {
@@ -134,12 +146,12 @@ test('a historical row with only the executor dm still reads that dm', () => {
   const target = resolveExecutionTarget(task);
   assert.deepEqual(target, { conversationId: '2448', source: 'executor-dm' });
 
-  // The interval's first entry is the dispatch message, so the Spec card shows what the executor was told and the
-  // trace starts after it — same shape a worker conversation produces.
-  const view = selectExecutionView(transcript());
+  // The interval's first entry is the dispatch message, so the timeline opens on what the executor was told.
+  const view = selectExecutionTimeline(transcript());
   assert.equal(view.spec, WORKER_SPEC);
-  assert.equal(view.handoffId, '8306-1');
-  assert.equal(view.trace[0].id, '8306-2');
+  assert.equal(view.roundStartId, '8306-1');
+  assert.equal(view.rows[0]?.entry.id, '8306-1');
+  assert.equal(view.rows[1]?.entry.id, '8306-2');
   assert.equal(describeSpecPanel({ source: target.source, loading: false, spec: view.spec }), 'spec');
 });
 
@@ -187,18 +199,15 @@ test('trace keeps the existing display filters', () => {
     entry({ id: 't4', role: 'note', text: '夹注' }),
   ];
   // Default settings hide tool steps; a thinking-only turn needs showThinking.
+  assert.deepEqual(traceOf(selectExecutionTimeline(entries)).map((e) => e.id), ['t3']);
   assert.deepEqual(
-    selectExecutionView(entries).trace.map((e) => e.id),
-    ['t3'],
-  );
-  assert.deepEqual(
-    selectExecutionView(entries, { showTools: true, showThinking: true }).trace.map((e) => e.id),
+    traceOf(selectExecutionTimeline(entries, { showTools: true, showThinking: true })).map((e) => e.id),
     ['t1', 't2', 't3'],
   );
   assert.equal(isTraceEntry(entry({ id: 'x', role: 'note', text: 'n' })), false);
 });
 
-test('optimistic addendum cards disappear once the real entry arrives', () => {
+test('optimistic delegator cards disappear once the real entry arrives', () => {
   const optimistic = [
     { id: 'local-1', text: '顺带把测试补上。', ts: 1 },
     { id: 'local-2', text: '还没到的一条', ts: 2 },

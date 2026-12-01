@@ -1,15 +1,12 @@
 import React from 'react';
-import { AlertCircle, Send } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { BotConfig, ThreadEntry } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { ToolExecutionCard } from '../ToolExecutionCard';
-import {
-  describeMessageBody,
-  describeTraceKind,
-  type OptimisticInstruction,
-} from '../../../lib/taskExecutionView';
+import { describeMessageBody, describeTraceKind } from '../../../lib/taskExecutionView';
+import { HandoffDelegatorMessage } from './HandoffDelegatorMessage';
 import { formatTime } from './handoffDescribe';
 
 /**
@@ -94,16 +91,22 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
 interface HandoffTraceItemProps {
   entry: ThreadEntry;
   showThinking: boolean;
+  /** 这一条是本轮的首条指令：画「本轮开始」分隔线与「执行目标」标记（见 `HandoffDelegatorMessage`）。 */
+  roundStart?: boolean;
+  /** 委派方显示名（上级 Bot 的名字 / 「你」）。 */
+  delegatorName?: string;
   executorBot?: BotConfig | null;
   executorName: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
 }
 
-/** 渲染单条执行轨迹项（工具调用 / 中途追加指示 / 阶段输出消息）。 */
+/** 渲染时间线里的一条（工具调用 / 委派方消息 / 执行者输出）。 */
 export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
   entry,
   showThinking,
+  roundStart = false,
+  delegatorName,
   executorBot,
   executorName,
   allBots,
@@ -131,38 +134,20 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
     );
   }
 
-  // B. 中途追加的指示历史（首条指令已在 Spec 卡片，这里只剩第 2 条及之后的 request / 用户纠偏）
-  if (traceKind === 'addendum') {
-    const addendumText = entry.text?.trim() ? entry.text : '';
-    const addendumAttachments = entry.attachments ?? [];
-    // 同族问题的另一半：`isTraceEntry` 也放「只有附件」的指示进来（用户只发一张图纠偏是合法的），
-    // 卡片正文却只画 `entry.text` —— 图被吞掉，只剩一个空琥珀框。附件也在这里画出来。
-    if (!addendumText && addendumAttachments.length === 0) return null;
+  // B. 委派方消息：本轮的 Spec 与之后的每一条纠偏都是「人/上级在说话」，用委派方侧气泡，不再是告警卡。
+  //    旧版把除首条以外的指令都画成琥珀色「中途追加 / 纠偏指示」，语义错（沟通内容被标成系统告警），顺序也错
+  //    （复用会话时上一轮的旧指令被摆在当前 Spec 下面）。
+  if (traceKind === 'delegator') {
     return (
-      <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs min-w-0 break-words">
-        <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">中途追加 / 纠偏指示</span>
-          </div>
-          <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
-            {formatTime(entry.ts)}
-          </span>
-        </div>
-        {addendumText ? (
-          <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
-            {addendumText}
-          </div>
-        ) : null}
-        {addendumAttachments.length > 0 && (
-          <AttachmentList
-            attachments={addendumAttachments}
-            align="start"
-            entryId={entry.id}
-            conversationId={entry.conversationId}
-          />
-        )}
-      </div>
+      <HandoffDelegatorMessage
+        entry={entry}
+        roundStart={roundStart}
+        // 只有本轮的 Spec 需要折叠；中途纠偏通常很短，硬夹一个高度上限反而会让用户看不到全文。
+        collapsible={roundStart}
+        delegatorName={delegatorName}
+        allBots={allBots}
+        onOpenBot={onOpenBot}
+      />
     );
   }
 
@@ -178,21 +163,3 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
     />
   );
 };
-
-/** 本地乐观展示已发送的追加指示 */
-export const HandoffOptimisticItem: React.FC<{ item: OptimisticInstruction }> = ({ item }) => (
-  <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs animate-in fade-in min-w-0 break-words">
-    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-        <span className="truncate">中途追加指示 (已投递)</span>
-      </div>
-      <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
-        {formatTime(item.ts)}
-      </span>
-    </div>
-    <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
-      {item.text}
-    </div>
-  </div>
-);
