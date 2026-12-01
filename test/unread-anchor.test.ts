@@ -44,6 +44,27 @@ function makeEntry(partial: Partial<ThreadEntry> & { id: string; seq: number; ro
   };
 }
 
+test('工作区卡片算未读（Bot 主动交付的入口），半截 entry 不算可渲染未读', () => {
+  const card = makeEntry({
+    id: 'w1',
+    seq: 20,
+    role: 'workspace-card',
+    text: '/srv/app',
+    workspace: { botId: 'bot-a', envId: 'local', path: '/srv/app' },
+  });
+  // 只有一条卡片时侧栏也要亮：与 bot-file / secret-request 同一类「Bot 主动交付」。
+  assert.equal(countsAsUnread(card), true);
+  assert.equal(countUnreadEntries([card], 0), 1, '已读水线在 0 → 窗口里这一条算 1 个未读');
+  assert.equal(maxUnreadEntrySeq([card]), 20);
+
+  // 半截 entry（旧数据 / 投影缺字段）画不出卡片：不占未读锚点，但仍是「服务端说过的最后一句」。
+  const half = makeEntry({ id: 'w2', seq: 21, role: 'workspace-card', text: '' });
+  const reply = makeEntry({ id: 'a1', seq: 22, role: 'assistant', text: '改完了' });
+  assert.equal(maxLoadedEntrySeq([card, half, reply]), 22);
+  assert.equal(maxLoadedEntrySeq([half]), 0, '只有半截卡片 → 没有可渲染的未读行');
+  assert.equal(maxUnreadEntrySeq([half]), 21);
+});
+
 // ------------------------------------------------------------------ 1. countsAsUnread & seq helpers
 
 test('countsAsUnread 与 maxUnreadEntrySeq / countUnreadEntries 共享同一未读口径并忽略临时占位条', () => {

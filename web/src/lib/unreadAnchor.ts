@@ -291,6 +291,8 @@ function isRenderableUnreadEntry(entry: ThreadEntry): boolean {
   if (entry.role === 'secret-request') return Boolean(entry.secretRequest);
   if (entry.role === 'ext-card') return Boolean(entry.extCard);
   if (entry.role === 'bot-file') return Boolean(entry.text.trim() || entry.attachments?.length);
+  // 半截 entry（旧数据 / 投影缺字段）画不出卡片，就不该占一个未读锚点。
+  if (entry.role === 'workspace-card') return Boolean(entry.workspace);
   return true;
 }
 

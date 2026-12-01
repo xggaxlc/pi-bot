@@ -554,6 +554,37 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  /**
+   * `share_workspace`（V-1）：在聊天里发一张工作区卡片。
+   *
+   * 校验与落库都在 `runtime/workspace-share.ts`（平台层决定写进哪个会话），这里只负责取当前会话的 Bot。
+   * `path` / `note` 原样交给服务：拒绝文案要由同一处产生，模型看到的是同一句话。
+   */
+  const shareWorkspace = defineTool({
+    name: 'share_workspace',
+    description: renderPrompt('tools/share_workspace'),
+    parameters: obj({
+      path: str({
+        description: '目标机器上的绝对路径（远程机器也接受 Windows `C:\\…`）。不认相对路径和 ~。',
+      }),
+      note: opt(str({ description: '可选备注，最多 200 字。' })),
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { path?: string; note?: string };
+      if (!services.shareWorkspace) {
+        return { output: [{ type: 'text' as const, text: '工作区卡片服务未就绪' }], isError: true };
+      }
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      const result = await services.shareWorkspace({
+        fromBotId: thread?.botId ?? '',
+        conversationId: conversationKey(api.conversationId),
+        path: args.path ?? '',
+        note: args.note,
+      });
+      return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
+    },
+  });
+
   return defineExtension({
     name: 'bot-comm',
     tools: [
@@ -568,6 +599,7 @@ export function createBotCommPlugin(services: PluginServices) {
       sendMessage,
       sendFile,
       reportToUser,
+      shareWorkspace,
       requestSecret,
       listSecrets,
       roster,

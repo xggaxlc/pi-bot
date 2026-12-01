@@ -17,16 +17,17 @@
     "上调（prompt-p1，2026-11）：单一来源能力表生成全休眠延迟类别摘要、新增运行时与安全审批边界规则（`identity.md` / `rigid.md`）以及顶级 XML 分段容器（`<identity>`/`<thread-role>`/`<capabilities>`/`<environment>`/`<guidelines>`）；按「实测 × 1.05 向上取整」重算：assistant-dm 16142 / dev-dm 16385 / subagent 15913 / work-order 16236 / routine 16705 → 16950 / 17205 / 16709 / 17048 / 17541。",
     "上调（feat/coding-grep-glob，2026-11）：coding 插件新增常驻工具 `grep` 与 `glob`（schema 与工具描述进 tools 段 + 能力清单新增一行）；按「实测 × 1.05 向上取整」重算：assistant-dm 17553 / dev-dm 17796 / subagent 17340 / work-order 17647 / routine 18134 → 18431 / 18686 / 18207 / 18530 / 19041。",
     "上调（feat/todo-ux，2026-11）：todo 插件新增常驻增量更新工具 `todo_update`（schema 与工具描述进 tools 段，能力清单待办行补充 `todo_update`）；按「实测 × 1.05 向上取整」重算：assistant-dm 18584 / dev-dm 18827 / subagent 18277 / work-order 18584 / routine 19071 → 19514 / 19769 / 19191 / 19514 / 20025。",
-    "上调（feat/skills-codemode-prompt，2026-11）：`SKILL_INDEX_NAME_ONLY_ABOVE` 从 30 放宽到 100；101 技能只列名字 1920 字符，按 `sections.skills-index` 自己的「只列名字 × 1.1 向上取整」规则（场景那套 × 1.05 不适用于这一项）重算：692 → 2112。"
+    "上调（feat/skills-codemode-prompt，2026-11）：`SKILL_INDEX_NAME_ONLY_ABOVE` 从 30 放宽到 100；101 技能只列名字 1920 字符，按 `sections.skills-index` 自己的「只列名字 × 1.1 向上取整」规则（场景那套 × 1.05 不适用于这一项）重算：692 → 2112。",
+    "上调（feat/share-workspace，2026-11）：新增常驻工具 `share_workspace`（schema 进 tools 段，能力清单「沟通与投递」新增一行，主对话多一段 `kernel/workspace-share.md` 规则）。工具描述压在 90 字以内，规则细节在 kernel 段；按「实测 × 1.05 向上取整」重算：assistant-dm 19925 / dev-dm 20183 / subagent 19087 / work-order 19387 / routine 19943 → 20922 / 21193 / 20042 / 20357 / 20941。延迟集合没动：tools 段 29 → 30 个对象。"
   ],
   "sections": {
     "skills-index": 2112
   },
   "scenarios": {
-    "assistant-dm": 19514,
-    "dev-dm": 19769,
-    "subagent": 19191,
-    "work-order": 19514,
-    "routine": 20025
+    "assistant-dm": 20922,
+    "dev-dm": 21193,
+    "subagent": 20042,
+    "work-order": 20357,
+    "routine": 20941
   }
 }

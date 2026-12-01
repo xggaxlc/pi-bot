@@ -3,6 +3,7 @@ import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
+import type { WorkspaceShareView } from './workspace-share.js';
 import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
@@ -74,7 +75,8 @@ export interface ThreadEntry {
     | 'bot-file'
     | 'work-progress'
     | 'secret-request'
-    | 'ext-card';
+    | 'ext-card'
+    | 'workspace-card';
   text: string;
   toolName?: string;
   /** `tool` only: input arguments from the matching assistant `toolCall` block (`ToolCall.arguments`). */
@@ -211,6 +213,12 @@ export interface ThreadEntry {
   secretRequest?: SecretRequestView;
   /** `ext-card` only: projected interactive card state from `extensions.db` (`ext_cards`). */
   extCard?: ExtCardView;
+  /**
+   * `workspace-card` only: the directory `share_workspace` shared (machine + absolute path + optional note).
+   * Display-only — the entry carries no `model`, so nothing here ever reaches the model context. The link is *not*
+   * part of it: the frontend asks `GET /api/editor/target?path=…&envId=…` for it.
+   */
+  workspace?: WorkspaceShareView;
   /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
   telemetry?: EntryTelemetry;
   /**
@@ -407,9 +415,14 @@ export interface HistoryPage<TCursor = string> {
 
 /**
  * 侧边栏未读、页内未读分割线与底部胶囊共用的单一未读口径：只数「用户真正能看到的 Bot 回复」——
- * 有正文的 assistant 输出、跳 Bot 消息、定时任务汇报、Bot 主动投递的文件、密钥请求、扩展交互卡。
+ * 有正文的 assistant 输出、跳 Bot 消息、定时任务汇报、Bot 主动投递的文件、密钥请求、扩展交互卡、
+ * 工作区卡片。
  *
  * 用户自己发的消息、工具调用/结果、只有思考没有正文的轮次、任务卡、上下文重置与压缩摘要都不算。
+ *
+ * 工作区卡片（V-1）算未读：它是 Bot 主动推进聊天的一句「入口在这儿」，与 `bot-file` / `secret-request`
+ * 同一类只显示交付。不算的话，Bot 发了卡而用户当时在别的会话，侧栏既不亮红点也没有 `unread` 事件 ——
+ * 那张卡要等用户自己翻回去才会被发现。
  */
 export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undefined): boolean {
   if (!entry) return false;
@@ -419,7 +432,8 @@ export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undef
     entry.role === 'scheduled-report' ||
     entry.role === 'bot-file' ||
     entry.role === 'secret-request' ||
-    entry.role === 'ext-card'
+    entry.role === 'ext-card' ||
+    entry.role === 'workspace-card'
   );
 }
 

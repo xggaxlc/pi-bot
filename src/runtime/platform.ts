@@ -28,6 +28,8 @@ import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
 import type { CollabService, ReportToUserInput } from './collab-service.js';
+import { shareWorkspace as shareWorkspaceImpl } from './workspace-share.js';
+import type { WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
 import type { CompactionGate } from './compaction-gate.js';
 import type { ConversationService, ThreadSubscription } from './conversation-service.js';
 import type { EnvironmentsPool } from './environments-pool.js';
@@ -111,6 +113,7 @@ export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, 
 export type { HistoryPage, Topic, TopicsResult, TranscriptPage } from './thread-query.js';
 export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';
+export type { WorkspaceShareCode, WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -631,6 +634,10 @@ export class Platform {
   updateTaskProgress(taskId: string, progress: string): void { this.work.updateTaskProgress(taskId, progress); }
   async sendBotMessage(...args: Parameters<CollabService['sendBotMessage']>) { return await this.collab.sendBotMessage(...args); }
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
+  /** `share_workspace`（V-1）：一条只显示的 `app.workspace-share` entry，落在 Bot 的主对话里；逻辑在 `workspace-share.ts`。 */
+  async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> {
+    return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options);
+  }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
   async submitSecretRequest(input: Parameters<SecretRequests['submitSecretRequest']>[0]) { return await this.secretRequests.submitSecretRequest(input); }

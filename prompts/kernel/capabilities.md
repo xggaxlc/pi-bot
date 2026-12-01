@@ -34,6 +34,7 @@
 - send_message：发送普通即时消息给同伴
 - send_file：向当前会话投递一个文件（图片/视频可预览，其它可下载）
 - report_to_user：向用户推送进度简报或发起交互选项卡
+- share_workspace：在聊天里发一张工作区卡片，只展示路径与备注：用户可一键在 VS Code 中打开或复制路径
 - request_secret：向用户发起凭据输入卡片，安全收集密码或 API Key
 - list_secrets：列出当前可用的凭据变量名（不含明文）
 - list_bots：查看可协作的 Bot 列表

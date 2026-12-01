@@ -10,19 +10,38 @@ import { api } from './client';
  * 这个模块同时是这条链路上**用户可见文案的唯一来源**：目录来源怎么说、失败怎么说、404 算空态还是错误，
  * 工作台「工作区」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
  */
+/** 后端只说「要配别名」但没给 `hint` 时的默认句（工作台「工作区」区与聊天工作区卡片共用）。 */
+export const DEFAULT_ALIAS_HINT =
+  '这台机器还没配 SSH 别名：先在 ~/.ssh/config 里给它加一个 Host 别名，VS Code 才能连上。';
+
 export interface EditorTargetQuery {
   botId: string;
   /** 当前会话（可选）：后端据此判断这个 Bot 实际跑在哪个环境里。 */
   conversationId?: string | null;
+  /**
+   * 要打开的**分享路径**（可选，绝对路径）：聊天里的工作区卡片用它。给了它就不再打开 Bot 私有工作区 ——
+   * 后端把 `pathSource` 标成 `shared-path`，并在本机校验目录存在。
+   */
+  path?: string | null;
+  /** 分享时捕获的运行环境（可选）：给了就用它，不再按会话 / Bot 默认环境推。 */
+  envId?: string | null;
   signal?: AbortSignal;
 }
 
 /** `GET /api/editor/target` 的路径（含查询串）。抽出来是为了让「参数怎么编码」可被单测钉住。 */
-export function editorTargetPath(query: Pick<EditorTargetQuery, 'botId' | 'conversationId'>): string {
+export function editorTargetPath(
+  query: Pick<EditorTargetQuery, 'botId' | 'conversationId' | 'path' | 'envId'>,
+): string {
   const params = new URLSearchParams();
   params.set('botId', query.botId);
   const conversationId = query.conversationId?.trim();
   if (conversationId) params.set('conversationId', conversationId);
+  // 分享路径原样交给 `URLSearchParams`：空格、中文、`#`、`?`、`%` 都由它转义（手拼会把 `#` 当 fragment，
+  // 路径被截断、打开到上层目录）。
+  const path = query.path?.trim();
+  if (path) params.set('path', path);
+  const envId = query.envId?.trim();
+  if (envId) params.set('envId', envId);
   return `/api/editor/target?${params.toString()}`;
 }
 
@@ -70,6 +89,7 @@ export function editorTargetErrorMessage(error: unknown): string {
 export const PROJECT_PATH_SOURCE_LABELS: Record<EditorOpenTarget['pathSource'], string> = {
   'bot-home': 'Bot 私有工作区',
   'env-cwd': '运行环境默认目录',
+  'shared-path': '分享的目录',
 };
 
 /** 目录来源的一句话；缺值（老接口 / 测试桩）时给空串，调用方不显示这一行。 */

@@ -44,6 +44,7 @@ type PlatformForwardedServices = Pick<
   | 'conversationBusy'
   | 'sendBotMessage'
   | 'reportToUser'
+  | 'shareWorkspace'
   | 'sendFile'
   | 'evaluateCall'
   | 'requestApproval'
@@ -149,6 +150,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     cancelSubagent: (input) => deps.collab.cancelSubagent(input),
     sendBotMessage: (input) => platform.sendBotMessage(input),
     reportToUser: (input) => platform.reportToUser(input),
+    shareWorkspace: (input, options) => platform.shareWorkspace(input, options),
     sendFile: (input) => platform.sendFile(input),
     evaluateCall: (input) => platform.evaluateCall(input),
     requestApproval: (input) => platform.requestApproval(input),

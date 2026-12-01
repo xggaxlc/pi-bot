@@ -152,12 +152,15 @@ const LAN_HEADERS = { host: '192.168.1.10:3210' };
 
 async function getTarget(
   app: Hono,
-  query: { botId?: string; conversationId?: string },
+  query: { botId?: string; conversationId?: string; path?: string; envId?: string },
   headers: Record<string, string> = LAN_HEADERS,
 ): Promise<{ status: number; body: unknown }> {
   const params = new URLSearchParams();
   if (query.botId !== undefined) params.set('botId', query.botId);
   if (query.conversationId !== undefined) params.set('conversationId', query.conversationId);
+  // V-1：分享路径 / 捕获的运行环境。空串也要能传（`?path=` 必须被当成「给了但没给对」）。
+  if (query.path !== undefined) params.set('path', query.path);
+  if (query.envId !== undefined) params.set('envId', query.envId);
   const res = await app.request(`http://localhost/api/editor/target?${params.toString()}`, { headers });
   return { status: res.status, body: await res.json() };
 }
@@ -515,4 +518,158 @@ test('响应形状只有契约里的 7 个键，没有多余字段泄漏', async
     'vscodeUri',
   ]);
   assert.deepEqual(Object.keys(body.env as object).sort(), ['cwd', 'id', 'isLocal', 'name']);
+});
+
+// -----------------------------------------------------------------------------
+// V-1：可选参数 `path` / `envId`（聊天里的工作区卡片）
+//
+// 三条不变量：
+//   1. 没有 `path` 时行为**完全不变**（上面那些用例就是回归网，这里再钉一次 pathSource）；
+//   2. 有 `path` 时打开的就是那个目录（可以在 Bot 私有目录之外），本机由这台服务器验存在性；
+//   3. `envId` 一旦给了就压过会话 / Bot 默认环境 —— 用户之后改了默认环境，旧卡片仍要打开当时那台机器。
+// -----------------------------------------------------------------------------
+
+test('无 path 时行为不变：本机仍打开 bot-home', async () => {
+  const state = localBot();
+  setSettings({ localSshTarget: 'root@host' });
+  const body = (await getTarget(makeApp(state), { botId: 'bot-a' })).body as Target;
+  assert.equal(body.pathSource, 'bot-home');
+  assert.equal(body.path, `${data}/bots/bot-a/home`);
+});
+
+test('本机 + 分享路径（Bot 私有目录之外）：pathSource=shared-path，uri 指向分享目录', async () => {
+  const shared = fs.mkdtempSync(path.join(data, 'elsewhere-'));
+  const state = localBot();
+  setSettings({ localSshTarget: 'root@host' });
+
+  const res = await getTarget(makeApp(state), { botId: 'bot-a', path: shared });
+  assert.equal(res.status, 200);
+  const body = res.body as Target;
+  assert.equal(body.path, shared);
+  assert.equal(body.pathSource, 'shared-path');
+  assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@host${shared}`);
+  // `env.cwd` 仍是 Bot 自己的私有工作区：分享的是「要打开什么」，不是「Bot 的工作目录变了」
+  assert.equal(body.env.cwd, `${data}/bots/bot-a/home`);
+});
+
+test('本机 + 分享路径含空格与 #：逐段编码，不会打开到上层目录', async () => {
+  const parent = fs.mkdtempSync(path.join(data, 'enc-'));
+  const shared = path.join(parent, '我的 项目#2');
+  fs.mkdirSync(shared);
+  const state = localBot();
+  setSettings({ localSshTarget: 'dev-box' });
+
+  const body = (await getTarget(makeApp(state), { botId: 'bot-a', path: shared })).body as Target;
+  assert.equal(
+    body.vscodeUri,
+    `vscode://vscode-remote/ssh-remote+dev-box${parent}/%E6%88%91%E7%9A%84%20%E9%A1%B9%E7%9B%AE%232`,
+  );
+});
+
+test('本机 + 分享路径非法：不存在 404、是文件 400、相对 / ~ / 空串 400 —— 且一条都不读会话文档', async () => {
+  const state = localBot();
+  const app = makeApp(state);
+  const file = path.join(data, 'plain-share.txt');
+  fs.writeFileSync(file, 'x', 'utf8');
+
+  const missing = await getTarget(app, { botId: 'bot-a', path: path.join(data, 'no-such-shared') });
+  assert.equal(missing.status, 404);
+  assert.match(String((missing.body as { error: string }).error), /目录不存在/);
+
+  const notDir = await getTarget(app, { botId: 'bot-a', path: file });
+  assert.equal(notDir.status, 400);
+  assert.match(String((notDir.body as { error: string }).error), /不是目录/);
+
+  for (const bad of ['src/features', '~/pi-bot', '']) {
+    const res = await getTarget(app, { botId: 'bot-a', path: bad });
+    assert.equal(res.status, 400, `path=${JSON.stringify(bad)} 必须是 400`);
+    assert.match(String((res.body as { error: string }).error), /绝对路径/);
+  }
+
+  // 参数校验在取数之前：这些请求都不该去读会话文档。
+  assert.equal(state.snapshotCalls.length, 0);
+});
+
+test('远程 + 分享路径：不在本机 stat（本机不存在的路径照样成功），path 原样、pathSource=shared-path', async () => {
+  const remotePath = '/home/deploy/project';
+  assert.equal(fs.existsSync(remotePath), false, '前置：这条路径不能在测试机上存在');
+  setSettings({ localSshTarget: 'root@host', sshAliases: '' });
+  setEnvironments([remoteEnv()]);
+
+  const state = freshState();
+  state.bots.set('bot-r', { id: 'bot-r' });
+  const body = (await getTarget(makeApp(state), { botId: 'bot-r', path: remotePath, envId: 'tider-workspace2' }))
+    .body as Target;
+
+  assert.equal(body.path, remotePath);
+  assert.equal(body.pathSource, 'shared-path');
+  assert.equal(body.env.id, 'tider-workspace2');
+  assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@192.168.9.123${remotePath}`);
+});
+
+test('Windows 远端 + 分享路径：path 原样，URI 归一到 /C:/…', async () => {
+  setEnvironments([remoteEnv({ id: 'win-box', host: 'win.internal', cwd: 'C:\\Users\\user' })]);
+  const state = freshState();
+  state.bots.set('bot-r', { id: 'bot-r' });
+
+  const body = (await getTarget(makeApp(state), {
+    botId: 'bot-r',
+    path: 'C:\\work\\proj',
+    envId: 'win-box',
+  })).body as Target;
+  assert.equal(body.path, 'C:\\work\\proj');
+  // 冒号本来就逐段编码（`buildVscodeRemoteUri` 的既有行为，与 `env.cwd` 那条路径一致），这里不另立规矩。
+  assert.equal(body.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@win.internal/C%3A/work/proj');
+});
+
+test('envId 存在 / 停用 / 不存在：压过会话环境，停用与不存在都是 404', async () => {
+  setSettings({ sshAliases: '' });
+  setEnvironments([remoteEnv(), remoteEnv({ id: 'off-box', host: '10.0.0.11', enabled: false })]);
+
+  // 会话文档说本机，但请求带了 envId：以请求为准（卡片要打开分享那一刻的机器）。
+  const state = freshState();
+  state.bots.set('bot-a', { id: 'bot-a' });
+  state.cwd.set('bot-a', `${data}/bots/bot-a/home`);
+  state.snapshot = async () => ({ botId: 'bot-a', env: 'local' });
+
+  const remote = (await getTarget(makeApp(state), {
+    botId: 'bot-a',
+    conversationId: '42',
+    path: '/home/deploy/project',
+    envId: 'tider-workspace2',
+  })).body as Target;
+  assert.equal(remote.env.id, 'tider-workspace2');
+  assert.equal(remote.env.isLocal, false);
+  assert.equal(state.snapshotCalls.length, 0, '给了 envId 就不该再去读会话文档');
+
+  const disabled = await getTarget(makeApp(state), {
+    botId: 'bot-a',
+    path: '/home/deploy/project',
+    envId: 'off-box',
+  });
+  assert.equal(disabled.status, 404);
+  assert.deepEqual(disabled.body, { error: '运行环境不存在或已停用' });
+
+  const unknown = await getTarget(makeApp(state), { botId: 'bot-a', path: '/home/ubuntu/x', envId: 'ghost' });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(unknown.body, { error: '运行环境不存在或已停用' });
+});
+
+test('envId=local：显式走本机分支，分享路径仍按本机校验', async () => {
+  setEnvironments([]);
+  const shared = fs.mkdtempSync(path.join(data, 'local-share-'));
+  const state = localBot();
+  setSettings({ localSshTarget: 'root@host' });
+
+  const body = (await getTarget(makeApp(state), { botId: 'bot-a', path: shared, envId: 'local' })).body as Target;
+  assert.equal(body.env.isLocal, true);
+  assert.equal(body.pathSource, 'shared-path');
+  assert.equal(body.path, shared);
+
+  const missing = await getTarget(makeApp(state), {
+    botId: 'bot-a',
+    path: path.join(data, 'nope-local'),
+    envId: 'local',
+  });
+  assert.equal(missing.status, 404);
 });

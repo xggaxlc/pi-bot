@@ -56,6 +56,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   request_secret: '请求安全凭据',
   list_secrets: '查看已保存凭据',
   report_to_user: '向用户汇报',
+  share_workspace: '分享工作区',
   list_bots: '查看 Bot 列表',
   // 定时任务
   routine_list: '查看定时任务',

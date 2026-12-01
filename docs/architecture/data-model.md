@@ -168,6 +168,7 @@
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要。以 `type: 'write'` 写入（永不叫醒会话）：执行方 DM（`inbound` 开单与交付）以及非工具触发（`fromTool !== true`，如 UI/API 手动派单）的 `outbound` 卡会附带一条极简被动的 `<event kind="task_card" sender="system">` `model` 消息供主对话按需知情（不改变 UI 卡片投影与未读计数） |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'video'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
+| `app.workspace-share` | `workspace-card` | `share_workspace` 的工作区卡片：`{ botId, envId, envName?, path, note?, at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，路径不进模型上下文（V-1）。`envId` 是分享时捕获的运行环境，`envName` 是它的显示名（远程机器名；本机省略），`path` 是那台机器上的绝对路径（可以在 Bot 私有目录之外）；投影成 `workspace: { botId, envId, envName?, path, note? }`，链接由前端现问 `GET /api/editor/target` 拿，**entry 里不存 URI**。算未读（`countsAsUnread`）：它是 Bot 主动交付的一句入口，与 `app.bot-file` 同类 |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
@@ -213,7 +214,10 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 - 老数据：启动迁移 `legacy-workspaces`（`migrateLegacyWorkspacesToHome()`）把每个带 `workspace` 的 `bot.yaml` **备份后置 `null`**，写 `<data>/backup/workspace-unbind-<时间戳>/`（原 `bot.yaml` + `manifest.json` 记 `botId` / 旧值 / 旧路径 / 解析来源）。**只解绑、不搬文件**：外部仓库与旧 `<data>/workspaces/*.yaml` 一个字节都不动。没有可迁移数据也会 `recordMigration`，`/health` 不会一直 pending。
 - 手工跑：`npm run migrate:workspace-unbind`（默认 dry-run，`-- --apply` 才写）。
 - 写接口：`POST/PATCH /api/bots` 不再接受 `workspace`；带了也**忽略**（不回 400，老缓存前端编辑无关字段不该失败），永不落盘。
-- 旧 `pathSource`：`/api/editor/target` 只剩 `bot-home` / `env-cwd` 两种。
+- `pathSource` 三种：`bot-home`（本机默认）、`env-cwd`（远程默认）、`shared-path`（请求显式给了 `path`）。
+  `/api/editor/target` 的两个可选参数 `path` / `envId` 是给聊天里的工作区卡片用的：`path` 必须是绝对路径
+  （本机由服务端校验存在且是目录，远程**绝不** stat），`envId` 一旦给了就压过会话 `env` 与 Bot 的 `defaultEnv`
+  ——用户之后改了默认环境，旧卡片仍要打开分享时那台机器。没有 `path` 时行为与以前完全一致。
 
 ## `bot.yaml` 的 `fallbackModel`（R-14，可选）
 
