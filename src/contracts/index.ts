@@ -1,4 +1,5 @@
 export * from './bot.js';
+export * from './changelog.js';
 export * from './desktop.js';
 export * from './environments.js';
 export * from './extensions.js';

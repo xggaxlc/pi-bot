@@ -1,9 +1,20 @@
-import type { StaleWorkReport, SystemVersionInfo, UpdateCheckResult, UpgradeResult, UpgradeStatusResponse } from '../../types';
+import type {
+  StaleWorkReport,
+  SystemChangelogResponse,
+  SystemVersionInfo,
+  UpdateCheckResult,
+  UpgradeResult,
+  UpgradeStatusResponse,
+} from '../../types';
 import { api } from './client';
 
 export function getSystemVersion(options: { signal?: AbortSignal } = {}): Promise<SystemVersionInfo> {
   // 版本/更新状态必须每次回源：关于页每次打开都要看到真实情况，不能被中间层缓存成旧的。
   return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store', signal: options.signal });
+}
+
+export function getSystemChangelog(options: { signal?: AbortSignal } = {}): Promise<SystemChangelogResponse> {
+  return api<SystemChangelogResponse>('/api/system/changelog', { cache: 'no-store', signal: options.signal });
 }
 
 export function getUpdateStatus(options: { force?: boolean } = {}): Promise<UpdateCheckResult> {

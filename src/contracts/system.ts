@@ -17,6 +17,10 @@ export interface SystemVersionInfo {
   startedAt?: number;
 }
 
+export interface SystemChangelogResponse {
+  changelogText: string;
+}
+
 export interface UnpublishedMasterInfo {
   available: boolean;
   commitsBehind: number;
