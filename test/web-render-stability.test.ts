@@ -123,10 +123,12 @@ test('ModelSelector keys and matches on the (provider, id) pair, never on the ba
   // 当前模型的显示口径（会话 → Bot → 全局 → 兜底）搬进了纯函数，身份仍在**那一份**代码里按 pair 算，所以
   // 「当前模型也是身份」这条断言跟着它一起搬；组件这边只要求显示来自那个纯函数，不自己用裸 id 拼。
   const state = webSrc('lib/modelSelectorState.ts');
+  const pickerPanel = webSrc('components/ModelPickerPanel.tsx');
 
   // Identity for React and for selection.
-  assert.match(source, /key=\{key\}/, 'the list key is the model identity');
   assert.match(source, /const key = modelKey\(model\)/, 'selection compares identity keys');
+  assert.match(source, /\bkey,\n\s*label: modelLabel\(model\)/, 'picker item uses model identity as key');
+  assert.match(pickerPanel, /key=\{item\.key\}/, 'the rendered list key is the item identity');
   assert.match(state, /modelKey\(\{ provider: ref\.provider, id: ref\.modelId \}\)/, 'the current model is an identity too');
   assert.match(source, /resolveModelSelectorState\(\{/, 'the trigger reads the resolved state, not `activeBot.model` directly');
 
@@ -134,6 +136,7 @@ test('ModelSelector keys and matches on the (provider, id) pair, never on the ba
   assert.doesNotMatch(source, /find\(\(m\)\s*=>\s*m\.id\s*===/, 'matching on id alone is the C2 data bug');
 
   // Display goes through modelLabel (id prefix), not the bare name and not the provider field.
-  assert.match(source, /\{modelLabel\(model\)\}/, 'each option is labelled with its id prefix');
+  assert.match(source, /label: modelLabel\(model\)/, 'each option is labelled with its id prefix');
+  assert.match(pickerPanel, /\{item\.label\}/, 'panel renders the formatted label');
   assert.match(state, /modelLabel\(currentModelObj\)/, 'the trigger shows the same label');
 });

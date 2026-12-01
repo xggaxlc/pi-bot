@@ -61,6 +61,8 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'memory_files',
   'memory_search',
   'send_file',
+  'env_list',
+  'remote_bash',
   'list_bots',
   'list_tasks',
   'send_message',

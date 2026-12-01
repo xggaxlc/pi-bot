@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { PATHS } from '../config.js';
 import {
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -209,6 +210,145 @@ interface ProbeSummary {
   thinkingLevels: AcpOptionChoiceView[];
   error?: string;
   lastCheckedAt: number;
+}
+
+type PersistedProbeSummary = Omit<ProbeSummary, 'terminalEnvByMethod'>;
+
+interface PersistedProbeCacheFile {
+  version: 1;
+  entries: Record<string, PersistedProbeSummary>;
+}
+
+function resolveProbeCachePath(customPath?: string): string {
+  if (customPath) {
+    const base = path.basename(customPath);
+    if (base === 'acp.json' || base === 'acp.yaml' || base === 'acp.yml') {
+      return path.join(path.dirname(customPath), 'acp-probe-cache.json');
+    }
+    return `${customPath}.probe-cache.json`;
+  }
+  return path.join(PATHS.data, 'acp-probe-cache.json');
+}
+
+function sanitizeOptionChoices(raw: unknown): AcpOptionChoiceView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AcpOptionChoiceView[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id) continue;
+    out.push({
+      id: rec.id,
+      name: typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
+    });
+  }
+  return out;
+}
+
+function sanitizeAuthMethods(raw: unknown): AcpAuthMethodView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AcpAuthMethodView[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id) continue;
+    const type: 'agent' | 'terminal' = rec.type === 'terminal' ? 'terminal' : 'agent';
+    const args = Array.isArray(rec.args)
+      ? rec.args.filter((a): a is string => typeof a === 'string')
+      : undefined;
+    out.push({
+      id: rec.id,
+      name: typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
+      type,
+      ...(typeof rec.description === 'string' ? { description: rec.description } : {}),
+      ...(args && args.length > 0 ? { args } : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizePersistedEntry(raw: unknown): PersistedProbeSummary | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.connected !== 'boolean' || typeof rec.needsAuth !== 'boolean') return undefined;
+  if (typeof rec.lastCheckedAt !== 'number' || !Number.isFinite(rec.lastCheckedAt)) return undefined;
+  const authenticated =
+    rec.authenticated === true || rec.authenticated === false ? rec.authenticated : 'unknown';
+  const rawInfo = rec.agentInfo && typeof rec.agentInfo === 'object' ? (rec.agentInfo as Record<string, unknown>) : undefined;
+  const agentInfo: AcpAgentInfoView | undefined = rawInfo
+    ? {
+        ...(typeof rawInfo.name === 'string' ? { name: rawInfo.name } : {}),
+        ...(typeof rawInfo.title === 'string' ? { title: rawInfo.title } : {}),
+        ...(typeof rawInfo.version === 'string' ? { version: rawInfo.version } : {}),
+      }
+    : undefined;
+  const hasAgentInfo = Boolean(agentInfo && (agentInfo.name || agentInfo.title || agentInfo.version));
+  return {
+    connected: rec.connected,
+    authenticated,
+    needsAuth: rec.needsAuth,
+    ...(hasAgentInfo ? { agentInfo } : {}),
+    authMethods: sanitizeAuthMethods(rec.authMethods),
+    supportsLogout: Boolean(rec.supportsLogout),
+    supportsLoadSession: Boolean(rec.supportsLoadSession),
+    supportsCloseSession: Boolean(rec.supportsCloseSession),
+    models: sanitizeOptionChoices(rec.models),
+    thinkingLevels: sanitizeOptionChoices(rec.thinkingLevels),
+    ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
+    lastCheckedAt: rec.lastCheckedAt,
+  };
+}
+
+function toPersistedProbeSummary(summary: ProbeSummary): PersistedProbeSummary {
+  const { terminalEnvByMethod: _omitted, ...rest } = summary;
+  return rest;
+}
+
+function readProbeCache(cachePath: string): Record<string, PersistedProbeSummary> {
+  try {
+    if (!fs.existsSync(cachePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as Partial<PersistedProbeCacheFile>;
+    if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
+      return {};
+    }
+    const out: Record<string, PersistedProbeSummary> = {};
+    for (const [id, entry] of Object.entries(parsed.entries)) {
+      const sanitized = sanitizePersistedEntry(entry);
+      if (sanitized) out[id] = sanitized;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeProbeCacheAtomically(cachePath: string, entries: Record<string, PersistedProbeSummary>): void {
+  try {
+    const dir = path.dirname(cachePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const payload: PersistedProbeCacheFile = { version: 1, entries };
+    const tmp = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, cachePath);
+  } catch (error) {
+    log.warn(`写入 ACP 探测缓存失败 (${cachePath}):`, error);
+  }
+}
+
+function persistProbeSummary(customPath: string | undefined, agentId: string, summary: ProbeSummary): void {
+  const cachePath = resolveProbeCachePath(customPath);
+  const entries = readProbeCache(cachePath);
+  entries[agentId] = toPersistedProbeSummary(summary);
+  writeProbeCacheAtomically(cachePath, entries);
+}
+
+function deletePersistedProbeSummary(customPath: string | undefined, agentId: string): void {
+  const cachePath = resolveProbeCachePath(customPath);
+  if (!fs.existsSync(cachePath)) return;
+  const entries = readProbeCache(cachePath);
+  if (!(agentId in entries)) return;
+  delete entries[agentId];
+  writeProbeCacheAtomically(cachePath, entries);
 }
 
 interface WarmSessionEntry {
@@ -663,10 +803,11 @@ export class AcpClientManager {
     parsed: ParsedConfigChoices,
     supportsLoadSession = Boolean(init.agentCapabilities?.loadSession),
     supportsCloseSession = Boolean(init.agentCapabilities?.sessionCapabilities?.close),
+    customPath?: string,
   ): void {
     const prev = this.statusCache.get(agentId);
     const mapped = mapAuthMethods(init.authMethods);
-    this.statusCache.set(agentId, {
+    const nextSummary: ProbeSummary = {
       connected: true,
       authenticated: true,
       needsAuth: false,
@@ -702,7 +843,9 @@ export class AcpClientManager {
             ? parsed.thinkingLevels
             : prev?.thinkingLevels ?? [],
       lastCheckedAt: this.now(),
-    });
+    };
+    this.statusCache.set(agentId, nextSummary);
+    persistProbeSummary(customPath, agentId, nextSummary);
   }
 
   async probeAgent(id: string, customPath?: string): Promise<AcpAgentStatus> {
@@ -793,6 +936,7 @@ export class AcpClientManager {
           lastCheckedAt: this.now(),
         };
         this.statusCache.set(id, summary);
+        persistProbeSummary(customPath, id, summary);
         return buildStatusView(id, config, summary);
       } catch (sessionError) {
         if (isAuthRequiredError(sessionError)) {
@@ -812,6 +956,7 @@ export class AcpClientManager {
             lastCheckedAt: this.now(),
           };
           this.statusCache.set(id, summary);
+          persistProbeSummary(customPath, id, summary);
           return buildStatusView(id, config, summary);
         }
         const summary: ProbeSummary = {
@@ -878,15 +1023,20 @@ export class AcpClientManager {
       await spawned.close();
     }
     this.statusCache.delete(id);
+    deletePersistedProbeSummary(customPath, id);
     return await this.probeAgent(id, customPath);
   }
 
   listStatuses(customPath?: string): AcpAgentStatus[] {
     const file = loadAcpConfig(customPath);
     const agents = file.acpAgents ?? {};
-    return Object.entries(agents).map(([id, cfg]) =>
-      buildStatusView(id, cfg, this.statusCache.get(id)),
-    );
+    const diskEntries = readProbeCache(resolveProbeCachePath(customPath));
+    return Object.entries(agents).map(([id, cfg]) => {
+      if (!this.statusCache.has(id) && diskEntries[id]) {
+        this.statusCache.set(id, diskEntries[id]);
+      }
+      return buildStatusView(id, cfg, this.statusCache.get(id));
+    });
   }
 
   upsertAgent(id: string, input: AcpAgentInput, customPath?: string): AcpAgentStatus {
@@ -897,6 +1047,7 @@ export class AcpClientManager {
     agents[id] = normalized;
     saveAcpConfig({ ...file, acpAgents: agents }, customPath);
     this.statusCache.delete(id);
+    deletePersistedProbeSummary(customPath, id);
     void this.closeSessionsForAgent(id);
     return buildStatusView(id, normalized);
   }
@@ -918,6 +1069,7 @@ export class AcpClientManager {
       await this.closeSessionsForAgent(id);
     }
     this.statusCache.delete(id);
+    deletePersistedProbeSummary(customPath, id);
     return buildStatusView(id, updated);
   }
 
@@ -929,6 +1081,7 @@ export class AcpClientManager {
     saveAcpConfig({ ...file, acpAgents: agents }, customPath);
     runHooks(removeCleanupHooks, id);
     this.statusCache.delete(id);
+    deletePersistedProbeSummary(customPath, id);
     await this.closeSessionsForAgent(id);
     return true;
   }
@@ -1141,6 +1294,7 @@ export class AcpClientManager {
         parsed,
         supportsLoadSession,
         supportsCloseSession,
+        input.customPath,
       );
 
       return await this.enqueueOnWarmSession(entry, config, input, timeoutSec);
@@ -1149,7 +1303,7 @@ export class AcpClientManager {
       if (isAuthRequiredError(error)) {
         const prev = this.statusCache.get(input.agentId);
         const mapped = mapAuthMethods(spawned.init.authMethods);
-        this.statusCache.set(input.agentId, {
+        const authSummary: ProbeSummary = {
           connected: true,
           authenticated: false,
           needsAuth: true,
@@ -1165,7 +1319,9 @@ export class AcpClientManager {
           thinkingLevels: [],
           error: ACP_AUTH_REQUIRED_MESSAGE,
           lastCheckedAt: this.now(),
-        });
+        };
+        this.statusCache.set(input.agentId, authSummary);
+        persistProbeSummary(input.customPath, input.agentId, authSummary);
         throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, { cause: error });
       }
       if (error instanceof AcpClientError) throw error;
