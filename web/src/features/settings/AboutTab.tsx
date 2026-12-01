@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
+import { mergeChangelogForDisplay } from '../../../../src/contracts/changelog.js';
 import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { ChangelogCard } from './about/ChangelogCard';
@@ -26,6 +27,7 @@ import {
 } from './about/upgradePoll';
 import {
   getStaleWork,
+  getSystemChangelog,
   getSystemVersion,
   getUpdateStatus,
   getUpgradeStatus,
@@ -58,6 +60,9 @@ export interface AboutTabProps {
 export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = null }) => {
   const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [localChangelog, setLocalChangelog] = useState<string>('');
+  const [changelogLoading, setChangelogLoading] = useState(true);
+  const [changelogError, setChangelogError] = useState<string | null>(null);
   // 卡住的运行行（G-31）：打开面板查一次。失败要显示「查不到」，不能静默成「一切正常」。
   const [staleWork, setStaleWork] = useState<StaleWorkReport | null>(null);
   const [staleWorkError, setStaleWorkError] = useState<string | null>(null);
@@ -90,8 +95,25 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     }
   };
 
+  const loadChangelog = async () => {
+    setChangelogLoading(true);
+    setChangelogError(null);
+    try {
+      const res = await getSystemChangelog();
+      if (unmountedRef.current) return;
+      setLocalChangelog(res.changelogText ?? '');
+    } catch (err: unknown) {
+      if (unmountedRef.current) return;
+      setChangelogError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!unmountedRef.current) setChangelogLoading(false);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
+    // 完整历史更新说明来自本地 CHANGELOG.md，不等待远程 git fetch。
+    void loadChangelog();
     try {
       const [ver, upd] = await Promise.all([
         getSystemVersion().catch(() => null),
@@ -282,6 +304,18 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     return 'up-to-date';
   })();
 
+  const hasPendingUpdate = statusKind === 'has-update' || Boolean(updateResult?.hasUpdate);
+  const mergedChangelog = useMemo(
+    () =>
+      mergeChangelogForDisplay({
+        localText: localChangelog,
+        pendingText: updateResult?.changelogText,
+        pendingLines: updateResult?.changelog,
+        hasUpdate: hasPendingUpdate,
+      }),
+    [localChangelog, updateResult, hasPendingUpdate],
+  );
+
   return (
     <div className="space-y-6 pb-6 select-text">
       {/* 1. 头部品牌与平台定位 */}
@@ -313,7 +347,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               版本状态与更新
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              默认检查并更新到最新稳定发版。有更新时会在下方展示对应版本的更新说明。点一次「立即更新」即开始，完成后服务会自动重启并恢复连接。
+              默认检查并更新到最新稳定发版，下方始终展示各版本的更新说明。点一次「立即更新」即开始，完成后服务会自动重启并恢复连接。
             </p>
           </div>
 
@@ -379,14 +413,15 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           </div>
         )}
 
-        {/* 更新说明：目标发版 CHANGELOG 对应区间的原文，常驻在版本状态卡片下面，不阻断升级 */}
-        {(statusKind === 'has-update' || upgrading) && (
-          <ChangelogCard
-            changelogText={updateResult?.changelogText}
-            changelog={updateResult?.changelog}
-            hasUpdate={statusKind === 'has-update' || Boolean(updateResult?.hasUpdate)}
-          />
-        )}
+        {/* 更新说明：始终展示全量版本历史；有待更新版本时同步合并展示在前，不阻断升级 */}
+        <ChangelogCard
+          changelogText={mergedChangelog.text}
+          hasUpdate={hasPendingUpdate}
+          pendingMissing={mergedChangelog.pendingMissing}
+          loading={changelogLoading}
+          error={changelogError}
+          onRetry={() => void loadChangelog()}
+        />
 
         {updateResult?.unpublishedMaster?.available && !upgrading && (
           <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">

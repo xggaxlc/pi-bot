@@ -130,6 +130,7 @@ export type {
   StaleWorkReport,
   SubagentRun,
   SyncCatalogResult,
+  SystemChangelogResponse,
   SystemVersionInfo,
   TaskStatus,
   ThinkingLevel,

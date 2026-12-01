@@ -40,6 +40,7 @@ import { registerSchedules } from './routes/schedules.js';
 import { registerSecrets } from './routes/secrets.js';
 import { registerSettings } from './routes/settings.js';
 import { registerSkills } from './routes/skills.js';
+import { registerSystemChangelog } from './routes/system-changelog.js';
 import { registerSystemUpgrade } from './routes/system-upgrade.js';
 import { registerSystemStaleWork } from './routes/system-stale.js';
 import { registerTasks } from './routes/tasks.js';
@@ -299,6 +300,8 @@ app.get('/api/system/version', (c) => {
 // `?force=1`（或 `?refresh=1`）绕过缓存，只给关于页的「检查更新」按钮用。
 app.get('/api/system/update-status', createUpdateStatusHandler(updateStatusCache));
 
+// 完整历史更新说明：设置 → 关于页常驻展示全量版本历史（本地直读，不依赖 git fetch）。
+registerSystemChangelog(app);
 // 网页升级入口：实现在 `runUpgrade()`（与 CLI 共用），拒绝 / 备份 / 回滚都由它决定（P-h、G-3）。
 registerSystemUpgrade(app);
 // 卡住的行（G-31）：面板「设置 → 关于」与排查脚本读这一条；`refresh()` 走与 `/health` 同一个扫描器。
