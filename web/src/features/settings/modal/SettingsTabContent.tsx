@@ -11,6 +11,7 @@ import type { useSettingsForm } from './useSettingsForm';
 const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
 const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
 const McpTab = lazy(() => import('../McpTab').then((m) => ({ default: m.McpTab })));
+const AcpTab = lazy(() => import('../AcpTab').then((m) => ({ default: m.AcpTab })));
 const ExtensionsTab = lazy(() => import('../ExtensionsTab').then((m) => ({ default: m.ExtensionsTab })));
 const SecurityTab = lazy(() => import('../SecurityTab').then((m) => ({ default: m.SecurityTab })));
 const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.SkillsTab })));
@@ -61,6 +62,13 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label="正在加载 MCP 服务…" />}>
         <McpTab />
+      </Suspense>
+    );
+  }
+  if (tab === 'acp') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载 ACP 智能体…" />}>
+        <AcpTab />
       </Suspense>
     );
   }

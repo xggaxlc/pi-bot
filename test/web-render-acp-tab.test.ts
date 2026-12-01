@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
+
+installSsrDialogPortal();
+
+const { AcpTab, AcpTabView } = await importWeb<{ AcpTab: any; AcpTabView: any }>(
+  'features/settings/AcpTab',
+);
+const { EditAcpModal } = await importWeb<{ EditAcpModal: any }>('features/settings/EditAcpModal');
+const { AcpAuthModalView, safeAcpAuthUrl } = await importWeb<{
+  AcpAuthModalView: any;
+  safeAcpAuthUrl: (raw?: string) => string | null;
+}>('features/settings/AcpAuthModal');
+
+const noop = () => {};
+
+const READY_AGENT = {
+  id: 'antigravity',
+  name: 'Google Antigravity',
+  description: '端到端代码重构与分析',
+  command: 'agy',
+  args: ['acp'],
+  envKeys: ['GEMINI_API_KEY'],
+  permissionMode: 'auto_allow' as const,
+  timeoutSec: 600,
+  enabled: true,
+  connected: true,
+  authenticated: true as const,
+  needsAuth: false,
+  agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+  authMethods: [
+    { id: 'oauth-personal', name: 'Log in with Google', type: 'agent' as const },
+    { id: 'terminal-login', name: 'Log in from the terminal', type: 'terminal' as const, args: ['--login'] },
+  ],
+  supportsLogout: true,
+  supportsLoadSession: true,
+  models: [
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+  ],
+  thinkingLevels: [{ id: 'medium', name: 'Medium' }],
+};
+
+const NEEDS_AUTH_AGENT = {
+  ...READY_AGENT,
+  id: 'agy-unauthed',
+  name: 'Antigravity Unauthed',
+  authenticated: false as const,
+  needsAuth: true,
+  models: [],
+};
+
+test('ACP 智能体页签接线：懒加载 + 路由 + 骨架', () => {
+  assertSettingsTabWiring({
+    tabId: 'acp',
+    tag: 'AcpTab',
+    module: 'features/settings/AcpTab',
+    why: '外部 ACP 智能体管理与授权弹窗跟着设置页签按需加载',
+  });
+});
+
+test('AcpTab 本体静态渲染不报错（初始加载态）', async () => {
+  const html = await renderUi(h(AcpTab));
+  assert.ok(html.includes('外部智能体 (ACP)'));
+  assert.ok(html.includes('添加智能体'));
+  assert.ok(html.includes('读取外部 ACP 智能体配置'));
+});
+
+test('AcpTabView 渲染空态预设卡片与已配置智能体状态', async () => {
+  const emptyHtml = await renderUi(
+    h(AcpTabView, {
+      agents: [],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingId: null,
+      testResultMsg: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleEnabled: noop,
+      onAuthLogin: noop,
+      onAuthLogout: noop,
+    }),
+  );
+  assert.ok(emptyHtml.includes('尚未接入外部 ACP 智能体'));
+  assert.ok(emptyHtml.includes('Google Antigravity'));
+  assert.ok(emptyHtml.includes('agy acp'));
+
+  const listHtml = await renderUi(
+    h(AcpTabView, {
+      agents: [READY_AGENT, NEEDS_AUTH_AGENT],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingId: null,
+      testResultMsg: {
+        antigravity: { ok: true, msg: '连接成功（2 个可用模型）' },
+      },
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleEnabled: noop,
+      onAuthLogin: noop,
+      onAuthLogout: noop,
+    }),
+  );
+  assert.ok(listHtml.includes('已就绪'));
+  assert.ok(listHtml.includes('待授权'));
+  assert.ok(listHtml.includes('授权登录'));
+  assert.ok(listHtml.includes('退出'));
+  assert.ok(listHtml.includes('gemini-4-neon'));
+  assert.ok(listHtml.includes('role="switch"'));
+});
+
+test('EditAcpModal 渲染与 SecretInput 防密码管理器约定（禁止 type="password"）', async () => {
+  const html = await renderUi(
+    h(EditAcpModal, {
+      open: true,
+      onOpenChange: noop,
+      agent: READY_AGENT,
+      onSaved: noop,
+    }),
+  );
+  assert.ok(html.includes('编辑 ACP 智能体'));
+  assert.ok(html.includes('GEMINI_API_KEY=••••'));
+
+  const editSource = readWebSource('features/settings/EditAcpModal.tsx');
+  const authSource = readWebSource('features/settings/AcpAuthModal.tsx');
+  assert.equal(/type=["']password["']/.test(editSource), false);
+  assert.equal(/type=["']password["']/.test(authSource), false);
+  assert.ok(editSource.includes('SecretInput'));
+  assert.ok(authSource.includes('SecretInput'));
+});
+
+test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验、pending、authorized 与 error', async () => {
+  assert.equal(safeAcpAuthUrl('https://accounts.google.com/o/oauth2/auth'), 'https://accounts.google.com/o/oauth2/auth');
+  assert.equal(safeAcpAuthUrl('javascript:alert(1)'), null);
+  assert.equal(safeAcpAuthUrl('http://insecure.example.com'), null);
+
+  const selectHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'Google Antigravity',
+      methods: READY_AGENT.authMethods,
+      loadingMethods: false,
+      attempt: null,
+      selectedMethodId: null,
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(selectHtml.includes('Google 账号登录（本机浏览器）'));
+  assert.ok(selectHtml.includes('Google 授权码登录（远程 / 手机可用）'));
+
+  const waitingHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'Google Antigravity',
+      methods: READY_AGENT.authMethods,
+      loadingMethods: false,
+      attempt: {
+        attemptId: 'att-1',
+        agentId: 'antigravity',
+        methodId: 'terminal-login',
+        methodType: 'terminal',
+        status: 'waiting_code',
+        authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?x=1',
+      },
+      selectedMethodId: 'terminal-login',
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(waitingHtml.includes('打开官方授权页面'));
+  assert.ok(waitingHtml.includes('https://accounts.google.com/o/oauth2/auth?x=1'));
+  assert.ok(waitingHtml.includes('提交授权码'));
+
+  const authedHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'Google Antigravity',
+      methods: READY_AGENT.authMethods,
+      loadingMethods: false,
+      attempt: {
+        attemptId: 'att-1',
+        agentId: 'antigravity',
+        methodId: 'terminal-login',
+        methodType: 'terminal',
+        status: 'authorized',
+        promptMessage: '授权成功，ACP 智能体已就绪。',
+      },
+      selectedMethodId: 'terminal-login',
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(authedHtml.includes('授权成功，ACP 智能体已就绪。'));
+});

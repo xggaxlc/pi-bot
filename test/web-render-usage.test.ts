@@ -369,9 +369,9 @@ const { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER } = await importWeb<{
   TABS_WITHOUT_FOOTER: Set<string>;
 }>('features/settings/modal/tabs');
 
-test('页签接线与守卫：`TABS` 14 项（13 → 14 独立出 `usage`「用量」页签），只读页隐藏底部保存栏', () => {
-  // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）。
-  assert.equal(TABS.length, 14, '页签数变了：13 → 14 新增独立用量页签');
+test('页签接线与守卫：`TABS` 15 项（14 → 15 新增 `acp`「外部智能体」页签），只读页隐藏底部保存栏', () => {
+  // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）；14 → 15 新增「外部智能体」页签（acp）。
+  assert.equal(TABS.length, 15, '页签数变了：14 → 15 新增外部智能体页签');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
   assert.ok(ids.includes('usage'), 'usage 页签已独立');

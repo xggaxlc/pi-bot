@@ -73,6 +73,7 @@ const SSR_COVERED_ELSEWHERE: Record<string, string> = {
   'features/settings/modal/SettingsTabContent.tsx#UsageTab': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#McpTab': 'test/web-render-mcp-tab.test.ts',
+  'features/settings/modal/SettingsTabContent.tsx#AcpTab': 'test/web-render-acp-tab.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ExtensionsTab': 'test/extensions-web.test.ts',
 };
 

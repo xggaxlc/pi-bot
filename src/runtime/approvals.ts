@@ -400,15 +400,28 @@ export function createApprovals(deps: ApprovalsDeps) {
     const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
 
     // 隔离凭据目录（`${PI_BOT_DATA}/secrets`）对任何文件工具永远不可访问，包括全局 open 模式。
-    if (remote === undefined && (FS_READ_TOOLS.has(input.tool) || FS_WRITE_TOOLS.has(input.tool) || input.tool === 'send_file')) {
+    if (
+      remote === undefined &&
+      (FS_READ_TOOLS.has(input.tool) ||
+        FS_WRITE_TOOLS.has(input.tool) ||
+        input.tool === 'send_file' ||
+        (input.tool === 'acp_run' && typeof input.args.cwd === 'string' && input.args.cwd.trim() !== ''))
+    ) {
       const root = this.store.resolveCwd(bot);
-      const rawPath = typeof input.args.path === 'string' ? input.args.path : '.';
+      const rawPath =
+        input.tool === 'acp_run'
+          ? String(input.args.cwd)
+          : typeof input.args.path === 'string'
+            ? input.args.path
+            : '.';
       if (isProtectedSecretsTarget(root, rawPath)) {
         const cap: Capability = FS_WRITE_TOOLS.has(input.tool)
           ? 'fs.write.outside'
           : input.tool === 'send_file'
             ? 'bot.message'
-            : 'fs.read.outside';
+            : input.tool === 'acp_run'
+              ? 'shell'
+              : 'fs.read.outside';
         const refused = '策略禁止访问隔离凭据存储目录（secrets）。';
         this.db.audit({
           botId: bot.id,
@@ -523,6 +536,15 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
       }
       return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
+    }
+
+    if (tool === 'acp_run') {
+      const agent = typeof args.agent === 'string' ? args.agent : 'unknown';
+      const prompt = typeof args.prompt === 'string' ? args.prompt : '';
+      return {
+        capability: 'shell',
+        reason: `[acp:${agent}] 委派外部智能体：${prompt.slice(0, 120)}`,
+      };
     }
 
     // MCP 工具名是 `mcp_<server>_<tool>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`）。之前写的

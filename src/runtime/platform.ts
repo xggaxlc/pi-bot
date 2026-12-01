@@ -24,6 +24,7 @@ import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { closeCodemodeSandbox } from '../plugins/codemode.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { closeAllAcpClients } from './acp-manager.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
@@ -443,6 +444,7 @@ export class Platform {
     this.db.close();
     this.memoryDb.close();
     await closeAllMcpClients();
+    await closeAllAcpClients();
     await closeCodemodeSandbox(this.extensions?.get('codemode'));
     this.runtimeLock?.release();
   }
