@@ -402,7 +402,7 @@ export function createLiveView(deps: LiveViewDeps) {
         lastEntryTokensPerSecond(conversationView.entries, deps.decodeTiming),
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
-      let effectiveModel = agentModel;
+      let effectiveModel = threadBot?.acpAgentId ? undefined : agentModel;
       if (!effectiveModel && threadBot && !threadBot.acpAgentId) {
         effectiveModel = threadBot.model ?? this.models.defaultModelRef();
       }

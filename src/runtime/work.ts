@@ -138,6 +138,17 @@ export interface WorkDeps {
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
   }) => Promise<void> | void;
+  abortAcpConversation?: (conversationId: string) => Promise<void>;
+  hasActiveAcpRun?: (conversationId: string) => boolean;
+  deliverAcpSubagentMessage?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    mode: 'steer' | 'followUp';
+    fromBotId: string;
+  }) => Promise<void> | void;
 }
 
 export class WorkService {

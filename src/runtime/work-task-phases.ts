@@ -634,6 +634,57 @@ async function runSubagent(
 
   const botId = requireText(input, 'botId');
   const spec = requireText(input, 'spec');
+  if (deps.isAcpBot?.(botId) && deps.runAcpSubagent) {
+    await handle.submit(
+      {
+        type: 'write',
+        requestId: subagentSpecRequestId(input.workId),
+        entry: {
+          kind: 'app.bot-message',
+          data: { from: botId, to: botId, text: spec, direction: 'request', taskId: input.workId, at: now() },
+        },
+      },
+      ctx,
+    );
+    const modelPrompt = renderPrompt('events/subagent-spec', {
+      run: { id: input.workId, title: sanitizeXmlAttr(input.title), spec: neutralizeIdentityPrefixes(spec) },
+    });
+    const remainingMs = Math.max(1, timeoutMsOf(input.timeoutMin) - (now() - checkpoint.startedAt));
+    const outcome = await deps.runAcpSubagent({
+      conversationId,
+      botId,
+      workId: input.workId,
+      spec: modelPrompt,
+      title: input.title,
+      timeoutMs: remainingMs,
+      startedAt: checkpoint.startedAt,
+      signal: ctx.abortSignal,
+    });
+    if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+      return;
+    }
+    const status: WorkTerminalStatus =
+      outcome.status === 'completed' && outcome.text.trim()
+        ? 'completed'
+        : outcome.status === 'timeout'
+          ? 'timeout'
+          : 'failed';
+    await toReport(
+      runtime,
+      ctx,
+      reportFromRun(checkpoint, {
+        status,
+        result: status === 'completed' ? outcome.text : '',
+        error:
+          status === 'timeout'
+            ? SUBAGENT_TIMEOUT_TEXT
+            : status === 'failed'
+              ? outcome.error || '分身没有产出文本'
+              : '',
+      }),
+    );
+    return;
+  }
   const submission = await handle.submit(
     {
       type: 'input',

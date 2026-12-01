@@ -64,6 +64,8 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   if (sessionKind === 'dm') {
     commonRules.push(
       '- 当前是你的主对话会话。需要与其他 Bot 简短同步或提问时调用 `send_message`；需要让对方异步独立完成一项有明确验收标准的任务并回收回执时调用 `assign_task`（也可用 `message_task`、`cancel_task`、`list_tasks`、`list_bots`）。',
+      '- 需要自己并发或后台拆分执行子任务时，可调用 `spawn_subagent`（以及 `cancel_subagent`）；支持用 `continueId` 向运行中分身追加说明或续用已结束分身。',
+      '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
     );
   } else if (sessionKind === 'assignment') {
     commonRules.push(
@@ -75,6 +77,11 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     commonRules.push(
       `- 当前是私有分身执行会话（分身 #${taskId || 'unknown'}），专注完成分配给你的子任务，不要再向外派单、开分身或给其他 Bot 传话。`,
       '- 可在关键节点调用 `report_to_user`；完成后请输出清晰的最终结果。',
+    );
+  } else if (sessionKind === 'routine') {
+    commonRules.push(
+      `- 当前是定时任务执行会话（${taskId || 'sched'}）。专注在本轮内完成能够独立完成的工作，不要在这里派发任务、开分身、给其他 Bot 发消息，也不要新建/修改/触发/删除定时任务。`,
+      '- 收尾时务必调用 `routine_complete({ notify, summary })` 结构化结束本轮：如果一切正常无需打扰用户，传 `notify: false`；如果有结果、告警或需要主对话接手处理，传 `notify: true` 并把关键结论写进 `summary`。',
     );
   }
 

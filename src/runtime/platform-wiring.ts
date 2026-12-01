@@ -184,6 +184,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     noteActivity: (botIds) => activityFeed.noteActivity(botIds, 'task'),
     deliverAcpTaskMessage: (input) => conversations.deliverAcpTaskMessage(input),
+    abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
+    hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
+    deliverAcpSubagentMessage: (input) => conversations.deliverAcpSubagentMessage(input),
   });
   let conversations!: ConversationService;
   const uploads = new UploadsService({
@@ -202,28 +205,31 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     next: { model?: ModelRef; thinkingLevel?: ThinkingLevel; contextTokens?: number },
   ): void => {
     workItemBySessionStmt ??= host.db.db.prepare(
-      `SELECT id, kind, meta FROM work_items
+      `SELECT id, kind, meta, owner_bot_id, executor_bot_id FROM work_items
         WHERE session_conversation_id = ? AND kind IN ('assignment', 'subagent')
         ORDER BY created_at DESC, COALESCE(round, 1) DESC, rowid DESC
         LIMIT 1`,
     );
     const row = workItemBySessionStmt.get(conversationId) as
-      | { id: unknown; kind: unknown; meta: unknown }
+      | { id: unknown; kind: unknown; meta: unknown; owner_bot_id: unknown; executor_bot_id: unknown }
       | undefined;
     if (!row) return;
     const workId = String(row.id);
     const kind = String(row.kind);
+    const botId = kind === 'assignment' ? String(row.executor_bot_id ?? '') : String(row.owner_bot_id ?? '');
+    const isAcp = Boolean(botId && host.store.getBot(botId)?.acpAgentId?.trim());
     const existing = workRuntimeMetaOf(row.meta);
     const patch: WorkRuntimeMetaPatch = {};
 
-    const nextModel = next.model ?? existing.model;
+    const nextModel = isAcp ? undefined : (next.model ?? existing.model);
     if (
+      !isAcp &&
       next.model &&
       (next.model.provider !== existing.model?.provider || next.model.modelId !== existing.model?.modelId)
     ) {
       patch.model = next.model;
     }
-    if (next.thinkingLevel && next.thinkingLevel !== existing.thinkingLevel) {
+    if (!isAcp && next.thinkingLevel && next.thinkingLevel !== existing.thinkingLevel) {
       patch.thinkingLevel = next.thinkingLevel;
     }
     if (next.contextTokens !== undefined) {
@@ -233,7 +239,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       }
     }
     const modelChanged = patch.model !== undefined;
-    if (nextModel && (modelChanged || existing.contextWindow === undefined)) {
+    if (!isAcp && nextModel && (modelChanged || existing.contextWindow === undefined)) {
       const rawWindow = host.models.contextWindow(nextModel);
       if (typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0) {
         const roundedWindow = Math.round(rawWindow);
@@ -347,6 +353,40 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     refreshMemory: host.refreshMemory,
     toThreadEntry: host.toThreadEntry,
   });
+  const isAcpBot = (botId: string) => Boolean(host.store.getBot(botId)?.acpAgentId?.trim());
+  const runAcpWorker = async (input: {
+    conversationId: string;
+    botId: string;
+    modelPrompt: string;
+    displayText: string;
+    sessionKind: 'assignment' | 'subagent' | 'routine';
+    taskId: string;
+    fromBotId?: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    missingConversationLabel: string;
+  }) => {
+    const bot = host.store.getBot(input.botId);
+    if (!bot?.acpAgentId?.trim()) {
+      return { status: 'failed' as const, text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
+    }
+    const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
+    if (!conversation) {
+      return { status: 'failed' as const, text: '', error: `${input.missingConversationLabel}: ${input.conversationId}` };
+    }
+    return await conversations.runAcpWorkerTurn({
+      conversation,
+      conversationId: input.conversationId,
+      bot,
+      modelPrompt: input.modelPrompt,
+      displayText: input.displayText,
+      sessionKind: input.sessionKind,
+      taskId: input.taskId,
+      ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
+      timeoutMs: input.timeoutMs,
+      signal: input.signal,
+    });
+  };
   const scheduler = new SchedulerService({
     db: host.db,
     store: host.store,
@@ -362,12 +402,27 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     createTaskWorkerConversation: host.createTaskWorkerConversation,
     workTask: host.workTask,
     abortConversation: async (conversationId) => {
+      await conversations.abortAcpIfActive(conversationId);
       const conv = await host.harness().conversation(conversationIdOf(conversationId), ctx);
       if (conv) {
         host.releaseApprovals(conversationId);
         await conv.abort(ctx, { background: true });
       }
     },
+    isAcpBot,
+    deliverAcpRoutineWake: (input) => conversations.deliverAcpRoutineWake(input),
+    runAcpWatchCheck: (input) =>
+      runAcpWorker({
+        conversationId: input.conversationId,
+        botId: input.botId,
+        modelPrompt: input.prompt,
+        displayText: input.title,
+        sessionKind: 'routine',
+        taskId: `sched:check:${input.scheduleId}`,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        missingConversationLabel: '检查会话丢失',
+      }),
   });
   const workRuntime = new WorkRuntime({
     db: host.db,
@@ -394,20 +449,11 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     onWorkStatusChange: host.handleWorkStatusChange,
     isConversationRecovering: (conversationId) => conversations.isRecovering(conversationId),
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
-    isAcpBot: (botId) => Boolean(host.store.getBot(botId)?.acpAgentId?.trim()),
-    runAcpAssignment: async (input) => {
-      const bot = host.store.getBot(input.botId);
-      if (!bot?.acpAgentId?.trim()) {
-        return { status: 'failed', text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
-      }
-      const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
-      if (!conversation) {
-        return { status: 'failed', text: '', error: `任务会话丢失: ${input.conversationId}` };
-      }
-      return await conversations.runAcpWorkerTurn({
-        conversation,
+    isAcpBot,
+    runAcpAssignment: (input) =>
+      runAcpWorker({
         conversationId: input.conversationId,
-        bot,
+        botId: input.botId,
         modelPrompt: input.spec,
         displayText: input.title,
         sessionKind: 'assignment',
@@ -415,8 +461,33 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
         fromBotId: input.fromBotId,
         timeoutMs: input.timeoutMs,
         signal: input.signal,
-      });
-    },
+        missingConversationLabel: '任务会话丢失',
+      }),
+    runAcpSubagent: (input) =>
+      runAcpWorker({
+        conversationId: input.conversationId,
+        botId: input.botId,
+        modelPrompt: input.spec,
+        displayText: input.title,
+        sessionKind: 'subagent',
+        taskId: input.workId,
+        fromBotId: input.botId,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        missingConversationLabel: '分身会话丢失',
+      }),
+    runAcpRoutine: (input) =>
+      runAcpWorker({
+        conversationId: input.conversationId,
+        botId: input.botId,
+        modelPrompt: input.prompt,
+        displayText: input.title,
+        sessionKind: 'routine',
+        taskId: `sched:${input.scheduleId}`,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        missingConversationLabel: '定时任务工作会话丢失',
+      }),
     deliverAcpReceipt: (input) => conversations.deliverAcpReceipt(input),
     now: host.workClock,
   });

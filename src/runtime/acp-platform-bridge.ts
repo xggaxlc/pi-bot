@@ -3,23 +3,50 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { McpServerStdio } from '@agentclientprotocol/sdk';
 import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
-import type { BotConfig } from '../domain/types.js';
+import {
+  scheduledDeliveryOf,
+  type BotConfig,
+  type ScheduledContext,
+  type ScheduledDelivery,
+  type ScheduledTask,
+  type ScheduledTaskRun,
+} from '../domain/types.js';
 import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';
+import type { RoutineCompletion } from './routine-outcome.js';
 import type { PluginServices } from './services.js';
 import {
   ASSIGNMENT_ASSIGN_REFUSAL,
   ASSIGNMENT_MESSAGE_TASK_REFUSAL,
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+  ASSIGNMENT_SPAWN_REFUSAL,
   SUBAGENT_ASSIGN_REFUSAL,
   SUBAGENT_MESSAGE_TASK_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
+  SUBAGENT_SPAWN_REFUSAL,
 } from './session-kind.js';
 
 const log = createLogger('acp-platform-bridge');
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BRIDGE_SESSIONS = 512;
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
+
+const ROUTINE_WORKER_REFUSAL =
+  '不能在定时任务执行会话内部新建、修改、触发或删除定时任务（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
+const ROUTINE_ASSIGN_REFUSAL_TEXT =
+  '定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。';
+const ROUTINE_MESSAGE_TASK_REFUSAL_TEXT =
+  '定时任务的执行会话里不能给已有任务补话，也不能让停住的任务继续。这一轮做完能做的；要追加要求或要它接着跑的，写进 routine_complete 的 summary（notify: true）交给主对话。';
+const ROUTINE_SEND_MESSAGE_REFUSAL_TEXT =
+  '定时任务的执行会话里不能给其他 Bot 发消息。把需要处理的结论写进 routine_complete 的 summary（notify: true），交给主对话决定。';
+const ROUTINE_SPAWN_REFUSAL_TEXT =
+  '定时任务的执行会话里不能开分身。执行类的活在这一轮做完能做的；做不完的、要修的，写进 routine_complete 的 summary（notify: true）交给主对话。';
+const NON_ROUTINE_COMPLETE_REFUSAL = 'routine_complete 只能在定时任务的执行会话里用。';
+
+export interface AcpPlatformBridgeOptions {
+  onRoutineComplete?: (conversationId: string, completion: RoutineCompletion) => void;
+}
 
 export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine';
 
@@ -47,6 +74,8 @@ const COMMON_TOOL_NAMES = new Set([
   'send_file',
   'list_bots',
   'list_tasks',
+  'routine_list',
+  'routine_history',
 ]);
 
 const DM_ONLY_TOOL_NAMES = new Set([
@@ -54,10 +83,33 @@ const DM_ONLY_TOOL_NAMES = new Set([
   'assign_task',
   'message_task',
   'cancel_task',
+  'spawn_subagent',
+  'cancel_subagent',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
 ]);
 
 const WORKER_ONLY_TOOL_NAMES = new Set([
   'report_to_user',
+]);
+
+const ROUTINE_ONLY_TOOL_NAMES = new Set([
+  'routine_complete',
+]);
+
+const ROUTINE_WRITE_TOOL_NAMES = new Set([
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
 ]);
 
 function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<string> {
@@ -68,7 +120,85 @@ function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<str
   if (sessionKind === 'assignment' || sessionKind === 'subagent') {
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
+  if (sessionKind === 'routine') {
+    for (const name of ROUTINE_ONLY_TOOL_NAMES) allowed.add(name);
+  }
   return allowed;
+}
+
+function formatTs(ts: number | null | undefined, tz?: string): string {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleString('zh-CN', {
+      ...(tz ? { timeZone: tz } : {}),
+      hour12: false,
+    });
+  } catch {
+    return new Date(ts).toISOString();
+  }
+}
+
+function deliverText(deliver: ScheduledDelivery): string {
+  if (deliver === 'if_needed') return '有问题才通知（没事不打扰；有事送卡片并叫醒你跟进）';
+  if (deliver === 'wake') return '送卡片并叫醒你跟进';
+  return '只送卡片';
+}
+
+function formatScheduleLine(task: ScheduledTask): string {
+  const state = task.runningRunId
+    ? '执行中'
+    : task.checkRunId
+      ? '检查中'
+      : task.enabled
+        ? '启用中'
+        : '已暂停/已结束';
+  const intervalMin = `${Math.max(1, Math.round((task.everyMs ?? 0) / 60_000))} 分钟`;
+  const rawSpec =
+    task.kind === 'cron'
+      ? `cron: \`${task.cronExpr}\` (${task.timezone})`
+      : task.kind === 'every'
+        ? `every: ${intervalMin}`
+        : task.kind === 'watch'
+          ? `watch: 每 ${intervalMin}检查一次（有内容才开主运行）`
+          : `at: ${formatTs(task.atMs, task.timezone)}`;
+  const nextStr = task.enabled && task.nextRunAt ? formatTs(task.nextRunAt, task.timezone) : '无';
+  const lastStr = task.lastRunAt
+    ? `${formatTs(task.lastRunAt, task.timezone)} (${task.lastStatus ?? '未知'})`
+    : '从未执行';
+  return [
+    `- **${task.title}** (\`${task.id}\`) [${state}]`,
+    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}`,
+    `  下次触发：${nextStr} ｜ 上次执行：${lastStr}（累计 ${task.runCount} 次）`,
+    `  指令摘要：${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}${task.prompt.length > 120 ? '…' : ''}`,
+  ].join('\n');
+}
+
+function formatRunLine(run: ScheduledTaskRun, tz?: string): string {
+  const notified = run.notifiedAt
+    ? '已通知主对话'
+    : run.followUpSuppressedBy
+      ? `未通知（上一次跟进 ${run.followUpSuppressedBy} 还在进行）`
+      : run.notify === false
+        ? '未通知（无需找人）'
+        : '未通知';
+  const statusText = run.status === 'skipped' ? '跳过' : run.status;
+  const rawSummary =
+    run.status === 'skipped'
+      ? run.skipReason === 'overlap'
+        ? '上一次还在跑，这次跳过'
+        : run.skipReason === 'restart-miss'
+          ? '停机超过 15 分钟，这次不补跑'
+          : '这次跳过'
+      : run.status === 'completed'
+        ? run.result
+        : run.error || run.result;
+  const summary = rawSummary.replace(/\s+/g, ' ').slice(0, 140);
+  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${summary ? `\n  摘要：${summary}` : ''}`;
+}
+
+function requiredScheduleId(args: Record<string, unknown>): string | undefined {
+  const id = typeof args.id === 'string' ? args.id.trim() : '';
+  return id || undefined;
 }
 
 function parseSince(raw: unknown): number | undefined | 'invalid' {
@@ -243,6 +373,174 @@ function buildToolDefinitions(): McpToolDef[] {
         required: ['text'],
       },
     },
+    {
+      name: 'spawn_subagent',
+      description: renderPrompt('tools/spawn_subagent').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          spec: { type: 'string', description: '自包含的任务说明或追加要求：目标、现状、相关文件；分身看不到当前会话。' },
+          title: { type: 'string', description: '一句话标题，显示在工作卡上。' },
+          done: { type: 'string', description: '做完的判据，写给分身看。' },
+          continueId: {
+            type: 'string',
+            description: '向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。',
+          },
+          model: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },
+          thinkingLevel: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },
+        },
+        required: ['spec'],
+      },
+    },
+    {
+      name: 'cancel_subagent',
+      description: renderPrompt('tools/cancel_subagent').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runId: { type: 'string', description: '分身 id，spawn_subagent 返回的 sa… 那一串。' },
+          reason: { type: 'string', description: '可选，停掉的原因。' },
+        },
+        required: ['runId'],
+      },
+    },
+    {
+      name: 'routine_list',
+      description: renderPrompt('tools/routine_list').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
+    {
+      name: 'routine_create',
+      description: renderPrompt('tools/routine_create').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '定时任务的标题，一句话说明要做什么' },
+          prompt: { type: 'string', description: '每次触发时发给执行会话的完整指令' },
+          kind: { type: 'string', description: 'cron / every / at / watch；不传时按给的时间字段推断' },
+          cronExpr: { type: 'string', description: 'kind=cron：5 段 cron 表达式，如 "0 9 * * 1-5"' },
+          every: { type: 'string', description: 'kind=every / watch：固定间隔，如 "30m"、"2h"' },
+          at: { type: 'string', description: 'kind=at：一次性触发时间，ISO 时间或 "in 30m"' },
+          timezone: { type: 'string', description: 'IANA 时区，默认取平台设置的时区' },
+          enabled: { type: 'boolean', description: '创建后是否立即启用，默认启用' },
+          deleteAfterRun: { type: 'boolean', description: 'kind=at：跑完自动删除这个定时任务' },
+          context: { type: 'string', description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一次的执行会话）' },
+          deliver: {
+            type: 'string',
+            description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）',
+          },
+        },
+        required: ['title', 'prompt'],
+      },
+    },
+    {
+      name: 'routine_update',
+      description: renderPrompt('tools/routine_update').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+          title: { type: 'string', description: '新的标题' },
+          prompt: { type: 'string', description: '新的触发指令' },
+          kind: { type: 'string', description: '新的调度类型：cron / every / at / watch' },
+          cronExpr: { type: 'string', description: 'kind=cron：新的 5 段 cron 表达式' },
+          every: { type: 'string', description: 'kind=every / watch：新的固定间隔，如 "30m"' },
+          at: { type: 'string', description: 'kind=at：新的一次性触发时间' },
+          timezone: { type: 'string', description: '新的 IANA 时区' },
+          enabled: { type: 'boolean', description: 'true 启用 / false 暂停' },
+          deleteAfterRun: { type: 'boolean', description: 'kind=at：跑完是否自动删除' },
+          deliver: { type: 'string', description: '送达方式：if_needed / wake / card' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_pause',
+      description: renderPrompt('tools/routine_pause').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_resume',
+      description: renderPrompt('tools/routine_resume').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_delete',
+      description: renderPrompt('tools/routine_delete').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_run_now',
+      description: renderPrompt('tools/routine_run_now').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_cancel_run',
+      description: renderPrompt('tools/routine_cancel_run').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_history',
+      description: renderPrompt('tools/routine_history').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '定时任务 id（routine_list 可以查）' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'routine_complete',
+      description: renderPrompt('tools/routine_complete').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          notify: {
+            type: 'boolean',
+            description: 'true = 有需要用户知道或处理的问题，送到主对话由主对话处理；false = 没事，不找人。',
+          },
+          summary: {
+            type: 'string',
+            description: '一两句结论，写进执行记录；notify 为 true 时也是送到主对话的正文。',
+          },
+        },
+        required: ['notify', 'summary'],
+      },
+    },
   ];
 }
 
@@ -289,7 +587,10 @@ export class AcpPlatformBridge {
   private server: http.Server | undefined;
   private startPromise: Promise<string> | undefined;
 
-  constructor(private readonly getServices: () => PluginServices | undefined) {}
+  constructor(
+    private readonly getServices: () => PluginServices | undefined,
+    private readonly options: AcpPlatformBridgeOptions = {},
+  ) {}
 
   private ensureListening(): Promise<string> {
     if (this.startPromise) return this.startPromise;
@@ -321,7 +622,9 @@ export class AcpPlatformBridge {
     const baseUrl = await this.ensureListening();
     const existing = this.sessionsByConversation.get(context.conversationId);
     if (existing) {
+      this.sessionsByConversation.delete(context.conversationId);
       existing.context = { ...context };
+      this.sessionsByConversation.set(context.conversationId, existing);
       this.tokensByValue.set(existing.token, existing.context);
       return {
         name: 'pibot-platform',
@@ -338,6 +641,13 @@ export class AcpPlatformBridge {
     const savedContext = { ...context };
     this.sessionsByConversation.set(context.conversationId, { token, context: savedContext });
     this.tokensByValue.set(token, savedContext);
+    while (this.sessionsByConversation.size > MAX_BRIDGE_SESSIONS) {
+      const oldest = this.sessionsByConversation.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = this.sessionsByConversation.get(oldest);
+      this.sessionsByConversation.delete(oldest);
+      if (evicted) this.tokensByValue.delete(evicted.token);
+    }
 
     return {
       name: 'pibot-platform',
@@ -439,7 +749,12 @@ export class AcpPlatformBridge {
     if (!allowed.has(toolName)) {
       if (toolName === 'assign_task') {
         return {
-          text: context.sessionKind === 'subagent' ? SUBAGENT_ASSIGN_REFUSAL : ASSIGNMENT_ASSIGN_REFUSAL,
+          text:
+            context.sessionKind === 'subagent'
+              ? SUBAGENT_ASSIGN_REFUSAL
+              : context.sessionKind === 'routine'
+                ? ROUTINE_ASSIGN_REFUSAL_TEXT
+                : ASSIGNMENT_ASSIGN_REFUSAL,
           isError: true,
         };
       }
@@ -448,13 +763,46 @@ export class AcpPlatformBridge {
           text:
             context.sessionKind === 'subagent'
               ? SUBAGENT_MESSAGE_TASK_REFUSAL
-              : ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+              : context.sessionKind === 'routine'
+                ? ROUTINE_MESSAGE_TASK_REFUSAL_TEXT
+                : ASSIGNMENT_MESSAGE_TASK_REFUSAL,
           isError: true,
         };
       }
       if (toolName === 'send_message') {
         return {
-          text: context.sessionKind === 'subagent' ? SUBAGENT_SEND_MESSAGE_REFUSAL : ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+          text:
+            context.sessionKind === 'subagent'
+              ? SUBAGENT_SEND_MESSAGE_REFUSAL
+              : context.sessionKind === 'routine'
+                ? ROUTINE_SEND_MESSAGE_REFUSAL_TEXT
+                : ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+          isError: true,
+        };
+      }
+      if (toolName === 'spawn_subagent') {
+        return {
+          text:
+            context.sessionKind === 'subagent'
+              ? SUBAGENT_SPAWN_REFUSAL
+              : context.sessionKind === 'routine'
+                ? ROUTINE_SPAWN_REFUSAL_TEXT
+                : ASSIGNMENT_SPAWN_REFUSAL,
+          isError: true,
+        };
+      }
+      if (ROUTINE_WRITE_TOOL_NAMES.has(toolName)) {
+        return {
+          text:
+            context.sessionKind === 'routine'
+              ? ROUTINE_WORKER_REFUSAL
+              : '当前会话不能修改或触发定时任务，请在主对话中操作。',
+          isError: true,
+        };
+      }
+      if (toolName === 'routine_complete') {
+        return {
+          text: NON_ROUTINE_COMPLETE_REFUSAL,
           isError: true,
         };
       }
@@ -487,6 +835,30 @@ export class AcpPlatformBridge {
         return await this.runCancelTaskTool(services, bot.id, args);
       case 'report_to_user':
         return await this.runReportToUserTool(services, bot.id, context.conversationId, args);
+      case 'spawn_subagent':
+        return await this.runSpawnSubagentTool(services, context.conversationId, args);
+      case 'cancel_subagent':
+        return await this.runCancelSubagentTool(services, bot.id, args);
+      case 'routine_list':
+        return this.runRoutineListTool(services, bot);
+      case 'routine_create':
+        return await this.runRoutineCreateTool(services, bot, args);
+      case 'routine_update':
+        return await this.runRoutineUpdateTool(services, bot, args);
+      case 'routine_pause':
+        return await this.runRoutinePauseTool(services, bot, args);
+      case 'routine_resume':
+        return await this.runRoutineResumeTool(services, bot, args);
+      case 'routine_delete':
+        return await this.runRoutineDeleteTool(services, bot, args);
+      case 'routine_run_now':
+        return await this.runRoutineRunNowTool(services, bot, args);
+      case 'routine_cancel_run':
+        return await this.runRoutineCancelRunTool(services, bot, args);
+      case 'routine_history':
+        return this.runRoutineHistoryTool(services, bot, args);
+      case 'routine_complete':
+        return this.runRoutineCompleteTool(context.conversationId, args);
       default:
         return { text: `Error: 未知工具 ${toolName}`, isError: true };
     }
@@ -751,5 +1123,229 @@ export class AcpPlatformBridge {
       questions: Array.isArray(args.questions) ? (args.questions as never) : undefined,
     });
     return { text: result.message, isError: !result.ok };
+  }
+
+  private async runSpawnSubagentTool(
+    services: PluginServices,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.spawnSubagent({
+      conversationId,
+      spec: typeof args.spec === 'string' ? args.spec.trim() : '',
+      title: typeof args.title === 'string' ? args.title : undefined,
+      done: typeof args.done === 'string' ? args.done : undefined,
+      continueId: typeof args.continueId === 'string' ? args.continueId : undefined,
+      model: typeof args.model === 'string' ? args.model : undefined,
+      thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private async runCancelSubagentTool(
+    services: PluginServices,
+    fromBotId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.cancelSubagent({
+      runId: typeof args.runId === 'string' ? args.runId.trim() : '',
+      reason: typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined,
+      fromBotId,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private runRoutineListTool(services: PluginServices, bot: BotConfig): BridgeToolResult {
+    const list = services.listScheduledTasks(bot.id);
+    if (list.length === 0) {
+      return { text: `当前 Bot（${bot.name}）还没有任何定时任务。` };
+    }
+    return {
+      text: `当前 Bot（${bot.name}）共有 ${list.length} 个定时任务：\n\n${list.map(formatScheduleLine).join('\n\n')}`,
+    };
+  }
+
+  private async runRoutineCreateTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const context = args.context === 'fresh' || args.context === 'continue' ? (args.context as ScheduledContext) : undefined;
+    const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
+    const res = await services.createScheduledTask({
+      botId: bot.id,
+      title: typeof args.title === 'string' ? args.title : '',
+      prompt: typeof args.prompt === 'string' ? args.prompt : '',
+      kind: typeof args.kind === 'string' ? args.kind : undefined,
+      cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : undefined,
+      every: typeof args.every === 'string' ? args.every : undefined,
+      at: typeof args.at === 'string' ? args.at : undefined,
+      timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
+      enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+      deleteAfterRun: typeof args.deleteAfterRun === 'boolean' ? args.deleteAfterRun : undefined,
+      ...(context ? { context } : {}),
+      ...(deliver ? { deliver } : {}),
+      createdBy: 'bot',
+    });
+    if (res.ok === false) {
+      return { text: `创建定时任务失败：${res.message}`, isError: true };
+    }
+    const s = res.schedule;
+    return {
+      text:
+        `已创建定时任务「${s.title}」（ID: \`${s.id}\`）：\n` +
+        `- 计划：${s.scheduleSummary}（时区：${s.timezone}）\n` +
+        `- 状态：${s.enabled ? '已启用' : '已暂停'}\n` +
+        `- 下次执行：${formatTs(s.nextRunAt, s.timezone)}\n` +
+        `- 送达：${deliverText(s.deliver)}`,
+    };
+  }
+
+  private async runRoutineUpdateTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
+    const res = await services.updateScheduledTask(
+      id,
+      {
+        title: typeof args.title === 'string' ? args.title : undefined,
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        kind: typeof args.kind === 'string' ? args.kind : undefined,
+        cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : undefined,
+        every: typeof args.every === 'string' ? args.every : undefined,
+        at: typeof args.at === 'string' ? args.at : undefined,
+        timezone: typeof args.timezone === 'string' ? args.timezone : undefined,
+        enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+        deleteAfterRun: typeof args.deleteAfterRun === 'boolean' ? args.deleteAfterRun : undefined,
+        ...(deliver ? { deliver } : {}),
+      },
+      bot.id,
+    );
+    if (res.ok === false) {
+      return { text: `更新失败：${res.message}`, isError: true };
+    }
+    const s = res.schedule;
+    return {
+      text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}。`,
+    };
+  }
+
+  private async runRoutinePauseTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const res = await services.pauseScheduledTask(id, bot.id);
+    if (res.ok === false) return { text: res.message, isError: true };
+    return { text: `已暂停定时任务「${res.schedule.title}」（\`${res.schedule.id}\`）。` };
+  }
+
+  private async runRoutineResumeTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const res = await services.resumeScheduledTask(id, bot.id);
+    if (res.ok === false) return { text: res.message, isError: true };
+    return {
+      text: `已恢复定时任务「${res.schedule.title}」（\`${res.schedule.id}\`），下次执行：${formatTs(res.schedule.nextRunAt, res.schedule.timezone)}。`,
+    };
+  }
+
+  private async runRoutineDeleteTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const res = await services.deleteScheduledTask(id, bot.id);
+    return { text: res.message, isError: !res.ok };
+  }
+
+  private async runRoutineRunNowTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const res = await services.triggerScheduledTaskNow(id, bot.id);
+    if (res.ok === false) return { text: res.message, isError: true };
+    return {
+      text: `已立即启动定时任务「${res.schedule.title}」（运行 ID: \`${res.run.id}\`）。正在独立后台会话中执行，完成后会自动发通知回到当前会话。`,
+    };
+  }
+
+  private async runRoutineCancelRunTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const res = await services.cancelScheduledTaskRun(id, bot.id);
+    return { text: res.message, isError: !res.ok };
+  }
+
+  private runRoutineHistoryTool(
+    services: PluginServices,
+    bot: BotConfig,
+    args: Record<string, unknown>,
+  ): BridgeToolResult {
+    const id = requiredScheduleId(args);
+    if (!id) {
+      return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
+    }
+    const owned = services.listScheduledTasks(bot.id).find((item) => item.id === id);
+    if (!owned) {
+      return { text: `未找到属于当前 Bot 的定时任务 \`${id}\`。`, isError: true };
+    }
+    const runs = services.listScheduledTaskRuns(id, 10);
+    if (runs.length === 0) {
+      return { text: `定时任务「${owned.title}」（\`${id}\`）尚无执行记录。` };
+    }
+    return {
+      text: `定时任务「${owned.title}」（\`${id}\`）最近 ${runs.length} 次执行记录：\n\n${runs.map((r) => formatRunLine(r, owned.timezone)).join('\n')}`,
+    };
+  }
+
+  private runRoutineCompleteTool(
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): BridgeToolResult {
+    if (typeof args.notify !== 'boolean') {
+      return { text: 'notify 必须是 true 或 false。', isError: true };
+    }
+    const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+    if (!summary) {
+      return { text: 'summary 不能为空：写一两句结论。', isError: true };
+    }
+    this.options.onRoutineComplete?.(conversationId, { notify: args.notify, summary });
+    return {
+      text: args.notify
+        ? '已记录：这次会送到主对话，由主对话处理。本轮到此结束，不要再输出正文。'
+        : '已记录：这次不找人，结论只进执行记录。本轮到此结束，不要再输出正文。',
+    };
   }
 }

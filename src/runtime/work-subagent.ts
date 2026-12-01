@@ -5,7 +5,7 @@ import { ConversationBusy, ConversationIdle } from '@earendil-works/pi-durable';
 import type { Conversation } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import { resolveSettings } from '../domain/settings.js';
-import { THINKING_LEVELS, type ModelRef, type SubagentRun, type ThinkingLevel } from '../domain/types.js';
+import { THINKING_LEVELS, type BotConfig, type ModelRef, type SubagentRun, type ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
@@ -104,7 +104,7 @@ function resolveConfiguredSubagentModel(
 /** 解析本轮分身记录到台账上的模型/思考等级，以及（若有覆写）传给执行会话的值。 */
 function resolveSubagentModelAndThinking(params: {
   models: ModelManager | undefined;
-  bot: Parameters<typeof effectiveThinkingLevel>[0];
+  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string };
   rawModel?: string;
   rawThinking?: string;
   inheritedModel?: ModelRef;
@@ -113,13 +113,23 @@ function resolveSubagentModelAndThinking(params: {
   | {
       ok: true;
       model?: ModelRef;
-      thinkingLevel: ThinkingLevel;
+      thinkingLevel?: ThinkingLevel;
       contextWindow?: number;
       sessionModel?: ModelRef;
       sessionThinkingLevel?: ThinkingLevel;
     }
   | { ok: false; message: string } {
   const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking } = params;
+  if (bot.acpAgentId?.trim()) {
+    if ((rawModel ?? '').trim() || (rawThinking ?? '').trim()) {
+      return {
+        ok: false,
+        message:
+          '外部 ACP 智能体的分身默认继承当前 Bot 的 ACP 模型与思考等级，暂不支持在 spawn_subagent 中覆写 model 或 thinkingLevel。',
+      };
+    }
+    return { ok: true };
+  }
   const thinkingParsed = parseRequestedThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
 
@@ -261,10 +271,68 @@ export async function steerSubagentRun(input: {
   text: string;
   mode?: 'steer' | 'followUp';
   source?: 'bot' | 'user';
+  acp?: {
+    conversationId: string;
+    bot: BotConfig;
+    hasActiveRun: (conversationId: string) => boolean;
+    deliver: NonNullable<WorkDeps['deliverAcpSubagentMessage']>;
+  };
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
   // One token for both attempts: the busy one was never admitted, so the retry must not look like a second message.
   const requestId = subagentSteerRequestId(input.runId, randomUUID());
   const requestedMode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
+  const idleRefusal = (): { ok: boolean; message: string } => ({
+    ok: false,
+    message:
+      input.source === 'user'
+        ? `分身 #${input.runId} 当前未在执行或已结束，这次没有追加。`
+        : `分身 #${input.runId} 正在收尾或已结束，这次没有插进这轮；请稍等回执后再用 continueId 接着做。`,
+  });
+  if (input.acp) {
+    if (!input.acp.hasActiveRun(input.acp.conversationId)) {
+      return idleRefusal();
+    }
+    await input.conversation.submit(
+      {
+        type: 'write',
+        requestId,
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: input.botId,
+            to: input.botId,
+            text: input.text,
+            direction: 'request',
+            taskId: input.runId,
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+    await input.acp.deliver({
+      conversation: input.conversation,
+      conversationId: input.acp.conversationId,
+      bot: input.acp.bot,
+      modelPrompt: neutralizeIdentityPrefixes(input.text),
+      displayText: input.text,
+      mode: requestedMode,
+      fromBotId: input.botId,
+    });
+    const when = requestedMode === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+    if (input.source === 'user') {
+      return {
+        ok: true,
+        runId: input.runId,
+        message: `已向分身 #${input.runId} 追加指示（${requestedMode}）。${when}`,
+      };
+    }
+    return {
+      ok: true,
+      runId: input.runId,
+      message: `已插话到分身 #${input.runId}（${requestedMode}）。${when}${SUBAGENT_STOP}`,
+    };
+  }
   const send = (whenBusy: 'steer' | 'followUp') =>
     input.conversation.submit(
       {
@@ -288,13 +356,6 @@ export async function steerSubagentRun(input: {
       },
       ctx,
     );
-  const idleRefusal = (): { ok: boolean; message: string } => ({
-    ok: false,
-    message:
-      input.source === 'user'
-        ? `分身 #${input.runId} 当前未在执行或已结束，这次没有追加。`
-        : `分身 #${input.runId} 正在收尾或已结束，这次没有插进这轮；请稍等回执后再用 continueId 接着做。`,
-  });
   let used: 'steer' | 'followUp' = requestedMode;
   try {
     if (requestedMode === 'followUp') {
@@ -336,7 +397,8 @@ export async function steerSubagentRun(input: {
  * and rejects queued/terminal runs rather than jumping ahead of the main spec or launching an orphan run.
  */
 export async function messageSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness' | 'threads' | 'refreshBeforeDispatch'>,
+  deps: Pick<WorkDeps, 'db' | 'harness' | 'threads' | 'refreshBeforeDispatch'> &
+    Partial<Pick<WorkDeps, 'store' | 'hasActiveAcpRun' | 'deliverAcpSubagentMessage'>>,
   input: { runId: string; text: string; mode?: 'steer' | 'followUp' },
 ): Promise<{ ok: boolean; message: string; runId?: string }> {
   const run = deps.db.getSubagent(input.runId);
@@ -372,6 +434,16 @@ export async function messageSubagentRun(
   if (parentWorkOrderIsTerminal(deps, latest.parentConversationId)) {
     return { ok: false, message: '所属任务已经结束，不能再追加指示。' };
   }
+  const bot = deps.store?.getBot(latest.botId);
+  const acp =
+    bot?.acpAgentId?.trim() && latest.subagentConversationId && deps.hasActiveAcpRun && deps.deliverAcpSubagentMessage
+      ? {
+          conversationId: latest.subagentConversationId,
+          bot,
+          hasActiveRun: deps.hasActiveAcpRun,
+          deliver: deps.deliverAcpSubagentMessage,
+        }
+      : undefined;
   return steerSubagentRun({
     runId: latest.id,
     conversation,
@@ -379,6 +451,7 @@ export async function messageSubagentRun(
     text,
     mode: input.mode,
     source: 'user',
+    ...(acp ? { acp } : {}),
   });
 }
 
@@ -398,7 +471,8 @@ export async function messageSubagentRun(
  * order not terminal → tip of its chain → session still there.
  */
 export async function spawnSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models' | 'events'>,
+  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models' | 'events'> &
+    Partial<Pick<WorkDeps, 'hasActiveAcpRun' | 'deliverAcpSubagentMessage'>>,
   handlers: SubagentHandlers,
   input: {
     conversationId: string;
@@ -515,7 +589,16 @@ export async function spawnSubagentRun(
         message: `分身 #${prev.id} 正在运行中，插话不能更换 model 或 thinkingLevel；如需指定请省略这两个参数，或等本轮结束后继续。`,
       };
     }
-    return steerSubagentRun({ runId: prev.id, conversation, botId: bot.id, text: fullSpec });
+    const acp =
+      bot.acpAgentId?.trim() && prev.subagentConversationId && deps.hasActiveAcpRun && deps.deliverAcpSubagentMessage
+        ? {
+            conversationId: prev.subagentConversationId,
+            bot,
+            hasActiveRun: deps.hasActiveAcpRun,
+            deliver: deps.deliverAcpSubagentMessage,
+          }
+        : undefined;
+    return steerSubagentRun({ runId: prev.id, conversation, botId: bot.id, text: fullSpec, ...(acp ? { acp } : {}) });
   }
 
   const resolved = resolveSubagentModelAndThinking({
@@ -551,7 +634,7 @@ export async function spawnSubagentRun(
 
 /** Abort a live subagent run (including its session for continuation rounds) and mark the row cancelled. */
 export async function cancelSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness'> & Partial<Pick<WorkDeps, 'events'>>,
+  deps: Pick<WorkDeps, 'db' | 'harness'> & Partial<Pick<WorkDeps, 'events' | 'abortAcpConversation'>>,
   input: { runId: string; reason?: string; fromBotId?: string },
 ): Promise<{ ok: boolean; message: string }> {
   const run = deps.db.getSubagent(input.runId);
@@ -568,6 +651,7 @@ export async function cancelSubagentRun(
   }
   if (run.subagentConversationId) {
     try {
+      await deps.abortAcpConversation?.(run.subagentConversationId);
       const conversation = await harness.conversation(conversationIdOf(run.subagentConversationId), ctx);
       // Load-bearing for a continuation round (D149): its harness task does **not** own the session — the first
       // round's (now terminal) task does — so `abortTask` above stops nothing that runs inside it. Only this abort

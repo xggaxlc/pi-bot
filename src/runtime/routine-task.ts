@@ -74,6 +74,23 @@ export interface RoutineTaskDeps {
     runtimeTaskId: TaskId;
   }) => Promise<{ conversationId: string; created: boolean }>;
   liveFailure: (conversationId: string) => Promise<string | undefined>;
+  isAcpBot?: (botId: string) => boolean;
+  abortConversation?: (conversationId: string) => Promise<void>;
+  runAcpWatchCheck?: (input: {
+    conversationId: string;
+    botId: string;
+    scheduleId: string;
+    checkRunId: string;
+    title: string;
+    prompt: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }) => Promise<{
+    status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+    text: string;
+    error?: string;
+    routineCompletion?: RoutineCompletion;
+  }>;
 }
 
 /** `app.routine` 的任务名。它是 S-d 之后唯一的定时时钟：每只启用的计划一只，长期睡着。 */
@@ -381,7 +398,111 @@ export class RoutineTaskDefinition {
             return;
           }
 
+          const isAcpWatch = Boolean(this.deps.isAcpBot?.(schedule.botId) && this.deps.runAcpWatchCheck);
           const conversationId = cp.conversationId;
+          if (isAcpWatch) {
+            if (conversationId !== null && cp.submitted) {
+              await this.settleWatchCheck(
+                schedule,
+                cp,
+                { status: 'failed', result: '', error: '检查执行因服务重启中断' },
+                ctx,
+              );
+              await backToWait();
+              return;
+            }
+            let opened = conversationId;
+            if (opened === null) {
+              const created = await this.deps.createTaskWorkerConversation({
+                botId: schedule.botId,
+                boardTaskId: watchCheckThreadId(schedule.id),
+                title: `[检查] ${schedule.title}`,
+                depth: 1,
+                runtimeTaskId: runtime.taskId,
+              });
+              opened = created.conversationId;
+            }
+            const worker = await runtime.conversation(conversationIdOf(opened), ctx);
+            if (!worker) {
+              await this.settleWatchCheck(
+                schedule,
+                { ...cp, conversationId: opened },
+                { status: 'failed', result: '', error: `检查会话 ${opened} 不存在` },
+                ctx,
+              );
+              await backToWait();
+              return;
+            }
+            const prompt = this.deps.renderRoutineExecutionPrompt(
+              {
+                title: schedule.title,
+                prompt: schedule.prompt,
+                timezone: schedule.timezone,
+                scheduleSummary: schedule.scheduleSummary,
+                trigger: 'scheduled',
+              },
+              this.deps.now(),
+            );
+            await worker.submit(
+              {
+                type: 'write',
+                requestId: `sched-check:${cp.checkRunId}`,
+                entry: { kind: 'app.chat', data: { author: 'system', text: prompt, at: this.deps.now() } },
+              },
+              ctx,
+            );
+            const nextCp: Extract<RoutineCheckpoint, { phase: 'check' }> = {
+              ...cp,
+              conversationId: opened,
+              submitted: true,
+            };
+            await runtime.commit(() => ({ status: 'running' as const, checkpoint: nextCp }), ctx);
+
+            const outcome = await this.deps.runAcpWatchCheck!({
+              conversationId: opened,
+              botId: schedule.botId,
+              scheduleId: schedule.id,
+              checkRunId: cp.checkRunId,
+              title: schedule.title,
+              prompt,
+              timeoutMs: Math.max(1000, cp.deadlineAt - this.deps.now()),
+              signal: ctx.abortSignal,
+            });
+            if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+              return;
+            }
+            if (outcome.status === 'timeout') {
+              await this.settleWatchCheck(
+                schedule,
+                nextCp,
+                { status: 'failed', result: '', error: `检查超时（${this.deps.timeoutMinFor(schedule.botId)} 分钟内没跑完）` },
+                ctx,
+              );
+              await backToWait();
+              return;
+            }
+            if (outcome.status === 'failed') {
+              await this.settleWatchCheck(
+                schedule,
+                nextCp,
+                { status: 'failed', result: '', error: outcome.error || '检查执行失败' },
+                ctx,
+              );
+              await backToWait();
+              return;
+            }
+            const completion = outcome.routineCompletion;
+            const result = completion ? completion.summary : outcome.text;
+            await this.settleWatchCheck(
+              schedule,
+              nextCp,
+              { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}) },
+              ctx,
+            );
+            await backToWait();
+            return;
+          }
+
           if (conversationId !== null && cp.submitted) {
             let record: SubmissionRecord | undefined;
             await runtime.commit(async (tx) => {
@@ -489,7 +610,12 @@ export class RoutineTaskDefinition {
         }
         // 检查还在飞时被 abort（pause / delete）：名额也得放，否则这只计划停用之后还占着一个并发位。
         const cp = task.state.checkpoint;
-        if (cp.phase === 'check') this.releaseCheckSlot(task.input.scheduleId, cp.checkRunId);
+        if (cp.phase === 'check') {
+          if (cp.conversationId) {
+            await this.deps.abortConversation?.(cp.conversationId).catch(() => {});
+          }
+          this.releaseCheckSlot(task.input.scheduleId, cp.checkRunId);
+        }
         await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
       },
     });

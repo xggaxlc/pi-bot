@@ -14,6 +14,7 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { MemoryStore } from '../memory/store.js';
 import { AcpPlatformBridge, type AcpBridgeSessionKind } from './acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from './acp-platform-prompt.js';
+import type { RoutineCompletion } from './routine-outcome.js';
 import {
   AcpClientError,
   AcpClientManager,
@@ -69,6 +70,15 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'report_to_user',
   'spawn_subagent',
   'cancel_subagent',
+  'routine_list',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
+  'routine_history',
   'routine_complete',
 ]);
 
@@ -170,6 +180,7 @@ interface ActiveDirectConversation {
   toolsById: Map<string, TrackedDirectTool>;
   contextTokens?: number;
   contextWindow?: number;
+  routineCompletion?: RoutineCompletion;
   lastTurnResult?: { ok: boolean; text: string; error?: string; cancelled?: boolean };
   flushTimer?: ReturnType<typeof setTimeout>;
   loopPromise?: Promise<void>;
@@ -228,6 +239,7 @@ export interface AcpWorkerTurnOutcome {
   status: 'completed' | 'failed' | 'timeout' | 'cancelled';
   text: string;
   error?: string;
+  routineCompletion?: RoutineCompletion;
 }
 
 export class AcpDirectChatRunner {
@@ -240,7 +252,14 @@ export class AcpDirectChatRunner {
 
   constructor(private readonly deps: AcpDirectChatRunnerDeps) {
     this.manager = deps.manager ?? globalAcpManager;
-    this.bridge = deps.services ? new AcpPlatformBridge(deps.services) : undefined;
+    this.bridge = deps.services
+      ? new AcpPlatformBridge(deps.services, {
+          onRoutineComplete: (conversationId, completion) => {
+            const active = this.runs.get(conversationId);
+            if (active) active.routineCompletion = completion;
+          },
+        })
+      : undefined;
     this.unhookCleanup = registerAcpAuthCleanupHooks({
       onCloseAll: () => {
         void this.abortAll();
@@ -530,9 +549,6 @@ export class AcpDirectChatRunner {
     } finally {
       clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
-      if (!this.runs.has(input.conversationId)) {
-        this.bridge?.revokeConversation(input.conversationId);
-      }
     }
 
     if (timedOut) {
@@ -542,7 +558,11 @@ export class AcpDirectChatRunner {
       return { status: 'cancelled', text: active.lastTurnResult?.text ?? '' };
     }
     if (active.lastTurnResult?.ok) {
-      return { status: 'completed', text: active.lastTurnResult.text };
+      return {
+        status: 'completed',
+        text: active.lastTurnResult.text,
+        ...(active.routineCompletion ? { routineCompletion: active.routineCompletion } : {}),
+      };
     }
     return {
       status: 'failed',
@@ -565,6 +585,7 @@ export class AcpDirectChatRunner {
         run.partialThinking = '';
         run.toolOrder = [];
         run.toolsById.clear();
+        run.routineCompletion = undefined;
         const abortController = new AbortController();
         run.currentAbort = abortController;
         this.emitNow(conversationId, run);
@@ -666,6 +687,7 @@ export class AcpDirectChatRunner {
         prompt: item.modelPrompt,
         cwd,
         sessionId: sessionIdToUse,
+        sessionScope: conversationId,
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
         ...(item.timeoutSec ? { timeoutSec: item.timeoutSec } : {}),
@@ -805,7 +827,10 @@ export class AcpDirectChatRunner {
 
       const durationMs = Math.max(0, settledAt - startedAt);
       const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - startedAt) : undefined;
-      const finalText = result.text || (run.toolOrder.length > 0 ? '已完成外部操作。' : '');
+      const finalText =
+        result.text ||
+        run.routineCompletion?.summary ||
+        (run.toolOrder.length > 0 ? '已完成外部操作。' : '');
       const usage =
         result.usage ??
         (run.contextTokens !== undefined && run.contextWindow !== undefined
@@ -935,7 +960,7 @@ export class AcpDirectChatRunner {
     this.bridge?.revokeConversation(conversationId);
     const oldSessionId = await this.readStoredSessionId(conversationId);
     if (oldSessionId && bot.acpAgentId) {
-      await this.manager.evictSession(bot.acpAgentId, oldSessionId);
+      await this.manager.evictSession(bot.acpAgentId, oldSessionId, conversationId);
     }
     await this.persistSessionId(conversationId, undefined);
   }

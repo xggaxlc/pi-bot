@@ -18,9 +18,10 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { BotConfig, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
+import type { RoutineCompletion } from './routine-outcome.js';
 import { RoutineDelivery } from './routine-delivery.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
 import { shouldDeliverRunResult } from './routine-delivery.js';
@@ -95,6 +96,29 @@ export interface SchedulerDeps {
   workTask: () => WorkTask;
   now?: () => number;
   minEveryMs?: number;
+  isAcpBot?: (botId: string) => boolean;
+  deliverAcpRoutineWake?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+  }) => Promise<void> | void;
+  runAcpWatchCheck?: (input: {
+    conversationId: string;
+    botId: string;
+    scheduleId: string;
+    checkRunId: string;
+    title: string;
+    prompt: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }) => Promise<{
+    status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+    text: string;
+    error?: string;
+    routineCompletion?: RoutineCompletion;
+  }>;
 }
 
 export class SchedulerService {
@@ -120,6 +144,7 @@ export class SchedulerService {
       ensureDmThread: deps.ensureDmThread,
       subscribe: deps.subscribe,
       refreshBeforeDispatch: deps.refreshBeforeDispatch,
+      deliverAcpRoutineWake: (input) => gateway.deps.deliverAcpRoutineWake?.(input),
       now: () => this.now(),
       settleWorkRun: (info) => this.settleWorkRun(info),
     });
@@ -160,6 +185,15 @@ export class SchedulerService {
       },
       get liveFailure() {
         return gateway.deps.liveFailure;
+      },
+      get isAcpBot() {
+        return gateway.deps.isAcpBot;
+      },
+      get abortConversation() {
+        return gateway.deps.abortConversation;
+      },
+      get runAcpWatchCheck() {
+        return gateway.deps.runAcpWatchCheck;
       },
       harness: () => gateway.deps.harness(),
       now: () => gateway.now(),
