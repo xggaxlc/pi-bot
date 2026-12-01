@@ -338,7 +338,7 @@ test('所有带 forceMount 的 Dialog.Overlay 与 ImageLightbox 退场态都带 
     }
   }
 
-  assert.equal(overlays.length, 15, `预期 15 处 <Dialog.Overlay forceMount>，实际 ${overlays.length}`);
+  assert.equal(overlays.length, 17, `预期 17 处 <Dialog.Overlay forceMount>，实际 ${overlays.length}`);
   assert.deepEqual(offenders, []);
 
   const lightboxSource = readWebSource('features/dialogs/ImageLightbox.tsx');

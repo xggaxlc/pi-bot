@@ -20,6 +20,7 @@ import {
   upsertThreadIndexRows,
 } from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
+import { loadAcpConfig } from '../domain/acp-config.js';
 import { loadEnvironments } from '../domain/environments.js';
 import { loadMcpConfig } from '../domain/mcp-config.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -30,13 +31,14 @@ import { MODEL_ERROR_REASON } from './turn-limit.js';
 import {
   buildAgentChange,
   buildThreadInstructions,
+  renderAcpAgentsPrompt,
   renderMcpServersPrompt,
   renderRemoteEnvironmentsPrompt,
   type PromptFacts,
   type ThreadInstructionContext,
 } from './thread-instructions.js';
 
-export { renderMcpServersPrompt, renderRemoteEnvironmentsPrompt, type PromptFacts };
+export { renderAcpAgentsPrompt, renderMcpServersPrompt, renderRemoteEnvironmentsPrompt, type PromptFacts };
 
 const log = createLogger('threads');
 
@@ -251,6 +253,7 @@ export class ThreadService {
       peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
       remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
       mcp: renderMcpServersPrompt(loadMcpConfig()),
+      acp: renderAcpAgentsPrompt(loadAcpConfig()),
       extensions: this.userExtensions?.renderFrozenPromptForBot(bot.id) ?? '',
     };
   }

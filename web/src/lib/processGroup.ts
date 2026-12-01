@@ -79,6 +79,10 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   ext_test: '测试功能扩展',
   ext_apply: '启用功能扩展',
   ext_manage: '管理功能扩展',
+
+  // 外部 ACP 智能体
+  acp_list: '查看外部智能体',
+  acp_run: '委派外部智能体',
 };
 
 /** MCP 工具的注册名是 `mcp_<服务>_<工具>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`），统一叫外部工具。 */

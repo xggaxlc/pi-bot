@@ -1,0 +1,240 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS } from '../config.js';
+import type {
+  AcpAgentConfig,
+  AcpAgentInput,
+  AcpConfigFile,
+  AcpPermissionMode,
+} from '../contracts/acp.js';
+import { createLogger } from '../log.js';
+
+const log = createLogger('acp-config');
+
+export const ACP_DEFAULT_TIMEOUT_SEC = 600;
+export const ACP_MIN_TIMEOUT_SEC = 10;
+export const ACP_MAX_TIMEOUT_SEC = 3600;
+
+export const ACP_AUTH_REQUIRED_MESSAGE =
+  '该 ACP 智能体尚未完成授权，请前往「设置 → ACP 智能体」完成账号登录后重试。';
+
+const VALID_ACP_AGENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const VALID_PERMISSION_MODES: ReadonlySet<AcpPermissionMode> = new Set([
+  'auto_allow',
+  'read_only',
+  'deny_all',
+]);
+
+/** Env keys that must not be overridden by agent/terminal auth descriptors per ACP security guidelines. */
+const BLOCKED_TERMINAL_AUTH_ENV_KEYS = new Set([
+  'PATH',
+  'NODE_OPTIONS',
+  'PYTHONPATH',
+  'BASH_ENV',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'ALL_PROXY',
+  'SSL_CERT_FILE',
+  'NODE_EXTRA_CA_CERTS',
+]);
+
+export class AcpConfigValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AcpConfigValidationError';
+  }
+}
+
+export function isValidAcpAgentId(id: string): boolean {
+  return VALID_ACP_AGENT_ID_RE.test(id);
+}
+
+/** Resolves path to `acp.json`, respecting `PI_ACP_CONFIG_PATH` override. */
+export function resolveAcpConfigPath(): string {
+  if (process.env.PI_ACP_CONFIG_PATH?.trim()) {
+    return path.resolve(process.env.PI_ACP_CONFIG_PATH.trim());
+  }
+  return PATHS.acp;
+}
+
+/**
+ * Reads and parses `acp.json`.
+ * If the file does not exist or is empty/corrupt, safely returns `{ acpAgents: {} }`.
+ */
+export function loadAcpConfig(customPath?: string): AcpConfigFile {
+  const filePath = customPath || resolveAcpConfigPath();
+  if (!fs.existsSync(filePath)) {
+    return { acpAgents: {} };
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return { acpAgents: {} };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { acpAgents: {} };
+    }
+    const rawAgents = (parsed as { acpAgents?: unknown }).acpAgents;
+    if (!rawAgents || typeof rawAgents !== 'object' || Array.isArray(rawAgents)) {
+      return { ...(parsed as Record<string, unknown>), acpAgents: {} };
+    }
+    return parsed as AcpConfigFile;
+  } catch (error) {
+    log.warn(`reading acp.json from ${filePath} failed:`, error);
+    return { acpAgents: {} };
+  }
+}
+
+/** Atomically writes `acp.json` using a temp file with `0o600` permissions. */
+export function saveAcpConfig(config: AcpConfigFile, customPath?: string): void {
+  const filePath = customPath || resolveAcpConfigPath();
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const content = `${JSON.stringify(config, null, 2)}\n`;
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw error;
+  }
+}
+
+function assertNoControlChars(value: string, fieldLabel: string): void {
+  if (/[\0\r\n]/.test(value)) {
+    throw new AcpConfigValidationError(`${fieldLabel}不能包含空字节或换行符`);
+  }
+}
+
+export function normalizeAcpAgentInput(
+  input: AcpAgentInput,
+  existing?: AcpAgentConfig,
+): AcpAgentConfig {
+  const command = typeof input.command === 'string' ? input.command.trim() : '';
+  if (!command) {
+    throw new AcpConfigValidationError('命令 (command) 不能为空');
+  }
+  assertNoControlChars(command, '命令');
+
+  let args: string[] | undefined;
+  if (input.args !== undefined) {
+    if (!Array.isArray(input.args)) {
+      throw new AcpConfigValidationError('参数列表 (args) 必须是字符串数组');
+    }
+    args = input.args.map((arg) => {
+      if (typeof arg !== 'string') {
+        throw new AcpConfigValidationError('参数列表 (args) 中的每一项都必须是字符串');
+      }
+      assertNoControlChars(arg, '命令参数');
+      return arg;
+    });
+  } else if (existing?.args) {
+    args = [...existing.args];
+  }
+
+  let permissionMode: AcpPermissionMode = existing?.permissionMode ?? 'auto_allow';
+  if (input.permissionMode !== undefined) {
+    if (!VALID_PERMISSION_MODES.has(input.permissionMode)) {
+      throw new AcpConfigValidationError('权限策略必须是 auto_allow、read_only 或 deny_all');
+    }
+    permissionMode = input.permissionMode;
+  }
+
+  let timeoutSec = existing?.timeoutSec ?? ACP_DEFAULT_TIMEOUT_SEC;
+  if (input.timeoutSec !== undefined) {
+    if (!Number.isFinite(input.timeoutSec)) {
+      throw new AcpConfigValidationError('超时时间必须是有效数字');
+    }
+    timeoutSec = Math.min(
+      ACP_MAX_TIMEOUT_SEC,
+      Math.max(ACP_MIN_TIMEOUT_SEC, Math.floor(input.timeoutSec)),
+    );
+  }
+
+  const mergedEnv: Record<string, string> = { ...existing?.env };
+  if (Array.isArray(input.unsetEnvKeys)) {
+    for (const rawKey of input.unsetEnvKeys) {
+      if (typeof rawKey !== 'string') continue;
+      const key = rawKey.trim();
+      if (key) delete mergedEnv[key];
+    }
+  }
+  if (input.env !== undefined) {
+    if (!input.env || typeof input.env !== 'object' || Array.isArray(input.env)) {
+      throw new AcpConfigValidationError('环境变量 (env) 必须是键值对象');
+    }
+    for (const [rawKey, rawVal] of Object.entries(input.env)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      assertNoControlChars(key, '环境变量名');
+      if (typeof rawVal !== 'string') {
+        throw new AcpConfigValidationError(`环境变量 ${key} 的值必须是字符串`);
+      }
+      if (rawVal.includes('\0')) {
+        throw new AcpConfigValidationError(`环境变量 ${key} 的值不能包含空字节`);
+      }
+      mergedEnv[key] = rawVal;
+    }
+  }
+
+  const name = input.name !== undefined ? input.name.trim() : existing?.name;
+  const description =
+    input.description !== undefined ? input.description.trim() : existing?.description;
+  const cwd = input.cwd !== undefined ? input.cwd.trim() : existing?.cwd;
+  if (cwd) assertNoControlChars(cwd, '默认工作目录');
+  const defaultModel =
+    input.defaultModel !== undefined ? input.defaultModel.trim() : existing?.defaultModel;
+  const defaultThinkingLevel =
+    input.defaultThinkingLevel !== undefined
+      ? input.defaultThinkingLevel.trim()
+      : existing?.defaultThinkingLevel;
+
+  const enabled = input.enabled !== undefined ? Boolean(input.enabled) : existing?.enabled ?? true;
+
+  return {
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+    command,
+    ...(args && args.length > 0 ? { args } : {}),
+    ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
+    permissionMode,
+    timeoutSec,
+    enabled,
+  };
+}
+
+/**
+ * Strips loader/proxy/lookup environment overrides from agent-advertised terminal auth `env`
+ * per the ACP terminal authentication safety guidelines.
+ */
+export function filterSafeTerminalAuthEnv(
+  env: Record<string, string> | undefined,
+): Record<string, string> {
+  if (!env) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    const upper = key.toUpperCase();
+    if (
+      BLOCKED_TERMINAL_AUTH_ENV_KEYS.has(upper) ||
+      upper.startsWith('LD_') ||
+      upper.startsWith('DYLD_')
+    ) {
+      continue;
+    }
+    if (typeof value === 'string' && !value.includes('\0')) {
+      out[key] = value;
+    }
+  }
+  return out;
+}

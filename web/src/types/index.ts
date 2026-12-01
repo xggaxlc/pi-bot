@@ -2,6 +2,15 @@
  * Frontend shared DTO barrel — re-exported from `src/contracts/*` (single source of truth).
  */
 export type {
+  AcpAgentConfig,
+  AcpAgentInfoView,
+  AcpAgentInput,
+  AcpAgentStatus,
+  AcpAuthAttemptView,
+  AcpAuthMethodView,
+  AcpConfigFile,
+  AcpOptionChoiceView,
+  AcpPermissionMode,
   ApprovalMode,
   ApprovalRequest,
   BackupStatusPayload,

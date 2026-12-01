@@ -16,6 +16,7 @@ import { createPlatformPlugin } from './platform.js';
 import { createSecurityPlugin } from './security.js';
 import { createRemoteToolsPlugin } from './remote-tools.js';
 import { codemodeMcpNamespaces, createMcpPlugin } from './mcp.js';
+import { createAcpPlugin } from './acp.js';
 import { createCodemodePlugin } from './codemode.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
 import { createFollowUpPlugin } from './followup.js';
@@ -59,6 +60,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'followup', alwaysOn: true },
   { id: 'extensions-mgmt', alwaysOn: true },
   { id: 'mcp', alwaysOn: true },
+  { id: 'acp', alwaysOn: true },
   { id: 'codemode' },
 ];
 
@@ -99,6 +101,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createFollowUpPlugin(services));
   add(createExtensionsMgmtPlugin(services));
   add(createMcpPlugin());
+  add(createAcpPlugin(services));
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());

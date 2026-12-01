@@ -1,5 +1,6 @@
 import type { AgentChange, Extension } from '@earendil-works/pi-durable';
 import { DEFAULTS, PATHS } from '../config.js';
+import type { AcpConfigFile } from '../contracts/acp.js';
 import type { McpConfigFile } from '../contracts/mcp.js';
 import type { RemoteEnvironmentConfig } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
@@ -23,6 +24,7 @@ export interface PromptFacts {
   readonly peers: string;
   readonly remote: string;
   readonly mcp?: string;
+  readonly acp?: string;
   readonly extensions?: string;
 }
 
@@ -68,6 +70,26 @@ export function renderMcpServersPrompt(config: McpConfigFile): string {
     .map(([name]) => name);
   if (names.length === 0) return '';
   return `${renderPrompt('kernel/mcp')}${names.join('、')}`;
+}
+
+function sanitizePromptInline(text: string): string {
+  return text.replace(/</g, '＜').replace(/>/g, '＞').trim();
+}
+
+/**
+ * Render configured external ACP agents for the frozen system prompt (`''` when none are enabled).
+ */
+export function renderAcpAgentsPrompt(config: AcpConfigFile): string {
+  const entries = Object.entries(config.acpAgents ?? {}).filter(
+    ([, cfg]) => Boolean(cfg && typeof cfg === 'object' && cfg.enabled !== false),
+  );
+  if (entries.length === 0) return '';
+  const lines = entries.map(([id, cfg]) => {
+    const displayName = sanitizePromptInline(cfg.name?.trim() || id);
+    const desc = cfg.description?.trim() ? sanitizePromptInline(cfg.description) : '';
+    return desc ? `- ${id}（${displayName}）：${desc}` : `- ${id}（${displayName}）`;
+  });
+  return `${renderPrompt('kernel/acp')}\n${lines.join('\n')}`;
 }
 
 /**
@@ -163,6 +185,7 @@ export function buildThreadInstructions(params: {
   const envParts = [renderPrompt('kernel/cwd', { paths: { cwd } })];
   if (facts.remote) envParts.push(facts.remote);
   if (facts.mcp) envParts.push(facts.mcp);
+  if (facts.acp) envParts.push(facts.acp);
   if (facts.extensions) envParts.push(facts.extensions);
   blocks.push(wrapXml('environment', envParts));
 

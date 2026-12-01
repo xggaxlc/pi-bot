@@ -23,6 +23,7 @@ export const SETTINGS_TABS = [
   'providers',
   'environments',
   'mcp',
+  'acp',
   'extensions',
   'context',
   'limits',

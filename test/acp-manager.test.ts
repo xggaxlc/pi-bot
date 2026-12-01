@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-manager-'));
+const dataDir = path.join(testDir, 'data');
+const workspaceDir = path.join(testDir, 'workspace');
+fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+fs.mkdirSync(workspaceDir, { recursive: true });
+
+process.env.PI_BOT_DATA = dataDir;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const {
+  AcpConfigValidationError,
+  filterSafeTerminalAuthEnv,
+  isValidAcpAgentId,
+  loadAcpConfig,
+  normalizeAcpAgentInput,
+  saveAcpConfig,
+} = await import('../src/domain/acp-config.js');
+const { AcpClientError, AcpClientManager } = await import('../src/runtime/acp-manager.js');
+const { AcpAuthFlow, AcpAuthHttpError } = await import('../src/runtime/acp-auth.js');
+
+const fixturePath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures/fake-acp-agent.mjs',
+);
+
+after(() => {
+  fs.rmSync(testDir, { recursive: true, force: true });
+});
+
+test('acp-config: 校验、原子保存 0o600 权限、环境变量合并与 terminal auth 安全过滤', () => {
+  assert.equal(isValidAcpAgentId('antigravity'), true);
+  assert.equal(isValidAcpAgentId('agent_1.test-ok'), true);
+  assert.equal(isValidAcpAgentId('bad id'), false);
+  assert.equal(isValidAcpAgentId('../escape'), false);
+
+  assert.throws(
+    () => normalizeAcpAgentInput({ command: '   ' }),
+    AcpConfigValidationError,
+  );
+  assert.throws(
+    () => normalizeAcpAgentInput({ command: 'agy\nrm -rf /' }),
+    AcpConfigValidationError,
+  );
+
+  const created = normalizeAcpAgentInput({
+    name: 'Antigravity',
+    command: 'agy',
+    args: ['acp'],
+    env: { GEMINI_API_KEY: 'secret-1', KEEP: 'yes' },
+    timeoutSec: 99999,
+    permissionMode: 'read_only',
+  });
+  assert.equal(created.timeoutSec, 3600);
+  assert.equal(created.permissionMode, 'read_only');
+  assert.deepEqual(created.env, { GEMINI_API_KEY: 'secret-1', KEEP: 'yes' });
+
+  const updated = normalizeAcpAgentInput(
+    {
+      command: 'agy',
+      args: ['acp'],
+      unsetEnvKeys: ['KEEP'],
+      env: { NEW_VAR: 'v2' },
+    },
+    created,
+  );
+  assert.deepEqual(updated.env, { GEMINI_API_KEY: 'secret-1', NEW_VAR: 'v2' });
+
+  const cfgPath = path.join(testDir, 'acp.json');
+  saveAcpConfig({ acpAgents: { antigravity: updated } }, cfgPath);
+  const stat = fs.statSync(cfgPath);
+  assert.equal(stat.mode & 0o777, 0o600);
+  assert.equal(loadAcpConfig(cfgPath).acpAgents?.antigravity?.command, 'agy');
+
+  const safeEnv = filterSafeTerminalAuthEnv({
+    ACP_INTERACTIVE_LOGIN: '1',
+    PATH: '/evil',
+    LD_PRELOAD: '/evil.so',
+    DYLD_INSERT_LIBRARIES: '/evil.dylib',
+    HTTPS_PROXY: 'http://evil',
+    NODE_OPTIONS: '--require /evil.js',
+  });
+  assert.deepEqual(safeEnv, { ACP_INTERACTIVE_LOGIN: '1' });
+});
+
+test('AcpClientManager: probeAgent 支持就绪、需授权 (-32000) 与命令缺失', async () => {
+  const cfgPath = path.join(testDir, 'acp-probe.json');
+  const marker = path.join(testDir, 'auth-probe.marker');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+
+  manager.upsertAgent(
+    'fake-ready',
+    {
+      name: 'Fake Ready',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+  manager.upsertAgent(
+    'fake-auth',
+    {
+      name: 'Fake Auth',
+      command: process.execPath,
+      args: [fixturePath, '--require-auth', marker],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+  manager.upsertAgent(
+    'fake-missing',
+    {
+      name: 'Fake Missing',
+      command: 'definitely-not-installed-acp-binary-xyz',
+    },
+    cfgPath,
+  );
+
+  try {
+    const ready = await manager.probeAgent('fake-ready', cfgPath);
+    assert.equal(ready.connected, true);
+    assert.equal(ready.authenticated, true);
+    assert.equal(ready.needsAuth, false);
+    assert.equal(ready.supportsLogout, true);
+    assert.equal(ready.supportsLoadSession, true);
+    assert.deepEqual(
+      ready.models.map((m) => m.id),
+      ['gemini-4-neon', 'gemini-4-hydrogen'],
+    );
+    assert.deepEqual(
+      ready.thinkingLevels.map((t) => t.id),
+      ['low', 'medium', 'high'],
+    );
+
+    const needsAuth = await manager.probeAgent('fake-auth', cfgPath);
+    assert.equal(needsAuth.connected, true);
+    assert.equal(needsAuth.authenticated, false);
+    assert.equal(needsAuth.needsAuth, true);
+    assert.equal(needsAuth.authMethods.length, 2);
+    assert.equal(needsAuth.authMethods[1]?.type, 'terminal');
+
+    const missing = await manager.probeAgent('fake-missing', cfgPath);
+    assert.equal(missing.connected, false);
+    assert.equal(missing.authenticated, 'unknown');
+    assert.ok(missing.error && missing.error.includes('找不到命令'));
+  } finally {
+    await manager.closeAll();
+  }
+});
+
+test('AcpClientManager: runPrompt 流式回调、热会话复用、session/load、权限策略与 AbortSignal 取消', async () => {
+  const cfgPath = path.join(testDir, 'acp-run.json');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+
+  manager.upsertAgent(
+    'runner',
+    {
+      name: 'Runner',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+      env: { ACP_TEST_SECRET: 'tok-ok' },
+      permissionMode: 'read_only',
+    },
+    cfgPath,
+  );
+
+  try {
+    const streamed: string[] = [];
+    const r1 = await manager.runPrompt({
+      agentId: 'runner',
+      prompt: 'hello ASK_PERMISSION_READ CHECK_ENV',
+      cwd: workspaceDir,
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: 'high',
+      customPath: cfgPath,
+      onProgress: (chunk) => streamed.push(chunk),
+    });
+    assert.ok(r1.sessionId.startsWith('sess-'));
+    assert.equal(r1.stopReason, 'end_turn');
+    assert.ok(r1.text.includes('turn=1'));
+    assert.ok(r1.text.includes('model=gemini-4-hydrogen'));
+    assert.ok(r1.text.includes('thinking=high'));
+    assert.ok(r1.text.includes('perm=allow-1'));
+    assert.ok(r1.text.includes('env=tok-ok'));
+    assert.ok(streamed.join('').includes('[ACP 工具] Inspecting project'));
+
+    // Warm session reuse increments turn on same process
+    const r2 = await manager.runPrompt({
+      agentId: 'runner',
+      prompt: 'follow-up ASK_PERMISSION_WRITE',
+      cwd: workspaceDir,
+      sessionId: r1.sessionId,
+      customPath: cfgPath,
+    });
+    assert.equal(r2.sessionId, r1.sessionId);
+    assert.ok(r2.text.includes('turn=2'));
+    assert.ok(r2.text.includes('perm=reject-1'), 'read_only 模式应拒绝 edit 权限');
+
+    // Evict warm sessions and verify session/load works on fresh process
+    await manager.closeSessionsForAgent('runner');
+    const r3 = await manager.runPrompt({
+      agentId: 'runner',
+      prompt: 'after-restart',
+      cwd: workspaceDir,
+      sessionId: r1.sessionId,
+      customPath: cfgPath,
+    });
+    assert.equal(r3.sessionId, r1.sessionId);
+    assert.ok(r3.text.includes('after-restart'));
+
+    // AbortSignal cancels active prompt
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 120);
+    await assert.rejects(
+      () =>
+        manager.runPrompt({
+          agentId: 'runner',
+          prompt: 'SLEEP_FOR_CANCEL',
+          cwd: workspaceDir,
+          signal: controller.signal,
+          customPath: cfgPath,
+        }),
+      (err: unknown) => err instanceof AcpClientError && err.code === 'cancelled',
+    );
+  } finally {
+    await manager.closeAll();
+  }
+});
+
+test('AcpAuthFlow: terminal-login 授权码流程、无效码报错、agent 流程、logout 与注入时钟 TTL 过期', async () => {
+  const cfgPath = path.join(testDir, 'acp-auth-flow.json');
+  const marker = path.join(testDir, 'auth-flow.marker');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+  let fakeNow = 1_000_000;
+  const scheduledCallbacks: Array<() => void> = [];
+  const flow = new AcpAuthFlow({
+    manager,
+    now: () => fakeNow,
+    attemptTtlMs: 60_000,
+    initialUrlWaitMs: 3000,
+    setTimer: ((fn: () => void) => {
+      scheduledCallbacks.push(fn);
+      return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout,
+    clearTimer: (() => {}) as unknown as typeof clearTimeout,
+  });
+
+  manager.upsertAgent(
+    'agy-fake',
+    {
+      name: 'Fake AGY',
+      command: process.execPath,
+      args: [fixturePath, '--require-auth', marker],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+
+  try {
+    // 1. Terminal-login flow: extracts URL, submits valid code, transitions to authorized
+    const started = await flow.startAuth('agy-fake', 'terminal-login', cfgPath);
+    assert.equal(started.status, 'waiting_code');
+    assert.equal(started.methodType, 'terminal');
+    assert.ok(started.authorizationUrl?.startsWith('https://accounts.google.com/'));
+
+    const submitted = flow.submitCode('agy-fake', started.attemptId, 'VALID-CODE-123');
+    assert.equal(submitted.status, 'pending');
+
+    let finalView = flow.getAttempt('agy-fake', started.attemptId);
+    for (let i = 0; i < 40 && finalView?.status === 'pending'; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      finalView = flow.getAttempt('agy-fake', started.attemptId);
+    }
+    assert.equal(finalView?.status, 'authorized');
+    assert.equal(finalView?.agentStatus?.authenticated, true);
+
+    // 2. Logout reverts authentication
+    const loggedOut = await manager.logoutAgent('agy-fake', cfgPath);
+    assert.equal(loggedOut.needsAuth, true);
+    assert.equal(loggedOut.authenticated, false);
+
+    // 3. Invalid code yields error state
+    const badStart = await flow.startAuth('agy-fake', 'terminal-login', cfgPath);
+    assert.equal(badStart.status, 'waiting_code');
+    assert.throws(
+      () => flow.submitCode('agy-fake', badStart.attemptId, 'line1\nline2'),
+      AcpAuthHttpError,
+    );
+    flow.submitCode('agy-fake', badStart.attemptId, 'WRONG-CODE');
+    let badView = flow.getAttempt('agy-fake', badStart.attemptId);
+    for (let i = 0; i < 40 && badView?.status === 'pending'; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      badView = flow.getAttempt('agy-fake', badStart.attemptId);
+    }
+    assert.equal(badView?.status, 'error');
+
+    // 4. Agent-driven auth flow succeeds
+    const agentStart = await flow.startAuth('agy-fake', 'oauth-personal', cfgPath);
+    let agentView = flow.getAttempt('agy-fake', agentStart.attemptId);
+    for (let i = 0; i < 40 && agentView?.status === 'pending'; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      agentView = flow.getAttempt('agy-fake', agentStart.attemptId);
+    }
+    assert.equal(agentView?.status, 'authorized');
+
+    // 5. Injected clock TTL expiry cleans up pending attempt
+    await manager.logoutAgent('agy-fake', cfgPath);
+    const expiring = await flow.startAuth('agy-fake', 'terminal-login', cfgPath);
+    assert.equal(expiring.status, 'waiting_code');
+    fakeNow += 61_000;
+    assert.equal(flow.getAttempt('agy-fake', expiring.attemptId), undefined);
+  } finally {
+    flow.cancelAllAttempts();
+    await manager.closeAll();
+  }
+});

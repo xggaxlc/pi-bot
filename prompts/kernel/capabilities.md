@@ -48,5 +48,7 @@
 - web_fetch：抓取网页纯文本内容
 ## 待办管理
 - todo_write/todo_update/todo_read：规划与跟踪当前会话的多步待办
+## 外部智能体
+- acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行
 ## 工具发现
 - tool_search：按关键词搜索延迟载入或 MCP 工具，下一轮即可调用

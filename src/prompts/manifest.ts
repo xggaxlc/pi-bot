@@ -15,6 +15,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/capabilities-deferred',
   'kernel/capabilities-routine-list',
   'kernel/conversation',
+  'kernel/acp',
   'kernel/mcp',
   'kernel/peers',
   'kernel/recent-work',
@@ -144,4 +145,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/ext_test',
   'tools/ext_apply',
   'tools/ext_manage',
+  // 外部 ACP 智能体延迟工具
+  'tools/acp_list',
+  'tools/acp_run',
 ];

@@ -22,6 +22,7 @@ import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { projectClientWorkEvent } from './runtime/client-work.js';
 import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
 import { inspectSinceSeqSafety } from './runtime/since-seq-safety.js';
+import { registerAcp } from './routes/acp.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
@@ -330,6 +331,9 @@ registerProviders(app, platform);
 
 // ---------------------------------------------------------------- mcp
 registerMcp(app, platform);
+
+// ---------------------------------------------------------------- acp
+registerAcp(app, platform);
 
 // ----------------------------------------------------------------- settings
 registerSettings(app, platform);

@@ -1,3 +1,4 @@
+export * from './api/acp';
 export * from './api/client';
 export * from './api/schedules';
 export * from './api/memory';
