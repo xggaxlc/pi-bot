@@ -97,7 +97,7 @@ export interface CapabilityView {
  * 定时执行会话（`sched:`）的能力清单（D227）：只去掉**代码里确实会拒**的那几个，别的不动。
  *
  * - `spawn_subagent`：`work-subagent.ts` 的 `spawnSubagentRun` 对 `sched:` 直接拒；
- * - `stop_all_work`：`bot-comm.ts` 只在 Bot 的 DM 放行；
+ * - `stop_all_work` / `share_workspace`：`bot-comm.ts` / `workspace-share.ts` 只在 Bot 的主对话放行；
  * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）；
  * - `assign_task` / `message_task`：`work.ts` 对 `sched:` 直接拒（D230 / D231）。
  */
@@ -107,6 +107,7 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'assign_task',
     'message_task',
     'stop_all_work',
+    'share_workspace',
     'request_secret',
     'routine_create',
     'routine_update',
@@ -130,12 +131,12 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
  * 清单省略不等于从请求体移除，调用仍必被拒（与定时会话同一取舍，见 D230.3）。
  *
  * - `spawn_subagent` / `assign_task` / `send_message` / `message_task`：工单与分身里一律拒；
- * - `stop_all_work`：已在非主对话拒绝（`bot-comm.ts`）。
+ * - `stop_all_work` / `share_workspace`：已在非主对话拒绝（`bot-comm.ts` / `workspace-share.ts`）。
  *
  * 仍保留 `report_to_user`、只读的 `list_tasks` / `get_task` / `list_bots`、取消类、`send_file`、`request_secret`。
  */
 export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
-  omit: new Set(['spawn_subagent', 'assign_task', 'send_message', 'message_task', 'stop_all_work']),
+  omit: new Set(['spawn_subagent', 'assign_task', 'send_message', 'message_task', 'stop_all_work', 'share_workspace']),
 };
 
 /**

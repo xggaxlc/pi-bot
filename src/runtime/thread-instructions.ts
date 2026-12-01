@@ -150,6 +150,14 @@ export function buildThreadInstructions(params: {
   if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'request_secret'))) {
     capabilityParts.push(renderPrompt('kernel/secrets'));
   }
+  // `share_workspace` 只在主对话写得出来（任务 / 分身 / 定时执行会话里必被拒），所以它的规则也只在这里出现：
+  // 在那些会话里加一段用不上的规则，等于每一轮都白付一次预算。
+  if (
+    thread.kind === 'dm' &&
+    extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'share_workspace'))
+  ) {
+    capabilityParts.push(renderPrompt('kernel/workspace-share'));
+  }
   if (capabilityParts.length > 0) blocks.push(wrapXml('capabilities', capabilityParts));
 
   const envParts = [renderPrompt('kernel/cwd', { paths: { cwd } })];

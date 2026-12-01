@@ -78,6 +78,9 @@ function publicMembers(relativePath: string): string[] {
  *
  * `messageSubagent`：弹窗 / HTTP 路径向运行中的分身追加指示（`POST /api/subagents/:id/message`）。
  *
+ * V-1 加了 `shareWorkspace`：`share_workspace` 写一条只显示的 `app.workspace-share` entry（逻辑在
+ * `workspace-share.ts`，`Platform` 上只留一行转发）。
+ *
  * 执行弹窗分页（长执行不再被「最新 200 条」截断）加了四个：`taskConversationId`（工单 / 分身的执行会话解析）、
  * `transcriptPage`（往更早一页一页翻）、`specEntry`（这条执行收到的首条指令，与窗口无关）、
  * `cursorBefore`（窗口最老一条之前的游标）。
@@ -104,7 +107,7 @@ const PLATFORM_PUBLIC = [
   'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',
   'saveUserProfile', 'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
   'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
-  'settleTasksOfDeletedBot', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
+  'settleTasksOfDeletedBot', 'shareWorkspace', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
   'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork', 'submitSecretRequest',
   'subscribe', 'sweepReceiptsOnce', 'taskConversationId', 'tasks', 'thread',
   'threadService', 'topicStartSeq', 'topics', 'transcript', 'transcriptForTask', 'transcriptPage',

@@ -115,19 +115,27 @@ export interface EditorLocalInput {
   loopbackHost?: boolean;
   /** 设置里显式填了 `editor.localSshTarget`（填了就不必再提醒）。 */
   explicitSshTarget?: boolean;
+  /**
+   * 调用方显式给的分享路径（聊天里的工作区卡片）：给了就**用它**，不再用 Bot 的私有工作区。
+   * 路径与存在性校验在路由里（`checkSharePath` + 本机目录检查），这里只认字符串。
+   */
+  sharedPath?: string;
 }
 
 /**
- * 本机分支：路径取自 Bot 的 cwd —— 本机只有一种来源（Bot 自己的私有工作区），永远不需要别名。
- * 没有「挂载外部工作目录」这一说了，所以 `pathSource` 只会是 `bot-home`。
+ * 本机分支：默认路径是 Bot 的 cwd（本机唯一的工作区来源 = Bot 自己的私有工作区），永远不需要别名。
+ * 只有聊天里的工作区卡片会显式给一条 `sharedPath`：那是用户在看的**某个具体目录**，可以在私有工作区之外，
+ * 此时 `pathSource` 是 `shared-path`。没有「挂载外部工作目录」这一说。
  */
 export function localEditorTarget(input: EditorLocalInput): EditorOpenTarget {
+  const shared = input.sharedPath?.trim() ?? '';
+  const path = shared || input.cwd;
   return {
     env: { id: input.envId, name: input.name, isLocal: true, cwd: input.cwd },
-    path: input.cwd,
-    pathSource: 'bot-home',
+    path,
+    pathSource: shared ? 'shared-path' : 'bot-home',
     sshTarget: input.sshTarget,
-    vscodeUri: buildVscodeRemoteUri(input.sshTarget, input.cwd),
+    vscodeUri: buildVscodeRemoteUri(input.sshTarget, path),
     requiresAlias: false,
     hint: input.loopbackHost && !input.explicitSshTarget ? LOOPBACK_HINT : null,
   };
@@ -138,6 +146,8 @@ export interface EditorRemoteInput {
   env: RemoteEnvironmentConfig;
   /** 设置 `editor.sshAliases` 里这台机器的别名；没配就不传。 */
   alias?: string;
+  /** 调用方显式给的分享路径（聊天里的工作区卡片）：给了就用它，`pathSource` 变成 `shared-path`。 */
+  sharedPath?: string;
 }
 
 /**
@@ -152,6 +162,8 @@ export function remoteEditorTarget(input: EditorRemoteInput): EditorOpenTarget {
   const alias = SSH_ALIAS_RE.test(rawAlias) ? rawAlias : '';
   const sshTarget = alias || `${env.user}@${env.host}`;
   const requiresAlias = !alias && (env.port !== 22 || Boolean(env.identityFile));
+  const shared = input.sharedPath?.trim() ?? '';
+  const path = shared || env.cwd;
   return {
     env: {
       id: env.id,
@@ -162,10 +174,10 @@ export function remoteEditorTarget(input: EditorRemoteInput): EditorOpenTarget {
       user: env.user,
       cwd: env.cwd,
     },
-    path: env.cwd,
-    pathSource: 'env-cwd',
+    path,
+    pathSource: shared ? 'shared-path' : 'env-cwd',
     sshTarget,
-    vscodeUri: buildVscodeRemoteUri(sshTarget, env.cwd),
+    vscodeUri: buildVscodeRemoteUri(sshTarget, path),
     requiresAlias,
     hint: requiresAlias ? ALIAS_HINT : null,
   };

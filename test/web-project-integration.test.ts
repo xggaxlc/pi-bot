@@ -42,6 +42,8 @@ const PANEL = 'features/board/RightTaskPanel.tsx';
 const PALETTE = 'shell/CommandPalette.tsx';
 const APP = 'app/App.tsx';
 const SECTION = 'features/inspector/ProjectSection.tsx';
+/** 聊天里的工作区卡片（V-1）：第三个合法「打开」入口，打开的是某条消息提到的那个目录。 */
+const CARD = 'features/chat/WorkspaceCard.tsx';
 
 const { LAUNCH_FEEDBACK_MS, ProjectSectionView } = await importWeb<
   typeof import('../web/src/features/inspector/ProjectSection.js')
@@ -487,10 +489,14 @@ test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，按钮文
     }
   }
 
+  // V-1：聊天里的工作区卡片（`features/chat/WorkspaceCard.tsx`）是**第三个**合法入口 —— 它打开的是某条消息
+  // 提到的那一个目录（可以在 Bot 私有目录之外 / 远程机器上），与工作台「当前工作区」不是同一件事。仍然只允许
+  // 这三处：谁再写第四处，说明又有一个地方自己拼「打开 VS Code」了。
   assert.deepEqual(sites.sort(), [
     `${PALETTE} → 在 VS Code 中打开当前工作区`,
     `${SECTION} → 在 VS Code 中打开`,
-  ].sort(), `「打开」入口只允许这两处，实际：${sites.join(' / ')}`);
+    `${CARD} → 在 VS Code 中打开`,
+  ].sort(), `「打开」入口只允许这三处，实际：${sites.join(' / ')}`);
 });
 
 test('展示层：SSR 只按 props 画，不读 window / 不自己拼 vscode://', async () => {

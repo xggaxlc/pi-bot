@@ -194,6 +194,15 @@ export interface PluginServices {
     options?: { now?: number },
   ): Promise<ReportToUserResult>;
   /**
+   * Share a working directory into the bot's main conversation (`share_workspace`): a display-only
+   * `app.workspace-share` entry carrying a machine + an absolute path + an optional note. Refused outside the main
+   * conversation; local paths are checked on this machine, remote paths never are.
+   */
+  shareWorkspace(
+    input: { fromBotId: string; conversationId: string; path: string; note?: string },
+    options?: { now?: number },
+  ): Promise<import('./workspace-share.js').WorkspaceShareResult>;
+  /**
    * Deliver one file into a conversation (`send_file`): display-only entry, bytes on disk, nothing in the model
    * context. Failures happen before the entry is written and come back as a code + a Chinese reason.
    */

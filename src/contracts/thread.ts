@@ -3,6 +3,7 @@ import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
+import type { WorkspaceShareView } from './workspace-share.js';
 import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
@@ -74,7 +75,8 @@ export interface ThreadEntry {
     | 'bot-file'
     | 'work-progress'
     | 'secret-request'
-    | 'ext-card';
+    | 'ext-card'
+    | 'workspace-card';
   text: string;
   toolName?: string;
   /** `tool` only: input arguments from the matching assistant `toolCall` block (`ToolCall.arguments`). */
@@ -211,6 +213,12 @@ export interface ThreadEntry {
   secretRequest?: SecretRequestView;
   /** `ext-card` only: projected interactive card state from `extensions.db` (`ext_cards`). */
   extCard?: ExtCardView;
+  /**
+   * `workspace-card` only: the directory `share_workspace` shared (machine + absolute path + optional note).
+   * Display-only — the entry carries no `model`, so nothing here ever reaches the model context. The link is *not*
+   * part of it: the frontend asks `GET /api/editor/target?path=…&envId=…` for it.
+   */
+  workspace?: WorkspaceShareView;
   /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
   telemetry?: EntryTelemetry;
   /**

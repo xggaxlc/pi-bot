@@ -13,3 +13,4 @@ export * from './settings.js';
 export * from './system.js';
 export * from './thread.js';
 export * from './work.js';
+export * from './workspace-share.js';

@@ -17,6 +17,7 @@ import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import { SecretRequestCard } from './SecretRequestCard';
+import { WorkspaceCard } from './WorkspaceCard';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ExtCardRow } from '../extensions/ExtCardRow';
 import {
@@ -215,6 +216,11 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       />
     );
   }
+  if (entry.role === 'workspace-card' && entry.workspace) {
+    // 工作区卡片（`share_workspace`）：路径 + 备注 + 「在 VS Code 中打开 / 复制路径」，链接由后端现算。
+    return <WorkspaceCard entry={entry} />;
+  }
+
   if (entry.role === 'secret-request' && entry.secretRequest) {
     return <SecretRequestCard request={entry.secretRequest} showId={showTools} />;
   }

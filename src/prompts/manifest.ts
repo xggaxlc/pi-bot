@@ -21,6 +21,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/secrets',
   'kernel/send-file',
   'kernel/skills-index',
+  'kernel/workspace-share',
   'memory/guide',
   'thread/dm',
   // 提交 3：有变量、且在快照里的段（§1.1 的 #3 / #8 / #10 / #11 / #12 / #13 / #18 / #20 / #21）
@@ -44,6 +45,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/send_message',
   'tools/send_file',
   'tools/report_to_user',
+  'tools/share_workspace',
   'tools/request_secret',
   'tools/list_secrets',
   'tools/list_bots',
