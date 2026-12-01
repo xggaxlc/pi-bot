@@ -274,6 +274,75 @@ export async function awaitPhase(
     await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
   }
 
+  if (deps.isAcpBot?.(routine.botId) && deps.runAcpRoutine) {
+    if (checkpoint.submitted) {
+      await toReport(runtime, ctx, {
+        workerConversationId: workerCid,
+        status: 'failed',
+        result: '',
+        error: '定时任务执行因服务重启中断',
+      });
+      return;
+    }
+    const executionPrompt = executionPromptOf(input, routine, now());
+    await worker.submit(
+      {
+        type: 'write',
+        requestId: routineExecRequestId(routine.runId),
+        entry: {
+          kind: 'app.chat',
+          data: { author: 'system', text: executionPrompt, at: now() },
+        },
+      },
+      ctx,
+    );
+    checkpoint = { ...checkpoint, submitted: true };
+    await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
+
+    const outcome = await deps.runAcpRoutine({
+      conversationId: workerCid,
+      botId: routine.botId,
+      workId: input.workId,
+      scheduleId: routine.scheduleId,
+      runId: routine.runId,
+      title: input.title,
+      prompt: executionPrompt,
+      timeoutMs: clock.remainingMs,
+      signal: ctx.abortSignal,
+    });
+    if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+      return;
+    }
+    if (outcome.status === 'timeout') {
+      deps.apply({
+        workId: input.workId,
+        from: 'running',
+        to: 'timeout',
+        now: now(),
+        result: '',
+        error: timeoutTextOf(input.timeoutMin),
+      });
+      await toReport(runtime, ctx, {
+        workerConversationId: workerCid,
+        status: 'timeout',
+        result: '',
+        error: timeoutTextOf(input.timeoutMin),
+      });
+      return;
+    }
+    const completion = outcome.status === 'completed' ? outcome.routineCompletion : undefined;
+    const result = completion ? completion.summary : outcome.status === 'completed' ? outcome.text : '';
+    const error = outcome.status === 'completed' ? '' : outcome.error || '定时任务执行失败';
+    await toReport(runtime, ctx, {
+      workerConversationId: workerCid,
+      status: outcome.status,
+      result,
+      error,
+      ...(completion ? { notify: completion.notify } : {}),
+    });
+    return;
+  }
+
   if (!checkpoint.submitted) {
     const executionPrompt = executionPromptOf(input, routine, now());
     await worker.submit(

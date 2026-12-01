@@ -129,6 +129,7 @@ export interface AcpRunPromptInput {
   prompt: string;
   cwd: string;
   sessionId?: string;
+  sessionScope?: string;
   model?: string;
   thinkingLevel?: string;
   timeoutSec?: number;
@@ -932,8 +933,8 @@ export class AcpClientManager {
     return true;
   }
 
-  private warmKey(agentId: string, sessionId: string): string {
-    return `${agentId}:${sessionId}`;
+  private warmKey(agentId: string, sessionId: string, sessionScope?: string): string {
+    return sessionScope ? `${agentId}::${sessionScope}::${sessionId}` : `${agentId}::${sessionId}`;
   }
 
   private armIdleTimer(entry: WarmSessionEntry): void {
@@ -974,8 +975,8 @@ export class AcpClientManager {
     await terminateProcess(entry.child);
   }
 
-  async evictSession(agentId: string, sessionId: string): Promise<void> {
-    await this.evictWarmSession(this.warmKey(agentId, sessionId));
+  async evictSession(agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
+    await this.evictWarmSession(this.warmKey(agentId, sessionId, sessionScope));
   }
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
@@ -1017,7 +1018,7 @@ export class AcpClientManager {
     );
 
     const existingWarm = input.sessionId
-      ? this.warmSessions.get(this.warmKey(input.agentId, input.sessionId))
+      ? this.warmSessions.get(this.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
 
     if (
@@ -1098,7 +1099,7 @@ export class AcpClientManager {
         parsed = parseConfigOptions(created.configOptions);
       }
 
-      const key = this.warmKey(input.agentId, sessionId);
+      const key = this.warmKey(input.agentId, sessionId, input.sessionScope);
       const previous = this.warmSessions.get(key);
       if (previous) {
         await this.evictWarmSession(key);

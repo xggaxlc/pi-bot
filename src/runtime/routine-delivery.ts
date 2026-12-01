@@ -14,7 +14,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, SubmissionRecord } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledDelivery, ScheduledRunStatus } from '../domain/types.js';
+import type { BotConfig, ScheduledDelivery, ScheduledRunStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
@@ -42,6 +42,13 @@ export interface RoutineDeliveryDeps {
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
   /** 调度账的收尾（`settleRoutine` + 计划表那几列 + 归档 + 叫醒计时器）。由网关注入，本文件不回指 scheduler。 */
   settleWorkRun: (info: RoutineSettleInput) => Promise<RoutineSettleResult>;
+  deliverAcpRoutineWake?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+  }) => Promise<void> | void;
   now: () => number;
 }
 
@@ -241,6 +248,38 @@ export class RoutineDelivery {
       const dm = await this.dmFor(info.botId);
       if (!dm) return false;
       const at = this.deps.now();
+      const bot = this.deps.store.getBot(info.botId);
+      if (bot?.acpAgentId?.trim()) {
+        const requestId = scheduledWakeRequestId(info.runId);
+        const existing = await RoutineDelivery.wakeRecord(dm, requestId, ctx);
+        if (existing?.entry !== undefined) {
+          this.stampWoken(info.runId, at);
+          return true;
+        }
+        this.markWakeRequested(info.runId, at);
+        const submission = await dm.submit(
+          {
+            type: 'write',
+            requestId,
+            entry: {
+              kind: 'app.scheduled-report',
+              data: { wake: true, scheduleId: info.scheduleId, runId: info.runId, at },
+            },
+          },
+          ctx,
+        );
+        const settled = await submission.wait(ctx);
+        if (settled.status !== 'done') return false;
+        await this.deps.deliverAcpRoutineWake?.({
+          conversation: dm,
+          conversationId: String(dm.id),
+          bot,
+          modelPrompt: RoutineDelivery.wakePromptFor(info),
+          displayText: RoutineDelivery.bodyTextOf(info),
+        });
+        this.stampWoken(info.runId, at);
+        return true;
+      }
       // 原 id 还活着时禁止 `:re`；原 id 已死才换 key，且只换一次。
       let requestId = scheduledWakeRequestId(info.runId);
       for (let attempt = 0; attempt < 2; attempt += 1) {

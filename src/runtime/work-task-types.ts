@@ -8,6 +8,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryId, EntryRecord, Task, TaskId, TaskRuntime } from '@earendil-works/pi-durable';
 import type { ModelRef, ThinkingLevel } from '../domain/types.js';
+import type { RoutineCompletion } from './routine-outcome.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkKind } from './work-kind.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
@@ -249,6 +250,34 @@ export interface WorkTaskDeps {
     resume?: boolean;
     signal?: AbortSignal;
   }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
+  /** 在私有分身会话里执行外部 ACP 任务并流式写回转录。 */
+  runAcpSubagent?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    spec: string;
+    title: string;
+    timeoutMs: number;
+    startedAt: number;
+    signal?: AbortSignal;
+  }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
+  /** 在定时任务执行会话里运行外部 ACP 引擎并捕获结构化 routine_complete 收尾。 */
+  runAcpRoutine?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    scheduleId: string;
+    runId: string;
+    title: string;
+    prompt: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<{
+    status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+    text: string;
+    error?: string;
+    routineCompletion?: RoutineCompletion;
+  }>;
   delivery: WorkDeliveryPorts;
 }
 

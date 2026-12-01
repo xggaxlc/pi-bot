@@ -894,6 +894,14 @@ export class ConversationService {
     this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'assignment' });
   }
 
+  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'subagent' });
+  }
+
+  deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+    this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  }
+
   async runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     return await this.acpDirect.runWorkerTurn(input);
   }

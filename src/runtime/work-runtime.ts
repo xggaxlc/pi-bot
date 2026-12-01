@@ -19,6 +19,7 @@ import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 import type { LiveStateView } from './live-view.js';
+import type { RoutineCompletion } from './routine-outcome.js';
 import type { PluginServices } from './services.js';
 import { shouldDeliverRunResult, type ScheduledRunDelivery, type SchedulerService } from './scheduler.js';
 import { threadIndexRows } from './thread-index.js';
@@ -118,6 +119,32 @@ export interface WorkRuntimeDeps {
     resume?: boolean;
     signal?: AbortSignal;
   }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
+  runAcpSubagent?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    spec: string;
+    title: string;
+    timeoutMs: number;
+    startedAt: number;
+    signal?: AbortSignal;
+  }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
+  runAcpRoutine?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    scheduleId: string;
+    runId: string;
+    title: string;
+    prompt: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<{
+    status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+    text: string;
+    error?: string;
+    routineCompletion?: RoutineCompletion;
+  }>;
   deliverAcpReceipt?(input: {
     conversation: Conversation;
     conversationId: string;
@@ -356,6 +383,8 @@ export class WorkRuntime {
       },
       ...(this.deps.isAcpBot ? { isAcpBot: this.deps.isAcpBot } : {}),
       ...(this.deps.runAcpAssignment ? { runAcpAssignment: this.deps.runAcpAssignment } : {}),
+      ...(this.deps.runAcpSubagent ? { runAcpSubagent: this.deps.runAcpSubagent } : {}),
+      ...(this.deps.runAcpRoutine ? { runAcpRoutine: this.deps.runAcpRoutine } : {}),
       delivery,
     });
   }
@@ -392,15 +421,18 @@ export class WorkRuntime {
       const existing = task ?? subagent;
       if (!existing) return;
 
+      const targetBotId = task ? task.toBotId : subagent?.botId;
+      const isAcp = Boolean(targetBotId && this.deps.isAcpBot?.(targetBotId));
       const live = await this.deps.liveState(workerConversationId);
       const patch: WorkRuntimeMetaPatch = {};
       if (
+        !isAcp &&
         live.model &&
         (live.model.provider !== existing.model?.provider || live.model.modelId !== existing.model?.modelId)
       ) {
         patch.model = live.model;
       }
-      if (live.thinkingLevel && live.thinkingLevel !== existing.thinkingLevel) {
+      if (!isAcp && live.thinkingLevel && live.thinkingLevel !== existing.thinkingLevel) {
         patch.thinkingLevel = live.thinkingLevel;
       }
       if (

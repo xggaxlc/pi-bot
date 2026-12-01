@@ -188,7 +188,7 @@ export async function withdrawAssignmentHandoff(
 
 /** Cancel a board task (queued or running) and cascade-cancel child tasks/subagents on its session. */
 export async function cancelBoardTask(
-  deps: Pick<WorkDeps, 'db' | 'events' | 'harness'>,
+  deps: Pick<WorkDeps, 'db' | 'events' | 'harness'> & Partial<Pick<WorkDeps, 'abortAcpConversation'>>,
   handlers: StopHandlers,
   input: { taskId: string; reason: string; fromBotId: string },
   seen: Set<string>,
@@ -234,6 +234,9 @@ export async function cancelBoardTask(
     ? await withdrawAssignmentHandoff(deps, task.taskConversationId, task.id, false)
     : 'not_found';
 
+  if (task.taskConversationId) {
+    await deps.abortAcpConversation?.(task.taskConversationId);
+  }
   await deps.harness().abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
   // A continued round is owned by the original assignment task, which is already terminal, so aborting the resume
   // task does not stop the run (D146). Abort the session itself — **without** `background: true`: that flag walks
