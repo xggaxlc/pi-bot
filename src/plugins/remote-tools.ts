@@ -188,7 +188,6 @@ export async function executeRemoteBash(
       `${wrapExternal(text, { source: 'remote_bash', attrs: { machine, command } })}${
         truncationNote ? `\n\n${truncationNote}` : ''
       }`;
-    const truncationOnly = () => truncationNote;
     if (execResult.ok === false) {
       // The daemon already killed the remote process group; say which limit hit and on which machine.
       if (execResult.error.code === 'timeout') {
