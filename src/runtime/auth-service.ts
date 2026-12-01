@@ -61,6 +61,25 @@ export const AUTH_SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, keyLen: 32, saltBytes:
 export const AUTH_SCRYPT_PREFIX = 'scrypt$';
 export const AUTH_SCRYPT_VERSION = '1';
 
+/**
+ * 只接受**确实由我们写出来过**的 scrypt 参数组合。
+ *
+ * 哈希串里的 N/r/p 是外部输入（密码文件 / 环境变量），照着算等于把 CPU 与内存交给文件作者：
+ * 单看每个值都「不大」的组合（例如 `N=2^20, r=32, p=16` 一次校验就要上百秒、几 GB 内存，
+ * `N=2^20, r=8, p=1` 也要约 3 秒）而 `/api/auth/login` 匿名可触发，能直接钉死单线程服务。
+ * 所以校验只认已知集合，其它组合**立即 false**。
+ *
+ * 将来调参：新参数组合在这里登记，旧组合保留——否则已存在的密码会突然登不进。
+ */
+const ACCEPTED_SCRYPT_PARAMS: ReadonlySet<string> = new Set([
+  `${AUTH_SCRYPT_PARAMS.N}:${AUTH_SCRYPT_PARAMS.r}:${AUTH_SCRYPT_PARAMS.p}`,
+]);
+
+/** `N:r:p` 是不是已知可接受的 scrypt 参数（纯查表，不耗 CPU）。 */
+export function isAcceptedScryptParams(N: number, r: number, p: number): boolean {
+  return ACCEPTED_SCRYPT_PARAMS.has(`${N}:${r}:${p}`);
+}
+
 /** Node 默认 `maxmem` 是 32 MiB，N=32768 / r=8 需要约 32 MiB 往上，留一倍余量。 */
 function scryptMaxmem(params: { N: number; r: number }): number {
   return Math.max(32 * 1024 * 1024, 128 * params.N * params.r * 2);
@@ -99,7 +118,8 @@ export function verifyHashedPassword(input: string, stored: string): boolean {
   const r = Number(parts[3]);
   const p = Number(parts[4]);
   if (![N, r, p].every((value) => Number.isSafeInteger(value) && value > 0)) return false;
-  if (N > 2 ** 20 || r > 32 || p > 16) return false;
+  // 参数来自文件内容：只认已知组合，其它一律不照着算（见 ACCEPTED_SCRYPT_PARAMS）。
+  if (!isAcceptedScryptParams(N, r, p)) return false;
   let salt: Buffer;
   let expected: Buffer;
   try {
@@ -141,10 +161,14 @@ export type NewPasswordValidation =
   | { ok: false; code: string; message: string };
 
 /**
- * 新密码规则：8–200 个字符、不含 `\r` / `\n` / NUL、首尾不能有空白。
+ * 新密码规则：8–200 个字符、不含 `\r` / `\n` / NUL、首尾不能有空白、不得以保留前缀 `scrypt$` 开头。
  *
  * 为什么要管首尾空白：登录接口和密码文件读取都会 `trim()`（历史行为，改不动），所以带首尾空白的密码
  * 存进去就永远登不上；这里直接拒绝，而不是悄悄裁掉用户输入的字符。
+ *
+ * 为什么要禁 `scrypt$` 前缀：凭据文件里以这个前缀开头的值会被当成哈希来解释，写成密码就等于
+ * 下次一定登不进（而且被误认为「哈希损坏」后原因很难看出来）；旧明文若恰好以它开头，本来就登不了，
+ * README 安全段已注明。
  */
 export function validateNewPassword(raw: unknown): NewPasswordValidation {
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -155,6 +179,13 @@ export function validateNewPassword(raw: unknown): NewPasswordValidation {
   }
   if (raw !== raw.trim()) {
     return { ok: false, code: 'password_whitespace', message: '密码首尾不能包含空格等空白字符' };
+  }
+  if (raw.startsWith(AUTH_SCRYPT_PREFIX)) {
+    return {
+      ok: false,
+      code: 'password_reserved_prefix',
+      message: `密码不能以 ${AUTH_SCRYPT_PREFIX} 开头（这个前缀留给凭据哈希）`,
+    };
   }
   const length = Array.from(raw).length;
   if (length < AUTH_PASSWORD_MIN_LENGTH) {
@@ -256,11 +287,16 @@ export function writePasswordCredential(credential: string, dataDir: string = PA
     throw new Error(`${target} 不是普通文件（符号链接或目录），拒绝写入`);
   }
   const tmp = path.join(dataDir, `.${AUTH_PASSWORD_FILE_NAME}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  // `writeFileSync` 的 `mode` 已经给了 0600；chmod 只是兜底（例如 umask 异常的文件系统），
+  // **失败不能把一次已经写成功的改密报成 500** —— 与 `.auth-secret` 的处理保持一致。
+  fs.writeFileSync(tmp, `${credential}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   try {
-    fs.writeFileSync(tmp, `${credential}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.chmodSync(tmp, 0o600);
+  } catch (error) {
+    log.warn('临时密码文件 chmod 0600 失败（新文件本来就是 0600，继续）', error);
+  }
+  try {
     fs.renameSync(tmp, target);
-    fs.chmodSync(target, 0o600);
   } catch (error) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -268,6 +304,11 @@ export function writePasswordCredential(credential: string, dataDir: string = PA
       // 清理失败不影响主错误
     }
     throw error;
+  }
+  try {
+    fs.chmodSync(target, 0o600);
+  } catch (error) {
+    log.warn('auth.password chmod 0600 失败，需人工收紧权限', error);
   }
   passwordFileCache.delete(target);
 }

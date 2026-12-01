@@ -1,4 +1,5 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
@@ -138,12 +139,41 @@ function authenticateRequest(
   });
 }
 
+/**
+ * 真实连接地址（来自 socket，不是请求头）；拿不到（测试里的 `app.request`、内部调用）时返回 `undefined`。
+ */
+function remoteAddress(c: Context): string | undefined {
+  try {
+    const address = getConnInfo(c).remote.address;
+    return typeof address === 'string' && address ? address : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
+function isLoopbackAddress(address: string): boolean {
+  const normalized = address.toLowerCase();
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
+  return normalized.startsWith('127.');
+}
+
+/**
+ * 登录限流的桶键：**以 socket 上的对端地址为准**，只在回头环地址时相信 `x-forwarded-for`。
+ *
+ * 为什么不能直接取 XFF：那个头是客户端随便写的，每换一个值就是一个新桶 → 10 次/60 秒的限流
+ * 等于不存在，而每次校验都是 80ms 量级的 scrypt，匿名可以轻松把单线程打满。
+ *
+ * 只有对端是回环地址（部署方在本机放了反代 / tailscale serve，它会把真实客户地址写进 XFF）时才读 XFF 第一段；
+ * 其它情况（直连、远端反代、拿不到 socket）一律忽略该头，拿不到 socket 时所有请求共用一个桶。
+ */
 function clientIpKey(c: Context): string {
+  const remote = remoteAddress(c);
+  if (!remote) return 'local';
+  if (!isLoopbackAddress(remote)) return remote;
   const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  if (forwarded) return forwarded;
-  const realIp = c.req.header('x-real-ip')?.trim();
-  if (realIp) return realIp;
-  return 'local';
+  return forwarded || remote;
 }
 
 /**
@@ -288,6 +318,8 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
 
   /** 当前凭据来自哪里、能不能在这里改。未启用密码时可匿名读（用来决定要不要显风险提示）。 */
   app.get('/api/auth/password-status', (c) => {
+    // 回答随登录态与凭据来源变化，不得被任何缓存层或浏览器缓存。
+    c.header('Cache-Control', 'no-store');
     const info = resolvePasswordSource(options.password);
     if (info.source === 'none') {
       return c.json({ enabled: false, source: 'none', hashed: false, canSet: true, canChange: false });
@@ -368,7 +400,12 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     }
 
     // 凭据变了 → 派生出的签名密钥也变了，历史 Cookie 全部校验失败；注册表一并清空，不留在册的幽灵会话。
-    (options.sessions ?? defaultBrowserSessions()).revokeAll();
+    // 清理失败（磁盘 / SQLite 出问题）不能让一次**已经写成功**的改密变成 500：密码已变，旧 Cookie 也已失效。
+    try {
+      (options.sessions ?? defaultBrowserSessions()).revokeAll();
+    } catch (err) {
+      log.error('清空浏览器会话注册表失败（改密已生效，旧签名已失效）', err);
+    }
     c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
     log.info('访问密码已更新为 scrypt 哈希，所有浏览器会话已失效，需重新登录');
     return c.json({ ok: true, relogin: true });

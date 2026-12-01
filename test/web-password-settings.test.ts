@@ -1,5 +1,5 @@
 /**
- * 设置 → 安全 → 「访问密码」卡片的前端单测（D-auth-password）。
+ * 设置 → 安全 → 「访问密码」卡片的前端单测（D269）。
  *
  * 卡片分两层：`PasswordSettingsView` 吃三态、没有 effect，`renderToStaticMarkup` 就能钉住三种来源的显示口径；
  * `PasswordSettingsCard` 只负责取数/提交，靠源码断言锁住「成功后重载回登录页」「用真密码框而不是 SecretInput」。
