@@ -149,6 +149,20 @@ test('ACP HTTP 路由: CRUD、密钥脱敏、test 探测、terminal-login 授权
   assert.equal(cancelRes.status, 200);
   assert.equal(cancelRes.data.cancelled, true);
 
+  // A bot still driving this agent keeps it alive: DELETE answers 409 and names the bot instead of leaving a dangling
+  // binding that would fail every message.
+  const bound = await apiJson('POST', '/api/bots', { name: 'ACP 直连测试', acpAgentId: 'agy-test' });
+  assert.equal(bound.status, 200);
+  const blockedDelete = await apiJson('DELETE', '/api/acp/agy-test');
+  assert.equal(blockedDelete.status, 409);
+  assert.ok(blockedDelete.data.error.includes('ACP 直连测试'));
+  assert.deepEqual(
+    blockedDelete.data.bots.map((bot: { name: string }) => bot.name),
+    ['ACP 直连测试'],
+  );
+  const unbound = await apiJson('PATCH', `/api/bots/${bound.data.id}`, { acpAgentId: null });
+  assert.equal(unbound.status, 200);
+
   // Delete
   const delRes = await apiJson('DELETE', '/api/acp/agy-test');
   assert.equal(delRes.status, 200);
@@ -297,6 +311,71 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   } finally {
     saveSecurityPolicy(prevPolicy);
   }
+});
+
+test('ACP Bot 边界：acpModel 校验、模板不继承 security、克隆清掉委托绑定', async () => {
+  await apiJson('PUT', '/api/acp/model-agent', {
+    name: 'Model Agent',
+    command: process.execPath,
+    args: [fixturePath],
+    cwd: workspaceDir,
+  });
+  const probe = await apiJson('POST', '/api/acp/model-agent/test');
+  assert.equal(probe.status, 200);
+  assert.ok(probe.data.status.models.length > 0, '探测后应拿到模型列表');
+  const validModel = probe.data.status.models[0].id as string;
+
+  // 模型不在该 agent 的可用列表里：400，并把可选值说出来
+  const badModel = await apiJson('POST', '/api/bots', {
+    name: 'ACP 模型错了',
+    acpAgentId: 'model-agent',
+    acpModel: 'definitely-not-a-model',
+  });
+  assert.equal(badModel.status, 400);
+  assert.ok(badModel.data.error.includes('definitely-not-a-model'));
+
+  const okModel = await apiJson('POST', '/api/bots', {
+    name: 'ACP 模型对了',
+    acpAgentId: 'model-agent',
+    acpModel: validModel,
+  });
+  assert.equal(okModel.status, 200);
+  assert.equal(okModel.data.acpModel, validModel);
+
+  const badPatch = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpModel: 'nope-again' });
+  assert.equal(badPatch.status, 400);
+
+  // 克隆不继承个人授权绑定（同一份 Antigravity entitlement 不应被两只 Bot 同时驱动）
+  const clone = await apiJson('POST', `/api/bots/${okModel.data.id}/clone`, { name: 'ACP 克隆副本' });
+  assert.equal(clone.status, 200);
+  assert.equal(clone.data.acpAgentId, undefined);
+  assert.equal(clone.data.acpModel, undefined);
+
+  // 带 acpAgentId 从模板创建：不继承模板的 security（模板是为模型驱动的 Bot 写的）
+  const carrier = await apiJson('POST', '/api/bots', { name: '模板载体' });
+  assert.equal(carrier.status, 200);
+  const carrierPatch = await apiJson('PATCH', `/api/bots/${carrier.data.id}`, {
+    security: { preset: 'open' },
+  });
+  assert.equal(carrierPatch.status, 200);
+  const template = await apiJson('POST', `/api/bots/${carrier.data.id}/template`, {});
+  assert.equal(template.status, 200);
+
+  const fromTemplateAcp = await apiJson('POST', '/api/bots', {
+    name: '模板 ACP Bot',
+    template: template.data.templateId,
+    acpAgentId: 'model-agent',
+  });
+  assert.equal(fromTemplateAcp.status, 200);
+  assert.equal(fromTemplateAcp.data.security, undefined);
+
+  // 对照组：同模板的普通 Bot 仍继承 security，证明上面不是碰巧为空
+  const fromTemplatePlain = await apiJson('POST', '/api/bots', {
+    name: '模板普通 Bot',
+    template: template.data.templateId,
+  });
+  assert.equal(fromTemplatePlain.status, 200);
+  assert.equal(fromTemplatePlain.data.security?.preset, 'open');
 });
 
 test('renderAcpAgentsPrompt: 空配置返回空串、启用项渲染且过滤尖括号且不点名延迟工具', () => {
