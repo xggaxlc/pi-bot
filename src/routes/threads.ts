@@ -62,6 +62,14 @@ const updateTodosSchema = obj({
   id: opt(str()),
 });
 
+const threadAgentSchema = obj(
+  {
+    model: opt(obj({ provider: str(), modelId: str() }, { open: true })),
+    thinkingLevel: opt(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)),
+  },
+  { open: true },
+);
+
 export function registerThreads(app: Hono, platform: Platform): void {
   app.get('/api/threads', async (c) => {
     const botId = c.req.query('botId');
@@ -485,6 +493,45 @@ export function registerThreads(app: Hono, platform: Platform): void {
   app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
     await platform.refreshMemory(c.req.param('conversationId'));
     return c.json({ ok: true });
+  });
+
+  /**
+   * 聊天窗口底部切换模型 / 思考深度：只改**这一个会话**实际跑的那份 `pi.agent`（和决定它的 `app.thread`）。
+   *
+   * 为什么需要单独一条：`PATCH /api/bots/:id` 改的是 Bot 默认，一个会话已经生在旧模型上时，那一轮用的仍是
+   * `pi.agent.model` —— 于是菜单写着新模型、真正跑的是旧的。写 `app.thread.model` 是关键：`refreshMemory()` 以
+   * 它为准，否则 Bot 保存后的一次冻结又会把会话改回 Bot 默认（会话级切换必须黏住）。
+   *
+   * 只接受 `kind === 'dm'`：任务 / 分身会话的模型是工单身份的一部分，不能从这里改。
+   * 模型必须在目录里解析得到：写一个目录里不存在的模型，之后每一轮都报错，比不切更糟。
+   * Bot 配置不在这里改 —— 调用方（聊天窗口）同时 `PATCH /api/bots/:id` 维持现有习惯。
+   */
+  app.patch('/api/threads/:conversationId/agent', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    if (!/^[1-9]\d*$/.test(conversationId) || !Number.isSafeInteger(Number(conversationId))) {
+      return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+    }
+    const body = await parseJsonBody(c, threadAgentSchema);
+    if (!body.model && body.thinkingLevel === undefined) {
+      return c.json({ error: '至少提供 model 或 thinkingLevel', code: 'empty_agent_patch' }, 400);
+    }
+    const thread = await platform.threadService.thread(conversationId);
+    if (!thread) return c.json({ error: '会话不存在', code: 'thread_not_found' }, 404);
+    if (thread.kind !== 'dm') {
+      return c.json({ error: '只有聊天会话（dm）能切换模型', code: 'not_dm_thread' }, 400);
+    }
+    const model = body.model ? platform.models.resolve(body.model) : undefined;
+    if (body.model && !model) {
+      return c.json(
+        { error: `模型不在目录里：${body.model.provider}/${body.model.modelId}`, code: 'invalid_model' },
+        400,
+      );
+    }
+    const applied = await platform.threadService.setThreadAgentOverrides(conversationId, {
+      ...(model ? { model } : {}),
+      ...(body.thinkingLevel !== undefined ? { thinkingLevel: body.thinkingLevel } : {}),
+    });
+    return c.json({ ok: true, conversationId, ...applied });
   });
 
   app.patch('/api/threads/:conversationId/todos', async (c) => {

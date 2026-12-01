@@ -152,6 +152,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
 - `ui.visibleModels` 由「模型厂商 → 聊天菜单显示模型」写入。空字符串显示完整目录，显式列表只显示勾选的 `<provider>/<modelId>`。聊天菜单读取此设置，模型目录、当前会话和模型解析沿用原逻辑。
+- **会话模型 vs Bot 默认模型**：聊天窗口底部显示的是**这个会话实际在跑的模型**（`liveState.model` = `pi.agent.model`），不是 `bot.yaml` 的默认模型；口径在 `web/src/lib/modelSelectorState.ts`（会话 → Bot 默认 → 全局 `model.default` → 目录第一项，来源写在返回值里）。在底部切换模型走 `PATCH /api/threads/:conversationId/agent`（只接受 `kind === 'dm'`，模型必须能在目录里解析，回执是重钳后的实际值），前端同时照旧 `PATCH /api/bots/:id` 更新 Bot 默认；**会话侧必须先写**，否则 Bot 那次保存触发的 `refreshMemory()` 会把这个会话改回 Bot 默认（它以 `app.thread.model` 为准）。切过一次之后该会话的模型就钉住了，改 Bot 默认不再影响它。
 - 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（D22/D23）：设置分层只有这三层；记忆作用域只有 `user` / `bot`。
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。

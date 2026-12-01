@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronDown, ChevronRight, Check, Sparkles, Cpu, Search, SlidersHorizontal, X } from 'lucide-react';
-import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
+import { BotConfig, ModelInfo, ModelRef, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
 import { buildMenuGroups } from '../lib/modelMenu';
 import { useSlice } from '../store/useStore';
@@ -13,58 +13,120 @@ import {
   thinkingLevelsOf,
   THINKING_LABELS,
 } from '../lib/modelThinking';
+import { resolveModelSelectorState, selectionPatch } from '../lib/modelSelectorState';
+
+/** 一次模型 / 档位选择的回执：`ok: false` 时组件把乐观显示撤回去并把 `error` 写在菜单里。 */
+export interface ModelSelectionResult {
+  ok: boolean;
+  error?: string;
+}
 
 interface ModelSelectorProps {
   activeBot: BotConfig | null;
   availableModels: ModelInfo[];
-  onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  /**
+   * 选中一个模型 / 思考档。实现方（`ChatInputBar`）负责同时写 Bot 默认与**当前会话**的 `pi.agent`，
+   * 回来告诉我们到底成没成 —— 这个回执是错的就不再乐观显示。
+   */
+  onSelectModel: (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }) => Promise<ModelSelectionResult>;
+  /** 当前会话实际在跑的模型（`liveState.model` = `pi.agent.model`）；没有会话 / 还没起来时是空。 */
+  runtimeModel?: ModelRef | null;
+  /** 当前会话实际用的思考档（`liveState.thinkingLevel`）。 */
+  runtimeThinkingLevel?: ThinkingLevel | null;
   onManageModels?: () => void;
 }
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   activeBot,
   availableModels = [],
-  onUpdateBot,
+  onSelectModel,
+  runtimeModel,
+  runtimeThinkingLevel,
   onManageModels,
 }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
+  /** 刚点、还没回执的那一次选择：先显示它，别出现「点完还是旧模型」而实际上已经切了。 */
+  const [pending, setPending] = useState<{ model: ModelRef; thinkingLevel?: ThinkingLevel } | null>(null);
+  /** 请求失败时让用户看见原因（静默失败比显示错模型更糟）。 */
+  const [selectError, setSelectError] = useState<string | null>(null);
   const visibility = useSlice((state) => state.session.globalSettings[VISIBLE_MODELS_SETTING]);
+  /** 全局默认模型 `model.default`（`provider/modelId`）：会话与 Bot 都没说自己用哪个时才是它。 */
+  const globalDefault = useSlice((state) => state.session.globalSettings['model.default'] as string | undefined);
 
+  // 实际模型追上 pending（服务端写完、SSE 把 `liveState` 推回来）时撤掉乐观值。
+  const pendingModel = pending?.model;
+  const pendingThinking = pending?.thinkingLevel;
+  useEffect(() => {
+    if (!pendingModel) return;
+    if (
+      resolveModelSelectorState({
+        runtimeModel,
+        runtimeThinkingLevel,
+        availableModels,
+        pending: { model: pendingModel, thinkingLevel: pendingThinking },
+      }).pendingSettled
+    ) {
+      setPending(null);
+    }
+  }, [pendingModel, pendingThinking, runtimeModel, runtimeThinkingLevel, availableModels]);
+
+  // `activeBot` 可能在切换 Bot 的瞬间为空：钩子必须先调，早退放在后面（hooks 顺序不能变）。
   if (!activeBot) return null;
 
   // Identity is the (provider, id) pair, not the bare id (C2/D122): two providers may declare the same id, and
   // `bot.yaml` stores the pair — matching on `id` alone saved the first provider no matter which option was clicked.
-  const currentModelKey = activeBot.model
-    ? modelKey({ provider: activeBot.model.provider, id: activeBot.model.modelId })
-    : modelKey(availableModels[0]);
-  const currentModelObj = availableModels.find((m) => modelKey(m) === currentModelKey);
-  const currentModelName = currentModelObj ? modelLabel(currentModelObj) : activeBot.model?.modelId || '默认模型';
-  const currentLevels = thinkingLevelsOf(currentModelObj);
-  const currentHasThinking = currentLevels.length > 1;
-  // What the model will really run at: `bot.yaml` may hold a level this model does not have.
-  const requestedThinking = activeBot.thinkingLevel;
-  const currentThinking = clampToModel(requestedThinking ?? middleLevel(currentLevels), currentLevels);
-  const thinkingUnsupported = currentHasThinking && requestedThinking !== undefined && !currentLevels.includes(requestedThinking);
+  // 显示口径（会话实际模型 → Bot 默认 → 全局默认 → 目录第一项）全在 `resolveModelSelectorState` 里，组件不自己推断。
+  const state = resolveModelSelectorState({
+    runtimeModel,
+    runtimeThinkingLevel,
+    botModel: activeBot.model,
+    botThinkingLevel: activeBot.thinkingLevel,
+    globalDefault,
+    pending,
+    availableModels,
+  });
+  const {
+    currentModelKey,
+    currentModelName,
+    currentThinking,
+    currentHasThinking,
+    requestedThinking,
+    thinkingUnsupported,
+  } = state;
+
+  /** 选择一次：先乐观显示，再等回执；失败就把乐观值撤掉并把原因留在菜单里。 */
+  const applySelection = (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }) => {
+    // 只换档位时没有 `model`：乐观显示仍然需要「哪个模型 + 哪个新档」，用当前显示的那个。
+    const model = patch.model ?? state.currentModelRef;
+    if (model) setPending({ model, thinkingLevel: patch.thinkingLevel ?? currentThinking });
+    setSelectError(null);
+    void (async () => {
+      try {
+        const result = await onSelectModel(patch);
+        if (!result.ok) {
+          // 会话那一侧没写进去：撤掉乐观值回到观察到的实际模型，别把界面留在假的新模型上。
+          setPending(null);
+          setSelectError(result.error ?? '切换失败');
+        } else if (result.error) {
+          // 会话切成功了，只有 Bot 默认没保存：保留新显示（会话真的切了），只把原因说出来。
+          setSelectError(result.error);
+        }
+      } catch (error) {
+        setPending(null);
+        setSelectError(error instanceof Error ? error.message : '切换失败');
+      }
+    })();
+  };
 
   const handleSelectModel = (model: ModelInfo) => {
-    void onUpdateBot(activeBot.id, {
-      model: { provider: model.provider, modelId: model.id },
-    });
+    applySelection({ model: { provider: model.provider, modelId: model.id } });
   };
 
   const handleSelectModelAndThinking = (model: ModelInfo, level: ThinkingLevel) => {
-    const key = modelKey(model);
-    setExpandedModelKey(key);
-    if (key === currentModelKey) {
-      void onUpdateBot(activeBot.id, { thinkingLevel: level });
-    } else {
-      void onUpdateBot(activeBot.id, {
-        model: { provider: model.provider, modelId: model.id },
-        thinkingLevel: level,
-      });
-    }
+    setExpandedModelKey(modelKey(model));
+    applySelection(selectionPatch(model, level, requestedThinking));
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -160,6 +222,15 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               </button>
             )}
           </div>
+
+          {selectError && (
+            <div
+              role="alert"
+              className="mb-1.5 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300"
+            >
+              {selectError}
+            </div>
+          )}
 
           {/* 标题 */}
           <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between shrink-0 select-none">

@@ -1,8 +1,18 @@
 import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { BotConfig, MessageReply, ModelInfo, SendMode, SkillCatalog, SkillEntry, ThreadAttachment } from '../../types';
+import {
+  BotConfig,
+  MessageReply,
+  ModelInfo,
+  ModelRef,
+  SendMode,
+  SkillCatalog,
+  SkillEntry,
+  ThreadAttachment,
+  ThinkingLevel,
+} from '../../types';
 import { Composer } from './Composer';
-import { ModelSelector } from '../../components/ModelSelector';
+import { ModelSelector, type ModelSelectionResult } from '../../components/ModelSelector';
 import { api, deleteStagedUpload, stageUpload } from '../../lib/api';
 import { activeSkillsFromCatalog } from '../../lib/slashCommands';
 import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
@@ -35,6 +45,14 @@ export interface ChatInputBarProps {
   activeBot: BotConfig | null;
   availableModels: ModelInfo[];
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  /**
+   * 当前窗口看到的会话 id（`ChatArea` 的 `activeConversationId`）。有它，切换模型才会写到**这个会话**的
+   * `pi.agent`；没有（新窗口还没建会话）时只改 Bot 默认。
+   */
+  conversationId?: string | null;
+  /** 这个会话实际在跑的模型 / 思考档（`liveState.model` / `liveState.thinkingLevel`），底部显示的就是它。 */
+  runtimeModel?: ModelRef | null;
+  runtimeThinkingLevel?: ThinkingLevel | null;
   onSendMessage: (
     text: string,
     mode?: SendMode,
@@ -65,6 +83,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   activeBot,
   availableModels,
   onUpdateBot,
+  conversationId,
+  runtimeModel,
+  runtimeThinkingLevel,
   onSendMessage,
   inputRef,
   reply,
@@ -487,6 +508,34 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     [activeBot?.id, onRunExtensionCommand, sending],
   );
 
+  /**
+   * 选一个模型 / 思考档：**先**写当前会话的 `pi.agent`（这一轮真正跑什么由它决定），**再**写 Bot 默认。
+   *
+   * 顺序不能反：`PATCH /api/bots/:id` 会为这只 Bot 的每个会话跑一次 `refreshMemory()`，而那个冻结点以
+   * `app.thread.model` 为准 —— 会话侧先落盘，Bot 那次保存才不会把刚切好的会话又改回 Bot 默认。
+   * 会话侧失败 = 什么都没变（写 `pi.agent` 是同一个 commit），回执 `ok: false` 让选择器把乐观显示撤回去。
+   */
+  const handleSelectModel = useCallback(
+    async (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }): Promise<ModelSelectionResult> => {
+      if (!activeBot) return { ok: false, error: '没有选中的智能体' };
+      if (conversationId) {
+        try {
+          await api(`/api/threads/${encodeURIComponent(conversationId)}/agent`, { method: 'PATCH', body: patch });
+        } catch (error) {
+          return { ok: false, error: `切换失败：${error instanceof Error ? error.message : String(error)}` };
+        }
+      }
+      try {
+        await onUpdateBot(activeBot.id, patch);
+      } catch (error) {
+        // 会话已经切好了，Bot 默认没存上只是少了一层「下次也用它」，不把显示退回旧模型。
+        return { ok: true, error: `Bot 默认模型没保存成功：${error instanceof Error ? error.message : String(error)}` };
+      }
+      return { ok: true };
+    },
+    [activeBot, conversationId, onUpdateBot],
+  );
+
   const placeholder = running
     ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
     : `给 ${activeBot?.name || '智能体'} 发消息...`;
@@ -541,7 +590,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
           <ModelSelector
             activeBot={activeBot}
             availableModels={availableModels}
-            onUpdateBot={onUpdateBot}
+            onSelectModel={handleSelectModel}
+            runtimeModel={runtimeModel}
+            runtimeThinkingLevel={runtimeThinkingLevel}
             onManageModels={onOpenProviders}
           />
         }
