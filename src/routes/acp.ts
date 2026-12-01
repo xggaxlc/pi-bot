@@ -8,6 +8,7 @@ import type { AcpAgentInput } from '../contracts/acp.js';
 import { AcpAuthHttpError, globalAcpAuthFlow } from '../runtime/acp-auth.js';
 import {
   AcpClientError,
+  fetchAcpAgentUsage,
   listAcpAgentsStatus,
   logoutAcpAgent,
   probeAcpAgent,
@@ -134,6 +135,27 @@ export function registerAcp(app: Hono, platform: Platform): void {
     } catch (error) {
       if (error instanceof AcpClientError && error.code === 'not_found') {
         return c.json({ ok: false, error: error.message }, 404);
+      }
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.post('/api/acp/:id/usage', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const id = decodeParam(c.req.param('id'));
+    if (!id) return c.json({ ok: false, error: '智能体 ID 不能为空' }, 400);
+    try {
+      const usage = await fetchAcpAgentUsage(id);
+      return c.json({ ok: true, usage });
+    } catch (error) {
+      if (error instanceof AcpClientError) {
+        if (error.code === 'not_found') {
+          return c.json({ ok: false, error: error.message, code: error.code }, 404);
+        }
+        if (error.code === 'disabled') {
+          return c.json({ ok: false, error: error.message, code: error.code }, 400);
+        }
+        return c.json({ ok: false, error: error.message, code: error.code });
       }
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 500);
     }

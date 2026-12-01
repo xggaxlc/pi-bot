@@ -90,3 +90,25 @@ export interface AcpAuthAttemptView {
   error?: string;
   agentStatus?: AcpAgentStatus;
 }
+
+export interface AcpUsageBucketView {
+  id: string;
+  name: string;
+  description?: string;
+  window?: string;
+  remainingFraction: number;
+  resetTime?: string;
+}
+
+export interface AcpUsageGroupView {
+  name: string;
+  description?: string;
+  buckets: AcpUsageBucketView[];
+}
+
+export interface AcpUsageView {
+  agentId: string;
+  description?: string;
+  groups: AcpUsageGroupView[];
+  checkedAt: number;
+}
