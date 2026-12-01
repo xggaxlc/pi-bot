@@ -14,7 +14,6 @@ export interface PlatformToolArgs {
   template?: string;
   soul?: string;
   group?: string;
-  workspace?: string;
   model?: string;
   fallbackModel?: string;
   thinkingLevel?: string;
@@ -22,8 +21,6 @@ export interface PlatformToolArgs {
   maxDepth?: number;
   plugins?: PlatformPluginsPatch;
   pinned?: boolean;
-  path?: string;
-  description?: string;
   copyMemory?: boolean;
   copySkills?: boolean;
 }

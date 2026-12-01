@@ -143,9 +143,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               color={form.color}
               onChangeColor={form.setColor}
               effectiveCwd={form.effectiveCwd}
-              workspaces={form.workspaces}
-              workspaceDraft={form.workspaceDraft}
-              onWorkspaceDraftChange={form.setWorkspaceDraft}
             />
 
             <PersonaMemoryTab

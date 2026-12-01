@@ -11,8 +11,8 @@ export interface EditorOpenTarget {
   env: { id: string; name: string; isLocal: boolean; host?: string; port?: number; user?: string; cwd?: string };
   /** 要打开的目录（该机器上的绝对路径） */
   path: string;
-  /** workspace = Bot 挂载的工作目录；bot-home = Bot 独立主目录；env-cwd = 远程环境默认目录 */
-  pathSource: 'workspace' | 'bot-home' | 'env-cwd';
+  /** bot-home = Bot 自己的私有工作区 `bots/<id>/home`；env-cwd = 远程环境默认目录 */
+  pathSource: 'bot-home' | 'env-cwd';
   /** 交给 VSCode 的 SSH 目标：user@host 或用户本机 ssh config 别名 */
   sshTarget: string;
   /** 浏览器可直接打开的 URI */

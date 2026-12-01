@@ -323,6 +323,7 @@ export async function runBootRepairs(deps: {
   memoryDb: MemoryDb;
   migrateLegacyConfig: () => void;
   migrateLegacyTeamsDir: () => void;
+  migrateLegacyWorkspaces: () => void;
   reindexThreads: () => Promise<void>;
 }): Promise<void> {
   // P-b：先把 `bot.db` 的 `thread_index` 跟文档对齐一次（老库第一次升上来就是在这里灌全量），再跑下面两个
@@ -347,6 +348,8 @@ export async function runBootRepairs(deps: {
   }
   deps.migrateLegacyConfig();
   deps.migrateLegacyTeamsDir();
+  // Workspaces are retired: an old `workspace:` value in `bot.yaml` is backed up and set to null (files untouched).
+  deps.migrateLegacyWorkspaces();
   // A bot may have two dms from the pre-mutex race (B3): keep the oldest live one, archive the rest.
   try {
     const { archived } = await deps.threads.archiveDuplicateDmThreads();

@@ -52,7 +52,6 @@ test('EditBotModal 渲染四分区 tablist 与对应 tabpanel，且所有字段�
   for (const id of [
     'edit-bot-name',
     'edit-bot-id',
-    'edit-bot-workspace',
     'edit-bot-soul',
     'edit-bot-memory-summary',
     'edit-bot-fallback-model',
@@ -63,6 +62,10 @@ test('EditBotModal 渲染四分区 tablist 与对应 tabpanel，且所有字段�
   ]) {
     assert.ok(html.includes(`id="${id}"`), `缺少表单控件 #${id}`);
   }
+  // 工作区固定为 Bot 自己的私有目录：编辑面板里不再有「目录输入 / 已有工作目录选择」这类入口。
+  assert.equal(html.includes('id="edit-bot-workspace"'), false, '不应再有工作区目录输入框');
+  assert.equal(html.includes('name="workspace"'), false, '不应再提交 workspace 字段');
+  assert.ok(html.includes('工作区'), '但「工作区」这一项仍在（只说明它是私有目录）');
   assert.equal(html.includes('id="edit-bot-memory"'), false, '不应再渲染原始 MEMORY.md textarea');
   assert.equal(html.includes('name="memory"'), false, '不应再保留 name="memory" 表单字段');
   assert.ok(html.includes('核心记忆：0 字符'), '应渲染只读核心记忆摘要');

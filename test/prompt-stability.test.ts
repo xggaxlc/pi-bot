@@ -7,7 +7,7 @@
  *   3. 没有近期工单时按需路径回空、不报错；
  *   4. 热路径（`ensureAgentChange`）不读四个易变来源：新建 Bot、完成工单、改 `environments.yaml`、加 MCP server
  *      都不改已冻结的 instructions（spy 同伴名单 0 次 + 源码闸门：那三个函数只出现在 `liveFacts` 里）；
- *   5. 改 workspace 时**只有 cwd 那一行**变（同一轮里机器 / MCP 都变过，证明没顺手重算）；
+ *   5. 往 `bot.yaml` 里写回遗留的 `workspace` **不会**改 cwd，也就不会触发重算（工作区已固定为私有目录）；
  *   6. 旧版冻结下来的提示词（带摘要、`frozenAt` 为 0）会在下一次运行开始重算一次，摘要消失。
  *
  * 为什么不是「DM 里少一段」而是「按需拿得到」：P-c 的硬约束是不许靠删能力换预算。摘要必须换到一条模型能自己
@@ -230,21 +230,23 @@ test('热路径不读同伴 / 机器 / MCP：新建 Bot、完成工单、改环�
   assert.equal(after.includes('mcp_stable-mcp_'), false, '具体 MCP 工具不进提示词');
 });
 
-// ⑤ 改 workspace 只动 cwd 那一行
-test('改 workspace 只改 cwd 行，不顺手重算机器 / MCP / 同伴', async () => {
+// ⑤ 写回遗留 workspace 不改 cwd（工作区固定为 Bot 私有目录）
+test('bot.yaml 里写回遗留 workspace 不改 cwd，也不触发重算', async () => {
   const repo = fs.mkdtempSync(path.join(work, 'repo-'));
-  const workspace = platform.store.createWorkspace({ name: '新目录', path: repo });
   const before = await agentDocOf(cwdDm);
   const oldCwd = String(before?.cwd);
-  assert.equal(oldCwd === workspace.path, false, '换的是一个真不一样的目录');
+  assert.notEqual(oldCwd, repo, '换的是一个真不一样的目录');
 
-  platform.store.saveBot({ ...platform.store.requireBot(cwdBot.id), workspace: workspace.id });
-  assert.equal(await platform.threadService.ensureAgentChange(cwdDm), true, 'cwd 变了就要写一次');
+  // 直接改文件：模拟升级前留下的 `workspace:`，或有人手工把它写回去。
+  const file = path.join(PATHS.bots, cwdBot.id, 'bot.yaml');
+  const raw = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, `${raw}${raw.endsWith('\n') ? '' : '\n'}workspace: ${repo}\n`, 'utf8');
 
+  assert.equal(await platform.threadService.ensureAgentChange(cwdDm), false, 'cwd 没变，不该写一次');
   const after = await agentDocOf(cwdDm);
-  assert.equal(after?.cwd, workspace.path, '会话 cwd 跟着换');
-  const expected = String(before?.instructions).replace(`当前工作目录：${oldCwd}`, `当前工作目录：${workspace.path}`);
-  assert.equal(String(after?.instructions), expected, '除 cwd 行外逐字相同（被冻结的机器 / MCP 没有被重读）');
+  assert.equal(after?.cwd, oldCwd, '会话 cwd 不动');
+  assert.equal(String(after?.instructions), String(before?.instructions), '提示词一字不变');
+  assert.equal(platform.store.resolveCwd(platform.store.requireBot(cwdBot.id)), oldCwd, 'resolveCwd 也还是 home');
 });
 
 // ⑥ 旧版冻结下来的提示词在下一次运行开始重算一次

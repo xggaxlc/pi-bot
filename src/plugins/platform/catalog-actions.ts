@@ -1,46 +1,5 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
-import {
-  type ActionContext,
-  type PlatformToolArgs,
-  recordPlatformAudit,
-  toolError,
-  toolOk,
-} from './types.js';
-
-export async function handleWorkspacesList(_args: PlatformToolArgs, ctx: ActionContext): Promise<ToolExecutionResult<any>> {
-  const workspaces = ctx.services.store.listWorkspaces();
-  if (workspaces.length === 0) {
-    return toolOk('当前暂无已登记的工作目录。可使用 workspaces.create 添加。', { count: 0, workspaces: [] });
-  }
-  const lines = workspaces.map(
-    (ws) => `- **${ws.name}** (\`${ws.id}\`) → \`${ws.path}\`${ws.description ? ` — ${ws.description}` : ''}`,
-  );
-  return toolOk(`当前共有 ${workspaces.length} 个工作目录：\n\n${lines.join('\n')}`, {
-    count: workspaces.length,
-    workspaces,
-  });
-}
-
-export async function handleWorkspacesCreate(args: PlatformToolArgs, ctx: ActionContext): Promise<ToolExecutionResult<any>> {
-  const name = (args.name ?? '').trim();
-  const dirPath = (args.path ?? '').trim();
-  if (!name || !dirPath) {
-    return toolError('创建工作目录失败：参数 name 和 path 不能为空。');
-  }
-  try {
-    const workspace = ctx.services.store.createWorkspace({
-      name,
-      path: dirPath,
-      description: args.description,
-    });
-    recordPlatformAudit(ctx, { action: 'workspaces.create', target: workspace.id, result: 'success', detail: `path=${workspace.path.slice(0, 160)}` });
-    return toolOk(`已登记工作目录「${workspace.name}」（ID: \`${workspace.id}\`，路径: \`${workspace.path}\`）。`, {
-      workspace,
-    });
-  } catch (error) {
-    return toolError(`创建工作目录失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+import { type ActionContext, type PlatformToolArgs, toolOk } from './types.js';
 
 export async function handleTemplatesList(_args: PlatformToolArgs, ctx: ActionContext): Promise<ToolExecutionResult<any>> {
   const templates = ctx.services.store.listTemplates();

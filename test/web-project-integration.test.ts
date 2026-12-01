@@ -1,17 +1,17 @@
 /**
- * 「在工作台一键用 VS Code 打开项目」的**前端接线**回归（D-：VS Code 打开项目）。
+ * 「在工作台一键用 VS Code 打开工作区」的**前端接线**回归。
  *
  * 与 `test/web-project-section.test.ts` 的分工：那边钉「用户看到什么文案 / 判定函数算什么」（纯展示层 + 纯函数），
  * 这里钉「这块东西有没有真的接到页面上」—— 挂在哪、排在谁后面、守卫条件是什么、失败提示在哪、入口是不是只有一个。
  *
  * 两层判据（都不靠正则切字符串猜结构）：
- * 1. **AST**（`test/helpers/web-ast.ts`）：`RightTaskPanel` 里 `ProjectSection` 与 `RuntimeSection` /
- *    `InspectorExtensionsSection` 是同一个父元素下的兄弟、顺序正确、无挂载条件；命令面板那一条 `push` 在
+ * 1. **AST**（`test/helpers/web-ast.ts`）：`RightTaskPanel` 里 `ProjectSection` 与 `CapabilitiesSection` /
+ *    `TopicsSection` 是同一个父元素下的兄弟、**排在整栈最后**、无挂载条件；命令面板那一条 `push` 在
  *    `if (onOpenInVscode && activeBotId)` 里且 `onOpenInVscode` 进了 `useMemo` 依赖；`App` 里
  *    `onOpenInVscode={handleOpenInVscode}`、失败提示 `role="alert"`、6s 自灭带 `clearTimeout`。
- * 2. **SSR**（`renderToStaticMarkup`）：`RightTaskPanel` 真渲染出来的 `data-inspector-section` 顺序是
- *    `runtime → project → subagents…`，且传了 Bot 时「项目」区是加载骨架（证明 `botId` 真的传进去了，
- *    不是永远空态）；没传 Bot 时是空态 + 原因。
+ * 2. **SSR**（`renderToStaticMarkup`）：`RightTaskPanel` 真渲染出来的 `data-inspector-section` 里 `project`
+ *    是最后一个（历史话题 / 记忆与能力都在它前面），且传了 Bot 时「工作区」区是加载骨架（证明 `botId`
+ *    真的传进去了，不是永远空态）；没传 Bot 时是空态 + 原因。
  *
  * 为什么不点按钮：仓库没有 jsdom，`renderToStaticMarkup` 不跑 effect、不派发点击（见 `test/helpers/web.ts`）。
  * 点击 → 1.5s 反馈 → 剪贴板这条链路由真浏览器验收（`scratch/vscode-open-tester/ui-acceptance.mjs`）覆盖，
@@ -88,36 +88,45 @@ function sectionOffsets(html: string): Map<string, number> {
   return out;
 }
 
-test('RightTaskPanel：项目区是「运行状态」之后、「扩展面板」之前的无条件兄弟块（AST）', () => {
-  const mounts = findMounts(PANEL, ['RuntimeSection', 'ProjectSection', 'InspectorExtensionsSection'], {
-    withAncestors: true,
-  });
+test('RightTaskPanel：工作区是整栈最后一块的无条件兄弟块（AST）', () => {
+  const mounts = findMounts(
+    PANEL,
+    ['RuntimeSection', 'ProjectSection', 'CapabilitiesSection', 'TopicsSection'],
+    { withAncestors: true },
+  );
   const byTag = (tag: string) => mounts.filter((mount) => mount.tag === tag);
 
-  assert.equal(byTag('ProjectSection').length, 1, '单面板里「项目」区只挂一次（不重复入口）');
+  assert.equal(byTag('ProjectSection').length, 1, '单面板里「工作区」区只挂一次（不重复入口）');
   const [project] = byTag('ProjectSection');
   const [runtime] = byTag('RuntimeSection');
-  const [extensions] = byTag('InspectorExtensionsSection');
-  assert.ok(runtime && project && extensions, '三个块都必须在源码里出现');
-  assert.equal(project.unconditional, true, '「项目」区不挂在任何条件里（折叠由 InspectorSection 自己管）');
+  const [capabilities] = byTag('CapabilitiesSection');
+  const [topics] = byTag('TopicsSection');
+  assert.ok(runtime && project && capabilities && topics, '四个块都必须在源码里出现');
+  assert.equal(project.unconditional, true, '「工作区」区不挂在任何条件里（折叠由 InspectorSection 自己管）');
   assert.equal(project.node?.type, 'JSXElement');
 
   // 同一个父元素下的兄弟：换到别处（比如塞进某个 section 内部）就不成立。
   const parentOf = (node: AstNode | undefined): number | undefined => node?.start;
-  assert.equal(
-    parentOf(project.ancestors?.[0]),
-    parentOf(runtime.ancestors?.[0]),
-    '「项目」和「运行状态」必须是同一个父元素下的兄弟',
-  );
-  assert.equal(
-    parentOf(project.ancestors?.[0]),
-    parentOf(extensions.ancestors?.[0]),
-    '「项目」和「扩展面板」也必须是兄弟（否则顺序无从谈起）',
-  );
+  // 历史话题挂在 `{topicsPanel && …}` 里，祖先不是 Stack 的 div，所以只比顺序、不比父节点。
+  for (const [label, other] of [
+    ['运行状态', runtime],
+    ['记忆与能力', capabilities],
+  ] as const) {
+    assert.equal(
+      parentOf(project.ancestors?.[0]),
+      parentOf(other.ancestors?.[0]),
+      `「工作区」和「${label}」必须是同一个父元素下的兄弟`,
+    );
+  }
 
   const startOf = (tag: string) => byTag(tag)[0]!.node!.start;
-  assert.ok(startOf('RuntimeSection') < startOf('ProjectSection'), '项目区排「运行状态」之后');
-  assert.ok(startOf('ProjectSection') < startOf('InspectorExtensionsSection'), '项目区排扩展面板之前');
+  assert.ok(startOf('RuntimeSection') < startOf('ProjectSection'), '工作区排「运行状态」之后');
+  assert.ok(startOf('CapabilitiesSection') < startOf('ProjectSection'), '工作区排「记忆与能力」之后');
+  assert.ok(startOf('TopicsSection') < startOf('ProjectSection'), '工作区排「历史话题」之后（整栈最后）');
+  assert.ok(
+    !mounts.some((mount) => mount.node.start > project.node!.start && mount.tag !== 'ProjectSection'),
+    '工作区之后不该再有别的工作台区块',
+  );
 
   // props 接线：路径与环境的唯一来源是后端，前端只传「哪个 Bot、哪个会话」。
   assert.equal(jsxAttrText(PANEL, project.node, 'botId'), 'activeBot?.id ?? null');
@@ -128,18 +137,18 @@ test('RightTaskPanel：项目区是「运行状态」之后、「扩展面板」
   );
 });
 
-test('RightTaskPanel SSR：真渲染顺序是 运行状态 → 项目 → 后台分身（不只是源码顺序）', async () => {
+test('RightTaskPanel SSR：工作区是最后一个 data-inspector-section（不只是源码顺序）', async () => {
   const html = await renderPanel(BOT);
   const offsets = sectionOffsets(html);
 
-  const runtime = offsets.get('runtime');
   const project = offsets.get('project');
-  const subagents = offsets.get('subagents');
-  assert.ok(runtime !== undefined, '「运行状态」区必须在 SSR 里渲染出来');
-  assert.ok(project !== undefined, '「项目」区必须在 SSR 里渲染出来');
-  assert.ok(subagents !== undefined, '「后台分身」区用于定界');
-  assert.ok(runtime! < project!, '项目区画在运行状态之后');
-  assert.ok(project! < subagents!, '项目区画在后台分身之前');
+  assert.ok(project !== undefined, '「工作区」区必须在 SSR 里渲染出来');
+  for (const [id, offset] of offsets) {
+    if (id === 'project') continue;
+    assert.ok(offset < project, `「${id}」区必须画在工作区之前`);
+  }
+  const lastSection = [...offsets.entries()].sort((a, b) => b[1] - a[1])[0];
+  assert.equal(lastSection?.[0], 'project', '整栈最后一块是工作区');
 
   // 传了 Bot ⇒ 首屏是加载骨架（SSR 不跑 effect）：证明 botId 真的到了组件里，不是永远空态。
   assert.match(html, /data-ui="project-loading"/);
@@ -149,7 +158,7 @@ test('RightTaskPanel SSR：真渲染顺序是 运行状态 → 项目 → 后台
 test('RightTaskPanel SSR：没选中 Bot 时是空态 + 原因，不出骨架也不出按钮', async () => {
   const html = await renderPanel(null);
   assert.match(html, /data-ui="project-empty"/);
-  assert.match(html, /当前没有可打开的项目目录/);
+  assert.match(html, /当前没有可打开的工作区目录/);
   assert.match(html, /还没有选中智能体/);
   assert.doesNotMatch(html, /data-ui="project-loading"/);
   assert.doesNotMatch(html, /在 VS Code 中打开/);
@@ -170,10 +179,10 @@ test('命令面板：这一条只在「接了回调 + 选中 Bot」同时成立�
   const itemText = textOf(PALETTE, guard!.consequent);
   assert.match(itemText, /id: 'action:open-in-vscode'/);
   assert.match(itemText, /section: 'actions'/);
-  assert.match(itemText, /label: '在 VS Code 中打开当前项目'/);
+  assert.match(itemText, /label: '在 VS Code 中打开当前工作区'/);
   assert.match(itemText, /Remote-SSH/, '描述里说清是 Remote-SSH（不是本机编辑器）');
   // 关键词决定「搜 VS Code 能不能搜到」：这一条只能靠 keywords 命中。
-  for (const word of ['vscode', 'code', '编辑器', '打开项目', 'remote ssh']) {
+  for (const word of ['vscode', 'code', '编辑器', '打开工作区', 'remote ssh']) {
     assert.ok(itemText.toLowerCase().includes(word), `关键词缺 ${word}`);
   }
   assert.match(itemText, /onExecute: \(\) => closeAndRun\(onOpenInVscode\)/, '执行时先关面板再跑回调');
@@ -205,11 +214,11 @@ test('命令面板 SSR：这一条落在「快捷操作」分组里，标题与�
     }),
   );
   const groupLabel = html.indexOf('快捷操作');
-  const label = html.indexOf('在 VS Code 中打开当前项目');
+  const label = html.indexOf('在 VS Code 中打开当前工作区');
   assert.ok(groupLabel >= 0, '「快捷操作」分组标题');
   assert.ok(label >= 0, '命令面板条目');
   assert.ok(groupLabel < label, '这一条落在「快捷操作」分组下');
-  assert.match(html, /用本机 VS Code（Remote-SSH）打开当前智能体的项目目录/);
+  assert.match(html, /用本机 VS Code（Remote-SSH）打开当前智能体的工作区目录/);
 });
 
 test('App：命令面板接上 handleOpenInVscode（AST 读 JSX 属性，不是靠正则碰运气）', () => {
@@ -320,15 +329,15 @@ test('App：底部提示是单容器 + tone（失败 alert 6s / 成功 status 1.
 test('提示时长的唯一来源是 `VSCODE_OPEN_NOTICE_MS`：失败 6s、成功 1.5s（信息态不挡后续操作）', () => {
   assert.deepEqual({ ...VSCODE_OPEN_NOTICE_MS }, { error: 6000, info: 1500 });
   // 成功那句带目录来源；失败那句 404 与工作台空态同一句话（同一个 404 两处不许两种呈现）。
-  assert.equal(vscodeOpenSuccessText('workspace'), `已在 VS Code 中打开：${PROJECT_PATH_SOURCE_LABELS.workspace}`);
+  assert.equal(vscodeOpenSuccessText('bot-home'), `已在 VS Code 中打开：${PROJECT_PATH_SOURCE_LABELS['bot-home']}`);
   assert.equal(vscodeOpenSuccessText(undefined), '已在 VS Code 中打开');
   const notFound = Object.assign(new Error('Bot 不存在'), { status: 404 });
   assert.match(vscodeOpenFailureText(notFound), /Bot 不存在/);
-  assert.match(vscodeOpenFailureText(Object.assign(new Error('HTTP 500'), { status: 500 })), /^无法在 VS Code 中打开项目：HTTP 500$/);
+  assert.match(vscodeOpenFailureText(Object.assign(new Error('HTTP 500'), { status: 500 })), /^无法在 VS Code 中打开工作区：HTTP 500$/);
 });
 
-test('「目录来路」一行：workspace / bot-home / env-cwd 三种文案，排在路径之后、别名提示之前', async () => {
-  const make = (pathSource: 'workspace' | 'bot-home' | 'env-cwd', requiresAlias = false) => ({
+test('「目录来路」一行：bot-home / env-cwd 两种文案，排在路径之后、别名提示之前', async () => {
+  const make = (pathSource: 'bot-home' | 'env-cwd', requiresAlias = false) => ({
     state: {
       status: 'ready' as const,
       target: {
@@ -343,16 +352,13 @@ test('「目录来路」一行：workspace / bot-home / env-cwd 三种文案，�
     },
   });
 
-  const workspaceHtml = await renderUi(h(ProjectSectionView, make('workspace')));
-  assert.match(workspaceHtml, /data-ui="project-path-source"/);
-  assert.ok(workspaceHtml.includes(PROJECT_PATH_SOURCE_LABELS.workspace), 'workspace 文案');
+  const homeHtml = await renderUi(h(ProjectSectionView, make('bot-home', true)));
+  assert.match(homeHtml, /data-ui="project-path-source"/);
+  assert.ok(homeHtml.includes(PROJECT_PATH_SOURCE_LABELS['bot-home']), 'bot-home 文案');
   assert.ok(
-    workspaceHtml.indexOf('data-ui="project-path"') < workspaceHtml.indexOf('data-ui="project-path-source"'),
+    homeHtml.indexOf('data-ui="project-path"') < homeHtml.indexOf('data-ui="project-path-source"'),
     '来路一行在路径下面',
   );
-
-  const homeHtml = await renderUi(h(ProjectSectionView, make('bot-home', true)));
-  assert.ok(homeHtml.includes(PROJECT_PATH_SOURCE_LABELS['bot-home']), 'bot-home 文案');
   assert.ok(
     homeHtml.indexOf('data-ui="project-path-source"') < homeHtml.indexOf('data-ui="project-alias-hint"'),
     '来路一行在别名提示上面',
@@ -471,7 +477,7 @@ test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，按钮文
   assert.ok(mounts[0]?.startsWith(`${PANEL}:`), `挂载点应当在单面板里，实际：${mounts[0]}`);
 
   // 只统计**真的会显示出来的文本**（JSX 文本 / 字符串字面量）；注释与 JSDoc 不算入口。
-  const ENTRY_TEXTS = new Set(['在 VS Code 中打开', '在 VS Code 中打开当前项目']);
+  const ENTRY_TEXTS = new Set(['在 VS Code 中打开', '在 VS Code 中打开当前工作区']);
   const sites: string[] = [];
   for (const relPath of listWebSources()) {
     const { program } = webAst(relPath);
@@ -482,7 +488,7 @@ test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，按钮文
   }
 
   assert.deepEqual(sites.sort(), [
-    `${PALETTE} → 在 VS Code 中打开当前项目`,
+    `${PALETTE} → 在 VS Code 中打开当前工作区`,
     `${SECTION} → 在 VS Code 中打开`,
   ].sort(), `「打开」入口只允许这两处，实际：${sites.join(' / ')}`);
 });
@@ -495,7 +501,7 @@ test('展示层：SSR 只按 props 画，不读 window / 不自己拼 vscode://'
         target: {
           env: { id: 'local', name: 'dev', isLocal: true },
           path: '/mnt/www/pi-bot-dev',
-          pathSource: 'workspace',
+          pathSource: 'bot-home',
           sshTarget: 'root@dev',
           vscodeUri: 'vscode://vscode-remote/ssh-remote+root@dev/mnt/www/pi-bot-dev',
           requiresAlias: false,

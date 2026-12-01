@@ -13,7 +13,6 @@ import type {
   SecurityPreset,
   SettingsPayload,
   SkillCatalog,
-  WorkspaceConfig,
 } from '../../types';
 
 /** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
@@ -134,16 +133,8 @@ export function useEditBotForm({
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsError, setSkillsError] = useState('');
   const [skillsReload, setSkillsReload] = useState(0);
-  /** 当前生效的工作目录绝对路径（后端 `resolveCwd` 返回）。 */
+  /** 当前生效的工作区绝对路径（后端 `resolveCwd`：永远是 Bot 自己的私有目录）。 */
   const [effectiveCwd, setEffectiveCwd] = useState('');
-  /** 已注册的工作目录列表（`GET /api/workspaces`）。 */
-  const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>([]);
-  /** 工作区输入框草稿（空串 = 使用默认私有目录 `bots/<id>/home`；非空 = 工作目录路径或 ID）。 */
-  const [workspaceDraft, setWorkspaceDraft] = useState('');
-  /** 打开弹窗时读到的 `bot.workspace` 原值（用于判断未改动或需要传 `null` 清空）。 */
-  const [loadedWorkspace, setLoadedWorkspace] = useState('');
-  /** 打开弹窗时 `bot.workspace` 匹配到的工作目录路径（用户输入原路径或原 ID 都算未改动）。 */
-  const [loadedWorkspacePath, setLoadedWorkspacePath] = useState('');
 
   /** 列表轮询会替换 bot 对象引用，用 ref 读取当前快照，避免打断正在编辑的草稿与页签。 */
   const botSnapshotRef = useRef(bot);
@@ -174,10 +165,6 @@ export function useEditBotForm({
     setCodemodeDraft(readBotCodemodeChoice(snapshot.plugins));
     setGlobalCodemodeEnabled(false);
     setEffectiveCwd('');
-    setWorkspaces([]);
-    setWorkspaceDraft(snapshot.workspace ?? '');
-    setLoadedWorkspace(snapshot.workspace ?? '');
-    setLoadedWorkspacePath('');
 
     // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
     api<SecurityPayload>('/api/security')
@@ -197,12 +184,7 @@ export function useEditBotForm({
         if (!cancelled) setGlobalModel('');
       });
 
-    const loadWorkspaces = api<WorkspaceConfig[]>('/api/workspaces').catch((): WorkspaceConfig[] => []);
-
-    const loadDetail = Promise.all([
-      api<BotEditorPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}`),
-      loadWorkspaces,
-    ]).then(([detail, wsList]) => {
+    const loadDetail = api<BotEditorPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}`).then((detail) => {
       if (cancelled) return;
       setName(detail.name ?? '');
       if (detail.avatar?.icon) setIcon(detail.avatar.icon);
@@ -218,18 +200,6 @@ export function useEditBotForm({
       setLoadedPlugins(detail.plugins);
       setCodemodeDraft(readBotCodemodeChoice(detail.plugins));
       setEffectiveCwd(detail.cwd ?? '');
-      const list = Array.isArray(wsList) ? wsList : [];
-      setWorkspaces(list);
-      const rawWs = typeof detail.workspace === 'string' ? detail.workspace.trim() : '';
-      setLoadedWorkspace(rawWs);
-      if (rawWs) {
-        const matched = list.find((w) => w.id === rawWs || w.path === rawWs);
-        setLoadedWorkspacePath(matched?.path ?? '');
-        setWorkspaceDraft(matched?.path ?? rawWs);
-      } else {
-        setLoadedWorkspacePath('');
-        setWorkspaceDraft('');
-      }
     });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}/settings`)
@@ -395,26 +365,6 @@ export function useEditBotForm({
     setError('');
     setFallbackError('');
     try {
-      const rawWs = workspaceDraft.trim();
-      let workspacePatch: { workspace?: string | null } = {};
-      if (!rawWs) {
-        if (loadedWorkspace) workspacePatch = { workspace: null };
-      } else if (rawWs !== loadedWorkspace && (!loadedWorkspacePath || rawWs !== loadedWorkspacePath)) {
-        const matched = workspaces.find((w) => w.id === rawWs || w.path === rawWs);
-        if (matched) {
-          workspacePatch = { workspace: matched.id };
-        } else if (rawWs.startsWith('/') || rawWs.startsWith('~')) {
-          const baseName = rawWs.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || bot.id;
-          const created = await api<WorkspaceConfig>('/api/workspaces', {
-            method: 'POST',
-            body: { name: baseName, path: rawWs },
-          });
-          workspacePatch = { workspace: created.id };
-        } else {
-          workspacePatch = { workspace: rawWs };
-        }
-      }
-
       // 校验、提交、保存后回读都在 `lib/fallbackModel.ts`：备用模型不合法时**一个请求都不发**，
       // 回读发现服务端把字段丢了（段 1 那个 `BOT_FIELDS` 坑）就当场报错、不关弹窗。
       const saved = await saveBotFromEditor(
@@ -433,7 +383,6 @@ export function useEditBotForm({
             // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
             approvalMode: approvalMode === 'off' ? 'off' : null,
             plugins: buildBotCodemodePluginsPatch(loadedPlugins, codemodeDraft),
-            ...workspacePatch,
           },
           settings: {
             overrides: {
@@ -515,9 +464,6 @@ export function useEditBotForm({
     skillsError,
     setSkillsReload,
     effectiveCwd,
-    workspaces,
-    workspaceDraft,
-    setWorkspaceDraft,
     handleTabKeyDown,
     handleSubmit,
   };

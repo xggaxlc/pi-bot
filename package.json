@@ -23,7 +23,7 @@
     "check:deploy-facts": "node scripts/check-deploy-facts.mjs",
     "check:rg": "node scripts/check-rg.mjs",
     "check": "npm run check:deploy-facts && npm run check:rg && npm run typecheck && npm run check:web && npm run lint && npm test",
-    "migrate:workspace-refs": "tsx scripts/migrate-workspace-refs.ts",
+    "migrate:workspace-unbind": "tsx scripts/migrate-workspace-unbind.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
     "upgrade:rollback-check": "tsx scripts/rollback-check.ts",

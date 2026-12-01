@@ -308,7 +308,7 @@ interface DriveInput {
   app: any;
   captured: CapturedRequest[];
   only: ScenarioName[];
-  /** 挂给 Dev Bot 的仓库工作目录（外面建好、里面放着 AGENTS.md）。 */
+  /** 规则夹具目录（外面建好、里面放着 AGENTS.md / AGENTS.local.md）；内容会复制进 Dev Bot 自己的私有工作区。 */
   workspace: string;
   /** 场景跑完后要替换掉的动态 id（任务 / 分身 / 定时任务）。 */
   dynamicIds: { value: string; placeholder: string }[];
@@ -367,10 +367,12 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
     await platform.sendUserMessage({ botId: assistant.id, text: 'SNAPSHOT-M1-ASSISTANT-DM 你好，介绍一下你自己' });
   });
 
-  // 挂仓库工作目录：只挂给 Dev。助理 DM 已经在上面抓完了，所以它仍然没有工作目录；T-b（G-2）之后，
-  // 这种 Bot 的 cwd 固定是它自己的 home，不会再「借」这份仓库。顺序保留，场景语义更好读。
-  const workspace = platform.store.createWorkspace({ name: 'snapshot-repo', path: workspaceDir });
-  platform.store.saveBot({ ...platform.store.getBot(dev.id), workspace: workspace.id });
+  // 工作区固定是 Bot 自己的私有目录（`bots/<id>/home`）：快照要覆盖 `workspace-rules` 段，就把规则夹具
+  // 复制进 Dev 的 home。助理不复制，所以它的提示词里没有这一段（对照还在）。
+  const devHome = platform.store.resolveCwd(platform.store.getBot(dev.id));
+  for (const name of ['AGENTS.md', 'AGENTS.local.md']) {
+    fs.copyFileSync(path.join(workspaceDir, name), path.join(devHome, name));
+  }
 
   await capture('dev-dm', 'SNAPSHOT-M2-DEV-DM', async () => {
     await platform.sendUserMessage({ botId: dev.id, text: 'SNAPSHOT-M2-DEV-DM 这个仓库怎么跑测试？' });

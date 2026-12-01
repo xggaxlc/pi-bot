@@ -152,34 +152,14 @@ export function resolveGroupInput(services: PluginServices, raw: string): Valida
   return { ok: true, value: trimmed };
 }
 
-export function resolveWorkspaceInput(
-  services: PluginServices,
-  raw: string,
-  current?: string | null,
-): Validation<string | null> {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  try {
-    return {
-      ok: true,
-      value: services.store.resolveWorkspaceRef(trimmed, current !== undefined ? { current } : {}),
-    };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 /** 对模型返回的安全 Bot 摘要：刻意不暴露 security / approvalMode / overrides 等权限控制字段。 */
 export function botSummary(bot: BotConfig, services: PluginServices, callerBotId?: string) {
-  const workspace = bot.workspace ? services.store.getWorkspace(bot.workspace) : undefined;
   return {
     id: bot.id,
     name: bot.name,
     title: bot.title,
     isSelf: callerBotId === bot.id,
     group: bot.group ?? null,
-    workspace: bot.workspace ?? null,
-    workspaceName: workspace?.name ?? null,
     cwd: services.store.resolveCwd(bot),
     model: bot.model ?? null,
     fallbackModel: bot.fallbackModel ?? null,

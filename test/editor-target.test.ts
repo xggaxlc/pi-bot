@@ -123,45 +123,44 @@ test('resolveLocalSshTarget uses the setting when set, else system-user@host', (
   assert.equal(resolveLocalSshTarget('   ', 'root', 'localhost'), 'root@localhost');
 });
 
-test('localEditorTarget: mounted workspace → pathSource=workspace, no alias needed, hint null', () => {
+test('localEditorTarget: 本机只有 bot-home 一种来源（工作区 = Bot 自己的私有目录）', () => {
   const target = localEditorTarget({
     envId: 'local',
     name: 'tider-workspace',
-    workspace: 'pi-bot-dev',
-    workspacePath: '/mnt/www/pi-bot-dev',
-    cwd: '/mnt/www/pi-bot-dev',
+    cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
     sshTarget: 'root@192.168.9.123',
   });
-  assert.deepEqual(target.env, { id: 'local', name: 'tider-workspace', isLocal: true, cwd: '/mnt/www/pi-bot-dev' });
-  assert.equal(target.path, '/mnt/www/pi-bot-dev');
-  assert.equal(target.pathSource, 'workspace');
+  assert.deepEqual(target.env, { id: 'local', name: 'tider-workspace', isLocal: true, cwd: '/root/.pi-bot/bots/pi-bot-backend/home' });
+  assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/home');
+  assert.equal(target.pathSource, 'bot-home');
   assert.equal(target.sshTarget, 'root@192.168.9.123');
-  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot-dev');
+  assert.equal(
+    target.vscodeUri,
+    'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root/.pi-bot/bots/pi-bot-backend/home',
+  );
   assert.equal(target.requiresAlias, false);
   assert.equal(target.hint, null);
 });
 
-test('localEditorTarget: no workspace → bot-home', () => {
-  for (const workspace of [undefined, null, '']) {
-    const target = localEditorTarget({
-      envId: 'local',
-      name: 'tider-workspace',
-      workspace,
-      cwd: '/root/.pi-bot/bots/pi-bot-backend/bot-home',
-      sshTarget: 'root@localhost',
-    });
-    assert.equal(target.pathSource, 'bot-home', `workspace=${String(workspace)} 应走 bot-home`);
-    assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/bot-home');
-    assert.equal(target.hint, null);
-  }
+test('localEditorTarget: 老数据传 workspace / workspacePath 也不能再标成 workspace', () => {
+  const legacy = {
+    envId: 'local',
+    name: 'tider-workspace',
+    cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
+    sshTarget: 'root@localhost',
+  };
+  // 老调用方（或老缓存构建）还在传这两个字段：形状上多余，行为上必须被忽略。
+  const target = localEditorTarget({ ...legacy, workspace: 'pi-bot-dev', workspacePath: '/mnt/www/pi-bot-dev' } as never);
+  assert.equal(target.pathSource, 'bot-home');
+  assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/home');
+  assert.equal(target.hint, null);
 });
 
 test('localEditorTarget: 回环地址访问且没填远程目标 → 给出可操作 hint', () => {
   const base = {
     envId: 'local',
     name: 'tider-workspace',
-    workspace: 'pi-bot-dev',
-    cwd: '/mnt/www/pi-bot-dev',
+    cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
     sshTarget: 'root@localhost',
   };
   const hinted = localEditorTarget({ ...base, loopbackHost: true, explicitSshTarget: false });
@@ -176,33 +175,6 @@ test('localEditorTarget: 回环地址访问且没填远程目标 → 给出可�
   assert.equal(isLoopbackHost('[::1]'), true);
   assert.equal(isLoopbackHost('192.168.9.123'), false);
   assert.equal(isLoopbackHost('127.example.com'), false);
-});
-
-test('localEditorTarget: 挂载目录被删、cwd 退回 bot-home 时不再标 workspace', () => {
-  const target = localEditorTarget({
-    envId: 'local',
-    name: 'tider-workspace',
-    workspace: 'pi-bot-dev',
-    workspacePath: '/mnt/www/pi-bot-dev',
-    cwd: '/root/.pi-bot/bots/pi-bot-architect/bot-home',
-    sshTarget: 'root@192.168.9.123',
-  });
-  assert.equal(target.pathSource, 'bot-home');
-  assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-architect/bot-home');
-});
-
-test('localEditorTarget: workspace id 失效（workspacePath=null）时退回 bot-home，不谎称工作区', () => {
-  // bot.yaml 里还写着 `ws-does-not-exist`，但登记表里没有这一项：`resolveBotWorkspace` 给 null，`resolveCwd` 退回 home。
-  const target = localEditorTarget({
-    envId: 'local',
-    name: 'tider-workspace',
-    workspace: 'ws-does-not-exist',
-    workspacePath: null,
-    cwd: '/root/.pi-bot/bots/x/home',
-    sshTarget: 'root@192.168.9.123',
-  });
-  assert.equal(target.pathSource, 'bot-home', 'workspace id 失效时不能声称是工作区');
-  assert.equal(target.path, '/root/.pi-bot/bots/x/home');
 });
 
 test('remoteEditorTarget: 22 port + no key → plain user@host, no alias required', () => {

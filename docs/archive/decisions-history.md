@@ -5318,3 +5318,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run typecheck`、`npm run check:web`、`npm run lint`、`npm run check:deploy-facts`、`npm run check:rg`、`npm run test:empty-home`（`--test-concurrency=3`）、`node scripts/decisions-index.mjs --check`。
 - **已知限制**：真机 `vscode://` 唤起需要用户本机装 VS Code + Remote-SSH（未在自动化里验证，由用户手测）；触屏笔记本（`pointer: coarse`）会走「复制链接」；非 22 端口 / 独立密钥的远程机器必须在本机 ssh config 配别名；远程目录不存在时链接仍会拉起 VS Code，由 VSCode 报错。
 - **回滚**：删掉 `ProjectSection` 挂载、路由注册与两条设置 spec 即回到旧行为；无数据库 schema、无数据迁移、无配置迁移，已填的 `editor.*` 设置留在 `settings.yaml` 里也不会被读。
+
+### D268. 工作区收口：每个 Bot 只有自己的私有目录，工作目录注册表下线
+
+- **日期**：2026-12-01
+- **状态**：已落地
+- **背景**：
+  1. 「项目 / 工作目录（workspace）」这套登记表（`<data>/workspaces/*.yaml` + `bot.yaml` 的 `workspace: <id>`）解决的是「一个 Bot 借外部仓库当 cwd」，但同一个值同时决定四件事：会话 cwd、提示词的「当前工作目录」行、审批根（`fs.write.inside|outside`）、`send_file` 根。用户看得懂的概念只有一个「这个 Bot 在哪干活」，四套口径带来的是「改了目录审批突然放行 / `send_file` 突然越界」这类难查的问题。
+  2. 实际使用里绝大多数 Bot 从来没有挂过外部目录（`resolveCwd` 退回 `bots/<id>/home`），挂载的那几个也基本是「想把某个仓库给它看」；用户明确要求收口成「每个 Bot 一个私有工作区」。
+  3. 前端的「项目」卡片（`ProjectSection`）还带着工作目录 id / 路径两种来源的文案分支，注册表一下线这些都成了死代码。
+- **决定**：
+  1. **`resolveCwd(bot)` 恒为 `botHome(bot.id)`**（`src/domain/store.ts`）：不再读 `bot.yaml`、不查注册表、不解析路径。四个消费方（cwd / 提示词 cwd 行 / 审批根 / `send_file` 根）自动一致。
+  2. **注册表整体下线**：删 `src/domain/workspaces.ts`、`src/routes/workspaces.ts`（`/api/workspaces` 现在 404）、`src/plugins/platform/workspace-actions.ts`（平台工具 `workspaces.*`）、`scripts/migrate-workspace-refs.ts`；`BotConfig` / `CreateBotInput` / `PatchBot` / 平台工具参数里不再有 `workspace`；`PATHS.workspaces` 与 `ensureLayout` 的那一项一起删。`slug` / `uniqueId`（注册表里顺带实现的 id 规则）搬到 `src/domain/ids.ts`；`templates` / `models` 处理函数搬到 `src/plugins/platform/catalog-actions.ts`。
+  3. **写接口只忽略、不 400**：`POST /api/bots` 的 schema 不再有 `workspace`；`PATCH /api/bots/:id` 显式 `delete patch.workspace` 再落盘 —— 老缓存前端编辑无关字段时不该失败，但值永不写回。
+  4. **旧数据一次性解绑、不搬文件**：启动迁移 `legacy-workspaces`（`migrateLegacyWorkspacesToHome()`）逐个 `bot.yaml` 复制到 `<data>/backup/workspace-unbind-<时间戳>/`、写 `manifest.json`（`botId` / 旧值 / 旧路径 / `resolvedFrom`）、然后把 `workspace` 置 `null`（不 bump `updatedAt`、保留未知键）。**外部仓库与旧 `<data>/workspaces/*.yaml` 一个字节不动**；没有可迁移数据也 `recordMigration`，`/health` 不会一直 pending。手工入口 `npm run migrate:workspace-unbind`（默认 dry-run，`-- --apply` 才写）。
+  5. **前端**：`ProjectSection` 标题改「工作区」并移到工作台滚动栈最底部（历史话题之后）；Bot 编辑里的工作区输入换成只读展示；`PROJECT_PATH_SOURCE_LABELS` 只剩 `Bot 私有工作区`（`bot-home`）/ `运行环境默认目录`（`env-cwd`）；命令面板与 toast 文案同步。
+  6. **不做**：不搬文件、不删用户的旧 `workspaces/*.yaml`、不给「一个 Bot 多个目录」的替代方案（要共享代码就放 `skills/` 或改用派任务）、不做前端「打开过的工作区」记忆。
+- **与旧决策的关系**：取代 D142（`bot.yaml` 的 `workspace` 存 id 而非路径）与 D267 里 `pathSource: workspace` 的那一档；D267 的 Remote-SSH 入口本身保留，只是路径口径只剩 `bot-home` / `env-cwd`。
+- **验证**：
+  - `test/resolve-cwd.test.ts` 5 条（home / 遗留 `workspace` 仍是 home / `createBot` 传 `workspace` 无效 / 审批与 `send_file` 根 / instructions cwd 行）；
+  - `test/workspace-unbind.test.ts` 4 条（dry-run 不写 / apply 置 `null` + 备份 + manifest + 外部不动 / 幂等 / CLI 默认 dry-run）；
+  - `test/workspace-own-dir.test.ts` 4 条（`/api/workspaces` 404 / `POST bots` 忽略 `workspace` / `PATCH` 不写回 / editor target 遗留值 → `bot-home`）；
+  - 改：`test/editor-route.test.ts`、`test/editor-target.test.ts`、`test/platform-tool.test.ts`（含「`workspaces.*` 与 `workspace` 参数已不再暴露」）、`test/route-validation.test.ts`、`test/global-events.test.ts`、`test/health-crash.test.ts`、`test/prompt-stability.test.ts`、`test/production-readonly-guard.test.ts`（正向对照改用 `bots/<id>/home`）、`test/web-project-{section,integration}.test.ts`、`test/web-edit-bot-modal.test.ts`、`test/web-render-fallback-field.test.ts`、`test/web-pwa-notifications.test.ts`；
+  - 提示词快照：`npm run prompt:snapshot -- --update` 只改「当前工作目录」行（`<WORKSPACE>` → `<DATA>/bots/<BOT_DEV>/home`）；`workspace-rules` 段仍然覆盖（脚本把规则夹具复制进 Dev 的 home）；`npm run prompt:eval` 的夹具同样改放各自 home；
+  - 负对照 2 条：① `resolveCwd` 改回读遗留 `workspace:` → `resolve-cwd` / `workspace-own-dir` / `prompt-stability` 共 5 条变红；② 迁移去掉「置 `null`」 → `workspace-unbind` 2 条变红；均已还原；
+  - 门禁：`npm run check` 2928/2928、`npm run test:empty-home` 2928/2928（DesktopService 与 CompactionGate 两条用例在**串行**单跑时在 master 上同样红，与本改动无关）。
+- **回滚**：revert 对应提交即恢复注册表读路径；数据侧不用回滚——迁移只把 `workspace` 置 `null` 并留了备份，`<data>/backup/workspace-unbind-*/bot-*.yaml` 逐个复制回去再重启即可。

@@ -140,9 +140,9 @@ export default function App() {
   const cloningBot = cloningBotPresence.value;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   /**
-   * 命令面板「在 VS Code 中打开当前项目」的结果提示（仓库里没有全局 toast 基础设施，这里用底部一条，不进布局）：
+   * 命令面板「在 VS Code 中打开当前工作区」的结果提示（仓库里没有全局 toast 基础设施，这里用底部一条，不进布局）：
    * `error` 红条 `role="alert"` 留 6s（6s 自动消失，可手动关）；`info` 中性色 `role="status"` 留 1.5s ——
-   * **不弹浏览器原生弹窗**，也不改顶栏布局。文案里的目录来源与工作台「项目」区同源（`lib/api/editor.ts`）。
+   * **不弹浏览器原生弹窗**，也不改顶栏布局。文案里的目录来源与工作台「工作区」区同源（`lib/api/editor.ts`）。
    */
   const [vscodeOpenNoticeState, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
   const vscodeOpenNoticePresence = usePresenceValue(vscodeOpenNoticeState, 130);
@@ -427,7 +427,7 @@ export default function App() {
   }, [loadTopics]);
 
   /**
-   * 命令面板「在 VS Code 中打开当前项目」：与工作台「项目」区共用同一个接口（`GET /api/editor/target`），
+   * 命令面板「在 VS Code 中打开当前工作区」：与工作台「工作区」区共用同一个接口（`GET /api/editor/target`），
    * 拿到 `vscodeUri` 后直接交给浏览器（`window.location.href`，不开新标签）。
    * 失败走底部那条 `role="alert"`，不弹浏览器原生弹窗。
    */
@@ -437,7 +437,7 @@ export default function App() {
     if (!botId) return;
     void fetchEditorTarget({ botId, conversationId: current.threads.conversationId })
       .then((target) => {
-        // 手机 / 触摸屏 / 窄屏：`vscode://` 打不开，改复制链接（与工作台「项目」区同一个判定）。
+        // 手机 / 触摸屏 / 窄屏：`vscode://` 打不开，改复制链接（与工作台「工作区」区同一个判定）。
         const width = typeof window !== 'undefined' ? window.innerWidth : undefined;
         const touch =
           typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
@@ -455,7 +455,7 @@ export default function App() {
           tone: opened ? 'info' : 'error',
           text: opened
             ? vscodeOpenSuccessText(target.pathSource)
-            : '无法在 VS Code 中打开项目：链接协议异常，已阻止跳转',
+            : '无法在 VS Code 中打开工作区：链接协议异常，已阻止跳转',
         });
         return undefined;
       })

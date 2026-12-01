@@ -10,10 +10,14 @@ import { BOT_DB_SCHEMA_VERSION } from '../db.js';
  * A registry in module scope, not a table: the answer only describes *this* process. A second `pi-bot` in the
  * same data directory has its own.
  */
-export type StartupMigration = 'legacy-config' | 'legacy-teams-dir';
+export type StartupMigration = 'legacy-config' | 'legacy-teams-dir' | 'legacy-workspaces';
 
 /** Every migration `Platform.start()` runs once. Listed here so a missing one can be reported. */
-export const STARTUP_MIGRATIONS: readonly StartupMigration[] = ['legacy-config', 'legacy-teams-dir'];
+export const STARTUP_MIGRATIONS: readonly StartupMigration[] = [
+  'legacy-config',
+  'legacy-teams-dir',
+  'legacy-workspaces',
+];
 
 const completed = new Set<StartupMigration>();
 const failed = new Map<StartupMigration, string>();

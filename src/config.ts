@@ -41,7 +41,6 @@ export const PATHS = {
   bots: path.join(DATA_DIR, 'bots'),
   /** Named bot-list folders: a sidebar grouping only. */
   groups: path.join(DATA_DIR, 'groups.yaml'),
-  workspaces: path.join(DATA_DIR, 'workspaces'),
   templates: path.join(DATA_DIR, 'templates'),
   /**
    * Instance-shared skills (D219): every bot on this instance sees them, below its own private skills and above
@@ -101,7 +100,6 @@ export function ensureLayout(): void {
   for (const dir of [
     PATHS.data,
     PATHS.bots,
-    PATHS.workspaces,
     PATHS.templates,
     path.join(PATHS.templates, 'bots'),
   ]) {

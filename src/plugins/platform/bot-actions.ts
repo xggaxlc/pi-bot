@@ -17,12 +17,10 @@ import {
   resolveModelRef,
   resolvePluginsInput,
   resolveThinkingLevelInput,
-  resolveWorkspaceInput,
 } from './validators.js';
 
 interface ResolvedBotFields {
   group?: string | null;
-  workspace?: string | null;
   model?: ModelRef;
   fallbackModel?: string;
   thinkingLevel?: ThinkingLevel;
@@ -45,12 +43,6 @@ function resolveBotFields(
     if (!res.ok) return { ok: false, result: toolError(`${errorPrefix}：${res.error}`) };
     value.group = res.value;
     value.presentKeys.add('group');
-  }
-  if (args.workspace !== undefined) {
-    const res = resolveWorkspaceInput(ctx.services, args.workspace, existing?.workspace);
-    if (!res.ok) return { ok: false, result: toolError(`${errorPrefix}：${res.error}`) };
-    value.workspace = res.value;
-    value.presentKeys.add('workspace');
   }
   if (args.model !== undefined) {
     const res = resolveModelRef(ctx.services, args.model);
@@ -103,9 +95,8 @@ export async function handleBotsList(_args: PlatformToolArgs, ctx: ActionContext
     const titleTag = b.title ? ` — ${b.title}` : '';
     const groupTag = b.group ? `分组 \`${b.group}\`` : '未分组';
     const modelTag = formatModelRef(b.model ?? undefined);
-    const wsTag = b.workspace ? `工作目录 \`${b.workspace}\`${b.workspaceName ? `(${b.workspaceName})` : ''}` : '独立主目录';
     const envTag = b.defaultEnv ? `环境 \`${b.defaultEnv}\`` : '本机';
-    return `- **${b.name}** (\`${b.id}\`)${selfTag}${titleTag} | ${groupTag} | 模型: \`${modelTag}\` | ${wsTag} | ${envTag}`;
+    return `- **${b.name}** (\`${b.id}\`)${selfTag}${titleTag} | ${groupTag} | 模型: \`${modelTag}\` | 工作区 \`${b.cwd}\` | ${envTag}`;
   });
   return toolOk(`当前共有 ${bots.length} 个智能体：\n\n${lines.join('\n')}`, {
     count: bots.length,
@@ -129,7 +120,7 @@ export async function handleBotsGet(args: PlatformToolArgs, ctx: ActionContext):
     `- 模型：\`${formatModelRef(bot.model)}\``,
     `- 备用模型：${bot.fallbackModel ? `\`${bot.fallbackModel}\`` : '未设置'}`,
     `- 思考深度：${bot.thinkingLevel ?? '默认'}`,
-    `- 工作目录：${summary.workspace ? `\`${summary.workspace}\` (${summary.cwd})` : `独立主目录 (${summary.cwd})`}`,
+    `- 工作区：\`${summary.cwd}\``,
     `- 默认运行环境：${bot.defaultEnv ? `\`${bot.defaultEnv}\`` : 'local（本机）'}`,
     `- 协作最大层级：${bot.maxDepth ?? '跟随全局默认'}`,
     `- 插件覆盖：${bot.plugins ? JSON.stringify(bot.plugins) : '无（跟随全局）'}`,
@@ -147,7 +138,7 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
 
   const resolved = resolveBotFields(args, ctx, '创建 Bot 失败');
   if (!resolved.ok) return resolved.result;
-  const { group, workspace, model, fallbackModel, thinkingLevel, defaultEnv, maxDepth, plugins } = resolved.value;
+  const { group, model, fallbackModel, thinkingLevel, defaultEnv, maxDepth, plugins } = resolved.value;
 
   const template = args.template?.trim() || undefined;
   const id = args.id?.trim() || undefined;
@@ -160,7 +151,6 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
       id,
       title,
       group: group ?? null,
-      workspace: workspace ?? null,
       soul: args.soul,
       model,
       fallbackModel,
@@ -187,7 +177,7 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
       `- 分组：${bot.group ? `\`${bot.group}\`` : '无（未分组）'}\n` +
       `- 模板：${template ? `\`${template}\`` : '自定义'}\n` +
       `- 模型：\`${formatModelRef(bot.model)}\`\n` +
-      `- 工作目录：${bot.workspace ? `\`${bot.workspace}\`` : '独立主目录'}\n` +
+      `- 工作区：\`${ctx.services.store.resolveCwd(bot)}\`\n` +
       `- 人设：${args.soul !== undefined ? '已自定义人设 (SOUL.md)' : template ? '继承模板人设' : '默认助理人设'}`,
     { bot: botSummary(bot, ctx.services, ctx.callerBotId) },
   );
@@ -226,10 +216,6 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
     next.group = f.group;
     patchKeys.push('group');
   }
-  if (f.presentKeys.has('workspace')) {
-    next.workspace = f.workspace;
-    patchKeys.push('workspace');
-  }
   if (f.presentKeys.has('model')) {
     next.model = f.model;
     patchKeys.push('model');
@@ -267,7 +253,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
 
   if (patchKeys.length === 0) {
     return toolError(
-      '更新 Bot 失败：请至少提供一个要修改的字段（name、title、soul、group、workspace、model、fallbackModel、thinkingLevel、defaultEnv、maxDepth、plugins、pinned）。',
+      '更新 Bot 失败：请至少提供一个要修改的字段（name、title、soul、group、model、fallbackModel、thinkingLevel、defaultEnv、maxDepth、plugins、pinned）。',
     );
   }
 
@@ -291,7 +277,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
       `- 分组：${updated.group ? `\`${updated.group}\`` : '无（未分组）'}\n` +
       `- 模型：\`${formatModelRef(updated.model)}\`\n` +
       `- 思考深度：${updated.thinkingLevel ?? '默认'}\n` +
-      `- 工作目录：${updated.workspace ? `\`${updated.workspace}\`` : '独立主目录'}\n` +
+      `- 工作区：\`${ctx.services.store.resolveCwd(updated)}\`\n` +
       `- 人设：${args.soul !== undefined ? '已更新 SOUL.md' : '未修改'}`,
     { bot: botSummary(updated, ctx.services, ctx.callerBotId), updatedFields: patchKeys },
   );

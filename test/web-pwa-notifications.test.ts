@@ -605,7 +605,7 @@ test('Settings GeneralTab and Sidebar render notification controls cleanly under
   const sidebarHtml = await renderUi(
     h(Sidebar, {
       version: '0.0.0-test',
-      bots: [{ id: 'b1', name: 'Helper', workspace: 'ws1', model: 'm1', active: true }],
+      bots: [{ id: 'b1', name: 'Helper', model: 'm1', active: true }],
       groups: [],
       activeBotId: 'b1',
       onSelectBot: () => {},

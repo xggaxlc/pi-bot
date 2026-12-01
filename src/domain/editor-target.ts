@@ -107,14 +107,7 @@ export interface EditorLocalInput {
   envId: string;
   /** 展示用的机器名：本机就是这台服务器的 hostname（前端标题里显示它，徽标另写「本机」）。 */
   name: string;
-  /** Bot 挂载的工作区 id；有值 = workspace，否则 = Bot 自己的 home。 */
-  workspace?: string | null;
-  /**
-   * 挂载工作区的登记路径（`getWorkspace(bot.workspace)?.path`）。目录被删时 `resolveCwd` 会退回 bot-home，
-   * 这时 `pathSource` 不能再标 `workspace`（否则 UI 把 bot-home 说成项目目录）。
-   */
-  workspacePath?: string | null;
-  /** `platform.store.resolveCwd(bot)`：工作区路径，或 Bot 独立主目录。 */
+  /** `platform.store.resolveCwd(bot)`：永远是 Bot 自己的私有工作区 `bots/<id>/home`。 */
   cwd: string;
   /** 设置 `editor.localSshTarget`，或「系统用户@请求主机名」。 */
   sshTarget: string;
@@ -124,14 +117,15 @@ export interface EditorLocalInput {
   explicitSshTarget?: boolean;
 }
 
-/** 本机分支：路径取自 Bot 的 cwd，`pathSource` 由「工作区是否真的就是 cwd」决定，永远不需要别名。 */
+/**
+ * 本机分支：路径取自 Bot 的 cwd —— 本机只有一种来源（Bot 自己的私有工作区），永远不需要别名。
+ * 没有「挂载外部工作目录」这一说了，所以 `pathSource` 只会是 `bot-home`。
+ */
 export function localEditorTarget(input: EditorLocalInput): EditorOpenTarget {
-  // `workspacePath` 是解析后的唯一判据：为 null（失效 id / 未登记）或与 cwd 不一致时都不能声称 workspace。
-  const mounted = Boolean(input.workspacePath) && input.workspacePath === input.cwd;
   return {
     env: { id: input.envId, name: input.name, isLocal: true, cwd: input.cwd },
     path: input.cwd,
-    pathSource: mounted ? 'workspace' : 'bot-home',
+    pathSource: 'bot-home',
     sshTarget: input.sshTarget,
     vscodeUri: buildVscodeRemoteUri(input.sshTarget, input.cwd),
     requiresAlias: false,

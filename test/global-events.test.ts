@@ -148,13 +148,11 @@ test('a global settings write announces `settings`', async () => {
     await call('PUT', '/api/security', security.policy);
     assert.equal(events.at(-1)?.what, 'settings', 'the security policy is a settings write');
 
-    // 路径护栏：path 指向数据目录时阻断（400）
-    const blockedWorkspace = await call('POST', '/api/workspaces', { name: 'BlockedWS', path: data });
-    assert.equal(blockedWorkspace.status, 400, 'path in PI_BOT_DATA must be blocked with 400');
-
-    const workspace = await call('POST', '/api/workspaces', { name: 'GlobalWS', path: validWorkspaceDir });
-    assert.equal(workspace.status, 200);
-    assert.equal(events.at(-1)?.what, 'settings', 'a new workspace shows up in bootstrap');
+    // 工作目录注册表已下线：`/api/workspaces` 不再存在，也不会再产生 `settings` 广播。
+    const before = events.length;
+    const goneWorkspaces = await call('POST', '/api/workspaces', { name: 'GlobalWS', path: validWorkspaceDir });
+    assert.equal(goneWorkspaces.status, 404, '工作目录注册表已下线（POST 应 404）');
+    assert.equal(events.length, before, '404 不该广播任何变更');
   } finally {
     stop();
   }

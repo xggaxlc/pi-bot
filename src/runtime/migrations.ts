@@ -2,56 +2,68 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, PATHS } from '../config.js';
 import { loadPluginsFile, savePluginsFile } from '../domain/plugins.js';
-import { canonicalPath, matchWorkspaceByPath, uniqueId, type DomainStore } from '../domain/store.js';import type { WorkspaceConfig } from '../domain/types.js';
+import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { recordMigration } from './migration-status.js';
 
 const log = createLogger('platform');
 
-/** One bot whose `bot.yaml` `workspace` value is a path and would be rewritten to a workspace id. */
-export interface WorkspaceRefChange {
+/** One bot whose `bot.yaml` still names an external workspace. */
+export interface WorkspaceUnbindChange {
   botId: string;
+  /** The `workspace` value as written: a registry id, a registry name, or a bare path. */
   oldValue: string;
-  newValue: string;
-  /** The workspace did not exist and the migration creates it. */
-  created: boolean;
+  /** Where that value pointed, for the human reading the manifest. `null` = could not be resolved. */
+  legacyPath: string | null;
+  /** How `legacyPath` was found; `missing` means the manifest records the raw value only. */
+  resolvedFrom: 'registry' | 'value' | 'missing';
 }
 
-/** A bot left alone, with the reason. */
-export interface WorkspaceRefSkip {
-  botId: string;
-  value: string;
-  reason: 'directory-missing';
-}
-
-export interface WorkspaceRefMigrationResult {
+export interface WorkspaceUnbindResult {
   dryRun: boolean;
-  changes: WorkspaceRefChange[];
-  skipped: WorkspaceRefSkip[];
-  createdWorkspaces: WorkspaceConfig[];
-  /** Where the rewritten `bot.yaml` files were copied. Absent on a dry run and when nothing changed. */
+  changes: WorkspaceUnbindChange[];
+  /** Where the original `bot.yaml` files (and `manifest.json`) were copied. Absent on a dry run / no changes. */
   backupDir?: string;
 }
 
 /**
- * A workspace id from a directory name.
+ * A registry value is used as a file name, so refuse the names that are not real entries: anything made only of
+ * dots (`.`, `..`, `...`, …).
  *
- * Deliberately not `slug()`: its fallback for a non-latin name is random, so the id printed by a `--dry-run` would
-differ from the one an `--apply` then creates. Deterministic here, so the plan a human approves is the plan that runs.
+ * This is **not** a traversal (the template appends `.yaml` and the charset forbids separators, so `..` yields
+ * the plain name `...yaml` and `.` yields `..yaml`, both inside `<data>/workspaces/`). It is a name-shape guard:
+ * a value an old `bot.yaml` controls must not select a file that only *looks* like the parent directory, and
+ * `<data>/workspaces/..yaml` / `...yaml` / `....yaml` must not be read as registry entries (the manifest would claim a
+ * `path:` that no registry ever held). The basename check in `resolveLegacyWorkspacePath()` is the belt: if this
+ * pattern ever loosens enough to admit a separator, that value still gets `missing`.
  */
-function workspaceIdFromPath(target: string): string {
-  const cleaned = path
-    .basename(target)
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-  if (cleaned) return cleaned;
-  // Non-latin basename: a short stable hash of the full path, so two such directories still get distinct ids.
-  let hash = 0;
-  for (const char of target) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
-  return `ws-${hash.toString(36).padStart(6, '0').slice(0, 6)}`;
+const WORKSPACE_REF_FILE_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Where a legacy `workspace` value pointed, resolved **without touching the directory**.
+ *
+ *   1. `<data>/workspaces/<value>.yaml` exists and has a `path` → that path (the registry, D142);
+ *   2. the value is itself an absolute / `~` path → the value (hand-edited files did this);
+ *   3. otherwise `null`: the manifest records the raw value and says `missing`.
+ */
+function resolveLegacyWorkspacePath(value: string): { legacyPath: string | null; resolvedFrom: WorkspaceUnbindChange['resolvedFrom'] } {
+  const ref = value.trim();
+  if (WORKSPACE_REF_FILE_RE.test(ref)) {
+    const registryDir = path.join(PATHS.data, 'workspaces');
+    const registryFile = path.join(registryDir, `${ref}.yaml`);
+    // Belt: even if the pattern ever loosens (a separator, a `..` segment), the joined path must still *be*
+    // the plain file `<registry dir>/<ref>.yaml` — otherwise the value is reported as `missing`.
+    if (path.dirname(registryFile) !== registryDir || path.basename(registryFile) !== `${ref}.yaml`) {
+      return { legacyPath: null, resolvedFrom: 'missing' };
+    }
+    const raw = readYaml<{ path?: unknown } | undefined>(registryFile, undefined);
+    if (raw && typeof raw.path === 'string' && raw.path.trim()) {
+      return { legacyPath: raw.path.trim(), resolvedFrom: 'registry' };
+    }
+  }
+  if (path.isAbsolute(ref) || ref.startsWith('~')) return { legacyPath: ref, resolvedFrom: 'value' };
+  return { legacyPath: null, resolvedFrom: 'missing' };
 }
 
 export interface MigrationsDeps {
@@ -178,92 +190,91 @@ export function createMigrations(deps: MigrationsDeps) {
   },
 
   /**
-   * One-time rewrite of `bot.yaml`'s `workspace` from a **path** to the workspace **id** (D142).
+   * Unbind every bot from the retired workspace registry (D-own-dir): **detach only, never move files**.
    *
-   * `workspace` holds the id of a file in `<data>/workspaces/`, but hand-edited files wrote a path there instead and
-   * `getWorkspace()` found nothing: the bot silently ran in its own home, without the repo's `AGENTS.md`, with the
-   * wrong approval root and the wrong `send_file` root. `resolveCwd` now also matches by path, so those bots work
-   * again, but the file should still say what it means.
+   * A bot's working directory is always its own `bots/<id>/home` now, so an old `workspace:` value is dead data —
+   * but it is also the only record of which external repository the bot used to be mounted on. So for every
+   * `bots/<id>/bot.yaml` whose `workspace` is a non-empty string:
    *
-   * Rules, in order, for every bot with a non-empty `workspace`:
-   *   1. it is already an existing workspace id → untouched (idempotent by construction);
-   *   2. it names the directory of an existing workspace (realpath compare, symlinks and trailing slashes
-   *      included) → rewritten to that workspace's id;
-   *   3. the directory exists but has no workspace → one is created (`id` = directory basename, suffix on
-   *      collision; `path` = realpath; `name` = basename), then rewritten to its id;
-   *   4. the directory is gone → skipped with `directory-missing`, file untouched (creating a workspace for a missing
-   *      directory would only move the lie).
+   *   1. copy the original file to `<data>/backup/workspace-unbind-<timestamp>/bot-<id>.yaml`;
+   *   2. write the key as `null` — a raw YAML edit, so no `updatedAt` bump, every other key and every unknown key
+   *      kept as is, and the value is no longer something a human can misread as active;
+   *   3. write `manifest.json` in the same backup directory: botId, original value, the directory it pointed at
+   *      (registry → value → `missing`), and when.
    *
-   * Every `bot.yaml` it rewrites is copied to `<data>/backup/workspace-refs-<timestamp>/` first, and only the one key
-   * is changed (raw file edit, not `saveBot`: no `updatedAt` bump, every other key and any unknown key kept).
+   * Nothing under `~/Projects` (or anywhere else outside `<data>/`) is moved, copied or deleted, and the old
+   * `<data>/workspaces/*.yaml` registry is left alone as a rollback aid. Idempotent (`null` is not a string, so a
+   * second pass finds nothing) and never fatal: a failure only warns.
    *
-   * **Never runs at startup.** `dryRun: true` (the default of the CLI wrapper) returns the plan and writes nothing;
-   * running it in production is the operator's explicit call: `npm run migrate:workspace-refs -- --apply`.
+   * `dryRun: true` (the CLI default) computes the plan and writes nothing at all. `Platform.start()` runs it with
+   * `dryRun: false` once per boot; the CLI can also run it by hand: `npm run migrate:workspace-unbind -- --apply`.
    */
-  migrateWorkspaceRefs(options: { dryRun?: boolean } = {}): WorkspaceRefMigrationResult {
+  migrateLegacyWorkspacesToHome(options: { dryRun?: boolean } = {}): WorkspaceUnbindResult {
     const dryRun = options.dryRun === true;
-    const changes: WorkspaceRefChange[] = [];
-    const skipped: WorkspaceRefSkip[] = [];
-    const createdWorkspaces: WorkspaceConfig[] = [];
-    // Grows as the plan creates workspaces, so two bots pointing at the same new directory share one workspace.
-    const workspaces = [...this.store.listWorkspaces()];
-    const taken = new Set(workspaces.map((workspace) => workspace.id));
+    const changes: WorkspaceUnbindChange[] = [];
+    const files: string[] = [];
 
-    for (const bot of this.store.listBots()) {
-      const value = typeof bot.workspace === 'string' ? bot.workspace.trim() : '';
-      if (!value) continue;
-      if (workspaces.some((workspace) => workspace.id === value)) continue;
-      let workspace = matchWorkspaceByPath(workspaces, value);
-      let created = false;
-      if (!workspace) {
-        const target = canonicalPath(value);
-        let isDirectory = false;
-        try {
-          isDirectory = fs.statSync(target).isDirectory();
-        } catch {
-          isDirectory = false;
-        }
-        if (!isDirectory) {
-          skipped.push({ botId: bot.id, value, reason: 'directory-missing' });
-          continue;
-        }
-        const id = uniqueId(workspaceIdFromPath(target), taken);
-        taken.add(id);
-        workspace = { id, name: path.basename(target), path: target, description: '', createdAt: Date.now() };
-        workspaces.push(workspace);
-        createdWorkspaces.push(workspace);
-        created = true;
-      }
-      changes.push({ botId: bot.id, oldValue: value, newValue: workspace.id, created });
-    }
-
-    if (dryRun || changes.length === 0) {
-      return { dryRun, changes, skipped, createdWorkspaces };
-    }
-
-    const botYaml = (botId: string): string => path.join(PATHS.bots, botId, 'bot.yaml');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupDir = path.join(PATHS.data, 'backup', `workspace-refs-${stamp}`);
     try {
+      for (const id of this.store.listBots().map((bot) => bot.id)) {
+        const file = path.join(PATHS.bots, id, 'bot.yaml');
+        const raw = readYaml<Record<string, unknown> | undefined>(file, undefined);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const value = raw.workspace;
+        if (typeof value !== 'string' || !value.trim()) continue;
+        changes.push({ botId: id, oldValue: value.trim(), ...resolveLegacyWorkspacePath(value) });
+        files.push(file);
+      }
+
+      if (dryRun) return { dryRun, changes };
+      if (changes.length === 0) {
+        // Nothing to do is still a result: `/health` must not wait forever for a report that will never come.
+        recordMigration('legacy-workspaces');
+        return { dryRun, changes };
+      }
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const backupDir = path.join(PATHS.data, 'backup', `workspace-unbind-${stamp}`);
       fs.mkdirSync(backupDir, { recursive: true });
       for (const change of changes) {
-        fs.copyFileSync(botYaml(change.botId), path.join(backupDir, `bot-${change.botId}.yaml`));
+        const file = path.join(PATHS.bots, change.botId, 'bot.yaml');
+        fs.copyFileSync(file, path.join(backupDir, `bot-${change.botId}.yaml`));
       }
-      for (const workspace of createdWorkspaces) this.store.saveWorkspace(workspace);
       for (const change of changes) {
-        const file = botYaml(change.botId);
+        const file = path.join(PATHS.bots, change.botId, 'bot.yaml');
         const raw = readYaml<Record<string, unknown>>(file, {});
-        raw.workspace = change.newValue;
+        raw.workspace = null;
         writeYaml(file, raw);
-        log.info(`bots/${change.botId}/bot.yaml: workspace ${change.oldValue} → ${change.newValue}（已备份）`);
+        log.info(
+          `bots/${change.botId}/bot.yaml: workspace「${change.oldValue}」已解绑（工作区固定为 bots/${change.botId}/home，已备份）`,
+        );
       }
+      fs.writeFileSync(
+        path.join(backupDir, 'manifest.json'),
+        `${JSON.stringify(
+          {
+            reason: 'workspace-unbind：Bot 工作区固定为 bots/<id>/home，旧 workspace 只解绑、不搬文件',
+            at: new Date().toISOString(),
+            dataDir: PATHS.data,
+            bots: changes.map((change) => ({
+              botId: change.botId,
+              oldValue: change.oldValue,
+              legacyPath: change.legacyPath ?? 'missing',
+              resolvedFrom: change.resolvedFrom,
+            })),
+          },
+          null,
+          2,
+        )}\n`,
+        'utf-8',
+      );
+      log.info(`workspace-unbind migration: ${changes.length} bot(s) unbound, manifest in ${backupDir}`);
+      recordMigration('legacy-workspaces');
+      return { dryRun, changes, backupDir };
     } catch (error) {
-      // Partial is better than silent: whatever was not rewritten still resolves by path, and the caller sees it.
-      log.warn('workspace-refs migration failed', error);
-      return { dryRun, changes, skipped, createdWorkspaces, backupDir };
+      recordMigration('legacy-workspaces', error);
+      log.warn('workspace-unbind migration failed', error);
+      return { dryRun, changes };
     }
-    log.info(`workspace-refs migration: ${changes.length} bot(s) rewritten, ${createdWorkspaces.length} workspace(s) created`);
-    return { dryRun, changes, skipped, createdWorkspaces, backupDir };
   },
   };
 

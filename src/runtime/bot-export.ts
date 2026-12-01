@@ -218,7 +218,6 @@ const BOT_YAML_EXPORTED_KEYS = [
   'model',
   'thinkingLevel',
   'group',
-  'workspace',
   'defaultEnv',
   'maxDepth',
   'pinned',

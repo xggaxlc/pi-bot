@@ -4,7 +4,7 @@ import { PATHS, ensureDir } from '../config.js';
 import { readJson, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
 import type { SecurityOverride } from './security.js';
 import type { BotAvatar, BotConfig, PluginOverride, ThinkingLevel } from './types.js';
-import { slug } from './workspaces.js';
+import { slug } from './ids.js';
 
 /**
  * A bot template is a `bot.yaml` + `SOUL.md` pair in `<data>/templates/bots/<id>/`.

@@ -186,6 +186,7 @@ function readModelConfig(): ModelConfigResult {
 
 interface Scratch {
   root: string;
+  /** 规则夹具的暂存目录：真正生效的那份会复制进每个 Bot 自己的私有工作区。 */
   workspace: string;
   data: string;
   modelsPath: string;
@@ -293,6 +294,9 @@ function seedPeerBot(platform: PlatformLike): void {
   if (platform.store.getBot(PEER_BOT_ID)) return;
   platform.store.createBot({ id: PEER_BOT_ID, name: PEER_BOT_NAME, soul: '你是评测里的另一个 Bot。' });
 }
+
+/** 最近一条用例的 Bot 私有工作区（收尾时用它量注入长度）。 */
+let promptSampleDir: string | undefined;
 
 function seedSendFileFixture(workspace: string): void {
   fs.copyFileSync(path.join(FIXTURE_DIR, SEND_FILE_FIXTURE), path.join(workspace, SEND_FILE_FIXTURE));
@@ -428,7 +432,6 @@ interface PlatformLike {
 
 interface RunContext {
   platform: PlatformLike;
-  workspaceId: string;
   model: { provider: string; modelId: string };
   timeoutMs: number;
 }
@@ -545,9 +548,14 @@ async function runAttempt(ctx: RunContext, item: AnyCase, attempt: number): Prom
     id: botId,
     name: `评测 ${item.id}-${attempt}`,
     model: ctx.model,
-    workspace: ctx.workspaceId,
     soul: EVAL_SOUL,
   });
+  // 工作区固定是 Bot 自己的私有目录（`bots/<id>/home`）：规则夹具直接放进 home，
+  // 走真实 `workspace-rules` 注入；#12 的示例文件也放在同一层。
+  const botHome = ctx.platform.store.resolveCwd(bot);
+  fs.copyFileSync(path.join(FIXTURE_DIR, FIXTURE_FILE), path.join(botHome, FIXTURE_FILE));
+  if (item.id === 12) seedSendFileFixture(botHome);
+  promptSampleDir = botHome;
   const conversationId = String((await ctx.platform.ensureDmThread(bot.id)).id);
   const before = await ctx.platform.transcript(conversationId, 500);
   const startSeq = before.reduce((max, entry) => Math.max(max, Number(entry.seq) || 0), 0);
@@ -814,7 +822,9 @@ async function main(): Promise<number> {
       `（门禁(blocking) ${blockingCount} + 观测(observational) ${selected.length - blockingCount}）` +
       (options.gateOnly ? ' · --gate-only' : ''),
   );
-  console.log(`夹具：${path.relative(REPO_ROOT, path.join(FIXTURE_DIR, FIXTURE_FILE))}（挂到临时工作目录，走真实 workspace-rules 注入）`);
+  console.log(
+    `夹具：${path.relative(REPO_ROOT, path.join(FIXTURE_DIR, FIXTURE_FILE))}（复制进每个评测 Bot 的私有工作区，走真实 workspace-rules 注入）`,
+  );
 
   const scratch = seedScratch(config);
   if (selected.some((item) => item.id === 14)) {
@@ -829,19 +839,16 @@ async function main(): Promise<number> {
   try {
     const server = await import('../src/server.js');
     platform = server.platform as PlatformLike;
-    const workspace = platform.store.createWorkspace({ name: 'prompt-eval', path: scratch.workspace });
     // 用例自己的舞台：种什么、为什么「只在选中时才种」，见上面「工具路径用例的舞台」那段。
     if (selected.some((item) => item.id === 11)) {
       seedPeerBot(platform);
       console.log(`已种同伴 Bot：${PEER_BOT_NAME}（${PEER_BOT_ID}，不配模型）—— 只给 #11 用`);
     }
     if (selected.some((item) => item.id === 12)) {
-      seedSendFileFixture(scratch.workspace);
-      console.log(`已种示例文件：${SEND_FILE_FIXTURE}（临时工作目录里）—— 只给 #12 用`);
+      console.log(`已种示例文件：${SEND_FILE_FIXTURE}（每条用例的私有工作区里）—— 只给 #12 用`);
     }
     const ctx: RunContext = {
       platform,
-      workspaceId: workspace.id,
       model: { provider: 'prompt-eval', modelId: config.modelId },
       timeoutMs: options.timeoutSec * 1000,
     };
@@ -884,7 +891,7 @@ async function main(): Promise<number> {
     const prompt = await (async () => {
       // 顺带记一笔注入长度：降级会丢标题，那会让「没读就答错」变成「没标题可读」。
       const { AgentsPromptCache } = await import('../src/domain/agents-md.js');
-      return new AgentsPromptCache().promptFor(scratch.workspace);
+      return new AgentsPromptCache().promptFor(promptSampleDir ?? scratch.workspace);
     })();
     await stopPlatform(platform);
     platform = undefined;

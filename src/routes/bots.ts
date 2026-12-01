@@ -3,7 +3,7 @@
 import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadCompactionSettings } from '../domain/compaction.js';
-import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
+import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
@@ -34,7 +34,6 @@ const createBotSchema = obj(
     model: opt(nullable(union([str(), modelRefSchema]))),
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     group: opt(nullable(str())),
-    workspace: opt(nullable(unknown())),
     template: opt(nullable(str())),
   },
   { open: true },
@@ -57,7 +56,6 @@ const updateBotSchema = obj(
     sortOrder: opt(nullable(num())),
     pinnedOrder: opt(nullable(num())),
     group: opt(nullable(str())),
-    workspace: opt(nullable(unknown())),
     plugins: opt(nullable(obj({}, { open: true }))),
     security: opt(nullable(obj({}, { open: true }))),
     overrides: opt(nullable(obj({}, { open: true }))),
@@ -154,20 +152,10 @@ export function registerBots(app: Hono, platform: Platform): void {
       model?: BotConfig['model'] | string | null;
       thinkingLevel?: BotConfig['thinkingLevel'] | null;
       group?: string | null;
-      workspace?: string | null;
       template?: string | null;
     };
     if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
     if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
-    // `workspace` is stored as an id (D142). A path naming an existing workspace is accepted and rewritten to its
-    // id; anything else is a 400 instead of a value the bot silently ignores by falling back to its own home.
-    let workspace: string | null;
-    try {
-      workspace = platform.store.resolveWorkspaceRef(body.workspace);
-    } catch (error) {
-      if (error instanceof WorkspaceRefInvalidError) return c.json({ error: error.message }, 400);
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
     if (body.id !== undefined && typeof body.id !== 'string') {
       return c.json({ error: 'id 必须是字符串' }, 400);
     }
@@ -184,7 +172,6 @@ export function registerBots(app: Hono, platform: Platform): void {
             avatar: body.avatar ?? undefined,
             soul: body.soul ?? undefined,
             group: body.group ?? null,
-            workspace,
           })
         : platform.store.createBot({
             name: body.name,
@@ -195,7 +182,6 @@ export function registerBots(app: Hono, platform: Platform): void {
             model: resolvedModel,
             thinkingLevel: body.thinkingLevel ?? undefined,
             group: body.group ?? null,
-            workspace,
           });
       return c.json(bot);
     } catch (error) {
@@ -249,17 +235,10 @@ export function registerBots(app: Hono, platform: Platform): void {
         targetSortOrder = undefined;
       }
     }
-    if ('workspace' in patch) {
-      // Sending back the value already in `bot.yaml` is never an error, even when it is a legacy path: editing an
-      // unrelated field of such a bot must not fail (the migration fixes those files). A changed value must name an
-      // existing workspace, and is stored as its id (D142).
-      try {
-        patch.workspace = platform.store.resolveWorkspaceRef(patch.workspace, { current: existing.workspace });
-      } catch (error) {
-        if (error instanceof WorkspaceRefInvalidError) return c.json({ error: error.message }, 400);
-        return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-      }
-    }
+    // `workspace` is retired: a bot's working directory is always its own `bots/<id>/home`. A request that still
+    // sends the field is ignored here rather than rejected — an old cached frontend must not 400 on an unrelated
+    // edit — and it is never persisted, so it cannot come back as a cwd.
+    delete (patch as Record<string, unknown>).workspace;
     let resolvedModel = existing.model;
     if (model === null || model === '') {
       resolvedModel = undefined;

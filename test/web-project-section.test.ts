@@ -1,8 +1,8 @@
 /**
- * 工作台「项目」区 + 命令面板「在 VS Code 中打开当前项目」。
+ * 工作台「工作区」区 + 命令面板「在 VS Code 中打开当前工作区」。
  *
  * 这里只钉三件事：
- * 1. 「项目」区四种形态的**用户可见文案**（就绪两个按钮 / 路径 / 环境徽标 / 别名提示 / 错误重试 / 空态无按钮）；
+ * 1. 「工作区」区四种形态的**用户可见文案**（就绪两个按钮 / 路径 / 环境徽标 / 别名提示 / 错误重试 / 空态无按钮）；
  * 2. 判定逻辑是纯函数（`resolveProjectOpenMode` / `projectAliasHint` / `classifyProjectLoadError` / `projectEnvBadge`），
  *    不靠正则读 DOM 反推；
  * 3. 取数 URL 与跳转只走一个来源：`GET /api/editor/target` 的查询串编码、`openEditorUri` 只改 `location.href`。
@@ -63,7 +63,7 @@ function makeTarget(overrides: Partial<EditorOpenTarget> = {}): EditorOpenTarget
       cwd: '/root',
     },
     path: '/mnt/www/pi-bot',
-    pathSource: 'workspace',
+    pathSource: 'bot-home',
     sshTarget: 'root@192.168.9.123',
     vscodeUri: 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot',
     requiresAlias: false,
@@ -83,7 +83,8 @@ test('就绪态：两个按钮文案、路径（含 title）、环境名与远�
   assert.ok(html.includes('远程'), '远程徽标');
   assert.ok(!html.includes('本机'), '远程机器不该出现「本机」');
   assert.ok(html.includes('data-inspector-section="project"'), '复用 InspectorSection 外壳（id=project）');
-  assert.ok(html.includes('项目'), '区块标题');
+  assert.ok(html.includes('工作区'), '区块标题');
+  assert.ok(!html.includes('>项目<'), '旧的「项目」标题不该再出现');
 });
 
 test('就绪态：本机环境显示「本机」徽标', async () => {
@@ -122,7 +123,7 @@ test('错误态：显示原因 + 「重试」按钮（不带打开按钮）', as
   assert.ok(!html.includes('在 VS Code 中打开'), '读失败时不给打开按钮');
 });
 
-test('空态：说清「当前没有可打开的项目目录」+ 原因，且没有任何按钮', async () => {
+test('空态：说清「当前没有可打开的工作区目录」+ 原因，且没有任何按钮', async () => {
   const html = await renderUi(
     h(ProjectSectionView, { state: { status: 'empty', message: '运行环境不存在或已停用' } }),
   );
@@ -182,7 +183,7 @@ test('classifyProjectLoadError：404 是空态，别的都要重试', () => {
     status: 'error',
     message: '连不上服务，请检查网络或服务是否在运行',
   });
-  assert.deepEqual(classifyProjectLoadError(null), { status: 'error', message: '读取项目目录失败' });
+  assert.deepEqual(classifyProjectLoadError(null), { status: 'error', message: '读取工作区目录失败' });
 });
 
 test('editorTargetPath：botId 必带，conversationId 有才带，都按 URL 编码', () => {
@@ -224,11 +225,10 @@ test('openEditorUri：只认 vscode: 协议，别的 scheme 与相对路径一�
   assert.equal(location.href, '  VSCODE://vscode-remote/ssh-remote+h/mnt/x  ');
 });
 
-test('pathSource 到用户眼前：三种来源各一句人话，且与命令面板提示同源', async () => {
+test('pathSource 到用户眼前：两种来源各一句人话，且与命令面板提示同源', async () => {
   const cases = [
-    { source: 'workspace' as const, label: '工作目录' },
-    { source: 'bot-home' as const, label: 'Bot 主目录（未挂载工作目录）' },
-    { source: 'env-cwd' as const, label: '环境默认目录' },
+    { source: 'bot-home' as const, label: 'Bot 私有工作区' },
+    { source: 'env-cwd' as const, label: '运行环境默认目录' },
   ];
 
   for (const { source, label } of cases) {
@@ -240,11 +240,16 @@ test('pathSource 到用户眼前：三种来源各一句人话，且与命令面
     assert.equal(projectPathSourceLabel(source), label, `纯函数同源：${source}`);
   }
 
-  assert.equal(PROJECT_PATH_SOURCE_LABELS.workspace, '工作目录');
+  assert.equal(PROJECT_PATH_SOURCE_LABELS['bot-home'], 'Bot 私有工作区');
+  assert.equal('workspace' in PROJECT_PATH_SOURCE_LABELS, false, 'workspace 这个来源已下线');
+  assert.ok(
+    !String(PROJECT_PATH_SOURCE_LABELS['bot-home']).includes('未挂载'),
+    '不再说「未挂载工作目录」：本机本来就只有私有工作区',
+  );
   assert.equal(projectPathSourceLabel(null), '', '缺来源时不显示这一行');
   assert.equal(
     vscodeOpenSuccessText('bot-home'),
-    '已在 VS Code 中打开：Bot 主目录（未挂载工作目录）',
+    '已在 VS Code 中打开：Bot 私有工作区',
     '命令面板成功提示带上来源',
   );
 
@@ -267,10 +272,10 @@ test('P2-6：同一个 404，工作台空态与命令面板提示说同一句话
   );
 
   const serverError = Object.assign(new Error('HTTP 500'), { status: 500 });
-  assert.equal(vscodeOpenFailureText(serverError), '无法在 VS Code 中打开项目：HTTP 500');
+  assert.equal(vscodeOpenFailureText(serverError), '无法在 VS Code 中打开工作区：HTTP 500');
   assert.equal(
     vscodeOpenFailureText(new TypeError('Failed to fetch')),
-    '无法在 VS Code 中打开项目：连不上服务，请检查网络或服务是否在运行',
+    '无法在 VS Code 中打开工作区：连不上服务，请检查网络或服务是否在运行',
   );
 
   assert.deepEqual(VSCODE_OPEN_NOTICE_MS, { error: 6000, info: 1500 }, '失败 6s、成功 1.5s');
@@ -328,7 +333,7 @@ test('P2-12 重试按钮：pending 期间禁用（文案「重试中…」），
   };
 
   const idle = await renderUi(
-    h(ProjectSectionView, { state: { status: 'error', message: '读取项目目录失败' }, onRetry: () => {} }),
+    h(ProjectSectionView, { state: { status: 'error', message: '读取工作区目录失败' }, onRetry: () => {} }),
   );
   assert.ok(!retryTag(idle).includes(' disabled=""'), '空闲时可点（没有 disabled 属性）');
   assert.ok(!retryTag(idle).includes('aria-busy'), '空闲时不是 busy');
@@ -336,7 +341,7 @@ test('P2-12 重试按钮：pending 期间禁用（文案「重试中…」），
 
   const pendingHtml = await renderUi(
     h(ProjectSectionView, {
-      state: { status: 'error', message: '读取项目目录失败' },
+      state: { status: 'error', message: '读取工作区目录失败' },
       retrying: true,
       onRetry: () => {},
     }),
@@ -365,7 +370,7 @@ test('容器：没有 Bot 直接空态（不请求），有 Bot 首屏是骨架'
   assert.equal(calls, 0);
 });
 
-test('命令面板：有 Bot 且接了回调才出现「在 VS Code 中打开当前项目」', async () => {
+test('命令面板：有 Bot 且接了回调才出现「在 VS Code 中打开当前工作区」', async () => {
   const base = {
     open: true,
     onOpenChange: () => {},
@@ -377,12 +382,12 @@ test('命令面板：有 Bot 且接了回调才出现「在 VS Code 中打开当
   const withEntry = await renderUi(
     h(CommandPalette, { ...base, activeBotId: 'bot-1', onOpenInVscode: () => {} }),
   );
-  assert.ok(withEntry.includes('在 VS Code 中打开当前项目'), '快捷操作里有这一条');
+  assert.ok(withEntry.includes('在 VS Code 中打开当前工作区'), '快捷操作里有这一条');
   assert.ok(withEntry.includes('Remote-SSH'), '描述说明了是 Remote-SSH');
   // keywords 只参与搜索过滤，不进 DOM —— 对源码断言（搜得到才算入口有用）。
   assert.ok(
     readWebSource('shell/CommandPalette.tsx').includes(
-      'vscode code 编辑器 打开项目 当前目录 remote ssh',
+      'vscode code 编辑器 打开工作区 当前目录 remote ssh',
     ),
     '关键词能被搜到',
   );
@@ -390,25 +395,32 @@ test('命令面板：有 Bot 且接了回调才出现「在 VS Code 中打开当
   const withoutBot = await renderUi(
     h(CommandPalette, { ...base, activeBotId: null, onOpenInVscode: () => {} }),
   );
-  assert.ok(!withoutBot.includes('在 VS Code 中打开当前项目'), '没选中 Bot 时不显示');
+  assert.ok(!withoutBot.includes('在 VS Code 中打开当前工作区'), '没选中 Bot 时不显示');
 
   const withoutCallback = await renderUi(h(CommandPalette, { ...base, activeBotId: 'bot-1' }));
-  assert.ok(!withoutCallback.includes('在 VS Code 中打开当前项目'), '没接回调时不显示');
+  assert.ok(!withoutCallback.includes('在 VS Code 中打开当前工作区'), '没接回调时不显示');
 });
 
-test('接线：RightTaskPanel 在「运行状态」之后挂「项目」区；App 把打开回调传给命令面板', () => {
+test('接线：RightTaskPanel 把「工作区」挂在整栈最后；App 把打开回调传给命令面板', () => {
   const panel = readWebSource('features/board/RightTaskPanel.tsx');
-  assert.ok(panel.includes("from '../inspector/ProjectSection'"), 'RightTaskPanel 引入项目区');
+  assert.ok(panel.includes("from '../inspector/ProjectSection'"), 'RightTaskPanel 引入工作区区');
+  // 工作区是整栈最后一块：排在「历史话题」（TopicsSection）之后，源码里后面再没有别的 section。
+  assert.ok(panel.indexOf('<ProjectSection') > panel.indexOf('<TopicsSection'), '排历史话题之后');
   assert.ok(
-    panel.indexOf('<ProjectSection') > panel.indexOf('<RuntimeSection') &&
-      panel.indexOf('<ProjectSection') < panel.indexOf('<InspectorExtensionsSection'),
-    '插在运行状态之后、扩展面板之前',
+    panel.indexOf('<ProjectSection') > panel.indexOf('<CapabilitiesSection'),
+    '也排在「记忆与能力」之后',
   );
-  // P2-7：Bot 的 workspace / defaultEnv 改了要重新取数（否则一直显示旧路径）。
+  assert.equal(
+    panel.slice(panel.indexOf('</div>', panel.indexOf('<ProjectSection'))).includes('<Section'),
+    false,
+    '工作区之后不该再有别的区块',
+  );
+  // 目录只受「默认运行环境」影响（本机固定是 Bot 私有工作区），兼容旧值不再参与 refetchKey。
   assert.ok(
-    panel.includes('refetchKey={`${activeBot?.workspace ?? \'\'}|${activeBot?.defaultEnv ?? \'\'}`}'),
-    'refetchKey 透传 workspace + defaultEnv',
+    panel.includes('refetchKey={activeBot?.defaultEnv ?? \'\'}'),
+    'refetchKey 只跟 defaultEnv',
   );
+  assert.ok(!panel.includes('activeBot?.workspace'), 'refetchKey 不再依赖 workspace');
 
   const app = readWebSource('app/App.tsx');
   assert.match(app, /onOpenInVscode=\{handleOpenInVscode\}/);

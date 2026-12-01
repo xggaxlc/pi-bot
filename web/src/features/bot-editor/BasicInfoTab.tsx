@@ -2,7 +2,6 @@ import React from 'react';
 import { Palette } from 'lucide-react';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { CopyPath } from '../settings/SkillRow';
-import type { WorkspaceConfig } from '../../types';
 
 interface BasicInfoTabProps {
   active: boolean;
@@ -13,10 +12,8 @@ interface BasicInfoTabProps {
   onChangeIcon: (icon: string) => void;
   color: string;
   onChangeColor: (color: string) => void;
+  /** 后端 `resolveCwd` 的返回值：永远是 Bot 自己的私有工作区 `bots/<id>/home`。 */
   effectiveCwd: string;
-  workspaces: WorkspaceConfig[];
-  workspaceDraft: string;
-  onWorkspaceDraftChange: (value: string) => void;
 }
 
 export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
@@ -29,9 +26,6 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
   color,
   onChangeColor,
   effectiveCwd,
-  workspaces,
-  workspaceDraft,
-  onWorkspaceDraftChange,
 }) => (
   <div
     role="tabpanel"
@@ -90,64 +84,21 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
     </div>
 
     <div>
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-        <label htmlFor="edit-bot-workspace" className="font-medium text-[var(--text-primary)]">
-          工作区目录（Workspace）
-        </label>
-        {workspaceDraft.trim() !== '' && (
-          <button
-            type="button"
-            onClick={() => onWorkspaceDraftChange('')}
-            className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-          >
-            恢复默认私有目录
-          </button>
-        )}
-      </div>
+      <label className="block font-medium text-[var(--text-primary)] mb-1">工作区</label>
       {effectiveCwd && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0">
+        <div
+          data-ui="bot-workspace-readonly"
+          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0"
+        >
           <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
             当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
           </span>
           <CopyPath value={effectiveCwd} className="max-w-[45%] shrink-0" />
         </div>
       )}
-      <input
-        id="edit-bot-workspace"
-        name="workspace"
-        value={workspaceDraft}
-        onChange={(e) => onWorkspaceDraftChange(e.target.value)}
-        placeholder={`留空使用默认私有目录（bots/${botId || 'id'}/home），或填本机目录路径`}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoComplete="off"
-        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:font-sans placeholder:text-[var(--text-muted)] transition-colors"
-      />
-      {workspaces.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <span className="text-[10.5px] text-[var(--text-muted)]">已有工作区：</span>
-          {workspaces.map((ws) => {
-            const activeWs = workspaceDraft.trim() === ws.path || workspaceDraft.trim() === ws.id;
-            return (
-              <button
-                key={ws.id}
-                type="button"
-                onClick={() => onWorkspaceDraftChange(ws.path)}
-                title={ws.path}
-                className={`min-h-7 sm:min-h-6 px-2 py-0.5 rounded-md border text-[10.5px] font-mono cursor-pointer transition-colors ${
-                  activeWs
-                    ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {ws.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
       <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-        Bot 执行命令、相对路径读写文件与 send_file 发送文件的默认目录；若目录下有 AGENTS.md 会自动加载。留空则使用该 Bot 独立的私有目录。
+        每个 Bot 的工作区都是它自己的私有目录（bots/&lt;id&gt;/home），不需要也不能挂到外部目录。执行命令、相对路径读写文件与
+        send_file 发送文件都以它为根；若目录下有 AGENTS.md 会自动加载。
       </p>
     </div>
   </div>

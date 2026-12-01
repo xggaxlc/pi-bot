@@ -287,12 +287,11 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
   const groupPatchExtra = await jsonReq('/api/groups/g1', 'PATCH', { name: 'g', extra: true });
   assert.equal(groupPatchExtra.status, 400);
 
-  // workspaces.ts
+  // workspaces.ts 已下线：路由整个不存在（不是「存在但拒绝」）。
   const wsBadType = await jsonReq('/api/workspaces', 'POST', { name: 123, path: '/tmp' });
-  assert.equal(wsBadType.status, 400);
+  assert.equal(wsBadType.status, 404, '工作目录注册表已下线，POST /api/workspaces 不该再是 400');
   const wsMissing = await jsonReq('/api/workspaces', 'POST', {});
-  assert.equal(wsMissing.status, 400);
-  assert.equal(((await wsMissing.json()) as { error: string }).error, 'name 和 path 必填');
+  assert.equal(wsMissing.status, 404);
 
   // plugins.ts
   const pluginsBadScope = await jsonReq('/api/plugins', 'PUT', { web_fetch: { scope: 'invalid' } });
@@ -515,7 +514,6 @@ test('POST /api/bots normalizes explicit null optional fields while still reject
     model: null,
     thinkingLevel: null,
     group: null,
-    workspace: null,
     template: null,
   });
   assert.equal(nullFieldsRes.status, 200);
@@ -526,14 +524,14 @@ test('POST /api/bots normalizes explicit null optional fields while still reject
     avatar: { icon?: string; color: string; shape?: string };
     thinkingLevel?: string;
     group?: string | null;
-    workspace?: string | null;
   };
   assert.equal(created.name, 'NullFieldsBot');
   assert.equal(created.title, '');
   assert.deepEqual(created.avatar, { icon: 'bot', color: '#10b981', shape: 'squircle' });
   assert.equal(created.thinkingLevel, undefined);
   assert.equal(created.group, null);
-  assert.equal(created.workspace, null);
+  // `workspace` 已从契约里删除：显式传 null 既不会报错，也不会出现在响应里。
+  assert.equal('workspace' in created, false);
   assert.equal(platform.store.readSoul(created.id), '你是 NullFieldsBot。\n');
 
   const tplNullRes = await jsonReq('/api/bots', 'POST', {
