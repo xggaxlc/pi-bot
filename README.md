@@ -204,7 +204,7 @@ npm test
 2. **真实主机与凭证隔离**：研发与测试严禁向 `~/.ssh/config` 中的真实主机发起未授权连接；私钥明文绝不写入配置或注入模型提示词，SSH 报错与日志自动脱敏。
 3. **远端路径与边界控制**：`remote_bash` 及会话绑定环境后的读写工具均校验工作目录边界；外部网页/搜索/MCP/远端命令输出统一标记不可信边界，防提示注入与 SSRF（详见 [`docs/architecture/backend-structure.md`](docs/architecture/backend-structure.md)）。
 4. **代码协作规范**：独立 worktree 开分支 → 过 `npm run check` → 发 PR → 经 review 与 CI 通过后由维护者合并并按节奏发版。
-5. **局域网访问密码（可选，默认关闭）**：将密码写入 `<数据目录>/auth.password` 首行（`chmod 600`），或通过环境变量 `PI_BOT_PASSWORD` 启动服务，即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 D236）。
+5. **局域网访问密码（可选，默认关闭）**：在「设置 → 安全 → 访问密码」卡片里设置，密码以 **scrypt 哈希**（`scrypt$1$32768$8$1$<salt>$<hash>`）写入 `<数据目录>/auth.password`（`chmod 600`），不保存明文；也可通过环境变量 `PI_BOT_PASSWORD` 启动服务（部署方管理、只读），即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 `docs/architecture/backend-structure.md` 与 D236）。旧版明文密码文件仍能登录，下次修改密码时自动升级为哈希；密码**不能以 `scrypt$` 开头**（该前缀保留给凭据哈希，手写 `auth.password` 时同理）。登录限流按**真实连接地址**分桶，只有本机反代（对端是回环地址）才采信 `X-Forwarded-For`，其余情况忽略该头。设置或修改后**所有会话（含当前浏览器）失效、需重新登录**；忘记密码只能在服务器改文件或环境变量，没有「关闭密码」入口。
 
 ---
 

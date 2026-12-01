@@ -5344,3 +5344,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 负对照 2 条：① `resolveCwd` 改回读遗留 `workspace:` → `resolve-cwd` / `workspace-own-dir` / `prompt-stability` 共 5 条变红；② 迁移去掉「置 `null`」 → `workspace-unbind` 2 条变红；均已还原；
   - 门禁：`npm run check` 2928/2928、`npm run test:empty-home` 2928/2928（DesktopService 与 CompactionGate 两条用例在**串行**单跑时在 master 上同样红，与本改动无关）。
 - **回滚**：revert 对应提交即恢复注册表读路径；数据侧不用回滚——迁移只把 `workspace` 置 `null` 并留了备份，`<data>/backup/workspace-unbind-*/bot-*.yaml` 逐个复制回去再重启即可。
+
+### D269. 访问密码：设置页自助设置 / 修改，凭据改存 scrypt 哈希
+
+- **日期**：2026-12-01
+- **状态**：已落地
+- **背景**：
+  1. 单密码闸门（D236）此前只有「部署方把明文密码写进 `<PI_BOT_DATA>/auth.password` 或 `PI_BOT_PASSWORD`」这一条路：改一次密码要上服务器改文件、重启不在要求内却也没人知道该不该重启，普通用户改不了；
+  2. 明文落盘本身不该继续：数据目录被读到就等于拿到密码，而且同一份明文还是 Cookie 签名材料的来源；
+  3. review 实测三个实现级风险：哈希串里的 scrypt 参数（文件内容，属外部输入）被照着算（`N=2^20, r=32, p=16` 单次校验约 113 秒 / ~4.3 GB，`/api/auth/login` 匿名可触发）；限流桶键直接取 `X-Forwarded-For` 第一段（换头即换桶，10 次/60 秒形同虚设）；`rename` 之后的 `chmod` 失败会把一次已成功的改密报成 500。
+- **决定**：
+  1. **产品形态**：设置 → 安全页新增「访问密码」卡片，三态按服务端 `source` 决定——`none`（未启用：风险提示 + 设置表单）/ `file`（已启用：原密码 + 新密码 + 确认）/ `env`（部署环境变量管理：只读、无表单）。安装默认仍不引导设密码、**不加 Web 首启向导**；不提供「关闭密码」与「忘记密码重置」，忘记只能在服务器改文件或环境变量。
+  2. **存储**：新设置/修改的密码写 `scrypt$1$32768$8$1$<salt base64url>$<hash base64url>`（`crypto.scryptSync`，16 字节随机盐、32 字节 key、`timingSafeEqual`），N/r/p 写进哈希串；同目录临时文件（`wx` + 0600）→ `rename` 原子替换，目录 0700，拒绝符号链接与非普通文件；`rename` 之后的 `chmod` 是 best-effort（失败只告警）。
+  3. **校验只认已知 scrypt 参数组合**（`ACCEPTED_SCRYPT_PARAMS`，当前只有 `32768:8:1`）：参数来自外部输入，未知组合立即 `false`；将来调参登记新组合、旧组合保留。
+  4. **兼容**：文件不是 `scrypt$` 前缀时仍按旧明文校验，**不做启动时自动迁移**（自动改写会换掉 Cookie 签名材料、把全部设备踢下线）；用户下次改密码时自动写成哈希。环境变量来源只读，值为哈希时也按哈希校验，但永不回写。密码不得以 `scrypt$` 开头（该前缀保留给哈希；旧明文若恰好以它开头本来就登不上）。
+  5. **Cookie 与失效**：签名材料仍是「当前凭据字符串」（旧明文用明文、新哈希用哈希串），改密码后派生密钥随之变化 → 旧 Cookie 自然全部失效；服务端再清空浏览器会话注册表（失败只 `log.error`，不翻掉已成功的响应）并**不签新 Cookie**，前端 `window.location.reload()` 回登录页。
+  6. **接口**：`GET /api/auth/password-status`（未启用可匿名读；已启用要求登录态；只返回 `source`/`hashed`/`canSet`/`canChange`，带 `Cache-Control: no-store`）与 `POST /api/auth/password`（原密码错 401 `invalid_password` 并沿用登录限流 429；`env` 来源 409 `password_managed_by_env`，不写文件；新密码 8–200 字符、不含 `\r\n\0`、首尾无空白、不能与原密码相同）。两条路径都在 `AUTH_EXEMPT_API_PATHS` 之外，处理内部再自己认证一次。
+  7. **限流桶键**：按 `getConnInfo(c).remote.address` 的真实对端地址分桶，只有对端是回环地址（本机反代 / tailscale serve）时才采信 `X-Forwarded-For` 第一段，其余情况忽略该头；拿不到 socket（测试 / 内部调用）时共用一个桶。
+  8. **前端**：`PasswordSettingsCard.tsx`（`PasswordSettingsView` 纯视图 + 取数层）、`lib/passwordSettings.ts`、`lib/api/auth.ts`；真密码框用 `type="password"` + 正确 `autoComplete`（`current-password` / `new-password`），**不用 `SecretInput`**（那是 API key 防密码管理器的组件）。
+- **验证**：
+  - `test/auth-password-change.test.ts` 21 条：哈希格式/随机盐/损坏串（含恶意参数毫秒级 false）、Bearer 明文通过而哈希串被拒、未启用→设置（0600/0700/无明文/无临时残留/旧访问变 401）、文件来源改密（原密码错 401、限流 429、旧 Cookie 401、文件无明文）、env 优先与 409 且文件字节不变、请求体类型负路径 400、XFF 不采信（非回环忽略 / 回环按 XFF 分桶）、chmod 失败仍 200、注册表清理失败仍 200、`password-status` 的 `no-store`；
+  - `test/web-password-settings.test.ts` 9 条：三态渲染、旧明文提示、错误态、表单校验规则、`reloadForRelogin`、`type=password` 与 `autoComplete`、不引 `SecretInput`、安全页接线；
+  - 负对照：落盘改明文 / 冻结签名材料 + 不清注册表 / 去掉长度下限 / 前端 `type=text` / 参数白名单退回「各自有界」/ 桶键退回直接取 XFF，逐条变红并已还原；
+  - 门禁：`npm run typecheck`、`npm run check:web`、`npm run lint`、`npm test`（2961 通过）、`npm run test:empty-home`（2961 通过，需用新建的 `PI_BOT_DATA`）、`npm run design:lint`、`node scripts/decisions-index.mjs --check`。
+- **已知限制**：未启用密码时 `POST /api/auth/password` 匿名可调（与「无密码即可访问」同一暴露面，产品行为已接受）；哈希凭据的 Bearer 校验每次约 80ms（Cookie 路径不受影响），多 IP 轮换仍可占用 CPU，只被「未知参数立即 false」与真实地址限流约束。
+- **回滚**：revert 对应提交。无 schema / 迁移；`auth.password` 退回手写明文仍可登录（哈希文件被替换成明文即回到旧行为），已签发的 Cookie 因凭据变化需重新登录。

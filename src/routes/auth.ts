@@ -1,4 +1,5 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
@@ -9,22 +10,41 @@ import {
   AUTH_RATE_LIMIT_MAX_FAILURES,
   AUTH_RATE_LIMIT_WINDOW_MS,
   AUTH_RENEW_AFTER_SEC,
+  AUTH_SCRYPT_PARAMS,
+  AUTH_SCRYPT_PREFIX,
+  AUTH_PASSWORD_ENV_VAR,
+  AUTH_PASSWORD_FILE_NAME,
+  AUTH_PASSWORD_MAX_LENGTH,
+  AUTH_PASSWORD_MIN_LENGTH,
   authenticateHeaders,
+  authPasswordFile,
   createLoginRateLimiter,
   createSessionToken,
   formatClearSessionCookie,
   formatSessionCookie,
+  hashPassword,
   isAuthEnabled,
+  isHashedCredential,
   isProtectedApiPath,
   parseCookieValue,
+  readPasswordFile,
   renewBrowserCookie,
   resolveConfiguredPassword,
   resolveInstanceSecret,
+  resolvePasswordSource,
+  validateNewPassword,
+  verifyCredential,
+  verifyHashedPassword,
   verifyPassword,
   verifySessionToken,
+  writePasswordCredential,
+  writePasswordHash,
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
   type AuthOptions,
+  type NewPasswordValidation,
+  type PasswordSource,
+  type PasswordSourceInfo,
   type VerifiedSessionToken,
 } from '../runtime/auth-service.js';
 import { parseJsonBody } from './http.js';
@@ -36,19 +56,38 @@ export {
   AUTH_RATE_LIMIT_MAX_FAILURES,
   AUTH_RATE_LIMIT_WINDOW_MS,
   AUTH_RENEW_AFTER_SEC,
+  AUTH_SCRYPT_PARAMS,
+  AUTH_SCRYPT_PREFIX,
+  AUTH_PASSWORD_ENV_VAR,
+  AUTH_PASSWORD_FILE_NAME,
+  AUTH_PASSWORD_MAX_LENGTH,
+  AUTH_PASSWORD_MIN_LENGTH,
   authenticateHeaders,
+  authPasswordFile,
   createSessionToken,
   formatClearSessionCookie,
   formatSessionCookie,
+  hashPassword,
   isAuthEnabled,
+  isHashedCredential,
   parseCookieValue,
+  readPasswordFile,
   resolveConfiguredPassword,
   resolveInstanceSecret,
+  resolvePasswordSource,
+  validateNewPassword,
+  verifyCredential,
+  verifyHashedPassword,
   verifyPassword,
   verifySessionToken,
+  writePasswordCredential,
+  writePasswordHash,
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
   type AuthOptions,
+  type NewPasswordValidation,
+  type PasswordSource,
+  type PasswordSourceInfo,
   type VerifiedSessionToken,
 };
 
@@ -57,6 +96,14 @@ const log = createLogger('auth');
 const LOGIN_BODY_SCHEMA = obj(
   {
     password: opt(str()),
+  },
+  { open: true },
+);
+
+const PASSWORD_BODY_SCHEMA = obj(
+  {
+    currentPassword: opt(str()),
+    newPassword: opt(str()),
   },
   { open: true },
 );
@@ -92,12 +139,41 @@ function authenticateRequest(
   });
 }
 
+/**
+ * 真实连接地址（来自 socket，不是请求头）；拿不到（测试里的 `app.request`、内部调用）时返回 `undefined`。
+ */
+function remoteAddress(c: Context): string | undefined {
+  try {
+    const address = getConnInfo(c).remote.address;
+    return typeof address === 'string' && address ? address : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
+function isLoopbackAddress(address: string): boolean {
+  const normalized = address.toLowerCase();
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
+  return normalized.startsWith('127.');
+}
+
+/**
+ * 登录限流的桶键：**以 socket 上的对端地址为准**，只在回头环地址时相信 `x-forwarded-for`。
+ *
+ * 为什么不能直接取 XFF：那个头是客户端随便写的，每换一个值就是一个新桶 → 10 次/60 秒的限流
+ * 等于不存在，而每次校验都是 80ms 量级的 scrypt，匿名可以轻松把单线程打满。
+ *
+ * 只有对端是回环地址（部署方在本机放了反代 / tailscale serve，它会把真实客户地址写进 XFF）时才读 XFF 第一段；
+ * 其它情况（直连、远端反代、拿不到 socket）一律忽略该头，拿不到 socket 时所有请求共用一个桶。
+ */
 function clientIpKey(c: Context): string {
+  const remote = remoteAddress(c);
+  if (!remote) return 'local';
+  if (!isLoopbackAddress(remote)) return remote;
   const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  if (forwarded) return forwarded;
-  const realIp = c.req.header('x-real-ip')?.trim();
-  if (realIp) return realIp;
-  return 'local';
+  return forwarded || remote;
 }
 
 /**
@@ -204,7 +280,7 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
       return c.json({ error: '请输入访问密码', code: 'password_required' }, 400);
     }
 
-    if (!verifyPassword(inputPassword, password)) {
+    if (!verifyCredential(inputPassword, password)) {
       rateLimiter.recordFailure(ipKey, nowMs);
       log.warn(`访问密码校验失败（来源：${ipKey}）`);
       return c.json({ error: '密码错误，请重试', code: 'invalid_password' }, 401);
@@ -233,5 +309,105 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     }
     c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
     return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------ 设置 / 修改访问密码
+  //
+  // 两个接口都在 `AUTH_EXEMPT_API_PATHS` 之外，所以 authGuard 会先拦一遍；但闸门只说明「路径被保护」，
+  // 不说明「这个请求是谁」。路径将来一旦被加进豁免名单就会裸奔，所以这里**自己再认证一次**。
+
+  /** 当前凭据来自哪里、能不能在这里改。未启用密码时可匿名读（用来决定要不要显风险提示）。 */
+  app.get('/api/auth/password-status', (c) => {
+    // 回答随登录态与凭据来源变化，不得被任何缓存层或浏览器缓存。
+    c.header('Cache-Control', 'no-store');
+    const info = resolvePasswordSource(options.password);
+    if (info.source === 'none') {
+      return c.json({ enabled: false, source: 'none', hashed: false, canSet: true, canChange: false });
+    }
+    const result = authenticateRequest(c, {
+      password: info.credential ?? '',
+      secret: resolveInstanceSecret(options.secret),
+      nowMs: nowFn(),
+      renewAfterSec,
+      sessions: options.sessions,
+    });
+    if (!result.authenticated) {
+      return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
+    }
+    return c.json({
+      enabled: true,
+      source: info.source,
+      hashed: info.hashed,
+      canSet: false,
+      canChange: info.source === 'file',
+    });
+  });
+
+  /** 设密码（未启用时）/ 改密码（文件来源时）。成功后不签新 Cookie：全部会话失效，前端回登录页。 */
+  app.post('/api/auth/password', async (c) => {
+    const body = await parseJsonBody(c, PASSWORD_BODY_SCHEMA, { fallback: {} });
+    const info = resolvePasswordSource(options.password);
+    if (info.source === 'env') {
+      return c.json(
+        { error: '访问密码由部署的环境变量管理，请修改环境变量后重启服务', code: 'password_managed_by_env' },
+        409,
+      );
+    }
+
+    const validated = validateNewPassword(body.newPassword);
+    if (!validated.ok) {
+      return c.json({ error: validated.message, code: validated.code }, 400);
+    }
+
+    const nowMs = nowFn();
+    const ipKey = clientIpKey(c);
+
+    if (info.source === 'file') {
+      const result = authenticateRequest(c, {
+        password: info.credential ?? '',
+        secret: resolveInstanceSecret(options.secret),
+        nowMs,
+        renewAfterSec,
+        sessions: options.sessions,
+      });
+      if (!result.authenticated) {
+        return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
+      }
+      if (rateLimiter.isLimited(ipKey, nowMs)) {
+        log.warn(`改密码尝试次数过多（来源：${ipKey}）`);
+        return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
+      }
+      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      if (!currentPassword.trim()) {
+        return c.json({ error: '请输入当前密码', code: 'current_password_required' }, 400);
+      }
+      if (!verifyCredential(currentPassword.trim(), info.credential)) {
+        rateLimiter.recordFailure(ipKey, nowMs);
+        log.warn(`修改访问密码时当前密码校验失败（来源：${ipKey}）`);
+        return c.json({ error: '当前密码错误，请重试', code: 'invalid_password' }, 401);
+      }
+      if (verifyCredential(validated.value, info.credential)) {
+        return c.json({ error: '新密码不能与当前密码相同', code: 'password_unchanged' }, 400);
+      }
+      rateLimiter.clear(ipKey);
+    }
+
+    try {
+      writePasswordHash(validated.value);
+    } catch (err) {
+      log.error('写入 <PI_BOT_DATA>/auth.password 失败', err);
+      return c.json({ error: '写入访问密码失败，请检查数据目录权限', code: 'password_write_failed' }, 500);
+    }
+
+    // 凭据变了 → 派生出的签名密钥也变了，历史 Cookie 全部校验失败；注册表一并清空，不留在册的幽灵会话。
+    // 清理失败（磁盘 / SQLite 出问题）不能让一次**已经写成功**的改密变成 500：密码已变，旧 Cookie 也已失效。
+    try {
+      (options.sessions ?? defaultBrowserSessions()).revokeAll();
+    } catch (err) {
+      log.error('清空浏览器会话注册表失败（改密已生效，旧签名已失效）', err);
+    }
+    c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
+    log.info('访问密码已更新为 scrypt 哈希，所有浏览器会话已失效，需重新登录');
+    return c.json({ ok: true, relogin: true });
   });
 }

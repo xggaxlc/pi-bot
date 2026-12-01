@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, Check, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { Capability, Decision, SecurityPolicy, SecurityPreset } from '../../types';
+import { PasswordSettingsCard } from './PasswordSettingsCard';
 
 export interface SecurityTabProps {
   policy: SecurityPolicy | null;
@@ -170,6 +171,8 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           );
         })}
       </div>
+
+      <PasswordSettingsCard />
     </div>
   );
 };
