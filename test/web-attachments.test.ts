@@ -1201,3 +1201,37 @@ test('DataTab distinguishes archive_cap vs quota omission reasons clearly', asyn
 });
 
 
+
+// B1：导入端已经只收本实例 upload 路径，这里是渲染层的兜底闸门 —— 历史里已经存在的条目、旧包、
+// 手改过的数据都不该能把 `javascript:` 变成一个可点链接。
+test('attachmentDownloadHref：可执行 / 不可信 scheme 一律不给 href，AttachmentList 不渲染可点链接（B1）', async () => {
+  for (const url of [
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    ' \tjavascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+  ]) {
+    assert.equal(attachmentDownloadHref(url, 'a.html'), undefined, `${JSON.stringify(url)} 不该拿到 href`);
+  }
+  // 负对照：正常下载路径与 blob 预览照旧。
+  assert.equal(
+    attachmentDownloadHref('/api/bots/b1/uploads/abc.png', 'a.png'),
+    `/api/bots/b1/uploads/abc.png?filename=${encodeURIComponent('a.png')}`,
+  );
+  assert.equal(attachmentDownloadHref('blob:http://localhost/1', 'a.png'), 'blob:http://localhost/1');
+
+  const html = await renderUi(
+    h(AttachmentList, {
+      attachments: [
+        { name: 'evil.html', kind: 'file', url: 'javascript:alert(document.cookie)', bytes: 12 },
+        { name: 'ok.png', kind: 'file', url: '/api/bots/b1/uploads/abcdef.png', bytes: 34 },
+      ],
+    }),
+  );
+  assert.ok(!html.includes('href="javascript:'), `恶意 URL 进了 href：${html}`);
+  assert.ok(!html.includes('javascript:alert'), `恶意 URL 还在渲染结果里：${html}`);
+  assert.ok(html.includes('evil.html'), '附件本身仍要显示（只是不可点）');
+  assert.ok(html.includes('/api/bots/b1/uploads/abcdef.png?filename=ok.png'), '正常附件仍要能下载');
+});

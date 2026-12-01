@@ -24,6 +24,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { PATHS, botDir, botMemoryDir, botSkillsDir } from '../config.js';
+import { isSecretKeyName } from '../contracts/bot-transfer.js';
 import { skillsInRoot } from '../domain/skills.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
@@ -226,16 +227,18 @@ const BOT_YAML_EXPORTED_KEYS = [
   'updatedAt',
 ] as const;
 
-/** 任何一层出现这种键名都丢掉：`apiKey` / `api_key` / `token` / `secret` / `password` / `authorization` / `cookie`。 */
-const SECRET_KEY_RE = /(api[_-]?key|secret|token|password|passwd|credential|authorization|cookie)/i;
-
-/** 递归剔密钥键（数组、对象都走一遍），返回新值，不改入参。 */
+/**
+ * 任何一层出现这种键名都丢掉：`apiKey` / `botToken` / `privateKey` / `x-api-key` / `secret` / `authorization` / `cookie`。
+ *
+ * 判定只有一份：`contracts/bot-transfer.ts` 的 `isSecretKeyName()`（迁移包导出 / 导入用的是同一个）。
+ * 这里不再自己写一条正则——两份实现漂移过一次（一份锚定、一份不锚定，`botToken` 只在一边被拦）。
+ */
 export function dropSecretKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(dropSecretKeys);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      if (SECRET_KEY_RE.test(key)) continue;
+      if (isSecretKeyName(key)) continue;
       out[key] = dropSecretKeys(inner);
     }
     return out;

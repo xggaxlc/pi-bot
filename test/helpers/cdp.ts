@@ -1,0 +1,206 @@
+/**
+ * 真浏览器的测试入口（CDP over `--remote-debugging-pipe`）。
+ *
+ * 为什么走 pipe 不走 `--remote-debugging-port`：本机（以及不少 CI 容器）对浏览器进程的 `socket()` 有 seccomp 限制，
+ * 监听端口直接 `CreatePlatformSocket() failed: Permission denied`。pipe 用继承的 fd3/fd4 传 CDP，不需要任何 socket；
+ * 代价是页面只能用 `file://` 打开（浏览器连不出去，`fetch` 一律由测试注入的桩接管）。
+ *
+ * 协议：每条消息是一段 JSON，`\0` 结尾；命令带 `sessionId` 就是发给某个 target 的。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+
+/** 常见位置里找 Chromium / Chrome；找不到返回 null（测试据此 skip）。 */
+export function findChromium(): string | null {
+  const candidates = [
+    process.env.PI_BOT_TEST_CHROME,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/snap/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+export interface CdpPage {
+  sessionId: string;
+  targetId: string;
+  /** 求值并返回 `returnByValue` 的结果；`awaitPromise` 默认打开。 */
+  evaluate<T = unknown>(expression: string, options?: { awaitPromise?: boolean }): Promise<T>;
+  /** 在**每次导航前**注入的脚本（桩 `fetch` / `EventSource` 就靠它）。 */
+  addInitScript(source: string): Promise<void>;
+  navigate(url: string): Promise<void>;
+  /** 等某个表达式为真（默认 10s）。 */
+  waitFor(expression: string, timeoutMs?: number): Promise<void>;
+  setViewport(width: number, height: number, mobile?: boolean): Promise<void>;
+  screenshot(file: string): Promise<void>;
+  /** 一段页内脚本的返回值（`Page.navigate` 之后的 document.readyState 等）。 */
+  text(selector: string): Promise<string>;
+}
+
+export interface CdpBrowser {
+  newPage(): Promise<CdpPage>;
+  send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any>;
+  close(): Promise<void>;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function launchChromium(options: { userDataDir: string }): Promise<CdpBrowser> {
+  const binary = findChromium();
+  if (!binary) throw new Error('找不到 Chromium / Chrome：用 PI_BOT_TEST_CHROME 指定路径');
+  const child: ChildProcess = spawn(
+    binary,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      // file:// 下的 ES module / 动态 import 需要它（打包产物是一堆相对路径的 chunk）。
+      '--allow-file-access-from-files',
+      '--remote-debugging-pipe',
+      `--user-data-dir=${options.userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--disable-sync',
+      '--mute-audio',
+      '--hide-scrollbars',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] },
+  );
+
+  let buffer = '';
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  const stderr: string[] = [];
+  child.stdio[4]!.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString('utf8');
+    let index: number;
+    while ((index = buffer.indexOf('\0')) >= 0) {
+      const raw = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (!raw.trim()) continue;
+      const message = JSON.parse(raw);
+      const waiter = message.id ? pending.get(message.id) : undefined;
+      if (!waiter) continue;
+      pending.delete(message.id);
+      if (message.error) waiter.reject(new Error(`${message.error.message ?? JSON.stringify(message.error)}`));
+      else waiter.resolve(message.result);
+    }
+  });
+  child.stderr!.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf8');
+    stderr.push(text);
+    if (stderr.length > 200) stderr.shift();
+  });
+  child.on('exit', (code) => {
+    for (const [, waiter] of pending) waiter.reject(new Error(`Chromium 退出（code=${code}）：${stderr.join('').slice(-800)}`));
+    pending.clear();
+  });
+
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      child.stdio[3]!.write(`${JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+      setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error(`CDP 超时：${method}`));
+      }, 60_000).unref?.();
+    });
+
+  await send('Browser.getVersion');
+  // 下载落盘：导出用例要验「浏览器真的拿到了 zip、文件名对不对」。
+  const downloadDir = path.join(options.userDataDir, 'downloads');
+  fs.mkdirSync(downloadDir, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir }).catch(() => {});
+
+  const browser: CdpBrowser = {
+    send,
+    async newPage(): Promise<CdpPage> {
+      const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+      await send('Page.enable', {}, sessionId);
+      await send('Runtime.enable', {}, sessionId);
+      const page: CdpPage = {
+        sessionId,
+        targetId,
+        async evaluate<T>(expression: string, evalOptions?: { awaitPromise?: boolean }): Promise<T> {
+          const result = await send(
+            'Runtime.evaluate',
+            {
+              expression,
+              returnByValue: true,
+              awaitPromise: evalOptions?.awaitPromise ?? true,
+              userGesture: true,
+            },
+            sessionId,
+          );
+          if (result.exceptionDetails) {
+            throw new Error(`页内脚本抛错：${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
+          }
+          return result.result?.value as T;
+        },
+        async addInitScript(source: string) {
+          await send('Page.addScriptToEvaluateOnNewDocument', { source }, sessionId);
+        },
+        async navigate(url: string) {
+          await send('Page.navigate', { url }, sessionId);
+        },
+        async waitFor(expression: string, timeoutMs = 15_000) {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            try {
+              if (await page.evaluate<boolean>(`Boolean(${expression})`)) return;
+            } catch {
+              // 页面还在切换（执行上下文销毁）：继续等
+            }
+            await sleep(50);
+          }
+          const body = await page.evaluate<string>('document.body?.innerText?.slice(0, 1200) ?? ""').catch(() => '');
+          throw new Error(`等待超时：${expression}\n页面文本：\n${body}`);
+        },
+        async setViewport(width: number, height: number, mobile = false) {
+          await send(
+            'Emulation.setDeviceMetricsOverride',
+            { width, height, deviceScaleFactor: 2, mobile, screenWidth: width, screenHeight: height },
+            sessionId,
+          );
+        },
+        async screenshot(file: string) {
+          const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+        },
+        async text(selector: string) {
+          return await page.evaluate<string>(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
+        },
+      };
+      return page;
+    },
+    async close() {
+      await send('Browser.close').catch(() => {});
+      await sleep(100);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    },
+  };
+  return browser;
+}
+
+/** 给测试用的临时目录（放浏览器 profile / 截图，调用方负责删）。 */
+export function tempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}

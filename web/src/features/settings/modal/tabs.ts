@@ -1,5 +1,6 @@
 import type React from 'react';
 import {
+  ArrowLeftRight,
   BarChart3,
   Bot,
   Boxes,
@@ -35,6 +36,7 @@ export const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{
   { id: 'templates', label: '模板', icon: LayoutTemplate },
   { id: 'data', label: '数据', icon: Database },
   { id: 'usage', label: '用量', icon: BarChart3 },
+  { id: 'transfer', label: '迁移', icon: ArrowLeftRight },
   { id: 'about', label: '关于', icon: Info },
 ];
 
@@ -43,7 +45,7 @@ export const TAB_GROUPS: Array<{ title: string; tabIds: TabId[] }> = [
   { title: '模型与算力', tabIds: ['providers', 'context', 'limits'] },
   { title: '自动化与能力', tabIds: ['schedule', 'skills', 'templates', 'mcp', 'acp', 'extensions'] },
   { title: '环境与安全', tabIds: ['environments', 'security'] },
-  { title: '数据管理', tabIds: ['data', 'usage'] },
+  { title: '数据管理', tabIds: ['data', 'usage', 'transfer'] },
 ];
 
 export const TABS_WITHOUT_FOOTER = new Set<TabId>([
@@ -56,6 +58,7 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
   'acp',
   'extensions',
   'usage',
+  'transfer',
 ]);
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */

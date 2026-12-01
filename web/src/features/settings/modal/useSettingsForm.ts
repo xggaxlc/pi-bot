@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
+import { setBots as setGlobalBots } from '../../../app/appStore';
 import type {
   BackupStatusPayload,
   BotConfig,
@@ -197,6 +198,23 @@ export function useSettingsForm({
     }
   }, []);
 
+  /**
+   * 重取 Bot 列表（`/api/bots`）。打开设置时取一次；迁移页导入成功后由 `TransferTab` 再调一次 ——
+   * 否则「导出 Bot」的多选列表还是打开弹窗时那份，刚导入的 Bot 要关掉设置重开才出现（复核 MI-3）。
+   * 失败时退回调用方给的 `allBots`：旁路数据取不到不该挡住设置页。
+   */
+  const reloadBots = useCallback(async () => {
+    try {
+      const list = await api<BotConfig[]>('/api/bots');
+      setBots(list);
+      // 侧栏读的是全局 store（`session.bots`），这里只改弹窗自己的 state 的话，迁移导入 / 新建 Bot 之后
+      // 左侧列表要等下一次 bootstrap 才更新（M3）。两处一起推：设置页的下拉与侧栏用同一份结果。
+      setGlobalBots(list);
+    } catch {
+      setBots(allBotsRef.current ?? []);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
@@ -209,9 +227,7 @@ export function useSettingsForm({
     void loadUploadsUsage();
     void loadMaintenance();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
-    void api<BotConfig[]>('/api/bots')
-      .then(setBots)
-      .catch(() => setBots(allBotsRef.current ?? []));
+    void reloadBots();
     void api<ModelInfo[]>('/api/models')
       .then((list) => {
         const windows: Record<string, number> = {};
@@ -227,7 +243,7 @@ export function useSettingsForm({
         setModelWindows({});
         setModels([]);
       });
-  }, [open, load, loadSecurity, loadPlugins, loadUploadsUsage, loadMaintenance]);
+  }, [open, load, loadSecurity, loadPlugins, loadUploadsUsage, loadMaintenance, reloadBots]);
 
   const reloadModels = useCallback(() => {
     api<ModelInfo[]>('/api/models')
@@ -431,6 +447,7 @@ export function useSettingsForm({
     restoreFromTrash,
     loadSecurity,
     reloadModels,
+    reloadBots,
     setDraft,
     setOverrideDraft,
     updateSecurityDraft,

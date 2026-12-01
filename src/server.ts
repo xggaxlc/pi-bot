@@ -27,6 +27,7 @@ import { registerAcp } from './routes/acp.js';
 import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
+import { registerBotTransfer } from './routes/bot-transfer.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEditor } from './routes/editor.js';
@@ -61,6 +62,7 @@ import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
+import { sweepTransferTmpOnStartup } from './runtime/bot-transfer-import.js';
 import { DesktopService } from './runtime/desktop/service.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
@@ -342,6 +344,12 @@ registerSettings(app, platform);
 
 // --------------------------------------------------------------------- bots
 registerBots(app, platform);
+
+// ------------------------------------------------------- bots 迁移（导出 / 导入）
+// 启动清理（m7）：迁移包的 token 只活在进程内存里，重启后上一轮落在 `<data>/tmp/import/` 的包
+// （解压前的会话明文）全是垃圾。显式放在启动序列里，而不是让 `registerBotTransfer()` 顺带删文件（NI-4）。
+sweepTransferTmpOnStartup();
+registerBotTransfer(app, platform);
 
 // ----------------------------------------------------------- environments (SSH / pi-env)
 registerEnvironments(app, platform);

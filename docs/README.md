@@ -10,6 +10,7 @@
 | 开发红线、协作约定、工作流入口 | [`AGENTS.md`](../AGENTS.md) | 约定变化时 |
 | 架构现状（协作、数据、路由、提示词术语、坑） | [`architecture/`](architecture/README.md) | 改了对应行为时同 PR 改 |
 | 协作（传话、工单、分身）的状态机与全文 | [`bot-collaboration-v2.md`](bot-collaboration-v2.md)（D131） | 改 `send_message` / `assign_task` / `spawn_subagent` 时 |
+| Bot 批量导出 / 导入（跨实例迁移） | [`bot-transfer.md`](bot-transfer.md) | 改迁移包格式 / 上限 / 导入规则时 |
 | 其余产品行为（消息呈现、entry 契约） | [`prd-bot-messaging.md`](prd-bot-messaging.md)（§7 / §8 / §14.4 已被协作 v2 取代） | 消息呈现、entry 契约变化时 |
 | 记忆系统（L1/L2/L3、journal、蒸馏） | [`memory-system.md`](memory-system.md) | 记忆写入、提炼、召回、快照变化时 |
 | 定时任务（调度、通知、`routine_*` 工具） | [`scheduled-tasks.md`](scheduled-tasks.md) | 调度、通知、工具或侧边栏变化时 |

@@ -19,6 +19,7 @@ const TemplatesPanel = lazy(() => import('../TemplatesPanel').then((m) => ({ def
 const AboutTab = lazy(() => import('../AboutTab').then((m) => ({ default: m.AboutTab })));
 const ScheduleTab = lazy(() => import('../ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
 const UsageTab = lazy(() => import('../UsageTab').then((m) => ({ default: m.UsageTab })));
+const TransferTab = lazy(() => import('../../transfer/TransferTab').then((m) => ({ default: m.TransferTab })));
 
 interface SettingsTabContentProps {
   form: ReturnType<typeof useSettingsForm>;
@@ -111,6 +112,13 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label="正在读用量…" />}>
         <UsageTab bots={form.bots} />
+      </Suspense>
+    );
+  }
+  if (tab === 'transfer') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载迁移…" />}>
+        <TransferTab bots={form.bots} onImported={form.reloadBots} />
       </Suspense>
     );
   }

@@ -204,8 +204,24 @@ export function isStoredUploadPresent(
 /** Is the attachment (as the transcript records it) still backed by a file? Unknown URLs stay visible. */
 export function isAttachmentPresent(attachment: { url?: unknown }): boolean {
   const parsed = parseUploadUrl(attachment?.url);
-  if (!parsed) return true;
+  // 未知 URL 默认照旧可见（`blob:` 与老的相对路径不该被一条都不剩地隐藏），但**可执行的 scheme** 例外：
+  // `javascript:` / `data:` / `vbscript:` 进了渲染层就是一个可点 / 可执行的链接（B1 的兜底闸门）。
+  if (!parsed) return !hasExecutableUrlScheme(attachment?.url);
   return isStoredUploadPresent(parsed.botId, parsed.storedName);
+}
+
+/** 会把 `href` 变成可执行 / 可外跳的 scheme。归一后比：大小写与内嵌控制字符都能绕过直接比较。 */
+const EXECUTABLE_URL_SCHEMES = ['javascript', 'data', 'vbscript', 'file'];
+
+/** `url` 是不是可执行 / 不可信 scheme（见 {@link EXECUTABLE_URL_SCHEMES}）。非字符串一律 `false`。 */
+export function hasExecutableUrlScheme(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  // 去掉所有 C0 空白（含 `\t` / `\n` / `\r`）：`java\tscript:` 在部分引擎里仍然被当成 `javascript:`。
+  // oxlint-disable-next-line eslint/no-control-regex -- 要剥掉的正是 C0 控制字符
+  const normalized = url.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+  const colon = normalized.indexOf(':');
+  if (colon <= 0) return false;
+  return EXECUTABLE_URL_SCHEMES.includes(normalized.slice(0, colon));
 }
 
 /** Drop the attachments whose file is gone. Returns `undefined` when nothing is left. */

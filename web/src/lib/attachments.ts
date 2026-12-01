@@ -482,12 +482,22 @@ export const FILE_ACCEPT = '*/*';
 const UPLOAD_URL_RE = /^\/api\/bots\/[^/]+\/uploads\/[^/?#]+(?:[?#].*)?$/;
 
 /**
+ * `href` 里绝不允许出现的 scheme（B1 的渲染层闸门）。导入端已经只收本实例 upload 路径，这里是兑底：
+ * 历史里已经存在的条目、旧版本写的包、手改过的数据都不该能把 `javascript:` 变成一个可点链接。
+ */
+// oxlint-disable-next-line eslint/no-control-regex -- 前缀里的控制字符是 ` javascript:` 这类绕过的形状
+const EXECUTABLE_URL_SCHEME_RE = /^[\u0000-\u0020]*(?:javascript|data|vbscript|file):/i;
+
+/**
  * 为 `/api/bots/:id/uploads/:storedName` 拼上 `?filename=<原名>`，让服务端在
  * `Content-Disposition` 里回传原始文件名（浏览器会优先采用响应头里的文件名，覆盖 `<a download>`）。
- * 对 `blob:` 或外链保持原样不动。
+ * 对 `blob:` 或外链保持原样不动；可执行 / 不可信 scheme（见 {@link EXECUTABLE_URL_SCHEME_RE}）返回 `undefined`
+ * ——`<a href={undefined}>` 不渲染链接，也不可点。
  */
 export function attachmentDownloadHref(url: string | undefined, name?: string): string | undefined {
-  if (!url || !name || !UPLOAD_URL_RE.test(url)) return url;
+  if (!url) return undefined;
+  if (EXECUTABLE_URL_SCHEME_RE.test(url)) return undefined;
+  if (!name || !UPLOAD_URL_RE.test(url)) return url;
   const hashIdx = url.indexOf('#');
   const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
   const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';

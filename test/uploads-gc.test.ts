@@ -13,8 +13,17 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { botDir, botUploadsDir } = await import('../src/config.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { UploadsGc, invalidateUploadsIndex, isStoredUploadPresent, listBotUploads, parseUploadUrl, planUploadsCleanup, stagingDirOf } =
-  await import('../src/media/uploads-gc.js');
+const {
+  hasExecutableUrlScheme,
+  isAttachmentPresent,
+  UploadsGc,
+  invalidateUploadsIndex,
+  isStoredUploadPresent,
+  listBotUploads,
+  parseUploadUrl,
+  planUploadsCleanup,
+  stagingDirOf,
+} = await import('../src/media/uploads-gc.js');
 
 /**
  * All module-level setup happens **before** the first `test()`: registering a test, then awaiting something, then
@@ -110,6 +119,27 @@ test('URL 解析只认自己的下载路由：外部链接 / 穿越 / 缺字段�
   assert.equal(parseUploadUrl('/api/bots/b1/uploads/a/b.png'), undefined);
   assert.equal(parseUploadUrl('https://example.com/x.png'), undefined);
   assert.equal(parseUploadUrl(undefined), undefined);
+});
+
+// B1：可执行 scheme 不当附件（导入端已经只收本实例 upload 路径，这里是历史数据的兜底闸门）。
+test('可执行 scheme 的 URL 不算附件：javascript: / data: / vbscript: / file: 隐藏，blob: 与老形状照旧可见', () => {
+  for (const url of [
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    ' java\tscript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+  ]) {
+    assert.equal(hasExecutableUrlScheme(url), true, `${JSON.stringify(url)} 应被认成可执行 scheme`);
+    assert.equal(isAttachmentPresent({ url }), false, `${JSON.stringify(url)} 不该出现在消息里`);
+  }
+  // 负对照：不是 scheme 的东西一个都不能误伤（相对路径、blob:、上传路由、没有 url）。
+  for (const url of ['/api/bots/b1/uploads/abc.png', 'blob:http://localhost/abc', '/uploads/a.png', 'a:b', undefined]) {
+    assert.equal(hasExecutableUrlScheme(url), false, `${JSON.stringify(url)} 被误判成可执行 scheme`);
+  }
+  assert.equal(isAttachmentPresent({ url: 'blob:http://localhost/abc' }), true, 'blob: 附件不该被隐藏');
+  assert.equal(isAttachmentPresent({ url: '/uploads/a.png' }), true, '未知形状的历史附件默认照旧可见');
 });
 
 // ------------------------------------------------------------------ the sweep on disk

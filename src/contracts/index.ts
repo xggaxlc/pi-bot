@@ -1,5 +1,6 @@
 export * from './acp.js';
 export * from './bot.js';
+export * from './bot-transfer.js';
 export * from './changelog.js';
 export * from './desktop.js';
 export * from './environments.js';

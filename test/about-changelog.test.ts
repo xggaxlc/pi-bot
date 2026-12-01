@@ -58,7 +58,12 @@ test('extractAllChangelogText / readAllChangelog: 跳过文件头贡献者说明
 
   // 真实仓库 CHANGELOG.md：从最新到最早都能一次取出
   const realAll = readAllChangelog(repoRoot);
-  assert.ok(realAll.startsWith('## v'), '真实仓库 CHANGELOG 应直接从首个版本段落开始');
+  // 「## 未发布」是发版前的在途段落（发版时改名成 `## vX.Y.Z`），它本身就是第一个 `## ` 段落；
+  // 有它的时候说明这一版还没发，About 页先展示在途说明、后面的历史版本序列不变。
+  assert.ok(
+    realAll.startsWith('## v') || realAll.startsWith('## 未发布'),
+    '真实仓库 CHANGELOG 应直接从首个版本段落开始',
+  );
   assert.ok(realAll.includes('## v0.40.7'), '应包含最新发版');
   assert.ok(realAll.includes('## v0.2.0'), '应包含最早发版供滚动查看');
 

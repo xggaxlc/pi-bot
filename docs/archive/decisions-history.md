@@ -5369,3 +5369,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run typecheck`、`npm run check:web`、`npm run lint`、`npm test`（2961 通过）、`npm run test:empty-home`（2961 通过，需用新建的 `PI_BOT_DATA`）、`npm run design:lint`、`node scripts/decisions-index.mjs --check`。
 - **已知限制**：未启用密码时 `POST /api/auth/password` 匿名可调（与「无密码即可访问」同一暴露面，产品行为已接受）；哈希凭据的 Bearer 校验每次约 80ms（Cookie 路径不受影响），多 IP 轮换仍可占用 CPU，只被「未知参数立即 false」与真实地址限流约束。
 - **回滚**：revert 对应提交。无 schema / 迁移；`auth.password` 退回手写明文仍可登录（哈希文件被替换成明文即回到旧行为），已签发的 Cookie 因凭据变化需重新登录。
+
+### D270. Bot 批量导出 / 导入（跨实例迁移 v1）：只导 DM、白名单字段、单事务重建会话
+
+- **日期**：2026-12-01
+- **状态**：已落地
+- **背景**：用户要把 Linux 实例上的多只 Bot 迁到 Windows 实例。已有的单只导出（D196）只给 SOUL / 记忆 / 技能 / 会话 Markdown 的 zip，不能在新实例直接导入；手工搬 `bot.yaml` + 记忆 + 数据库既容易漏权限字段，也会把旧实例的 `security` / `plugins` / `defaultEnv` 带过去。需要一个「打包 → 预览 → 确认」的迁移链路，且不能把密钥、附件与权限一起搬走。
+- **决定**：
+  1. **包格式**：`bundle.json`（`schemaVersion=1` + `piBotVersion` + `exportedAt` + `options` + `bots[]` + 可选 `warnings[]`）+ `bots/<id>/` 下的 `SOUL.md`、`memory/`、`skills/`、`conversations/<cid>.json`。只导 `kind='dm'` 且未归档的会话；附件文件不打包，只统计 `data` / `model` 里的引用数（`dropped.attachments`）；entry 只留 `kind` / `model` / `data`，`head` / `edits` 引用旧 entry id 丢弃并计数。
+  2. **字段白名单**：只写 `name` / `title` / `avatar` / `model` / `fallbackModel` / `thinkingLevel` / `group` / `workspace` / `soul`；不写 `security` / `approvalMode` / `plugins` / `defaultEnv` / `overrides` / `locked` / `pinned` / `sortOrder`；目标实例的全局 `USER.md` 不覆盖、不合并。同名 Bot 自动 `-2` / `-3`，不覆盖。
+  3. **三个接口**：`POST /api/bots/export`（JSON 多选 → zip）、`POST /api/bots/transfer/preview`（multipart `file` → token + 逐只预览）、`POST /api/bots/transfer/commit`（`{token, confirm:true}` → created / failed / skipped / backup）。token 单次使用、10 分钟过期；预览不建 Bot、不写库。
+  4. **提交顺序**：先 `VACUUM INTO` 备份 `bot.db` / `runtime.db` 到 `<data>/backups/import-<ts>/`（失败一只不建），再逐只 `store.createBot`（白名单字段）→ 写记忆 / 技能 → `platform.threads.ensureDmThread(newId)` + **单个** pi-durable `tx.appendEntry` 事务按顺序重建会话（条数对不上即失败）。单只失败只清这一只新建的目录与会话，既有 Bot 不动。
+  5. **版本门**：`schemaVersion !== 1` 或 `piBotVersion !== 当前实例版本` 直接 400 `version_mismatch`，不做 schema 转换（D24）。
+  6. **安全**：zip 在内存校验（路径穿越 / 绝对路径 / 反斜杠 / 重复路径 / 符号链接 / ZIP64 / 加密 / CRC / 压缩比），上限 100 MiB 包、5000 文件、单文件 64 MiB、解压总量 512 MiB、压缩比 200:1；上传先看 `Content-Length`，chunked 边读边数；包内所有 JSON 与 `.env` 命中密钥键名整包拒绝；导出端对会话记录里的密钥键做深拷贝移除并写 warning（源数据不动），保证自家产的包一定能导回。
+  7. **前端**：设置新增「迁移」页签（导出多选 + 导入向导），状态留在组件内；375px 可用；点击 ≤100ms 出 pending；导入中禁用重复提交。
+- **不做**：不导附件文件；不导权限与 `defaultEnv`；不导群聊 / 任务会话；不做跨版本转换；不做「一键回滚」（用导入前备份恢复）；不把迁移包当通用备份格式。
+- **验证**：`test/bot-transfer-export.test.ts`（含单 Bot 单文件超限降级、累计超限整只跳过）、`test/bot-transfer-import.test.ts`（含恶意附件 / 扩展卡片 URL 白名单、ACP 迁移与降级）、`test/bot-transfer-e2e.test.ts`（双实例往返、冲突改名、恶意 zip、目录项、对抗密钥、部分失败、备份 `integrity_check`）、`test/web-transfer-*.test.ts`（SSR + 真实 Chromium 375px / 点击反馈、导入后侧栏刷新接线）、`test/uploads-gc.test.ts` / `test/web-attachments.test.ts`（可执行 scheme 不当附件、href 闸门）、`test/server-write-guard.test.ts`；`npm run typecheck`、`npm run check`、`npm run test:empty-home`、`node scripts/decisions-index.mjs --check`。
+- **回滚**：revert 对应提交即可；无数据库 schema 变更与数据迁移。已导入的 Bot 与导入备份仍在数据目录里，由用户自行删除。

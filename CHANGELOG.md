@@ -5,6 +5,33 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## 未发布
+
+### 用户可见
+
+- **设置 → 迁移：Bot 批量导出 / 导入**：一次勾选多只 Bot 打包成 zip，在另一台实例的同一页上传、预览、确认导入；设置、SOUL、记忆、技能、DM 主对话历史都能带过去，导入后可以继续对话。同名 Bot 自动改成 `-2` / `-3`，不覆盖原 Bot。
+- **导入前自动备份、单只失败不连累其它**：提交前把 `bot.db` / `runtime.db` 备份到 `backups/import-<时间>/`；某只失败只清它自己新建的目录与会话，结果页给出 created / failed / skipped 与备份路径。
+- **迁移包不含密钥与权限**：`security` / `approvalMode` / `plugins` / `defaultEnv` 用目标实例默认；技能里的 `.env` 与含密钥字段的 JSON 不打包；会话记录里的 `authorization` / `cookie` 等密钥键导出时移除并提示。
+- **附件不随包迁移**：历史里只保留引用并计数，文件本身需要另行拷贝；包里指向本实例之外的链接（`javascript:` / `data:` / 外部地址）在导入时丢弃并在警告里计数，不会变成可点链接。
+
+### 升级须知
+
+- 无数据库结构变更、无数据迁移；新增三个接口：`POST /api/bots/export`、`POST /api/bots/transfer/preview`、`POST /api/bots/transfer/commit`。
+- **迁移包只接受同版本**：`schemaVersion=1` 且 `piBotVersion` 与目标实例完全一致；版本不同直接拒绝，不做转换。跨版本迁移请先把两边升到同一版本。
+- 预览 token 单次使用、10 分钟过期；上传的包落在 `<data>/tmp/import/`，提交或过期即删，服务启动时清空。
+- 导入会先做一次全库备份（`VACUUM INTO`，默认只保留最新 10 份导入备份）；备份失败一只 Bot 都不会创建。
+
+### 内部
+
+- 新增 `src/contracts/bot-transfer.ts`（包格式、错误码、上限、密钥/path 判定）、`src/util/zip-read.ts`（内存 zip 校验）、`src/runtime/bot-transfer-export.ts`、`src/runtime/bot-transfer-import.ts`、`src/routes/bot-transfer.ts`。
+- 会话只重建 `kind` / `model` / `data`，经 `platform.threads.ensureDmThread` + 单个 pi-durable `tx.appendEntry` 事务；`head` / `edits` 引用旧 entry id 丢弃并计数；不直接开 `runtime.db`。
+- 预览路由登记 `MULTIPART_ROUTES`；上传先按 `Content-Length` 拦截，chunked 边读边数；CRC 优先用 Node 原生 `zlib.crc32`。导入临时包 0600、备份目录 0700。
+- 前端设置新增 `transfer` 页签（`web/src/features/transfer/**`），错误码 / 上限 / DTO 从 `src/contracts/bot-transfer.ts` 单向引用；导入成功后刷新 Bot 列表。
+- ACP 直连配置（`acpAgentId` / `acpModel` / `acpThinkingLevel`）随包迁移；目标实例没有该智能体时降级为普通 Bot 并写明确 warning（不静默丢配置）。
+- 导出端用导入端同一份 `BOT_TRANSFER_LIMITS` 预检：单文件超 64 MiB 或整只超 512 MiB / 5000 文件时按会话 / 按 Bot 降级并写 warning；压缩后超 100 MiB 直接 413。
+- 导入成功后同时刷新全局 Bot 列表（侧栏立刻出现新 Bot，不必重开设置或刷新页面）。
+- 测试：`test/bot-transfer-*.test.ts`（双实例往返、恶意 zip、部分失败、备份、URL 白名单、ACP 迁移与降级、单 Bot 超限降级）、`test/web-transfer-*.test.ts`（SSR + 真实 Chromium 375px / 点击反馈）、`test/uploads-gc.test.ts`（可执行 scheme 不当附件）、`test/web-attachments.test.ts`（href 闸门）；决策：D270。
+
 ## v0.40.12 — 2026-12-02
 
 ### 用户可见
