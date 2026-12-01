@@ -5,6 +5,29 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.7 — 2026-12-01
+
+### 用户可见
+
+- **全局对话框 / 抽屉 / 菜单 / 折叠面板补上进出场动效**：设置、任务详情、图片灯箱、命令面板、侧栏分组、工具步骤等打开和关闭不再硬切；关闭弹窗有约 130–150ms 的退场，点完关闭后内容短暂停留是正常现象。
+- **居中弹窗不会被动画拉偏**：缩放入场改用独立的 `scale` / `translate` 属性，`-translate-x-1/2` 这类居中定位不再被覆盖。
+- **减少动态效果可用**：系统开启「减少动态效果」时，进出场立即完成，不拖延迟；关闭中的遮罩不会拦截下一次点击。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无数据迁移、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：动效样式与组件都在 `public/` 里，旧页面会混用两套资源。
+- 关闭弹窗现在有约 130–150ms 退场；系统开启「减少动态效果」时没有这段延迟。
+
+### 内部
+
+- #572：新增 SSR 安全的 `usePresence` / `usePresenceValue`，统一 Dialog / Sheet / ModalSkeleton / Button / SegmentedControl 的进出场；补充 `pibot-scale-in` 独立 `scale` / `translate`、popover 方向感知、collapse、toast / banner 等 CSS。
+- Radix Dialog 用 `forceMount` + `data-[state=closed]:!pointer-events-none` 覆盖关闭态 overlay 的内联 `pointer-events`；15 个懒加载弹窗保留 `mount.condition`，没有变成常驻挂载。
+- 动效改造覆盖设置、任务、侧栏、聊天、工具步骤、命令面板、图片灯箱等 40+ 组件；`ModelSelector` 只加动效，v0.40.6 的 runtimeModel / pending scope / 会话切换逻辑保留；工具参数截断与 `/content` 重试逻辑保留。
+- 新增 `test/web-motion.test.ts`，并全仓清理 `tailwindcss-animate` 死类。
+- 门禁：全量 2926 / 2926、`test:empty-home` 2926 / 2926、`prompt:snapshot` 5 场景、`design:lint` 0 error；`typecheck` / `check:web` / `lint` / `check:deploy-facts` / `check:rg` 全过。
+
 ## v0.40.6 — 2026-12-01
 
 ### 用户可见
