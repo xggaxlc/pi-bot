@@ -169,6 +169,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
 
   let collab!: CollabService;
   let activityFeed!: ActivityFeed;
+  // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
+  let conversations!: ConversationService;
   const work = new WorkService({
     db: host.db,
     store: host.store,
@@ -188,7 +190,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
     deliverAcpSubagentMessage: (input) => conversations.deliverAcpSubagentMessage(input),
   });
-  let conversations!: ConversationService;
   const uploads = new UploadsService({
     db: host.db,
     store: host.store,

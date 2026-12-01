@@ -76,6 +76,16 @@ export class InvalidMessageReplyError extends Error {
   }
 }
 
+/**
+ * `threadId` 属于另一只 Bot：会话是 Bot 作用域的，拿 B 的会话给 A 发消息等于让它在那里跑一段（并借用那里的工具身份）。
+ * 路由把这一条映射成 400。
+ */
+export class ThreadBotMismatchError extends Error {
+  constructor() {
+    super('这个会话不属于该 Bot，不能在这里发消息');
+  }
+}
+
 const log = createLogger('conversation');
 const ctx: Context = BACKGROUND_CONTEXT;
 
@@ -631,6 +641,12 @@ export class ConversationService {
       const bot = this.deps.store.getBot(input.botId);
       const isAcpDirect = Boolean(bot?.acpAgentId);
       if (bot && !isAcpDirect && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+      // P0：`threadId` 必须属于这只 Bot。以前只校验了回复目标，于是拿别人的 threadId 也能把一句话投进别人的会话
+      // （ACP 会话里连工具身份都是那个会话的），前端不改也能做到。
+      if (input.threadId !== undefined) {
+        const owner = await this.deps.threads.thread(input.threadId);
+        if (!owner || owner.botId !== input.botId) throw new ThreadBotMismatchError();
+      }
       if (input.replyToEntryId !== undefined && (!input.threadId || (await this.thread(input.threadId))?.botId !== input.botId)) {
         throw new InvalidMessageReplyError();
       }

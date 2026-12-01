@@ -497,6 +497,12 @@ export class DomainStore {
       ...baseSource,
       id,
       name: options.name,
+      // A clone is a **new** bot. Silent inheriting the external-agent binding would give it the same personal
+      // authorization (one Antigravity entitlement = one user) and its own conversations against that agent's session,
+      // so the binding is deliberately dropped; re-bind it explicitly if that is really wanted.
+      acpAgentId: undefined,
+      acpModel: undefined,
+      acpThinkingLevel: undefined,
       locked: undefined,
       sortOrder: undefined,
       pinnedOrder: undefined,

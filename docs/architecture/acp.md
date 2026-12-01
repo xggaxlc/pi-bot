@@ -1,0 +1,61 @@
+# 外部智能体（ACP）
+
+「现在是什么」，而且要和代码一致。改了对应行为，同 PR 改这里。
+
+## 一句话
+
+平台可以把自己的一段活**整包委派**给一个外部编码智能体（今天是 Google Antigravity 的官方 CLI，`agy acp`），
+用 ACP（Agent Client Protocol）跑在我们自己的服务器上。它是**高信任委派**，不是沙箱。
+
+## 信任模型（读这一节就够决定要不要用）
+
+- 外部 CLI 以**当前用户身份**在本机运行：读写文件、执行命令、访问网络都不经过平台的 fs/shell 沙箱，
+  `${DATA_DIR}/secrets` 的隔离对它同样不成立。`src/plugins/acp.ts` 只做入口处的 cwd 检查，不是完整隔离。
+- 因此委派是**独立能力** `acp.delegate`，并且是 `ALWAYS_ASK`（`src/domain/security.ts`）：任何预设
+  （含全局 `open`）、Bot 级「不审批」、历史「始终允许」都不能让它静默放行——每次 `acp_run` 都弹审批。
+- 入口处的 cwd 检查：路径必须存在且是目录；不能是 `${DATA_DIR}`（除调用者自己的 `bots/<id>/home`）或
+  `${DATA_DIR}/secrets`；路径不存在就报错，**不回落到 `process.cwd()`**（`src/plugins/acp.ts` 的
+  `validateAcpCwd`，manager 侧 `resolveWorkingDir` 同样不回落）。
+- 子进程环境由 `buildAcpChildEnv()` 构造：剥离 `PI_BOT_*`、`PI_MODELS_PATH`、`PI_ACP_CONFIG_PATH`、
+  `PI_MCP_CONFIG_PATH` 等平台专属键（agent 自己配的 `env` 也补不回来），保留 CLI 自用的模型厂商 key
+  （`GEMINI_API_KEY` 等）。外部 CLI 看不到数据目录，也看不到别的 Bot 的记忆。
+
+## Antigravity 用户协议约束（我们的实现必须守住）
+
+协议**允许**通过 ACP / 第三方 harness 包装、CLI headless 模式使用**未修改的** Antigravity harness；**禁止**
+把 OAuth token / entitlement 拿到第三方软件里用、修改或绕过 Antigravity runtime、把 harness 当 raw model
+proxy 或外部推理后端、共享或转售个人 entitlement。对应到代码：
+
+- 预设固定 `agy acp`（`web/src/features/settings/acp/presets.ts`），不加任何绕过 runtime 的参数。
+- 我们**不读取、不存储、不转发** OAuth token：授权走 CLI 自己的流程（终端登录/浏览器），平台只把授权码
+  写一次 stdin（`src/runtime/acp-auth.ts`，不落盘、不记日志、不回传），凭据留在 CLI 自己的目录里。
+- `acp_run` 是「把一段任务交给外部智能体」，不是通用模型代理：平台不提供把任意 prompt 转发到某个模型的接口。
+- UI 与提示词都要写明：不要委派密钥/凭据/私密数据；一份 Antigravity 授权只供一个用户使用，不要多人共享。
+
+## 生命周期
+
+- **进程**：子进程 `detached` 启动（自成进程组），关闭/驱逐/超时都走 `killAcpProcessGroup()` → `kill(-pid)`，
+  连 `npx` 之类的 wrapper 和它 fork 出来的孙进程一起收掉。
+- **热会话**：同一 `agentId + sessionId(+scope)` 复用一条常驻进程；上限默认 8（`AcpClientManagerOptions.maxWarmSessions`），
+  超限先驱逐最久未用且当前不忙的那一条；空闲 15 分钟自动回收。
+- **会话建立**：`session/new` / `session/load` 走 45s 预算（`sessionCreateTimeoutMs`），超时给可读错误
+  （「创建会话超时（45 秒）：CLI 可能卡在登录、网络或首次下载」），不是裸 AbortError。
+- **模型/思考等级**：先按 agent 探测到的 `entry.models` 校验，不存在就回落会话初始模型（不中断本轮）；
+  `session/set_config_option` 失败只记日志、不驱逐会话。平台专属思考等级（`max`/`off`/`minimal`）永远不下发，
+  先归一化成 ACP 词（`xhigh`/`low`）。
+- **探测缓存**：`acp-probe-cache.json` 写在配置目录旁，运行期写入按 500ms 合并；显式探测与 `closeAll()` 会立即落盘。
+- **删除**：还有 Bot 绑着（`bot.acpAgentId`）的 agent 不能删，`DELETE /api/acp/:id` 返回 409 并列出 Bot 名。
+- **Bot 侧**：`acpAgentId` 存在时 Bot 直连外部智能体（不走底座模型循环）；`acpModel` 只能指向该 agent
+  探测到的模型；从模板创建 ACP Bot 不继承模板 `security`；克隆 Bot 不带走上一个 Bot 的委托绑定。
+
+## 相关代码
+
+| 关注点 | 位置 |
+| --- | --- |
+| 工具与 cwd 校验 | `src/plugins/acp.ts` |
+| 子进程 / 会话 / 探测缓存 | `src/runtime/acp-manager.ts` |
+| 登录与授权码 | `src/runtime/acp-auth.ts` |
+| 配置校验与 `acp.json` | `src/domain/acp-config.ts` |
+| 审批能力 `acp.delegate` | `src/runtime/approvals.ts`、`src/domain/security.ts` |
+| HTTP 路由 | `src/routes/acp.ts` |
+| 设置页 | `web/src/features/settings/AcpTab.tsx`、`EditAcpModal.tsx` |

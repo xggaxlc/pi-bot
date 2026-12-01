@@ -153,6 +153,17 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
       </div>
     )}
 
+    {/*
+      信任模型：ACP 委派不是沙箱。外部 CLI 以当前用户身份跑，读写与联网都绕过平台的 fs/shell 与凭据隔离，所以在入口
+      就把话说清楚；真正的门是每次委派都要用户审批（`acp.delegate` 永远 ask）。
+    */}
+    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
+      <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+      <span>
+        委派是高信任操作：外部智能体以<strong className="font-semibold">当前用户身份</strong>在本机运行，能读写文件、执行命令、访问网络，不受平台沙箱与凭据隔离保护；每次委派都需要你审批。请不要把密钥、令牌或私密数据写进委派内容；一份 Antigravity 授权只供一个用户使用，不要多人共享或转作通用模型代理。
+      </span>
+    </div>
+
     {loading ? (
       <div className="py-10 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
         <Loader2 className="w-4 h-4 animate-spin" />

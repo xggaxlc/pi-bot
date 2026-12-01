@@ -13,6 +13,7 @@
 | 记忆 | [`../memory-system.md`](../memory-system.md) |
 | 定时任务 | [`../scheduled-tasks.md`](../scheduled-tasks.md) |
 | 底座授权交互桥（AuthInteraction → 可序列化步骤、隔离启动器） | [`auth-interaction.md`](auth-interaction.md) |
+| 外部智能体（ACP）的信任模型、进程/会话生命周期与 Antigravity 协议约束 | [`acp.md`](acp.md) |
 | 其余产品行为 | [`../prd-bot-messaging.md`](../prd-bot-messaging.md)（§7 / §8 / §14.4 已被协作 v2 取代） |
 | 路线图与待办状态 | [`../ROADMAP.md`](../ROADMAP.md) |
 

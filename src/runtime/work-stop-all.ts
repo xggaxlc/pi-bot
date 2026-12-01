@@ -199,6 +199,11 @@ export async function cancelBoardTask(
   seen.add(input.taskId);
   const task = deps.db.getTask(input.taskId);
   if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+  // 只有当事人能得：派单方（收回自己的活）或执行方（自己停）。之前只认 taskId，
+  // 任何 Bot 拿到 id 就能停掉别人的工单与它的下游。
+  if (input.fromBotId !== task.fromBotId && input.fromBotId !== task.toBotId) {
+    return { ok: false, message: `没有任务 ${input.taskId}` };
+  }
   if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {
     return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），不能再取消。` };
   }

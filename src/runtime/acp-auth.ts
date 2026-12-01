@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { AGENT_METHODS } from '@agentclientprotocol/sdk';
@@ -9,7 +10,9 @@ import { filterSafeTerminalAuthEnv, loadAcpConfig } from '../domain/acp-config.j
 import {
   AcpClientError,
   AcpClientManager,
+  buildAcpChildEnv,
   globalAcpManager,
+  killAcpProcessGroup,
   registerAcpAuthCleanupHooks,
 } from './acp-manager.js';
 
@@ -86,11 +89,26 @@ function lastMeaningfulLine(text: string): string {
   return lines[lines.length - 1] ?? '';
 }
 
+/**
+ * The terminal login process starts in the agent's configured cwd; a path that no longer exists is an error rather than
+ * a silent fall-back to `process.cwd()` (which would run the login CLI inside the server's own checkout).
+ */
 function resolveSpawnCwd(preferred?: string): string {
-  if (preferred && path.isAbsolute(preferred) && fs.existsSync(preferred)) {
-    return preferred;
+  const wanted = preferred?.trim();
+  if (!wanted) return os.tmpdir();
+  if (!path.isAbsolute(wanted)) {
+    throw new AcpAuthHttpError(400, `ACP 工作目录必须是绝对路径：${wanted}`);
   }
-  return process.cwd();
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(wanted);
+  } catch {
+    throw new AcpAuthHttpError(400, `ACP 工作目录不存在：${wanted}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new AcpAuthHttpError(400, `ACP 工作目录不是目录：${wanted}`);
+  }
+  return wanted;
 }
 
 export class AcpAuthFlow {
@@ -307,8 +325,7 @@ export class AcpAuthFlow {
       this.manager.getCachedTerminalEnv(attempt.agentId, method.id),
     );
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...config.env,
+      ...buildAcpChildEnv(config.env),
       ACP_INTERACTIVE_LOGIN: '1',
       ...safeExtraEnv,
     };
@@ -318,6 +335,8 @@ export class AcpAuthFlow {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // Own process group: `cancel` must take down the wrapper *and* the browser/CLI process it spawned.
+      detached: process.platform !== 'win32',
     }) as TerminalChildProcess;
 
     attempt.terminalChild = child;
@@ -328,11 +347,7 @@ export class AcpAuthFlow {
 
     attempt.cancelRuntime = () => {
       if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
+        killAcpProcessGroup(child, 'SIGTERM');
       }
     };
 

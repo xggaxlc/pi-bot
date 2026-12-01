@@ -35,6 +35,92 @@ export function formatEnvListText(): string {
   return lines.join('\n');
 }
 
+/**
+ * 一条远程命令进模型上下文的最多字节数（32–64KB 区间取上限）。
+ *
+ * 远端输出是不可信的第三方字节，而且没有上限：`journalctl -f` 一分钟后就是几十 MB，既进不了 prompt 也不该
+ * 留在内存里。ACP 桥没有流式窗口可以`api.output()`，原生工具虽然有窗口、最终结果仍是整段正文，两边共用这一刀。
+ */
+export const REMOTE_OUTPUT_MAX_BYTES = 64 * 1024;
+
+/** 头尾各留多少：头多留一点（报错与命令回显一般在开头），尾巴留最近的几行。 */
+const REMOTE_HEAD_RATIO = 0.75;
+
+function byteLength(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/** 按字节取前缀，不切开多字节字符（切在码点中间的替换字符会被去掉）。 */
+function takeHeadBytes(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  const cut = buf.subarray(0, maxBytes).toString('utf8');
+  return cut.endsWith('\uFFFD') ? cut.slice(0, -1) : cut;
+}
+
+/** 按字节取后缀，同样不切开多字节字符。 */
+function takeTailBytes(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  const cut = buf.subarray(buf.length - maxBytes).toString('utf8');
+  return cut.startsWith('\uFFFD') ? cut.slice(1) : cut;
+}
+
+export interface RemoteOutputCapture {
+  push(chunk: string): void;
+  /** 收口后的正文、总字节数与是否截断；`omittedBytes` 只在截断时大于 0。 */
+  result(): { text: string; totalBytes: number; truncated: boolean; keptBytes: number; omittedBytes: number };
+}
+
+/**
+ * 有界累积远端输出：未超限时原样保留，超限后只留开头 `headLimit` 与结尾 `tailLimit` 字节，
+ * 中间被省掉的字节数在 `result()` 里明写出来（总量永远按真实收到的字节算）。
+ */
+export function createRemoteOutputCapture(maxBytes = REMOTE_OUTPUT_MAX_BYTES): RemoteOutputCapture {
+  const limit = Math.max(1024, Math.floor(maxBytes));
+  const headLimit = Math.floor(limit * REMOTE_HEAD_RATIO);
+  const tailLimit = limit - headLimit;
+  let head = '';
+  let headBytes = 0;
+  let tail = '';
+  let totalBytes = 0;
+  let truncated = false;
+
+  return {
+    push(chunk: string): void {
+      if (!chunk) return;
+      const bytes = byteLength(chunk);
+      totalBytes += bytes;
+      if (!truncated && headBytes + bytes <= limit) {
+        head += chunk;
+        headBytes += bytes;
+        return;
+      }
+      if (!truncated) {
+        // 第一次超限：把头压实到 headLimit，之后只滚动尾巴。
+        truncated = true;
+        head = takeHeadBytes(head, headLimit);
+        headBytes = byteLength(head);
+      }
+      tail = takeTailBytes(tail + chunk, tailLimit);
+    },
+    result() {
+      if (!truncated) {
+        return { text: head, totalBytes, truncated: false, keptBytes: totalBytes, omittedBytes: 0 };
+      }
+      const keptBytes = headBytes + byteLength(tail);
+      const omittedBytes = Math.max(0, totalBytes - keptBytes);
+      return {
+        text: `${head}\n…（中间省略 ${omittedBytes} 字节）…\n${tail}`,
+        totalBytes,
+        truncated: true,
+        keptBytes,
+        omittedBytes,
+      };
+    },
+  };
+}
+
 export interface ExecuteRemoteBashOptions {
   services: PluginServices;
   conversationId: string;
@@ -44,12 +130,24 @@ export interface ExecuteRemoteBashOptions {
   onOutput?: (chunk: string) => void;
   window?: NonNullable<Parameters<RemoteExecutionEnv['exec']>[1]>['window'];
   ctx?: Parameters<RemoteExecutionEnv['exec']>[2];
+  /** 进正文的字节上限，默认 `REMOTE_OUTPUT_MAX_BYTES`。 */
+  maxOutputBytes?: number;
 }
 
 export async function executeRemoteBash(
   options: ExecuteRemoteBashOptions,
 ): Promise<{ text: string; isError?: boolean }> {
-  const { services, conversationId, machine, command, timeout, onOutput, window, ctx = BACKGROUND_CONTEXT } = options;
+  const {
+    services,
+    conversationId,
+    machine,
+    command,
+    timeout,
+    onOutput,
+    window,
+    ctx = BACKGROUND_CONTEXT,
+    maxOutputBytes,
+  } = options;
   try {
     // Same default as `bash` (`tools.bashTimeoutSec`): a remote command that never returns strands the turn just
     // as badly. An explicit `timeout` wins, and a nonsensical one is refused here instead of being reported back
@@ -65,13 +163,13 @@ export async function executeRemoteBash(
     const envConfig = resolveRemoteEnvironment(machine);
     const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
 
-    const outputChunks: string[] = [];
+    const capture = createRemoteOutputCapture(maxOutputBytes);
     const execResult = await remoteEnv.exec(
       command,
       {
         timeout: seconds,
         onOutput: (chunk) => {
-          outputChunks.push(chunk);
+          capture.push(chunk);
           onOutput?.(chunk);
         },
         ...(window ? { window } : {}),
@@ -79,10 +177,17 @@ export async function executeRemoteBash(
       ctx,
     );
 
-    const outputText = outputChunks.join('');
+    const captured = capture.result();
+    const outputText = captured.text;
+    // 截断说明是我们自己的句子，和超时句、退出码句一样留在 `<untrusted_data>` 外面（G-4 第 2 条）。
+    const truncationNote = captured.truncated
+      ? `[远端输出已截断：共 ${captured.totalBytes} 字节，正文只保留 ${captured.keptBytes} 字节（开头与结尾），省略 ${captured.omittedBytes} 字节]`
+      : '';
     // 远端 stdout / 文件内容是第三方字节（G-4）：包进边界。超时句、退出码句、我们自己的报错留在标签外。
     const rawOutput = (text: string) =>
-      wrapExternal(text, { source: 'remote_bash', attrs: { machine, command } });
+      `${wrapExternal(text, { source: 'remote_bash', attrs: { machine, command } })}${
+        truncationNote ? `\n\n${truncationNote}` : ''
+      }`;
     if (execResult.ok === false) {
       // The daemon already killed the remote process group; say which limit hit and on which machine.
       if (execResult.error.code === 'timeout') {

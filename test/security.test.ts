@@ -10,6 +10,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
+const { PATHS } = await import('../src/config.js');
 const {
   loadSecurityPolicy,
   saveSecurityPolicy,
@@ -85,9 +86,10 @@ test('effectiveRules derives correct rules for each preset and respects bot over
   assert.equal(res3.rules['fs.write.outside'], 'allow');
   assert.equal(res3.rules['fs.read.outside'], 'allow');
   assert.equal(res3.rules['network'], 'allow');
-  // All capabilities in open mode are allow — except `skill.promote`, which always asks (D219).
+  // All capabilities in open mode are allow — except the ALWAYS_ASK ones (`skill.promote`, `acp.delegate`, D219).
   for (const cap of Object.keys(res3.rules)) {
-    assert.equal(res3.rules[cap as keyof typeof res3.rules], cap === 'skill.promote' ? 'ask' : 'allow');
+    const alwaysAsk = cap === 'skill.promote' || cap === 'acp.delegate';
+    assert.equal(res3.rules[cap as keyof typeof res3.rules], alwaysAsk ? 'ask' : 'allow');
   }
 });
 
@@ -187,8 +189,9 @@ test('global open preset overrides bot-level strict security and rules (absolute
   const effective = effectiveRules(openPolicy, strictBotOverride);
   assert.equal(effective.preset, 'open', 'Effective preset must remain open despite strict bot override');
   for (const cap of CAPABILITIES) {
-    // D219: `skill.promote` is the one narrow exception — it asks even under open (see test/skill-promote.test.ts).
-    const expected = cap === 'skill.promote' ? 'ask' : 'allow';
+    // D219: the ALWAYS_ASK capabilities ask even under open (`skill.promote` writes the shared skills root,
+    // `acp.delegate` hands a task to an external CLI that runs as this user).
+    const expected = cap === 'skill.promote' || cap === 'acp.delegate' ? 'ask' : 'allow';
     assert.equal(effective.rules[cap], expected, `Capability ${cap} must be ${expected} under open policy`);
   }
 
@@ -295,5 +298,56 @@ test('global open preset overrides bot-level strict security and rules (absolute
   assert.equal(pendingApprovals.length, 0, 'No approval popup/records should be created in open mode');
 
   // Reset back to standard for subsequent tests
+  saveSecurityPolicy({ preset: 'standard' });
+});
+
+test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets cwd 直接拒绝', async () => {
+  const bot = platform.store.createBot({ name: 'AcpDelegateBot' });
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = conversation.id;
+
+  saveSecurityPolicy({ preset: 'standard' });
+  const standard = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-standard',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(standard.capability, 'acp.delegate');
+  assert.equal(standard.decision, 'ask');
+  assert.ok(standard.reason.includes('[acp:antigravity]'));
+
+  // Bot 级「不审批」也不能把它变成静默放行
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, approvalMode: 'off' });
+  const approvalOff = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-off',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(approvalOff.decision, 'ask');
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, approvalMode: undefined });
+
+  // 全局 open 预设同样要审批
+  saveSecurityPolicy({ preset: 'open' });
+  const open = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-open',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(open.capability, 'acp.delegate');
+  assert.equal(open.decision, 'ask');
+
+  // cwd 指向隔离凭据目录：直接拒绝，不弹卡
+  const secretsCwd = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-secrets',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '看看密钥', cwd: PATHS.secrets },
+  });
+  assert.equal(secretsCwd.decision, 'deny');
+  assert.equal(secretsCwd.capability, 'acp.delegate');
+
   saveSecurityPolicy({ preset: 'standard' });
 });

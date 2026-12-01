@@ -212,10 +212,12 @@ test('3. 本地 MCP 桥: server/discover 握手、memory、send_file、list_bots
   assert.equal(botRes.status, 200);
   const botId = botRes.data.id as string;
 
-  // Create a local sample file inside bot's workspace for send_file
+  // P2：`send_file` 的相对路径跟着外部智能体的 cwd 走（`acpAgents[<id>].cwd`，这里就是 workspaceDir），
+  // 因为那才是它写文件的地方；不再以 Bot 自己的工作区为基准。
   const botWorkspace = platform.store.resolveCwd(platform.store.requireBot(botId));
   fs.mkdirSync(botWorkspace, { recursive: true });
-  const sampleFile = path.join(botWorkspace, 'report-sample.txt');
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  const sampleFile = path.join(workspaceDir, 'report-sample.txt');
   fs.writeFileSync(sampleFile, 'hello from acp send_file\n', 'utf8');
 
   // Turn 1: list tools + call memory add + send_file
@@ -236,7 +238,8 @@ test('3. 本地 MCP 桥: server/discover 握手、memory、send_file、list_bots
   assert.ok(reply1.includes('send_message'));
   assert.ok(reply1.includes('assign_task'));
   assert.ok(reply1.includes('send_file'));
-  assert.equal(reply1.includes('report_to_user'), false, 'DM 会话不暴露 report_to_user');
+  // P2：主对话也能用 `report_to_user`（它写进当前对话本身，`collab-service` 的 dm 分支就是这么落的）。
+  assert.ok(reply1.includes('report_to_user'), 'DM 会话现在也暴露 report_to_user');
   assert.ok(td1.entries.some((e: any) => e.role === 'bot-file' && e.attachments?.[0]?.name === 'report-sample.txt'));
   assert.ok(td1.entries.some((e: any) => e.role === 'tool' && e.toolName === 'memory'));
   assert.ok(td1.entries.some((e: any) => e.role === 'tool' && e.toolName === 'send_file'));

@@ -27,7 +27,7 @@ import { inspectSinceSeqSafety } from '../runtime/since-seq-safety.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
-import { InvalidMessageReplyError } from '../runtime/conversation-service.js';
+import { InvalidMessageReplyError, ThreadBotMismatchError } from '../runtime/conversation-service.js';
 import { parseJsonBody } from './http.js';
 
 const editQueueItemSchema = obj({
@@ -755,6 +755,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const message = error instanceof Error ? error.message : String(error);
       // G-14（D152）：没配模型是一个能照做的状态，不是内部错误——400 + 错误码，前端按码引导去设置。
       if (error instanceof InvalidMessageReplyError) return c.json({ error: message, code: 'invalid_reply' }, 400);
+      if (error instanceof ThreadBotMismatchError) return c.json({ error: message, code: 'thread_bot_mismatch' }, 400);
       if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
       if (error instanceof SubscriptionUnavailableError) return c.json({ error: message, code: error.code }, 409);
       return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
