@@ -70,9 +70,9 @@ export const ComposerActionButtons: React.FC<{
           onClick={onSubmit}
           disabled={!hasContent || sending || modelsAvailable === false}
           aria-label="发送"
-          className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+          className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-[color,background-color,transform,opacity] duration-150 ${
             hasContent && !sending && modelsAvailable !== false
-              ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
+              ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] hover:opacity-90 active:opacity-80 active:scale-95 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
               : 'bg-[var(--bg-surface-2)] text-[color-mix(in_srgb,var(--text-muted)_60%,transparent)] cursor-not-allowed'
           }`}
         >
@@ -87,7 +87,7 @@ export const ComposerActionButtons: React.FC<{
           type="button"
           onClick={onAbort}
           aria-label="停止生成"
-          className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--text-primary)] hover:opacity-90 text-[var(--bg-surface)] shadow-xs cursor-pointer"
+          className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-[color,background-color,transform,opacity] duration-150 active:scale-95 bg-[var(--text-primary)] hover:opacity-90 text-[var(--bg-surface)] shadow-xs cursor-pointer"
         >
           <Square className="w-3 h-3 fill-current" />
           <span className="sr-only">停止生成</span>
@@ -101,7 +101,7 @@ export const ComposerActionButtons: React.FC<{
             type="button"
             onClick={onAbort}
             aria-label="停止生成"
-            className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)] cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-[color,background-color,transform,opacity] duration-150 active:scale-95 bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)] cursor-pointer"
           >
             <Square className="w-3 h-3 fill-current" />
             <span className="sr-only">停止生成</span>
@@ -116,10 +116,10 @@ export const ComposerActionButtons: React.FC<{
             onClick={onFollowUp}
             disabled={sending || modelsAvailable === false}
             aria-label="加入排队"
-            className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-              sending
+            className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-[color,background-color,transform,opacity] duration-150 ${
+              sending || modelsAvailable === false
                 ? 'bg-amber-400/60 text-white cursor-not-allowed'
-                : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white shadow-xs cursor-pointer'
+                : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 active:scale-95 text-white shadow-xs cursor-pointer'
             }`}
           >
             <Send className="w-3.5 h-3.5" />

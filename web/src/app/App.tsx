@@ -40,6 +40,7 @@ import {
   putMemoryCachedTranscript,
 } from '../lib/transcriptCache';
 import { useAuthState } from '../lib/auth';
+import { usePresence, usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
@@ -110,7 +111,8 @@ export default function App() {
   const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
   const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
   const settingsTab = useSlice((state) => state.ui.settingsTab);
-  const settingsOpen = settingsTab !== null;
+  const settingsPresence = usePresenceValue(settingsTab, 160);
+  const settingsOpen = settingsPresence.present;
   const tasks = useSlice((state) => state.board.tasks);
   const schedules = useSlice((state) => state.board.schedules);
   const defaultTimezone = useSlice((state) => state.board.defaultTimezone);
@@ -119,20 +121,32 @@ export default function App() {
 
   useHashRoute();
 
-  const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
-  const [memoryModalTarget, setMemoryModalTarget] = useState<{ bot: BotConfig; conversationId: string } | null>(null);
+  const [editingBotState, setEditingBot] = useState<BotConfig | null>(null);
+  const editingBotPresence = usePresenceValue(editingBotState, 160);
+  const editingBot = editingBotPresence.value;
+  const [memoryModalTargetState, setMemoryModalTarget] = useState<{ bot: BotConfig; conversationId: string } | null>(null);
+  const memoryModalPresence = usePresenceValue(memoryModalTargetState, 160);
+  const memoryModalTarget = memoryModalPresence.value;
   const [memoryRefreshSeq, setMemoryRefreshSeq] = useState(0);
-  const [createBotOpen, setCreateBotOpen] = useState(false);
+  const [createBotRequested, setCreateBotOpen] = useState(false);
+  const createBotPresence = usePresence(createBotRequested, 160);
+  const createBotOpen = createBotPresence.present;
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
-  const [createGroupOpen, setCreateGroupOpen] = useState(false);
-  const [cloningBot, setCloningBot] = useState<BotConfig | null>(null);
+  const [createGroupRequested, setCreateGroupOpen] = useState(false);
+  const createGroupPresence = usePresence(createGroupRequested, 160);
+  const createGroupOpen = createGroupPresence.present;
+  const [cloningBotState, setCloningBot] = useState<BotConfig | null>(null);
+  const cloningBotPresence = usePresenceValue(cloningBotState, 160);
+  const cloningBot = cloningBotPresence.value;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   /**
    * 命令面板「在 VS Code 中打开当前项目」的结果提示（仓库里没有全局 toast 基础设施，这里用底部一条，不进布局）：
    * `error` 红条 `role="alert"` 留 6s（6s 自动消失，可手动关）；`info` 中性色 `role="status"` 留 1.5s ——
    * **不弹浏览器原生弹窗**，也不改顶栏布局。文案里的目录来源与工作台「项目」区同源（`lib/api/editor.ts`）。
    */
-  const [vscodeOpenNotice, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
+  const [vscodeOpenNoticeState, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
+  const vscodeOpenNoticePresence = usePresenceValue(vscodeOpenNoticeState, 130);
+  const vscodeOpenNotice = vscodeOpenNoticePresence.value;
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
   const [toggleDesktopSeq, setToggleDesktopSeq] = useState(0);
@@ -661,9 +675,9 @@ export default function App() {
           <ErrorBoundary title="设置模块加载异常">
             <Suspense fallback={<ModalSkeleton label="正在加载设置…" />}>
               <SettingsModal
-                open={settingsOpen}
+                open={settingsPresence.visible}
                 onOpenChange={setSettingsOpen}
-                initialTab={settingsTab ?? 'general'}
+                initialTab={settingsPresence.value ?? 'general'}
                 onTabChange={setSettingsTab}
                 activeBot={activeBot}
                 allBots={bots}
@@ -689,7 +703,7 @@ export default function App() {
             <Suspense fallback={<ModalSkeleton label="正在加载 Bot 设置…" />}>
               <EditBotModal
                 bot={editingBot}
-                open={Boolean(editingBot)}
+                open={editingBotPresence.visible}
                 onOpenChange={(open) => {
                   if (!open) setEditingBot(null);
                 }}
@@ -705,7 +719,7 @@ export default function App() {
           <ErrorBoundary title="记忆管理模块加载异常">
             <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
               <MemoryManagerModal
-                open={Boolean(memoryModalTarget)}
+                open={memoryModalPresence.visible}
                 onOpenChange={(open) => {
                   if (!open) setMemoryModalTarget(null);
                 }}
@@ -721,7 +735,7 @@ export default function App() {
           <ErrorBoundary title="新建 Bot 模块加载异常">
             <Suspense fallback={<ModalSkeleton label="正在加载新建 Bot…" />}>
               <CreateBotModal
-                open={createBotOpen}
+                open={createBotPresence.visible}
                 onOpenChange={(next) => {
                   setCreateBotOpen(next);
                   if (!next) setCreateBotTemplateId(null);
@@ -739,7 +753,7 @@ export default function App() {
           <ErrorBoundary title="分组信息模块加载异常">
             <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
               <GroupNameModal
-                open={createGroupOpen}
+                open={createGroupPresence.visible}
                 onOpenChange={setCreateGroupOpen}
                 mode="create"
                 onSubmit={botActions.handleCreateGroup}
@@ -752,7 +766,7 @@ export default function App() {
           <ErrorBoundary title="克隆模块加载异常">
             <Suspense fallback={<ModalSkeleton label="正在加载克隆…" />}>
               <CloneBotModal
-                open={Boolean(cloningBot)}
+                open={cloningBotPresence.visible}
                 onOpenChange={(open) => {
                   if (!open) setCloningBot(null);
                 }}
@@ -793,7 +807,9 @@ export default function App() {
             role={vscodeOpenNotice.tone === 'error' ? 'alert' : 'status'}
             data-ui={vscodeOpenNotice.tone === 'error' ? 'vscode-open-error' : 'vscode-open-info'}
             data-tone={vscodeOpenNotice.tone}
-            className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 z-40 flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2 rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-[var(--shadow-lg)] animate-in fade-in ${
+            className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 z-40 flex max-w-[min(92vw,30rem)] -translate-x-1/2 items-center gap-2 rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-[var(--shadow-lg)] ${
+              vscodeOpenNoticePresence.visible ? 'animate-toast-in' : 'animate-toast-out pointer-events-none'
+            } ${
               vscodeOpenNotice.tone === 'error'
                 ? 'border-rose-500/30 text-rose-700 dark:text-rose-300'
                 : 'border-[var(--border-subtle)] text-[var(--text-secondary)]'

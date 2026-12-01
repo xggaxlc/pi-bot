@@ -4,7 +4,7 @@ import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
-import { AlertCircle, ChevronDown, ChevronUp, Reply } from 'lucide-react';
+import { AlertCircle, ChevronDown, Reply } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
@@ -120,11 +120,11 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                     className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
                   >
                     <span>{userExpanded ? '收起' : '展开'}</span>
-                    {userExpanded ? (
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                        userExpanded ? 'rotate-180' : 'rotate-0'
+                      }`}
+                    />
                   </button>
                 </div>
               )}
@@ -139,7 +139,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   return (
-    <div data-chat-entry={entry.id} className={`group -mx-2 flex items-start min-w-0 rounded-md p-2 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'pl-[3.25rem]' : 'gap-3'}`}>
+    <div data-chat-entry={entry.id} className={`group -mx-2 flex items-start min-w-0 rounded-md p-2 transition-[box-shadow,background-color] duration-300 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'pl-[3.25rem]' : 'gap-3'}`}>
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon

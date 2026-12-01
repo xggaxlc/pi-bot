@@ -808,84 +808,457 @@ dialog::backdrop {
   }
 }
 
+@keyframes pibot-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes pibot-scale-in {
   from {
     opacity: 0;
-    scale: 0.985;
+    scale: 0.96;
+    translate: 0 8px;
   }
   to {
     opacity: 1;
     scale: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-scale-out {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.97;
+    translate: 0 4px;
   }
 }
 
 @keyframes pibot-slide-in-right {
   from {
     opacity: 0;
-    transform: translateX(12px);
+    translate: 12px 0;
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-slide-out-right {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 12px 0;
   }
 }
 
 @keyframes pibot-slide-in-left {
   from {
     opacity: 0;
-    transform: translateX(-12px);
+    translate: -12px 0;
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-slide-out-left {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: -12px 0;
   }
 }
 
 @keyframes pibot-slide-in-up {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    translate: 0 10px;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    translate: 0 0;
   }
 }
 
-.animate-in {
-  animation-duration: 160ms;
-  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  animation-fill-mode: both;
+@keyframes pibot-slide-out-down {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 0 10px;
+  }
 }
 
-.fade-in {
-  animation-name: pibot-fade-in;
+@keyframes pibot-popover-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 0;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
 }
 
-.animate-dialog-in {
-  animation: pibot-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes pibot-popover-in-top {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 4px;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
 }
 
-.animate-sheet-right {
-  animation: pibot-slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes pibot-popover-in-bottom {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 -4px;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
 }
 
-.animate-sheet-left {
-  animation: pibot-slide-in-left 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes pibot-popover-in-left {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: 4px 0;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
 }
 
-.animate-sheet-bottom {
-  animation: pibot-slide-in-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes pibot-popover-in-right {
+  from {
+    opacity: 0;
+    scale: 0.96;
+    translate: -4px 0;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-popover-out {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-popover-out-top {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 4px;
+  }
+}
+
+@keyframes pibot-popover-out-bottom {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 -4px;
+  }
+}
+
+@keyframes pibot-popover-out-left {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+    translate: 4px 0;
+  }
+}
+
+@keyframes pibot-popover-out-right {
+  from {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+    translate: -4px 0;
+  }
+}
+
+@keyframes pibot-toast-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-toast-out {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+@keyframes pibot-banner-in {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes pibot-banner-out {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+
+@layer utilities {
+  .animate-in {
+    animation-duration: 160ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-fill-mode: both;
+  }
+
+  .fade-in {
+    animation-name: pibot-fade-in;
+  }
+
+  .animate-out {
+    animation-duration: 130ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+    animation-fill-mode: both;
+  }
+
+  .fade-out {
+    animation-name: pibot-fade-out;
+  }
+
+  .animate-dialog-in {
+    animation: pibot-scale-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-dialog-out {
+    animation: pibot-scale-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-sheet-right {
+    animation: pibot-slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-sheet-right-out {
+    animation: pibot-slide-out-right 160ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-sheet-left {
+    animation: pibot-slide-in-left 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-sheet-left-out {
+    animation: pibot-slide-out-left 160ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-sheet-bottom {
+    animation: pibot-slide-in-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-sheet-bottom-out {
+    animation: pibot-slide-out-down 160ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-popover-in {
+    animation: pibot-popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-popover-out {
+    animation: pibot-popover-out 100ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-toast-in {
+    animation: pibot-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-toast-out {
+    animation: pibot-toast-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  .animate-banner-in {
+    animation: pibot-banner-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-banner-out {
+    animation: pibot-banner-out 120ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+}
+
+.animate-popover-in[data-side="top"],
+[class*="animate-popover-in"]:not([data-state="closed"])[data-side="top"] {
+  animation-name: pibot-popover-in-top;
+}
+
+.animate-popover-in[data-side="bottom"],
+[class*="animate-popover-in"]:not([data-state="closed"])[data-side="bottom"] {
+  animation-name: pibot-popover-in-bottom;
+}
+
+.animate-popover-in[data-side="left"],
+[class*="animate-popover-in"]:not([data-state="closed"])[data-side="left"] {
+  animation-name: pibot-popover-in-left;
+}
+
+.animate-popover-in[data-side="right"],
+[class*="animate-popover-in"]:not([data-state="closed"])[data-side="right"] {
+  animation-name: pibot-popover-in-right;
+}
+
+.animate-popover-out[data-side="top"],
+[class*="animate-popover-out"][data-state="closed"][data-side="top"] {
+  animation-name: pibot-popover-out-top;
+}
+
+.animate-popover-out[data-side="bottom"],
+[class*="animate-popover-out"][data-state="closed"][data-side="bottom"] {
+  animation-name: pibot-popover-out-bottom;
+}
+
+.animate-popover-out[data-side="left"],
+[class*="animate-popover-out"][data-state="closed"][data-side="left"] {
+  animation-name: pibot-popover-out-left;
+}
+
+.animate-popover-out[data-side="right"],
+[class*="animate-popover-out"][data-state="closed"][data-side="right"] {
+  animation-name: pibot-popover-out-right;
+}
+
+.pibot-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pibot-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pibot-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Override Radix Dialog.Overlay inline pointer-events: auto while exiting */
+[data-state="closed"].animate-out,
+[data-state="closed"].animate-dialog-out,
+[data-state="closed"][class*="animate-out"],
+[data-state="closed"][class*="animate-dialog-out"] {
+  pointer-events: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-in,
+  .animate-out,
   .fade-in,
+  .fade-out,
   .animate-dialog-in,
+  .animate-dialog-out,
   .animate-sheet-right,
+  .animate-sheet-right-out,
   .animate-sheet-left,
-  .animate-sheet-bottom {
+  .animate-sheet-left-out,
+  .animate-sheet-bottom,
+  .animate-sheet-bottom-out,
+  .animate-popover-in,
+  .animate-popover-out,
+  .animate-toast-in,
+  .animate-toast-out,
+  .animate-banner-in,
+  .animate-banner-out,
+  .pibot-collapse,
+  [class*="animate-in"],
+  [class*="animate-out"],
+  [class*="fade-in"],
+  [class*="fade-out"],
+  [class*="animate-dialog-"],
+  [class*="animate-sheet-"],
+  [class*="animate-popover-"],
+  [class*="animate-toast-"],
+  [class*="animate-banner-"] {
     animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
   }
 }
 

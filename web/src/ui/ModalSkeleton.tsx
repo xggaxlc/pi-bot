@@ -11,11 +11,11 @@ import React from 'react';
  */
 export const ModalSkeleton: React.FC<{ label: string }> = ({ label }) => (
   <div
-    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
+    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs animate-in fade-in"
     role="status"
     aria-live="polite"
   >
-    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg">
+    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg animate-dialog-in">
       <div className="flex items-center gap-2.5">
         <span
           className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)]"

@@ -4,6 +4,7 @@ import { ArrowDownUp, Ban, Download, Folder, GripVertical, Lock, LockOpen, Pin, 
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
+import { usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import {
   disableNotifications,
@@ -148,19 +149,26 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const {
     showHidden,
     setShowHidden,
-    botToDelete,
+    botToDelete: rawBotToDelete,
     setBotToDelete,
-    botToExport,
+    botToExport: rawBotToExport,
     setBotToExport,
     groupToDelete,
     setGroupToDelete,
-    groupToRename,
+    groupToRename: rawGroupToRename,
     setGroupToRename,
     isGroupCollapsed,
     toggleGroup,
     expandGroup,
     collapseKey,
   } = useSidebarDialogs(groups, activeBot);
+
+  const botToDeletePresence = usePresenceValue(rawBotToDelete, 150);
+  const botToDelete = botToDeletePresence.value;
+  const botToExportPresence = usePresenceValue(rawBotToExport, 150);
+  const botToExport = botToExportPresence.value;
+  const groupToRenamePresence = usePresenceValue(rawGroupToRename, 150);
+  const groupToRename = groupToRenamePresence.value;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
@@ -451,7 +459,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         {botToDelete ? (
           <Suspense fallback={<ModalSkeleton label="正在加载删除确认…" />}>
             <DeleteBotDialog
-              open
+              open={botToDeletePresence.visible}
               onOpenChange={(open) => {
                 if (!open) setBotToDelete(null);
               }}
@@ -465,7 +473,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         {botToExport ? (
           <Suspense fallback={<ModalSkeleton label="正在准备导出…" />}>
             <ExportBotDialog
-              open
+              open={botToExportPresence.visible}
               onOpenChange={(open) => {
                 if (!open) setBotToExport(null);
               }}
@@ -478,7 +486,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         {onRenameGroup && groupToRename ? (
           <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
             <GroupNameModal
-              open
+              open={groupToRenamePresence.visible}
               onOpenChange={(open) => {
                 if (!open) setGroupToRename(null);
               }}

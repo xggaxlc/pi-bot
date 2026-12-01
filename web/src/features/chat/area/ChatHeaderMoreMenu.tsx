@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square } from 'lucide-react';
 import { ContextRing, formatTokens } from '../../../components/ContextRing';
+import { usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
 
 export interface ChatHeaderMoreMenuProps {
@@ -27,7 +28,7 @@ export interface ChatHeaderMoreMenuProps {
 }
 
 /** 面板里一行：图标 + 名称 + 右侧值，动作行与只读行共用（只读行的图标位置用等宽占位）。 */
-const ROW = 'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs transition-colors';
+const ROW = 'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs transition-colors duration-75';
 const ACTION_ROW = cn(
   ROW,
   'cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
@@ -68,6 +69,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
 }) => {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
+  const { present, visible } = usePresence(open, 120);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -149,12 +151,17 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
         )}
       </button>
 
-      {open && (
+      {present && (
         <div
           role="group"
           aria-label="更多操作"
           data-chat-header-more-panel=""
-          className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 max-w-[calc(100vw-1.5rem)] p-1.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg text-xs select-none animate-in fade-in"
+          data-side="bottom"
+          aria-hidden={!visible || undefined}
+          className={cn(
+            'absolute right-0 top-[calc(100%+6px)] z-50 w-56 max-w-[calc(100vw-1.5rem)] p-1.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg text-xs select-none',
+            visible ? 'animate-popover-in' : 'animate-popover-out pointer-events-none',
+          )}
         >
           {turns !== null && (
             <div data-more-info="turns" className={cn(ROW, 'text-[var(--text-secondary)]')}>

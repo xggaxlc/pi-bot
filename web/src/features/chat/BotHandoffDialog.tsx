@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X, Loader2, Clock, Target, ChevronDown, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { usePresence } from '../../lib/usePresence';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
 import { MessageRenderer } from './MessageRenderer';
@@ -74,6 +75,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   initialQueue,
   initialFollowUps,
 }) => {
+  const { present, visible } = usePresence(open, 150);
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
   const {
@@ -114,7 +116,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     handleCancelFollowUp,
     handleCancelTask,
     handleKeyDown,
-  } = useBotHandoff(open, task);
+  } = useBotHandoff(present, task);
   const effectiveQueue = queue.length > 0 ? queue : initialQueue ?? [];
   const effectiveFollowUps = followUps.length > 0 ? followUps : initialFollowUps ?? [];
 
@@ -175,6 +177,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     completedAt: elapsedSource?.completedAt,
   });
 
+  if (!present) return null;
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
@@ -194,12 +197,16 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
+        />
         <Dialog.Content
+          forceMount
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none animate-dialog-in"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">

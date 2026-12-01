@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { usePresence } from '../../lib/usePresence';
 
 interface InspectorSectionProps {
   id: string;
@@ -62,6 +63,32 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
     readInspectorSectionOpen(id, defaultOpen),
   );
   const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const { present, visible } = usePresence(open, 200);
+  const [expandedVisual, setExpandedVisual] = useState<boolean>(open);
+
+  useEffect(() => {
+    if (!visible) {
+      setExpandedVisual(false);
+      return;
+    }
+    if (expandedVisual) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setExpandedVisual(true);
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setExpandedVisual(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [visible, expandedVisual]);
+
+  const isOpenVisual = visible && expandedVisual;
 
   useEffect(() => {
     if (openSignal > 0) {
@@ -130,9 +157,17 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
         </div>
       )}
 
-      {open && (
-        <div className="border-t border-[var(--border-subtle)] p-2.5 pt-2 animate-in fade-in duration-150">
-          {children}
+      {present && (
+        <div
+          className={`pibot-collapse ${!visible ? 'pointer-events-none' : ''}`}
+          data-open={isOpenVisual ? 'true' : 'false'}
+          aria-hidden={!visible || undefined}
+        >
+          <div className="pibot-collapse-inner">
+            <div className="border-t border-[var(--border-subtle)] p-2.5 pt-2">
+              {children}
+            </div>
+          </div>
         </div>
       )}
     </section>

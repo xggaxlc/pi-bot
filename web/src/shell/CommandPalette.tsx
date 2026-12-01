@@ -30,6 +30,7 @@ import {
   useNotificationSettings,
 } from '../lib/notifications';
 import { cn } from '../lib/utils';
+import { usePresence } from '../lib/usePresence';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig, ExtensionView } from '../types';
 import { Kbd } from '../ui/Kbd';
@@ -102,6 +103,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   inspectorOpen,
   sidebarOpen,
 }) => {
+  const { present, visible } = usePresence(open, 150);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -482,11 +484,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   };
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs animate-in fade-in" />
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
+        />
         <Dialog.Content
+          forceMount
           aria-describedby="command-palette-desc"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -501,7 +509,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           className={cn(
             'fixed left-1/2 top-[12vh] z-50 w-[min(92vw,36rem)] -translate-x-1/2',
             'flex max-h-[76dvh] flex-col overflow-hidden rounded-[var(--radius-xl)]',
-            'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg outline-none animate-dialog-in',
+            'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg outline-none',
+            'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
           )}
         >
           <Dialog.Title className="sr-only">命令面板</Dialog.Title>
@@ -565,7 +574,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                           onMouseEnter={() => setSelectedIndex(index)}
                           onClick={item.onExecute}
                           className={cn(
-                            'flex w-full items-center gap-3 rounded-[var(--radius-md)] px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+                            'flex w-full items-center gap-3 rounded-[var(--radius-md)] px-2.5 py-2 text-left text-xs transition-colors duration-75 cursor-pointer',
                             isHighlighted
                               ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',

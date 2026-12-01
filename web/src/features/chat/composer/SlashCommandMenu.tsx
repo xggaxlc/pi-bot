@@ -1,6 +1,7 @@
 import React from 'react';
 import { Puzzle, Sparkles } from 'lucide-react';
 import type { SkillEntry } from '../../../types';
+import { usePresenceValue } from '../../../lib/usePresence';
 import {
   skillSourceLabel,
   type SlashActionSpec,
@@ -39,32 +40,50 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
   onHoverIndex,
   onPickItem,
 }) => {
-  if (!slashOpen && !slashSkillEmpty) return null;
+  const open = slashOpen || slashSkillEmpty;
+  const snapshot = open
+    ? {
+        slashOpen,
+        slashSkillEmpty,
+        hasSkillOptions,
+        slashSkillsLoading,
+        slashSkillsLength: slashSkills.length,
+        filteredSlashItems,
+        activeSlashIndex,
+      }
+    : null;
+  const { present, visible, value } = usePresenceValue(snapshot, 120);
+
+  if (!present || !value) return null;
 
   return (
     <div
-      id={slashOpen ? slashListboxId : undefined}
-      role={slashOpen ? 'listbox' : undefined}
+      id={visible && value.slashOpen ? slashListboxId : undefined}
+      role={value.slashOpen ? 'listbox' : undefined}
       aria-label="快捷指令"
+      aria-hidden={!visible || undefined}
+      data-side="top"
       data-testid="slash-command-menu"
-      className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto"
+      className={`absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto ${
+        visible ? 'animate-popover-in' : 'animate-popover-out pointer-events-none'
+      }`}
     >
       <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-        {hasSkillOptions
+        {value.hasSkillOptions
           ? '技能指令 · ↑↓ 选择 · Enter 发送 · Tab / 点击填入'
           : '快捷指令 · ↑↓ 选择，Enter 执行'}
       </div>
-      {slashSkillEmpty ? (
+      {value.slashSkillEmpty ? (
         <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
-          {slashSkillsLoading
+          {value.slashSkillsLoading
             ? '正在加载可用技能…'
-            : slashSkills.length === 0
+            : value.slashSkillsLength === 0
               ? '当前 Bot 没有可用技能'
               : '没有匹配的技能'}
         </div>
       ) : (
-        filteredSlashItems.map((item, idx) => {
-          const active = idx === activeSlashIndex;
+        value.filteredSlashItems.map((item, idx) => {
+          const active = idx === value.activeSlashIndex;
           const icon =
             item.kind === 'action' ? (
               item.action.icon
@@ -77,9 +96,13 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
             <button
               key={item.key}
               id={`${slashListboxId}-opt-${idx}`}
-              ref={(el) => {
-                slashOptionRefs.current[idx] = el;
-              }}
+              ref={
+                visible
+                  ? (el) => {
+                      slashOptionRefs.current[idx] = el;
+                    }
+                  : undefined
+              }
               type="button"
               role="option"
               aria-selected={active}
@@ -88,7 +111,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                 e.preventDefault();
               }}
               onClick={() => onPickItem(item, 'click')}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors duration-75 cursor-pointer ${
                 active
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'

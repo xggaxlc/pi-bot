@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { alignSendFileEntries, buildFoldedProcessLayout, getToolLabel } from '../../lib/processGroup';
 import { getToolInputSummary } from '../../lib/toolDisplay';
@@ -199,18 +200,26 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     () => buildFoldedProcessLayout(visible, { showThinking, showTools }),
     [visible, showThinking, showTools],
   );
+  const { present, visible: dialogVisible } = usePresence(open, 150);
   const handleSelectBot = onSelectBot ?? NOOP_SELECT_BOT;
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs animate-in fade-in" />
+    <Dialog.Root open={dialogVisible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
+        />
         {/* 移动端整屏覆盖（100dvh），桌面居中卡片 */}
         <Dialog.Content
+          forceMount
           className={cn(
             'fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-[var(--bg-elevated)] text-[var(--text-primary)] outline-none',
             'sm:inset-auto sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[85dvh] sm:w-[92vw] sm:max-w-3xl',
-            'sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[var(--radius-xl)] sm:border sm:border-[var(--border-subtle)] sm:shadow-lg animate-dialog-in',
+            'sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[var(--radius-xl)] sm:border sm:border-[var(--border-subtle)] sm:shadow-lg',
+            'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
           )}
         >
           <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-[var(--border-subtle)]">

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Maximize2,
   Sparkles,
@@ -26,6 +25,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
 import { api } from '../../lib/api';
 import { entryContentPath, thinkingPath } from '../../lib/entryThinking';
+import { usePresence } from '../../lib/usePresence';
 import { patchEntryText, patchEntryThinking } from '../../app/appStore';
 import { store } from '../../store/state';
 import {
@@ -36,6 +36,49 @@ import {
   useCopyFeedback,
 } from './ToolInvocationPanel';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
+
+export function CollapsibleContent({
+  open,
+  className,
+  children,
+}: {
+  open: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const { present } = usePresence(open, 200);
+  const [revealed, setRevealed] = useState(open);
+
+  useEffect(() => {
+    if (!open) {
+      setRevealed(false);
+      return;
+    }
+    if (revealed) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setRevealed(true);
+      return;
+    }
+    let raf2: number | undefined;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setRevealed(true));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== undefined) cancelAnimationFrame(raf2);
+    };
+  }, [open, revealed]);
+
+  if (!present) return null;
+
+  return (
+    <div className="pibot-collapse" data-open={open && revealed ? 'true' : 'false'}>
+      <div className="pibot-collapse-inner">
+        {className ? <div className={className}>{children}</div> : children}
+      </div>
+    </div>
+  );
+}
 
 function hasToolDetailContent(item: ProcessGroupItem): boolean {
   const hasDeferredText =
@@ -209,7 +252,9 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
                 {durationText && <span className="tabular-nums">{durationText}</span>}
                 <span className="inline-flex items-center gap-0.5">
                   <span>{detailOpen ? '收起' : '详情'}</span>
-                  {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform duration-150 ${detailOpen ? 'rotate-0' : '-rotate-90'}`}
+                  />
                 </span>
               </span>
             </button>
@@ -239,8 +284,8 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
 
       <NestedToolsList nestedTools={item.nestedTools} />
 
-      {detailOpen && hasDetail && (
-        <div className="mt-1">
+      {hasDetail && (
+        <CollapsibleContent open={detailOpen} className="pt-1">
           <ToolInvocationPanel
             toolName={item.toolName}
             toolArgs={resolvedArgs}
@@ -264,7 +309,7 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
             nestedTools={item.nestedTools}
             onEnlarge={onZoom}
           />
-        </div>
+        </CollapsibleContent>
       )}
     </div>
   );
@@ -432,14 +477,22 @@ function ThinkingContentBox({
   );
 }
 
-function SingleThinkingContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
+function SingleThinkingContent({
+  item,
+  open = true,
+  onZoom,
+}: {
+  item: ProcessGroupItem;
+  open?: boolean;
+  onZoom: () => void;
+}) {
   const {
     resolvedText: thinkingText,
     loading: thinkingLoading,
     error: thinkingError,
     retry: retryThinking,
   } = useDeferredEntryField({
-    open: true,
+    open,
     mode: 'thinking',
     item,
   });
@@ -455,12 +508,20 @@ function SingleThinkingContent({ item, onZoom }: { item: ProcessGroupItem; onZoo
   );
 }
 
-function SingleToolContent({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
+function SingleToolContent({
+  item,
+  open = true,
+  onZoom,
+}: {
+  item: ProcessGroupItem;
+  open?: boolean;
+  onZoom: () => void;
+}) {
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
   const { resolvedText, resolvedArgs, argsIncomplete, argsUnavailable, loading, error, retry } =
     useDeferredEntryField({
-    open: true,
+    open,
     mode: 'text',
     item,
     enabled: hasDeferredText || hasDeferredArgs,
@@ -551,7 +612,9 @@ function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: (
             {durationText && <span className="tabular-nums">{durationText}</span>}
             <span className="inline-flex items-center gap-0.5">
               <span>{detailOpen ? '收起' : '详情'}</span>
-              {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              <ChevronDown
+                className={`w-3 h-3 transition-transform duration-150 ${detailOpen ? 'rotate-0' : '-rotate-90'}`}
+              />
             </span>
           </span>
         </button>
@@ -566,18 +629,16 @@ function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: (
         </button>
       </div>
 
-      {detailOpen && (
-        <div className="mt-1">
-          <ThinkingContentBox
-            text={thinkingText}
-            loading={thinkingLoading}
-            error={thinkingError}
-            onRetry={retryThinking}
-            onZoom={onZoom}
-            maxHeightClassName="max-h-48"
-          />
-        </div>
-      )}
+      <CollapsibleContent open={detailOpen} className="pt-1">
+        <ThinkingContentBox
+          text={thinkingText}
+          loading={thinkingLoading}
+          error={thinkingError}
+          onRetry={retryThinking}
+          onZoom={onZoom}
+          maxHeightClassName="max-h-48"
+        />
+      </CollapsibleContent>
     </div>
   );
 }
@@ -745,7 +806,9 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       )}
       {singleHasExpandableBody && (
         <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0 ml-0.5">
-          {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          <ChevronDown
+            className={`w-3.5 h-3.5 transition-transform duration-150 ${open ? 'rotate-0' : '-rotate-90'}`}
+          />
         </span>
       )}
     </>
@@ -787,22 +850,24 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         )}
       </div>
 
-      {open && singleHasExpandableBody && (
-        <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
-          {isSingleTool ? (
-            <SingleToolContent item={singleItem} onZoom={() => setZoomIndex(0)} />
-          ) : isSingleThinking ? (
-            <SingleThinkingContent item={singleItem} onZoom={() => setZoomIndex(0)} />
-          ) : (
-            group.items.map((item, idx) =>
-              item.kind === 'thinking' ? (
-                <ThinkingDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
-              ) : (
-                <ToolDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
-              ),
-            )
-          )}
-        </div>
+      {singleHasExpandableBody && (
+        <CollapsibleContent open={open} className="pt-1">
+          <div className="ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
+            {isSingleTool ? (
+              <SingleToolContent item={singleItem} open={open} onZoom={() => setZoomIndex(0)} />
+            ) : isSingleThinking ? (
+              <SingleThinkingContent item={singleItem} open={open} onZoom={() => setZoomIndex(0)} />
+            ) : (
+              group.items.map((item, idx) =>
+                item.kind === 'thinking' ? (
+                  <ThinkingDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
+                ) : (
+                  <ToolDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
+                ),
+              )
+            )}
+          </div>
+        </CollapsibleContent>
       )}
 
       {zoomIndex !== null && (

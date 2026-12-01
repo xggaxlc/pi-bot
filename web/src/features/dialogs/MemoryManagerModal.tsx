@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle } from 'lucide-react';
+import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -26,18 +27,27 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
   conversationId,
   onChanged,
 }) => {
-  const m = useMemoryManager({ open, conversationId, onChanged });
+  const { present, visible } = usePresence(open, 150);
+  const m = useMemoryManager({ open: visible, conversationId, onChanged });
+
+  if (!present) return null;
 
   return (
     <>
-      <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 overscroll-contain animate-in fade-in" />
+      <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+        <Dialog.Portal forceMount>
+          <Dialog.Overlay
+            forceMount
+            className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 overscroll-contain data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
+          />
           <Dialog.Content
+            forceMount
             className={cn(
               'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[96vw] sm:w-[95vw] max-w-3xl h-[90dvh] sm:h-[84dvh]',
               'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)]',
-              'bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg border border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain animate-dialog-in focus:outline-none',
+              'bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg border border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain focus:outline-none',
+              'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
+              'max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
             )}
           >
             <MemoryModalHeader

@@ -27,6 +27,7 @@ import {
   type ScheduleRunsMobilePane,
 } from '../../lib/scheduleRunsView';
 import { cn } from '../../lib/utils';
+import { usePresence } from '../../lib/usePresence';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Button } from '../../ui/Button';
 import { MessageRenderer } from '../chat/MessageRenderer';
@@ -121,6 +122,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
   const loadedRunKeyRef = useRef<string | null>(null);
   const loadedScheduleKeyRef = useRef<string | null>(null);
   const entriesReqSeqRef = useRef(0);
+  const { present, visible } = usePresence(open, 150);
 
   const scheduleId = schedule?.id ?? null;
   const timezone = schedule?.timezone;
@@ -150,7 +152,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
 
   useEffect(() => {
     if (!open || !scheduleId) {
-      loadedScheduleKeyRef.current = null;
+      if (!present) loadedScheduleKeyRef.current = null;
       return;
     }
     const scheduleKey = `${scheduleId}:${initialRunId ?? ''}`;
@@ -164,7 +166,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
       loadedRunKeyRef.current = null;
     }
     void loadRuns();
-  }, [open, scheduleId, initialRunId, schedule?.lastRunAt, schedule?.runningRunId, loadRuns]);
+  }, [open, present, scheduleId, initialRunId, schedule?.lastRunAt, schedule?.runningRunId, loadRuns]);
 
   const selectedRunIndex = selectedRunId ? runs.findIndex((r) => r.id === selectedRunId) : -1;
   const selectedRun = selectedRunIndex >= 0 ? runs[selectedRunIndex] : null;
@@ -173,12 +175,13 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
 
   const loadSelectedRunEntries = useCallback(async () => {
     const seq = ++entriesReqSeqRef.current;
-    if (!open || !scheduleId || !selectedRunId) {
+    if (!present || !scheduleId || !selectedRunId) {
       setWorkerEntries([]);
       setEntriesError('');
       setLoadingEntries(false);
       return;
     }
+    if (!open) return;
     if (selectedRunStatus === 'skipped') {
       setWorkerEntries([]);
       setEntriesError('');
@@ -204,7 +207,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
     } finally {
       if (seq === entriesReqSeqRef.current) setLoadingEntries(false);
     }
-  }, [open, scheduleId, selectedRunId, selectedRunStatus, selectedRunCompletedAt]);
+  }, [open, present, scheduleId, selectedRunId, selectedRunStatus, selectedRunCompletedAt]);
 
   useEffect(() => {
     void loadSelectedRunEntries();
@@ -239,11 +242,19 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
     if (targetId) setSelectedRunId(targetId);
   };
 
+  if (!present) return null;
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[95vw] sm:max-w-4xl sm:h-[86dvh] sm:max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] sm:border sm:border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain animate-dialog-in focus:outline-none">
+    <Dialog.Root open={visible} onOpenChange={onOpenChange}>
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
+        />
+        <Dialog.Content
+          forceMount
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[95vw] sm:max-w-4xl sm:h-[86dvh] sm:max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] sm:border sm:border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none focus:outline-none"
+        >
           {/* Header */}
           <div className="flex items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3.5 pb-3 sm:pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
             <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">

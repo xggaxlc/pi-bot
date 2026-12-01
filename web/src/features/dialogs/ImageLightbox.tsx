@@ -3,6 +3,8 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { attachmentDownloadHref } from '../../lib/attachments';
+import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { cn } from '../../lib/utils';
 
 export interface LightboxImage {
   url: string;
@@ -22,8 +24,14 @@ interface ImageLightboxProps {
  */
 export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onIndexChange }) => {
   const open = index !== null && images.length > 0;
-  const current = index !== null ? images[index] : undefined;
+  const { present, visible } = usePresence(open, 150);
+  const currentTarget = index !== null && images[index] ? { image: images[index], index } : null;
+  const currentPresence = usePresenceValue(currentTarget, 150);
+  const current = open ? currentTarget?.image : currentPresence.value?.image;
+  const displayIndex = open ? index : (currentPresence.value?.index ?? null);
   const multiple = images.length > 1;
+
+  if (!present) return null;
 
   const move = (step: number) => {
     if (index === null || !multiple) return;
@@ -31,11 +39,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => onIndexChange(next ? index : null)}>
-      <Dialog.Portal>
+    <Dialog.Root open={visible} onOpenChange={(next) => onIndexChange(next ? index : null)}>
+      <Dialog.Portal forceMount>
         <Dialog.Content
+          forceMount
           aria-describedby={undefined}
-          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center outline-none animate-in fade-in"
+          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center outline-none data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
           onClick={(event) => {
             if (event.target === event.currentTarget) onIndexChange(null);
           }}
@@ -90,9 +99,13 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
 
           {current && (
             <img
+              key={current.url}
               src={current.url}
               alt={current.name ?? ''}
-              className="object-contain max-h-[88vh] max-w-[92vw] rounded-[var(--radius-md)] select-none"
+              className={cn(
+                'object-contain max-h-[88vh] max-w-[92vw] rounded-[var(--radius-md)] select-none',
+                visible ? 'animate-dialog-in' : 'animate-dialog-out',
+              )}
             />
           )}
 
@@ -109,7 +122,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
 
           {multiple && (
             <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 h-7 inline-flex items-center rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md text-[11px] tabular-nums select-none pb-safe">
-              {(index ?? 0) + 1} / {images.length}
+              {(displayIndex ?? 0) + 1} / {images.length}
             </div>
           )}
         </Dialog.Content>

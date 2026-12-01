@@ -35,7 +35,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       : null;
 
   return (
-    <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-in fade-in zoom-in-98 duration-150">
+    <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-dialog-in transition-[border-color,box-shadow] duration-200">
       {/* 头部标题与状态胶囊 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 sm:gap-2 text-[var(--text-primary)] font-semibold text-xs sm:text-[13.5px] min-w-0">

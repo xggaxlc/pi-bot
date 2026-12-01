@@ -310,18 +310,23 @@ rounded:
 
 ## Motion & Micro-interaction
 
-动效追求干脆利落、无拖尾弹跳，所有入场曲线统一收口为 `cubic-bezier(0.16, 1, 0.3, 1)`，并全面尊重系统减弱动态效果偏好。
+动效追求干脆利落、无拖尾弹跳，所有入场曲线统一收口为 `cubic-bezier(0.16, 1, 0.3, 1)`，退场曲线统一收口为 `cubic-bezier(0.4, 0, 1, 1)`（更短 `100–160ms`），并全面尊重系统减弱动态效果偏好。
 
 | 动效 Token | 时长 | 延迟 | 缓动曲线 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `fade-in` | `160ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` | 遮罩层、浮层淡入（`.animate-in.fade-in`） |
-| `dialog-enter` | `180ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` | 居中弹窗缩放淡入（`scale: 0.985 -> 1`） |
-| `sheet-enter` | `200ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` | 左右/底部抽屉滑入（`10–12px -> 0`） |
+| `fade-in` / `fade-out` | `160ms` / `130ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 遮罩层、浮层淡入淡出（`.animate-in.fade-in` / `.animate-out.fade-out`） |
+| `dialog-enter` / `dialog-exit` | `200ms` / `130ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 居中弹窗缩放位移（独立 `scale`/`translate`：`0.96, 8px -> 1, 0` / `1, 0 -> 0.97, 4px`） |
+| `sheet-enter` / `sheet-exit` | `200ms` / `160ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 左右/底部抽屉滑入滑出（`.animate-sheet-*` / `.animate-sheet-*-out`） |
+| `popover-enter` / `popover-exit` | `140ms` / `100ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 方向感知气泡菜单（`[data-side]` `4px` 偏移 + `scale: 0.96 -> 1`） |
+| `toast-enter` / `toast-exit` | `180ms` / `130ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 底部轻提示浮层（`translate: 0 8px -> 0 0`） |
+| `banner-enter` / `banner-exit` | `160ms` / `120ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` / `(0.4, 0, 1, 1)` | 顶部状态横幅（`translate: 0 -4px -> 0 0`） |
+| `collapse` | `200ms` | `0ms` | `cubic-bezier(0.16, 1, 0.3, 1)` | 折叠容器展开收起（`.pibot-collapse` `0fr -> 1fr` + `opacity`） |
 | `sidebar-collapse` | `200ms` | `0ms` | `ease-out` | 桌面端侧边栏收起与移动端滑出 |
 | `tooltip-open` | `150ms` | `120ms` | `cubic-bezier(0.16, 1, 0.3, 1)` | 全局 `Hint` 悬停提示（连续滑过跳过延迟 `300ms`） |
+| `press-feedback` | `150ms` | `0ms` | `ease` | `Button` / `SegmentedControl` 按压微缩（`active:scale-[0.98]`） |
 
 - **状态动画边界**：仅「正在运行/等待审批」类实时状态点允许 `animate-pulse`；呼吸灯或脉冲动画不得用于静态装饰。
-- **可访问性降级**：`@media (prefers-reduced-motion: reduce)` 将 `.animate-in`、`.fade-in`、`.animate-dialog-in`、`.animate-sheet-*` 时长统一压为 `1ms !important`。
+- **可访问性降级**：`@media (prefers-reduced-motion: reduce)` 将所有 `.animate-*`、`.fade-*`、`.pibot-collapse` 类的 `animation-duration` 与 `transition-duration` 统一压为 `1ms !important`，`usePresence` 退场等待同步归零。
 
 ## Voice & Content Strategy
 
