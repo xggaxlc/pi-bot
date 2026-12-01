@@ -654,6 +654,7 @@ export class AcpClientManager {
             needsAuth: true,
             ...(agentInfo ? { agentInfo } : {}),
             authMethods,
+            terminalEnvByMethod: mapped.terminalEnvByMethod,
             supportsLogout,
             supportsLoadSession,
             supportsCloseSession,

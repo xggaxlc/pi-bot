@@ -13,9 +13,10 @@ const { AcpTab, AcpTabView } = await importWeb<{ AcpTab: any; AcpTabView: any }>
   'features/settings/AcpTab',
 );
 const { EditAcpModal } = await importWeb<{ EditAcpModal: any }>('features/settings/EditAcpModal');
-const { AcpAuthModalView, safeAcpAuthUrl } = await importWeb<{
+const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods } = await importWeb<{
   AcpAuthModalView: any;
   safeAcpAuthUrl: (raw?: string) => string | null;
+  sortAcpAuthMethods: (methods: any[]) => any[];
 }>('features/settings/AcpAuthModal');
 
 const noop = () => {};
@@ -135,6 +136,29 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   assert.ok(listHtml.includes('退出'));
   assert.ok(listHtml.includes('gemini-4-neon'));
   assert.ok(listHtml.includes('role="switch"'));
+
+  const readyWithStalePromptHtml = await renderUi(
+    h(AcpTabView, {
+      agents: [READY_AGENT],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingId: null,
+      testResultMsg: {
+        antigravity: { ok: false, msg: '已接入，请点击「授权登录」完成账号登录' },
+      },
+      onRefresh: noop,
+      onAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onTest: noop,
+      onToggleEnabled: noop,
+      onAuthLogin: noop,
+      onAuthLogout: noop,
+    }),
+  );
+  assert.ok(readyWithStalePromptHtml.includes('已就绪'));
+  assert.equal(readyWithStalePromptHtml.includes('请点击「授权登录」完成账号登录'), false);
 });
 
 test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器约定', async () => {
@@ -177,6 +201,16 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
   assert.equal(safeAcpAuthUrl('javascript:alert(1)'), null);
   assert.equal(safeAcpAuthUrl('http://insecure.example.com'), null);
 
+  const sorted = sortAcpAuthMethods([
+    { id: 'oauth-business', name: 'Enterprise', type: 'agent' as const },
+    { id: 'oauth-personal', name: 'Google', type: 'agent' as const },
+    { id: 'terminal-login', name: 'Terminal', type: 'terminal' as const, args: ['--login'] },
+  ]);
+  assert.deepEqual(
+    sorted.map((m) => m.id),
+    ['terminal-login', 'oauth-personal', 'oauth-business'],
+  );
+
   const selectHtml = await renderUi(
     h(AcpAuthModalView, {
       open: true,
@@ -196,8 +230,38 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
       onClose: noop,
     }),
   );
-  assert.ok(selectHtml.includes('Google 账号登录（本机浏览器）'));
-  assert.ok(selectHtml.includes('Google 授权码登录（远程 / 手机可用）'));
+  assert.ok(selectHtml.includes('推荐'));
+  const webIdx = selectHtml.indexOf('网页授权码登录（当前浏览器 / 远程 / 手机通用）');
+  const serverIdx = selectHtml.indexOf('服务端本机浏览器登录（仅 pi-bot 运行在当前电脑时可用）');
+  assert.ok(webIdx > -1 && serverIdx > -1 && webIdx < serverIdx);
+
+  const pendingHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'Google Antigravity',
+      methods: READY_AGENT.authMethods,
+      loadingMethods: false,
+      attempt: {
+        attemptId: 'att-0',
+        agentId: 'antigravity',
+        methodId: 'oauth-personal',
+        methodType: 'agent',
+        status: 'pending',
+        promptMessage: '正在拉起官方登录流程，请在新窗口中完成授权…',
+      },
+      selectedMethodId: 'oauth-personal',
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(pendingHtml.includes('取消并切换其他登录方式'));
 
   const waitingHtml = await renderUi(
     h(AcpAuthModalView, {

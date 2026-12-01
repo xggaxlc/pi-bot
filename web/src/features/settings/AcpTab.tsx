@@ -190,7 +190,11 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           const isTesting = testingId === agent.id;
           const isToggling = togglingId === agent.id;
           const isLoggingOut = logoutId === agent.id;
+          const isReady =
+            enabled && agent.authenticated === true && agent.connected && !agent.needsAuth;
           const testResult = testResultMsg[agent.id];
+          const visibleTestResult =
+            testResult && !(isReady && !testResult.ok) ? testResult : undefined;
           const cmdLine = [agent.command, ...agent.args].join(' ');
 
           return (
@@ -271,30 +275,30 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     </div>
                   )}
 
-                  {testResult && (
+                  {visibleTestResult && (
                     <p
                       className={`text-[11px] flex items-center gap-1 ${
-                        testResult.ok
+                        visibleTestResult.ok
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {testResult.ok ? (
+                      {visibleTestResult.ok ? (
                         <Check className="w-3 h-3 shrink-0" />
                       ) : (
                         <AlertCircle className="w-3 h-3 shrink-0" />
                       )}
-                      <span>{testResult.msg}</span>
+                      <span>{visibleTestResult.msg}</span>
                     </p>
                   )}
 
-                  {!testResult && agent.error && (
+                  {!visibleTestResult && agent.error && (
                     <p className="text-[11px] text-amber-600 dark:text-amber-400 break-all">
                       {agent.error}
                     </p>
                   )}
 
-                  {enabled && agent.needsAuth && !testResult && !agent.error && (
+                  {enabled && agent.needsAuth && !visibleTestResult && !agent.error && (
                     <p className="text-[11px] text-amber-600 dark:text-amber-400">
                       需要登录账号后才能委派任务，请点击右侧「授权登录」。
                     </p>
@@ -403,6 +407,15 @@ export const AcpTab: React.FC = () => {
 
   const configuredIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
 
+  const clearTestResult = useCallback((agentId: string) => {
+    setTestResultMsg((prev) => {
+      if (!(agentId in prev)) return prev;
+      const next = { ...prev };
+      delete next[agentId];
+      return next;
+    });
+  }, []);
+
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
@@ -457,6 +470,7 @@ export const AcpTab: React.FC = () => {
   }, []);
 
   const handleTest = async (agent: AcpAgentStatus) => {
+    clearTestResult(agent.id);
     setTestingId(agent.id);
     try {
       await probeAgentById(agent.id);
@@ -487,6 +501,7 @@ export const AcpTab: React.FC = () => {
   };
 
   const handleToggleEnabled = async (agent: AcpAgentStatus) => {
+    clearTestResult(agent.id);
     setTogglingId(agent.id);
     try {
       const res = await setAcpAgentEnabled(agent.id, agent.enabled === false);
@@ -520,6 +535,7 @@ export const AcpTab: React.FC = () => {
     setDeletingAgent(null);
     try {
       await deleteAcpAgent(target.id);
+      clearTestResult(target.id);
       setAgents((prev) => prev.filter((item) => item.id !== target.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除 ACP 智能体失败');
@@ -576,7 +592,11 @@ export const AcpTab: React.FC = () => {
         open={authOpen}
         onOpenChange={setAuthOpen}
         agent={authAgent}
-        onAuthorized={() => load(true)}
+        onAuthorized={async (authorizedId) => {
+          const targetId = authorizedId ?? authAgent?.id;
+          if (targetId) clearTestResult(targetId);
+          await load(true);
+        }}
       />
 
       <ConfirmDialog

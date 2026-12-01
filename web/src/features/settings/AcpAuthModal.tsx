@@ -52,12 +52,42 @@ export interface AcpAuthModalViewProps {
   onClose: () => void;
 }
 
+function authMethodRank(method: AcpAuthMethodView): number {
+  if (method.id === 'terminal-login' || method.type === 'terminal') return 0;
+  if (method.id === 'oauth-personal') return 1;
+  if (method.id === 'oauth-business') return 2;
+  return 3;
+}
+
+export function sortAcpAuthMethods(
+  methods: readonly AcpAuthMethodView[],
+): AcpAuthMethodView[] {
+  return methods
+    .map((method, index) => ({ method, index }))
+    .sort((a, b) => authMethodRank(a.method) - authMethodRank(b.method) || a.index - b.index)
+    .map((item) => item.method);
+}
+
 function methodLabel(method: AcpAuthMethodView): string {
-  if (method.id === 'oauth-personal') return 'Google 账号登录（本机浏览器）';
-  if (method.id === 'terminal-login') return 'Google 授权码登录（远程 / 手机可用）';
+  if (method.id === 'terminal-login' || method.type === 'terminal') {
+    return '网页授权码登录（当前浏览器 / 远程 / 手机通用）';
+  }
+  if (method.id === 'oauth-personal') {
+    return '服务端本机浏览器登录（仅 pi-bot 运行在当前电脑时可用）';
+  }
   if (method.id === 'oauth-business') return 'Gemini Enterprise 企业账号登录';
   if (method.id === 'gemini-api-key') return '使用 GEMINI_API_KEY 环境变量';
   return method.name;
+}
+
+function methodHint(method: AcpAuthMethodView): string | undefined {
+  if (method.id === 'terminal-login' || method.type === 'terminal') {
+    return '在当前浏览器打开 Google 官方授权页并粘贴授权码完成登录，不会拉起远程服务器浏览器。';
+  }
+  if (method.id === 'oauth-personal') {
+    return '会在部署 pi-bot 的机器上打开浏览器窗口；远程访问请改选上方「网页授权码登录」。';
+  }
+  return method.description;
 }
 
 export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
@@ -77,6 +107,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
   onClose,
 }) => {
   const safeUrl = safeAcpAuthUrl(attempt?.authorizationUrl);
+  const orderedMethods = sortAcpAuthMethods(methods);
   const { present, visible } = usePresence(open, 150);
   if (!present) return null;
 
@@ -138,46 +169,69 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {!loadingMethods && !attempt && (
           <div className="space-y-2">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
-              请选择授权方式（若 pi-bot 运行在远程服务器或手机浏览器访问，请选「Google 授权码登录」）：
+              请选择授权方式（推荐优先使用第一项，在当前浏览器即可直接完成授权）：
             </p>
-            {methods.length === 0 ? (
+            {orderedMethods.length === 0 ? (
               <p className="text-[11.5px] text-[var(--text-muted)]">
                 未检测到可用登录方式，请先确认命令可正常启动。
               </p>
             ) : (
               <div className="space-y-2">
-                {methods.map((method) => (
-                  <button
-                    key={method.id}
-                    type="button"
-                    onClick={() => onSelectMethod(method.id)}
-                    className="w-full text-left p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-xs text-[var(--text-primary)]">
-                        {methodLabel(method)}
-                      </span>
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)]">
-                        {method.type === 'terminal' && <Terminal className="w-2.5 h-2.5" />}
-                        <span>{method.id}</span>
-                      </span>
-                    </div>
-                    {method.description && (
-                      <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                        {method.description}
-                      </p>
-                    )}
-                  </button>
-                ))}
+                {orderedMethods.map((method, idx) => {
+                  const isRecommended =
+                    idx === 0 && (method.id === 'terminal-login' || method.type === 'terminal');
+                  const hint = methodHint(method);
+                  return (
+                    <button
+                      key={method.id}
+                      type="button"
+                      onClick={() => onSelectMethod(method.id)}
+                      className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                        isRecommended
+                          ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_6%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span className="font-medium text-xs text-[var(--text-primary)]">
+                            {methodLabel(method)}
+                          </span>
+                          {isRecommended && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)] shrink-0">
+                              推荐
+                            </span>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                          {method.type === 'terminal' && <Terminal className="w-2.5 h-2.5" />}
+                          <span>{method.id}</span>
+                        </span>
+                      </div>
+                      {hint && (
+                        <p className="text-[11px] text-[var(--text-muted)] mt-1 leading-relaxed">
+                          {hint}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
         {attempt?.status === 'pending' && (
-          <div className="py-6 flex flex-col items-center justify-center gap-2 text-center text-[var(--text-secondary)]">
+          <div className="py-6 flex flex-col items-center justify-center gap-2.5 text-center text-[var(--text-secondary)]">
             <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-brand)]" />
             <span>{attempt.promptMessage || '正在执行官方登录流程…'}</span>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-1 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              取消并切换其他登录方式
+            </button>
           </div>
         )}
 
@@ -279,7 +333,7 @@ export interface AcpAuthModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   agent: AcpAgentStatus | null;
-  onAuthorized: () => void | Promise<void>;
+  onAuthorized: (agentId?: string) => void | Promise<void>;
 }
 
 export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
@@ -304,8 +358,8 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
   const finishSuccess = useCallback(async (view: AcpAuthAttemptView) => {
     activeAttemptRef.current = null;
     setAttempt(view);
-    await onAuthorizedRef.current();
-  }, []);
+    await onAuthorizedRef.current(agentId);
+  }, [agentId]);
 
   useEffect(() => {
     if (!open || !agentId) return;
@@ -467,7 +521,11 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
   };
 
   const handleRetry = () => {
+    const pending = activeAttemptRef.current;
     activeAttemptRef.current = null;
+    if (pending) {
+      void cancelAcpAuth(pending.agentId, pending.attemptId).catch(() => {});
+    }
     setAttempt(null);
     setSelectedMethodId(null);
     setCode('');
