@@ -1,4 +1,4 @@
-/** Domain model: Bot, Workspace, Thread, Task. Nothing here is a "project". */
+/** Domain model: Bot, Thread, Task. Nothing here is a "project". */
 export {
   THINKING_LEVELS,
   type ApprovalMode,
@@ -14,7 +14,6 @@ export {
   type ReorderBotsRequest,
   type ReorderGroupsRequest,
   type ThinkingLevel,
-  type WorkspaceConfig,
 } from '../contracts/bot.js';
 export { type ThreadKind } from '../contracts/thread.js';
 export {

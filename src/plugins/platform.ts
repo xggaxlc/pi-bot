@@ -22,12 +22,7 @@ import {
   resolveCallerBotId,
   toolError,
 } from './platform/types.js';
-import {
-  handleModelsList,
-  handleTemplatesList,
-  handleWorkspacesCreate,
-  handleWorkspacesList,
-} from './platform/workspace-actions.js';
+import { handleModelsList, handleTemplatesList } from './platform/catalog-actions.js';
 import { createUsageHook } from './usage.js';
 import { createCardHoldHook } from '../runtime/card-hold.js';
 
@@ -42,8 +37,6 @@ export const ACTION_HANDLERS: Record<string, ActionHandler> = {
   'groups.create': handleGroupsCreate,
   'groups.update': handleGroupsUpdate,
   'groups.delete': handleGroupsDelete,
-  'workspaces.list': handleWorkspacesList,
-  'workspaces.create': handleWorkspacesCreate,
   'templates.list': handleTemplatesList,
   'models.list': handleModelsList,
 };
@@ -57,15 +50,14 @@ export function createPlatformPlugin(services: PluginServices) {
     parameters: obj({
       action: str({
         description:
-          'bots.list / bots.get / bots.create / bots.update / bots.delete（移入回收站，禁删自身） / bots.clone / groups.list / groups.create / groups.update / groups.delete / workspaces.list / workspaces.create / templates.list / models.list。',
+          'bots.list / bots.get / bots.create / bots.update / bots.delete（移入回收站，禁删自身） / bots.clone / groups.list / groups.create / groups.update / groups.delete / templates.list / models.list。',
       }),
       id: opt(str({ description: '目标 Bot 或分组的 id；bots.create 时可选指定，bots.get/update/delete/clone 与 groups.update/delete 必填。' })),
-      name: opt(str({ description: 'Bot、分组或工作目录名称；bots.create、bots.clone、groups.create、workspaces.create 必填。' })),
+      name: opt(str({ description: 'Bot 或分组名称；bots.create、bots.clone、groups.create 必填。' })),
       title: opt(str({ description: 'Bot 职位或头衔说明；bots.update 传空串可清空。' })),
       template: opt(str({ description: '模板 id，来自 templates.list，供 bots.create 使用。' })),
       soul: opt(str({ description: 'Bot 的人设正文 (SOUL.md)。' })),
       group: opt(str({ description: '分组 id，必须是已有分组；bots.update 传空串可移出分组。' })),
-      workspace: opt(str({ description: '工作目录 id 或已有登记路径；bots.update 传空串可恢复独立主目录。' })),
       model: opt(str({ description: '主模型引用（如 provider/modelId），来自 models.list；bots.update 传空串可恢复跟随全局默认。' })),
       fallbackModel: opt(str({ description: '备用模型引用（如 provider/modelId），来自 models.list；bots.update 传空串可清空。' })),
       thinkingLevel: opt(str({ description: '思考深度（off/minimal/low/medium/high/xhigh/max）；bots.update 传空串可恢复默认。' })),
@@ -81,8 +73,6 @@ export function createPlatformPlugin(services: PluginServices) {
         ),
       ),
       pinned: opt(bool({ description: '是否置顶（用于 bots.update / groups.update）。' })),
-      path: opt(str({ description: '工作目录的本地绝对路径（workspaces.create 必填）。' })),
-      description: opt(str({ description: '工作目录描述（workspaces.create 可选）。' })),
       copyMemory: opt(bool({ description: 'bots.clone 时是否复制长期记忆，默认 false。' })),
       copySkills: opt(bool({ description: 'bots.clone 时是否复制私有技能，默认 false。' })),
     }),
@@ -94,12 +84,11 @@ export function createPlatformPlugin(services: PluginServices) {
         return toolError(
           `未知操作 \`${args.action || '(空)'}\`。可用 actions:\n` +
             `- \`bots.list\` / \`bots.get\`: 查看智能体列表或单个详情 (id)\n` +
-            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, workspace?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?)\n` +
-            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, workspace?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?, pinned?)\n` +
+            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?)\n` +
+            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?, pinned?)\n` +
             `- \`bots.delete\`: 删除智能体到回收站 (id，不可删自身)\n` +
             `- \`bots.clone\`: 克隆智能体 (id, name, copyMemory?, copySkills?)\n` +
             `- \`groups.list\` / \`groups.create\` / \`groups.update\` / \`groups.delete\`: 管理分组\n` +
-            `- \`workspaces.list\` / \`workspaces.create\`: 管理工作目录\n` +
             `- \`templates.list\` / \`models.list\`: 查看可用模板与模型目录`,
         );
       }

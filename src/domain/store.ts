@@ -21,22 +21,7 @@ import {
   type BotTemplateInput,
   type BotTemplateSummary,
 } from './templates.js';
-import {
-  WorkspaceRefInvalidError,
-  buildWorkspaceConfig,
-  canonicalPath,
-  getStoredWorkspace,
-  listStoredWorkspaces,
-  matchWorkspaceByPath,
-  resetWorkspaceRefWarnings,
-  resolveBotCwd,
-  resolveBotWorkspace,
-  resolveWorkspaceRef,
-  saveStoredWorkspace,
-  slug,
-  uniqueId,
-  type WorkspaceLookup,
-} from './workspaces.js';
+import { slug, uniqueId } from './ids.js';
 import { DEFAULT_SECURITY } from './security.js';
 import { deleteBotSecrets } from './secrets.js';
 import { moveBotToTrash } from './trash.js';
@@ -49,27 +34,20 @@ import type {
   ReorderBotsRequest,
   ReorderGroupsRequest,
   ThinkingLevel,
-  WorkspaceConfig,
 } from './types.js';
 
 export {
   REPO_TEMPLATES_DIR,
   TemplateExistsError,
   TemplateNotFoundError,
-  WorkspaceRefInvalidError,
-  canonicalPath,
-  matchWorkspaceByPath,
   readBotTemplate,
   repoTemplateIds,
-  resetWorkspaceRefWarnings,
-  resolveBotWorkspace,
   templateIdsIn,
   uniqueId,
   validateTemplateId,
   type BotTemplate,
   type BotTemplateInput,
   type BotTemplateSummary,
-  type WorkspaceLookup,
 };
 
 export class BotIdInvalidError extends Error {
@@ -151,7 +129,9 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
  * Single source of truth for the domain model, stored as readable files:
  *
  *   <data>/bots/<id>/{bot.yaml, SOUL.md, memory/MEMORY.md, skills/, home/}
- *   <data>/workspaces/<id>.yaml
+ *
+ * A bot's working directory is always its own `home/` (D-own-dir): the `workspaces/` registry is gone, and an old
+ * `workspace:` key left in `bot.yaml` is not read by anything.
  *
  * `<data>` is `~/.pi-bot` unless `PI_BOT_DATA` overrides it (see config.ts).
  *
@@ -400,7 +380,6 @@ export class DomainStore {
     fallbackModel?: string;
     thinkingLevel?: ThinkingLevel;
     group?: string | null;
-    workspace?: string | null;
     plugins?: PluginOverride;
     defaultEnv?: string;
     maxDepth?: number;
@@ -416,7 +395,6 @@ export class DomainStore {
       fallbackModel: input.fallbackModel,
       thinkingLevel: input.thinkingLevel,
       group: input.group ?? null,
-      workspace: input.workspace ?? null,
       plugins: input.plugins,
       defaultEnv: input.defaultEnv,
       maxDepth: input.maxDepth,
@@ -441,7 +419,6 @@ export class DomainStore {
       name?: string;
       title?: string;
       group?: string | null;
-      workspace?: string | null;
       avatar?: BotConfig['avatar'];
       soul?: string;
       model?: BotConfig['model'];
@@ -470,7 +447,6 @@ export class DomainStore {
       fallbackModel: options.fallbackModel,
       thinkingLevel: options.thinkingLevel ?? template.thinkingLevel,
       group: options.group ?? null,
-      workspace: options.workspace ?? null,
       plugins: options.plugins ?? template.plugins,
       security: options.inheritSecurity === false ? undefined : template.security,
       defaultEnv: options.defaultEnv,
@@ -724,38 +700,16 @@ export class DomainStore {
     this.writeGroups([]);
   }
 
-  // ------------------------------------------------------------ workspaces
-  listWorkspaces(): WorkspaceConfig[] {
-    return listStoredWorkspaces();
-  }
-
-  getWorkspace(id: string): WorkspaceConfig | undefined {
-    return getStoredWorkspace(id);
-  }
-
-  saveWorkspace(workspace: WorkspaceConfig): WorkspaceConfig {
-    saveStoredWorkspace(workspace);
-    // Workspaces ride in `/api/bootstrap`, so they are a "settings" change for other windows (D45).
-    this.notify('settings');
-    return workspace;
-  }
-
-  createWorkspace(input: { name: string; path: string; description?: string }): WorkspaceConfig {
-    const workspace = buildWorkspaceConfig(input, this.listWorkspaces());
-    return this.saveWorkspace(workspace);
-  }
-
   /**
-   * Validate a `workspace` value that came from a request and return the canonical value to persist: the workspace
-   * **id**, or `null` for "no workspace".
+   * A bot's working directory: **always** its own `bots/<id>/home`.
+   *
+   * Nothing may redirect it. `bot.yaml` could once name a registered workspace (or, in hand-edited files, a bare
+   * path); that mount is retired, and a leftover `workspace:` value in an old file is deliberately ignored here —
+   * a stale key must never turn into a cwd, an approval root or a `send_file` root again.
    */
-  resolveWorkspaceRef(value: string | null | undefined, options: { current?: string | null } = {}): string | null {
-    return resolveWorkspaceRef(this, value, options);
-  }
-
-  /** A bot's working directory: the workspace it mounted, otherwise **its own** home directory. */
   resolveCwd(bot: BotConfig): string {
-    return resolveBotCwd(this, bot);
+    ensureDir(botHome(bot.id));
+    return botHome(bot.id);
   }
 
   // -------------------------------------------------------------- user file

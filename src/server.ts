@@ -47,7 +47,6 @@ import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
 import { registerTrash } from './routes/trash.js';
-import { registerWorkspaces } from './routes/workspaces.js';
 import { registerWorkDecisions } from './routes/work-decisions.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
@@ -350,8 +349,6 @@ registerSkills(app, platform);
 // --------------------------------------------------------- list groups
 registerGroups(app, platform);
 
-// --------------------------------------------------------------- workspaces
-registerWorkspaces(app, platform);
 
 // ------------------------------------------------------------ editor (VS Code)
 registerEditor(app, platform);

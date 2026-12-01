@@ -64,8 +64,6 @@ export interface BotConfig {
    * `null` means the bot sits in no group.
    */
   group?: string | null;
-  /** Default mount; when absent the bot's own `home/` is the cwd. */
-  workspace?: string | null;
   plugins?: PluginOverride;
   security?: SecurityOverride;
   /**
@@ -125,14 +123,6 @@ export interface ReorderBotsRequest {
 export interface ReorderGroupsRequest {
   pinned?: boolean;
   groupIds: string[];
-}
-
-export interface WorkspaceConfig {
-  id: string;
-  name: string;
-  path: string;
-  description: string;
-  createdAt: number;
 }
 
 /**

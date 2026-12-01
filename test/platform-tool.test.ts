@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { PATHS, botMemoryDir, botSkillsDir } = await import('../src/config.js');
+const { PATHS, botHome, botMemoryDir, botSkillsDir } = await import('../src/config.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { CAPABILITIES, SECURITY_PRESETS, saveSecurityPolicy, loadSecurityPolicy } = await import('../src/domain/security.js');
 const { createPlatformPlugin } = await import('../src/plugins/platform.js');
@@ -248,7 +248,6 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
       'groups.list',
       'models.list',
       'templates.list',
-      'workspaces.list',
     ]) {
       const cap = platform.approvals.capabilityOf('platform', { action: readAction }, data, data, []);
       assert.equal(cap.capability, undefined, `${readAction} 是只读动作，不触发审批`);
@@ -262,7 +261,6 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
       'groups.create',
       'groups.update',
       'groups.delete',
-      'workspaces.create',
     ]) {
       const cap = platform.approvals.capabilityOf(
         'platform',
@@ -297,7 +295,7 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
     assert.ok(updateCap.reason.includes('修改 name、model'));
     assert.equal(updateCap.reason.includes('sensitive-model-name'), false, '不得在 reason 中泄露具体模型名称');
 
-    // workspaces.create 审批 reason 必须带上 path
+    // 工作目录动作已下线：`workspaces.create` 不再是写动作（工具层已没有这个入口）。
     const wsCap = platform.approvals.capabilityOf(
       'platform',
       { action: 'workspaces.create', name: 'my-workspace', path: '/home/ubuntu/repo' },
@@ -305,9 +303,7 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
       data,
       [],
     );
-    assert.equal(wsCap.capability, 'platform.write');
-    assert.ok(wsCap.reason.includes('my-workspace'));
-    assert.ok(wsCap.reason.includes('/home/ubuntu/repo'));
+    assert.equal(wsCap.capability, undefined, 'workspaces.* 已下线，不该再被当成平台写操作');
 
     saveSecurityPolicy({ preset: 'standard' });
     const caller = platform.store.createBot({ name: 'ApprovalCaller' });
@@ -324,7 +320,7 @@ test('platform tool: 扩展读写动作的审批分类与原因展示', async ()
   }
 });
 
-test('platform tool: bots.list / bots.get / templates.list / workspaces.*', async () => {
+test('platform tool: bots.list / bots.get / templates.list', async () => {
   const plugin = createPlatformPlugin((platform as any).services);
   const tool = plugin.tools?.[0];
   assert.ok(tool);
@@ -355,59 +351,46 @@ test('platform tool: bots.list / bots.get / templates.list / workspaces.*', asyn
   assert.ok(!tplRes.isError);
   assert.ok(tplRes.details.count >= 1);
 
-  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ws-tool-'));
-  try {
-    const wsCreateRes = await (tool.execute as any)({
-      action: 'workspaces.create',
-      name: 'PlatformWs',
-      path: wsDir,
-      description: '测试工作区',
-    });
-    assert.ok(!wsCreateRes.isError);
-    const wsId = wsCreateRes.details.workspace.id;
-    assert.ok(wsId);
+});
 
-    const wsListRes = await (tool.execute as any)({ action: 'workspaces.list' });
-    assert.ok(!wsListRes.isError);
-    assert.ok(wsListRes.details.workspaces.some((w: any) => w.id === wsId));
+test('platform tool: workspaces.* 与 workspace 参数已不再暴露', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
 
-    // 路径护栏：拒绝根目录
-    const rootCreate = await (tool.execute as any)({
-      action: 'workspaces.create',
-      name: 'RootWs',
-      path: '/',
-    });
-    assert.equal(rootCreate.isError, true);
-    assert.ok(rootCreate.output[0].text.includes('根目录'));
-
-    // 路径护栏：拒绝数据目录本身
-    const dataCreate = await (tool.execute as any)({
-      action: 'workspaces.create',
-      name: 'DataWs',
-      path: PATHS.data,
-    });
-    assert.equal(dataCreate.isError, true);
-    assert.ok(dataCreate.output[0].text.includes('数据目录'));
-
-    // 路径护栏：软链指向数据目录被拦
-    const symlinkToData = path.join(os.tmpdir(), `symlink-to-data-${Date.now()}`);
-    try {
-      fs.symlinkSync(PATHS.data, symlinkToData, 'dir');
-      const symlinkCreate = await (tool.execute as any)({
-        action: 'workspaces.create',
-        name: 'SymlinkWs',
-        path: symlinkToData,
-      });
-      assert.equal(symlinkCreate.isError, true);
-      assert.ok(symlinkCreate.output[0].text.includes('数据目录'));
-    } finally {
-      try {
-        fs.unlinkSync(symlinkToData);
-      } catch {}
-    }
-  } finally {
-    fs.rmSync(wsDir, { recursive: true, force: true });
+  // 1. 动作清单：两个工作目录动作都不在 handler 表里，调用直接报「未知操作」。
+  for (const action of ['workspaces.list', 'workspaces.create']) {
+    const res = await (tool.execute as any)({ action });
+    assert.equal(res.isError, true, `${action} 不该还能用`);
+    assert.match(res.output[0].text, /未知操作/);
+    // 第一行会回显用户传的 action 名；要看的是后面的「可用 actions」清单。
+    const [echo, ...actionLines] = res.output[0].text.split('\n');
+    assert.match(echo, /未知操作/);
+    assert.ok(
+      !actionLines.join('\n').includes('workspaces.'),
+      '可用动作清单里不该再列出工作目录动作',
+    );
   }
+
+  // 2. 参数表里没有 workspace / path / description（这些参数是给工作目录服务的）。
+  const paramKeys = Object.keys((tool.parameters as any).properties ?? {});
+  for (const key of ['workspace', 'path', 'description']) {
+    assert.equal(paramKeys.includes(key), false, `平台工具不该再有 ${key} 参数`);
+  }
+  assert.equal(
+    (tool.parameters as any).properties?.action?.description.includes('workspaces'),
+    false,
+    'action 描述里不该再提 workspaces.*',
+  );
+
+  // 3. bots.list / bots.get 的输出里也没有 workspace / workspaceName（只有 cwd）。
+  const caller = platform.store.createBot({ name: 'NoWorkspaceCaller' });
+  const dm = await platform.threads.ensureDmThread(caller.id);
+  const list = await (tool.execute as any)({ action: 'bots.list' }, { conversationId: dm.id });
+  const entry = list.details.bots.find((b: any) => b.id === caller.id);
+  assert.equal('workspace' in entry, false);
+  assert.equal('workspaceName' in entry, false);
+  assert.equal(entry.cwd, botHome(caller.id), 'cwd 就是 Bot 自己的私有工作区');
 });
 
 test('platform tool: bots.create / bots.update 完整字段、清空与安全边界', async () => {
@@ -421,7 +404,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
   const firstRef = `${firstModel.provider}/${firstModel.id}`;
   const secondRef = `${secondModel.provider}/${secondModel.id}`;
 
-  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ws-bind-'));
   saveEnvironments({
     'staging-box': {
       id: 'staging-box',
@@ -444,13 +426,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
   });
 
   try {
-    const wsCreate = await (tool.execute as any)({
-      action: 'workspaces.create',
-      name: 'BindWs',
-      path: wsDir,
-    });
-    const wsId = wsCreate.details.workspace.id;
-
     // 1. Create with extended fields
     const createRes = await (tool.execute as any)({
       action: 'bots.create',
@@ -460,7 +435,8 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
       model: firstRef,
       fallbackModel: secondRef,
       thinkingLevel: 'high',
-      workspace: wsId,
+      // 已下线的字段：老调用方/老缓存还会发，工具必须忽略它，绝不能再把 Bot 挂到外部目录。
+      workspace: 'bind-ws',
       defaultEnv: 'staging-box',
       maxDepth: 5,
       plugins: { add: ['codemode'], remove: ['web'] },
@@ -471,7 +447,16 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
     assert.deepEqual(created.model, { provider: firstModel.provider, modelId: firstModel.id });
     assert.equal(created.fallbackModel, secondRef);
     assert.equal(created.thinkingLevel, 'high');
-    assert.equal(created.workspace, wsId);
+    assert.equal(
+      'workspace' in created,
+      false,
+      'Bot 配置里不再有 workspace 字段（工作区固定为它自己的私有目录）',
+    );
+    assert.equal(
+      platform.store.resolveCwd(created),
+      botHome(created.id),
+      'cwd 是 Bot 自己的私有工作区，不是传进来的 workspace',
+    );
     assert.equal(created.defaultEnv, 'staging-box');
     assert.equal(created.maxDepth, 5);
     assert.deepEqual(created.plugins, { add: ['codemode'], remove: ['web'] });
@@ -516,7 +501,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
       model: '',
       fallbackModel: '',
       thinkingLevel: '',
-      workspace: '',
       defaultEnv: 'local',
       maxDepth: 0,
       plugins: { add: [], remove: [] },
@@ -528,7 +512,7 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
     assert.equal(cleared.model, undefined);
     assert.equal(cleared.fallbackModel, undefined);
     assert.equal(cleared.thinkingLevel, undefined);
-    assert.equal(cleared.workspace, null);
+    assert.equal('workspace' in cleared, false, '清空请求里带 workspace 也不会写回这个字段');
     assert.equal(cleared.defaultEnv, undefined);
     assert.equal(cleared.maxDepth, undefined);
     assert.equal(cleared.plugins, undefined);
@@ -578,7 +562,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
     assert.equal(emptyUpdate.isError, true);
   } finally {
     saveEnvironments({});
-    fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
 

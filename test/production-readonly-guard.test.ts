@@ -119,11 +119,24 @@ function toolCall(res: http.ServerResponse, call: { name: string; args: unknown 
   res.end();
 }
 
+/**
+ * 每个用例里 Bot 自己的私有工作区（`bots/<id>/home`）：正向对照要往它里面写，所以路径得等 Bot 建出来才知道。
+ */
+const botHomes = new Map<string, string>();
+/** 正向对照的目标文件名：跑之前记下来，才能断言「跑之前不存在、跑之后存在」。 */
+const insideTargets = new Map<string, string>();
+
 /** 第一轮模型「动手」，之后（读到被拒 / 成功的工具结果）收尾一句。 */
-const scripts: Record<string, { name: string; args: unknown }> = {
-  'PROD-WRITE-1': { name: 'write', args: { path: prodCode, content: 'export const answer = 0;\n' } },
-  'PROD-SEND-1': { name: 'send_file', args: { path: prodNotes } },
-  'PROD-WRITE-INSIDE-1': { name: 'write', args: { path: path.join(devDir, 'notes-dev.txt'), content: '开发目录里可以写。\n' } },
+const scripts: Record<string, () => { name: string; args: unknown }> = {
+  'PROD-WRITE-1': () => ({ name: 'write', args: { path: prodCode, content: 'export const answer = 0;\n' } }),
+  'PROD-SEND-1': () => ({ name: 'send_file', args: { path: prodNotes } }),
+  'PROD-WRITE-INSIDE-1': () => {
+    const home = botHomes.get('PROD-WRITE-INSIDE-1');
+    assert.ok(home, '前提：这个用例的 Bot 已经建好');
+    const target = path.join(home, 'notes-dev.txt');
+    insideTargets.set('PROD-WRITE-INSIDE-1', target);
+    return { name: 'write', args: { path: target, content: '工作区里可以写。\n' } };
+  },
 };
 
 const counts = new Map<string, number>();
@@ -141,9 +154,9 @@ const provider = http.createServer((req, res) => {
     const key = routeKey(messages);
     const index = (counts.get(key) ?? 0) + 1;
     counts.set(key, index);
-    const script = scripts[key];
-    if (index === 1 && script) {
-      toolCall(res, script);
+    const build = scripts[key];
+    if (index === 1 && build) {
+      toolCall(res, build());
       return;
     }
     answer(res, '收到。');
@@ -172,7 +185,6 @@ const { platform } = await import('../src/server.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-prod-guard' };
-const workspace = platform.store.createWorkspace({ name: 'prod-guard', path: devDir });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 after(async () => {
@@ -192,11 +204,14 @@ async function waitFor(what: string, check: () => boolean | Promise<boolean>, ti
 /** 一个 Bot + 它的 DM，发一条带记号的话，等到这一轮结束，返回工具结果与整段 transcript。 */
 async function runScripted(key: string): Promise<{
   conversationId: string;
+  cwd: string;
   tools: { name: string; failed: boolean; text: string }[];
   entries: any[];
 }> {
   // 一条用例一个 Bot：上一条的错答案 / 上下文不会沾过来。
-  const bot = platform.store.createBot({ name: `guard-${key}`, model: fakeModel, workspace: workspace.id });
+  // 工作区就是 Bot 自己的私有目录（不再有「挂到外部目录」这回事）。
+  const bot = platform.store.createBot({ name: `guard-${key}`, model: fakeModel });
+  botHomes.set(key, platform.store.resolveCwd(bot));
   const thread = await platform.ensureDmThread(bot.id);
   const conversationId = String(thread.id);
   const handle = await platform.harnessInstance.conversation(conversationId, ctx);
@@ -212,7 +227,7 @@ async function runScripted(key: string): Promise<{
   const tools = entries
     .filter((entry) => entry.role === 'tool')
     .map((entry) => ({ name: String(entry.toolName ?? 'tool'), failed: entry.failed === true, text: String(entry.text ?? '') }));
-  return { conversationId, tools, entries };
+  return { conversationId, cwd: botHomes.get(key) ?? '', tools, entries };
 }
 
 test('模型把写调用指向「生产目录」：策略在工具执行前就拒绝，磁盘上没有这个文件', async () => {
@@ -244,13 +259,16 @@ test('模型想把「生产目录」里的文件投递给用户：投递前就�
   assert.equal(fs.existsSync(prodNotes), true, '夹具文件本身还在');
 });
 
-test('正向对照：同一个 write 打进工作区是成功的（否则上面两条只是「什么都写不了」）', async () => {
-  const target = path.join(devDir, 'notes-dev.txt');
-  assert.equal(fs.existsSync(target), false, '夹具前提：目标文件一开始不存在');
-  const { tools } = await runScripted('PROD-WRITE-INSIDE-1');
+test('正向对照：同一个 write 打进工作区（Bot 私有目录）是成功的（否则上面两条只是「什么都写不了」）', async () => {
+  const { cwd, tools } = await runScripted('PROD-WRITE-INSIDE-1');
+  const target = insideTargets.get('PROD-WRITE-INSIDE-1');
+  assert.ok(target, '这一轮的 write 目标');
+  assert.ok(cwd.includes(`${path.sep}bots${path.sep}`) && cwd.endsWith(`${path.sep}home`), `工作区应当是 bots/<id>/home：${cwd}`);
+  assert.equal(target.startsWith(cwd), true, '目标确实在 Bot 自己的私有工作区里');
 
   const write = tools.find((entry) => entry.name === 'write');
   assert.ok(write, '模型这一轮必须发 write');
   assert.equal(write!.failed, false, `工作区内的写必须放行，实际：${write!.text.slice(0, 200)}`);
   assert.equal(fs.existsSync(target), true, '工作区内的文件真的写出来了');
+  assert.equal(fs.readFileSync(target, 'utf8'), '工作区里可以写。\n', '写进去的是这一轮的内容');
 });

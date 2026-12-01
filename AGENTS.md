@@ -17,7 +17,7 @@
 5. **出站文件只用 `send_file`**（D113）：`app.bot-file` 是只显示 write（无 `model` / `head`）。不要用 `storeAttachments` / `modelContent` 做出站。uploads URL 无鉴权，storedName 必须随机。
 6. **`uploads/` 只许三处动**（D115/D116/D180）：入站上传与 `send_file` 写、按意图删一个附件（**0 引用才 unlink**）、`UploadsGc` 清理。**保留策略 / 配额从来不是 `unlink` 原始路径**：一律先 `rename` 进 `<data>/trash/uploads/<日期>/<botId>/`，满 7 天才物理删，期间能列能移回（D180）。删后 `invalidateUploadsIndex()`。不要当缓存。
 7. **历史 entry 不可改写**。删除附件靠追加 `app.bot-file-removed`，读取时过滤；不要改 `data.attachments`。sqlite 只经 `openDb()` 打开（`runtime.db` 例外）；备份用 `VACUUM INTO`，禁止 `copyFileSync`。
-8. **`bot.yaml` 的 `workspace` 是目录 id，不是路径**（D142）。`migrate:workspace-refs` 默认 dry-run，`--apply` 前备份，启动时不跑。
+8. **工作区只有一个口径**（D268）：`resolveCwd(bot)` 恒为 `bots/<id>/home`，没有「挂到外部目录」这条路。`bot.yaml` 里遗留的 `workspace` 是死数据，启动时 `legacy-workspaces` 迁移把它备份后置 `null`（只在启动跑一次；手工跑 `npm run migrate:workspace-unbind`，默认 dry-run）。旧 `<data>/workspaces/*.yaml` 与外部仓库一个字节都不动。
 9. **不留兼容层**（D24）：旧字段直接删，旧数据一次性迁移且**先备份**，不写 fallback。不主动删用户数据。废弃设置（如 `bot.primary`）静默忽略：不迁移、不删除、不写回、不告警，保存其他设置也不得抹掉。
 10. **写请求闸门**（D132 / D261）：跨站 Origin → 403；带体但非 JSON → 415。multipart 登记 `MULTIPART_ROUTES`，流式直传登记 `STREAM_UPLOAD_ROUTES`，发消息只收 JSON；前端写走 `api()`。一域一文件，不改路径 / 方法 / 状态码 / 形状 / 文案；路由模块不 import `server.ts`。拆分史见 D129。
 11. **Entry 认 kind，不认正文**（`platform.toThreadEntry`）：`app.chat` 用户；`app.note` 通知；`app.bot-message`（`direction`、`notice: subagent-done`；旧 `worker-round` 只认字段，D123）；`app.task-card`（outbound/inbound，`phase: delivered`）；`app.scheduled-report`；`app.bot-file`；`pi.reset` / `pi.compaction` 分隔。禁止用正则推断发给谁。工作卡不得折入 `role:user`；`app.note` 不能自己建卡。`ThreadQuery` 不读 `taskConversationId`。字段表见 `docs/architecture/data-model.md`。

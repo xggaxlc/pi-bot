@@ -1,20 +1,16 @@
 /**
- * T-b / G-2：一个 Bot 的工作目录只有一条规则 —— 挂了工作目录就用它，**否则用自己的 home**。
+ * 一个 Bot 的工作区只有一条规则：**永远是它自己的私有目录** `bots/<id>/home`。
  *
- * 以前 `resolveCwd` 在没挂工作目录时取 `listWorkspaces()[0]`，注释写的却是「用它自己的 home」（store.ts）。
- * 也就是说：建出第一个工作目录，所有没挂工作目录的 Bot 就悄悄搬进了那个目录 —— 会话 cwd、它读到的 AGENTS.md、
- * 审批判断「目录内/外」的根、`send_file` 的根**一起**变了；默认 `standard` 策略里 `fs.write.inside: allow`，
- * 所以别的 Bot 的仓库一度可以不经审批直接改（09 §1 G-2）。
+ * 以前 `bot.yaml` 的 `workspace` 能把 cwd 借到外部仓库上去（`resolveCwd` 按 id / 路径解析工作目录），于是同一份
+ * `bot.yaml` 同时决定会话 cwd、提示词的「当前工作目录」行、审批根（`fs.write.inside|outside`）和 `send_file` 根。
+ * 工作目录注册表下线后，这四处**一起**固定在 home，一个遗留的 `workspace:` 值不能再改动其中任何一个。
  *
- * 这个文件按 a–d 锁住四件事，外加 T-b 的 cwd 行一致性：
- *   a. 没挂工作目录 → 自己的 home；
- *   b. 建了第一个工作目录之后，没挂工作目录的 Bot 解析结果**不变**（G-2 的回归点）；
- *   c. 挂了工作目录 → 用那份工作目录；
- *   d. 审批根与 `send_file` 根与解析结果一致（工作区外的写要审批 / 投递要拒）；
- *   e. instructions 的「当前工作目录」行 == 会话真实 cwd；换了工作目录时两者在**下一轮**一起变。
- *
- * 顺序：a 与 b 都跑在「第一个工作目录已经存在」之后（建工作目录是文件级的顶级代码，先于用例执行）；
- * 区别是 b 额外断言列表非空，免得「因为一个工作目录都没有所以碰巧缃过」。
+ * 这个文件锁住：
+ *   a. 没挂任何东西 → 自己的 home；
+ *   b. `bot.yaml` 里写着遗留 `workspace`（指向一个真存在的外部仓库）→ 仍然是 home（本改动的核心回归点）；
+ *   c. `createBot` 传 `workspace` 也不再能挂上（字段已不存在，值被忽略）；
+ *   d. 审批根与 `send_file` 根与 `resolveCwd` 一致：外部仓库是「工作区外」，自己的 home 才是「工作区内」；
+ *   e. instructions 的「当前工作目录」行 == 会话真实 cwd，且**换不了**（写回 `workspace` 也不变）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,9 +26,10 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { PATHS, botHome } = await import('../src/config.js');
+const { botHome } = await import('../src/config.js');
 const { AgentDoc } = await import('@earendil-works/pi-durable');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { writeYaml } = await import('../src/util/files.js');
 
 after(async () => {
   await platform.stop();
@@ -46,41 +43,51 @@ const cwdOf = (botId: string): string => platform.store.resolveCwd(platform.stor
 const agentDocOf = async (conversationId: string): Promise<{ cwd?: string; instructions?: string } | undefined> =>
   platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(conversationId), BACKGROUND_CONTEXT);
 
-// 第一个 Bot：永远不挂工作目录。
-const botAnon = platform.store.createBot({ name: '没挂工作目录' });
-
-// 第一个工作目录：只挂给后面的 Bot，绝不挂给 botAnon。它比测试用例先建好，所以 a 与 b 都跑在「它已存在」之后。
+// 一个真实存在的「外部仓库」：就摆在数据目录外面，谁都不许把它当成 cwd。
 const repo = fs.mkdtempSync(path.join(work, 'repo-'));
-const workspace = platform.store.createWorkspace({ name: '别人家的仓库', path: repo });
 
-test('a. 没挂工作目录的 Bot 用自己的 home', () => {
+const botAnon = platform.store.createBot({ name: '普通 Bot' });
+
+/** 直接把 `workspace` 写进 `bot.yaml`（模拟升级前留下的数据；运行时不再消费这个键）。 */
+function writeLegacyWorkspace(botId: string, value: string | null): void {
+  const file = path.join(data, 'bots', botId, 'bot.yaml');
+  const raw = fs.readFileSync(file, 'utf-8');
+  const next = /^workspace:.*$/m.test(raw)
+    ? raw.replace(/^workspace:.*$/m, `workspace: ${value === null ? 'null' : JSON.stringify(value)}`)
+    : `${raw}${raw.endsWith('\n') ? '' : '\n'}workspace: ${value === null ? 'null' : JSON.stringify(value)}\n`;
+  fs.writeFileSync(file, next, 'utf-8');
+}
+
+test('a. 没有 workspace 的 Bot 用自己的 home', () => {
   assert.equal(cwdOf(botAnon.id), botHome(botAnon.id));
   assert.ok(fs.existsSync(botHome(botAnon.id)), 'home 目录被建出来（工具要以它为根）');
 });
 
-test('b. 建了第一个工作目录后，没挂工作目录的 Bot 解析结果不变（G-2 回归点）', () => {
-  assert.equal(platform.store.listWorkspaces().length, 1, '前提：现在有第一个工作目录了');
-  assert.equal(cwdOf(botAnon.id), botHome(botAnon.id), '还是自己的 home');
-  assert.notEqual(cwdOf(botAnon.id), workspace.path, '不能借走别人的工作目录');
-  assert.notEqual(cwdOf(botAnon.id), PATHS.data, '也不是数据目录');
+test('b. bot.yaml 里遗留的 workspace 指向真实外部仓库，cwd 仍然是 home', () => {
+  writeLegacyWorkspace(botAnon.id, repo);
+  // 读一遍原始文件，确认夹具真的写进去了（否则这条用例会「因为没挂」而假绿）。
+  const raw = fs.readFileSync(path.join(data, 'bots', botAnon.id, 'bot.yaml'), 'utf-8');
+  assert.match(raw, /^workspace: /m, '前提：bot.yaml 里确实有这个遗留键');
+  assert.ok(fs.existsSync(repo), '前提：外部目录真的存在，解析得出来也不算数');
+
+  assert.equal(cwdOf(botAnon.id), botHome(botAnon.id), '遗留 workspace 不再能改 cwd');
+  assert.notEqual(cwdOf(botAnon.id), repo);
 });
 
-test('c. 挂了工作目录的 Bot 用那份工作目录', () => {
-  const mounted = platform.store.createBot({ name: '挂了工作目录', workspace: workspace.id });
-  assert.equal(cwdOf(mounted.id), workspace.path);
-
-  // 挂了一个不存在 / 已失效的工作目录 id：退回自己的 home（这条行为没变，一起锁住）。
-  const dangling = platform.store.createBot({ name: '挂了假工作目录', workspace: 'no-such-workspace' });
-  assert.equal(cwdOf(dangling.id), botHome(dangling.id));
+test('c. createBot 传 workspace 也挂不上（字段已下线）', () => {
+  const legacyInput = { name: '想挂外部目录', workspace: repo } as unknown as { name: string };
+  const bot = platform.store.createBot(legacyInput);
+  assert.equal(cwdOf(bot.id), botHome(bot.id));
+  const raw = fs.readFileSync(path.join(data, 'bots', bot.id, 'bot.yaml'), 'utf-8');
+  assert.ok(!/^workspace:/m.test(raw), 'bot.yaml 不该再有 workspace 键');
 });
 
-test('d. 审批根与 send_file 根都跟着 resolveCwd 走', async () => {
+test('d. 审批根与 send_file 根都跟着 resolveCwd 走（外部仓库算工作区外）', async () => {
   const conversation = await platform.ensureDmThread(botAnon.id);
   const conversationId = String(conversation.id);
   const root = cwdOf(botAnon.id);
 
-  // 审批：改别人仓库里的文件是「工作区外」（以前根被借成那份仓库，这里会判成 inside → 默认策略直接放行）。
-  const borrowed = path.join(workspace.path, 'borrowed.txt');
+  const borrowed = path.join(repo, 'borrowed.txt');
   const outside = await platform.approvals.evaluateCall({
     conversationId,
     taskId: '',
@@ -91,7 +98,6 @@ test('d. 审批根与 send_file 根都跟着 resolveCwd 走', async () => {
   assert.match(outside.reason, /工作区外/);
   assert.notEqual(outside.decision, 'allow', '默认策略下工作区外的写不该直接放行');
 
-  // 审批：自己 home 下的文件是「工作区内」，reason 里的绝对路径要落在 root 里。
   const inside = await platform.approvals.evaluateCall({
     conversationId,
     taskId: '',
@@ -101,21 +107,19 @@ test('d. 审批根与 send_file 根都跟着 resolveCwd 走', async () => {
   assert.equal(inside.capability, 'fs.write.inside', inside.reason);
   assert.ok(inside.reason.includes(path.join(root, 'notes.txt')), inside.reason);
 
-  // send_file：同一个根，工作区外的文件直接拒。
   fs.writeFileSync(borrowed, 'not yours\n');
   const denied = await platform.sendFile({ botId: botAnon.id, conversationId, rawPath: borrowed });
   assert.equal(denied.ok, false);
   assert.equal(denied.code, 'outside_root', denied.message);
 
-  // send_file：自己 home 里的文件可以投递，说明根就是 resolveCwd 的结果，不是「投不了」。
   const own = path.join(root, 'report.txt');
   fs.writeFileSync(own, 'hello\n');
   const sent = await platform.sendFile({ botId: botAnon.id, conversationId, rawPath: own });
   assert.equal(sent.ok, true, sent.message);
 });
 
-test('e. instructions 的 cwd 行 == 会话真实 cwd，改工作目录时两者一起换', async () => {
-  const late = platform.store.createBot({ name: '先建会话后挂目录' });
+test('e. instructions 的 cwd 行 == 会话真实 cwd，写回 workspace 也不会变', async () => {
+  const late = platform.store.createBot({ name: '先建会话后写旧值' });
   const dm = await platform.ensureDmThread(late.id);
   const conversationId = String(dm.id);
 
@@ -123,22 +127,15 @@ test('e. instructions 的 cwd 行 == 会话真实 cwd，改工作目录时两者
   assert.equal(before?.cwd, botHome(late.id), '会话建在它自己的 home 里');
   assert.ok(
     String(before?.instructions).includes(`当前工作目录：${before?.cwd}`),
-    '提示词里的目录就是它真正在的目录（以前 instructions 会重算成别的工作目录）',
+    '提示词里的目录就是它真正在的目录',
   );
 
-  // 挂上工作目录：下一次运行开始（`ensureAgentChange`，用户发消息 / 拿 DM 都会走到）才生效，
-  // 而不是中途换掉正在跑的那一轮。
-  platform.store.saveBot({ ...platform.store.requireBot(late.id), workspace: workspace.id });
+  // 老数据（或有人手改）把 workspace 写回去：下一轮热重载也不许把 cwd 挪走。
+  writeLegacyWorkspace(late.id, repo);
   await platform.threadService.ensureAgentChange(conversationId);
 
   const updated = await agentDocOf(conversationId);
-  assert.equal(updated?.cwd, workspace.path, '会话 cwd 跟着换');
-  assert.ok(String(updated?.instructions).includes(`当前工作目录：${workspace.path}`), '提示词同一轮一起换');
-  assert.ok(
-    !String(updated?.instructions).includes(`当前工作目录：${botHome(late.id)}`),
-    '旧目录不再出现在提示词里',
-  );
-
-  // 又挂了别人的工作目录，没挂工作目录的 Bot 自始至终没被影响（G-2 最后再确认一次）。
-  assert.equal(cwdOf(botAnon.id), botHome(botAnon.id));
+  assert.equal(updated?.cwd, botHome(late.id), 'cwd 不跟着遗留 workspace 变');
+  assert.ok(String(updated?.instructions).includes(`当前工作目录：${botHome(late.id)}`), '提示词同一轮也不变');
+  assert.ok(!String(updated?.instructions).includes(`当前工作目录：${repo}`), '外部目录不会出现在提示词里');
 });

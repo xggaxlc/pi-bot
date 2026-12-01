@@ -238,14 +238,14 @@ test('错误态：一行人话 + aria-invalid', async () => {
   assert.ok(html.includes('aria-invalid="true"'));
 });
 
-test('编辑智能体的弹窗本体接了这块：备用模型输入框与三句说明、工作区目录输入框都在弹窗里', async () => {
+test('编辑智能体的弹窗本体接了这块：备用模型输入框与三句说明在弹窗里，工作区目录输入框已经移除', async () => {
   const html = await renderUi(
     h(EditBotModal, { open: true, onOpenChange: () => {}, bot: BOT, onSaved: async () => {} }),
   );
 
   assert.ok(html.includes('编辑智能体'), '弹窗本体没渲染出来（这条是地标）');
-  assert.ok(html.includes('id="edit-bot-workspace"'), '弹窗里没有工作区目录输入框');
-  assert.ok(html.includes('工作区目录（Workspace）'), '弹窗里少了工作区目录标题');
+  assert.equal(html.includes('id="edit-bot-workspace"'), false, '弹窗里不该再有工作区目录输入框');
+  assert.equal(html.includes('工作区目录（Workspace）'), false, '旧标题也该一起下线（工作区固定为私有目录）');
   assert.ok(html.includes('id="edit-bot-fallback-model"'), '弹窗里没有这个输入框：接线漏了');
   for (const hint of FALLBACK_MODEL_HINTS) {
     assert.ok(html.includes(hint), `弹窗里少了这句说明：${hint}`);

@@ -382,6 +382,7 @@ export class Platform {
       memoryDb: this.memoryDb,
       migrateLegacyConfig: () => this.migrations.migrateLegacyConfig(),
       migrateLegacyTeamsDir: () => this.migrations.migrateLegacyTeamsDir(),
+      migrateLegacyWorkspaces: () => this.migrations.migrateLegacyWorkspacesToHome(),
       reindexThreads: () => this.reindexThreads(),
     });
     await this.collab.reconcileBoardTasks();

@@ -12,7 +12,7 @@
 | `bot.db` | `src/util/db.ts` 的 `openDb()` | 看板、审批、审计、定时任务、分身跑次。见下表 | 不能。删表等于丢工单 |
 | `memory.db` | 同样走 `openDb()` | 记忆镜像、变更日志、L2 召回索引。可重建 | 重建可以，当唯一副本不行。现状见 [`../memory-system.md`](../memory-system.md) |
 
-同目录还有不是库的状态：`settings.yaml`、`groups.yaml`、`environments.yaml`、`bots/<id>/bot.yaml`、`workspaces/`、`USER.md`。`groups.yaml` 只是侧栏分组，**没有 team 层**。
+同目录还有不是库的状态：`settings.yaml`、`groups.yaml`、`environments.yaml`、`bots/<id>/bot.yaml`、`USER.md`。旧版本留下的 `workspaces/` 目录不再被读取（D268），留作回滚参考、不自动删。`groups.yaml` 只是侧栏分组，**没有 team 层**。
 
 三个由后台任务维护的目录（D152，详见 [`../backups.md`](../backups.md)）：
 
@@ -206,15 +206,14 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 **回收站里的来源同样记在路径上，不记在名字上（#490）。** `trash/uploads/<日期>/<botId>/<storedName>` 是已发布附件，`trash/uploads/<日期>/<botId>/.staging/<storedName>` 是暂存清扫出来的投递残片（与 `uploads/` 的布局一一对应）。`POST /api/trash/uploads/restore` 只搬前一种：残片从没被发布过（发布就是那次 `rename`），搬回 `uploads/` 等于凭空造出一个可下载、计配额的附件，所以直接拒绝（409 + `code: 'uploads.trash.fragment'`），只等 7 天后 `pruneUploadsTrash` 物理删。`GET /api/trash/uploads` 多给 `origin`（`published` / `staging`）与 `restorable`，前端不用自己猜名字。升级兼容：本改动之前搬进回收站的条目没有 `.staging/` 那一层、也认不出来源，一律按**已发布附件**处理（能恢复）——这批条目最多活 7 天，不值得为了它们把正常恢复改坏。
 
-## `bot.yaml` 的 `workspace`
+## `bot.yaml` 的 `workspace`（已下线，D268）
 
-存的是工作目录 **id**，不是路径（D142）。
+**现在的唯一口径：Bot 的工作区永远是它自己的私有目录 `bots/<id>/home`。** `resolveCwd(bot)` 就返回它，不再有任何「挂到外部目录」的路径；`bot.yaml` 里遗留的 `workspace` 键不参与任何决策（解析器已经不再认这个字段）。
 
-- 读：`resolveBotWorkspace()`（`store.ts`）先按 id 查、查不到按 `realpath` 匹配已有工作目录的 `path`（软链和尾斜杠都算）、再查不到退回 Bot 自己的 home 并 `log.warn` 一次。
-- 写：`POST/PATCH /api/bots` 只接受已有工作目录（传路径会改写成 id，其它值 400「请选择已有工作目录」）。
-- 老数据：`npm run migrate:workspace-refs`，默认 dry-run，`-- --apply` 才写盘，写前把 `bot.yaml` 备份到 `<data>/backup/`。**不在启动时自动跑。**
-
-为什么要迁：旧值是路径时 `getWorkspace()` 查不到，Bot 会一直在自己的 home 里跑，读不到仓库的 `AGENTS.md`，审批根和 `send_file` 根也是错的。
+- 老数据：启动迁移 `legacy-workspaces`（`migrateLegacyWorkspacesToHome()`）把每个带 `workspace` 的 `bot.yaml` **备份后置 `null`**，写 `<data>/backup/workspace-unbind-<时间戳>/`（原 `bot.yaml` + `manifest.json` 记 `botId` / 旧值 / 旧路径 / 解析来源）。**只解绑、不搬文件**：外部仓库与旧 `<data>/workspaces/*.yaml` 一个字节都不动。没有可迁移数据也会 `recordMigration`，`/health` 不会一直 pending。
+- 手工跑：`npm run migrate:workspace-unbind`（默认 dry-run，`-- --apply` 才写）。
+- 写接口：`POST/PATCH /api/bots` 不再接受 `workspace`；带了也**忽略**（不回 400，老缓存前端编辑无关字段不该失败），永不落盘。
+- 旧 `pathSource`：`/api/editor/target` 只剩 `bot-home` / `env-cwd` 两种。
 
 ## `bot.yaml` 的 `fallbackModel`（R-14，可选）
 

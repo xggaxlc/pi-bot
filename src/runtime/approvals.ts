@@ -573,7 +573,6 @@ export function createApprovals(deps: ApprovalsDeps) {
         'groups.create',
         'groups.update',
         'groups.delete',
-        'workspaces.create',
       ]);
       if (writeActions.has(action)) {
         const targetId = String(args.id ?? '').trim();
@@ -592,7 +591,6 @@ export function createApprovals(deps: ApprovalsDeps) {
             'title',
             'soul',
             'group',
-            'workspace',
             'model',
             'fallbackModel',
             'thinkingLevel',
@@ -611,17 +609,6 @@ export function createApprovals(deps: ApprovalsDeps) {
           return {
             capability: 'platform.write',
             reason: detail ? `平台写入操作：bots.update（${detail}）` : '平台写入操作：bots.update',
-          };
-        }
-        if (action === 'workspaces.create') {
-          const targetPath = String((args as Record<string, unknown>).path ?? '').trim().slice(0, 160);
-          const parts: string[] = [];
-          if (targetName) parts.push(targetName);
-          if (targetPath) parts.push(targetPath);
-          const detail = parts.join('，');
-          return {
-            capability: 'platform.write',
-            reason: detail ? `平台写入操作：workspaces.create（${detail}）` : '平台写入操作：workspaces.create',
           };
         }
         const detail = targetId || targetName;

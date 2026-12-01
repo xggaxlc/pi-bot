@@ -14,7 +14,6 @@ import {
 } from '../domain/editor-target.js';
 import { getEnvironment } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
-import { resolveBotWorkspace } from '../domain/workspaces.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationIdOf } from '../runtime/ids.js';
@@ -75,9 +74,7 @@ export function registerEditor(app: Hono, platform: Platform): void {
           envId,
           // 标题里显示机器名、徽标另写「本机」：比把「本机」写两遍有用（远程分支同理显示环境名）。
           name: os.hostname(),
-          workspace: bot.workspace,
-          // `resolveBotWorkspace` 与 `resolveCwd` 同一口径（id → 登记路径），避免 bot.yaml 里是失效 id 时误标 workspace。
-          workspacePath: resolveBotWorkspace(platform.store, bot)?.path ?? null,
+          // 本机只有一种目录来源：Bot 自己的私有工作区（`resolveCwd` 恒为 `bots/<id>/home`）。
           cwd: platform.store.resolveCwd(bot),
           sshTarget: resolveLocalSshTarget(settingTarget, currentUsername(), host),
           loopbackHost: isLoopbackHost(host),

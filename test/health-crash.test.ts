@@ -250,10 +250,11 @@ test('迁移状态：启动迁移没报结果就是 pending，schema 版本落�
   resetMigrationStatus();
   const before = migrationStatus(BOT_DB_SCHEMA_VERSION);
   assert.equal(before.ok, false);
-  assert.deepEqual(before.pending.sort(), ['legacy-config', 'legacy-teams-dir']);
+  assert.deepEqual(before.pending.sort(), ['legacy-config', 'legacy-teams-dir', 'legacy-workspaces']);
 
   recordMigration('legacy-config');
   recordMigration('legacy-teams-dir');
+  recordMigration('legacy-workspaces');
   const afterRun = migrationStatus(BOT_DB_SCHEMA_VERSION);
   assert.equal(afterRun.ok, true);
   assert.deepEqual(afterRun.pending, []);

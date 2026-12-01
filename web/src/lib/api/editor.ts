@@ -2,13 +2,13 @@ import type { EditorOpenTarget } from '../../types';
 import { api } from './client';
 
 /**
- * 「项目」区与命令面板「在 VS Code 中打开当前项目」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
+ * 「工作区」区与命令面板「在 VS Code 中打开当前工作区」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
  *
- * 业务口径全在后端（`GET /api/editor/target`）：路径怎么选（workspace → bot-home → env-cwd）、`vscodeUri`
+ * 业务口径全在后端（`GET /api/editor/target`）：路径怎么选（bot-home → env-cwd）、`vscodeUri`
  * 怎么拼、要不要配 ssh 别名，前端都不重算 —— 前端只把 `vscodeUri` 交给浏览器，把 `hint` 原样显示。
  *
  * 这个模块同时是这条链路上**用户可见文案的唯一来源**：目录来源怎么说、失败怎么说、404 算空态还是错误，
- * 工作台「项目」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
+ * 工作台「工作区」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
  */
 export interface EditorTargetQuery {
   botId: string;
@@ -27,9 +27,9 @@ export function editorTargetPath(query: Pick<EditorTargetQuery, 'botId' | 'conve
 }
 
 /**
- * 读当前 Bot 在它运行环境里的项目目录。
+ * 读当前 Bot 在它运行环境里的工作区目录。
  *
- * 404 有两种（`Bot 不存在` / `运行环境不存在或已停用`），文案由服务端定；调用方按 404 走「当前没有可打开的项目目录」
+ * 404 有两种（`Bot 不存在` / `运行环境不存在或已停用`），文案由服务端定；调用方按 404 走「当前没有可打开的工作区目录」
  * 空态，别的错走「读取失败 + 重试」—— 判定只在 `classifyProjectLoadError` 一处。
  */
 export function fetchEditorTarget(query: EditorTargetQuery): Promise<EditorOpenTarget> {
@@ -37,7 +37,7 @@ export function fetchEditorTarget(query: EditorTargetQuery): Promise<EditorOpenT
 }
 
 /** 没有可打开目录时的抬头（工作台空态与命令面板提示共用同一句）。 */
-export const PROJECT_UNSUPPORTED_TEXT = '当前没有可打开的项目目录';
+export const PROJECT_UNSUPPORTED_TEXT = '当前没有可打开的工作区目录';
 
 /**
  * 取数失败归一：404 是「没有这个 Bot / 环境」→ 空态；其它（5xx、断网、超时）→ 错误态 + 重试。
@@ -53,22 +53,23 @@ export function classifyProjectLoadError(error: unknown): { status: 'empty' | 'e
 /**
  * 取数失败给用户看的一句话：服务端原话优先（`Bot 不存在` / `运行环境不存在或已停用`），
  * `fetch` 连不上（`TypeError`，断网 / 服务没起）翻成中文，绝不空着。
- * 工作台「项目」区与命令面板的失败提示共用这一句（不在两处各写一套翻译）。
+ * 工作台「工作区」区与命令面板的失败提示共用这一句（不在两处各写一套翻译）。
  */
 export function editorTargetErrorMessage(error: unknown): string {
   if (error instanceof TypeError) return '连不上服务，请检查网络或服务是否在运行';
   if (error instanceof Error && error.message) return error.message;
-  return '读取项目目录失败';
+  return '读取工作区目录失败';
 }
 
 /**
- * `pathSource` 的用户可见说法（三个值一个来源）：工作台「项目」区路径下方的小字、命令面板打开成功后的提示都用它，
+ * `pathSource` 的用户可见说法（两个值一个来源）：工作台「工作区」区路径下方的小字、命令面板打开成功后的提示都用它，
  * 不在两处各写一套中文（否则以后加一个来源值必然漏一处）。
+ *
+ * 本机只有一种来源：Bot 自己的私有工作区（`bots/<id>/home`）—— 没有「挂载外部工作目录」这回事了。
  */
 export const PROJECT_PATH_SOURCE_LABELS: Record<EditorOpenTarget['pathSource'], string> = {
-  workspace: '工作目录',
-  'bot-home': 'Bot 主目录（未挂载工作目录）',
-  'env-cwd': '环境默认目录',
+  'bot-home': 'Bot 私有工作区',
+  'env-cwd': '运行环境默认目录',
 };
 
 /** 目录来源的一句话；缺值（老接口 / 测试桩）时给空串，调用方不显示这一行。 */
@@ -80,22 +81,22 @@ export function projectPathSourceLabel(source: EditorOpenTarget['pathSource'] | 
 /** 命令面板入口的底部提示留多久：失败 6s（够看清原因），成功 1.5s（只是确认一下，不挡后续操作）。 */
 export const VSCODE_OPEN_NOTICE_MS = { error: 6000, info: 1500 } as const;
 
-/** 命令面板入口打开成功的那一句（含目录来源，和「项目」区路径下方那行同源）。 */
+/** 命令面板入口打开成功的那一句（含目录来源，和「工作区」区路径下方那行同源）。 */
 export function vscodeOpenSuccessText(source: EditorOpenTarget['pathSource'] | null | undefined): string {
   const label = projectPathSourceLabel(source);
   return label ? `已在 VS Code 中打开：${label}` : '已在 VS Code 中打开';
 }
 
 /**
- * 命令面板入口失败的那一句：404 说成和「项目」区空态一样的话（同一个 404 两处不许两种呈现），
- * 其余才说「无法在 VS Code 中打开项目」+ 服务端原话。
+ * 命令面板入口失败的那一句：404 说成和「工作区」区空态一样的话（同一个 404 两处不许两种呈现），
+ * 其余才说「无法在 VS Code 中打开工作区」+ 服务端原话。
  */
 export function vscodeOpenFailureText(error: unknown): string {
   const result = classifyProjectLoadError(error);
   if (result.status === 'empty') {
     return result.message ? `${PROJECT_UNSUPPORTED_TEXT}：${result.message}` : PROJECT_UNSUPPORTED_TEXT;
   }
-  return `无法在 VS Code 中打开项目：${result.message}`;
+  return `无法在 VS Code 中打开工作区：${result.message}`;
 }
 
 /** 只认 `vscode:` 协议：别的 scheme（`http:` / `javascript:` / 相对路径）一律不交给 `location.href`。 */
@@ -121,12 +122,12 @@ export function openEditorUri(
   return true;
 }
 
-/** 窄于这个宽度就按移动端出（主按钮改为复制）。工作台「项目」区与命令面板共用这一个阈值。 */
+/** 窄于这个宽度就按移动端出（主按钮改为复制）。工作台「工作区」区与命令面板共用这一个阈值。 */
 export const PROJECT_COMPACT_WIDTH = 640;
 
 /**
  * 主按钮该「直接打开」还是「只给复制」：触摸设备或窄屏一律复制（手机点 `vscode://` 打不开）。
- * 命令面板与工作台「项目」区走同一个判定，免得手机上一边降级一边误报「已打开」。
+ * 命令面板与工作台「工作区」区走同一个判定，免得手机上一边降级一边误报「已打开」。
  */
 export function resolveProjectOpenMode(options: { touch?: boolean; width?: number } = {}): 'open' | 'copy' {
   if (options.touch) return 'copy';

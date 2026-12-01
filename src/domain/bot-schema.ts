@@ -18,7 +18,7 @@ export interface BotFieldSpec<K extends keyof BotConfig> {
   prepareWrite?: (bot: BotConfig, now: number) => BotConfig[K];
   /**
    * Persist `null` explicitly in `bot.yaml` instead of omitting nullish values.
-   * Needed for `group` and `workspace` so clearing them detaches the bot on reload.
+   * Needed for `group` so clearing it detaches the bot on reload.
    */
   persistNull?: boolean;
 }
@@ -68,10 +68,6 @@ const BOT_FIELD_SPECS = {
   },
   group: {
     read: ({ raw }) => raw.group ?? null,
-    persistNull: true,
-  },
-  workspace: {
-    read: ({ raw }) => raw.workspace ?? null,
     persistNull: true,
   },
   plugins: {
@@ -158,7 +154,7 @@ export function serializeBotConfig(bot: BotConfig, now: number = bot.updatedAt):
       ? spec.prepareWrite(bot, now)
       : (bot as unknown as Record<keyof BotConfig, unknown>)[field];
     if (spec.persistNull) {
-      // Explicit nulls must survive the round trip: they detach the bot from a group or a workspace.
+      // Explicit nulls must survive the round trip: they detach the bot from a group.
       persisted[field] = rawValue ?? null;
     } else if (rawValue !== undefined && rawValue !== null) {
       persisted[field] = rawValue;

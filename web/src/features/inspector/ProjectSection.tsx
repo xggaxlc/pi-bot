@@ -24,7 +24,7 @@ export {
 };
 
 /**
- * 工作台「项目」区：当前 Bot 在**当前运行环境**里的项目目录，一键交给本机 VS Code（Remote-SSH）。
+ * 工作台「工作区」区：当前 Bot 在**当前运行环境**里的工作区目录，一键交给本机 VS Code（Remote-SSH）。
  *
  * 三条纪律：
  * 1. **路径与链接只有一个来源**：`path` / `vscodeUri` / `hint` 全部来自 `GET /api/editor/target`（后端算）。
@@ -72,7 +72,7 @@ export function projectAliasHint(target: EditorOpenTarget | null | undefined): s
 
 /**
  * 请求序号守卫：连点「重试」时，先发的那一发的响应不得覆盖后发的（`next()` 之后旧序号一律算作废）。
- * 一个「项目」区实例一个，测试直接驱动它校验先后顺序。
+ * 一个「工作区」区实例一个，测试直接驱动它校验先后顺序。
  */
 export interface ProjectLoadGuard {
   /** 开一次新请求，返回它的序号（同时把之前所有序号作废）。 */
@@ -247,7 +247,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
     <InspectorSection
       id={PROJECT_SECTION_ID}
       icon={FolderGit2}
-      title="项目"
+      title="工作区"
       subtitle={sectionSubtitle(state)}
       collapsedSummary={collapsedSummaryText(state)}
       defaultOpen={defaultOpen}
@@ -257,7 +257,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           data-ui="project-loading"
           role="status"
           aria-busy="true"
-          aria-label="正在读取项目目录"
+          aria-label="正在读取工作区目录"
           className="space-y-2"
         >
           <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1.5">
@@ -287,7 +287,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           className="flex items-start justify-between gap-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-2"
         >
           <div className="min-w-0">
-            <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">读取项目目录失败</p>
+            <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">读取工作区目录失败</p>
             {state.message ? (
               <p className="text-[10.5px] text-rose-700/90 dark:text-rose-300/90 leading-relaxed break-words">
                 {state.message}
@@ -323,7 +323,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
               </span>
             </div>
 
-            {/* 1.5 路径来路：`workspace` / `bot-home` / `env-cwd` 翻成一句人话（排在路径下面、别名提示上面） */}
+            {/* 1.5 路径来路：`bot-home` / `env-cwd` 翻成一句人话（排在路径下面、别名提示上面） */}
             {pathSourceLabel ? (
               <p
                 data-ui="project-path-source"
@@ -413,7 +413,7 @@ export interface ProjectSectionProps {
   /** 当前会话：后端据此判断这个 Bot 实际跑在哪个环境里。 */
   conversationId?: string | null;
   /**
-   * 影响「打开哪个目录」的外部配置（Bot 的 `workspace` / `defaultEnv`）：变了就重新取一次。
+   * 影响「打开哪个目录」的外部配置（Bot 的 `defaultEnv`）：变了就重新取一次。
    * 传成一个字符串 key，调用方不用把整个 Bot 对象塞进来。
    */
   refetchKey?: string;
@@ -431,7 +431,7 @@ export interface ProjectSectionProps {
 /**
  * 容器层：取数 + 剪贴板 + 1.5s 反馈。`RightTaskPanel` 只给 `botId` / `conversationId` / `refetchKey`，其余都在这里。
  *
- * 取数时机只有四个：挂载、`botId`/`conversationId` 变、`refetchKey` 变（改了 Bot 的工作目录 / 默认环境）、用户点「重试」。
+ * 取数时机只有四个：挂载、`botId`/`conversationId` 变、`refetchKey` 变（改了 Bot 的默认运行环境）、用户点「重试」。
  * 点「在 VS Code 中打开」不取数（链接已在手），所以一次点击最多一次请求，连点也不会多打。
  */
 export const ProjectSection: React.FC<ProjectSectionProps> = ({

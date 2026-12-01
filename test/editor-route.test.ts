@@ -1,12 +1,13 @@
 /**
  * `GET /api/editor/target` 的路由级测试（工作台「项目」区 / 命令面板「在 VS Code 中打开当前项目」的唯一数据源）。
  *
- * 为什么要有这一层：纯函数的 17 条（`test/editor-target.test.ts`）只证明「给定输入算得对」，**算不对的输入
- * 是路由喂进去的** —— 会话 `env` 该不该压过 `bot.defaultEnv`、工作区被删了算不算 workspace、环境停用给
- * 404 还是 200、`hint` 里会不会顺手把 `identityFile` 带出去，这些都只在路由上才看得见。
+ * 为什么要有这一层：纯函数的用例（`test/editor-target.test.ts`）只证明「给定输入算得对」，**算不对的输入
+ * 是路由喂进去的** —— 会话 `env` 该不该压过 `bot.defaultEnv`、`bot.yaml` 里遗留的 `workspace` 会不会被当成本机
+ * 目录来源、环境停用给 404 还是 200、`hint` 里会不会顺手把 `identityFile` 带出去，这些都只在路由上才看得见。
  *
- * 起法：真 Hono app + 假 `Platform`（只实现这条接口用到的依赖：`store.getBot` / `store.getWorkspace` /
- * `store.listWorkspaces` / `store.resolveCwd` / `harnessInstance.snapshot`）。不 import `src/server.ts`：
+ * 起法：真 Hono app + 假 `Platform`（**只**实现这条接口用到的依赖：`store.getBot` / `store.resolveCwd` /
+ * `harnessInstance.snapshot`）。假 store 里故意没有 `getWorkspace` / `listWorkspaces`：路由一旦再去查工作目录
+ * 注册表就会 TypeError，这条接口「不再读注册表」是结构上钉住的，不靠人记得。不 import `src/server.ts`：
  * 那样会拉起整个平台（迁移、定时器、模型目录），一次路由断言要等十几秒，而且失败时看不出是哪一层。
  *
  * 环境 / 设置是真读的（`getEnvironment` / `resolveSettings` 每次调用都从 `<data>` 读 YAML），
@@ -14,7 +15,7 @@
  *
  * 评审整改后的口径（本文件已同步）：
  * - 主机名只认 `Host`（已过 host-guard 白名单），`x-forwarded-host` 不再参与；
- * - `pathSource` 的 workspace 判定与 `resolveCwd` 同口径（`resolveBotWorkspace`）；
+ * - 本机只有一种目录来源：Bot 自己的私有工作区（`pathSource: 'bot-home'`），遗留 `workspace` 不影响；
  * - 本机 + 回环 Host + 没填 `editor.localSshTarget` → `hint` 非空（提示去填设置）；
  * - 非法 ssh 别名（含空白 / `/` / `#` / `?`）回退 `user@host` 并要求配别名；Windows 路径归一。
  */
@@ -54,14 +55,9 @@ const USER = currentUsername();
 
 interface FakeBot {
   id: string;
+  /** 老数据里可能还写着的键：路由必须**完全**忽略它。 */
   workspace?: string | null;
   defaultEnv?: string;
-}
-
-interface FakeWorkspace {
-  id: string;
-  name: string;
-  path: string;
 }
 
 interface SnapshotCall {
@@ -72,9 +68,7 @@ interface SnapshotCall {
 
 interface RouteState {
   bots: Map<string, FakeBot>;
-  /** 工作区登记表（`getWorkspace(id)` / `listWorkspaces()`）；没有登记时与「登记被吊销」等价。 */
-  workspaces: Map<string, FakeWorkspace>;
-  /** `resolveCwd(bot)` 的返回值（工作区路径，或 Bot 自己的 home）。 */
+  /** `resolveCwd(bot)` 的返回值（生产里恒为 `bots/<id>/home`）。 */
   cwd: Map<string, string>;
   /** 会话文档：`{ env, botId }` / `undefined` / 抛错都合法（最后一种由用例自己 throw）。 */
   snapshot: (conversationId: number) => Promise<{ env?: string; botId?: string } | undefined>;
@@ -84,7 +78,6 @@ interface RouteState {
 function freshState(overrides: Partial<RouteState> = {}): RouteState {
   return {
     bots: overrides.bots ?? new Map(),
-    workspaces: overrides.workspaces ?? new Map(),
     cwd: overrides.cwd ?? new Map(),
     snapshot: overrides.snapshot ?? (async () => undefined),
     snapshotCalls: [],
@@ -96,8 +89,6 @@ function makeApp(state: RouteState): Hono {
   const platform = {
     store: {
       getBot: (id: string) => state.bots.get(id),
-      getWorkspace: (id: string) => state.workspaces.get(id),
-      listWorkspaces: () => [...state.workspaces.values()],
       resolveCwd: (bot: FakeBot) => state.cwd.get(bot.id) ?? `/data/bots/${bot.id}/home`,
     },
     harnessInstance: {
@@ -171,16 +162,15 @@ async function getTarget(
   return { status: res.status, body: await res.json() };
 }
 
-/** 一个挂了工作区的本机 Bot（最常见的形态）。 */
-function localBotMounted(state: RouteState = freshState()): RouteState {
-  state.bots.set('bot-a', { id: 'bot-a', workspace: 'ws-dev' });
-  state.workspaces.set('ws-dev', { id: 'ws-dev', name: 'pi-bot-dev', path: '/mnt/www/pi-bot-dev' });
-  state.cwd.set('bot-a', '/mnt/www/pi-bot-dev');
+/** 一个本机 Bot：cwd 就是它的私有工作区。 */
+function localBot(state: RouteState = freshState()): RouteState {
+  state.bots.set('bot-a', { id: 'bot-a' });
+  state.cwd.set('bot-a', `${data}/bots/bot-a/home`);
   return state;
 }
 
 test('缺 botId / 空白 botId → 400「botId 必填」（连库都不打）', async () => {
-  const state = localBotMounted();
+  const state = localBot();
   const app = makeApp(state);
 
   const missing = await getTarget(app, {});
@@ -202,40 +192,42 @@ test('bot 不存在 → 404「Bot 不存在」，不回落本机也不猜路径'
   assert.deepEqual(res.body, { error: 'Bot 不存在' });
 });
 
-test('本机 + 挂载工作区：pathSource=workspace、uri 精确、不需要别名、无 hint', async () => {
-  const state = localBotMounted();
+test('本机：路径就是 Bot 私有工作区、pathSource=bot-home、uri 精确、不需要别名、无 hint', async () => {
+  const state = localBot();
   setSettings({ localSshTarget: 'root@192.168.9.123' });
   setEnvironments([]);
   const res = await getTarget(makeApp(state), { botId: 'bot-a' });
 
   assert.equal(res.status, 200);
   const body = res.body as Target;
-  assert.equal(body.path, '/mnt/www/pi-bot-dev');
-  assert.equal(body.pathSource, 'workspace');
+  assert.equal(body.path, `${data}/bots/bot-a/home`);
+  assert.equal(body.pathSource, 'bot-home');
   assert.equal(body.sshTarget, 'root@192.168.9.123');
   // 逐段编码：`/` 保留，`@` 留在 authority 段
-  assert.equal(body.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot-dev');
+  assert.equal(
+    body.vscodeUri,
+    `vscode://vscode-remote/ssh-remote+root@192.168.9.123${data}/bots/bot-a/home`,
+  );
   assert.equal(body.requiresAlias, false);
   assert.equal(body.hint, null, '显式填了远程目标就不该再提醒');
-  assert.deepEqual(body.env, { id: 'local', name: os.hostname(), isLocal: true, cwd: '/mnt/www/pi-bot-dev' });
+  assert.deepEqual(body.env, { id: 'local', name: os.hostname(), isLocal: true, cwd: `${data}/bots/bot-a/home` });
 });
 
 test('本机：工作区路径里的空格与中文逐段编码（浏览器不会把它当 fragment / query）', async () => {
   const state = freshState();
-  state.bots.set('bot-a', { id: 'bot-a', workspace: 'ws-cn' });
-  state.workspaces.set('ws-cn', { id: 'ws-cn', name: '中文目录', path: '/mnt/www/我的 项目#1' });
-  state.cwd.set('bot-a', '/mnt/www/我的 项目#1');
+  state.bots.set('bot-a', { id: 'bot-a' });
+  state.cwd.set('bot-a', '/mnt/www/我的 工作区#1');
   setSettings({ localSshTarget: 'dev-box' });
 
   const body = (await getTarget(makeApp(state), { botId: 'bot-a' })).body as Target;
-  assert.equal(body.path, '/mnt/www/我的 项目#1');
+  assert.equal(body.path, '/mnt/www/我的 工作区#1');
   assert.equal(
     body.vscodeUri,
-    'vscode://vscode-remote/ssh-remote+dev-box/mnt/www/%E6%88%91%E7%9A%84%20%E9%A1%B9%E7%9B%AE%231',
+    'vscode://vscode-remote/ssh-remote+dev-box/mnt/www/%E6%88%91%E7%9A%84%20%E5%B7%A5%E4%BD%9C%E5%8C%BA%231',
   );
 });
 
-test('本机无工作区 → pathSource=bot-home（路径是 Bot 自己的 home）', async () => {
+test('本机无 workspace：pathSource=bot-home（路径是 Bot 自己的 home）', async () => {
   const state = freshState();
   state.bots.set('bot-home', { id: 'bot-home' });
   state.cwd.set('bot-home', `${data}/bots/bot-home/home`);
@@ -246,35 +238,23 @@ test('本机无工作区 → pathSource=bot-home（路径是 Bot 自己的 home�
   assert.equal(body.pathSource, 'bot-home');
 });
 
-test('本机：工作区登记还在、目录被删（workspacePath !== cwd）→ 不谎称 workspace，退回 bot-home', async () => {
-  const state = freshState();
-  state.bots.set('bot-a', { id: 'bot-a', workspace: 'ws-gone' });
-  // 登记表里还写着老路径，但 `resolveCwd` 已经因为目录不存在回落到 Bot 自己的 home。
-  state.workspaces.set('ws-gone', { id: 'ws-gone', name: 'gone', path: '/mnt/gone-project' });
-  state.cwd.set('bot-a', `${data}/bots/bot-a/home`);
-  setSettings({ localSshTarget: 'root@host' });
+test('本机：bot.yaml 里遗留的 workspace（id 或裸路径）都不影响路径与来源', async () => {
+  for (const legacy of ['ws-gone', '/mnt/gone-legacy']) {
+    const state = freshState();
+    state.bots.set('bot-legacy', { id: 'bot-legacy', workspace: legacy });
+    // 生产里 `resolveCwd` 恒为 home；这里把假 store 的 cwd 也设成 home，断言路由原样透传。
+    state.cwd.set('bot-legacy', `${data}/bots/bot-legacy/home`);
+    setSettings({ localSshTarget: 'root@host' });
 
-  const body = (await getTarget(makeApp(state), { botId: 'bot-a' })).body as Target;
-  assert.equal(body.path, `${data}/bots/bot-a/home`);
-  assert.equal(body.pathSource, 'bot-home', '路径不是工作区路径时，来源也不能写 workspace');
-  assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@host${data}/bots/bot-a/home`);
-});
-
-test('本机：bot.yaml 里存的是「路径」而不是 id 的老数据，且该目录已被删 → 同样退回 bot-home', async () => {
-  const state = freshState();
-  // D142 之前 bot.yaml 的 workspace 存的是路径；按路径也能匹配到登记项（`resolveBotWorkspace` 的 byPath 分支）。
-  state.bots.set('bot-legacy', { id: 'bot-legacy', workspace: '/mnt/gone-legacy' });
-  state.workspaces.set('ws-legacy', { id: 'ws-legacy', name: 'legacy', path: '/mnt/gone-legacy' });
-  state.cwd.set('bot-legacy', `${data}/bots/bot-legacy/home`);
-  setSettings({ localSshTarget: 'root@host' });
-
-  const body = (await getTarget(makeApp(state), { botId: 'bot-legacy' })).body as Target;
-  assert.equal(body.path, `${data}/bots/bot-legacy/home`);
-  assert.equal(body.pathSource, 'bot-home', '老数据 + 目录没了，来源同样只能是 bot-home');
+    const body = (await getTarget(makeApp(state), { botId: 'bot-legacy' })).body as Target;
+    assert.equal(body.path, `${data}/bots/bot-legacy/home`, `workspace=${legacy}`);
+    assert.equal(body.pathSource, 'bot-home', `workspace=${legacy} 时来源只能是 bot-home`);
+    assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@host${data}/bots/bot-legacy/home`);
+  }
 });
 
 test('主机名只认 Host：带端口去端口、IPv6 字面量截到 ]、缺 Host 回 localhost、x-forwarded-host 不再生效', async () => {
-  const state = localBotMounted();
+  const state = localBot();
   setSettings({ localSshTarget: '' });
   const app = makeApp(state);
 
@@ -296,7 +276,7 @@ test('主机名只认 Host：带端口去端口、IPv6 字面量截到 ]、缺 H
 });
 
 test('本机 hint：回环 Host + 没填远程目标 → 提醒去填设置；局域网访问或填了设置 → 无 hint', async () => {
-  const state = localBotMounted();
+  const state = localBot();
   const app = makeApp(state);
 
   // `app.request('http://localhost/…')` 的默认 Host 就是 localhost —— 回环。
@@ -495,7 +475,7 @@ test('会话文档读不出来（snapshot 抛错）→ 回落 defaultEnv，200 �
 });
 
 test('不传 conversationId 就不读会话文档（少一次 DB 往返）', async () => {
-  const state = localBotMounted();
+  const state = localBot();
   setSettings({ localSshTarget: 'root@host' });
 
   const res = await getTarget(makeApp(state), { botId: 'bot-a', conversationId: '   ' });
@@ -521,7 +501,7 @@ test('环境不存在 / 已停用 → 404「运行环境不存在或已停用」
 });
 
 test('响应形状只有契约里的 7 个键，没有多余字段泄漏', async () => {
-  const state = localBotMounted();
+  const state = localBot();
   setSettings({ localSshTarget: 'root@host' });
   const body = (await getTarget(makeApp(state), { botId: 'bot-a' })).body as Record<string, unknown>;
 

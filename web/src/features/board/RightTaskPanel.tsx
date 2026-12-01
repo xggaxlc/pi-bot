@@ -212,14 +212,6 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             developerMode={developerMode}
           />
 
-          {/* 1.5 项目（当前 Bot 在当前运行环境里的目录，一键在 VS Code 打开；自己取数，不占这份 props） */}
-          {/* refetchKey：改了 Bot 的 workspace / defaultEnv 后目录会变，让它重新取一次，别一直显示旧路径 */}
-          <ProjectSection
-            botId={activeBot?.id ?? null}
-            conversationId={conversationId || liveState?.conversationId || null}
-            refetchKey={`${activeBot?.workspace ?? ''}|${activeBot?.defaultEnv ?? ''}`}
-          />
-
           {/* 扩展面板（由已启用功能扩展的 ui.inspectorPanel 声明渲染） */}
           <InspectorExtensionsSection
             extensions={extensions}
@@ -295,6 +287,14 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               onOpenTopic={topicsPanel.onOpenTopic}
             />
           )}
+
+          {/* 7. 工作区（整栈最后一块：当前 Bot 的工作区目录 + 一键在 VS Code 打开；自己取数，不占这份 props） */}
+          {/* refetchKey：只有默认运行环境会改变目录（本机固定是 Bot 私有工作区）；history 为空时它也必须留在最后。 */}
+          <ProjectSection
+            botId={activeBot?.id ?? null}
+            conversationId={conversationId || liveState?.conversationId || null}
+            refetchKey={activeBot?.defaultEnv ?? ''}
+          />
         </div>
       </aside>
     </>
