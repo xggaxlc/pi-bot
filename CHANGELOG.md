@@ -5,6 +5,30 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.12 — 2026-12-02
+
+### 用户可见
+
+- **接入外部 ACP 智能体（Google Antigravity）**：设置 → ACP 智能体可以直接添加 `agy acp`，完成 Google 登录/授权；在聊天里直接与 ACP Bot 对话，或让平台 Bot 通过 `acp_list` / `acp_run` 把代码排查、重构和测试任务委派给外部智能体。
+- **ACP Bot 成为一等公民**：可以拉私有分身、接定时任务、使用远程运行环境；支持模型/思考等级选择和用量额度查看。
+- **新增安全边界**：`acp_run` 每次委派都要审批；ACP 工作目录不能是平台数据目录、`secrets/` 或其他 Bot 的私有目录；外部进程不再继承平台环境变量。
+- **`remote_bash` 仍然可用，但不再旁路**：ACP 桥接的远程命令会走平台审批卡，批准后才执行，并写入审计日志。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **ACP 默认对所有 Bot 开启**：`acp` 是 alwaysOn 扩展，升级后所有 Bot 的冻结提示词会补入 ACP 段，并看到 `acp_list` / `acp_run`；没有按 Bot 单独关闭的开关。不需要 ACP 的 Bot 不要配置外部 agent 即可（调用会返回未找到），但提示词仍会有 ACP 段。
+- **使用前需要安装并登录 Antigravity CLI**：ACP 预设命令是 `agy acp`；未安装或未登录时 `acp_run` 会报错。请在设置 → ACP 智能体完成「授权登录」。不要把 OAuth token 复制到其他软件，也不要修改/绕过 Antigravity runtime。
+- **ACP 以当前用户身份运行**：不经过平台的 fs/shell 沙箱。每次 `acp_run` 都需要审批；工作目录不能是平台数据目录、`secrets/` 或其他 Bot 的主目录。不要把密钥、令牌或私密数据写进委派说明。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：ACP 设置、直连对话、用量额度与审批卡都在 `public/` 里。
+
+### 内部
+
+- #577–#587：接入 ACP 外部智能体、Google 授权 UI、直连对话、first-class ACP Bot、私有分身/定时任务、远程机器、模型与思考等级选择、订阅额度查看。
+- 安全硬化（#587）：`acp.delegate` 加入 `ALWAYS_ASK`；cwd 禁止平台 data/secrets/其他 Bot home；子进程剥离 `PI_BOT_*` 等平台环境变量；`detached` + 进程组清理；热会话上限 8 + LRU；模型/配置失败回落；删除被引用 agent 返回 409；`remote_bash` 走 `evaluateCall` → 审批 → 执行 → `audit`；`sessionKind` 从 `taskId` 反查，跨 Bot `threadId` 返回 400。
+- Antigravity 使用官方 `agy acp` / ACP 接口；不读取或转发 OAuth token，不把外部智能体包装成 raw model proxy。
+- 发版门禁：`npm run check` 3065 / 3065、`npm run test:empty-home` 3065 / 3065；lint 7 warnings / 0 errors，与 v0.40.11 基线一致。
+
 ## v0.40.11 — 2026-12-01
 
 ### 用户可见
