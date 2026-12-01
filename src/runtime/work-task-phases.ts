@@ -557,13 +557,26 @@ async function runAssignment(
       if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
         return;
       }
+      // 与分身分支（同上）同一个口径：`completed` 必须有正文。ACP 智能体跑完了却一个字没产出的，是 failed，
+      // 不是一条空的「已完成」——落到回执上就是一句可以照做的「没有产出文本」。
+      const status: WorkTerminalStatus =
+        outcome.status === 'completed' && outcome.text.trim()
+          ? 'completed'
+          : outcome.status === 'timeout'
+            ? 'timeout'
+            : 'failed';
       await toReport(
         runtime,
         ctx,
         reportFromRun(checkpoint, {
-          status: outcome.status,
-          result: outcome.text,
-          error: outcome.status === 'timeout' ? TASK_TIMEOUT_TEXT : (outcome.error ?? ''),
+          status,
+          result: status === 'completed' ? outcome.text : '',
+          error:
+            status === 'timeout'
+              ? TASK_TIMEOUT_TEXT
+              : status === 'failed'
+                ? outcome.error || TASK_FAILED_NO_RESULT
+                : '',
         }),
       );
       return;
