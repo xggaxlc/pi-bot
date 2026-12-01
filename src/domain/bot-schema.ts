@@ -66,6 +66,18 @@ const BOT_FIELD_SPECS = {
   thinkingLevel: {
     read: ({ raw }) => raw.thinkingLevel,
   },
+  acpAgentId: {
+    read: ({ raw }) => trimNonEmptyString(raw.acpAgentId),
+    prepareWrite: (bot) => trimNonEmptyString(bot.acpAgentId),
+  },
+  acpModel: {
+    read: ({ raw }) => trimNonEmptyString(raw.acpModel),
+    prepareWrite: (bot) => trimNonEmptyString(bot.acpModel),
+  },
+  acpThinkingLevel: {
+    read: ({ raw }) => trimNonEmptyString(raw.acpThinkingLevel),
+    prepareWrite: (bot) => trimNonEmptyString(bot.acpThinkingLevel),
+  },
   group: {
     read: ({ raw }) => raw.group ?? null,
     persistNull: true,

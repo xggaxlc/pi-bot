@@ -676,6 +676,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onAbort={liveState?.waitingForUser ? undefined : ctrl.handleAbort}
                 onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
                 onOpenProviders={onOpenProviders}
+                onOpenAcpSettings={onOpenSettings ? () => onOpenSettings('acp') : undefined}
                 onBeforeSend={scroll.snapToBottomForSend}
                 onSlashNewTopic={activeBot ? () => ctrl.setConfirmResetOpen(true) : undefined}
                 onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? () => ctrl.setStopAllOpen(true) : undefined}

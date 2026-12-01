@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { SendMode, SkillEntry } from '../../types';
+import type { AcpAgentStatus, SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
   EMPTY_DROP_ERROR,
@@ -149,6 +149,8 @@ interface ComposerProps {
   /** 当前智能体启用扩展声明的斜杠命令。 */
   extensionCommands?: readonly ResolvedExtensionCommand[];
   onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
+  /** 全局已启用的外部 ACP 智能体（用于 `/<agentId>` 补全）。 */
+  acpAgents?: readonly AcpAgentStatus[];
   /** 外部（例如 CommandPalette）请求预填到输入框并聚焦的文本。 */
   prefillRequest?: { seq: number; text: string } | null;
   /**
@@ -189,6 +191,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSlashMenuOpen,
   extensionCommands = [],
   onRunExtensionCommand,
+  acpAgents = [],
   prefillRequest = null,
   draftKey,
   inputRef,
@@ -321,10 +324,11 @@ export const Composer: React.FC<ComposerProps> = ({
         query: slashQuery,
         actions: slashActionItems,
         extensionCommands,
+        acpAgents,
         skills: slashSkills,
         skillsLoading: slashSkillsLoading,
       }),
-    [slashQuery, slashActionItems, extensionCommands, slashSkills, slashSkillsLoading],
+    [slashQuery, slashActionItems, extensionCommands, acpAgents, slashSkills, slashSkillsLoading],
   );
 
   const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
@@ -518,6 +522,10 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     if (item.kind === 'skill-prefix') {
       insertSlashText('/skill:');
+      return;
+    }
+    if (item.kind === 'acp-agent') {
+      insertSlashText(`${item.command} `, true);
       return;
     }
     if (item.kind === 'ext-command') {

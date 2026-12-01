@@ -18,6 +18,13 @@ const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods } = await importWeb
   safeAcpAuthUrl: (raw?: string) => string | null;
   sortAcpAuthMethods: (methods: any[]) => any[];
 }>('features/settings/AcpAuthModal');
+const { filterSlashMenuItems } = await importWeb<{
+  filterSlashMenuItems: (params: any) => any[];
+}>('lib/slashCommands');
+const { getToolInputSummary } = await importWeb<{
+  getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
+}>('lib/toolDisplay');
+const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 
 const noop = () => {};
 
@@ -139,16 +146,18 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
 
   const readyWithStalePromptHtml = await renderUi(
     h(AcpTabView, {
-      agents: [READY_AGENT],
+      agents: [READY_AGENT, NEEDS_AUTH_AGENT],
       loading: false,
       refreshing: false,
       error: null,
       testingId: null,
+      directBotIdByAgent: { antigravity: 'bot-direct-1' },
       testResultMsg: {
         antigravity: { ok: false, msg: '已接入，请点击「授权登录」完成账号登录' },
       },
       onRefresh: noop,
       onAdd: noop,
+      onOpenDirectChat: noop,
       onEdit: noop,
       onDelete: noop,
       onTest: noop,
@@ -158,6 +167,8 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
     }),
   );
   assert.ok(readyWithStalePromptHtml.includes('已就绪'));
+  assert.ok(readyWithStalePromptHtml.includes('去对话'));
+  assert.ok(readyWithStalePromptHtml.includes('创建直连对话'));
   assert.equal(readyWithStalePromptHtml.includes('请点击「授权登录」完成账号登录'), false);
 });
 
@@ -320,4 +331,55 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
     }),
   );
   assert.ok(authedHtml.includes('授权成功，ACP 智能体已就绪。'));
+});
+
+test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 CreateBotModal 外部 ACP 直连模式', async () => {
+  const allItems = filterSlashMenuItems({
+    query: '/',
+    actions: [{ command: '/new', label: '新话题', description: '新建' }],
+    skills: [],
+    acpAgents: [READY_AGENT],
+  });
+  const acpItem = allItems.find((i) => i.kind === 'acp-agent');
+  assert.ok(acpItem, '斜杠根菜单应包含已启用的 ACP 智能体');
+  assert.equal(acpItem.command, '/antigravity');
+
+  const prefixItems = filterSlashMenuItems({
+    query: '/anti',
+    actions: [],
+    skills: [],
+    acpAgents: [READY_AGENT],
+  });
+  assert.equal(prefixItems.length, 1);
+  assert.equal(prefixItems[0].command, '/antigravity');
+
+  const colonPrefixItems = filterSlashMenuItems({
+    query: '/acp:',
+    actions: [],
+    skills: [],
+    acpAgents: [READY_AGENT],
+  });
+  assert.equal(colonPrefixItems.length, 1);
+  assert.equal(colonPrefixItems[0].command, '/antigravity');
+
+  const summary = getToolInputSummary('acp_run', {
+    agent: 'antigravity',
+    model: 'gemini-4-neon',
+    prompt: '排查为什么启动变慢了',
+  });
+  assert.ok(summary.includes('antigravity (gemini-4-neon)'));
+  assert.ok(summary.includes('排查为什么启动变慢了'));
+
+  const modalHtml = await renderUi(
+    h(CreateBotModal, {
+      open: true,
+      onOpenChange: noop,
+      groups: [],
+      templates: [],
+      acpAgents: [READY_AGENT],
+      onCreate: async () => {},
+    }),
+  );
+  assert.ok(modalHtml.includes('标准智能体'));
+  assert.ok(modalHtml.includes('外部 ACP 直连'));
 });

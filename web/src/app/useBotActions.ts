@@ -110,6 +110,7 @@ export function useBotActions(params: {
       group?: string;
       soul?: string;
       template?: string;
+      acpAgentId?: string;
     }) => {
       const newBot = await api<BotConfig>('/api/bots', {
         method: 'POST',

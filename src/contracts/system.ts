@@ -1,3 +1,4 @@
+import type { AcpAgentStatus } from './acp.js';
 import type { BotConfig, BotGroup, BotTemplateSummary, ModelInfo } from './bot.js';
 import type { ExtensionView } from './extensions.js';
 import type { ScheduledTask } from './schedule.js';
@@ -169,5 +170,6 @@ export interface BootstrapData {
   dmConversationIds?: Record<string, string>;
   schedules?: ScheduledTask[];
   extensions?: ExtensionView[];
+  acpAgents?: AcpAgentStatus[];
   defaultTimezone?: string;
 }

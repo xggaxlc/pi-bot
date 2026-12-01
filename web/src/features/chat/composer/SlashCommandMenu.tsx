@@ -1,5 +1,5 @@
 import React from 'react';
-import { Puzzle, Sparkles } from 'lucide-react';
+import { Bot, Puzzle, Sparkles } from 'lucide-react';
 import type { SkillEntry } from '../../../types';
 import { usePresenceValue } from '../../../lib/usePresence';
 import {
@@ -87,6 +87,8 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
           const icon =
             item.kind === 'action' ? (
               item.action.icon
+            ) : item.kind === 'acp-agent' ? (
+              <Bot className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
             ) : item.kind === 'ext-command' ? (
               <Puzzle className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
             ) : (
@@ -141,6 +143,24 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                   )}
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
                     {item.skill.description || '（无描述）'}
+                  </span>
+                </>
+              ) : item.kind === 'acp-agent' ? (
+                <>
+                  <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
+                    {item.label}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      item.needsAuth
+                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                        : 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
+                    }`}
+                  >
+                    {item.needsAuth ? '待授权' : '外部 ACP'}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.description}
                   </span>
                 </>
               ) : item.kind === 'ext-command' ? (

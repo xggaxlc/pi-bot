@@ -125,6 +125,7 @@ export function registerAcp(app: Hono, platform: Platform): void {
     try {
       const status = await probeAcpAgent(id);
       const ok = status.connected && !status.needsAuth;
+      platform.markGlobal('settings');
       return c.json({
         ok,
         status,
@@ -200,6 +201,7 @@ export function registerAcp(app: Hono, platform: Platform): void {
     globalAcpAuthFlow.cancelAttempt(id);
     try {
       const status = await logoutAcpAgent(id);
+      platform.markGlobal('settings');
       return c.json({ ok: true, status });
     } catch (error) {
       if (error instanceof AcpClientError && error.code === 'not_found') {

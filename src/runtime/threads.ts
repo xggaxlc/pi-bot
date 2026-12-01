@@ -331,6 +331,7 @@ export class ThreadService {
     doc.frozenPeers = facts.peers;
     doc.frozenRemote = facts.remote;
     doc.frozenMcp = facts.mcp ?? '';
+    doc.frozenAcp = facts.acp ?? '';
     doc.frozenExtensions = facts.extensions ?? '';
     doc.frozenAt = Date.now();
     if (init.model) doc.model = toThreadModelRef(init.model);
@@ -500,14 +501,16 @@ export class ThreadService {
       // `backfillThreadDocs`, which deliberately leaves the agent alone): freeze it once, here, with the facts read
       // live for that one time. Every later run reads the copy.
       const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
-      const frozen: PromptFacts | undefined = doc?.frozenAt
-        ? {
-            peers: doc.frozenPeers ?? '',
-            remote: doc.frozenRemote ?? '',
-            mcp: doc.frozenMcp ?? '',
-            extensions: doc.frozenExtensions ?? '',
-          }
-        : undefined;
+      const frozen: PromptFacts | undefined =
+        doc?.frozenAt && doc.frozenAcp !== undefined
+          ? {
+              peers: doc.frozenPeers ?? '',
+              remote: doc.frozenRemote ?? '',
+              mcp: doc.frozenMcp ?? '',
+              extensions: doc.frozenExtensions ?? '',
+              acp: doc.frozenAcp ?? '',
+            }
+          : undefined;
       const facts = frozen ?? this.liveFacts(bot);
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
       const threadModel =
@@ -575,6 +578,7 @@ export class ThreadService {
           threadDoc.frozenPeers = facts.peers;
           threadDoc.frozenRemote = facts.remote;
           threadDoc.frozenMcp = facts.mcp ?? '';
+          threadDoc.frozenAcp = facts.acp ?? '';
           threadDoc.frozenExtensions = facts.extensions ?? '';
           threadDoc.frozenAt = Date.now();
         }
@@ -873,6 +877,7 @@ export class ThreadService {
       threadDoc.frozenPeers = facts.peers;
       threadDoc.frozenRemote = facts.remote;
       threadDoc.frozenMcp = facts.mcp ?? '';
+      threadDoc.frozenAcp = facts.acp ?? '';
       threadDoc.frozenExtensions = facts.extensions ?? '';
       threadDoc.frozenAt = Date.now();
       // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so

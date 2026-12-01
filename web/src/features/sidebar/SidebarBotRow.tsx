@@ -182,14 +182,21 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
 
         <div className="flex-1 min-w-0">
           <div className="flex min-w-0 items-center justify-between gap-1.5">
-            <span
-              className={cn(
-                'min-w-0 truncate text-[12.5px] leading-snug',
-                isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={cn(
+                  'min-w-0 truncate text-[12.5px] leading-snug',
+                  isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
+                )}
+              >
+                {bot.name}
+              </span>
+              {bot.acpAgentId && (
+                <span className="shrink-0 rounded-full px-1.5 py-0 text-[9.5px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)]">
+                  ACP
+                </span>
               )}
-            >
-              {bot.name}
-            </span>
+            </div>
             {renderRightBadge()}
           </div>
 

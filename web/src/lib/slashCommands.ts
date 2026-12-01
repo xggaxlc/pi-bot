@@ -1,4 +1,4 @@
-import type { SkillCatalog, SkillEntry } from '../types';
+import type { AcpAgentStatus, SkillCatalog, SkillEntry } from '../types';
 import type { ResolvedExtensionCommand } from './extensionCommands';
 
 export interface SlashActionSpec {
@@ -24,6 +24,15 @@ export type SlashMenuItem<A extends SlashActionSpec = SlashActionSpec> =
       description: string;
       extName: string;
       extCommand: ResolvedExtensionCommand;
+    }
+  | {
+      kind: 'acp-agent';
+      key: string;
+      command: string;
+      label: string;
+      description: string;
+      needsAuth: boolean;
+      agent: AcpAgentStatus;
     }
   | {
       kind: 'skill-prefix';
@@ -114,6 +123,23 @@ function makeExtCommandItem<A extends SlashActionSpec>(extCommand: ResolvedExten
   };
 }
 
+function makeAcpAgentItem<A extends SlashActionSpec>(
+  agent: AcpAgentStatus,
+  reservedCommands: ReadonlySet<string>,
+): Extract<SlashMenuItem<A>, { kind: 'acp-agent' }> {
+  const bareCommand = `/${agent.id}`;
+  const command = reservedCommands.has(bareCommand.toLowerCase()) ? `/acp:${agent.id}` : bareCommand;
+  return {
+    kind: 'acp-agent',
+    key: `acp:${agent.id}`,
+    command,
+    label: agent.name,
+    description: agent.description || `委派任务给外部智能体 ${agent.name}`,
+    needsAuth: Boolean(agent.needsAuth),
+    agent,
+  };
+}
+
 function rankSkillMatches(skills: readonly SkillEntry[], needle: string, includeDescription: boolean): SkillEntry[] {
   if (!needle) return [...skills];
   const prefix: SkillEntry[] = [];
@@ -138,9 +164,15 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   skills: readonly SkillEntry[];
   skillsLoading?: boolean;
   extensionCommands?: readonly ResolvedExtensionCommand[];
+  acpAgents?: readonly AcpAgentStatus[];
 }): SlashMenuItem<A>[] {
-  const { query, actions, skills, skillsLoading = false, extensionCommands = [] } = params;
+  const { query, actions, skills, skillsLoading = false, extensionCommands = [], acpAgents = [] } = params;
   if (query === null) return [];
+
+  const reservedCommands = new Set(actions.map((action) => action.command.toLowerCase()));
+  const enabledAcpItems = acpAgents
+    .filter((agent) => agent.enabled !== false)
+    .map((agent) => makeAcpAgentItem<A>(agent, reservedCommands));
 
   const toActionItem = (action: A): SlashMenuItem<A> => ({
     kind: 'action',
@@ -154,6 +186,7 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   if (query === '/') {
     const out: SlashMenuItem<A>[] = [
       ...actions.map(toActionItem),
+      ...enabledAcpItems,
       ...extensionCommands.map((cmd) => makeExtCommandItem<A>(cmd)),
     ];
     if (skills.length > 0 || skillsLoading) {
@@ -193,6 +226,28 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   const out: SlashMenuItem<A>[] = actions
     .filter((action) => action.command.startsWith(query) || action.label.toLowerCase().includes(q))
     .map(toActionItem);
+
+  for (const item of enabledAcpItems) {
+    const acpPrefixMatch =
+      q.startsWith('acp:') &&
+      (() => {
+        const rest = q.slice(4);
+        return (
+          !rest ||
+          item.agent.id.toLowerCase().includes(rest) ||
+          item.label.toLowerCase().includes(rest)
+        );
+      })();
+    if (
+      item.command.toLowerCase().startsWith(query) ||
+      item.agent.id.toLowerCase().includes(q) ||
+      item.label.toLowerCase().includes(q) ||
+      'acp'.startsWith(q) ||
+      acpPrefixMatch
+    ) {
+      out.push(item);
+    }
+  }
 
   for (const cmd of extensionCommands) {
     if (

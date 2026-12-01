@@ -353,6 +353,99 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     const handoff = extractText(record.model?.[0]?.content).trim();
     return { ...base, role: 'divider', text: handoff ? `上下文已重置：${handoff}` : '上下文已重置' };
   }
+  if (record.kind === 'app.chat' && (!record.model || record.model.length === 0)) {
+    const data = (record.data ?? {}) as { author?: unknown; text?: string; attachments?: unknown; reply?: MessageReply };
+    if (data.author !== 'user') return undefined;
+    const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
+    const rawText = typeof data.text === 'string' ? data.text : '';
+    const text = cleanUserMessageText(rawText);
+    return { ...base, role: 'user', text, attachments, reply: data.reply };
+  }
+  if (record.kind === 'app.acp-tool') {
+    const data = (record.data ?? {}) as {
+      toolName?: unknown;
+      title?: unknown;
+      output?: unknown;
+      isError?: unknown;
+      durationMs?: unknown;
+      input?: unknown;
+    };
+    const toolName =
+      typeof data.toolName === 'string' && data.toolName.trim() ? data.toolName.trim() : 'acp_run';
+    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : '';
+    const output = typeof data.output === 'string' ? data.output : '';
+    const rawInput =
+      data.input && typeof data.input === 'object' && !Array.isArray(data.input)
+        ? (data.input as Record<string, unknown>)
+        : {};
+    const toolArgs: Record<string, unknown> = {
+      ...(title ? { title } : {}),
+      ...rawInput,
+    };
+    const durationMs =
+      typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
+        ? data.durationMs
+        : undefined;
+    return {
+      ...base,
+      role: 'tool',
+      toolName,
+      text: output,
+      ...(data.isError === true ? { isError: true } : {}),
+      ...(Object.keys(toolArgs).length > 0 ? { toolArgs } : {}),
+      ...(durationMs !== undefined ? { telemetry: { durationMs } } : {}),
+    };
+  }
+  if (record.kind === 'app.acp-reply') {
+    const data = (record.data ?? {}) as {
+      text?: unknown;
+      thinking?: unknown;
+      error?: unknown;
+      durationMs?: unknown;
+      ttftMs?: unknown;
+      toolCallCount?: unknown;
+    };
+    const text = typeof data.text === 'string' ? data.text : '';
+    const thinking = typeof data.thinking === 'string' ? data.thinking.trim() : '';
+    const errorMessage = typeof data.error === 'string' ? data.error.trim() : '';
+    if (errorMessage) {
+      return {
+        ...base,
+        role: 'assistant',
+        text: text.trim() || `[调用失败: ${errorMessage}]`,
+        error: errorMessage,
+      };
+    }
+    if (!text.trim() && !thinking) return undefined;
+    const durationMs =
+      typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
+        ? data.durationMs
+        : undefined;
+    const ttftMs =
+      typeof data.ttftMs === 'number' && Number.isFinite(data.ttftMs) && data.ttftMs >= 0
+        ? data.ttftMs
+        : undefined;
+    const toolCallCount =
+      typeof data.toolCallCount === 'number' && Number.isFinite(data.toolCallCount) && data.toolCallCount >= 0
+        ? data.toolCallCount
+        : undefined;
+    const telemetry: EntryTelemetry | undefined =
+      durationMs !== undefined || ttftMs !== undefined || toolCallCount !== undefined
+        ? {
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(toolCallCount !== undefined ? { toolCallCount } : {}),
+          }
+        : undefined;
+    return {
+      ...base,
+      role: 'assistant',
+      text: text.trim() ? text : '',
+      ...(thinking ? { thinking } : {}),
+      ...(text.trim() ? { replyable: true } : {}),
+      ...(telemetry ? { telemetry } : {}),
+    };
+  }
   const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
   if (!message) return undefined;
   if (message.role === 'user') {

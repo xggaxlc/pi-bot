@@ -96,6 +96,7 @@ export default function App() {
   const globalSettingsValues = useSlice((state) => state.session.globalSettings);
   const templates = useSlice((state) => state.session.templates);
   const extensions = useSlice((state) => state.session.extensions);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const conversationId = useSlice((state) => state.threads.conversationId);
   const topics = useSlice((state) => state.threads.topics);
   const topicsTruncated = useSlice((state) => state.threads.topicsTruncated);
@@ -742,6 +743,7 @@ export default function App() {
                 }}
                 groups={groups}
                 templates={templates}
+                acpAgents={acpAgents}
                 initialTemplateId={createBotTemplateId}
                 onCreate={botActions.handleCreateBot}
               />
