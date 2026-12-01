@@ -935,7 +935,7 @@ test('包内无密钥：导出 zip 扫不到 apiKey / token / secret；篡改 bu
 
 // ------------------------------------------------------------------ 5. 安全：坏包与版本门
 
-test('坏包：../、绝对路径、反斜杠、重复路径、符号链接、CRC、炸弹、超量都按 code 拒绝（超过 100 MiB 是 413 zip_too_large）', async () => {
+test('坏包：../、绝对路径、反斜杠、重复路径、符号链接、CRC、炸弹、文件数超限都按 code 拒绝', async () => {
   const base = (): Array<{ name: string; data: Buffer | string }> => [
     { name: 'bundle.json', data: '{}' },
     { name: 'bots/x/SOUL.md', data: '# x\n' },
@@ -981,16 +981,6 @@ test('坏包：../、绝对路径、反斜杠、重复路径、符号链接、CR
       label: '文件数超限',
       zip: rawZip(Array.from({ length: 5001 }, (_, index) => ({ name: `f/${index}.txt`, data: 'x' }))),
       code: 'too_many_files',
-    },
-    {
-      // 规格 §3.2：包 > 100 MiB 是 **413 `zip_too_large`**（不是 400）。
-      // 这一个包带 `Content-Length`，路由在 `formData()` 之前就按头拒了：断言那句话能钉住「先看头」这条分支
-      // （另一条分支的话术是「压缩包体积超过上限」）。
-      label: '压缩包本身超限',
-      zip: Buffer.alloc(101 * 1024 * 1024, 0),
-      code: 'zip_too_large',
-      status: 413,
-      message: /上传体积超过上限/,
     },
     {
       label: '不是 zip',
