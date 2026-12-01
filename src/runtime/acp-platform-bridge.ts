@@ -1,0 +1,755 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import type { McpServerStdio } from '@agentclientprotocol/sdk';
+import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
+import type { BotConfig } from '../domain/types.js';
+import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
+import { renderPrompt } from '../prompts/render.js';
+import { createLogger } from '../log.js';
+import type { PluginServices } from './services.js';
+import {
+  ASSIGNMENT_ASSIGN_REFUSAL,
+  ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+  ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+  SUBAGENT_ASSIGN_REFUSAL,
+  SUBAGENT_MESSAGE_TASK_REFUSAL,
+  SUBAGENT_SEND_MESSAGE_REFUSAL,
+} from './session-kind.js';
+
+const log = createLogger('acp-platform-bridge');
+const MAX_BODY_BYTES = 1024 * 1024;
+const SCOPES = new Set<MemoryScope>(['user', 'bot']);
+
+export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine';
+
+export interface AcpBridgeSessionContext {
+  botId: string;
+  conversationId: string;
+  sessionKind: AcpBridgeSessionKind;
+}
+
+interface McpToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+interface BridgeToolResult {
+  text: string;
+  isError?: boolean;
+}
+
+const COMMON_TOOL_NAMES = new Set([
+  'memory',
+  'memory_files',
+  'memory_search',
+  'send_file',
+  'list_bots',
+  'list_tasks',
+]);
+
+const DM_ONLY_TOOL_NAMES = new Set([
+  'send_message',
+  'assign_task',
+  'message_task',
+  'cancel_task',
+]);
+
+const WORKER_ONLY_TOOL_NAMES = new Set([
+  'report_to_user',
+]);
+
+function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<string> {
+  const allowed = new Set<string>(COMMON_TOOL_NAMES);
+  if (sessionKind === 'dm') {
+    for (const name of DM_ONLY_TOOL_NAMES) allowed.add(name);
+  }
+  if (sessionKind === 'assignment' || sessionKind === 'subagent') {
+    for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
+  }
+  return allowed;
+}
+
+function parseSince(raw: unknown): number | undefined | 'invalid' {
+  if (raw === undefined || raw === null) return undefined;
+  const text = String(raw).trim();
+  if (!text) return undefined;
+  if (/^\d{10,}$/.test(text)) return Number(text);
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 'invalid';
+}
+
+function formatMemoryDescription(): string {
+  const guide = renderPrompt('memory/guide', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } }).trim();
+  const base = renderPrompt('tools/memory').trim();
+  return `${base}\n\n${guide}`;
+}
+
+function buildToolDefinitions(): McpToolDef[] {
+  return [
+    {
+      name: 'memory',
+      description: formatMemoryDescription(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'view 列条目；add 新增；replace 替换；remove 删除。' },
+          scope: { type: 'string', description: 'user 全部 Bot 共享，bot 只自己可见；默认 bot。' },
+          content: { type: 'string', description: '要写进去的事实，一条一个，短而具体。' },
+          oldText: { type: 'string', description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'memory_files',
+      description: renderPrompt('tools/memory_files').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。' },
+          scope: { type: 'string', description: 'user 或 bot，默认 bot。' },
+          path: { type: 'string', description: '主题文件名，如 topics/pi-bot-web.md。' },
+          oldStr: { type: 'string', description: 'str_replace 要替换掉的原文。' },
+          newStr: { type: 'string', description: 'str_replace / insert 写入的新文本。' },
+          insertLine: { type: 'string', description: 'insert：新内容插在这一行之后。' },
+          newPath: { type: 'string', description: 'rename 的新文件名。' },
+          fileText: { type: 'string', description: 'create 的正文。' },
+        },
+        required: ['command', 'path'],
+      },
+    },
+    {
+      name: 'memory_search',
+      description: renderPrompt('tools/memory_search').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '要检索的内容，自然语言问题也行。' },
+          scope: { type: 'string', description: 'all / conversations / memory，默认 all。' },
+          limit: { type: 'string', description: '最多几条，默认 8。' },
+          since: { type: 'string', description: '只看这之后更新的：ISO 日期或毫秒时间戳。' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'send_file',
+      description: renderPrompt('tools/send_file').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '相对工作目录或工作区内的路径；支持图片、视频、文档、源码、压缩包。禁止传私钥、脚本或可执行文件。',
+          },
+          caption: { type: 'string', description: '可选的说明文字，显示在文件上方，最多 500 字。' },
+        },
+        required: ['path'],
+      },
+    },
+    {
+      name: 'list_bots',
+      description: renderPrompt('tools/list_bots').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
+    {
+      name: 'list_tasks',
+      description: renderPrompt('tools/list_tasks').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', description: 'queued / running / completed / failed / cancelled / timeout；省略列全部。' },
+          botId: { type: 'string', description: '要查哪个 Bot 的任务 id；省略就是你自己。' },
+        },
+      },
+    },
+    {
+      name: 'send_message',
+      description: renderPrompt('tools/send_message').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: '目标 Bot id。' },
+          text: { type: 'string', description: '消息正文。' },
+          mode: { type: 'string', description: 'steer 立刻改计划，followUp 等这一轮结束；默认 followUp。' },
+        },
+        required: ['to', 'text'],
+      },
+    },
+    {
+      name: 'assign_task',
+      description: renderPrompt('tools/assign_task').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
+          title: { type: 'string', description: '一句话标题。' },
+          spec: { type: 'string', description: '自包含的任务说明书：需求、验收标准、相关文件路径；对方看不到当前会话。' },
+          priority: { type: 'string', description: 'low / normal / high，默认 normal。' },
+        },
+        required: ['to', 'title', 'spec'],
+      },
+    },
+    {
+      name: 'message_task',
+      description: renderPrompt('tools/message_task').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '任务 id。' },
+          text: { type: 'string', description: '要追加的话，可以借此改需求。' },
+          mode: { type: 'string', description: 'steer / followUp / interrupt，默认 steer。' },
+        },
+        required: ['taskId', 'text'],
+      },
+    },
+    {
+      name: 'cancel_task',
+      description: renderPrompt('tools/cancel_task').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '任务 id。' },
+          reason: { type: 'string', description: '可选，撤销的原因。' },
+        },
+        required: ['taskId'],
+      },
+    },
+    {
+      name: 'report_to_user',
+      description: renderPrompt('tools/report_to_user').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '进展或阻塞说明正文，最多 500 字。' },
+          kind: { type: 'string', description: 'progress（默认）/ result / decision / blocked / plan_change。' },
+          options: {
+            type: 'array',
+            description: 'decision 用的 2-4 个选项 { label, description?, recommended? }',
+            items: { type: 'object' },
+          },
+          multiSelect: { type: 'boolean', description: '仅 kind 为 decision 时可用；是否允许用户多选。' },
+          questions: {
+            type: 'array',
+            description: 'decision 一次提 1-4 个相关问题。',
+            items: { type: 'object' },
+          },
+        },
+        required: ['text'],
+      },
+    },
+  ];
+}
+
+function safeEqualToken(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  const parsed = JSON.parse(raw) as unknown;
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : {};
+}
+
+export class AcpPlatformBridge {
+  private readonly stdioScriptPath = fileURLToPath(new URL('./acp-mcp-stdio.mjs', import.meta.url));
+  private readonly allTools = buildToolDefinitions();
+  private readonly sessionsByConversation = new Map<string, { token: string; context: AcpBridgeSessionContext }>();
+  private readonly tokensByValue = new Map<string, AcpBridgeSessionContext>();
+  private server: http.Server | undefined;
+  private startPromise: Promise<string> | undefined;
+
+  constructor(private readonly getServices: () => PluginServices | undefined) {}
+
+  private ensureListening(): Promise<string> {
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = new Promise<string>((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        void this.handleHttpRequest(req, res);
+      });
+      server.once('error', (err) => {
+        if (this.server === server) this.server = undefined;
+        this.startPromise = undefined;
+        reject(err);
+      });
+      server.listen(0, '127.0.0.1', () => {
+        server.unref?.();
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          this.startPromise = undefined;
+          reject(new Error('Failed to bind ACP platform MCP bridge'));
+          return;
+        }
+        this.server = server;
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    });
+    return this.startPromise;
+  }
+
+  async getOrCreateSessionServer(context: AcpBridgeSessionContext): Promise<McpServerStdio> {
+    const baseUrl = await this.ensureListening();
+    const existing = this.sessionsByConversation.get(context.conversationId);
+    if (existing) {
+      existing.context = { ...context };
+      this.tokensByValue.set(existing.token, existing.context);
+      return {
+        name: 'pibot-platform',
+        command: process.execPath,
+        args: [this.stdioScriptPath],
+        env: [
+          { name: 'PI_BOT_ACP_MCP_URL', value: baseUrl },
+          { name: 'PI_BOT_ACP_MCP_TOKEN', value: existing.token },
+        ],
+      };
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const savedContext = { ...context };
+    this.sessionsByConversation.set(context.conversationId, { token, context: savedContext });
+    this.tokensByValue.set(token, savedContext);
+
+    return {
+      name: 'pibot-platform',
+      command: process.execPath,
+      args: [this.stdioScriptPath],
+      env: [
+        { name: 'PI_BOT_ACP_MCP_URL', value: baseUrl },
+        { name: 'PI_BOT_ACP_MCP_TOKEN', value: token },
+      ],
+    };
+  }
+
+  revokeConversation(conversationId: string): void {
+    const existing = this.sessionsByConversation.get(conversationId);
+    if (!existing) return;
+    this.sessionsByConversation.delete(conversationId);
+    this.tokensByValue.delete(existing.token);
+  }
+
+  async dispose(): Promise<void> {
+    this.sessionsByConversation.clear();
+    this.tokensByValue.clear();
+    this.startPromise = undefined;
+    const server = this.server;
+    this.server = undefined;
+    if (!server) return;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  private authenticate(req: http.IncomingMessage): AcpBridgeSessionContext | undefined {
+    const auth = req.headers.authorization;
+    if (!auth || !auth.startsWith('Bearer ')) return undefined;
+    const supplied = auth.slice('Bearer '.length).trim();
+    if (!supplied) return undefined;
+    for (const [expectedToken, context] of this.tokensByValue.entries()) {
+      if (safeEqualToken(supplied, expectedToken)) {
+        return context;
+      }
+    }
+    return undefined;
+  }
+
+  private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== 'POST') {
+      writeJson(res, 405, { error: 'Method Not Allowed' });
+      return;
+    }
+    const context = this.authenticate(req);
+    if (!context) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+
+    try {
+      const body = await readJsonBody(req);
+      const urlPath = (req.url || '').split('?')[0];
+      if (urlPath === '/tools/list') {
+        const allowed = allowedToolsForKind(context.sessionKind);
+        writeJson(res, 200, {
+          tools: this.allTools.filter((tool) => allowed.has(tool.name)),
+        });
+        return;
+      }
+      if (urlPath === '/tools/call') {
+        const toolName = typeof body.name === 'string' ? body.name : '';
+        const args =
+          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+            ? (body.arguments as Record<string, unknown>)
+            : {};
+        const result = await this.executeTool(context, toolName, args);
+        writeJson(res, 200, result);
+        return;
+      }
+      writeJson(res, 404, { error: 'Not Found' });
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode === 413 ? 413 : 400;
+      log.warn('ACP MCP bridge request failed:', error);
+      writeJson(res, status, { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private async executeTool(
+    context: AcpBridgeSessionContext,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const services = this.getServices();
+    if (!services) {
+      return { text: 'Error: 平台服务尚未就绪', isError: true };
+    }
+    const bot = services.store.getBot(context.botId);
+    if (!bot) {
+      return { text: `Error: Bot ${context.botId} 不存在`, isError: true };
+    }
+
+    const allowed = allowedToolsForKind(context.sessionKind);
+    if (!allowed.has(toolName)) {
+      if (toolName === 'assign_task') {
+        return {
+          text: context.sessionKind === 'subagent' ? SUBAGENT_ASSIGN_REFUSAL : ASSIGNMENT_ASSIGN_REFUSAL,
+          isError: true,
+        };
+      }
+      if (toolName === 'message_task') {
+        return {
+          text:
+            context.sessionKind === 'subagent'
+              ? SUBAGENT_MESSAGE_TASK_REFUSAL
+              : ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+          isError: true,
+        };
+      }
+      if (toolName === 'send_message') {
+        return {
+          text: context.sessionKind === 'subagent' ? SUBAGENT_SEND_MESSAGE_REFUSAL : ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+          isError: true,
+        };
+      }
+      return {
+        text: `Error: 当前会话（${context.sessionKind}）不支持调用工具 ${toolName}`,
+        isError: true,
+      };
+    }
+
+    switch (toolName) {
+      case 'memory':
+        return await this.runMemoryTool(services, bot, context.conversationId, args);
+      case 'memory_files':
+        return this.runMemoryFilesTool(services, bot, context.conversationId, args);
+      case 'memory_search':
+        return await this.runMemorySearchTool(services, context.conversationId, args);
+      case 'send_file':
+        return await this.runSendFileTool(services, bot.id, context.conversationId, args);
+      case 'list_bots':
+        return this.runListBotsTool(services, bot.id);
+      case 'list_tasks':
+        return this.runListTasksTool(services, bot.id, args);
+      case 'send_message':
+        return await this.runSendMessageTool(services, bot.id, context.conversationId, args);
+      case 'assign_task':
+        return await this.runAssignTaskTool(services, context.conversationId, args);
+      case 'message_task':
+        return await this.runMessageTaskTool(services, bot.id, context.conversationId, args);
+      case 'cancel_task':
+        return await this.runCancelTaskTool(services, bot.id, args);
+      case 'report_to_user':
+        return await this.runReportToUserTool(services, bot.id, context.conversationId, args);
+      default:
+        return { text: `Error: 未知工具 ${toolName}`, isError: true };
+    }
+  }
+
+  private async runMemoryTool(
+    services: PluginServices,
+    bot: BotConfig,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const scope = (typeof args.scope === 'string' && args.scope ? args.scope : 'bot') as MemoryScope;
+    if (!SCOPES.has(scope)) {
+      return { text: `Error: 未知作用域 ${scope}（user | bot）`, isError: true };
+    }
+    const action = (typeof args.action === 'string' && args.action ? args.action : 'view').toLowerCase();
+    const oldText = typeof args.oldText === 'string' ? args.oldText : '';
+    const content = typeof args.content === 'string' ? args.content : '';
+    let op: MemoryOp;
+    if (action === 'view') op = { action: 'view' };
+    else if (action === 'add') op = { action: 'add', content };
+    else if (action === 'replace') op = { action: 'replace', oldText, content };
+    else if (action === 'remove') op = { action: 'remove', oldText };
+    else {
+      return { text: `Error: 未知 action ${action}（view | add | replace | remove）`, isError: true };
+    }
+
+    const result = services.memory.apply(scope, op, bot, {
+      botId: bot.id,
+      conversationId,
+      source: 'tool',
+      userText:
+        action === 'add' || action === 'replace'
+          ? await services.lastUserMessage(conversationId)
+          : undefined,
+    });
+    return {
+      text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}`,
+      isError: !result.ok,
+    };
+  }
+
+  private runMemoryFilesTool(
+    services: PluginServices,
+    bot: BotConfig,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): BridgeToolResult {
+    const scope = (typeof args.scope === 'string' && args.scope ? args.scope : 'bot') as MemoryScope;
+    if (!SCOPES.has(scope)) {
+      return { text: `Error: 未知作用域 ${scope}（user | bot）`, isError: true };
+    }
+    const actor = { botId: bot.id, conversationId, source: 'tool' as const };
+    const name = typeof args.path === 'string' ? args.path : '';
+    const command = (typeof args.command === 'string' && args.command ? args.command : 'view').toLowerCase();
+    if (!name) return { text: 'Error: path 必填', isError: true };
+
+    if (command === 'view') {
+      const text = services.memory.readTopic(scope, name, bot);
+      return { text: text || `(${name} 不存在或为空)` };
+    }
+    if (command === 'create') {
+      if (services.memory.readTopic(scope, name, bot)) {
+        return { text: `Error: ${name} 已存在，请用 str_replace 或 insert`, isError: true };
+      }
+      const result = services.memory.writeTopic(scope, name, typeof args.fileText === 'string' ? args.fileText : '', bot, actor);
+      return { text: result.message, isError: !result.ok };
+    }
+    if (command === 'str_replace') {
+      const current = services.memory.readTopic(scope, name, bot);
+      const from = typeof args.oldStr === 'string' ? args.oldStr : '';
+      const to = typeof args.newStr === 'string' ? args.newStr : '';
+      if (!current.includes(from)) {
+        return { text: `Error: ${name} 中没有找到要替换的片段`, isError: true };
+      }
+      const result = services.memory.writeTopic(scope, name, current.replace(from, to), bot, actor);
+      return { text: result.message, isError: !result.ok };
+    }
+    if (command === 'insert') {
+      const current = services.memory.readTopic(scope, name, bot);
+      const lines = current.split('\n');
+      const at = Math.max(0, Math.min(Number(args.insertLine ?? '0') || 0, lines.length));
+      lines.splice(at, 0, typeof args.newStr === 'string' ? args.newStr : '');
+      const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, actor);
+      return { text: result.message, isError: !result.ok };
+    }
+    if (command === 'delete') {
+      const result = services.memory.deleteTopic(scope, name, bot, actor);
+      return { text: result.message, isError: !result.ok };
+    }
+    if (command === 'rename') {
+      const current = services.memory.readTopic(scope, name, bot);
+      const next = typeof args.newPath === 'string' ? args.newPath : '';
+      if (!next) return { text: 'Error: newPath 必填', isError: true };
+      const written = services.memory.writeTopic(scope, next, current, bot, actor);
+      if (!written.ok) return { text: written.message, isError: true };
+      const removed = services.memory.deleteTopic(scope, name, bot, actor);
+      return {
+        text: `已重命名为 ${next}${removed.ok ? '' : `（旧文件删除失败：${removed.message}）`}`,
+      };
+    }
+    return { text: `Error: 未知 command ${command}`, isError: true };
+  }
+
+  private async runMemorySearchTool(
+    services: PluginServices,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const scope = args.scope === 'conversations' || args.scope === 'memory' ? args.scope : 'all';
+    const since = parseSince(args.since);
+    if (since === 'invalid') {
+      return {
+        text: `Error: 无法解析 since「${String(args.since)}」，请用 ISO 日期（2025-01-31）或毫秒时间戳。`,
+        isError: true,
+      };
+    }
+    const text = await services.searchMemory({
+      conversationId,
+      query: typeof args.query === 'string' ? args.query : '',
+      scope,
+      limit: Number(args.limit ?? '8') || 8,
+      since,
+      via: 'tool',
+    });
+    return { text };
+  }
+
+  private async runSendFileTool(
+    services: PluginServices,
+    botId: string,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.sendFile({
+      botId,
+      conversationId,
+      rawPath: typeof args.path === 'string' ? args.path.trim() : '',
+      caption: typeof args.caption === 'string' ? args.caption : undefined,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private runListBotsTool(services: PluginServices, currentBotId: string): BridgeToolResult {
+    const bots = services.store.listBots();
+    if (bots.length === 0) return { text: '(没有其他 Bot)' };
+    const lines = bots.map((b) => {
+      const tags = [
+        b.id === currentBotId ? '当前' : '',
+        b.acpAgentId ? `ACP:${b.acpAgentId}` : '',
+      ].filter(Boolean);
+      const tagStr = tags.length > 0 ? ` [${tags.join(', ')}]` : '';
+      return `- ${b.id}（${b.name}${b.title ? ` · ${b.title}` : ''}）${tagStr}`;
+    });
+    return { text: lines.join('\n') };
+  }
+
+  private runListTasksTool(
+    services: PluginServices,
+    botId: string,
+    args: Record<string, unknown>,
+  ): BridgeToolResult {
+    if (args.scope !== undefined) {
+      return {
+        text: 'scope 参数已移除：要查别人的任务请用 botId 显式指定 Bot id；省略 botId 只列自己的。',
+        isError: true,
+      };
+    }
+    const targetBotId = (typeof args.botId === 'string' ? args.botId.trim() : '') || botId;
+    const tasks = services.listTasks({
+      botId: targetBotId,
+      status: (typeof args.status === 'string' && args.status ? args.status : undefined) as never,
+    });
+    if (tasks.length === 0) return { text: '(没有任务)' };
+    const text = tasks
+      .slice(0, 30)
+      .map(
+        (task) =>
+          `#${task.id} [${task.status}] ${task.title}\n  ${task.fromBotId} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
+            task.progress ? `\n  进度: ${task.progress}` : ''
+          }${task.error ? `\n  错误: ${task.error}` : ''}`,
+      )
+      .join('\n');
+    return { text };
+  }
+
+  private async runSendMessageTool(
+    services: PluginServices,
+    fromBotId: string,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.sendBotMessage({
+      fromBotId,
+      toBotId: typeof args.to === 'string' ? args.to.trim() : '',
+      text: typeof args.text === 'string' ? args.text.trim() : '',
+      mode: args.mode === 'steer' ? 'steer' : 'followUp',
+      fromConversationId: conversationId,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private async runAssignTaskTool(
+    services: PluginServices,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.assignTask({
+      fromConversationId: conversationId,
+      toBotId: typeof args.to === 'string' ? args.to.trim() : '',
+      title: typeof args.title === 'string' ? args.title.trim() : '',
+      spec: typeof args.spec === 'string' ? args.spec.trim() : '',
+      priority: args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal',
+      fromTool: true,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private async runMessageTaskTool(
+    services: PluginServices,
+    fromBotId: string,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const mode = args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'steer';
+    const result = await services.messageTask({
+      taskId: typeof args.taskId === 'string' ? args.taskId.trim() : '',
+      text: typeof args.text === 'string' ? args.text.trim() : '',
+      mode,
+      fromBotId,
+      fromConversationId: conversationId,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private async runCancelTaskTool(
+    services: PluginServices,
+    fromBotId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.cancelTask({
+      taskId: typeof args.taskId === 'string' ? args.taskId.trim() : '',
+      reason: typeof args.reason === 'string' ? args.reason.trim() : '',
+      fromBotId,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+
+  private async runReportToUserTool(
+    services: PluginServices,
+    fromBotId: string,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const result = await services.reportToUser({
+      fromBotId,
+      conversationId,
+      text: typeof args.text === 'string' ? args.text : '',
+      kind: (typeof args.kind === 'string' && args.kind ? args.kind : 'progress') as never,
+      options: Array.isArray(args.options) ? (args.options as never) : undefined,
+      multiSelect: typeof args.multiSelect === 'boolean' ? args.multiSelect : undefined,
+      questions: Array.isArray(args.questions) ? (args.questions as never) : undefined,
+    });
+    return { text: result.message, isError: !result.ok };
+  }
+}

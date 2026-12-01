@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
-import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
+import type { Conversation, Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../db.js';
 import { readGlobalSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
@@ -309,6 +309,16 @@ export interface CollabServiceDeps {
   listThreads: (botId?: string) => Promise<ThreadSummary[]>;
   releaseApprovals: (conversationId: string) => void;
   isInterruptingQueue?: (conversationId: string) => boolean;
+  hasActiveAcpRun?: (conversationId: string) => boolean;
+  deliverAcpBotMessage?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    mode: 'steer' | 'followUp';
+    fromBotId: string;
+  }) => Promise<void> | void;
 }
 
 /**
@@ -373,6 +383,7 @@ export class CollabService {
   /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */
   async conversationBusy(conversationId: string): Promise<boolean> {
     if (this.deps.isInterruptingQueue?.(conversationId)) return true;
+    if (this.deps.hasActiveAcpRun?.(conversationId)) return true;
     const id = conversationIdOf(conversationId);
     const [live, inbox] = await Promise.all([
       this.deps.harness().snapshot(LiveDoc, id, ctx),
@@ -555,24 +566,52 @@ export class CollabService {
         text: neutralizeIdentityPrefixes(input.text),
       },
     });
-    await conversation.submit(
-      {
-        type: 'input',
-        content,
-        whenBusy: input.mode,
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: input.fromBotId,
-            to: target.id,
-            text: input.text,
-            direction: 'request',
-            at: now,
+    if (target.acpAgentId?.trim()) {
+      await conversation.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: target.id,
+              text: input.text,
+              direction: 'request',
+              at: now,
+            },
           },
         },
-      },
-      ctx,
-    );
+        ctx,
+      );
+      await this.deps.deliverAcpBotMessage?.({
+        conversation,
+        conversationId: String(conversation.id),
+        bot: target,
+        modelPrompt: content,
+        displayText: input.text,
+        mode: input.mode,
+        fromBotId: input.fromBotId,
+      });
+    } else {
+      await conversation.submit(
+        {
+          type: 'input',
+          content,
+          whenBusy: input.mode,
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: target.id,
+              text: input.text,
+              direction: 'request',
+              at: now,
+            },
+          },
+        },
+        ctx,
+      );
+    }
     // The sender's own dm gets a display-only copy. A write never becomes an input, so the two windows
     // cannot ping-pong (D131).
     try {

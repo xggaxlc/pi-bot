@@ -183,7 +183,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ensureDmThread: host.ensureDmThread,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     noteActivity: (botIds) => activityFeed.noteActivity(botIds, 'task'),
+    deliverAcpTaskMessage: (input) => conversations.deliverAcpTaskMessage(input),
   });
+  let conversations!: ConversationService;
   const uploads = new UploadsService({
     db: host.db,
     store: host.store,
@@ -252,10 +254,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     }
   };
 
-  const conversations = new ConversationService({
+  conversations = new ConversationService({
     db: host.db,
     store: host.store,
     models: host.models,
+    memory: host.memory,
+    services: host.services,
     harness: host.harness,
     get threads() {
       return host.threads();
@@ -327,6 +331,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     listThreads: (botId) => conversations.listThreads(botId),
     releaseApprovals: host.releaseApprovals,
     isInterruptingQueue: (conversationId) => conversations.isInterruptingQueue(conversationId),
+    hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
+    deliverAcpBotMessage: (input) => conversations.deliverAcpBotMessage(input),
   });
   const memoryService = new MemoryServiceImpl({
     store: host.store,
@@ -387,6 +393,31 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     noteWorkActivity: (workId) => activityFeed.noteWorkActivity(workId),
     onWorkStatusChange: host.handleWorkStatusChange,
     isConversationRecovering: (conversationId) => conversations.isRecovering(conversationId),
+    abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
+    isAcpBot: (botId) => Boolean(host.store.getBot(botId)?.acpAgentId?.trim()),
+    runAcpAssignment: async (input) => {
+      const bot = host.store.getBot(input.botId);
+      if (!bot?.acpAgentId?.trim()) {
+        return { status: 'failed', text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
+      }
+      const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
+      if (!conversation) {
+        return { status: 'failed', text: '', error: `任务会话丢失: ${input.conversationId}` };
+      }
+      return await conversations.runAcpWorkerTurn({
+        conversation,
+        conversationId: input.conversationId,
+        bot,
+        modelPrompt: input.spec,
+        displayText: input.title,
+        sessionKind: 'assignment',
+        taskId: input.workId,
+        fromBotId: input.fromBotId,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+      });
+    },
+    deliverAcpReceipt: (input) => conversations.deliverAcpReceipt(input),
     now: host.workClock,
   });
   const stopAll = new StopAll({

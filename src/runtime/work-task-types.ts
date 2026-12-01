@@ -234,6 +234,21 @@ export interface WorkTaskDeps {
   ensureSubagentRunning?(runId: string, runtimeTaskId?: string | number, subagentConversationId?: string): void;
   /** 注入的墙钟。默认 `Date.now()`；测试给假时钟，不真等。 */
   now?(): number;
+  /** 判断执行方是否为外部 ACP 直连 Bot。 */
+  isAcpBot?(botId: string): boolean;
+  /** 在工单专属会话里执行外部 ACP 任务并流式写回转录。 */
+  runAcpAssignment?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    fromBotId: string;
+    spec: string;
+    title: string;
+    timeoutMs: number;
+    startedAt: number;
+    resume?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
   delivery: WorkDeliveryPorts;
 }
 

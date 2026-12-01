@@ -430,6 +430,9 @@ export class DomainStore {
       model?: BotConfig['model'];
       fallbackModel?: string;
       thinkingLevel?: ThinkingLevel;
+      acpAgentId?: string;
+      acpModel?: string;
+      acpThinkingLevel?: string;
       plugins?: PluginOverride;
       defaultEnv?: string;
       maxDepth?: number;
@@ -452,6 +455,9 @@ export class DomainStore {
       model: options.model,
       fallbackModel: options.fallbackModel,
       thinkingLevel: options.thinkingLevel ?? template.thinkingLevel,
+      acpAgentId: options.acpAgentId,
+      acpModel: options.acpModel,
+      acpThinkingLevel: options.acpThinkingLevel,
       group: options.group ?? null,
       plugins: options.plugins ?? template.plugins,
       security: options.inheritSecurity === false ? undefined : template.security,

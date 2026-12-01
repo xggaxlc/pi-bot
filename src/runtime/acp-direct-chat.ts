@@ -10,6 +10,10 @@ import { loadAcpConfig } from '../domain/acp-config.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import type { McpServer } from '@agentclientprotocol/sdk';
+import type { MemoryStore } from '../memory/store.js';
+import { AcpPlatformBridge, type AcpBridgeSessionKind } from './acp-platform-bridge.js';
+import { buildAcpPlatformSystemPrompt } from './acp-platform-prompt.js';
 import {
   AcpClientError,
   AcpClientManager,
@@ -19,11 +23,13 @@ import {
 import { AppThread } from './docs.js';
 import { conversationIdOf } from './ids.js';
 import { sanitizeLiveToolArgs } from './live-view-entry-helpers.js';
+import type { PluginServices } from './services.js';
 
 const log = createLogger('acp-direct');
 const ctx = BACKGROUND_CONTEXT;
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const ABORT_WAIT_TIMEOUT_MS = 5000;
+const USAGE_CACHE_MAX = 256;
 
 function realpathOrResolved(target: string): string {
   const resolved = path.resolve(target);
@@ -49,10 +55,42 @@ function isProtectedSecretsCwd(targetCwd: string): boolean {
   return isEqualOrChild(resolved, secretsRoot) || isEqualOrChild(resolved, authPassword);
 }
 
+const KNOWN_PLATFORM_TOOL_NAMES = new Set([
+  'memory',
+  'memory_files',
+  'memory_search',
+  'send_file',
+  'list_bots',
+  'list_tasks',
+  'send_message',
+  'assign_task',
+  'message_task',
+  'cancel_task',
+  'report_to_user',
+  'spawn_subagent',
+  'cancel_subagent',
+  'routine_complete',
+]);
+
+function extractKnownPlatformToolName(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (KNOWN_PLATFORM_TOOL_NAMES.has(trimmed)) return trimmed;
+  const segments = trimmed.split(/[/:]/).map((s) => s.trim()).filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i]!.replace(/^mcp_+pibot[-_]platform_+/i, '');
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(seg)) return seg;
+  }
+  return undefined;
+}
+
 /**
- * 将 ACP `ToolKind` 映射到已在 `TOOL_LABELS` 注册的中文工具名（确保工具标签门禁与 UI 展示一致）。
+ * 将 ACP `ToolKind` 或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名（确保工具标签门禁与 UI 展示一致）。
  */
-export function mapAcpToolKindToRegisteredName(kind?: string): string {
+export function mapAcpToolKindToRegisteredName(kind?: string, name?: string, title?: string): string {
+  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title);
+  if (known) return known;
   switch (kind) {
     case 'read':
       return 'read';
@@ -111,12 +149,18 @@ interface PendingDirectMessage {
   modelPrompt: string;
   mode: 'steer' | 'followUp';
   displayText: string;
+  origin: 'user' | 'bot' | 'system';
+  fromBotId?: string;
   attachments?: ThreadAttachment[];
+  images?: Array<{ data: string; mimeType: string }>;
+  timeoutSec?: number;
 }
 
 interface ActiveDirectConversation {
   botId: string;
   conversation: Conversation;
+  sessionKind: AcpBridgeSessionKind;
+  taskId?: string;
   queue: PendingDirectMessage[];
   currentAbort?: AbortController;
   cancelRequested: boolean;
@@ -124,6 +168,9 @@ interface ActiveDirectConversation {
   partialThinking: string;
   toolOrder: string[];
   toolsById: Map<string, TrackedDirectTool>;
+  contextTokens?: number;
+  contextWindow?: number;
+  lastTurnResult?: { ok: boolean; text: string; error?: string; cancelled?: boolean };
   flushTimer?: ReturnType<typeof setTimeout>;
   loopPromise?: Promise<void>;
   turnSettledResolvers: Array<() => void>;
@@ -132,9 +179,12 @@ interface ActiveDirectConversation {
 export interface AcpDirectChatRunnerDeps {
   harness: () => Harness;
   store: DomainStore;
+  memory?: MemoryStore;
+  services?: () => PluginServices | undefined;
   manager?: AcpClientManager;
   customAcpPath?: string;
   onLiveUpdate: (conversationId: string, botId: string, live: LiveStateView) => void;
+  onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
 }
 
 export interface AcpDirectSendInput {
@@ -145,17 +195,52 @@ export interface AcpDirectSendInput {
   modelPrompt: string;
   displayText: string;
   attachments?: ThreadAttachment[];
+  images?: Array<{ data: string; mimeType: string }>;
   mode?: 'steer' | 'followUp' | 'interrupt';
+}
+
+export interface AcpSystemInput {
+  conversation: Conversation;
+  conversationId: string;
+  bot: BotConfig;
+  modelPrompt: string;
+  displayText: string;
+  mode: 'steer' | 'followUp' | 'interrupt';
+  origin: 'bot' | 'system';
+  fromBotId?: string;
+  sessionKind?: AcpBridgeSessionKind;
+}
+
+export interface AcpWorkerTurnInput {
+  conversation: Conversation;
+  conversationId: string;
+  bot: BotConfig;
+  modelPrompt: string;
+  displayText: string;
+  sessionKind: AcpBridgeSessionKind;
+  taskId: string;
+  fromBotId?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+export interface AcpWorkerTurnOutcome {
+  status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+  text: string;
+  error?: string;
 }
 
 export class AcpDirectChatRunner {
   private readonly manager: AcpClientManager;
+  private readonly bridge?: AcpPlatformBridge;
   private readonly runs = new Map<string, ActiveDirectConversation>();
   private readonly sessionIds = new Map<string, string>();
+  private readonly lastUsageByConversation = new Map<string, { used: number; size: number }>();
   private readonly unhookCleanup: () => void;
 
   constructor(private readonly deps: AcpDirectChatRunnerDeps) {
     this.manager = deps.manager ?? globalAcpManager;
+    this.bridge = deps.services ? new AcpPlatformBridge(deps.services) : undefined;
     this.unhookCleanup = registerAcpAuthCleanupHooks({
       onCloseAll: () => {
         void this.abortAll();
@@ -163,7 +248,19 @@ export class AcpDirectChatRunner {
     });
   }
 
+  private rememberUsage(conversationId: string, used: number, size: number): void {
+    this.lastUsageByConversation.delete(conversationId);
+    this.lastUsageByConversation.set(conversationId, { used, size });
+    if (this.lastUsageByConversation.size > USAGE_CACHE_MAX) {
+      const oldest = this.lastUsageByConversation.keys().next().value;
+      if (oldest !== undefined) this.lastUsageByConversation.delete(oldest);
+    }
+  }
+
   private buildLiveView(conversationId: string, run?: ActiveDirectConversation): LiveStateView {
+    const cachedUsage = this.lastUsageByConversation.get(conversationId);
+    const contextTokens = run?.contextTokens ?? cachedUsage?.used;
+    const contextWindow = run?.contextWindow ?? cachedUsage?.size;
     if (!run) {
       return {
         conversationId,
@@ -171,6 +268,8 @@ export class AcpDirectChatRunner {
         partial: '',
         partialThinking: '',
         tools: [],
+        ...(contextTokens !== undefined ? { contextTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
         compactions: [],
         compactionFailure: null,
       };
@@ -194,7 +293,8 @@ export class AcpDirectChatRunner {
       id: item.id,
       text: item.displayText,
       mode: item.mode,
-      origin: 'user',
+      origin: item.origin,
+      ...(item.origin === 'bot' && item.fromBotId ? { from: item.fromBotId } : {}),
       ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
     }));
     return {
@@ -203,6 +303,8 @@ export class AcpDirectChatRunner {
       partial: run.partial,
       partialThinking: run.partialThinking,
       tools,
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(queue.length > 0 ? { queue } : {}),
       compactions: [],
       compactionFailure: null,
@@ -279,7 +381,50 @@ export class AcpDirectChatRunner {
   }
 
   queuedUserMessageCount(conversationId: string): number {
-    return this.runs.get(conversationId)?.queue.length ?? 0;
+    return (
+      this.runs.get(conversationId)?.queue.filter((item) => item.origin === 'user').length ?? 0
+    );
+  }
+
+  private enqueueTurn(
+    conversation: Conversation,
+    conversationId: string,
+    bot: BotConfig,
+    item: PendingDirectMessage,
+    mode: 'steer' | 'followUp' | 'interrupt' | undefined,
+    sessionKind: AcpBridgeSessionKind,
+    taskId?: string,
+  ): ActiveDirectConversation {
+    const existing = this.runs.get(conversationId);
+    if (existing) {
+      if (mode === 'interrupt') {
+        existing.cancelRequested = true;
+        existing.currentAbort?.abort();
+        existing.queue.unshift(item);
+      } else {
+        existing.queue.push(item);
+      }
+      this.emitNow(conversationId, existing);
+      return existing;
+    }
+
+    const active: ActiveDirectConversation = {
+      botId: bot.id,
+      conversation,
+      sessionKind,
+      ...(taskId ? { taskId } : {}),
+      queue: [item],
+      cancelRequested: false,
+      partial: '',
+      partialThinking: '',
+      toolOrder: [],
+      toolsById: new Map(),
+      turnSettledResolvers: [],
+    };
+    this.runs.set(conversationId, active);
+    this.emitNow(conversationId, active);
+    active.loopPromise = this.drainLoop(conversationId, active);
+    return active;
   }
 
   async sendMessage(
@@ -296,42 +441,114 @@ export class AcpDirectChatRunner {
       ctx,
     );
 
-    const existing = this.runs.get(conversationId);
     const item: PendingDirectMessage = {
       id: submissionId,
       modelPrompt: input.modelPrompt,
       mode: input.mode === 'steer' ? 'steer' : 'followUp',
       displayText: input.displayText,
+      origin: 'user',
       attachments: input.attachments,
+      images: input.images,
     };
 
-    if (existing) {
-      if (input.mode === 'interrupt') {
-        existing.cancelRequested = true;
-        existing.currentAbort?.abort();
-        existing.queue.unshift(item);
-      } else {
-        existing.queue.push(item);
-      }
-      this.emitNow(conversationId, existing);
-      return { conversationId, submissionId, interruptedTasks: 0 };
+    this.enqueueTurn(conversation, conversationId, bot, item, input.mode, 'dm');
+    return { conversationId, submissionId, interruptedTasks: 0 };
+  }
+
+  enqueueSystemInput(input: AcpSystemInput): { conversationId: string; submissionId: string } {
+    const submissionId = `acp-${crypto.randomUUID()}`;
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: input.mode === 'steer' ? 'steer' : 'followUp',
+      displayText: input.displayText,
+      origin: input.origin,
+      fromBotId: input.fromBotId,
+    };
+    this.enqueueTurn(
+      input.conversation,
+      input.conversationId,
+      input.bot,
+      item,
+      input.mode,
+      input.sessionKind ?? 'dm',
+    );
+    return { conversationId: input.conversationId, submissionId };
+  }
+
+  async runWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
+    const submissionId = `acp-work-${crypto.randomUUID()}`;
+    const timeoutMs = Math.max(1000, Math.floor(input.timeoutMs));
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: 'bot',
+      fromBotId: input.fromBotId,
+      timeoutSec: Math.max(1, Math.ceil(timeoutMs / 1000)),
+    };
+
+    const active = this.enqueueTurn(
+      input.conversation,
+      input.conversationId,
+      input.bot,
+      item,
+      'followUp',
+      input.sessionKind,
+      input.taskId,
+    );
+
+    let timedOut = false;
+    let externallyAborted = Boolean(input.signal?.aborted);
+
+    const stopRun = () => {
+      active.queue.length = 0;
+      active.cancelRequested = true;
+      active.currentAbort?.abort();
+    };
+
+    const onAbort = () => {
+      externallyAborted = true;
+      stopRun();
+    };
+
+    if (externallyAborted) {
+      stopRun();
+    } else {
+      input.signal?.addEventListener('abort', onAbort, { once: true });
     }
 
-    const active: ActiveDirectConversation = {
-      botId: bot.id,
-      conversation,
-      queue: [item],
-      cancelRequested: false,
-      partial: '',
-      partialThinking: '',
-      toolOrder: [],
-      toolsById: new Map(),
-      turnSettledResolvers: [],
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopRun();
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      await active.loopPromise;
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onAbort);
+      if (!this.runs.has(input.conversationId)) {
+        this.bridge?.revokeConversation(input.conversationId);
+      }
+    }
+
+    if (timedOut) {
+      return { status: 'timeout', text: '', error: '任务超时，已停止。' };
+    }
+    if (externallyAborted || input.signal?.aborted || active.lastTurnResult?.cancelled) {
+      return { status: 'cancelled', text: active.lastTurnResult?.text ?? '' };
+    }
+    if (active.lastTurnResult?.ok) {
+      return { status: 'completed', text: active.lastTurnResult.text };
+    }
+    return {
+      status: 'failed',
+      text: '',
+      error: active.lastTurnResult?.error || 'ACP 任务执行失败',
     };
-    this.runs.set(conversationId, active);
-    this.emitNow(conversationId, active);
-    active.loopPromise = this.drainLoop(conversationId, active);
-    return { conversationId, submissionId, interruptedTasks: 0 };
   }
 
   private resolveTurnWaiters(run: ActiveDirectConversation): void {
@@ -419,6 +636,29 @@ export class AcpDirectChatRunner {
     const startedAt = Date.now();
     let firstChunkAt: number | undefined;
     let storedSessionId = await this.readStoredSessionId(conversationId);
+    let mcpServers: McpServer[] | undefined;
+    if (this.bridge && this.deps.services?.()) {
+      try {
+        const server = await this.bridge.getOrCreateSessionServer({
+          botId: bot.id,
+          conversationId,
+          sessionKind: run.sessionKind,
+        });
+        mcpServers = [server];
+      } catch (err) {
+        log.warn(`failed to start ACP platform MCP bridge for ${conversationId}:`, err);
+      }
+    }
+
+    const buildSystemPrompt = () =>
+      buildAcpPlatformSystemPrompt({
+        bot,
+        store: this.deps.store,
+        memory: this.deps.memory,
+        sessionKind: run.sessionKind,
+        taskId: run.taskId,
+        fromBotId: item.fromBotId,
+      });
 
     const runWithSession = async (sessionIdToUse?: string) => {
       return await this.manager.runPrompt({
@@ -428,6 +668,10 @@ export class AcpDirectChatRunner {
         sessionId: sessionIdToUse,
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
+        ...(item.timeoutSec ? { timeoutSec: item.timeoutSec } : {}),
+        ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
+        ...(mcpServers ? { mcpServers } : {}),
+        ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
         signal: abortController.signal,
         customPath: this.deps.customAcpPath,
         onUpdate: (ev) => {
@@ -440,11 +684,17 @@ export class AcpDirectChatRunner {
             if (firstChunkAt === undefined) firstChunkAt = Date.now();
             run.partialThinking += ev.text;
             this.scheduleEmit(conversationId, run);
+          } else if (ev.type === 'usage') {
+            run.contextTokens = ev.used;
+            run.contextWindow = ev.size;
+            this.rememberUsage(conversationId, ev.used, ev.size);
+            this.deps.onConversationContextTokens?.(conversationId, ev.used);
+            this.scheduleEmit(conversationId, run);
           } else if (ev.type === 'tool_call') {
             if (firstChunkAt === undefined) firstChunkAt = Date.now();
             const serialized = serializePreviewArgs(ev.rawInput, ev.title);
             const existing = run.toolsById.get(ev.callId);
-            const mappedName = mapAcpToolKindToRegisteredName(ev.kind);
+            const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
             if (!existing) {
               run.toolOrder.push(ev.callId);
               run.toolsById.set(ev.callId, {
@@ -467,7 +717,7 @@ export class AcpDirectChatRunner {
             this.emitNow(conversationId, run);
           } else if (ev.type === 'tool_call_update') {
             const existing = run.toolsById.get(ev.callId);
-            const mappedName = mapAcpToolKindToRegisteredName(ev.kind);
+            const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
             if (!existing) {
               run.toolOrder.push(ev.callId);
               const title = ev.title || ev.name || '外部步骤';
@@ -484,7 +734,10 @@ export class AcpDirectChatRunner {
               });
             } else {
               if (ev.title) existing.title = ev.title;
-              if (ev.kind) existing.toolName = mappedName;
+              if (ev.kind || ev.name || ev.title) {
+                const updatedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+                if (updatedName !== 'acp_run' || ev.kind) existing.toolName = updatedName;
+              }
               if (ev.output !== undefined) existing.output = ev.output;
               if (ev.isError) existing.isError = true;
               if (ev.status === 'failed') {
@@ -553,6 +806,15 @@ export class AcpDirectChatRunner {
       const durationMs = Math.max(0, settledAt - startedAt);
       const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - startedAt) : undefined;
       const finalText = result.text || (run.toolOrder.length > 0 ? '已完成外部操作。' : '');
+      const usage =
+        result.usage ??
+        (run.contextTokens !== undefined && run.contextWindow !== undefined
+          ? { used: run.contextTokens, size: run.contextWindow }
+          : undefined);
+      if (usage) {
+        this.rememberUsage(conversationId, usage.used, usage.size);
+        this.deps.onConversationContextTokens?.(conversationId, usage.used);
+      }
       await run.conversation.submit(
         {
           type: 'write',
@@ -568,12 +830,14 @@ export class AcpDirectChatRunner {
               durationMs,
               ...(ttftMs !== undefined ? { ttftMs } : {}),
               ...(run.toolOrder.length > 0 ? { toolCallCount: run.toolOrder.length } : {}),
+              ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
               at: settledAt,
             },
           },
         },
         ctx,
       );
+      run.lastTurnResult = { ok: true, text: finalText };
     } catch (error) {
       const isCancelled =
         run.cancelRequested ||
@@ -581,6 +845,10 @@ export class AcpDirectChatRunner {
         (error instanceof AcpClientError && error.code === 'cancelled');
 
       if (isCancelled) {
+        const usage =
+          run.contextTokens !== undefined && run.contextWindow !== undefined
+            ? { used: run.contextTokens, size: run.contextWindow }
+            : undefined;
         if (run.partial.trim()) {
           await run.conversation.submit(
             {
@@ -593,6 +861,7 @@ export class AcpDirectChatRunner {
                   agentId,
                   stopReason: 'cancelled',
                   durationMs: Math.max(0, Date.now() - startedAt),
+                  ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
                   at: Date.now(),
                 },
               },
@@ -611,6 +880,7 @@ export class AcpDirectChatRunner {
             ctx,
           );
         }
+        run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
         return;
       }
 
@@ -630,6 +900,7 @@ export class AcpDirectChatRunner {
         },
         ctx,
       );
+      run.lastTurnResult = { ok: false, text: '', error: message };
     }
   }
 
@@ -660,6 +931,8 @@ export class AcpDirectChatRunner {
       await this.abort(conversationId);
       await run.loopPromise?.catch(() => {});
     }
+    this.lastUsageByConversation.delete(conversationId);
+    this.bridge?.revokeConversation(conversationId);
     const oldSessionId = await this.readStoredSessionId(conversationId);
     if (oldSessionId && bot.acpAgentId) {
       await this.manager.evictSession(bot.acpAgentId, oldSessionId);
@@ -676,9 +949,11 @@ export class AcpDirectChatRunner {
       }
     }
     await Promise.all(ids.map((id) => this.abort(id)));
+    await this.bridge?.dispose();
   }
 
   dispose(): void {
     this.unhookCleanup();
+    void this.bridge?.dispose();
   }
 }

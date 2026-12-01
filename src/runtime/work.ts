@@ -129,6 +129,15 @@ export interface WorkDeps {
    * 一个「只是提示」的事件不该把它们变成 async。
    */
   noteActivity(botIds: string[]): void;
+  deliverAcpTaskMessage?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    mode: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+  }) => Promise<void> | void;
 }
 
 export class WorkService {
@@ -232,16 +241,17 @@ export class WorkService {
     const fromConversationId = input.fromConversationId;
     const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const now = Date.now();
+    const isAcpTarget = Boolean(target.acpAgentId?.trim());
     const models = this.deps.models;
-    const effectiveModel = target.model ?? models?.defaultModelRef();
+    const effectiveModel = isAcpTarget ? undefined : (target.model ?? models?.defaultModelRef());
     const supported = models
       ? (ref: ModelRef | string | undefined) => models.supportedThinkingLevels(ref)
       : () => [...THINKING_LEVELS];
     const clamp = models
       ? (ref: ModelRef | string | undefined, level: ThinkingLevel) => models.clampThinkingLevel(ref, level)
       : (_ref: ModelRef | string | undefined, level: ThinkingLevel) => level;
-    const thinkingLevel = effectiveThinkingLevel(target, effectiveModel, supported, clamp);
-    const rawContextWindow = effectiveModel ? models?.contextWindow(effectiveModel) : undefined;
+    const thinkingLevel = isAcpTarget ? undefined : effectiveThinkingLevel(target, effectiveModel, supported, clamp);
+    const rawContextWindow = !isAcpTarget && effectiveModel ? models?.contextWindow(effectiveModel) : undefined;
     const contextWindow =
       typeof rawContextWindow === 'number' && Number.isFinite(rawContextWindow) && rawContextWindow > 0
         ? Math.round(rawContextWindow)
@@ -264,7 +274,7 @@ export class WorkService {
       result: '',
       error: '',
       ...(effectiveModel ? { model: effectiveModel } : {}),
-      thinkingLevel,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       createdAt: now,
       updatedAt: now,
@@ -435,6 +445,42 @@ export class WorkService {
     await this.deps.threads.ensureAgentChange(execConversation);
     const text = renderPrompt('events/append', { task: { id: task.id }, text: neutralizeIdentityPrefixes(input.text) });
 
+    const executor = this.deps.store.getBot(task.toBotId);
+    if (executor?.acpAgentId?.trim()) {
+      const mode = input.mode === 'followUp' ? 'followUp' : input.mode === 'interrupt' ? 'interrupt' : 'steer';
+      await conversation.submit(
+        {
+          type: 'write',
+          requestId: changeRequestId(task.id, randomUUID()),
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: task.toBotId,
+              text: input.text,
+              direction: 'request',
+              taskId: task.id,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+      await this.deps.deliverAcpTaskMessage?.({
+        conversation,
+        conversationId: execConversation,
+        bot: executor,
+        modelPrompt: text,
+        displayText: input.text,
+        mode,
+        fromBotId: input.fromBotId,
+      });
+      return {
+        ok: true,
+        message: `已投递到任务 #${task.id} 的任务会话（${mode}）。`,
+      };
+    }
+
     let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
     if (input.mode === 'interrupt') {
@@ -570,6 +616,7 @@ export class WorkService {
       round,
       title: running.title,
       fromBotId: running.fromBotId,
+      executorBotId: running.toBotId,
       originConversationId: running.fromConversationId,
       dmConversationId: dm,
       sessionConversationId: session,
