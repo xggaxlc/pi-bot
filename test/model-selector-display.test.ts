@@ -39,7 +39,8 @@ interface StateFixture {
   pendingSettled: boolean;
 }
 
-const { resolveModelSelectorState, parseGlobalDefault, selectionPatch } = await importWeb<{
+const { resolveModelSelectorState, parseGlobalDefault, selectionPatch, modelSelectorScope, pendingForScope, errorForScope } =
+  await importWeb<{
   resolveModelSelectorState: (source: {
     runtimeModel?: ModelRefFixture | null;
     botModel?: ModelRefFixture | null;
@@ -55,6 +56,12 @@ const { resolveModelSelectorState, parseGlobalDefault, selectionPatch } = await 
     level?: string,
     fallbackLevel?: string,
   ) => { model: ModelRefFixture; thinkingLevel: string };
+  modelSelectorScope: (botId: string | null | undefined, conversationId: string | null | undefined) => string;
+  pendingForScope: (
+    pending: ({ scope: string } & { model: ModelRefFixture; thinkingLevel?: string }) | null,
+    scope: string,
+  ) => { model: ModelRefFixture; thinkingLevel?: string } | null;
+  errorForScope: (error: { scope: string; message: string } | null, scope: string) => string | null;
 }>('lib/modelSelectorState');
 const { modelKey } = await importWeb<{ modelKey: (model: { provider: string; id: string }) => string }>(
   'lib/modelIdentity',
@@ -217,6 +224,37 @@ test('选一个新模型时把档位按新模型钳一次', () => {
   );
 });
 
+test('切窗口（换会话 / 换 Bot）后，上一个窗口没回执的选择不得跟过来', () => {
+  // `ModelSelector` 在切 Bot / 切会话时不卸载，`pending` 是组件 state。用户在 A 会话点了模型（乐观显示），
+  // 马上切到 B：只有把「这次选择属于哪个窗口」记下来，B 才不会显示 A 的模型。
+  const scopeA = modelSelectorScope('bot-a', '11');
+  const scopeB = modelSelectorScope('bot-a', '22');
+  const scopeOtherBot = modelSelectorScope('bot-b', '11');
+  assert.notEqual(scopeA, scopeB, '同 Bot 换会话 = 换窗口');
+  assert.notEqual(scopeA, scopeOtherBot, '换 Bot = 换窗口');
+  assert.equal(modelSelectorScope('bot-a', null), modelSelectorScope('bot-a', undefined), '没会话不该因为 null/undefined 抖动');
+
+  const pendingA = { scope: scopeA, model: ref(PLAIN), thinkingLevel: 'off' };
+  const own = pendingForScope(pendingA, scopeA);
+  assert.deepEqual({ model: own?.model, thinkingLevel: own?.thinkingLevel }, { model: ref(PLAIN), thinkingLevel: 'off' }, '自己窗口的照常显示');
+  assert.equal(pendingForScope(pendingA, scopeB), null, 'B 会话看不到 A 的乐观选择');
+  assert.equal(pendingForScope(pendingA, scopeOtherBot), null, '另一个 Bot 也看不到');
+  assert.equal(pendingForScope(null, scopeA), null);
+
+  // 报错同样按窗口归属：A 的失败原因不该挂在 B 的菜单里。
+  assert.equal(errorForScope({ scope: scopeA, message: '切换失败' }, scopeA), '切换失败');
+  assert.equal(errorForScope({ scope: scopeA, message: '切换失败' }, scopeB), null);
+
+  // 落到显示上：B 窗口的显示必须以 B 的会话实际模型为准，不是 A 刚点的那个。
+  const state = resolveModelSelectorState({
+    runtimeModel: ref(REASONING),
+    availableModels: MODEL_LIST,
+    pending: pendingForScope(pendingA, scopeB),
+  });
+  assert.equal(state.source, 'runtime');
+  assert.equal(state.currentModelName, 'Test Reasoning');
+});
+
 test('底部的触发器（服务端渲染）显示会话实际模型，而不是 Bot 默认模型', async () => {
   const { ModelSelector } = await importWeb<{ ModelSelector: any }>('components/ModelSelector');
   const bot = {
@@ -273,6 +311,12 @@ test('选中的模型必须同时写 Bot 默认与当前会话；没有会话时
     /modelKey\(availableModels\[0\]\)/,
     '拿目录第一项冒充当前模型是这个 bug 的第二个来源',
   );
+  // 切窗口必须清掉上一个窗口的乐观显示 / 报错（组件在切 Bot、切会话时不卸载）。
+  assert.match(selector, /conversationId\?: string \| null/, '组件要拿到会话 id 才分得清窗口');
+  assert.match(selector, /modelSelectorScope\(activeBot\?\.id, conversationId\)/, '窗口键 = Bot + 会话');
+  assert.match(selector, /pendingForScope\(pending, scope\)/, '渲染时按窗口过滤乐观显示');
+  assert.match(selector, /\}, \[scope\]\)/, '窗口一变就清 pending / 错误');
+
   // 选择统一走 `onSelectModel`（它才知道要写会话 + Bot），失败要把乐观显示撤回去并说出来。
   assert.match(selector, /await onSelectModel\(patch\)/, '选择走统一回调');
   assert.match(selector, /setPending\(null\)/, '请求失败要把乐观显示撤掉');
@@ -286,6 +330,7 @@ test('选中的模型必须同时写 Bot 默认与当前会话；没有会话时
   assert.ok(botWrite > 0, 'Bot 默认照旧更新');
   assert.ok(threadWrite < botWrite, '会话先写、Bot 后写：反了会让 refreshMemory 把会话改回 Bot 默认');
   assert.match(bar, /if \(conversationId\) \{/, '没有会话（新窗口）时只写 Bot');
+  assert.match(bar, /<ModelSelector[\s\S]*?conversationId=\{conversationId\}/, '会话 id 要传到选择器（它靠这个分窗口）');
 
   const area = readWebSource('features/chat/ChatArea.tsx');
   assert.match(area, /conversationId=\{activeConversationId\}/, '把会话 id 传下去');

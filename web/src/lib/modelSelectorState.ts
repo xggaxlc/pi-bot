@@ -17,6 +17,36 @@ export interface ModelPickerPending {
   thinkingLevel?: ThinkingLevel;
 }
 
+/**
+ * 「哪个窗口」的稳定键：Bot + 会话。一个选择、一句报错都只属于按下它的那个窗口 ——
+ * 在 A 会话点了模型马上切到 B，A 的乐观显示不能跟过去（`ModelSelector` 切窗口时不卸载，状态会留着）。
+ */
+export function modelSelectorScope(
+  botId: string | null | undefined,
+  conversationId: string | null | undefined,
+): string {
+  return `${botId ?? ''}\u0000${conversationId ?? ''}`;
+}
+
+/** 带窗口归属的乐观选择 / 报错：渲染时按当前窗口过一道，别把上一个窗口的东西显示出来。 */
+export interface ScopedPending extends ModelPickerPending {
+  scope: string;
+}
+export interface ScopedError {
+  scope: string;
+  message: string;
+}
+
+/** 只返回属于 `scope` 的那一次乐观选择（别的窗口留下的一律当没有）。 */
+export function pendingForScope(pending: ScopedPending | null, scope: string): ModelPickerPending | null {
+  return pending && pending.scope === scope ? pending : null;
+}
+
+/** 同上，报错也一样按窗口过滤。 */
+export function errorForScope(error: ScopedError | null, scope: string): string | null {
+  return error && error.scope === scope ? error.message : null;
+}
+
 export interface ModelSelectorSource {
   /** 当前会话实际在跑的模型：`liveState.model`，即 `pi.agent.model`。 */
   runtimeModel?: ModelRef | null;

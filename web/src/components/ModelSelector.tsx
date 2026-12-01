@@ -13,7 +13,15 @@ import {
   thinkingLevelsOf,
   THINKING_LABELS,
 } from '../lib/modelThinking';
-import { resolveModelSelectorState, selectionPatch } from '../lib/modelSelectorState';
+import {
+  errorForScope,
+  modelSelectorScope,
+  pendingForScope,
+  resolveModelSelectorState,
+  selectionPatch,
+  type ScopedError,
+  type ScopedPending,
+} from '../lib/modelSelectorState';
 
 /** 一次模型 / 档位选择的回执：`ok: false` 时组件把乐观显示撤回去并把 `error` 写在菜单里。 */
 export interface ModelSelectionResult {
@@ -33,6 +41,8 @@ interface ModelSelectorProps {
   runtimeModel?: ModelRef | null;
   /** 当前会话实际用的思考档（`liveState.thinkingLevel`）。 */
   runtimeThinkingLevel?: ThinkingLevel | null;
+  /** 当前会话 id：窗口换了，上一个窗口没回执的选择 / 报错就不能再显示。 */
+  conversationId?: string | null;
   onManageModels?: () => void;
 }
 
@@ -42,22 +52,34 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   onSelectModel,
   runtimeModel,
   runtimeThinkingLevel,
+  conversationId,
   onManageModels,
 }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
-  /** 刚点、还没回执的那一次选择：先显示它，别出现「点完还是旧模型」而实际上已经切了。 */
-  const [pending, setPending] = useState<{ model: ModelRef; thinkingLevel?: ThinkingLevel } | null>(null);
-  /** 请求失败时让用户看见原因（静默失败比显示错模型更糟）。 */
-  const [selectError, setSelectError] = useState<string | null>(null);
+  /**
+   * 刚点、还没回执的那一次选择：先显示它，别出现「点完还是旧模型」而实际上已经切了。
+   * 它带着**窗口归属**（Bot + 会话）：这个组件在切 Bot / 切会话时不卸载，不做归属判断的话 A 会话的选择
+   * 会显示在 B 会话上，直到条件满足才消失。
+   */
+  const [pending, setPending] = useState<ScopedPending | null>(null);
+  /** 请求失败时让用户看见原因（静默失败比显示错模型更糟）；同样按窗口归属。 */
+  const [selectError, setSelectError] = useState<ScopedError | null>(null);
+  const scope = modelSelectorScope(activeBot?.id, conversationId);
+  // 切窗口时清掉属于上一个窗口的状态：归属判断已经保证不显示，这里连对象也不留（免得残留旧引用）。
+  useEffect(() => {
+    setPending(null);
+    setSelectError(null);
+  }, [scope]);
   const visibility = useSlice((state) => state.session.globalSettings[VISIBLE_MODELS_SETTING]);
   /** 全局默认模型 `model.default`（`provider/modelId`）：会话与 Bot 都没说自己用哪个时才是它。 */
   const globalDefault = useSlice((state) => state.session.globalSettings['model.default'] as string | undefined);
 
   // 实际模型追上 pending（服务端写完、SSE 把 `liveState` 推回来）时撤掉乐观值。
-  const pendingModel = pending?.model;
-  const pendingThinking = pending?.thinkingLevel;
+  const scopedPending = pendingForScope(pending, scope);
+  const pendingModel = scopedPending?.model;
+  const pendingThinking = scopedPending?.thinkingLevel;
   useEffect(() => {
     if (!pendingModel) return;
     if (
@@ -84,7 +106,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     botModel: activeBot.model,
     botThinkingLevel: activeBot.thinkingLevel,
     globalDefault,
-    pending,
+    pending: scopedPending,
     availableModels,
   });
   const {
@@ -100,7 +122,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const applySelection = (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }) => {
     // 只换档位时没有 `model`：乐观显示仍然需要「哪个模型 + 哪个新档」，用当前显示的那个。
     const model = patch.model ?? state.currentModelRef;
-    if (model) setPending({ model, thinkingLevel: patch.thinkingLevel ?? currentThinking });
+    if (model) setPending({ scope, model, thinkingLevel: patch.thinkingLevel ?? currentThinking });
     setSelectError(null);
     void (async () => {
       try {
@@ -108,14 +130,14 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (!result.ok) {
           // 会话那一侧没写进去：撤掉乐观值回到观察到的实际模型，别把界面留在假的新模型上。
           setPending(null);
-          setSelectError(result.error ?? '切换失败');
+          setSelectError({ scope, message: result.error ?? '切换失败' });
         } else if (result.error) {
           // 会话切成功了，只有 Bot 默认没保存：保留新显示（会话真的切了），只把原因说出来。
-          setSelectError(result.error);
+          setSelectError({ scope, message: result.error });
         }
       } catch (error) {
         setPending(null);
-        setSelectError(error instanceof Error ? error.message : '切换失败');
+        setSelectError({ scope, message: error instanceof Error ? error.message : '切换失败' });
       }
     })();
   };
@@ -223,12 +245,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             )}
           </div>
 
-          {selectError && (
+          {errorForScope(selectError, scope) && (
             <div
               role="alert"
               className="mb-1.5 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300"
             >
-              {selectError}
+              {errorForScope(selectError, scope)}
             </div>
           )}
 

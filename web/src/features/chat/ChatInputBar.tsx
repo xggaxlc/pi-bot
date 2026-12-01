@@ -591,6 +591,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
             activeBot={activeBot}
             availableModels={availableModels}
             onSelectModel={handleSelectModel}
+            conversationId={conversationId}
             runtimeModel={runtimeModel}
             runtimeThinkingLevel={runtimeThinkingLevel}
             onManageModels={onOpenProviders}
