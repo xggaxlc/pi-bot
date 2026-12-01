@@ -636,7 +636,7 @@ export class Platform {
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
   /** `share_workspace`（V-1）：一条只显示的 `app.workspace-share` entry，落在 Bot 的主对话里；逻辑在 `workspace-share.ts`。 */
   async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> {
-    return await shareWorkspaceImpl({ store: this.store, threads: this.threads, harness: () => this.harness }, input, options);
+    return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options);
   }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }

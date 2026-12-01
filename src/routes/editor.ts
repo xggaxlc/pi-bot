@@ -7,7 +7,6 @@
 //     **完全不变**（工作台 / 命令面板照旧打开 Bot 私有工作区或环境默认目录）；
 //   - `envId`：分享时捕获的运行环境。给了就用它，不再按会话 / Bot 默认环境推 —— 用户之后改了 Bot 默认环境，
 //     旧卡片也该打开当时那台机器。只校验「存在且启用」，不借它读任何配置。
-import fs from 'node:fs';
 import os from 'node:os';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Hono } from 'hono';
@@ -21,7 +20,7 @@ import {
 } from '../domain/editor-target.js';
 import { getEnvironment } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
-import { checkSharePath } from '../domain/workspace-path.js';
+import { checkSharePath, inspectLocalDirectory } from '../domain/workspace-path.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationIdOf } from '../runtime/ids.js';
@@ -62,20 +61,13 @@ async function conversationEnvId(
 }
 
 /**
- * 本机分享路径的检查：不存在（404）与「是文件不是目录」（400）给不同的码。
- * 其它读盘错误（权限、`ENOTDIR` 之类）也按 400 把原话带回去，不吞成「目录不存在」。
+ * 本机分享路径的检查：不存在给 404（空态），「不是目录」与「读不到」给 400（参数用错了）。
+ * 判定与文案在 `domain/workspace-path.ts`，与 `share_workspace` 共用一份 —— 两处说两种话就是两个真相。
  */
 function checkLocalDirectory(absPath: string): { status: 400 | 404; message: string } | undefined {
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(absPath);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'ENOENT') return { status: 404, message: `目录不存在：${absPath}` };
-    const detail = error instanceof Error ? error.message : String(error);
-    return { status: 400, message: `读不到这个目录：${absPath}（${detail}）` };
-  }
-  if (!stat.isDirectory()) return { status: 400, message: `不是目录：${absPath}` };
-  return undefined;
+  const problem = inspectLocalDirectory(absPath);
+  if (!problem) return undefined;
+  return { status: problem.reason === 'missing' ? 404 : 400, message: problem.message };
 }
 
 export function registerEditor(app: Hono, platform: Platform): void {

@@ -111,7 +111,7 @@
 </guidelines>
 </instructions>
 
-=== tools（30 个，紧凑 JSON 14562 字符；下面是格式化后的同一份）===
+=== tools（30 个，紧凑 JSON 14596 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -972,7 +972,7 @@
     "type": "function",
     "function": {
       "name": "share_workspace",
-      "description": "在聊天里发一张工作区卡片，只展示路径与备注：用户可一键在 VS Code 中打开或复制路径。",
+      "description": "在聊天里发一张工作区卡片，只展示路径与备注：用户可一键在 VS Code 中打开或复制路径。只能从 Bot 的主对话发；任务、分身、定时任务的执行会话里会被拒。",
       "parameters": {
         "type": "object",
         "properties": {

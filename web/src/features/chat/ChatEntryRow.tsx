@@ -218,7 +218,18 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
   if (entry.role === 'workspace-card' && entry.workspace) {
     // 工作区卡片（`share_workspace`）：路径 + 备注 + 「在 VS Code 中打开 / 复制路径」，链接由后端现算。
-    return <WorkspaceCard entry={entry} />;
+    // 与扩展交互卡同一处理：一张卡片渲染炸了只隔离它自己，不能把整条聊天记录打断。
+    return (
+      <ErrorBoundary
+        fallback={
+          <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
+            工作区卡片渲染失败，已自动隔离
+          </div>
+        }
+      >
+        <WorkspaceCard entry={entry} />
+      </ErrorBoundary>
+    );
   }
 
   if (entry.role === 'secret-request' && entry.secretRequest) {

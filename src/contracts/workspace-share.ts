@@ -16,6 +16,8 @@ export interface WorkspaceShareEntryData {
   botId: string;
   /** 分享时捕获的运行环境（`local` 或环境 id）：用户之后改 Bot 默认环境也不影响这张卡。 */
   envId: string;
+  /** 环境显示名（远程机器名；本机省略）。卡片徽标用它，不拿裸 id 给用户看。 */
+  envName?: string;
   /** 目标机器上的绝对路径（POSIX `/…`，远程也接受 Windows `C:\…`）。 */
   path: string;
   /** 一句备注（≤200 字），空则不带这个键。 */
@@ -28,6 +30,8 @@ export interface WorkspaceShareEntryData {
 export interface WorkspaceShareView {
   botId: string;
   envId: string;
+  /** 远程机器名（写作时捕获）；本机 / 旧数据没有这个键，前端按「本机」画。 */
+  envName?: string;
   path: string;
   note?: string;
 }

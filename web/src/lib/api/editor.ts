@@ -10,6 +10,10 @@ import { api } from './client';
  * 这个模块同时是这条链路上**用户可见文案的唯一来源**：目录来源怎么说、失败怎么说、404 算空态还是错误，
  * 工作台「工作区」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
  */
+/** 后端只说「要配别名」但没给 `hint` 时的默认句（工作台「工作区」区与聊天工作区卡片共用）。 */
+export const DEFAULT_ALIAS_HINT =
+  '这台机器还没配 SSH 别名：先在 ~/.ssh/config 里给它加一个 Host 别名，VS Code 才能连上。';
+
 export interface EditorTargetQuery {
   botId: string;
   /** 当前会话（可选）：后端据此判断这个 Bot 实际跑在哪个环境里。 */

@@ -4,6 +4,7 @@ import type { EditorOpenTarget } from '../../types';
 import {
   classifyProjectLoadError,
   copyProjectLink,
+  DEFAULT_ALIAS_HINT,
   fetchEditorTarget,
   openEditorUri,
   projectPathSourceLabel,
@@ -12,6 +13,9 @@ import {
   resolveProjectOpenMode,
 } from '../../lib/api';
 import { InspectorSection } from './InspectorSection';
+
+/** 默认别名提示的文案在 `lib/api/editor.ts`（与聊天里的工作区卡片共用）；这里保留原有导出名。 */
+export { DEFAULT_ALIAS_HINT };
 
 // 失败判定 / 空态抬头 / 打开方式 / 复制都已收进 `lib/api/editor.ts`（与 `App.tsx` 的命令面板共用一份），
 // 这里 re-export 保持既有 import（测试与调用方）不断。
@@ -43,9 +47,6 @@ export const PROJECT_SECTION_ID = 'project';
 export const PROJECT_NO_BOT_REASON = '还没有选中智能体';
 /** 触摸设备 / 窄屏时主按钮改成复制，旁边这句说明为什么。 */
 export const MOBILE_COPY_HINT = '手机请复制链接到电脑打开';
-/** 后端只说「要配别名」但没给 `hint` 时的默认句。 */
-export const DEFAULT_ALIAS_HINT =
-  '这台机器还没配 SSH 别名：先在 ~/.ssh/config 里给它加一个 Host 别名，VS Code 才能连上。';
 /** 点完主按钮后「已尝试唤起…」保留多久（协议拉起是异步的，浏览器不会回报）。 */
 export const LAUNCH_FEEDBACK_MS = 1500;
 /** 复制成功/失败的反馈保留多久。 */

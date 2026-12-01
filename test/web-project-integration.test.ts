@@ -470,7 +470,7 @@ test('移动降级是容器的活：copyOnly 来自 useCopyOnlyMode（粗指针 
   assert.match(textOf(SECTION, width), /window\.innerWidth/, '用 innerWidth 而不是猜');
 });
 
-test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，按钮文案只有两个来源（AST 只看真字符串）', () => {
+test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，「打开」文案只有三个来源（AST 只看真字符串）', () => {
   const mounts: string[] = [];
   for (const relPath of listWebSources()) {
     for (const mount of findMounts(relPath, 'ProjectSection')) mounts.push(`${relPath}:${mount.line}`);

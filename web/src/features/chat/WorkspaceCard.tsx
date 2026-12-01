@@ -16,9 +16,10 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, FolderGit2 } from 'lucide-react';
-import type { ThreadEntry } from '../../types';
+import type { EditorOpenTarget, ThreadEntry } from '../../types';
 import {
   copyProjectLink,
+  DEFAULT_ALIAS_HINT,
   editorTargetErrorMessage,
   fetchEditorTarget,
   openEditorUri,
@@ -35,11 +36,20 @@ export const WORKSPACE_CARD_TITLE = '工作区';
 /** 打开按钮的四种形态：还没点 / 正在取链接 / 打开失败（服务端原话）。 */
 export type WorkspaceOpenState = { status: 'idle' } | { status: 'opening' } | { status: 'error'; message: string };
 
-/** 环境徽标：`local` / 空串都算本机（与后端 `isLocalEnvId` 同一口径），其余显示环境 id。 */
-export function workspaceEnvLabel(envId: string | undefined): string {
+/**
+ * 环境徽标：优先用写作时捕获的环境名（远程机器名），没有就退回 id；`local` / 空串都算本机
+ * （与后端 `isLocalEnvId` 同一口径）。裸 id（`env-3f9a`）不该出现在用户眼前。
+ */
+export function workspaceEnvLabel(envId: string | undefined, envName?: string | null): string {
+  const name = (envName ?? '').trim();
+  if (name) return name;
   const value = (envId ?? '').trim();
   return !value || value === 'local' ? '本机' : value;
 }
+
+/** 唤起失败时的原话（浏览器不认 `vscode://` 协议处理器时不会报错，只会「点了没反应」）。 */
+export const WORKSPACE_LAUNCH_FAILED =
+  '没能唤起 VS Code：请先安装 VS Code 并允许浏览器打开 vscode:// 链接，或复制路径手动打开。';
 
 function readViewportWidth(): number | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -75,10 +85,52 @@ function useCopyOnlyMode(forced: boolean): boolean {
   return forced || copyOnly;
 }
 
+/**
+ * 一次「打开」的完整过程：取链接 → 交给浏览器 → 算提示。
+ *
+ * 抽成纯函数是为了能直接钉住三件事（容器层拿到 DOM 才能测，代价太大）：**一次点击只发一次请求**、
+ * 请求里带的是**分享时捕获的 `envId`**（不是当前会话 / Bot 默认环境）、失败时拿到的是服务端原话。
+ * 对象的形状也刻意与 `fetchEditorTarget` / `openEditorUri` 一致，容器默认真身、测试注入假实现。
+ */
+export interface WorkspaceOpenOutcome {
+  state: WorkspaceOpenState;
+  /** 后端给的提示（`requiresAlias` 或 `hint`）；没有就不显示。 */
+  hint?: string;
+}
+
+export async function openWorkspaceTarget(
+  request: { botId: string; path: string; envId: string },
+  deps: { fetchTarget?: typeof fetchEditorTarget; openUri?: (uri: string) => boolean } = {},
+): Promise<WorkspaceOpenOutcome> {
+  const fetchTarget = deps.fetchTarget ?? fetchEditorTarget;
+  const openUri = deps.openUri ?? openEditorUri;
+  let target: EditorOpenTarget;
+  try {
+    target = await fetchTarget(request);
+  } catch (error) {
+    return { state: { status: 'error', message: editorTargetErrorMessage(error) } };
+  }
+  const hint = workspaceTargetHint(target);
+  // 打开失败（浏览器不认协议处理器）也要说清，不能「点了没反应」。
+  return { state: openUri(target.vscodeUri) ? { status: 'idle' } : { status: 'error', message: WORKSPACE_LAUNCH_FAILED }, ...(hint ? { hint } : {}) };
+}
+
+/** 提示条该说什么：与工作台「工作区」区同一条口径（`requiresAlias` 或后端 `hint` 才有条）。 */
+export function workspaceTargetHint(target: EditorOpenTarget | null | undefined): string | null {
+  if (!target) return null;
+  const hint = typeof target.hint === 'string' ? target.hint.trim() : '';
+  if (!target.requiresAlias && !hint) return null;
+  return hint || DEFAULT_ALIAS_HINT;
+}
+
 export interface WorkspaceCardViewProps {
   path: string;
   note?: string;
   envId?: string;
+  /** 环境显示名（远程机器名）；本机 / 缺省时按 `envId` 画「本机」。 */
+  envName?: string;
+  /** 后端给的黄色提示条（要配 ssh 别名之类）；容器取到 target 之后才可能有。 */
+  hint?: string;
   /** 打开按钮的状态（容器持有；纯展示只看它画什么）。 */
   openState?: WorkspaceOpenState;
   /** 剪贴板反馈。 */
@@ -99,6 +151,8 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
   path,
   note,
   envId,
+  envName,
+  hint,
   openState = { status: 'idle' },
   copied = false,
   copyFailed = false,
@@ -119,7 +173,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
             className="inline-flex items-center px-1 py-0 rounded-full text-[9px] font-medium border border-[var(--border-subtle)] text-[var(--text-muted)]"
             data-workspace-env=""
           >
-            {workspaceEnvLabel(envId)}
+            {workspaceEnvLabel(envId, envName)}
           </span>
         </div>
 
@@ -177,6 +231,13 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
             </p>
           ) : null}
 
+          {/* 后端的提示（通常是「这台机器还没配 ssh 别名」）：与工作台「工作区」区同一句话。 */}
+          {hint ? (
+            <p data-ui="workspace-alias-hint" className="text-[10px] text-amber-700 dark:text-amber-300 leading-relaxed break-words">
+              {hint}
+            </p>
+          ) : null}
+
           {/* 失败原话（目录不存在 / 环境停用 / 连不上）：留在卡片里，不写假链接、不弹原生弹窗。 */}
           {errorMessage ? (
             <p data-ui="workspace-open-error" className="text-[10.5px] text-rose-600 dark:text-rose-400 leading-relaxed break-words">
@@ -217,6 +278,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
 }) => {
   const workspace = entry.workspace;
   const [openState, setOpenState] = useState<WorkspaceOpenState>({ status: 'idle' });
+  const [hint, setHint] = useState('');
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const copyOnly = useCopyOnlyMode(forceCopyOnly);
@@ -232,18 +294,14 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   const onOpen = useCallback(() => {
     if (!workspace) return;
     setOpenState({ status: 'opening' });
-    const done = (next: WorkspaceOpenState) => setOpenState(next);
     // 一次点击一次请求（按钮在飞时禁用）。`envId` 用分享时捕获的值：改过 Bot 默认环境也不该打开错机器。
-    fetchTarget({ botId: workspace.botId, path: workspace.path, envId: workspace.envId })
-      .then((target) => {
-        // 打开失败（浏览器不认协议处理器）也要说清，不能「点了没反应」。
-        done(
-          openUri(target.vscodeUri)
-            ? { status: 'idle' }
-            : { status: 'error', message: '没能唤起 VS Code：请先安装 VS Code 并允许浏览器打开 vscode:// 链接，或复制路径手动打开。' },
-        );
-      })
-      .catch((error: unknown) => done({ status: 'error', message: editorTargetErrorMessage(error) }));
+    void openWorkspaceTarget(
+      { botId: workspace.botId, path: workspace.path, envId: workspace.envId },
+      { fetchTarget, openUri },
+    ).then((outcome) => {
+      setOpenState(outcome.state);
+      setHint(outcome.hint ?? '');
+    });
   }, [fetchTarget, openUri, workspace]);
 
   const onCopy = useCallback(() => {
@@ -266,6 +324,8 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
       path={workspace.path}
       note={workspace.note}
       envId={workspace.envId}
+      envName={workspace.envName}
+      hint={hint}
       openState={openState}
       copied={copied}
       copyFailed={copyFailed}

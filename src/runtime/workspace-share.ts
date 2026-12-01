@@ -9,24 +9,26 @@
  *   1. **只在 Bot 的主对话**可用。任务会话、分身会话、定时任务的执行会话里调用直接拒 —— 那些会话属于某一次
  *      执行，卡片属于用户的聊天记录，写进去用户也看不见（`report_to_user` 在那些会话里是折进上一级卡片的，
  *      工作区卡片没有那样的折叠位置）。群聊入口还没有，先按「非主对话一律拒」处理。
- *   2. 路径必须在**目标机器**上的绝对路径。本机（`isLocalEnvId`）额外 `existsSync` + 目录检查；
- *      远程只校验环境存在且启用，**绝不在本机 stat 远程路径**（那会把「远程有、本机没有」判成失败）。
+ *   2. 路径必须在**目标机器**上的绝对路径。本机（`isLocalEnvId`）额外 stat 存在性；远程只校验环境存在且启用，
+ *      **绝不在本机 stat 远程路径**（那会把「远程有、本机没有」判成失败）。
  *   3. 路径可以在 Bot 私有目录（`bots/<id>/home`）之外：用户会让 Bot 去别的项目改代码，这里只记字符串，
  *      不移动、不复制、不读目录内容、不参与 `resolveCwd`。
+ *
+ * 判定「这是不是主对话」**只读会话文档**（`thread.kind === 'dm'`），不 `ensureDmThread`：后者会顺手把 DM 建出来，
+ * 于是「在别处被拒的一次调用」会凭空给这个 Bot 造一个空主对话（review 实测 threads 0 → 1）。
  */
-import fs from 'node:fs';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { ConversationId, Harness } from '@earendil-works/pi-durable';
+import type { Harness } from '@earendil-works/pi-durable';
 import type { BotConfig } from '../domain/types.js';
 import { getEnvironment } from '../domain/environments.js';
-import { WORKSPACE_NOTE_MAX, checkSharePath, clipShareNote } from '../domain/workspace-path.js';
+import { WORKSPACE_NOTE_MAX, checkSharePath, clipShareNote, inspectLocalDirectory } from '../domain/workspace-path.js';
 import type { WorkspaceShareEntryData } from '../contracts/workspace-share.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { conversationIdOf } from './ids.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from './session-kind.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -60,16 +62,16 @@ export interface WorkspaceShareResult {
   entryId?: string;
 }
 
+/** 只读会话文档，不建会话（见文件头第 3 段）。 */
 export interface WorkspaceShareDeps {
   store: { getBot(botId: string): BotConfig | undefined };
-  threads: { ensureDmThread(botId: string): Promise<{ id: ConversationId }> };
   harness: () => Harness;
 }
 
 const NO_BOT_MESSAGE = '无法确定当前 Bot。这次没有写出。';
 const WRITE_FAILED_MESSAGE = '工作区卡片没有写出：会话写入失败。请稍后重试，或直接把路径写在回复里。';
 
-/** 非主对话的拒绝文案：说清是哪种会话，并给出下一步（模型只会在那里读到这句话）。 */
+/** 不是主对话时的拒绝文案：说清是哪种会话，并给出下一步（模型只会在那里读到这句话）。 */
 export function workspaceShareSessionRefusal(thread: Pick<ThreadDoc, 'taskId' | 'kind'> | undefined): string {
   const tail = '这次没有写出。';
   if (isRoutineWorkerSession(thread)) {
@@ -84,25 +86,11 @@ export function workspaceShareSessionRefusal(thread: Pick<ThreadDoc, 'taskId' | 
   return `工作区卡片只能在 Bot 的主对话里发（这次调用来自其他会话）。${tail}`;
 }
 
-/** 本机目录检查：存在且是目录。返回 `undefined` = 通过。 */
-export function checkLocalWorkspaceDirectory(absPath: string): string | undefined {
-  let stat: fs.Stats;
-  try {
-    if (!fs.existsSync(absPath)) return `目录不存在：「${absPath}」。这次没有写出。`;
-    stat = fs.statSync(absPath);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return `读不到这个目录：「${absPath}」（${detail}）。这次没有写出。`;
-  }
-  if (!stat.isDirectory()) return `这不是目录：「${absPath}」是一个文件或设备。这次没有写出。`;
-  return undefined;
-}
-
 /**
  * 分享一个工作区目录：写一条 `app.workspace-share`（`type: 'write'`，无 `model`，不进模型上下文）。
  *
  * 顺序是刻意的：先认会话（非主对话直接拒，连路径都不校验 —— 那些会话里写不出卡片，校验通过也没意义），
- * 再校验参数与机器，最后才碰 harness。
+ * 再校验参数与机器，最后才写。
  */
 export async function shareWorkspace(
   deps: WorkspaceShareDeps,
@@ -114,8 +102,7 @@ export async function shareWorkspace(
   if (!bot) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
 
   const source = String(input.conversationId ?? '');
-  const dmId = conversationKey((await deps.threads.ensureDmThread(bot.id)).id);
-  /** 读会话文档；读不出来当「没有文档」（这条链路不该因为读不到文档就 500）。 */
+  /** 读会话文档；读不出来当「没有文档」（这条链路不该因为读不到文档就 500，也不该顺手建一个会话）。 */
   const snapshot = async (): Promise<ThreadDoc | undefined> => {
     try {
       return await deps.harness().snapshot(AppThread, conversationIdOf(source), ctx);
@@ -123,32 +110,32 @@ export async function shareWorkspace(
       return undefined;
     }
   };
-  if (source !== dmId) {
-    // 拒绝文案要按会话类型说（定时 / 分身 / 任务），所以这里才去读会话文档。
-    return { ok: false, code: 'bad_session', message: workspaceShareSessionRefusal(await snapshot()) };
+
+  const thread = await snapshot();
+  // 会话 id 由调用方给：文档里的 botId 对不上就不能写（否则 B 的卡片会落进 A 的聊天）。
+  if (thread?.botId && thread.botId !== bot.id) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+  if (thread?.kind !== 'dm') {
+    return { ok: false, code: 'bad_session', message: workspaceShareSessionRefusal(thread) };
   }
 
   const checked = checkSharePath(input.path);
   if (!checked.ok) return { ok: false, code: 'bad_args', message: `${checked.message}这次没有写出。` };
   const path = checked.path;
 
-  const thread = await snapshot();
-  // 会话 id 由调用方给：文档里的 botId 对不上就不能写（否则 B 的卡片会落进 A 的聊天）。
-  if (thread?.botId && thread.botId !== bot.id) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
-
   // 环境与「工作区」区同一条解析链：会话 `env` ?? Bot 的 `defaultEnv` ?? `local`。
-  const envId = resolveConversationEnvId(thread?.env, bot.defaultEnv);
-  let envLabel = '本机';
+  const envId = resolveConversationEnvId(thread.env, bot.defaultEnv);
+  /** 卡片上显示的环境名（远程机器名；本机留空，前端按「本机」画）。 */
+  let envName = '';
   if (isLocalEnvId(envId)) {
-    const failure = checkLocalWorkspaceDirectory(path);
-    if (failure) return { ok: false, code: 'no_dir', message: failure };
+    const problem = inspectLocalDirectory(path);
+    if (problem) return { ok: false, code: 'no_dir', message: `${problem.message}。这次没有写出。` };
   } else {
     const env = getEnvironment(envId);
     if (!env || env.enabled === false) {
       return { ok: false, code: 'no_env', message: `运行环境「${envId}」不存在或已停用，这次没有写出。` };
     }
     // 远程路径只做形状校验（上面已经做过），不在本机 stat：那会把「远程有、本机没有」判成失败。
-    envLabel = env.name || envId;
+    envName = env.name || envId;
   }
 
   const note = clipShareNote(input.note);
@@ -157,6 +144,7 @@ export async function shareWorkspace(
     botId: bot.id,
     envId,
     path,
+    ...(envName ? { envName } : {}),
     ...(note ? { note } : {}),
     at: now,
   };
@@ -174,7 +162,7 @@ export async function shareWorkspace(
       ok: true,
       code: 'written',
       message:
-        `已在这条聊天发出工作区卡片：${path}（${envLabel}）。` +
+        `已在这条聊天发出工作区卡片：${path}（${envName || '本机'}）。` +
         '卡片只展示路径与备注，不贴代码；用户可一键在 VS Code 中打开或复制路径。' +
         (clipped ? `备注超过 ${WORKSPACE_NOTE_MAX} 字，超出部分已省略。` : ''),
       ...(entryId === undefined ? {} : { entryId }),

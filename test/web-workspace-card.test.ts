@@ -2,22 +2,37 @@
  * 聊天里的工作区卡片（V-1）前端：静态渲染 + 取数查询串的编码 + 接线（`role: 'workspace-card'` 真的画成这张卡）。
  *
  * 基座是 `test/helpers/web.ts`（`react-dom/server.renderToStaticMarkup`）：不跑 effect、不处理点击。所以
- * 「移动端退化成复制」靠受控 prop `copyOnly`，「打开失败」靠受控 `openState` —— 点一次只发一次请求、剪贴板
- * 兜底这些 handler 行为不在这里模拟（与工作台「工作区」区同一套既有用例的取舍）。
+ * 「移动端退化成复制」靠受控 prop `copyOnly`，「打开失败」靠受控 `openState`；点击那一段的逻辑抽成了纯函数
+ * `openWorkspaceTarget()`，直接喂假 `fetchTarget` / `openUri` 钉住「一次点击一次请求、带分享时捕获的 envId、
+ * 失败给服务端原话」。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, renderUi } from './helpers/web.js';
 
-const { WorkspaceCardView, WorkspaceCard, workspaceEnvLabel, WORKSPACE_CARD_TITLE, WORKSPACE_CARD_MOBILE_HINT } =
-  await importWeb<{
-    WorkspaceCardView: any;
-    WorkspaceCard: any;
-    workspaceEnvLabel: (envId?: string) => string;
-    WORKSPACE_CARD_TITLE: string;
-    WORKSPACE_CARD_MOBILE_HINT: string;
-  }>('features/chat/WorkspaceCard');
+const {
+  WorkspaceCardView,
+  WorkspaceCard,
+  workspaceEnvLabel,
+  workspaceTargetHint,
+  openWorkspaceTarget,
+  WORKSPACE_CARD_TITLE,
+  WORKSPACE_CARD_MOBILE_HINT,
+  WORKSPACE_LAUNCH_FAILED,
+} = await importWeb<{
+  WorkspaceCardView: any;
+  WorkspaceCard: any;
+  workspaceEnvLabel: (envId?: string, envName?: string | null) => string;
+  workspaceTargetHint: (target: any) => string | null;
+  openWorkspaceTarget: (
+    request: { botId: string; path: string; envId: string },
+    deps?: { fetchTarget?: any; openUri?: (uri: string) => boolean },
+  ) => Promise<{ state: { status: string; message?: string }; hint?: string }>;
+  WORKSPACE_CARD_TITLE: string;
+  WORKSPACE_CARD_MOBILE_HINT: string;
+  WORKSPACE_LAUNCH_FAILED: string;
+}>('features/chat/WorkspaceCard');
 const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
 const { editorTargetPath, PROJECT_PATH_SOURCE_LABELS, projectPathSourceLabel } = await importWeb<{
   editorTargetPath: (query: { botId: string; conversationId?: string | null; path?: string | null; envId?: string | null }) => string;
@@ -83,11 +98,84 @@ test('复制成功反馈：按钮文案变「已复制」', async () => {
   assert.ok(html.includes('已复制'));
 });
 
-test('环境徽标：local / 空串都是「本机」，其余原样显示环境 id', () => {
+test('环境徽标：有环境名就用环境名（裸 id 不给用户看）；local / 空串算本机', () => {
   assert.equal(workspaceEnvLabel('local'), '本机');
   assert.equal(workspaceEnvLabel(''), '本机');
   assert.equal(workspaceEnvLabel(undefined), '本机');
   assert.equal(workspaceEnvLabel('jp-arm'), 'jp-arm');
+  assert.equal(workspaceEnvLabel('env-3f9a', '甲骨文日本'), '甲骨文日本', '有名字时优先名字');
+  assert.equal(workspaceEnvLabel('env-3f9a', '   '), 'env-3f9a', '名字是空白就退回 id');
+  // 视图层真的用它：徽标里出现的是环境名，不是 id。
+  return render({ envId: 'env-3f9a', envName: '甲骨文日本' }).then((html) => {
+    assert.ok(html.includes('甲骨文日本'));
+    assert.ok(!html.includes('env-3f9a'), '裸 id 不该出现在卡片上');
+  });
+});
+
+test('提示条：后端给了 hint / 要求配别名时显示，与工作台「工作区」区同一句话', async () => {
+  assert.equal(workspaceTargetHint(null), null);
+  assert.equal(workspaceTargetHint({ requiresAlias: false, hint: '' }), null);
+  assert.equal(workspaceTargetHint({ requiresAlias: false, hint: '  要配别名  ' }), '要配别名');
+  const fallback = workspaceTargetHint({ requiresAlias: true, hint: '' });
+  assert.ok(fallback && fallback.includes('~/.ssh/config'), '只说「要配别名」时给默认句');
+
+  const html = await render({ hint: '这台机器还没配 SSH 别名' });
+  assert.ok(html.includes('data-ui="workspace-alias-hint"'));
+  assert.ok(html.includes('这台机器还没配 SSH 别名'));
+  const bare = await render({});
+  assert.ok(!bare.includes('data-ui="workspace-alias-hint"'), '没提示时不占位置');
+});
+
+test('容器层逻辑：一次点击只发一次请求，且带分享时捕获的 envId', async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const opened: string[] = [];
+  const outcome = await openWorkspaceTarget(
+    { botId: 'bot-a', path: PATH, envId: 'jp-arm' },
+    {
+      fetchTarget: async (query: Record<string, unknown>) => {
+        calls.push(query);
+        return { vscodeUri: 'vscode://vscode-remote/ssh-remote+jp-arm/srv/app', requiresAlias: false, hint: '' };
+      },
+      openUri: (uri: string) => {
+        opened.push(uri);
+        return true;
+      },
+    },
+  );
+
+  assert.equal(calls.length, 1, '一次点击只能有一次取数');
+  assert.deepEqual(calls[0], { botId: 'bot-a', path: PATH, envId: 'jp-arm' }, 'envId 用分享时捕获的那个');
+  assert.deepEqual(opened, ['vscode://vscode-remote/ssh-remote+jp-arm/srv/app'], '链接原样交给浏览器');
+  assert.equal(outcome.state.status, 'idle');
+  assert.equal(outcome.hint, undefined);
+});
+
+test('容器层逻辑：服务端失败 → 服务端原话；唤起失败 → 单独的提示，都不重试', async () => {
+  let calls = 0;
+  const serverError = await openWorkspaceTarget(
+    { botId: 'bot-a', path: PATH, envId: 'local' },
+    {
+      fetchTarget: async () => {
+        calls += 1;
+        throw Object.assign(new Error('目录不存在：/srv/gone'), { status: 404, payload: { error: '目录不存在：/srv/gone' } });
+      },
+      openUri: () => true,
+    },
+  );
+  assert.equal(calls, 1);
+  assert.equal(serverError.state.status, 'error');
+  assert.match(serverError.state.message ?? '', /目录不存在：\/srv\/gone/, '显示服务端原话');
+
+  const launchFailed = await openWorkspaceTarget(
+    { botId: 'bot-a', path: PATH, envId: 'local' },
+    {
+      fetchTarget: async () => ({ vscodeUri: 'vscode://file/x', requiresAlias: true, hint: '' }),
+      openUri: () => false,
+    },
+  );
+  assert.equal(launchFailed.state.status, 'error');
+  assert.equal(launchFailed.state.message, WORKSPACE_LAUNCH_FAILED);
+  assert.ok(launchFailed.hint && launchFailed.hint.includes('~/.ssh/config'), '唤起失败也要提示要配别名');
 });
 
 test('接线：role=workspace-card 的行画成工作区卡片（不落到普通气泡）', async () => {

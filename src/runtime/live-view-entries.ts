@@ -199,18 +199,25 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   if (record.kind === 'app.workspace-share') {
     // `share_workspace`（V-1）：工作区卡片。和 `app.bot-file` 一样是只显示的 write（无 `model`），所以必须在
     // 「没有 model 就没什么可渲染」那道门之前读 `data`。没有路径的条目画不出卡片，直接不显示（不留空白框）。
-    const data = (record.data ?? {}) as { botId?: unknown; envId?: unknown; path?: unknown; note?: unknown };
+    const data = (record.data ?? {}) as {
+      botId?: unknown;
+      envId?: unknown;
+      envName?: unknown;
+      path?: unknown;
+      note?: unknown;
+    };
     const path = typeof data.path === 'string' ? data.path.trim() : '';
     if (!path) return undefined;
     const botId = typeof data.botId === 'string' ? data.botId : '';
     const envId = typeof data.envId === 'string' ? data.envId : '';
+    const envName = typeof data.envName === 'string' && data.envName.trim() ? data.envName.trim() : undefined;
     const note = typeof data.note === 'string' && data.note.trim() ? data.note.trim() : undefined;
     return {
       ...base,
       role: 'workspace-card',
       // 正文就是路径：复制、无障碍朗读、搜索都不必再知道卡片内部结构。
       text: path,
-      workspace: { botId, envId, path, ...(note ? { note } : {}) },
+      workspace: { botId, envId, path, ...(envName ? { envName } : {}), ...(note ? { note } : {}) },
     };
   }
   if (record.kind === 'app.bot-message') {
