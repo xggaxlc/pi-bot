@@ -7,6 +7,7 @@ import { loadCompactionSettings } from '../domain/compaction.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
+import { listAcpAgentsStatus } from '../runtime/acp-manager.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
 import type { BotPurgeResult } from '../runtime/delete-cascade.js';
 import { createZip } from '../util/zip.js';
@@ -87,6 +88,21 @@ const reorderBotsSchema = obj({
   groupId: opt(nullable(str())),
   botIds: arr(str(), { minItems: 1, uniqueItems: true }),
 });
+
+/**
+ * `acpModel` 只能指向该 ACP 智能体**探测到的**模型之一。探测缓存为空（还没测过）时放行：那时无从判断，拒绝会把
+ * 「先填模型再探测」的正常流程堵死；真填错也会在运行时回落成会话初始模型。
+ */
+function validateAcpModel(agentId: string | undefined, acpModel: string | undefined): string | undefined {
+  if (!agentId || !acpModel) return undefined;
+  const status = listAcpAgentsStatus().find((item) => item.id === agentId);
+  const models = status?.models ?? [];
+  if (models.length === 0) return undefined;
+  if (models.some((model) => model.id === acpModel)) return undefined;
+  return `ACP 模型 "${acpModel}" 不在智能体 "${agentId}" 的可用列表（${models
+    .map((model) => model.id)
+    .join(', ')}）中`;
+}
 
 /**
  * `?purgeConversations=` 的解析（R-17 段 2 / D204）。
@@ -174,6 +190,8 @@ export function registerBots(app: Hono, platform: Platform): void {
       return c.json({ error: `ACP 智能体 "${acpAgentId}" 不存在` }, 400);
     }
     const acpModel = typeof body.acpModel === 'string' && body.acpModel.trim() ? body.acpModel.trim() : undefined;
+    const acpModelError = validateAcpModel(acpAgentId, acpModel);
+    if (acpModelError) return c.json({ error: acpModelError }, 400);
     const acpThinkingLevel =
       typeof body.acpThinkingLevel === 'string' && body.acpThinkingLevel.trim()
         ? body.acpThinkingLevel.trim()
@@ -199,6 +217,10 @@ export function registerBots(app: Hono, platform: Platform): void {
             acpModel,
             acpThinkingLevel,
             group: body.group ?? null,
+            // An ACP bot runs an external CLI as this user; a template's `security`/`approvalMode` was written for a
+            // model-driven bot, so it is not carried over — the delegate path keeps the global policy and its own
+            // per-call `acp.delegate` approval.
+            ...(acpAgentId ? { inheritSecurity: false } : {}),
           })
         : platform.store.createBot({
             name: body.name,
@@ -264,6 +286,10 @@ export function registerBots(app: Hono, platform: Platform): void {
           ? patch.acpThinkingLevel.trim()
           : undefined;
     }
+    const nextAcpAgentId = 'acpAgentId' in patch ? patch.acpAgentId : existing.acpAgentId;
+    const nextAcpModel = 'acpModel' in patch ? patch.acpModel : existing.acpModel;
+    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel);
+    if (acpModelError) return c.json({ error: acpModelError }, 400);
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;
     if ('pinned' in patch) {

@@ -107,6 +107,23 @@ export function registerAcp(app: Hono, platform: Platform): void {
   app.delete('/api/acp/:id', async (c) => {
     const id = decodeParam(c.req.param('id'));
     if (!id) return c.json({ error: '智能体 ID 不能为空' }, 400);
+    // Deleting an agent that a bot still drives directly would leave that bot pointing at nothing: every message to it
+    // would fail with "未找到 ACP 智能体". Refuse and name the bots instead of cascading silently.
+    const boundBots = platform.store
+      .listBots()
+      .filter((bot) => bot.acpAgentId?.trim() === id)
+      .map((bot) => ({ id: bot.id, name: bot.name }));
+    if (boundBots.length > 0) {
+      return c.json(
+        {
+          error: `ACP 智能体 "${id}" 仍被 ${boundBots.length} 个智能体直连使用：${boundBots
+            .map((bot) => bot.name)
+            .join('、')}。请先在对应智能体的设置里解除绑定，再删除。`,
+          bots: boundBots,
+        },
+        409,
+      );
+    }
     try {
       const deleted = await removeAcpAgent(id);
       if (!deleted) {

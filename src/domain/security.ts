@@ -15,6 +15,7 @@ export const CAPABILITIES: Capability[] = [
   'bot.message',
   'memory.write.user',
   'platform.write',
+  'acp.delegate',
   'skill.promote',
   'extension.manage',
   'extension.tool.read',
@@ -25,10 +26,11 @@ export const CAPABILITIES: Capability[] = [
  * Capabilities that are never allowed silently (D219): no preset — `open` included — no bot override, no bot-level
  * 「不审批」 and no 「始终允许」 turns them into `allow`; at best they `ask`, every time. An explicit `deny` (a bot
  * override rule) still refuses without an approval card — the exception is "never silently allowed", not
- * "never forbidden". A narrow exception to "open lets everything through": `skill.promote` writes the
- * instance-shared skills root that every bot reads.
+ * "never forbidden". Narrow exceptions to "open lets everything through": `skill.promote` writes the
+ * instance-shared skills root that every bot reads, and `acp.delegate` hands a whole task to an external CLI that
+ * runs as this same user — outside the platform's fs/shell sandbox — so delegating is never a silent side effect.
  */
-export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote']);
+export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote', 'acp.delegate']);
 
 /** The three presets from the architecture review. */
 export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decision>> = {
@@ -43,6 +45,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'deny',
+    'acp.delegate': 'ask',
     'skill.promote': 'ask',
     'extension.manage': 'ask',
     'extension.tool.read': 'ask',
@@ -59,6 +62,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'ask',
+    'acp.delegate': 'ask',
     'skill.promote': 'ask',
     'extension.manage': 'ask',
     'extension.tool.read': 'allow',
@@ -75,7 +79,8 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'allow',
-    // D219: the one capability `open` does not let through.
+    // D219: the capabilities `open` does not let through silently.
+    'acp.delegate': 'ask',
     'skill.promote': 'ask',
     'extension.manage': 'allow',
     'extension.tool.read': 'allow',

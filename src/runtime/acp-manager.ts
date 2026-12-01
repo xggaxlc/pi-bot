@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { PATHS } from '../config.js';
@@ -36,6 +37,7 @@ import type {
 import {
   ACP_AUTH_REQUIRED_MESSAGE,
   ACP_DEFAULT_TIMEOUT_SEC,
+  ACP_MAX_TIMEOUT_SEC,
   loadAcpConfig,
   normalizeAcpAgentInput,
   saveAcpConfig,
@@ -45,9 +47,43 @@ import { createLogger } from '../log.js';
 const log = createLogger('acp-manager');
 
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
+/** `session/new` / `session/load` on a cold CLI is slower than a probe: 45s, not the probe's 15s. */
+const SESSION_CREATE_TIMEOUT_MS = 45_000;
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
+/** How many hot ACP sessions one manager keeps alive. Each is a whole external CLI process. */
+const DEFAULT_MAX_WARM_SESSIONS = 8;
 const MAX_STDERR_BYTES = 4096;
-const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think', 'fetch']);
+/** `fetch` used to be here: a URL fetch is an outbound request, not a read, so `read_only` must not allow it. */
+const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think']);
+
+/**
+ * Environment keys that belong to the platform and must never reach an external ACP CLI. `PI_BOT_DATA` alone hands it
+ * every bot's memory, the secrets vault and the runtime DB; `PI_MODELS_PATH` / `PI_ACP_CONFIG_PATH` are our config
+ * pointers; `PI_BOT_EXT_*` are extension trust boundaries. Provider keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, …) are
+ * deliberately kept: the CLI needs its own login. Pattern-matched so future `PI_BOT_*` additions are covered by default.
+ */
+export function isPlatformOnlyEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return (
+    upper === 'PI_BOT_DATA' ||
+    upper.startsWith('PI_BOT_') ||
+    upper === 'PI_MODELS_PATH' ||
+    upper === 'PI_ACP_CONFIG_PATH' ||
+    upper === 'PI_MCP_CONFIG_PATH'
+  );
+}
+
+/** The child environment of every ACP process: our own env minus platform-only keys, then the agent's `env`. */
+export function buildAcpChildEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!isPlatformOnlyEnvKey(key)) env[key] = value;
+  }
+  for (const [key, value] of Object.entries(extraEnv ?? {})) {
+    if (!isPlatformOnlyEnvKey(key)) env[key] = value;
+  }
+  return env;
+}
 
 type AcpChildProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -98,6 +134,10 @@ export interface AcpClientManagerOptions {
   now?: () => number;
   idleTtlMs?: number;
   probeTimeoutMs?: number;
+  /** Wall clock for `session/new` and `session/load` (default 45s). */
+  sessionCreateTimeoutMs?: number;
+  /** Upper bound on live warm sessions across all agents; the least recently used one is evicted first. */
+  maxWarmSessions?: number;
   clientVersion?: string;
 }
 
@@ -172,6 +212,17 @@ const THINKING_FALLBACK_ORDER: Record<string, readonly string[]> = {
 };
 
 /**
+ * `max` / `off` / `minimal` are **platform** thinking levels. An ACP agent speaks its own vocabulary
+ * (`low`/`medium`/`high`/`xhigh`) and used to be sent the raw platform word — which either errored or silently did
+ * nothing. Map ours to the closest ACP word *before* matching, so the raw word never goes out.
+ */
+const PLATFORM_ONLY_THINKING: Record<string, string> = {
+  max: 'xhigh',
+  off: 'low',
+  minimal: 'low',
+};
+
+/**
  * 将请求的思考等级对齐到当前模型实际支持的选项；若不在支持列表内则按既定降级顺序回退，仍不匹配时返回 `undefined` 以跳过设置。
  */
 export function resolveThinkingValue(
@@ -180,18 +231,23 @@ export function resolveThinkingValue(
 ): string | undefined {
   const trimmed = requested.trim();
   if (!trimmed) return undefined;
-  if (supported.length === 0) return trimmed;
-
   const lower = trimmed.toLowerCase();
-  const exact = supported.find((opt) => opt.id === trimmed || opt.id.toLowerCase() === lower);
+  const normalized = PLATFORM_ONLY_THINKING[lower] ?? lower;
+  const find = (value: string): AcpOptionChoiceView | undefined => {
+    const wanted = value.toLowerCase();
+    return supported.find((opt) => opt.id === value) ?? supported.find((opt) => opt.id.toLowerCase() === wanted);
+  };
+  // No advertised choices: send the normalized word, never the platform-only one.
+  if (supported.length === 0) return normalized;
+
+  const exact = find(normalized);
   if (exact) return exact.id;
 
-  const fallbacks = THINKING_FALLBACK_ORDER[lower];
-  if (fallbacks) {
-    for (const candidate of fallbacks) {
-      const hit = supported.find((opt) => opt.id.toLowerCase() === candidate);
-      if (hit) return hit.id;
-    }
+  const fallbacks = THINKING_FALLBACK_ORDER[normalized] ?? [];
+  for (const candidate of fallbacks) {
+    // Fallback candidates are normalized too: a downgrade must not land on `minimal`/`off` either.
+    const hit = find(PLATFORM_ONLY_THINKING[candidate] ?? candidate);
+    if (hit) return hit.id;
   }
   return undefined;
 }
@@ -335,15 +391,57 @@ function writeProbeCacheAtomically(cachePath: string, entries: Record<string, Pe
   }
 }
 
+/**
+ * Probe-cache writes are coalesced (500ms): a running session emits `config_option_update` notifications that each used
+ * to rewrite the whole JSON file. Buffered per cache path and merged into the file on flush, so concurrent agents do not
+ * clobber each other's keys either.
+ */
+const PROBE_CACHE_FLUSH_MS = 500;
+const pendingProbeWrites = new Map<string, Map<string, PersistedProbeSummary>>();
+let probeFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+function flushProbeCacheWrites(): void {
+  probeFlushTimer = undefined;
+  const pending = new Map(pendingProbeWrites);
+  pendingProbeWrites.clear();
+  for (const [cachePath, entries] of pending) {
+    try {
+      const onDisk = readProbeCache(cachePath);
+      for (const [agentId, summary] of entries) onDisk[agentId] = summary;
+      writeProbeCacheAtomically(cachePath, onDisk);
+    } catch (error) {
+      log.warn(`ACP probe cache write failed (${cachePath})`, error);
+    }
+  }
+}
+
+/** Write everything still buffered right now (explicit probes, shutdown, tests). */
+export function flushAcpProbeCache(): void {
+  if (probeFlushTimer) {
+    clearTimeout(probeFlushTimer);
+    probeFlushTimer = undefined;
+  }
+  flushProbeCacheWrites();
+}
+
 function persistProbeSummary(customPath: string | undefined, agentId: string, summary: ProbeSummary): void {
   const cachePath = resolveProbeCachePath(customPath);
-  const entries = readProbeCache(cachePath);
-  entries[agentId] = toPersistedProbeSummary(summary);
-  writeProbeCacheAtomically(cachePath, entries);
+  let bucket = pendingProbeWrites.get(cachePath);
+  if (!bucket) {
+    bucket = new Map<string, PersistedProbeSummary>();
+    pendingProbeWrites.set(cachePath, bucket);
+  }
+  bucket.set(agentId, toPersistedProbeSummary(summary));
+  if (!probeFlushTimer) {
+    probeFlushTimer = setTimeout(flushProbeCacheWrites, PROBE_CACHE_FLUSH_MS);
+    probeFlushTimer.unref?.();
+  }
 }
 
 function deletePersistedProbeSummary(customPath: string | undefined, agentId: string): void {
   const cachePath = resolveProbeCachePath(customPath);
+  // Drop a buffered summary too, otherwise the pending flush would resurrect the deleted agent.
+  pendingProbeWrites.get(cachePath)?.delete(agentId);
   if (!fs.existsSync(cachePath)) return;
   const entries = readProbeCache(cachePath);
   if (!(agentId in entries)) return;
@@ -356,6 +454,7 @@ interface WarmSessionEntry {
   agentId: string;
   sessionId: string;
   cwd: string;
+  customPath?: string;
   child: AcpChildProcess;
   connection: ClientConnection;
   init: InitializeResponse;
@@ -580,6 +679,47 @@ async function runWithTimeout<T>(
   }
 }
 
+/**
+ * The effective prompt timeout: the caller's value (possibly model-supplied via `acp_run.timeout`) clamped to
+ * `1..ACP_MAX_TIMEOUT_SEC`; the agent's configured timeout is only the default.
+ */
+export function resolvePromptTimeoutSec(
+  requestedSec: number | undefined,
+  configuredSec: number | undefined,
+): number {
+  const requested =
+    requestedSec !== undefined && Number.isFinite(requestedSec) ? Math.floor(requestedSec) : undefined;
+  return Math.min(
+    ACP_MAX_TIMEOUT_SEC,
+    Math.max(1, requested ?? configuredSec ?? ACP_DEFAULT_TIMEOUT_SEC),
+  );
+}
+
+/**
+ * Signals the child's **whole process group**. Spawned with `detached: true` it is its own group leader, so `kill(-pid)`
+ * reaches `npx`/shell wrappers and every process they forked — killing only the direct child used to leave the real
+ * agent (and its file watchers) behind. Windows has no negative-pid semantics; there we fall back to the direct child.
+ */
+export function killAcpProcessGroup(
+  child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean },
+  signal: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (pid && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // group already gone, or the child was not a group leader: fall through
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // ignore
+  }
+}
+
 async function terminateProcess(child: AcpChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
@@ -588,27 +728,23 @@ async function terminateProcess(child: AcpChildProcess): Promise<void> {
     // ignore
   }
   await new Promise<void>((resolve) => {
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(killTimer);
+      if (killTimer) clearTimeout(killTimer);
       resolve();
     };
     child.once('exit', done);
-    try {
-      child.kill('SIGTERM');
-    } catch {
+    if (child.pid === undefined) {
       done();
       return;
     }
-    const killTimer = setTimeout(() => {
+    killAcpProcessGroup(child, 'SIGTERM');
+    killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
+        killAcpProcessGroup(child, 'SIGKILL');
       }
       done();
     }, 1000);
@@ -620,6 +756,8 @@ export class AcpClientManager {
   private readonly now: () => number;
   private readonly idleTtlMs: number;
   private readonly probeTimeoutMs: number;
+  private readonly sessionCreateTimeoutMs: number;
+  private readonly maxWarmSessions: number;
   private readonly clientVersion: string;
   private readonly statusCache = new Map<string, ProbeSummary>();
   private readonly warmSessions = new Map<string, WarmSessionEntry>();
@@ -629,6 +767,8 @@ export class AcpClientManager {
     this.now = options.now ?? Date.now;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    this.sessionCreateTimeoutMs = options.sessionCreateTimeoutMs ?? SESSION_CREATE_TIMEOUT_MS;
+    this.maxWarmSessions = Math.max(1, options.maxWarmSessions ?? DEFAULT_MAX_WARM_SESSIONS);
     this.clientVersion = options.clientVersion ?? '1.0.0';
   }
 
@@ -640,11 +780,36 @@ export class AcpClientManager {
     return this.statusCache.get(agentId)?.terminalEnvByMethod?.[methodId];
   }
 
+  /**
+   * The working directory of an ACP child process. A configured path must exist and be a directory; a wrong path is an
+   * error, never a silent `process.cwd()` (that used to hand the server's own repo to an external CLI). Only when
+   * nothing is configured at all do we fall back to a neutral scratch dir — `session/new` requires one, and probing an
+   * agent before its first edit must stay possible.
+   */
   private resolveWorkingDir(preferred?: string): string {
-    if (preferred && path.isAbsolute(preferred) && fs.existsSync(preferred)) {
-      return preferred;
+    const wanted = preferred?.trim();
+    if (!wanted) {
+      const fallback = path.join(os.tmpdir(), 'pi-bot-acp');
+      try {
+        fs.mkdirSync(fallback, { recursive: true });
+      } catch {
+        return os.tmpdir();
+      }
+      return fallback;
     }
-    return process.cwd();
+    if (!path.isAbsolute(wanted)) {
+      throw new AcpClientError('runtime', `ACP 工作目录必须是绝对路径：${wanted}`);
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(wanted);
+    } catch {
+      throw new AcpClientError('runtime', `ACP 工作目录不存在：${wanted}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new AcpClientError('runtime', `ACP 工作目录不是目录：${wanted}`);
+    }
+    return wanted;
   }
 
   async spawnAndInitialize(
@@ -658,12 +823,13 @@ export class AcpClientManager {
     } = {},
   ): Promise<SpawnedConnection> {
     const cwd = this.resolveWorkingDir(options.cwd ?? config.cwd);
-    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...config.env };
     const child = spawn(config.command, config.args ?? [], {
       cwd,
-      env: mergedEnv,
+      env: buildAcpChildEnv(config.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // Its own process group, so `terminateProcess` can kill a wrapper together with everything it forked.
+      detached: process.platform !== 'win32',
     }) as AcpChildProcess;
 
     let stderrBuf = '';
@@ -857,6 +1023,9 @@ export class AcpClientManager {
       if (this.inFlightProbes.get(probeKey) === pending) {
         this.inFlightProbes.delete(probeKey);
       }
+      // An explicit probe is a user-visible action: make its cache write durable before answering, instead of waiting
+      // for the 500ms coalescing window (the chatty in-run updates are what the batching is for).
+      flushAcpProbeCache();
     });
     this.inFlightProbes.set(probeKey, pending);
     return pending;
@@ -1128,6 +1297,27 @@ export class AcpClientManager {
     await terminateProcess(entry.child);
   }
 
+  private async enforceWarmSessionLimit(keepKey?: string): Promise<void> {
+    if (this.warmSessions.size <= this.maxWarmSessions) return;
+    // Busy sessions are never evicted mid-turn: their `tail` promise is what the caller is awaiting.
+    const candidates = [...this.warmSessions.values()]
+      .filter((entry) => entry.key !== keepKey && entry.activeListener === undefined)
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    while (this.warmSessions.size > this.maxWarmSessions && candidates.length > 0) {
+      const victim = candidates.shift();
+      if (!victim) break;
+      log.info(
+        `ACP warm session limit (${this.maxWarmSessions}) reached: evicting ${victim.agentId}/${victim.sessionId}`,
+      );
+      await this.evictWarmSession(victim.key);
+    }
+    if (this.warmSessions.size > this.maxWarmSessions) {
+      log.warn(
+        `ACP warm sessions still ${this.warmSessions.size} > ${this.maxWarmSessions}: every candidate is busy`,
+      );
+    }
+  }
+
   async evictSession(agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
     await this.evictWarmSession(this.warmKey(agentId, sessionId, sessionScope));
   }
@@ -1150,6 +1340,7 @@ export class AcpClientManager {
     const keys = [...this.warmSessions.keys()];
     await Promise.all(keys.map((key) => this.evictWarmSession(key)));
     this.statusCache.clear();
+    flushAcpProbeCache();
   }
 
   async runPrompt(input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
@@ -1162,13 +1353,8 @@ export class AcpClientManager {
       throw new AcpClientError('disabled', `ACP 智能体 "${input.agentId}" 已停用`);
     }
 
-    const cwd = path.resolve(input.cwd || config.cwd || process.cwd());
-    const timeoutSec = Math.max(
-      1,
-      input.timeoutSec && Number.isFinite(input.timeoutSec)
-        ? Math.floor(input.timeoutSec)
-        : config.timeoutSec ?? ACP_DEFAULT_TIMEOUT_SEC,
-    );
+    const cwd = this.resolveWorkingDir(input.cwd || config.cwd);
+    const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
 
     const existingWarm = input.sessionId
       ? this.warmSessions.get(this.warmKey(input.agentId, input.sessionId, input.sessionScope))
@@ -1212,15 +1398,32 @@ export class AcpClientManager {
             `ACP 智能体 "${input.agentId}" 不支持会话恢复 (session/load)`,
           );
         }
-        const loaded = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        const loaded = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.session_load,
             { sessionId: input.sessionId!, cwd, mcpServers },
             { cancellationSignal: signal, stopWaitingOnCancel: true },
           ),
-        );
+        ).catch((error: unknown) => {
+          throw this.sessionCreateFailed(input.agentId, 'session/load', error);
+        });
         sessionId = input.sessionId;
         parsed = parseConfigOptions(loaded?.configOptions);
+        if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
+          // `session/load` 的 `configOptions` 在协议上是可选的：CLI 不回它时，我们既不知道配置项 id，也不知道
+          // 可选值，用户选的模型/思考等级就会**静默失效**。开一条一次性 session 把 schema 学回来（同一个进程
+          // 的同一份 schema），学不到就把缓存里的可选值用上并明说一句。
+          parsed = (await this.learnSessionConfig(spawned, cwd)) ?? {
+            ...parsed,
+            models: this.statusCache.get(input.agentId)?.models ?? parsed.models,
+            thinkingLevels: this.statusCache.get(input.agentId)?.thinkingLevels ?? parsed.thinkingLevels,
+          };
+          if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
+            log.warn(
+              `ACP agent "${input.agentId}" returned no configOptions for session/load: model/thinking overrides cannot be applied to ${input.sessionId}`,
+            );
+          }
+        }
       } else {
         const newSessionParams: NewSessionRequest = { cwd, mcpServers };
         const systemAppend = input.systemPromptAppend?.trim();
@@ -1241,13 +1444,15 @@ export class AcpClientManager {
             pendingSystemPromptFallback = systemAppend;
           }
         }
-        const created = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        const created = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.session_new,
             newSessionParams,
             { cancellationSignal: signal, stopWaitingOnCancel: true },
           ),
-        );
+        ).catch((error: unknown) => {
+          throw this.sessionCreateFailed(input.agentId, 'session/new', error);
+        });
         sessionId = created.sessionId;
         parsed = parseConfigOptions(created.configOptions);
       }
@@ -1262,6 +1467,7 @@ export class AcpClientManager {
         agentId: input.agentId,
         sessionId,
         cwd,
+        ...(input.customPath ? { customPath: input.customPath } : {}),
         child: spawned.child,
         connection: spawned.connection,
         init: spawned.init,
@@ -1297,6 +1503,9 @@ export class AcpClientManager {
         input.customPath,
       );
 
+      // Cap the number of live external CLIs before this one starts a turn.
+      await this.enforceWarmSessionLimit(key);
+
       return await this.enqueueOnWarmSession(entry, config, input, timeoutSec);
     } catch (error) {
       await spawned.close();
@@ -1329,6 +1538,62 @@ export class AcpClientManager {
     }
   }
 
+  /** Readable `session/new` / `session/load` failures: the raw AbortError told the user nothing. */
+  private sessionCreateFailed(agentId: string, op: 'session/new' | 'session/load', error: unknown): Error {
+    const label = op === 'session/load' ? '恢复会话' : '创建会话';
+    if (error instanceof AcpClientError) return error;
+    const name = (error as { name?: unknown } | null)?.name;
+    const message = errorMessageOf(error);
+    const aborted =
+      name === 'AbortError' ||
+      name === 'TimeoutError' ||
+      /abort|cancel|timed? ?out/i.test(message);
+    const seconds = Math.round(this.sessionCreateTimeoutMs / 1000);
+    if (aborted) {
+      return new AcpClientError(
+        'timeout',
+        `ACP 智能体 "${agentId}" ${label}超时（${seconds} 秒）：CLI 可能卡在登录、网络或首次下载；可稍后重试或重新授权`,
+        { cause: error },
+      );
+    }
+    return new AcpClientError('runtime', `ACP 智能体 "${agentId}" ${label}失败：${message}`, {
+      cause: error,
+    });
+  }
+
+  /** Learn the session config schema (model / thought_level ids + choices) with a throwaway `session/new`. */
+  private async learnSessionConfig(
+    spawned: SpawnedConnection,
+    cwd: string,
+  ): Promise<ParsedConfigChoices | undefined> {
+    let created: { sessionId: string; configOptions?: SessionConfigOption[] | null } | undefined;
+    try {
+      created = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        spawned.connection.agent.request(
+          AGENT_METHODS.session_new,
+          { cwd, mcpServers: [] },
+          { cancellationSignal: signal, stopWaitingOnCancel: true },
+        ),
+      );
+    } catch (error) {
+      log.warn('ACP session config discovery failed (session/load returned no configOptions):', error);
+      return undefined;
+    }
+    const parsed = parseConfigOptions(created.configOptions);
+    try {
+      await runWithTimeout(1500, (signal) =>
+        spawned.connection.agent.request(
+          AGENT_METHODS.session_close,
+          { sessionId: created!.sessionId },
+          { cancellationSignal: signal, stopWaitingOnCancel: true },
+        ),
+      );
+    } catch {
+      // best effort: a CLI that cannot close a session keeps one idle session, not a broken turn.
+    }
+    return parsed;
+  }
+
   private enqueueOnWarmSession(
     entry: WarmSessionEntry,
     config: AcpAgentConfig,
@@ -1356,26 +1621,52 @@ export class AcpClientManager {
       entry.idleTimer = undefined;
     }
 
-    const targetModel = input.model?.trim() || config.defaultModel?.trim() || entry.initialModel;
-    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel) {
-      const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
-        entry.connection.agent.request(
-          AGENT_METHODS.session_set_config_option,
-          { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
-          { cancellationSignal: signal, stopWaitingOnCancel: true },
-        ),
+    const requestedModel = input.model?.trim() || config.defaultModel?.trim();
+    let targetModel = requestedModel || entry.initialModel;
+    if (
+      requestedModel &&
+      entry.models.length > 0 &&
+      !entry.models.some((option) => option.id === requestedModel)
+    ) {
+      // A stale value (model renamed or removed upstream) used to abort the whole turn. Fall back to the session's
+      // initial model and keep going; the caller still sees which model answered in the reply metadata.
+      log.warn(
+        `ACP agent "${entry.agentId}" has no model "${requestedModel}" (known: ${entry.models
+          .map((option) => option.id)
+          .join(', ')}); falling back to "${entry.initialModel ?? 'session default'}"`,
       );
-      if (Array.isArray(modelRes?.configOptions)) {
-        const updated = parseConfigOptions(modelRes.configOptions);
-        entry.modelConfigId = updated.modelConfigId ?? entry.modelConfigId;
-        entry.thinkingConfigId = updated.thinkingConfigId;
-        entry.thinkingLevels = updated.thinkingLevels;
-        if (updated.models.length > 0) entry.models = updated.models;
-        entry.appliedModel = updated.currentModel ?? targetModel;
-        entry.appliedThinkingLevel = updated.currentThinkingLevel;
-        this.syncStatusFromSession(entry.agentId, entry.init, updated);
-      } else {
-        entry.appliedModel = targetModel;
+      targetModel = entry.initialModel;
+    }
+    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel) {
+      try {
+        const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+          entry.connection.agent.request(
+            AGENT_METHODS.session_set_config_option,
+            { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
+            { cancellationSignal: signal, stopWaitingOnCancel: true },
+          ),
+        );
+        if (Array.isArray(modelRes?.configOptions)) {
+          const updated = parseConfigOptions(modelRes.configOptions);
+          entry.modelConfigId = updated.modelConfigId ?? entry.modelConfigId;
+          entry.thinkingConfigId = updated.thinkingConfigId;
+          entry.thinkingLevels = updated.thinkingLevels;
+          if (updated.models.length > 0) entry.models = updated.models;
+          entry.appliedModel = updated.currentModel ?? targetModel;
+          entry.appliedThinkingLevel = updated.currentThinkingLevel;
+          this.syncStatusFromSession(entry.agentId, entry.init, updated, undefined, undefined, entry.customPath);
+        } else {
+          entry.appliedModel = targetModel;
+        }
+      } catch (error) {
+        // One rejected `session/set_config_option` must not evict the session: the prompt still runs on the session's
+        // current model, which is what the user gets anyway if the model no longer exists.
+        log.warn(
+          `ACP agent "${entry.agentId}" rejected model "${targetModel}" (keeping "${
+            entry.appliedModel ?? entry.initialModel ?? 'session default'
+          }"):`,
+          error,
+        );
       }
     }
 
@@ -1528,7 +1819,7 @@ export class AcpClientManager {
         if (parsed.currentThinkingLevel !== undefined) {
           entry.appliedThinkingLevel = parsed.currentThinkingLevel;
         }
-        this.syncStatusFromSession(entry.agentId, entry.init, parsed);
+        this.syncStatusFromSession(entry.agentId, entry.init, parsed, undefined, undefined, entry.customPath);
       }
     };
 

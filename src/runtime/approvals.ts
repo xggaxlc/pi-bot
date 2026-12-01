@@ -420,7 +420,7 @@ export function createApprovals(deps: ApprovalsDeps) {
           : input.tool === 'send_file'
             ? 'bot.message'
             : input.tool === 'acp_run'
-              ? 'shell'
+              ? 'acp.delegate'
               : 'fs.read.outside';
         const refused = '策略禁止访问隔离凭据存储目录（secrets）。';
         this.db.audit({
@@ -541,9 +541,11 @@ export function createApprovals(deps: ApprovalsDeps) {
     if (tool === 'acp_run') {
       const agent = typeof args.agent === 'string' ? args.agent : 'unknown';
       const prompt = typeof args.prompt === 'string' ? args.prompt : '';
+      // "acp.delegate" 是独立能力，不借用 `shell`：外部 CLI 以**当前用户身份**在本机跑，读写、联网都不经过平台的
+      // fs/shell 沙箱，所以它永远 `ask`（ALWAYS_ASK），连全局 `open` 预设也不会静默放行。
       return {
-        capability: 'shell',
-        reason: `[acp:${agent}] 委派外部智能体：${prompt.slice(0, 120)}`,
+        capability: 'acp.delegate',
+        reason: `[acp:${agent}] 委派外部智能体（以当前用户身份运行，不经过平台沙箱）：${prompt.slice(0, 120)}`,
       };
     }
 

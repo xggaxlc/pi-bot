@@ -27,11 +27,34 @@ function isEqualOrChild(candidate: string, root: string): boolean {
   return a === b || a.startsWith(withSep);
 }
 
-function isProtectedSecretsCwd(targetCwd: string): boolean {
-  const secretsRoot = realpathOrResolved(PATHS.secrets);
-  const authPassword = realpathOrResolved(path.join(PATHS.data, 'auth.password'));
+/**
+ * `acp_run` 把整个任务交给一个**以当前用户身份**运行的外部 CLI：它不经过平台的 fs/shell 沙箱，所以工作目录必须在
+ * 入口就卡死。三件事：路径存在且是目录；不能是平台数据目录（`runtime.db`、`secrets/`、其他 Bot 的 `bots/<id>/`
+ * 全都住在那儿）；唯一例外是**调用者自己的** home（它就是 Bot 的工作区）。
+ *
+ * 失败一律报错返回，绝不回落到 `process.cwd()`：拿服务器仓库当外部智能体的工作目录，等于把源码和 `.env` 递出去。
+ */
+export function validateAcpCwd(targetCwd: string, ownWorkspace: string): string | undefined {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(targetCwd);
+  } catch {
+    return `工作目录不存在：${targetCwd}`;
+  }
+  if (!stat.isDirectory()) {
+    return `工作目录不是目录：${targetCwd}`;
+  }
   const resolved = realpathOrResolved(targetCwd);
-  return isEqualOrChild(resolved, secretsRoot) || isEqualOrChild(resolved, authPassword);
+  const secretsRoot = realpathOrResolved(PATHS.secrets);
+  if (isEqualOrChild(resolved, secretsRoot)) {
+    return '策略禁止在隔离凭据存储目录（secrets）内运行外部智能体。';
+  }
+  const workspace = realpathOrResolved(ownWorkspace);
+  const dataRoot = realpathOrResolved(PATHS.data);
+  if (isEqualOrChild(resolved, dataRoot) && !isEqualOrChild(resolved, workspace)) {
+    return '策略禁止在平台数据目录内运行外部智能体（会暴露其他 Bot 的记忆、配置与凭据）；请改用本 Bot 自己的工作区或项目目录。';
+  }
+  return undefined;
 }
 
 export function createAcpPlugin(services: PluginServices) {
@@ -138,9 +161,10 @@ export function createAcpPlugin(services: PluginServices) {
       const rawCwd = args.cwd?.trim() || config.cwd?.trim() || botCwd;
       const targetCwd = path.isAbsolute(rawCwd) ? path.resolve(rawCwd) : path.resolve(botCwd, rawCwd);
 
-      if (isProtectedSecretsCwd(targetCwd)) {
+      const cwdError = validateAcpCwd(targetCwd, botCwd);
+      if (cwdError) {
         return {
-          output: [{ type: 'text' as const, text: '策略禁止访问隔离凭据存储目录（secrets）。' }],
+          output: [{ type: 'text' as const, text: cwdError }],
           isError: true,
         };
       }

@@ -298,6 +298,13 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             <option value="read_only">仅允许只读操作（read_only）</option>
             <option value="deny_all">全部拒绝（deny_all）</option>
           </select>
+          {permissionMode === 'auto_allow' && (
+            <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">
+              自动允许 = 外部智能体的每次工具调用（包括写文件、执行命令、联网）都直接放行，它以
+              <strong className="font-semibold">当前用户身份</strong>
+              在本机运行，不经过平台沙箱。只在完全信任这个 CLI 时使用。
+            </p>
+          )}
         </div>
       </div>
 
