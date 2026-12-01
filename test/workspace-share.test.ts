@@ -222,7 +222,6 @@ test('备注缺省 / 空白时 data 里没有 note 键（不是空串）', async
 
 test('负对照：本机目录不存在 / 是文件 / 相对路径 / ~ → 一律写不出卡片', async () => {
   saveEnvironments({});
-  const dir = tempDir();
   const file = path.join(data, 'not-a-dir.txt');
   fs.writeFileSync(file, 'x', 'utf8');
 

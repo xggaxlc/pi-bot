@@ -16,7 +16,13 @@ import path from 'node:path';
 export const WORKSPACE_NOTE_MAX = 200;
 
 /** 控制字符（含 NUL）：会截断 URI / 参数解析，远程机器上也一样危险，一律拒。 */
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+function hasControlChar(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (code !== undefined && (code <= 0x1f || code === 0x7f)) return true;
+  }
+  return false;
+}
 
 export type SharePathCheck = { ok: true; path: string } | { ok: false; message: string };
 
@@ -33,7 +39,7 @@ export function isAbsoluteMachinePath(value: string): boolean {
 export function checkSharePath(raw: unknown): SharePathCheck {
   const value = typeof raw === 'string' ? raw.trim() : '';
   if (!value) return { ok: false, message: '路径不能为空：要给目标机器上的绝对路径。' };
-  if (CONTROL_CHARS.test(value)) return { ok: false, message: '路径里有控制字符（换行 / NUL 之类），这条路径没法打开。' };
+  if (hasControlChar(value)) return { ok: false, message: '路径里有控制字符（换行 / NUL 之类），这条路径没法打开。' };
   if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) {
     return { ok: false, message: `不要用 ~（收到「${value}」）：~ 只在你自己那台机器上有意义，请写完整绝对路径。` };
   }
