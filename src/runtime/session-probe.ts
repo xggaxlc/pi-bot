@@ -191,7 +191,7 @@ export async function sessionAnswer(read: ReadEntries | undefined): Promise<stri
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const chunk = await read({ order: 'descending' }, cursor);
     for (const record of chunk.items) {
-      const text = lastAssistantText(record.model ?? []);
+      const text = entryAssistantText(record);
       if (text.trim()) return text;
     }
     cursor = chunk.next;
@@ -223,6 +223,13 @@ export async function sessionProviderError(read: ReadEntries | undefined, after?
     for (const record of chunk.items) {
       // 倒序：这条已经比本轮下界旧了，后面的只会更旧。
       if (after !== undefined && record.id <= after) return '';
+      if (record.kind === 'app.acp-reply') {
+        const data = (record.data ?? {}) as { error?: unknown };
+        if (typeof data.error === 'string' && data.error.trim()) {
+          return data.error.trim();
+        }
+        return '';
+      }
       const messages = (record.model ?? []) as readonly { role?: string; stopReason?: string; errorMessage?: string }[];
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const message = messages[i];
@@ -251,12 +258,12 @@ export async function readFirstAssistantAnswer(
 ): Promise<string> {
   if (answerId !== undefined) {
     const exact = await readExact(answerId);
-    const exactText = lastAssistantText(exact[0]?.model ?? []);
+    const exactText = exact[0] ? entryAssistantText(exact[0]) : '';
     if (exactText.trim()) return exactText.trim();
   }
   const all = await readAscending(limit);
   for (const record of all) {
-    const candidate = lastAssistantText(record.model ?? []);
+    const candidate = entryAssistantText(record);
     if (candidate.trim()) return candidate.trim();
   }
   return '';
@@ -310,6 +317,16 @@ function endsInterval(record: EntryRecord, taskId: string, ownTaskId: EntryRecor
   if (data?.direction !== 'request') return false;
   if (data.taskId !== undefined) return data.taskId !== taskId;
   return ownTaskId !== undefined && record.byTaskId !== undefined && record.byTaskId !== ownTaskId;
+}
+
+/** 从一条 entry 读取助手正文，兼容原生 `pi.assistant` 与 `app.acp-reply`。 */
+export function entryAssistantText(record: EntryRecord): string {
+  if (record.kind === 'app.acp-reply') {
+    const data = (record.data ?? {}) as { text?: unknown; error?: unknown };
+    if (typeof data.error === 'string' && data.error.trim()) return '';
+    return typeof data.text === 'string' ? data.text : '';
+  }
+  return lastAssistantText(record.model ?? []);
 }
 
 /** The last assistant text in a context, which is the worker's answer. */

@@ -12,6 +12,7 @@ import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-
 import type { BotDb } from '../db.js';
 import { describeSchedule } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
 import {
@@ -48,6 +49,14 @@ export interface WorkReceiptsDeps {
   services(): PluginServices;
   ensureDmThread(botId: string): Promise<Conversation>;
   subscribe(conversationId: string): unknown;
+  deliverAcpReceipt?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    fromBotId?: string;
+  }) => Promise<void> | void;
 }
 
 export class WorkReceipts {
@@ -188,6 +197,32 @@ export class WorkReceipts {
             requestId,
             now,
           });
+    const ownerBotId = rows[0]?.ownerBotId;
+    const ownerBot = ownerBotId ? this.deps.store.getBot(ownerBotId) : undefined;
+    if (ownerBot?.acpAgentId?.trim()) {
+      const existing = await this.readRecord(target.conversationId, requestId);
+      const submission = await conversation.submit(
+        {
+          type: 'write',
+          requestId,
+          entry: input.entry,
+        } as unknown as SubmissionDraft,
+        ctx,
+      );
+      if (!existing?.entry) {
+        await this.deps.deliverAcpReceipt?.({
+          conversation,
+          conversationId: target.conversationId,
+          bot: ownerBot,
+          modelPrompt: input.content,
+          displayText: String(input.entry.data.text ?? ''),
+          fromBotId: typeof input.entry.data.from === 'string' ? input.entry.data.from : undefined,
+        });
+      }
+      return {
+        submissionId: submission?.id === undefined ? null : Number(submission.id),
+      };
+    }
     const submission = await conversation.submit(input as unknown as SubmissionDraft, ctx);
     return {
       submissionId: submission?.id === undefined ? null : Number(submission.id),

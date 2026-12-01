@@ -511,6 +511,64 @@ async function runAssignment(
     deps.driver?.(conversationId, input.workId, true);
     registered = true;
 
+    const executorBotId = input.executorBotId ?? '';
+    if (executorBotId && deps.isAcpBot?.(executorBotId) && deps.runAcpAssignment) {
+      const fromBotId = requireText(input, 'fromBotId');
+      const spec = input.resume === true ? '' : requireText(input, 'spec');
+      if (input.resume !== true) {
+        await handle.submit(
+          {
+            type: 'write',
+            requestId: assignRequestId(input.workId),
+            entry: {
+              kind: 'app.bot-message',
+              data: {
+                from: fromBotId,
+                to: executorBotId,
+                text: spec,
+                direction: 'request',
+                taskId: input.workId,
+                at: now(),
+              },
+            },
+          },
+          ctx,
+        );
+      }
+      const modelPrompt =
+        input.resume === true
+          ? '请继续完成上一轮未完成的任务。'
+          : renderPrompt('events/task-spec', {
+              task: { fromBotId, id: input.workId, spec: neutralizeIdentityPrefixes(spec) },
+            });
+      const remainingMs = Math.max(1, timeoutMsOf(input.timeoutMin) - (now() - checkpoint.startedAt));
+      const outcome = await deps.runAcpAssignment({
+        conversationId,
+        botId: executorBotId,
+        workId: input.workId,
+        fromBotId,
+        spec: modelPrompt,
+        title: input.title,
+        timeoutMs: remainingMs,
+        startedAt: checkpoint.startedAt,
+        resume: input.resume,
+        signal: ctx.abortSignal,
+      });
+      if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+        return;
+      }
+      await toReport(
+        runtime,
+        ctx,
+        reportFromRun(checkpoint, {
+          status: outcome.status,
+          result: outcome.text,
+          error: outcome.status === 'timeout' ? TASK_TIMEOUT_TEXT : (outcome.error ?? ''),
+        }),
+      );
+      return;
+    }
+
     // 续跑轮（`type:'continue'`）不写 user 消息，回合边界只能靠「提交前的最后一条 entry」划（D263 / P1-2）：
     // 第 0 轮留下的 `stopReason:'error'` 助手消息在 `settleCarryOf` 里必须看不见。首轮会话是新的，不用读。
     const after = input.resume === true ? await readSessionTailEntryId(session.conversationById, conversationId, ctx) : undefined;

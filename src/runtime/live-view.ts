@@ -46,7 +46,9 @@ import {
   extractText,
   extractThinking,
   formatThreadEntry,
+  hasResetAfterAcpReply,
   isHiddenInternalEntry,
+  lastAcpReplyUsage,
   lastEntryTokensPerSecond,
   lastEntryTtftMs,
   lastEntryUsage,
@@ -89,6 +91,7 @@ export {
   decodeWindowOf,
   effectiveOutputTokens,
   isHiddenInternalEntry,
+  lastAcpReplyUsage,
   lastEntryTokensPerSecond,
   lastEntryTtftMs,
   lastEntryUsage,
@@ -226,6 +229,7 @@ export function createLiveView(deps: LiveViewDeps) {
      * dropping the value there would blank the indicator until the next reply.
      */
     lastContextTokens: new Map<string, number>(),
+    lastAcpContextWindow: new Map<string, number>(),
     lastCacheMetrics: new Map<string, { cacheReadTokens: number; cacheHitRatio: number }>(),
     lastTtftMs: new Map<string, number>(),
     lastTokensPerSecond: new Map<string, number>(),
@@ -358,7 +362,36 @@ export function createLiveView(deps: LiveViewDeps) {
         inFlightSettledUsage,
         this.lastEntryUsage(conversationView.entries),
       ];
-      const contextTokens = this.rememberContextTokens(threadKey, usageSources);
+      const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
+      const acpUsage = threadBot?.acpAgentId ? lastAcpReplyUsage(conversationView.entries) : undefined;
+      let contextTokens: number | undefined;
+      let contextWindow: number | undefined;
+      if (threadBot?.acpAgentId) {
+        if (acpUsage) {
+          this.lastContextTokens.delete(threadKey);
+          this.lastContextTokens.set(threadKey, acpUsage.used);
+          if (this.lastContextTokens.size > CONTEXT_TOKEN_CACHE_MAX) {
+            const oldest = this.lastContextTokens.keys().next().value;
+            if (oldest !== undefined) this.lastContextTokens.delete(oldest);
+          }
+          this.lastAcpContextWindow.delete(threadKey);
+          this.lastAcpContextWindow.set(threadKey, acpUsage.size);
+          if (this.lastAcpContextWindow.size > CONTEXT_TOKEN_CACHE_MAX) {
+            const oldest = this.lastAcpContextWindow.keys().next().value;
+            if (oldest !== undefined) this.lastAcpContextWindow.delete(oldest);
+          }
+          contextTokens = acpUsage.used;
+          contextWindow = acpUsage.size;
+        } else if (hasResetAfterAcpReply(conversationView.entries)) {
+          this.lastContextTokens.delete(threadKey);
+          this.lastAcpContextWindow.delete(threadKey);
+        } else {
+          contextTokens = this.lastContextTokens.get(threadKey);
+          contextWindow = this.lastAcpContextWindow.get(threadKey);
+        }
+      } else {
+        contextTokens = this.rememberContextTokens(threadKey, usageSources);
+      }
       const cacheMetrics = this.rememberCacheMetrics(threadKey, usageSources);
       const ttftMs = this.rememberTtftMs(threadKey, [
         ttftMsOf(inFlightMessage, deps.decodeTiming),
@@ -370,11 +403,12 @@ export function createLiveView(deps: LiveViewDeps) {
       ]);
       // Window of the model this session actually runs with (or the bot's configured model); unknown stays unfilled so a UI can say "未知".
       let effectiveModel = agentModel;
-      if (!effectiveModel && threadBotId) {
-        const threadBot = this.store.getBot(threadBotId);
-        effectiveModel = threadBot?.model ?? (threadBot ? this.models.defaultModelRef() : undefined);
+      if (!effectiveModel && threadBot && !threadBot.acpAgentId) {
+        effectiveModel = threadBot.model ?? this.models.defaultModelRef();
       }
-      const contextWindow = effectiveModel ? this.models.contextWindow(effectiveModel) : undefined;
+      if (!threadBot?.acpAgentId) {
+        contextWindow = effectiveModel ? this.models.contextWindow(effectiveModel) : undefined;
+      }
       const queue: QueuedSubmission[] = (inbox?.items ?? [])
         .filter(
           (item) =>
@@ -849,8 +883,14 @@ export function createLiveView(deps: LiveViewDeps) {
       return this.threadCache.get(conversationId)?.botId ?? this.threads.botIdOf(conversationId);
     },
 
+    clearConversationUsage(conversationId: string): void {
+      this.lastContextTokens.delete(conversationId);
+      this.lastAcpContextWindow.delete(conversationId);
+    },
+
     clearContextTokens(): void {
       this.lastContextTokens.clear();
+      this.lastAcpContextWindow.clear();
       this.lastCacheMetrics.clear();
       this.lastTtftMs.clear();
       this.lastTokensPerSecond.clear();

@@ -14,6 +14,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Harness, TaskId } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
@@ -101,7 +102,30 @@ export interface WorkRuntimeDeps {
    * `app.work` 的墙钟（定时任务执行的超时判定、各相位落的时间戳）。不给 = `Date.now()`。
    * 调用时才取，测试可以在跑到一半时把钟往前拨（`Platform` 的 `workClock`），不用真等一分钟。
    */
+  /** 注入的墙钟。默认 `Date.now()`；测试给假时钟，不真等。 */
   now?(): number;
+  abortAcpConversation?(conversationId: string): Promise<void>;
+  isAcpBot?(botId: string): boolean;
+  runAcpAssignment?(input: {
+    conversationId: string;
+    botId: string;
+    workId: string;
+    fromBotId: string;
+    spec: string;
+    title: string;
+    timeoutMs: number;
+    startedAt: number;
+    resume?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
+  deliverAcpReceipt?(input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    fromBotId?: string;
+  }): Promise<void> | void;
 }
 
 export class WorkRuntime {
@@ -126,6 +150,7 @@ export class WorkRuntime {
       services: () => deps.services(),
       ensureDmThread: (botId) => deps.ensureDmThread(botId),
       subscribe: (conversationId) => deps.subscribe(conversationId),
+      ...(deps.deliverAcpReceipt ? { deliverAcpReceipt: deps.deliverAcpReceipt } : {}),
     });
   }
 
@@ -263,6 +288,7 @@ export class WorkRuntime {
       },
       botNameOf: (botId) => this.deps.store.getBot(botId)?.name,
       abortWorker: async (conversationId, abortCtx) => {
+        await this.deps.abortAcpConversation?.(conversationId);
         const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), abortCtx);
         if (!conversation) return;
         this.deps.releaseApprovals(conversationId);
@@ -328,6 +354,8 @@ export class WorkRuntime {
         if (registered) this.deps.work.markTaskDriver(conversationId, workId);
         else this.deps.work.clearTaskDriver(conversationId, workId);
       },
+      ...(this.deps.isAcpBot ? { isAcpBot: this.deps.isAcpBot } : {}),
+      ...(this.deps.runAcpAssignment ? { runAcpAssignment: this.deps.runAcpAssignment } : {}),
       delivery,
     });
   }

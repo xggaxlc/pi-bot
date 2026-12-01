@@ -38,9 +38,16 @@ import { expandAcpSlashCommand } from '../domain/acp-config.js';
 import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
+import type { MemoryStore } from '../memory/store.js';
 import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
-import { AcpDirectChatRunner } from './acp-direct-chat.js';
+import {
+  AcpDirectChatRunner,
+  type AcpSystemInput,
+  type AcpWorkerTurnInput,
+  type AcpWorkerTurnOutcome,
+} from './acp-direct-chat.js';
+import type { PluginServices } from './services.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
@@ -103,6 +110,8 @@ export interface ConversationServiceDeps {
   db: BotDb;
   store: DomainStore;
   models: ModelManager;
+  memory?: MemoryStore;
+  services?: () => PluginServices | undefined;
   harness: () => Harness;
   threads: ThreadService;
   live: ReturnType<typeof createLiveView>;
@@ -347,6 +356,9 @@ export class ConversationService {
     this.acpDirect = new AcpDirectChatRunner({
       harness: deps.harness,
       store: deps.store,
+      memory: deps.memory,
+      services: deps.services,
+      onConversationContextTokens: deps.onConversationContextTokens,
       onLiveUpdate: (cid, botId, live) => {
         this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
         const sub = this.deps.subscriptions.get(cid);
@@ -543,6 +555,7 @@ export class ConversationService {
     const bot = botId ? this.deps.store.getBot(botId) : undefined;
     if (bot?.acpAgentId) {
       await this.acpDirect.resetSession(conversationId, bot);
+      this.deps.live.clearConversationUsage(conversationId);
     } else {
       // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
       await this.deps.enqueueDmDistill(conversationId, 'reset');
@@ -660,6 +673,17 @@ export class ConversationService {
         );
 
         if (isAcpDirect && bot) {
+          const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+          const images: Array<{ data: string; mimeType: string }> = [];
+          for (const file of prepared.saved) {
+            if (file.kind !== 'image' || file.bytes > MAX_INLINE_IMAGE_BYTES) continue;
+            try {
+              const data = file.data ?? fs.readFileSync(file.path).toString('base64');
+              images.push({ data, mimeType: file.mime || 'image/png' });
+            } catch (err) {
+              log.warn(`reading uploaded image ${file.path} for ACP failed:`, err);
+            }
+          }
           const attachmentsNote =
             prepared.savedPaths.length > 0
               ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
@@ -673,6 +697,7 @@ export class ConversationService {
             modelPrompt,
             displayText: displayMessage(input.text, prepared.saved),
             attachments: prepared.attachments,
+            ...(images.length > 0 ? { images } : {}),
             mode: input.mode,
           });
         }
@@ -855,6 +880,32 @@ export class ConversationService {
 
   isRecovering(conversationId: string): boolean {
     return this.queue.isRecovering(conversationId);
+  }
+
+  deliverAcpBotMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'dm' });
+  }
+
+  deliverAcpReceipt(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+    this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  }
+
+  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'assignment' });
+  }
+
+  async runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
+    return await this.acpDirect.runWorkerTurn(input);
+  }
+
+  async abortAcpIfActive(conversationId: string): Promise<void> {
+    if (this.acpDirect.hasActiveRun(conversationId)) {
+      await this.acpDirect.abort(conversationId);
+    }
+  }
+
+  hasActiveAcpRun(conversationId: string): boolean {
+    return this.acpDirect.hasActiveRun(conversationId);
   }
 
   async runWithRecovery<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {

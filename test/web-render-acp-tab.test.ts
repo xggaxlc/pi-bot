@@ -69,10 +69,10 @@ const NEEDS_AUTH_AGENT = {
   thinkingLevels: [],
 };
 
-test('ACP 预设列表仅保留 Antigravity / Claude / Codex，已移除 Gemini CLI', () => {
+test('ACP 预设列表仅保留已实测的 Antigravity', () => {
   assert.deepEqual(
     ACP_PRESETS.map((p) => p.id),
-    ['antigravity', 'claude', 'codex'],
+    ['antigravity'],
   );
 });
 

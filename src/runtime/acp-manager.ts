@@ -11,7 +11,10 @@ import {
   ndJsonStream,
   type AuthMethod,
   type ClientConnection,
+  type ContentBlock,
   type InitializeResponse,
+  type McpServer,
+  type NewSessionRequest,
   type PermissionOption,
   type RequestPermissionResponse,
   type SessionConfigOption,
@@ -100,6 +103,7 @@ export interface AcpClientManagerOptions {
 export type AcpPromptStreamEvent =
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
+  | { type: 'usage'; used: number; size: number }
   | {
       type: 'tool_call';
       callId: string;
@@ -128,6 +132,9 @@ export interface AcpRunPromptInput {
   model?: string;
   thinkingLevel?: string;
   timeoutSec?: number;
+  systemPromptAppend?: string;
+  mcpServers?: McpServer[];
+  images?: Array<{ data: string; mimeType: string }>;
   onProgress?: (chunk: string) => void;
   onUpdate?: (event: AcpPromptStreamEvent) => void;
   signal?: AbortSignal;
@@ -140,6 +147,7 @@ export interface AcpRunPromptResult {
   thinking?: string;
   stopReason: StopReason | string;
   toolCalls: string[];
+  usage?: { used: number; size: number };
 }
 
 interface ParsedConfigChoices {
@@ -219,6 +227,7 @@ interface WarmSessionEntry {
   appliedModel?: string;
   appliedThinkingLevel?: string;
   supportsCloseSession: boolean;
+  pendingSystemPromptFallback?: string;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   tail: Promise<void>;
@@ -1039,6 +1048,9 @@ export class AcpClientManager {
       let sessionId: string;
       let parsed: ParsedConfigChoices;
 
+      const mcpServers = input.mcpServers ?? [];
+      let pendingSystemPromptFallback: string | undefined;
+
       if (input.sessionId) {
         if (!supportsLoadSession) {
           throw new AcpClientError(
@@ -1049,17 +1061,36 @@ export class AcpClientManager {
         const loaded = await runWithTimeout(this.probeTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.session_load,
-            { sessionId: input.sessionId!, cwd, mcpServers: [] },
+            { sessionId: input.sessionId!, cwd, mcpServers },
             { cancellationSignal: signal, stopWaitingOnCancel: true },
           ),
         );
         sessionId = input.sessionId;
         parsed = parseConfigOptions(loaded?.configOptions);
       } else {
+        const newSessionParams: NewSessionRequest = { cwd, mcpServers };
+        const systemAppend = input.systemPromptAppend?.trim();
+        if (systemAppend) {
+          const antigravityMeta = (
+            spawned.init.agentCapabilities?._meta as Record<string, unknown> | undefined
+          )?.antigravity as { systemPrompt?: { append?: unknown } } | undefined;
+          if (antigravityMeta?.systemPrompt?.append === true) {
+            newSessionParams._meta = {
+              antigravity: { systemPrompt: { append: systemAppend } },
+            };
+          } else if (spawned.init.agentCapabilities?.sessionCapabilities?.systemPrompt) {
+            newSessionParams.systemPrompt = {
+              mode: 'append',
+              content: [{ type: 'text', text: systemAppend }],
+            };
+          } else {
+            pendingSystemPromptFallback = systemAppend;
+          }
+        }
         const created = await runWithTimeout(this.probeTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.session_new,
-            { cwd, mcpServers: [] },
+            newSessionParams,
             { cancellationSignal: signal, stopWaitingOnCancel: true },
           ),
         );
@@ -1089,6 +1120,7 @@ export class AcpClientManager {
         appliedModel: parsed.currentModel,
         appliedThinkingLevel: parsed.currentThinkingLevel,
         supportsCloseSession,
+        ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
         permissionMode: config.permissionMode ?? 'auto_allow',
@@ -1233,6 +1265,7 @@ export class AcpClientManager {
     const thinkingChunks: string[] = [];
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
+    let lastUsage: { used: number; size: number } | undefined;
 
     const extractToolUpdateOutput = (update: {
       rawOutput?: unknown;
@@ -1314,6 +1347,20 @@ export class AcpClientManager {
           output,
           isError: update.status === 'failed',
         });
+      } else if (update.sessionUpdate === 'usage_update') {
+        const rawUsed = (update as { used?: unknown }).used;
+        const rawSize = (update as { size?: unknown }).size;
+        if (
+          typeof rawUsed === 'number' &&
+          Number.isFinite(rawUsed) &&
+          rawUsed >= 0 &&
+          typeof rawSize === 'number' &&
+          Number.isFinite(rawSize) &&
+          rawSize > 0
+        ) {
+          lastUsage = { used: Math.round(rawUsed), size: Math.round(rawSize) };
+          input.onUpdate?.({ type: 'usage', ...lastUsage });
+        }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
         entry.modelConfigId = parsed.modelConfigId ?? entry.modelConfigId;
@@ -1361,11 +1408,27 @@ export class AcpClientManager {
       : timeoutController.signal;
 
     try {
+      let promptText = input.prompt;
+      if (entry.pendingSystemPromptFallback) {
+        promptText = `<pi-bot-context>\n${entry.pendingSystemPromptFallback}\n</pi-bot-context>\n\n${promptText}`;
+        entry.pendingSystemPromptFallback = undefined;
+      }
+      const promptBlocks: ContentBlock[] = [{ type: 'text', text: promptText }];
+      if (input.images?.length && entry.init.agentCapabilities?.promptCapabilities?.image === true) {
+        for (const img of input.images) {
+          promptBlocks.push({
+            type: 'image',
+            data: img.data,
+            mimeType: img.mimeType,
+          });
+        }
+      }
+
       const response = await entry.connection.agent.request(
         AGENT_METHODS.session_prompt,
         {
           sessionId: entry.sessionId,
-          prompt: [{ type: 'text', text: input.prompt }],
+          prompt: promptBlocks,
         },
         { cancellationSignal: combinedSignal, stopWaitingOnCancel: true },
       );
@@ -1378,6 +1441,7 @@ export class AcpClientManager {
         ...(thinking ? { thinking } : {}),
         stopReason: response.stopReason,
         toolCalls,
+        ...(lastUsage ? { usage: lastUsage } : {}),
       };
     } catch (error) {
       if (timedOut) {

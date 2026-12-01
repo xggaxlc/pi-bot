@@ -185,13 +185,19 @@ export function registerBots(app: Hono, platform: Platform): void {
         : body.model
           ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
           : platform.models.defaultModelRef();
-      const template = acpAgentId ? undefined : (body.template ?? undefined);
+      const template = typeof body.template === 'string' && body.template.trim() ? body.template.trim() : undefined;
       const bot = template
         ? platform.store.createBotFromTemplate(template, {
             name: body.name,
             id,
+            title: body.title ?? undefined,
             avatar: body.avatar ?? undefined,
             soul: body.soul ?? undefined,
+            model: resolvedModel,
+            thinkingLevel: body.thinkingLevel ?? undefined,
+            acpAgentId,
+            acpModel,
+            acpThinkingLevel,
             group: body.group ?? null,
           })
         : platform.store.createBot({

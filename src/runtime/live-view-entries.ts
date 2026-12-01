@@ -58,6 +58,35 @@ export {
 export { countsAsUnread } from '../contracts/thread.js';
 
 
+export function lastAcpReplyUsage(entries: readonly EntryRecord[]): { used: number; size: number } | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const record = entries[i]!;
+    if (record.kind === 'pi.reset') return undefined;
+    if (record.kind !== 'app.acp-reply') continue;
+    const data = (record.data ?? {}) as { contextTokens?: unknown; contextWindow?: unknown };
+    if (
+      typeof data.contextTokens === 'number' &&
+      Number.isFinite(data.contextTokens) &&
+      data.contextTokens >= 0 &&
+      typeof data.contextWindow === 'number' &&
+      Number.isFinite(data.contextWindow) &&
+      data.contextWindow > 0
+    ) {
+      return { used: Math.round(data.contextTokens), size: Math.round(data.contextWindow) };
+    }
+  }
+  return undefined;
+}
+
+export function hasResetAfterAcpReply(entries: readonly EntryRecord[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const record = entries[i]!;
+    if (record.kind === 'pi.reset') return true;
+    if (record.kind === 'app.acp-reply') return false;
+  }
+  return false;
+}
+
 /** 一轮提示词的来源，按它落成的 entry kind 判（与 `QueuedSubmission.origin` 同一组三桶）。 */
 export function promptOriginOf(kind: string): 'user' | 'bot' | 'system' {
   if (kind === 'app.chat') return 'user';
@@ -391,6 +420,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       role: 'tool',
       toolName,
       text: output,
+      ...(toolName === deps.dispatchToolName ? { isDispatch: true } : {}),
       ...(data.isError === true ? { isError: true } : {}),
       ...(Object.keys(toolArgs).length > 0 ? { toolArgs } : {}),
       ...(durationMs !== undefined ? { telemetry: { durationMs } } : {}),
