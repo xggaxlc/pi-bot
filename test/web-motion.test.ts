@@ -534,3 +534,62 @@ test('motion 组件 SSR 渲染：open=false 不输出弹层内容，open=true �
   assert.ok(slashOpen.includes('data-side="top"'));
   assert.ok(slashOpen.includes('/help'));
 });
+
+test('usePresenceValue keeps an external-store subscription live across open/close', () => {
+  const timers = installExitTimers();
+  const React = requireFromWeb('react') as typeof import('react');
+  let value: { id: string } | null = null;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const getSnapshot = () => value;
+  const setValue = (next: { id: string } | null) => {
+    value = next;
+    for (const listener of [...listeners]) listener();
+  };
+
+  const Probe = () => {
+    const current = React.useSyncExternalStore(subscribe, getSnapshot);
+    const presence = usePresenceValue(current, 160);
+    return h('div', {
+      'data-present': String(presence.present),
+      'data-visible': String(presence.visible),
+      'data-value': presence.value?.id ?? 'none',
+    });
+  };
+
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    act(() => {
+      tree = create(h(Probe));
+    });
+    assert.equal(tree!.root.findByType('div').props['data-present'], 'false');
+
+    act(() => {
+      setValue({ id: 'general' });
+    });
+    assert.equal(tree!.root.findByType('div').props['data-present'], 'true');
+    assert.equal(tree!.root.findByType('div').props['data-visible'], 'true');
+
+    act(() => {
+      setValue(null);
+    });
+    assert.equal(tree!.root.findByType('div').props['data-present'], 'true');
+    assert.equal(tree!.root.findByType('div').props['data-visible'], 'false');
+
+    act(() => {
+      timers.flushAll();
+    });
+    assert.equal(tree!.root.findByType('div').props['data-present'], 'false');
+    assert.equal(tree!.root.findByType('div').props['data-value'], 'none');
+  } finally {
+    act(() => {
+      tree?.unmount();
+    });
+    timers.restore();
+  }
+});

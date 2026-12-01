@@ -19,10 +19,6 @@ function prefersReducedMotion(): boolean {
 export function usePresence(open: boolean, exitMs = 160): { present: boolean; visible: boolean } {
   const [mounted, setMounted] = useState<boolean>(open);
 
-  if (open && !mounted) {
-    setMounted(true);
-  }
-
   useEffect(() => {
     if (open) {
       setMounted(true);
