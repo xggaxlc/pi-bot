@@ -80,6 +80,19 @@ function isProtectedSecretsCwd(targetCwd: string): boolean {
   return isEqualOrChild(resolved, secretsRoot) || isEqualOrChild(resolved, authPassword);
 }
 
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 平台数据目录（`~/.pi-bot`）：Bot 配置、会话/任务库、凭据都在里面，外部智能体一律不许进。 */
+function dataRoot(): string {
+  return realpathOrResolved(PATHS.data);
+}
+
 const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'memory',
   'memory_files',
@@ -379,16 +392,35 @@ export class AcpDirectChatRunner {
     run.flushTimer.unref?.();
   }
 
+  /**
+   * 外部智能体在哪个目录里跑（P0 边界）：默认是 Bot 自己的工作区；配置了 `cwd` 就必须
+   * **在平台数据目录（`~/.pi-bot`）之外**——唯一的例外是本 Bot 自己的工作区。
+   *
+   * 以前只挡 `secrets/` 和 `auth.json`，于是 `cwd` 指到别的 Bot 的 home、`bots/`、`runtime.db` 所在目录，
+   * 都能把平台的配置、会话库和别的 Bot 的记忆摊给外部进程。这里按目录前缀判（含真身，符号链接绕不过去），
+   * 不存在 / 不是目录也直接报错，不做「悄悄换成工作区」的降级。
+   */
   private resolveWorkingDir(bot: BotConfig, agentId: string): string {
+    const ownWorkspace = realpathOrResolved(this.deps.store.resolveCwd(bot));
     const cfg = loadAcpConfig(this.deps.customAcpPath).acpAgents?.[agentId];
     const configuredCwd = cfg?.cwd?.trim();
-    if (configuredCwd) {
-      if (isProtectedSecretsCwd(configuredCwd)) {
-        throw new AcpClientError('runtime', '安全限制：禁止在平台凭据目录内运行外部 ACP 智能体');
-      }
-      return path.resolve(configuredCwd);
+    if (!configuredCwd) return ownWorkspace;
+
+    // 先判边界、再看存不存在：指到凭据目录 / 数据目录里的路径，哪怕目录还没建起来也是违规。
+    const target = realpathOrResolved(configuredCwd);
+    if (isProtectedSecretsCwd(target)) {
+      throw new AcpClientError('runtime', '安全限制：禁止在平台凭据目录内运行外部 ACP 智能体');
     }
-    return this.deps.store.resolveCwd(bot);
+    if (isEqualOrChild(target, dataRoot()) && !isEqualOrChild(target, ownWorkspace)) {
+      throw new AcpClientError(
+        'runtime',
+        `安全限制：外部 ACP 智能体的工作目录必须在平台数据目录之外，只有本 Bot 自己的工作区例外：${target}`,
+      );
+    }
+    if (!isDirectory(target)) {
+      throw new AcpClientError('runtime', `安全限制：外部 ACP 智能体的工作目录不存在或不是目录：${target}`);
+    }
+    return target;
   }
 
   private async readStoredSessionId(conversationId: string): Promise<string | undefined> {

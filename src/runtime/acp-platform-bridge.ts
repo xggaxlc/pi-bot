@@ -1128,7 +1128,9 @@ export class AcpPlatformBridge {
 
   /**
    * `send_file` 相对路径的根（P2）：`acpAgents[<id>].cwd` 与智能体自己的 cwd 一致；没配就用工作区。
-   * 配成平台凭据目录时退回工作区：那条路不该因为一句“投递文件”被读到底。
+   *
+   * 配到平台数据目录里就退回工作区：那里的 cwd 只可能是本 Bot 自己的工作区（direct-chat 那一层已经拦掉了别的），
+   * 两个值本来就一样；真配成 `secrets/`、`bots/`、`runtime.db` 所在目录的，也不该因为一句“投递文件”被读到底。
    */
   private acpSendFileRoot(bot: BotConfig): string | undefined {
     const agentId = bot.acpAgentId?.trim();
@@ -1136,10 +1138,10 @@ export class AcpPlatformBridge {
     const configured = loadAcpConfig(this.options.acpConfigPath).acpAgents?.[agentId]?.cwd?.trim();
     if (!configured) return undefined;
     const resolved = path.resolve(configured);
-    const secretsRoot = path.resolve(PATHS.secrets);
-    const withSep = secretsRoot.endsWith(path.sep) ? secretsRoot : `${secretsRoot}${path.sep}`;
-    if (resolved === secretsRoot || resolved.startsWith(withSep)) {
-      log.warn('ACP cwd points at the secrets directory; send_file falls back to the bot workspace');
+    const dataRoot = path.resolve(PATHS.data);
+    const withSep = dataRoot.endsWith(path.sep) ? dataRoot : `${dataRoot}${path.sep}`;
+    if (resolved === dataRoot || resolved.startsWith(withSep)) {
+      log.warn('ACP cwd points inside the platform data directory; send_file falls back to the bot workspace');
       return undefined;
     }
     return resolved;
