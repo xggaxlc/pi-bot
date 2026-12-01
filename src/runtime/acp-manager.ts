@@ -36,6 +36,9 @@ import {
   normalizeAcpAgentInput,
   saveAcpConfig,
 } from '../domain/acp-config.js';
+import { createLogger } from '../log.js';
+
+const log = createLogger('acp-manager');
 
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
@@ -144,6 +147,43 @@ interface ParsedConfigChoices {
   thinkingLevels: AcpOptionChoiceView[];
   modelConfigId?: string;
   thinkingConfigId?: string;
+  currentModel?: string;
+  currentThinkingLevel?: string;
+}
+
+const THINKING_FALLBACK_ORDER: Record<string, readonly string[]> = {
+  max: ['xhigh', 'high', 'medium', 'low'],
+  xhigh: ['high', 'medium', 'low'],
+  high: ['medium', 'low'],
+  medium: ['low', 'high'],
+  low: ['minimal', 'medium'],
+  minimal: ['low', 'off'],
+  off: ['minimal', 'low'],
+};
+
+/**
+ * 将请求的思考等级对齐到当前模型实际支持的选项；若不在支持列表内则按既定降级顺序回退，仍不匹配时返回 `undefined` 以跳过设置。
+ */
+export function resolveThinkingValue(
+  requested: string,
+  supported: readonly AcpOptionChoiceView[],
+): string | undefined {
+  const trimmed = requested.trim();
+  if (!trimmed) return undefined;
+  if (supported.length === 0) return trimmed;
+
+  const lower = trimmed.toLowerCase();
+  const exact = supported.find((opt) => opt.id === trimmed || opt.id.toLowerCase() === lower);
+  if (exact) return exact.id;
+
+  const fallbacks = THINKING_FALLBACK_ORDER[lower];
+  if (fallbacks) {
+    for (const candidate of fallbacks) {
+      const hit = supported.find((opt) => opt.id.toLowerCase() === candidate);
+      if (hit) return hit.id;
+    }
+  }
+  return undefined;
 }
 
 interface ProbeSummary {
@@ -172,6 +212,12 @@ interface WarmSessionEntry {
   init: InitializeResponse;
   modelConfigId?: string;
   thinkingConfigId?: string;
+  models: AcpOptionChoiceView[];
+  thinkingLevels: AcpOptionChoiceView[];
+  initialModel?: string;
+  initialThinkingLevel?: string;
+  appliedModel?: string;
+  appliedThinkingLevel?: string;
   supportsCloseSession: boolean;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -263,15 +309,19 @@ function parseConfigOptions(configOptions?: Array<SessionConfigOption> | null): 
     const idLower = opt.id.toLowerCase();
     const cat = typeof opt.category === 'string' ? opt.category.toLowerCase() : '';
     const choices = flattenSelectOptions(opt.options);
+    const currentValue =
+      typeof opt.currentValue === 'string' && opt.currentValue ? opt.currentValue : undefined;
     if (cat === 'model' || (!result.modelConfigId && idLower.includes('model'))) {
       result.modelConfigId = opt.id;
       result.models = choices;
+      result.currentModel = currentValue;
     } else if (
       cat === 'thought_level' ||
       (!result.thinkingConfigId && /thought|think|effort/.test(idLower))
     ) {
       result.thinkingConfigId = opt.id;
       result.thinkingLevels = choices;
+      result.currentThinkingLevel = currentValue;
     }
   }
   return result;
@@ -423,6 +473,7 @@ export class AcpClientManager {
   private readonly clientVersion: string;
   private readonly statusCache = new Map<string, ProbeSummary>();
   private readonly warmSessions = new Map<string, WarmSessionEntry>();
+  private readonly inFlightProbes = new Map<string, Promise<AcpAgentStatus>>();
 
   constructor(options: AcpClientManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -596,7 +647,69 @@ export class AcpClientManager {
     }
   }
 
+  private syncStatusFromSession(
+    agentId: string,
+    init: InitializeResponse,
+    parsed: ParsedConfigChoices,
+    supportsLoadSession = Boolean(init.agentCapabilities?.loadSession),
+    supportsCloseSession = Boolean(init.agentCapabilities?.sessionCapabilities?.close),
+  ): void {
+    const prev = this.statusCache.get(agentId);
+    const mapped = mapAuthMethods(init.authMethods);
+    this.statusCache.set(agentId, {
+      connected: true,
+      authenticated: true,
+      needsAuth: false,
+      ...(init.agentInfo
+        ? {
+            agentInfo: {
+              name: init.agentInfo.name,
+              ...(init.agentInfo.title ? { title: init.agentInfo.title } : {}),
+              version: init.agentInfo.version,
+            },
+          }
+        : prev?.agentInfo
+          ? { agentInfo: prev.agentInfo }
+          : {}),
+      authMethods: mapped.views.length > 0 ? mapped.views : prev?.authMethods ?? [],
+      terminalEnvByMethod:
+        Object.keys(mapped.terminalEnvByMethod).length > 0
+          ? mapped.terminalEnvByMethod
+          : prev?.terminalEnvByMethod,
+      supportsLogout: Boolean(init.agentCapabilities?.auth?.logout) || Boolean(prev?.supportsLogout),
+      supportsLoadSession,
+      supportsCloseSession,
+      models:
+        prev?.authenticated === true && prev.models.length > 0
+          ? prev.models
+          : parsed.models.length > 0
+            ? parsed.models
+            : prev?.models ?? [],
+      thinkingLevels:
+        prev?.authenticated === true && prev.thinkingLevels.length > 0
+          ? prev.thinkingLevels
+          : parsed.thinkingLevels.length > 0
+            ? parsed.thinkingLevels
+            : prev?.thinkingLevels ?? [],
+      lastCheckedAt: this.now(),
+    });
+  }
+
   async probeAgent(id: string, customPath?: string): Promise<AcpAgentStatus> {
+    const probeKey = `${customPath ?? ''}::${id}`;
+    const existing = this.inFlightProbes.get(probeKey);
+    if (existing) return existing;
+
+    const pending = this.probeAgentOnce(id, customPath).finally(() => {
+      if (this.inFlightProbes.get(probeKey) === pending) {
+        this.inFlightProbes.delete(probeKey);
+      }
+    });
+    this.inFlightProbes.set(probeKey, pending);
+    return pending;
+  }
+
+  private async probeAgentOnce(id: string, customPath?: string): Promise<AcpAgentStatus> {
     const file = loadAcpConfig(customPath);
     const config = file.acpAgents?.[id];
     if (!config) {
@@ -969,6 +1082,12 @@ export class AcpClientManager {
         init: spawned.init,
         modelConfigId: parsed.modelConfigId,
         thinkingConfigId: parsed.thinkingConfigId,
+        models: parsed.models,
+        thinkingLevels: parsed.thinkingLevels,
+        initialModel: parsed.currentModel,
+        initialThinkingLevel: parsed.currentThinkingLevel,
+        appliedModel: parsed.currentModel,
+        appliedThinkingLevel: parsed.currentThinkingLevel,
         supportsCloseSession,
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
@@ -983,31 +1102,13 @@ export class AcpClientManager {
         }
       });
 
-      const prev = this.statusCache.get(input.agentId);
-      const mapped = mapAuthMethods(spawned.init.authMethods);
-      this.statusCache.set(input.agentId, {
-        connected: true,
-        authenticated: true,
-        needsAuth: false,
-        ...(spawned.init.agentInfo
-          ? {
-              agentInfo: {
-                name: spawned.init.agentInfo.name,
-                ...(spawned.init.agentInfo.title ? { title: spawned.init.agentInfo.title } : {}),
-                version: spawned.init.agentInfo.version,
-              },
-            }
-          : {}),
-        authMethods: mapped.views,
-        terminalEnvByMethod: mapped.terminalEnvByMethod,
-        supportsLogout: Boolean(spawned.init.agentCapabilities?.auth?.logout),
+      this.syncStatusFromSession(
+        input.agentId,
+        spawned.init,
+        parsed,
         supportsLoadSession,
         supportsCloseSession,
-        models: parsed.models.length > 0 ? parsed.models : prev?.models ?? [],
-        thinkingLevels:
-          parsed.thinkingLevels.length > 0 ? parsed.thinkingLevels : prev?.thinkingLevels ?? [],
-        lastCheckedAt: this.now(),
-      });
+      );
 
       return await this.enqueueOnWarmSession(entry, config, input, timeoutSec);
     } catch (error) {
@@ -1066,26 +1167,66 @@ export class AcpClientManager {
       entry.idleTimer = undefined;
     }
 
-    const model = input.model?.trim() || config.defaultModel?.trim();
-    if (model && entry.modelConfigId) {
-      await runWithTimeout(this.probeTimeoutMs, (signal) =>
+    const targetModel = input.model?.trim() || config.defaultModel?.trim() || entry.initialModel;
+    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel) {
+      const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
         entry.connection.agent.request(
           AGENT_METHODS.session_set_config_option,
-          { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: model },
+          { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
           { cancellationSignal: signal, stopWaitingOnCancel: true },
         ),
       );
+      if (Array.isArray(modelRes?.configOptions)) {
+        const updated = parseConfigOptions(modelRes.configOptions);
+        entry.modelConfigId = updated.modelConfigId ?? entry.modelConfigId;
+        entry.thinkingConfigId = updated.thinkingConfigId;
+        entry.thinkingLevels = updated.thinkingLevels;
+        if (updated.models.length > 0) entry.models = updated.models;
+        entry.appliedModel = updated.currentModel ?? targetModel;
+        entry.appliedThinkingLevel = updated.currentThinkingLevel;
+        this.syncStatusFromSession(entry.agentId, entry.init, updated);
+      } else {
+        entry.appliedModel = targetModel;
+      }
     }
 
-    const thinking = input.thinkingLevel?.trim() || config.defaultThinkingLevel?.trim();
-    if (thinking && entry.thinkingConfigId) {
-      await runWithTimeout(this.probeTimeoutMs, (signal) =>
-        entry.connection.agent.request(
-          AGENT_METHODS.session_set_config_option,
-          { sessionId: entry.sessionId, configId: entry.thinkingConfigId!, value: thinking },
-          { cancellationSignal: signal, stopWaitingOnCancel: true },
-        ),
-      );
+    const requestedThinking =
+      input.thinkingLevel?.trim() || config.defaultThinkingLevel?.trim() || entry.initialThinkingLevel;
+    if (requestedThinking && entry.thinkingConfigId) {
+      const effectiveThinking = resolveThinkingValue(requestedThinking, entry.thinkingLevels);
+      if (!effectiveThinking) {
+        log.warn(
+          `ACP agent "${entry.agentId}" model "${entry.appliedModel ?? 'default'}" has no compatible thinking level for "${requestedThinking}", skipping`,
+        );
+      } else if (effectiveThinking !== entry.appliedThinkingLevel) {
+        if (effectiveThinking !== requestedThinking) {
+          log.warn(
+            `ACP agent "${entry.agentId}" downgraded thinking level "${requestedThinking}" -> "${effectiveThinking}" for model "${entry.appliedModel ?? 'default'}"`,
+          );
+        }
+        try {
+          const thinkRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+            entry.connection.agent.request(
+              AGENT_METHODS.session_set_config_option,
+              { sessionId: entry.sessionId, configId: entry.thinkingConfigId!, value: effectiveThinking },
+              { cancellationSignal: signal, stopWaitingOnCancel: true },
+            ),
+          );
+          if (Array.isArray(thinkRes?.configOptions)) {
+            const updated = parseConfigOptions(thinkRes.configOptions);
+            entry.thinkingConfigId = updated.thinkingConfigId ?? entry.thinkingConfigId;
+            entry.thinkingLevels = updated.thinkingLevels;
+            entry.appliedThinkingLevel = updated.currentThinkingLevel ?? effectiveThinking;
+          } else {
+            entry.appliedThinkingLevel = effectiveThinking;
+          }
+        } catch (err) {
+          log.warn(
+            `ACP agent "${entry.agentId}" rejected thinking level "${effectiveThinking}" (keeping session default):`,
+            err,
+          );
+        }
+      }
     }
 
     const textChunks: string[] = [];
@@ -1175,8 +1316,15 @@ export class AcpClientManager {
         });
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
-        if (parsed.modelConfigId) entry.modelConfigId = parsed.modelConfigId;
-        if (parsed.thinkingConfigId) entry.thinkingConfigId = parsed.thinkingConfigId;
+        entry.modelConfigId = parsed.modelConfigId ?? entry.modelConfigId;
+        entry.thinkingConfigId = parsed.thinkingConfigId;
+        entry.thinkingLevels = parsed.thinkingLevels;
+        if (parsed.models.length > 0) entry.models = parsed.models;
+        if (parsed.currentModel) entry.appliedModel = parsed.currentModel;
+        if (parsed.currentThinkingLevel !== undefined) {
+          entry.appliedThinkingLevel = parsed.currentThinkingLevel;
+        }
+        this.syncStatusFromSession(entry.agentId, entry.init, parsed);
       }
     };
 

@@ -132,12 +132,21 @@ test('AcpClientManager: probeAgent 支持就绪、需授权 (-32000) 与命令�
     assert.equal(ready.supportsLoadSession, true);
     assert.deepEqual(
       ready.models.map((m) => m.id),
-      ['gemini-4-neon', 'gemini-4-hydrogen'],
+      ['gemini-4-neon', 'gemini-4-hydrogen', 'no-think-model'],
     );
     assert.deepEqual(
       ready.thinkingLevels.map((t) => t.id),
-      ['low', 'medium', 'high'],
+      ['low', 'medium', 'high', 'xhigh'],
     );
+
+    // Concurrent probes on the same agent deduplicate cleanly
+    const [concurrent1, concurrent2] = await Promise.all([
+      manager.probeAgent('fake-ready', cfgPath),
+      manager.probeAgent('fake-ready', cfgPath),
+    ]);
+    assert.equal(concurrent1.connected, true);
+    assert.equal(concurrent2.connected, true);
+    assert.equal(concurrent1.lastCheckedAt, concurrent2.lastCheckedAt);
 
     const needsAuth = await manager.probeAgent('fake-auth', cfgPath);
     assert.equal(needsAuth.connected, true);
@@ -319,6 +328,91 @@ test('AcpAuthFlow: terminal-login 授权码流程、无效码报错、agent 流�
     assert.equal(flow.getAttempt('agy-fake', expiring.attemptId), undefined);
   } finally {
     flow.cancelAllAttempts();
+    await manager.closeAll();
+  }
+});
+
+test('AcpClientManager: 切模型动态同步思考等级、降级容错、恢复默认选项与状态回填', async () => {
+  const cfgPath = path.join(testDir, 'acp-model-thinking.json');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+
+  manager.upsertAgent(
+    'dynamic-agent',
+    {
+      name: 'Dynamic Agent',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+
+  try {
+    // 1. Run prompt BEFORE probeAgent -> backfills status cache with models and thinkingLevels
+    const t1 = await manager.runPrompt({
+      agentId: 'dynamic-agent',
+      prompt: 'turn one with xhigh',
+      cwd: workspaceDir,
+      model: 'gemini-4-neon',
+      thinkingLevel: 'xhigh',
+      customPath: cfgPath,
+    });
+    assert.ok(t1.text.includes('model=gemini-4-neon'));
+    assert.ok(t1.text.includes('thinking=xhigh'));
+
+    const cachedAfterRun = manager.listStatuses(cfgPath).find((a) => a.id === 'dynamic-agent');
+    assert.ok(cachedAfterRun);
+    assert.equal(cachedAfterRun.authenticated, true);
+    assert.deepEqual(
+      cachedAfterRun.models.map((m) => m.id),
+      ['gemini-4-neon', 'gemini-4-hydrogen', 'no-think-model'],
+    );
+    assert.deepEqual(
+      cachedAfterRun.thinkingLevels.map((t) => t.id),
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+
+    // 2. Switch to gemini-4-hydrogen (only supports up to high) while requesting xhigh -> downgrades to high cleanly
+    const t2 = await manager.runPrompt({
+      agentId: 'dynamic-agent',
+      prompt: 'turn two downgrade',
+      cwd: workspaceDir,
+      sessionId: t1.sessionId,
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: 'xhigh',
+      customPath: cfgPath,
+    });
+    assert.ok(t2.text.includes('model=gemini-4-hydrogen'));
+    assert.ok(t2.text.includes('thinking=high'));
+
+    // 3. Switch to no-think-model (no thought_level option) -> succeeds without error, and preserves non-empty cached thinkingLevels
+    const t3 = await manager.runPrompt({
+      agentId: 'dynamic-agent',
+      prompt: 'turn three no-think',
+      cwd: workspaceDir,
+      sessionId: t1.sessionId,
+      model: 'no-think-model',
+      thinkingLevel: 'xhigh',
+      customPath: cfgPath,
+    });
+    assert.ok(t3.text.includes('model=no-think-model'));
+    const cachedAfterNoThink = manager.listStatuses(cfgPath).find((a) => a.id === 'dynamic-agent');
+    assert.deepEqual(
+      cachedAfterNoThink?.thinkingLevels.map((t) => t.id),
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+
+    // 4. Clearing model & thinkingLevel back to undefined on warm session restores initial defaults (gemini-4-neon / medium)
+    const t4 = await manager.runPrompt({
+      agentId: 'dynamic-agent',
+      prompt: 'turn four reset to defaults',
+      cwd: workspaceDir,
+      sessionId: t1.sessionId,
+      customPath: cfgPath,
+    });
+    assert.ok(t4.text.includes('model=gemini-4-neon'));
+    assert.ok(t4.text.includes('thinking=medium'));
+  } finally {
     await manager.closeAll();
   }
 });

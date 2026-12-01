@@ -59,7 +59,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
           当前智能体直连外部 ACP 智能体（{bot.acpAgentId}）
         </p>
         <p className="text-[10.5px] text-[var(--text-muted)]">
-          直接由外部官方进程执行并返回流式过程，不经过底座大模型循环、不消耗其他模型厂商额度。模型可在对话窗口底部切换。
+          直接由外部官方进程执行并返回流式过程，不经过底座大模型循环、不消耗其他模型厂商额度。模型与思考等级可在对话窗口底部切换。
         </p>
       </Surface>
     ) : (
