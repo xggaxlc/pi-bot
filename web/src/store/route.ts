@@ -33,6 +33,7 @@ export const SETTINGS_TABS = [
   'templates',
   'data',
   'usage',
+  'transfer',
   'about',
 ] as const;
 

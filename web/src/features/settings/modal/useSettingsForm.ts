@@ -197,6 +197,19 @@ export function useSettingsForm({
     }
   }, []);
 
+  /**
+   * 重取 Bot 列表（`/api/bots`）。打开设置时取一次；迁移页导入成功后由 `TransferTab` 再调一次 ——
+   * 否则「导出 Bot」的多选列表还是打开弹窗时那份，刚导入的 Bot 要关掉设置重开才出现（复核 MI-3）。
+   * 失败时退回调用方给的 `allBots`：旁路数据取不到不该挡住设置页。
+   */
+  const reloadBots = useCallback(async () => {
+    try {
+      setBots(await api<BotConfig[]>('/api/bots'));
+    } catch {
+      setBots(allBotsRef.current ?? []);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
@@ -209,9 +222,7 @@ export function useSettingsForm({
     void loadUploadsUsage();
     void loadMaintenance();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
-    void api<BotConfig[]>('/api/bots')
-      .then(setBots)
-      .catch(() => setBots(allBotsRef.current ?? []));
+    void reloadBots();
     void api<ModelInfo[]>('/api/models')
       .then((list) => {
         const windows: Record<string, number> = {};
@@ -227,7 +238,7 @@ export function useSettingsForm({
         setModelWindows({});
         setModels([]);
       });
-  }, [open, load, loadSecurity, loadPlugins, loadUploadsUsage, loadMaintenance]);
+  }, [open, load, loadSecurity, loadPlugins, loadUploadsUsage, loadMaintenance, reloadBots]);
 
   const reloadModels = useCallback(() => {
     api<ModelInfo[]>('/api/models')
@@ -431,6 +442,7 @@ export function useSettingsForm({
     restoreFromTrash,
     loadSecurity,
     reloadModels,
+    reloadBots,
     setDraft,
     setOverrideDraft,
     updateSecurityDraft,

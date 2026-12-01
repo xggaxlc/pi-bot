@@ -479,6 +479,15 @@ const MODAL_CASES: ModalCase[] = [
     props: { open: true, onClose: noop },
     landmarks: ['电脑桌面', '省流'],
   },
+  {
+    // Bot 批量导出 / 导入的「迁移」页签（`docs/bot-transfer.md` §5）：只在页签激活时挂载，
+    // 两块面板各自的状态都在组件里，SSR 首帧不发请求。
+    module: 'features/transfer/TransferTab',
+    exportName: 'TransferTab',
+    dialog: false,
+    props: { bots: [BOT] },
+    landmarks: ['导出 Bot', '导入 Bot'],
+  },
 ];
 
 test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {

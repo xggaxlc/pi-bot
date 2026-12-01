@@ -34,8 +34,28 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
+/**
+ * `node:zlib` 的 `crc32`（Node ≥ 22.2）。特性检测而不是版本号：同一个进程里有没有这个函数是唯一的事实。
+ * 有它时 64 MiB 的校验从 ~1.3 s 降到毫秒级 —— 迁移包上限 512 MiB，那 10 秒全卡在事件循环上。
+ */
+const nativeCrc32: ((data: Uint8Array) => number) | undefined = (() => {
+  const candidate = (zlib as unknown as { crc32?: unknown }).crc32;
+  return typeof candidate === 'function' ? (candidate as (data: Uint8Array) => number) : undefined;
+})();
+
 /** 标准 CRC-32（ZIP 用的那个多项式），返回无符号 32 位。 */
 export function crc32(buffer: Buffer): number {
+  if (nativeCrc32) return nativeCrc32(buffer) >>> 0;
+  return crc32Fallback(buffer);
+}
+
+/**
+ * 表驱动的 CRC-32：Node 没有 `zlib.crc32` 时的兜底，也是测试对拍的参照。
+ *
+ * 逐字节走表在 64 MiB 上是秒级的（实测约 1.3 s），迁移包的上限是解压后 512 MiB —— 所以只要运行时
+ * 有原生实现就用原生的（Node ≥ 22.2），没有才回到这里。
+ */
+export function crc32Fallback(buffer: Buffer): number {
   let crc = 0xffffffff;
   for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;

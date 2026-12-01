@@ -62,6 +62,14 @@
 前端**不另拼** —— 两处拼必然不一致（日期取哪个时区、id 怎么清洗）。失败（500 / 404 / 断网）在弹窗里留一行
 服务端原话，不静默关窗。
 
+### 批量导出 / 导入（跨实例迁移，D270）
+
+设置 → 迁移（`web/src/features/transfer/**`）走另一条链路：`POST /api/bots/export`（多选，JSON）→
+`POST /api/bots/transfer/preview`（multipart，返回 token + 逐只预览）→ `POST /api/bots/transfer/commit`
+（`{token, confirm:true}`）。与单只导出不同：只导 DM 主对话、entry 只留 `kind/model/data`、附件不打包只计数，
+`head` / `edits` 丢弃并计数，权限字段不写；提交前先 `VACUUM INTO` 备份，单只失败只清这一只。
+包格式、上限与安全口径见 [bot-transfer.md](../bot-transfer.md)。
+
 ### 删除级联（R-17 段 2，D204）
 
 `DELETE /api/bots/:id` 默认只把 Bot 移进回收站（行为与 D196 之前逐字一致，响应 `{"ok":true}`）。带
