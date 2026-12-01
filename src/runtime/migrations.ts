@@ -27,8 +27,15 @@ export interface WorkspaceUnbindResult {
   backupDir?: string;
 }
 
-/** A registry value is used as a file name: refuse anything that could walk out of `<data>/workspaces/`. */
-const WORKSPACE_REF_FILE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+/**
+ * A registry value is used as a file name: refuse anything that could walk out of `<data>/workspaces/`.
+ *
+ * `.` and `..` satisfy a naive charset check and are the whole attack: `path.join('<data>/workspaces', '...yaml')`
+ * with `ref = '..'` reads `<data>/..yaml`, with `ref = '.'` reads `<data>/workspaces/..yaml` — a value an old
+ * `bot.yaml` controls, so it could make the migration read (and then report into `manifest.json`) a file outside
+ * the registry directory. The lookahead rejects those two names; the basename check below is the belt to it.
+ */
+const WORKSPACE_REF_FILE_RE = /^(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * Where a legacy `workspace` value pointed, resolved **without touching the directory**.
@@ -40,7 +47,12 @@ const WORKSPACE_REF_FILE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 function resolveLegacyWorkspacePath(value: string): { legacyPath: string | null; resolvedFrom: WorkspaceUnbindChange['resolvedFrom'] } {
   const ref = value.trim();
   if (WORKSPACE_REF_FILE_RE.test(ref)) {
-    const registryFile = path.join(PATHS.data, 'workspaces', `${ref}.yaml`);
+    const registryDir = path.join(PATHS.data, 'workspaces');
+    const registryFile = path.join(registryDir, `${ref}.yaml`);
+    // Belt: even if the pattern ever loosens, only a plain file directly inside the registry directory counts.
+    if (path.dirname(registryFile) !== registryDir || path.basename(registryFile) !== `${ref}.yaml`) {
+      return { legacyPath: null, resolvedFrom: 'missing' };
+    }
     const raw = readYaml<{ path?: unknown } | undefined>(registryFile, undefined);
     if (raw && typeof raw.path === 'string' && raw.path.trim()) {
       return { legacyPath: raw.path.trim(), resolvedFrom: 'registry' };
