@@ -64,6 +64,13 @@ export class BrowserSessions {
     this.changes.dispatchEvent(new Event('change'));
   }
 
+  /** 改密码：签名密钥已变，所有 Cookie 本来就会校验失败；注册表一并清空，不留过期的 owner 行。 */
+  revokeAll(): void {
+    this.db.prepare('DELETE FROM browser_sessions').run();
+    this.hardenSidecars();
+    this.changes.dispatchEvent(new Event('change'));
+  }
+
   close(): void { this.db.close(); }
 }
 
