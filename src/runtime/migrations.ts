@@ -28,14 +28,17 @@ export interface WorkspaceUnbindResult {
 }
 
 /**
- * A registry value is used as a file name: refuse anything that could walk out of `<data>/workspaces/`.
+ * A registry value is used as a file name, so refuse the names that are not real entries: anything made only of
+ * dots (`.`, `..`, `...`, …).
  *
- * `.` and `..` satisfy a naive charset check and are the whole attack: `path.join('<data>/workspaces', '...yaml')`
- * with `ref = '..'` reads `<data>/..yaml`, with `ref = '.'` reads `<data>/workspaces/..yaml` — a value an old
- * `bot.yaml` controls, so it could make the migration read (and then report into `manifest.json`) a file outside
- * the registry directory. The lookahead rejects those two names; the basename check below is the belt to it.
+ * This is **not** a traversal (the template appends `.yaml` and the charset forbids separators, so `..` yields
+ * the plain name `...yaml` and `.` yields `..yaml`, both inside `<data>/workspaces/`). It is a name-shape guard:
+ * a value an old `bot.yaml` controls must not select a file that only *looks* like the parent directory, and
+ * `<data>/workspaces/..yaml` / `...yaml` / `....yaml` must not be read as registry entries (the manifest would claim a
+ * `path:` that no registry ever held). The basename check in `resolveLegacyWorkspacePath()` is the belt: if this
+ * pattern ever loosens enough to admit a separator, that value still gets `missing`.
  */
-const WORKSPACE_REF_FILE_RE = /^(?!\.\.?$)[A-Za-z0-9._-]{1,64}$/;
+const WORKSPACE_REF_FILE_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * Where a legacy `workspace` value pointed, resolved **without touching the directory**.
@@ -49,7 +52,8 @@ function resolveLegacyWorkspacePath(value: string): { legacyPath: string | null;
   if (WORKSPACE_REF_FILE_RE.test(ref)) {
     const registryDir = path.join(PATHS.data, 'workspaces');
     const registryFile = path.join(registryDir, `${ref}.yaml`);
-    // Belt: even if the pattern ever loosens, only a plain file directly inside the registry directory counts.
+    // Belt: even if the pattern ever loosens (a separator, a `..` segment), the joined path must still *be*
+    // the plain file `<registry dir>/<ref>.yaml` — otherwise the value is reported as `missing`.
     if (path.dirname(registryFile) !== registryDir || path.basename(registryFile) !== `${ref}.yaml`) {
       return { legacyPath: null, resolvedFrom: 'missing' };
     }

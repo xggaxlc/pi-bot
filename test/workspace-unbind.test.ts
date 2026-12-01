@@ -180,50 +180,44 @@ test('4. CLI 默认 dry-run：只打印计划，不写盘', () => {
   }
 });
 
-test('5. 注册表引用不接受 `.` / `..`：装饰用的同名 YAML 不会被当成注册表条目', () => {
-  // 旧值由 `bot.yaml` 决定，也就是**可控输入**。注册表文件名是 `<ref>.yaml`，所以 `.` 会落到
-  // `<data>/workspaces/..yaml`、`..` 会落到 `<data>/workspaces/...yaml` —— 两个在注册表目录里、看着像
-  // 「上一级」的普通文件名。就在那两个位置放上带 `path:` 的诱饵：只要 `path:` 被读出来，说明有一个
-  // 不受约束的文件名被当成了注册表条目。
+test('5. 注册表引用不接受纯点号（`.` / `..` / `...`）：注册表目录里的同名诱饵 YAML 不会被当成条目', () => {
+  // 旧值由 `bot.yaml` 决定，也就是**可控输入**。注册表文件名是 `<ref>.yaml`，所以 `.` 落到
+  // `<data>/workspaces/..yaml`、`..` 落到 `<data>/workspaces/...yaml`，`...` 落到 `....yaml` —— 都还在
+  // 注册表目录里，只是长得像「上一级」。就在这几个位置放上带 `path:` 的诱饵：只要 `path:` 被读出来，
+  // 说明有个只是「看着像父目录」的文件名被当成了注册表条目。
+  // 诱饵只写在测试自己的临时数据目录里（`data` 是 mkdtemp 出来的），不碰任何共享位置。
   const evil = path.join(repos, 'evil');
   fs.mkdirSync(evil, { recursive: true });
-  for (const decoy of ['..yaml', '...yaml']) {
+  const decoys = ['..yaml', '...yaml', '....yaml'];
+  for (const decoy of decoys) {
     fs.writeFileSync(path.join(data, 'workspaces', decoy), `id: decoy\nname: decoy\npath: ${evil}\n`);
   }
-  // 另外在数据目录外面放一个同名 YAML：路径拼接一旦跑出注册表目录，读到的就是它。
-  const outside = path.join(data, '..', '..yaml');
-  const hadOutside = fs.existsSync(outside);
-  if (!hadOutside) fs.writeFileSync(outside, `id: outside\nname: outside\npath: ${evil}\n`);
 
-  try {
-    writeBot('bot-dot', 'workspace: .\n');
-    writeBot('bot-dotdot', 'workspace: ..\n');
-    writeBot('bot-dotdotdot', 'workspace: ...\n');
+  writeBot('bot-dot', 'workspace: .\n');
+  writeBot('bot-dotdot', 'workspace: ..\n');
+  writeBot('bot-dotdotdot', 'workspace: ...\n');
 
-    const plan = migrations.migrateLegacyWorkspacesToHome({ dryRun: true });
-    for (const id of ['bot-dot', 'bot-dotdot', 'bot-dotdotdot']) {
-      const change = plan.changes.find((c) => c.botId === id);
-      assert.ok(change, `${id}: 仍然要进计划（只解绑，不是跳过）`);
-      assert.equal(change!.legacyPath, null, `${id}: 不许解析出任何路径`);
-      assert.equal(change!.resolvedFrom, 'missing', `${id}: 只能是 missing`);
-    }
-
-    const result = migrations.migrateLegacyWorkspacesToHome({});
-    assert.ok(result.backupDir);
-    const manifest = JSON.parse(fs.readFileSync(path.join(result.backupDir!, 'manifest.json'), 'utf8')) as {
-      bots: { botId: string; oldValue: string; legacyPath: string; resolvedFrom: string }[];
-    };
-    for (const id of ['bot-dot', 'bot-dotdot', 'bot-dotdotdot']) {
-      const entry = manifest.bots.find((b) => b.botId === id);
-      assert.equal(entry?.legacyPath, 'missing', `${id}: manifest 里是 missing`);
-      assert.equal(entry?.resolvedFrom, 'missing');
-    }
-    // 诱饵与外部同名文件都还在，谁都没被读走、删掉或改写（本迁移从不删东西）。
-    assert.equal(fs.readFileSync(path.join(data, 'workspaces', '..yaml'), 'utf8').includes(evil), true);
-    assert.equal(fs.readFileSync(path.join(data, 'workspaces', '...yaml'), 'utf8').includes(evil), true);
-    if (!hadOutside) assert.equal(fs.readFileSync(outside, 'utf8').includes(evil), true);
-    assert.equal(store.resolveCwd(store.requireBot('bot-dotdot')), botHome('bot-dotdot'), 'cwd 仍然是自己的 home');
-  } finally {
-    if (!hadOutside) fs.rmSync(outside, { force: true });
+  const plan = migrations.migrateLegacyWorkspacesToHome({ dryRun: true });
+  for (const id of ['bot-dot', 'bot-dotdot', 'bot-dotdotdot']) {
+    const change = plan.changes.find((c) => c.botId === id);
+    assert.ok(change, `${id}: 仍然要进计划（只解绑，不是跳过）`);
+    assert.equal(change!.legacyPath, null, `${id}: 不许解析出任何路径`);
+    assert.equal(change!.resolvedFrom, 'missing', `${id}: 只能是 missing`);
   }
+
+  const result = migrations.migrateLegacyWorkspacesToHome({});
+  assert.ok(result.backupDir);
+  const manifest = JSON.parse(fs.readFileSync(path.join(result.backupDir!, 'manifest.json'), 'utf8')) as {
+    bots: { botId: string; oldValue: string; legacyPath: string; resolvedFrom: string }[];
+  };
+  for (const id of ['bot-dot', 'bot-dotdot', 'bot-dotdotdot']) {
+    const entry = manifest.bots.find((b) => b.botId === id);
+    assert.equal(entry?.legacyPath, 'missing', `${id}: manifest 里是 missing`);
+    assert.equal(entry?.resolvedFrom, 'missing');
+  }
+  // 诱饵一个都没被改走（本迁移从不删东西），每个都还带着自己的 `path:`。
+  for (const decoy of decoys) {
+    assert.equal(fs.readFileSync(path.join(data, 'workspaces', decoy), 'utf8').includes(evil), true, decoy);
+  }
+  assert.equal(store.resolveCwd(store.requireBot('bot-dotdot')), botHome('bot-dotdot'), 'cwd 仍然是自己的 home');
 });
