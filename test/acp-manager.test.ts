@@ -416,3 +416,63 @@ test('AcpClientManager: 切模型动态同步思考等级、降级容错、恢�
     await manager.closeAll();
   }
 });
+
+test('AcpClientManager: probe 磁盘缓存跨实例持久化，upsert/remove 时自动清理且不落盘 terminalEnv', async () => {
+  const cacheSubDir = fs.mkdtempSync(path.join(testDir, 'probe-disk-cache-'));
+  const cfgPath = path.join(cacheSubDir, 'acp.yaml');
+  const expectedCachePath = path.join(cacheSubDir, 'acp-probe-cache.json');
+  const manager1 = new AcpClientManager({ probeTimeoutMs: 5000 });
+  const manager2 = new AcpClientManager({ probeTimeoutMs: 5000 });
+
+  manager1.upsertAgent(
+    'cached-agent',
+    {
+      name: 'Cached Agent',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+
+  try {
+    const probed = await manager1.probeAgent('cached-agent', cfgPath);
+    assert.equal(probed.connected, true);
+    assert.ok(probed.models.length >= 2);
+    assert.ok(probed.thinkingLevels.length >= 2);
+    assert.ok(typeof probed.lastCheckedAt === 'number');
+    assert.ok(fs.existsSync(expectedCachePath), '应在配置目录旁生成 acp-probe-cache.json');
+
+    const rawCacheText = fs.readFileSync(expectedCachePath, 'utf8');
+    assert.equal(rawCacheText.includes('terminalEnvByMethod'), false, '磁盘缓存不得包含 terminalEnvByMethod');
+
+    // Brand-new AcpClientManager instance (simulating server restart) immediately hydrates cached models!
+    const statuses2 = manager2.listStatuses(cfgPath);
+    const hydrated = statuses2.find((s) => s.id === 'cached-agent');
+    assert.ok(hydrated);
+    assert.equal(hydrated.connected, true);
+    assert.equal(hydrated.authenticated, true);
+    assert.deepEqual(hydrated.models, probed.models);
+    assert.deepEqual(hydrated.thinkingLevels, probed.thinkingLevels);
+    assert.equal(hydrated.lastCheckedAt, probed.lastCheckedAt);
+
+    // Updating agent config invalidates disk cache
+    manager2.upsertAgent(
+      'cached-agent',
+      {
+        name: 'Cached Agent v2',
+        command: process.execPath,
+        args: [fixturePath],
+        cwd: workspaceDir,
+      },
+      cfgPath,
+    );
+    const manager3 = new AcpClientManager({ probeTimeoutMs: 5000 });
+    const afterUpsert = manager3.listStatuses(cfgPath).find((s) => s.id === 'cached-agent');
+    assert.equal(afterUpsert?.models.length, 0);
+    assert.equal(afterUpsert?.lastCheckedAt, undefined);
+  } finally {
+    await manager1.closeAll();
+    await manager2.closeAll();
+  }
+});

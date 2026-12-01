@@ -26,6 +26,7 @@ const { getToolInputSummary } = await importWeb<{
 }>('lib/toolDisplay');
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
+const { RuntimeSection } = await importWeb<{ RuntimeSection: any }>('features/inspector/RuntimeSection');
 
 const noop = () => {};
 
@@ -413,14 +414,35 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
       },
       linkedAcpAgent: READY_AGENT,
       onUpdateBot: async () => {},
+      onRefreshModels: noop,
       onOpenAcpSettings: noop,
     }),
   );
   assert.ok(directControlsHtml.includes('ACP · Google Antigravity'));
-  assert.ok(directControlsHtml.includes('aria-label="选择 ACP 模型"'));
-  assert.ok(directControlsHtml.includes('aria-label="选择 ACP 思考等级"'));
-  assert.ok(directControlsHtml.includes('Gemini 4 Neon'));
+  assert.ok(directControlsHtml.includes('aria-label="选择 ACP 模型与思考深度"'));
+  assert.ok(directControlsHtml.includes('Gemini 4 Hydrogen'));
   assert.ok(directControlsHtml.includes('High'));
+  assert.equal(directControlsHtml.includes('<select'), false);
+
+  const defaultControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: {
+        id: 'bot-acp',
+        name: 'Antigravity',
+        acpAgentId: 'antigravity',
+      },
+      linkedAcpAgent: READY_AGENT,
+      probing: true,
+      onUpdateBot: async () => {},
+      onRefreshModels: noop,
+      onOpenAcpSettings: noop,
+    }),
+  );
+  // 已有缓存模型时，即使后台仍在刷新，也不隐藏选择器
+  assert.ok(defaultControlsHtml.includes('账号默认模型'));
+  assert.ok(defaultControlsHtml.includes('aria-label="选择 ACP 模型与思考深度"'));
+  assert.ok(defaultControlsHtml.includes('animate-spin'));
+  assert.equal(defaultControlsHtml.includes('同步模型中'), false);
 
   const unauthedControlsHtml = await renderUi(
     h(AcpDirectControls, {
@@ -431,21 +453,64 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
     }),
   );
   assert.ok(unauthedControlsHtml.includes('去授权'));
-  assert.equal(unauthedControlsHtml.includes('选择 ACP 模型'), false);
+  assert.equal(unauthedControlsHtml.includes('选择 ACP 模型与思考深度'), false);
 
-  const probingControlsHtml = await renderUi(
+  const probingUncachedHtml = await renderUi(
     h(AcpDirectControls, {
       activeBot: { id: 'bot-acp', name: 'Antigravity', acpAgentId: 'antigravity' },
-      linkedAcpAgent: READY_AGENT,
+      linkedAcpAgent: { ...READY_AGENT, models: [], thinkingLevels: [] },
       probing: true,
       onUpdateBot: async () => {},
       onOpenAcpSettings: noop,
     }),
   );
-  assert.ok(probingControlsHtml.includes('同步模型中…'));
+  // 无缓存模型且探测中：只显示旋转 loading 图标，不显示「同步模型中…」文字
+  assert.ok(probingUncachedHtml.includes('animate-spin'));
+  assert.ok(probingUncachedHtml.includes('aria-label="正在同步模型"'));
+  assert.equal(probingUncachedHtml.includes('同步模型中'), false);
 
   const chatInputBarSource = readWebSource('features/chat/ChatInputBar.tsx');
   assert.equal(chatInputBarSource.includes('primaryAcpAgent'), false);
   assert.equal(chatInputBarSource.includes('ACP · ${enabledAcpAgents.length}'), false);
+  assert.equal(chatInputBarSource.includes('同步模型中'), false);
   assert.ok(chatInputBarSource.includes('acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}'));
+});
+
+test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口，隐藏不支持的运行指标/轮次/提示词/压缩', async () => {
+  const sampleLive = {
+    conversationId: 'conv-acp-1',
+    running: false,
+    turns: 0,
+    maxTurns: 200,
+    contextTokens: 44_700,
+    contextWindow: 1_049_000,
+    metrics: { lastTtftMs: 1200, lastTps: 45, cacheHitPct: 80 },
+  };
+  const acpHtml = await renderUi(
+    h(RuntimeSection, {
+      liveState: sampleLive,
+      botId: 'bot-acp',
+      isAcpBot: true,
+      developerMode: true,
+    }),
+  );
+  assert.ok(acpHtml.includes('上下文窗口'));
+  assert.equal(acpHtml.includes('工具轮次'), false);
+  assert.equal(acpHtml.includes('本轮提示词'), false);
+  assert.equal(acpHtml.includes('系统提示词'), false);
+  assert.equal(acpHtml.includes('上下文压缩'), false);
+  assert.equal(acpHtml.includes('TTFT'), false);
+  assert.equal(acpHtml.includes('TPS'), false);
+
+  const nativeHtml = await renderUi(
+    h(RuntimeSection, {
+      liveState: sampleLive,
+      botId: 'bot-native',
+      isAcpBot: false,
+      developerMode: true,
+    }),
+  );
+  assert.ok(nativeHtml.includes('上下文窗口'));
+  assert.ok(nativeHtml.includes('工具轮次'));
+  assert.ok(nativeHtml.includes('上下文压缩'));
 });

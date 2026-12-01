@@ -542,3 +542,110 @@ test('6. 双向工单委派（Native -> ACP, ACP -> ACP 回执唤醒, message_ta
   );
   assert.equal(wakeReplies.length, 1, 'Outbox 回执只能唤醒 ACP 派单方 DM 一次（幂等）');
 });
+
+test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-environments> 注入与外源边界包装）', async () => {
+  await setupFakeAgent('fake-remote');
+  const { saveEnvironments } = await import('../src/domain/environments.js');
+  const { buildAcpPlatformSystemPrompt } = await import('../src/runtime/acp-platform-prompt.js');
+  const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp-direct-chat.js');
+
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot_platform__env_list'), 'env_list');
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot_platform__remote_bash'), 'remote_bash');
+
+  saveEnvironments({
+    'mock-prod': {
+      id: 'mock-prod',
+      name: '模拟生产机',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'tester',
+      cwd: '/srv/app',
+      description: 'Mock SSH host for ACP test',
+      enabled: true,
+    },
+    'mock-disabled': {
+      id: 'mock-disabled',
+      name: '已停用机器',
+      host: '127.0.0.1',
+      port: 2223,
+      user: 'tester',
+      cwd: '/srv/disabled',
+      enabled: false,
+    },
+  });
+
+  const acpBotRes = await apiJson('POST', '/api/bots', { name: 'ACP-远程运维', acpAgentId: 'fake-remote' });
+  assert.equal(acpBotRes.status, 200);
+  const acpBot = platform.store.getBot(acpBotRes.data.id)!;
+
+  const renderedPrompt = buildAcpPlatformSystemPrompt({
+    bot: acpBot,
+    store: platform.store,
+    memory: platform.memory,
+    sessionKind: 'dm',
+  });
+  assert.ok(renderedPrompt.includes('<remote-environments>'));
+  assert.ok(renderedPrompt.includes('mock-prod（模拟生产机）: /srv/app'));
+  assert.equal(renderedPrompt.includes('mock-disabled'), false);
+  assert.ok(renderedPrompt.includes('env_list'));
+  assert.ok(renderedPrompt.includes('remote_bash'));
+
+  // Call env_list over MCP bridge directly
+  const acpDm = await platform.ensureDmThread(acpBot.id);
+  const envCallRes = await apiJson('POST', `/api/bots/${encodeURIComponent(acpBot.id)}/messages`, {
+    text: 'CALL_MCP:env_list:{}',
+  });
+  assert.equal(envCallRes.status, 200);
+  const envThread = await waitForThread(
+    String(acpDm.id),
+    (d) =>
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[env_list]')) &&
+      !d.live?.running,
+  );
+  const envReply = envThread.entries.find(
+    (e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[env_list]'),
+  ).text as string;
+  assert.ok(envReply.includes('mock-prod（模拟生产机）'));
+
+  // Mock environmentsPool.getRemoteExecutionEnv so remote_bash never dials real SSH!
+  const pool = (platform as any).services.environmentsPool;
+  const origGetRemote = pool.getRemoteExecutionEnv.bind(pool);
+  let capturedCmd = '';
+  let capturedId = '';
+  pool.getRemoteExecutionEnv = (cfg: any) => {
+    capturedId = cfg.id;
+    return {
+      exec: async (cmd: string, opts: any) => {
+        capturedCmd = cmd;
+        opts?.onOutput?.('MOCK_REMOTE_OK\n');
+        return { ok: true, value: { exitCode: 0 } };
+      },
+    };
+  };
+
+  try {
+    const remoteArgs = JSON.stringify({ machine: 'mock-prod', command: 'uptime' });
+    const remoteRes = await apiJson('POST', `/api/bots/${encodeURIComponent(acpBot.id)}/messages`, {
+      text: `CALL_MCP:remote_bash:${remoteArgs}`,
+    });
+    assert.equal(remoteRes.status, 200);
+    const remoteThread = await waitForThread(
+      String(acpDm.id),
+      (d) =>
+        Array.isArray(d?.entries) &&
+        d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[remote_bash]')) &&
+        !d.live?.running,
+    );
+    const remoteReply = remoteThread.entries.find(
+      (e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[remote_bash]'),
+    ).text as string;
+    assert.equal(capturedId, 'mock-prod');
+    assert.equal(capturedCmd, 'uptime');
+    assert.ok(remoteReply.includes('MOCK_REMOTE_OK'));
+    assert.ok(remoteReply.includes('source=\\"remote_bash\\"'));
+  } finally {
+    pool.getRemoteExecutionEnv = origGetRemote;
+    saveEnvironments({});
+  }
+});

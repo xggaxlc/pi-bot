@@ -209,6 +209,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             liveState={liveState}
             extensions={extensions}
             botId={activeBot?.id}
+            isAcpBot={Boolean(activeBot?.acpAgentId)}
             developerMode={developerMode}
           />
 

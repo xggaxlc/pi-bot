@@ -12,6 +12,8 @@ interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
   extensions?: readonly ExtensionView[];
   botId?: string | null;
+  /** ACP Bot 不支持原生工具轮次、TTFT/TPS 指标、提示词预览与平台压缩监控，启用后隐藏不支持的项。 */
+  isAcpBot?: boolean;
   /**
    * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词 / 系统提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
    * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
@@ -23,6 +25,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   liveState,
   extensions,
   botId,
+  isAcpBot = false,
   developerMode = false,
 }) => {
   const isRunning = Boolean(liveState?.running);
@@ -47,23 +50,23 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const maxTurns = liveState?.maxTurns ?? 200;
   const turnsRatio = Math.min(Math.max(turns / maxTurns, 0), 1);
 
-  // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（例如内置 perf-metrics 扩展）
+  // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（例如内置 perf-metrics 扩展）；ACP Bot 拿不到故跳过
   const { cards: metricCards, summaryParts: metricSummaryParts } = useMemo(
-    () => evaluateRuntimeMetricCards(extensions, botId, liveState),
-    [extensions, botId, liveState],
+    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, liveState)),
+    [isAcpBot, extensions, botId, liveState],
   );
 
   // 压缩状态
   const activeCompactions = liveState?.compactions ?? [];
   const compactionFailure = liveState?.compactionFailure;
 
-  // 本轮提示词与系统提示词（T-i / R-18）：只在开发者视图里拉。一轮跑完（`running` 真→假）重拉一次。
+  // 本轮提示词与系统提示词（T-i / R-18）：只在开发者视图里拉。一轮跑完（`running` 真→假）重拉一次；ACP Bot 跳过。
   const [promptPreview, setPromptPreview] = useState<PromptPreviewView | null>(null);
   const [promptLoading, setPromptLoading] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);
   const conversationId = liveState?.conversationId;
   useEffect(() => {
-    if (!developerMode || !conversationId) {
+    if (!developerMode || !conversationId || isAcpBot) {
       setPromptPreview(null);
       setPromptError(null);
       setPromptLoading(false);
@@ -89,7 +92,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [developerMode, conversationId, isRunning]);
+  }, [developerMode, conversationId, isRunning, isAcpBot]);
 
   // 折叠时的单行高密度摘要：上下文比例 + 各扩展贡献的运行指标摘要
   const collapsedParts: string[] = [];
@@ -98,20 +101,28 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   } else if (tokens > 0) {
     collapsedParts.push(`上下文 ${formatTokens(tokens)}`);
   }
-  for (const part of metricSummaryParts) {
-    collapsedParts.push(part);
+  if (!isAcpBot) {
+    for (const part of metricSummaryParts) {
+      collapsedParts.push(part);
+    }
   }
   if (collapsedParts.length === 0) {
     collapsedParts.push(isRunning ? '运行中' : '上下文 0 tokens · 就绪');
   }
   const collapsedSummaryText = collapsedParts.join(' · ');
 
+  const subtitleText = isAcpBot
+    ? '上下文'
+    : metricCards.length > 0
+    ? '上下文 · 轮次 · 性能指标'
+    : '上下文 · 轮次 · 压缩';
+
   return (
     <InspectorSection
       id="runtime"
       icon={Activity}
       title="运行状态"
-      subtitle={metricCards.length > 0 ? '上下文 · 轮次 · 性能指标' : '上下文 · 轮次 · 压缩'}
+      subtitle={subtitleText}
       collapsedSummary={
         <span className="font-mono text-[10px] text-[var(--text-secondary)]">
           {collapsedSummaryText}
@@ -124,7 +135,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
         isRunning ? (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
-            <span>运行中{turns > 0 ? ` · ${turns}轮` : ''}</span>
+            <span>运行中{!isAcpBot && turns > 0 ? ` · ${turns}轮` : ''}</span>
           </span>
         ) : (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
@@ -166,63 +177,69 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
-                <Zap className="w-3 h-3 text-[var(--text-muted)]" />
-                工具轮次
-              </span>
-              <span className="font-mono text-[10.5px] text-[var(--text-secondary)]">
-                <span className="font-semibold text-[var(--text-primary)]">{turns}</span>
-                <span className="text-[var(--text-muted)] mx-0.5">/</span>
-                <span>{maxTurns} 轮</span>
-              </span>
-            </div>
-
-            <div className="h-1 w-full bg-[var(--bg-surface-2)] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[var(--accent-brand)] transition-all duration-300 rounded-full"
-                style={{ width: `${Math.max(turnsRatio * 100, 2)}%` }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 2. 扩展声明的运行指标卡（ui.runtimeMetrics） */}
-        <RuntimeMetricsSlot cards={metricCards} />
-
-        {/* 3. 系统提示词 & 本轮提示词（只在开发者视图里出现） */}
-        <PromptPreviewSection
-          developerMode={developerMode}
-          preview={promptPreview}
-          loading={promptLoading}
-          error={promptError}
-        />
-
-        {/* 4. 上下文压缩监控状态 */}
-        <div className="pt-1.5 border-t border-[var(--border-subtle)]">
-          {activeCompactions.length > 0 ? (
-            <div className="p-2 bg-amber-500/10 border border-amber-500/25 rounded-[var(--radius-md)] text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
-              <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin flex-shrink-0" />
-              <span className="font-medium min-w-0 truncate">上下文压缩进行中</span>
-            </div>
-          ) : compactionFailure ? (
-            <div className="p-2 bg-rose-500/10 border border-rose-500/25 rounded-[var(--radius-md)] text-[11px] text-rose-800 dark:text-rose-200 flex items-center gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
-              <div className="min-w-0">
-                <span className="font-medium">压缩失败，等待重试</span>
-                <span className="text-[10px] text-rose-700 dark:text-rose-300 block truncate">
-                  {compactionFailure.error}
+          {!isAcpBot && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
+                  <Zap className="w-3 h-3 text-[var(--text-muted)]" />
+                  工具轮次
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--text-secondary)]">
+                  <span className="font-semibold text-[var(--text-primary)]">{turns}</span>
+                  <span className="text-[var(--text-muted)] mx-0.5">/</span>
+                  <span>{maxTurns} 轮</span>
                 </span>
               </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] px-0.5">
-              <span>上下文压缩</span>
-              <span className="text-[var(--text-secondary)]">正常</span>
+
+              <div className="h-1 w-full bg-[var(--bg-surface-2)] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[var(--accent-brand)] transition-all duration-300 rounded-full"
+                  style={{ width: `${Math.max(turnsRatio * 100, 2)}%` }}
+                />
+              </div>
             </div>
           )}
         </div>
+
+        {/* 2. 扩展声明的运行指标卡（ui.runtimeMetrics） */}
+        {!isAcpBot && <RuntimeMetricsSlot cards={metricCards} />}
+
+        {/* 3. 系统提示词 & 本轮提示词（只在开发者视图里出现；ACP Bot 跳过） */}
+        {!isAcpBot && (
+          <PromptPreviewSection
+            developerMode={developerMode}
+            preview={promptPreview}
+            loading={promptLoading}
+            error={promptError}
+          />
+        )}
+
+        {/* 4. 上下文压缩监控状态 */}
+        {!isAcpBot && (
+          <div className="pt-1.5 border-t border-[var(--border-subtle)]">
+            {activeCompactions.length > 0 ? (
+              <div className="p-2 bg-amber-500/10 border border-amber-500/25 rounded-[var(--radius-md)] text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 text-amber-500 animate-spin flex-shrink-0" />
+                <span className="font-medium min-w-0 truncate">上下文压缩进行中</span>
+              </div>
+            ) : compactionFailure ? (
+              <div className="p-2 bg-rose-500/10 border border-rose-500/25 rounded-[var(--radius-md)] text-[11px] text-rose-800 dark:text-rose-200 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-medium">压缩失败，等待重试</span>
+                  <span className="text-[10px] text-rose-700 dark:text-rose-300 block truncate">
+                    {compactionFailure.error}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] px-0.5">
+                <span>上下文压缩</span>
+                <span className="text-[var(--text-secondary)]">正常</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </InspectorSection>
   );

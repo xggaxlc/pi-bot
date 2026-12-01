@@ -318,10 +318,12 @@ test('选中的模型必须同时写 Bot 默认与当前会话；没有会话时
   assert.match(selector, /\}, \[scope\]\)/, '窗口一变就清 pending / 错误');
 
   // 选择统一走 `onSelectModel`（它才知道要写会话 + Bot），失败要把乐观显示撤回去并说出来。
+  const pickerPanel = readWebSource('components/ModelPickerPanel.tsx');
   assert.match(selector, /await onSelectModel\(patch\)/, '选择走统一回调');
   assert.match(selector, /setPending\(null\)/, '请求失败要把乐观显示撤掉');
   assert.match(selector, /setSelectError\(/, '失败不能静默');
-  assert.match(selector, /role="alert"/, '错误要让用户看得见');
+  assert.match(selector, /errorMessage=\{errorForScope\(selectError, scope\)\}/, '把窗口作用域内的错误传给共用弹窗面板');
+  assert.match(pickerPanel, /role="alert"/, '错误要让用户看得见');
 
   const bar = readWebSource('features/chat/ChatInputBar.tsx');
   const threadWrite = bar.indexOf('/agent`, { method: \'PATCH\'');

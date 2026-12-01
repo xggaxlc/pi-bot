@@ -12,6 +12,7 @@ import {
   type ScheduledTaskRun,
 } from '../domain/types.js';
 import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
+import { executeRemoteBash, formatEnvListText } from '../plugins/remote-tools.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';
 import type { RoutineCompletion } from './routine-outcome.js';
@@ -72,6 +73,8 @@ const COMMON_TOOL_NAMES = new Set([
   'memory_files',
   'memory_search',
   'send_file',
+  'env_list',
+  'remote_bash',
   'list_bots',
   'list_tasks',
   'routine_list',
@@ -277,6 +280,36 @@ function buildToolDefinitions(): McpToolDef[] {
           caption: { type: 'string', description: '可选的说明文字，显示在文件上方，最多 500 字。' },
         },
         required: ['path'],
+      },
+    },
+    {
+      name: 'env_list',
+      description: renderPrompt('tools/env_list').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
+    {
+      name: 'remote_bash',
+      description: renderPrompt('tools/remote_bash').trim(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          machine: {
+            type: 'string',
+            description: '远程机器的 ID 或名称（必填，如 jp-arm、mac），放在参数最前。',
+          },
+          command: {
+            type: 'string',
+            description: '要在远程机器上执行的 bash 命令。',
+          },
+          timeout: {
+            type: 'number',
+            description: '可选超时秒数，默认 600 秒。',
+          },
+        },
+        required: ['machine', 'command'],
       },
     },
     {
@@ -821,6 +854,10 @@ export class AcpPlatformBridge {
         return await this.runMemorySearchTool(services, context.conversationId, args);
       case 'send_file':
         return await this.runSendFileTool(services, bot.id, context.conversationId, args);
+      case 'env_list':
+        return { text: formatEnvListText() };
+      case 'remote_bash':
+        return await this.runRemoteBashTool(services, context.conversationId, args);
       case 'list_bots':
         return this.runListBotsTool(services, bot.id);
       case 'list_tasks':
@@ -1000,6 +1037,29 @@ export class AcpPlatformBridge {
       caption: typeof args.caption === 'string' ? args.caption : undefined,
     });
     return { text: result.message, isError: !result.ok };
+  }
+
+  private async runRemoteBashTool(
+    services: PluginServices,
+    conversationId: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    const machine = typeof args.machine === 'string' ? args.machine.trim() : '';
+    const command = typeof args.command === 'string' ? args.command : '';
+    if (!machine) {
+      return { text: 'Error: machine 必填（请先用 env_list 查看可用远程机器 ID）', isError: true };
+    }
+    if (!command.trim()) {
+      return { text: 'Error: command 必填', isError: true };
+    }
+    const timeout = args.timeout as number | undefined;
+    return await executeRemoteBash({
+      services,
+      conversationId,
+      machine,
+      command,
+      timeout,
+    });
   }
 
   private runListBotsTool(services: PluginServices, currentBotId: string): BridgeToolResult {

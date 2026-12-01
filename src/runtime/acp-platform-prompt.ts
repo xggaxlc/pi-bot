@@ -1,3 +1,4 @@
+import { loadEnvironments } from '../domain/environments.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
@@ -55,9 +56,20 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     );
   }
 
+  const remoteEnvs = Object.values(loadEnvironments()).filter((env) => env.enabled !== false);
+  if (remoteEnvs.length > 0) {
+    const envLines = remoteEnvs.map(
+      (env) => `- ${env.id}（${env.name}）: ${env.cwd}${env.description ? ` — ${env.description.trim()}` : ''}`,
+    );
+    sections.push(
+      `<remote-environments>\n以下是平台已登记的可用远程机器（执行远程命令请显式传 machine id）：\n${envLines.join('\n')}\n</remote-environments>`,
+    );
+  }
+
   const commonRules = [
     '- 需要把生成或整理好的本地文件交付给用户时，请调用平台 MCP 工具 `send_file` 发送文件附件，不要只贴文件路径。',
     '- 需要查阅或沉淀跨会话事实、用户偏好或主题笔记时，请使用 `memory`、`memory_files` 与 `memory_search`。',
+    '- 需要查看或操作平台已登记的远程机器时，请调用平台 MCP 工具 `env_list` 查询机器列表，并用 `remote_bash`（显式传 `machine` 和 `command`）在对应远程机器上执行命令。',
     '- 向用户回复时直接用自然语言说明即可，不要向用户暴露内部工具名或格式约定。',
   ];
 
