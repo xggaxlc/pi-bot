@@ -146,6 +146,51 @@ if (isLoginMode) {
     process.stderr.write('Invalid authorization code.\n');
     process.exit(1);
   });
+} else if (argv.includes('--print') && argv.includes('/usage')) {
+  if (!isAuthenticated()) {
+    process.stderr.write('Authentication required (-32000)\n');
+    process.exit(1);
+  }
+  const now = Date.now();
+  const payload = {
+    conversation_id: '',
+    status: 'SUCCESS',
+    response: 'Gemini Models\tWeekly Limit Remaining\t99%\nGemini Models\tFive Hour Limit Remaining\t96%\n',
+    duration_seconds: 0,
+    num_turns: 0,
+    command: {
+      name: 'usage',
+      data: {
+        description: 'Quota summary',
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            buckets: [
+              {
+                id: 'gemini-weekly',
+                name: 'Weekly Limit Remaining',
+                description: 'weekly bucket',
+                window: 'weekly',
+                remaining_fraction: 0.9887915849685669,
+                reset_time: new Date(now + 6 * 86_400_000 + 19 * 3_600_000).toISOString(),
+              },
+              {
+                id: 'gemini-5h',
+                name: 'Five Hour Limit Remaining',
+                description: '5h bucket',
+                window: '5h',
+                remaining_fraction: 0.9551663994789124,
+                reset_time: new Date(now + 8 * 60_000).toISOString(),
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  process.stdout.write(`${JSON.stringify(payload)}\n`);
+  process.exit(0);
 } else {
   let sessionCounter = 0;
   const sessionStates = new Map();

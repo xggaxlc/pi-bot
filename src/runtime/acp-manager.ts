@@ -32,6 +32,9 @@ import type {
   AcpAuthMethodView,
   AcpOptionChoiceView,
   AcpPermissionMode,
+  AcpUsageBucketView,
+  AcpUsageGroupView,
+  AcpUsageView,
 } from '../contracts/acp.js';
 import {
   ACP_AUTH_REQUIRED_MESSAGE,
@@ -616,6 +619,156 @@ async function terminateProcess(child: AcpChildProcess): Promise<void> {
   });
 }
 
+function resolveWindowOrder(win?: string): number {
+  const lower = (win || '').trim().toLowerCase();
+  if (lower === '5h' || lower === '5_hour') return 0;
+  if (lower === 'weekly' || lower === 'week' || lower === '7d') return 1;
+  return 2;
+}
+
+export function buildUsageCommandArgs(agentArgs: readonly string[]): string[] {
+  const filtered: string[] = [];
+  for (let i = 0; i < agentArgs.length; i += 1) {
+    const arg = agentArgs[i]!;
+    if (i === 0 && arg === 'acp') continue;
+    if (arg === '--stdio' || arg === '--worker' || arg === '--process-per-session') continue;
+    filtered.push(arg);
+  }
+  return [...filtered, '--print', '/usage', '--output-format', 'json'];
+}
+
+function tryParseUsageObject(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const lines = trimmed.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]?.trim();
+      if (!line || !line.startsWith('{')) continue;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        // continue scanning
+      }
+    }
+  }
+  return undefined;
+}
+
+export function parseAcpUsageJson(
+  agentId: string,
+  stdout: string,
+  checkedAt: number,
+): AcpUsageView {
+  const root = tryParseUsageObject(stdout);
+  if (!root) {
+    throw new AcpClientError('runtime', '无法解析 CLI 额度输出（非有效 JSON）');
+  }
+  if (typeof root.status === 'string' && root.status !== 'SUCCESS') {
+    const errText =
+      typeof root.error === 'string' && root.error.trim()
+        ? root.error.trim()
+        : typeof root.response === 'string' && root.response.trim()
+          ? root.response.trim()
+          : `状态 ${root.status}`;
+    if (isAuthLikeText(errText)) {
+      throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE);
+    }
+    throw new AcpClientError('runtime', `查询额度失败：${errText}`);
+  }
+  const cmd = root.command && typeof root.command === 'object' ? (root.command as Record<string, unknown>) : undefined;
+  const data = cmd?.data && typeof cmd.data === 'object' ? (cmd.data as Record<string, unknown>) : undefined;
+  if (!data || !Array.isArray(data.groups)) {
+    throw new AcpClientError('runtime', 'CLI 输出缺少订阅额度数据');
+  }
+
+  const groups: AcpUsageGroupView[] = [];
+  for (const rawGroup of data.groups) {
+    if (!rawGroup || typeof rawGroup !== 'object') continue;
+    const g = rawGroup as Record<string, unknown>;
+    const groupName = typeof g.name === 'string' && g.name.trim() ? g.name.trim() : '默认配额';
+    const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+    const indexedBuckets: Array<{ order: number; bucket: AcpUsageBucketView }> = [];
+
+    for (let idx = 0; idx < rawBuckets.length; idx += 1) {
+      const rawBucket = rawBuckets[idx];
+      if (!rawBucket || typeof rawBucket !== 'object') continue;
+      const b = rawBucket as Record<string, unknown>;
+      const rawFraction =
+        typeof b.remaining_fraction === 'number'
+          ? b.remaining_fraction
+          : typeof b.remainingFraction === 'number'
+            ? b.remainingFraction
+            : NaN;
+      if (!Number.isFinite(rawFraction)) continue;
+      const clamped = Math.min(1, Math.max(0, rawFraction));
+      const win = typeof b.window === 'string' && b.window.trim() ? b.window.trim() : undefined;
+      const resetTime =
+        typeof b.reset_time === 'string' && b.reset_time.trim()
+          ? b.reset_time.trim()
+          : typeof b.resetTime === 'string' && b.resetTime.trim()
+            ? b.resetTime.trim()
+            : undefined;
+      indexedBuckets.push({
+        order: idx,
+        bucket: {
+          id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `${groupName}-${idx}`,
+          name: typeof b.name === 'string' && b.name.trim() ? b.name.trim() : win ?? `bucket-${idx}`,
+          ...(typeof b.description === 'string' && b.description.trim()
+            ? { description: b.description.trim() }
+            : {}),
+          ...(win ? { window: win } : {}),
+          remainingFraction: clamped,
+          ...(resetTime ? { resetTime } : {}),
+        },
+      });
+    }
+
+    indexedBuckets.sort((a, b) => {
+      const diff = resolveWindowOrder(a.bucket.window) - resolveWindowOrder(b.bucket.window);
+      return diff !== 0 ? diff : a.order - b.order;
+    });
+
+    groups.push({
+      name: groupName,
+      ...(typeof g.description === 'string' && g.description.trim()
+        ? { description: g.description.trim() }
+        : {}),
+      buckets: indexedBuckets.map((entry) => entry.bucket),
+    });
+  }
+
+  return {
+    agentId,
+    ...(typeof data.description === 'string' && data.description.trim()
+      ? { description: data.description.trim() }
+      : {}),
+    groups,
+    checkedAt,
+  };
+}
+
+function isAuthLikeText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('auth') ||
+    lower.includes('login') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('unauthorized') ||
+    lower.includes('-32000')
+  );
+}
+
+const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
+
 export class AcpClientManager {
   private readonly now: () => number;
   private readonly idleTtlMs: number;
@@ -624,6 +777,7 @@ export class AcpClientManager {
   private readonly statusCache = new Map<string, ProbeSummary>();
   private readonly warmSessions = new Map<string, WarmSessionEntry>();
   private readonly inFlightProbes = new Map<string, Promise<AcpAgentStatus>>();
+  private readonly inFlightUsage = new Map<string, Promise<AcpUsageView>>();
 
   constructor(options: AcpClientManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -860,6 +1014,153 @@ export class AcpClientManager {
     });
     this.inFlightProbes.set(probeKey, pending);
     return pending;
+  }
+
+  fetchUsage(id: string, customPath?: string): Promise<AcpUsageView> {
+    const usageKey = `${customPath ?? ''}::${id}`;
+    const existing = this.inFlightUsage.get(usageKey);
+    if (existing) return existing;
+
+    const pending = this.fetchUsageOnce(id, customPath).finally(() => {
+      if (this.inFlightUsage.get(usageKey) === pending) {
+        this.inFlightUsage.delete(usageKey);
+      }
+    });
+    this.inFlightUsage.set(usageKey, pending);
+    return pending;
+  }
+
+  private async fetchUsageOnce(id: string, customPath?: string): Promise<AcpUsageView> {
+    const file = loadAcpConfig(customPath);
+    const config = file.acpAgents?.[id];
+    if (!config) {
+      throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
+    }
+    if (config.enabled === false) {
+      throw new AcpClientError('disabled', `ACP 智能体 "${id}" 已停用`);
+    }
+
+    const cwd = this.resolveWorkingDir(config.cwd);
+    const usageArgs = buildUsageCommandArgs(config.args ?? []);
+    const env = { ...process.env, ...config.env };
+
+    return await new Promise<AcpUsageView>((resolve, reject) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(config.command, usageArgs, {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          shell: false,
+        });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+          reject(new AcpClientError('runtime', `找不到命令 "${config.command}"，请确认已安装并在 PATH 中`, { cause: err }));
+        } else {
+          reject(new AcpClientError('runtime', errorMessageOf(err), { cause: err }));
+        }
+        return;
+      }
+
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let timedOut = false;
+
+      const killChild = () => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        const forceTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }
+        }, 800);
+        forceTimer.unref?.();
+      };
+
+      const timeoutTimer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killChild();
+        settled = true;
+        reject(new AcpClientError('timeout', `查询 ACP 订阅额度超时 (${Math.round(this.probeTimeoutMs / 1000)}s)`));
+      }, this.probeTimeoutMs);
+      timeoutTimer.unref?.();
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        if (stdout.length >= MAX_USAGE_STDOUT_BYTES) return;
+        stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        if (stdout.length > MAX_USAGE_STDOUT_BYTES) {
+          stdout = stdout.slice(0, MAX_USAGE_STDOUT_BYTES);
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length >= MAX_STDERR_BYTES) return;
+        stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        if (stderr.length > MAX_STDERR_BYTES) {
+          stderr = stderr.slice(-MAX_STDERR_BYTES);
+        }
+      });
+
+      child.once('error', (err: NodeJS.ErrnoException) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        if (err.code === 'ENOENT') {
+          reject(new AcpClientError('runtime', `找不到命令 "${config.command}"，请确认已安装并在 PATH 中`, { cause: err }));
+        } else {
+          reject(new AcpClientError('runtime', errorMessageOf(err), { cause: err }));
+        }
+      });
+
+      child.once('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        if (timedOut) return;
+
+        const trimmedErr = stderr.trim();
+        if (code !== 0) {
+          // Even with non-zero exit code, check if stdout still carries structured error/auth info
+          const parsedObj = tryParseUsageObject(stdout);
+          if (parsedObj && parsedObj.status === 'SUCCESS') {
+            try {
+              resolve(parseAcpUsageJson(id, stdout, this.now()));
+              return;
+            } catch {
+              // fall through to error handling below
+            }
+          }
+          if (isAuthLikeText(`${trimmedErr}\n${stdout}`)) {
+            reject(new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE));
+            return;
+          }
+          reject(
+            new AcpClientError(
+              'runtime',
+              trimmedErr || `查询额度命令退出码 ${code ?? 'unknown'}`,
+            ),
+          );
+          return;
+        }
+
+        try {
+          resolve(parseAcpUsageJson(id, stdout, this.now()));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
   }
 
   private async probeAgentOnce(id: string, customPath?: string): Promise<AcpAgentStatus> {
@@ -1638,6 +1939,10 @@ export function listAcpAgentsStatus(customPath?: string): AcpAgentStatus[] {
 
 export async function probeAcpAgent(id: string, customPath?: string): Promise<AcpAgentStatus> {
   return await globalAcpManager.probeAgent(id, customPath);
+}
+
+export async function fetchAcpAgentUsage(id: string, customPath?: string): Promise<AcpUsageView> {
+  return await globalAcpManager.fetchUsage(id, customPath);
 }
 
 export function upsertAcpAgent(

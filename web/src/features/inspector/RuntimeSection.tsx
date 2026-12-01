@@ -4,6 +4,7 @@ import type { ExtensionView, LiveStateView, PromptPreviewView } from '../../type
 import { api } from '../../lib/api';
 import { evaluateRuntimeMetricCards } from '../../lib/extExpr';
 import { formatTokens } from '../../components/ContextRing';
+import { AcpUsageQuota } from '../../components/AcpUsageQuota';
 import { RuntimeMetricsSlot } from '../extensions/RuntimeMetricsSlot';
 import { InspectorSection } from './InspectorSection';
 import { PromptPreviewSection } from './PromptPreviewSection';
@@ -14,6 +15,7 @@ interface RuntimeSectionProps {
   botId?: string | null;
   /** ACP Bot 不支持原生工具轮次、TTFT/TPS 指标、提示词预览与平台压缩监控，启用后隐藏不支持的项。 */
   isAcpBot?: boolean;
+  acpAgentId?: string | null;
   /**
    * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词 / 系统提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
    * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
@@ -26,6 +28,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   extensions,
   botId,
   isAcpBot = false,
+  acpAgentId,
   developerMode = false,
 }) => {
   const isRunning = Boolean(liveState?.running);
@@ -112,7 +115,9 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const collapsedSummaryText = collapsedParts.join(' · ');
 
   const subtitleText = isAcpBot
-    ? '上下文'
+    ? acpAgentId
+      ? '上下文 · 订阅额度'
+      : '上下文'
     : metricCards.length > 0
     ? '上下文 · 轮次 · 性能指标'
     : '上下文 · 轮次 · 压缩';
@@ -200,6 +205,9 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             </div>
           )}
         </div>
+
+        {/* 1.5 ACP 账号订阅额度（按需点击触发，不后台轮询） */}
+        {isAcpBot && acpAgentId && <AcpUsageQuota agentId={acpAgentId} variant="inspector" />}
 
         {/* 2. 扩展声明的运行指标卡（ui.runtimeMetrics） */}
         {!isAcpBot && <RuntimeMetricsSlot cards={metricCards} />}

@@ -210,6 +210,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             extensions={extensions}
             botId={activeBot?.id}
             isAcpBot={Boolean(activeBot?.acpAgentId)}
+            acpAgentId={activeBot?.acpAgentId}
             developerMode={developerMode}
           />
 

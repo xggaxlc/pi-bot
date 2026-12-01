@@ -476,3 +476,73 @@ test('AcpClientManager: probe 磁盘缓存跨实例持久化，upsert/remove 时
     await manager2.closeAll();
   }
 });
+
+test('AcpClientManager: fetchUsage 通过 CLI --print /usage 解析 5h/weekly 额度、支持并发去重与 auth_required 识别', async () => {
+  const { buildUsageCommandArgs, parseAcpUsageJson } = await import('../src/runtime/acp-manager.js');
+  assert.deepEqual(buildUsageCommandArgs(['acp', '--stdio', '--worker', '--sandbox']), [
+    '--sandbox',
+    '--print',
+    '/usage',
+    '--output-format',
+    'json',
+  ]);
+
+  const usageSubDir = fs.mkdtempSync(path.join(testDir, 'usage-fetch-'));
+  const cfgPath = path.join(usageSubDir, 'acp.json');
+  const unauthMarker = path.join(usageSubDir, 'unauth.marker');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000, now: () => 1_700_000_000_000 });
+
+  manager.upsertAgent(
+    'ready-usage',
+    {
+      name: 'Ready Usage',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+  manager.upsertAgent(
+    'unauth-usage',
+    {
+      name: 'Unauth Usage',
+      command: process.execPath,
+      args: [fixturePath, '--require-auth', unauthMarker],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+
+  try {
+    // 并发点击走 in-flight 去重并拿到同一个结果对象
+    const p1 = manager.fetchUsage('ready-usage', cfgPath);
+    const p2 = manager.fetchUsage('ready-usage', cfgPath);
+    assert.equal(p1, p2, '并发 fetchUsage 应复用同一 in-flight Promise');
+
+    const [usage, usage2] = await Promise.all([p1, p2]);
+    assert.equal(usage, usage2, '并发调用返回同一份 AcpUsageView 对象');
+    assert.equal(usage.agentId, 'ready-usage');
+    assert.equal(usage.checkedAt, 1_700_000_000_000);
+    assert.equal(usage.groups.length, 1);
+    assert.equal(usage.groups[0]?.name, 'Gemini Models');
+    // 5h 应排在 weekly 之前
+    assert.deepEqual(
+      usage.groups[0]?.buckets.map((b) => b.window),
+      ['5h', 'weekly'],
+    );
+    assert.ok(Math.abs((usage.groups[0]?.buckets[0]?.remainingFraction ?? 0) - 0.955166) < 0.001);
+    assert.ok(Math.abs((usage.groups[0]?.buckets[1]?.remainingFraction ?? 0) - 0.988791) < 0.001);
+
+    await assert.rejects(
+      () => manager.fetchUsage('unauth-usage', cfgPath),
+      (err: any) => err instanceof AcpClientError && err.code === 'auth_required',
+    );
+
+    assert.throws(
+      () => parseAcpUsageJson('ready-usage', 'not-json', 123),
+      (err: any) => err instanceof AcpClientError && err.code === 'runtime',
+    );
+  } finally {
+    await manager.closeAll();
+  }
+});

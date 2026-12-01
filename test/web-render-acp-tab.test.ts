@@ -27,6 +27,19 @@ const { getToolInputSummary } = await importWeb<{
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
 const { RuntimeSection } = await importWeb<{ RuntimeSection: any }>('features/inspector/RuntimeSection');
+const {
+  AcpUsageQuota,
+  formatQuotaPercent,
+  formatQuotaResetCountdown,
+  formatQuotaWindowLabel,
+  quotaBarColorClass,
+} = await importWeb<{
+  AcpUsageQuota: any;
+  formatQuotaPercent: (fraction: number) => string;
+  formatQuotaWindowLabel: (bucket: { window?: string; name: string }) => string;
+  formatQuotaResetCountdown: (resetTime: string | undefined, nowMs?: number) => string | null;
+  quotaBarColorClass: (fraction: number) => string;
+}>('components/AcpUsageQuota');
 
 const noop = () => {};
 
@@ -476,7 +489,7 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
   assert.ok(chatInputBarSource.includes('acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}'));
 });
 
-test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口，隐藏不支持的运行指标/轮次/提示词/压缩', async () => {
+test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口与按需订阅额度入口，隐藏不支持的运行指标/轮次/提示词/压缩', async () => {
   const sampleLive = {
     conversationId: 'conv-acp-1',
     running: false,
@@ -491,10 +504,13 @@ test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口，隐藏不支
       liveState: sampleLive,
       botId: 'bot-acp',
       isAcpBot: true,
+      acpAgentId: 'antigravity',
       developerMode: true,
     }),
   );
   assert.ok(acpHtml.includes('上下文窗口'));
+  assert.ok(acpHtml.includes('订阅额度'));
+  assert.ok(acpHtml.includes('aria-label="查看订阅额度"'));
   assert.equal(acpHtml.includes('工具轮次'), false);
   assert.equal(acpHtml.includes('本轮提示词'), false);
   assert.equal(acpHtml.includes('系统提示词'), false);
@@ -513,4 +529,101 @@ test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口，隐藏不支
   assert.ok(nativeHtml.includes('上下文窗口'));
   assert.ok(nativeHtml.includes('工具轮次'));
   assert.ok(nativeHtml.includes('上下文压缩'));
+  assert.equal(nativeHtml.includes('订阅额度'), false);
+});
+
+test('AcpUsageQuota：格式化工具函数、三种状态渲染与 AcpTabView 卡片额度入口', async () => {
+  assert.equal(formatQuotaPercent(0.955166), '96%');
+  assert.equal(formatQuotaPercent(1.5), '100%');
+  assert.equal(formatQuotaPercent(-0.2), '0%');
+  assert.equal(formatQuotaWindowLabel({ window: '5h', name: 'Five Hour Limit Remaining' }), '5 小时剩余');
+  assert.equal(formatQuotaWindowLabel({ window: 'weekly', name: 'Weekly Limit Remaining' }), '每周剩余');
+  assert.equal(quotaBarColorClass(0.8), 'bg-[var(--accent-brand)]');
+  assert.equal(quotaBarColorClass(0.25), 'bg-amber-500');
+  assert.equal(quotaBarColorClass(0.1), 'bg-rose-500');
+
+  const baseNow = Date.parse('2026-12-01T14:00:00Z');
+  assert.equal(formatQuotaResetCountdown('2026-12-01T14:08:00Z', baseNow), '8 分钟后刷新');
+  assert.equal(formatQuotaResetCountdown('2026-12-01T14:00:30Z', baseNow), '即将刷新');
+  assert.equal(formatQuotaResetCountdown('2026-12-03T17:00:00Z', baseNow), '2 天 3 小时后刷新');
+
+  const idleHtml = await renderUi(h(AcpUsageQuota, { agentId: 'antigravity', variant: 'inspector' }));
+  assert.ok(idleHtml.includes('订阅额度'));
+  assert.ok(idleHtml.includes('查看额度'));
+
+  const loadedHtml = await renderUi(
+    h(AcpUsageQuota, {
+      agentId: 'antigravity',
+      variant: 'inspector',
+      initialState: {
+        loading: false,
+        error: null,
+        usage: {
+          agentId: 'antigravity',
+          checkedAt: Date.now(),
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  name: 'Five Hour Limit Remaining',
+                  window: '5h',
+                  remainingFraction: 0.955,
+                  resetTime: new Date(Date.now() + 8 * 60_000).toISOString(),
+                },
+                {
+                  id: 'gemini-weekly',
+                  name: 'Weekly Limit Remaining',
+                  window: 'weekly',
+                  remainingFraction: 0.988,
+                  resetTime: new Date(Date.now() + 6 * 86_400_000 + 19 * 3_600_000).toISOString(),
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  assert.ok(loadedHtml.includes('Gemini Models'));
+  assert.ok(loadedHtml.includes('5 小时剩余'));
+  assert.ok(loadedHtml.includes('96%'));
+  assert.ok(loadedHtml.includes('每周剩余'));
+  assert.ok(loadedHtml.includes('99%'));
+  assert.ok(loadedHtml.includes('aria-label="刷新订阅额度"'));
+
+  const errHtml = await renderUi(
+    h(AcpUsageQuota, {
+      agentId: 'antigravity',
+      variant: 'inspector',
+      initialState: { loading: false, usage: null, error: '查询额度超时' },
+    }),
+  );
+  assert.ok(errHtml.includes('查询额度超时'));
+
+  const tabHtml = await renderUi(
+    h(AcpTabView, {
+      agents: [READY_AGENT],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingId: null,
+      togglingId: null,
+      logoutId: null,
+      addingPresetId: null,
+      testResultMsg: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onAddPreset: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onToggleEnabled: noop,
+      onTest: noop,
+      onAuthLogin: noop,
+      onAuthLogout: noop,
+    }),
+  );
+  assert.ok(tabHtml.includes('aria-label="查看订阅额度"'));
+  assert.ok(tabHtml.includes('<span>额度</span>'));
 });

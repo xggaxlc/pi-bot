@@ -157,6 +157,32 @@ test('ACP HTTP 路由: CRUD、密钥脱敏、test 探测、terminal-login 授权
   assert.deepEqual(afterDel.data, []);
 });
 
+test('ACP HTTP 路由: POST /api/acp/:id/usage 按需查询订阅额度与 404 处理', async () => {
+  const missingRes = await apiJson('POST', '/api/acp/non-existent-agent/usage', {});
+  assert.equal(missingRes.status, 404);
+  assert.equal(missingRes.data.ok, false);
+
+  const putRes = await apiJson('PUT', '/api/acp/agy-usage-route', {
+    name: 'Antigravity Usage',
+    command: process.execPath,
+    args: [fixturePath],
+    cwd: workspaceDir,
+  });
+  assert.equal(putRes.status, 200);
+
+  const usageRes = await apiJson('POST', '/api/acp/agy-usage-route/usage', {});
+  assert.equal(usageRes.status, 200);
+  assert.equal(usageRes.data.ok, true);
+  assert.equal(usageRes.data.usage.agentId, 'agy-usage-route');
+  assert.equal(usageRes.data.usage.groups[0].name, 'Gemini Models');
+  assert.deepEqual(
+    usageRes.data.usage.groups[0].buckets.map((b: any) => b.window),
+    ['5h', 'weekly'],
+  );
+
+  await apiJson('DELETE', '/api/acp/agy-usage-route');
+});
+
 test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与审批分类', async () => {
   platform.store.saveBot({
     id: 'acp-tester',

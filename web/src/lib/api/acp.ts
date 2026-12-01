@@ -2,6 +2,7 @@ import type {
   AcpAgentInput,
   AcpAgentStatus,
   AcpAuthAttemptView,
+  AcpUsageView,
 } from '../../types';
 import { api } from './client';
 
@@ -42,6 +43,15 @@ export function testAcpAgent(
 ): Promise<{ ok: boolean; status?: AcpAgentStatus; error?: string }> {
   return api<{ ok: boolean; status?: AcpAgentStatus; error?: string }>(
     `/api/acp/${encodeURIComponent(id)}/test`,
+    { method: 'POST' },
+  );
+}
+
+export function fetchAcpAgentUsage(
+  id: string,
+): Promise<{ ok: boolean; usage?: AcpUsageView; error?: string; code?: string }> {
+  return api<{ ok: boolean; usage?: AcpUsageView; error?: string; code?: string }>(
+    `/api/acp/${encodeURIComponent(id)}/usage`,
     { method: 'POST' },
   );
 }

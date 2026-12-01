@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Bot,
   Check,
   KeyRound,
@@ -13,6 +14,12 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import {
+  AcpUsageQuota,
+  clearAcpUsageCache,
+  triggerAcpUsageFetch,
+  useAcpUsageState,
+} from '../../components/AcpUsageQuota';
 import { setAcpAgents } from '../../app/appStore';
 import {
   deleteAcpAgent,
@@ -38,6 +45,27 @@ const PERMISSION_LABEL: Record<AcpPermissionMode, string> = {
   auto_allow: '自动允许',
   read_only: '仅只读',
   deny_all: '全部拒绝',
+};
+
+const AcpCardUsageButton: React.FC<{ agentId: string }> = ({ agentId }) => {
+  const { loading } = useAcpUsageState(agentId);
+  return (
+    <button
+      type="button"
+      onClick={() => void triggerAcpUsageFetch(agentId)}
+      disabled={loading}
+      aria-label="查看订阅额度"
+      title="查看订阅额度"
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+    >
+      {loading ? (
+        <Loader2 className="w-3 h-3 animate-spin" />
+      ) : (
+        <BarChart3 className="w-3 h-3" />
+      )}
+      <span>额度</span>
+    </button>
+  );
 };
 
 export interface AcpTabViewProps {
@@ -304,6 +332,8 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       需要登录账号后才能委派任务，请点击右侧「授权登录」。
                     </p>
                   )}
+
+                  {isReady && <AcpUsageQuota agentId={agent.id} variant="card" />}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -362,6 +392,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     )}
                     <span>测试</span>
                   </button>
+                  {isReady && <AcpCardUsageButton agentId={agent.id} />}
                   <button
                     type="button"
                     onClick={() => onEdit(agent)}
@@ -524,6 +555,7 @@ export const AcpTab: React.FC = () => {
     setLogoutId(agent.id);
     try {
       const res = await logoutAcpAuth(agent.id);
+      clearAcpUsageCache(agent.id);
       setAgents((prev) => prev.map((item) => (item.id === agent.id ? res.status : item)));
       setTestResultMsg((prev) => ({
         ...prev,
@@ -543,6 +575,7 @@ export const AcpTab: React.FC = () => {
     try {
       await deleteAcpAgent(target.id);
       clearTestResult(target.id);
+      clearAcpUsageCache(target.id);
       setAgents((prev) => prev.filter((item) => item.id !== target.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除 ACP 智能体失败');
