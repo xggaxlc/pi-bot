@@ -7,6 +7,7 @@ export interface AcpPreset {
   args: string[];
   description: string;
   permissionMode: AcpPermissionMode;
+  recommended?: boolean;
   hint?: string;
 }
 
@@ -17,17 +18,10 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     command: 'agy',
     args: ['acp'],
     description:
-      'Google Antigravity 官方 ACP 智能体（可使用 Gemini 系列模型进行复杂代码库排查、多文件重构与端到端编程任务）',
+      'Google Antigravity 官方编码智能体，擅长复杂代码排查、多文件重构与端到端编程任务',
     permissionMode: 'auto_allow',
-    hint: '推荐：支持 Google 个人账号登录（本机浏览器或远程授权码），仅限个人自用，勿作纯模型代理或跨用户共享。',
-  },
-  {
-    id: 'gemini',
-    name: 'Gemini CLI',
-    command: 'gemini',
-    args: ['--experimental-acp'],
-    description: 'Google Gemini CLI 外部编程智能体',
-    permissionMode: 'auto_allow',
+    recommended: true,
+    hint: '默认参数已填好，直接保存即可。保存后点击列表中的「授权登录」完成 Google 登录（支持本机浏览器或远程授权码），仅限个人自用。',
   },
   {
     id: 'claude',
@@ -36,6 +30,7 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     args: ['-y', '@zed-industries/claude-agent-acp'],
     description: 'Anthropic Claude Agent ACP 适配器',
     permissionMode: 'auto_allow',
+    hint: '默认参数已填好，直接保存即可；首次启动会通过 npx 自动拉取官方适配器。',
   },
   {
     id: 'codex',
@@ -44,5 +39,6 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     args: ['-y', '@zed-industries/codex-acp'],
     description: 'OpenAI Codex CLI ACP 适配器',
     permissionMode: 'auto_allow',
+    hint: '默认参数已填好，直接保存即可；首次启动会通过 npx 自动拉取官方适配器。',
   },
 ];
