@@ -288,7 +288,7 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   assert.equal(imported!.fallbackModel, 'magpie/glm-5.3');
   assert.equal(imported!.thinkingLevel, 'medium');
   assert.equal(imported!.group, null);
-  assert.equal(imported!.workspace, null);
+  assert.equal((imported as unknown as Record<string, unknown>).workspace, undefined);
   assert.equal(imported!.defaultEnv, undefined);
   const yaml = parseYaml(fs.readFileSync(path.join(botDir(imported!.id), 'bot.yaml'), 'utf-8')) as Record<string, unknown>;
   for (const forbidden of ['security', 'approvalMode', 'plugins', 'maxDepth', 'defaultEnv', 'locked', 'pinned', 'sortOrder']) {
@@ -332,7 +332,7 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   assert.equal((await readEntries(String(sourceDm.id))).length, 3);
 });
 
-test('workspace / group 在目标实例不存在：降级为 null 并逐只 warning', async () => {
+test('workspace 已下线（D268）不导入；group 不存在降级为 null 并逐只 warning', async () => {
   const zip = zipPackage(
     [simpleBot('orphan-refs', { workspace: 'no-such-workspace', group: 'no-such-group' })],
     [{ path: 'bots/orphan-refs/SOUL.md', data: '# 引用不存在的目录\n' }],
@@ -340,14 +340,14 @@ test('workspace / group 在目标实例不存在：降级为 null 并逐只 warn
   const preview = await previewZip(zip);
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
   const warnings: string[] = preview.body.bots[0].warnings;
-  assert.ok(warnings.some((line) => line.includes('workspace no-such-workspace 不存在')), warnings.join(' / '));
+  assert.ok(warnings.some((line) => line.includes('工作目录注册表已下线（D268），workspace no-such-workspace 不导入')), warnings.join(' / '));
   assert.ok(warnings.some((line) => line.includes('分组 no-such-group 不存在')), warnings.join(' / '));
 
   const committed = await commitToken(preview.body.token);
   assert.equal(committed.status, 200, JSON.stringify(committed.body));
   const imported = platform.store.getBot('orphan-refs');
   assert.ok(imported);
-  assert.equal(imported!.workspace, null);
+  assert.equal((imported as unknown as Record<string, unknown>).workspace, undefined);
   assert.equal(imported!.group, null);
 });
 
@@ -1109,4 +1109,162 @@ test('isSafePackageRel：反斜杠 / NUL / 绝对路径 / `..` 段 / 空都拒�
   for (const rel of ['MEMORY.md', 'topics/x.md', 'skills/a/SKILL.md', '1234']) {
     assert.equal(isSafePackageRel(rel), true, `${JSON.stringify(rel)} 应被放行`);
   }
+});
+
+// ------------------------------------------------------------------ B1：导入端可点击 URL 白名单
+
+/**
+ * 包是外部输入，`data.attachments[].url` 与扩展卡片里的链接会被前端原样塞进 `<a href>`。
+ * `javascript:` 是可执行脚本，`data:` / 外链是可外跳的诱饵：导入端只留本实例 upload 路径，其余丢弃并计数（B1）。
+ */
+test('恶意附件 / 扩展卡片 URL：javascript: / data: / 外链在进口丢弃并计数，本实例附件保留（B1）', async () => {
+  const okUrl = '/api/bots/evil-src/uploads/0123456789abcdef.png';
+  const zip = zipPackage(
+    [
+      simpleBot('link-guard', {
+        conversations: [
+          {
+            id: '7',
+            title: '主对话',
+            entries: 2,
+            path: 'bots/link-guard/conversations/7.json',
+            dropped: { attachments: 0, head: 0, edits: 0 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/link-guard/SOUL.md', data: '# 链接\n' },
+      {
+        path: 'bots/link-guard/conversations/7.json',
+        data: JSON.stringify({
+          id: '7',
+          entries: [
+            {
+              kind: 'app.chat',
+              model: [{ role: 'user', content: [{ type: 'text', text: '看附件' }] }],
+              data: {
+                text: '看附件',
+                author: 'user',
+                attachments: [
+                  { name: 'ok.png', kind: 'image', url: okUrl },
+                  { name: 'evil.svg', kind: 'file', url: 'javascript:alert(document.cookie)' },
+                  { name: 'ext.png', kind: 'file', url: 'https://evil.example/x.png' },
+                  { name: 'inline.txt', kind: 'file', url: 'data:text/html,<script>alert(1)</script>' },
+                ],
+              },
+            },
+            {
+              kind: 'app.ext-card',
+              data: {
+                cardId: 'card-1',
+                extId: 'demo',
+                title: '扩展卡片',
+                at: 1,
+                url: 'javascript:alert(2)',
+                blocks: [{ type: 'kv', items: [{ label: '站点', value: 'x', href: 'data:text/html,boom' }] }],
+              },
+            },
+          ],
+        }),
+      },
+    ],
+  );
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const warnings: string[] = preview.body.bots[0].warnings;
+  // 3 个附件 + 扩展卡片的 url + 卡片块的 href = 5 处。
+  assert.ok(
+    warnings.some((line) => line.includes('5 处链接指向本实例之外')),
+    `预览没说清丢了多少链接：${warnings.join(' / ')}`,
+  );
+  assert.equal(preview.body.bots[0].counts.entries, 2);
+
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.ok(
+    (committed.body.warnings as string[]).some((line) => line.includes('5 处链接指向本实例之外')),
+    `提交报告没说清丢了多少链接：${JSON.stringify(committed.body.warnings)}`,
+  );
+
+  const imported = platform.store.getBot('link-guard');
+  assert.ok(imported, '这一只没建出来');
+  const dm = threadIndexRows(platform.db.db, { botId: 'link-guard', kind: 'dm', archived: false })[0];
+  assert.ok(dm, '导入后没有 DM 会话');
+  const entries = await readEntries(String(dm.conversationId));
+  const dumped = JSON.stringify(entries);
+  for (const bad of ['javascript:', 'data:text/html', 'evil.example']) {
+    assert.ok(!dumped.includes(bad), `导入后的历史里还能读到可执行 / 外部链接 ${bad}：${dumped}`);
+  }
+  assert.deepEqual(
+    (entries[0]!.data as Record<string, unknown>).attachments,
+    [{ name: 'ok.png', kind: 'image', url: okUrl }],
+    '本实例形状的附件不该被一起删掉',
+  );
+});
+
+// ------------------------------------------------------------------ M2：ACP 直连配置迁移
+
+test('ACP Bot：目标实例有这个智能体就一并迁移，没有就降级为普通 Bot 并明确 warning（M2）', async () => {
+  // 目标实例的 acp.json：`demo-acp` 存在，`ghost-agent` 不存在。
+  fs.writeFileSync(
+    path.join(data, 'acp.json'),
+    JSON.stringify({ acpAgents: { 'demo-acp': { command: 'agy acp', enabled: true } } }, null, 2),
+    'utf-8',
+  );
+
+  const acpBot = platform.store.createBot({
+    name: 'ACP 迁移源',
+    soul: '# ACP\n\n交给外部智能体。\n',
+    acpAgentId: 'demo-acp',
+    acpModel: 'agy/flash',
+    acpThinkingLevel: 'high',
+  });
+  assert.equal(platform.store.getBot(acpBot.id)!.acpAgentId, 'demo-acp', '前置条件：源 Bot 是 ACP Bot');
+
+  const zip = await exportZip([acpBot.id]);
+  const bundle = JSON.parse((readBundleZip(zip).find((item) => item.path === 'bundle.json')!.data).toString('utf8'));
+  assert.equal(bundle.bots[0].acpAgentId, 'demo-acp', '包里的 meta 少了 acpAgentId');
+  assert.equal(bundle.bots[0].acpModel, 'agy/flash');
+  assert.equal(bundle.bots[0].acpThinkingLevel, 'high');
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.ok(
+    (preview.body.bots[0].warnings as string[]).some((line) => line.includes('ACP 配置已迁移')),
+    `有该智能体时预览应说明已迁移：${JSON.stringify(preview.body.bots[0].warnings)}`,
+  );
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  const targetId = preview.body.bots[0].targetId as string;
+  const imported = platform.store.getBot(targetId);
+  assert.ok(imported);
+  assert.equal(imported!.acpAgentId, 'demo-acp', 'ACP 配置没迁过去（静默降级）');
+  assert.equal(imported!.acpModel, 'agy/flash');
+  assert.equal(imported!.acpThinkingLevel, 'high');
+  assert.equal(imported!.model, undefined, 'ACP Bot 不该带模型：路由只看 acpAgentId');
+
+  // 目标实例没有这个智能体：宁可降级成普通 Bot，也不能写一个指向不存在智能体的 id。
+  const ghostZip = zipPackage(
+    [simpleBot('ghost-acp', { acpAgentId: 'ghost-agent', acpModel: 'agy/pro' })],
+    [{ path: 'bots/ghost-acp/SOUL.md', data: '# 幽灵\n' }],
+  );
+  const ghostPreview = await previewZip(ghostZip);
+  assert.equal(ghostPreview.status, 200, JSON.stringify(ghostPreview.body));
+  assert.ok(
+    (ghostPreview.body.bots[0].warnings as string[]).some((line) =>
+      line.includes('ACP 配置未迁移') && line.includes('ghost-agent'),
+    ),
+    `降级没写清楚：${JSON.stringify(ghostPreview.body.bots[0].warnings)}`,
+  );
+  const ghostCommit = await commitToken(ghostPreview.body.token);
+  assert.equal(ghostCommit.status, 200, JSON.stringify(ghostCommit.body));
+  assert.ok(
+    (ghostCommit.body.warnings as string[]).some((line) => line.includes('ACP 配置未迁移')),
+    '提交报告里也该有这一句（不能只留在预览里）',
+  );
+  const ghost = platform.store.getBot('ghost-acp');
+  assert.ok(ghost);
+  assert.equal(ghost!.acpAgentId, undefined, '指向不存在的智能体也写进去了：这只 Bot 每次发消息都会失败');
 });

@@ -34,6 +34,7 @@ import type {
   BotTransferModelRef,
 } from '../contracts/bot-transfer.js';
 import {
+  BOT_TRANSFER_LIMITS,
   BOT_TRANSFER_SCHEMA_VERSION,
   findSecretKey,
   isEnvFileName,
@@ -269,6 +270,126 @@ function transferModel(bot: BotConfig): BotTransferModelRef | null {
   return { provider: model.provider, modelId: model.modelId };
 }
 
+// ------------------------------------------------------------------ 导入端上限预检（M1）
+
+/** 一个包内条目的字节数（会话文件是 string，技能文件是 Buffer）。 */
+function zipEntryBytes(entry: ZipEntry): number {
+  return Buffer.isBuffer(entry.data) ? entry.data.length : Buffer.byteLength(entry.data);
+}
+
+function formatMiB(bytes: number): string {
+  const mib = bytes / (1024 * 1024);
+  return `${mib >= 10 ? Math.round(mib) : Math.ceil(mib * 10) / 10} MB`;
+}
+
+/** 导出端累计的体积 / 文件数（已进包的部分）。 */
+export interface TransferBudgetUsage {
+  bytes: number;
+  files: number;
+}
+
+/** 一只 Bot 的待入包内容（上限预检会就地删减它）。 */
+export interface TransferBotPayload {
+  files: ZipEntry[];
+  meta: BotTransferBotMeta;
+}
+
+/**
+ * 把一只 Bot 的内容压进导入端的硬上限（M1）。**就地修改 `payload`**，返回「这一只还能不能入包」。
+ *
+ * 为什么要先检：导入端 `readBundleZip()` 按 `BOT_TRANSFER_LIMITS` 逐文件 / 逐包卡上限，一个 116 MB 的 DM
+ * 包导出「成功」但在目标实例永远导不进去。导出端只有两条路可用：
+ *
+ * 1. **单文件**超 64 MiB：丢掉那个文件（实际总是会话文件，顺手从清单里删掉这一条会话）；大文件是记忆文件时
+ *    一并从 `memory.files` 里删，免得目标实例报「记忆文件缺失」把整只 Bot 判失败。
+ * 2. **整只 Bot** 超 512 MiB 或文件数超 5000：先丢会话历史（SOUL / 记忆 / 技能保得住），还不够就整只跳过。
+ *
+ * 两种降级都写 warning（跳过了哪只 Bot、哪一个会话、多少 MB），不止留在服务端日志里。
+ */
+export function enforceImportBudget(
+  payload: TransferBotPayload,
+  taken: TransferBudgetUsage,
+  warnings: string[],
+): boolean {
+  const botId = payload.meta.id;
+  /** 就地换掉 `files` 的内容：调用方拿的是同一个数组（`botFiles`），换引用等于没删。 */
+  const replaceFiles = (kept: ZipEntry[]): void => {
+    payload.files.splice(0, payload.files.length, ...kept);
+  };
+  const dropConversation = (conversation: BotTransferConversationMeta, reason: string): void => {
+    replaceFiles(payload.files.filter((file) => file.path !== conversation.path));
+    payload.meta.conversations = payload.meta.conversations.filter((item) => item !== conversation);
+    warnings.push(`Bot ${botId} 的会话 ${conversation.id} ${reason}，未导出`);
+    log.warn(`导出：Bot ${botId} 的会话 ${conversation.id} ${reason}，跳过`);
+  };
+
+  // 1. 单文件上限：会话文件超了就丢这条会话，记忆文件超了就从清单里删。
+  // 不用 `[...]` 复制：`dropConversation` 是给 `meta.conversations` 换引用（filter），不原地改这个数组。
+  for (const conversation of payload.meta.conversations) {
+    const file = payload.files.find((item) => item.path === conversation.path);
+    if (file && zipEntryBytes(file) > BOT_TRANSFER_LIMITS.maxFileBytes) {
+      dropConversation(conversation, `有 ${formatMiB(zipEntryBytes(file))}，超过导入单文件上限 ${formatMiB(BOT_TRANSFER_LIMITS.maxFileBytes)}`);
+    }
+  }
+  const oversizedMemory = payload.files.filter(
+    (file) => zipEntryBytes(file) > BOT_TRANSFER_LIMITS.maxFileBytes && !payload.meta.conversations.some((c) => c.path === file.path),
+  );
+  if (oversizedMemory.length > 0) {
+    const overset = new Set(oversizedMemory.map((file) => file.path));
+    replaceFiles(payload.files.filter((file) => !overset.has(file.path)));
+    const root = transferBotRoot(botId);
+    const memoryDir = `${root}/memory/`;
+    const droppedRels = oversizedMemory
+      .filter((file) => file.path.startsWith(memoryDir))
+      .map((file) => file.path.slice(memoryDir.length));
+    if (droppedRels.length > 0 && payload.meta.memory) {
+      payload.meta.memory = { files: payload.meta.memory.files.filter((rel) => !droppedRels.includes(rel)) };
+    }
+    warnings.push(
+      `Bot ${botId} 有 ${oversizedMemory.length} 个文件超过导入单文件上限 ${formatMiB(BOT_TRANSFER_LIMITS.maxFileBytes)}，未导出（${oversizedMemory
+        .map((file) => file.path.slice(root.length + 1))
+        .join('、')}）`,
+    );
+  }
+
+  // 2. 整只 Bot 的体量 / 文件数：先丢会话历史，还不够就整只跳过。
+  const botUsage = payload.files.reduce<TransferBudgetUsage>(
+    (sum, file) => ({ bytes: sum.bytes + zipEntryBytes(file), files: sum.files + 1 }),
+    { bytes: 0, files: 0 },
+  );
+  const overBot = botUsage.bytes > BOT_TRANSFER_LIMITS.maxTotalBytes || botUsage.files > BOT_TRANSFER_LIMITS.maxFiles;
+  const overTotal =
+    taken.bytes + botUsage.bytes > BOT_TRANSFER_LIMITS.maxTotalBytes || taken.files + botUsage.files > BOT_TRANSFER_LIMITS.maxFiles;
+  if (overBot || overTotal) {
+    const why = overBot
+      ? `体积 ${formatMiB(botUsage.bytes)} / ${botUsage.files} 个文件超过导入上限`
+      : '加上前面几只后超过导入上限';
+    const conversations = payload.meta.conversations;
+    for (const conversation of conversations) dropConversation(conversation, `因${why}，跳过会话历史`);
+    if (conversations.length > 0) {
+      warnings.push(`Bot ${botId} ${why}：已跳过它的会话历史（SOUL / 记忆 / 技能照导）`);
+    }
+  }
+
+  const after = payload.files.reduce<TransferBudgetUsage>(
+    (sum, file) => ({ bytes: sum.bytes + zipEntryBytes(file), files: sum.files + 1 }),
+    { bytes: 0, files: 0 },
+  );
+  if (
+    after.bytes > BOT_TRANSFER_LIMITS.maxTotalBytes ||
+    after.files > BOT_TRANSFER_LIMITS.maxFiles ||
+    taken.bytes + after.bytes > BOT_TRANSFER_LIMITS.maxTotalBytes ||
+    taken.files + after.files > BOT_TRANSFER_LIMITS.maxFiles
+  ) {
+    warnings.push(
+      `Bot ${botId} 去掉会话历史后仍然超过导入上限（体积 ${formatMiB(after.bytes)} / ${after.files} 个文件），整只未导出`,
+    );
+    log.warn(`导出：Bot ${botId} 超过导入上限（${formatMiB(after.bytes)} / ${after.files} 个文件），整只跳过`);
+    return false;
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------ 主入口
 
 /**
@@ -282,9 +403,13 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
   const files: ZipEntry[] = [];
   const warnings: string[] = [];
   const metas: BotTransferBotMeta[] = [];
+  /** 已进包的累计体量 / 文件数（`BOT_TRANSFER_LIMITS` 的总量闸门用）。 */
+  const usage: TransferBudgetUsage = { bytes: 0, files: 0 };
 
   for (const bot of bots) {
     const root = transferBotRoot(bot.id);
+    /** 这一只的文件先单独攒着：过完导入端的体积 / 文件数预检（M1）才决定进不进包。 */
+    const botFiles: ZipEntry[] = [];
     const meta: BotTransferBotMeta = {
       id: bot.id,
       name: bot.name,
@@ -293,15 +418,21 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
       model: transferModel(bot),
       fallbackModel: typeof bot.fallbackModel === 'string' && bot.fallbackModel.trim() ? bot.fallbackModel : null,
       thinkingLevel: typeof bot.thinkingLevel === 'string' ? bot.thinkingLevel : null,
+      // M2：ACP 直连配置也是人格的一部分 —— 不迁移就是一个静默降级的「普通 Bot」。
+      acpAgentId: typeof bot.acpAgentId === 'string' && bot.acpAgentId.trim() ? bot.acpAgentId.trim() : null,
+      acpModel: typeof bot.acpModel === 'string' && bot.acpModel.trim() ? bot.acpModel.trim() : null,
+      acpThinkingLevel:
+        typeof bot.acpThinkingLevel === 'string' && bot.acpThinkingLevel.trim() ? bot.acpThinkingLevel.trim() : null,
       group: bot.group ?? null,
-      workspace: bot.workspace ?? null,
+      // D268：工作目录注册表已下线，包里不再带 workspace（字段保留为 null，格式不变）。
+      workspace: null,
       soul: `${root}/SOUL.md`,
       memory: null,
       skills: null,
       conversations: [],
     };
 
-    files.push({ path: `${root}/SOUL.md`, data: readText(path.join(botDir(bot.id), 'SOUL.md')) });
+    botFiles.push({ path: `${root}/SOUL.md`, data: readText(path.join(botDir(bot.id), 'SOUL.md')) });
 
     if (include.memory) {
       const memory = memoryFiles(bot.id);
@@ -314,7 +445,7 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
           continue;
         }
         included.push(file);
-        files.push({ path: `${root}/memory/${file.rel}`, data: file.text });
+        botFiles.push({ path: `${root}/memory/${file.rel}`, data: file.text });
       }
       // 清单只列真的进了包的文件：列出被跳过的会让导入端报「记忆文件缺失」，整只 Bot 失败。
       meta.memory = { files: included.map((file) => file.rel) };
@@ -338,7 +469,7 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
             log.warn(`导出：技能 ${folder} 的 ${file.rel} 已跳过：${skip}`);
             continue;
           }
-          files.push({ path: `${root}/skills/${folder}/${file.rel}`, data: fs.readFileSync(file.abs) });
+          botFiles.push({ path: `${root}/skills/${folder}/${file.rel}`, data: fs.readFileSync(file.abs) });
         }
         included.push({ path: `${root}/skills/${folder}/SKILL.md` });
       }
@@ -386,7 +517,7 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
         };
         meta.conversations.push(conversationMeta);
         const payload: BotTransferConversationFile = { id: conversation.conversationId, entries };
-        files.push({ path: conversationMeta.path, data: JSON.stringify(payload) });
+        botFiles.push({ path: conversationMeta.path, data: JSON.stringify(payload) });
         if (stripped.length > 0) {
           // 例：「Bot x 的会话 12 有 1 处密钥字段（如 authorization）已移除，不入包」（规格 §2）。
           const examples = [...new Set(stripped)].slice(0, 3).join('、');
@@ -403,8 +534,17 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
       }
     }
 
-    metas.push(meta);
+    // M1：导入端的硬上限先在这里过一遍 —— 宁可少导一条会话并写清 warning，也不生成一个导入必失败的包。
+    const keep = enforceImportBudget({ files: botFiles, meta }, usage, warnings);
+    for (const file of botFiles) {
+      files.push(file);
+      usage.files += 1;
+      usage.bytes += zipEntryBytes(file);
+    }
+    if (keep) metas.push(meta);
   }
+
+  if (metas.length === 0) warnings.push('所有选中的 Bot 都超过了导入上限，包内没有任何 Bot');
 
   const bundle: BotTransferBundle = {
     schemaVersion: BOT_TRANSFER_SCHEMA_VERSION,

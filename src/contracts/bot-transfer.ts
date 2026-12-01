@@ -255,6 +255,33 @@ export function isSafePackageRel(rel: string): boolean {
   return !rel.split('/').some((segment) => segment === '..');
 }
 
+/**
+ * 导入端**唯一**认的可点击 URL：本实例的 upload 路径
+ * `/api/bots/<botId>/uploads/<storedName>`（后面可以跟 `?filename=…` 或 `#…`）。
+ *
+ * 为什么要在导入端上白名单：包是外部输入，`data.attachments[].url` 与扩展卡片里的链接最终会被前端原样塞进
+ * `<a href>` / `<img src>`。`javascript:` / `data:` / `vbscript:` 一旦落地就是可执行的历史条目，外部 http(s)
+ * 与 `file:` 也会把历史变成外跳入口。附件文件本来就不打包（规格 §0.2），所以只保留「形状合法」的这一种，
+ * 其余在导入时丢弃并计数。
+ *
+ * 形状与 `src/media/uploads-gc.ts` 的 `parseUploadUrl()` 同一口径（严格一段式 botId / 文件名、无 `..`、
+ * 无反斜杠、无空白），但**不查文件是否存在**：目标是本实例的另一只 Bot，源 id 在这边根本没有目录。
+ */
+export const BOT_TRANSFER_UPLOAD_URL_RE =
+  /^\/api\/bots\/[a-z0-9][a-z0-9-]{0,39}\/uploads\/[^/?#\\\s]+(?:[?#][^\\\s]*)?$/;
+
+/** 这个值能不能作为可点击 URL 落地（见 {@link BOT_TRANSFER_UPLOAD_URL_RE}）。 */
+export function isTransferableUploadUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value) return false;
+  const url = value.trim();
+  // 前后空白 / 换行是 ` javascript:` 这类绕过的常见形状：原样不等于 trim 过的就不认。
+  if (url !== value) return false;
+  if (!BOT_TRANSFER_UPLOAD_URL_RE.test(url)) return false;
+  const withoutTail = url.split(/[?#]/)[0] as string;
+  const storedName = withoutTail.slice(withoutTail.lastIndexOf('/') + 1);
+  return storedName !== '.' && storedName !== '..';
+}
+
 /** `model` 在包里的形状（与 `bot.yaml` 一致：`provider` + `modelId`）。 */
 export interface BotTransferModelRef {
   provider: string;
@@ -314,6 +341,16 @@ export interface BotTransferBotMeta {
   model: BotTransferModelRef | null;
   fallbackModel: string | null;
   thinkingLevel: string | null;
+  /**
+   * 外部 ACP 直连配置（`BotConfig.acpAgentId` / `acpModel` / `acpThinkingLevel`）。
+   *
+   * 老包没有这三个键 → 解析成 `null`（additive，不 bump `schemaVersion`）。**目标实例没有这个智能体时不能硬写**：
+   * `acpAgentId` 指向目标实例 `acp.json` 里的条目，写一个不存在的 id 会让这只 Bot 每次发消息都失败。
+   * 导入端在这种情况下降级为普通 Bot，并在逐只 warning 里写明「ACP 配置未迁移」（M2：绝不静默丢配置）。
+   */
+  acpAgentId: string | null;
+  acpModel: string | null;
+  acpThinkingLevel: string | null;
   /** 源实例的分组 id；目标实例没有就降级为 null。 */
   group: string | null;
   /** 源实例的工作目录 id（D142），不是路径；目标实例没有就降级为 bot home。 */

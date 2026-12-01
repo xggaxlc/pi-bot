@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 import { appearsBefore, findAll, findCalls, findMounts, jsxAttrText, parseWebSource } from './helpers/web-ast.js';
 import { BOT_TRANSFER_ERROR_CODES, BOT_TRANSFER_LIMITS, BOT_TRANSFER_RESELECT_CODES } from '../src/contracts/bot-transfer.js';
 
@@ -482,4 +482,53 @@ test('文案：计数 / 摘要 / 备份 / 确认按钮 / 进度都从纯函数�
   assert.equal(logic.previewExpiryText(PREVIEW.expiresAt), '预览有效至 16:10（10 分钟内提交）');
   assert.equal(logic.previewSourceText(PREVIEW), '包来自 pi-bot 0.40.1（导出于 2026-12-01 16:00），共 2 只 Bot');
   assert.equal(logic.previewSourceText(null), '');
+});
+
+// --------------------------------------------------------------------------- M3：侧栏刷新
+
+/**
+ * 导入成功后侧栏还是旧列表（M3）：设置页的 `reloadBots` 只更新了弹窗自己的 state，侧栏读的是全局
+ * `session.bots`，要等下一次 bootstrap 才出现新 Bot。
+ *
+ * 钉住三件事：`reloadBots` 真的把结果推给全局 store、请求仍然只有一个、侧栏仍然读 `session.bots`
+ * （否则这条接线就白接了）。
+ */
+test('M3：reloadBots 同时推给全局 store，导入成功后侧栏不用等 bootstrap', () => {
+  const HOOK = 'features/settings/modal/useSettingsForm.ts';
+  const hook = parseWebSource(HOOK);
+
+  // 1. 从 app store 取 setBots（侧栏的唯一真相是 `session.bots`）。
+  const storeImport = findAll(hook, 'ImportDeclaration').find((node: any) =>
+    String(node.source?.value ?? '').endsWith('app/appStore'),
+  ) as any;
+  assert.ok(storeImport, 'useSettingsForm 没有引用 app store：那这份列表只活弹窗里');
+  const setBotsSpecifier = (storeImport.specifiers ?? []).find((item: any) => item.imported?.name === 'setBots');
+  assert.ok(setBotsSpecifier, '没从 app store 导入 setBots');
+  const { local: localSpecifier } = setBotsSpecifier as { local?: { name?: string } };
+  const globalSetterName = localSpecifier?.name ?? 'setBots';
+
+  // 2. reloadBots 里恰好调一次（而且是拿接口返回的那份列表去推）。
+  const reloadDef = findAll(hook, 'VariableDeclarator', (node) => node.id?.name === 'reloadBots')[0];
+  assert.ok(reloadDef !== undefined, 'useSettingsForm 里没有 reloadBots');
+  const globalCalls = findAll(reloadDef.init, 'CallExpression').filter(
+    (node) => (node as any).callee?.name === globalSetterName,
+  );
+  assert.equal(globalCalls.length, 1, `reloadBots 推全局 store 的次数不对：${globalCalls.length}`);
+  const arg = (globalCalls[0] as any).arguments?.[0];
+  assert.equal(arg?.type, 'Identifier', '推给全局 store 的应当是接口返回的那份列表变量');
+  const listName = arg.name;
+  const listDecl = findAll(reloadDef.init, 'VariableDeclarator', (node) => node.id?.name === listName)[0];
+  assert.ok(listDecl !== undefined, `reloadBots 里的 ${listName} 不是 api() 的结果`);
+  assert.equal(findCalls(listDecl.init, 'api').length, 1, `${listName} 应当就是那一个 /api/bots 的结果`);
+
+  // 3. 请求数不变（别为了刷新侧栏再打一次 /api/bots），失败路径仍然退回 props。
+  assert.equal(findCalls(reloadDef.init, 'api').length, 1, 'reloadBots 应当只发一个请求');
+  assert.ok(
+    findAll(reloadDef.init, 'Identifier').some((node) => node.name === 'allBotsRef'),
+    'reloadBots 失败时仍要退回调用方给的 allBots',
+  );
+
+  // 4. 侧栏读的确实是全局 store：这条接线要是被改回本地 state，上面三件事就都白做。
+  const appSource = readWebSource('app/App.tsx');
+  assert.match(appSource, /useSlice\(\(state\) => state\.session\.bots\)/, 'App 侧栏不再读 session.bots 了');
 });

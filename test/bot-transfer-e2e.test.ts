@@ -1142,34 +1142,30 @@ test('备份先行：commit 前生成 backups/import-<ts>/{bot.db,runtime.db,man
   }
 });
 
-// ------------------------------------------------------------------ 9. 其它：workspace / group 降级、USER.md、附件计数
+// ------------------------------------------------- 9. 其它：workspace 已下线 / group 降级、USER.md、附件计数
 
-test('workspace / group 在目标不存在：降级 null + 逐只 warning；USER.md 不覆盖', async () => {
-  const workspaceDir = path.join(ROOT, 'ws-source');
-  fs.mkdirSync(workspaceDir, { recursive: true });
-  const workspace = (await ok(A, '/api/workspaces', { json: { name: '源工作目录', path: workspaceDir } })).json;
+test('workspace 已下线（D268）不导入；group 不存在降级 null + 逐只 warning；USER.md 不覆盖', async () => {
   const group = (await ok(A, '/api/groups', { json: { name: '源分组' } })).json;
-  const bot = await createBot(A, {
-    id: 'downgrade',
-    name: '迁移降级',
-    soul: '# 降级\n',
-    workspace: workspace.id,
-    group: group.id,
-  });
-  assert.equal((await ok(A, '/api/bots/downgrade')).json.workspace, workspace.id);
+  const bot = await createBot(A, { id: 'downgrade', name: '迁移降级', soul: '# 降级\n', group: group.id });
 
   const zip = await exportZip(A, [bot.id]);
   const meta = bundleOf(zip).bots[0];
-  assert.equal(meta.workspace, workspace.id);
+  assert.equal(meta.workspace, null, 'D268 之后导出的包不再带 workspace');
   assert.equal(meta.group, group.id);
 
-  const { preview } = await importZip(B, zip);
+  // 手工把 workspace 写回包里：导入端应忽略它并给出说明，而不是写进 bot.yaml。
+  const legacy = repack(zip, (files) => {
+    const bundle = JSON.parse(files.get('bundle.json')!.toString('utf8'));
+    bundle.bots[0].workspace = 'legacy-workspace';
+    files.set('bundle.json', Buffer.from(JSON.stringify(bundle), 'utf8'));
+  });
+  const { preview } = await importZip(B, legacy);
   const warnings = preview.bots[0].warnings.join('\n');
-  assert.match(warnings, new RegExp(`workspace ${workspace.id} 不存在`));
+  assert.match(warnings, /工作目录注册表已下线（D268），workspace legacy-workspace 不导入/);
   assert.match(warnings, new RegExp(`分组 ${group.id} 不存在`));
 
   const imported = (await ok(B, '/api/bots/downgrade')).json;
-  assert.equal(imported.workspace ?? null, null, '目标实例没有这个 workspace，却写进去了');
+  assert.equal(imported.workspace, undefined, 'D268 之后 BotConfig 不该再有 workspace');
   assert.equal(imported.group ?? null, null, '目标实例没有这个分组，却写进去了');
 
   // USER.md：目标实例的资产，导入不覆盖。

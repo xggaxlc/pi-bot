@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
+import { setBots as setGlobalBots } from '../../../app/appStore';
 import type {
   BackupStatusPayload,
   BotConfig,
@@ -204,7 +205,11 @@ export function useSettingsForm({
    */
   const reloadBots = useCallback(async () => {
     try {
-      setBots(await api<BotConfig[]>('/api/bots'));
+      const list = await api<BotConfig[]>('/api/bots');
+      setBots(list);
+      // 侧栏读的是全局 store（`session.bots`），这里只改弹窗自己的 state 的话，迁移导入 / 新建 Bot 之后
+      // 左侧列表要等下一次 bootstrap 才更新（M3）。两处一起推：设置页的下拉与侧栏用同一份结果。
+      setGlobalBots(list);
     } catch {
       setBots(allBotsRef.current ?? []);
     }

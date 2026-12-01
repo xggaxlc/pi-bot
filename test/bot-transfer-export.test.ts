@@ -187,6 +187,9 @@ test('导出包：bundle.json + SOUL / 记忆 / 技能 / DM 会话，计数与�
   const meta = bundle.bots.find((item: any) => item.id === bot.id);
   // 白名单：字段表就是这些，多一个都算泄漏（security / plugins / defaultEnv / apiKey 一个都不在）。
   assert.deepEqual(Object.keys(meta).sort(), [
+    'acpAgentId',
+    'acpModel',
+    'acpThinkingLevel',
     'avatar',
     'conversations',
     'fallbackModel',
@@ -512,5 +515,94 @@ test('上传超限文案：阈值小于 1 MiB 时不显示「最大 0 MB」（NI
       assert.doesNotMatch(failure.message ?? '', /最大 0 MB/, failure.message);
       return true;
     },
+  );
+});
+
+// ------------------------------------------------------------------ M1：导入端上限预检
+
+/**
+ * 导出端必须按**导入端**的上限预检（M1）：一个 116 MB 的 DM 包「导出成功」但在目标实例永远导不进去
+ * （`readBundleZip` 单文件 64 MiB）。降级规则：丢掉超限的那条会话 + 写清原因，其余内容照导。
+ */
+test('单 Bot 的单文件超过导入上限：导出成功但该会话降级 + warning，其它内容照导（M1）', async () => {
+  const { buildTransferBundle } = await import('../src/runtime/bot-transfer-export.js');
+  const { BOT_TRANSFER_LIMITS } = await import('../src/contracts/bot-transfer.js');
+  const { threadIndexRows } = await import('../src/runtime/thread-index.js');
+
+  const dmRow = threadIndexRows(platform.db.db, { botId: bot.id, kind: 'dm', archived: false })[0];
+  assert.ok(dmRow, '前置条件：这只 Bot 有 DM 会话');
+
+  // 假 harness：一条 entry 的 data 就有 65 MiB（JSON 化之后远超单文件上限），不必真写库。
+  const huge = 'x'.repeat(BOT_TRANSFER_LIMITS.maxFileBytes + 1024 * 1024);
+  const fakeHarness = {
+    conversation: async () => ({
+      entries: async () => ({
+        items: [{ id: 1, kind: 'app.chat', data: { text: huge } }],
+        next: undefined,
+      }),
+    }),
+  };
+
+  const result = await buildTransferBundle({
+    bots: [bot],
+    db: platform.db.db,
+    harness: fakeHarness as never,
+    now: () => Date.UTC(2026, 11, 2, 0, 0, 0),
+  });
+
+  // 1. 导出本身没失败，但那条会话不在包里，清单也不能指向它。
+  assert.equal(result.bundle.bots.length, 1, '整只 Bot 被丢掉了：单文件超限只该降级那一条会话');
+  assert.deepEqual(result.bundle.bots[0]!.conversations, [], '超限的会话还在清单里');
+  assert.ok(
+    !result.files.some((file) => file.path.startsWith(`bots/${bot.id}/conversations/`)),
+    '超限的会话文件还是被写进了包',
+  );
+  assert.ok(
+    result.files.some((file) => file.path === `bots/${bot.id}/SOUL.md`),
+    'SOUL.md 应该照导',
+  );
+
+  // 2. 降级原因必须写进 warnings（并且跟着包走）。
+  const reason = result.warnings.find((line) => line.includes('超过导入单文件上限'));
+  assert.ok(reason, `没有说明为什么少了这条会话：${result.warnings.join(' / ')}`);
+  assert.ok(reason!.includes(dmRow.conversationId), 'warning 里要能点名是哪条会话');
+  assert.ok(
+    (result.bundle.warnings ?? []).some((line) => line.includes('超过导入单文件上限')),
+    'bundle.warnings 里没有这条降级说明（导入端的用户看不到）',
+  );
+});
+
+test('累计体量超过导入上限：整只 Bot 跳过并写 warning（M1）', async () => {
+  const { enforceImportBudget } = await import('../src/runtime/bot-transfer-export.js');
+  const { BOT_TRANSFER_LIMITS } = await import('../src/contracts/bot-transfer.js');
+
+  const warnings: string[] = [];
+  const payload = {
+    files: [{ path: 'bots/x/SOUL.md', data: '# x\n' }],
+    meta: {
+      id: 'x',
+      name: 'x',
+      title: '',
+      avatar: { color: '#10b981' },
+      model: null,
+      fallbackModel: null,
+      thinkingLevel: null,
+      acpAgentId: null,
+      acpModel: null,
+      acpThinkingLevel: null,
+      group: null,
+      workspace: null,
+      soul: 'bots/x/SOUL.md',
+      memory: null,
+      skills: null,
+      conversations: [],
+    },
+  };
+  // 前面几只已经把总量吃满：这一只即便只有一个 4 字节的 SOUL 也进不去。
+  const keep = enforceImportBudget(payload as never, { bytes: BOT_TRANSFER_LIMITS.maxTotalBytes, files: 0 }, warnings);
+  assert.equal(keep, false, '总量已满时这只 Bot 还被放进包里：导入端会整包 413');
+  assert.ok(
+    warnings.some((line) => line.includes('整只未导出')),
+    `没有写清这只 Bot 为什么没进包：${warnings.join(' / ')}`,
   );
 });

@@ -46,10 +46,11 @@ import {
   BOT_TRANSFER_TOKEN_TTL_MS,
   findSecretKey,
   isEnvFileName,
+  isTransferableUploadUrl,
 } from '../contracts/bot-transfer.js';
+import { loadAcpConfig } from '../domain/acp-config.js';
 import { BotIdExistsError, type DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
-import { getStoredWorkspace } from '../domain/workspaces.js';
 import { createLogger } from '../log.js';
 import { fsStamp, writeTextAtomic } from '../util/files.js';
 import { readBundleZip, ZipReadError, type BundleZipEntry } from '../util/zip-read.js';
@@ -162,6 +163,8 @@ interface ParsedBot {
   conversations: ParsedConversation[];
   /** 引用缺失之类的**单只**问题：预览里当警告，提交时这一只失败、其它只照建。 */
   problems: string[];
+  /** 被丢掉的可点击 URL 数（B1：附件 / 扩展卡片里指向本实例之外的链接）。 */
+  removedUrls: number;
 }
 
 interface ParsedPackage {
@@ -176,6 +179,57 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function requireString(value: unknown, what: string): string {
   if (typeof value !== 'string' || !value) throw new BotTransferError('bad_schema', `包内 ${what} 不是非空字符串`);
   return value;
+}
+
+// ------------------------------------------------------------------ 可点击 URL 白名单（B1）
+
+/** 会被前端直接塞进 `<a href>` / `<img src>` 的键名。 */
+const CLICKABLE_URL_KEYS = new Set(['url', 'href']);
+
+/**
+ * 深拷贝一份 entry 的 `data` / `model`，并把**不是本实例 upload 路径**的 `url` / `href` 丢掉（B1）。
+ *
+ * 为什么必须在进口拦：包是外部输入，`data.attachments[].url`（`ThreadAttachment`）与扩展卡片里的链接最终会被
+ * `AttachmentList` / 卡片渲染层原样塞进 `<a href>`；`javascript:` 是可执行脚本，`data:` / 外链是可外跳的诱饵。
+ * 附件文件本来就不打包（规格 §0.2），所以只保留形状合法的本实例 upload 路径（{@link isTransferableUploadUrl}），
+ * 其余丢弃并计数 —— 计数会出现在预览 / 提交的 warning 里，不做无声修改。
+ *
+ * 两条规则：
+ * 1. `attachments` 数组里的项：`url` 不可落地就**整条丢**（留着只剩一张破图 + 一个死链）；
+ * 2. 其它对象的 `url` / `href` 字符串：只删这个键，其余字段照旧（名字、大小、`kind` 还能当历史看）。
+ *
+ * 深拷贝是硬要求：入口处的对象来自 JSON.parse，但不原地改能让调用方拿到的值与源值不共享引用（调试 / 重放更安全）。
+ */
+export function sanitizeEntryUrls(input: unknown): { value: unknown; removed: number } {
+  let removed = 0;
+  const walk = (value: unknown, key?: string): unknown => {
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      for (const item of value) {
+        const itemIsRecord = !!item && typeof item === 'object' && !Array.isArray(item);
+        if (key === 'attachments' && itemIsRecord) {
+          const url = (item as { url?: unknown }).url;
+          if (url !== undefined && !isTransferableUploadUrl(url)) {
+            removed += 1;
+            continue;
+          }
+        }
+        items.push(walk(item));
+      }
+      return items;
+    }
+    if (!value || typeof value !== 'object') return value;
+    const out: Record<string, unknown> = {};
+    for (const [innerKey, inner] of Object.entries(value as Record<string, unknown>)) {
+      if (CLICKABLE_URL_KEYS.has(innerKey) && typeof inner === 'string' && !isTransferableUploadUrl(inner)) {
+        removed += 1;
+        continue;
+      }
+      out[innerKey] = walk(inner, innerKey);
+    }
+    return out;
+  };
+  return { value: walk(input), removed };
 }
 
 /** 版本门：`schemaVersion === 1` 且 `piBotVersion === 当前实例版本`，否则 400 且**不转换**（D24）。 */
@@ -244,6 +298,11 @@ function parseBotMeta(raw: unknown): BotTransferBotMeta {
     model,
     fallbackModel: typeof raw.fallbackModel === 'string' && raw.fallbackModel ? raw.fallbackModel : null,
     thinkingLevel: typeof raw.thinkingLevel === 'string' ? raw.thinkingLevel : null,
+    // M2：老包没有这三个键 → null（additive，不 bump schemaVersion）。
+    acpAgentId: typeof raw.acpAgentId === 'string' && raw.acpAgentId.trim() ? raw.acpAgentId.trim() : null,
+    acpModel: typeof raw.acpModel === 'string' && raw.acpModel.trim() ? raw.acpModel.trim() : null,
+    acpThinkingLevel:
+      typeof raw.acpThinkingLevel === 'string' && raw.acpThinkingLevel.trim() ? raw.acpThinkingLevel.trim() : null,
     group: typeof raw.group === 'string' && raw.group ? raw.group : null,
     workspace: typeof raw.workspace === 'string' && raw.workspace ? raw.workspace : null,
     soul,
@@ -359,6 +418,7 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
   }
 
   const conversations: ParsedConversation[] = [];
+  let totalRemovedUrls = 0;
   for (const conversation of meta.conversations) {
     const entry = files.get(conversation.path);
     if (!entry) {
@@ -377,6 +437,7 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
       continue;
     }
     const entries: BotTransferEntry[] = [];
+    let removedUrls = 0;
     for (const raw of parsed.entries) {
       if (!isRecord(raw) || typeof raw.kind !== 'string' || !raw.kind) {
         problems.push(`会话 ${conversation.id} 有一条 entry 缺 kind`);
@@ -393,10 +454,14 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
         problems.push(`会话 ${conversation.id} 有一条 entry 的 model 不是数组`);
         break;
       }
+      // B1：只留本实例形状的 upload 路径；`javascript:` / `data:` / 外链在进口丢掉（前端会原样当 href）。
+      const model = raw.model !== undefined ? sanitizeEntryUrls(raw.model) : undefined;
+      const data = raw.data !== undefined ? sanitizeEntryUrls(raw.data) : undefined;
+      removedUrls += (model?.removed ?? 0) + (data?.removed ?? 0);
       entries.push({
         kind: raw.kind,
-        ...(raw.model !== undefined ? { model: raw.model } : {}),
-        ...(raw.data !== undefined ? { data: raw.data } : {}),
+        ...(model ? { model: model.value } : {}),
+        ...(data ? { data: data.value } : {}),
       });
     }
     if (entries.length !== parsed.entries.length) continue;
@@ -407,6 +472,7 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
       continue;
     }
     conversations.push({ meta: conversation, entries });
+    totalRemovedUrls += removedUrls;
   }
 
   return {
@@ -416,6 +482,7 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
     skills,
     conversations,
     problems,
+    removedUrls: totalRemovedUrls,
   };
 }
 
@@ -471,13 +538,32 @@ function resolveGroup(store: DomainStore, group: string | null): { group: string
   return { group: null, warning: `分组 ${group} 不存在，已改为未分组` };
 }
 
-/** 工作目录：`workspace` 是目录 id（D142），目标实例没有 → null（bot home）+ warning。 */
-function resolveWorkspace(
-  workspace: string | null,
-): { workspace: string | null; warning?: string } {
-  if (!workspace) return { workspace: null };
-  if (getStoredWorkspace(workspace)) return { workspace };
-  return { workspace: null, warning: `workspace ${workspace} 不存在，已改为 bot home` };
+/**
+ * ACP 直连配置能不能落到目标实例（M2）。
+ *
+ * `acpAgentId` 指的是**目标实例** `acp.json` 里的条目：写一个不存在的 id，这只 Bot 每次发消息都会失败
+ * （`acp-direct-chat` 按 id 查配置）。所以目标没有这个智能体时不写字段、退回普通 Bot，并且**必须**在
+ * 逐只 warning 里说明「ACP 配置未迁移」—— M2 的问题就是这里原来什么都不说。
+ */
+function resolveAcp(meta: BotTransferBotMeta): {
+  acpAgentId?: string;
+  acpModel?: string;
+  acpThinkingLevel?: string;
+  warning?: string;
+} {
+  if (!meta.acpAgentId) return {};
+  const agent = loadAcpConfig().acpAgents?.[meta.acpAgentId];
+  if (!agent) {
+    return {
+      warning: `这只 Bot 直连 ACP 智能体 ${meta.acpAgentId}，目标实例没有这个智能体：ACP 配置未迁移，导入后按普通 Bot 运行（要恢复请先在「设置 → ACP 智能体」添加它，再手工绑定）`,
+    };
+  }
+  return {
+    acpAgentId: meta.acpAgentId,
+    ...(meta.acpModel ? { acpModel: meta.acpModel } : {}),
+    ...(meta.acpThinkingLevel ? { acpThinkingLevel: meta.acpThinkingLevel } : {}),
+    warning: `ACP 配置已迁移（智能体 ${meta.acpAgentId}）`,
+  };
 }
 
 // ------------------------------------------------------------------ 预览 / 提交
@@ -649,6 +735,12 @@ export class TransferSessions {
     const warnings = ['权限设置未导入（security / approvalMode / plugins 用目标实例默认）'];
     const droppedAttachments = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.attachments, 0);
     if (droppedAttachments > 0) warnings.push(`附件 ${droppedAttachments} 个未导入（文件不在包里，历史里只留引用）`);
+    // B1：包里的链接只留本实例 upload 路径，其余在解析时已丢弃 —— 丢了多少必须说出来。
+    if (bot.removedUrls > 0) {
+      warnings.push(
+        `有 ${bot.removedUrls} 处链接指向本实例之外（附件 / 扩展卡片里的 URL），已丢弃：不会渲染成可点链接`,
+      );
+    }
     // `head` / `edits` 引用旧 entry id，跨实例不可信，v1 丢弃（规格 §2）——「丢了多少」必须说出来（M4）。
     const droppedHead = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.head, 0);
     const droppedEdits = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.edits, 0);
@@ -659,8 +751,12 @@ export class TransferSessions {
     }
     const group = resolveGroup(this.deps.store, bot.meta.group);
     if (group.warning) warnings.push(group.warning);
-    const workspace = resolveWorkspace(bot.meta.workspace);
-    if (workspace.warning) warnings.push(workspace.warning);
+    const acp = resolveAcp(bot.meta);
+    if (acp.warning) warnings.push(acp.warning);
+    // D268：工作目录注册表已下线；手工包里的 workspace 一律不导入，只留一句说明。
+    if (bot.meta.workspace) {
+      warnings.push(`工作目录注册表已下线（D268），workspace ${bot.meta.workspace} 不导入`);
+    }
     for (const problem of bot.problems) warnings.push(`${problem}，导入时这一只将失败`);
     if (bot.meta.conversations.length > 1) {
       warnings.push(`包内有 ${bot.meta.conversations.length} 个会话，只重建最早的一个`);
@@ -768,6 +864,12 @@ export class TransferSessions {
         (sum, bot) => sum + bot.meta.conversations.reduce((n, item) => n + item.dropped.edits, 0),
         0,
       );
+      // B1：出口与 preview 对齐 —— 被丢掉的外部链接数必须出现在提交报告里。
+      const removedUrls = parsed.bots.reduce((sum, bot) => sum + bot.removedUrls, 0);
+      // M2：ACP 配置降级也要在提交报告里出现一次（逐只的说明在 preview 里）。
+      const acpWarnings = parsed.bots
+        .map((bot) => resolveAcp(bot.meta).warning)
+        .filter((line): line is string => typeof line === 'string');
       return {
         created,
         failed,
@@ -775,6 +877,10 @@ export class TransferSessions {
         backup,
         warnings: [
           ...(parsed.bundle.warnings ?? []),
+          ...acpWarnings,
+          ...(removedUrls > 0
+            ? [`有 ${removedUrls} 处链接指向本实例之外（附件 / 扩展卡片里的 URL），已丢弃：不会渲染成可点链接`]
+            : []),
           ...(droppedHead > 0 || droppedEdits > 0
             ? [
                 `丢弃 ${droppedHead} 条上下文覆盖（head）与 ${droppedEdits} 条编辑记录（edits）：它们引用旧 entry id，跨实例不迁移`,
@@ -863,7 +969,7 @@ export class TransferSessions {
   ): Promise<string> {
     const { store } = this.deps;
     const group = resolveGroup(store, bot.meta.group);
-    const workspace = resolveWorkspace(bot.meta.workspace);
+    const acp = resolveAcp(bot.meta);
     const meta = bot.meta;
 
     let created: BotConfig | undefined;
@@ -876,11 +982,18 @@ export class TransferSessions {
           title: meta.title,
           avatar: { color: meta.avatar.color, icon: meta.avatar.icon, shape: meta.avatar.shape as never },
           soul: bot.soul,
-          model: meta.model ?? undefined,
+          // ACP Bot 走外部智能体，`bot.yaml` 里的 model 不参与路由（与 `POST /api/bots` 同一口径：有 acpAgentId 就不给模型）。
+          model: acp.acpAgentId ? undefined : (meta.model ?? undefined),
           fallbackModel: meta.fallbackModel ?? undefined,
           thinkingLevel: (meta.thinkingLevel ?? undefined) as never,
+          ...(acp.acpAgentId
+            ? {
+                acpAgentId: acp.acpAgentId,
+                ...(acp.acpModel ? { acpModel: acp.acpModel } : {}),
+                ...(acp.acpThinkingLevel ? { acpThinkingLevel: acp.acpThinkingLevel } : {}),
+              }
+            : {}),
           group: group.group,
-          workspace: workspace.workspace,
           // 白名单之外的一律不传：defaultEnv / maxDepth / plugins / security / approvalMode 用目标实例默认。
         });
         break;

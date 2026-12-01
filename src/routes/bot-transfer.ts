@@ -159,6 +159,17 @@ export function registerBotTransfer(app: Hono, platform: Platform): void {
         now: () => at,
       });
       zip = createZip(bundle.files, { now: new Date(at) });
+      // M1：压缩后仍有上限（导入端只收 100 MB）。压缩率事先无从得知，所以这里宁可明确失败：
+      // 让用户少选几只 / 关掉会话历史，也不返回一个目标实例必定拒收的包。
+      if (zip.length > BOT_TRANSFER_LIMITS.zipMaxBytes) {
+        return c.json(
+          {
+            error: `导出的压缩包 ${formatMegabytes(zip.length)} MB 超过导入上限 ${formatMegabytes(BOT_TRANSFER_LIMITS.zipMaxBytes)} MB：请少选几只 Bot 或关掉会话历史`,
+            code: 'export_too_large' as const,
+          },
+          413,
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log.error(`导出 ${ids.join(',')} 失败`, error);
