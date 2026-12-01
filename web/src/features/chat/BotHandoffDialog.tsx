@@ -1,18 +1,13 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Loader2, Clock, Target, ChevronDown, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
+import { X, Loader2, Clock, Target, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { usePresence } from '../../lib/usePresence';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
-import { MessageRenderer } from './MessageRenderer';
-import { ProcessStepGroup } from './ProcessStepGroup';
-import { buildFoldedProcessLayout } from '../../lib/processGroup';
-import { describeSpecPanel, selectExecutionView } from '../../lib/taskExecutionView';
-import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
+import { describeSpecPanel, hasInstructionBody, selectExecutionTimeline } from '../../lib/taskExecutionView';
 import {
-  formatTime,
   formatWorkContext,
   type HandoffTask,
   resolveExecutor,
@@ -22,7 +17,8 @@ import {
 } from './handoff/handoffDescribe';
 import { useWorkElapsedLabel } from './handoff/useWorkElapsedLabel';
 import { HandoffStatusBadge } from './handoff/HandoffStatusBadge';
-import { HandoffTraceItem } from './handoff/HandoffTraceItem';
+import { HandoffTimeline } from './handoff/HandoffTimeline';
+import { HandoffDelegatorMessage } from './handoff/HandoffDelegatorMessage';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
 import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
@@ -57,8 +53,11 @@ interface BotHandoffDialogProps {
 }
 
 /**
- * 子 Agent 执行控制台：站在 **worker 视角** —— 只展示该执行 Bot 自己收到的首条指令（Spec）与其后的执行轨迹。
- * 上级 Bot 的原始任务描述（`task.spec`）不在此窗口出现，也不会被当作空态填充物。
+ * 子 Agent 执行控制台：**这个执行会话自己的完整时间线**。
+ *
+ * 站在 worker 视角（只读执行 Bot 自己收到的指令，不读上级的 `task.spec`），但不再把「首条指令」提成一张卡、把其余
+ * 指令画成系统告警：会话里的每一行按时间顺序画，委派方消息（本轮 Spec 与之后的纠偏）都是委派方侧气泡，只有本轮的
+ * Spec 带「本轮开始」标记。复用分身会话（`continueId`）时，上一轮的历史就排在它上面 —— 同一个上下文，不做过滤。
  */
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   open,
@@ -120,32 +119,6 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const effectiveQueue = queue.length > 0 ? queue : initialQueue ?? [];
   const effectiveFollowUps = followUps.length > 0 ? followUps : initialFollowUps ?? [];
 
-  const [specExpanded, setSpecExpanded] = useState(false);
-  /**
-   * Whether the collapsed Spec body actually hides something (`scrollHeight` > the clamped `clientHeight`).
-   * `null` = not measured yet, see `specToggleVisible`.
-   */
-  const [specOverflows, setSpecOverflows] = useState<boolean | null>(null);
-  const specBodyRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (open) setSpecExpanded(false);
-  }, [open, task?.id]);
-
-  // Measure the collapsed Spec body so the toggle only appears when it really reveals something (D124).
-  // Lives **below the refs and above any early return** so hook count never shifts between renders (React #310).
-  useLayoutEffect(() => {
-    if (specExpanded) return;
-    const element = specBodyRef.current;
-    if (!element) return;
-    const measure = () => setSpecOverflows(element.scrollHeight > element.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [open, specExpanded, entries]);
-
   /**
    * 「加载更早的步骤」的验位锡：点击前记下容器高度与列首条目，更早的一页落地后按高度差补 `scrollTop`，
    * 视线停在原地（否则新插入的内容会把当前阅读位置推下去）。只在「顶上真多了条目」时生效：底部追加与
@@ -185,9 +158,15 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
   const workContext = formatWorkContext(workContextTokens, resolvedContextWindow);
 
-  // worker 视角切片：Spec = 实际收到的首条指令（后端单独查，不受窗口大小影响），轨迹从它之后开始（按 id 排除）。
-  const view = selectExecutionView(entries, { showThinking, showTools }, specEntry);  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
-  const traceProcessLayout = buildFoldedProcessLayout(view.trace, { showThinking, showTools });
+  // 完整会话时间线：本轮 Spec 由后端 `specEntry` 按 taskId 认出（同一个分身会话被复用时也只认本轮那条），
+  // 旧轮历史原样按时间顺序保留，不按 taskId / run 过滤。
+  const view = selectExecutionTimeline(entries, { showThinking, showTools }, specEntry);
+  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
+  /**
+   * 本轮 opener 已经被翻出窗口（长执行的首条指令不在最新一页里）：在时间线顶端补一次，带「本轮开始」标记。
+   * 窗口里有时它就是时间线上的那一行 —— 两条路径只有一条会走，Spec 永远只出现一次。
+   */
+  const headOpener = view.openerOffWindow && hasInstructionBody(specEntry) ? specEntry : null;
 
   /** 记下点击前的容器高度，交给上面的验位 effect 把视线拉回来。 */
   const handleLoadEarlierClick = () => {
@@ -284,75 +263,42 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             </Dialog.Close>
           </div>
 
-          {/* 工作流内容透视区：初始 Spec -> 思考过程 -> 工具折叠轨迹 -> 中途追加 -> 最终结论 */}
+          {/* 控制台主体 = 一条完整会话时间线：更早一轮的历史 -> 本轮开始 -> 本轮 Spec -> 工具 / 产出 / 纠偏 -> 终态结论 */}
           <div
             ref={scrollContainerRef}
             className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]"
           >
-            {/* 1. 初始执行目标卡片 (Spec) */}
-            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-xs space-y-2 min-w-0 break-words">
-              <div className="flex items-center justify-between text-xs min-w-0">
-                <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0">
+            {/* 1. 本轮还画不出 Spec（没开始 / 加载中 / 确实没记录）：一行状态，不抢时间线的位置。
+                有 Spec 时它就在时间线上（本轮 opener 那条委派方消息），这里不再重复画一遍。 */}
+            {specPanel !== 'spec' && !headOpener && (
+              <div
+                data-handoff-spec-empty={specPanel}
+                className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-xs space-y-1.5 min-w-0 break-words"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] min-w-0">
                   <Target className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
                   <span className="truncate">执行目标 (Spec)</span>
                 </div>
-                {specPanel === 'spec' && (
-                  <span className="text-[10.5px] text-[var(--text-muted)] shrink-0">{formatTime(current.createdAt)}</span>
+                {specPanel === 'waiting' ? (
+                  <div className="flex items-center gap-2 py-0.5 text-xs text-[var(--text-muted)] min-w-0">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="min-w-0 break-words">等待执行启动</span>
+                  </div>
+                ) : specPanel === 'loading' ? (
+                  <div className="flex items-center gap-2 py-0.5 text-xs text-[var(--text-muted)] min-w-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
+                  </div>
+                ) : (
+                  <div className="text-xs text-[var(--text-muted)]">（本次执行未记录首条指令）</div>
                 )}
               </div>
-
-              {specPanel === 'spec' ? (
-                <div className="space-y-1 min-w-0">
-                  <div className="relative min-w-0">
-                    <div
-                      ref={specBodyRef}
-                      className="text-xs text-[var(--text-primary)] leading-relaxed transition-all min-w-0 break-words overflow-hidden"
-                      // A real height limit: `line-clamp` cannot clamp markdown's block content (D124).
-                      style={specExpanded ? undefined : { maxHeight: SPEC_COLLAPSED_MAX_PX }}
-                    >
-                      <MessageRenderer content={view.spec} allBots={allBots} onSelectBot={onOpenBot} />
-                    </div>
-                    {!specExpanded && specOverflows && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-elevated)] via-[color-mix(in_srgb,var(--bg-elevated)_75%,transparent)] to-transparent rounded-b-[var(--radius-md)]"
-                      />
-                    )}
-                  </div>
-                  {specToggleVisible(specOverflows) && (
-                    <button
-                      type="button"
-                      onClick={() => setSpecExpanded(!specExpanded)}
-                      className="text-[11px] font-medium text-[var(--accent-brand)] hover:underline transition-colors cursor-pointer pt-0.5 inline-flex items-center gap-0.5"
-                    >
-                      <span>{specExpanded ? '收起目标说明' : '展开查看完整目标'}</span>
-                      {specExpanded ? (
-                        <ChevronDown className="w-3 h-3 rotate-180 transition-transform" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3 transition-transform" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              ) : specPanel === 'waiting' ? (
-                <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)] min-w-0">
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span className="min-w-0 break-words">等待执行启动</span>
-                </div>
-              ) : specPanel === 'loading' ? (
-                <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)] min-w-0">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
-                </div>
-              ) : (
-                <div className="text-xs text-[var(--text-muted)] py-1">（本次执行未记录首条指令）</div>
-              )}
-            </div>
+            )}
 
             {/* 2. 正在排队等待接单卡片 */}
             {executionConvId && current.status === 'queued' && <HandoffQueuedCard />}
 
-            {/* 2b. 更早的步骤：轨迹按页加载，翻到这条执行的第一条记录为止（Spec 卡不依赖窗口） */}
+            {/* 2b. 更早的步骤：时间线按页加载，翻到这个会话的第一条记录为止 */}
             {hasEarlier && (
               <div className="flex justify-center">
                 <button
@@ -371,29 +317,28 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               </div>
             )}
 
-            {/* 3. 执行轨迹流：按主聊天框规则把纯思考与普通工具调用合并为过程组，再渲染正文产出与追加指示 */}
-            {view.trace.map((entry, index) => {
-              if (traceProcessLayout.hidden.has(index)) return null;
-              const processGroup = traceProcessLayout.anchors.get(index);
-              if (processGroup) {
-                return (
-                  <div key={processGroup.id} className="min-w-0">
-                    <ProcessStepGroup group={processGroup} flush />
-                  </div>
-                );
-              }
-              return (
-                <HandoffTraceItem
-                  key={entry.id || `entry-${index}`}
-                  entry={entry}
-                  showThinking={showThinking && !traceProcessLayout.thinkingFolded.has(index)}
-                  executorBot={executorBot}
-                  executorName={executorName}
-                  allBots={allBots}
-                  onOpenBot={onOpenBot}
-                />
-              );
-            })}
+            {/* 2c. 本轮 opener 已翻出窗口：在时间线顶端补一次（带「本轮开始」标记）。窗口里没有它时才会走这条。 */}
+            {headOpener && (
+              <HandoffDelegatorMessage
+                entry={headOpener}
+                roundStart
+                collapsible
+                ts={headOpener.ts}
+                allBots={allBots}
+                onOpenBot={onOpenBot}
+              />
+            )}
+
+            {/* 3. 时间线：上一轮历史 -> 本轮开始 -> Spec -> 工具 / 产出 / 纠偏，全部按会话自己的顺序 */}
+            <HandoffTimeline
+              rows={view.rows}
+              showThinking={showThinking}
+              showTools={showTools}
+              executorBot={executorBot}
+              executorName={executorName}
+              allBots={allBots}
+              onOpenBot={onOpenBot}
+            />
 
             {/* 4 & 5. 实时执行状态与终态结论卡片 */}
             <HandoffOutcomeCards
