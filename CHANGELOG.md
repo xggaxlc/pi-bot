@@ -5,6 +5,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.10 — 2026-12-01
+
+### 用户可见
+
+- **「项目」改叫「工作区」**：每个 Bot 的工作区固定为自己的私有目录 `bots/<id>/home`；Bot 编辑里只读展示这个路径，工作台底部仍可一键在 VS Code 中打开。
+- **不再把 Bot 挂到外部仓库**：设置里没有工作目录注册表，新建或编辑 Bot 时也不再填工作目录路径。远程运行环境不变，仍以环境默认目录为准。
+- **旧的外部工作目录自动解绑**：升级后原先挂在外部仓库的 Bot 回到自己的私有工作区，外部仓库里的文件不会被移动、复制或删除；需要继续用那些仓库时，请把内容放进 Bot 自己的工作区。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **启动会自动改写 `bot.yaml`**：所有遗留的 `workspace` 字段会被解绑为 `null`；被改写的原文件先备份到 `<数据目录>/backup/workspace-unbind-<时间戳>/`，同目录 `manifest.json` 记录原值与旧路径。旧 `<数据目录>/workspaces/*.yaml` 保留作回滚；外部仓库一个字节都不动。
+- **升级前可先核对清单**：`npm run migrate:workspace-unbind` 默认 dry-run，只打印哪些 Bot 会被解绑；确认后再加 `-- --apply` 执行。当前生产数据副本核对到 5 个 Bot。
+- **行为变化**：原先挂外部仓库的 Bot 不再以该仓库为 cwd，仓库里的 `AGENTS.md` 不再注入，也不再拥有该仓库的写权限；这些 Bot 升级后的工作区是自己的 `bots/<id>/home`。
+- 无数据库结构变更、无依赖变更；迁移失败只记录警告，不阻塞启动，可事后手动跑上面的 CLI。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：设置里的「工作区」文案与 Bot 编辑面板都在 `public/` 里。
+
+### 内部
+
+- #574（D268）：`resolveCwd(bot)` 恒返回 `bots/<id>/home`，会话 cwd、提示词 cwd、审批根与 `send_file` 根统一口径。
+- 下线工作目录注册表：删除 `/api/workspaces`、平台工具 `workspaces.*`、`src/domain/workspaces.ts`、`src/routes/workspaces.ts`、`src/plugins/platform/workspace-actions.ts`、`scripts/migrate-workspace-refs.ts` 与 `PATHS.workspaces`；`slug/uniqueId` 移到 `src/domain/ids.ts`，models/templates 操作移到 `catalog-actions.ts`。
+- `POST /api/bots` 不再接受 workspace，`PATCH /api/bots/:id` 显式丢弃该字段（老前端不会 400，但值永不落盘）；前端「项目」区改「工作区」并移到工作台滚动栈底部。
+- 新增启动迁移 `legacy-workspaces` 与 CLI `migrate:workspace-unbind`；迁移幂等，备份后置 `null`，不改其它键、不 bump `updatedAt`。
+- 合并后在 master 上重跑：`npm run check` 2929 / 2929、`npm run test:empty-home` 2929 / 2929；生产数据副本 dry-run 解绑 5 个 Bot 与预期一致。
+
 ## v0.40.9 — 2026-12-01
 
 ### 用户可见
