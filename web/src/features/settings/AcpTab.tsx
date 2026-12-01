@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -19,6 +19,7 @@ import {
   logoutAcpAuth,
   setAcpAgentEnabled,
   testAcpAgent,
+  upsertAcpAgent,
 } from '../../lib/api';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { Switch } from '../../ui/Switch';
@@ -46,9 +47,11 @@ export interface AcpTabViewProps {
   testingId: string | null;
   togglingId?: string | null;
   logoutId?: string | null;
+  addingPresetId?: string | null;
   testResultMsg: Record<string, AcpTestResult | undefined>;
   onRefresh: () => void;
   onAdd: (preset?: AcpPreset) => void;
+  onQuickAdd?: (preset: AcpPreset) => void;
   onEdit: (agent: AcpAgentStatus) => void;
   onDelete: (agent: AcpAgentStatus) => void;
   onTest: (agent: AcpAgentStatus) => void;
@@ -65,9 +68,11 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
   testingId,
   togglingId,
   logoutId,
+  addingPresetId,
   testResultMsg,
   onRefresh,
   onAdd,
+  onQuickAdd,
   onEdit,
   onDelete,
   onTest,
@@ -129,31 +134,53 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
         <div className="text-center space-y-1">
           <p className="text-xs font-medium text-[var(--text-primary)]">尚未接入外部 ACP 智能体</p>
           <p className="text-[11px] text-[var(--text-muted)]">
-            一键从下方预设添加（如 Google Antigravity），或点击右上角自定义配置。
+            点击下方官方预设即可一键接入，接入后按提示点「授权登录」即可使用；也可点右上角自定义配置。
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {ACP_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => onAdd(preset)}
-              className="text-left p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer space-y-1"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {preset.name}
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)]">
-                  {preset.command} {preset.args.join(' ')}
-                </span>
+        <div className="space-y-2">
+          {ACP_PRESETS.map((preset) => {
+            const isAdding = addingPresetId === preset.id;
+            return (
+              <div
+                key={preset.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      {preset.name}
+                    </span>
+                    {preset.recommended && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)]">
+                        推荐
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)]">
+                      {preset.command} {preset.args.join(' ')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate sm:whitespace-normal">
+                    {preset.description}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={Boolean(addingPresetId)}
+                  onClick={() => (onQuickAdd ? onQuickAdd(preset) : onAdd(preset))}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isAdding ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Plus className="w-3 h-3" />
+                  )}
+                  <span>{isAdding ? '添加中…' : '一键添加'}</span>
+                </button>
               </div>
-              <p className="text-[11px] text-[var(--text-muted)] line-clamp-2">
-                {preset.description}
-              </p>
-            </button>
-          ))}
+            );
+          })}
         </div>
       </div>
     ) : (
@@ -266,6 +293,12 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       {agent.error}
                     </p>
                   )}
+
+                  {enabled && agent.needsAuth && !testResult && !agent.error && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      需要登录账号后才能委派任务，请点击右侧「授权登录」。
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -279,10 +312,20 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onAuthLogin(agent)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className={
+                        agent.needsAuth
+                          ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 cursor-pointer'
+                          : 'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
+                      }
                     >
                       <KeyRound className="w-3 h-3" />
-                      <span>授权登录</span>
+                      <span>
+                        {agent.needsAuth
+                          ? '授权登录'
+                          : agent.authenticated === true
+                            ? '重新授权'
+                            : '授权登录'}
+                      </span>
                     </button>
                   )}
                   {enabled && agent.authenticated === true && agent.supportsLogout && (
@@ -348,6 +391,7 @@ export const AcpTab: React.FC = () => {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [logoutId, setLogoutId] = useState<string | null>(null);
+  const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
   const [testResultMsg, setTestResultMsg] = useState<Record<string, AcpTestResult | undefined>>({});
 
   const [editOpen, setEditOpen] = useState(false);
@@ -356,6 +400,8 @@ export const AcpTab: React.FC = () => {
   const [authAgent, setAuthAgent] = useState<AcpAgentStatus | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [deletingAgent, setDeletingAgent] = useState<AcpAgentStatus | null>(null);
+
+  const configuredIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -376,32 +422,67 @@ export const AcpTab: React.FC = () => {
     void load(false);
   }, [load]);
 
-  const handleTest = async (agent: AcpAgentStatus) => {
-    setTestingId(agent.id);
+  const probeAgentById = useCallback(async (agentId: string) => {
     try {
-      const res = await testAcpAgent(agent.id);
+      const res = await testAcpAgent(agentId);
       if (res.status) {
-        setAgents((prev) => prev.map((item) => (item.id === agent.id ? res.status! : item)));
+        setAgents((prev) => prev.map((item) => (item.id === agentId ? res.status! : item)));
       }
       setTestResultMsg((prev) => ({
         ...prev,
-        [agent.id]: {
-          ok: res.ok,
-          msg: res.ok
-            ? `连接成功（${res.status?.models.length ?? 0} 个可用模型）`
-            : res.error || '探测未通过',
-        },
+        [agentId]: res.ok
+          ? {
+              ok: true,
+              msg: `连接成功（${res.status?.models.length ?? 0} 个可用模型）`,
+            }
+          : res.status?.needsAuth
+            ? {
+                ok: false,
+                msg: '已接入，请点击「授权登录」完成账号登录',
+              }
+            : {
+                ok: false,
+                msg: res.error || '探测未通过',
+              },
       }));
     } catch (err) {
       setTestResultMsg((prev) => ({
         ...prev,
-        [agent.id]: {
+        [agentId]: {
           ok: false,
           msg: err instanceof Error ? err.message : '测试连接失败',
         },
       }));
+    }
+  }, []);
+
+  const handleTest = async (agent: AcpAgentStatus) => {
+    setTestingId(agent.id);
+    try {
+      await probeAgentById(agent.id);
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleQuickAdd = async (preset: AcpPreset) => {
+    setAddingPresetId(preset.id);
+    setError(null);
+    try {
+      await upsertAcpAgent(preset.id, {
+        name: preset.name,
+        description: preset.description,
+        command: preset.command,
+        args: [...preset.args],
+        permissionMode: preset.permissionMode,
+        timeoutSec: 600,
+      });
+      await load(true);
+      await probeAgentById(preset.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '添加 ACP 智能体失败');
+    } finally {
+      setAddingPresetId(null);
     }
   };
 
@@ -455,6 +536,7 @@ export const AcpTab: React.FC = () => {
         testingId={testingId}
         togglingId={togglingId}
         logoutId={logoutId}
+        addingPresetId={addingPresetId}
         testResultMsg={testResultMsg}
         onRefresh={() => void load(true)}
         onAdd={(preset) => {
@@ -462,6 +544,7 @@ export const AcpTab: React.FC = () => {
           setInitialPreset(preset ?? null);
           setEditOpen(true);
         }}
+        onQuickAdd={(preset) => void handleQuickAdd(preset)}
         onEdit={(agent) => {
           setEditingAgent(agent);
           setInitialPreset(null);
@@ -482,7 +565,11 @@ export const AcpTab: React.FC = () => {
         onOpenChange={setEditOpen}
         agent={editingAgent}
         initialPreset={initialPreset}
-        onSaved={() => load(true)}
+        configuredIds={configuredIds}
+        onSaved={async (savedId) => {
+          await load(true);
+          if (savedId) void probeAgentById(savedId);
+        }}
       />
 
       <AcpAuthModal

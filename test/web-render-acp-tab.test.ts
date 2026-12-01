@@ -6,6 +6,9 @@ import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 installSsrDialogPortal();
 
+const { ACP_PRESETS } = await importWeb<{ ACP_PRESETS: Array<{ id: string; name: string }> }>(
+  'features/settings/acp/presets',
+);
 const { AcpTab, AcpTabView } = await importWeb<{ AcpTab: any; AcpTabView: any }>(
   'features/settings/AcpTab',
 );
@@ -53,6 +56,13 @@ const NEEDS_AUTH_AGENT = {
   models: [],
 };
 
+test('ACP 预设列表仅保留 Antigravity / Claude / Codex，已移除 Gemini CLI', () => {
+  assert.deepEqual(
+    ACP_PRESETS.map((p) => p.id),
+    ['antigravity', 'claude', 'codex'],
+  );
+});
+
 test('ACP 智能体页签接线：懒加载 + 路由 + 骨架', () => {
   assertSettingsTabWiring({
     tabId: 'acp',
@@ -69,7 +79,7 @@ test('AcpTab 本体静态渲染不报错（初始加载态）', async () => {
   assert.ok(html.includes('读取外部 ACP 智能体配置'));
 });
 
-test('AcpTabView 渲染空态预设卡片与已配置智能体状态', async () => {
+test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () => {
   const emptyHtml = await renderUi(
     h(AcpTabView, {
       agents: [],
@@ -80,6 +90,7 @@ test('AcpTabView 渲染空态预设卡片与已配置智能体状态', async () 
       testResultMsg: {},
       onRefresh: noop,
       onAdd: noop,
+      onQuickAdd: noop,
       onEdit: noop,
       onDelete: noop,
       onTest: noop,
@@ -91,6 +102,10 @@ test('AcpTabView 渲染空态预设卡片与已配置智能体状态', async () 
   assert.ok(emptyHtml.includes('尚未接入外部 ACP 智能体'));
   assert.ok(emptyHtml.includes('Google Antigravity'));
   assert.ok(emptyHtml.includes('agy acp'));
+  assert.ok(emptyHtml.includes('一键添加'));
+  assert.ok(emptyHtml.includes('推荐'));
+  assert.equal(emptyHtml.includes('Gemini CLI'), false);
+  assert.equal(emptyHtml.includes('--experimental-acp'), false);
 
   const listHtml = await renderUi(
     h(AcpTabView, {
@@ -115,13 +130,29 @@ test('AcpTabView 渲染空态预设卡片与已配置智能体状态', async () 
   assert.ok(listHtml.includes('已就绪'));
   assert.ok(listHtml.includes('待授权'));
   assert.ok(listHtml.includes('授权登录'));
+  assert.ok(listHtml.includes('重新授权'));
+  assert.ok(listHtml.includes('需要登录账号后才能委派任务'));
   assert.ok(listHtml.includes('退出'));
   assert.ok(listHtml.includes('gemini-4-neon'));
   assert.ok(listHtml.includes('role="switch"'));
 });
 
-test('EditAcpModal 渲染与 SecretInput 防密码管理器约定（禁止 type="password"）', async () => {
-  const html = await renderUi(
+test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器约定', async () => {
+  const createHtml = await renderUi(
+    h(EditAcpModal, {
+      open: true,
+      onOpenChange: noop,
+      initialPreset: ACP_PRESETS[0],
+      onSaved: noop,
+    }),
+  );
+  assert.ok(createHtml.includes('默认参数已填好'));
+  assert.ok(createHtml.includes('高级设置'));
+  assert.ok(createHtml.includes('aria-expanded="false"'));
+  assert.ok(createHtml.includes('保存并接入'));
+  assert.equal(createHtml.includes('Gemini CLI'), false);
+
+  const editHtml = await renderUi(
     h(EditAcpModal, {
       open: true,
       onOpenChange: noop,
@@ -129,8 +160,9 @@ test('EditAcpModal 渲染与 SecretInput 防密码管理器约定（禁止 type=
       onSaved: noop,
     }),
   );
-  assert.ok(html.includes('编辑 ACP 智能体'));
-  assert.ok(html.includes('GEMINI_API_KEY=••••'));
+  assert.ok(editHtml.includes('编辑 ACP 智能体'));
+  assert.ok(editHtml.includes('GEMINI_API_KEY=••••'));
+  assert.ok(editHtml.includes('高级设置'));
 
   const editSource = readWebSource('features/settings/EditAcpModal.tsx');
   const authSource = readWebSource('features/settings/AcpAuthModal.tsx');
