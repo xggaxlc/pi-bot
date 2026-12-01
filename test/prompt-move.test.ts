@@ -52,6 +52,7 @@ test('无变量的固定句渲染后没有模板残留，也没有末尾换行',
     assert.ok(text.length > 0, `${name} 是空的`);
     assert.ok(!text.includes('{{'), `${name} 里还有 {{`);
     assert.ok(!text.endsWith('\n'), `${name} 的末尾换行没剥干净`);
+    assert.ok(!text.includes('\r'), `${name} 里混进了 CR（CRLF 检出没归一？）`);
   }
 });
 

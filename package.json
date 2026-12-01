@@ -7,6 +7,7 @@
     "pi-bot": "bin/pi-bot.mjs"
   },
   "scripts": {
+    "postinstall": "patch-package && node scripts/check-pi-durable-patch.mjs",
     "bot": "node bin/pi-bot.mjs",
     "dev": "tsx watch src/server.ts",
     "dev:web": "cd web && npm run dev",
@@ -21,8 +22,9 @@
     "check:web": "cd web && node scripts/check-web.mjs",
     "lint": "oxlint",
     "check:deploy-facts": "node scripts/check-deploy-facts.mjs",
+    "check:pi-durable-patch": "node scripts/check-pi-durable-patch.mjs",
     "check:rg": "node scripts/check-rg.mjs",
-    "check": "npm run check:deploy-facts && npm run check:rg && npm run typecheck && npm run check:web && npm run lint && npm test",
+    "check": "npm run check:deploy-facts && npm run check:pi-durable-patch && npm run check:rg && npm run typecheck && npm run check:web && npm run lint && npm test",
     "migrate:workspace-unbind": "tsx scripts/migrate-workspace-unbind.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "prompt:eval": "tsx scripts/prompt-eval.ts",
@@ -39,11 +41,12 @@
     "@earendil-works/pi-ai": "^1.5.2",
     "@earendil-works/pi-codemode": "^1.5.2",
     "@earendil-works/pi-coding-agent": "^1.5.2",
-    "@earendil-works/pi-durable": "^1.5.2",
+    "@earendil-works/pi-durable": "1.5.2",
     "@earendil-works/pi-env": "^1.5.2",
     "@earendil-works/pi-schema": "^1.5.2",
     "@hono/node-server": "^2.1.6",
     "hono": "^4.13.16",
+    "patch-package": "^8.0.1",
     "sharp": "^0.35.5",
     "ws": "8.21.0",
     "yaml": "^2.9.0"

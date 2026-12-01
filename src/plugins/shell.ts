@@ -16,6 +16,7 @@ import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -275,6 +276,9 @@ export function createShellBashTool(
           delete execution.env.PI_BOT_PASSWORD;
           const scope = await resolveExecutionScope(services, execApi, execContext);
           if (!scope.botId || !scope.isLocal) return;
+          // P6 (opt-in, `PI_BOT_SHELL_ISOLATION=1`): HOME is the conversation's workspace, not the host profile;
+          // with the switch off this is a no-op and HOME stays the real user profile. See `runtime/shell-isolation.ts`.
+          applyShellIsolation(execution.env, execution.cwd);
           const { env, values } = resolveBotSecretsForExecution(scope.botId);
           Object.assign(execution.env, env);
           if (values.length > 0) {

@@ -28,7 +28,13 @@ import type { EventBus } from './events.js';
 import type { ExtensionConversationContext } from './extension-host.js';
 import { conversationIdOf } from './ids.js';
 import type { ModelManager } from './models.js';
-import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
+import {
+  acquireRuntimeLock,
+  isStorageFailure,
+  markSelfRestart,
+  markServiceProcess,
+  recentSelfRestart,
+} from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-timing.js';
 import { threadIndexBotId } from './thread-index.js';
@@ -46,7 +52,7 @@ const RESTART_GUARD = path.join(PATHS.data, '.runtime-restart');
  * minutes later, and pi-durable would never notice the id space moved under it (D63, D65).
  */
 export async function acquirePlatformLock(): Promise<RuntimeLock> {
-  return await acquireRuntimeLock({
+  const lock = await acquireRuntimeLock({
     file: RUNTIME_LOCK,
     onWait: (owner, waitedMs) => {
       if (Math.floor(waitedMs / 1000) % 15 === 0) {
@@ -54,6 +60,10 @@ export async function acquirePlatformLock(): Promise<RuntimeLock> {
       }
     },
   });
+  // 从这一刻起本进程就是「服务」：子孙（bash 工具、脱钩的升级进程、定时运维脚本）都继承这个值。
+  // `stopDaemon` 靠它判断「对服务 pid 用 taskkill /T 会连自己一起结束」，改成只按 pid 杀（见 `cli/daemon.ts`）。
+  markServiceProcess();
+  return lock;
 }
 
 /** The harness registry with every enabled plugin extension installed, in `PLUGIN_META` order. */

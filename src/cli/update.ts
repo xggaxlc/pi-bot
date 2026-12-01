@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkHttpHealth } from './status.js';
 import type { HealthCheckResult } from './status.js';
-import { restartDaemon, stopDaemon } from './daemon.js';
+import { restartDaemon, stopDaemon, type RestartStage } from './daemon.js';
 import {
   BACKUP_TARGETS,
   backupDatabases,
@@ -103,7 +103,7 @@ export interface RunUpgradeOptions {
   execGit?: typeof execGit;
   runCommand?: typeof runCommand;
   probeHealth?: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>;
-  restartService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
+  restartService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string; stage?: RestartStage }>;
   stopService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
   verifyBackup?: (file: string) => { ok: boolean; error?: string };
   now?: () => number;
@@ -587,9 +587,44 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   progress('restart', '执行脱钩平滑重启...');
   if (!options.skipRestart) {
-    const restartRes = await restartService({ dataDir });
+    // 重启调用自己抛异常（例如日志目录不可写）也必须算 restart 失败：漏出去就是报告停在 finished:false、
+    // 网页永远显示「升级中」，这正是 `startDaemon` 把前置异常转成 `{ ok:false }` 想避免的那种收不了尾。
+    let restartRes: { ok: boolean; message: string; stage?: RestartStage };
+    try {
+      restartRes = await restartService({ dataDir });
+    } catch (error) {
+      restartRes = { ok: false, message: `重启调用抛出异常: ${messageOf(error)}` };
+    }
     if (!restartRes.ok) {
+      addStep('restart', false, restartRes.message);
       const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+      // 「停不下来」和「停下来但没起来」是两种现场，不能同等对待：前者旧实例还在跑（权限不足、taskkill 被拒），
+      // 这时候 git reset --hard / npm ci / 覆写数据库都是在活服务身上动手；后者服务确实停着，必须回滚。
+      if (restartRes.stage === 'stop') {
+        return finish(
+          false,
+          `步骤 restart 守护进程停止失败: ${restartRes.message}\n` +
+            '旧实例没有确认停止，可能仍在运行；为了不在活服务上改代码和换数据库，本次没有执行自动回滚。' +
+            `磁盘上的代码是新 commit (${report.toCommit ?? '?'})，进程里可能还是旧代码，两者暂时不一致。` +
+            (backupPaths.length > 0 ? `升级前备份在 ${backupPaths.join(', ')}。` : '本次没有生成备份。') +
+            '请先排查它为什么停不下来（提权进程 / 端口占用 / 权限不足），手动停止后再执行 pi-bot start；' +
+            `确实要退回旧版本时，再手动 git reset --hard ${headBefore.slice(0, 7)} 并恢复备份。`,
+        );
+      }
+      // 重启失败 = 新代码在这台机器上起不来，和「探活失败」是同一类故障，而且更严重：此刻服务正停着。
+      // 什么都不做就是把用户留在「停了没起来」，所以这里走和探活失败同一条回滚路径（旧 commit + 旧数据库
+      // + 再重启 + 再探活）。唯一例外是这次根本没动 git（`skipPull` / 不是 git 仓库）：那时没有「旧版本」可退。
+      if (!options.skipPull && headBefore) {
+        progress('rollback', `重启失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
+        const rolled = await rollback(`重启失败: ${restartRes.message}`);
+        report.rollback = rolled;
+        addStep('rollback', rolled.ok, rolled.message);
+        return finish(
+          false,
+          `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
+            `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}：${rolled.message}`,
+        );
+      }
       return finish(
         false,
         `步骤 restart 守护进程重启失败: ${restartRes.message}` +

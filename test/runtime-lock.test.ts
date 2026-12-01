@@ -4,7 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from '../src/runtime/runtime-lock.js';
+import {
+  SERVICE_PID_ENV,
+  acquireRuntimeLock,
+  isStorageFailure,
+  markSelfRestart,
+  markServiceProcess,
+  recentSelfRestart,
+} from '../src/runtime/runtime-lock.js';
 
 function tempFile(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-lock-'));
@@ -84,4 +91,14 @@ test('the self-restart guard only reports restarts inside its window', () => {
   markSelfRestart(file);
   assert.equal(recentSelfRestart(file), true);
   assert.equal(recentSelfRestart(file, 0), false, 'a zero window never counts as recent');
+});
+
+test('the service stamps its own pid for descendants to recognise', () => {
+  // 升级 runner 继承的是「旧服务」的 pid，它拉起的新服务又从它这里继承：这个值必须无条件覆盖，
+  // 否则子孙会把一个已经不在的 pid 当成祖先（`stopDaemon` 靠它决定要不要 `taskkill /T`）。
+  const env: NodeJS.ProcessEnv = {};
+  env[SERVICE_PID_ENV] = '1234';
+  assert.equal(markServiceProcess(4321, env), '4321');
+  assert.equal(env.PI_BOT_SERVICE_PID, '4321');
+  assert.equal(SERVICE_PID_ENV, 'PI_BOT_SERVICE_PID');
 });

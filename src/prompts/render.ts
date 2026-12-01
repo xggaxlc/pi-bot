@@ -20,7 +20,10 @@ import { PROMPT_NAMES } from './manifest.js';
  *     `{{mcp.lines}}` 这种由调用方拼好的整段就是这个用途）。
  *   - **缺变量抛错，不当假值**。`undefined` / `null` 一律抛，`{{#if}}` 的条件也抛。假值只有 `''` 和 `false`；
  *     `0` 为真，渲染成 `0`（工单的委派深度 0 是合法值）。
- *   - **只剥文件末尾的一个 `\n`**，不 `trim`。git 的末尾换行不该多进模型；再剥第二个就会吃掉正文的空行。
+ *   - **换行只认 `\n`，末尾只剥一个**。读文件与喂给 `renderTemplate` 的夹具字符串都先过 `normalizeNewlines`
+ *     （CRLF / 裸 CR 折成 `\n`），再剥**一个**末尾换行，不 `trim`。git 的末尾换行不该多进模型，再剥第二个就会
+ *     吃掉正文的空行；而 `core.autocrlf=true` 的检出给的是 CRLF，只剥 `\n` 会留下一个 `\r`，于是同一份模板在
+ *     Windows 与 Linux 上渲染出不同字节（每个提示词尾部多一个 CR）。
  *
  * 这个模块**不 import `config.ts`**：那个模块在 import 时解析 `PATHS`，`PI_BOT_TEST=1` 且没有数据目录会直接抛，
  * 而渲染器要能在 `test/capability-prompt.test.ts` 这类纯格式化测试里用。路径类的值（`{{paths.data}}`）由调用方
@@ -63,15 +66,26 @@ function packageRoot(): string {
   throw new Error(`找不到提示词包根：从 ${start} 向上 4 层里没有同时含 package.json 和 prompts/ 的目录`);
 }
 
+/**
+ * 换行统一成 `\n`：CRLF 与老式的裸 CR 都折成单个 `\n`。
+ *
+ * 模板的字节只该由文件内容决定，与检出方式无关：`core.autocrlf=true` 的机器上 md 是 CRLF，`\r` 漏进渲染结果
+ * 就是每个提示词尾部多一个 CR（CHANGELOG 里那个 CRLF 病的另一半）。夹具字符串走同一个入口，CRLF / LF 两种
+ * 输入才能渲染出同一份字节。
+ */
+function normalizeNewlines(text: string): string {
+  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
+}
+
 /** 读一个模板文件；不存在或剥换行后为空都算「缺」，返回 `undefined` 让调用方一次把缺的列全。 */
 function readTemplate(file: string): string | undefined {
   let raw: string;
   try {
-    raw = fs.readFileSync(file, 'utf-8');
+    raw = normalizeNewlines(fs.readFileSync(file, 'utf-8'));
   } catch {
     return undefined;
   }
-  // 只剥**一个**末尾换行：文件的末尾换行是 git 的习惯，不该多进模型；再剥一个就会吃掉正文的空行。
+  // 换行已经统一成 `\n`，这里只剥**一个**末尾换行：git 的末尾换行不该多进模型；再剥一个就会吃掉正文的空行。
   return raw.endsWith('\n') ? raw.slice(0, -1) : raw;
 }
 
@@ -151,7 +165,8 @@ function substitute(name: string, text: string, vars: PromptVars): string {
  * 单测直接喂夹具字符串，生产走 `renderPrompt`（它负责读文件）。`name` 只用于报错。
  */
 export function renderTemplate(name: string, template: string, vars: PromptVars = {}): string {
-  const lines = template.split('\n');
+  // 夹具 / 调用方给的字符串与文件走同一条换行规则：CRLF 输入必须渲染出与 LF 相同的字节。
+  const lines = normalizeNewlines(template).split('\n');
   const out: string[] = [];
   let insideIf = false;
   let emitting = true;

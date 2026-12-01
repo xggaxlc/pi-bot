@@ -314,7 +314,10 @@ test('未知主机：host_key_unknown 原样交回、零次 exec、不在这条�
   assert.ok(read.message.includes('host_key_unknown'));
 
   assert.equal(counts.execRequests, 0, '一个 exec 都没有发给传输层');
-  assert.equal(counts.connects, 2, '两次失败都发生在握手，一次调用一次');
+  // 每次调用至少要握手一次，所以下界是 2。远端 read 的编码探测会先 `fileInfo()` → `connection.info()`，
+  // 多一次 lstat 往返（第 3 次握手），但失败仍发生在握手阶段、同一条路径上：断言写成 ≥2 而不是恰好 2，
+  // 保住的仍是三条真契约 —— 零次 exec、不在这条路径上 accept 主机密钥（D139）、本机零调用。
+  assert.ok(counts.connects >= 2, `两次失败都应发生在握手（实际握了 ${counts.connects} 次）`);
   assert.equal(poolCalls.acceptHostKey, 0, '这条路径绝不 accept 主机密钥（D139）');
   assert.deepEqual(localCalls, [], '本机零调用');
 });

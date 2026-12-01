@@ -18,6 +18,7 @@ import {
   walkFilesWithListDir,
 } from './glob-tool.js';
 import { createSecretsGuard, type SecretsGuard } from './secrets-guard.js';
+import { decodeTextBytes, hasNonAscii, legacyEncoding } from '../../domain/text-encoding.js';
 
 const DEFAULT_GREP_LIMIT = 100;
 const MAX_GREP_LIMIT = 500;
@@ -105,12 +106,42 @@ async function isBinaryFileViaEnv(env: ExecutionEnv, fileTarget: string, ctx: Co
   }
 }
 
+/**
+ * Lines of a non-UTF-8 text file (GBK/Big5/…), decoded through `domain/text-encoding.ts` — the same module `read` and
+ * `edit` use. `undefined` when the file is ordinary UTF-8 or binary, so the streaming path below keeps handling it.
+ */
+async function legacyTextLines(
+  env: ExecutionEnv,
+  fileTarget: string,
+  ctx: Context,
+): Promise<string[] | undefined> {
+  if (typeof env.readBinaryFile !== 'function') return undefined;
+  const info = await env.fileInfo(fileTarget, ctx);
+  if (info.ok === false || info.value.kind !== 'file') return undefined;
+  if (info.value.size === 0 || info.value.size > 8 * 1024 * 1024) return undefined;
+  const bytes = await env.readBinaryFile(fileTarget, ctx);
+  if (bytes.ok === false) return undefined;
+  const decoded = decodeTextBytes(bytes.value, { legacy: legacyEncoding() ?? null });
+  if (!decoded || decoded.pureUtf8 || decoded.lossy) return undefined;
+  return decoded.text.split('\n');
+}
+
 async function readFileLinesStreaming(
   env: ExecutionEnv,
   fileTarget: string,
   ctx: Context,
   onLine: (lineNumber: number, text: string) => boolean,
+  // An ASCII pattern matches the same bytes in every encoding, and the probe reads the whole file: skip it.
+  options: { legacyProbe?: boolean } = {},
 ): Promise<void> {
+  const legacyLines = options.legacyProbe === false ? undefined : await legacyTextLines(env, fileTarget, ctx);
+  if (legacyLines) {
+    if (legacyLines.length > 0 && legacyLines[legacyLines.length - 1] === '') legacyLines.pop();
+    for (let index = 0; index < legacyLines.length; index += 1) {
+      if (!onLine(index + 1, legacyLines[index]!)) break;
+    }
+    return;
+  }
   if (typeof env.openTextLineReader === 'function') {
     const opened = await env.openTextLineReader(fileTarget, ctx);
     if (opened.ok) {
@@ -437,7 +468,7 @@ async function runJsGrepFallback(params: {
         if (beforeBuffer.length > effectiveContext) beforeBuffer.shift();
       }
       return true;
-    });
+    }, { legacyProbe: hasNonAscii(args.pattern) });
   }
   return undefined;
 }
@@ -543,6 +574,11 @@ export const grepTool = defineTool({
     }
     if (collector.linesTruncated) {
       notices.push(`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`);
+    }
+    // Explicit, not silent: ripgrep searches bytes/UTF-8, so a non-ASCII pattern cannot match a GBK/Big5 file. `read`
+    // transcodes such files (see `domain/text-encoding.ts`); `grep`'s fast path does not, and says so.
+    if (rgOutcome.usedRg && legacyEncoding() !== undefined && hasNonAscii(args.pattern)) {
+      notices.push('非 UTF-8 文件（GBK 等）里的非 ASCII 内容不会被检索到：用 read 打开，或先转成 UTF-8');
     }
     if (notices.length > 0) {
       text += `\n\n[${notices.join('. ')}]`;

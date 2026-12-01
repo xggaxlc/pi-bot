@@ -87,7 +87,10 @@ export function splitChangelogSections(markdown: string): ChangelogSection[] {
     sections.push({ version: current.version, raw: current.lines.join('\n') });
     current = null;
   };
-  for (const line of markdown.split('\n')) {
+  // Windows 检出（core.autocrlf=true）里每行都以 CR LF 结尾，而 /^##\s+(.+)$/ 里的 . 不匹配回车符：
+  // 标题行匹配不上，readUpgradeNotesFromText() 与 mergeChangelogForDisplay() 于是看到空文档 —— 升级说明和
+  // 关于页都是空的。先统一换行再切段，段尾也不再带 CR。
+  for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
     const isFence = line.trimStart().startsWith('```');
     if (!inFence && /^##\s/.test(line)) {
       flush();
