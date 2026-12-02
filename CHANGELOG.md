@@ -5,6 +5,38 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.20 — 2026-12-02
+
+### 用户可见
+
+- **工具分级调整，常用工具更趁手**：`remote_bash` 升为常驻（远程执行不再先搜）；`skill_save` / `skill_list` / `share_workspace` / `list_bots` / `todo_read` / `session_read` 改为延迟载入，首次使用先 `tool_search` 即可，载入后本会话一直可用。`stop_all_work` 保持常驻，紧急停止不绕路。
+- **`tool_search` 不再空手而归**：没搜到新工具时，会把「你当前已经能用的常驻工具」列出来，并提示已删除的 `web_search` 该改用哪个联网 MCP。
+- **shell 输出更省上下文**：`bash` 只保留最后 400 行 / 16KB（原 2000 行 / 50KB），被截断时明确告知怎么取全文；`remote_bash` 单次输出 64KB → 20KB（首 75% / 尾 25%）。
+- **`edit` 改不动时直接给位置**：报错附「第 x–y 行」的最接近片段（≤25 行），省掉一次 `read`。
+- **超长进展自动截断并标注**：`progress` / `plan_change` 超过 500 字不再整条丢，截断写出并在卡片上挂「已截断」；结论、阻塞、决定卡仍然要求精简重发。
+- **MCP 可按服务单独设超时**：设置 → MCP 服务新增「调用超时」（1000–600000 毫秒，默认 30000）；留空即用默认，长任务型 MCP（如 Colab）不必再被 30 秒掐断。
+- **记忆写满时给出可合并条目**：L1 用到 80% 被拒时，会列出最长的两条供合并或归档。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **6 个工具改为延迟载入**：`skill_save` / `skill_list` / `share_workspace` / `list_bots` / `todo_read` / `session_read`。新会话第一轮直接调用会得到「工具不可用」，需先 `tool_search`；载入后本会话持续可用。Bot 的 SOUL、记忆、技能里写死「直接调用这些工具」的说法要改成先搜。
+- **`memory_files` 参数改名**：`oldStr` / `newStr` → `oldText` / `newText`，**无别名**。旧调用会报 `- oldStr: unknown field`，一次改名即可恢复；外部客户端与自定义扩展也要同步。
+- **`bash` 输出窗口收紧到 400 行 / 16KB**：仍保留结尾，但 16–50KB 之间不再生成全文临时文件——这一段只有结尾 400 行加一条截断提示，需要全文请重跑命令并加管道或重定向到文件。
+- **`remote_bash` 单次输出 64KB → 20KB**：超出按首 75% / 尾 25% 保留。
+- **`report_to_user` 语义变化**：`progress` / `plan_change` 超 500 字改为截断（不拒绝）；`decision` / `result` / `blocked` 仍拒绝，报错会说明当前字数。
+- **`edit` 报错变长**：失败时附文件片段，工具结果里会带少量文件内容；大于 512KB 的文件不附。
+- **MCP 新增每服务 `callTimeoutMs`**：不配置时行为与之前一致（30 秒）；只影响工具调用，不影响连接与握手。
+- 无数据库结构变更、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：截断标记与 MCP 超时输入框都在 `public/` 里。
+
+### 内部
+
+- #597：`remote_bash` 提升常驻、6 个低频工具下沉；`tool_search` 包装在未命中时匹配已提供工具并给 MCP 提示；`bash` 输出 `400 行 / 16KB` 并在无 spill 时追加截断诊断；`remote_bash` 输出 20KB；`edit` 增加 `findClosestSnippet`（文件侧特征预计算，500KB/20 行 3173ms → 318ms，23 语料输出逐字节等价）；`report_to_user` 按码点截断；`memory` 80% 拒绝列最长两条；`memory_files` 参数统一 `oldText/newText`；MCP `callTimeoutMs` 贯穿 contracts / 校验 / 路由 / McpManager / 设置页。
+- #598：`app.work-progress` 数据带 `truncated` 标记，经 `formatWorkProgressEntry` 投影到 `ThreadEntry`，前端在进展行标「已截断」；新增 `prompts/kernel/tool-args.md` 参数纪律段（四类高频错法），接在 guidelines 段 `rigid.md` 之后。
+- 提示词预算：五场景 19158/19429/18318/18633/19217 → 19485/19756/18645/18960/19544（`tool-args` 净增 312 字符）。
+- 发版门禁（f9125e62）：`npm run check` 3320 tests / 3308 pass / 0 fail / 12 skipped；`test:empty-home` 同数；lint 0 errors。
+
 ## v0.40.19 — 2026-12-02
 
 ### 用户可见
