@@ -149,3 +149,9 @@
   - **现象**：在 ACP Bot 生成中发送下一条消息，聊天记录里立刻出现用户气泡且下方同时挂着「排队中」；点「干预」只能排队，点「×」取消后在下一轮或下次 `live` 推送时又重新出现并被执行。
   - **原因**：ACP v1（`agy acp`）不支持回合中 `steer`，且 `AcpDirectChatRunner` 把排队消息放在内存 `run.queue`（`acp-*`）而非 `pi-durable` 的 `InboxDoc`，同时在 `sendMessage()` 入口就提前 `write` 了 `app.chat`；而 `ConversationService` 的 `cancel/edit/interrupt/steerQueueItem` 只查 `InboxDoc`，返回 `200 { ok: false }`，前端 `useThreadActions` 乐观删除后未校验 `ok`。
   - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。
+
+- **ACP 桥接 `remote_bash` 不能无上限同步等满 5–10 分钟（外部客户端 3m0s 硬断联 + stdio 串行互相堵死）**：
+  - **现象**：外部 ACP 客户端（如 `agy`）调平台 MCP `remote_bash` 时，单次工具调用超过 **3 分钟（`3m0s: context deadline exceeded`）** 会被客户端强行报错掐断；而服务端的命令默认超时（`600s`）与人工审批等待（`5m`）都远大于 3 分钟。此外 `src/runtime/acp-mcp-stdio.mjs` 曾用 `chain = chain.then(...)` 串行转发请求，慢命令会把同会话其它轻量 MCP 工具一起拖到超时。
+  - **原因**：外部 MCP 客户端各自维护自己的工具调用 `context deadline`，服务端发送常规响应前无法保证客户端无限等待；一旦客户端按 3m 断掉，模型收不到已跑完的结果或审批反馈。
+  - **正确做法**：`src/runtime/acp-mcp-stdio.mjs` 改为并发派发请求并在 `stdin` 关闭时 `abort` 在途 HTTP 请求；`AcpPlatformBridge` 保持总命令超时与 5 分钟审批窗口不变，但单次 `/tools/call` 最多同步等待 `remoteSyncWaitMs`（默认 **120 秒**），超时后不停命令、不撤审批卡，直接转为同会话隔离的后台托管任务返回 `jobId` 与有界输出尾部（`<untrusted_data>` 包装），由模型传 `jobId` 配合 `action="wait" | "status" | "cancel"` 接力等待或取消，并绑定 `turnAborts` / `revokeConversation` / `dispose` 联动终止远端进程组。原生 Pi Bot 不经 MCP 桥，行为不变。
+  - **钉子**：`test/acp-remote-bash-async.test.ts`（6 例：短命令直返 / 长命令 120s 转托管 `jobId` + `liveTail` + `wait` 续等完整输出与审计 / 审批超同步窗不停卡转 `waiting_approval` 后放行 / 跨会话隔离与 `cancel` 终止远端信号 / `turnAbort` 与 `revokeConversation` 联动中止 / `acp-mcp-stdio.mjs` 并发不阻塞轻量工具）。
