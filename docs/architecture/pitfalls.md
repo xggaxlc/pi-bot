@@ -127,6 +127,12 @@
 
 ## 前端与附件交互
 
+- **Markdown 渲染器把 `file://` 与本地/相对路径渲染成可点「假链接」**：
+  - **现象**：外部 ACP 智能体（及部分普通 Bot）经常在正文里输出 `[ImageLightbox.tsx](file:///home/user/...)` 或指向仓库相对路径的 Markdown 链接；Web 端把它们渲染成蓝色下划线可点链接，点击 `file://` 会新开一页当前 pi-bot 窗口，点击相对/绝对路径会跳进 404/空路由。
+  - **原因**：`react-markdown` 默认的 `defaultUrlTransform` 只把 `file://` / `vscode://` / `javascript:` 清洗成空串 `""`、对无协议头的本地/相对路径原样放行，且**不会拆掉 `<a>` 标签**；若组件里无条件返回 `<a href={href} target="_blank">`，`href=""` 仍能点击（按当前页 URL 新开标签）。
+  - **正确做法**：所有 Markdown 渲染出口（`MessageRenderer`、`InlineMarkdown`、`DecisionMarkdown`）共用 `web/src/lib/safeUrl.ts`（`resolveSafeMarkdownHref` / `resolveSafeMarkdownImageSrc`）：`<a>` 只放行 `http:` / `https:` / 有效 `mailto:`，其余一律拆掉 `<a>` 退回纯内容（保留内部行内代码胶囊，`DecisionMarkdown` 按钮内也不加下划线）；`<img>` 只放行 `http:` / `https:` 与本实例 `/api/bots/:id/uploads/:name`，其余退回文本占位而不渲染空 `src` 或 `<a href="">`。Mcp OAuth 弹窗的授权按钮同样走 `resolveSafeHttpUrl(..., { allowCredentials: false })`。
+  - **钉子**：`test/web-markdown-safe-links.test.ts` 与 `test/web-render-mcp-tab.test.ts`。
+
 - **凭据输入框写成 `type="password"`（S-cred）**：
   - **现象**：浏览器密码管理器把凭据框当登录密码字段——Chrome 往里填已保存的密码、提交后弹「保存密码」，1Password / LastPass / Bitwarden 弹内联填充，有的浏览器直接建议一个随机强密码；`autocomplete="off"` / `new-password` 基本无效。
   - **正确做法**：一律用 `web/src/components/SecretInput.tsx`。默认 `type="text"` + `-webkit-text-security: disc` 打码，叠 `autoComplete="off"` + `data-1p-ignore` / `data-lpignore` / `data-bwignore` + `spellCheck={false}`；显隐按钮是真按钮、带 `aria-pressed`、**不要** `tabIndex={-1}`（键盘用户会看不见自己输入的内容）；浏览器不支持打码（Firefox）时由 `web/src/lib/secretInput.ts` 退回 `type="password"`——宁可被密码管理器认出来，也不能把凭据显示成明文。`${VAR}` 引用不是机密，用 `revealVarRefs` 保持明文。

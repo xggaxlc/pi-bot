@@ -1,32 +1,57 @@
 import React from 'react';
 import type { Components } from 'react-markdown';
 import { readMarkdownRuntime } from '../../../lib/markdownRuntime';
+import { resolveSafeMarkdownHref, resolveSafeMarkdownImageSrc } from '../../../lib/safeUrl';
 import { cn } from '../../../lib/utils';
+
+const renderDecisionLink: Components['a'] = ({ href, children }) => {
+  const safeHref = resolveSafeMarkdownHref(href);
+  if (!safeHref) return <>{children}</>;
+  return (
+    <a href={safeHref} target="_blank" rel="noreferrer noopener">
+      {children}
+    </a>
+  );
+};
+
+const renderDecisionImage: Components['img'] = ({ src, alt }) => {
+  const safeSrc = resolveSafeMarkdownImageSrc(src);
+  if (!safeSrc) {
+    return typeof alt === 'string' && alt ? <span className="text-[var(--text-secondary)]">{alt}</span> : null;
+  }
+  return (
+    <img
+      src={safeSrc}
+      alt={typeof alt === 'string' ? alt : ''}
+      loading="lazy"
+      className="my-2 h-auto max-w-full rounded-[var(--radius-md)]"
+    />
+  );
+};
 
 const INLINE_MARKDOWN_COMPONENTS: Components = {
   p: ({ children }) => <>{children}</>,
-  a: ({ href, children, ...props }) => (
-    <a href={href} target="_blank" rel="noreferrer" {...props}>
-      {children}
-    </a>
-  ),
+  a: renderDecisionLink,
+  img: renderDecisionImage,
 };
 
 const OPTION_MARKDOWN_COMPONENTS: Components = {
   p: ({ children }) => <>{children}</>,
-  // 选项外层本身是 <button>，里面不渲染嵌套 <a>
-  a: ({ children }) => <span className="underline">{children}</span>,
+  // 选项外层本身是 <button>，里面不渲染嵌套 <a>；只有有效外链才保留下划线提示，文件引用等只留普通文本
+  a: ({ href, children }) =>
+    resolveSafeMarkdownHref(href) ? <span className="underline">{children}</span> : <>{children}</>,
+  img: ({ src, alt }) => {
+    const safeSrc = resolveSafeMarkdownImageSrc(src);
+    return <span>{alt || safeSrc || '图片'}</span>;
+  },
 };
 
 const BLOCK_MARKDOWN_COMPONENTS: Components = {
   p: ({ children }) => <p className="mb-1.5 last:mb-0">{children}</p>,
   ul: ({ children }) => <ul className="list-disc pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ul>,
   ol: ({ children }) => <ol className="list-decimal pl-5 mb-1.5 last:mb-0 space-y-0.5">{children}</ol>,
-  a: ({ href, children, ...props }) => (
-    <a href={href} target="_blank" rel="noreferrer" {...props}>
-      {children}
-    </a>
-  ),
+  a: renderDecisionLink,
+  img: renderDecisionImage,
 };
 
 export const DecisionMarkdown: React.FC<{
