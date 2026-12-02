@@ -911,9 +911,9 @@ test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」�
   const notes = readUpgradeNotes(repoRoot, current);
 
   assert.equal(notes.found, true, `v${current} 段落必须存在（本批次合入的条目写在里面）`);
-  assert.ok(notes.text.includes('用户可见'), '当前版本段落应仍按约定写「用户可见」');
+  assert.ok(notes.text.includes('更新内容'), '当前版本段落应仍按约定写「更新内容」');
   assert.ok(notes.text.includes('升级须知'), '当前版本段落应仍按约定写「升级须知」');
-  assert.ok(notes.text.includes('内部'), '当前版本段落应仍按约定写「内部」');
+  assert.ok(notes.text.includes('技术细节'), '当前版本段落应仍按约定写「技术细节」');
 
   // R-a 默认超时 600s：用户升级前必须知道超过 10 分钟的命令会被杀，否则会把长活丢进去然后被截断。
   assert.ok(
