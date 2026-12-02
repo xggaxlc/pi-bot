@@ -5,6 +5,30 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.18 — 2026-12-02
+
+### 用户可见
+
+- **执行控制台对齐主对话**：执行者输出改成主对话同款的无边框编辑流，显示真实 Bot 名（分身带「· 分身」）；同一回合的重复头像与名字合并，工具/思考过程仍可折叠。
+- **运行中直接看流式输出**：执行控制台通过 SSE 接收逐字正文、思考与工具进度，末尾未收束的过程组交给 `LiveBubble` 接管，并在接近底部时自动跟随；连接不可用时自动回退到轮询。
+- **人工插话与 Bot 插话在时间线里分开**：你在控制台输入的话显示为「你」，模型侧收到标准 `user_message` 事件；上级 Bot 用 `message_task` / `continueId` 追加的话仍显示为 Bot 消息，模型侧仍是任务追加事件。
+- **终态底栏更清楚**：任务/分身结束后不再留一个禁用的输入框，改为「任务已完结 / 本轮已结束」的只读提示，并提供「回到主对话」。
+- **结论不再重复**：时间线末尾已经有最终回复时，底部只留一条「任务已完成 / 本轮已完成」的完成条；只有时间线里没有结论时才显示完整的绿色结论卡。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **控制台人工插话的会话记录形态变了**：新写入的人工插话是 `app.chat`（`role: user`），模型侧是 `<event kind="user_message" sender="human_user">`；Bot 工具插话仍是 `app.bot-message`。历史消息不回填，按旧形态保留。
+- **执行控制台优先使用 SSE**：如果反向代理缓冲或禁用了 `/api/events`，会自动回退到轮询，功能不受影响；看到流式更新变慢时先检查代理缓冲。
+- 无数据库结构变更、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：执行控制台的时间线与流式气泡都在 `public/` 里。
+
+### 内部
+
+- #595：`user-message-format.ts` 抽出 `buildUserModelText` / `buildUserChatEntry`；HTTP 任务/分身插话带 `source: 'user'`，`admitChange` 分开模型正文与展示 entry；ACP 队列 origin 支持 user。
+- #595：`taskExecutionView.ts` 新增 `buildHandoffTimelineView` / `hasCompletedResultInTimeline`；`HandoffTimeline` / `HandoffTraceItem` / `HandoffInstructionBar` / `HandoffOutcomeCards` 与 `BotHandoffDialog` 对齐主对话；`useBotHandoff` 接入 SSE 与轮询兜底。
+- 发版门禁：`npm run check` 3300 tests / 3288 pass / 0 fail / 12 skipped；`test:empty-home` 同数；lint 7 warnings / 0 errors。
+
 ## v0.40.17 — 2026-12-02
 
 ### 用户可见
