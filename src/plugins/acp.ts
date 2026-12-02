@@ -5,7 +5,12 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { PATHS } from '../config.js';
 import { loadAcpConfig } from '../domain/acp-config.js';
 import { renderPrompt } from '../prompts/render.js';
-import { AcpClientError, globalAcpManager, listAcpAgentsStatus } from '../runtime/acp-manager.js';
+import {
+  AcpClientError,
+  globalAcpManager,
+  listAcpAgentsStatus,
+  resolvePromptTimeoutSec,
+} from '../runtime/acp-manager.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from './external-content.js';
@@ -109,7 +114,12 @@ export function createAcpPlugin(services: PluginServices) {
       sessionId: opt(str({ description: '可选，传入上次返回的 sessionId 在同一外部会话中继续跟进' })),
       model: opt(str({ description: '可选，覆盖该智能体的默认模型 ID' })),
       thinkingLevel: opt(str({ description: '可选，覆盖思考等级' })),
-      timeout: opt(num({ description: '无活动超时秒数，可选（有持续输出或工具进展会自动续期）' })),
+      timeout: opt(
+        num({
+          description:
+            '本轮总耗时上限秒数，可选（默认取该智能体的配置值，最多 3600 秒；到点强制中止）',
+        }),
+      ),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as {
@@ -178,6 +188,9 @@ export function createAcpPlugin(services: PluginServices) {
           model: args.model?.trim() || undefined,
           thinkingLevel: args.thinkingLevel?.trim() || undefined,
           timeoutSec: args.timeout,
+          // `acp_run` 是一次工具调用：模型给的时间预算就是本轮的硬上限，绝不能让单次工具调用挂满 4 小时兜底。
+          // 空闲窗口与墙钟上限取同一个值，等价于旧的「timeout 秒硬掐」，只是文案区分两类超时。
+          maxWallClockSec: resolvePromptTimeoutSec(args.timeout, config.timeoutSec),
           signal: ctx.abortSignal,
           onProgress: (chunk) => {
             api.output(chunk);

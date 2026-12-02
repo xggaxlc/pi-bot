@@ -278,3 +278,45 @@ test('bindActivity 嵌套 beginHold/endHold 引用计数正确，且轮次结束
     await manager.closeAll();
   }
 });
+
+test('调用方传入 maxWallClockSec 会覆盖默认 4 小时硬兜底（等价于旧的 timeout 秒硬掐）', async () => {
+  const cfgPath = path.join(testDir, 'acp-caller-wall-clock.json');
+  writeAgentConfig(cfgPath);
+  // 空闲窗口 250ms（每 60ms 一块，不会触发空闲超时），只有调用方给的墙钟预算能截断这条持续输出的流
+  const manager = new AcpClientManager({
+    probeTimeoutMs: 5000,
+    promptIdleTimeoutMs: 250,
+    maxTurnWallClockMs: 60_000,
+  });
+
+  try {
+    // 1 秒墙钟 + 30 块 × 60ms（约 1.8s）：截断点只能来自 maxWallClockSec，而不是 60s 兜底
+    await assert.rejects(
+      () =>
+        manager.runPrompt({
+          agentId: 'timeout-agent',
+          prompt: 'STREAM_STEPS:30:60',
+          cwd: workspaceDir,
+          maxWallClockSec: 1,
+          customPath: cfgPath,
+        }),
+      (err: unknown) =>
+        err instanceof AcpClientError &&
+        err.code === 'timeout' &&
+        err.message.includes('单轮总耗时超过上限') &&
+        err.message.includes('1 秒'),
+    );
+
+    // 负对照：同一条流给足预算就正常跑完，证明上面的截断确实来自调用方预算
+    const ok = await manager.runPrompt({
+      agentId: 'timeout-agent',
+      prompt: 'STREAM_STEPS:15:60',
+      cwd: workspaceDir,
+      maxWallClockSec: 5,
+      customPath: cfgPath,
+    });
+    assert.ok(ok.text.includes('step-15'), `应跑完全部 15 块，实际：${ok.text}`);
+  } finally {
+    await manager.closeAll();
+  }
+});
