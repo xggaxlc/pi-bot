@@ -192,15 +192,17 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   };
 
   return (
-    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+    <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
       <button
         type="button"
         onClick={onOpenAcpSettings}
-        title="前往「设置 → ACP 智能体」管理外部智能体"
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 truncate max-w-[160px] cursor-pointer"
+        aria-label={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        title={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 shrink-0 sm:shrink sm:max-w-[160px] min-w-0 cursor-pointer"
       >
         <Bot className="w-3 h-3 shrink-0" />
-        <span className="truncate">ACP · {displayName}</span>
+        <span className="sm:hidden">ACP</span>
+        <span className="hidden sm:inline truncate">ACP · {displayName}</span>
       </button>
 
       {linkedAcpAgent?.needsAuth ? (
@@ -213,7 +215,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
         </button>
       ) : isInitialLoading ? (
         <span
-          className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)]"
+          className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)] shrink-0"
           role="status"
           aria-label="正在同步模型"
           title="正在同步模型"
@@ -255,10 +257,10 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
               <button
                 type="button"
                 aria-label="选择 ACP 模型与思考深度"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer max-w-full"
+                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer min-w-0 max-w-full"
               >
                 <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
-                <span className="font-semibold text-[var(--text-primary)] truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
+                <span className="min-w-0 font-semibold text-[var(--text-primary)] truncate sm:max-w-[200px]">
                   {selectedModelLabel}
                 </span>
                 {selectedThinkingLabel && (

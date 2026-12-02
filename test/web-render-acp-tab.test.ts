@@ -446,6 +446,11 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
     }),
   );
   assert.ok(directControlsHtml.includes('ACP · Google Antigravity'));
+  assert.ok(directControlsHtml.includes('flex-nowrap'), 'ACP 底部控制条应保持单行不折行');
+  assert.equal(directControlsHtml.includes('flex-wrap'), false, 'ACP 底部控制条不应折成两行');
+  assert.ok(directControlsHtml.includes('class="sm:hidden">ACP</span>'), '窄屏下应只显示紧凑 ACP 标签');
+  assert.ok(directControlsHtml.includes('hidden sm:inline truncate'), '桌面端才展示完整 ACP · 名称');
+  assert.ok(directControlsHtml.includes('min-w-0 max-w-full'), 'ACP 模型触发按钮应允许在单行内收缩截断');
   assert.ok(directControlsHtml.includes('aria-label="选择 ACP 模型与思考深度"'));
   assert.ok(directControlsHtml.includes('Gemini 4 Hydrogen'));
   assert.ok(directControlsHtml.includes('High'));
