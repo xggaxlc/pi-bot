@@ -5,6 +5,28 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.17 — 2026-12-02
+
+### 用户可见
+
+- **聊天里的文件引用不再变成假链接**：ACP 或普通 Bot 输出 `[a.ts](file:///...)`、仓库相对路径、`#锚点` 时，Web 只显示文字（原有行内代码胶囊保留），不会点开空白页或 404；只有 `http(s):` 与有效 `mailto:` 保留为可点链接。
+- **Markdown 图片只认可用来源**：`http(s):` 图片与本实例上传附件正常显示；`file://`、`data:`、本地绝对/相对路径退回文字占位，不再出现破图或空 `href`。
+- **MCP OAuth 授权按钮加校验**：只接受 `http(s):` 且不含内嵌用户名/密码的授权 URL；异常时显示明确错误提示，不再渲染可点按钮。
+- **ACP 文件引用改为行内代码**：ACP 平台提示词要求用 `src/app.ts` 这类行内代码引用文件和行号，不再输出本地文件链接。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **Markdown 里的本地/相对路径链接不再可点击**：这是有意的安全/可用性行为，需要复制路径时请直接选中文本；交付文件仍用 `send_file`。
+- **MCP OAuth 授权链接必须是标准 `http(s):` URL**：自定义 MCP 服务如果返回相对路径、自定义协议或含内嵌凭据的地址，会显示「未检测到有效的授权链接」；请让服务返回标准 HTTPS 授权地址。
+- 无数据库结构变更、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：Markdown 渲染器与 MCP 授权组件都在 `public/` 里。
+
+### 内部
+
+- #594：新增 `web/src/lib/safeUrl.ts`（`resolveSafeHttpUrl` / `resolveSafeMarkdownHref` / `resolveSafeMarkdownImageSrc`）；`MessageRenderer` / `InlineMarkdown` / `DecisionMarkdown` 统一剥离不可跳转链接与无效图片；`McpOAuthModal` 抽出 `McpOAuthAuthorizationAction`；`acp-platform-prompt.ts` 增加文件引用规则。
+- 发版门禁：`npm run check` 3294 tests / 3282 pass / 0 fail / 12 skipped；`test:empty-home` 同数；lint 7 warnings / 0 errors。
+
 ## v0.40.16 — 2026-12-02
 
 ### 用户可见
