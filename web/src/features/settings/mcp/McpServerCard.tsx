@@ -86,6 +86,18 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               {isStdio ? 'stdio' : 'sse'}
             </span>
 
+            {s.callTimeoutMs !== undefined && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                title={`单次工具调用超时：${s.callTimeoutMs} ms`}
+              >
+                超时{' '}
+                {s.callTimeoutMs >= 1000 && s.callTimeoutMs % 1000 === 0
+                  ? `${s.callTimeoutMs / 1000}s`
+                  : `${s.callTimeoutMs}ms`}
+              </span>
+            )}
+
             {!enabled ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-strong)]" />

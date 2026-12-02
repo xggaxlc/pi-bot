@@ -113,6 +113,7 @@ export interface McpFormFields {
   cwd: string;
   url: string;
   headersStr: string;
+  callTimeoutMs?: string;
   oauthEnabled: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
@@ -129,8 +130,40 @@ export interface McpFormFields {
   oauthAuthServerMetadataUrl: string;
 }
 
+export function buildMcpFormFieldsFromServer(server?: McpServerStatus | null): McpFormFields {
+  const oauth = server?.oauth;
+  const isMasked = oauth?.clientSecret === MCP_MASKED_SECRET;
+  return {
+    type: server?.type ?? 'stdio',
+    command: server?.command ?? '',
+    argsStr: (server?.args ?? []).join(' '),
+    envStr: stringifyEnv(server?.env),
+    cwd: server?.cwd ?? '',
+    url: server?.url ?? '',
+    headersStr: stringifyHeaders(server?.headers),
+    callTimeoutMs: server?.callTimeoutMs !== undefined ? String(server.callTimeoutMs) : '',
+    oauthEnabled: Boolean(oauth),
+    oauthClientId: oauth?.clientId ?? '',
+    oauthClientSecret: isMasked ? '' : (oauth?.clientSecret ?? ''),
+    hasSavedClientSecret: isMasked,
+    oauthClientSecretDirty: false,
+    oauthScope: oauth?.scope ?? '',
+    oauthCallbackUrl: oauth?.callbackUrl ?? '',
+    oauthCallbackPort: oauth?.callbackPort !== undefined ? String(oauth.callbackPort) : '',
+    oauthClientRegistration: oauth?.clientRegistration ?? 'auto',
+    oauthAuthServerMetadataUrl: oauth?.authServerMetadataUrl ?? '',
+  };
+}
+
 export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
   const payload: McpServerInput = {};
+  const rawTimeout = fields.callTimeoutMs?.trim() ?? '';
+  if (rawTimeout) {
+    const parsedTimeout = Number(rawTimeout);
+    if (Number.isFinite(parsedTimeout)) {
+      payload.callTimeoutMs = parsedTimeout;
+    }
+  }
   if (fields.type === 'stdio') {
     const cmd = fields.command.trim();
     if (cmd) payload.command = cmd;
@@ -186,18 +219,21 @@ export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
 
 export function buildInitialMcpJson(server: McpServerStatus): string {
   const initialJsonObj: Record<string, unknown> = {};
+  const timeoutPart = server.callTimeoutMs !== undefined ? { callTimeoutMs: server.callTimeoutMs } : {};
   if (server.type === 'stdio') {
     initialJsonObj[server.name] = {
       command: server.command,
       args: server.args,
       ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
       ...(server.cwd ? { cwd: server.cwd } : {}),
+      ...timeoutPart,
     };
   } else {
     initialJsonObj[server.name] = {
       url: server.url,
       ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
       ...(server.oauth ? { oauth: server.oauth } : {}),
+      ...timeoutPart,
     };
   }
   return JSON.stringify(initialJsonObj, null, 2);
@@ -212,6 +248,7 @@ export type ParsedMcpJsonResult =
       argsStr: string;
       envStr: string;
       cwd: string;
+      callTimeoutMs?: number;
     }
   | {
       ok: true;
@@ -220,6 +257,7 @@ export type ParsedMcpJsonResult =
       url: string;
       headersStr: string;
       oauth?: McpOAuthConfig;
+      callTimeoutMs?: number;
     }
   | {
       ok: false;
@@ -262,6 +300,11 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
       return { ok: false, error: '未识别到有效的 MCP 服务配置对象' };
     }
 
+    const callTimeoutMs =
+      typeof targetConfig.callTimeoutMs === 'number' && Number.isFinite(targetConfig.callTimeoutMs)
+        ? targetConfig.callTimeoutMs
+        : undefined;
+
     if (typeof targetConfig.command === 'string') {
       return {
         ok: true,
@@ -274,6 +317,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
             ? stringifyEnv(targetConfig.env as Record<string, string>)
             : '',
         cwd: typeof targetConfig.cwd === 'string' ? targetConfig.cwd : '',
+        ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
       };
     }
 
@@ -291,6 +335,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
           targetConfig.oauth && typeof targetConfig.oauth === 'object'
             ? (targetConfig.oauth as McpOAuthConfig)
             : undefined,
+        ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
       };
     }
 

@@ -25,6 +25,7 @@ import type {
 import {
   formatMcpErrorMessage,
   loadMcpConfig,
+  normalizeMcpCallTimeoutMs,
   sanitizeMcpToolName,
   saveMcpConfig,
   toMcpOAuthSettings,
@@ -99,6 +100,7 @@ export function mcpToolToDurableTool(
   tool: McpTool,
   client: McpClient,
   manager?: McpClientManager,
+  config?: Pick<McpServerConfig, 'callTimeoutMs'>,
 ): ToolRegistration {
   const name = sanitizeMcpToolName(serverName, tool.name);
   const description = tool.description || `MCP tool "${tool.name}" from server "${serverName}"`;
@@ -119,7 +121,14 @@ export function mcpToolToDurableTool(
         const args =
           rawArgs && typeof rawArgs === 'object' ? (rawArgs as Record<string, unknown>) : {};
         const activeClient = manager?.getClient(serverName) ?? client;
-        const result = await activeClient.callTool(tool.name, args);
+        const timeoutMs = manager
+          ? manager.getCallTimeoutMs(serverName)
+          : normalizeMcpCallTimeoutMs(config?.callTimeoutMs);
+        const result = await activeClient.callTool(
+          tool.name,
+          args,
+          timeoutMs !== undefined ? { timeoutMs } : undefined,
+        );
         const output = toLlmContent(result);
         const isError = Boolean(result.isError);
         // MCP 服务器的返回是第三方字节（G-4）：文本块各自包裹，非文本块（图片等）保留但补一条声明。
@@ -164,13 +173,29 @@ export class McpClientManager {
   private readonly lastChallenges = new Map<string, OAuthChallenge>();
   private readonly needsSignInServers = new Set<string>();
   private readonly serverResolvedSecrets = new Map<string, string[]>();
+  private readonly serverCallTimeouts = new Map<string, number>();
   private readonly serverInfo = new Map<
     string,
     { tools: Array<{ name: string; description?: string }>; error?: string }
   >();
 
-  register(serverName: string, client: McpClient): void {
+  register(serverName: string, client: McpClient, callTimeoutMs?: number): void {
     this.clients.set(serverName, client);
+    if (callTimeoutMs !== undefined) {
+      this.serverCallTimeouts.set(serverName, callTimeoutMs);
+    }
+  }
+
+  getCallTimeoutMs(serverName: string): number | undefined {
+    return this.serverCallTimeouts.get(serverName);
+  }
+
+  setCallTimeoutMs(serverName: string, timeoutMs: number | undefined): void {
+    if (timeoutMs !== undefined) {
+      this.serverCallTimeouts.set(serverName, timeoutMs);
+    } else {
+      this.serverCallTimeouts.delete(serverName);
+    }
   }
 
   getClient(serverName: string): McpClient | undefined {
@@ -226,6 +251,7 @@ export class McpClientManager {
     if (client) this.clients.delete(serverName);
     this.serverInfo.delete(serverName);
     this.serverResolvedSecrets.delete(serverName);
+    this.serverCallTimeouts.delete(serverName);
 
     await Promise.allSettled([
       provider ? provider.settled() : Promise.resolve(),
@@ -243,6 +269,16 @@ export class McpClientManager {
   }
 
   async connectServer(serverName: string, config: McpServerConfig): Promise<McpClient> {
+    let callTimeoutMs: number | undefined;
+    try {
+      callTimeoutMs = normalizeMcpCallTimeoutMs(config.callTimeoutMs);
+    } catch (err) {
+      const message = formatMcpErrorMessage(err);
+      this.serverInfo.set(serverName, { tools: [], error: message });
+      throw new Error(message);
+    }
+    this.setCallTimeoutMs(serverName, callTimeoutMs);
+
     const existing = this.clients.get(serverName);
     if (existing && existing.connectionState === 'connected') {
       return existing;
@@ -373,6 +409,7 @@ export class McpClientManager {
     this.pendingClients.clear();
     this.serverInfo.clear();
     this.serverResolvedSecrets.clear();
+    this.serverCallTimeouts.clear();
     this.lastChallenges.clear();
     this.needsSignInServers.clear();
     await Promise.allSettled([
@@ -508,6 +545,10 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
     const stdio = type === 'stdio' ? (maskedConfig as McpStdioServerConfig) : undefined;
     const sse = type === 'sse' ? (maskedConfig as McpHttpServerConfig) : undefined;
     const rawSse = 'command' in serverConfig ? undefined : (serverConfig as McpHttpServerConfig);
+    const callTimeoutMs =
+      typeof serverConfig.callTimeoutMs === 'number' && Number.isFinite(serverConfig.callTimeoutMs)
+        ? serverConfig.callTimeoutMs
+        : undefined;
 
     result.push({
       name,
@@ -521,6 +562,7 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       headers: sse?.headers,
       ...(sse?.oauth ? { oauth: sse.oauth } : {}),
       ...(rawSse ? { oauthStatus: buildOAuthStatusForServer(name, rawSse) } : {}),
+      ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
       connected,
       error: enabled ? globalMcpManager.getServerError(name) : undefined,
       tools: enabled ? globalMcpManager.getServerTools(name) : [],
@@ -545,7 +587,7 @@ async function connectAndMountServer(
       error: undefined,
     });
     for (const tool of serverTools) {
-      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
+      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager, serverConfig));
     }
     syncCodemodeMcpNamespaces();
     return { ok: true };
@@ -610,6 +652,12 @@ async function applyUpsertMcpServer(
   }
   const existingConfig = config.mcpServers[name];
   const effectiveConfig = restoreMaskedMcpSecrets(serverConfig, existingConfig);
+  const normalizedCallTimeoutMs = normalizeMcpCallTimeoutMs(effectiveConfig.callTimeoutMs);
+  if (normalizedCallTimeoutMs !== undefined) {
+    effectiveConfig.callTimeoutMs = normalizedCallTimeoutMs;
+  } else {
+    delete effectiveConfig.callTimeoutMs;
+  }
   if (effectiveConfig.enabled === undefined && existingConfig?.enabled === false) {
     effectiveConfig.enabled = false;
   } else if (effectiveConfig.enabled === true) {
@@ -645,6 +693,9 @@ async function applyUpsertMcpServer(
     name,
     type,
     enabled: effectiveConfig.enabled !== false,
+    ...(effectiveConfig.callTimeoutMs !== undefined
+      ? { callTimeoutMs: effectiveConfig.callTimeoutMs }
+      : {}),
     connected: false,
     tools: [],
   };
@@ -845,7 +896,7 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
   );
 
   for (let i = 0; i < entries.length; i += 1) {
-    const [serverName] = entries[i]!;
+    const [serverName, serverConfig] = entries[i]!;
     const outcome = settled[i]!;
     if (outcome.status === 'fulfilled') {
       const { client, serverTools } = outcome.value;
@@ -854,7 +905,7 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
         error: undefined,
       });
       for (const tool of serverTools) {
-        mcpTools.push(mcpToolToDurableTool(serverName, tool, client, manager));
+        mcpTools.push(mcpToolToDurableTool(serverName, tool, client, manager, serverConfig));
       }
       log.info(`MCP server "${serverName}" connected with ${serverTools.length} tool(s)`);
     } else {
