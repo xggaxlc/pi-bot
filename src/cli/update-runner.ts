@@ -1,6 +1,8 @@
 import child_process from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveSpawnCommand } from './spawn-command.js';
+import type { ResolveSpawnOptions } from './spawn-command.js';
 import type { HealthCheckResult } from './status.js';
 import type { ProbeReport, RollbackReport, UpgradeReport } from './upgrade-guard.js';
 import type { execGit } from './update-git.js';
@@ -11,15 +13,30 @@ export function messageOf(error: unknown): string {
 
 /**
  * Execute command returning promise of success/failure.
+ *
+ * `options` is a test seam (platform / PATH / file probe): the win32 rules of `resolveSpawnCommand` are unit
+ * tested without a Windows host, and the callers in `update.ts` keep their three-argument shape.
  */
 export function runCommand(
   cmd: string,
   args: string[],
   cwd: string,
+  options: ResolveSpawnOptions = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     try {
-      const child = child_process.spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      // win32: `npm` is the `npm.cmd` batch shim and `spawn('npm')` is ENOENT there (while `spawn('npm.cmd')` is
+      // EINVAL: Node refuses to run a batch file without a shell). The shim decides that once, so none of the three
+      // npm calls in `update.ts` grows a `platform === 'win32'` branch.
+      const target = resolveSpawnCommand(cmd, args, options);
+      const child = child_process.spawn(target.command, target.args, {
+        cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // The upgrade runner itself runs detached (no console), so a console child would allocate a fresh, visible
+        // console window; `windowsHide` keeps that window from flashing on screen.
+        windowsHide: true,
+        ...(target.verbatim ? { windowsVerbatimArguments: true } : {}),
+      });
       let stdout = '';
       let stderr = '';
       child.stdout?.on('data', (d) => { stdout += d.toString(); });

@@ -6,7 +6,7 @@
 //   npx tsx scripts/daemon-win32-smoke.ts
 //   E2E_PORT=3402 E2E_DATA=scratch/qa/daemon-smoke/data E2E_PROD_PORT=3210 npx tsx scripts/daemon-win32-smoke.ts
 //
-// 为什么要有它：`pi-bot start|restart`（CLI，`argv[1]` 是 `bin/pi-bot.mjs`）只能覆盖 `npm start` 回退那条路径；
+// 为什么要有它：`pi-bot start|restart`（CLI，`argv[1]` 是 `bin/pi-bot.mjs`）只能覆盖「认不出入口 → 仓库自带 tsx」那条回退路径；
 // 这里把 `self.argv` 换成「当前实例就是 tsx src/server.ts」，走的是「按当前实例的 tsx 运行时重启」那条推断，
 // 其余（execPath / execArgv / env / cwd）全是真的。两条路径都验过，win32 分支才算验过。
 import { spawnSync } from 'node:child_process';
