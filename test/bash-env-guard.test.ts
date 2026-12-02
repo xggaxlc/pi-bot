@@ -73,7 +73,7 @@ test('bash: machine="jp-arm" is refused, and the command really does not run', a
   assert.equal(fs.existsSync(marker), false, 'the command must not have executed locally');
   assert.match(text, /检测到 machine="jp-arm"/, 'the message must echo the argument it received');
   assert.match(text, /未执行/, 'the message must say nothing ran');
-  assert.match(text, /tool_search\("remote"\)/, 'the message must name the way out: tool_search');
+  assert.match(text, /请直接调用 remote_bash\(machine="jp-arm", command=\.\.\.\)/, 'the message must point directly to remote_bash');
   assert.match(text, /remote_bash\(machine="jp-arm"/, 'the message must show the call to make instead');
 });
 

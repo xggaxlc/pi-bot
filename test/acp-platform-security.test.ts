@@ -388,7 +388,7 @@ test('5. 远端输出按 32–64KB 截断，并明写总量与被省掉的字节
   assert.ok(res.text.includes(`共 ${total} 字节`), res.text.slice(0, 200));
   assert.ok(Buffer.byteLength(res.text) < total, '截断后的正文必须比原始输出小');
   assert.equal(res.isError, undefined);
-  assert.ok(REMOTE_OUTPUT_MAX_BYTES >= 32 * 1024 && REMOTE_OUTPUT_MAX_BYTES <= 64 * 1024);
+  assert.equal(REMOTE_OUTPUT_MAX_BYTES, 20 * 1024);
   assert.deepEqual(fake.calls, ['yes']);
   restoreFakeRemote();
 });

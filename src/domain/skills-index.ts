@@ -27,7 +27,7 @@ export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
  * 索引里那句「提议保存技能」（K-d §4）。`skill_save` 的描述也用同一句，两处共用这个常量，避免说法漂移。
  * 一个技能都没有时不渲染整段，所以这句在没有技能的机器上不花字符。
  */
-export const SKILL_SAVE_HINT = '完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。';
+export const SKILL_SAVE_HINT = '完成了一个以后会重复的多步流程时，提议保存为私有技能，不要自动保存。';
 
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
 

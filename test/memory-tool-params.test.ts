@@ -46,11 +46,11 @@ function memoryTool(name: string): Tool {
 
 const REMOVED: Record<string, string[]> = {
   memory: ['old_text'],
-  memory_files: ['old_str', 'new_str', 'insert_line', 'new_path', 'file_text'],
+  memory_files: ['old_str', 'new_str', 'oldStr', 'newStr', 'insert_line', 'new_path', 'file_text'],
 };
 const KEPT: Record<string, string[]> = {
   memory: ['action', 'scope', 'content', 'oldText'],
-  memory_files: ['command', 'scope', 'path', 'oldStr', 'newStr', 'insertLine', 'newPath', 'fileText'],
+  memory_files: ['command', 'scope', 'path', 'oldText', 'newText', 'insertLine', 'newPath', 'fileText'],
 };
 
 test('schema 只剩一套 camelCase 参数，没有「别名」说明', () => {
@@ -85,7 +85,7 @@ test('旧的 snake_case 名字被 harness 校验当场拒绝，并点名是哪�
       type: 'toolCall',
       id: 't2',
       name: 'memory_files',
-      arguments: { command: 'str_replace', path: 'topics/a.md', oldStr: 'a', newStr: 'b' },
+      arguments: { command: 'str_replace', path: 'topics/a.md', oldText: 'a', newText: 'b' },
     } as never),
   );
 });
@@ -102,11 +102,11 @@ test('camelCase 参数端到端可用：memory_files create / str_replace / inse
   assert.ok(!result.isError, result.output[0].text);
   assert.equal(topic().trim(), '第一行\n第二行');
 
-  result = await call('memory_files', { command: 'str_replace', path: 'topics/params.md', oldStr: '第二行', newStr: '第二行改' });
+  result = await call('memory_files', { command: 'str_replace', path: 'topics/params.md', oldText: '第二行', newText: '第二行改' });
   assert.ok(!result.isError, result.output[0].text);
   assert.match(topic(), /第二行改/);
 
-  result = await call('memory_files', { command: 'insert', path: 'topics/params.md', insertLine: '1', newStr: '插入行' });
+  result = await call('memory_files', { command: 'insert', path: 'topics/params.md', insertLine: '1', newText: '插入行' });
   assert.ok(!result.isError, result.output[0].text);
   assert.deepEqual(topic().trim().split('\n').slice(0, 2), ['第一行', '插入行']);
 

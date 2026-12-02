@@ -24,6 +24,7 @@ import {
   ID_REGEX,
   MCP_MASKED_SECRET,
   buildInitialMcpJson,
+  buildMcpFormFieldsFromServer,
   buildMcpPayloadFromForm,
   hasPlaintextSecretWarning,
   parseEnvString,
@@ -60,14 +61,16 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
   const [mode, setMode] = useState<'form' | 'json'>('form');
 
   // Form Fields
+  const initialFields = buildMcpFormFieldsFromServer(server);
   const [name, setName] = useState(server?.name ?? '');
-  const [type, setType] = useState<'stdio' | 'sse'>(server?.type ?? 'stdio');
-  const [command, setCommand] = useState(server?.command ?? '');
-  const [argsStr, setArgsStr] = useState((server?.args ?? []).join(' '));
-  const [envStr, setEnvStr] = useState(stringifyEnv(server?.env));
-  const [cwd, setCwd] = useState(server?.cwd ?? '');
-  const [url, setUrl] = useState(server?.url ?? '');
-  const [headersStr, setHeadersStr] = useState(stringifyHeaders(server?.headers));
+  const [type, setType] = useState<'stdio' | 'sse'>(initialFields.type);
+  const [command, setCommand] = useState(initialFields.command);
+  const [argsStr, setArgsStr] = useState(initialFields.argsStr);
+  const [envStr, setEnvStr] = useState(initialFields.envStr);
+  const [cwd, setCwd] = useState(initialFields.cwd);
+  const [url, setUrl] = useState(initialFields.url);
+  const [headersStr, setHeadersStr] = useState(initialFields.headersStr);
+  const [callTimeoutMs, setCallTimeoutMs] = useState(initialFields.callTimeoutMs ?? '');
 
   // OAuth Fields (HTTP / SSE)
   const initialHasMaskedSecret = server?.oauth?.clientSecret === MCP_MASKED_SECRET;
@@ -141,6 +144,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       cwd,
       url,
       headersStr,
+      callTimeoutMs,
       oauthEnabled,
       oauthClientId,
       oauthClientSecret,
@@ -158,29 +162,18 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     if (open) {
       setError(null);
       setJsonError(null);
-      if (server) {
-        setName(server.name);
-        setType(server.type);
-        setCommand(server.command || '');
-        setArgsStr((server.args || []).join(' '));
-        setEnvStr(stringifyEnv(server.env));
-        setCwd(server.cwd || '');
-        setUrl(server.url || '');
-        setHeadersStr(stringifyHeaders(server.headers));
-        applyOAuthFields(server.oauth);
-        setRawJson(buildInitialMcpJson(server));
-      } else {
-        setName('');
-        setType('stdio');
-        setCommand('');
-        setArgsStr('');
-        setEnvStr('');
-        setCwd('');
-        setUrl('');
-        setHeadersStr('');
-        applyOAuthFields(undefined);
-        setRawJson('');
-      }
+      const next = buildMcpFormFieldsFromServer(server);
+      setName(server?.name ?? '');
+      setType(next.type);
+      setCommand(next.command);
+      setArgsStr(next.argsStr);
+      setEnvStr(next.envStr);
+      setCwd(next.cwd);
+      setUrl(next.url);
+      setHeadersStr(next.headersStr);
+      setCallTimeoutMs(next.callTimeoutMs ?? '');
+      applyOAuthFields(server?.oauth);
+      setRawJson(server ? buildInitialMcpJson(server) : '');
       setMode('form');
     }
   }, [open, server]);
@@ -211,6 +204,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     if (result.targetKey && isCreate) {
       setName(result.targetKey);
     }
+    setCallTimeoutMs(result.callTimeoutMs !== undefined ? String(result.callTimeoutMs) : '');
     if (result.type === 'stdio') {
       setType('stdio');
       setCommand(result.command);
@@ -243,6 +237,14 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     }
 
     const payload = buildPayloadFromForm();
+
+    if (callTimeoutMs.trim()) {
+      const parsedTimeout = Number(callTimeoutMs.trim());
+      if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1000 || parsedTimeout > 600000) {
+        setError('单次工具调用超时必须是 1000–600000 之间的整数（毫秒）');
+        return;
+      }
+    }
 
     if (type === 'stdio') {
       if (!payload.command) {
@@ -554,6 +556,27 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     />
                   </>
                 )}
+
+                {/* Call Timeout */}
+                <div className="space-y-1">
+                  <label className="block font-medium text-[var(--text-secondary)]">
+                    单次工具调用超时（毫秒，可选）
+                  </label>
+                  <input
+                    name="mcp-call-timeout-ms"
+                    type="number"
+                    min={1000}
+                    max={600000}
+                    step={1000}
+                    value={callTimeoutMs}
+                    onChange={(e) => setCallTimeoutMs(e.target.value)}
+                    placeholder="默认 30000（范围 1000–600000 ms）"
+                    className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  />
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    留空使用默认 30000 ms；执行耗时较长的工具可调大（最高 600000 ms）。
+                  </p>
+                </div>
 
                 {showPlaintextWarning && (
                   <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2 text-amber-800 dark:text-amber-200 text-[11px] leading-relaxed">

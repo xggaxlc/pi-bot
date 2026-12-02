@@ -1,4 +1,4 @@
-import type { Extension } from '@earendil-works/pi-durable';
+import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import type { PluginMeta } from '../domain/plugins.js';
@@ -64,6 +64,53 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'codemode' },
 ];
 
+const WEB_SEARCH_QUERY_RE = /\bweb[_\s-]?search\b|搜索网页|联网搜索/i;
+const WEB_SEARCH_HINT =
+  '提示：内置 web_search 已移除；如需联网搜索，请用 tool_search 搜索已接入的联网 MCP 服务（如 exa）。';
+
+/**
+ * Match already-offered resident tools by query tokens and substring against tool name and description
+ * (case-insensitive), returning up to `limit` best matches in score order.
+ */
+export function matchOfferedTools(
+  query: string,
+  offered: readonly Pick<ToolRegistration, 'name' | 'description'>[],
+  limit = 8,
+): Array<{ name: string; firstLine: string }> {
+  const needle = query.trim().toLowerCase();
+  if (!needle || limit <= 0) return [];
+  const tokens = [
+    ...new Set(
+      needle
+        .split(/[\s,.;:!?()[\]{}<>"'`~@#$%^&*+=|/\\，。！？、；：（）【】]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0),
+    ),
+  ];
+
+  const scored: Array<{ name: string; firstLine: string; score: number; index: number }> = [];
+  for (let index = 0; index < offered.length; index += 1) {
+    const tool = offered[index]!;
+    const nameLower = tool.name.toLowerCase();
+    const desc = String(tool.description ?? '');
+    const descLower = desc.toLowerCase();
+    let score = 0;
+    if (nameLower === needle) score += 1000;
+    else if (nameLower.includes(needle)) score += 100;
+    if (descLower.includes(needle)) score += 20;
+    for (const token of tokens) {
+      if (nameLower.includes(token)) score += 10;
+      else if (descLower.includes(token)) score += 3;
+    }
+    if (score > 0) {
+      const firstLine = desc.trim().split(/\r?\n/)[0]?.trim() ?? '';
+      scored.push({ name: tool.name, firstLine, score, index });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.slice(0, limit).map(({ name, firstLine }) => ({ name, firstLine }));
+}
+
 export function buildExtensions(services: PluginServices): Map<string, Extension> {
   const extensions = new Map<string, Extension>();
   const add = (extension: Extension) => extensions.set(extension.name, extension);
@@ -84,6 +131,49 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
         },
         { open: true },
       ),
+      async execute(rawArgs, api, context) {
+        const result = await tool.execute(rawArgs as never, api, context);
+        const loaded = (result.details as { loaded?: string[] } | undefined)?.loaded;
+        if (loaded && loaded.length > 0) return result;
+
+        const args = (rawArgs ?? {}) as { query?: string; limit?: number };
+        const query = String(args.query ?? '').trim();
+        const max =
+          typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 8;
+        // `api.agent` 会抛错：拿不到当前可用工具列表时保留上游返回，别让一条本来成功的 `result` 跟着丢掉。
+        let agent: Awaited<ReturnType<typeof api.agent>> | undefined;
+        try {
+          agent = await api.agent(context);
+        } catch {
+          return result;
+        }
+        const offered = (agent?.tools ?? []).filter((candidate) => candidate.name !== tool.name);
+        const matches = matchOfferedTools(query, offered, max);
+        const isWebSearch = WEB_SEARCH_QUERY_RE.test(query);
+
+        if (matches.length === 0 && !isWebSearch) return result;
+
+        const parts: string[] = [];
+        if (matches.length > 0) {
+          parts.push(
+            `未找到新的延迟工具，但以下工具已在当前可用工具列表中，可直接调用（无需 tool_search）：\n${matches
+              .map((m) => `- ${m.name}: ${m.firstLine}`)
+              .join('\n')}`,
+          );
+        } else {
+          const existing = (result.output ?? [])
+            .map((item) => (item.type === 'text' ? item.text : ''))
+            .filter(Boolean)
+            .join('\n');
+          if (existing) parts.push(existing);
+        }
+        if (isWebSearch) parts.push(WEB_SEARCH_HINT);
+
+        return {
+          ...result,
+          output: [{ type: 'text' as const, text: parts.join('\n\n') }],
+        };
+      },
     })),
   });
   add(createIdentityPlugin(services));

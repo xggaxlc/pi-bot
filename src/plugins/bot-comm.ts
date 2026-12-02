@@ -18,7 +18,7 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'assign_task',
     description: renderPrompt('tools/assign_task'),
     parameters: obj({
-      to: str({ description: '目标 Bot id，list_bots 里能查。' }),
+      to: str({ description: '目标 Bot id，先 tool_search 查 Bot 列表。' }),
       title: str({ description: '一句话标题。' }),
       spec: str({ description: '任务书，必须自包含：要什么、验收标准、相关路径；对方看不到当前会话。' }),
       priority: opt(str({ description: 'low / normal / high，默认 normal。' })),
@@ -542,6 +542,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const roster = defineTool({
     name: 'list_bots',
+    deferred: true,
     description: renderPrompt('tools/list_bots'),
     parameters: obj({}),
     execute: async (_args, api, _ctx) => {
@@ -562,6 +563,7 @@ export function createBotCommPlugin(services: PluginServices) {
    */
   const shareWorkspace = defineTool({
     name: 'share_workspace',
+    deferred: true,
     description: renderPrompt('tools/share_workspace'),
     parameters: obj({
       path: str({
