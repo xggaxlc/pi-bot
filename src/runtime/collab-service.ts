@@ -180,20 +180,24 @@ function checkDecisionOptions(
  * options/questions themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
  */
 function checkReport(input: ReportToUserInput): CheckedReport {
-  const text = (input.text ?? '').trim();
+  let text = (input.text ?? '').trim();
   if (!text) return { ok: false, message: 'text 不能为空。这次没有写出。' };
-  if (codePoints(text) > PROGRESS_TEXT_MAX) {
-    return {
-      ok: false,
-      message:
-        input.kind === 'decision'
-          ? `text 最长 ${PROGRESS_TEXT_MAX} 字。长背景请先发在普通回复里，卡片只留简短概要。这次没有写出。`
-          : `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。`,
-    };
-  }
   const kind = (input.kind ?? 'progress') as WorkProgressKind;
   if (!WORK_PROGRESS_KINDS.includes(kind)) {
     return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
+  }
+  const origLen = codePoints(text);
+  let truncatedNote: string | undefined;
+  if (origLen > PROGRESS_TEXT_MAX) {
+    if (kind === 'progress' || kind === 'plan_change') {
+      text = `${truncated(text, PROGRESS_TEXT_MAX - 1)}…`;
+      truncatedNote = `已写出进展（原长 ${origLen} 字，已自动截断至 ${PROGRESS_TEXT_MAX} 字上限；长背景请直接写在普通回复里）。`;
+    } else {
+      return {
+        ok: false,
+        message: `text 超出 ${PROGRESS_TEXT_MAX} 字上限（当前 ${origLen} 字），请精简至 ${PROGRESS_TEXT_MAX} 字以内（长背景先发在普通回复里）后重试。这次没有写出。`,
+      };
+    }
   }
   const raw = input.options ?? [];
   const hasQuestionsProp = input.questions !== undefined;
@@ -201,7 +205,7 @@ function checkReport(input: ReportToUserInput): CheckedReport {
     if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
     if (input.multiSelect !== undefined) return { ok: false, message: '只有 kind 为 decision 时才能带 multiSelect。这次没有写出。' };
     if (hasQuestionsProp) return { ok: false, message: '只有 kind 为 decision 时才能带 questions。这次没有写出。' };
-    return { ok: true, kind, text };
+    return { ok: true, kind, text, ...(truncatedNote ? { note: truncatedNote } : {}) };
   }
   if (hasQuestionsProp) {
     if (!Array.isArray(input.questions)) {
@@ -792,10 +796,10 @@ export class CollabService {
           ? `已在这条聊天挂出决定卡（${detail}）。卡片已直接向用户展示，不要再重复说明或补发消息，请直接结束本轮等待用户选择。${suffix}`
           : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : where === 'dm'
-          ? '已写到这条聊天。'
+          ? `已写到这条聊天。${suffix}`
           : where === 'parent'
-            ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
-            : '已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。';
+            ? `已写到上一级会话的工作卡，没有直接出现在用户的聊天里。${suffix}`
+            : `已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。${suffix}`;
     return {
       ok: true,
       code: 'written',

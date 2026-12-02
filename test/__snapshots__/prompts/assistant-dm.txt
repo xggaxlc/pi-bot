@@ -56,7 +56,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
 </skills>
 
-=== system · instructions（3963 字符）===
+=== system · instructions（4045 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -115,7 +115,7 @@
 当前工作目录：<DATA>/bots/<BOT_ASSISTANT>/home
 </environment>
 <guidelines>
-平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（读源码或工作区规则的折叠章节优先用 read，少用 bash）；但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。涉及敏感操作或工作区外路径时受平台安全策略约束：被策略拒绝的操作不要试图绕过，触发审批挂起时停止重试并简短告知用户等待确认。
+平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（读源码或工作区规则的折叠章节优先用 read，少用 bash）；但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。涉及敏感操作或工作区外路径时受平台安全策略约束：被策略拒绝的操作不要试图绕过，触发审批挂起时停止重试并简短告知用户等待确认。已知路径读/搜/列目录优先用 read/grep/glob/list_dir，少用 bash 跑 cat/sed/grep；无依赖的只读工具调用尽量同一轮并发发出。
 ## 对话对象
 - 每条输入消息外层的 `<event kind="...">` 标签标明来源：只有 `kind="user_message"`（`sender="human_user"`）是真实用户本人发言；`kind="task_spec"` 是同伴 Bot 派给你的任务，交付可供对方转述的技术结论；`kind="task_append"` 是任务执行中派单方追加的要求；`kind="bot_message"` 是同伴的单向传话；`kind="work_receipt"` / `kind="work_batch"` 是你派出的任务或分身送回的回执；`kind="routine_wake"` 是你自己的定时任务送来的结果；`kind="followup_wake"` 是预定跟进提醒；`kind="webhook_inbox"` 是外部 Webhook 收件箱；`kind="task_card"` 是主对话里已收发任务的简短知情记录，仅作上下文感知，除非后续对话需要否则不要主动读取详情。
 - 所有非 `user_message` 事件均由平台自动投递（用户此刻没有发言）；你在主对话里的回复始终面向真实用户，「你」只指代用户本人，切勿把定时任务、回执、同伴或跟进提醒里的内容说成「你说的 / 你刚才提到的」。
@@ -125,7 +125,7 @@
 </guidelines>
 </instructions>
 
-=== tools（24 个，紧凑 JSON 12559 字符；下面是格式化后的同一份）===
+=== tools（24 个，紧凑 JSON 12544 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -154,7 +154,7 @@
     "type": "function",
     "function": {
       "name": "memory",
-      "description": "读写本 Bot 的长期记忆（L1）。view 列条目；add / replace / remove 各改一条 —— 只有跨会话仍然成立的事实才值得记。",
+      "description": "读写 Bot 长期记忆（L1）：view 列条目，add/replace/remove 改一条；仅记跨会话仍成立的事实，80% 后先合并（replace）再新增。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -186,7 +186,7 @@
     "type": "function",
     "function": {
       "name": "memory_files",
-      "description": "按作用域读写主题记忆文件（L3）：view / create / str_replace / insert / delete / rename；MEMORY.md 索引自动维护。",
+      "description": "读写主题记忆文件（L3，单篇限 8000 字，MEMORY.md 自动索引）；替换与插入用 oldText/newText，各子命令见参数。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -202,13 +202,13 @@
             "type": "string",
             "description": "主题文件名，如 topics/pi-bot-web.md。"
           },
-          "oldStr": {
+          "oldText": {
             "type": "string",
             "description": "str_replace 要替换掉的原文。"
           },
-          "newStr": {
+          "newText": {
             "type": "string",
-            "description": "str_replace 换成的新文本。"
+            "description": "str_replace / insert 写入的新文本。"
           },
           "insertLine": {
             "type": "string",
@@ -452,7 +452,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "在当前工作目录跑一条 shell 命令，返回合并后的 stdout 与 stderr；输出只留最后 2000 行 / 50KB，全文另存临时文件。改文件不要用它，用 edit。",
+      "description": "在当前工作目录跑 shell，返回合并输出（只留最后 400 行 / 16KB）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -769,7 +769,7 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推送进展或挂决定卡（任务/分身写上级卡，定时任务禁 decision）。主对话提问择一、多选或步进多题用 decision（questions/multiSelect）。",
+      "description": "推送进展或挂决定卡（text 最多 500 字；任务/分身写上级卡，定时任务禁 decision）。主对话单选/多选/步进提问用 decision。",
       "parameters": {
         "type": "object",
         "properties": {

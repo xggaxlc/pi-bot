@@ -316,8 +316,8 @@ function buildToolDefinitions(): McpToolDef[] {
           command: { type: 'string', description: 'view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。' },
           scope: { type: 'string', description: 'user 或 bot，默认 bot。' },
           path: { type: 'string', description: '主题文件名，如 topics/pi-bot-web.md。' },
-          oldStr: { type: 'string', description: 'str_replace 要替换掉的原文。' },
-          newStr: { type: 'string', description: 'str_replace / insert 写入的新文本。' },
+          oldText: { type: 'string', description: 'str_replace 要替换掉的原文。' },
+          newText: { type: 'string', description: 'str_replace / insert 写入的新文本。' },
           insertLine: { type: 'string', description: 'insert：新内容插在这一行之后。' },
           newPath: { type: 'string', description: 'rename 的新文件名。' },
           fileText: { type: 'string', description: 'create 的正文。' },
@@ -1176,10 +1176,13 @@ export class AcpPlatformBridge {
     }
     if (command === 'str_replace') {
       const current = services.memory.readTopic(scope, name, bot);
-      const from = typeof args.oldStr === 'string' ? args.oldStr : '';
-      const to = typeof args.newStr === 'string' ? args.newStr : '';
+      const from = typeof args.oldText === 'string' ? args.oldText : '';
+      const to = typeof args.newText === 'string' ? args.newText : '';
       if (!current.includes(from)) {
-        return { text: `Error: ${name} 中没有找到要替换的片段`, isError: true };
+        return {
+          text: `Error: ${name} 中没有找到要替换的片段（先用 command="view" 核对原文，确认 oldText 精确匹配）`,
+          isError: true,
+        };
       }
       const result = services.memory.writeTopic(scope, name, current.replace(from, to), bot, actor);
       return { text: result.message, isError: !result.ok };
@@ -1188,7 +1191,7 @@ export class AcpPlatformBridge {
       const current = services.memory.readTopic(scope, name, bot);
       const lines = current.split('\n');
       const at = Math.max(0, Math.min(Number(args.insertLine ?? '0') || 0, lines.length));
-      lines.splice(at, 0, typeof args.newStr === 'string' ? args.newStr : '');
+      lines.splice(at, 0, typeof args.newText === 'string' ? args.newText : '');
       const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, actor);
       return { text: result.message, isError: !result.ok };
     }

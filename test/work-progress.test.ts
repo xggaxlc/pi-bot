@@ -226,10 +226,17 @@ test('参数不合法时不写 entry，文案说明这次没有写出', async ()
 
   for (const [input, expected] of [
     [{ text: '   ' }, /text 不能为空。/],
-    [{ text: 'x'.repeat(501) }, /text 最长 500 字。这次没有写出。/],
+    [
+      { text: 'x'.repeat(501), kind: 'result' },
+      /text 超出 500 字上限（当前 501 字），请精简至 500 字以内（长背景先发在普通回复里）后重试。/,
+    ],
+    [
+      { text: 'x'.repeat(501), kind: 'blocked' },
+      /text 超出 500 字上限（当前 501 字），请精简至 500 字以内（长背景先发在普通回复里）后重试。/,
+    ],
     [
       { text: 'x'.repeat(501), kind: 'decision', options: [{ label: 'a' }, { label: 'b' }] },
-      /text 最长 500 字。长背景请先发在普通回复里，卡片只留简短概要。/,
+      /text 超出 500 字上限（当前 501 字），请精简至 500 字以内（长背景先发在普通回复里）后重试。/,
     ],
     [{ text: 'ok', kind: 'nope' }, /kind 只能是/],
     [{ text: 'ok', options: [{ label: 'a' }] }, /只有 kind 为 decision 时才能带 options。/],
@@ -254,6 +261,31 @@ test('参数不合法时不写 entry，文案说明这次没有写出', async ()
     assert.match(result.message, /这次没有写出。/);
   }
   assert.equal((await rawKinds(betaDm)).length, before, 'nothing was written');
+});
+
+test('progress / plan_change 超过 500 字时自动截断至 500 码点并附提示', async () => {
+  const deltaBot = platform.store.createBot({ name: 'DELTA-WP', model: noModel });
+  const deltaDm = String((await platform.ensureDmThread(deltaBot.id)).id);
+  const longText = '🚀'.repeat(505);
+  const t0 = Date.now();
+  const res = await platform.reportToUser(
+    { fromBotId: deltaBot.id, conversationId: deltaDm, text: longText, kind: 'progress' },
+    { now: t0 },
+  );
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.code, 'written');
+  assert.match(res.message, /已写出进展（原长 505 字，已自动截断至 500 字上限；长背景请直接写在普通回复里）。/);
+
+  const card = (await progressOf(deltaDm)).at(-1)!;
+  assert.equal(Array.from(card.text).length, 500);
+  assert.ok(card.text.endsWith('…'));
+
+  const planRes = await platform.reportToUser(
+    { fromBotId: deltaBot.id, conversationId: deltaDm, text: '步'.repeat(512), kind: 'plan_change' },
+    { now: t0 + PROGRESS_WINDOW_MS },
+  );
+  assert.equal(planRes.ok, true, planRes.message);
+  assert.match(planRes.message, /已写出进展（原长 512 字，已自动截断至 500 字上限；长背景请直接写在普通回复里）。/);
 });
 
 test('两个推荐只保留第一项，并说明', async () => {

@@ -309,7 +309,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | 工具名 | 层级 | 核心参数 | 说明 |
 |---|---|---|---|
 | `memory` | L1 | `action`(`view\|add\|replace\|remove`), `scope?`(`bot\|user`), `content?`, `oldText?` | 读写 `MEMORY.md` / `USER.md` 单条记忆，返回最新字符用量 |
-| `memory_files` | L3 | `command`(`view\|create\|str_replace\|insert\|delete\|rename`), `path`, `scope?`, `oldStr?`, `newStr?`, `insertLine?`, `newPath?`, `fileText?` | 管理 `topics/*.md` 专题文件并自动同步 `MEMORY.md` 末尾目录 |
+| `memory_files` | L3 | `command`(`view\|create\|str_replace\|insert\|delete\|rename`), `path`, `scope?`, `oldText?`, `newText?`, `insertLine?`, `newPath?`, `fileText?` | 管理 `topics/*.md` 专题文件并自动同步 `MEMORY.md` 末尾目录 |
 | `memory_search` | L2+L3 | `query`, `scope?`(`all\|memory\|conversations`), `limit?`, `since?` | 跨记忆文件与自身历史会话检索，支持 ISO 日期或毫秒时间戳过滤 |
 | `session_read` | L2 | `conversationId`, `entryId?`, `window?`(2..60，默认 12) | 围绕命中条目展开会话上下文原文 |
 

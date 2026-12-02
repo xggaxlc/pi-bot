@@ -68,7 +68,7 @@ export function formatEnvListText(): string {
  * 远端输出是不可信的第三方字节，而且没有上限：`journalctl -f` 一分钟后就是几十 MB，既进不了 prompt 也不该
  * 留在内存里。ACP 桥没有流式窗口可以`api.output()`，原生工具虽然有窗口、最终结果仍是整段正文，两边共用这一刀。
  */
-export const REMOTE_OUTPUT_MAX_BYTES = 64 * 1024;
+export const REMOTE_OUTPUT_MAX_BYTES = 20 * 1024;
 
 /** 头尾各留多少：头多留一点（报错与命令回显一般在开头），尾巴留最近的几行。 */
 const REMOTE_HEAD_RATIO = 0.75;

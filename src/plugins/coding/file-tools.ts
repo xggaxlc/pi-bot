@@ -3,7 +3,7 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { CASE_VARIANT_PROBE_FS } from '../../domain/path-normalize.js';
+import { CASE_VARIANT_PROBE_FS, normalizeToolPath } from '../../domain/path-normalize.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { getExtendedImageMime, readExtendedImage, sharpImageProcessor } from './image-read.js';
 import { createSecretsGuard } from './secrets-guard.js';
@@ -110,6 +110,204 @@ export const writeTool: typeof upstreamWrite = {
 
 const upstreamEdit = createEditTool();
 
+const EDIT_FUZZY_MAX_FILE_BYTES = 512 * 1024;
+const EDIT_FUZZY_MIN_SCORE = 0.35;
+const EDIT_FUZZY_MAX_LINES = 25;
+const EDIT_FUZZY_MAX_BYTES = 2048;
+const EDIT_NOT_FOUND_PATTERN = /^Could not find (?:the exact text|edits\[\d+\]) in /;
+
+function normalizeFuzzyLine(line: string): string {
+  return line.trim().replace(/\s+/g, ' ');
+}
+
+function lineTokens(norm: string): string[] {
+  const matches = norm.toLowerCase().match(/[a-z0-9_]+|[\u4e00-\u9fff]/g);
+  return matches ?? (norm ? Array.from(norm) : []);
+}
+
+function diceSimilarity(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (const item of a) counts.set(item, (counts.get(item) ?? 0) + 1);
+  let overlap = 0;
+  for (const item of b) {
+    const n = counts.get(item) ?? 0;
+    if (n > 0) {
+      overlap += 1;
+      counts.set(item, n - 1);
+    }
+  }
+  return (2 * overlap) / (a.length + b.length);
+}
+
+function charBigrams(text: string): string[] {
+  const chars = Array.from(text.toLowerCase());
+  if (chars.length < 2) return chars;
+  const out: string[] = [];
+  for (let i = 0; i < chars.length - 1; i += 1) {
+    out.push(`${chars[i]}${chars[i + 1]}`);
+  }
+  return out;
+}
+
+function lineSimilarity(aNorm: string, bNorm: string, aTokens: readonly string[], bTokens: readonly string[]): number {
+  if (aNorm === '' && bNorm === '') return 1;
+  if (aNorm === '' || bNorm === '') return 0;
+  if (aNorm === bNorm) return 1;
+  const tokenScore = diceSimilarity(aTokens, bTokens);
+  const bigramScore = diceSimilarity(charBigrams(aNorm), charBigrams(bNorm));
+  return 0.55 * tokenScore + 0.45 * bigramScore;
+}
+
+function lineWeight(norm: string): number {
+  if (!norm) return 0;
+  return /[a-z0-9_\u4e00-\u9fff]/i.test(norm) ? 1 : 0.25;
+}
+
+export interface ClosestSnippetMatch {
+  startLine: number;
+  endLine: number;
+  score: number;
+  snippet: string;
+}
+
+/**
+ * Find the closest line window in `fileContent` for a mismatched `oldText` so the model can see actual indentation
+ * and surrounding context without spending an extra `read` turn.
+ */
+export function findClosestSnippet(
+  fileContent: string,
+  oldText: string,
+  contextLines = 3,
+): ClosestSnippetMatch | undefined {
+  const fileLines = fileContent.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const rawQuery = oldText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  while (rawQuery.length > 0 && rawQuery[0]?.trim() === '') rawQuery.shift();
+  while (rawQuery.length > 0 && rawQuery.at(-1)?.trim() === '') rawQuery.pop();
+  if (fileLines.length === 0 || rawQuery.length === 0) return undefined;
+
+  const query = rawQuery.map((line) => {
+    const norm = normalizeFuzzyLine(line);
+    return { norm, tokens: lineTokens(norm), weight: lineWeight(norm) };
+  });
+  const totalWeight = query.reduce((sum, item) => sum + item.weight, 0);
+  if (totalWeight === 0) return undefined;
+
+  const normFile = fileLines.map((line) => {
+    const norm = normalizeFuzzyLine(line);
+    return { norm, tokens: lineTokens(norm) };
+  });
+
+  let bestScore = 0;
+  let bestStart = 0;
+  let bestEnd = 0;
+  const maxDrift = query.length >= 3 ? 1 : 0;
+
+  for (let start = 0; start < fileLines.length; start += 1) {
+    let weightedSum = 0;
+    let matchedStart = fileLines.length - 1;
+    let matchedEnd = 0;
+    for (let j = 0; j < query.length; j += 1) {
+      const q = query[j]!;
+      if (q.weight === 0) continue;
+      const from = Math.max(0, start + j - maxDrift);
+      const to = Math.min(fileLines.length - 1, start + j + maxDrift);
+      let bestLineSim = 0;
+      let bestK = Math.min(fileLines.length - 1, start + j);
+      for (let k = from; k <= to; k += 1) {
+        const f = normFile[k]!;
+        const sim = lineSimilarity(q.norm, f.norm, q.tokens, f.tokens);
+        if (sim > bestLineSim) {
+          bestLineSim = sim;
+          bestK = k;
+        }
+      }
+      weightedSum += q.weight * bestLineSim;
+      if (bestK < matchedStart) matchedStart = bestK;
+      if (bestK > matchedEnd) matchedEnd = bestK;
+    }
+    const score = weightedSum / totalWeight;
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = matchedStart;
+      bestEnd = matchedEnd;
+    }
+  }
+
+  if (bestScore < EDIT_FUZZY_MIN_SCORE) return undefined;
+
+  let ctxStart = Math.max(0, bestStart - contextLines);
+  let ctxEnd = Math.min(fileLines.length - 1, bestEnd + contextLines);
+  if (ctxEnd - ctxStart + 1 > EDIT_FUZZY_MAX_LINES) {
+    const center = Math.floor((bestStart + bestEnd) / 2);
+    ctxStart = Math.max(0, center - Math.floor(EDIT_FUZZY_MAX_LINES / 2));
+    ctxEnd = Math.min(fileLines.length - 1, ctxStart + EDIT_FUZZY_MAX_LINES - 1);
+  }
+
+  const width = String(ctxEnd + 1).length;
+  const snippetLines: string[] = [];
+  let bytes = 0;
+  let actualEnd = ctxStart;
+  for (let idx = ctxStart; idx <= ctxEnd; idx += 1) {
+    const line = `${String(idx + 1).padStart(width, ' ')} | ${fileLines[idx] ?? ''}`;
+    const lineBytes = Buffer.byteLength(line, 'utf8') + (snippetLines.length > 0 ? 1 : 0);
+    if (snippetLines.length > 0 && bytes + lineBytes > EDIT_FUZZY_MAX_BYTES) break;
+    snippetLines.push(line);
+    bytes += lineBytes;
+    actualEnd = idx;
+  }
+
+  return {
+    startLine: ctxStart + 1,
+    endLine: actualEnd + 1,
+    score: bestScore,
+    snippet: snippetLines.join('\n'),
+  };
+}
+
+function extractFailedOldText(args: unknown, errorMessage: string): string | undefined {
+  if (!args || typeof args !== 'object') return undefined;
+  const record = args as { edits?: unknown; oldText?: unknown };
+  const multiMatch = /^Could not find edits\[(\d+)\] in /.exec(errorMessage);
+  if (multiMatch && Array.isArray(record.edits)) {
+    const item = record.edits[Number(multiMatch[1])];
+    if (item && typeof item === 'object' && typeof (item as { oldText?: unknown }).oldText === 'string') {
+      return (item as { oldText: string }).oldText;
+    }
+  }
+  if (errorMessage.startsWith('Could not find the exact text in ')) {
+    if (Array.isArray(record.edits) && record.edits[0] && typeof record.edits[0] === 'object') {
+      const first = (record.edits[0] as { oldText?: unknown }).oldText;
+      if (typeof first === 'string') return first;
+    }
+    if (typeof record.oldText === 'string') return record.oldText;
+  }
+  return undefined;
+}
+
+async function buildEditMismatchHint(
+  env: ExecutionEnv,
+  rawPath: string,
+  oldText: string,
+  ctx: Parameters<typeof upstreamEdit.execute>[2],
+): Promise<string | undefined> {
+  try {
+    const normalizedPath = normalizeToolPath(rawPath);
+    const absRes = await env.absolutePath(normalizedPath, ctx);
+    const absPath = absRes.ok ? absRes.value : normalizedPath;
+    const info = await env.fileInfo(absPath, ctx);
+    if (!info.ok || (info.value.kind !== 'file' && info.value.kind !== 'symlink')) return undefined;
+    if (info.value.size > EDIT_FUZZY_MAX_FILE_BYTES) return undefined;
+    const readRes = await env.readTextFile(absPath, ctx);
+    if (!readRes.ok) return undefined;
+    const match = findClosestSnippet(readRes.value, oldText);
+    if (!match) return undefined;
+    return `最接近的位置（第 ${match.startLine}–${match.endLine} 行，请核对缩进与上下文后重试）：\n${match.snippet}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export const editTool: typeof upstreamEdit = {
   ...upstreamEdit,
   // 规格 §2.4 定的 46 字。
@@ -131,11 +329,24 @@ export const editTool: typeof upstreamEdit = {
     { open: true },
   ),
   execute: async (args, api, ctx) => {
-    // Non-UTF-8 text: edit the decoded text and write it back in its own encoding, or refuse explicitly. The pre-fix
-    // path read the file as lossy UTF-8 and rewrote every Chinese character as U+FFFD as soon as oldText matched.
-    const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx);
-    if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamEdit.execute>>;
-    return upstreamEdit.execute(args, api, ctx);
+    try {
+      // Non-UTF-8 text: edit the decoded text and write it back in its own encoding, or refuse explicitly. The pre-fix
+      // path read the file as lossy UTF-8 and rewrote every Chinese character as U+FFFD as soon as oldText matched.
+      const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx);
+      if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamEdit.execute>>;
+      return await upstreamEdit.execute(args, api, ctx);
+    } catch (error) {
+      if (error instanceof Error && api.env && EDIT_NOT_FOUND_PATTERN.test(error.message)) {
+        const failedOldText = extractFailedOldText(args, error.message);
+        if (failedOldText) {
+          const hint = await buildEditMismatchHint(api.env, args.path, failedOldText, ctx);
+          if (hint) {
+            throw new Error(`${error.message}\n\n${hint}`, { cause: error });
+          }
+        }
+      }
+      throw error;
+    }
   },
 };
 
