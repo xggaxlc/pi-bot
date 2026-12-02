@@ -14,6 +14,7 @@ import {
   getMcpOAuthAttempt,
   startMcpOAuth,
 } from '../../lib/api';
+import { resolveSafeHttpUrl } from '../../lib/safeUrl';
 import { usePresence } from '../../lib/usePresence';
 import type { McpServerStatus } from '../../types';
 
@@ -25,6 +26,35 @@ interface McpOAuthModalProps {
 }
 
 type OAuthPhase = 'starting' | 'pending' | 'completing' | 'authorized' | 'error';
+
+export function safeMcpAuthorizationUrl(rawUrl: string | undefined): string | null {
+  return resolveSafeHttpUrl(rawUrl, { allowCredentials: false }) ?? null;
+}
+
+export const McpOAuthAuthorizationAction: React.FC<{ authorizationUrl?: string }> = ({
+  authorizationUrl,
+}) => {
+  const safeUrl = safeMcpAuthorizationUrl(authorizationUrl);
+  if (safeUrl) {
+    return (
+      <a
+        href={safeUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        referrerPolicy="no-referrer"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
+      >
+        <ExternalLink className="w-3.5 h-3.5" />
+        <span>打开授权页面</span>
+      </a>
+    );
+  }
+  return (
+    <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">
+      未检测到有效的授权链接，请取消后重试。
+    </p>
+  );
+};
 
 export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
   open,
@@ -259,15 +289,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
                   <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                     1. 点击下方按钮在新标签页完成登录授权；授权完成后页面会自动检测并连接服务。
                   </p>
-                  <a
-                    href={authorizationUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>打开授权页面</span>
-                  </a>
+                  <McpOAuthAuthorizationAction authorizationUrl={authorizationUrl} />
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] pt-1">
                     <Loader2 className="w-3 h-3 animate-spin" />
                     <span>等待浏览器回调中…</span>

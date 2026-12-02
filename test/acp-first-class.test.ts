@@ -599,6 +599,7 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   assert.equal(renderedPrompt.includes('mock-disabled'), false);
   assert.ok(renderedPrompt.includes('env_list'));
   assert.ok(renderedPrompt.includes('remote_bash'));
+  assert.ok(renderedPrompt.includes('不要写成 `file://` 或相对路径的 Markdown 链接'));
 
   // Call env_list over MCP bridge directly
   const acpDm = await platform.ensureDmThread(acpBot.id);

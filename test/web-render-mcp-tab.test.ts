@@ -17,7 +17,11 @@ const { EditMcpModal, hasPlaintextSecretWarning } = await importWeb<{
     oauthClientSecret: string;
   }) => boolean;
 }>('features/settings/EditMcpModal');
-const { McpOAuthModal } = await importWeb<{ McpOAuthModal: any }>('features/settings/McpOAuthModal');
+const { McpOAuthModal, McpOAuthAuthorizationAction, safeMcpAuthorizationUrl } = await importWeb<{
+  McpOAuthModal: any;
+  McpOAuthAuthorizationAction: any;
+  safeMcpAuthorizationUrl: (raw?: string) => string | null;
+}>('features/settings/McpOAuthModal');
 
 const noop = () => {};
 
@@ -622,5 +626,26 @@ test('C5：McpSecretsSection 不再生成没人引用的 id（useId 死代码已
   // 无障碍不能因此退化：三个输入仍然各有 aria-label / placeholder。
   for (const label of ['凭据变量名', '凭据值', '凭据备注']) {
     assert.ok(html.includes(`aria-label="${label}"`), `${label} 仍要有 aria-label`);
+  }
+});
+
+test('McpOAuthAuthorizationAction 仅放行安全 http(s) 授权链接并拦截危险协议/内嵌凭据', async () => {
+  assert.equal(safeMcpAuthorizationUrl('https://accounts.google.com/o/oauth2/auth'), 'https://accounts.google.com/o/oauth2/auth');
+  assert.equal(safeMcpAuthorizationUrl('http://127.0.0.1:8080/authorize'), 'http://127.0.0.1:8080/authorize');
+  assert.equal(safeMcpAuthorizationUrl('javascript:alert(1)'), null);
+  assert.equal(safeMcpAuthorizationUrl('file:///etc/passwd'), null);
+  assert.equal(safeMcpAuthorizationUrl('https://user:pass@evil.com/auth'), null);
+
+  const okHtml = await renderUi(
+    h(McpOAuthAuthorizationAction, { authorizationUrl: 'https://accounts.google.com/o/oauth2/auth' }),
+  );
+  assert.match(okHtml, /<a[^>]+href="https:\/\/accounts\.google\.com\/o\/oauth2\/auth"/);
+  assert.match(okHtml, /打开授权页面/);
+
+  for (const bad of ['javascript:alert(1)', 'file:///home/user/a', 'https://user:pass@evil.com/auth', '']) {
+    const badHtml = await renderUi(h(McpOAuthAuthorizationAction, { authorizationUrl: bad }));
+    assert.equal(badHtml.includes('<a '), false, `非法授权链接不得渲染 <a>：${bad}`);
+    assert.match(badHtml, /role="alert"/);
+    assert.match(badHtml, /未检测到有效的授权链接/);
   }
 });

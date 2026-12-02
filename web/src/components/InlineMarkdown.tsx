@@ -23,6 +23,7 @@ import React from 'react';
 import type { Components } from 'react-markdown';
 // 注意：`react-markdown` 只能**类型** import（运行时统一从 markdownRuntime 按需取），否则首屏预算直接红。
 import { readMarkdownRuntime } from '../lib/markdownRuntime';
+import { resolveSafeMarkdownHref, resolveSafeMarkdownImageSrc } from '../lib/safeUrl';
 
 /** 标题一律降级成加粗行内：不加字号、不加块间距。 */
 const Heading: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
@@ -53,16 +54,20 @@ const INLINE_COMPONENTS: Components = {
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
   del: ({ children }) => <del className="line-through opacity-80">{children}</del>,
-  a: ({ href, children }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer noopener"
-      className="underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)] [overflow-wrap:anywhere]"
-    >
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) => {
+    const safeHref = resolveSafeMarkdownHref(href);
+    if (!safeHref) return <>{children}</>;
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)] [overflow-wrap:anywhere]"
+      >
+        {children}
+      </a>
+    );
+  },
   code: ({ className, children }) => {
     const isBlock = /language-/.test(className ?? '') || flatten(children).includes('\n');
     if (isBlock) {
@@ -89,12 +94,17 @@ const INLINE_COMPONENTS: Components = {
     </blockquote>
   ),
   hr: () => <hr className="my-1 border-0 border-t border-[var(--border-subtle)]" />,
-  // 图片不内联（一张图能把一行撑出横向滚动），退化成可点文本，内容不丢。
-  img: ({ src, alt }) => (
-    <a href={src} target="_blank" rel="noreferrer noopener" className="underline decoration-dotted underline-offset-2">
-      {alt || src || '图片'}
-    </a>
-  ),
+  // 图片不内联（一张图能把一行撑出横向滚动），有效链接退化成可点文本，无效来源只保留纯文本占位。
+  img: ({ src, alt }) => {
+    const safeSrc = resolveSafeMarkdownImageSrc(src);
+    const label = alt || safeSrc || '图片';
+    if (!safeSrc) return <span>{label}</span>;
+    return (
+      <a href={safeSrc} target="_blank" rel="noreferrer noopener" className="underline decoration-dotted underline-offset-2">
+        {label}
+      </a>
+    );
+  },
   table: ({ children }) => (
     <div className="my-1 max-w-full overflow-x-auto">
       <table className="w-full border-collapse text-[11px]">{children}</table>

@@ -56,7 +56,7 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
   `AcpPlatformBridge` 对 `remote_bash` 设了 120 秒单次同步等待窗口（`remoteSyncWaitMs`），超时未结束（含仍在等审批卡或远端命令仍在跑）时自动保留后台任务与进程组并返回 `jobId` + 最新尾部输出，模型可继续传 `jobId` + `action="wait" | "status" | "cancel"` 接力等结果、查输出或中止（停机/停止按钮/重置会话同步中止）。
 - **探测缓存**：`acp-probe-cache.json` 写在配置目录旁，运行期写入按 500ms 合并；显式探测与 `closeAll()` 会立即落盘。
 - **删除**：还有 Bot 绑着（`bot.acpAgentId`）的 agent 不能删，`DELETE /api/acp/:id` 返回 409 并列出 Bot 名。
-- **Bot 侧**：`acpAgentId` 存在时 Bot 直连外部智能体（不走底座模型循环）；直聊时的工具事件经 `mapAcpToolKindToRegisteredName` 优先匹配平台 MCP 与常见内置工具（`acp_plan` / `acp_ask` / `acp_subagent` / `acp_delete` / `acp_move` / `acp_switch_mode` / `acp_step` 等），不再把未知 `ToolKind` 兜底成 `acp_run`；`acpModel` 只能指向该 agent
+- **Bot 侧**：`acpAgentId` 存在时 Bot 直连外部智能体（不走底座模型循环）；平台在 `src/runtime/acp-platform-prompt.ts` 的 `<platform-rules>` 中要求回复引用文件/行号直接写行内代码而非 `file://` 或相对路径 Markdown 链接（Web 端无本地文件查看器，且前端 Markdown 渲染层统一兜底剥离非 `http(s):`/`mailto:` 链接）；直聊时的工具事件经 `mapAcpToolKindToRegisteredName` 优先匹配平台 MCP 与常见内置工具（`acp_plan` / `acp_ask` / `acp_subagent` / `acp_delete` / `acp_move` / `acp_switch_mode` / `acp_step` 等），不再把未知 `ToolKind` 兜底成 `acp_run`；`acpModel` 只能指向该 agent
   探测到的模型；从模板创建 ACP Bot 不继承模板 `security`；克隆 Bot 不带走上一个 Bot 的委托绑定。
 - **直连队列与 `steer` 边界**：
   - ACP v1（`agy acp`）只支持单回合 `session/prompt` 与整轮 `session/cancel`，没有回合中工具边界注入（`steer`）能力；
@@ -73,6 +73,7 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 | --- | --- |
 | 工具与 cwd 校验 | `src/plugins/acp.ts` |
 | ACP 直聊运行时与工具映射 | `src/runtime/acp-direct-chat.ts` |
+| ACP 平台系统提示词 | `src/runtime/acp-platform-prompt.ts` |
 | 子进程 / 会话 / 探测缓存 | `src/runtime/acp-manager.ts` |
 | 平台 MCP 桥接与 `remote_bash` 托管 | `src/runtime/acp-platform-bridge.ts`、`src/runtime/acp-mcp-stdio.mjs` |
 | 登录与授权码 | `src/runtime/acp-auth.ts` |
