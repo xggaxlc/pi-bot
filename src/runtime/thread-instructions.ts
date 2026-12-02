@@ -190,7 +190,12 @@ export function buildThreadInstructions(params: {
   blocks.push(wrapXml('environment', envParts));
 
   const guidelineParts: string[] = [];
-  if (capabilityPrompt) guidelineParts.push(rigidBehaviorGuidelines(PATHS.data));
+  if (capabilityPrompt) {
+    guidelineParts.push(rigidBehaviorGuidelines(PATHS.data));
+    // 参数纪律紧跟在「先 `tool_search`」那句后面：同一件事的两半，读规则时按调用顺序看到。只在真的挂了工具
+    // （`capabilityPrompt` 非空）时才渲染，没有工具的会话不为它付预算。
+    guidelineParts.push(renderPrompt('kernel/tool-args'));
+  }
   guidelineParts.push(renderPrompt('kernel/conversation'));
   blocks.push(wrapXml('guidelines', guidelineParts));
 

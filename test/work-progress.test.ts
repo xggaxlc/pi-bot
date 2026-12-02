@@ -274,7 +274,7 @@ test('progress / plan_change 超过 500 字时自动截断至 500 码点并附�
   );
   assert.equal(res.ok, true, res.message);
   assert.equal(res.code, 'written');
-  assert.match(res.message, /已写出进展（原长 505 字，已自动截断至 500 字上限；长背景请直接写在普通回复里）。/);
+  assert.match(res.message, /已写出进展（原长 505 字，已自动截断至 500 字上限，并在卡片上标了「已截断」；长背景请直接写在普通回复里）。/);
 
   const card = (await progressOf(deltaDm)).at(-1)!;
   assert.equal(Array.from(card.text).length, 500);
@@ -285,7 +285,7 @@ test('progress / plan_change 超过 500 字时自动截断至 500 码点并附�
     { now: t0 + PROGRESS_WINDOW_MS },
   );
   assert.equal(planRes.ok, true, planRes.message);
-  assert.match(planRes.message, /已写出进展（原长 512 字，已自动截断至 500 字上限；长背景请直接写在普通回复里）。/);
+  assert.match(planRes.message, /已写出进展（原长 512 字，已自动截断至 500 字上限，并在卡片上标了「已截断」；长背景请直接写在普通回复里）。/);
 });
 
 test('两个推荐只保留第一项，并说明', async () => {

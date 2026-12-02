@@ -48,19 +48,31 @@ export const SystemNoteRow: React.FC<{
  * 前缀与正文是**同一行**（flex + `items-baseline`）：正文首行和前缀对齐，`InlineMarkdown` 里出现的段落 /
  * 列表 / 代码块各自成块往下排。`React.memo` 按 `text` + `progressKind` 比较：进展是流式更新的（一拍一条
  * 新 entry），正文没变就不该重解析 markdown。
+ *
+ * `truncated` 由后端写：这条正文被平台截断过，末尾那个 `…` 不是人手写的省略号，所以种类前缀后面挂一个「已截断」
+ * 小标记。样式只用现有 design token（`--border-subtle` / `--text-muted` / `--radius-xs`），不新增颜色变量。
  */
 const WorkProgressText = React.memo(
-  ({ text, progressKind }: { text: string; progressKind?: string }) => (
+  ({ text, progressKind, truncated }: { text: string; progressKind?: string; truncated?: boolean }) => (
     <div className="flex min-w-0 max-w-[760px] items-baseline gap-1.5 text-xs leading-[1.55] text-[var(--text-secondary)]">
       <span className="shrink-0 whitespace-nowrap font-medium text-[var(--text-muted)]">
         {PROGRESS_LABEL[progressKind ?? 'progress'] ?? '进展'}
       </span>
+      {truncated ? (
+        <span
+          className="shrink-0 whitespace-nowrap rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 text-[10.5px] leading-[1.6] text-[var(--text-muted)]"
+          data-truncated=""
+        >
+          已截断
+        </span>
+      ) : null}
       <div className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
         <InlineMarkdown text={text} />
       </div>
     </div>
   ),
-  (prev, next) => prev.text === next.text && prev.progressKind === next.progressKind,
+  (prev, next) =>
+    prev.text === next.text && prev.progressKind === next.progressKind && prev.truncated === next.truncated,
 );
 
 /** 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。 */
@@ -87,7 +99,7 @@ export const WorkProgressEntryRow: React.FC<{
   }
   return (
     <div className="my-1.5 pl-11 flex justify-start max-w-full min-w-0" data-work-progress="">
-      <WorkProgressText text={entry.text} progressKind={entry.progressKind} />
+      <WorkProgressText text={entry.text} progressKind={entry.progressKind} truncated={entry.truncated} />
     </div>
   );
 };

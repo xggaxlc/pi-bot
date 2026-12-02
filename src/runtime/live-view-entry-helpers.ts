@@ -441,6 +441,7 @@ export function formatWorkProgressEntry(
     workId?: unknown;
     kind?: unknown;
     text?: unknown;
+    truncated?: unknown;
     options?: unknown;
     allowCustom?: unknown;
     multiSelect?: unknown;
@@ -457,6 +458,8 @@ export function formatWorkProgressEntry(
     ...base,
     role: 'work-progress',
     text: typeof data.text === 'string' ? data.text : '',
+    // 缺省 = 没截断（老 entry 里没有这个字段），只有真正的 `true` 才算数。
+    truncated: data.truncated === true ? true : undefined,
     workId: typeof data.workId === 'string' && data.workId ? data.workId : undefined,
     progressKind,
     options,
