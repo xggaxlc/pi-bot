@@ -47,6 +47,14 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 - **删除**：还有 Bot 绑着（`bot.acpAgentId`）的 agent 不能删，`DELETE /api/acp/:id` 返回 409 并列出 Bot 名。
 - **Bot 侧**：`acpAgentId` 存在时 Bot 直连外部智能体（不走底座模型循环）；`acpModel` 只能指向该 agent
   探测到的模型；从模板创建 ACP Bot 不继承模板 `security`；克隆 Bot 不带走上一个 Bot 的委托绑定。
+- **直连队列与 `steer` 边界**：
+  - ACP v1（`agy acp`）只支持单回合 `session/prompt` 与整轮 `session/cancel`，没有回合中工具边界注入（`steer`）能力；
+    直连与委派消息的 `mode: 'steer'` 会如实按 `followUp` 排队，`POST /api/threads/:id/queue/:subId/steer` 返回 `{ ok: false }`，
+    前端主对话与执行控制台对 ACP Bot 隐藏「干预」按钮（保留「编辑 / 打断 / 取消」）。
+  - ACP 直连排队项保存在 `AcpDirectChatRunner` 内存队列（id 为 `acp-*`），但用户的 `app.chat` 与插话的 `app.bot-message`
+    不会在入队时提前写进转录，而是在 `drainLoop` 真正出队开跑那一轮前才落盘；因此取消（`DELETE /queue/:id`）可彻底撤回、
+    不会在下一轮复活或留下幽灵气泡。`ConversationService` 将 `acp-*` 的取消 / 编辑 / 打断路由到 `AcpDirectChatRunner`，
+    前端 `useThreadActions` 校验响应 `ok === true` 后再更新本地排队状态。
 
 ## 相关代码
 
@@ -58,4 +66,5 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 | 配置校验与 `acp.json` | `src/domain/acp-config.ts` |
 | 审批能力 `acp.delegate` | `src/runtime/approvals.ts`、`src/domain/security.ts` |
 | HTTP 路由 | `src/routes/acp.ts` |
+| 直连会话与排队控制 | `src/runtime/acp-direct-chat.ts`、`src/runtime/conversation-service.ts` |
 | 设置页 | `web/src/features/settings/AcpTab.tsx`、`EditAcpModal.tsx` |

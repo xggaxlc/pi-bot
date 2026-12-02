@@ -318,6 +318,7 @@ export interface CollabServiceDeps {
     displayText: string;
     mode: 'steer' | 'followUp';
     fromBotId: string;
+    deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
 }
 
@@ -567,31 +568,30 @@ export class CollabService {
       },
     });
     if (target.acpAgentId?.trim()) {
-      await conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: input.fromBotId,
-              to: target.id,
-              text: input.text,
-              direction: 'request',
-              at: now,
-            },
-          },
-        },
-        ctx,
-      );
-      await this.deps.deliverAcpBotMessage?.({
-        conversation,
-        conversationId: String(conversation.id),
-        bot: target,
-        modelPrompt: content,
-        displayText: input.text,
-        mode: input.mode,
-        fromBotId: input.fromBotId,
-      });
+      const entryData = {
+        from: input.fromBotId,
+        to: target.id,
+        text: input.text,
+        direction: 'request',
+        at: now,
+      };
+      if (this.deps.deliverAcpBotMessage) {
+        await this.deps.deliverAcpBotMessage({
+          conversation,
+          conversationId: String(conversation.id),
+          bot: target,
+          modelPrompt: content,
+          displayText: input.text,
+          mode: input.mode,
+          fromBotId: input.fromBotId,
+          deferredEntry: { kind: 'app.bot-message', data: entryData },
+        });
+      } else {
+        await conversation.submit(
+          { type: 'write', entry: { kind: 'app.bot-message', data: entryData } },
+          ctx,
+        );
+      }
     } else {
       await conversation.submit(
         {

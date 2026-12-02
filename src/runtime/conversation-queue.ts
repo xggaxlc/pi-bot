@@ -98,6 +98,38 @@ class ConversationMutex {
   }
 }
 
+export interface QueueImageFilterOptions {
+  removeImageNames?: string[];
+  removeImageUrls?: string[];
+  keepImageUrls?: string[];
+}
+
+function matchesQueuedImageUrl(candidates: readonly string[], storedName: string, url?: string): boolean {
+  const encodedStoredName = storedName ? encodeURIComponent(storedName) : "";
+  return candidates.some(
+    (u) =>
+      (url && u === url) ||
+      (storedName && ((encodedStoredName && u.includes(encodedStoredName)) || u.includes(storedName))),
+  );
+}
+
+/** Decide whether a queued image attachment survives an edit operation. */
+export function shouldKeepQueuedImage(
+  name: string,
+  storedName: string,
+  url?: string,
+  options?: QueueImageFilterOptions,
+): boolean {
+  if (options?.removeImageNames?.includes(name)) return false;
+  if (options?.removeImageUrls && matchesQueuedImageUrl(options.removeImageUrls, storedName, url)) {
+    return false;
+  }
+  if (options?.keepImageUrls && !matchesQueuedImageUrl(options.keepImageUrls, storedName, url)) {
+    return false;
+  }
+  return true;
+}
+
 /** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
 export class ConversationQueue {
   private readonly promoteMutex = new ConversationMutex();
@@ -409,28 +441,8 @@ export class ConversationQueue {
         const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
         if (!item || !('content' in item)) return false;
 
-        const shouldKeep = (name: string, storedName: string, url?: string): boolean => {
-          if (options?.removeImageNames && options.removeImageNames.includes(name)) {
-            return false;
-          }
-          if (options?.removeImageUrls) {
-            const match = options.removeImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (match) return false;
-          }
-          if (options?.keepImageUrls) {
-            const match = options.keepImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (!match) return false;
-          }
-          return true;
-        };
+        const shouldKeep = (name: string, storedName: string, url?: string): boolean =>
+          shouldKeepQueuedImage(name, storedName, url, options);
 
         const data = (item.entry?.data ?? undefined) as
           | { text?: string; attachments?: ThreadAttachment[]; reply?: MessageReply }
