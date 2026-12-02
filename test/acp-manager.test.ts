@@ -546,3 +546,126 @@ test('AcpClientManager: fetchUsage 通过 CLI --print /usage 解析 5h/weekly �
     await manager.closeAll();
   }
 });
+
+test('AcpAuthFlow: 重新授权成功后立即驱逐热会话，原会话下次请求重起进程并切换新账号凭据', async () => {
+  const cfgPath = path.join(testDir, 'acp-reauth-evict.json');
+  const marker = path.join(testDir, 'reauth-evict.marker');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+  const flow = new AcpAuthFlow({ manager, initialUrlWaitMs: 3000 });
+
+  manager.upsertAgent(
+    'agy-reauth',
+    {
+      name: 'Reauth AGY',
+      command: process.execPath,
+      args: [fixturePath, '--require-auth', marker],
+      cwd: workspaceDir,
+    },
+    cfgPath,
+  );
+
+  const waitAttempt = async (attemptId: string) => {
+    let view = flow.getAttempt('agy-reauth', attemptId);
+    for (let i = 0; i < 100 && view?.status === 'pending'; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      view = flow.getAttempt('agy-reauth', attemptId);
+    }
+    return view;
+  };
+
+  const extractPid = (text: string) => {
+    const match = /pid=(\d+)/.exec(text);
+    assert.ok(match, `expected pid in reply: ${text}`);
+    return match[1];
+  };
+
+  try {
+    // 1. 初始账号 A 登录
+    const initStart = await flow.startAuth('agy-reauth', 'terminal-login', cfgPath);
+    assert.equal(initStart.status, 'waiting_code');
+    flow.submitCode('agy-reauth', initStart.attemptId, 'VALID-CODE-ACCT1');
+    const initDone = await waitAttempt(initStart.attemptId);
+    assert.equal(initDone?.status, 'authorized');
+
+    // 2. 在原会话连续跑两轮，确认热会话正常复用
+    const r1 = await manager.runPrompt({
+      agentId: 'agy-reauth',
+      prompt: 'CHECK_AUTH turn-one',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.ok(r1.text.includes('turn=1'));
+    assert.ok(r1.text.includes('auth=VALID-CODE-ACCT1'));
+    const pid1 = extractPid(r1.text);
+
+    const r2 = await manager.runPrompt({
+      agentId: 'agy-reauth',
+      sessionId: r1.sessionId,
+      prompt: 'CHECK_AUTH turn-two-warm',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.ok(r2.text.includes('turn=2'));
+    assert.ok(r2.text.includes('auth=VALID-CODE-ACCT1'));
+    assert.equal(extractPid(r2.text), pid1);
+
+    // 3. 不点 logout，直接走 terminal-login 重新授权切到账号 B
+    const reauthTerm = await flow.startAuth('agy-reauth', 'terminal-login', cfgPath);
+    assert.equal(reauthTerm.status, 'waiting_code');
+    flow.submitCode('agy-reauth', reauthTerm.attemptId, 'VALID-CODE-ACCT2');
+    const reauthTermDone = await waitAttempt(reauthTerm.attemptId);
+    assert.equal(reauthTermDone?.status, 'authorized');
+
+    // 继续沿用同一 sessionId：必须重起子进程并通过 session/load 读到账号 B
+    const r3 = await manager.runPrompt({
+      agentId: 'agy-reauth',
+      sessionId: r1.sessionId,
+      prompt: 'CHECK_AUTH after-terminal-reauth',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.equal(r3.sessionId, r1.sessionId);
+    assert.ok(r3.text.includes('turn=1'), `expected respawned process after terminal reauth: ${r3.text}`);
+    assert.ok(r3.text.includes('auth=VALID-CODE-ACCT2'), `expected new credentials: ${r3.text}`);
+    const pid3 = extractPid(r3.text);
+    assert.notEqual(pid3, pid1);
+
+    // 4. 再走 agent-driven (oauth-personal) 重新授权
+    const reauthAgent = await flow.startAuth('agy-reauth', 'oauth-personal', cfgPath);
+    const reauthAgentDone = await waitAttempt(reauthAgent.attemptId);
+    assert.equal(reauthAgentDone?.status, 'authorized');
+
+    const r4 = await manager.runPrompt({
+      agentId: 'agy-reauth',
+      sessionId: r1.sessionId,
+      prompt: 'CHECK_AUTH after-agent-reauth',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.equal(r4.sessionId, r1.sessionId);
+    assert.ok(r4.text.includes('turn=1'), `expected respawned process after agent reauth: ${r4.text}`);
+    assert.ok(r4.text.includes('auth=oauth-'), `expected new oauth credentials: ${r4.text}`);
+    const pid4 = extractPid(r4.text);
+    assert.notEqual(pid4, pid3);
+
+    // 5. 负控：失败的重新授权不应驱逐当前健康的热会话
+    const badStart = await flow.startAuth('agy-reauth', 'terminal-login', cfgPath);
+    assert.equal(badStart.status, 'waiting_code');
+    flow.submitCode('agy-reauth', badStart.attemptId, 'WRONG-CODE');
+    const badDone = await waitAttempt(badStart.attemptId);
+    assert.equal(badDone?.status, 'error');
+
+    const r5 = await manager.runPrompt({
+      agentId: 'agy-reauth',
+      sessionId: r1.sessionId,
+      prompt: 'CHECK_AUTH after-failed-reauth',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.ok(r5.text.includes('turn=2'), `failed reauth should keep warm session: ${r5.text}`);
+    assert.equal(extractPid(r5.text), pid4);
+  } finally {
+    flow.cancelAllAttempts();
+    await manager.closeAll();
+  }
+});
