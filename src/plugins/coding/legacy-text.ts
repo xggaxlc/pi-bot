@@ -2,7 +2,13 @@ import type { Context } from '@earendil-works/chord/context';
 import type { BinaryReader, ExecutionEnv, FileInfo, LineScan } from '@earendil-works/pi-durable/env';
 import { FileError } from '@earendil-works/pi-durable/env';
 import { normalizeToolPath, samePath } from '../../domain/path-normalize.js';
-import { decodeTextBytes, encodeTextVerified, legacyEncoding, type DecodedText } from '../../domain/text-encoding.js';
+import {
+  bomEncoding,
+  decodeTextBytes,
+  encodeTextVerified,
+  legacyEncoding,
+  type DecodedText,
+} from '../../domain/text-encoding.js';
 
 /**
  * The bridge between the upstream file tools (UTF-8 only) and `domain/text-encoding.ts`.
@@ -27,6 +33,27 @@ type LegacyProbe =
   | { kind: 'lossy' }
   | { kind: 'skip' };
 
+/** Four bytes: the longest BOM (`EF BB BF`) still fits, and nothing else is needed to decide. */
+const BOM_PROBE_BYTES = 4;
+
+/**
+ * The first bytes of a file, for BOM detection only — never the whole file.
+ *
+ * `undefined` when the environment cannot read it (no binary reader, not a file, an I/O error): the caller then has no
+ * BOM and decides from the code page alone, which is the pre-probe behaviour and never wrong for a POSIX UTF-8 file.
+ */
+async function headBytes(env: ExecutionEnv, target: string, context: Context): Promise<Uint8Array | undefined> {
+  if (typeof env.openBinaryReader !== 'function') return undefined;
+  const opened = await env.openBinaryReader(target, undefined, context);
+  if (opened.ok === false) return undefined;
+  try {
+    const head = await opened.value.read(0, BOM_PROBE_BYTES, context);
+    return head.ok === false ? undefined : head.value;
+  } finally {
+    await opened.value.close(context);
+  }
+}
+
 /** Read the file and decide whether it is legacy text the tools cannot read on their own. */
 async function probeLegacyText(
   env: ExecutionEnv | undefined,
@@ -39,6 +66,12 @@ async function probeLegacyText(
   // probe must look at the same path. Without this, `edit @e.txt` probed a file named `@e.txt` (not found → `skip`), the
   // tool then rewrote the real `e.txt` through the UTF-8 path, and every GBK byte became U+FFFD.
   const target = normalizeToolPath(rawPath);
+  // Only two kinds of file can need this module: one whose decode may fall back to the legacy code page (Windows), and
+  // one that declares UTF-16 with a BOM. Four bytes answer the second question, and on POSIX they are all an ordinary
+  // UTF-8 file ever costs — `read`/`edit` are hot paths, and the whole-file probe used to read every file twice.
+  const legacy = legacyEncoding();
+  const bom = bomEncoding((await headBytes(env, target, context)) ?? new Uint8Array());
+  if (legacy === undefined && (bom === undefined || bom.encoding === 'utf-8')) return { kind: 'skip' };
   const info = await env.fileInfo(target, context);
   if (info.ok === false || info.value.kind !== 'file') return { kind: 'skip' };
   if (info.value.size === 0 || info.value.size > maxBytes) return { kind: 'skip' };
@@ -46,7 +79,7 @@ async function probeLegacyText(
   if (abs.ok === false) return { kind: 'skip' };
   const bytes = await env.readBinaryFile(target, context);
   if (bytes.ok === false) return { kind: 'skip' };
-  const decoded = decodeTextBytes(bytes.value, { legacy: legacyEncoding() ?? null });
+  const decoded = decodeTextBytes(bytes.value, { legacy: legacy ?? null });
   if (!decoded) return { kind: 'binary' };
   if (decoded.lossy) return { kind: 'lossy' };
   if (decoded.pureUtf8) return { kind: 'skip' };
@@ -225,10 +258,12 @@ export async function executeReadWithLegacyText<Args extends { path: string }>(
   const env = withReader(api.env!, probe.abs, buffer);
   const result = await upstream.execute(args, withEnv(api, env) as never, ctx);
   const mixed = probe.decoded.mixed ? '（混合编码：UTF-8 行仍是 UTF-8）' : '';
+  // A BOM is not "the system code page": saying so on a Linux box that met a UTF-16 file would be wrong.
+  const how = probe.decoded.bom === undefined ? '按系统代码页读取' : '按字节序标记（BOM）识别';
   return appendDiagnostic(result, {
     severity: 'info',
     code: 'decoded_legacy',
-    message: `Decoded as ${probe.decoded.encoding}${mixed}：文件不是合法 UTF-8，按系统代码页读取。`,
+    message: `Decoded as ${probe.decoded.encoding}${mixed}：文件不是合法 UTF-8，${how}。`,
   });
 }
 

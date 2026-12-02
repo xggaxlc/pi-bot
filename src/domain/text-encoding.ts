@@ -84,8 +84,12 @@ export function isProbablyBinary(bytes: Uint8Array): boolean {
   return controls / sample.length > 0.1;
 }
 
-/** A byte-order mark, which decides the encoding by itself. */
-function bomEncoding(bytes: Uint8Array): { encoding: string; skip: number } | undefined {
+/**
+ * A byte-order mark, which decides the encoding by itself. Exported because `read`/`edit` probe it from four bytes
+ * before they are willing to read a whole file: the BOM is the only thing that can make a non-Windows machine care
+ * about an encoding at all (see `coding/legacy-text.ts`).
+ */
+export function bomEncoding(bytes: Uint8Array): { encoding: string; skip: number } | undefined {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { encoding: 'utf-8', skip: 3 };
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return { encoding: 'utf-16le', skip: 2 };
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return { encoding: 'utf-16be', skip: 2 };

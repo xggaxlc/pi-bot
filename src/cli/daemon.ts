@@ -2,9 +2,8 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULTS } from '../config.js';
 import { isPathInside } from '../domain/path-normalize.js';
-import { decodeTextBytes } from '../domain/text-encoding.js';
+import { decodeTextBytes, legacyEncoding } from '../domain/text-encoding.js';
 import { SERVICE_PID_ENV } from '../runtime/runtime-lock.js';
 import { checkHttpHealth, getRuntimeLock } from './status.js';
 import type { HealthCheckResult, LockStatus } from './status.js';
@@ -26,10 +25,13 @@ export interface DaemonConfig {
 }
 
 /**
- * Same value as `DEFAULTS.port` in `src/config.ts`. Duplicated on purpose: importing `config.js` here would make
- * `resolveDataDir()` run — and throw — for any caller that does not set `PI_BOT_DATA` under `PI_BOT_TEST=1`.
+ * Same value as `DEFAULTS.port` in `src/config.ts`, with no import of it.
+ *
+ * `config.js` resolves the data directory at module load and **throws** under `PI_BOT_TEST=1` when `PI_BOT_DATA` is
+ * unset, so importing it here made `import('./cli/daemon.js')` fatal for any caller that only wants the restart/
+ * start helpers (`test/daemon-import.test.ts`). The value is read from the environment exactly as `config.ts` does.
  */
-const DEFAULT_PORT = DEFAULTS.port;
+const DEFAULT_PORT = Number.parseInt(process.env.PI_BOT_PORT ?? '', 10) || 3210;
 
 /** How long Windows gets to close the service by itself (`taskkill` without `/F`) before the force kill. */
 const WIN32_GRACEFUL_WAIT_MS = 3_000;
@@ -107,7 +109,9 @@ function execCommand(cmd: string, args: string[]): { code: number; stdout: strin
 function execCommandWin32(cmd: string, args: string[]): { code: number; stdout: string; stderr: string } {
   const decode = (buf: Buffer | undefined): string => {
     if (!buf || buf.length === 0) return '';
-    return decodeTextBytes(buf, { legacy: 'gb18030' })?.text ?? '';
+    // The console code page is the one that produced these bytes — `gb18030` is only what CP936 is. When the probe
+    // finds no usable code page, `null` keeps the old lossy-UTF-8 behaviour instead of decoding GBK as UTF-8 anyway.
+    return decodeTextBytes(buf, { legacy: legacyEncoding() ?? null })?.text ?? '';
   };
   try {
     const res = child_process.spawnSync(cmd, args, { encoding: 'buffer', windowsHide: true });
@@ -382,7 +386,11 @@ export function verifyStartedInstance(params: {
   };
 }
 
-function resolvePort(config: DaemonConfig): number {
+/**
+ * The port a service started by this module listens on: the caller's `port`, else `PI_BOT_PORT`, else 3210.
+ * Exported for `test/daemon-import.test.ts`, which has to prove the default survived dropping the `config.js` import.
+ */
+export function resolvePort(config: DaemonConfig): number {
   return config.port ?? Number(process.env.PI_BOT_PORT ?? DEFAULT_PORT);
 }
 

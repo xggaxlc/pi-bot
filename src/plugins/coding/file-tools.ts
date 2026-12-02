@@ -3,7 +3,7 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { CASE_INSENSITIVE_FS } from '../../domain/path-normalize.js';
+import { CASE_VARIANT_PROBE_FS } from '../../domain/path-normalize.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { getExtendedImageMime, readExtendedImage, sharpImageProcessor } from './image-read.js';
 import { createSecretsGuard } from './secrets-guard.js';
@@ -48,17 +48,20 @@ export const readTool: typeof upstreamRead = {
 const upstreamWrite = createWriteTool();
 
 /**
- * P3: on a case-insensitive filesystem, `write A.txt` overwrites an existing `a.txt` and the model never learns it.
+ * P3: on Windows, `write A.txt` overwrites an existing `a.txt` and the model never learns it.
  * The write still happens (NTFS supports per-directory case sensitivity, so refusing would be wrong sometimes); the
  * result carries a `warn` diagnostic naming the file that was actually written. Only `write` gets this: `edit`,
  * redirects and `mv` are out of scope, as the review notes.
+ *
+ * Windows only: the check costs one `readdir` per write, which is not worth paying on macOS/Linux (measured ~520 ms
+ * on a large directory). See `CASE_VARIANT_PROBE_FS`.
  */
 async function caseVariantWarning(
   env: ExecutionEnv | undefined,
   rawPath: string,
   ctx: Parameters<typeof upstreamWrite.execute>[2],
 ): Promise<string | undefined> {
-  if (!env || !CASE_INSENSITIVE_FS) return undefined;
+  if (!env || !CASE_VARIANT_PROBE_FS) return undefined;
   const abs = await env.absolutePath(rawPath, ctx);
   if (abs.ok === false) return undefined;
   const parent = path.dirname(abs.value);

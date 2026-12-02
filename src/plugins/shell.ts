@@ -234,7 +234,9 @@ export function createShellBashTool(
   const upstreamMeta = createBashTool();
   return {
     name: 'bash',
-    description: renderPrompt('tools/bash'),
+    // `prompts/tools/bash.md` has a `{{#if win32}}` block: only Windows gets the `cmd //c mklink` hint, POSIX renders
+    // the plain line it always had (the template throws on a missing variable, so both callers must pass it).
+    description: renderPrompt('tools/bash', { win32: process.platform === 'win32' }),
     parameters: obj(
       {
         command: str({ description: '要执行的 bash 命令' }),

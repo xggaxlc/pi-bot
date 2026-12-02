@@ -346,7 +346,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const headBefore = headCommit(git, targetDir);
   if (headBefore) report.fromCommit = headBefore.slice(0, 7);
 
-  const rollback = (reason: string): Promise<RollbackReport> =>
+  const rollback = (reason: string, options: { restoreDatabases?: boolean } = {}): Promise<RollbackReport> =>
     executeUpgradeRollback({
       reason,
       headBefore,
@@ -358,6 +358,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       probeTimeoutMs,
       probeIntervalMs,
       report,
+      restoreDatabases: options.restoreDatabases,
       git,
       command,
       stopService,
@@ -614,15 +615,22 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       // 重启失败 = 新代码在这台机器上起不来，和「探活失败」是同一类故障，而且更严重：此刻服务正停着。
       // 什么都不做就是把用户留在「停了没起来」，所以这里走和探活失败同一条回滚路径（旧 commit + 旧数据库
       // + 再重启 + 再探活）。唯一例外是这次根本没动 git（`skipPull` / 不是 git 仓库）：那时没有「旧版本」可退。
+      //
+      // 但 `start` 与探活失败不同：新实例**从未起来过**，升级窗口里旧服务一直在正常写 bot.db / runtime.db，
+      // 那些行比升级前的备份新。所以这里只退代码，不换数据库（`restoreDatabases: false`）：换备份等于删掉
+      // 用户在窗口里的真实写入，而新版本根本没碰过库。
       if (!options.skipPull && headBefore) {
+        const codeOnly = restartRes.stage === 'start';
         progress('rollback', `重启失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
-        const rolled = await rollback(`重启失败: ${restartRes.message}`);
+        const rolled = await rollback(`重启失败: ${restartRes.message}`, { restoreDatabases: !codeOnly });
         report.rollback = rolled;
         addStep('rollback', rolled.ok, rolled.message);
         return finish(
           false,
           `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
-            `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}：${rolled.message}`,
+            `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}` +
+            `${codeOnly ? '（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 bot.db / runtime.db）' : ''}` +
+            `：${rolled.message}`,
         );
       }
       return finish(

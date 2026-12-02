@@ -87,7 +87,10 @@ test('注册表里本仓库自己的工具，描述都来自 prompts/tools/<name
           ? renderPrompt(promptName, { hint: SKILL_SAVE_HINT })
           : tool.name === 'todo_write'
             ? renderPrompt(promptName, { todo: { maxItems: TODO_MAX_ITEMS } })
-            : renderPrompt(promptName);
+            : tool.name === 'bash'
+              ? // The one tool description with a platform branch (`cmd //c mklink` on Windows only).
+                renderPrompt(promptName, { win32: process.platform === 'win32' })
+              : renderPrompt(promptName);
       assert.equal(tool.description, expected, `${tool.name} 的描述与 md 不一致`);
     }
   }

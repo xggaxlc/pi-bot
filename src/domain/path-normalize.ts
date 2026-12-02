@@ -36,6 +36,21 @@ const UNC_INNER_PREFIX = `UNC${BS}`;
 export const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
 
 /**
+ * Whether `write` may look for an existing case-only variant of its target and warn about it (P3).
+ *
+ * **Windows only**, unlike `CASE_INSENSITIVE_FS`. `write A.txt` on a volume that already holds `a.txt` replaces that
+ * file, and the model never learns it — but the only way to see the real name on disk is to list the parent directory
+ * first, and that is a full `readdir` on **every** write. Measured on macOS (APFS, case-insensitive by default): about
+ * 520 ms for a large directory, i.e. a write that used to be one syscall becomes a listing. Windows pays it because
+ * the fix is about Windows; on POSIX the layout is explicit and a case-only pair is likely two intended files, so
+ * paying a directory listing per write to guess is the wrong trade.
+ *
+ * Known risk, left in the docs rather than fixed here: on a case-**insensitive** APFS volume (the default) `write` can
+ * still silently replace the other spelling and say nothing.
+ */
+export const CASE_VARIANT_PROBE_FS = process.platform === 'win32';
+
+/**
  * Windows extended-length prefix → the plain path: the drive-letter form maps to the drive path, the UNC form to the
  * network path. `realpath` rejects the prefixed spelling, but callers may hand it to us.
  */

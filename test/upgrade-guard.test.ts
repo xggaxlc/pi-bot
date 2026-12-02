@@ -736,24 +736,31 @@ test('d 兜底: 回滚后探活仍失败 → 不谎报成功，给出可照做�
 
 // ---------------------------------------------------------------- e. 备份校验失败 → 中止
 
-test('d-② restart 失败: 走回滚路径，不把服务留在「停了没起来」', async () => {
+test('d-② restart 失败 (stage=start): 只退代码，不把窗口内旧服务写的数据换回备份（review §2-5）', async () => {
   const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }) });
   const headBefore = headOf(repo.target);
   pushChange(repo, { 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.3.0' }), 'v2.txt': '新版本\n' }, 'feat: 新版本');
 
   const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
   // 第一次重启（升级后拉起新版本）失败；回滚里的那次重启成功。
+  // `stage: 'start'` 的现场：新实例从未起来过，而升级窗口内**旧服务**一直在正常写库 —— 这里用一行「窗口内写入」
+  // 代表它。回滚如果拿升级前的备份覆盖 bot.db，那一行就没了。
   const restart = {
     calls: 0,
     fn: async (_config: { dataDir: string }) => {
       restart.calls += 1;
-      return restart.calls === 1
-        ? {
-            ok: false,
-            stage: 'start' as const,
-            message: '假重启 #1: 旧实例已停止，但新实例没有起来（/health 超时）',
-          }
-        : { ok: true, message: `假重启 #${restart.calls}` };
+      if (restart.calls !== 1) return { ok: true, message: `假重启 #${restart.calls}` };
+      const db = new DatabaseSync(path.join(dataDir, 'bot.db'));
+      try {
+        db.prepare('INSERT INTO marker (v) VALUES (?)').run('窗口内旧服务写入');
+      } finally {
+        db.close();
+      }
+      return {
+        ok: false,
+        stage: 'start' as const,
+        message: '假重启 #1: 旧实例已停止，但新实例没有起来（/health 超时）',
+      };
     },
   };
   const stop = fakeService();
@@ -785,10 +792,16 @@ test('d-② restart 失败: 走回滚路径，不把服务留在「停了没起�
   // 代码真的退回去了：HEAD 回到升级前，新版本的文件不见了。
   assert.equal(headOf(repo.target), headBefore, 'HEAD 必须回到升级前的 commit');
   assert.equal(fs.existsSync(path.join(repo.target, 'v2.txt')), false, '新版本的文件应当被 reset 掉');
-  // 重启两次（升级一次失败 + 回滚后一次成功），停一次（换库文件前必须停）。
+
+  // 数据库**没被**备份覆盖：窗口里旧服务写的那行还在（这正是拿备份覆盖会丢掉的数据）。
+  assert.equal(res.rollback?.restored.length, 0, 'stage=start 不该恢复任何数据库文件');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据', '窗口内旧服务写入'], '窗口内的写入不能被备份覆盖');
+
+  // 重启两次（升级一次失败 + 回滚后一次成功）；不换库 => 不需要停服务。
   assert.equal(restart.calls, 2);
-  assert.equal(stop.calls, 1);
+  assert.equal(stop.calls, 0, '不换库就不该停服务');
   assert.ok(res.message.includes('回滚'), `报告要写清走了回滚: ${res.message}`);
+  assert.ok(res.message.includes('只退了代码'), `报告要写明没换数据库: ${res.message}`);
 });
 
 test('d-③ restart 在「停不下来」阶段失败: 不回滚，不在活服务上 reset 代码 / 换数据库', async () => {

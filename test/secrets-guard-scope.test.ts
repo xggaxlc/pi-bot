@@ -131,8 +131,11 @@ test('secrets guard: the secrets tree stays protected in every spelling (B1 must
     ['a nested oauth vault', path.join(PATHS.secrets, '_mcp-oauth', 'colab.json')],
     ['forward slashes', secretsFile.replaceAll(path.sep, '/')],
     ['a `..` climb that lands inside', path.join(PATHS.secrets, '..', 'secrets', 'demo-bot.json')],
-    ['the extended-length prefix', `${LONG_PATH_PREFIX}${secretsFile}`],
   ] as const;
+  // The `\\?\` (extended-length) spelling is deliberately *not* in this list: on POSIX a backslash is an ordinary
+  // file-name character, so `path.resolve` keeps the prefix as part of the first segment and the string names a
+  // different (non-existent) path by construction — asserting it there would only pin a meaningless result. Windows
+  // gets its own case below (review §B1).
   const withVariants: Array<readonly [string, string]> = [...hidden];
   if (caseInsensitiveFs) withVariants.push(['upper case', secretsFile.toUpperCase()] as const);
   const alternate = alternateSpellingOf(data);
@@ -153,6 +156,30 @@ test('secrets guard: the secrets tree stays protected in every spelling (B1 must
   assert.equal(guard.isHiddenAbs(authFile), true, 'the auth file itself stays hidden');
   if (caseInsensitiveFs) assert.equal(guard.isHiddenAbs(authFile.toUpperCase()), true, 'auth file, upper case');
 });
+
+/**
+ * `\\?\` (extended-length) spelling, Windows only.
+ *
+ * POSIX has no such prefix: a backslash is an ordinary file-name byte, so `path.resolve` keeps `\\?\` as the first
+ * segment of a *relative-looking* name and the string denotes a path that cannot exist. Asserting it on Linux/macOS
+ * would pin the answer to a question that has no meaning there, so the case lives here and the platform gate is the
+ * assertion (review §B1).
+ */
+test(
+  'secrets guard: the extended-length (`\\\\?\\`) spelling stays protected (win32)',
+  { skip: process.platform === 'win32' ? false : '`\\\\?\\` paths only exist on Windows' },
+  async () => {
+    const guard = await createSecretsGuard('node:local');
+    const secretsFile = path.join(PATHS.secrets, 'demo-bot.json');
+    const prefixed = `${LONG_PATH_PREFIX}${secretsFile}`;
+    assert.equal(guard.isHiddenAbs(prefixed), true, `must be hidden: ${prefixed}`);
+    assert.equal(
+      guard.isHiddenAbs(`${LONG_PATH_PREFIX}${path.join(PATHS.secrets, 'future.json')}`),
+      true,
+      'a prefixed secrets file that does not exist yet must be hidden too',
+    );
+  },
+);
 
 test('list_dir / grep / glob work in the production layout (B1, real tools)', async () => {
   const env = new NodeExecutionEnv({ cwd: workspace });

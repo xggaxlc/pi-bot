@@ -5,6 +5,33 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## 未发布
+
+### 用户可见
+
+- **Windows 上文件工具恢复可用**：`write` / `edit` / `read` / `send_file` 的路径包含判定统一走一份实现（8.3 短名、大小写折叠、`\\?\` 长路径前缀、符号链接），工作区里的文件不再被误判成「越界」而拒绝。
+- **非 UTF-8 文本能读能改**：GBK / Big5 / Shift_JIS 等系统代码页的文件，`read` 显示正常文字，`edit` 按原编码写回，`grep` 的兜底路径同样能搜；以前整篇变成 U+FFFD。
+- **带 BOM 的 UTF-16 文件正常**：`read` / `edit` 认字节序标记，`edit` 写回时保留 BOM。
+- **Windows 上 `write` 会提示「大小写不同但其实是同一个文件」**：写 `A.txt` 落到已有的 `a.txt` 时，结果里带一条 `case_variant` 警告。macOS / Linux 不探测（每次写要列一次目录，大目录实测约 520ms，不值）。
+- **Bot 工作区不再被当成密文目录**：数据目录下的 `bots/<id>/home` 里 `list_dir` 不再显示 `(empty)`，`grep` / `glob` 不再回 `permission_denied`；`secrets/` 与 `auth.<...>` 仍然受保护。
+- **Windows 上的启停与升级**：`pi-bot start` / `stop` / `restart` / `upgrade` 有了真正的 Windows 实现（`taskkill` 停、脱钩拉起新实例、按 `/health` 的 uptime + pid + 锁文件四联确认「起来的是我刚拉的那个」）。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **`edit` 现在会拒写而不是写坏**：文件不是合法 UTF-8、本机又没有可无损写回的编码时，`edit` 直接报错并保持文件原样（以前会把所有非 ASCII 字符静默写成 U+FFFD）；含 NUL 的二进制文件同样拒绝。历史上升级前就已经被写坏的文件不会自动修复。
+- **`read` 对非 UTF-8 / 带 BOM 文件的输出来源变了**：UTF-16 文件以前是乱码，现在按 BOM 解析；GBK 文件以前是 U+FFFD，现在是正常文字，结果里多一条 `decoded_legacy` 说明。
+- **重启失败的回滚只退代码、不动数据库**：新版本「起来了但探活失败」仍按原逻辑连数据库一起回滚；「旧实例停了、新实例根本没起来」时只 `git reset` 代码 —— 升级窗口里旧服务一直在正常写库，用升级前的备份覆盖会删掉这些真实写入。两种情况的报告文案不同，回滚前请看一眼是哪种。
+- 无数据库结构变更、无配置迁移、无依赖回退；Linux / macOS 的路径语义与文件工具行为不变（除上面 `edit` 拒写与 `read` 编码两条）。
+- POSIX 上 `read` / `edit` 不再为每个文件整读一遍来探测编码（只读前 4 字节判 BOM），大文件响应变快，结果不变。
+
+### 内部
+
+- #583：新增 `src/domain/path-normalize.ts`（唯一的平台分支在这里：`realpathSync.native` + 大小写折叠 + `path.relative` 包含判定）、`src/domain/text-encoding.ts`（BOM → 严格 UTF-8 → 逐行系统代码页，`edit` 用往返校验拒绝有损写入）、`src/plugins/coding/legacy-text.ts`（把上游 UTF-8 工具包在转码视图上，保留 offset/limit/行扫描语义）。
+- #583：`approvals.isProtectedSecretsTarget` 与 `send_file` 的根目录判定改用同一份包含逻辑（修掉「缺失叶子节点被提升成父目录」导致整个数据目录被当密文的 B1）；`legacyTextLines` / `legacyProbe` 只在有系统代码页时才启用，POSIX 上 `grep` 兜底不再逐文件整读。
+- #583：`cli/daemon.ts` 的 win32 实现（`resolveWin32LaunchCommand` / 四联校验 / `RestartStage`）与 `docs/ops/` 两篇 Windows 运维说明；`daemon.ts` 不再 import `config.js`（那个模块 import 即解析数据目录，`PI_BOT_TEST=1` 且无 `PI_BOT_DATA` 时会抛）。
+- #583：`upgrade` 的 `stage:'start'` 回滚加 `restoreDatabases: false`（只退代码）；`CASE_VARIANT_PROBE_FS` 与 `CASE_INSENSITIVE_FS` 分开，写前探测只在 Windows 开启。
+
 ## v0.40.14 — 2026-12-02
 
 ### 用户可见

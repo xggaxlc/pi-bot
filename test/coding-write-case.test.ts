@@ -22,14 +22,41 @@ after(() => {
   for (const target of [dir, data]) fs.rmSync(target, { recursive: true, force: true });
 });
 
-test('write: a case-only variant is reported, not silently overwritten', async () => {
-  if (process.platform === 'linux') return; // case-sensitive: `A.txt` and `a.txt` are different files
+test('write: a case-only variant is reported, not silently overwritten (win32)', async () => {
+  if (process.platform !== 'win32') return; // the probe is Windows-only, see `CASE_VARIANT_PROBE_FS`
   fs.writeFileSync(path.join(dir, 'a.txt'), 'old');
   const result = await writeTool.execute({ path: 'A.txt', content: 'new' }, api, ctx);
   const warning = diagnosticsOf(result).find((item) => item.code === 'case_variant');
   assert.ok(warning, JSON.stringify(diagnosticsOf(result)));
   assert.match(warning.message, /a\.txt/);
   assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'new');
+});
+
+test('write: POSIX does not list the parent directory before writing (review §2-6)', async () => {
+  // macOS is case-insensitive too, but the check is one `readdir` per write (~520 ms on a large directory) and only
+  // Windows is in scope: no listing, no `case_variant` diagnostic on either Linux or macOS.
+  if (process.platform === 'win32') return;
+  fs.writeFileSync(path.join(dir, 'posix-a.txt'), 'old');
+  const listed: string[] = [];
+  const spied = new Proxy(env, {
+    get(target, prop, receiver) {
+      if (prop === 'listDir') {
+        return async (target2: string, argCtx: unknown) => {
+          listed.push(target2);
+          return (target as unknown as { listDir: (p: string, c: unknown) => Promise<unknown> }).listDir(target2, argCtx);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const result = await writeTool.execute(
+    { path: 'POSIX-A.txt', content: 'new' },
+    { env: spied, diagnostic: () => {}, output: () => {} } as never,
+    ctx,
+  );
+  assert.deepEqual(listed, [], 'write must not walk the directory on POSIX');
+  assert.equal(diagnosticsOf(result).some((item) => item.code === 'case_variant'), false);
 });
 
 test('write: an exact name and a brand-new name produce no warning', async () => {

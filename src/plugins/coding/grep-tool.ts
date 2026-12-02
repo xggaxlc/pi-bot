@@ -109,6 +109,8 @@ async function isBinaryFileViaEnv(env: ExecutionEnv, fileTarget: string, ctx: Co
 /**
  * Lines of a non-UTF-8 text file (GBK/Big5/…), decoded through `domain/text-encoding.ts` — the same module `read` and
  * `edit` use. `undefined` when the file is ordinary UTF-8 or binary, so the streaming path below keeps handling it.
+ *
+ * Reads the whole file, which is why the caller gates it: see `legacyProbeWorthwhile`.
  */
 async function legacyTextLines(
   env: ExecutionEnv,
@@ -132,8 +134,7 @@ async function readFileLinesStreaming(
   ctx: Context,
   onLine: (lineNumber: number, text: string) => boolean,
   // An ASCII pattern matches the same bytes in every encoding, and the probe reads the whole file: skip it.
-  options: { legacyProbe?: boolean } = {},
-): Promise<void> {
+  options: { legacyProbe?: boolean } = {},): Promise<void> {
   const legacyLines = options.legacyProbe === false ? undefined : await legacyTextLines(env, fileTarget, ctx);
   if (legacyLines) {
     if (legacyLines.length > 0 && legacyLines[legacyLines.length - 1] === '') legacyLines.pop();
@@ -169,6 +170,18 @@ async function readFileLinesStreaming(
   for (let i = 0; i < lines.length; i += 1) {
     if (!onLine(i + 1, lines[i]!)) break;
   }
+}
+
+/**
+ * Whether the whole-file legacy probe can pay off for `pattern`.
+ *
+ * Two conditions, and both matter: an ASCII pattern matches the same bytes in any encoding (nothing to gain), and
+ * without a legacy code page the probe can only ever return `undefined` — `legacyTextLines` decodes with
+ * `legacyEncoding()` and bails on `lossy` — so on Linux/macOS it would read **every** candidate file whole and throw
+ * the result away. The JS fallback is the path with no `rg`, where the walk can be large (review §2-2).
+ */
+function legacyProbeWorthwhile(pattern: string): boolean {
+  return hasNonAscii(pattern) && legacyEncoding() !== undefined;
 }
 
 interface GrepCollector {
@@ -468,7 +481,7 @@ async function runJsGrepFallback(params: {
         if (beforeBuffer.length > effectiveContext) beforeBuffer.shift();
       }
       return true;
-    }, { legacyProbe: hasNonAscii(args.pattern) });
+    }, { legacyProbe: legacyProbeWorthwhile(args.pattern) });
   }
   return undefined;
 }

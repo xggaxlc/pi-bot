@@ -116,7 +116,7 @@ test('edit: a mixed-encoding file is refused explicitly instead of being rewritt
   );
 });
 
-test('read: an `@`-prefixed path is probed as the file the tool actually reads (review §2-1)', async () => {
+test('read: an `@`-prefixed path is probed as the file the tool actually reads (review §2-1)', { skip: noLegacyCodePage }, async () => {
   fs.writeFileSync(path.join(dir, 'at-read.txt'), GBK('中文' + NL + 'abc' + NL));
   const result = await readTool.execute({ path: '@at-read.txt' }, api, ctx);
   assert.equal(textOf(result), '中文' + NL + 'abc' + NL);
@@ -127,7 +127,7 @@ test('read: an `@`-prefixed path is probed as the file the tool actually reads (
   );
 });
 
-test('edit: an `@`-prefixed path writes GBK back instead of U+FFFD (review §2-1)', async () => {
+test('edit: an `@`-prefixed path writes GBK back instead of U+FFFD (review §2-1)', { skip: noLegacyCodePage }, async () => {
   const target = path.join(dir, 'at-edit.txt');
   fs.writeFileSync(target, GBK('中文 abc 中文' + NL));
   const result = await editTool.execute(
@@ -163,4 +163,62 @@ test('grep: skipping the legacy probe keeps an ASCII match in a GBK file', async
     output: Array<{ text: string }>;
   };
   assert.match(result.output.map((item) => item.text).join('\n'), /abc/);
+});
+/**
+ * The same env, with `readBinaryFile` counted.
+ *
+ * The probe used to open-and-read **every** file `read`/`edit` touched, on every platform, to decide whether the file
+ * might be in a legacy code page. On POSIX that decision cannot change anything (there is no code page), so the cost
+ * has to be observable in a test: a whole-file read is what made `read limit=1` on a 1 MB log as slow as `cat`
+ * (review §2-2).
+ */
+function countingEnv(): { env: unknown; seen: { calls: number; bytes: number } } {
+  const seen = { calls: 0, bytes: 0 };
+  const wrapped = new Proxy(env, {
+    get(target, prop, receiver) {
+      if (prop === 'readBinaryFile') {
+        return async (pathArg: string, argCtx: unknown) => {
+          const res = await (target as unknown as {
+            readBinaryFile: (pathArg: string, argCtx: unknown) => Promise<{ ok: boolean; value?: Uint8Array }>;
+          }).readBinaryFile(pathArg, argCtx);
+          seen.calls += 1;
+          if (res.ok && res.value) seen.bytes += res.value.length;
+          return res;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { env: wrapped, seen };
+}
+
+const apiFor = (target: unknown): never => ({ env: target, diagnostic: () => {}, output: () => {} }) as never;
+
+test('read: a plain UTF-8 file is not read whole just to probe it (POSIX, review §2-2)', async () => {
+  // On Windows the probe legitimately reads the file: without a code page we cannot tell GBK from UTF-8.
+  if (process.platform === 'win32') return;
+  fs.writeFileSync(path.join(dir, 'big-utf8.txt'), 'line' + NL + 'x'.repeat(200_000) + NL);
+  const counted = countingEnv();
+  const result = await readTool.execute({ path: 'big-utf8.txt', limit: 1 }, apiFor(counted.env), ctx);
+  assert.equal(textOf(result), 'line', 'the tool still reads the file; only the probe must not');
+  assert.deepEqual(
+    counted.seen,
+    { calls: 0, bytes: 0 },
+    `the probe must cost at most the 4 BOM bytes, not the whole file: ${JSON.stringify(counted.seen)}`,
+  );
+});
+
+test('read: a UTF-16LE file with a BOM is decoded, and says it was identified by the BOM (review §2-6)', async () => {
+  const bytesFor = (text: string): Buffer => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  fs.writeFileSync(path.join(dir, 'utf16-read.txt'), bytesFor('中文 abc' + NL));
+  const counted = countingEnv();
+  const result = await readTool.execute({ path: 'utf16-read.txt' }, apiFor(counted.env), ctx);
+  assert.equal(textOf(result), '中文 abc' + NL);
+  assert.equal(counted.seen.calls, 1, 'a BOM file is the case the probe exists for: it may read it');
+  const diagnostics = (result as { diagnostics?: Array<{ message: string }> }).diagnostics ?? [];
+  assert.ok(
+    diagnostics.some((item) => /Decoded as utf-16le/.test(item.message) && /字节序标记/.test(item.message)),
+    JSON.stringify(diagnostics),
+  );
 });
