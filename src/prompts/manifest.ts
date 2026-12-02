@@ -22,6 +22,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/secrets',
   'kernel/send-file',
   'kernel/skills-index',
+  // 参数纪律（report_to_user 截断标记同一批）：四类高频参数校验失败，所有会话都渲染
+  'kernel/tool-args',
   'kernel/workspace-share',
   'memory/guide',
   'thread/dm',

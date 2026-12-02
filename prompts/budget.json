@@ -21,16 +21,17 @@
     "上调（feat/share-workspace，2026-11）：新增常驻工具 `share_workspace`（schema 进 tools 段，能力清单「沟通与投递」新增一行，主对话多一段 `kernel/workspace-share.md` 规则）。工具描述压在 90 字以内，规则细节在 kernel 段；按「实测 × 1.05 向上取整」重算：assistant-dm 19925 / dev-dm 20183 / subagent 19087 / work-order 19387 / routine 19943 → 20922 / 21193 / 20042 / 20357 / 20941。延迟集合没动：tools 段 29 → 30 个对象。",
     "调整（feat/p0-tool-tiering，2026-12）：`skill_list` / `skill_save` 下沉延迟后移除 `kernel/skills-index.md` 与 `SKILL_SAVE_HINT` 中的工具字面量点名，101 技能只列名字 1920 → 1921 字符，按「只列名字 × 1.1 向上取整」重算 `sections.skills-index`：2112 → 2114。",
     "下调（feat/p0-tool-friction，2026-12）：下沉 7 个低频工具（`skill_save` / `skill_list` / `share_workspace` / `stop_all_work` / `list_bots` / `todo_read` / `session_read`）并常驻提升 `remote_bash`，叠加工具参数/提示词精简（tools 段 30 → 24 个常驻对象，routine 31 → 25），按「实测 × 1.05 向上取整」向下棘轮收紧五个场景：assistant-dm 17955 / dev-dm 18213 / subagent 17177 / work-order 17477 / routine 18033 → 18853 / 19124 / 18036 / 18351 / 18935。",
-    "调整（feat/p0-tool-friction 应急恢复，2026-12）：将 `stop_all_work` 恢复为常驻工具作为应急停止手段（其余 6 个低频工具仍保持延迟；tools 段 24 → 25 个常驻对象，routine 25 → 26），按「实测 × 1.05 向上取整」重算：assistant-dm 18245 / dev-dm 18503 / subagent 17445 / work-order 17745 / routine 18301 → 19158 / 19429 / 18318 / 18633 / 19217（仍低于 master 基线）。"
+    "调整（feat/p0-tool-friction 应急恢复，2026-12）：将 `stop_all_work` 恢复为常驻工具作为应急停止手段（其余 6 个低频工具仍保持延迟；tools 段 24 → 25 个常驻对象，routine 25 → 26），按「实测 × 1.05 向上取整」重算：assistant-dm 18245 / dev-dm 18503 / subagent 17445 / work-order 17745 / routine 18301 → 19158 / 19429 / 18318 / 18633 / 19217（仍低于 master 基线）。",
+    "上调（PR #598，2026-12）：新增 `prompts/kernel/tool-args.md`（四句参数纪律，覆盖 `memory` / `report_to_user` / `todo_update` / `remote_bash` 四类高频参数校验失败；挂在能力清单那句之后，所有挂工具的会话都渲染，system 段约 +310 字符）。**基线是 #597 合并后的 master（19158 / 19429 / 18318 / 18633 / 19217）**，按「实测 × 1.05 向上取整」重算：assistant-dm 18557 / dev-dm 18815 / subagent 17757 / work-order 18057 / routine 18613 → 19485 / 19756 / 18645 / 18960 / 19544。"
   ],
   "sections": {
     "skills-index": 2114
   },
   "scenarios": {
-    "assistant-dm": 19158,
-    "dev-dm": 19429,
-    "subagent": 18318,
-    "work-order": 18633,
-    "routine": 19217
+    "assistant-dm": 19485,
+    "dev-dm": 19756,
+    "subagent": 18645,
+    "work-order": 18960,
+    "routine": 19544
   }
 }
