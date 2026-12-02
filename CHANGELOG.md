@@ -8,6 +8,28 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.22 — 2026-12-02
+
+### 更新内容
+
+- **Windows 上「立即更新」不再一启动就失败**：npm 在 Windows 上是 `npm.cmd`，Node 直接起会报 `spawn npm ENOENT`，升级里的 typecheck / 依赖 / 构建三步全挂；现在统一解析成 `.cmd` 交给 `cmd.exe` 执行。
+- **Windows 每日备份修好**：GNU tar 把归档路径里的 `C:` 当成远程主机，备份从未成功；归档名改成相对路径 + `cwd`，GNU tar 与 bsdtar 都能跑，自检也不再被 CRLF 成员名误判。
+- **Windows 升级/重启不再弹黑框**：去掉 `detached + shell` 的组合，优先直接起 node（tsx loader 或 npm-cli.js），只有最后回退才走 `cmd.exe` 且不 detached。
+- 以上都是 Windows 专属；macOS / Linux 的升级、备份、启动路径逐字节未变（我们单独核过）。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无配置迁移。
+- 本次只改 Windows 分支与每日备份的 tar 参数；macOS / Linux 升级、备份、启动行为不变，不需要强制刷新前端。
+
+### 技术细节
+
+- #600（外部贡献 @tiderjian）：新增 `src/cli/spawn-command.ts`——win32 按 PATH + PATHEXT 解析，`.cmd` / `.bat` 走 `cmd.exe /d /s /c`，POSIX 原样返回；`daemon.ts` 启动回退扩到五档，`detached` 只给 node 直起；`maintenance.ts` 归档名改相对路径 + `cwd`，`tar -tf` 剥 CR；`MaintenanceDeps.tar` 签名加 `cwd`。
+- 我们的核验口径：POSIX 分支逐条对照——`resolveSpawnCommand` 非 win32 不探测文件系统（单测钉住）、`daemon` 改动全在 win32 函数、`stopDaemon` / `restartDaemon` 零改动、Linux 上真跑两轮备份成员列表与旧命令行完全一致。
+- Windows 专属路径（PATHEXT 解析、cmd 引号、不弹窗的 EnumWindows 对照）由贡献者在 Windows 11 真机验证，我们不在 Windows 上复验。
+- 发版门禁（e30ad0a2）：`npm run check` 3333 tests / 3321 pass / 0 fail / 12 skipped；`test:empty-home` 同数；lint 7 warnings / 0 errors；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.21 — 2026-12-02
 
 ### 更新内容
