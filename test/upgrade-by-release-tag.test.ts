@@ -34,7 +34,7 @@ function changelogFor(...versions: Array<[string, { user?: string[]; upgrade?: s
       const user = (sections.user ?? []).map((line) => `- ${line}`).join('\n');
       const upgrade = (sections.upgrade ?? []).map((line) => `- ${line}`).join('\n');
       const internal = (sections.internal ?? []).map((line) => `- ${line}`).join('\n');
-      return `## v${version.replace(/^v/, '')} — 2026-01-01\n\n### 用户可见\n\n${user}\n\n### 升级须知\n\n${upgrade}\n\n### 内部\n\n${internal}\n`;
+      return `## v${version.replace(/^v/, '')} — 2026-01-01\n\n### 更新内容\n\n${user}\n\n### 升级须知\n\n${upgrade}\n\n### 技术细节\n\n${internal}\n`;
     })
     .join('\n');
 }
@@ -511,13 +511,13 @@ test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题�
   const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
     'features/settings/about/VersionStatusCard',
   );
-  const raw = '## v1.1.0 — 2026-01-01\n\n### 用户可见\n\n- **awesome** feature\n\n### 升级须知\n\n- read this first\n\n### 内部\n\n- should stay visible\n';
+  const raw = '## v1.1.0 — 2026-01-01\n\n### 更新内容\n\n- **awesome** feature\n\n### 升级须知\n\n- read this first\n\n### 技术细节\n\n- should stay visible\n';
   const changelogHtml = await renderUi(h(ChangelogCard, { changelogText: raw, hasUpdate: true }));
   // 真标题：版本行是 h2，三段小标题是 h3（InlineMarkdown 会把标题降成行内加粗，满足不了这里）。
   assert.match(changelogHtml, /<h2>v1\.1\.0 — 2026-01-01<\/h2>/);
-  assert.match(changelogHtml, /<h3>用户可见<\/h3>/);
+  assert.match(changelogHtml, /<h3>更新内容<\/h3>/);
   assert.match(changelogHtml, /<h3>升级须知<\/h3>/);
-  assert.match(changelogHtml, /<h3>内部<\/h3>/);
+  assert.match(changelogHtml, /<h3>技术细节<\/h3>/);
   // 条目渲染成列表项，粗体真的生效。
   assert.match(changelogHtml, /<li><strong>awesome<\/strong> feature<\/li>/);
   assert.match(changelogHtml, /<li>read this first<\/li>/);
