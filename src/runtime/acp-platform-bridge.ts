@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BACKGROUND_CONTEXT, awaitWithContext, withAbortSignal } from '@earendil-works/chord/context';
 import type { McpServerStdio } from '@agentclientprotocol/sdk';
 import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 import { PATHS } from '../config.js';
@@ -15,6 +16,7 @@ import {
   type ScheduledTaskRun,
 } from '../domain/types.js';
 import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
+import { wrapExternal } from '../plugins/external-content.js';
 import { executeRemoteBash, formatEnvListText, resolveRemoteEnvironment } from '../plugins/remote-tools.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';
@@ -43,6 +45,11 @@ const BRIDGE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 /** 审批卡等多久；超时按拒绝处理并撤回卡片（fail-closed，绝不“先跑后批”）。 */
 const ACP_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 const ACP_APPROVAL_POLL_MS = 250;
+/** 外部 ACP 客户端单次 MCP 调用通常有 3 分钟超时；桥接等待最多 120 秒，超窗自动转托管返 jobId。 */
+const DEFAULT_REMOTE_SYNC_WAIT_MS = 120 * 1000;
+const REMOTE_JOB_TAIL_CHARS = 4096;
+const COMPLETED_REMOTE_JOB_TTL_MS = 10 * 60 * 1000;
+const MAX_COMPLETED_REMOTE_JOBS_PER_CONV = 20;
 
 const ROUTINE_WORKER_REFUSAL =
   '不能在定时任务执行会话内部新建、修改、触发或删除定时任务（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
@@ -60,6 +67,8 @@ export interface AcpPlatformBridgeOptions {
   onRoutineComplete?: (conversationId: string, completion: RoutineCompletion) => void;
   /** 审批卡等多久（测试用；默认 `ACP_APPROVAL_WAIT_MS`）。 */
   approvalWaitMs?: number;
+  /** `remote_bash` 单次 MCP 同步等待上限（毫秒；默认 120s，超窗转后台返 jobId）。 */
+  remoteSyncWaitMs?: number;
   /** `acp.json` 的自定义路径（测试 / `PI_ACP_CONFIG_PATH`）；与 `AcpDirectChatRunner` 用同一份配置。 */
   acpConfigPath?: string;
   /** 桥 token 有效期（测试用；默认 `BRIDGE_TOKEN_TTL_MS`，轮换点是它的一半）。 */
@@ -149,11 +158,46 @@ function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<str
   return allowed;
 }
 
-function delay(ms: number): Promise<void> {
+function delayWithSignals(ms: number, ...signals: Array<AbortSignal | undefined>): Promise<void> {
+  const activeSignals = signals.filter((sig): sig is AbortSignal => Boolean(sig));
+  if (activeSignals.some((sig) => sig.aborted)) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const sig of activeSignals) sig.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
     timer.unref?.();
+    for (const sig of activeSignals) sig.addEventListener('abort', finish, { once: true });
   });
+}
+
+type HostedRemoteJobPhase = 'waiting_approval' | 'running' | 'completed' | 'cancelled';
+
+interface HostedRemoteBashJob {
+  readonly id: string;
+  readonly conversationId: string;
+  readonly botId: string;
+  readonly machine: string;
+  readonly command: string;
+  readonly createdAt: number;
+  readonly abortController: AbortController;
+  phase: HostedRemoteJobPhase;
+  finishedAt?: number;
+  liveTail: string;
+  finalResult?: BridgeToolResult;
+  donePromise: Promise<BridgeToolResult>;
+  readonly waiters: Set<() => void>;
+}
+
+function appendBoundedTail(current: string, chunk: string): string {
+  if (!chunk) return current;
+  const combined = current + chunk;
+  return combined.length > REMOTE_JOB_TAIL_CHARS ? combined.slice(-REMOTE_JOB_TAIL_CHARS) : combined;
 }
 
 function formatTs(ts: number | null | undefined, tz?: string): string {
@@ -319,24 +363,36 @@ function buildToolDefinitions(): McpToolDef[] {
     },
     {
       name: 'remote_bash',
-      description: renderPrompt('tools/remote_bash').trim(),
+      description: [
+        renderPrompt('tools/remote_bash').trim(),
+        '为避开外部会话 3 分钟单次 MCP 超时，桥接层单次最多同步等待 120 秒；若审批或命令执行未完成，会自动转后台托管并返回 jobId。',
+        '传 jobId 并配合 action="wait"（继续等待）、"status"（查看最新输出尾部）或 "cancel"（取消并终止远端进程组）。',
+      ].join(' '),
       inputSchema: {
         type: 'object',
         properties: {
           machine: {
             type: 'string',
-            description: '远程机器的 ID 或名称（必填，如 jp-arm、mac），放在参数最前。',
+            description: '新建执行时必填：远程机器的 ID 或名称（如 jp-arm、mac），放在参数最前。',
           },
           command: {
             type: 'string',
-            description: '要在远程机器上执行的 bash 命令。',
+            description: '新建执行时必填：要在远程机器上执行的 bash 命令。',
           },
           timeout: {
             type: 'number',
-            description: '可选超时秒数，默认 600 秒。',
+            description: '可选总超时秒数，默认 600 秒（不限制分窗接力，仅控制远端命令自身总上限）。',
+          },
+          jobId: {
+            type: 'string',
+            description: '可选：对已转后台托管的远程任务续等、查状态或取消；传入后无需重复填 machine / command。',
+          },
+          action: {
+            type: 'string',
+            enum: ['wait', 'status', 'cancel'],
+            description: '配合 jobId 使用：wait（默认，继续等一个窗口或至完成）、status（立即看状态与最新输出）、cancel（终止任务）。',
           },
         },
-        required: ['machine', 'command'],
       },
     },
     {
@@ -658,6 +714,9 @@ export class AcpPlatformBridge {
   private readonly tokensByValue = new Map<string, BridgeToken>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
   private readonly turnAborts = new Map<string, AbortSignal>();
+  private readonly turnAbortListeners = new Map<string, { signal: AbortSignal; listener: () => void }>();
+  /** 桥接层托管的远程命令（按 conversationId 严格隔离）。 */
+  private readonly remoteJobs = new Map<string, HostedRemoteBashJob>();
   private server: http.Server | undefined;
   private startPromise: Promise<string> | undefined;
 
@@ -672,6 +731,10 @@ export class AcpPlatformBridge {
 
   private get tokenRotateAfterMs(): number {
     return this.tokenTtlMs / 2;
+  }
+
+  private get remoteSyncWaitMs(): number {
+    return Math.max(10, this.options.remoteSyncWaitMs ?? DEFAULT_REMOTE_SYNC_WAIT_MS);
   }
 
   private ensureListening(): Promise<string> {
@@ -764,25 +827,65 @@ export class AcpPlatformBridge {
    * 同一会话同时只有一轮在跑，所以一个槽位就够。
    */
   trackTurnAbort(conversationId: string, signal: AbortSignal): void {
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev) {
+      prev.signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
     this.turnAborts.set(conversationId, signal);
+    const listener = () => {
+      this.cancelJobsForConversation(conversationId);
+    };
+    if (signal.aborted) {
+      listener();
+    } else {
+      signal.addEventListener('abort', listener, { once: true });
+      this.turnAbortListeners.set(conversationId, { signal, listener });
+    }
   }
 
   clearTurnAbort(conversationId: string, signal: AbortSignal): void {
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev && prev.signal === signal) {
+      signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
     if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
   }
 
   revokeConversation(conversationId: string): void {
     const existing = this.sessionsByConversation.get(conversationId);
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev) {
+      prev.signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
     this.turnAborts.delete(conversationId);
+    this.cancelJobsForConversation(conversationId);
+    for (const [jobId, job] of this.remoteJobs.entries()) {
+      if (job.conversationId === conversationId && job.finalResult) {
+        this.remoteJobs.delete(jobId);
+      }
+    }
     if (!existing) return;
     this.sessionsByConversation.delete(conversationId);
     this.tokensByValue.delete(existing.token);
   }
 
   async dispose(): Promise<void> {
+    for (const { signal, listener } of this.turnAbortListeners.values()) {
+      signal.removeEventListener('abort', listener);
+    }
+    this.turnAbortListeners.clear();
     this.sessionsByConversation.clear();
     this.tokensByValue.clear();
     this.turnAborts.clear();
+    for (const job of this.remoteJobs.values()) {
+      if (!job.finalResult) {
+        this.abortRemoteJob(this.getServices(), job);
+      }
+    }
+    this.remoteJobs.clear();
     this.startPromise = undefined;
     const server = this.server;
     this.server = undefined;
@@ -1160,6 +1263,12 @@ export class AcpPlatformBridge {
     context: AcpBridgeSessionContext,
     args: Record<string, unknown>,
   ): Promise<BridgeToolResult> {
+    const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+    if (jobId) {
+      const action = typeof args.action === 'string' && args.action.trim() ? args.action.trim() : 'wait';
+      return await this.handleRemoteBashJobAction(services, context, jobId, action);
+    }
+
     const machine = typeof args.machine === 'string' ? args.machine.trim() : '';
     const command = typeof args.command === 'string' ? args.command : '';
     if (!machine) {
@@ -1167,6 +1276,12 @@ export class AcpPlatformBridge {
     }
     if (!command.trim()) {
       return { text: 'Error: command 必填', isError: true };
+    }
+    if (
+      args.timeout !== undefined &&
+      (typeof args.timeout !== 'number' || !Number.isFinite(args.timeout) || args.timeout <= 0)
+    ) {
+      return { text: `timeout 需要是正的秒数，收到 ${args.timeout}`, isError: true };
     }
     // 先确认机器存在且未停用：审批卡不该为一条注定失败的调用弹给用户。
     try {
@@ -1187,28 +1302,272 @@ export class AcpPlatformBridge {
         isError: true,
       };
     }
-    if (verdict.decision === 'ask') {
-      const gate = await this.awaitRemoteApproval(services, context, verdict, args);
-      if (gate.status !== 'approved') return { text: gate.message, isError: true };
-    }
 
-    const res = await executeRemoteBash({
-      services,
+    const job = this.launchRemoteBashJob(services, context, machine, command, verdict, args);
+    return await this.awaitRemoteBashWindow(job);
+  }
+
+  private launchRemoteBashJob(
+    services: PluginServices,
+    context: AcpBridgeSessionContext,
+    machine: string,
+    command: string,
+    verdict: { decision: string; capability: string; reason: string },
+    args: Record<string, unknown>,
+  ): HostedRemoteBashJob {
+    this.pruneRemoteJobs(context.conversationId);
+    const id = `rj_${crypto.randomBytes(6).toString('hex')}`;
+    const abortController = new AbortController();
+    let resolveDone!: (result: BridgeToolResult) => void;
+    const donePromise = new Promise<BridgeToolResult>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const job: HostedRemoteBashJob = {
+      id,
       conversationId: context.conversationId,
+      botId: context.botId,
       machine,
       command,
-      timeout: args.timeout as number | undefined,
+      createdAt: Date.now(),
+      abortController,
+      phase: verdict.decision === 'ask' ? 'waiting_approval' : 'running',
+      liveTail: '',
+      donePromise,
+      waiters: new Set(),
+    };
+    this.remoteJobs.set(id, job);
+
+    const finish = (phase: 'completed' | 'cancelled', result: BridgeToolResult) => {
+      if (job.finalResult) return;
+      job.phase = phase;
+      job.finishedAt = Date.now();
+      job.finalResult = result;
+      for (const wake of job.waiters) wake();
+      job.waiters.clear();
+      resolveDone(result);
+      this.pruneRemoteJobs(context.conversationId);
+    };
+
+    void (async () => {
+      try {
+        if (verdict.decision === 'ask') {
+          const gate = await this.awaitRemoteApproval(
+            services,
+            context,
+            verdict,
+            args,
+            abortController.signal,
+          );
+          if (gate.status !== 'approved') {
+            finish(abortController.signal.aborted ? 'cancelled' : 'completed', {
+              text: gate.message,
+              isError: true,
+            });
+            return;
+          }
+        }
+
+        if (abortController.signal.aborted) {
+          finish('cancelled', { text: '远程命令已取消，未执行。', isError: true });
+          return;
+        }
+
+        job.phase = 'running';
+        const execCtx = withAbortSignal(abortController.signal, BACKGROUND_CONTEXT);
+        const execPromise = executeRemoteBash({
+          services,
+          conversationId: context.conversationId,
+          machine,
+          command,
+          timeout: args.timeout as number | undefined,
+          ctx: execCtx,
+          onOutput: (chunk) => {
+            job.liveTail = appendBoundedTail(job.liveTail, chunk);
+          },
+        });
+        execPromise.catch(() => {});
+
+        const res = await awaitWithContext(execPromise, execCtx);
+        if (abortController.signal.aborted) {
+          finish('cancelled', {
+            text: `后台远程任务 ${job.id} 已取消，已尝试终止远端进程组。`,
+            isError: true,
+          });
+          return;
+        }
+
+        // 执行后留一行审计：与原生工具同一个 capability，额外记下发到哪台机器、放行方式。
+        services.db.audit({
+          botId: context.botId,
+          conversationId: context.conversationId,
+          tool: 'remote_bash',
+          capability: verdict.capability,
+          decision: 'allow',
+          detail: `${verdict.decision === 'ask' ? '审批后执行' : '策略放行'}：[ssh:${machine}] ${command.slice(0, 120)}`,
+        });
+        finish('completed', res);
+      } catch (error) {
+        if (abortController.signal.aborted) {
+          finish('cancelled', {
+            text: `后台远程任务 ${job.id} 已取消，已尝试终止远端进程组。`,
+            isError: true,
+          });
+          return;
+        }
+        finish('completed', {
+          text: error instanceof Error ? error.message : String(error),
+          isError: true,
+        });
+      }
+    })();
+
+    return job;
+  }
+
+  private async handleRemoteBashJobAction(
+    services: PluginServices,
+    context: AcpBridgeSessionContext,
+    jobId: string,
+    action: string,
+  ): Promise<BridgeToolResult> {
+    this.pruneRemoteJobs(context.conversationId);
+    const job = this.remoteJobs.get(jobId);
+    if (!job || job.conversationId !== context.conversationId) {
+      return {
+        text: `Error: 未找到属于当前会话的后台远程任务 "${jobId}"（可能已完成过久被清理或会话已重置）。`,
+        isError: true,
+      };
+    }
+
+    if (action === 'status') {
+      return job.finalResult ?? this.formatRemoteJobProgress(job);
+    }
+    if (action === 'wait') {
+      return await this.awaitRemoteBashWindow(job);
+    }
+    if (action === 'cancel') {
+      if (job.finalResult) {
+        return {
+          text: `后台远程任务 ${job.id} 已结束（状态: ${job.phase}），无需再取消。\n\n${job.finalResult.text}`,
+          ...(job.finalResult.isError ? { isError: true } : {}),
+        };
+      }
+      this.abortRemoteJob(services, job);
+      await Promise.race([job.donePromise, delayWithSignals(300)]);
+      return {
+        text: `已取消后台远程任务 ${job.id}（已通知终止远端进程组并撤回未审批卡片）。`,
+      };
+    }
+    return {
+      text: `Error: 不支持的 action="${action}"（仅支持 wait / status / cancel）。`,
+      isError: true,
+    };
+  }
+
+  private async awaitRemoteBashWindow(job: HostedRemoteBashJob): Promise<BridgeToolResult> {
+    if (job.finalResult) return job.finalResult;
+    const waitMs = this.remoteSyncWaitMs;
+    const turnSignal = this.turnAborts.get(job.conversationId);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        job.waiters.delete(done);
+        turnSignal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, waitMs);
+      timer.unref?.();
+      job.waiters.add(done);
+      if (job.finalResult || turnSignal?.aborted) {
+        done();
+        return;
+      }
+      turnSignal?.addEventListener('abort', done, { once: true });
     });
-    // 执行后留一行审计：与原生工具同一个 capability，额外记下发到哪台机器、放行方式。
-    services.db.audit({
-      botId: context.botId,
-      conversationId: context.conversationId,
-      tool: 'remote_bash',
-      capability: verdict.capability,
-      decision: 'allow',
-      detail: `${verdict.decision === 'ask' ? '审批后执行' : '策略放行'}：[ssh:${machine}] ${command.slice(0, 120)}`,
-    });
-    return res;
+    if (turnSignal?.aborted || job.abortController.signal.aborted) {
+      await Promise.race([job.donePromise, delayWithSignals(100)]);
+      return job.finalResult ?? { text: `后台远程任务 ${job.id} 已中止。`, isError: true };
+    }
+    return job.finalResult ?? this.formatRemoteJobProgress(job);
+  }
+
+  private formatRemoteJobProgress(job: HostedRemoteBashJob): BridgeToolResult {
+    const elapsedSec = Math.max(1, Math.round((Date.now() - job.createdAt) / 1000));
+    const syncSec = Math.max(1, Math.round(this.remoteSyncWaitMs / 1000));
+    if (job.phase === 'waiting_approval') {
+      return {
+        text: [
+          '[remote_bash 后台托管中]',
+          `- jobId: ${job.id}`,
+          `- 状态: waiting_approval（等待用户审批，已等待约 ${elapsedSec} 秒）`,
+          `- 机器: ${job.machine}`,
+          `- 说明: 为避免触发外部会话 3 分钟单次 MCP 超时（当前单次等待上限 ${syncSec} 秒），审批卡仍在后台有效等待中；请调用 remote_bash({ jobId: "${job.id}", action: "wait" }) 继续等待用户确认并拿到执行结果，或用 action: "cancel" 取消。`,
+        ].join('\n'),
+      };
+    }
+    const lines = [
+      '[remote_bash 后台托管中]',
+      `- jobId: ${job.id}`,
+      `- 状态: running（远端命令仍在执行，已持续约 ${elapsedSec} 秒）`,
+      `- 机器: ${job.machine}`,
+      `- 说明: 为避免触发外部会话 3 分钟单次 MCP 超时（当前单次等待上限 ${syncSec} 秒），远端命令保持在进程组托管运行未中断；如需拿到完整输出，请调用 remote_bash({ jobId: "${job.id}", action: "wait" }) 接力等待下一个窗口，或用 action: "status" / "cancel"。`,
+    ];
+    if (job.liveTail) {
+      lines.push(
+        '',
+        wrapExternal(job.liveTail, {
+          source: 'remote_bash',
+          attrs: { machine: job.machine, command: job.command },
+        }),
+      );
+    }
+    return { text: lines.join('\n') };
+  }
+
+  private abortRemoteJob(services: PluginServices | undefined, job: HostedRemoteBashJob): void {
+    if (job.finalResult) return;
+    const wasWaitingApproval = job.phase === 'waiting_approval';
+    if (!job.abortController.signal.aborted) {
+      job.abortController.abort();
+    }
+    if (wasWaitingApproval && services) {
+      this.releaseApprovals(services, job.conversationId);
+    }
+  }
+
+  private cancelJobsForConversation(conversationId: string): void {
+    const services = this.getServices();
+    for (const job of this.remoteJobs.values()) {
+      if (job.conversationId === conversationId && !job.finalResult) {
+        this.abortRemoteJob(services, job);
+      }
+    }
+  }
+
+  private pruneRemoteJobs(conversationId: string): void {
+    const now = Date.now();
+    const completedForConv: HostedRemoteBashJob[] = [];
+    for (const [jobId, job] of this.remoteJobs.entries()) {
+      if (!job.finalResult || job.finishedAt === undefined) continue;
+      if (now - job.finishedAt > COMPLETED_REMOTE_JOB_TTL_MS) {
+        this.remoteJobs.delete(jobId);
+        continue;
+      }
+      if (job.conversationId === conversationId) {
+        completedForConv.push(job);
+      }
+    }
+    if (completedForConv.length > MAX_COMPLETED_REMOTE_JOBS_PER_CONV) {
+      completedForConv.sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));
+      const excess = completedForConv.length - MAX_COMPLETED_REMOTE_JOBS_PER_CONV;
+      for (let i = 0; i < excess; i += 1) {
+        this.remoteJobs.delete(completedForConv[i]!.id);
+      }
+    }
   }
 
   /** 审批卡创建 + 等回执；每一条失败路径都是“不执行”。 */
@@ -1217,6 +1576,7 @@ export class AcpPlatformBridge {
     context: AcpBridgeSessionContext,
     verdict: { capability: string; reason: string },
     args: Record<string, unknown>,
+    jobAbortSignal?: AbortSignal,
   ): Promise<{ status: 'approved' } | { status: 'refused'; message: string }> {
     const request = {
       conversationId: context.conversationId,
@@ -1241,7 +1601,12 @@ export class AcpPlatformBridge {
     if (deferred.status === 'approved') return { status: 'approved' };
 
     const approval = deferred.approval;
-    const decision = await this.waitForApproval(services, context.conversationId, approval.id);
+    const decision = await this.waitForApproval(
+      services,
+      context.conversationId,
+      approval.id,
+      jobAbortSignal,
+    );
     if (decision === 'allowed') return { status: 'approved' };
     if (decision === 'denied') {
       return {
@@ -1263,24 +1628,25 @@ export class AcpPlatformBridge {
     services: PluginServices,
     conversationId: string,
     approvalId: string,
+    jobAbortSignal?: AbortSignal,
   ): Promise<'allowed' | 'denied' | 'aborted' | 'timeout'> {
     const waitMs = Math.max(1, this.options.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS);
     const deadline = Date.now() + waitMs;
-    const signal = this.turnAborts.get(conversationId);
     for (;;) {
+      const signal = this.turnAborts.get(conversationId);
+      if (signal?.aborted || jobAbortSignal?.aborted) {
+        this.releaseApprovals(services, conversationId);
+        return 'aborted';
+      }
       const row = services.db.getApproval(approvalId);
       if (!row) return 'denied';
       if (row.status === 'allowed') return 'allowed';
       if (row.status === 'denied' || row.status === 'expired') return 'denied';
-      if (signal?.aborted) {
-        this.releaseApprovals(services, conversationId);
-        return 'aborted';
-      }
       if (Date.now() >= deadline) {
         this.releaseApprovals(services, conversationId);
         return 'timeout';
       }
-      await delay(ACP_APPROVAL_POLL_MS);
+      await delayWithSignals(ACP_APPROVAL_POLL_MS, signal, jobAbortSignal);
     }
   }
 

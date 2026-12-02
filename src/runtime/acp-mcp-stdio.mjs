@@ -2,8 +2,10 @@ import readline from 'node:readline';
 
 const baseUrl = (process.env.PI_BOT_ACP_MCP_URL || '').replace(/\/+$/, '');
 const token = process.env.PI_BOT_ACP_MCP_TOKEN || '';
+const shutdownController = new AbortController();
 
 function writeMessage(payload) {
+  if (process.stdout.destroyed) return;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
 }
 
@@ -28,6 +30,7 @@ async function callBridge(endpoint, body) {
       authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(body ?? {}),
+    signal: shutdownController.signal,
   });
   const text = await res.text();
   let parsed = {};
@@ -50,8 +53,7 @@ const rl = readline.createInterface({
   crlfDelay: Infinity,
 });
 
-// Serialize requests cleanly so responses match arrival order.
-let chain = Promise.resolve();
+
 
 async function handleLine(line) {
   const trimmed = line.trim();
@@ -120,6 +122,11 @@ async function handleLine(line) {
   }
 }
 
+// Dispatch concurrently by JSON-RPC id so a slow remote_bash call does not stall lightweight calls.
 rl.on('line', (line) => {
-  chain = chain.then(() => handleLine(line));
+  void handleLine(line);
+});
+
+rl.once('close', () => {
+  shutdownController.abort();
 });
