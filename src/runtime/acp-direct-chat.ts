@@ -124,40 +124,130 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'routine_complete',
 ]);
 
-function extractKnownPlatformToolName(raw?: string): string | undefined {
-  if (!raw) return undefined;
+const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
+  // 计划与步骤更新
+  update_steps: 'acp_plan',
+  update_plan: 'acp_plan',
+  todo_write: 'acp_plan',
+  todo_update: 'acp_plan',
+  write_todos: 'acp_plan',
+  taskcreate: 'acp_plan',
+  taskupdate: 'acp_plan',
+  todo_read: 'todo_read',
+  tasklist: 'todo_read',
+  taskget: 'todo_read',
+  // 提问与子智能体
+  ask_question: 'acp_ask',
+  askuserquestion: 'acp_ask',
+  request_user_input: 'acp_ask',
+  invoke_subagent: 'acp_subagent',
+  delegate_subagent: 'acp_subagent',
+  // 常见读写与检索工具
+  list_dir: 'list_dir',
+  list_directory: 'list_dir',
+  ls: 'list_dir',
+  glob: 'glob',
+  find_by_name: 'glob',
+  find_files: 'glob',
+  grep: 'grep',
+  grep_search: 'grep',
+  search_files: 'grep',
+  ripgrep: 'grep',
+  read: 'read',
+  read_file: 'read',
+  view_file: 'read',
+  write: 'write',
+  write_file: 'write',
+  write_to_file: 'write',
+  create_file: 'write',
+  edit: 'edit',
+  edit_file: 'edit',
+  replace_file_content: 'edit',
+  multi_replace_file_content: 'edit',
+  multiedit: 'edit',
+  web_search: 'web_search',
+  search_web: 'web_search',
+  web_fetch: 'web_fetch',
+  fetch_url: 'web_fetch',
+  read_url_content: 'web_fetch',
+  bash: 'bash',
+  run_command: 'bash',
+  shell: 'bash',
+  command_status: 'bash',
+  skill_list: 'skill_list',
+  skill_read: 'skill_read',
+  skill_save: 'skill_save',
+  tool_search: 'tool_search',
+};
+
+function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] {
+  if (!raw) return [];
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (KNOWN_PLATFORM_TOOL_NAMES.has(trimmed)) return trimmed;
-  const segments = trimmed.split(/[/:]/).map((s) => s.trim()).filter(Boolean);
+  if (!trimmed) return [];
+  const base = allowWrapperTitle
+    ? trimmed.replace(/^(?:Run|Call)\s+/i, '').trim()
+    : trimmed;
+  if (!base || (allowWrapperTitle && /\s/.test(base))) return [];
+  const out: string[] = [base];
+  const segments = base.split(/[/:]/).map((s) => s.trim()).filter(Boolean);
   for (let i = segments.length - 1; i >= 0; i -= 1) {
-    const seg = segments[i]!.replace(/^mcp_+pibot[-_]platform_+/i, '');
-    if (KNOWN_PLATFORM_TOOL_NAMES.has(seg)) return seg;
+    out.push(segments[i]!);
+  }
+  return out;
+}
+
+function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): string | undefined {
+  for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(token)) return token;
+    const stripped = token.replace(/^mcp_+pibot[-_]platform_+/i, '');
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+  }
+  return undefined;
+}
+
+function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): string | undefined {
+  for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
+    const lower = token.toLowerCase();
+    const mapped = BUILTIN_ACP_TOOL_ALIASES[lower];
+    if (mapped) return mapped;
+    // 非平台 MCP 工具（如 mcp__playwright__click）：保留 mcp_ 前缀走「外部工具调用」
+    if (/^mcp_+/i.test(token) && !/^mcp_+pibot[-_]platform_+/i.test(token)) {
+      return token.replace(/^mcp_+/i, 'mcp_');
+    }
   }
   return undefined;
 }
 
 /**
- * 将 ACP `ToolKind` 或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名（确保工具标签门禁与 UI 展示一致）。
+ * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
+ * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
  */
 export function mapAcpToolKindToRegisteredName(kind?: string, name?: string, title?: string): string {
-  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title);
+  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title, true);
   if (known) return known;
+  const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(title, true);
+  if (builtin) return builtin;
   switch (kind) {
     case 'read':
       return 'read';
     case 'edit':
-    case 'delete':
-    case 'move':
       return 'edit';
+    case 'delete':
+      return 'acp_delete';
+    case 'move':
+      return 'acp_move';
     case 'execute':
       return 'bash';
     case 'search':
       return 'grep';
     case 'fetch':
       return 'web_fetch';
+    case 'think':
+      return 'acp_plan';
+    case 'switch_mode':
+      return 'acp_switch_mode';
     default:
-      return 'acp_run';
+      return 'acp_step';
   }
 }
 
@@ -181,6 +271,13 @@ function serializePreviewArgs(rawInput: unknown, title?: string): { args?: strin
   } catch {
     return {};
   }
+}
+
+function mergeTrackedToolInput(existing: TrackedDirectTool, rawInput: unknown): void {
+  const merged = serializePreviewArgs(rawInput, existing.title);
+  if (!merged.inputObj) return;
+  existing.inputObj = { ...existing.inputObj, ...merged.inputObj };
+  existing.args = serializePreviewArgs(existing.inputObj, existing.title).args;
 }
 
 interface TrackedDirectTool {
@@ -975,6 +1072,7 @@ export class AcpDirectChatRunner {
               });
             } else {
               existing.title = ev.title || existing.title;
+              if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput);
               if (ev.status === 'completed') existing.status = 'done';
               else if (ev.status === 'failed') {
                 existing.status = 'error';
@@ -988,6 +1086,7 @@ export class AcpDirectChatRunner {
             if (!existing) {
               run.toolOrder.push(ev.callId);
               const title = ev.title || ev.name || '外部步骤';
+              const serialized = serializePreviewArgs(ev.rawInput, title);
               run.toolsById.set(ev.callId, {
                 callId: ev.callId,
                 toolName: mappedName,
@@ -996,14 +1095,17 @@ export class AcpDirectChatRunner {
                 startedAt: Date.now(),
                 output: ev.output,
                 isError: ev.isError,
-                args: serializePreviewArgs(undefined, title).args,
-                inputObj: { title },
+                args: serialized.args,
+                inputObj: serialized.inputObj ?? { title },
               });
             } else {
               if (ev.title) existing.title = ev.title;
+              if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput); else if (ev.title && existing.inputObj) {
+                existing.inputObj.title = ev.title;
+              }
               if (ev.kind || ev.name || ev.title) {
                 const updatedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
-                if (updatedName !== 'acp_run' || ev.kind) existing.toolName = updatedName;
+                if (updatedName !== 'acp_step' || ev.kind) existing.toolName = updatedName;
               }
               if (ev.output !== undefined) existing.output = ev.output;
               if (ev.isError) existing.isError = true;

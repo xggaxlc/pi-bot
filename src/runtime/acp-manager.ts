@@ -164,6 +164,7 @@ export type AcpPromptStreamEvent =
       name?: string;
       kind?: string;
       status?: string;
+      rawInput?: unknown;
       output?: string;
       isError?: boolean;
     };
@@ -2093,6 +2094,7 @@ export class AcpClientManager {
           name: typeof update.name === 'string' && update.name ? update.name : undefined,
           kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
           status: typeof update.status === 'string' && update.status ? update.status : undefined,
+          ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
           output,
           isError: update.status === 'failed',
         });

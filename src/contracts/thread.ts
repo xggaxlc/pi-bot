@@ -90,6 +90,12 @@ export interface ThreadEntry {
    */
   toolArgsTruncated?: boolean;
   /**
+   * `tool` only: compact scalar preview extracted from oversized `toolArgs` when `toolArgs` itself is
+   * omitted from compact payloads (D264). Used only for row labels and one-line summaries — never
+   * shown or copied as complete parameters (`/content` still loads the real `toolArgs`).
+   */
+  toolArgsPreview?: Record<string, unknown>;
+  /**
    * `tool` only: this tool result is a hand-off between bots (`assign_task`).
    *
    * The verdict is decided **here and only here** — the server compares the tool name (a protocol field it already

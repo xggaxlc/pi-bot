@@ -73,7 +73,7 @@ test('isVisibleRunEntry 与 buildRunTranscriptView：过滤纯空占位并把连
   assert.equal(view.processLayout.anchors.size, 1, '4 个连续工具调用收拢为 1 个过程组');
   const group = Array.from(view.processLayout.anchors.values())[0] as any;
   assert.equal(group.toolCount, 4);
-  assert.deepEqual(group.toolLabels, ['文件读取', '终端命令调用', '定时任务收尾汇报']);
+  assert.deepEqual(group.toolLabels, ['读取文件', '执行本地命令', '定时任务收尾汇报']);
 });
 
 test('ScheduleRunTranscript：复现现场结构时绝不出现空卡片，长触发指令默认折叠，步骤收拢为过程组', async () => {
@@ -151,7 +151,7 @@ test('ScheduleRunTranscript：纯思考回合跟随 showThinking 走，不产生
       showThinking: false,
     }),
   );
-  assert.match(offHtml, /终端命令调用/, '工具组照旧展示');
+  assert.match(offHtml, /执行本地命令/, '工具组照旧展示');
   assert.equal((offHtml.match(/data-schedule-run-bubble="assistant"/g) ?? []).length, 1);
   assert.equal(offHtml.includes('已完成思考'), false);
 });

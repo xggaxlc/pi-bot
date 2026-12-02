@@ -11,6 +11,7 @@ import type {
   ThreadEntry,
   Topic,
 } from '../../../types';
+import type { LightboxImage } from '../../dialogs/ImageLightbox';
 import { api } from '../../../lib/api';
 import { subagentAsTask } from '../handoff/handoffDescribe';
 import { openWork } from '../../../store/state';
@@ -66,7 +67,7 @@ export function useChatAreaController({
 }: UseChatAreaControllerParams) {
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [queueExpanded, setQueueExpanded] = useState(false);
-  const [lightbox, setLightbox] = useState<{ entryId?: string; images?: ThreadAttachment[]; index: number } | null>(null);
+  const [lightbox, setLightbox] = useState<{ entryId?: string; images?: LightboxImage[]; index: number } | null>(null);
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
   const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);

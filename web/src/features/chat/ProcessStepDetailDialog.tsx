@@ -78,7 +78,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   if (!item) return null;
 
   const isThinking = item.kind === 'thinking';
-  const titleText = isThinking ? '思考过程' : getToolLabel(item.toolName);
+  const titleText = isThinking ? '思考过程' : getToolLabel(item.toolName, resolvedArgs ?? item.toolArgs ?? item.toolArgsPreview);
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
   const hasMultiple = items.length > 1;

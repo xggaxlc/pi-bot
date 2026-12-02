@@ -11,7 +11,6 @@ import {
   SendMode,
   SkillCatalog,
   SkillEntry,
-  ThreadAttachment,
   ThinkingLevel,
 } from '../../types';
 import { Composer } from './Composer';
@@ -28,6 +27,7 @@ import {
   type PendingAttachment,
 } from '../../lib/attachmentQueue';
 import { PendingAttachmentList } from './PendingAttachmentList';
+import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
@@ -311,7 +311,7 @@ export interface ChatInputBarProps {
   reply?: MessageReply;
   running?: boolean;
   onAbort?: () => Promise<void> | void;
-  onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+  onOpenLightbox?: (images: LightboxImage[], index: number) => void;
   onBeforeSend?: () => void;
   /** 打开设置的「模型厂商」页：没配模型时引导卡上的按钮用它（G-14）。 */
   onOpenProviders?: () => void;

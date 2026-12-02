@@ -287,6 +287,7 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
                 text={entry.text}
                 textChars={entry.textChars}
                 toolArgs={entry.toolArgs}
+                toolArgsPreview={entry.toolArgsPreview}
                 toolArgsChars={entry.toolArgsChars}
                 toolArgsTruncated={entry.toolArgsTruncated}
                 durationMs={entry.durationMs}

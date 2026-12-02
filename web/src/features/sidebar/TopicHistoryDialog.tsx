@@ -353,8 +353,9 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
 
 const summaryOf = (entry: ThreadEntry): { icon: React.ComponentType<{ className?: string }>; text: string } => {
   if (entry.role === 'tool') {
-    const label = getToolLabel(entry.toolName);
-    const argPreview = getToolInputSummary(entry.toolName, entry.toolArgs);
+    const summaryArgs = entry.toolArgs ?? entry.toolArgsPreview;
+    const label = getToolLabel(entry.toolName, summaryArgs);
+    const argPreview = getToolInputSummary(entry.toolName, summaryArgs);
     const parts = [label, argPreview, entry.text].filter((part): part is string => Boolean(part));
     return { icon: Wrench, text: parts.join(' · ') };
   }

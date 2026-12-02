@@ -111,6 +111,36 @@ function inferLanguageFromPath(filePath?: string): string | undefined {
 }
 
 /** Concise one-line preview shown beside a tool row label so users can scan steps at a glance. */
+const FILE_SUMMARY_TOOL_NAMES = new Set([
+  'read',
+  'read_file',
+  'write',
+  'edit',
+  'list_dir',
+  'acp_delete',
+  'acp_move',
+]);
+
+const GENERIC_WRAPPER_TITLE_RE = /^(?:Run|Call)\s+[a-z0-9_.:-]+$/i;
+
+function summarizeSteps(steps: unknown): string {
+  if (!Array.isArray(steps) || steps.length === 0) return '';
+  let done = 0;
+  let activeTitle = '';
+  for (const raw of steps) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as { status?: unknown; title?: unknown };
+    const status = typeof item.status === 'string' ? item.status.toLowerCase() : '';
+    if (status === 'done' || status === 'completed') done += 1;
+    if (!activeTitle && status === 'in_progress' && typeof item.title === 'string' && item.title.trim()) {
+      activeTitle = item.title.trim();
+    }
+  }
+  if (activeTitle) return `进行中：${singleLineClip(activeTitle, 44)}（${done}/${steps.length}）`;
+  return `已完成 ${done}/${steps.length} 步`;
+}
+
+/** Concise one-line preview shown beside a tool row label so users can scan steps at a glance. */
 export function getToolInputSummary(
   toolName?: string,
   toolArgs?: Record<string, unknown>,
@@ -124,7 +154,7 @@ export function getToolInputSummary(
     return machine ? `@${machine} $ ${cmd}` : `$ ${cmd}`;
   }
 
-  if ((toolName === 'read' || toolName === 'read_file' || toolName === 'write' || toolName === 'edit' || toolName === 'list_dir') && typeof toolArgs.path === 'string') {
+  if (toolName && FILE_SUMMARY_TOOL_NAMES.has(toolName) && typeof toolArgs.path === 'string') {
     const pathText = singleLineClip(toolArgs.path, 64);
     if (!pathText) return '';
     const offset = typeof toolArgs.offset === 'number' && Number.isFinite(toolArgs.offset) ? toolArgs.offset : undefined;
@@ -150,7 +180,69 @@ export function getToolInputSummary(
     if (agent && prompt) return `${agent}${model} · ${prompt}`;
   }
 
-  const preferredKeys = ['title', 'name', 'query', 'url', 'path', 'command', 'reason', 'action', 'to', 'id'];
+  if (typeof toolArgs.continueId === 'string' && toolArgs.continueId.trim()) {
+    const ref = singleLineClip(toolArgs.continueId, 16);
+    const detail =
+      typeof toolArgs.title === 'string' && toolArgs.title.trim()
+        ? toolArgs.title
+        : typeof toolArgs.spec === 'string'
+          ? toolArgs.spec
+          : '';
+    const clipped = singleLineClip(detail, 50);
+    return clipped ? `#${ref} · ${clipped}` : `#${ref}`;
+  }
+
+  if (typeof toolArgs.taskId === 'string' && toolArgs.taskId.trim()) {
+    const ref = singleLineClip(toolArgs.taskId, 16);
+    const detail =
+      typeof toolArgs.text === 'string' && toolArgs.text.trim()
+        ? toolArgs.text
+        : typeof toolArgs.reason === 'string'
+          ? toolArgs.reason
+          : '';
+    const clipped = singleLineClip(detail, 50);
+    return clipped ? `#${ref} · ${clipped}` : `#${ref}`;
+  }
+
+  if (typeof toolArgs.runId === 'string' && toolArgs.runId.trim()) {
+    const ref = singleLineClip(toolArgs.runId, 16);
+    const detail = typeof toolArgs.reason === 'string' ? singleLineClip(toolArgs.reason, 50) : '';
+    return detail ? `#${ref} · ${detail}` : `#${ref}`;
+  }
+
+  if (toolName === 'memory') {
+    const scopeLabel = toolArgs.scope === 'user' ? '用户共享记忆' : 'Bot 记忆';
+    const body =
+      typeof toolArgs.content === 'string' && toolArgs.content.trim()
+        ? toolArgs.content
+        : typeof toolArgs.oldText === 'string'
+          ? toolArgs.oldText
+          : '';
+    const clipped = singleLineClip(body, 48);
+    return clipped ? `${scopeLabel} · ${clipped}` : scopeLabel;
+  }
+
+  if (toolName === 'send_message' && typeof toolArgs.to === 'string' && toolArgs.to.trim()) {
+    const target = singleLineClip(toolArgs.to, 20);
+    const body = typeof toolArgs.text === 'string' ? singleLineClip(toolArgs.text, 48) : '';
+    return body ? `${target} · ${body}` : target;
+  }
+
+  const stepsSummary = summarizeSteps(toolArgs.steps);
+  if (stepsSummary) return stepsSummary;
+
+  if (Array.isArray(toolArgs.questions) && toolArgs.questions.length > 0) {
+    const first = toolArgs.questions[0] as { question?: unknown; prompt?: unknown } | undefined;
+    const q = typeof first?.question === 'string' ? first.question : typeof first?.prompt === 'string' ? first.prompt : '';
+    if (q.trim()) return singleLineClip(q, 64);
+  }
+
+  const rawTitle = typeof toolArgs.title === 'string' ? toolArgs.title.trim() : '';
+  const hasGenericWrapperTitle = Boolean(rawTitle && GENERIC_WRAPPER_TITLE_RE.test(rawTitle));
+  const preferredKeys = hasGenericWrapperTitle
+    ? ['name', 'spec', 'text', 'query', 'url', 'path', 'newPath', 'command', 'reason', 'action', 'to', 'id', 'title']
+    : ['title', 'name', 'spec', 'text', 'query', 'url', 'path', 'newPath', 'command', 'reason', 'action', 'to', 'id'];
+
   for (const key of preferredKeys) {
     const val = toolArgs[key];
     if (typeof val === 'string' && val.trim()) {

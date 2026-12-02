@@ -4,7 +4,6 @@ import type {
   BotConfig,
   QueuedSubmission,
   ScheduledTask,
-  ThreadAttachment,
   ThreadEntry,
   Topic,
 } from '../../../types';
@@ -17,6 +16,7 @@ import { ErrorBoundary } from '../../../components/ErrorBoundary';
 import { usePresence, usePresenceValue } from '../../../lib/usePresence';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
+import type { LightboxImage } from '../../dialogs/ImageLightbox';
 
 /*
  * 拆包（W-b，07-web-perf F3）：重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
@@ -96,8 +96,8 @@ export interface ChatAreaModalsProps {
   onConfirmReset: () => Promise<void>;
   stopAllOpen: boolean;
   onStopAllOpenChange: (open: boolean) => void;
-  lightbox: { entryId?: string; images?: ThreadAttachment[]; index: number } | null;
-  lightboxImages: ThreadAttachment[];
+  lightbox: { entryId?: string; images?: LightboxImage[]; index: number } | null;
+  lightboxImages: LightboxImage[];
   onLightboxIndexChange: (nextIndex: number | null) => void;
   onSelectBot: (botId: string) => void;
 }
