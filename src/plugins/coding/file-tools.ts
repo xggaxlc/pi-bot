@@ -125,43 +125,94 @@ function lineTokens(norm: string): string[] {
   return matches ?? (norm ? Array.from(norm) : []);
 }
 
-function diceSimilarity(a: readonly string[], b: readonly string[]): number {
-  if (a.length === 0 || b.length === 0) return 0;
+interface TokenBag {
+  counts: Map<string, number>;
+  size: number;
+}
+
+/**
+ * Precomputed per-line features. `lineSimilarity` runs once for every (query line x file line x drift) triple, which
+ * on a 500KB file with a 20-line `oldText` is ~700k comparisons, so nothing below may be derived inside it.
+ */
+interface FuzzyLine {
+  norm: string;
+  weight: number;
+  tokens: TokenBag;
+  /** `packedBigrams(norm)`, sorted: the multiset comparison is a two-pointer merge. */
+  bigrams: readonly number[];
+}
+
+/** `cp1 * 0x110000 + cp2` is injective — a code point is below 0x110000, so a pair stays an exact integer below 2^53. */
+const CODE_POINT_SPACE = 0x110000;
+/** A one-character line keeps the single-item bag it always had, in a numeric range no character pair can reach. */
+const SINGLE_CHAR_BASE = CODE_POINT_SPACE * CODE_POINT_SPACE;
+
+function packedBigrams(text: string): number[] {
+  const chars = Array.from(text.toLowerCase());
+  if (chars.length < 2) return chars.map((char) => SINGLE_CHAR_BASE + char.codePointAt(0)!);
+  const out: number[] = [];
+  for (let i = 0; i < chars.length - 1; i += 1) {
+    out.push(chars[i]!.codePointAt(0)! * CODE_POINT_SPACE + chars[i + 1]!.codePointAt(0)!);
+  }
+  return out.sort((left, right) => left - right);
+}
+
+function tokenBag(norm: string): TokenBag {
+  const tokens = lineTokens(norm);
   const counts = new Map<string, number>();
-  for (const item of a) counts.set(item, (counts.get(item) ?? 0) + 1);
+  for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1);
+  return { counts, size: tokens.length };
+}
+
+function bagDice(a: TokenBag, b: TokenBag): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  const [small, large] = a.counts.size <= b.counts.size ? [a, b] : [b, a];
   let overlap = 0;
-  for (const item of b) {
-    const n = counts.get(item) ?? 0;
-    if (n > 0) {
+  for (const [token, count] of small.counts) {
+    const other = large.counts.get(token);
+    if (other !== undefined) overlap += Math.min(count, other);
+  }
+  return (2 * overlap) / (a.size + b.size);
+}
+
+function bigramDice(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  let i = 0;
+  let j = 0;
+  let overlap = 0;
+  while (i < a.length && j < b.length) {
+    const left = a[i]!;
+    const right = b[j]!;
+    if (left === right) {
       overlap += 1;
-      counts.set(item, n - 1);
+      i += 1;
+      j += 1;
+    } else if (left < right) {
+      i += 1;
+    } else {
+      j += 1;
     }
   }
   return (2 * overlap) / (a.length + b.length);
 }
 
-function charBigrams(text: string): string[] {
-  const chars = Array.from(text.toLowerCase());
-  if (chars.length < 2) return chars;
-  const out: string[] = [];
-  for (let i = 0; i < chars.length - 1; i += 1) {
-    out.push(`${chars[i]}${chars[i + 1]}`);
-  }
-  return out;
-}
-
-function lineSimilarity(aNorm: string, bNorm: string, aTokens: readonly string[], bTokens: readonly string[]): number {
-  if (aNorm === '' && bNorm === '') return 1;
-  if (aNorm === '' || bNorm === '') return 0;
-  if (aNorm === bNorm) return 1;
-  const tokenScore = diceSimilarity(aTokens, bTokens);
-  const bigramScore = diceSimilarity(charBigrams(aNorm), charBigrams(bNorm));
-  return 0.55 * tokenScore + 0.45 * bigramScore;
-}
-
 function lineWeight(norm: string): number {
   if (!norm) return 0;
   return /[a-z0-9_\u4e00-\u9fff]/i.test(norm) ? 1 : 0.25;
+}
+
+function prepareFuzzyLine(line: string): FuzzyLine {
+  const norm = normalizeFuzzyLine(line);
+  return { norm, weight: lineWeight(norm), tokens: tokenBag(norm), bigrams: packedBigrams(norm) };
+}
+
+function lineSimilarity(a: FuzzyLine, b: FuzzyLine): number {
+  if (a.norm === '' && b.norm === '') return 1;
+  if (a.norm === '' || b.norm === '') return 0;
+  if (a.norm === b.norm) return 1;
+  const tokenScore = bagDice(a.tokens, b.tokens);
+  const bigramScore = bigramDice(a.bigrams, b.bigrams);
+  return 0.55 * tokenScore + 0.45 * bigramScore;
 }
 
 export interface ClosestSnippetMatch {
@@ -186,17 +237,12 @@ export function findClosestSnippet(
   while (rawQuery.length > 0 && rawQuery.at(-1)?.trim() === '') rawQuery.pop();
   if (fileLines.length === 0 || rawQuery.length === 0) return undefined;
 
-  const query = rawQuery.map((line) => {
-    const norm = normalizeFuzzyLine(line);
-    return { norm, tokens: lineTokens(norm), weight: lineWeight(norm) };
-  });
+  // 每行的特征只算一次：下面按「每个起始行 × 每行 query × drift」扫描，逐次重算是 500KB 文件卡住 3s 的原因。
+  const query = rawQuery.map(prepareFuzzyLine);
   const totalWeight = query.reduce((sum, item) => sum + item.weight, 0);
   if (totalWeight === 0) return undefined;
 
-  const normFile = fileLines.map((line) => {
-    const norm = normalizeFuzzyLine(line);
-    return { norm, tokens: lineTokens(norm) };
-  });
+  const preparedFile = fileLines.map(prepareFuzzyLine);
 
   let bestScore = 0;
   let bestStart = 0;
@@ -215,8 +261,8 @@ export function findClosestSnippet(
       let bestLineSim = 0;
       let bestK = Math.min(fileLines.length - 1, start + j);
       for (let k = from; k <= to; k += 1) {
-        const f = normFile[k]!;
-        const sim = lineSimilarity(q.norm, f.norm, q.tokens, f.tokens);
+        const f = preparedFile[k]!;
+        const sim = lineSimilarity(q, f);
         if (sim > bestLineSim) {
           bestLineSim = sim;
           bestK = k;

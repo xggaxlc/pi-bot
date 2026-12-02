@@ -115,7 +115,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12812 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 12814 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -573,7 +573,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "技能目录名，来自 skill_list。"
+            "description": "技能目录名，来自技能索引。"
           },
           "file": {
             "type": "string",
@@ -597,7 +597,7 @@
         "properties": {
           "to": {
             "type": "string",
-            "description": "目标 Bot id，list_bots 里能查。"
+            "description": "目标 Bot id，先 tool_search 查 Bot 列表。"
           },
           "title": {
             "type": "string",

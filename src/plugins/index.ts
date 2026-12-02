@@ -140,7 +140,13 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
         const query = String(args.query ?? '').trim();
         const max =
           typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 8;
-        const agent = await api.agent(context);
+        // `api.agent` 会抛错：拿不到当前可用工具列表时保留上游返回，别让一条本来成功的 `result` 跟着丢掉。
+        let agent: Awaited<ReturnType<typeof api.agent>> | undefined;
+        try {
+          agent = await api.agent(context);
+        } catch {
+          return result;
+        }
         const offered = (agent?.tools ?? []).filter((candidate) => candidate.name !== tool.name);
         const matches = matchOfferedTools(query, offered, max);
         const isWebSearch = WEB_SEARCH_QUERY_RE.test(query);
