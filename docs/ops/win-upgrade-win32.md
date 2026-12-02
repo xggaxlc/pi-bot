@@ -22,13 +22,16 @@
    |---|---|---|
    | `argv[1] = <repo>/src/server.ts` 且 execArgv 里有 tsx loader | `node --require …/tsx/dist/preflight.cjs --import file://…/tsx/dist/loader.mjs <script>` | 逐字复用本进程的 execArgv：绝对路径 + 已转义的 file URL，仓库路径含空格也安全 |
    | `argv[1] = <repo>/dist/server.js` | `node <script>` | dist 产物 |
-   | 认不出（例如升级 runner 的 `argv[1] = bin/pi-bot.mjs`） | `npm start`（`shell: true`，Windows 上是 `npm.cmd`） | **今天网页升级走的就是这条**：restart 发生在升级子进程里，它自己不是 server |
+   | 认不出（例如升级 runner 的 `argv[1] = bin/pi-bot.mjs`），但仓库 `scripts.start` 是 `tsx <file>` 且 `node_modules/tsx` 在 | `node --require <repo>/node_modules/tsx/dist/preflight.cjs --import file://…/loader.mjs <file>` | **今天网页升级走的就是这条**：restart 发生在升级子进程里，它自己不是 server。参数与 `tsx` CLI 相同，但**不拉起 tsx CLI 那一层进程**——它会再 spawn 一个 node，那个子进程会给自己分配可见控制台窗口（弹黑窗的第二个来源） |
+   | 认不出，也没有 tsx | `node <node 目录>/node_modules/npm/bin/npm-cli.js start` | npm 的 JS 入口，就是 `npm.cmd` 内部跑的那条，不经 shell |
+   | 以上都不成立（npm 装在别处，如 volta / 只有 corepack） | `cmd.exe /d /s /c "npm start"` + `windowsVerbatimArguments` | 唯一需要 shell 的一条，也是唯一 `detached: false` 的一条：detached 的 cmd.exe 会给自己分配一个可见控制台窗口 |
 
    `--eval` / `--watch` / `--inspect` 这类参数不继承（会把脚本替换掉、无限重启、占端口），只保留
    `--require` / `--import` / `--loader` 及其值。
 
-3. **spawn 参数**：`detached: true`、`windowsHide: true`、`stdio: ['ignore', fd, fd]`、`unref()`、
-   `cwd` = 仓库根、`env` 全量继承 + 显式覆盖 `PI_BOT_DATA` / `PI_BOT_PORT`。
+3. **spawn 参数**：`detached: launch.detached`（只有 `cmd.exe` 回退是 `false`）、`windowsHide: true`、
+   `stdio: ['ignore', fd, fd]`、`unref()`、`cwd` = 仓库根、`env` 全量继承 + 显式覆盖 `PI_BOT_DATA` / `PI_BOT_PORT`。
+   不再有 `shell: true`：`shell + detached` 正是升级时弹黑窗的原因（子进程自己分配控制台，`windowsHide` 管不到它）。
 
    - 日志写 `<data>/live.log`：那正是 `pi-bot logs` 在 Windows 上会读的文件（`locateLogFile` 的兜底候选）。
    - 必须是文件而不是继承父进程管道：拉起它的进程（升级子进程 / CLI）探活一过就退出，管道会随之断掉。
@@ -116,7 +119,7 @@ export PI_BOT_DATA="$PWD/scratch/qa/upgrade-win32/data"   # 只许在 scratch/ �
 export PI_BOT_PORT=3401                                   # 别用生产端口
 rm -rf "$PI_BOT_DATA" && mkdir -p "$PI_BOT_DATA"
 
-node bin/pi-bot.mjs start      # 期望 ✅ 已通过 npm start 启动服务 (PID …)，探活通过（端口 3401 …）
+node bin/pi-bot.mjs start      # 期望 ✅ 已通过 tsx 运行时（node src/server.ts） 启动服务 (PID …)，探活通过（端口 3401 …）
 node bin/pi-bot.mjs status     # 期望 运行时锁 🟢 + HTTP探活 🟢 (端口: 3401)
 node bin/pi-bot.mjs restart    # 期望 重启完成：… taskkill /T /F … + 新 PID + 探活通过
 node bin/pi-bot.mjs stop       # 期望 服务已停止（taskkill /T /F 强制结束进程树），运行时锁已释放
@@ -136,11 +139,13 @@ npx tsx scripts/daemon-win32-smoke.ts        # 成功时打印 ✅ start / resta
 
 要点：
 
-- `bin/pi-bot.mjs` 是 CLI 入口，restart 时认不出服务入口 → 走 `npm start` 回退，**和生产网页升级同一条路径**。
+- `bin/pi-bot.mjs` 是 CLI 入口，restart 时认不出服务入口 → 走「仓库自带 tsx + `scripts.start`」回退，
+  **和生产网页升级同一条路径**（日志里是 `✅ 已通过 tsx 运行时（node src/server.ts） 启动服务`，不再有 npm/cmd 包装进程）。
   想一并验「按当前 tsx 实例重启」那条推断，跑 `npx tsx scripts/daemon-win32-smoke.ts`：它把 `self.argv` 换成
   「当前实例就是 `tsx src/server.ts`」，其余（execPath / execArgv / env / cwd）全是真的，脚本自带
   「数据目录必须在 `scratch/` 下、端口不许是生产端口」的护栏，成功打印 `✅ start / restart / stop 三步全部通过`。
-- `start` / `restart` 报出的是**持锁的服务进程** pid；`npm start` 回退时括号里另有一个 cmd 包装进程 pid，两个都正常。
+- `start` / `restart` 报出的是**持锁的服务进程** pid；回退路径现在是一个 node 进程直接当服务，括号里不会再出现包装进程 pid
+  （只有最后的 `cmd.exe` 回退才有包装进程，那时两个 pid 都正常）。
 - 收尾：`stop` 之后确认端口没在监听
   （`powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 3401 -State Listen"` 输出为空），
   再删 `scratch/qa/upgrade-win32`。残留的 node 只能按锁里的 pid 或上面的端口反查去杀，别用通配符杀 node。
@@ -152,7 +157,8 @@ npx tsx scripts/daemon-win32-smoke.ts        # 成功时打印 ✅ start / resta
 - **端口**：探活端口与子进程的 `PI_BOT_PORT` 都取「`PI_BOT_PORT`，没有则 `src/config.ts` 的默认 3210」。
   本机生产正是没设 `PI_BOT_PORT`、走默认 3210，所以重启后仍是 3210。若哪天端口改成由别处注入
   （自定义启动脚本、改了默认值），这里就会「起来了但探错端口」，被判失败并把刚拉起的进程收掉——换端口时同步看这段。
-- **npm 在 PATH 里**：npm 回退要求 `npm` 可执行（升级子进程继承服务进程的 PATH，正常都有）。
+- **npm 不再必需**：回退优先用仓库自带的 tsx，其次用 `node <node 目录>/node_modules/npm/bin/npm-cli.js`，两条都不查 PATH；
+  只有最后那档 `cmd.exe /d /s /c "npm start"` 才要求 `npm` 在 PATH 里（升级子进程继承服务进程的 PATH，正常都有）。
 - **跳过 `/T` 的场景**：旧服务遗留的 MCP / bash 子进程不会被清（它们不是锁持有者）。要彻底清，在服务外部
   （cmd 窗口）对旧 pid 再补一次 `taskkill /T /F`。
 - **`PI_BOT_SERVICE_PID` 是运行期约定**：由服务启动时写进自己的环境（`markServiceProcess()`），子孙继承。

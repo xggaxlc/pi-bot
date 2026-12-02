@@ -2,12 +2,14 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isPathInside } from '../domain/path-normalize.js';
 import { decodeTextBytes, legacyEncoding } from '../domain/text-encoding.js';
 import { SERVICE_PID_ENV } from '../runtime/runtime-lock.js';
 import { checkHttpHealth, getRuntimeLock } from './status.js';
 import type { HealthCheckResult, LockStatus } from './status.js';
 import { findRepoRoot } from './update-git.js';
+import { resolveSpawnCommand } from './spawn-command.js';
 import { messageOf, waitForHealth } from './update-runner.js';
 
 export interface DaemonConfig {
@@ -251,16 +253,27 @@ export function forwardedExecArgv(execArgv: readonly string[]): string[] {
   return kept;
 }
 
-export type Win32LaunchKind = 'tsx' | 'node' | 'npm';
+export type Win32LaunchKind = 'tsx' | 'node' | 'npm' | 'cmd';
 
 export interface Win32LaunchCommand {
   command: string;
   args: string[];
   /**
-   * `true` → spawn with `shell: true`. Required for the npm fallback: on Windows `npm` is `npm.cmd`, and Node
-   * refuses to spawn a `.cmd` without a shell (CVE-2024-27980), so a plain `spawn('npm', …)` fails with `EINVAL`.
+   * `true` → also pass `windowsVerbatimArguments: true`: `args` already hold a cmd.exe command line (only the
+   * `cmd` fallback, whose last argument is the quoted `"npm start"`).
    */
-  useShell: boolean;
+  verbatim: boolean;
+  /**
+   * `false` only for the `cmd` fallback.
+   *
+   * A **detached** process that needs a console gets a brand-new one, and `windowsHide` does not reach a console
+   * the child allocates for itself: that is the black `cmd` window with the `> pi-bot@0.40.19 start` banner users
+   * saw on upgrade, produced by `detached: true` plus `shell: true`. A non-detached `cmd.exe` inherits the
+   * parent's console — or, when the parent has none, gets a hidden one — so the fallback gives up detaching (on
+   * Windows a child outlives its parent anyway) to stay invisible. Everything launched through `node.exe` keeps
+   * `detached: true`: a detached node has no console to show.
+   */
+  detached: boolean;
   kind: Win32LaunchKind;
   /** One-line description for the start/stop messages and the upgrade report. */
   description: string;
@@ -279,8 +292,14 @@ const SERVER_ENTRY_RE = /(^|[\\/])server\.(?:ts|mts|cts|js|mjs|cjs)$/i;
  *   1. `node <tsx loader args…> <script>` — `npm start` / `tsx src/server.ts`: the execArgv carries absolute paths
  *      into `node_modules/tsx`, so the replacement needs no PATH or package-specifier resolution.
  *   2. `node <script>` — a build artefact (dist) started as `node dist/server.js`.
- *   3. `npm start` — nothing identifiable (`node bin/pi-bot.mjs upgrade`, a nested CLI call). The repository root is
- *      then the working directory, which is what `npm start` needs.
+ *   3. `node --require tsx/preflight.cjs --import tsx/loader.mjs <scripts.start file>` — an entry we cannot
+ *      identify (`node bin/pi-bot.mjs upgrade`, which is how the upgrade runner starts): the repository's own start
+ *      script, run without npm (the flags are the ones the `tsx` CLI itself would use, minus the extra process).
+ *   4. `node <node dir>/node_modules/npm/bin/npm-cli.js start` — npm's JS entry, i.e. what `npm.cmd` runs.
+ *   5. `cmd.exe /d /s /c "npm start"` — npm is installed somewhere we cannot see.
+ *
+ * Steps 3 and 4 are not sugar: `npm start` runs its script *through a shell*, and a shell spawned detached
+ * allocates a console window. Every step from 1 to 4 is a direct `node.exe` spawn, which never shows one.
  *
  * A script that is not `server.*`, or lives outside the repository, is deliberately *not* used: `pi-bot start` run
  * from the CLI has `bin/pi-bot.mjs` in `argv[1]`, and spawning that would start the CLI (which prints help and exits).
@@ -301,7 +320,8 @@ export function resolveWin32LaunchCommand(
       return {
         command: self.execPath,
         args: [...execArgv, entry],
-        useShell: false,
+        verbatim: false,
+        detached: true,
         kind: isTypeScript ? 'tsx' : 'node',
         description: isTypeScript
           ? `tsx 运行时（node ${relative}）`
@@ -311,14 +331,93 @@ export function resolveWin32LaunchCommand(
     }
   }
 
+  const startScript = resolveStartScript(self.execPath, repoRoot, exists);
+  if (startScript) return { ...startScript, verbatim: false, detached: true, cwd: repoRoot };
+
+  const npmCli = npmCliPath(self.execPath, exists);
+  if (npmCli) {
+    return {
+      command: self.execPath,
+      args: [npmCli, 'start'],
+      verbatim: false,
+      detached: true,
+      kind: 'npm',
+      description: 'npm start（node 直起 npm-cli.js，不经 shell）',
+      cwd: repoRoot,
+    };
+  }
+
+  // Last resort: only this one has to go through a shell, and only this one must not be detached (see `detached`).
+  const wrapped = resolveSpawnCommand('npm', ['start'], { platform: 'win32', env: self.env, exists });
   return {
-    command: 'npm',
-    args: ['start'],
-    useShell: true,
-    kind: 'npm',
-    description: 'npm start',
+    command: wrapped.command,
+    args: wrapped.args,
+    verbatim: wrapped.verbatim === true,
+    detached: false,
+    kind: 'cmd',
+    description: 'npm start（经 cmd.exe 回退）',
     cwd: repoRoot,
   };
+}
+
+/**
+ * The repository's own `scripts.start`, when it is a plain `<tsx|node> <file>`.
+ *
+ * `tsx` comes from the repository itself (`node_modules/tsx/dist` holds the preflight/loader pair the `tsx`
+ * CLI registers), so the replacement needs neither PATH nor npm on it. Anything fancier (`a && b`, flags, a file that is not
+ * there) is left to npm: guessing wrong here starts something else than the service.
+ */
+function resolveStartScript(
+  execPath: string,
+  repoRoot: string,
+  exists: (file: string) => boolean,
+): { command: string; args: string[]; kind: Win32LaunchKind; description: string } | undefined {
+  let start = '';
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, unknown>;
+    };
+    start = typeof manifest.scripts?.start === 'string' ? manifest.scripts.start.trim() : '';
+  } catch {
+    return undefined;
+  }
+  const parsed = /^(tsx|node)\s+(\S+)$/.exec(start);
+  if (!parsed) return undefined;
+  const runner = parsed[1]!;
+  const relative = parsed[2]!;
+  const file = path.resolve(repoRoot, relative);
+  if (!isPathInside(repoRoot, file) || !exists(file)) return undefined;
+  if (runner === 'node') {
+    return {
+      command: execPath,
+      args: [file],
+      kind: 'node',
+      description: `node 入口（npm start 里的 node ${relative}）`,
+    };
+  }
+  const tsxDist = path.join(repoRoot, 'node_modules', 'tsx', 'dist');
+  const preflight = path.join(tsxDist, 'preflight.cjs');
+  const loader = path.join(tsxDist, 'loader.mjs');
+  if (!exists(preflight) || !exists(loader)) return undefined;
+  return {
+    command: execPath,
+    // The flags the `tsx` CLI would run the script with — but as *our* child. Spawning the CLI instead makes it
+    // start a second node process, and that child allocates a console window of its own (measured: the window the
+    // upgrade used to pop up).
+    args: ['--require', preflight, '--import', pathToFileURL(loader).href, file],
+    kind: 'tsx',
+    description: `tsx 运行时（node ${relative}）`,
+  };
+}
+
+/**
+ * `<node dir>/node_modules/npm/bin/npm-cli.js` — what `npm.cmd` invokes (a `node.exe` next to
+ * `node_modules/npm/bin/npm-cli.js`), minus the batch shim and its console window. Absent when npm lives elsewhere
+ * (volta, a corepack-only install), hence the `cmd.exe` fallback above.
+ */
+function npmCliPath(execPath: string, exists: (file: string) => boolean): string | undefined {
+  const candidate = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  return exists(candidate) ? candidate : undefined;
 }
 
 // ------------------------------------------------------------ win32 start / stop
@@ -427,10 +526,12 @@ async function startDaemonWin32(
       cwd: launch.cwd,
       // Detached + file stdio + unref: the replacement must outlive the process that starts it (the upgrade runner
       // exits as soon as the probe passes). Inheriting the parent's pipes would cut its stdout when that happens.
-      detached: true,
+      // `launch.detached` is false only for the cmd.exe fallback: a *detached* console process allocates a console
+      // window of its own and `windowsHide` does not reach it (see `Win32LaunchCommand.detached`).
+      detached: launch.detached,
       windowsHide: true,
       stdio: ['ignore', logFd, logFd],
-      shell: launch.useShell,
+      ...(launch.verbatim ? { windowsVerbatimArguments: true } : {}),
       // Full inheritance (PATH, tokens, model config) plus the two values that decide *which* instance this is.
       env: { ...rt.self.env, PI_BOT_DATA: dataDir, PI_BOT_PORT: String(port) },
     });
@@ -454,7 +555,8 @@ async function startDaemonWin32(
 
   const timeoutMs = config.healthTimeoutMs ?? DEFAULT_WIN32_HEALTH_TIMEOUT_MS;
   // 回退到 npm 时把原因带在结论里：升级 runner 的 argv[1] 是 bin/pi-bot.mjs，认不出服务入口。
-  const fallbackNote = launch.kind === 'npm' ? '（认不出当前实例的入口，回退 package.json 的 start 脚本）' : '';
+  const fallbackNote =
+    launch.kind === 'npm' || launch.kind === 'cmd' ? '（认不出当前实例的入口，回退 package.json 的 start 脚本）' : '';
   // 留下最后一次探活结果：它的 uptime 是「这个端口上的服务是不是刚起来的」的唯一证据。
   let lastHealth: HealthCheckResult | undefined;
   const probe = await waitForHealth(

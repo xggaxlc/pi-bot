@@ -3,6 +3,7 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 import {
@@ -88,7 +89,7 @@ function fakeRuntime(overrides: Partial<DaemonRuntime> = {}): { runtime: Partial
 }
 
 /** 一个带 `package.json` 的临时仓库，用来给入口推断提供真实存在的 `src/server.ts` / `dist/server.js`。 */
-function makeRepo(options: { spacedDir?: boolean; dist?: boolean } = {}): string {
+function makeRepo(options: { spacedDir?: boolean; dist?: boolean; tsx?: boolean } = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), options.spacedDir ? 'pi bot win32 ' : 'pi-bot-win32-'));
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'src', 'server.ts'), '// entry\n');
@@ -99,6 +100,12 @@ function makeRepo(options: { spacedDir?: boolean; dist?: boolean } = {}): string
   if (options.dist) {
     fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'dist', 'server.js'), '// built entry\n');
+  }
+  if (options.tsx) {
+    const dist = path.join(dir, 'node_modules', 'tsx', 'dist');
+    fs.mkdirSync(dist, { recursive: true });
+    fs.writeFileSync(path.join(dist, 'preflight.cjs'), '// tsx preflight');
+    fs.writeFileSync(path.join(dist, 'loader.mjs'), '// tsx loader');
   }
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bin', 'pi-bot.mjs'), '// cli entry\n');
@@ -136,7 +143,8 @@ test('resolveWin32LaunchCommand: 复现当前 tsx 实例（tsx src/server.ts）'
   assert.equal(launch.kind, 'tsx');
   assert.equal(launch.command, 'C:/node/node.exe');
   assert.deepEqual(launch.args, [...self.execArgv, path.join(repo, 'src', 'server.ts')]);
-  assert.equal(launch.useShell, false, '直接启动 node 时不能用 shell，参数会再过一遍 cmd 解析');
+  assert.equal(launch.verbatim, false, '直接启动 node 时不能经 shell，参数会再过一遍 cmd 解析');
+  assert.equal(launch.detached, true, 'node 直接起不需要 shell，detached 起来也看不到窗口');
   assert.equal(launch.cwd, repo);
   assert.match(launch.description, /tsx/);
 });
@@ -155,14 +163,42 @@ test('resolveWin32LaunchCommand: dist 构建产物用 node 直接起', () => {
 
   assert.equal(launch.kind, 'node');
   assert.deepEqual(launch.args, [path.join(repo, 'dist', 'server.js')]);
-  assert.equal(launch.useShell, false);
+  assert.equal(launch.verbatim, false);
+  assert.equal(launch.detached, true);
 });
 
-test('resolveWin32LaunchCommand: 认不出入口（升级 runner 的 bin/pi-bot.mjs）时回退 npm start', () => {
+test('resolveWin32LaunchCommand: 认不出入口、也没有 tsx / npm-cli 时，才回退 cmd.exe 跑 npm start', () => {
   const repo = makeRepo();
   const self: SelfProcessInfo = {
     execPath: 'C:/node/node.exe',
     // 升级子进程就是这么起来的：入口是 CLI，不是 server。按它去 spawn 只会打印帮助并退出。
+    argv: ['C:/node/node.exe', path.join(repo, 'bin', 'pi-bot.mjs'), 'upgrade', '--foreground'],
+    execArgv: [],
+    // npm 在 PATH 上（Windows 上就是 npm.cmd）；没有 ComSpec 时退回 cmd.exe。
+    env: { PATH: 'C:/node', PATHEXT: '.CMD' },
+    cwd: repo,
+  };
+
+  const npmCmd = path.win32.join('C:/node', 'npm.cmd');
+  const launch = resolveWin32LaunchCommand(self, {
+    repoRoot: repo,
+    // 只让 npm.cmd 存在：仓库里没有 tsx，node 旁边也没有 npm-cli.js。
+    exists: (file) => file === npmCmd,
+  });
+
+  assert.equal(launch.kind, 'cmd');
+  assert.equal(launch.command, 'cmd.exe');
+  assert.deepEqual(launch.args, ['/d', '/s', '/c', '"' + npmCmd + ' start"']);
+  assert.equal(launch.verbatim, true, 'args 里已经是 cmd.exe 的命令行，不能再让 Node 引一遍');
+  assert.equal(launch.detached, false, 'detached 的 cmd.exe 会自己分配一个可见控制台窗口 —— 弹窗就是这么来的');
+  assert.equal(launch.cwd, repo);
+});
+
+test('resolveWin32LaunchCommand: 认不出入口但仓库里有 tsx 时，node 直起 tsx cli（不经 shell）', () => {
+  const repo = makeRepo({ tsx: true });
+  const self: SelfProcessInfo = {
+    execPath: 'C:/node/node.exe',
+    // 升级 runner 就是这么起来的：入口是 CLI，不是 server。
     argv: ['C:/node/node.exe', path.join(repo, 'bin', 'pi-bot.mjs'), 'upgrade', '--foreground'],
     execArgv: [],
     env: {},
@@ -171,11 +207,45 @@ test('resolveWin32LaunchCommand: 认不出入口（升级 runner 的 bin/pi-bot.
 
   const launch = resolveWin32LaunchCommand(self, { repoRoot: repo });
 
-  assert.equal(launch.kind, 'npm');
-  assert.equal(launch.command, 'npm');
-  assert.deepEqual(launch.args, ['start']);
-  assert.equal(launch.useShell, true, 'Windows 上 npm 是 npm.cmd，不带 shell 会被 Node 拒绝 (EINVAL)');
+  assert.equal(launch.kind, 'tsx');
+  assert.equal(launch.command, 'C:/node/node.exe');
+  // tsx 的 loader 参数逐字拼出来，直接变成 node 的参数：不经 tsx CLI 那一层进程，也就没有它拉起的控制台窗口。
+  assert.deepEqual(launch.args, [
+    '--require',
+    path.join(repo, 'node_modules', 'tsx', 'dist', 'preflight.cjs'),
+    '--import',
+    pathToFileURL(path.join(repo, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
+    path.join(repo, 'src', 'server.ts'),
+  ]);
+  assert.equal(launch.verbatim, false);
+  assert.equal(launch.detached, true, 'node 直起 tsx 不需要 shell，也就不会弹控制台窗口');
   assert.equal(launch.cwd, repo);
+});
+
+test('resolveWin32LaunchCommand: 连 start 脚本都没有时，node 直起 npm-cli.js（仍然是 node，不弹窗）', () => {
+  const repo = makeRepo();
+  fs.rmSync(path.join(repo, 'package.json'));
+  const nodeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-node-'));
+  const npmCli = path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  fs.mkdirSync(path.dirname(npmCli), { recursive: true });
+  fs.writeFileSync(npmCli, '// npm cli');
+  const execPath = path.join(nodeDir, 'node.exe');
+  fs.writeFileSync(execPath, '');
+  const self: SelfProcessInfo = {
+    execPath,
+    argv: [execPath, path.join(repo, 'bin', 'pi-bot.mjs'), 'upgrade', '--foreground'],
+    execArgv: [],
+    env: {},
+    cwd: repo,
+  };
+
+  const launch = resolveWin32LaunchCommand(self, { repoRoot: repo });
+
+  assert.equal(launch.kind, 'npm');
+  assert.equal(launch.command, execPath, '跑 npm 的 JS 入口而不是 npm.cmd —— 少一层 shell');
+  assert.deepEqual(launch.args, [npmCli, 'start']);
+  assert.equal(launch.verbatim, false);
+  assert.equal(launch.detached, true);
 });
 
 test('resolveWin32LaunchCommand: 仓库路径含空格时逐字传参，不做手工引号拼接', () => {
@@ -208,7 +278,7 @@ test('resolveWin32LaunchCommand: 入口文件不存在时不敢猜，回退 npm 
 
   const launch = resolveWin32LaunchCommand(self, { repoRoot: repo });
 
-  assert.equal(launch.kind, 'npm');
+  assert.equal(launch.kind, 'cmd');
 });
 
 test('forwardedExecArgv: 只保留 loader 相关参数，丢掉 eval / watch / inspect', () => {
@@ -274,7 +344,7 @@ test('startDaemon(win32): detached + 日志落文件 + 环境继承 + 探活通�
   assert.deepEqual(spawned.args, ['--import', 'file:///C:/repo/node_modules/tsx/dist/loader.mjs', script]);
   assert.equal(spawned.options.detached, true, 'detached 才能活过拉起它的升级进程');
   assert.equal(spawned.options.windowsHide, true);
-  assert.equal(spawned.options.shell, false);
+  assert.equal(spawned.options.shell, undefined, '不能再借 shell 拉起：detached + cmd.exe 会弹出可见控制台窗口');
   assert.equal(spawned.options.cwd, repo);
   assert.deepEqual(spawned.options.stdio, ['ignore', 99, 99], 'stdio 必须落文件，不能继承父进程管道');
   assert.equal(rec.unrefed, true);
