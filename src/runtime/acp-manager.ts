@@ -41,6 +41,7 @@ import {
   ACP_AUTH_REQUIRED_MESSAGE,
   ACP_DEFAULT_TIMEOUT_SEC,
   ACP_MAX_TIMEOUT_SEC,
+  ACP_MAX_TURN_WALL_CLOCK_SEC,
   loadAcpConfig,
   normalizeAcpAgentInput,
   saveAcpConfig,
@@ -133,12 +134,25 @@ export class AcpClientError extends Error {
   }
 }
 
+export interface AcpTurnActivityControl {
+  /** Reset the inactivity countdown after observable agent/protocol progress. */
+  touch(): void;
+  /** Pause the inactivity countdown while pi-bot itself holds a call (e.g. MCP tool/approval wait). */
+  beginHold(): void;
+  /** Release one external hold and re-arm the inactivity countdown once no holds remain. */
+  endHold(): void;
+}
+
 export interface AcpClientManagerOptions {
   now?: () => number;
   idleTtlMs?: number;
   probeTimeoutMs?: number;
   /** Wall clock for `session/new` and `session/load` (default 45s). */
   sessionCreateTimeoutMs?: number;
+  /** Idle-watchdog override in ms (primarily for fast deterministic tests). */
+  promptIdleTimeoutMs?: number;
+  /** Hard wall-clock ceiling for a single prompt turn in ms (default 4 hours). */
+  maxTurnWallClockMs?: number;
   /** Upper bound on live warm sessions across all agents; the least recently used one is evicted first. */
   maxWarmSessions?: number;
   clientVersion?: string;
@@ -178,11 +192,13 @@ export interface AcpRunPromptInput {
   model?: string;
   thinkingLevel?: string;
   timeoutSec?: number;
+  maxWallClockSec?: number;
   systemPromptAppend?: string;
   mcpServers?: McpServer[];
   images?: Array<{ data: string; mimeType: string }>;
   onProgress?: (chunk: string) => void;
   onUpdate?: (event: AcpPromptStreamEvent) => void;
+  bindActivity?: (control: AcpTurnActivityControl) => (() => void) | void;
   signal?: AbortSignal;
   customPath?: string;
 }
@@ -476,6 +492,7 @@ interface WarmSessionEntry {
   idleTimer?: ReturnType<typeof setTimeout>;
   tail: Promise<void>;
   activeListener?: (notification: SessionNotification) => void;
+  activeActivity?: () => void;
   permissionMode: AcpPermissionMode;
 }
 
@@ -681,6 +698,95 @@ async function runWithTimeout<T>(
   } finally {
     timeout.clear();
   }
+}
+
+type TurnTimeoutReason = 'idle' | 'wall_clock';
+
+interface TurnTimeoutWatchdog extends AcpTurnActivityControl {
+  signal: AbortSignal;
+  reason(): TurnTimeoutReason | undefined;
+  dispose(): void;
+}
+
+function formatTimeoutDuration(ms: number): string {
+  return ms >= 1000 ? `${Math.round(ms / 1000)} 秒` : `${ms} 毫秒`;
+}
+
+/**
+ * Coordinates two distinct turn timeouts:
+ * - An activity-renewed idle timer (paused only while pi-bot itself holds the call via `beginHold`/`endHold`)
+ * - An unpausable wall-clock cap so an endless output loop still terminates cleanly.
+ */
+function createTurnTimeoutWatchdog(
+  idleTimeoutMs: number,
+  maxWallClockMs: number,
+): TurnTimeoutWatchdog {
+  const controller = new AbortController();
+  let timedOutReason: TurnTimeoutReason | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let wallTimer: ReturnType<typeof setTimeout> | undefined;
+  let holdCount = 0;
+  let disposed = false;
+
+  const clearIdle = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+
+  const trip = (reason: TurnTimeoutReason) => {
+    if (disposed || timedOutReason) return;
+    timedOutReason = reason;
+    clearIdle();
+    if (wallTimer) {
+      clearTimeout(wallTimer);
+      wallTimer = undefined;
+    }
+    controller.abort();
+  };
+
+  const armIdle = () => {
+    clearIdle();
+    if (disposed || timedOutReason || holdCount > 0) return;
+    idleTimer = setTimeout(() => {
+      trip('idle');
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  wallTimer = setTimeout(() => {
+    trip('wall_clock');
+  }, maxWallClockMs);
+  wallTimer.unref?.();
+  armIdle();
+
+  return {
+    signal: controller.signal,
+    reason: () => timedOutReason,
+    touch() {
+      if (disposed || timedOutReason || holdCount > 0) return;
+      armIdle();
+    },
+    beginHold() {
+      if (disposed || timedOutReason) return;
+      holdCount += 1;
+      clearIdle();
+    },
+    endHold() {
+      if (holdCount <= 0) return;
+      holdCount -= 1;
+      if (holdCount === 0) armIdle();
+    },
+    dispose() {
+      disposed = true;
+      clearIdle();
+      if (wallTimer) {
+        clearTimeout(wallTimer);
+        wallTimer = undefined;
+      }
+    },
+  };
 }
 
 /**
@@ -911,6 +1017,8 @@ export class AcpClientManager {
   private readonly idleTtlMs: number;
   private readonly probeTimeoutMs: number;
   private readonly sessionCreateTimeoutMs: number;
+  private readonly promptIdleTimeoutMs: number | undefined;
+  private readonly maxTurnWallClockMs: number;
   private readonly maxWarmSessions: number;
   private readonly clientVersion: string;
   private readonly statusCache = new Map<string, ProbeSummary>();
@@ -923,6 +1031,14 @@ export class AcpClientManager {
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     this.sessionCreateTimeoutMs = options.sessionCreateTimeoutMs ?? SESSION_CREATE_TIMEOUT_MS;
+    this.promptIdleTimeoutMs =
+      options.promptIdleTimeoutMs !== undefined && Number.isFinite(options.promptIdleTimeoutMs) && options.promptIdleTimeoutMs > 0
+        ? Math.floor(options.promptIdleTimeoutMs)
+        : undefined;
+    this.maxTurnWallClockMs =
+      options.maxTurnWallClockMs !== undefined && Number.isFinite(options.maxTurnWallClockMs) && options.maxTurnWallClockMs > 0
+        ? Math.floor(options.maxTurnWallClockMs)
+        : ACP_MAX_TURN_WALL_CLOCK_SEC * 1000;
     this.maxWarmSessions = Math.max(1, options.maxWarmSessions ?? DEFAULT_MAX_WARM_SESSIONS);
     this.clientVersion = options.clientVersion ?? '1.0.0';
   }
@@ -973,6 +1089,7 @@ export class AcpClientManager {
       cwd?: string;
       permissionMode?: AcpPermissionMode;
       onUpdate?: (notification: SessionNotification) => void;
+      onPermissionRequest?: (sessionId: string) => void;
       signal?: AbortSignal;
       timeoutMs?: number;
     } = {},
@@ -1011,6 +1128,7 @@ export class AcpClientManager {
     const permissionMode = options.permissionMode ?? config.permissionMode ?? 'auto_allow';
     const app = client({ name: 'pi-bot-acp-client' })
       .onRequest(CLIENT_METHODS.session_request_permission, async (ctx) => {
+        options.onPermissionRequest?.(ctx.params.sessionId);
         return selectPermissionOutcome(
           permissionMode,
           ctx.params.toolCall?.kind,
@@ -1682,6 +1800,11 @@ export class AcpClientManager {
       onUpdate: (notification) => {
         entryRef?.activeListener?.(notification);
       },
+      onPermissionRequest: (sid) => {
+        if (entryRef && sid === entryRef.sessionId) {
+          entryRef.activeActivity?.();
+        }
+      },
     });
 
     try {
@@ -2054,8 +2177,23 @@ export class AcpClientManager {
       return undefined;
     };
 
+    const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
+    const maxWallClockMs =
+      input.maxWallClockSec !== undefined &&
+      Number.isFinite(input.maxWallClockSec) &&
+      input.maxWallClockSec > 0
+        ? Math.max(1000, Math.floor(input.maxWallClockSec) * 1000)
+        : Math.max(idleTimeoutMs, this.maxTurnWallClockMs);
+    const effectiveIdleTimeoutMs = Math.min(idleTimeoutMs, maxWallClockMs);
+    const watchdog = createTurnTimeoutWatchdog(effectiveIdleTimeoutMs, maxWallClockMs);
+    const unbindActivity = input.bindActivity?.(watchdog);
+
+    entry.activeActivity = () => {
+      watchdog.touch();
+    };
     entry.activeListener = (notification: SessionNotification) => {
       if (notification.sessionId !== entry.sessionId) return;
+      watchdog.touch();
       const update = notification.update;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         textChunks.push(update.content.text);
@@ -2126,14 +2264,6 @@ export class AcpClientManager {
       }
     };
 
-    const timeoutController = new AbortController();
-    let timedOut = false;
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      timeoutController.abort();
-    }, timeoutSec * 1000);
-    timeoutTimer.unref?.();
-
     const cancelHandler = async () => {
       try {
         await entry.connection.agent.notify(AGENT_METHODS.session_cancel, {
@@ -2152,11 +2282,11 @@ export class AcpClientManager {
     };
 
     input.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    timeoutController.signal.addEventListener('abort', onTimeoutAbort, { once: true });
+    watchdog.signal.addEventListener('abort', onTimeoutAbort, { once: true });
 
     const combinedSignal = input.signal
-      ? AbortSignal.any([input.signal, timeoutController.signal])
-      : timeoutController.signal;
+      ? AbortSignal.any([input.signal, watchdog.signal])
+      : watchdog.signal;
 
     try {
       let promptText = input.prompt;
@@ -2195,13 +2325,14 @@ export class AcpClientManager {
         ...(lastUsage ? { usage: lastUsage } : {}),
       };
     } catch (error) {
-      if (timedOut) {
+      const timedOutReason = watchdog.reason();
+      if (timedOutReason) {
         await this.evictWarmSession(entry.key);
-        throw new AcpClientError(
-          'timeout',
-          `ACP 智能体 "${input.agentId}" 执行超时（${timeoutSec} 秒）`,
-          { cause: error },
-        );
+        const message =
+          timedOutReason === 'wall_clock'
+            ? `ACP 智能体 "${input.agentId}" 单轮总耗时超过上限（${formatTimeoutDuration(maxWallClockMs)}），已强制中止`
+            : `ACP 智能体 "${input.agentId}" 连续 ${formatTimeoutDuration(effectiveIdleTimeoutMs)}无响应，已超时中止`;
+        throw new AcpClientError('timeout', message, { cause: error });
       }
       if (input.signal?.aborted) {
         await this.evictWarmSession(entry.key);
@@ -2216,10 +2347,12 @@ export class AcpClientManager {
       await this.evictWarmSession(entry.key);
       throw new AcpClientError('runtime', errorMessageOf(error), { cause: error });
     } finally {
-      clearTimeout(timeoutTimer);
+      watchdog.dispose();
+      unbindActivity?.();
       input.signal?.removeEventListener('abort', onExternalAbort);
-      timeoutController.signal.removeEventListener('abort', onTimeoutAbort);
+      watchdog.signal.removeEventListener('abort', onTimeoutAbort);
       entry.activeListener = undefined;
+      entry.activeActivity = undefined;
     }
   }
 }
