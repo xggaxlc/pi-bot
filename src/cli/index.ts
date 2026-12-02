@@ -27,7 +27,7 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                          -n <number>      显示末尾行数 (默认: 50)
                          --work <id>      只看该任务 / 会话的日志（匹配日志行里的
                                           taskId / conversationId 键值，不匹配消息正文）
-  start                通过平台守护启动服务 (macOS launchctl / Linux systemd)
+  start                通过平台守护启动服务 (macOS launchctl / Linux systemd / Windows 后台进程)
   stop                 停止服务并等待运行时锁优雅释放
   restart              优雅重启服务
   update [options]     检查是否有新的稳定发版（默认对照最新 vMAJOR.MINOR.PATCH tag）

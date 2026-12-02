@@ -1,0 +1,248 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * The one place that decides "is this path inside that one" (Windows compatibility fix, A1).
+ *
+ * Everything that judges the workspace root, the secrets directory or `send_file`'s root goes through this module:
+ * `security.isInside` (re-exported for compatibility), `approvals.isProtectedSecretsTarget`, the file tools'
+ * capability check and `media/outbound-files.resolveOutboundSource`. Platform differences live here and nowhere
+ * else — no other module may branch on `process.platform` for path semantics.
+ *
+ * Three things have to happen together; each was empirically shown to be necessary and none is sufficient alone:
+ *
+ * 1. `fs.realpathSync.native` — the plain `realpathSync` returns the caller's spelling untouched on Windows, so a
+ *    8.3 short spelling of a path (a home directory written with a `~1` tail) never equals the long name it
+ *    points at.
+ *    `.native` expands short names and restores the real case; it also resolves symlinks.
+ * 2. Case folding — NTFS and APFS are case-insensitive, so `C:/USERS/…` and `C:/Users/…` are the same directory.
+ * 3. `path.relative` containment — never `root + '/'` string prefixes. `realpath` on Windows returns backslash
+ *    separators, so a hard-coded `/` prefix matches nothing but the root itself (the pre-fix `isInside` judged every
+ *    existing child "outside", which is why `write`/`edit`/`send_file` were broken on Windows).
+ */
+
+/**
+ * One backslash. The Windows extended-length ("long path") prefix and the `~\` spelling of a home-relative path are
+ * the only places this module needs a separator literal, and building it from a char code keeps the source free of
+ * escape sequences whose exact backslash count is easy to get wrong.
+ */
+const BS = String.fromCharCode(92);
+const LONG_PATH_PREFIX = `${BS}${BS}?${BS}`;
+const UNC_INNER_PREFIX = `UNC${BS}`;
+
+/** Case-insensitive filesystem semantics. This is the only platform branch for path comparison in the codebase. */
+export const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+/**
+ * Whether `write` may look for an existing case-only variant of its target and warn about it (P3).
+ *
+ * **Windows only**, unlike `CASE_INSENSITIVE_FS`. `write A.txt` on a volume that already holds `a.txt` replaces that
+ * file, and the model never learns it — but the only way to see the real name on disk is to list the parent directory
+ * first, and that is a full `readdir` on **every** write. Measured on macOS (APFS, case-insensitive by default): about
+ * 520 ms for a large directory, i.e. a write that used to be one syscall becomes a listing. Windows pays it because
+ * the fix is about Windows; on POSIX the layout is explicit and a case-only pair is likely two intended files, so
+ * paying a directory listing per write to guess is the wrong trade.
+ *
+ * Known risk, left in the docs rather than fixed here: on a case-**insensitive** APFS volume (the default) `write` can
+ * still silently replace the other spelling and say nothing.
+ */
+export const CASE_VARIANT_PROBE_FS = process.platform === 'win32';
+
+/**
+ * Windows extended-length prefix → the plain path: the drive-letter form maps to the drive path, the UNC form to the
+ * network path. `realpath` rejects the prefixed spelling, but callers may hand it to us.
+ */
+export function stripLongPathPrefix(input: string): string {
+  if (!input.startsWith(LONG_PATH_PREFIX)) return input;
+  const rest = input.slice(LONG_PATH_PREFIX.length);
+  return rest.startsWith(UNC_INNER_PREFIX) ? `${BS}${BS}${rest.slice(4)}` : rest;
+}
+
+/**
+ * Comparison key for one path: long-path prefix removed, then case folded on case-insensitive filesystems.
+ * Two paths are the same file iff their keys are equal — on Windows that is a lowercase string comparison, which is
+ * also what `path.relative` needs to behave deterministically (Node's own `win32.relative` compares case-sensitively).
+ */
+export function pathKey(input: string): string {
+  const stripped = stripLongPathPrefix(input);
+  return CASE_INSENSITIVE_FS ? stripped.toLowerCase() : stripped;
+}
+
+/** Whether two *already absolute* paths name the same file (case per filesystem). */
+export function samePath(a: string, b: string): boolean {
+  return pathKey(path.resolve(a)) === pathKey(path.resolve(b));
+}
+
+/**
+ * Whether `candidate` is `root` itself or below it. Both arguments are absolute paths; symlinks and short names must
+ * have been resolved by the caller (see `realpathOf` / `resolveCanonicalPath`).
+ *
+ * `path.relative` yields `''` for the root, `..`-prefixed (or absolute, on a different drive) for anything outside.
+ * `..foo` — a sibling literally named `..foo` — is not an escape, hence the `..${sep}` test instead of `startsWith('..')`.
+ */
+export function isPathInside(root: string, candidate: string): boolean {
+  const rel = path.relative(pathKey(path.resolve(root)), pathKey(path.resolve(candidate)));
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/** Resolves a path to its real form; `undefined` when no ancestor exists at all (a bogus drive). */
+export type PathResolver = (target: string) => string | undefined;
+
+/**
+ * `realpath` of `target`, or of its nearest existing ancestor when the leaf does not exist yet — so "will be created
+ * inside" is judged by where it will be created, not by the fact that it is missing.
+ *
+ * Uses `.native`: on Windows that is the only variant that expands 8.3 short names and normalises case.
+ */
+export function realpathOf(target: string): string | undefined {
+  let current = path.resolve(stripLongPathPrefix(target));
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      return fs.realpathSync.native(current);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return undefined;
+      current = parent;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Absolute form with symlinks resolved *per segment*, even when the leaf or an intermediate link is dangling, so
+ * `<data>/secrets/<botId>.json` through a symlink is still recognised as the secrets file. Non-existent tail segments
+ * are appended to the resolved ancestor. Existing behaviour, moved here from `approvals.ts` unchanged except that the
+ * link target is resolved with `.native` too.
+ */
+export function resolveCanonicalPath(target: string, depth = 0): string {
+  const resolved = path.resolve(stripLongPathPrefix(target));
+  if (depth > 16) return resolved;
+  const parsed = path.parse(resolved);
+  const parts = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let cur = parsed.root;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const next = path.join(cur, parts[i]!);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      const realAncestor = realpathOf(cur) ?? cur;
+      return path.resolve(realAncestor, ...parts.slice(i));
+    }
+    if (stat.isSymbolicLink()) {
+      try {
+        cur = fs.realpathSync.native(next);
+      } catch {
+        const linkDest = fs.readlinkSync(next);
+        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
+        return resolveCanonicalPath(rebased, depth + 1);
+      }
+    } else {
+      cur = next;
+    }
+  }
+  return realpathOf(cur) ?? cur;
+}
+
+/**
+ * Containment after `realpath`: `..` and symlinks cannot escape the root. A target that does not exist yet resolves
+ * through its nearest existing ancestor. `realpath` is a parameter because remote environments hand in their own
+ * resolver (identity when the path was already canonicalised on that machine).
+ */
+export function isInside(root: string, target: string, realpath: PathResolver): boolean {
+  const realRoot = realpath(root);
+  if (!realRoot) return false;
+  let probe = realpath(target);
+  if (!probe) {
+    const parent = path.dirname(stripLongPathPrefix(target));
+    if (parent === target) return false;
+    probe = realpath(parent);
+    if (!probe) return false;
+  }
+  return isPathInside(realRoot, probe);
+}
+
+const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
+export function normalizeToolPath(rawPath: string): string {
+  const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
+  return normalized.startsWith('@') ? normalized.slice(1) : normalized;
+}
+
+/**
+ * The path a file tool will actually touch, expanded the way `pi-durable` expands it: `~` is the **host** home
+ * directory (`os.homedir()`), `file://` URLs are decoded, relative paths resolve against the workspace.
+ *
+ * `~` deliberately does not follow the shell's `HOME` (which P6 points at the workspace): the tools themselves expand
+ * `~` with `os.homedir()`, so judging anything else here would approve one path and run another. The bash prompt says
+ * so, and cross-tool paths should be relative or absolute.
+ */
+export function expandToolPath(cwd: string, rawPath: string): string {
+  let normalized = normalizeToolPath(rawPath);
+  if (normalized === '~') {
+    normalized = os.homedir();
+  } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
+    normalized = path.join(os.homedir(), normalized.slice(2));
+  } else if (normalized.startsWith('file://')) {
+    try {
+      normalized = fileURLToPath(normalized);
+    } catch {
+      // keep raw path on malformed file URI
+    }
+  }
+  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
+}
+
+/**
+ * Strict `realpath` of a path that must already exist (`.native`, so 8.3 short names and case are normalised);
+ * `undefined` when it does not. Different from `realpathOf`, which walks up to the nearest existing ancestor — callers
+ * that must tell "exists" from "will be created" (workspace registration, for one) want this one.
+ */
+export function realpathIfExists(target: string): string | undefined {
+  try {
+    return fs.realpathSync.native(path.resolve(stripLongPathPrefix(target)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** `C:` + separator + the rest, separator being a slash or a backslash (built with `BS`, see above). */
+const DRIVE_PATH_RE = new RegExp(`^([A-Za-z]):[${BS}${BS}/](.*)$`);
+/**
+ * P6 shell isolation is **opt-in**: on Windows it turns on only with `PI_BOT_SHELL_ISOLATION=1`.
+ *
+ * Why off by default: the isolated `HOME` is not free. It hides the host user's real credentials, so `git` / `ssh`
+ * cannot use the keys the machine already has, and it seeds `.gitconfig` / `.ssh` / `.npm-cache` into the
+ * workspace. POSIX never had the isolation (there `HOME` is an ordinary path), and the acceptance baseline for this
+ * platform is "Windows behaves like Linux", so the default is the uninstrumented one: inherited `HOME`, no seeding,
+ * no 6C.
+ *
+ * One switch, three consequences — the HOME repoint (this function), the seeding (`applyShellIsolation`) and the
+ * outside-workspace shell gate (6C in `analyzeShellRisk`) all ask this same predicate, so they cannot disagree about
+ * whether P6 is in force.
+ */
+export function shellIsolationEnabled(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && process.env.PI_BOT_SHELL_ISOLATION === '1';
+}
+
+/**
+ * The `HOME` an isolated local shell needs, or `undefined` when isolation does not apply.
+ *
+ * Windows with `PI_BOT_SHELL_ISOLATION=1` only: bash (MSYS) needs a POSIX path, so `C:/Users/<user>/home` becomes
+ * `/c/Users/<user>/home`; a path without a drive letter (a UNC share) has no MSYS spelling, and `undefined` tells
+ * the caller to leave `HOME` alone rather than point it at something `cd ~` cannot enter. On POSIX — and on Windows
+ * with the switch off, which must stay byte-for-byte the POSIX behaviour — the host `HOME` already is an ordinary
+ * path and repointing it would be a behaviour change outside this fix, so `undefined` again.
+ */
+export function isolatedShellHome(cwd: string): string | undefined {
+  if (!shellIsolationEnabled()) return undefined;
+  const resolved = stripLongPathPrefix(cwd);
+  const match = DRIVE_PATH_RE.exec(resolved);
+  if (!match) return undefined;
+  const rest = match[2]!.split(String.fromCharCode(92)).join('/');
+  return `/${match[1]!.toLowerCase()}/${rest}`;
+}

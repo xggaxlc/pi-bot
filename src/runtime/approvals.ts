@@ -1,7 +1,4 @@
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { LiveDoc, type Conversation, type Harness, type SubmissionDraft } from '@earendil-works/pi-durable';
@@ -9,7 +6,8 @@ import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { precheckPromote } from '../domain/skill-promote.js';
-import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
+import { expandToolPath, isInside, isolatedShellHome, isPathInside, normalizeToolPath, realpathOf, resolveCanonicalPath } from '../domain/path-normalize.js';
+import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -532,7 +530,15 @@ export function createApprovals(deps: ApprovalsDeps) {
       const command = typeof args.command === 'string' ? args.command : '';
       // `remote_bash` names its machine in the call; a session-bound `bash` gets it from the conversation.
       const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : scopeTag;
-      if (isDangerousCommand(command, dangerousPatterns)) {
+      // 6C: a command that names a path outside the workspace is `shell.dangerous` too (standard asks, strict denies).
+      // With P6 in force (`PI_BOT_SHELL_ISOLATION=1`, Windows) `~`/`$HOME` already mean the workspace and are not
+      // flagged; `%USERPROFILE%`, `~user`, drive paths (any separator spelling) and `..` climbs still are. P6 is off
+      // by default, and then neither this flag nor 6C applies — the command is judged exactly as on POSIX.
+      // `homeIsWorkspace` and the 6C gate both go through `shellIsolationEnabled`, so they cannot disagree.
+      // Local sessions only: the analyzer applies 6C on Windows shells and ignores it on POSIX, and a remote machine's
+      // OS is not known here — a `remote_bash` on Linux must keep the pre-fix approval behaviour.
+      const homeIsWorkspace = remote === undefined && isolatedShellHome(scopeRoot) !== undefined;
+      if (isDangerousCommand(command, dangerousPatterns, { flagOutsideWorkspace: remote === undefined, homeIsWorkspace })) {
         return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
       }
       return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
@@ -707,98 +713,27 @@ const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
 
-const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
-
-/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
-function normalizeToolPath(rawPath: string): string {
-  const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
-  return normalized.startsWith('@') ? normalized.slice(1) : normalized;
-}
-
-function realpathOf(target: string): string | undefined {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    const parent = path.dirname(target);
-    if (parent === target) return undefined;
-    return realpathOf(parent);
-  }
-}
 
 /**
- * Resolves `target` even when intermediate or leaf symlinks are dangling or ancestors do not exist yet,
- * so a symlink pointing to a non-existent `<data>/secrets/<botId>.json` is still caught.
+ * 「这个路径是不是凭据目录」的硬规则：`<data>/secrets/` 与 `<data>/auth.<token>` 永不可读写。
+ * 判定统一走 `domain/path-normalize.ts`（`realpathSync.native` 展开 8.3 短名 + 大小写归一 + `path.relative`），
+ * 所以长名、短名、大写、正斜杠、长路径前缀指向的同一个文件收敛到同一个答案。导出供测试直接验证（审查 T2）。
  */
-function resolveTargetWithSymlinks(target: string, depth = 0): string {
-  const resolved = path.resolve(target);
-  if (depth > 16) return resolved;
-  const parsed = path.parse(resolved);
-  const parts = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
-  let cur = parsed.root;
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const next = path.join(cur, parts[i]!);
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(next);
-    } catch {
-      const realAncestor = realpathOf(cur) ?? cur;
-      return path.resolve(realAncestor, ...parts.slice(i));
-    }
-    if (stat.isSymbolicLink()) {
-      try {
-        cur = fs.realpathSync(next);
-      } catch {
-        const linkDest = fs.readlinkSync(next);
-        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
-        return resolveTargetWithSymlinks(rebased, depth + 1);
-      }
-    } else {
-      cur = next;
-    }
-  }
-  return realpathOf(cur) ?? cur;
-}
-
-function isEqualOrChildPath(candidate: string, root: string): boolean {
-  const a = CASE_INSENSITIVE_FS ? candidate.toLowerCase() : candidate;
-  const b = CASE_INSENSITIVE_FS ? root.toLowerCase() : root;
-  const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
-  return a === b || a.startsWith(withSep);
-}
-
-function expandToolPath(cwd: string, rawPath: string): string {
-  let normalized = normalizeToolPath(rawPath);
-  if (normalized === '~') {
-    normalized = os.homedir();
-  } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith('~\\'))) {
-    normalized = path.join(os.homedir(), normalized.slice(2));
-  } else if (normalized.startsWith('file://')) {
-    try {
-      normalized = fileURLToPath(normalized);
-    } catch {
-      // keep raw path on malformed file URI
-    }
-  }
-  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
-}
-
-function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
+export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
   const secretsRoot = path.resolve(PATHS.secrets);
-  const resolvedSecrets = resolveTargetWithSymlinks(secretsRoot);
+  const resolvedSecrets = resolveCanonicalPath(secretsRoot);
   const authPasswordFile = path.resolve(PATHS.data, 'auth.password');
-  const resolvedAuthPassword = resolveTargetWithSymlinks(authPasswordFile);
+  const resolvedAuthPassword = resolveCanonicalPath(authPasswordFile);
   const candidates = [rawPath, rawPath.trim()];
   for (const candidate of candidates) {
     const target = expandToolPath(cwd, candidate);
-    if (isEqualOrChildPath(target, secretsRoot) || isEqualOrChildPath(target, authPasswordFile)) {
+    if (isPathInside(secretsRoot, target) || isPathInside(authPasswordFile, target)) {
       return true;
     }
-    const resolvedTarget = resolveTargetWithSymlinks(target);
+    const resolvedTarget = resolveCanonicalPath(target);
     if (
-      isEqualOrChildPath(resolvedTarget, resolvedSecrets) ||
-      isEqualOrChildPath(resolvedTarget, resolvedAuthPassword)
+      isPathInside(resolvedSecrets, resolvedTarget) ||
+      isPathInside(resolvedAuthPassword, resolvedTarget)
     ) {
       return true;
     }

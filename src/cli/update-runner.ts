@@ -205,6 +205,15 @@ export interface ExecuteRollbackParams {
   probeTimeoutMs: number;
   probeIntervalMs: number;
   report: UpgradeReport;
+  /**
+   * Whether the upgrade-prefix backups may overwrite `bot.db` / `runtime.db`. Default `true`.
+   *
+   * `false` is for the one stage where the new instance **never ran**: `restart` failed at `start`. The old service
+   * kept serving (and writing) for the whole upgrade window, so its rows are newer than the backup; copying the
+   * backup over them would delete real user data to "roll back" a version that never touched the database. The code
+   * still goes back — that is what failed.
+   */
+  restoreDatabases?: boolean;
   git: typeof execGit;
   command: typeof runCommand;
   stopService: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
@@ -276,24 +285,39 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
 
   // The database files must not be swapped under a live process, and a stale `-wal` next to a
   // restored image is a corrupt database: stop, move the journals aside, then copy.
-  const stopRes = await stopService({ dataDir });
-  if (!stopRes.ok) problems.push(`停止服务失败（数据库文件可能仍被占用）: ${stopRes.message}`);
-
-  for (const file of report.backup?.files ?? []) {
-    const target = path.join(dataDir, file.target);
-    try {
-      for (const suffix of ['-wal', '-shm']) {
-        const journal = `${target}${suffix}`;
-        if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
+  if (params.restoreDatabases === false) {
+    // Only `restart` at `start` gets here: the replacement never ran, so the databases are the ones the **old**
+    // service kept writing during the upgrade window. Overwriting them with the pre-upgrade image would throw those
+    // rows away, and there is nothing to undo: the new code never opened a database. Code only, no stop, no copy.
+    notes.push(
+      '只回退代码：新实例从未起来过，升级窗口内旧服务仍在往 bot.db / runtime.db 写入，' +
+        '所以没有用升级前的备份覆盖它们',
+    );
+  } else {
+    const stopRes = await stopService({ dataDir });
+    if (!stopRes.ok) {
+      problems.push(`停止服务失败（数据库文件可能仍被占用）: ${stopRes.message}`);
+      // 活进程还握着 `runtime.db` 的句柄：这时覆写只会换来半个事务的库（或者干脆 EBUSY）。保留现状 + 手动
+      // 步骤比「写一半」好，所以停不下来就跳过数据库恢复（这也是 `restart` 阶段失败的现场，见 `update.ts`）。
+      notes.push('服务没有确认停止，已跳过数据库覆写（避免在活服务上换库）');
+    } else {
+      for (const file of report.backup?.files ?? []) {
+        const target = path.join(dataDir, file.target);
+        try {
+          for (const suffix of ['-wal', '-shm']) {
+            const journal = `${target}${suffix}`;
+            if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
+          }
+          fs.copyFileSync(file.file, target);
+          result.restored.push(target);
+          notes.push(`已恢复 ${file.target}`);
+        } catch (error) {
+          problems.push(`恢复 ${file.target} 失败: ${messageOf(error)}`);
+        }
       }
-      fs.copyFileSync(file.file, target);
-      result.restored.push(target);
-      notes.push(`已恢复 ${file.target}`);
-    } catch (error) {
-      problems.push(`恢复 ${file.target} 失败: ${messageOf(error)}`);
     }
+    if ((report.backup?.files.length ?? 0) === 0) notes.push('本次升级没有生成备份，数据库未改动');
   }
-  if ((report.backup?.files.length ?? 0) === 0) notes.push('本次升级没有生成备份，数据库未改动');
 
   const restartRes = await restartService({ dataDir });
   if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);

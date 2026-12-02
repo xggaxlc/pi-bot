@@ -52,6 +52,7 @@ test('无变量的固定句渲染后没有模板残留，也没有末尾换行',
     assert.ok(text.length > 0, `${name} 是空的`);
     assert.ok(!text.includes('{{'), `${name} 里还有 {{`);
     assert.ok(!text.endsWith('\n'), `${name} 的末尾换行没剥干净`);
+    assert.ok(!text.includes('\r'), `${name} 里混进了 CR（CRLF 检出没归一？）`);
   }
 });
 
@@ -318,4 +319,20 @@ test('对话对象与系统事件来源归因：仅 user_message 为真实用户
       '</event>',
     ].join('\n'),
   );
+});
+
+test('tools/bash 的平台分支：`cmd //c mklink` 只在 win32 出现，POSIX 保留原约束（review §2-4）', () => {
+  const posix = renderPrompt('tools/bash', { win32: false });
+  const windows = renderPrompt('tools/bash', { win32: true });
+  // Windows 提示词不能污染 POSIX：`cmd //c mklink` 在 Linux/macOS 上是错命令。
+  assert.ok(!posix.includes('mklink'), posix);
+  assert.ok(windows.includes('cmd //c mklink'), windows);
+  // 全平台都有价值的约束不能因为分叉丢掉。
+  assert.ok(posix.includes('改文件不要用它，用 edit'), posix);
+  assert.equal(
+    windows,
+    posix + '\n`~`/$HOME 是真实主目录（同 Linux）；`ln -s` 退化成复制，真链接用 `cmd //c mklink`。',
+    'Windows 只是多一行，不是另一段文案',
+  );
+  for (const text of [posix, windows]) assert.ok(!text.includes('{{'), '模板标记没渲染干净');
 });

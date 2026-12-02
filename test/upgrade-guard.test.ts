@@ -736,6 +736,132 @@ test('d 兜底: 回滚后探活仍失败 → 不谎报成功，给出可照做�
 
 // ---------------------------------------------------------------- e. 备份校验失败 → 中止
 
+test('d-② restart 失败 (stage=start): 只退代码，不把窗口内旧服务写的数据换回备份（review §2-5）', async () => {
+  const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }) });
+  const headBefore = headOf(repo.target);
+  pushChange(repo, { 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.3.0' }), 'v2.txt': '新版本\n' }, 'feat: 新版本');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  // 第一次重启（升级后拉起新版本）失败；回滚里的那次重启成功。
+  // `stage: 'start'` 的现场：新实例从未起来过，而升级窗口内**旧服务**一直在正常写库 —— 这里用一行「窗口内写入」
+  // 代表它。回滚如果拿升级前的备份覆盖 bot.db，那一行就没了。
+  const restart = {
+    calls: 0,
+    fn: async (_config: { dataDir: string }) => {
+      restart.calls += 1;
+      if (restart.calls !== 1) return { ok: true, message: `假重启 #${restart.calls}` };
+      const db = new DatabaseSync(path.join(dataDir, 'bot.db'));
+      try {
+        db.prepare('INSERT INTO marker (v) VALUES (?)').run('窗口内旧服务写入');
+      } finally {
+        db.close();
+      }
+      return {
+        ok: false,
+        stage: 'start' as const,
+        message: '假重启 #1: 旧实例已停止，但新实例没有起来（/health 超时）',
+      };
+    },
+  };
+  const stop = fakeService();
+  const probe = fakeProbe(() => true);
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    probeHealth: probe.fn,
+    probeTimeoutMs: 40,
+    probeIntervalMs: 5,
+    skipTypecheck: true,
+    skipBuild: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false, '新版本起不来，整体就是失败');
+  assert.equal(res.rollback?.attempted, true, '重启失败必须进回滚，而不是直接收尾');
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.equal(res.rollback?.commit, headBefore);
+
+  const restartStep = res.steps.find((step) => step.step === 'restart');
+  assert.equal(restartStep?.ok, false, 'restart 这一步要标失败');
+  assert.ok(res.steps.some((step) => step.step === 'rollback' && step.ok), '报告里要有成功的 rollback 步骤');
+
+  // 代码真的退回去了：HEAD 回到升级前，新版本的文件不见了。
+  assert.equal(headOf(repo.target), headBefore, 'HEAD 必须回到升级前的 commit');
+  assert.equal(fs.existsSync(path.join(repo.target, 'v2.txt')), false, '新版本的文件应当被 reset 掉');
+
+  // 数据库**没被**备份覆盖：窗口里旧服务写的那行还在（这正是拿备份覆盖会丢掉的数据）。
+  assert.equal(res.rollback?.restored.length, 0, 'stage=start 不该恢复任何数据库文件');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据', '窗口内旧服务写入'], '窗口内的写入不能被备份覆盖');
+
+  // 重启两次（升级一次失败 + 回滚后一次成功）；不换库 => 不需要停服务。
+  assert.equal(restart.calls, 2);
+  assert.equal(stop.calls, 0, '不换库就不该停服务');
+  assert.ok(res.message.includes('回滚'), `报告要写清走了回滚: ${res.message}`);
+  assert.ok(res.message.includes('只退了代码'), `报告要写明没换数据库: ${res.message}`);
+});
+
+test('d-③ restart 在「停不下来」阶段失败: 不回滚，不在活服务上 reset 代码 / 换数据库', async () => {
+  const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }) });
+  const headBefore = headOf(repo.target);
+  pushChange(repo, { 'package.json': JSON.stringify({ name: 'pi-bot', version: '0.3.0' }), 'v2.txt': '新版本\n' }, 'feat: 新版本');
+  const newHead = headOf(repo.seed);
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  // 最坏的真实形态：旧实例还在跑（提权进程 / taskkill 被拒），服务根本没停下来。
+  const restart = {
+    calls: 0,
+    fn: async (_config: { dataDir: string }) => {
+      restart.calls += 1;
+      return {
+        ok: false,
+        stage: 'stop' as const,
+        message: '重启失败: 停止旧实例超时 (服务停止超时 (10000ms)，锁文件仍未释放)',
+      };
+    },
+  };
+  const stop = fakeService();
+  const probe = fakeProbe(() => true);
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    probeHealth: probe.fn,
+    probeTimeoutMs: 40,
+    probeIntervalMs: 5,
+    skipTypecheck: true,
+    skipBuild: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false, '停不下来就是失败，不能报成功');
+  assert.equal(res.rollback, undefined, '报「已回滚」是谎报：活服务上根本没动过代码和数据库');
+  assert.ok(!res.steps.some((step) => step.step === 'rollback'), 'steps 里不该出现 rollback 步骤');
+  const restartStep = res.steps.find((step) => step.step === 'restart');
+  assert.equal(restartStep?.ok, false, 'restart 这一步要标失败');
+  assert.match(restartStep?.message ?? '', /停止旧实例超时/, '报告要保留 stage 的原文');
+
+  // 代码停在升级后的 commit（没有 reset），新版本的文件还在。
+  assert.equal(headOf(repo.target), newHead, '不回滚：HEAD 停在升级后的 commit');
+  assert.notEqual(headOf(repo.target), headBefore);
+  assert.equal(fs.existsSync(path.join(repo.target, 'v2.txt')), true, '没有 reset 就不该把新版本的文件删掉');
+
+  // 数据库没被覆写（换库是回滚里唯一的停服务理由，这里连停都没停过）。
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据']);
+  assert.equal(restart.calls, 1, '只尝试过一次重启');
+  assert.equal(stop.calls, 0, '回滚没跑，就不该有任何「停服务」动作');
+
+  assert.match(res.message, /停止失败/);
+  assert.match(res.message, /没有执行自动回滚/, `报告要写明为什么没回滚: ${res.message}`);
+  assert.match(res.message, /pi-bot start/, '要给出人工排查后的下一步');
+});
+
 test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', async () => {
   const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
   const targetDir = makePlainDir();

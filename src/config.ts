@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPathInside } from './domain/path-normalize.js';
 
 /**
  * Every path the platform touches. The whole runtime state lives in the data directory, except
@@ -15,9 +16,8 @@ export function resolveDataDir(): string {
       throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
     }
     const resolved = path.resolve(rawDataEnv);
-    const relative = path.relative(prodDataDir, resolved);
-    const isInsideOrEqual = !relative.startsWith('..') && !path.isAbsolute(relative);
-    if (resolved === prodDataDir || isInsideOrEqual) {
+    // 路径包含判定统一走 `domain/path-normalize.ts`（Windows 上大小写、8.3 短名、分隔符都在那里归一）。
+    if (isPathInside(prodDataDir, resolved)) {
       throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
     }
     return resolved;

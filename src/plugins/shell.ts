@@ -16,6 +16,7 @@ import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -233,7 +234,9 @@ export function createShellBashTool(
   const upstreamMeta = createBashTool();
   return {
     name: 'bash',
-    description: renderPrompt('tools/bash'),
+    // `prompts/tools/bash.md` has a `{{#if win32}}` block: only Windows gets the `cmd //c mklink` hint, POSIX renders
+    // the plain line it always had (the template throws on a missing variable, so both callers must pass it).
+    description: renderPrompt('tools/bash', { win32: process.platform === 'win32' }),
     parameters: obj(
       {
         command: str({ description: '要执行的 bash 命令' }),
@@ -275,6 +278,9 @@ export function createShellBashTool(
           delete execution.env.PI_BOT_PASSWORD;
           const scope = await resolveExecutionScope(services, execApi, execContext);
           if (!scope.botId || !scope.isLocal) return;
+          // P6 (opt-in, `PI_BOT_SHELL_ISOLATION=1`): HOME is the conversation's workspace, not the host profile;
+          // with the switch off this is a no-op and HOME stays the real user profile. See `runtime/shell-isolation.ts`.
+          applyShellIsolation(execution.env, execution.cwd);
           const { env, values } = resolveBotSecretsForExecution(scope.botId);
           Object.assign(execution.env, env);
           if (values.length > 0) {
