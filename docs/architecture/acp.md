@@ -37,7 +37,8 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 - **进程**：子进程 `detached` 启动（自成进程组），关闭/驱逐/超时都走 `killAcpProcessGroup()` → `kill(-pid)`，
   连 `npx` 之类的 wrapper 和它 fork 出来的孙进程一起收掉。
 - **热会话**：同一 `agentId + sessionId(+scope)` 复用一条常驻进程；上限默认 8（`AcpClientManagerOptions.maxWarmSessions`），
-  超限先驱逐最久未用且当前不忙的那一条；空闲 15 分钟自动回收。
+  超限先驱逐最久未用且当前不忙的那一条；空闲 15 分钟自动回收。退出登录（`logoutAgent`）以及重新授权成功
+  （`AcpAuthFlow` 完成 `authenticate` 或 `terminal-login`）时都会调用 `closeSessionsForAgent()` 立即驱逐该智能体的旧热会话进程，避免后续原对话仍复用缓存旧账号凭据的进程；下次请求会自动重起新进程并以 `session/load` 续接原会话。
 - **会话建立**：`session/new` / `session/load` 走 45s 预算（`sessionCreateTimeoutMs`），超时给可读错误
   （「创建会话超时（45 秒）：CLI 可能卡在登录、网络或首次下载」），不是裸 AbortError。
 - **单轮超时（活动续期 + 兜底上限）**：配置项 `timeoutSec`（默认 `600` 秒，设置页「无活动超时（秒）」）是**无进展超时**——收到
