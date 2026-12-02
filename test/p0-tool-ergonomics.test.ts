@@ -322,7 +322,7 @@ test('report_to_user: progress/plan_change auto-truncate >500 code points, decis
     { now: Date.now() },
   );
   assert.equal(pRes.ok, true);
-  assert.match(pRes.message, /已写出进展（原长 505 字，已自动截断至 500 字上限；长背景请直接写在普通回复里）。/);
+  assert.match(pRes.message, /已写出进展（原长 505 字，已自动截断至 500 字上限，并在卡片上标了「已截断」；长背景请直接写在普通回复里）。/);
   const latest = (await platform.transcript(dmId, 50)).filter((e) => e.role === 'work-progress').at(-1)!;
   assert.equal(Array.from(latest.text).length, 500);
   assert.ok(latest.text.endsWith('…'));

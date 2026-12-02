@@ -200,6 +200,12 @@ export interface ThreadEntry {
    * — the entry is still projected (never dropped), it just draws as a plain progress line.
    */
   progressKind?: WorkProgressKind;
+  /**
+   * `work-progress` only: true when the writer had to clip `text` to its own length cap — the trailing `…` in such
+   * a text is the platform's, not the model's. Absent = nothing was clipped: entries written before this field
+   * existed, and any non-boolean junk, must keep reading as "not truncated" (never as unknown).
+   */
+  truncated?: boolean;
   /** `work-progress` + `progressKind: 'decision'`: the 2–4 buttons the platform accepted (ids filled in). */
   options?: WorkDecisionOption[];
   /** `work-progress` + `progressKind: 'decision'`: always true — the platform adds「其他…」itself (D148). */

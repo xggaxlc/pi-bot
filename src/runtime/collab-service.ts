@@ -112,6 +112,8 @@ type CheckedReport =
       ok: true;
       kind: WorkProgressKind;
       text: string;
+      /** 正文被截断过时为 true：写出的 entry 要带同一个标记，卡片据此挂「已截断」。 */
+      truncated?: boolean;
       options?: WorkDecisionOption[];
       multiSelect?: boolean;
       questions?: WorkDecisionQuestion[];
@@ -186,12 +188,14 @@ function checkReport(input: ReportToUserInput): CheckedReport {
   if (!WORK_PROGRESS_KINDS.includes(kind)) {
     return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
   }
+  // `progress` / `plan_change` 是随手报的流水账：超了就截断写出去，绝不因为「长了一点」让一条进展消失。
+  // `result` / `blocked` / 决定卡是里程碑，用户要读的就是那句话，截一半比不写更糟：仍旧拒绝，让模型自己精简。
   const origLen = codePoints(text);
-  let truncatedNote: string | undefined;
+  let truncatedFlag = false;
   if (origLen > PROGRESS_TEXT_MAX) {
     if (kind === 'progress' || kind === 'plan_change') {
       text = `${truncated(text, PROGRESS_TEXT_MAX - 1)}…`;
-      truncatedNote = `已写出进展（原长 ${origLen} 字，已自动截断至 ${PROGRESS_TEXT_MAX} 字上限；长背景请直接写在普通回复里）。`;
+      truncatedFlag = true;
     } else {
       return {
         ok: false,
@@ -205,7 +209,18 @@ function checkReport(input: ReportToUserInput): CheckedReport {
     if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
     if (input.multiSelect !== undefined) return { ok: false, message: '只有 kind 为 decision 时才能带 multiSelect。这次没有写出。' };
     if (hasQuestionsProp) return { ok: false, message: '只有 kind 为 decision 时才能带 questions。这次没有写出。' };
-    return { ok: true, kind, text, ...(truncatedNote ? { note: truncatedNote } : {}) };
+    return {
+      ok: true,
+      kind,
+      text,
+      // 回执里说清「砍过」，模型才不会以为用户看到的是全文；写出的 entry 带 `truncated` 给卡片用。
+      ...(truncatedFlag
+        ? {
+            truncated: true,
+            note: `已写出进展（原长 ${origLen} 字，已自动截断至 ${PROGRESS_TEXT_MAX} 字上限，并在卡片上标了「已截断」；长背景请直接写在普通回复里）。`,
+          }
+        : {}),
+    };
   }
   if (hasQuestionsProp) {
     if (!Array.isArray(input.questions)) {
@@ -744,6 +759,7 @@ export class CollabService {
       ...(workId ? { workId } : {}),
       kind: checked.kind,
       text: checked.text,
+      ...(checked.truncated ? { truncated: true } : {}),
       at: now,
       sourceConversationId: source,
       ...(checked.options ? { options: checked.options } : {}),
