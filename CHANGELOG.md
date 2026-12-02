@@ -5,6 +5,35 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级会按版本区间把本文件对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.16 — 2026-12-02
+
+### 用户可见
+
+- **ACP 直连队列真正可取消 / 编辑 / 打断**：排队中的消息不会再提前写成幽灵气泡；取消后不会在下一轮或下次推送时复活。ACP v1 不支持回合中 `steer`，现在如实按排队处理，界面不再显示「干预」。
+- **ACP 长任务不再固定 600 秒被掐**：单轮超时改成「无活动超时」——收到当前会话的进度、审批或桥接请求都会续期；同时保留 4 小时单轮硬上限兜底。模型发起的 `acp_run` 仍是总耗时硬掐，避免一次工具调用挂满窗口。
+- **ACP 桥接的 `remote_bash` 支持长命令**：单次同步最多等 120 秒，超时后命令继续在后台跑并返回 `jobId`；模型可以用 `jobId` 加 `action="wait" | "status" | "cancel"` 接力取结果、查进度或中止，不再把同会话其它轻量 MCP 工具一起堵死。
+- **工具卡片更准确**：按参数细化标签（如「读取文件」「列出目录」），ACP 工具不再被误标成 `acp_run`；列表里的超长参数会显示有界摘要，不再只剩一行截断；待发大图可以点开高分辨率预览。
+- **移动端 ACP 输入栏单行显示**：320–414px 宽度下不再折成两行，发送与模型选择留在同一行。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **ACP 排队消息只在真正出队时落盘**：排队期间进程崩溃或重启会丢掉这条消息及其附件，转录里也不会留下记录；请先取消或编辑，不要把它当成已发送。
+- **ACP 单轮超时语义变了**：`timeoutSec`（设置页「无活动超时」）现在是收到进展就续期的空闲超时，默认 600 秒；另有 4 小时单轮硬上限。`acp_run` 的 `timeout` 仍是总耗时上限（clamp 到 3600 秒），不会因空闲续期而延长；长任务要显式传更大的 `timeout`。
+- **ACP 桥接的 `remote_bash` 超过 120 秒会转托管任务**：审批卡不会撤、远端命令不会停；模型需要继续用 `jobId` 的 `wait` / `status` / `cancel` 收尾。停止按钮、会话重置或进程退出会中止在途托管任务。
+- **停止 / 打断会驱逐 ACP 热会话**：不支持 `session/load` 的外部智能体下一轮会重建会话，可能丢失上下文。
+- 无数据库结构变更、无配置迁移。
+- 升级后请强制刷新前端（`Ctrl+Shift+R`）：ACP 队列操作、工具卡片和图片预览都在 `public/` 里。
+
+### 内部
+
+- #589：ACP 输入栏在 320–414px 下单行布局，去掉换行与溢出。
+- #590：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `interruptQueueItem`，`app.chat` / `app.bot-message` 延后到 `drainLoop` 出队时写入；`ConversationService` 按 `acp-*` 分流；前端校验队列操作响应的 `ok`。
+- #591：固定 `turnTimeout` 改为活动续期的 idle watchdog + `ACP_MAX_TURN_WALL_CLOCK_SEC`（默认 4h）硬上限；`acp_run` 补 `maxWallClockSec`，`timeout` 仍按总耗时 clamp；桥接 `/tools/call` 期间的 idle 计时暂停，hold 覆盖完整 `executeTool()`。
+- #592：`acp-mcp-stdio.mjs` 并发派发；`AcpPlatformBridge` 对 `remote_bash` 设 120s 同步窗并转 conversation-scoped 托管任务，`turnAborts` / `revokeConversation` / `dispose` 联动中止进程组。
+- #593：`getToolLabel` 按参数细化；ACP `ToolKind` 映射到注册工具名，未知回退 `acp_step`；`toolArgsPreview` 有界摘要并保持 `/content` 补拉语义；`ImageLightbox` 可选 `fullBlob`。
+- 发版门禁（#591 head，含 #589/#590/#592/#593）：`npm run check` 3289 tests / 3277 pass / 0 fail / 12 skipped；`test:empty-home` 同数；lint 7 warnings / 0 errors。
+
 ## v0.40.15 — 2026-12-02
 
 ### 用户可见
