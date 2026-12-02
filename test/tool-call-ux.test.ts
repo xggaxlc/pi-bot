@@ -360,7 +360,7 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
     thinkingCount: 0,
     toolCount: 1,
     failedCount: 0,
-    toolLabels: ['终端命令调用'],
+    toolLabels: ['执行本地命令'],
     live: false,
     items: [
       {
@@ -385,7 +385,7 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
     thinkingCount: 1,
     toolCount: 1,
     failedCount: 0,
-    toolLabels: ['远程终端命令'],
+    toolLabels: ['执行远程命令'],
     live: false,
     items: [
       { key: 'th-1', kind: 'thinking', text: '先检查磁盘空间', status: 'done', durationMs: 1200 },
@@ -401,7 +401,7 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
     ],
   };
   const multiHtml = await renderUi(h(ProcessStepGroup, { group: multiGroup, defaultOpen: true }));
-  assert.ok(multiHtml.includes('远程终端命令'));
+  assert.ok(multiHtml.includes('执行远程命令'));
   assert.ok(multiHtml.includes('@prod-01 $ df -h /data'));
   assert.ok(multiHtml.includes('aria-label="放大查看"'));
 
@@ -438,7 +438,7 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
       initialIndex: 1,
     }),
   );
-  assert.ok(dialogHtml.includes('远程终端命令'));
+  assert.ok(dialogHtml.includes('执行远程命令'));
   assert.ok(dialogHtml.includes('@prod-01'));
   assert.ok(dialogHtml.includes('df -h /data'));
   assert.ok(dialogHtml.includes('/dev/sda1 50% /data'));
@@ -450,7 +450,7 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
 
   // 6. TopicHistoryDialog 不再对工具行暴露裸 toolName，统一走 getToolLabel
   const topicSrc = readWebSource('features/sidebar/TopicHistoryDialog.tsx');
-  assert.ok(topicSrc.includes('getToolLabel(entry.toolName)'), 'TopicHistoryDialog 必须调用 getToolLabel');
+  assert.ok(topicSrc.includes('getToolLabel(entry.toolName,'), 'TopicHistoryDialog 必须调用 getToolLabel');
   assert.equal(topicSrc.includes("${entry.toolName ?? '工具'}"), false, '不再回退裸工具名');
 });
 
@@ -583,7 +583,7 @@ test('#567 P2 截断参数显式标记：不进参数值、不被当完整值展
         thinkingCount: 0,
         toolCount: 1,
         failedCount: 0,
-        toolLabels: ['终端命令调用'],
+        toolLabels: ['执行本地命令'],
         live: true,
         items: [{ ...liveItem, entryId: '501', conversationId: 'c9', status: 'done' }],
       },
@@ -592,4 +592,108 @@ test('#567 P2 截断参数显式标记：不进参数值、不被当完整值展
   );
   assert.ok(groupHtml.includes('截断预览'), '过程组里也要标注');
   assert.equal(groupHtml.includes('复制命令'), false);
+});
+
+test('超长参数保留 toolArgsPreview：保持 toolArgs 省略与补拉语义的同时，列表仍展示标签细化与单行摘要', async () => {
+  const longScript = `echo start\n${'x'.repeat(2400)}`;
+  const projectedRemote = projectClientThreadEntry({
+    id: 'p-remote',
+    conversationId: 'c-prev',
+    kind: 'pi.tool-result',
+    role: 'tool',
+    toolName: 'remote_bash',
+    toolArgs: { machine: 'mac', command: longScript },
+    text: 'done',
+    ts: 1,
+    seq: 1,
+  });
+  assert.equal(projectedRemote.toolArgs, undefined, '超长 toolArgs 仍必须省略');
+  assert.ok((projectedRemote.toolArgsChars ?? 0) > 2000);
+  assert.equal(projectedRemote.toolArgsPreview?.machine, 'mac');
+  assert.ok(String(projectedRemote.toolArgsPreview?.command ?? '').startsWith('echo start'));
+  assert.equal(toolArgsNeedFetch(projectedRemote.toolArgs, projectedRemote.toolArgsChars, projectedRemote.toolArgsTruncated), true);
+
+  const projectedSubagent = projectClientThreadEntry({
+    id: 'p-sa',
+    conversationId: 'c-prev',
+    kind: 'pi.tool-result',
+    role: 'tool',
+    toolName: 'spawn_subagent',
+    toolArgs: { continueId: 'sa99', title: '补充排查日志', spec: 's'.repeat(2400) },
+    text: '已通知分身',
+    ts: 2,
+    seq: 2,
+  });
+  assert.equal(projectedSubagent.toolArgs, undefined);
+  assert.equal(projectedSubagent.toolArgsPreview?.continueId, 'sa99');
+
+  const layout = buildProcessGroupLayout([projectedRemote, projectedSubagent], new Set(), {
+    showThinking: true,
+    showTools: true,
+  });
+  const group = layout.anchors.get(0);
+  assert.ok(group);
+  assert.deepEqual(group.toolLabels, ['执行远程命令', '给分身发消息']);
+
+  const html = await renderUi(h(ProcessStepGroup, { group, defaultOpen: true }));
+  assert.ok(html.includes('@mac $ echo start'), '超长远程命令在未展开时也能显示摘要');
+  assert.ok(html.includes('给分身发消息'));
+  assert.ok(html.includes('#sa99 · 补充排查日志'));
+
+  // 补拉或 mergeEntries 拿到完整 toolArgs 后，清理 toolArgsPreview
+  resetStore();
+  setConversationId('c-prev');
+  setEntries([projectedRemote]);
+  patchEntryText('p-remote', 'done', 'c-prev', { machine: 'mac', command: longScript });
+  assert.equal(store.get().threads.entries[0].toolArgsPreview, undefined);
+  assert.deepEqual(store.get().threads.entries[0].toolArgs, { machine: 'mac', command: longScript });
+  assert.equal(
+    entriesEquivalent([projectedRemote], [{ ...projectedRemote, toolArgsPreview: { machine: 'prod', command: 'ls' } }]),
+    false,
+  );
+  const fullEntry = { ...projectedRemote, toolArgs: { machine: 'mac', command: longScript } };
+  delete (fullEntry as any).toolArgsChars;
+  delete (fullEntry as any).toolArgsPreview;
+  const merged = mergeEntries([fullEntry], [projectedRemote]);
+  assert.equal(merged[0].toolArgsPreview, undefined);
+  assert.deepEqual(merged[0].toolArgs, { machine: 'mac', command: longScript });
+});
+
+test('getToolInputSummary：覆盖分身续用、记忆、传话、步骤清单与通用包装 title 降权', () => {
+  assert.equal(
+    getToolInputSummary('spawn_subagent', { continueId: 'sa-12', spec: '继续跑测试' }),
+    '#sa-12 · 继续跑测试',
+  );
+  assert.equal(
+    getToolInputSummary('memory', { action: 'add', scope: 'user', content: '偏好直给结论' }),
+    '用户共享记忆 · 偏好直给结论',
+  );
+  assert.equal(
+    getToolInputSummary('send_message', { to: 'pi-bot-pm', text: 'PR 已提交' }),
+    'pi-bot-pm · PR 已提交',
+  );
+  assert.equal(
+    getToolInputSummary('acp_plan', {
+      title: 'Run update_steps',
+      steps: [
+        { title: '第一步', status: 'done' },
+        { title: '第二步', status: 'in_progress' },
+      ],
+    }),
+    '进行中：第二步（1/2）',
+  );
+  assert.equal(
+    getToolInputSummary('mcp_playwright__navigate', {
+      title: 'Run mcp_playwright__navigate',
+      url: 'https://example.com/docs',
+    }),
+    'https://example.com/docs',
+  );
+  assert.equal(
+    getToolInputSummary('acp_ask', {
+      title: 'Run ask_question',
+      questions: [{ question: '是否继续合并？' }],
+    }),
+    '是否继续合并？',
+  );
 });

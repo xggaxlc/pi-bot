@@ -113,7 +113,7 @@
 - **现象**：`tool_search` 里搜不到 `web_search`，只剩 `web_fetch`。不是插件没加载，是内置搜索整体删掉了（DuckDuckGo 反爬 202 频繁，护不住可用性）。
 - **用户侧迁移**：想继续联网检索，就在「设置 → MCP 服务」里接一个搜索类 MCP（Exa / Tavily / SearXNG 等，各自有官方或社区的 server）。它的搜索工具会跟其它 MCP 工具一起进上下文，`tool_search` 之后可用。内置侧只留 `web_fetch`：给一个 URL 抓正文，`net-guard` 挡内网地址。
 - **不要为了「补回来」重加 DDG HTML 抓取**：`html.duckduckgo.com` / `lite` 两个端点的 202 挑战页是常态，`looksLikeChallenge` 那套只能把「被拦」讲清楚，不能让它变可用（现场记录见 `docs/archive/decisions-history.md` D31）。
-- **旧会话照常可读**：历史转录里 `web_search` 的工具卡片仍显示地球图标与「联网检索」标签 —— `web/src/lib/processGroup.ts`、`web/src/features/chat/ToolExecutionCard.tsx`、`web/src/features/chat/ProcessStepGroup.tsx` 有意保留这个别名映射，`test/web-tool-labels.test.ts` 的 `ALIASES` 也把它当成「不在注册表里、但旧转录还会出现的名字」。删掉这段映射会让老会话的卡片掉成默认扳手图标。
+- **旧会话照常可读**：历史转录里 `web_search` 的工具卡片仍显示地球图标与「搜索网页」标签 —— `web/src/lib/processGroup.ts`、`web/src/features/chat/ToolExecutionCard.tsx`、`web/src/features/chat/ProcessStepGroup.tsx` 有意保留这个别名映射，`test/web-tool-labels.test.ts` 的 `ALIASES` 也把它当成「不在注册表里、但旧转录还会出现的名字」。删掉这段映射会让老会话的卡片掉成默认扳手图标。
 
 ## 平台与智能体安全
 

@@ -214,7 +214,8 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
       item,
       enabled: hasDeferredText || hasDeferredArgs,
     });
-  const inputSummary = getToolInputSummary(item.toolName, resolvedArgs ?? item.toolArgs);
+  const summaryArgs = resolvedArgs ?? item.toolArgs ?? item.toolArgsPreview;
+  const inputSummary = getToolInputSummary(item.toolName, summaryArgs);
 
   const dotColor = item.failed
     ? 'bg-rose-500'
@@ -240,7 +241,7 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
             >
               <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
                 <ToolStepIcon toolName={item.toolName} />
-                <span className="font-medium text-[var(--text-primary)] shrink-0">{getToolLabel(item.toolName)}</span>
+                <span className="font-medium text-[var(--text-primary)] shrink-0">{getToolLabel(item.toolName, summaryArgs)}</span>
                 <StatusTag failed={item.failed} status={item.status} />
                 {inputSummary && (
                   <span className="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
@@ -272,7 +273,7 @@ function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () =>
           <div className="w-full flex items-center justify-between gap-2 py-1 px-2 min-w-0 text-xs text-[var(--text-secondary)]">
             <div className="flex items-center gap-1.5 min-w-0">
               <ToolStepIcon toolName={item.toolName} />
-              <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
+              <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName, summaryArgs)}</span>
               <StatusTag failed={item.failed} status={item.status} />
             </div>
             {durationText && (
@@ -362,7 +363,8 @@ function formatGroupSummary(group: ProcessGroupView, stats: GroupActivityStats):
   const activeToolCount = runningTools.length + pendingTools.length;
 
   if (runningTools.length > 0) {
-    const currentLabel = getToolLabel(runningTools[runningTools.length - 1]!.toolName);
+    const currentTool = runningTools[runningTools.length - 1]!;
+    const currentLabel = getToolLabel(currentTool.toolName, currentTool.toolArgs ?? currentTool.toolArgsPreview);
     if (thinkingCount === 0) {
       if (doneToolsCount > 0) {
         return { text: `${currentLabel} 执行中…（已完成 ${doneToolsCount} 项）`, includesToolLabel: true };
@@ -678,8 +680,9 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   const singleHasExpandableBody = !isSingleTool
     ? true
     : hasToolDetailContent(singleItem) || singleItem.status === 'running' || singleItem.status === 'pending';
+  const singleLabelArgs = isSingleTool ? (singleItem.toolArgs ?? singleItem.toolArgsPreview) : undefined;
   const singleInputSummary = isSingleTool
-    ? getToolInputSummary(singleItem.toolName, singleItem.toolArgs)
+    ? getToolInputSummary(singleItem.toolName, singleLabelArgs)
     : '';
   const stats = getGroupActivityStats(group);
   const summary = !singleItem ? formatGroupSummary(group, stats) : null;
@@ -729,7 +732,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         singleItem.status === 'running' ? (
           <>
             <span className="font-medium text-[var(--text-secondary)] shrink-0">
-              {getToolLabel(singleItem.toolName)} 执行中…
+              {getToolLabel(singleItem.toolName, singleLabelArgs)} 执行中…
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
                 <span className="font-normal text-[var(--text-muted)]">
                   {' '}
@@ -746,7 +749,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         ) : (
           <>
             <span className="font-medium text-[var(--text-secondary)] shrink-0">
-              {getToolLabel(singleItem.toolName)}
+              {getToolLabel(singleItem.toolName, singleLabelArgs)}
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
                 <span className="font-normal text-[var(--text-muted)]">
                   {' '}

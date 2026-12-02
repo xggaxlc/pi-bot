@@ -158,7 +158,7 @@ test('LiveBubble 多工具流式时合并为单行摘要，不堆叠多张卡片
     }),
   );
 
-  assert.match(html, /终端命令调用 执行中…（已完成 1 项）/);
+  assert.match(html, /执行本地命令 执行中…（已完成 1 项）/);
   assert.equal(html.includes('file content'), false, '折叠态不展开工具输出');
 });
 
@@ -379,7 +379,7 @@ test('mergeLiveProcessGroup：把已落库尾部过程组与流式思考/工具�
     thinkingCount: 1,
     toolCount: 1,
     failedCount: 0,
-    toolLabels: ['文件读取'],
+    toolLabels: ['读取文件'],
   };
 
   const merged = mergeLiveProcessGroup({
@@ -483,7 +483,7 @@ test('ProcessStepGroup 展开态同时展示已完成项与进行中/等待中�
       thinkingCount: 1,
       toolCount: 1,
       failedCount: 0,
-      toolLabels: ['文件读取'],
+      toolLabels: ['读取文件'],
     },
     liveThinking: '实时思考内容',
     liveTools: [
@@ -515,9 +515,9 @@ test('ProcessStepGroup 展开态同时展示已完成项与进行中/等待中�
   assert.match(expandedHtml, /完成/);
   assert.match(expandedHtml, /执行中/);
   assert.match(expandedHtml, /等待中/);
-  assert.match(expandedHtml, /文件读取/);
-  assert.match(expandedHtml, /终端命令调用/);
-  assert.match(expandedHtml, /文件写入\/编辑/);
+  assert.match(expandedHtml, /读取文件/);
+  assert.match(expandedHtml, /执行本地命令/);
+  assert.match(expandedHtml, /写入文件/);
 });
 
 test('ChatArea：流式进行中时，已落库过程组与实时思考/工具统一收进单个 ProcessStepGroup，下面无重复块或空框', async () => {

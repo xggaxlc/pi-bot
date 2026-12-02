@@ -400,7 +400,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       input?: unknown;
     };
     const toolName =
-      typeof data.toolName === 'string' && data.toolName.trim() ? data.toolName.trim() : 'acp_run';
+      typeof data.toolName === 'string' && data.toolName.trim() ? data.toolName.trim() : 'acp_step';
     const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : '';
     const output = typeof data.output === 'string' ? data.output : '';
     const rawInput =

@@ -70,10 +70,12 @@ test('web/src 的非注释代码里没有「工单」和工具名', () => {
     const rel = path.relative(webSrcRoot, file);
     for (const { line, text } of codeLines(fs.readFileSync(file, 'utf8'))) {
       if (text.includes('工单')) hits.push(`${rel}:${line} 工单`);
-      // 工具名 → 中文标签的对照表本身（`TOOL_LABELS` 的键）就是工具名，不是显示文本。
-      if (rel === path.join('lib', 'processGroup.ts') && /^\s*[a-z_]+: '[^']*',$/.test(text)) continue;
+      // 工具名 → 中文标签 / 细化动作映射表的键就是工具名，不是显示文本；字符串字面量本身仍受下方检查。
+      const target = rel === path.join('lib', 'processGroup.ts')
+        ? text.replace(/^\s*[a-z_]+:\s*/, '')
+        : text;
       for (const tool of ['spawn_subagent', 'cancel_task', 'message_task', 'cancel_subagent', 'stop_all_work']) {
-        if (text.includes(tool)) hits.push(`${rel}:${line} ${tool}`);
+        if (target.includes(tool)) hits.push(`${rel}:${line} ${tool}`);
       }
     }
   }

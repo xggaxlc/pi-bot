@@ -21,7 +21,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+
+installSsrDialogPortal();
 
 const {
   PREPARING_LABEL,
@@ -45,8 +47,11 @@ const { DECODE_TIMEOUT_NOTE } = await importWeb<{ DECODE_TIMEOUT_NOTE: string }>
 const { readAttachments, removeAttachment } = await importWeb<
   typeof import('../web/src/lib/pendingAttachments.js')
 >('lib/pendingAttachments');
-const { PendingAttachmentList } = await importWeb<typeof import('../web/src/features/chat/PendingAttachmentList.js')>(
-  'features/chat/PendingAttachmentList',
+const { PendingAttachmentList, buildPendingLightboxImages } = await importWeb<
+  typeof import('../web/src/features/chat/PendingAttachmentList.js')
+>('features/chat/PendingAttachmentList');
+const { ImageLightbox } = await importWeb<typeof import('../web/src/features/dialogs/ImageLightbox.js')>(
+  'features/dialogs/ImageLightbox',
 );
 
 // ------------------------------------------------------------------ 测试替身
@@ -859,4 +864,50 @@ test('E4: 接线 —— ChatInputBar 把「有附件在准备」传给 Composer�
   const btnSrc = readWebSource('features/chat/composer/ComposerActionButtons.tsx');
   assert.match(btnSrc, /disabled/, '胶囊必须 disabled');
   assert.match(btnSrc, /处理中…/);
+});
+
+test('G: 待发大图预览携带 fullBlob（处理中不重复挂），ImageLightbox 在 SSR 下安全回退到 previewUrl', async () => {
+  const readyBlob = new Blob(['ready-png'], { type: 'image/png' }) as unknown as File;
+  Object.defineProperty(readyBlob, 'name', { value: 'shot.png' });
+  const prepBlob = new Blob(['prep-png'], { type: 'image/png' }) as unknown as File;
+  Object.defineProperty(prepBlob, 'name', { value: 'raw.png' });
+
+  const images = buildPendingLightboxImages([
+    {
+      id: 'ready-1',
+      file: readyBlob,
+      kind: 'image',
+      previewUrl: 'blob:thumb-512',
+      preparing: false,
+      uploadStatus: 'ready',
+      progress: 100,
+    },
+    {
+      id: 'prep-1',
+      file: prepBlob,
+      kind: 'image',
+      previewUrl: 'blob:raw-url',
+      preparing: true,
+      uploadStatus: 'uploading',
+      progress: 0,
+    },
+  ]);
+
+  assert.equal(images.length, 2);
+  assert.equal(images[0]?.url, 'blob:thumb-512');
+  assert.equal(images[0]?.fullBlob, readyBlob);
+  assert.equal(images[1]?.url, 'blob:raw-url');
+  assert.equal(images[1]?.fullBlob, undefined);
+
+  const lightboxHtml = await renderUi(
+    h(ImageLightbox, {
+      images,
+      index: 0,
+      onIndexChange: () => {},
+    }),
+  );
+  assert.ok(lightboxHtml.includes('blob:thumb-512'));
+  const lightboxSrc = readWebSource('features/dialogs/ImageLightbox.tsx');
+  assert.match(lightboxSrc, /URL\.createObjectURL\(activeBlob\)/);
+  assert.match(lightboxSrc, /URL\.revokeObjectURL\(created\)/);
 });

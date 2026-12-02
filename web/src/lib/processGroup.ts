@@ -10,23 +10,23 @@ import { toolArgsEqual } from './toolArgsJson';
  */
 export const TOOL_LABELS: Readonly<Record<string, string>> = {
   // 终端与文件
-  bash: '终端命令调用',
-  powershell: '终端命令调用',
-  remote_bash: '远程终端命令',
+  bash: '执行本地命令',
+  powershell: '执行本地命令',
+  remote_bash: '执行远程命令',
   env_list: '查看远程环境',
-  read: '文件读取',
-  read_file: '文件读取',
-  write: '文件写入/编辑',
-  edit: '文件写入/编辑',
-  list_dir: '目录扫描',
-  grep: '代码搜索',
-  glob: '文件查找',
+  read: '读取文件',
+  read_file: '读取文件',
+  write: '写入文件',
+  edit: '编辑文件',
+  list_dir: '浏览目录',
+  grep: '搜索代码',
+  glob: '查找文件',
   // 联网
-  web_search: '联网检索',
-  web_fetch: '网页抓取',
+  web_search: '搜索网页',
+  web_fetch: '抓取网页',
   // 记忆与历史
-  memory: '记忆读写',
-  memory_files: '记忆文件',
+  memory: '读写记忆',
+  memory_files: '读写记忆文件',
   memory_search: '搜索记忆',
   session_read: '查看历史会话',
   // 待办与技能
@@ -36,22 +36,22 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   skill_list: '查看技能',
   skill_read: '读取技能',
   skill_save: '保存技能',
-  skill_promote: '技能设为共享',
+  skill_promote: '共享技能',
   tool_search: '查找可用工具',
-  codemode: '脚本编排执行',
-  'pi.codemode.models.classify': '分类模型调用',
-  'pi.codemode.models.generateImages': '生图模型调用',
-  platform: '平台管理',
+  codemode: '运行编排脚本',
+  'pi.codemode.models.classify': '调用分类模型',
+  'pi.codemode.models.generateImages': '调用生图模型',
+  platform: '管理平台资源',
   // 协作：任务、分身、传话
-  assign_task: '任务委派调度',
+  assign_task: '派发任务',
   message_task: '补充任务要求',
   cancel_task: '取消任务',
   stop_all_work: '全部停止',
   list_tasks: '查看任务列表',
   get_task: '查看任务详情',
-  spawn_subagent: '开分身',
+  spawn_subagent: '启动分身',
   cancel_subagent: '停止分身',
-  send_message: '给 Bot 传话',
+  send_message: '向 Bot 发消息',
   send_file: '发送文件',
   request_secret: '请求安全凭据',
   list_secrets: '查看已保存凭据',
@@ -66,7 +66,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   routine_resume: '恢复定时任务',
   routine_delete: '删除定时任务',
   routine_run_now: '立即执行定时任务',
-  routine_cancel_run: '取消定时任务执行',
+  routine_cancel_run: '取消定时任务运行',
   routine_history: '查看定时任务记录',
   routine_complete: '定时任务收尾汇报',
   // 会话跟进提醒
@@ -80,9 +80,114 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   ext_apply: '启用功能扩展',
   ext_manage: '管理功能扩展',
 
-  // 外部 ACP 智能体
+  // 外部 ACP 智能体（acp_run 只用于跨智能体委派；acp_* 别名用于直聊外部智能体自身的内置步骤）
   acp_list: '查看外部智能体',
   acp_run: '委派外部智能体',
+  acp_step: '执行智能体步骤',
+  acp_plan: '更新执行步骤',
+  acp_ask: '向用户确认',
+  acp_subagent: '调用子智能体',
+  acp_delete: '删除文件',
+  acp_move: '移动文件',
+  acp_switch_mode: '切换运行模式',
+};
+
+const MEMORY_ACTION_LABELS: Readonly<Record<string, string>> = {
+  view: '查看记忆',
+  add: '写入记忆',
+  replace: '更新记忆',
+  remove: '删除记忆',
+};
+
+const MEMORY_FILE_COMMAND_LABELS: Readonly<Record<string, string>> = {
+  view: '读取记忆文件',
+  create: '新建记忆文件',
+  str_replace: '编辑记忆文件',
+  insert: '编辑记忆文件',
+  delete: '删除记忆文件',
+  rename: '重命名记忆文件',
+};
+
+const MESSAGE_TASK_MODE_LABELS: Readonly<Record<string, string>> = {
+  steer: '调整任务方向',
+  followUp: '向任务发消息',
+  interrupt: '打断并重派任务',
+};
+
+const REPORT_KIND_LABELS: Readonly<Record<string, string>> = {
+  progress: '汇报进展',
+  result: '汇报阶段结果',
+  decision: '发起决策确认',
+  blocked: '上报阻塞问题',
+  plan_change: '说明计划变更',
+};
+
+const TODO_UPDATE_ACTION_LABELS: Readonly<Record<string, string>> = {
+  start: '开始待办事项',
+  complete: '完成待办事项',
+  pending: '退回待办事项',
+  add: '新增待办事项',
+  remove: '删除待办事项',
+  clear_completed: '清理已完成待办',
+  clear: '清空待办清单',
+};
+
+const PLATFORM_ACTION_LABELS: Readonly<Record<string, string>> = {
+  'bots.list': '查看 Bot 列表',
+  'bots.get': '查看 Bot 配置',
+  'bots.create': '创建 Bot',
+  'bots.update': '修改 Bot 配置',
+  'bots.delete': '删除 Bot',
+  'bots.clone': '克隆 Bot',
+  'groups.list': '查看分组列表',
+  'groups.create': '创建分组',
+  'groups.update': '修改分组',
+  'groups.delete': '删除分组',
+  'templates.list': '查看 Bot 模板',
+  'models.list': '查看可用模型',
+};
+
+const ROUTINE_SCHEDULE_FIELDS = new Set([
+  'title',
+  'prompt',
+  'kind',
+  'cronExpr',
+  'every',
+  'at',
+  'timezone',
+  'deleteAfterRun',
+  'context',
+  'deliver',
+]);
+
+function strArg(args: Record<string, unknown>, key: string): string {
+  const val = args[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+const CONTEXTUAL_TOOL_LABELS: Readonly<Record<string, (args: Record<string, unknown>) => string | undefined>> = {
+  spawn_subagent: (args) => (strArg(args, 'continueId') ? '给分身发消息' : '启动分身'),
+  memory: (args) => MEMORY_ACTION_LABELS[strArg(args, 'action').toLowerCase()],
+  memory_files: (args) => MEMORY_FILE_COMMAND_LABELS[strArg(args, 'command').toLowerCase()],
+  message_task: (args) => MESSAGE_TASK_MODE_LABELS[strArg(args, 'mode')],
+  report_to_user: (args) => REPORT_KIND_LABELS[strArg(args, 'kind').toLowerCase()],
+  todo_update: (args) => TODO_UPDATE_ACTION_LABELS[strArg(args, 'action').toLowerCase()],
+  platform: (args) => PLATFORM_ACTION_LABELS[strArg(args, 'action')],
+  ext_manage: (args) => {
+    if (args.uninstall === true) return '卸载功能扩展';
+    if (args.enabled === true) return '启用功能扩展';
+    if (args.enabled === false) return '停用功能扩展';
+    if (args.config !== undefined) return '更新扩展配置';
+    return undefined;
+  },
+  routine_update: (args) => {
+    if (typeof args.enabled !== 'boolean') return undefined;
+    const hasOtherChanges = Object.entries(args).some(
+      ([k, v]) => ROUTINE_SCHEDULE_FIELDS.has(k) && v !== undefined,
+    );
+    if (hasOtherChanges) return undefined;
+    return args.enabled ? '启用定时任务' : '停用定时任务';
+  },
 };
 
 /** MCP 工具的注册名是 `mcp_<服务>_<工具>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`），统一叫外部工具。 */
@@ -90,9 +195,13 @@ const MCP_PREFIX = 'mcp_';
 /** 功能扩展动态工具的注册名是 `ext__<id>__<tool>`（`src/domain/extensions-manifest.ts`），统一叫扩展工具。 */
 const EXT_PREFIX = 'ext__';
 
-/** 将内部工具名映射为面向用户的简短中文标签；不认识的工具统一叫「工具调用」，不露原名。 */
-export function getToolLabel(toolName?: string): string {
+/** 将内部工具名（及可选入参）映射为面向用户的简短中文标签；不认识的工具统一叫「工具调用」，不露原名。 */
+export function getToolLabel(toolName?: string, toolArgs?: Record<string, unknown>): string {
   if (!toolName) return '工具调用';
+  if (toolArgs && Object.prototype.hasOwnProperty.call(CONTEXTUAL_TOOL_LABELS, toolName)) {
+    const refined = CONTEXTUAL_TOOL_LABELS[toolName]!(toolArgs);
+    if (refined) return refined;
+  }
   if (Object.prototype.hasOwnProperty.call(TOOL_LABELS, toolName)) return TOOL_LABELS[toolName]!;
   if (toolName.startsWith(MCP_PREFIX)) return '外部工具调用';
   if (toolName.startsWith(EXT_PREFIX)) return '扩展工具调用';
@@ -119,6 +228,8 @@ export interface ProcessGroupItem {
   thinkingChars?: number;
   textChars?: number;
   toolArgs?: Record<string, unknown>;
+  /** 超长入参被列表投影省略时随附的轻量预览字段（只用于标签细化与单行摘要，绝不当完整参数展示）。 */
+  toolArgsPreview?: Record<string, unknown>;
   toolArgsChars?: number;
   /** 手里这份 `toolArgs` 只是截断预览（实时行）：不能当完整参数展示/复制，需 `/content` 补拉。 */
   toolArgsTruncated?: boolean;
@@ -400,6 +511,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
       ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
       ...(entry.toolArgs ? { toolArgs: entry.toolArgs } : {}),
+      ...(entry.toolArgsPreview ? { toolArgsPreview: entry.toolArgsPreview } : {}),
       ...(typeof entry.toolArgsChars === 'number' ? { toolArgsChars: entry.toolArgsChars } : {}),
       ...(entry.toolArgsTruncated ? { toolArgsTruncated: true } : {}),
       failed: entry.failed,
@@ -459,7 +571,7 @@ export function buildProcessGroupLayout(
       } else {
         toolCount += 1;
         if (item.failed) failedCount += 1;
-        labelSet.add(getToolLabel(item.toolName));
+        labelSet.add(getToolLabel(item.toolName, item.toolArgs ?? item.toolArgsPreview));
       }
     }
 
@@ -535,6 +647,7 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
       x.toolArgsChars !== y.toolArgsChars ||
       Boolean(x.toolArgsTruncated) !== Boolean(y.toolArgsTruncated) ||
       !toolArgsEqual(x.toolArgs, y.toolArgs) ||
+      !toolArgsEqual(x.toolArgsPreview, y.toolArgsPreview) ||
       x.failed !== y.failed ||
       x.status !== y.status ||
       x.durationMs !== y.durationMs ||
@@ -670,7 +783,7 @@ export function mergeLiveProcessGroup(params: {
     } else {
       toolCount += 1;
       if (item.failed) failedCount += 1;
-      labelSet.add(getToolLabel(item.toolName));
+      labelSet.add(getToolLabel(item.toolName, item.toolArgs ?? item.toolArgsPreview));
     }
   }
 

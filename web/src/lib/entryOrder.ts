@@ -80,6 +80,7 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
       next = { ...next, toolArgs: existing.toolArgs };
       delete next.toolArgsChars;
       delete next.toolArgsTruncated;
+      delete next.toolArgsPreview;
     }
     byId.set(entry.id, next);
   }

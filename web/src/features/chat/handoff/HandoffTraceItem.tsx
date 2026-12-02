@@ -123,6 +123,7 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
           text={entry.text}
           textChars={entry.textChars}
           toolArgs={entry.toolArgs}
+          toolArgsPreview={entry.toolArgsPreview}
           toolArgsChars={entry.toolArgsChars}
           toolArgsTruncated={entry.toolArgsTruncated}
           durationMs={entry.durationMs}

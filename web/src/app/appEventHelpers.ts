@@ -77,6 +77,7 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
       (left.toolArgsChars ?? 0) !== (right.toolArgsChars ?? 0) ||
       Boolean(left.toolArgsTruncated) !== Boolean(right.toolArgsTruncated) ||
       !toolArgsEqual(left.toolArgs, right.toolArgs) ||
+      !toolArgsEqual(left.toolArgsPreview, right.toolArgsPreview) ||
       (left.thinking ?? '') !== (right.thinking ?? '') ||
       (left.thinkingChars ?? 0) !== (right.thinkingChars ?? 0) ||
       left.status !== right.status ||

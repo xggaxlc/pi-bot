@@ -87,7 +87,7 @@ test('第一刀：live 的 token 输入（partial / partialThinking / tools）�
   // ……流式正文 / 思考 / 工具输出一个都不在列表里：它们现在只属于 `LiveBubble`。
   assert.equal(occurrences(html, 'TOKEN'), 0, 'partial 不再进列表');
   assert.equal(occurrences(html, 'THINKTOKEN'), 0, 'partialThinking 不再进列表');
-  assert.equal(occurrences(html, '终端命令调用'), 0, '这一轮跑过的工具卡不再进列表');
+  assert.equal(occurrences(html, '执行本地命令'), 0, '这一轮跑过的工具卡不再进列表');
 });
 
 test('waitingForUser shows a static prompt rather than an empty streaming bubble', async () => {
@@ -120,7 +120,7 @@ test('第一刀：同一份 token 输入在 LiveBubble 里恰好画一次', asyn
   );
 
   assert.equal(occurrences(html, 'TOKEN'), 1, '流式正文画一次');
-  assert.equal(occurrences(html, '终端命令调用'), 1, '跑过的工具画一张卡（工具卡的正文默认折着，只断言卡片本身）');
+  assert.equal(occurrences(html, '执行本地命令'), 1, '跑过的工具画一张卡（工具卡的正文默认折着，只断言卡片本身）');
 
   // 不跑 / 有阻塞压缩时气泡不画（条件原样搬过来的）。
   const { LiveBubble: Bubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
