@@ -113,6 +113,13 @@ export function useThreadActions(params: {
   const handleSteerQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`,
+        { method: 'POST' },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出或当前智能体不支持干预');
+      }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
         return {
@@ -120,13 +127,6 @@ export function useThreadActions(params: {
           queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
         };
       });
-      try {
-        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
-          method: 'POST',
-        });
-      } catch (err: unknown) {
-        console.error('Steer failed:', err);
-      }
     },
     [conversationId],
   );
@@ -134,6 +134,13 @@ export function useThreadActions(params: {
   const handleCancelQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`,
+        { method: 'DELETE' },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出');
+      }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
         return {
@@ -141,13 +148,6 @@ export function useThreadActions(params: {
           queue: prev.queue.filter((item) => item.id !== submissionId),
         };
       });
-      try {
-        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-          method: 'DELETE',
-        });
-      } catch (err: unknown) {
-        console.error('Cancel queue failed:', err);
-      }
     },
     [conversationId],
   );
@@ -161,6 +161,20 @@ export function useThreadActions(params: {
       if (!conversationId) return;
       const next = text.trim();
       if (!next) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`,
+        {
+          method: 'PATCH',
+          body: {
+            text: next,
+            keepImageUrls: options?.keepImageUrls,
+            removeImageNames: options?.removeImageNames,
+          },
+        },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出，无法修改');
+      }
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
         return {
@@ -177,14 +191,6 @@ export function useThreadActions(params: {
           }),
         };
       });
-      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-        method: 'PATCH',
-        body: {
-          text: next,
-          keepImageUrls: options?.keepImageUrls,
-          removeImageNames: options?.removeImageNames,
-        },
-      });
     },
     [conversationId],
   );
@@ -192,10 +198,13 @@ export function useThreadActions(params: {
   const handleInterruptQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
-      await api(
+      const res = await api<{ ok: boolean }>(
         `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
         { method: 'POST' },
       );
+      if (!res?.ok) {
+        throw new Error('该消息可能已在执行或已发出');
+      }
     },
     [conversationId],
   );

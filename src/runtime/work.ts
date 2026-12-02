@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission } from '@earendil-works/pi-durable';
@@ -137,6 +138,7 @@ export interface WorkDeps {
     displayText: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
   abortAcpConversation?: (conversationId: string) => Promise<void>;
   hasActiveAcpRun?: (conversationId: string) => boolean;
@@ -148,6 +150,7 @@ export interface WorkDeps {
     displayText: string;
     mode: 'steer' | 'followUp';
     fromBotId: string;
+    deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
 }
 
@@ -459,36 +462,38 @@ export class WorkService {
     const executor = this.deps.store.getBot(task.toBotId);
     if (executor?.acpAgentId?.trim()) {
       const mode = input.mode === 'followUp' ? 'followUp' : input.mode === 'interrupt' ? 'interrupt' : 'steer';
-      await conversation.submit(
-        {
-          type: 'write',
-          requestId: changeRequestId(task.id, randomUUID()),
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: input.fromBotId,
-              to: task.toBotId,
-              text: input.text,
-              direction: 'request',
-              taskId: task.id,
-              at: Date.now(),
-            },
-          },
-        },
-        ctx,
-      );
-      await this.deps.deliverAcpTaskMessage?.({
-        conversation,
-        conversationId: execConversation,
-        bot: executor,
-        modelPrompt: text,
-        displayText: input.text,
-        mode,
-        fromBotId: input.fromBotId,
-      });
+      const reqId = changeRequestId(task.id, randomUUID());
+      const entryData = {
+        from: input.fromBotId,
+        to: task.toBotId,
+        text: input.text,
+        direction: 'request',
+        taskId: task.id,
+        at: Date.now(),
+      };
+      if (this.deps.deliverAcpTaskMessage) {
+        await this.deps.deliverAcpTaskMessage({
+          conversation,
+          conversationId: execConversation,
+          bot: executor,
+          modelPrompt: text,
+          displayText: input.text,
+          mode,
+          fromBotId: input.fromBotId,
+          deferredEntry: { kind: 'app.bot-message', data: entryData, requestId: reqId },
+        });
+      } else {
+        await conversation.submit(
+          { type: 'write', requestId: reqId, entry: { kind: 'app.bot-message', data: entryData } },
+          ctx,
+        );
+      }
+      const effectiveMode = mode === 'interrupt' ? 'interrupt' : 'followUp';
+      const steerNote =
+        mode === 'steer' ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。' : '';
       return {
         ok: true,
-        message: `已投递到任务 #${task.id} 的任务会话（${mode}）。`,
+        message: `已投递到任务 #${task.id} 的任务会话（${effectiveMode}）。${steerNote}`,
       };
     }
 

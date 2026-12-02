@@ -5,7 +5,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
-import type { LiveStateView, QueuedSubmission, ThreadAttachment } from '../contracts/thread.js';
+import type { LiveStateView, MessageReply, QueuedSubmission, ThreadAttachment } from '../contracts/thread.js';
+import { displayMessage } from '../media/inbound-attachments.js';
 import { loadAcpConfig } from '../domain/acp-config.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -22,7 +23,9 @@ import {
   registerAcpAuthCleanupHooks,
 } from './acp-manager.js';
 import { AppThread } from './docs.js';
+import { shouldKeepQueuedImage, type QueueImageFilterOptions } from './conversation-queue.js';
 import { conversationIdOf } from './ids.js';
+import { replyContext } from './message-reply.js';
 import { sanitizeLiveToolArgs } from './live-view-entry-helpers.js';
 import type { PluginServices } from './services.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, sessionTaskId } from './session-kind.js';
@@ -193,13 +196,32 @@ interface TrackedDirectTool {
   isError?: boolean;
 }
 
+export interface AcpSavedAttachment {
+  name: string;
+  kind: 'image' | 'text' | 'file';
+  path: string;
+  storedName: string;
+  url: string;
+  inlineImage?: { data: string; mimeType: string };
+}
+
+export interface AcpDeferredEntry {
+  kind: string;
+  data: JsonValue;
+  requestId?: string;
+}
+
 interface PendingDirectMessage {
   id: string;
   modelPrompt: string;
-  mode: 'steer' | 'followUp';
+  /** ACP v1 does not support mid-turn steer, so queued items are always followUp until executed. */
+  mode: 'followUp';
   displayText: string;
   origin: 'user' | 'bot' | 'system';
   fromBotId?: string;
+  deferredEntry?: AcpDeferredEntry;
+  reply?: MessageReply;
+  savedAttachments?: AcpSavedAttachment[];
   attachments?: ThreadAttachment[];
   images?: Array<{ data: string; mimeType: string }>;
   timeoutSec?: number;
@@ -244,6 +266,8 @@ export interface AcpDirectSendInput {
   displayEntry: JsonValue;
   modelPrompt: string;
   displayText: string;
+  reply?: MessageReply;
+  savedAttachments?: AcpSavedAttachment[];
   attachments?: ThreadAttachment[];
   images?: Array<{ data: string; mimeType: string }>;
   mode?: 'steer' | 'followUp' | 'interrupt';
@@ -259,6 +283,7 @@ export interface AcpSystemInput {
   origin: 'bot' | 'system';
   fromBotId?: string;
   sessionKind?: AcpBridgeSessionKind;
+  deferredEntry?: AcpDeferredEntry;
 }
 
 export interface AcpWorkerTurnInput {
@@ -459,10 +484,110 @@ export class AcpDirectChatRunner {
     return this.runs.has(conversationId);
   }
 
+  hasQueueItem(conversationId: string, submissionId: string): boolean {
+    return Boolean(this.runs.get(conversationId)?.queue.some((item) => item.id === submissionId));
+  }
+
   queuedUserMessageCount(conversationId: string): number {
     return (
       this.runs.get(conversationId)?.queue.filter((item) => item.origin === 'user').length ?? 0
     );
+  }
+
+  /** ACP v1 cannot inject prompts mid-turn; queued ACP messages cannot switch into steer mode. */
+  steerQueueItem(_conversationId: string, _submissionId: string): boolean {
+    return false;
+  }
+
+  cancelQueueItem(conversationId: string, submissionId: string): boolean {
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return false;
+    run.queue.splice(idx, 1);
+    this.emitNow(conversationId, run);
+    return true;
+  }
+
+  editQueueItem(
+    conversationId: string,
+    submissionId: string,
+    text: string,
+    options?: QueueImageFilterOptions,
+  ): boolean {
+    const next = text.trim();
+    if (!next) return false;
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const item = run.queue.find((entry) => entry.id === submissionId);
+    if (!item) return false;
+
+    if (item.savedAttachments) {
+      const kept = item.savedAttachments.filter(
+        (att) => att.kind !== 'image' || shouldKeepQueuedImage(att.name, att.storedName, att.url, options),
+      );
+      item.savedAttachments = kept;
+      const nextAttachments = kept.map(({ name, kind, url }) => ({ name, kind, url }));
+      item.attachments = nextAttachments.length > 0 ? nextAttachments : undefined;
+      const keptImages = kept.flatMap((att) => (att.inlineImage ? [att.inlineImage] : []));
+      item.images = keptImages.length > 0 ? keptImages : undefined;
+      const display = displayMessage(
+        next,
+        kept.map(({ name, kind }) => ({ name, kind })),
+      );
+      const attachmentsNote =
+        kept.length > 0 ? `\n\n附件本地路径：\n${kept.map((att) => `- ${att.path}`).join('\n')}` : '';
+      item.displayText = display;
+      item.modelPrompt = `${item.reply ? replyContext(item.reply) : ''}${next}${attachmentsNote}`;
+      this.syncDeferredEntry(item, display, item.attachments);
+    } else {
+      const keptAttachments = (item.attachments ?? []).filter(
+        (att) => att.kind !== 'image' || shouldKeepQueuedImage(att.name, path.basename(att.url), att.url, options),
+      );
+      item.attachments = keptAttachments.length > 0 ? keptAttachments : undefined;
+      const display = displayMessage(
+        next,
+        keptAttachments.map(({ name, kind }) => ({ name, kind: kind === 'image' ? ('image' as const) : ('file' as const) })),
+      );
+      item.displayText = display;
+      item.modelPrompt = `${item.reply ? replyContext(item.reply) : ''}${next}`;
+      this.syncDeferredEntry(item, display, item.attachments);
+    }
+
+    this.emitNow(conversationId, run);
+    return true;
+  }
+
+  private syncDeferredEntry(
+    item: PendingDirectMessage,
+    text: string,
+    attachments?: ThreadAttachment[],
+  ): void {
+    const raw = item.deferredEntry?.data;
+    if (!item.deferredEntry || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const nextData: Record<string, JsonValue> = { ...(raw as Record<string, JsonValue>), text };
+    if (attachments && attachments.length > 0) {
+      nextData.attachments = attachments.map((att) => ({
+        name: att.name,
+        kind: att.kind,
+        url: att.url,
+      })) as unknown as JsonValue;
+    } else {
+      delete nextData.attachments;
+    }
+    item.deferredEntry = { ...item.deferredEntry, data: nextData };
+  }
+
+  async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return false;
+    const [target] = run.queue.splice(idx, 1);
+    run.queue.unshift(target!);
+    this.emitNow(conversationId, run);
+    await this.abort(conversationId);
+    return true;
   }
 
   private enqueueTurn(
@@ -501,7 +626,8 @@ export class AcpDirectChatRunner {
       turnSettledResolvers: [],
     };
     this.runs.set(conversationId, active);
-    this.emitNow(conversationId, active);
+    // Let drainLoop shift the first item and emit live state synchronously before any await,
+    // avoiding a momentary phantom queued badge when the conversation was idle.
     active.loopPromise = this.drainLoop(conversationId, active);
     return active;
   }
@@ -512,20 +638,15 @@ export class AcpDirectChatRunner {
     const { conversation, conversationId, bot } = input;
     const submissionId = `acp-${crypto.randomUUID()}`;
 
-    await conversation.submit(
-      {
-        type: 'write',
-        entry: { kind: 'app.chat', data: input.displayEntry },
-      },
-      ctx,
-    );
-
     const item: PendingDirectMessage = {
       id: submissionId,
       modelPrompt: input.modelPrompt,
-      mode: input.mode === 'steer' ? 'steer' : 'followUp',
+      mode: 'followUp',
       displayText: input.displayText,
       origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: input.displayEntry },
+      ...(input.reply ? { reply: input.reply } : {}),
+      ...(input.savedAttachments ? { savedAttachments: input.savedAttachments } : {}),
       attachments: input.attachments,
       images: input.images,
     };
@@ -551,10 +672,11 @@ export class AcpDirectChatRunner {
     const item: PendingDirectMessage = {
       id: submissionId,
       modelPrompt: input.modelPrompt,
-      mode: input.mode === 'steer' ? 'steer' : 'followUp',
+      mode: 'followUp',
       displayText: input.displayText,
       origin: input.origin,
       fromBotId: input.fromBotId,
+      ...(input.deferredEntry ? { deferredEntry: input.deferredEntry } : {}),
     };
     this.enqueueTurn(
       input.conversation,
@@ -662,6 +784,14 @@ export class AcpDirectChatRunner {
         run.currentAbort = abortController;
         this.emitNow(conversationId, run);
 
+        await this.writeDeferredEntry(run, nextItem);
+        if (run.cancelRequested || abortController.signal.aborted) {
+          await this.recordCancelledNote(run);
+          run.currentAbort = undefined;
+          this.resolveTurnWaiters(run);
+          continue;
+        }
+
         await this.executeOneTurn(conversationId, run, nextItem, abortController);
 
         run.currentAbort = undefined;
@@ -680,6 +810,40 @@ export class AcpDirectChatRunner {
         this.emitNow(conversationId, undefined, run.botId);
       }
     }
+  }
+
+  private async writeDeferredEntry(
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+  ): Promise<void> {
+    if (!item.deferredEntry) return;
+    const raw = item.deferredEntry.data;
+    const data =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? ({ ...(raw as Record<string, JsonValue>), at: Date.now() } as JsonValue)
+        : raw;
+    await run.conversation.submit(
+      {
+        type: 'write',
+        ...(item.deferredEntry.requestId ? { requestId: item.deferredEntry.requestId } : {}),
+        entry: { kind: item.deferredEntry.kind, data },
+      },
+      ctx,
+    );
+  }
+
+  private async recordCancelledNote(run: ActiveDirectConversation): Promise<void> {
+    await run.conversation.submit(
+      {
+        type: 'write',
+        entry: {
+          kind: 'app.note',
+          data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() },
+        },
+      },
+      ctx,
+    );
+    run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
   }
 
   private async executeOneTurn(
@@ -974,19 +1138,10 @@ export class AcpDirectChatRunner {
             },
             ctx,
           );
+          run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
         } else {
-          await run.conversation.submit(
-            {
-              type: 'write',
-              entry: {
-                kind: 'app.note',
-                data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() },
-              },
-            },
-            ctx,
-          );
+          await this.recordCancelledNote(run);
         }
-        run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
         return;
       }
 

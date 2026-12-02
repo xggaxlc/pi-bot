@@ -43,6 +43,7 @@ import { neutralizeProtocolTags } from '../plugins/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   AcpDirectChatRunner,
+  type AcpSavedAttachment,
   type AcpSystemInput,
   type AcpWorkerTurnInput,
   type AcpWorkerTurnOutcome,
@@ -50,7 +51,7 @@ import {
 import type { PluginServices } from './services.js';
 import { replyContext } from './message-reply.js';
 import { ConversationQueue } from './conversation-queue.js';
-import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
+import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
@@ -690,16 +691,27 @@ export class ConversationService {
 
         if (isAcpDirect && bot) {
           const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
-          const images: Array<{ data: string; mimeType: string }> = [];
-          for (const file of prepared.saved) {
-            if (file.kind !== 'image' || file.bytes > MAX_INLINE_IMAGE_BYTES) continue;
-            try {
-              const data = file.data ?? fs.readFileSync(file.path).toString('base64');
-              images.push({ data, mimeType: file.mime || 'image/png' });
-            } catch (err) {
-              log.warn(`reading uploaded image ${file.path} for ACP failed:`, err);
+          const savedAttachments: AcpSavedAttachment[] = prepared.saved.map((file, idx) => {
+            const att = prepared.attachments[idx]!;
+            let inlineImage: { data: string; mimeType: string } | undefined;
+            if (file.kind === 'image' && file.bytes <= MAX_INLINE_IMAGE_BYTES) {
+              try {
+                const data = file.data ?? fs.readFileSync(file.path).toString('base64');
+                inlineImage = { data, mimeType: file.mime || 'image/png' };
+              } catch (err) {
+                log.warn(`reading uploaded image ${file.path} for ACP failed:`, err);
+              }
             }
-          }
+            return {
+              name: file.name,
+              kind: file.kind,
+              path: file.path,
+              storedName: file.storedName,
+              url: att.url,
+              ...(inlineImage ? { inlineImage } : {}),
+            };
+          });
+          const images = savedAttachments.flatMap((att) => (att.inlineImage ? [att.inlineImage] : []));
           const attachmentsNote =
             prepared.savedPaths.length > 0
               ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
@@ -712,6 +724,8 @@ export class ConversationService {
             displayEntry: prepared.entry,
             modelPrompt,
             displayText: displayMessage(input.text, prepared.saved),
+            ...(reply ? { reply } : {}),
+            savedAttachments,
             attachments: prepared.attachments,
             ...(images.length > 0 ? { images } : {}),
             mode: input.mode,
@@ -963,11 +977,21 @@ export class ConversationService {
     await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
   }
 
+  private isAcpQueueId(conversationId: string, submissionId: string): boolean {
+    return submissionId.startsWith('acp-') || this.acpDirect.hasQueueItem(conversationId, submissionId);
+  }
+
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.steerQueueItem(conversationId, submissionId);
+    }
     return this.queue.steerQueueItem(conversationId, submissionId);
   }
 
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return await this.acpDirect.interruptQueueItem(conversationId, submissionId);
+    }
     return this.queue.interruptQueueItem(conversationId, submissionId);
   }
 
@@ -975,12 +999,18 @@ export class ConversationService {
     conversationId: string,
     submissionId: string,
     text: string,
-    options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
+    options?: QueueImageFilterOptions,
   ): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.editQueueItem(conversationId, submissionId, text, options);
+    }
     return this.queue.editQueueItem(conversationId, submissionId, text, options);
   }
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.cancelQueueItem(conversationId, submissionId);
+    }
     return this.queue.cancelQueueItem(conversationId, submissionId);
   }
 

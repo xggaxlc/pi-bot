@@ -144,3 +144,8 @@
   - **原因**：`addFiles()` 先把 `prepareAttachments()` 走完才 `setPendingFiles()`，而准备一张 12MP 照片要「整份读入 → 解码整张原图 → 最多 6 轮重编码」，手机上 3–10 秒。同一条链还有第二个坑：`decode()` 的 `createImageBitmap` / `<img>` 两条路都没有超时，某些机型上两个事件都不触发时 `await` 永久挂住。
   - **正确做法**：`web/src/lib/attachmentQueue.ts` 两段式——`stageIncomingFiles()` 同步入列（`preparing: true` + 立即 `createObjectURL` 出缩略图），`applyPreparedAttachments()` 按**原始 `File` 引用** FIFO 回填同一 `id`（只换 `file`/`kind`/`shrunk`，`previewUrl` 不动，缩略图不闪）；被拒的摘掉并回收 URL，中途删除的不复活，`botId` 在选文件那一刻定死。发送闸门只有 `pendingAttachmentSendError()` 一处，处理中把发送/排队按钮换成**置灰的「处理中…」**（`data-send-preparing`），别让用户先点一次才知道。名额按「同步能确定合法」算（`isSyncRejectedAttachment()`：空壳 / 图片超 `MAX_IMAGE_INPUT_BYTES` / 明确二进制扩展名 / 已知类型超单文件上限），**不猜**未知扩展名（`Dockerfile`、`.dat` 要靠内容嗅探）；否则一个坏文件会占掉一格、把第 9 个合法文件挤掉。`shrinkImage` 解码后只画一次中间画布，候选格式共用；`decode()` 要有超时（超时是「放行原图交服务端」，不是 `blocked`）。
   - **钉子**：`test/web-attach-feedback.test.ts`（21 例：即时反馈/闸门/拒绝/中途删除/名额/压缩等价性/解码超时/按钮置灰）。
+
+- **ACP 直连队列绕过 `InboxDoc` + 提前写入 `app.chat`（取消后下一轮复活 / 重复气泡）**：
+  - **现象**：在 ACP Bot 生成中发送下一条消息，聊天记录里立刻出现用户气泡且下方同时挂着「排队中」；点「干预」只能排队，点「×」取消后在下一轮或下次 `live` 推送时又重新出现并被执行。
+  - **原因**：ACP v1（`agy acp`）不支持回合中 `steer`，且 `AcpDirectChatRunner` 把排队消息放在内存 `run.queue`（`acp-*`）而非 `pi-durable` 的 `InboxDoc`，同时在 `sendMessage()` 入口就提前 `write` 了 `app.chat`；而 `ConversationService` 的 `cancel/edit/interrupt/steerQueueItem` 只查 `InboxDoc`，返回 `200 { ok: false }`，前端 `useThreadActions` 乐观删除后未校验 `ok`。
+  - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。

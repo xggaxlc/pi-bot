@@ -292,24 +292,6 @@ export async function steerSubagentRun(input: {
     if (!input.acp.hasActiveRun(input.acp.conversationId)) {
       return idleRefusal();
     }
-    await input.conversation.submit(
-      {
-        type: 'write',
-        requestId,
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: input.botId,
-            to: input.botId,
-            text: input.text,
-            direction: 'request',
-            taskId: input.runId,
-            at: Date.now(),
-          },
-        },
-      },
-      ctx,
-    );
     await input.acp.deliver({
       conversation: input.conversation,
       conversationId: input.acp.conversationId,
@@ -318,19 +300,34 @@ export async function steerSubagentRun(input: {
       displayText: input.text,
       mode: requestedMode,
       fromBotId: input.botId,
+      deferredEntry: {
+        kind: 'app.bot-message',
+        requestId,
+        data: {
+          from: input.botId,
+          to: input.botId,
+          text: input.text,
+          direction: 'request',
+          taskId: input.runId,
+          at: Date.now(),
+        },
+      },
     });
-    const when = requestedMode === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+    const when =
+      requestedMode === 'steer'
+        ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
+        : '它会在这一轮结束后被处理。';
     if (input.source === 'user') {
       return {
         ok: true,
         runId: input.runId,
-        message: `已向分身 #${input.runId} 追加指示（${requestedMode}）。${when}`,
+        message: `已向分身 #${input.runId} 追加指示（followUp）。${when}`,
       };
     }
     return {
       ok: true,
       runId: input.runId,
-      message: `已插话到分身 #${input.runId}（${requestedMode}）。${when}${SUBAGENT_STOP}`,
+      message: `已插话到分身 #${input.runId}（followUp）。${when}${SUBAGENT_STOP}`,
     };
   }
   const send = (whenBusy: 'steer' | 'followUp') =>
