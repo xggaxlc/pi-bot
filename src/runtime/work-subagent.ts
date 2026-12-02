@@ -20,6 +20,7 @@ import { markStarted } from './work-status.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
 import {
   ASSIGNMENT_SPAWN_REFUSAL,
   SUBAGENT_SPAWN_REFUSAL,
@@ -288,21 +289,12 @@ export async function steerSubagentRun(input: {
         ? `分身 #${input.runId} 当前未在执行或已结束，这次没有追加。`
         : `分身 #${input.runId} 正在收尾或已结束，这次没有插进这轮；请稍等回执后再用 continueId 接着做。`,
   });
-  if (input.acp) {
-    if (!input.acp.hasActiveRun(input.acp.conversationId)) {
-      return idleRefusal();
-    }
-    await input.acp.deliver({
-      conversation: input.conversation,
-      conversationId: input.acp.conversationId,
-      bot: input.acp.bot,
-      modelPrompt: neutralizeIdentityPrefixes(input.text),
-      displayText: input.text,
-      mode: requestedMode,
-      fromBotId: input.botId,
-      deferredEntry: {
-        kind: 'app.bot-message',
-        requestId,
+  const isUser = input.source === 'user';
+  const modelContent = isUser ? buildUserModelText(input.text) : neutralizeIdentityPrefixes(input.text);
+  const entry = isUser
+    ? buildUserChatEntry(input.text)
+    : {
+        kind: 'app.bot-message' as const,
         data: {
           from: input.botId,
           to: input.botId,
@@ -311,13 +303,27 @@ export async function steerSubagentRun(input: {
           taskId: input.runId,
           at: Date.now(),
         },
-      },
+      };
+  if (input.acp) {
+    if (!input.acp.hasActiveRun(input.acp.conversationId)) {
+      return idleRefusal();
+    }
+    await input.acp.deliver({
+      conversation: input.conversation,
+      conversationId: input.acp.conversationId,
+      bot: input.acp.bot,
+      modelPrompt: modelContent,
+      displayText: input.text,
+      mode: requestedMode,
+      fromBotId: input.botId,
+      origin: isUser ? 'user' : 'bot',
+      deferredEntry: { ...entry, requestId },
     });
     const when =
       requestedMode === 'steer'
         ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
         : '它会在这一轮结束后被处理。';
-    if (input.source === 'user') {
+    if (isUser) {
       return {
         ok: true,
         runId: input.runId,
@@ -334,22 +340,12 @@ export async function steerSubagentRun(input: {
     input.conversation.submit(
       {
         type: 'input',
-        // D233：进模型上下文的那份把伪造的身份前缀中和掉；界面显示的 entry 原文不变。
-        content: neutralizeIdentityPrefixes(input.text),
+        // D233：进模型上下文的那份把伪造的身份前缀中和掉（用户插话走 <event kind="user_message"> 信封）；界面显示的 entry 原文不变。
+        content: modelContent,
         whenBusy,
         whenIdle: 'reject',
         requestId,
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: input.botId,
-            to: input.botId,
-            text: input.text,
-            direction: 'request',
-            taskId: input.runId,
-            at: Date.now(),
-          },
-        },
+        entry,
       },
       ctx,
     );

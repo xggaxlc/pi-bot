@@ -298,7 +298,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               </span>
             )}
 
-            {(origin === 'user' || Boolean(onSaveEdit)) && (
+            {Boolean(onSaveEdit) && (
               <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
                 <button
                   type="button"

@@ -78,7 +78,7 @@ const visibleText = (html: string): string =>
 /**
  * 气泡**正文**（`data-handoff-bubble` 那个圆角框开始的整段）。
  *
- * 只对整段 HTML 断言「有文字」是不够的：头像行里的「执行阶段产出 / 时间」本来就是文字，空框也过。
+ * 只对整段 HTML 断言「有文字」是不够的：头像行里的「执行者名称 / 时间」本来就是文字，空框也过。
  * 这条 bug 的形状恰恰是「头部有字、框里没有」，所以断言要落在框里。
  */
 const bubbleBody = (html: string): string => {
@@ -127,7 +127,8 @@ test('thinking-only + showThinking=true：画出气泡，且里面不是空的�
   const html = await bubble({ text: '', thinking: THINK });
 
   assert.match(html, /data-handoff-bubble="assistant"/, '气泡本体在');
-  assert.match(html, /执行阶段产出/, '气泡头部在');
+  assert.match(html, /西启 · 开发/, '气泡头部在：显示真实执行者名称');
+  assert.equal(html.includes('执行阶段产出'), false, '不再显示割裂的「执行阶段产出」标签');
   assert.match(html, /已完成深度思考/, 'thinking 有了渲染出口：思考折叠卡片');
   const body = visibleText(bubbleBody(html));
   assert.ok(body.length > 0, `气泡框里必须有可见文字，实际：${JSON.stringify(body)}`);

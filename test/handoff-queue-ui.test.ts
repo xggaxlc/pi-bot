@@ -208,9 +208,10 @@ test('BotHandoffDialog 对派单任务与分身会话都能渲染队列区块', 
       }),
     ),
   );
-  assert.match(completedSubagentHtml, /分身已结束/);
-  assert.match(completedSubagentHtml, /当前分身已结束，不可再追加指示/);
-  assert.match(completedSubagentHtml, /<textarea[^>]*disabled/);
+  assert.match(completedSubagentHtml, /data-handoff-terminal-footer/);
+  assert.match(completedSubagentHtml, /本轮已结束/);
+  assert.match(completedSubagentHtml, /如需继续请在主对话让 BossBot 接着处理/);
+  assert.equal(completedSubagentHtml.includes("<textarea"), false);
 
   const queuedSubagentHtml = await renderUi(
     h(
@@ -291,7 +292,7 @@ test('任务发送 steer 后，关闭重开可通过 live.queue 读回，且支�
   };
   assert.equal(reopenBody.live.queue.length, 1, '关闭再打开仍能在 live.queue 里看见待生效的 steer');
   assert.equal(reopenBody.live.queue[0]!.mode, 'steer');
-  assert.equal(reopenBody.live.queue[0]!.origin, 'bot');
+  assert.equal(reopenBody.live.queue[0]!.origin, 'user');
   assert.match(reopenBody.live.queue[0]!.text, /补充条件：顺带看下日志/);
 
   // 3) 删掉这条队列消息
@@ -457,7 +458,7 @@ test('分身控制台 POST /api/subagents/:id/message 参数校验、拒绝条�
   };
   assert.equal(reopenBody.live.queue.length, 1);
   assert.equal(reopenBody.live.queue[0]!.mode, 'steer');
-  assert.equal(reopenBody.live.queue[0]!.origin, 'bot');
+  assert.equal(reopenBody.live.queue[0]!.origin, 'user');
   assert.match(reopenBody.live.queue[0]!.text, /用户补充：顺带核对日志/);
 
   const delRes = await app.request(`/api/threads/${workerConvKey}/queue/${reopenBody.live.queue[0]!.id}`, {

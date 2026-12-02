@@ -6,11 +6,19 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { usePresence } from '../../lib/usePresence';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
-import { describeSpecPanel, hasInstructionBody, selectExecutionTimeline } from '../../lib/taskExecutionView';
+import { pickCompactionHint } from '../../lib/compactionHint';
+import {
+  buildHandoffTimelineView,
+  describeSpecPanel,
+  hasCompletedResultInTimeline,
+  hasInstructionBody,
+  selectExecutionTimeline,
+} from '../../lib/taskExecutionView';
 import {
   formatWorkContext,
   type HandoffTask,
   resolveExecutor,
+  resolveExecutorDisplayBot,
   resolveWorkContextWindow,
   resolveWorkModelLabel,
   workContextBadgeToneClass,
@@ -21,6 +29,7 @@ import { HandoffTimeline } from './handoff/HandoffTimeline';
 import { HandoffDelegatorMessage } from './handoff/HandoffDelegatorMessage';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
 import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
+import { LiveBubble } from './LiveBubble';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
@@ -79,6 +88,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const catalogModels = availableModels ?? storeModels;
   const {
     entries,
+    liveState,
     specEntry,
     hasEarlier,
     loadingEarlier,
@@ -107,6 +117,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     cancelling,
     actionError,
     scrollContainerRef,
+    handleScroll,
     textareaRef,
     handleSendInstruction,
     handleSteerQueue,
@@ -154,6 +165,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
+  const delegatorBot = fromBot || allBots.find((b) => b.id === current.fromBotId) || null;
+  const delegatorName = delegatorBot?.name || '委派方';
+  const executorDisplayBot = resolveExecutorDisplayBot(executorBot, executorName, subagent);
   const workModelLabel = resolveWorkModelLabel(workModel, catalogModels);
   const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
   const workContext = formatWorkContext(workContextTokens, resolvedContextWindow);
@@ -161,6 +175,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   // 完整会话时间线：本轮 Spec 由后端 `specEntry` 按 taskId 认出（同一个分身会话被复用时也只认本轮那条），
   // 旧轮历史原样按时间顺序保留，不按 taskId / run 过滤。
   const view = selectExecutionTimeline(entries, { showThinking, showTools }, specEntry);
+  const blockingCompaction = pickCompactionHint(liveState)?.blocking === true;
+  const liveBubbleActive = Boolean(isActive && liveState?.running && !blockingCompaction);
+  const timelineLayout = buildHandoffTimelineView(view.rows, {
+    showThinking,
+    showTools,
+    liveRunning: liveBubbleActive,
+  });
+  const resultInTimeline = hasCompletedResultInTimeline(view, current);
   const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
   /**
    * 本轮 opener 已经被翻出窗口（长执行的首条指令不在最新一页里）：在时间线顶端补一次，带「本轮开始」标记。
@@ -185,7 +207,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         <Dialog.Content
           forceMount
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[780px] h-[88vh] h-[88dvh] max-h-[780px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">
@@ -266,6 +288,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           {/* 控制台主体 = 一条完整会话时间线：更早一轮的历史 -> 本轮开始 -> 本轮 Spec -> 工具 / 产出 / 纠偏 -> 终态结论 */}
           <div
             ref={scrollContainerRef}
+            onScroll={handleScroll}
             className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]"
           >
             {/* 1. 本轮还画不出 Spec（没开始 / 加载中 / 确实没记录）：一行状态，不抢时间线的位置。
@@ -323,28 +346,54 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 entry={headOpener}
                 roundStart
                 collapsible
+                delegatorName={delegatorName}
                 ts={headOpener.ts}
                 allBots={allBots}
                 onOpenBot={onOpenBot}
               />
             )}
 
-            {/* 3. 时间线：上一轮历史 -> 本轮开始 -> Spec -> 工具 / 产出 / 纠偏，全部按会话自己的顺序 */}
+            {/* 3. 时间线：上一轮历史 -> 本轮开始 -> Spec -> 工具 / 输出 / 插话，全部按会话自己的顺序 */}
             <HandoffTimeline
               rows={view.rows}
               showThinking={showThinking}
               showTools={showTools}
+              subagent={subagent}
               executorBot={executorBot}
               executorName={executorName}
+              delegatorName={delegatorName}
+              timelineView={timelineLayout}
               allBots={allBots}
               onOpenBot={onOpenBot}
             />
 
-            {/* 4 & 5. 实时执行状态与终态结论卡片 */}
+            {/* 3b. 流式进行中气泡（与主对话同一套 LiveBubble，合并末尾过程组） */}
+            {liveBubbleActive && (
+              <LiveBubble
+                running={true}
+                waitingForUser={liveState?.waitingForUser}
+                partial={liveState?.partial ?? ''}
+                partialThinking={liveState?.partialThinking}
+                tools={liveState?.tools}
+                nestedTools={liveState?.nestedTools}
+                blockingCompaction={blockingCompaction}
+                trailingProcessGroup={timelineLayout.trailingProcessGroup}
+                activeBot={executorDisplayBot}
+                allBots={allBots}
+                showThinking={showThinking}
+                showTools={showTools}
+                hideHeader={timelineLayout.liveHideHeader}
+                onSelectBot={(botId) => onOpenBot?.(botId)}
+              />
+            )}
+
+            {/* 4 & 5. 实时执行状态与终态结论 / 状态收口 */}
             <HandoffOutcomeCards
               current={current}
               allBots={allBots}
               onOpenBot={onOpenBot}
+              resultInTimeline={resultInTimeline}
+              subagent={subagent}
               resultLoading={resultLoading}
               resultError={resultError}
               onRetryResult={retryResult}
@@ -379,7 +428,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             </div>
           )}
 
-          {/* 底部常驻控制与追加输入栏 */}
+          {/* 底部控制栏：运行中开放中止与人工插话；终态后收口为明确的只读提示条 */}
           <HandoffInstructionBar
             subagent={subagent}
             isActive={isActive}
@@ -388,6 +437,15 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             cancelling={cancelling}
             instructionText={instructionText}
             actionError={actionError}
+            parentBotName={delegatorBot?.name}
+            onBackToParent={
+              onOpenBot && delegatorBot
+                ? () => {
+                    onOpenChange(false);
+                    onOpenBot(delegatorBot.id);
+                  }
+                : undefined
+            }
             textareaRef={textareaRef}
             onInstructionChange={setInstructionText}
             onKeyDown={handleKeyDown}

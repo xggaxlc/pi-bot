@@ -12,6 +12,7 @@ import type { DomainStore } from '../domain/store.js';
 import { THINKING_LEVELS, type BoardTask, type BotConfig, type ModelRef, type SubagentRun, type TaskStatus, type ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
+import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
@@ -138,6 +139,7 @@ export interface WorkDeps {
     displayText: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    origin?: 'user' | 'bot';
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
   abortAcpConversation?: (conversationId: string) => Promise<void>;
@@ -150,6 +152,7 @@ export interface WorkDeps {
     displayText: string;
     mode: 'steer' | 'followUp';
     fromBotId: string;
+    origin?: 'user' | 'bot';
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
 }
@@ -386,6 +389,8 @@ export class WorkService {
     fromBotId: string;
     /** The calling session, when the call comes from a tool. Absent for the UI / HTTP path (a person). */
     fromConversationId?: string;
+    /** 区分人工控制台插话与 Bot 调工具追加要求；默认按 Bot 处理以兼容现有调用方。 */
+    source?: 'bot' | 'user';
   }): Promise<{ ok: boolean; message: string }> {
     // D231 (supplements D230): a routine worker session (`sched:`) neither steers a task nor resumes one stopped at
     // the tool-round cap — either starts work that outlives the run. Same gate as `assignTask`, checked before the
@@ -457,20 +462,28 @@ export class WorkService {
     const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
     if (!conversation) return { ok: false, message: '任务会话不存在' };
     await this.deps.threads.ensureAgentChange(execConversation);
-    const text = renderPrompt('events/append', { task: { id: task.id }, text: neutralizeIdentityPrefixes(input.text) });
+    const isUser = input.source === 'user';
+    const text = isUser
+      ? buildUserModelText(input.text)
+      : renderPrompt('events/append', { task: { id: task.id }, text: neutralizeIdentityPrefixes(input.text) });
 
     const executor = this.deps.store.getBot(task.toBotId);
     if (executor?.acpAgentId?.trim()) {
       const mode = input.mode === 'followUp' ? 'followUp' : input.mode === 'interrupt' ? 'interrupt' : 'steer';
       const reqId = changeRequestId(task.id, randomUUID());
-      const entryData = {
-        from: input.fromBotId,
-        to: task.toBotId,
-        text: input.text,
-        direction: 'request',
-        taskId: task.id,
-        at: Date.now(),
-      };
+      const acpEntry = isUser
+        ? buildUserChatEntry(input.text)
+        : {
+            kind: 'app.bot-message' as const,
+            data: {
+              from: input.fromBotId,
+              to: task.toBotId,
+              text: input.text,
+              direction: 'request',
+              taskId: task.id,
+              at: Date.now(),
+            },
+          };
       if (this.deps.deliverAcpTaskMessage) {
         await this.deps.deliverAcpTaskMessage({
           conversation,
@@ -480,11 +493,12 @@ export class WorkService {
           displayText: input.text,
           mode,
           fromBotId: input.fromBotId,
-          deferredEntry: { kind: 'app.bot-message', data: entryData, requestId: reqId },
+          origin: isUser ? 'user' : 'bot',
+          deferredEntry: { ...acpEntry, requestId: reqId },
         });
       } else {
         await conversation.submit(
-          { type: 'write', requestId: reqId, entry: { kind: 'app.bot-message', data: entryData } },
+          { type: 'write', requestId: reqId, entry: acpEntry },
           ctx,
         );
       }
@@ -507,7 +521,7 @@ export class WorkService {
     }
 
     const token = randomUUID();
-    const change = await this.admitChange(conversation, execConversation, { ...input, text }, token, mode, ctx);
+    const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx, text);
     this.recordPendingChange(task.id, token);
 
     const previous =
@@ -681,7 +695,7 @@ export class WorkService {
   private async admitChange(
     conversation: Conversation,
     execConversation: string,
-    input: { taskId: string; text: string; fromBotId: string },
+    input: { taskId: string; text: string; fromBotId: string; source?: 'bot' | 'user' },
     token: string,
     mode: 'steer' | 'followUp',
     context: Context,
@@ -712,20 +726,16 @@ export class WorkService {
 
   private async admitTaskMessage(
     conversation: Conversation,
-    input: { taskId: string; text: string; fromBotId: string },
+    input: { taskId: string; text: string; fromBotId: string; source?: 'bot' | 'user' },
     mode: 'steer' | 'followUp',
     context: Context,
     options: { requestId?: string; content?: string } = {},
   ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
     const content = options.content ?? input.text;
-    const send = (whenBusy: 'steer' | 'followUp') =>
-      conversation.submit(
-        {
-          type: 'input',
-          content,
-          whenBusy,
-          ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
-          entry: {
+    const entry =
+      input.source === 'user'
+        ? buildUserChatEntry(input.text)
+        : {
             kind: 'app.bot-message',
             data: {
               from: input.fromBotId,
@@ -735,7 +745,15 @@ export class WorkService {
               taskId: input.taskId,
               at: Date.now(),
             },
-          },
+          };
+    const send = (whenBusy: 'steer' | 'followUp') =>
+      conversation.submit(
+        {
+          type: 'input',
+          content,
+          whenBusy,
+          ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+          entry,
         },
         context,
       );

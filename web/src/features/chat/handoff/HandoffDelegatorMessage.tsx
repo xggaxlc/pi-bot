@@ -125,7 +125,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
             <div
               ref={bodyRef}
               data-handoff-delegator-body
-              className="text-xs leading-relaxed min-w-0 break-words [overflow-wrap:anywhere] overflow-hidden"
+              className="text-[14px] leading-[1.6] min-w-0 break-words [overflow-wrap:anywhere] overflow-hidden"
               // 真实高度上限：`line-clamp` 夹不住 markdown 的块级内容（D124）。
               style={collapsible && !expanded ? { maxHeight: SPEC_COLLAPSED_MAX_PX } : undefined}
             >
@@ -175,7 +175,7 @@ export const HandoffPendingDelegatorMessage: React.FC<{
       <span className="tabular-nums shrink-0">{formatTime(ts)}</span>
     </div>
     <div className="max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden opacity-90">
-      <div className="px-3.5 py-2.5 text-xs leading-relaxed min-w-0 break-words [overflow-wrap:anywhere]">
+      <div className="px-3.5 py-2.5 text-[14px] leading-[1.6] min-w-0 break-words [overflow-wrap:anywhere]">
         <MessageRenderer content={text} allBots={allBots} onSelectBot={onOpenBot} />
       </div>
     </div>
