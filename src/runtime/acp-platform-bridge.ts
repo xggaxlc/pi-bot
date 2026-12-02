@@ -20,6 +20,7 @@ import { wrapExternal } from '../plugins/external-content.js';
 import { executeRemoteBash, formatEnvListText, resolveRemoteEnvironment } from '../plugins/remote-tools.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';
+import type { AcpTurnActivityControl } from './acp-manager.js';
 import type { RoutineCompletion } from './routine-outcome.js';
 import type { PluginServices } from './services.js';
 import {
@@ -717,6 +718,8 @@ export class AcpPlatformBridge {
   private readonly turnAbortListeners = new Map<string, { signal: AbortSignal; listener: () => void }>();
   /** 桥接层托管的远程命令（按 conversationId 严格隔离）。 */
   private readonly remoteJobs = new Map<string, HostedRemoteBashJob>();
+  /** 当前活跃轮次的空闲超时控制器：桥接调用或等待审批期间暂停外部 CLI 空闲倒计时。 */
+  private readonly turnActivity = new Map<string, AcpTurnActivityControl>();
   private server: http.Server | undefined;
   private startPromise: Promise<string> | undefined;
 
@@ -853,6 +856,16 @@ export class AcpPlatformBridge {
     if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
   }
 
+  /** Register idle-timeout controls for an active turn so bridge execution pauses the CLI idle clock. */
+  trackTurnActivity(conversationId: string, control: AcpTurnActivityControl): () => void {
+    this.turnActivity.set(conversationId, control);
+    return () => {
+      if (this.turnActivity.get(conversationId) === control) {
+        this.turnActivity.delete(conversationId);
+      }
+    };
+  }
+
   revokeConversation(conversationId: string): void {
     const existing = this.sessionsByConversation.get(conversationId);
     const prev = this.turnAbortListeners.get(conversationId);
@@ -867,6 +880,7 @@ export class AcpPlatformBridge {
         this.remoteJobs.delete(jobId);
       }
     }
+    this.turnActivity.delete(conversationId);
     if (!existing) return;
     this.sessionsByConversation.delete(conversationId);
     this.tokensByValue.delete(existing.token);
@@ -886,6 +900,7 @@ export class AcpPlatformBridge {
       }
     }
     this.remoteJobs.clear();
+    this.turnActivity.clear();
     this.startPromise = undefined;
     const server = this.server;
     this.server = undefined;
@@ -928,6 +943,7 @@ export class AcpPlatformBridge {
       const body = await readJsonBody(req);
       const urlPath = (req.url || '').split('?')[0];
       if (urlPath === '/tools/list') {
+        this.turnActivity.get(context.conversationId)?.touch();
         const allowed = allowedToolsForKind(context.sessionKind);
         writeJson(res, 200, {
           tools: this.allTools.filter((tool) => allowed.has(tool.name)),
@@ -940,8 +956,14 @@ export class AcpPlatformBridge {
           body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
             ? (body.arguments as Record<string, unknown>)
             : {};
-        const result = await this.executeTool(context, toolName, args);
-        writeJson(res, 200, result);
+        const activity = this.turnActivity.get(context.conversationId);
+        activity?.beginHold();
+        try {
+          const result = await this.executeTool(context, toolName, args);
+          writeJson(res, 200, result);
+        } finally {
+          activity?.endHold();
+        }
         return;
       }
       writeJson(res, 404, { error: 'Not Found' });

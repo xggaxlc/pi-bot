@@ -398,6 +398,32 @@ if (isLoginMode) {
         }
       }
 
+      const streamMatch = promptText.match(/STREAM_STEPS:(\d+):(\d+)/);
+      if (streamMatch) {
+        const steps = Math.max(1, Number(streamMatch[1]));
+        const intervalMs = Math.max(1, Number(streamMatch[2]));
+        for (let step = 1; step <= steps; step += 1) {
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, intervalMs);
+            cancelWaiters.set(sessionId, () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+          cancelWaiters.delete(sessionId);
+          if (cancelledSessions.has(sessionId)) {
+            return { stopReason: 'cancelled' };
+          }
+          await ctx.client.notify(CLIENT_METHODS.session_update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `step-${step};` },
+            },
+          });
+        }
+      }
+
       if (promptText.includes('SLEEP_FOR_CANCEL')) {
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, 5000);

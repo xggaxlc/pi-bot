@@ -321,7 +321,7 @@ interface PendingDirectMessage {
   savedAttachments?: AcpSavedAttachment[];
   attachments?: ThreadAttachment[];
   images?: Array<{ data: string; mimeType: string }>;
-  timeoutSec?: number;
+  maxWallClockSec?: number;
 }
 
 interface ActiveDirectConversation {
@@ -796,7 +796,7 @@ export class AcpDirectChatRunner {
       displayText: input.displayText,
       origin: 'bot',
       fromBotId: input.fromBotId,
-      timeoutSec: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1,
     };
 
     const active = this.enqueueTurn(
@@ -1032,9 +1032,12 @@ export class AcpDirectChatRunner {
         sessionScope: conversationId,
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
-        ...(item.timeoutSec ? { timeoutSec: item.timeoutSec } : {}),
+        ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
         ...(mcpServers ? { mcpServers } : {}),
+        ...(this.bridge
+          ? { bindActivity: (control) => this.bridge!.trackTurnActivity(conversationId, control) }
+          : {}),
         ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
         signal: abortController.signal,
         customPath: this.deps.customAcpPath,

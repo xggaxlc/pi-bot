@@ -40,6 +40,14 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
   超限先驱逐最久未用且当前不忙的那一条；空闲 15 分钟自动回收。
 - **会话建立**：`session/new` / `session/load` 走 45s 预算（`sessionCreateTimeoutMs`），超时给可读错误
   （「创建会话超时（45 秒）：CLI 可能卡在登录、网络或首次下载」），不是裸 AbortError。
+- **单轮超时（活动续期 + 兜底上限）**：配置项 `timeoutSec`（默认 `600` 秒，设置页「无活动超时（秒）」）是**无进展超时**——收到
+  当前会话的 `session/update` 通知、`session/request_permission` 请求或经 `AcpPlatformBridge` 发来的 MCP `tools/list`
+  都会重置空闲倒计时；当 `AcpPlatformBridge` 正在执行 `/tools/call`（含 `remote_bash` 与等待人工审批）时，外部 CLI
+  侧空闲计时暂停，待桥接返回后重新计满。同时另设单轮总耗时硬上限 `ACP_MAX_TURN_WALL_CLOCK_SEC`（默认 4 小时；worker
+  任务可通过 `maxWallClockSec` 贴合自身任务预算）兜底防止死循环，两类超时均会驱逐热会话并区分提示文案。
+  **`acp_run`（模型发起的工具委派）例外**：`src/plugins/acp.ts` 把 `timeout` 经 `resolvePromptTimeoutSec()` 同时下传成
+  `timeoutSec` 与 `maxWallClockSec`，即一次工具调用的总耗时仍被 `timeout`（默认取该智能体配置，clamp 到 `3600` 秒）硬掐，
+  不会吃掉 4 小时兜底（旧行为就是 `timeout` 秒硬掐，工具调用不该挂满窗口）。
 - **模型/思考等级**：先按 agent 探测到的 `entry.models` 校验，不存在就回落会话初始模型（不中断本轮）；
   `session/set_config_option` 失败只记日志、不驱逐会话。平台专属思考等级（`max`/`off`/`minimal`）永远不下发，
   先归一化成 ACP 词（`xhigh`/`low`）。

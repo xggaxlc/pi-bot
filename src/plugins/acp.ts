@@ -109,7 +109,7 @@ export function createAcpPlugin(services: PluginServices) {
       sessionId: opt(str({ description: '可选，传入上次返回的 sessionId 在同一外部会话中继续跟进' })),
       model: opt(str({ description: '可选，覆盖该智能体的默认模型 ID' })),
       thinkingLevel: opt(str({ description: '可选，覆盖思考等级' })),
-      timeout: opt(num({ description: '超时秒数，可选' })),
+      timeout: opt(num({ description: '无活动超时秒数，可选（有持续输出或工具进展会自动续期）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as {
