@@ -9,12 +9,39 @@ import { wrapExternal } from './external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
+function formatMachineCandidates(envs: Record<string, RemoteEnvironmentConfig>): {
+  candidateList: string;
+  first: string;
+} {
+  const candidates = Object.keys(envs);
+  return {
+    candidateList: candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）',
+    first: candidates[0] ?? 'dev-vps',
+  };
+}
+
+function looksLikeShellCommand(value: string): boolean {
+  return /[\s/\\;\n|]|&&/.test(value);
+}
+
 export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
   const envs = loadEnvironments();
+  if (!machine || !machine.trim()) {
+    const { candidateList, first } = formatMachineCandidates(envs);
+    throw new Error(
+      `参数错误：machine 不能为空，请指定远程机器 ID。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
+    );
+  }
   const env = envs[machine];
   if (!env) {
-    const candidates = Object.keys(envs);
-    const candidateList = candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）';
+    const { candidateList, first } = formatMachineCandidates(envs);
+    if (looksLikeShellCommand(machine)) {
+      const normalized = machine.trim().replace(/\s+/g, ' ');
+      const preview = normalized.length > 60 ? `${normalized.slice(0, 57)}...` : normalized;
+      throw new Error(
+        `参数错误：machine="${preview}" 看起来像 Shell 命令，而不是远程机器 ID。请把机器 ID 填在 machine，命令填在 command。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
+      );
+    }
     throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
   }
   if (env.enabled === false) {
@@ -158,9 +185,15 @@ export async function executeRemoteBash(
         isError: true,
       };
     }
-    const seconds = timeout ?? defaultBashTimeoutSec(services, conversationId);
 
     const envConfig = resolveRemoteEnvironment(machine);
+    if (!command || !command.trim()) {
+      return {
+        text: '参数错误：command 不能为空，请填写要在远程机器上执行的 Shell 命令。',
+        isError: true,
+      };
+    }
+    const seconds = timeout ?? defaultBashTimeoutSec(services, conversationId);
     const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
 
     const capture = createRemoteOutputCapture(maxOutputBytes);
@@ -238,7 +271,6 @@ export function createRemoteTools(services: PluginServices) {
 
   const remoteBash = defineTool({
     name: 'remote_bash',
-    deferred: true,
     description: renderPrompt('tools/remote_bash'),
     parameters: obj({
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
@@ -246,12 +278,12 @@ export function createRemoteTools(services: PluginServices) {
       timeout: opt(num({ description: '超时时间（秒），可选' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { machine: string; command: string; timeout?: number };
+      const args = rawArgs as { machine?: string; command?: string; timeout?: number };
       const res = await executeRemoteBash({
         services,
         conversationId: conversationKey(api.conversationId),
-        machine: args.machine,
-        command: args.command,
+        machine: args.machine ?? '',
+        command: args.command ?? '',
         timeout: args.timeout,
         onOutput: (chunk) => api.output(chunk),
         window: api.outputWindow,

@@ -128,13 +128,17 @@ const provider = http.createServer((req, res) => {
     counts.set(key, index);
     requestLog.push({ key, index, at: Date.now() });
 
-    const hook = index === 1 ? beforeReply.get(key) : undefined;
+    const hook = index === 2 ? beforeReply.get(key) : undefined;
     if (hook) {
       beforeReply.delete(key);
       await hook();
     }
-    // 第一次请求：模型「决定全部停掉」。之后（排队的消息被接着处理）正常答一句。
+    // `stop_all_work` 是延迟载入工具：第一次先 `tool_search`，第二次调 `stop_all_work`。之后（排队的消息被接着处理）正常答一句。
     if (index === 1 && key !== 'background') {
+      toolCall(res, { name: 'tool_search', args: { query: 'stop_all_work' } });
+      return;
+    }
+    if (index === 2 && key !== 'background') {
       toolCall(res, { name: 'stop_all_work', args: { reason: '用户说全停掉' } });
       return;
     }
@@ -271,20 +275,20 @@ test('模型在 DM 里调 stop_all_work：2 秒内返回、这一轮结束、别
     10_000,
   );
   const returnedAt = Date.now();
-  const issuedAt = requestOf('G60-STOP-1', 1).at;
+  const issuedAt = requestOf('G60-STOP-1', 2).at;
   const [result] = await stopAllResults(conversationId);
   assert.ok(returnedAt - issuedAt < 2000, `工具调用必须 2 秒内返回，实际 ${returnedAt - issuedAt}ms`);
   assert.equal(result.failed, false, `工具本身不该报错：${result.text}`);
   // 模型读到的就是用户在提示里看到的那一句（同一个 `stopAllMessage`）。
   assert.match(result.text, /已停止：1 个任务、1 个分身。/);
 
-  // ② 这一轮真的结束：`running` 回到 false，而且**没有第二次模型请求**（不是继续跑到模型自己收尾）。
+  // ② 这一轮真的结束：`running` 回到 false，而且**在 stop_all_work 之后没有下一次模型请求**（不是继续跑到模型自己收尾）。
   await waitFor('这一轮结束', async () => !(await platform.liveState(conversationId)).running, 3000);
   assert.equal((await platform.liveState(conversationId)).running, false, '发起停止的这一轮必须真的结束');
   assert.equal(
     requestLog.filter((request) => request.key === 'G60-STOP-1').length,
-    1,
-    '终止在工具边界上，不再向模型要第二次请求',
+    2,
+    '终止在工具边界上，stop_all_work 之后不再向模型要下一次请求',
   );
 
   // ③ 别的在途工作已取消（工单 + 分身），而且真的打到了运行时。

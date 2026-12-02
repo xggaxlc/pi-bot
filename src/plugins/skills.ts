@@ -103,6 +103,7 @@ export function createSkillsPlugin(services: PluginServices) {
 
   const skillList = defineTool({
     name: 'skill_list',
+    deferred: true,
     // The old sentence was 64 characters; `query` 的参数 schema 占 25（`{"query":{"type":"string"}}`），所以这句话
     // 只能留 39 字，否则五个场景的长度预算都要上调 —— T-l 禁止为了这件事动别的项（`prompts/budget.json`）。
     description: renderPrompt('tools/skill_list'),
@@ -150,6 +151,7 @@ export function createSkillsPlugin(services: PluginServices) {
    */
   const skillSave = defineTool({
     name: 'skill_save',
+    deferred: true,
     description: renderPrompt('tools/skill_save', { hint: SKILL_SAVE_HINT }),
     parameters: obj({
       name: str({ description: '技能目录名，单个名字，不含路径分隔符。' }),

@@ -182,6 +182,7 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const sessionRead = defineTool({
     name: 'session_read',
+    deferred: true,
     description: renderPrompt('tools/session_read'),
     parameters: obj({
       conversationId: str({ description: '要翻的会话 id，来自命中的定位串。' }),

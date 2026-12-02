@@ -102,6 +102,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const stopAllWork = defineTool({
     name: 'stop_all_work',
+    deferred: true,
     // 中文比英文紧凑：五条边界（含下游 / 只在主会话 / 不停定时 / 不停别人的 / 不可撤销）都留在这 90 字里。
     description: renderPrompt('tools/stop_all_work'),
     parameters: obj({ reason: opt(str({ description: '可选，记下来的停止原因。' })) }),
@@ -542,6 +543,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const roster = defineTool({
     name: 'list_bots',
+    deferred: true,
     description: renderPrompt('tools/list_bots'),
     parameters: obj({}),
     execute: async (_args, api, _ctx) => {
@@ -562,6 +564,7 @@ export function createBotCommPlugin(services: PluginServices) {
    */
   const shareWorkspace = defineTool({
     name: 'share_workspace',
+    deferred: true,
     description: renderPrompt('tools/share_workspace'),
     parameters: obj({
       path: str({

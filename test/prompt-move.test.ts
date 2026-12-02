@@ -65,10 +65,10 @@ test('memory/guide 不带 <memory-guide> 标签（标签仍由 section() 加）�
   assert.ok(text.startsWith('记忆有两个作用域'));
 });
 
-test('kernel/skills-index 只有一行：提示快照语义与 skill_list/skill_read，技能列表仍由 renderSkill 拼在后面', () => {
+test('kernel/skills-index 只有一行：提示快照语义与 skill_read/tool_search，技能列表仍由 renderSkill 拼在后面', () => {
   const text = renderPrompt('kernel/skills-index');
   assert.equal(text.split('\n').length, 1);
-  assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的先 skill_list）：');
+  assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的请先 `tool_search` 技能列表）：');
 });
 
 test('kernel/peers、kernel/mcp 与 kernel/capabilities-deferred 结构契约', () => {

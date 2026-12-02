@@ -66,8 +66,9 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   // P-d（D174）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
   assert.ok(!prompt.includes('web_fetch'), 'defers 的 web_fetch 不该出现在能力清单里');
   assert.ok(!prompt.includes('联网与检索'));
-  // Todo category
-  assert.ok(prompt.includes('- 待办管理：todo_write/todo_update/todo_read（规划与跟踪当前会话的多步待办）'));
+  // Todo category (`todo_read` is deferred)
+  assert.ok(prompt.includes('- 待办管理：todo_write/todo_update（规划与跟踪当前会话的多步待办）'));
+  assert.ok(!prompt.includes('- 待办管理：todo_write/todo_update/todo_read'));
   // Other categories whose plugins are absent must not appear
   assert.ok(!prompt.includes('任务协作'));
   assert.ok(!prompt.includes('后台自主执行'));
@@ -224,7 +225,7 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
 
   assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
-  assert.ok(instructions.includes('skill_list/skill_read（查看与加载特定技能说明）'));
+  assert.ok(instructions.includes('skill_read（查看与加载特定技能说明）'));
 
   // Section order: capability prompt must come before the audience section
   const capIndex = instructions.indexOf('## 当前可用能力与工具');
@@ -282,10 +283,12 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'stop_all_work（', 'assign_task（']) {
+  for (const refused of ['spawn_subagent（', 'assign_task（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(routine.includes(refused), false, `sched: 会话不列 ${refused}`);
   }
+  assert.ok(dm.includes('stop_all_work'), 'DM 延迟索引包含 stop_all_work');
+  assert.equal(routine.includes('stop_all_work'), false, 'sched: 会话不列 stop_all_work');
   assert.ok(routine.includes('routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）'));
   assert.equal(routine.includes('新建 / 改 / 触发先 tool_search'), false);
   assert.ok(dm.includes('routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）'));
@@ -318,11 +321,14 @@ test('工单会话和分身会话的能力清单不列会被拒的协作工具�
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'assign_task（', 'send_message（', 'stop_all_work（']) {
+  for (const refused of ['spawn_subagent（', 'assign_task（', 'send_message（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(workOrder.includes(refused), false, `工单会话不列 ${refused}`);
     assert.equal(subagent.includes(refused), false, `分身会话不列 ${refused}`);
   }
+  assert.ok(dm.includes('stop_all_work'), 'DM 延迟索引包含 stop_all_work');
+  assert.equal(workOrder.includes('stop_all_work'), false, '工单会话不列 stop_all_work');
+  assert.equal(subagent.includes('stop_all_work'), false, '分身会话不列 stop_all_work');
   assert.equal(workOrder.includes('message_task（'), false);
   assert.equal(subagent.includes('message_task（'), false);
   assert.ok(TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit?.has('message_task'));
