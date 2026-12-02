@@ -25,6 +25,9 @@ interface HandoffOutcomeCardsProps {
   current: BoardTask;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  /** 时间线末尾是否已经完整展示了本次执行结论（避免重复渲染结论正文）。 */
+  resultInTimeline?: boolean;
+  subagent?: boolean;
   resultLoading?: boolean;
   resultError?: boolean;
   onRetryResult?: () => void;
@@ -35,6 +38,8 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   current,
   allBots,
   onOpenBot,
+  resultInTimeline = false,
+  subagent = false,
   resultLoading = false,
   resultError = false,
   onRetryResult,
@@ -58,7 +63,31 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
       </div>
     ) : null}
 
-    {current.status === 'completed' && (
+    {current.status === 'completed' && resultInTimeline && (
+      <div
+        data-handoff-completed-bar=""
+        className="w-full flex items-center gap-2.5 pt-2 pb-1 text-[11.5px] select-none min-w-0"
+      >
+        <span aria-hidden="true" className="h-px flex-1 bg-emerald-500/25" />
+        <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium shrink-0">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>{subagent ? '本轮已完成' : '任务已完成'}</span>
+          {outcomeDuration(current) ? (
+            <span className="text-[11px] font-normal text-emerald-700/80 dark:text-emerald-400/80 tabular-nums">
+              · 耗时 {outcomeDuration(current)}
+            </span>
+          ) : null}
+          {current.completedAt ? (
+            <span className="text-[11px] font-normal text-emerald-700/80 dark:text-emerald-400/80 tabular-nums">
+              · {formatTime(current.completedAt)}
+            </span>
+          ) : null}
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-emerald-500/25" />
+      </div>
+    )}
+
+    {current.status === 'completed' && !resultInTimeline && (
       <div className="rounded-[var(--radius-lg)] border border-emerald-500/35 bg-[var(--bg-elevated)] p-4 space-y-3 shadow-xs min-w-0 break-words">
         <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-emerald-500/15 text-xs min-w-0">
           <div className="flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-300 min-w-0">

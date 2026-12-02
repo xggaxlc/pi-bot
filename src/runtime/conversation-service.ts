@@ -32,15 +32,12 @@ import {
   type ThinkingLevel,
 } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
-import { formatPromptClock } from '../domain/cron.js';
-import { resolveInstanceTimezone } from '../domain/settings.js';
+import { buildUserModelText } from './user-message-format.js';
 import { expandAcpSlashCommand } from '../domain/acp-config.js';
 import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import type { MemoryStore } from '../memory/store.js';
-import { neutralizeProtocolTags } from '../plugins/external-content.js';
-import { renderPrompt } from '../prompts/render.js';
 import {
   AcpDirectChatRunner,
   type AcpSavedAttachment,
@@ -157,15 +154,7 @@ export interface ConversationServiceDeps {
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
-/**
- * 构造用户消息的模型侧文本：外层包裹 XML 事件信封与时间戳前缀，正文中的协议标签一律中和。
- */
-export function buildUserModelText(
-  text: string,
-  clock = formatPromptClock(Date.now(), resolveInstanceTimezone()),
-): string {
-  return `${renderPrompt('events/user-prefix', { message: clock })}\n${neutralizeProtocolTags(text)}\n</event>`;
-}
+export { buildUserModelText };
 
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
@@ -920,12 +909,12 @@ export class ConversationService {
     this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
   }
 
-  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'assignment' });
+  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
   }
 
-  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'subagent' });
+  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
   }
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {

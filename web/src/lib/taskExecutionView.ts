@@ -1,5 +1,5 @@
 import type { ThreadEntry } from '../types';
-import { alignSendFileEntries } from './processGroup';
+import { alignSendFileEntries, buildFoldedProcessLayout, type ProcessGroupView } from './processGroup';
 import { entryHasThinking } from './entryThinking';
 
 /**
@@ -271,4 +271,146 @@ export function reconcileOptimistic(
     (entries ?? []).filter((entry) => isInstructionEntry(entry)).map((entry) => entry.text.trim()),
   );
   return optimistic.filter((item) => !delivered.has(item.text.trim()));
+}
+
+
+export interface HandoffTimelineItemState {
+  processGroup?: ProcessGroupView;
+  thinkingFolded: boolean;
+  showTurnHeader: boolean;
+  hideHeader: boolean;
+}
+
+export interface HandoffTimelineView {
+  items: HandoffTimelineItemState[];
+  hidden: Set<number>;
+  trailingAnchorIndex: number | null;
+  trailingProcessGroup: ProcessGroupView | null;
+  liveHideHeader: boolean;
+}
+
+/**
+ * 计算执行时间线各行的回合头像合并、过程组折入，以及流式期间交给 `LiveBubble` 接管的末尾过程组。
+ * 与主对话 `buildChatEntryRows` / `resolveTrailingLiveTurn` 保持同一套口径。
+ */
+export function buildHandoffTimelineView(
+  rows: readonly TimelineRow[],
+  options: { showThinking: boolean; showTools: boolean; liveRunning?: boolean },
+): HandoffTimelineView {
+  const entries = rows.map((row) => row.entry);
+  const layout = buildFoldedProcessLayout(entries, {
+    showThinking: options.showThinking,
+    showTools: options.showTools,
+  });
+
+  const items: HandoffTimelineItemState[] = rows.map(() => ({
+    thinkingFolded: false,
+    showTurnHeader: false,
+    hideHeader: false,
+  }));
+
+  let inAssistantTurn = false;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (layout.hidden.has(i)) continue;
+    const group = layout.anchors.get(i);
+    if (group) {
+      const showTurnHeader = !inAssistantTurn;
+      inAssistantTurn = true;
+      items[i] = {
+        processGroup: group,
+        thinkingFolded: false,
+        showTurnHeader,
+        hideHeader: false,
+      };
+      continue;
+    }
+
+    const entry = rows[i]!.entry;
+    const kind = describeTraceKind(entry);
+    if (kind === 'delegator') {
+      inAssistantTurn = false;
+      continue;
+    }
+    if (kind === 'message') {
+      const thinkingShown = options.showThinking && !layout.thinkingFolded.has(i);
+      const body = describeMessageBody(entry, { showThinking: thinkingShown });
+      const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+      if (!body.renderer && !body.error && !hasAttachments) continue;
+      const hideHeader = inAssistantTurn;
+      inAssistantTurn = true;
+      items[i] = {
+        thinkingFolded: layout.thinkingFolded.has(i),
+        showTurnHeader: false,
+        hideHeader,
+      };
+    }
+  }
+
+  let trailingAnchorIndex: number | null = null;
+  let trailingProcessGroup: ProcessGroupView | null = null;
+  let liveHideHeader = inAssistantTurn;
+
+  if (options.liveRunning) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (layout.hidden.has(i)) continue;
+      const group = layout.anchors.get(i);
+      if (group) {
+        trailingAnchorIndex = i;
+        trailingProcessGroup = group;
+        liveHideHeader = !items[i]!.showTurnHeader;
+        break;
+      }
+      const entry = rows[i]!.entry;
+      if (entry.role === 'tool' && !options.showTools) continue;
+      if (entry.role === 'assistant') {
+        const thinkingShown = options.showThinking && !layout.thinkingFolded.has(i);
+        const body = describeMessageBody(entry, { showThinking: thinkingShown });
+        const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+        if (!body.renderer && !body.error && !hasAttachments) continue;
+      }
+      break;
+    }
+  }
+
+  return {
+    items,
+    hidden: layout.hidden,
+    trailingAnchorIndex,
+    trailingProcessGroup,
+    liveHideHeader,
+  };
+}
+
+/**
+ * 判断时间线末尾（当前轮次）是否已经完整呈现了 `completed` 任务的最终结论，避免和底部结论卡重复画两次正文。
+ */
+export function hasCompletedResultInTimeline(
+  timeline: Pick<ExecutionTimeline, 'rows' | 'roundStartId'>,
+  task: { status?: string; result?: string | null },
+): boolean {
+  if (task.status !== 'completed') return false;
+  const rows = timeline.rows;
+  if (rows.length === 0) return false;
+
+  const roundStartIdx =
+    timeline.roundStartId !== null
+      ? rows.findIndex((row) => row.entry.id === timeline.roundStartId)
+      : -1;
+  const sliceStart = roundStartIdx >= 0 ? roundStartIdx : 0;
+
+  let lastAssistantText = '';
+  for (let i = rows.length - 1; i >= sliceStart; i -= 1) {
+    const entry = rows[i]!.entry;
+    if (entry.role !== 'assistant' || entry.error) continue;
+    const text = (entry.text ?? '').trim();
+    if (text) {
+      lastAssistantText = text;
+      break;
+    }
+  }
+  if (!lastAssistantText) return false;
+
+  const result = (task.result ?? '').trim();
+  if (!result) return true;
+  return lastAssistantText === result;
 }

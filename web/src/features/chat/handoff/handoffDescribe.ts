@@ -355,6 +355,26 @@ export function resolveExecutor(
   return { executorBot, executorName };
 }
 
+/** 构造供过程组头 / `LiveBubble` 展示的执行者信息（分身显式附带「分身」后缀以免与主对话混淆）。 */
+export function resolveExecutorDisplayBot(
+  executorBot: BotConfig | null | undefined,
+  executorName: string,
+  subagent: boolean,
+): BotConfig {
+  const name = subagent ? `${executorName} · 分身` : executorName;
+  if (executorBot) {
+    return executorBot.name === name ? executorBot : { ...executorBot, name };
+  }
+  return {
+    id: 'executor',
+    name,
+    title: '',
+    avatar: { color: 'emerald' },
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
 /**
  * 历史辅助函数兼容保留（对外导出，保持旧引用稳健不破裂）
  */

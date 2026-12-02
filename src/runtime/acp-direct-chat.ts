@@ -377,7 +377,7 @@ export interface AcpSystemInput {
   modelPrompt: string;
   displayText: string;
   mode: 'steer' | 'followUp' | 'interrupt';
-  origin: 'bot' | 'system';
+  origin: 'user' | 'bot' | 'system';
   fromBotId?: string;
   sessionKind?: AcpBridgeSessionKind;
   deferredEntry?: AcpDeferredEntry;

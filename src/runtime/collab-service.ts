@@ -367,6 +367,7 @@ export class CollabService {
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     fromConversationId?: string;
+    source?: 'bot' | 'user';
   }): Promise<{ ok: boolean; message: string }> {
     return this.deps.work.messageTask(input);
   }
