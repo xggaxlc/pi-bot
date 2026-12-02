@@ -81,7 +81,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
 </skills>
 
-=== system · instructions（4039 字符）===
+=== system · instructions（4061 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -98,7 +98,7 @@
 </thread-role>
 <capabilities>
 ## 当前可用能力与工具
-- 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）、get_task/list_tasks（查看任务状态与进度）
+- 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）、stop_all_work（批量中止本 Bot 发起的所有任务与私有分身）、get_task/list_tasks（查看任务状态与进度）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
 - 定时任务：routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）、grep/glob（全文检索代码与按模式找文件）
@@ -110,7 +110,7 @@
 - 工具发现：tool_search（按关键词搜索延迟载入或 MCP 工具，下一轮即可调用）
 ## 需要先 `tool_search` 才可用的工具
 - 平台管理：platform（管理 Bot 与分组、查看模型目录）
-- 任务协作：message_task / cancel_task / stop_all_work
+- 任务协作：message_task / cancel_task
 - 私有分身：cancel_subagent
 - 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history
 - 提醒与跟进：followup_set/followup_cancel/followup_list（设置、取消与查看当前对话的定时跟进提醒）
@@ -150,7 +150,7 @@
 </guidelines>
 </instructions>
 
-=== tools（24 个，紧凑 JSON 12544 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 12812 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -652,6 +652,23 @@
           "title",
           "spec"
         ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "stop_all_work",
+      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主对话里、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "可选，记下来的停止原因。"
+          }
+        },
         "additionalProperties": false
       }
     }

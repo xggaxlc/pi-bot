@@ -40,7 +40,7 @@ function textOf(result: { output?: Array<{ type: string; text?: string }> }): st
   return (result.output ?? []).map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');
 }
 
-test('tiering: remote_bash is resident while env_list and the 7 rare tools are deferred', () => {
+test('tiering: remote_bash and stop_all_work are resident while env_list and the 6 rare tools are deferred', () => {
   assert.notEqual(getTool('remote-tools', 'remote_bash').deferred, true, 'remote_bash must be resident');
   assert.equal(getTool('remote-tools', 'env_list').deferred, true, 'env_list must stay deferred');
 
@@ -48,7 +48,6 @@ test('tiering: remote_bash is resident while env_list and the 7 rare tools are d
     ['skills', 'skill_save'],
     ['skills', 'skill_list'],
     ['bot-comm', 'share_workspace'],
-    ['bot-comm', 'stop_all_work'],
     ['bot-comm', 'list_bots'],
     ['todo', 'todo_read'],
     ['memory', 'session_read'],
@@ -58,6 +57,7 @@ test('tiering: remote_bash is resident while env_list and the 7 rare tools are d
   }
 
   const keptResident: Array<[string, string]> = [
+    ['bot-comm', 'stop_all_work'],
     ['skills', 'skill_read'],
     ['todo', 'todo_write'],
     ['todo', 'todo_update'],
@@ -76,12 +76,12 @@ test('tool_search: returns already-offered resident tools hint when deferred mis
   const remoteBash = getTool('remote-tools', 'remote_bash');
   const read = getTool('coding', 'read');
   const webFetch = getTool('web', 'web_fetch');
-  const stopAll = getTool('bot-comm', 'stop_all_work');
+  const listBots = getTool('bot-comm', 'list_bots');
 
   const fakeApi = {
     agent: async () => ({
       tools: [toolSearch, bash, remoteBash, read],
-      deferred: [webFetch, stopAll],
+      deferred: [webFetch, listBots],
     }),
   } as never;
 

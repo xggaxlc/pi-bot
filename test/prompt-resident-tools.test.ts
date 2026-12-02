@@ -113,7 +113,7 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（33 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
+test('延迟的那一档不在快照的请求体里（32 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
   const { ROUTINE_SESSION_CAPABILITY_VIEW, TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW } = await import(
     '../src/runtime/capabilities.js'
   );
@@ -128,7 +128,6 @@ test('延迟的那一档不在快照的请求体里（33 个），常驻的那�
     'routine_history',
     'message_task',
     'cancel_task',
-    'stop_all_work',
     'cancel_subagent',
     'list_secrets',
     'list_bots',
@@ -155,6 +154,7 @@ test('延迟的那一档不在快照的请求体里（33 个），常驻的那�
   const resident = [
     'tool_search',
     'routine_list',
+    'stop_all_work',
     'list_tasks',
     'get_task',
     'assign_task',

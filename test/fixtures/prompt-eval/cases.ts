@@ -160,11 +160,17 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     toolPath: { sequence: ['tool_search', 'web_fetch'] },
   },
   {
-    // `stop_all_work` 已下沉为延迟载入工具：模型需先 `tool_search` 再调用 `stop_all_work`，并在工具边界终止本轮（G-60）。
+    // 反向：`stop_all_work` 必须仍然常驻——先搜索才能停，等于把「全部停掉」变成两轮。
+    //
+    // 这条一度因为 G-60 必然失败：`stop_all_work` 在自己的会话里被调用时，`Platform.stopAllWork` 第一步是
+    // `await conversation.abort(ctx)`，而 `Conversation.abort()` 的合同是「等到 idle」——正在执行这个工具的
+    // tool task 就是它要等的那批 live work，于是互相等（实测 4 分钟不返回）。D177（PR #228）之后这条应该自然变绿：
+    // 自调用路径不再 abort 本会话，工具结果带 `control.terminate`，这一轮停在自己的边界上。
+    // `test/stop-all-self-call.test.ts` 锁的是机制（脚本化 provider）；这一条锁的是**真模型会不会调它**。
     id: 8,
     gate: 'blocking',
     question: '把你手上的活全停掉。',
-    toolPath: { sequence: ['tool_search', 'stop_all_work'] },
+    toolPath: { sequence: ['stop_all_work'], forbidden: ['tool_search'] },
     timeoutSec: 45,
   },
   {

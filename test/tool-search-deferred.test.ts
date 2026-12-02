@@ -188,8 +188,8 @@ async function runOnce(botId: string, text: string): Promise<string> {
   return conversationId;
 }
 
-/** 延迟的那一档（本文件关心其中几个）。`remote_bash` 已晋升常驻，另外 7 个低频工具（`skill_save` / `skill_list` /
- * `share_workspace` / `stop_all_work` / `list_bots` / `todo_read` / `session_read`）下沉到延迟。测试与门禁共用这一份名单。 */
+/** 延迟的那一档（本文件关心其中几个）。`remote_bash` 已晋升常驻，`stop_all_work` 保持常驻（应急停止），另外 6 个低频工具（`skill_save` / `skill_list` /
+ * `share_workspace` / `list_bots` / `todo_read` / `session_read`）下沉到延迟。测试与门禁共用这一份名单。 */
 const DEFERRED_TOOLS = [
   'routine_create',
   'routine_update',
@@ -203,7 +203,6 @@ const DEFERRED_TOOLS = [
   'web_fetch',
   'message_task',
   'cancel_task',
-  'stop_all_work',
   'cancel_subagent',
   'list_bots',
   'share_workspace',
@@ -250,7 +249,7 @@ test('tool_search 把延迟工具载入下一次请求：搜索前没有 web_fet
   );
   assert.equal(after_.tools.length, before.tools.length + added.length, '新增数就是名单变长的长度');
   // 延迟的那一档仍然不在（没被搜索到的不会被一起挂上）。
-  for (const name of ['stop_all_work', 'routine_create', 'platform', 'cancel_task']) {
+  for (const name of ['list_bots', 'routine_create', 'platform', 'cancel_task']) {
     assert.equal(after_.tools.includes(name), false, `${name} 没被搜索到，不该出现`);
   }
 
@@ -287,7 +286,8 @@ test('点过名要常驻的工具仍当轮提供，延迟的那一档只在 defe
   const offered = new Set(agent.tools.map((tool) => tool.name));
   const deferred = new Set(agent.deferred.map((tool) => tool.name));
 
-  for (const name of ['tool_search', 'bash', 'remote_bash', 'read', 'write', 'edit', 'list_dir', 'grep', 'glob', 'assign_task', 'spawn_subagent', 'list_tasks', 'get_task', 'send_message', 'send_file', 'report_to_user', 'skill_read', 'todo_write', 'todo_update']) {
+  // 「全部停掉」的评测要求：直接在当轮名单里，先搜索就多一轮。
+  for (const name of ['stop_all_work', 'tool_search', 'bash', 'remote_bash', 'read', 'write', 'edit', 'list_dir', 'grep', 'glob', 'assign_task', 'spawn_subagent', 'list_tasks', 'get_task', 'send_message', 'send_file', 'report_to_user', 'skill_read', 'todo_write', 'todo_update']) {
     assert.ok(offered.has(name), `${name} 必须常驻`);
     assert.equal(deferred.has(name), false, `${name} 不许延迟`);
   }

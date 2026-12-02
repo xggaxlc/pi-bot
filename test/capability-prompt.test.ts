@@ -283,12 +283,10 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'assign_task（']) {
+  for (const refused of ['spawn_subagent（', 'stop_all_work（', 'assign_task（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(routine.includes(refused), false, `sched: 会话不列 ${refused}`);
   }
-  assert.ok(dm.includes('stop_all_work'), 'DM 延迟索引包含 stop_all_work');
-  assert.equal(routine.includes('stop_all_work'), false, 'sched: 会话不列 stop_all_work');
   assert.ok(routine.includes('routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）'));
   assert.equal(routine.includes('新建 / 改 / 触发先 tool_search'), false);
   assert.ok(dm.includes('routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）'));
@@ -321,14 +319,11 @@ test('工单会话和分身会话的能力清单不列会被拒的协作工具�
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'assign_task（', 'send_message（']) {
+  for (const refused of ['spawn_subagent（', 'assign_task（', 'send_message（', 'stop_all_work（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(workOrder.includes(refused), false, `工单会话不列 ${refused}`);
     assert.equal(subagent.includes(refused), false, `分身会话不列 ${refused}`);
   }
-  assert.ok(dm.includes('stop_all_work'), 'DM 延迟索引包含 stop_all_work');
-  assert.equal(workOrder.includes('stop_all_work'), false, '工单会话不列 stop_all_work');
-  assert.equal(subagent.includes('stop_all_work'), false, '分身会话不列 stop_all_work');
   assert.equal(workOrder.includes('message_task（'), false);
   assert.equal(subagent.includes('message_task（'), false);
   assert.ok(TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit?.has('message_task'));

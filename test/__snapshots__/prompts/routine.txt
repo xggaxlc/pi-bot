@@ -143,7 +143,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12994 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 13262 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -645,6 +645,23 @@
           "title",
           "spec"
         ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "stop_all_work",
+      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主对话里、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "可选，记下来的停止原因。"
+          }
+        },
         "additionalProperties": false
       }
     }
