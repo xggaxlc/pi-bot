@@ -8,6 +8,7 @@ import { renderPrompt } from '../../prompts/render.js';
 import { getExtendedImageMime, readExtendedImage, sharpImageProcessor } from './image-read.js';
 import { createSecretsGuard } from './secrets-guard.js';
 import { executeEditWithLegacyText, executeReadWithLegacyText } from './legacy-text.js';
+import { withToolDiagnostic } from './tool-park.js';
 
 /**
  * File tools. Path containment is *not* checked here: every call goes through the `security`
@@ -76,16 +77,6 @@ async function caseVariantWarning(
   return `「${base}」在本机文件系统上就是「${variant.name}」（大小写不敏感，同一文件）：内容写入的是已有文件，不是新文件。`;
 }
 
-/** Add a diagnostic to a tool result; `write` reports them through the same field `read` uses. */
-function withDiagnostic<T>(result: T, diagnostic: { severity: 'info' | 'warn'; code?: string; message: string }): T {
-  if (!result || typeof result !== 'object' || 'kind' in result) return result;
-  const current = (result as { diagnostics?: unknown }).diagnostics;
-  return {
-    ...(result as object),
-    diagnostics: Array.isArray(current) ? [...current, diagnostic] : [diagnostic],
-  } as T;
-}
-
 export const writeTool: typeof upstreamWrite = {
   ...upstreamWrite,
   description: renderPrompt('tools/write'),
@@ -100,7 +91,7 @@ export const writeTool: typeof upstreamWrite = {
     const warning = await caseVariantWarning(api.env, args.path, ctx);
     const result = await upstreamWrite.execute(args, api, ctx);
     if (!warning) return result;
-    return withDiagnostic(result, {
+    return withToolDiagnostic(result, {
       severity: 'warn',
       code: 'case_variant',
       message: `${warning}（要用新文件请换一个名字，或先删掉旧文件。）`,

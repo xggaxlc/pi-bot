@@ -9,6 +9,7 @@ import {
   legacyEncoding,
   type DecodedText,
 } from '../../domain/text-encoding.js';
+import { withToolDiagnostic } from './tool-park.js';
 
 /**
  * The bridge between the upstream file tools (UTF-8 only) and `domain/text-encoding.ts`.
@@ -163,14 +164,6 @@ function withEnv<T extends { env?: ExecutionEnv }>(api: T, env: ExecutionEnv): T
   });
 }
 
-/** Add one diagnostic to a tool result, which is where `read`'s own truncation notes already go. */
-function appendDiagnostic<T>(result: T, diagnostic: { severity: 'info' | 'warn'; code?: string; message: string }): T {
-  if (!result || typeof result !== 'object') return result;
-  const current = (result as { diagnostics?: unknown }).diagnostics;
-  const diagnostics = Array.isArray(current) ? [...current, diagnostic] : [diagnostic];
-  return { ...(result as object), diagnostics } as T;
-}
-
 /** `read` sees the transcoded text as a file: same offsets, same line scan, same truncation, no byte of GBK. */
 function withReader(env: ExecutionEnv, abs: string, buffer: Uint8Array): ExecutionEnv {
   return new Proxy(env, {
@@ -260,7 +253,7 @@ export async function executeReadWithLegacyText<Args extends { path: string }>(
   const mixed = probe.decoded.mixed ? '（混合编码：UTF-8 行仍是 UTF-8）' : '';
   // A BOM is not "the system code page": saying so on a Linux box that met a UTF-16 file would be wrong.
   const how = probe.decoded.bom === undefined ? '按系统代码页读取' : '按字节序标记（BOM）识别';
-  return appendDiagnostic(result, {
+  return withToolDiagnostic(result, {
     severity: 'info',
     code: 'decoded_legacy',
     message: `Decoded as ${probe.decoded.encoding}${mixed}：文件不是合法 UTF-8，${how}。`,
@@ -296,7 +289,7 @@ export async function executeEditWithLegacyText<Args extends { path: string }>(
   }
   const env = withEncodingWriter(api.env!, probe.abs, probe.decoded.text, probe.decoded.encoding, probe.decoded.bom);
   const result = await upstream.execute(args, withEnv(api, env) as never, ctx);
-  return appendDiagnostic(result, {
+  return withToolDiagnostic(result, {
     severity: 'info',
     code: 'written_legacy',
     message: `Written back as ${probe.decoded.encoding}（文件不是 UTF-8，按原编码写回）。`,
