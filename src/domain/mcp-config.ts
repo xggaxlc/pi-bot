@@ -34,6 +34,29 @@ const log = createLogger('mcp');
 export const OAUTH_REQUIRED_MESSAGE =
   '需要 OAuth 授权登录，请在「设置 → MCP 服务」中点击「OAuth 登录」完成授权';
 
+export const DEFAULT_MCP_CALL_TIMEOUT_MS = 30_000;
+export const MIN_MCP_CALL_TIMEOUT_MS = 1_000;
+export const MAX_MCP_CALL_TIMEOUT_MS = 600_000;
+
+/**
+ * Validates and normalizes an optional per-server MCP tool call timeout (in milliseconds).
+ * Returns `undefined` when unset (`undefined` or `null`); throws a descriptive error otherwise.
+ */
+export function normalizeMcpCallTimeoutMs(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+    throw new Error(
+      `callTimeoutMs 必须是 ${MIN_MCP_CALL_TIMEOUT_MS}–${MAX_MCP_CALL_TIMEOUT_MS} 之间的有限整数（毫秒）`,
+    );
+  }
+  if (value < MIN_MCP_CALL_TIMEOUT_MS || value > MAX_MCP_CALL_TIMEOUT_MS) {
+    throw new Error(
+      `callTimeoutMs 必须在 ${MIN_MCP_CALL_TIMEOUT_MS}–${MAX_MCP_CALL_TIMEOUT_MS} 毫秒之间（当前为 ${value}）`,
+    );
+  }
+  return value;
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';

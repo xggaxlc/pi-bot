@@ -66,8 +66,9 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   // P-d（D174）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
   assert.ok(!prompt.includes('web_fetch'), 'defers 的 web_fetch 不该出现在能力清单里');
   assert.ok(!prompt.includes('联网与检索'));
-  // Todo category
-  assert.ok(prompt.includes('- 待办管理：todo_write/todo_update/todo_read（规划与跟踪当前会话的多步待办）'));
+  // Todo category (`todo_read` is deferred)
+  assert.ok(prompt.includes('- 待办管理：todo_write/todo_update（规划与跟踪当前会话的多步待办）'));
+  assert.ok(!prompt.includes('- 待办管理：todo_write/todo_update/todo_read'));
   // Other categories whose plugins are absent must not appear
   assert.ok(!prompt.includes('任务协作'));
   assert.ok(!prompt.includes('后台自主执行'));
@@ -224,7 +225,7 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
 
   assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
-  assert.ok(instructions.includes('skill_list/skill_read（查看与加载特定技能说明）'));
+  assert.ok(instructions.includes('skill_read（查看与加载特定技能说明）'));
 
   // Section order: capability prompt must come before the audience section
   const capIndex = instructions.indexOf('## 当前可用能力与工具');

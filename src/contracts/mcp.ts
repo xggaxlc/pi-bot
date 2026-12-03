@@ -26,6 +26,7 @@ export interface McpStdioServerConfig {
   env?: Record<string, string>;
   cwd?: string;
   enabled?: boolean;
+  callTimeoutMs?: number;
 }
 
 export interface McpHttpServerConfig {
@@ -33,6 +34,7 @@ export interface McpHttpServerConfig {
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
   enabled?: boolean;
+  callTimeoutMs?: number;
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -54,6 +56,7 @@ export interface McpServerStatus {
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
   oauthStatus?: McpOAuthStatus;
+  callTimeoutMs?: number;
   connected: boolean;
   error?: string;
   tools: Array<{ name: string; description?: string }>;
@@ -68,6 +71,7 @@ export interface McpServerInput {
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
   enabled?: boolean;
+  callTimeoutMs?: number;
 }
 
 export type McpOAuthStartResult =

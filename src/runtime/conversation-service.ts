@@ -19,9 +19,10 @@ import {
   commitStagedUploads,
   displayMessage,
   modelContent,
+  resolveExistingAttachments,
   storeAttachments,
 } from '../media/inbound-attachments.js';
-import type { IncomingFile, SavedAttachment, UserContent } from '../media/inbound-attachments.js';
+import type { ExistingAttachmentRef, IncomingFile, SavedAttachment, UserContent } from '../media/inbound-attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import {
@@ -32,25 +33,25 @@ import {
   type ThinkingLevel,
 } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
-import { formatPromptClock } from '../domain/cron.js';
-import { resolveInstanceTimezone } from '../domain/settings.js';
+import { buildUserModelText } from './user-message-format.js';
 import { expandAcpSlashCommand } from '../domain/acp-config.js';
 import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import type { MemoryStore } from '../memory/store.js';
-import { neutralizeProtocolTags } from '../plugins/external-content.js';
-import { renderPrompt } from '../prompts/render.js';
 import {
   AcpDirectChatRunner,
+  type AcpSavedAttachment,
   type AcpSystemInput,
   type AcpWorkerTurnInput,
   type AcpWorkerTurnOutcome,
 } from './acp-direct-chat.js';
 import type { PluginServices } from './services.js';
 import { replyContext } from './message-reply.js';
+import { pendingQueueEditView, readQueueEditDraft } from './queue-edit-draft.js';
+import { visibleAttachments } from '../media/uploads-gc.js';
 import { ConversationQueue } from './conversation-queue.js';
-import type { QueuedInput, WithdrawPredicate } from './conversation-queue.js';
+import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
@@ -65,7 +66,14 @@ import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 import type { HistoryPage, ThreadQuery, TopicsResult, TranscriptPage } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
-import type { MessageReply, TodoItemView } from '../contracts/thread.js';
+import type {
+  BeginEditQueueItemResult,
+  MessageReply,
+  PendingQueueEditView,
+  QueuedEditAnchor,
+  ReinsertQueueItemResult,
+  TodoItemView,
+} from '../contracts/thread.js';
 import { applyTodoUpdate, normalizeTodoItems, type TodoUpdateAction } from './todos.js';
 
 export type { QueuedInput };
@@ -156,15 +164,7 @@ export interface ConversationServiceDeps {
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
-/**
- * 构造用户消息的模型侧文本：外层包裹 XML 事件信封与时间戳前缀，正文中的协议标签一律中和。
- */
-export function buildUserModelText(
-  text: string,
-  clock = formatPromptClock(Date.now(), resolveInstanceTimezone()),
-): string {
-  return `${renderPrompt('events/user-prefix', { message: clock })}\n${neutralizeProtocolTags(text)}\n</event>`;
-}
+export { buildUserModelText };
 
 export class ConversationService {
   private commitObserverDetach: (() => void) | undefined;
@@ -629,6 +629,7 @@ export class ConversationService {
     threadId?: string;
     files?: IncomingFile[];
     stagedUploads?: string[];
+    existingAttachments?: ExistingAttachmentRef[];
     replyToEntryId?: string;
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
     // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
@@ -685,35 +686,12 @@ export class ConversationService {
           input.files ?? [],
           reply,
           input.stagedUploads ?? [],
-          { skipModelExpansion: isAcpDirect },
+          { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments },
         );
 
         if (isAcpDirect && bot) {
-          const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
-          const images: Array<{ data: string; mimeType: string }> = [];
-          for (const file of prepared.saved) {
-            if (file.kind !== 'image' || file.bytes > MAX_INLINE_IMAGE_BYTES) continue;
-            try {
-              const data = file.data ?? fs.readFileSync(file.path).toString('base64');
-              images.push({ data, mimeType: file.mime || 'image/png' });
-            } catch (err) {
-              log.warn(`reading uploaded image ${file.path} for ACP failed:`, err);
-            }
-          }
-          const attachmentsNote =
-            prepared.savedPaths.length > 0
-              ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
-              : '';
-          const modelPrompt = `${reply ? replyContext(reply) : ''}${input.text.trim()}${attachmentsNote}`;
           return await this.acpDirect.sendMessage({
-            conversation,
-            conversationId,
-            bot,
-            displayEntry: prepared.entry,
-            modelPrompt,
-            displayText: displayMessage(input.text, prepared.saved),
-            attachments: prepared.attachments,
-            ...(images.length > 0 ? { images } : {}),
+            ...this.buildAcpDirectSendInput(conversation, conversationId, bot, input.text, prepared, reply),
             mode: input.mode,
           });
         }
@@ -752,13 +730,67 @@ export class ConversationService {
     });
   }
 
+  private buildAcpDirectSendInput(
+    conversation: Conversation,
+    conversationId: string,
+    bot: BotConfig,
+    text: string,
+    prepared: {
+      entry: JsonValue;
+      saved: SavedAttachment[];
+      savedPaths: string[];
+      attachments: ThreadAttachment[];
+    },
+    reply?: MessageReply,
+  ) {
+    const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+    const savedAttachments: AcpSavedAttachment[] = prepared.saved.map((file, idx) => {
+      const att = prepared.attachments[idx]!;
+      let inlineImage: { data: string; mimeType: string } | undefined;
+      if (file.kind === 'image' && file.bytes <= MAX_INLINE_IMAGE_BYTES) {
+        try {
+          const data = file.data ?? fs.readFileSync(file.path).toString('base64');
+          inlineImage = { data, mimeType: file.mime || 'image/png' };
+        } catch (err) {
+          log.warn(`reading uploaded image ${file.path} for ACP failed:`, err);
+        }
+      }
+      return {
+        name: file.name,
+        kind: file.kind,
+        path: file.path,
+        storedName: file.storedName,
+        url: att.url,
+        ...(inlineImage ? { inlineImage } : {}),
+      };
+    });
+    const images = savedAttachments.flatMap((att) => (att.inlineImage ? [att.inlineImage] : []));
+    const attachmentsNote =
+      prepared.savedPaths.length > 0
+        ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
+        : '';
+    const modelPrompt = `${reply ? replyContext(reply) : ''}${text.trim()}${attachmentsNote}`;
+    return {
+      conversation,
+      conversationId,
+      bot,
+      displayEntry: prepared.entry,
+      modelPrompt,
+      displayText: displayMessage(text, prepared.saved),
+      ...(reply ? { reply } : {}),
+      savedAttachments,
+      attachments: prepared.attachments,
+      ...(images.length > 0 ? { images } : {}),
+    };
+  }
+
   private async prepareUserInput(
     botId: string,
     text: string,
     files: IncomingFile[],
     reply?: MessageReply,
     stagedUploads: readonly string[] = [],
-    options: { skipModelExpansion?: boolean } = {},
+    options: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[] } = {},
   ): Promise<{
     content: UserContent;
     entry: JsonValue;
@@ -766,9 +798,12 @@ export class ConversationService {
     savedPaths: string[];
     attachments: ThreadAttachment[];
   }> {
-    if (files.length + stagedUploads.length > MAX_ATTACHMENTS) {
+    const existingRefs = options.existingAttachments ?? [];
+    if (existingRefs.length + files.length + stagedUploads.length > MAX_ATTACHMENTS) {
       throw new AttachmentError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
     }
+    const savedExisting = existingRefs.length > 0 ? resolveExistingAttachments(botId, existingRefs) : [];
+    const existingBytes = savedExisting.reduce((sum, item) => sum + item.bytes, 0);
     const savedDirect = files.length > 0 ? await storeAttachments(botId, files) : [];
     const directBytes = savedDirect.reduce((sum, item) => sum + item.bytes, 0);
     let savedStaged: SavedAttachment[] = [];
@@ -776,8 +811,8 @@ export class ConversationService {
       savedStaged =
         stagedUploads.length > 0
           ? await commitStagedUploads(botId, stagedUploads, {
-              extraCount: savedDirect.length,
-              extraBytes: directBytes,
+              extraCount: savedExisting.length + savedDirect.length,
+              extraBytes: existingBytes + directBytes,
             })
           : [];
     } catch (error) {
@@ -786,7 +821,7 @@ export class ConversationService {
       }
       throw error;
     }
-    const saved = [...savedDirect, ...savedStaged];
+    const saved = [...savedExisting, ...savedDirect, ...savedStaged];
     let expandedText = text;
     if (!options.skipModelExpansion) {
       // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入。
@@ -906,12 +941,12 @@ export class ConversationService {
     this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
   }
 
-  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'assignment' });
+  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
   }
 
-  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-    this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'subagent' });
+  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+    this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
   }
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
@@ -963,11 +998,21 @@ export class ConversationService {
     await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
   }
 
+  private isAcpQueueId(conversationId: string, submissionId: string): boolean {
+    return submissionId.startsWith('acp-') || this.acpDirect.hasQueueItem(conversationId, submissionId);
+  }
+
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.steerQueueItem(conversationId, submissionId);
+    }
     return this.queue.steerQueueItem(conversationId, submissionId);
   }
 
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return await this.acpDirect.interruptQueueItem(conversationId, submissionId);
+    }
     return this.queue.interruptQueueItem(conversationId, submissionId);
   }
 
@@ -975,13 +1020,115 @@ export class ConversationService {
     conversationId: string,
     submissionId: string,
     text: string,
-    options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
+    options?: QueueImageFilterOptions,
   ): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.editQueueItem(conversationId, submissionId, text, options);
+    }
     return this.queue.editQueueItem(conversationId, submissionId, text, options);
   }
 
+  async beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.beginEditQueueItem(conversationId, submissionId);
+    }
+    const botId =
+      this.deps.threads.botIdOf(conversationId) ||
+      (await this.thread(conversationId))?.botId ||
+      '';
+    return await this.queue.beginEditQueueItem(conversationId, submissionId, botId);
+  }
+
+  async reinsertQueueItem(input: {
+    conversationId: string;
+    text: string;
+    mode?: 'steer' | 'followUp';
+    existingAttachments?: ExistingAttachmentRef[];
+    stagedUploads?: string[];
+    replyToEntryId?: string;
+    anchor?: QueuedEditAnchor;
+    onlyIfBusy?: boolean;
+  }): Promise<ReinsertQueueItemResult> {
+    const owner = await this.thread(input.conversationId);
+    if (!owner) throw new Error(`会话不存在: ${input.conversationId}`);
+    const botId = owner.botId;
+    const bot = this.deps.store.getBot(botId);
+    if (!bot) throw new Error(`Bot 不存在: ${botId}`);
+    const isAcpDirect = Boolean(bot.acpAgentId);
+    if (!isAcpDirect && !bot.model && !this.deps.models.defaultModelRef()) {
+      throw new NoModelConfiguredError();
+    }
+
+    const conversation = await this.deps.harness().conversation(conversationIdOf(input.conversationId), ctx);
+    if (!conversation) throw new Error(`会话不存在: ${input.conversationId}`);
+
+    return await runWithLogContext({ botId, conversationId: input.conversationId }, async () => {
+      let reply: MessageReply | undefined;
+      if (input.replyToEntryId !== undefined) {
+        const history = await this.deps.threadQuery.historyPage(input.conversationId, {
+          limit: 1,
+          around: input.replyToEntryId,
+        });
+        const target = history.ok ? history.page.entries[0] : undefined;
+        if (!target?.replyable || target.id !== input.replyToEntryId) throw new InvalidMessageReplyError();
+        reply = { entryId: target.id, preview: target.text.trim().slice(0, 2000) };
+      }
+      this.deps.live.rememberBot(input.conversationId, botId);
+      this.startCommitObserver();
+      await this.deps.threads.ensureAgentChange(input.conversationId);
+      if (!isAcpDirect) {
+        await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
+      }
+
+      const prepared = await this.prepareUserInput(
+        botId,
+        input.text,
+        [],
+        reply,
+        input.stagedUploads ?? [],
+        { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments },
+      );
+
+      if (isAcpDirect) {
+        const result = await this.acpDirect.reinsertEditedMessage({
+          ...this.buildAcpDirectSendInput(conversation, input.conversationId, bot, input.text, prepared, reply),
+          anchor: input.anchor,
+          onlyIfBusy: input.onlyIfBusy,
+        });
+        // 消息已经回到队列（或已开跑）：留底到此为止（N1）。只在拒绝时保留，等用户决定保留/放弃。
+        if (result.state !== 'idle_rejected') await this.clearQueueEditDraft(input.conversationId);
+        return result;
+      }
+
+      return await this.queue.reinsertQueueItem(
+        conversation,
+        input.conversationId,
+        {
+          content: prepared.content,
+          entry: prepared.entry,
+          mode: input.mode ?? 'followUp',
+        },
+        {
+          anchor: input.anchor,
+          onlyIfBusy: input.onlyIfBusy,
+        },
+      );
+    });
+  }
+
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    if (this.isAcpQueueId(conversationId, submissionId)) {
+      return this.acpDirect.cancelQueueItem(conversationId, submissionId);
+    }
     return this.queue.cancelQueueItem(conversationId, submissionId);
+  }
+
+  /**
+   * 用户明确「不再放回队列」（保留在输入框 / 放弃）时清掉编辑留底（N1）。
+   * 不清的话下次打开会话会把这条消息再恢复一次，跟用户已经决定的事打架。
+   */
+  async clearQueueEditDraft(conversationId: string): Promise<boolean> {
+    return await this.queue.discardQueueEditDraft(conversationId);
   }
 
   // ------------------------------------------------------------- transcript
@@ -1114,8 +1261,10 @@ export class ConversationService {
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
+    // 编辑中的排队消息（N1）对 Pi 与 ACP 两种会话都是同一份留底：它是「重新打开会话 → 回填输入框」的唯一来源。
+    const pendingQueueEdit = await this.pendingQueueEditOf(conversationId);
     const acpLive = this.acpDirect.getLiveState(conversationId);
-    if (acpLive) return acpLive;
+    if (acpLive) return { ...acpLive, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
     const cid = conversationIdOf(conversationId);
     const conversation = await this.deps.harness().conversation(cid, ctx);
     if (!conversation) {
@@ -1129,10 +1278,24 @@ export class ConversationService {
       const watch = await conversation.watch(ctx);
       const state = this.liveFrom(watch.value, todosDoc);
       await watch.stop();
-      return state;
+      return { ...state, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
     } catch (error) {
       if (!isUnknownConversation(error)) throw error;
       return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
+    }
+  }
+
+  /**
+   * 服务端留底的「正在编辑」状态（N1）：读 `app.queue-edit`，附件按文件是否还在过滤。
+   * 读失败按「没有留底」处理——留底是恢复用的额外信息，不能让它把会话打开流程打挂。
+   */
+  private async pendingQueueEditOf(conversationId: string): Promise<PendingQueueEditView | undefined> {
+    try {
+      const doc = await readQueueEditDraft(this.deps.harness, conversationId);
+      return pendingQueueEditView(doc, (attachments) => visibleAttachments(attachments));
+    } catch (error) {
+      log.warn(`reading the pending queue edit of ${conversationId} failed`, error);
+      return undefined;
     }
   }
 

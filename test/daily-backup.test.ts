@@ -57,7 +57,8 @@ function makeDataDir(name: string, uploadsBytes = 0): string {
 }
 
 function tarMembers(file: string): string[] {
-  const out = spawnSync('tar', ['-tf', file], { encoding: 'utf8' });
+  // 和 botsTarArgs 同一个道理：GNU tar 把绝对路径的盘符当远程主机，所以列成员也走相对名 + cwd。
+  const out = spawnSync('tar', ['-tf', path.basename(file)], { cwd: path.dirname(file), encoding: 'utf8' });
   assert.equal(out.status, 0, `tar -tf 失败: ${out.stderr}`);
   return out.stdout.split('\n').filter((line) => line.length > 0);
 }
@@ -301,8 +302,8 @@ test('G-35：tar 中途失败 → 目录里没有 .tar / .tar.tmp，本轮写的
     botIds: () => ['b1'],
     quotaMb: () => 2048,
     // QA 实测的那种失败：tar 写到一半就死，留下一个看起来像归档的文件。
-    tar: async (args) => {
-      const target = args[args.indexOf('-cf') + 1]!;
+    tar: async (args, cwd) => {
+      const target = path.join(cwd, args[args.indexOf('-cf') + 1]!);
       fs.writeFileSync(target, Buffer.alloc(4096, 7));
       throw new Error('tar 退出码 2（模拟中途失败）');
     },
@@ -349,10 +350,10 @@ test('G-35：archiveBots 只在完整写完时才用最终文件名（rename 原
     botIds: () => ['b1'],
     quotaMb: () => 2048,
     // 在 tar “正在写” 的那一刻看一眼目录：最终文件名必须还不存在。
-    tar: async (args) => {
+    tar: async (args, cwd) => {
       seen.push(fs.readdirSync(dir).filter((name) => name.startsWith('bots-')));
       const { spawnSync } = await import('node:child_process');
-      const out = spawnSync('tar', args, { encoding: 'utf8' });
+      const out = spawnSync('tar', args, { cwd, encoding: 'utf8' });
       if (out.status !== 0) throw new Error(`tar 失败: ${out.stderr}`);
     },
   });
@@ -583,12 +584,12 @@ test('D229：归档自检能发现嵌套内容缺失（旧的不锚定 --exclude
     botIds: () => ['b1'],
     quotaMb: () => 1,
     // 复现修之前的命令行：GNU tar 下 `bots/*/home` 不锚定、`*` 跨 `/`，连 skills/foo/home 一起丢。
-    tar: async (args) => {
+    tar: async (args, cwd) => {
       const target = args[args.indexOf('-cf') + 1]!;
       const out = spawnSync(
         'tar',
         ['-cf', target, '--exclude=bots/*/uploads', '--exclude=bots/*/home', '-C', dataDir, 'bots'],
-        { encoding: 'utf8' },
+        { cwd, encoding: 'utf8' },
       );
       if (out.status !== 0) throw new Error(`tar 失败: ${out.stderr}`);
     },

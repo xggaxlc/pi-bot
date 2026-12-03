@@ -68,6 +68,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
 
   const commonRules = [
     '- 需要把生成或整理好的本地文件交付给用户时，请调用平台 MCP 工具 `send_file` 发送文件附件，不要只贴文件路径。',
+    '- 当前网页端没有本地文件查看器：回复里提到代码文件、文档或行号时，请直接用行内代码（如 `src/app.ts`），不要写成 `file://` 或相对路径的 Markdown 链接。',
     '- 需要查阅或沉淀跨会话事实、用户偏好或主题笔记时，请使用 `memory`、`memory_files` 与 `memory_search`。',
     '- 需要查看或操作平台已登记的远程机器时，请调用平台 MCP 工具 `env_list` 查询机器列表，并用 `remote_bash`（显式传 `machine` 和 `command`）在对应远程机器上执行命令。',
     '- 向用户回复时直接用自然语言说明即可，不要向用户暴露内部工具名或格式约定。',

@@ -6,6 +6,7 @@ import {
   SecretValidationError,
   assertValidSecretName,
 } from '../domain/secrets.js';
+import { normalizeMcpCallTimeoutMs } from '../domain/mcp-config.js';
 import {
   deleteMcpSecret,
   listMcpSecrets,
@@ -47,6 +48,7 @@ const mcpServerSchema = obj(
     headers: opt(map(str())),
     oauth: opt(mcpOAuthSchema),
     enabled: opt(bool()),
+    callTimeoutMs: opt(num()),
   },
   { open: true },
 );
@@ -212,8 +214,22 @@ export function registerMcp(app: Hono, _platform: Platform): void {
       return c.json({ error: 'MCP 服务配置必须提供有效的 command 命令行或 url 端点' }, 400);
     }
 
+    let callTimeoutMs: number | undefined;
     try {
-      const status = await upsertMcpServer(id, body as Parameters<typeof upsertMcpServer>[1]);
+      callTimeoutMs = normalizeMcpCallTimeoutMs(body.callTimeoutMs);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+
+    const nextInput = { ...body };
+    if (callTimeoutMs !== undefined) {
+      nextInput.callTimeoutMs = callTimeoutMs;
+    } else {
+      delete nextInput.callTimeoutMs;
+    }
+
+    try {
+      const status = await upsertMcpServer(id, nextInput as Parameters<typeof upsertMcpServer>[1]);
       return c.json(status);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);

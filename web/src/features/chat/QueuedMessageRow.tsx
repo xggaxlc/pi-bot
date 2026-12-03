@@ -10,6 +10,8 @@ export interface QueuedMessageRowProps {
   onSteerQueue?: (submissionId: string) => Promise<void> | void;
   onInterruptQueue?: (submissionId: string) => Promise<void> | void;
   onCancelQueue?: (submissionId: string) => Promise<void> | void;
+  onStartEdit?: (submissionId: string) => Promise<void> | void;
+  editDisabled?: boolean;
   onSaveEdit?: (
     submissionId: string,
     text: string,
@@ -36,6 +38,8 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   onSteerQueue,
   onInterruptQueue,
   onCancelQueue,
+  onStartEdit,
+  editDisabled = false,
   onSaveEdit,
   onPreviewFullText,
   onOpenLightbox,
@@ -298,12 +302,26 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               </span>
             )}
 
-            {(origin === 'user' || Boolean(onSaveEdit)) && (
-              <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
+            {Boolean(onStartEdit || onSaveEdit) && (
+              <Hint
+                label={
+                  pending
+                    ? '同步后可编辑'
+                    : editDisabled
+                      ? '请先保存或取消当前正在编辑的排队消息'
+                      : '回填到输入框编辑（可传图/增删文件）'
+                }
+              >
                 <button
                   type="button"
-                  disabled={pending || !onSaveEdit}
-                  onClick={handleStartEdit}
+                  disabled={pending || busyAction || editDisabled || (!onStartEdit && !onSaveEdit)}
+                  onClick={() => {
+                    if (onStartEdit) {
+                      void runRowAction('编辑排队消息', onStartEdit);
+                    } else {
+                      handleStartEdit();
+                    }
+                  }}
                   className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Pencil className="w-3 h-3 shrink-0" />

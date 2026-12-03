@@ -231,6 +231,7 @@ export const patchEntryText = (
         next.toolArgs = toolArgs;
         delete next.toolArgsChars;
         delete next.toolArgsTruncated;
+        delete next.toolArgsPreview;
       }
       return next;
     });

@@ -11,10 +11,10 @@ import {
   SendMode,
   SkillCatalog,
   SkillEntry,
-  ThreadAttachment,
   ThinkingLevel,
+  ThreadAttachment,
 } from '../../types';
-import { Composer } from './Composer';
+import { Composer, type ComposerHandle } from './Composer';
 import { ModelPickerPanel, type ModelPickerGroup, type ModelPickerItem } from '../../components/ModelPickerPanel';
 import { ModelSelector, type ModelSelectionResult } from '../../components/ModelSelector';
 import { api, deleteStagedUpload, stageUpload, testAcpAgent } from '../../lib/api';
@@ -23,11 +23,15 @@ import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
 import { prepareAttachments } from '../../lib/prepareAttachments';
 import {
   applyPreparedAttachments,
+  isBlobPreviewUrl,
   pendingAttachmentSendError,
+  pendingFromExistingAttachment,
   stageIncomingFiles,
   type PendingAttachment,
 } from '../../lib/attachmentQueue';
+import { readDraft, writeDraft } from '../../lib/drafts';
 import { PendingAttachmentList } from './PendingAttachmentList';
+import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
@@ -192,15 +196,17 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   };
 
   return (
-    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+    <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
       <button
         type="button"
         onClick={onOpenAcpSettings}
-        title="前往「设置 → ACP 智能体」管理外部智能体"
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 truncate max-w-[160px] cursor-pointer"
+        aria-label={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        title={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 shrink-0 sm:shrink sm:max-w-[160px] min-w-0 cursor-pointer"
       >
         <Bot className="w-3 h-3 shrink-0" />
-        <span className="truncate">ACP · {displayName}</span>
+        <span className="sm:hidden">ACP</span>
+        <span className="hidden sm:inline truncate">ACP · {displayName}</span>
       </button>
 
       {linkedAcpAgent?.needsAuth ? (
@@ -213,7 +219,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
         </button>
       ) : isInitialLoading ? (
         <span
-          className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)]"
+          className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)] shrink-0"
           role="status"
           aria-label="正在同步模型"
           title="正在同步模型"
@@ -255,10 +261,10 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
               <button
                 type="button"
                 aria-label="选择 ACP 模型与思考深度"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer max-w-full"
+                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer min-w-0 max-w-full"
               >
                 <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
-                <span className="font-semibold text-[var(--text-primary)] truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
+                <span className="min-w-0 font-semibold text-[var(--text-primary)] truncate sm:max-w-[200px]">
                   {selectedModelLabel}
                 </span>
                 {selectedThinkingLabel && (
@@ -304,12 +310,13 @@ export interface ChatInputBarProps {
     files?: File[],
     reply?: MessageReply,
     stagedUploads?: string[],
+    existingAttachments?: ThreadAttachment[],
   ) => Promise<void>;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
   reply?: MessageReply;
   running?: boolean;
   onAbort?: () => Promise<void> | void;
-  onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+  onOpenLightbox?: (images: LightboxImage[], index: number) => void;
   onBeforeSend?: () => void;
   /** 打开设置的「模型厂商」页：没配模型时引导卡上的按钮用它（G-14）。 */
   onOpenProviders?: () => void;
@@ -324,6 +331,19 @@ export interface ChatInputBarProps {
   extensionCommands?: readonly ResolvedExtensionCommand[];
   onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
   prefillRequest?: { seq: number; text: string } | null;
+  inputBarHandleRef?: React.MutableRefObject<ChatInputBarHandle | null>;
+  queueEditMode?: { busy: boolean; busyAction?: boolean } | null;
+}
+
+export interface ChatInputBarHandle {
+  swapForQueueEdit: (
+    botId: string,
+    next: { text: string; attachments?: readonly ThreadAttachment[] },
+  ) => { hadSavedDraft: boolean };
+  finishQueueEdit: (
+    botId: string,
+    options: { mode: 'restore' | 'keep-current'; cleanupCurrentStaged?: boolean },
+  ) => void;
 }
 
 export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
@@ -349,6 +369,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   extensionCommands = EMPTY_EXT_COMMANDS,
   onRunExtensionCommand,
   prefillRequest = null,
+  inputBarHandleRef,
+  queueEditMode = null,
 }) => {
   /**
    * 待发附件按 Bot 分开存（`Map<botId, 附件[]>`），见 `lib/pendingAttachments.ts`。
@@ -382,6 +404,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const activeBotIdRef = useRef(activeBot?.id);
   activeBotIdRef.current = activeBot?.id;
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const composerHandleRef = useRef<ComposerHandle | null>(null);
+  const stashedDraftsRef = useRef<Map<string, { text: string; attachments: PendingAttachment[] }>>(new Map());
   /** 卸载后迟到的准备结果不许再写回桶（桶已经清空，写回去只会漏 Object URL）。 */
   const mountedRef = useRef(true);
 
@@ -483,6 +507,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         }
       }
     }
+    for (const [stashedBotId, draft] of stashedDraftsRef.current.entries()) {
+      for (const item of draft.attachments) {
+        if (item.stageId) {
+          void deleteStagedUpload(stashedBotId, item.stageId, { keepalive: true }).catch(() => undefined);
+        }
+      }
+    }
   }, []);
 
   // 页面关闭或非 bfcache 离开时，尽力用 keepalive DELETE 清理已暂存但未发送的附件；
@@ -509,10 +540,16 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       cleanupAllStaged();
       for (const items of bucketsRef.current.values()) {
         for (const item of items) {
-          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
         }
       }
       bucketsRef.current.clear();
+      for (const draft of stashedDraftsRef.current.values()) {
+        for (const item of draft.attachments) {
+          if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
+        }
+      }
+      stashedDraftsRef.current.clear();
     };
   }, [cleanupAllStaged]);
 
@@ -520,11 +557,25 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     (botId: string | undefined, itemId: string, patch: Partial<PendingAttachment>): boolean => {
       const current = readAttachments(bucketsRef.current, botId);
       const idx = current.findIndex((item) => item.id === itemId);
-      if (idx < 0) return false;
-      const updated = current.map((item, i) => (i === idx ? { ...item, ...patch } : item));
-      bucketsRef.current = writeAttachments(bucketsRef.current, botId, updated);
-      if (currentBotIdRef.current === botId) setPendingFiles(updated);
-      return true;
+      if (idx >= 0) {
+        const updated = current.map((item, i) => (i === idx ? { ...item, ...patch } : item));
+        bucketsRef.current = writeAttachments(bucketsRef.current, botId, updated);
+        if (currentBotIdRef.current === botId) setPendingFiles(updated);
+        return true;
+      }
+      if (botId) {
+        const stashed = stashedDraftsRef.current.get(botId);
+        if (stashed) {
+          const stashedIdx = stashed.attachments.findIndex((item) => item.id === itemId);
+          if (stashedIdx >= 0) {
+            stashed.attachments = stashed.attachments.map((item, i) =>
+              i === stashedIdx ? { ...item, ...patch } : item,
+            );
+            return true;
+          }
+        }
+      }
+      return false;
     },
     [],
   );
@@ -603,7 +654,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       if (!mountedRef.current) {
         // 组件已经卸载：桶也被清了，别把结果写回去（只会漏一批 Object URL）。
         for (const entry of staged.entries) {
-          if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+          if (isBlobPreviewUrl(entry.previewUrl)) URL.revokeObjectURL(entry.previewUrl!);
         }
         return;
       }
@@ -657,7 +708,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     bucketsRef.current = buckets;
     // 只有这里（用户显式移除）和「发送成功」「组件卸载」回收 Object URL。去重：从桶里摘掉后
     // 它就再也不会被 revoke 第二次，别在这里之外再对同一份 previewUrl 调 revoke。
-    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    if (isBlobPreviewUrl(removed?.previewUrl)) URL.revokeObjectURL(removed!.previewUrl!);
     if (removed?.stageId && botId) {
       void deleteStagedUpload(botId, removed.stageId).catch(() => undefined);
     }
@@ -696,14 +747,25 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     bucketsRef.current = taken.buckets;
     const snapshot = taken.taken;
     const stagedUploads = snapshot.map((item) => item.stageId).filter((id): id is string => Boolean(id));
+    const existingAttachments = snapshot
+      .map((item) => item.existingAttachment)
+      .filter((att): att is ThreadAttachment => Boolean(att));
+    const uploadFiles = snapshot.filter((item) => !item.existingAttachment).map((item) => item.file);
     if (currentBotIdRef.current === botId) setPendingFiles([]);
     setAttachError('');
 
     setSending(true);
     try {
-      await onSendMessage(text, forcedMode, files, reply, stagedUploads.length > 0 ? stagedUploads : undefined);
+      await onSendMessage(
+        text,
+        forcedMode,
+        uploadFiles,
+        reply,
+        stagedUploads.length > 0 ? stagedUploads : undefined,
+        existingAttachments.length > 0 ? existingAttachments : undefined,
+      );
       for (const item of snapshot) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
       }
     } catch (error) {
       bucketsRef.current = writeAttachments(bucketsRef.current, botId, snapshot);
@@ -717,6 +779,85 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       setSending(false);
     }
   }, [pendingFiles, sending, activeBot, onBeforeSend, onSendMessage, reply]);
+
+  useEffect(() => {
+    if (!inputBarHandleRef) return;
+    inputBarHandleRef.current = {
+      swapForQueueEdit: (botId, next) => {
+        const isCurrent = currentBotIdRef.current === botId;
+        const prevText = isCurrent
+          ? (composerHandleRef.current?.getText() ?? readDraft(botId))
+          : readDraft(botId);
+        const taken = takeAttachments(bucketsRef.current, botId);
+        bucketsRef.current = taken.buckets;
+        const prevStashed = stashedDraftsRef.current.get(botId);
+        if (prevStashed) {
+          for (const item of prevStashed.attachments) {
+            if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
+            if (item.stageId) void deleteStagedUpload(botId, item.stageId).catch(() => undefined);
+          }
+        }
+        stashedDraftsRef.current.set(botId, { text: prevText, attachments: taken.taken });
+
+        const existingItems = (next.attachments ?? []).map((att, idx) =>
+          pendingFromExistingAttachment(att, idx),
+        );
+        bucketsRef.current = writeAttachments(bucketsRef.current, botId, existingItems);
+        if (isCurrent) {
+          setPendingFiles(existingItems);
+          setAttachError('');
+          composerHandleRef.current?.setText(next.text, { focus: true });
+        } else {
+          writeDraft(botId, next.text);
+        }
+        return {
+          hadSavedDraft: prevText.trim().length > 0 || taken.taken.length > 0,
+        };
+      },
+      finishQueueEdit: (botId, options) => {
+        const stashed = stashedDraftsRef.current.get(botId);
+        stashedDraftsRef.current.delete(botId);
+        const isCurrent = currentBotIdRef.current === botId;
+
+        if (options.mode === 'keep-current') {
+          if (stashed) {
+            for (const item of stashed.attachments) {
+              uploadControllersRef.current.get(item.id)?.abort();
+              uploadControllersRef.current.delete(item.id);
+              if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
+              if (item.stageId) void deleteStagedUpload(botId, item.stageId).catch(() => undefined);
+            }
+          }
+          return;
+        }
+
+        if (options.cleanupCurrentStaged) {
+          const taken = takeAttachments(bucketsRef.current, botId);
+          bucketsRef.current = taken.buckets;
+          for (const item of taken.taken) {
+            uploadControllersRef.current.get(item.id)?.abort();
+            uploadControllersRef.current.delete(item.id);
+            if (isBlobPreviewUrl(item.previewUrl)) URL.revokeObjectURL(item.previewUrl!);
+            if (item.stageId) void deleteStagedUpload(botId, item.stageId).catch(() => undefined);
+          }
+        }
+
+        const restoreFiles = stashed?.attachments ?? [];
+        const restoreText = stashed?.text ?? '';
+        bucketsRef.current = writeAttachments(bucketsRef.current, botId, restoreFiles);
+        if (isCurrent) {
+          setPendingFiles(restoreFiles);
+          setAttachError('');
+          composerHandleRef.current?.setText(restoreText, { focus: Boolean(restoreText) });
+        } else {
+          writeDraft(botId, restoreText);
+        }
+      },
+    };
+    return () => {
+      if (inputBarHandleRef) inputBarHandleRef.current = null;
+    };
+  }, [inputBarHandleRef]);
 
   const markPreviewBroken = useCallback((id: string) => {
     setBrokenPreviews((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -853,6 +994,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         disabled={!activeBot}
         draftKey={activeBot?.id}
         inputRef={inputRef}
+        composerHandleRef={composerHandleRef}
+        queueEditMode={queueEditMode}
         sending={sending}
         pendingCount={pendingFiles.length}
         preparing={pendingFiles.some((item) => item.preparing === true)}
@@ -910,9 +1053,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         </span>
         <span className="ml-auto">
           <span className="hidden sm:inline">
-            {running
-              ? 'Enter 排队，Shift+Enter 换行'
-              : 'Enter 发送，Shift+Enter 换行'}
+            {queueEditMode
+              ? queueEditMode.busy
+                ? 'Enter 保存回原队列，Shift+Enter 换行'
+                : 'Enter 直接发送，Shift+Enter 换行'
+              : running
+                ? 'Enter 排队，Shift+Enter 换行'
+                : 'Enter 发送，Shift+Enter 换行'}
             <span className="mx-1.5">·</span>
           </span>
           <span>长文本粘贴会存成文件</span>

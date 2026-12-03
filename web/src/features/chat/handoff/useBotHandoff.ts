@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BoardTask, FollowUpView, ModelRef, QueuedSubmission, SubagentRun, ThinkingLevel, ThreadEntry } from '../../../types';
+import {
+  BoardTask,
+  FollowUpEventPayload,
+  FollowUpView,
+  LiveStateView,
+  ModelRef,
+  QueuedSubmission,
+  SubagentRun,
+  ThinkingLevel,
+  ThreadEntry,
+} from '../../../types';
 import { api, cancelThreadFollowUp } from '../../../lib/api';
 import { mergeEntries } from '../../../lib/entryOrder';
 import { resolveExecutionTarget } from '../../../lib/taskExecutionView';
@@ -17,7 +27,7 @@ export const EARLIER_PAGE_SIZE = 200;
 
 interface ThreadDetailResponse {
   entries?: ThreadEntry[];
-  live?: {
+  live?: Partial<LiveStateView> & {
     queue?: QueuedSubmission[];
     followUps?: FollowUpView[];
     model?: ModelRef;
@@ -283,6 +293,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     taskId: undefined,
     nonce: 0,
   });
+  const [liveState, setLiveState] = useState<LiveStateView | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
   const [sessionRuntime, setSessionRuntime] = useState<{
     model?: ModelRef;
     thinkingLevel?: ThinkingLevel;
@@ -298,6 +310,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const initialScrolledKeyRef = useRef<string | null>(null);
+  const stickToBottomRef = useRef<boolean>(true);
   const fetchedDetailKeysRef = useRef<Set<string>>(new Set());
   const entriesRef = useRef<ThreadEntry[]>(entries);
   entriesRef.current = entries;
@@ -307,6 +320,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   specEntryRef.current = specEntry;
   const topicSeqRef = useRef<number | null>(topicSeq);
   topicSeqRef.current = topicSeq;
+  const liveRunningRef = useRef<boolean>(false);
+  liveRunningRef.current = Boolean(liveState?.running);
 
   const current = liveTask && liveTask.id === task?.id ? liveTask : task;
   // 会话目标：任务专用会话优先，否则执行方 dm。私有分身的会话写在 taskConversationId 上。`task.spec` 不读。
@@ -328,6 +343,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   useEffect(() => {
     if (!open) {
       setLoadedKey(null);
+      setLiveState(null);
+      setSseConnected(false);
       setSessionRuntime(null);
       setSending(false);
       setCancelling(false);
@@ -344,6 +361,8 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     setFollowUps([]);
     setQueueExpanded(false);
     setLiveTask(null);
+    setLiveState(null);
+    setSseConnected(false);
     fetchedDetailKeysRef.current.clear();
     setDetailFetch({ key: null, loading: false, error: false });
     setDetailRetry({ taskId: undefined, nonce: 0 });
@@ -412,9 +431,18 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         }));
       }
       if (allowQueue && res?.live) {
+        setLiveState((prev) => ({
+          conversationId: convId,
+          running: Boolean(res.live?.running),
+          partial: res.live?.partial ?? '',
+          tools: res.live?.tools ?? [],
+          ...res.live,
+          followUps: res.live?.followUps ?? prev?.followUps,
+        }));
         setQueue(res.live.queue ?? []);
         setFollowUps(res.live.followUps ?? []);
       } else if (!allowQueue) {
+        setLiveState(null);
         setQueue([]);
         setFollowUps([]);
       }
@@ -469,8 +497,21 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         setSpecEntry(res?.specEntry ?? null);
         setOlderCursor(initialCursor);
         setTopicSeq(topicSeqRef.current);
-        setQueue(canReadTaskQueue ? res?.live?.queue ?? [] : []);
-        setFollowUps(canReadTaskQueue ? res?.live?.followUps ?? [] : []);
+        if (canReadTaskQueue && res?.live) {
+          setLiveState({
+            conversationId: executionConvId,
+            running: Boolean(res.live.running),
+            partial: res.live.partial ?? '',
+            tools: res.live.tools ?? [],
+            ...res.live,
+          });
+          setQueue(res.live.queue ?? []);
+          setFollowUps(res.live.followUps ?? []);
+        } else {
+          setLiveState(null);
+          setQueue([]);
+          setFollowUps([]);
+        }
         if (
           canReadTaskQueue &&
           res?.live &&
@@ -574,6 +615,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
   useLayoutEffect(() => {
     if (!open || !targetKey) {
       initialScrolledKeyRef.current = null;
+      stickToBottomRef.current = true;
       return;
     }
     if (
@@ -589,6 +631,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     const el = scrollContainerRef.current;
     if (!el) return;
     initialScrolledKeyRef.current = targetKey;
+    stickToBottomRef.current = true;
     el.scrollTop = el.scrollHeight;
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
@@ -599,10 +642,192 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     }
   }, [open, targetKey, entriesReady, entries.length, queue.length]);
 
-  // 轮询刷新任务状态、条目与排队消息
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || !targetKey || initialScrolledKeyRef.current !== targetKey || !stickToBottomRef.current) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [
+    open,
+    targetKey,
+    entries.length,
+    liveState?.running,
+    liveState?.partial,
+    liveState?.partialThinking,
+    liveState?.tools?.length,
+  ]);
+
+  // 独立会话运行中优先订阅 SSE 实时流（流式思考 / 工具进度 / 逐字正文 / 队列 / 终态事件）
   const status = current?.status;
   useEffect(() => {
-    if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
+    if (
+      !open ||
+      !task ||
+      !executionConvId ||
+      target.source !== 'task-session' ||
+      loadedKey !== targetKey ||
+      (status && TERMINAL_STATUSES.includes(status)) ||
+      typeof EventSource === 'undefined'
+    ) {
+      setSseConnected(false);
+      return;
+    }
+
+    let disposed = false;
+    const requestKey = `${task.id}:${executionConvId}`;
+    const maxSeq = maxEntrySeq(entriesRef.current) ?? 0;
+    const sseUrl =
+      maxSeq > 0
+        ? `/api/events?conversationId=${encodeURIComponent(executionConvId)}&sinceSeq=${maxSeq}`
+        : `/api/events?conversationId=${encodeURIComponent(executionConvId)}`;
+    const es = new EventSource(sseUrl);
+
+    const absorbLive = (incoming: LiveStateView) => {
+      const wasRunning = liveRunningRef.current;
+      setLiveState(incoming);
+      setQueue(incoming.queue ?? []);
+      if (incoming.followUps !== undefined) {
+        setFollowUps(incoming.followUps);
+      }
+      if (
+        incoming.model ||
+        incoming.thinkingLevel ||
+        typeof incoming.contextTokens === 'number' ||
+        typeof incoming.contextWindow === 'number'
+      ) {
+        setSessionRuntime((prev) => ({
+          model: incoming.model ?? prev?.model,
+          thinkingLevel: incoming.thinkingLevel ?? prev?.thinkingLevel,
+          contextTokens:
+            typeof incoming.contextTokens === 'number' && Number.isFinite(incoming.contextTokens)
+              ? incoming.contextTokens
+              : prev?.contextTokens,
+          contextWindow:
+            typeof incoming.contextWindow === 'number' && Number.isFinite(incoming.contextWindow)
+              ? incoming.contextWindow
+              : prev?.contextWindow,
+        }));
+      }
+      if (wasRunning && !incoming.running) {
+        void refreshTaskSnapshot(task.id);
+      }
+    };
+
+    es.addEventListener('open', () => {
+      if (!disposed) setSseConnected(true);
+    });
+    es.addEventListener('connected', () => {
+      if (!disposed) setSseConnected(true);
+    });
+
+    es.addEventListener('snapshot', (event: MessageEvent) => {
+      if (disposed || activeTargetRef.current !== requestKey) return;
+      try {
+        const data = JSON.parse(event.data) as {
+          conversationId?: string;
+          entries?: ThreadEntry[];
+          live?: LiveStateView;
+          entriesCursor?: string | null;
+          topicSeq?: number | null;
+        };
+        if (!data || data.conversationId !== executionConvId) return;
+        const next = applyExecutionPoll(
+          {
+            entries: entriesRef.current,
+            olderCursor: olderCursorRef.current,
+            specEntry: specEntryRef.current,
+            topicSeq: topicSeqRef.current,
+          },
+          data,
+        );
+        entriesRef.current = next.entries;
+        olderCursorRef.current = next.olderCursor;
+        specEntryRef.current = next.specEntry;
+        topicSeqRef.current = next.topicSeq;
+        setEntries(next.entries);
+        setOlderCursor(next.olderCursor);
+        setTopicSeq(next.topicSeq);
+        if (data.live) absorbLive(data.live);
+      } catch {
+        // ignore malformed snapshot
+      }
+    });
+
+    es.addEventListener('entries', (event: MessageEvent) => {
+      if (disposed || activeTargetRef.current !== requestKey) return;
+      try {
+        const data = JSON.parse(event.data) as { conversationId?: string; entries?: ThreadEntry[] };
+        if (!data || data.conversationId !== executionConvId || !Array.isArray(data.entries) || data.entries.length === 0) {
+          return;
+        }
+        const merged = applyExecutionWindow(entriesRef.current, data.entries, topicSeqRef.current);
+        entriesRef.current = merged;
+        setEntries(merged);
+      } catch {
+        // ignore malformed entries
+      }
+    });
+
+    es.addEventListener('live', (event: MessageEvent) => {
+      if (disposed || activeTargetRef.current !== requestKey) return;
+      try {
+        const data = JSON.parse(event.data) as LiveStateView;
+        if (!data || (data.conversationId && data.conversationId !== executionConvId)) return;
+        absorbLive(data);
+      } catch {
+        // ignore malformed live event
+      }
+    });
+
+    es.addEventListener('followup', (event: MessageEvent) => {
+      if (disposed || activeTargetRef.current !== requestKey) return;
+      try {
+        const data = JSON.parse(event.data) as FollowUpEventPayload;
+        if (!data || data.conversationId !== executionConvId) return;
+        const nextFollowUps = Array.isArray(data.followUps) ? data.followUps : [];
+        setFollowUps(nextFollowUps);
+        setLiveState((prev) => (prev ? { ...prev, followUps: nextFollowUps } : prev));
+      } catch {
+        // ignore malformed followup event
+      }
+    });
+
+    const workEventName = subagent ? 'subagent' : 'task';
+    es.addEventListener(workEventName, (event: MessageEvent) => {
+      if (disposed || activeOpenTaskRef.current !== task.id) return;
+      try {
+        const raw = JSON.parse(event.data) as BoardTask | SubagentRun;
+        if (!raw || raw.id !== task.id) return;
+        const mapped = subagent ? subagentAsTask(raw as SubagentRun) : (raw as BoardTask);
+        setLiveTask(mapped);
+        if (TERMINAL_STATUSES.includes(mapped.status)) {
+          void fetchEntries(executionConvId, task.id, true);
+        }
+      } catch {
+        // ignore malformed work event
+      }
+    });
+
+    es.addEventListener('error', () => {
+      if (!disposed) setSseConnected(false);
+    });
+
+    return () => {
+      disposed = true;
+      setSseConnected(false);
+      es.close();
+    };
+  }, [open, task?.id, executionConvId, target.source, loadedKey, targetKey, status, subagent, fetchEntries, refreshTaskSnapshot]);
+
+  // 兜底轮询：SSE 未建连 / 降级回退到执行方 DM / 测试环境无 EventSource 时启用
+  useEffect(() => {
+    if (!open || !task || sseConnected || (status && TERMINAL_STATUSES.includes(status))) return;
     let cancelled = false;
     const fetchLatest = () => {
       const apply = (updated: BoardTask) => {
@@ -633,7 +858,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [open, task?.id, status, fetchEntries]);
+  }, [open, task?.id, status, sseConnected, fetchEntries]);
 
   // 「加载更早的步骤」：按游标往更早翻一页，与本地条目**并集**（不替换、不重复），翻到这条执行的第一条记录为止。
   const handleLoadEarlier = useCallback(async () => {
@@ -804,6 +1029,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
 
   return {
     entries,
+    liveState,
     /** 后端单独查的首条指令（Spec 卡）；`entries` 窗口里可能已经没有它。 */
     specEntry,
     /** 还能往更早翻（`null` 游标 = 已到这条执行的第一条记录）。 */
@@ -834,6 +1060,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     cancelling,
     actionError,
     scrollContainerRef,
+    handleScroll,
     textareaRef,
     handleSendInstruction,
     handleSteerQueue,

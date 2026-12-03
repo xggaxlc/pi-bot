@@ -382,7 +382,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         </div>
         <div>
           <label htmlFor="acp-timeout" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            单轮超时（秒）
+            无活动超时（秒）
           </label>
           <input
             id="acp-timeout"
@@ -394,6 +394,9 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             onChange={(e) => setTimeoutSec(e.target.value)}
             className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           />
+          <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
+            连续无输出或工具进展时触发超时；单轮总耗时上限 4 小时
+          </p>
         </div>
       </div>
 

@@ -84,12 +84,16 @@ function publicMembers(relativePath: string): string[] {
  * 执行弹窗分页（长执行不再被「最新 200 条」截断）加了四个：`taskConversationId`（工单 / 分身的执行会话解析）、
  * `transcriptPage`（往更早一页一页翻）、`specEntry`（这条执行收到的首条指令，与窗口无关）、
  * `cursorBefore`（窗口最老一条之前的游标）。
+ *
+ * 排队消息回填主输入框编辑加了三个：`beginEditQueueItem`（原子撤出队列并返回完整载荷与原队列前后锚点）、
+ * `reinsertQueueItem`（带既有/新暂存附件插回原队列位置，或空闲时直接发送）、`clearQueueEditDraft`（用户明确
+ * 「保留在输入框 / 放弃」时清掉撤出时写的服务端留底）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
   'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
-  'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
-  'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
+  'archiveThread', 'assignTask', 'beginEditQueueItem', 'botStatuses', 'cancelQueueItem',
+  'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearQueueEditDraft', 'clearTaskDriver',
   'closeDecisionsAnsweredByText', 'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
   'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
@@ -101,7 +105,7 @@ const PLATFORM_PUBLIC = [
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
   'markTaskDriver', 'memoryView', 'messageSubagent', 'messageTask', 'pauseScheduledTask',
   'previewStopAll', 'probeEnvironment', 'promoteSkill', 'promptPreview', 'purgeBotConversations', 'readSkill', 'readSkillFile',
-  'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
+  'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reinsertQueueItem', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',
   'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',

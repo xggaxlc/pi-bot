@@ -117,6 +117,7 @@ export function registerTasks(app: Hono, platform: Platform): void {
       text: body.text,
       mode: body.mode ?? 'steer',
       fromBotId: body.fromBotId ?? task.fromBotId,
+      source: 'user',
     });
     return c.json(result, result.ok ? 200 : 400);
   });

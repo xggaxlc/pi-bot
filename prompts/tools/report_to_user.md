@@ -1,1 +1,1 @@
-推送进展或挂决定卡（任务/分身写上级卡，定时任务禁 decision）。主对话提问择一、多选或步进多题用 decision（questions/multiSelect）。
+推送进展或挂决定卡（text 最多 500 字；任务/分身写上级卡，定时任务禁 decision）。主对话单选/多选/步进提问用 decision。

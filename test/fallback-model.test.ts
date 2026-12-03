@@ -18,7 +18,7 @@ process.env.PI_MODELS_PATH = path.join(home, 'models.json');
 //
 // 真 harness 打这个端口，绝不联网。`mode` 决定这一轮怎么回：
 // - `ok`：一段最短的 OpenAI 兼容 SSE（「聊起来」的会话靠它产生）；
-// - `unavailable`：传输层故障。pi-ai 的 `isRetryableAssistantError` 名单里没有 `ECONNRESET`，所以底座不会
+// - `unavailable`：传输层故障。用 `ENETUNREACH`（在 `classifyModelFailure` 的可切名单里，且不在 pi-ai `RETRYABLE_PROVIDER_ERROR_PATTERN` 里），所以底座不会
 //   先空转 2+4+8 秒的三次重试 —— 用例才快得到能进 `npm test`。503 那条判据由 `classifyModelFailure` 的纯函数
 //   用例守着（同一个分支），真 503 的实例演练见 PR 回执；
 // - `quota`：429 + `insufficient_quota`（pi-ai 认它不可重试，我们认它「额度类，不置标记」）。
@@ -40,7 +40,7 @@ const provider = http.createServer((req, res) => {
     requests.push(model);
     if (mode === 'unavailable') {
       res.writeHead(400, { 'content-type': 'application/json' });
-      res.end('ECONNRESET');
+      res.end('ENETUNREACH');
       return;
     }
     if (mode === 'quota') {

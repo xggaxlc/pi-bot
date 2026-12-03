@@ -26,6 +26,8 @@ export function ToolStepIcon({ toolName }: { toolName?: string }) {
     case 'list_dir':
     case 'grep':
     case 'glob':
+    case 'acp_delete':
+    case 'acp_move':
       return <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     case 'web_search':
     case 'web_fetch':
@@ -66,6 +68,16 @@ export function StatusTag({ failed, status }: { failed?: boolean; status?: Proce
   );
 }
 
+function parseNestedArgsForLabel(raw?: string): Record<string, unknown> | undefined {
+  if (!raw || raw[0] !== '{') return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function NestedToolsList({
   nestedTools,
   compact = true,
@@ -87,7 +99,7 @@ export function NestedToolsList({
           <div className="flex items-center gap-1.5 min-w-0">
             <ToolStepIcon toolName={sub.name} />
             <span className="font-medium text-[var(--text-primary)] truncate">
-              {getToolLabel(sub.name)}
+              {getToolLabel(sub.name, parseNestedArgsForLabel(sub.args))}
             </span>
             <StatusTag
               failed={sub.status === 'error'}

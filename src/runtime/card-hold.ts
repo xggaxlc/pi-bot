@@ -13,7 +13,7 @@ import {
   GenerationTask,
   defineTask,
   hook,
-  runEndTask,
+  hookTask,
   type Conversation, type SubmissionDraft,
   type Task,
 } from '@earendil-works/pi-durable';
@@ -120,7 +120,7 @@ export class CardHoldService {
     if (!this.shouldHold(conversationId)) return undefined;
     this.activeHolds.add(conversationId);
     await this.rememberBackground(conversationId);
-    return { tasks: [runEndTask(this.task, { conversationId })] };
+    return { tasks: [hookTask(this.task, { conversationId })] };
   }
 
   /** 主对话上还有未处理的决定卡、凭据卡或审批卡。 */

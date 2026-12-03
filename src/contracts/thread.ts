@@ -90,6 +90,12 @@ export interface ThreadEntry {
    */
   toolArgsTruncated?: boolean;
   /**
+   * `tool` only: compact scalar preview extracted from oversized `toolArgs` when `toolArgs` itself is
+   * omitted from compact payloads (D264). Used only for row labels and one-line summaries — never
+   * shown or copied as complete parameters (`/content` still loads the real `toolArgs`).
+   */
+  toolArgsPreview?: Record<string, unknown>;
+  /**
    * `tool` only: this tool result is a hand-off between bots (`assign_task`).
    *
    * The verdict is decided **here and only here** — the server compares the tool name (a protocol field it already
@@ -194,6 +200,12 @@ export interface ThreadEntry {
    * — the entry is still projected (never dropped), it just draws as a plain progress line.
    */
   progressKind?: WorkProgressKind;
+  /**
+   * `work-progress` only: true when the writer had to clip `text` to its own length cap — the trailing `…` in such
+   * a text is the platform's, not the model's. Absent = nothing was clipped: entries written before this field
+   * existed, and any non-boolean junk, must keep reading as "not truncated" (never as unknown).
+   */
+  truncated?: boolean;
   /** `work-progress` + `progressKind: 'decision'`: the 2–4 buttons the platform accepted (ids filled in). */
   options?: WorkDecisionOption[];
   /** `work-progress` + `progressKind: 'decision'`: always true — the platform adds「其他…」itself (D148). */
@@ -291,6 +303,52 @@ export interface QueuedSubmission {
   attachments?: ThreadAttachment[];
 }
 
+/** 排队消息撤回编辑前在原队列中的前后邻居 ID（用于编辑完插回原位）。 */
+export interface QueuedEditAnchor {
+  leadingIds: string[];
+  trailingIds: string[];
+}
+
+/** 从队列撤回主输入框编辑的完整消息载荷。 */
+export interface EditableQueuedMessage {
+  submissionId: string;
+  conversationId: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  attachments?: ThreadAttachment[];
+  reply?: MessageReply;
+  anchor: QueuedEditAnchor;
+}
+
+export type BeginEditQueueItemResult =
+  | { ok: true; item: EditableQueuedMessage }
+  | { ok: false; reason: 'not_found' | 'already_placed' | 'not_editable' };
+
+/**
+ * 服务端留底的「正在编辑」状态（N1）：`begin-edit` 撤出消息后写进 `app.queue-edit`，保存 / 取消时清掉。
+ *
+ * 前端拿它做**重开恢复**：响应丢失、编辑中关页面、换设备之后，消息已经不在队列里，只有这份留底能把文本与
+ * 附件引用回填输入框，并提示「上次编辑未保存，已恢复」。
+ */
+export interface PendingQueueEditView {
+  submissionId: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  attachments?: ThreadAttachment[];
+  reply?: MessageReply;
+  anchor: QueuedEditAnchor;
+  /** 撤出时间：同一条消息的两次编辑靠它区分，也是留底多久没动的唯一线索。 */
+  startedAt: number;
+}
+
+export interface ReinsertQueueItemResult {
+  ok: true;
+  state: 'queued' | 'started' | 'idle_rejected';
+  conversationId: string;
+  submissionId?: string;
+  mode?: 'steer' | 'followUp';
+}
+
 /** One compaction the runtime is running, shaped from pi-durable's `CompactionStatus`. */
 export interface CompactionView {
   /** The compaction task's id. */
@@ -350,6 +408,11 @@ export interface LiveStateView {
   }[];
   nestedTools?: LiveNestedToolProgress[];
   queue?: QueuedSubmission[];
+  /**
+   * 一条已从队列撤出、正在输入框里编辑的消息（N1）。重新打开会话时前端据此回填输入框并提示
+   * 「上次编辑未保存，已恢复」；保存 / 取消后消失。
+   */
+  pendingQueueEdit?: PendingQueueEditView;
   /** Tool rounds this run has taken. Resets to 0 on every run. */
   turns?: number;
   /** The conversation's cap, so a UI can show `turns/maxTurns`. */

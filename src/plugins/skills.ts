@@ -50,7 +50,7 @@ export function createSkillsPlugin(services: PluginServices) {
     name: 'skill_read',
     description: renderPrompt('tools/skill_read'),
     parameters: obj({
-      name: str({ description: '技能目录名，来自 skill_list。' }),
+      name: str({ description: '技能目录名，来自技能索引。' }),
       file: opt(str({ description: '技能目录里的文件名；省略读 SKILL.md。' })),
     }),
     execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
@@ -84,7 +84,7 @@ export function createSkillsPlugin(services: PluginServices) {
         const text =
           result.reason === 'invalid'
             ? `非法技能名「${result.name}」：只接受单个技能目录名，不能包含 / \\ .. 或绝对路径。`
-            : `没有找到技能 ${result.name}（用 skill_list 查看可读的技能）。`;
+            : `没有找到技能 ${result.name}（先 tool_search 技能列表）。`;
         return { output: [{ type: 'text' as const, text }], isError: true };
       }
       return {
@@ -103,6 +103,7 @@ export function createSkillsPlugin(services: PluginServices) {
 
   const skillList = defineTool({
     name: 'skill_list',
+    deferred: true,
     // The old sentence was 64 characters; `query` 的参数 schema 占 25（`{"query":{"type":"string"}}`），所以这句话
     // 只能留 39 字，否则五个场景的长度预算都要上调 —— T-l 禁止为了这件事动别的项（`prompts/budget.json`）。
     description: renderPrompt('tools/skill_list'),
@@ -150,6 +151,7 @@ export function createSkillsPlugin(services: PluginServices) {
    */
   const skillSave = defineTool({
     name: 'skill_save',
+    deferred: true,
     description: renderPrompt('tools/skill_save', { hint: SKILL_SAVE_HINT }),
     parameters: obj({
       name: str({ description: '技能目录名，单个名字，不含路径分隔符。' }),
@@ -218,7 +220,7 @@ export function createSkillsPlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/skill_promote'),
     parameters: obj({
-      name: str({ description: '要提升的私有技能目录名，来自 skill_list 里 (bot) 的那些。' }),
+      name: str({ description: '要提升的私有技能目录名，来自技能索引里 (bot) 的那些。' }),
       overwrite: opt(bool({ description: '实例共享里已有同名技能时是否覆盖（旧版先备份），默认 false。' })),
     }),
     execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {

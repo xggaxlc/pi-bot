@@ -32,6 +32,35 @@ export interface RuntimeLock {
   release(): void;
 }
 
+/**
+ * Environment variable the running service stamps with its own pid.
+ *
+ * Descendants inherit it, which is how a CLI started from *inside* the service (the Bot's bash tool, a scheduled
+ * maintenance job) can tell that a `taskkill /T` on the service would end the caller too — see
+ * `wouldKillSelfWithTree` in `cli/daemon.ts`.
+ */
+export const SERVICE_PID_ENV = 'PI_BOT_SERVICE_PID';
+
+/**
+ * Replace `SERVICE_PID_ENV` with this process's pid; called once, when the service takes the runtime lock.
+ *
+ * Written only on **Windows**, the only reader (`stopDaemon`'s `taskkill /T` guard): on Linux/macOS the variable is
+ * pure pollution that every `bash` child inherits and can read, and nothing consumes it.
+ *
+ * Overwriting an inherited value matters on Windows: the upgrade runner inherits the *old* service's pid, and the
+ * replacement service it spawns inherits it from the runner — keeping an inherited value would point at a process
+ * that is already gone.
+ */
+export function markServiceProcess(
+  pid: number = process.pid,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const value = String(pid);
+  if (platform === 'win32') env[SERVICE_PID_ENV] = value;
+  return value;
+}
+
 const DEFAULT_WAIT_MS = 10 * 60_000;
 const DEFAULT_POLL_MS = 1_000;
 

@@ -1,31 +1,28 @@
 import React from 'react';
-import { AlertCircle, Send } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { BotConfig, ThreadEntry } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { ToolExecutionCard } from '../ToolExecutionCard';
-import {
-  describeMessageBody,
-  describeTraceKind,
-  type OptimisticInstruction,
-} from '../../../lib/taskExecutionView';
+import { describeMessageBody, describeTraceKind } from '../../../lib/taskExecutionView';
+import { HandoffDelegatorMessage } from './HandoffDelegatorMessage';
 import { formatTime } from './handoffDescribe';
 
 /**
- * 轨迹里的一条「阶段输出 / 反馈消息 / 投递文件」气泡（`describeTraceKind === 'message'` 那一条分支）。
+ * 执行控制台里的一条执行者输出（助手正文 / 思考 / 投递文件 / 报错）。
  *
- * 抽成独立组件有两个理由：弹窗本体要 Radix Portal + 1.5s 轮询才渲染得出来（`test/web-lazy-modals.test.ts`），
- * 而气泡的**渲染条件**完全能脱离这些做静态断言；这条分支的 bug 也正是「两个条件各管一半」——
- * `hasThinking` 决定「要不要画气泡」，正文却只在 `hasText` 时才交给 `MessageRenderer`，于是「只有 thinking、
- * 正文为空」的回合（模型的 thinking block 落了库、正文为空）在 `ui.showThinking` 打开时画出一个有头像、
- * 有边框、里面空无一物的圆角气泡。现在只有一个判据 `describeMessageBody`（与 `isTraceEntry` 同源），
- * 有内容就一定交给渲染器；thinking-only 回合的渲染出口是渲染器自己的思考折叠卡片。
+ * 与主对话 `MessageBubbleRow` 保持同一视觉语言：Bot 头像 + 真实执行者名 + 无边框编辑流；
+ * 同一助手回合内的后续块隐藏重复头像与名字，并用 `pl-11` 对齐正文列。
  */
 export interface HandoffTraceMessageProps {
   entry: ThreadEntry;
   /** `ui.showThinking`：关掉时 thinking-only 回合整条不画（`isTraceEntry` 已经不把它放进轨迹）。 */
   showThinking?: boolean;
+  /** 同一助手回合前面已有带头像的块（如过程组或上一段正文）时隐藏重复头部。 */
+  hideHeader?: boolean;
+  /** 是否为私有分身：头部展示「<Bot名> · 分身」，避免与主对话混淆。 */
+  subagent?: boolean;
   executorBot?: BotConfig | null;
   executorName: string;
   allBots: BotConfig[];
@@ -35,6 +32,8 @@ export interface HandoffTraceMessageProps {
 export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
   entry,
   showThinking = true,
+  hideHeader = false,
+  subagent = false,
   executorBot,
   executorName,
   allBots,
@@ -43,49 +42,79 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
   const body = describeMessageBody(entry, { showThinking });
   const attachments = entry.attachments ?? [];
   const hasAttachments = attachments.length > 0;
-  // 没正文、没附件、也没错误：不画气泡（空框就是这条 bug 的样子）。
+  // 没正文、没附件、也没错误：不画空行（空框 bug 防护）。
   if (!body.renderer && !body.error && !hasAttachments) return null;
 
+  const isError = Boolean(body.error);
+  const displayName = subagent ? `${executorName} · 分身` : executorName;
+  const roleTag =
+    entry.role === 'bot-file' ? '投递文件' : entry.role !== 'assistant' ? '反馈消息' : '';
+
   return (
-    <div className="space-y-1.5 min-w-0">
-      <div className="flex items-center gap-2 select-none min-w-0">
-        <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="xs" />
-        <span className="text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
-          {entry.role === 'bot-file' ? '投递文件' : entry.role === 'assistant' ? '执行阶段产出' : '反馈消息'}
-        </span>
-        <span className="ml-auto text-[10px] text-[var(--text-muted)] shrink-0">{formatTime(entry.ts)}</span>
-      </div>
-      <div
-        data-handoff-bubble={entry.role}
-        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-xs text-xs text-[var(--text-primary)] leading-relaxed min-w-0 break-words overflow-hidden space-y-2"
-      >
-        {hasAttachments && (
-          <AttachmentList
-            attachments={attachments}
-            variant={entry.role === 'bot-file' ? 'bot' : 'default'}
-            entryId={entry.id}
-            conversationId={entry.conversationId}
-            deletable={entry.role === 'bot-file'}
-          />
-        )}
-        {body.error && (
-          <div className="flex items-start gap-1.5 text-rose-700 dark:text-rose-300 min-w-0 break-words [overflow-wrap:anywhere]">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span className="min-w-0">{body.error}</span>
+    <div className={`flex items-start min-w-0 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
+      {!hideHeader && (
+        <div className="mt-0.5 select-none shrink-0">
+          <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+        {!hideHeader && (
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none min-w-0">
+            <span className="font-semibold text-[var(--text-primary)] truncate">{displayName}</span>
+            {roleTag ? <span className="shrink-0">· {roleTag}</span> : null}
+            {entry.ts > 0 ? (
+              <>
+                <span className="text-[10px] shrink-0">·</span>
+                <span className="tabular-nums shrink-0">{formatTime(entry.ts)}</span>
+              </>
+            ) : null}
           </div>
         )}
-        {body.renderer && (
-          <MessageRenderer
-            content={body.content}
-            thinking={body.thinking}
-            thinkingChars={body.thinkingChars}
-            thinkingEntryId={entry.id}
-            thinkingConversationId={entry.conversationId}
-            allBots={allBots}
-            showThinking={showThinking}
-            onSelectBot={onOpenBot}
-          />
-        )}
+
+        <div
+          data-handoff-bubble={entry.role}
+          className="min-w-0 break-words overflow-hidden space-y-2"
+        >
+          {hasAttachments && (
+            <AttachmentList
+              attachments={attachments}
+              align="start"
+              variant={entry.role === 'bot-file' ? 'bot' : 'default'}
+              entryId={entry.id}
+              conversationId={entry.conversationId}
+              deletable={entry.role === 'bot-file'}
+            />
+          )}
+
+          {isError && (
+            <div className="min-w-0 max-w-full p-3.5 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/25 text-rose-900 dark:text-rose-200 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>模型调用失败</span>
+              </div>
+              <div className="text-xs text-rose-800 dark:text-rose-200 font-mono whitespace-pre-wrap break-words bg-rose-500/10 p-2.5 rounded-[var(--radius-md)] border border-rose-500/20">
+                {body.error}
+              </div>
+            </div>
+          )}
+
+          {body.renderer && (
+            <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
+              <MessageRenderer
+                content={body.content}
+                thinking={body.thinking}
+                thinkingChars={body.thinkingChars}
+                thinkingEntryId={entry.id}
+                thinkingConversationId={entry.conversationId}
+                thinkingDurationMs={showThinking ? entry.telemetry?.thinkingDurationMs : undefined}
+                allBots={allBots}
+                showThinking={showThinking}
+                onSelectBot={onOpenBot}
+              />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -94,16 +123,26 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
 interface HandoffTraceItemProps {
   entry: ThreadEntry;
   showThinking: boolean;
+  hideHeader?: boolean;
+  subagent?: boolean;
+  /** 这一条是本轮的首条指令：画「本轮开始」分隔线与「执行目标」标记（见 `HandoffDelegatorMessage`）。 */
+  roundStart?: boolean;
+  /** 委派方显示名（上级 Bot 的名字 / 「你」）。 */
+  delegatorName?: string;
   executorBot?: BotConfig | null;
   executorName: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
 }
 
-/** 渲染单条执行轨迹项（工具调用 / 中途追加指示 / 阶段输出消息）。 */
+/** 渲染时间线里的一条（工具调用 / 委派方消息 / 执行者输出）。 */
 export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
   entry,
   showThinking,
+  hideHeader = false,
+  subagent = false,
+  roundStart = false,
+  delegatorName,
   executorBot,
   executorName,
   allBots,
@@ -120,6 +159,7 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
           text={entry.text}
           textChars={entry.textChars}
           toolArgs={entry.toolArgs}
+          toolArgsPreview={entry.toolArgsPreview}
           toolArgsChars={entry.toolArgsChars}
           toolArgsTruncated={entry.toolArgsTruncated}
           durationMs={entry.durationMs}
@@ -131,46 +171,28 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
     );
   }
 
-  // B. 中途追加的指示历史（首条指令已在 Spec 卡片，这里只剩第 2 条及之后的 request / 用户纠偏）
-  if (traceKind === 'addendum') {
-    const addendumText = entry.text?.trim() ? entry.text : '';
-    const addendumAttachments = entry.attachments ?? [];
-    // 同族问题的另一半：`isTraceEntry` 也放「只有附件」的指示进来（用户只发一张图纠偏是合法的），
-    // 卡片正文却只画 `entry.text` —— 图被吞掉，只剩一个空琥珀框。附件也在这里画出来。
-    if (!addendumText && addendumAttachments.length === 0) return null;
+  // B. 委派方消息：本轮 Spec 与后续纠偏/人工插话，均按发送者区分「你」或真实委派 Bot 名。
+  if (traceKind === 'delegator') {
     return (
-      <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs min-w-0 break-words">
-        <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">中途追加 / 纠偏指示</span>
-          </div>
-          <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
-            {formatTime(entry.ts)}
-          </span>
-        </div>
-        {addendumText ? (
-          <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
-            {addendumText}
-          </div>
-        ) : null}
-        {addendumAttachments.length > 0 && (
-          <AttachmentList
-            attachments={addendumAttachments}
-            align="start"
-            entryId={entry.id}
-            conversationId={entry.conversationId}
-          />
-        )}
-      </div>
+      <HandoffDelegatorMessage
+        entry={entry}
+        roundStart={roundStart}
+        // 只有本轮的 Spec 需要折叠；中途纠偏通常很短，硬夹一个高度上限反而会让用户看不到全文。
+        collapsible={roundStart}
+        delegatorName={delegatorName}
+        allBots={allBots}
+        onOpenBot={onOpenBot}
+      />
     );
   }
 
-  // C. 阶段输出与深度思考 (Assistant)：正文与「要不要画气泡」是同一个判据，见组件注释。
+  // C. 执行者输出与深度思考 (Assistant / Bot File)
   return (
     <HandoffTraceMessage
       entry={entry}
       showThinking={showThinking}
+      hideHeader={hideHeader}
+      subagent={subagent}
       executorBot={executorBot}
       executorName={executorName}
       allBots={allBots}
@@ -178,21 +200,3 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
     />
   );
 };
-
-/** 本地乐观展示已发送的追加指示 */
-export const HandoffOptimisticItem: React.FC<{ item: OptimisticInstruction }> = ({ item }) => (
-  <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs animate-in fade-in min-w-0 break-words">
-    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-        <span className="truncate">中途追加指示 (已投递)</span>
-      </div>
-      <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
-        {formatTime(item.ts)}
-      </span>
-    </div>
-    <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
-      {item.text}
-    </div>
-  </div>
-);

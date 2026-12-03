@@ -5,7 +5,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { PATHS, botUploadsDir, ensureDir } from '../config.js';
-import { isInside } from '../domain/security.js';
+import { isInside, isPathInside, realpathOf } from '../domain/path-normalize.js';
 import {
   DEFAULT_OUTBOUND_MAX_FILE_BYTES,
   MAX_ROUND_FILES,
@@ -49,16 +49,8 @@ const HEADER_PROBE_BYTES = 512;
  *   for display.
  */
 
-/** Same shape as the realpath helper in `approvals.ts`: an absent target resolves through its nearest ancestor. */
-function realpathOf(target: string): string | undefined {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    const parent = path.dirname(target);
-    if (parent === target) return undefined;
-    return realpathOf(parent);
-  }
-}
+// `realpathOf` comes from `domain/path-normalize.ts`: `.native` is what resolves 8.3 short names and real case on
+// Windows, so a short-name spelling of the workspace root and its long-name spelling agree here.
 
 export interface ResolvedSource {
   /** Absolute path of the file on disk (never handed to the model, never logged). */
@@ -135,10 +127,10 @@ export function resolveOutboundSource(root: string, rawPath: string): ResolvedSo
   const target = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
   const shown = echoPath(raw);
   const secretsRoot = path.resolve(PATHS.secrets);
-  const secretsSep = secretsRoot.endsWith(path.sep) ? secretsRoot : `${secretsRoot}${path.sep}`;
+  // Raw containment first (covers the not-yet-existing / not-yet-resolvable case), then `realpath` containment, which
+  // is what catches an 8.3 short name or an upper-case spelling of the same secrets directory.
   if (
-    target === secretsRoot ||
-    target.startsWith(secretsSep) ||
+    isPathInside(secretsRoot, target) ||
     (fs.existsSync(secretsRoot) && isInside(secretsRoot, target, realpathOf))
   ) {
     throw new OutboundFileError('outside_root', '策略禁止投递隔离凭据目录中的文件。');

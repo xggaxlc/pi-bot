@@ -474,7 +474,7 @@ test('工具描述说清「只能从主对话发」：tools schema 在任务 / �
   assert.ok(Array.from(description).length <= 90, `工具描述不能超 90 字，实际 ${Array.from(description).length}`);
 });
 
-test('bot-comm 注册常驻工具 share_workspace，参数原样交给服务，失败映射成 isError', async () => {
+test('bot-comm 注册延迟工具 share_workspace，参数原样交给服务，失败映射成 isError', async () => {
   const calls: Array<Record<string, unknown>> = [];
   const ext = createBotCommPlugin({
     shareWorkspace: async (input: Record<string, unknown>) => {
@@ -484,7 +484,7 @@ test('bot-comm 注册常驻工具 share_workspace，参数原样交给服务，�
   } as never);
   const tool = ext.tools?.find((item) => item.name === 'share_workspace');
   assert.ok(tool, 'bot-comm 必须注册 share_workspace');
-  assert.notEqual((tool as { deferred?: boolean }).deferred, true, 'share_workspace 是常驻工具（能力清单里点名了）');
+  assert.equal((tool as { deferred?: boolean }).deferred, true, 'share_workspace 是低频延迟工具（先 tool_search 再调）');
 
   const api = {
     conversationId: DM_ID,

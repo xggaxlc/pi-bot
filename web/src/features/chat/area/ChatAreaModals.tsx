@@ -4,7 +4,6 @@ import type {
   BotConfig,
   QueuedSubmission,
   ScheduledTask,
-  ThreadAttachment,
   ThreadEntry,
   Topic,
 } from '../../../types';
@@ -17,6 +16,7 @@ import { ErrorBoundary } from '../../../components/ErrorBoundary';
 import { usePresence, usePresenceValue } from '../../../lib/usePresence';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
+import type { LightboxImage } from '../../dialogs/ImageLightbox';
 
 /*
  * 拆包（W-b，07-web-perf F3）：重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
@@ -50,6 +50,9 @@ const ScheduleRunsDialog = lazy(() =>
 );
 const StopAllDialog = lazy(() =>
   import('../StopAllDialog').then((m) => ({ default: m.StopAllDialog })),
+);
+const QueueEditIdleDialog = lazy(() =>
+  import('../../dialogs/QueueEditIdleDialog').then((m) => ({ default: m.QueueEditIdleDialog })),
 );
 
 export interface ChatAreaModalsProps {
@@ -96,8 +99,17 @@ export interface ChatAreaModalsProps {
   onConfirmReset: () => Promise<void>;
   stopAllOpen: boolean;
   onStopAllOpenChange: (open: boolean) => void;
-  lightbox: { entryId?: string; images?: ThreadAttachment[]; index: number } | null;
-  lightboxImages: ThreadAttachment[];
+  queueEditIdlePrompt?: {
+    open: boolean;
+    previewText: string;
+    attachmentCount: number;
+    hasSavedDraft: boolean;
+  } | null;
+  onQueueEditIdleOpenChange?: (open: boolean) => void;
+  onQueueEditIdleKeep?: () => void;
+  onQueueEditIdleDiscard?: () => void;
+  lightbox: { entryId?: string; images?: LightboxImage[]; index: number } | null;
+  lightboxImages: LightboxImage[];
   onLightboxIndexChange: (nextIndex: number | null) => void;
   onSelectBot: (botId: string) => void;
 }
@@ -147,6 +159,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onConfirmReset,
   stopAllOpen,
   onStopAllOpenChange,
+  queueEditIdlePrompt = null,
+  onQueueEditIdleOpenChange,
+  onQueueEditIdleKeep,
+  onQueueEditIdleDiscard,
   lightbox,
   lightboxImages,
   onLightboxIndexChange,
@@ -181,6 +197,9 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   const runsDialogTarget = runsDialogSchedule ? { schedule: runsDialogSchedule, runId: runsDialogRunId } : null;
   const runsDialogPresence = usePresenceValue(runsDialogTarget, 160);
   const retainedRunsTarget = runsDialogPresence.value;
+  const queueEditIdleTarget = queueEditIdlePrompt?.open ? queueEditIdlePrompt : null;
+  const queueEditIdlePresence = usePresenceValue(queueEditIdleTarget, 160);
+  const retainedQueueEditIdle = queueEditIdlePresence.value ?? null;
   const stopAllTarget = activeBot && stopAllOpen ? { bot: activeBot, conversationId: stopAllConversationId } : null;
   const stopAllPresence = usePresenceValue(stopAllTarget, 160);
   const stopAllDialogOpen = stopAllPresence.present && stopAllPresence.value !== null;
@@ -385,6 +404,21 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             />
           </Suspense>
         </ErrorBoundary>
+      ) : null}
+
+      {/* 编辑排队消息期间智能体空闲、用户点取消时的去留确认弹窗 */}
+      {queueEditIdlePresence.present && retainedQueueEditIdle && onQueueEditIdleOpenChange && onQueueEditIdleKeep && onQueueEditIdleDiscard ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载提示…" />}>
+          <QueueEditIdleDialog
+            open={queueEditIdlePresence.visible}
+            onOpenChange={onQueueEditIdleOpenChange}
+            previewText={retainedQueueEditIdle.previewText}
+            attachmentCount={retainedQueueEditIdle.attachmentCount}
+            hasSavedDraft={retainedQueueEditIdle.hasSavedDraft}
+            onKeepInComposer={onQueueEditIdleKeep}
+            onDiscard={onQueueEditIdleDiscard}
+          />
+        </Suspense>
       ) : null}
 
       {/* 图片放大预览 */}

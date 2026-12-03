@@ -3,6 +3,7 @@ import type { Components } from 'react-markdown';
 // markdown / 高亮的重库**不在这里静态 import**：它们经 `lib/markdownRuntime` 按需加载（首屏瘦身），拿不到时按
 // `React.lazy` 语义挂起，绝不先画纯文本再替换（替换那一下高度会跳，打断滚动跟随）。见 `lib/markdownRuntime.ts`。
 import { readMarkdownRuntime } from '../../lib/markdownRuntime';
+import { resolveSafeMarkdownHref, resolveSafeMarkdownImageSrc } from '../../lib/safeUrl';
 import { formatProcessDuration } from '../../lib/processGroup';
 import { Check, Copy, ChevronDown, ChevronRight, Maximize2, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
@@ -589,11 +590,13 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       );
     },
     a({ href, children }) {
+      const safeHref = resolveSafeMarkdownHref(href);
+      if (!safeHref) return <>{children}</>;
       return (
         <a
-          href={href}
+          href={safeHref}
           target="_blank"
-          rel="noreferrer"
+          rel="noreferrer noopener"
           className="text-[var(--accent-brand)] hover:underline font-medium"
         >
           {children}
@@ -601,12 +604,16 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       );
     },
     img({ src, alt }: any) {
+      const safeSrc = resolveSafeMarkdownImageSrc(src);
+      if (!safeSrc) {
+        return typeof alt === 'string' && alt ? <span className="text-[var(--text-secondary)]">{alt}</span> : null;
+      }
       // 默认 img 没有任何宽度约束，bot 贴一张 1200px 宽的图会直接撑破气泡，
       // 把整列顶成可横滚。max-w-full + h-auto 把图缩到气泡内，比例不变。
       return (
         <img
-          src={typeof src === 'string' ? src : undefined}
-          alt={alt ?? ''}
+          src={safeSrc}
+          alt={typeof alt === 'string' ? alt : ''}
           loading="lazy"
           className="my-2 h-auto max-w-full rounded-[var(--radius-md)]"
         />

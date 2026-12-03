@@ -4,6 +4,9 @@
 
 - [`dev-workflow.md`](dev-workflow.md)：从写代码到发布的通用动作（worktree、门禁、PR、发版、生产升级与回滚检查）。
 - [`prompt-eval.md`](prompt-eval.md)：真模型提示词行为评测（`blocking` / `observational` 分档、配置与判据）。
+- [`release.md`](release.md)：发版两条命令（`release-prepare.sh` 在主开发机跑门禁与版本、`release-publish.sh` 在发布机推 master / tag / Release）、notes 格式与占位符、失败恢复与手动回退。
+- [`win-upgrade-win32.md`](win-upgrade-win32.md)：Windows 上「立即更新」的 restart 步骤（守护启动/停止的 win32 分支、沙箱验证配方、风险与回滚）。
+- [`shell-isolation-win32.md`](shell-isolation-win32.md)：Windows 上 bash 的 `HOME` 隔离（P6，**默认关** = 与 Linux 一致）：`PI_BOT_SHELL_ISOLATION` 开关两侧的行为、seed 产物、git/ssh 代价与清理命令。
 - 备份与回收站：[`../backups.md`](../backups.md)。
 - 历史大版本切换交接单：[`../release/README.md`](../release/README.md)（一次性复核快照 [`cleanup-audit-2026-11-12.md`](../archive/cleanup-audit-2026-11-12.md) 已归档）。
 

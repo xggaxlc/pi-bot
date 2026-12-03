@@ -85,8 +85,8 @@ export function createMemoryPlugin(services: PluginServices) {
       command: str({ description: 'view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。' }),
       scope: opt(str({ description: 'user 或 bot，默认 bot。' })),
       path: str({ description: '主题文件名，如 topics/pi-bot-web.md。' }),
-      oldStr: opt(str({ description: 'str_replace 要替换掉的原文。' })),
-      newStr: opt(str({ description: 'str_replace 换成的新文本。' })),
+      oldText: opt(str({ description: 'str_replace 要替换掉的原文。' })),
+      newText: opt(str({ description: 'str_replace / insert 写入的新文本。' })),
       insertLine: opt(str({ description: 'insert：新内容插在这一行之后。' })),
       newPath: opt(str({ description: 'rename 的新文件名。' })),
       fileText: opt(str({ description: 'create 的正文。' })),
@@ -116,10 +116,13 @@ export function createMemoryPlugin(services: PluginServices) {
       }
       if (command === 'str_replace') {
         const current = services.memory.readTopic(scope, name, bot);
-        const from = args.oldStr ?? '';
-        const to = args.newStr ?? '';
+        const from = args.oldText ?? '';
+        const to = args.newText ?? '';
         if (!current.includes(from)) {
-          return { output: [{ type: 'text' as const, text: `Error: ${name} 中没有找到要替换的片段` }], isError: true };
+          return {
+            output: [{ type: 'text' as const, text: `Error: ${name} 中没有找到要替换的片段（先用 command="view" 核对原文，确认 oldText 精确匹配）` }],
+            isError: true,
+          };
         }
         const result = services.memory.writeTopic(scope, name, current.replace(from, to), bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
@@ -128,7 +131,7 @@ export function createMemoryPlugin(services: PluginServices) {
         const current = services.memory.readTopic(scope, name, bot);
         const lines = current.split('\n');
         const at = Math.max(0, Math.min(Number(args.insertLine ?? '0') || 0, lines.length));
-        lines.splice(at, 0, args.newStr ?? '');
+        lines.splice(at, 0, args.newText ?? '');
         const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
@@ -182,6 +185,7 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const sessionRead = defineTool({
     name: 'session_read',
+    deferred: true,
     description: renderPrompt('tools/session_read'),
     parameters: obj({
       conversationId: str({ description: '要翻的会话 id，来自命中的定位串。' }),
@@ -243,7 +247,7 @@ export function createMemoryPlugin(services: PluginServices) {
     beforeCompact: async (compaction, api) => {
       if (compaction.reason === 'threshold') {
         const allow = await services.allowThresholdCompaction(conversationKey(api.conversationId));
-        if (!allow) return { decline: true };
+        if (!allow) return { kind: 'decline' };
       }
       // M-e: distil **before** the re-freeze, while the transcript that is about to be compacted still exists. The
       // task is enqueued (background); a failure there must never break a compaction.

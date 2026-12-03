@@ -89,3 +89,24 @@ test('renderPrompt 不认名单外的名字（不做磁盘兜底）', () => {
   assert.throws(() => renderPrompt('kernel/does-not-exist'), /prompts\/manifest\.ts 里没有这个名字/);
   assert.throws(() => renderPrompt('没有斜杠'), /prompts\/manifest\.ts 里没有这个名字/);
 });
+
+// -----------------------------------------------------------------------------
+// 4. 换行：CRLF 检出与 LF 检出必须渲染出同一份字节
+// -----------------------------------------------------------------------------
+
+test('renderTemplate 统一换行：CRLF 夹具与 LF 夹具同字节，不漏 \r', () => {
+  // 夹具是内联字符串、不读文件：这条在 LF 检出与 CRLF 检出（core.autocrlf=true）下跑的是同一份断言。
+  const lf = renderTemplate('t', 'A\nB\n{{x}}\n\nC\n', { x: 'X' });
+  const crlf = renderTemplate('t', 'A\r\nB\r\n{{x}}\r\n\r\nC\r\n', { x: 'X' });
+  assert.equal(crlf, lf, 'CRLF 输入不能把 \r 漏进渲染结果');
+  assert.ok(!crlf.includes('\r'));
+  assert.equal(crlf, 'A\nB\nX\n\nC\n');
+
+  // 裸 CR（老式 Mac 换行）走同一条规则。
+  assert.equal(renderTemplate('t', 'A\rB', {}), 'A\nB');
+
+  // `{{#if}}` 的独占行判定发生在归一之后：CRLF 夹具里的 `{{#if yes}}` 必须仍然被认出来（真 / 假两条都走）。
+  const conditional = 'A\r\n{{#if yes}}\r\nB\r\n{{/if}}\r\nC';
+  assert.equal(renderTemplate('t', conditional, { yes: true }), 'A\nB\nC');
+  assert.equal(renderTemplate('t', conditional, { yes: false }), 'A\nC');
+});

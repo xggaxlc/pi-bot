@@ -50,6 +50,11 @@ export interface CdpPage {
 export interface CdpBrowser {
   newPage(): Promise<CdpPage>;
   send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any>;
+  /**
+   * 订阅浏览器级事件（`Browser.downloadWillBegin` / `Browser.downloadProgress` 之类）。
+   * 返回取消订阅的函数。回调自己抛错不会带崩 CDP 读循环。
+   */
+  on(method: string, handler: (params: any) => void): () => void;
   close(): Promise<void>;
 }
 
@@ -84,6 +89,8 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
   let buffer = '';
   let nextId = 1;
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  /** 事件订阅：方法名 → 回调。没有 `id` 的消息都是事件（响应一定带 `id`）。 */
+  const listeners = new Map<string, Set<(params: any) => void>>();
   const stderr: string[] = [];
   child.stdio[4]!.on('data', (chunk: Buffer) => {
     buffer += chunk.toString('utf8');
@@ -93,7 +100,18 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
       buffer = buffer.slice(index + 1);
       if (!raw.trim()) continue;
       const message = JSON.parse(raw);
-      const waiter = message.id ? pending.get(message.id) : undefined;
+      if (!message.id) {
+        if (typeof message.method !== 'string') continue;
+        for (const handler of listeners.get(message.method) ?? []) {
+          try {
+            handler(message.params);
+          } catch {
+            // 监听器自己抛错不该让后面的消息读不下去
+          }
+        }
+        continue;
+      }
+      const waiter = pending.get(message.id);
       if (!waiter) continue;
       pending.delete(message.id);
       if (message.error) waiter.reject(new Error(`${message.error.message ?? JSON.stringify(message.error)}`));
@@ -123,13 +141,30 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
     });
 
   await send('Browser.getVersion');
-  // 下载落盘：导出用例要验「浏览器真的拿到了 zip、文件名对不对」。
+  // 下载：导出用例要验「浏览器真的拿到了 zip、文件名对不对」。
+  //
+  // 判断依据是 **CDP 的下载事件**（`Browser.downloadWillBegin` / `Browser.downloadProgress`），
+  // 不是去翻 `downloadPath` 目录：snap 版 chromium（Ubuntu 默认）有私有 `/tmp`，它写盘的位置与宿主看到的
+  // `/tmp/...` 不是同一个地方，翻目录会永远空（实测 jp-arm）。事件里的 `suggestedFilename` / `bytesReceived` /
+  // `state` 才是浏览器自己认账的产物，换机器、换文件系统都成立。
   const downloadDir = path.join(options.userDataDir, 'downloads');
   fs.mkdirSync(downloadDir, { recursive: true });
-  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir }).catch(() => {});
+  await send('Browser.setDownloadBehavior', {
+    behavior: 'allow',
+    downloadPath: downloadDir,
+    eventsEnabled: true,
+  }).catch(() => {});
 
   const browser: CdpBrowser = {
     send,
+    on(method, handler) {
+      const handlers = listeners.get(method) ?? new Set();
+      handlers.add(handler);
+      listeners.set(method, handlers);
+      return () => {
+        handlers.delete(handler);
+      };
+    },
     async newPage(): Promise<CdpPage> {
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });

@@ -112,6 +112,8 @@ type CheckedReport =
       ok: true;
       kind: WorkProgressKind;
       text: string;
+      /** 正文被截断过时为 true：写出的 entry 要带同一个标记，卡片据此挂「已截断」。 */
+      truncated?: boolean;
       options?: WorkDecisionOption[];
       multiSelect?: boolean;
       questions?: WorkDecisionQuestion[];
@@ -180,20 +182,26 @@ function checkDecisionOptions(
  * options/questions themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
  */
 function checkReport(input: ReportToUserInput): CheckedReport {
-  const text = (input.text ?? '').trim();
+  let text = (input.text ?? '').trim();
   if (!text) return { ok: false, message: 'text 不能为空。这次没有写出。' };
-  if (codePoints(text) > PROGRESS_TEXT_MAX) {
-    return {
-      ok: false,
-      message:
-        input.kind === 'decision'
-          ? `text 最长 ${PROGRESS_TEXT_MAX} 字。长背景请先发在普通回复里，卡片只留简短概要。这次没有写出。`
-          : `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。`,
-    };
-  }
   const kind = (input.kind ?? 'progress') as WorkProgressKind;
   if (!WORK_PROGRESS_KINDS.includes(kind)) {
     return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
+  }
+  // `progress` / `plan_change` 是随手报的流水账：超了就截断写出去，绝不因为「长了一点」让一条进展消失。
+  // `result` / `blocked` / 决定卡是里程碑，用户要读的就是那句话，截一半比不写更糟：仍旧拒绝，让模型自己精简。
+  const origLen = codePoints(text);
+  let truncatedFlag = false;
+  if (origLen > PROGRESS_TEXT_MAX) {
+    if (kind === 'progress' || kind === 'plan_change') {
+      text = `${truncated(text, PROGRESS_TEXT_MAX - 1)}…`;
+      truncatedFlag = true;
+    } else {
+      return {
+        ok: false,
+        message: `text 超出 ${PROGRESS_TEXT_MAX} 字上限（当前 ${origLen} 字），请精简至 ${PROGRESS_TEXT_MAX} 字以内（长背景先发在普通回复里）后重试。这次没有写出。`,
+      };
+    }
   }
   const raw = input.options ?? [];
   const hasQuestionsProp = input.questions !== undefined;
@@ -201,7 +209,18 @@ function checkReport(input: ReportToUserInput): CheckedReport {
     if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
     if (input.multiSelect !== undefined) return { ok: false, message: '只有 kind 为 decision 时才能带 multiSelect。这次没有写出。' };
     if (hasQuestionsProp) return { ok: false, message: '只有 kind 为 decision 时才能带 questions。这次没有写出。' };
-    return { ok: true, kind, text };
+    return {
+      ok: true,
+      kind,
+      text,
+      // 回执里说清「砍过」，模型才不会以为用户看到的是全文；写出的 entry 带 `truncated` 给卡片用。
+      ...(truncatedFlag
+        ? {
+            truncated: true,
+            note: `已写出进展（原长 ${origLen} 字，已自动截断至 ${PROGRESS_TEXT_MAX} 字上限，并在卡片上标了「已截断」；长背景请直接写在普通回复里）。`,
+          }
+        : {}),
+    };
   }
   if (hasQuestionsProp) {
     if (!Array.isArray(input.questions)) {
@@ -318,6 +337,7 @@ export interface CollabServiceDeps {
     displayText: string;
     mode: 'steer' | 'followUp';
     fromBotId: string;
+    deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
 }
 
@@ -366,6 +386,7 @@ export class CollabService {
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     fromConversationId?: string;
+    source?: 'bot' | 'user';
   }): Promise<{ ok: boolean; message: string }> {
     return this.deps.work.messageTask(input);
   }
@@ -567,31 +588,30 @@ export class CollabService {
       },
     });
     if (target.acpAgentId?.trim()) {
-      await conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: input.fromBotId,
-              to: target.id,
-              text: input.text,
-              direction: 'request',
-              at: now,
-            },
-          },
-        },
-        ctx,
-      );
-      await this.deps.deliverAcpBotMessage?.({
-        conversation,
-        conversationId: String(conversation.id),
-        bot: target,
-        modelPrompt: content,
-        displayText: input.text,
-        mode: input.mode,
-        fromBotId: input.fromBotId,
-      });
+      const entryData = {
+        from: input.fromBotId,
+        to: target.id,
+        text: input.text,
+        direction: 'request',
+        at: now,
+      };
+      if (this.deps.deliverAcpBotMessage) {
+        await this.deps.deliverAcpBotMessage({
+          conversation,
+          conversationId: String(conversation.id),
+          bot: target,
+          modelPrompt: content,
+          displayText: input.text,
+          mode: input.mode,
+          fromBotId: input.fromBotId,
+          deferredEntry: { kind: 'app.bot-message', data: entryData },
+        });
+      } else {
+        await conversation.submit(
+          { type: 'write', entry: { kind: 'app.bot-message', data: entryData } },
+          ctx,
+        );
+      }
     } else {
       await conversation.submit(
         {
@@ -739,6 +759,7 @@ export class CollabService {
       ...(workId ? { workId } : {}),
       kind: checked.kind,
       text: checked.text,
+      ...(checked.truncated ? { truncated: true } : {}),
       at: now,
       sourceConversationId: source,
       ...(checked.options ? { options: checked.options } : {}),
@@ -791,10 +812,10 @@ export class CollabService {
           ? `已在这条聊天挂出决定卡（${detail}）。卡片已直接向用户展示，不要再重复说明或补发消息，请直接结束本轮等待用户选择。${suffix}`
           : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : where === 'dm'
-          ? '已写到这条聊天。'
+          ? `已写到这条聊天。${suffix}`
           : where === 'parent'
-            ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
-            : '已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。';
+            ? `已写到上一级会话的工作卡，没有直接出现在用户的聊天里。${suffix}`
+            : `已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。${suffix}`;
     return {
       ok: true,
       code: 'written',

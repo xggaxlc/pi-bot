@@ -16,6 +16,7 @@ import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -27,6 +28,9 @@ import { renderPrompt } from '../prompts/render.js';
 const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
 const SPILL_CHUNK_BYTES = 256 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+export const BASH_OUTPUT_MAX_LINES = 400;
+export const BASH_OUTPUT_MAX_BYTES = 16 * 1024;
 
 /**
  * Argument names that only mean something on a tool that picks a machine (`remote_bash(machine=…)`, `env_list`,
@@ -233,7 +237,9 @@ export function createShellBashTool(
   const upstreamMeta = createBashTool();
   return {
     name: 'bash',
-    description: renderPrompt('tools/bash'),
+    // `prompts/tools/bash.md` has a `{{#if win32}}` block: only Windows gets the `cmd //c mklink` hint, POSIX renders
+    // the plain line it always had (the template throws on a missing variable, so both callers must pass it).
+    description: renderPrompt('tools/bash', { win32: process.platform === 'win32' }),
     parameters: obj(
       {
         command: str({ description: '要执行的 bash 命令' }),
@@ -242,7 +248,11 @@ export function createShellBashTool(
       { open: true },
     ),
     structuredOutputSchema: upstreamMeta.structuredOutputSchema,
-    outputLimits: upstreamMeta.outputLimits,
+    outputLimits: {
+      retain: 'tail' as const,
+      maxLines: BASH_OUTPUT_MAX_LINES,
+      maxBytes: BASH_OUTPUT_MAX_BYTES,
+    },
     async execute(
       args: { command: string; timeout?: number; [key: string]: unknown },
       api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
@@ -256,7 +266,7 @@ export function createShellBashTool(
         const machine = foreign.find(({ name }) => name === 'machine')?.value ?? foreign[0].value;
         const text = [
           `检测到 ${received}：bash 只在本机执行，本条命令**未执行**（没有任何副作用）。`,
-          `remote_bash 是延迟载入工具，不在当轮工具列表里：先 tool_search("remote")，再调用 remote_bash(machine=${echoValue(machine)}, command=…)。`,
+          `请直接调用 remote_bash(machine=${echoValue(machine)}, command=...)。`,
           `如果本来就想在本机执行，去掉 ${foreign.map(({ name }) => name).join(' / ')} 重新调用即可。`,
         ].join('\n');
         return { output: [{ type: 'text' as const, text }], isError: true };
@@ -275,6 +285,9 @@ export function createShellBashTool(
           delete execution.env.PI_BOT_PASSWORD;
           const scope = await resolveExecutionScope(services, execApi, execContext);
           if (!scope.botId || !scope.isLocal) return;
+          // P6 (opt-in, `PI_BOT_SHELL_ISOLATION=1`): HOME is the conversation's workspace, not the host profile;
+          // with the switch off this is a no-op and HOME stays the real user profile. See `runtime/shell-isolation.ts`.
+          applyShellIsolation(execution.env, execution.cwd);
           const { env, values } = resolveBotSecretsForExecution(scope.botId);
           Object.assign(execution.env, env);
           if (values.length > 0) {
@@ -344,13 +357,34 @@ export function createShellBashTool(
 
       try {
         const res = await base.execute({ ...args, timeout: seconds }, wrappedApi, context);
+        if ('kind' in res) {
+          finalizeSpills();
+          return res;
+        }
         const structured = res.structuredOutput as { fullOutputPath?: unknown } | undefined;
         if (typeof structured?.fullOutputPath === 'string' && structured.fullOutputPath) {
           spillPaths.add(structured.fullOutputPath);
         }
         const failedSpillPaths = finalizeSpills();
         const sanitized = stripFailedSpillPaths(res, failedSpillPaths);
-        return redactValue(sanitized, needles);
+        const redacted = redactValue(sanitized, needles);
+        const finalStructured = redacted.structuredOutput as
+          | { truncated?: unknown; fullOutputPath?: unknown }
+          | undefined;
+        if (finalStructured?.truncated === true && !finalStructured.fullOutputPath) {
+          return {
+            ...redacted,
+            diagnostics: [
+              ...(redacted.diagnostics ?? []),
+              {
+                severity: 'info' as const,
+                code: 'output_truncated',
+                message: '[输出已截断至最后 400 行 / 16KB；可用管道过滤或重定向到文件后用 read 查看]',
+              },
+            ],
+          };
+        }
+        return redacted;
       } catch (error) {
         finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {

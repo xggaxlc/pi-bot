@@ -295,16 +295,7 @@ export class AcpAuthFlow {
         await spawned.close();
         if (this.isCancelled(attempt)) return;
 
-        const status = await this.manager.probeAgent(attempt.agentId, attempt.customPath);
-        if (this.isCancelled(attempt)) return;
-        if (status.needsAuth) {
-          attempt.status = 'error';
-          attempt.error = status.error || '授权流程已结束，但校验登录状态仍未通过';
-          return;
-        }
-        attempt.agentStatus = status;
-        attempt.status = 'authorized';
-        attempt.promptMessage = '授权成功，ACP 智能体已就绪。';
+        await this.finalizeSuccessfulAuth(attempt, '授权流程已结束，但校验登录状态仍未通过');
       } catch (error) {
         if (this.isCancelled(attempt)) return;
         attempt.status = 'error';
@@ -313,6 +304,29 @@ export class AcpAuthFlow {
         await closeSpawned?.();
       }
     })();
+  }
+
+  /**
+   * 授权步骤完成后立即清理该智能体的旧热会话进程，再通过全新探测确认已就绪。
+   * 外部 CLI（如 `agy acp`）只在进程启动时加载凭据到内存；若保留旧热会话，已有对话在切换账号后仍会继续命中旧账号。
+   */
+  private async finalizeSuccessfulAuth(
+    attempt: ActiveAuthAttempt,
+    unauthFallbackMessage: string,
+  ): Promise<void> {
+    await this.manager.closeSessionsForAgent(attempt.agentId);
+    if (this.isCancelled(attempt)) return;
+
+    const status = await this.manager.probeAgent(attempt.agentId, attempt.customPath);
+    if (this.isCancelled(attempt)) return;
+    if (status.needsAuth) {
+      attempt.status = 'error';
+      attempt.error = status.error || unauthFallbackMessage;
+      return;
+    }
+    attempt.agentStatus = status;
+    attempt.status = 'authorized';
+    attempt.promptMessage = '授权成功，ACP 智能体已就绪。';
   }
 
   private async launchTerminalAuth(
@@ -393,20 +407,13 @@ export class AcpAuthFlow {
         }
         if (code === 0) {
           try {
-            const status = await this.manager.probeAgent(attempt.agentId, attempt.customPath);
-            if (this.isCancelled(attempt)) return;
-            if (status.needsAuth) {
-              attempt.status = 'error';
-              attempt.error = status.error || '登录进程退出成功，但重新检测仍提示未授权';
-            } else {
-              attempt.agentStatus = status;
-              attempt.status = 'authorized';
-              attempt.promptMessage = '授权成功，ACP 智能体已就绪。';
-            }
+            await this.finalizeSuccessfulAuth(attempt, '登录进程退出成功，但重新检测仍提示未授权');
           } catch (probeErr) {
-            attempt.status = 'error';
-            attempt.error =
-              probeErr instanceof AcpClientError ? probeErr.message : String(probeErr);
+            if (!this.isCancelled(attempt)) {
+              attempt.status = 'error';
+              attempt.error =
+                probeErr instanceof AcpClientError ? probeErr.message : String(probeErr);
+            }
           }
         } else {
           const hint = lastMeaningfulLine(attempt.terminalOutputTail ?? '');

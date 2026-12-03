@@ -1,5 +1,5 @@
-import fs from 'node:fs';
 import path from 'node:path';
+import { isPathInside, realpathIfExists, resolveCanonicalPath, samePath } from '../../domain/path-normalize.js';
 
 export interface SecretsGuard {
   isHiddenAbs: (absPath: string) => boolean;
@@ -7,12 +7,19 @@ export interface SecretsGuard {
   isHiddenRel: (absRoot: string, relPath: string) => boolean;
 }
 
+/**
+ * Absolute real-path form of `target`: the part that already exists is resolved (symlinks, 8.3 short names and case
+ * are all normalised by `path-normalize.ts`, which is what makes a home-directory path written in short-name form
+ * compare equal to the long-name spelling of itself), and a not-yet-created tail is appended verbatim.
+ *
+ * The tail is appended, never dropped. Falling back to the nearest existing *ancestor* is right for "where will this
+ * be created", but wrong for a protected target: it turns a protected file that usually does not exist (the
+ * `auth.<…>` file sitting next to the data directory) into its parent directory, and a protected root that wide hides
+ * every workspace below it — `list_dir` answered `(empty)` and `grep`/`glob` answered `permission_denied` for the
+ * whole production layout, where every Bot workspace lives under the data directory.
+ */
 export function tryRealpath(target: string): string {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    return path.resolve(target);
-  }
+  return realpathIfExists(target) ?? resolveCanonicalPath(target);
 }
 
 export async function createSecretsGuard(envId: string): Promise<SecretsGuard> {
@@ -23,38 +30,30 @@ export async function createSecretsGuard(envId: string): Promise<SecretsGuard> {
       isHiddenRel: () => false,
     };
   }
-  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
-  const normCmp = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
   const { PATHS } = await import('../../config.js');
   const secretsPath = path.resolve(PATHS.secrets);
   const secretsRealPath = tryRealpath(secretsPath);
   const authPasswordPath = path.resolve(PATHS.data, 'auth.password');
   const authPasswordRealPath = tryRealpath(authPasswordPath);
 
-  const isEqualOrChild = (candidate: string, root: string): boolean => {
-    const a = normCmp(candidate);
-    const b = normCmp(root);
-    const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
-    return a === b || a.startsWith(withSep);
-  };
+  /**
+   * Two protected targets, deliberately with two different comparison rules (both spelled out in `path-normalize.ts`):
+   *
+   * - the secrets directory is protected *as a tree* — every credential file below it is secret, existing or not;
+   * - the `auth.<…>` file is protected *as a single file* — equality only, in whatever spelling the caller used (8.3
+   *   short name, case, forward slashes, extended-length prefix). Containment on that path is what widened the guard
+   *   to `PATHS.data`, because the file itself normally does not exist.
+   */
+  const isHidden = (candidate: string): boolean =>
+    isPathInside(secretsPath, candidate) ||
+    isPathInside(secretsRealPath, candidate) ||
+    samePath(authPasswordPath, candidate) ||
+    samePath(authPasswordRealPath, candidate);
 
   const isHiddenAbs = (absPath: string): boolean => {
     const resolved = path.resolve(absPath);
-    if (
-      isEqualOrChild(resolved, secretsPath) ||
-      isEqualOrChild(resolved, secretsRealPath) ||
-      normCmp(resolved) === normCmp(authPasswordPath) ||
-      normCmp(resolved) === normCmp(authPasswordRealPath)
-    ) {
-      return true;
-    }
-    const real = tryRealpath(resolved);
-    return (
-      isEqualOrChild(real, secretsPath) ||
-      isEqualOrChild(real, secretsRealPath) ||
-      normCmp(real) === normCmp(authPasswordPath) ||
-      normCmp(real) === normCmp(authPasswordRealPath)
-    );
+    if (isHidden(resolved)) return true;
+    return isHidden(tryRealpath(resolved));
   };
 
   return {

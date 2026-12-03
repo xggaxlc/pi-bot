@@ -114,6 +114,7 @@ const todoUpdate = defineTool({
 
 const todoRead = defineTool({
   name: 'todo_read',
+  deferred: true,
   description: renderPrompt('tools/todo_read'),
   parameters: obj({}),
   execute: async (_args, api, ctx) => {

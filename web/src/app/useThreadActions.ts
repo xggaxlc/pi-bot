@@ -6,7 +6,18 @@ import { nextTopicSeqAfterLocalReset, transcriptWatermark } from '../lib/transcr
 import { evictCachedTranscript } from '../lib/transcriptCache';
 import { normalizeForCompare } from '../store/reducers';
 import { store } from '../store/state';
-import type { ApprovalRequest, CompactionPolicy, MessageReply, SendMode, ThreadEntry } from '../types';
+import type {
+  ApprovalRequest,
+  BeginEditQueueItemResult,
+  CompactionPolicy,
+  EditableQueuedMessage,
+  MessageReply,
+  QueuedEditAnchor,
+  ReinsertQueueItemResult,
+  SendMode,
+  ThreadAttachment,
+  ThreadEntry,
+} from '../types';
 import {
   releaseTempMedia,
   setCompaction,
@@ -27,7 +38,14 @@ export function useThreadActions(params: {
   const { activeBotId, conversationId, loadTopics } = params;
 
   const handleSendMessage = useCallback(
-    async (text: string, mode?: SendMode, files?: File[], reply?: MessageReply, stagedUploads?: string[]) => {
+    async (
+      text: string,
+      mode?: SendMode,
+      files?: File[],
+      reply?: MessageReply,
+      stagedUploads?: string[],
+      existingAttachments?: ThreadAttachment[],
+    ) => {
       if (!activeBotId) return;
 
       const currentLive = store.get().threads.live;
@@ -35,10 +53,16 @@ export function useThreadActions(params: {
       const chosenMode: SendMode | undefined = mode || (isRunning ? 'followUp' : undefined);
       const shown = displayMessage(
         text,
-        (files ?? []).map((file) => ({
-          name: file.name,
-          kind: classifyFile(file) === 'image' ? ('image' as const) : ('text' as const),
-        })),
+        [
+          ...(existingAttachments ?? []).map((att) => ({
+            name: att.name,
+            kind: att.kind === 'image' ? ('image' as const) : ('text' as const),
+          })),
+          ...(files ?? []).map((file) => ({
+            name: file.name,
+            kind: classifyFile(file) === 'image' ? ('image' as const) : ('text' as const),
+          })),
+        ],
       );
 
       if (isRunning && chosenMode !== 'interrupt') {
@@ -52,6 +76,16 @@ export function useThreadActions(params: {
           };
         });
       } else {
+        const tempImages: ThreadAttachment[] = [
+          ...(existingAttachments ?? []).filter((att) => att.kind === 'image' && Boolean(att.url)),
+          ...(files ?? [])
+            .filter((file) => classifyFile(file) === 'image')
+            .map((file) => ({
+              name: file.name,
+              kind: 'image' as const,
+              url: URL.createObjectURL(file),
+            })),
+        ];
         const tempUserEntry: ThreadEntry = {
           id: `temp-${Date.now()}`,
           conversationId: conversationId || '',
@@ -61,13 +95,7 @@ export function useThreadActions(params: {
           reply,
           ts: Date.now(),
           seq: Number.MAX_SAFE_INTEGER,
-          attachments: (files ?? [])
-            .filter((file) => classifyFile(file) === 'image')
-            .map((file) => ({
-              name: file.name,
-              kind: 'image' as const,
-              url: URL.createObjectURL(file),
-            })),
+          attachments: tempImages,
         };
         setEntries((prev) => [...prev, tempUserEntry]);
         if (chosenMode === 'interrupt') {
@@ -81,6 +109,7 @@ export function useThreadActions(params: {
           mode: chosenMode,
           threadId: conversationId || undefined,
           stagedUploads,
+          existingAttachments,
           replyToEntryId: reply?.entryId,
         });
 
@@ -113,6 +142,13 @@ export function useThreadActions(params: {
   const handleSteerQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`,
+        { method: 'POST' },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出或当前智能体不支持干预');
+      }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
         return {
@@ -120,13 +156,6 @@ export function useThreadActions(params: {
           queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
         };
       });
-      try {
-        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
-          method: 'POST',
-        });
-      } catch (err: unknown) {
-        console.error('Steer failed:', err);
-      }
     },
     [conversationId],
   );
@@ -134,6 +163,13 @@ export function useThreadActions(params: {
   const handleCancelQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`,
+        { method: 'DELETE' },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出');
+      }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
         return {
@@ -141,13 +177,6 @@ export function useThreadActions(params: {
           queue: prev.queue.filter((item) => item.id !== submissionId),
         };
       });
-      try {
-        await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-          method: 'DELETE',
-        });
-      } catch (err: unknown) {
-        console.error('Cancel queue failed:', err);
-      }
     },
     [conversationId],
   );
@@ -161,6 +190,20 @@ export function useThreadActions(params: {
       if (!conversationId) return;
       const next = text.trim();
       if (!next) return;
+      const res = await api<{ ok: boolean }>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`,
+        {
+          method: 'PATCH',
+          body: {
+            text: next,
+            keepImageUrls: options?.keepImageUrls,
+            removeImageNames: options?.removeImageNames,
+          },
+        },
+      );
+      if (!res?.ok) {
+        throw new Error('该消息可能已发出，无法修改');
+      }
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
         return {
@@ -177,13 +220,88 @@ export function useThreadActions(params: {
           }),
         };
       });
-      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-        method: 'PATCH',
-        body: {
-          text: next,
-          keepImageUrls: options?.keepImageUrls,
-          removeImageNames: options?.removeImageNames,
+    },
+    [conversationId],
+  );
+
+  const handleBeginEditQueue = useCallback(
+    async (submissionId: string): Promise<EditableQueuedMessage> => {
+      if (!conversationId) {
+        throw new Error('当前会话尚未就绪');
+      }
+      const res = await api<BeginEditQueueItemResult>(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/begin-edit`,
+        { method: 'POST' },
+      );
+      if (!res?.ok) {
+        if (res && 'reason' in res && res.reason === 'already_placed') {
+          throw new Error('该消息已发出，无法编辑');
+        }
+        if (res && 'reason' in res && res.reason === 'not_editable') {
+          throw new Error('该消息不支持编辑');
+        }
+        throw new Error('该消息已不存在，无法编辑');
+      }
+      setLiveState((prev) => {
+        if (!prev?.queue) return prev;
+        return {
+          ...prev,
+          queue: prev.queue.filter((item) => item.id !== submissionId),
+        };
+      });
+      return res.item;
+    },
+    [conversationId],
+  );
+
+  const handleReinsertQueue = useCallback(
+    async (input: {
+      conversationId?: string;
+      text: string;
+      mode?: 'steer' | 'followUp';
+      existingAttachments?: ThreadAttachment[];
+      stagedUploads?: string[];
+      replyToEntryId?: string;
+      anchor?: QueuedEditAnchor;
+      onlyIfBusy?: boolean;
+    }): Promise<ReinsertQueueItemResult> => {
+      const targetCid = input.conversationId || conversationId;
+      if (!targetCid) {
+        throw new Error('当前会话尚未就绪');
+      }
+      const res = await api<ReinsertQueueItemResult>(
+        `/api/threads/${encodeURIComponent(targetCid)}/queue/reinsert`,
+        {
+          method: 'POST',
+          body: {
+            text: input.text,
+            mode: input.mode,
+            existingAttachments: input.existingAttachments,
+            stagedUploads: input.stagedUploads,
+            replyToEntryId: input.replyToEntryId,
+            anchor: input.anchor,
+            onlyIfBusy: input.onlyIfBusy,
+          },
         },
+      );
+      if (!res?.ok) {
+        throw new Error('放回队列失败');
+      }
+      return res;
+    },
+    [conversationId],
+  );
+
+  /**
+   * 清掉「编辑中的排队消息」服务端留底（N1）：用户选了保留在输入框 / 放弃之后，这条消息不再属于队列，
+   * 下次打开会话不该再被恢复一次。
+   */
+  const handleClearQueueEditDraft = useCallback(
+    async (targetCid?: string) => {
+      const cid = targetCid || conversationId;
+      if (!cid) return;
+      await api<{ ok: boolean }>(`/api/threads/${encodeURIComponent(cid)}/queue/edit-draft`, {
+        method: 'DELETE',
       });
     },
     [conversationId],
@@ -192,10 +310,13 @@ export function useThreadActions(params: {
   const handleInterruptQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
-      await api(
+      const res = await api<{ ok: boolean }>(
         `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
         { method: 'POST' },
       );
+      if (!res?.ok) {
+        throw new Error('该消息可能已在执行或已发出');
+      }
     },
     [conversationId],
   );
@@ -319,6 +440,9 @@ export function useThreadActions(params: {
     handleSendMessage,
     handleSteerQueue,
     handleCancelQueue,
+    handleBeginEditQueue,
+    handleClearQueueEditDraft,
+    handleReinsertQueue,
     handleEditQueue,
     handleInterruptQueue,
     handleSaveCompaction,

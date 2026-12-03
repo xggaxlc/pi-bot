@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { FileText, Image as ImageIcon, Loader2, RotateCcw, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
-import type { ThreadAttachment } from '../../types';
+import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { MAX_IMAGE_EDGE } from '../../lib/attachments';
 import { PREPARING_LABEL, type PendingAttachment } from '../../lib/attachmentQueue';
 
@@ -12,7 +12,18 @@ export interface PendingAttachmentListProps {
   onPreviewBroken: (id: string) => void;
   onRemove: (id: string) => void;
   onRetryUpload: (id: string) => void;
-  onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+  onOpenLightbox?: (images: LightboxImage[], index: number) => void;
+}
+
+/** 待发列表点开大图时附带真实待传文件对象（处理中阶段预览本身已是原图），由 Lightbox 按需建链并回收。 */
+export function buildPendingLightboxImages(items: readonly PendingAttachment[]): LightboxImage[] {
+  return items
+    .filter((item) => Boolean(item.previewUrl))
+    .map((item) => ({
+      name: item.file.name,
+      url: item.previewUrl!,
+      ...(item.preparing || item.existingAttachment ? {} : { fullBlob: item.file }),
+    }));
 }
 
 /**
@@ -60,12 +71,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
                     type="button"
                     onClick={() => {
                       if (imageIndex >= 0 && onOpenLightbox) {
-                        const images: ThreadAttachment[] = previewable.map((f) => ({
-                          name: f.file.name,
-                          kind: 'image' as const,
-                          url: f.previewUrl!,
-                        }));
-                        onOpenLightbox(images, imageIndex);
+                        onOpenLightbox(buildPendingLightboxImages(previewable), imageIndex);
                       }
                     }}
                     className="cursor-zoom-in block flex-shrink-0"

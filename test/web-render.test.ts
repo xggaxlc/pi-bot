@@ -113,14 +113,14 @@ test('工具卡：通用工具调用渲染成工具名 + 状态的卡片，正�
     ]),
   );
 
-  assert.match(failed, /终端命令调用/, 'bash 的工具名被翻成人话');
+  assert.match(failed, /执行本地命令/, 'bash 的工具名被翻成人话');
   assert.match(failed, /失败/, 'entry.failed → 红色「失败」');
   assert.equal(failed.includes('npm test -- --watch'), false, '折叠态不渲染工具输出');
 
   const succeeded = await renderUi(
     list([entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: 'ok', failed: false })]),
   );
-  assert.match(succeeded, /文件读取/);
+  assert.match(succeeded, /读取文件/);
   assert.match(succeeded, /完成/);
 });
 

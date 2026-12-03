@@ -71,8 +71,8 @@ test('已完成的工具条目没有输出时不出现「详情」入口，也�
   // 只有真有输出的那条（read）带「详情」；空输出的 bash 是静态行。
   assert.equal(occurrences(html, '详情'), 1, '没有输出的完成项不该出现「详情」入口');
   // 两条都在（不是整行被吞掉），空的那条只剩工具名 + 状态。
-  assert.equal(occurrences(html, '终端命令调用'), 1);
-  assert.equal(occurrences(html, '文件读取'), 1);
+  assert.equal(occurrences(html, '执行本地命令'), 1);
+  assert.equal(occurrences(html, '读取文件'), 1);
   assert.ok(html.includes('完成'));
   // 折叠状态下的详情块本就不画；这里额外保证没有内容时不会因为「可展开」而留下容器。
   assert.equal(occurrences(html, 'bg-[#191816]'), 0);
@@ -153,7 +153,7 @@ test('ToolExecutionCard：没有输出时不给「详情」，也不画空的黑
   assert.equal(occurrences(empty, '详情'), 0);
   assert.equal(occurrences(empty, 'bg-[#191816]'), 0);
   // 静态行仍然显示工具名与状态，只是不可展开。
-  assert.ok(empty.includes('终端命令调用'));
+  assert.ok(empty.includes('执行本地命令'));
   assert.ok(empty.includes('完成'));
   assert.ok(!empty.includes('cursor-pointer'), '没有内容就不该是可点的行');
 

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
@@ -9,6 +9,11 @@ import { cn } from '../../lib/utils';
 export interface LightboxImage {
   url: string;
   name?: string;
+  /**
+   * 可选的高清文件对象（如待发附件区的已处理图片）：缩略图仍用小图 URL 省内存，
+   * 仅在弹窗展示该张图时按需生成 Object URL，切换或关闭后立即回收。
+   */
+  fullBlob?: Blob;
 }
 
 interface ImageLightboxProps {
@@ -30,8 +35,33 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
   const current = open ? currentTarget?.image : currentPresence.value?.image;
   const displayIndex = open ? index : (currentPresence.value?.index ?? null);
   const multiple = images.length > 1;
+  const activeBlob = present && current?.fullBlob instanceof Blob ? current.fullBlob : null;
+  const [fullPreview, setFullPreview] = useState<{ blob: Blob; url: string } | null>(null);
+
+  useEffect(() => {
+    if (!activeBlob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      setFullPreview(null);
+      return;
+    }
+    let created: string | null = null;
+    try {
+      created = URL.createObjectURL(activeBlob);
+      setFullPreview({ blob: activeBlob, url: created });
+    } catch {
+      setFullPreview(null);
+    }
+    return () => {
+      if (created && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(created);
+      }
+    };
+  }, [activeBlob]);
 
   if (!present) return null;
+
+  const displayUrl = current
+    ? (fullPreview && fullPreview.blob === activeBlob ? fullPreview.url : current.url)
+    : '';
 
   const move = (step: number) => {
     if (index === null || !multiple) return;
@@ -65,7 +95,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
             {current && (
               <Hint label="在新标签打开原图">
                 <a
-                  href={attachmentDownloadHref(current.url, current.name)}
+                  href={attachmentDownloadHref(displayUrl, current.name)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors text-[11px] font-medium"
@@ -100,7 +130,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
           {current && (
             <img
               key={current.url}
-              src={current.url}
+              src={displayUrl}
               alt={current.name ?? ''}
               className={cn(
                 'object-contain max-h-[88vh] max-w-[92vw] rounded-[var(--radius-md)] select-none',

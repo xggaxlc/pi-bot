@@ -66,11 +66,8 @@ interface AllowedRepeat {
 }
 
 const ALLOWED: readonly AllowedRepeat[] = [
-  {
-    text: '完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。',
-    reason:
-      'K-d §4 有意共用常量 SKILL_SAVE_HINT（src/domain/skills-index.ts:30）：索引那句与 skill_save 的描述逐字同源，就是为了不许说法漂移；删 system 那句会让索引不再提示保存技能，删 description 那句是改工具描述（T-f 的范围）',
-  },
+  // `skill_save` 在 tool-tiering PR 中改成 `deferred: true`，其工具描述不再进入黄金快照 `tools` 数组；
+  // `SKILL_SAVE_HINT` 只留在 `system · skills` 与延迟加载后的 `skill_save` 描述中，快照里已无 system↔description 重叠。
   // 「上图 / 附件 / 截图见上」那条在 T-f 段 1（D212）删掉了：§2.4 把 `prompts/tools/send_file.md` 里那句收掉，
   // 只剩 `prompts/kernel/send-file.md` 一处，重复消失后这条名单条目就过期了（`允许名单不是摆设` 会把它抓出来）。
 ];
@@ -413,10 +410,12 @@ test('子串栏：含汉字、连续 ≥10 字的片段不许同时出现在 sys
 test('允许名单不是摆设：每条豁免都仍被检出、两边都还在；检测器也没瞎', () => {
   const snapshots = readSnapshots(SNAPSHOTS);
   const conflicts = findConflicts(snapshots);
-  assert.ok(
-    conflicts.length > 0,
-    '五份快照里一处重复都没检出：检测器的解析大概坏了，先修它（别把「0 处」当成好事）',
-  );
+  if (ALLOWED.length > 0) {
+    assert.ok(
+      conflicts.length > 0,
+      '五份快照里一处重复都没检出：检测器的解析大概坏了，先修它（别把「0 处」当成好事）',
+    );
+  }
 
   const problems: string[] = [];
   for (const entry of ALLOWED) {
@@ -511,14 +510,14 @@ test('失败信息能指到源文件:行号（红了要能直接去删，不用�
   assert.match(picture, /test\/__snapshots__\/prompts\/assistant-dm\.txt:\d+/, picture);
 
   // 共用常量那一条：原文只在常量定义里写一次，description 由 `prompts/tools/skill_save.md` 的 `{{hint}}` 代入
-  // `SKILL_SAVE_HINT` 拼出来 —— 这正是它进允许名单的理由（K-d §4），所以这里顺带把「还在共用同一个常量」也锁住。
-  const hint = sourceHits(ALLOWED[0].text).join('\n');
+  // `SKILL_SAVE_HINT` 拼出来（K-d §4），所以这里顺带把「还在共用同一个常量」也锁住。
+  const hint = sourceHits('export const SKILL_SAVE_HINT =').join('\n');
   assert.match(hint, /src\/domain\/skills-index\.ts:\d+/, hint);
   const skillsPlugin = fs.readFileSync(path.join(REPO_ROOT, 'src/plugins/skills.ts'), 'utf-8');
   assert.match(
     skillsPlugin,
     /renderPrompt\('tools\/skill_save', \{ hint: SKILL_SAVE_HINT \}\)/,
-    'skill_save 的描述不再用 SKILL_SAVE_HINT 拼了：允许名单里那条的理由要跟着重写',
+    'skill_save 的描述不再用 SKILL_SAVE_HINT 拼了',
   );
 });
 

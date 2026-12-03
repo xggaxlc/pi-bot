@@ -12,13 +12,20 @@ import { importWeb } from './helpers/web.js';
  * 1. 后端单独查来的 `specEntry` 优先，且按 **id** 排重，不会在轨迹里再出现一次；
  * 2. 轮询 / 首屏拿回的最新一页是**并集**落地，绝不替换已经翻到的更早记录。
  */
-const { selectExecutionView } = await importWeb<{
-  selectExecutionView: (
+const { selectExecutionTimeline } = await importWeb<{
+  selectExecutionTimeline: (
     entries: Entry[] | null | undefined,
     options?: { showThinking?: boolean; showTools?: boolean },
     specEntry?: Entry | null,
-  ) => { spec: string; handoffId: string | null; trace: Entry[] };
+  ) => {
+    rows: Array<{ entry: Entry; roundStart: boolean }>;
+    spec: string;
+    roundStartId: string | null;
+    openerOffWindow: boolean;
+  };
 }>('lib/taskExecutionView');
+
+const ids = (view: { rows: Array<{ entry: Entry }> }): string[] => view.rows.map((row) => row.entry.id);
 
 const { applyExecutionWindow, applyEarlierPage, applyExecutionPoll } = await importWeb<{
   applyExecutionWindow: (loaded: Entry[], incoming: Entry[]) => Entry[];
@@ -59,44 +66,47 @@ const windowTail = (): Entry[] => [
   entry({ id: 's503', role: 'assistant', text: '步骤 502' }),
 ];
 
-test('specEntry fills the Spec card even when the window has no instruction at all', () => {
-  const view = selectExecutionView(windowTail(), {}, SPEC);
-  assert.equal(view.spec, SPEC.text, 'Spec 不该依赖窗口里有没有那条指令');
-  assert.equal(view.handoffId, 'spec');
-  assert.deepEqual(
-    view.trace.map((e) => e.id),
-    ['s501', 's502', 's503'],
-    '轨迹就是窗口里的步骤，不会被塞进 Spec 那条',
-  );
+test('specEntry still identifies the round opener when the window has no instruction at all', () => {
+  const view = selectExecutionTimeline(windowTail(), {}, SPEC);
+  assert.equal(view.spec, SPEC.text, 'Spec 不依赖窗口里有没有那条指令');
+  assert.equal(view.roundStartId, 'spec');
+  assert.equal(view.openerOffWindow, true, 'opener 不在窗口里：控制台在时间线顶端补一条带「本轮开始」标记的委派方消息');
+  assert.deepEqual(ids(view), ['s501', 's502', 's503'], '时间线就是窗口里的步骤，不会被塞进 Spec 那条');
 });
 
-test('specEntry that is also inside the window shows up exactly once', () => {
-  // 同一条记录在窗口里是另一个对象：按引用排不掉，按 id 才排得掉。
+test('specEntry that is also inside the window is drawn once, in place, with the marker', () => {
+  // 同一条记录在窗口里是另一个对象：按引用认不出来，按 id 才认得。
   const inWindow = { ...SPEC };
-  const view = selectExecutionView([inWindow, ...windowTail()], {}, SPEC);
+  const view = selectExecutionTimeline([inWindow, ...windowTail()], {}, SPEC);
   assert.equal(view.spec, SPEC.text);
-  assert.equal(
-    view.trace.filter((e) => e.id === 'spec').length,
-    0,
-    'Spec 已经在卡片上，轨迹里不能再画一遍',
+  assert.equal(view.openerOffWindow, false, 'opener 已经在窗口里，顶端不许再补一条（否则 Spec 出现两次）');
+  assert.deepEqual(ids(view), ['spec', 's501', 's502', 's503']);
+  assert.deepEqual(
+    view.rows.filter((row) => row.roundStart).map((row) => row.entry.id),
+    ['spec'],
   );
-  assert.deepEqual(view.trace.map((e) => e.id), ['s501', 's502', 's503']);
 });
 
-test('the real first instruction wins over a later one that happens to be in the window', () => {
-  // 窗口里有中途追加的指示：旧逻辑会把它当 Spec（因为窗口里找不到首条），新逻辑显示真正的首条。
+test('the real round opener wins over a later instruction that happens to be in the window', () => {
+  // 窗口里只有中途纠偏：旧逻辑会把它当 Spec（因为窗口里找不到首条），新逻辑认后端给的那条 opener。
   const addendum = entry({ id: 's504', role: 'user', text: '顺带把测试补上。' });
-  const view = selectExecutionView([...windowTail(), addendum], {}, SPEC);
-  assert.equal(view.spec, SPEC.text, 'Spec 是首条指令，不是窗口里遇到的第一条');
-  assert.deepEqual(view.trace.map((e) => e.id), ['s501', 's502', 's503', 's504']);
+  const view = selectExecutionTimeline([...windowTail(), addendum], {}, SPEC);
+  assert.equal(view.spec, SPEC.text, 'Spec 是本轮的 opener，不是窗口里遇到的第一条指令');
+  assert.equal(view.roundStartId, 'spec');
+  assert.deepEqual(ids(view), ['s501', 's502', 's503', 's504'], '窗口里的纠偏仍在时间线上（委派方消息）');
+  assert.deepEqual(
+    view.rows.filter((row) => row.roundStart),
+    [],
+    'opener 不在窗口里时，没有任何一条窗口内的指令被错标成本轮开始',
+  );
 });
 
 test('omitted specEntry (undefined): fall back to the window (unchanged behaviour for legacy callers)', () => {
   const withInstruction = [SPEC, ...windowTail()];
-  const view = selectExecutionView(withInstruction, {});
+  const view = selectExecutionTimeline(withInstruction, {});
   assert.equal(view.spec, SPEC.text);
-  assert.equal(view.handoffId, 'spec');
-  assert.deepEqual(view.trace.map((e) => e.id), ['s501', 's502', 's503']);
+  assert.equal(view.roundStartId, 'spec');
+  assert.deepEqual(ids(view), ['spec', 's501', 's502', 's503']);
 });
 
 test('explicit null specEntry: keep Spec missing and preserve instructions inside the trace (#471)', () => {
@@ -110,13 +120,18 @@ test('explicit null specEntry: keep Spec missing and preserve instructions insid
   const midRunAddendum = entry({ id: 's504', seq: 504, role: 'user', text: '中途追加的一句提示' });
   const withInstructions = [otherTaskInstruction, ...windowTail(), midRunAddendum];
 
-  const view = selectExecutionView(withInstructions, {}, null);
+  const view = selectExecutionTimeline(withInstructions, {}, null);
   assert.equal(view.spec, '', '后端明确返回 specEntry: null 时，不能从窗口里借一条指令冒充执行目标');
-  assert.equal(view.handoffId, null);
+  assert.equal(view.roundStartId, null);
   assert.deepEqual(
-    view.trace.map((e) => e.id),
+    view.rows.filter((row) => row.roundStart),
+    [],
+    '没有「本轮开始」标记',
+  );
+  assert.deepEqual(
+    ids(view),
     ['other-req', 's501', 's502', 's503', 's504'],
-    '未被认作 Spec 的原始指令必须保留在执行轨迹里，不能被静默吞掉',
+    '未被认作 opener 的原始指令必须保留在时间线里，不能被静默吞掉',
   );
 });
 

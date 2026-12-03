@@ -186,11 +186,13 @@ export class MemoryStore {
       }
       // 02-spec §6: past 80%, a non-UI `add` merges instead of growing the file. `ui` may add up to the hard limit.
       if (actor.source !== 'ui' && entries.length > 0 && current.used >= Math.floor(current.limit * CAPACITY_REPLACE_ONLY_RATIO)) {
+        const candidates = topLongestEntriesSummary(entries);
         return {
           ok: false,
           message:
             `已用 ${current.used}/${current.limit}（≥${CAPACITY_REPLACE_ONLY_PCT}%）：` +
-            '新增被拒绝。请先用 replace 合并同主题的已有条目，或先把细节写进主题文件（memory_files）再删掉被合并的条目。',
+            '新增被拒绝。请先用 replace 合并同主题的已有条目，或先把细节写进主题文件（memory_files）再删掉被合并的条目。' +
+            (candidates ? `\n可优先合并/精简的最长条目：\n${candidates}` : ''),
           view: current,
         };
       }
@@ -401,7 +403,10 @@ export class MemoryStore {
     }
     const limits = this.limitsFor(bot);
     if (text.length > limits.topicFile) {
-      return { ok: false, message: `主题文件单篇上限 ${limits.topicFile} 字符，当前 ${text.length}，请拆分。` };
+      return {
+        ok: false,
+        message: `主题文件单篇上限 ${limits.topicFile} 字符，当前 ${text.length}（超出 ${text.length - limits.topicFile} 字符）。请拆分为两个主题文件，或先精简后再写。`,
+      };
     }
     const files = this.listTopicFiles(scope, bot);
     const target = safeTopicName(name);
@@ -544,6 +549,24 @@ function composeEntry(body: string, meta: EntryMeta): string {
 
 function listedBodies(entries: readonly string[]): string {
   return entries.map((entry, index) => `${index + 1}. ${entryBody(entry)}`).join('\n');
+}
+
+function topLongestEntriesSummary(entries: readonly string[], maxCount = 2): string {
+  const parsed = entries.map((raw) => {
+    const body = entryBody(raw);
+    const pinned = entryMeta(raw)?.pin === true;
+    return { body, length: body.length, pinned };
+  });
+  const nonPinned = parsed.filter((item) => !item.pinned);
+  const candidates = nonPinned.length > 0 ? nonPinned : parsed;
+  const top = [...candidates].sort((a, b) => b.length - a.length).slice(0, maxCount);
+  return top
+    .map((item, idx) => {
+      const normalized = item.body.replace(/\s+/g, ' ');
+      const preview = normalized.length > 40 ? `${normalized.slice(0, 40)}…` : normalized;
+      return `${idx + 1}. (${item.length} 字${item.pinned ? ', pin' : ''}) ${preview}`;
+    })
+    .join('\n');
 }
 
 /** The one line a successful L1 write contributes to the Bot's journal (M-d). */

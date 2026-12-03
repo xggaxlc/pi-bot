@@ -264,6 +264,16 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
   const queueBad = await jsonReq('/api/threads/1/queue/sub-1', 'PATCH', { removeImageNames: 'not-array' });
   assert.equal(queueBad.status, 400);
 
+  const reinsertEmpty = await jsonReq('/api/threads/1/queue/reinsert', 'POST', {});
+  assert.equal(reinsertEmpty.status, 400);
+  assert.equal(((await reinsertEmpty.json()) as { error: string }).error, '请输入文字或添加文件');
+
+  const reinsertBadAnchor = await jsonReq('/api/threads/1/queue/reinsert', 'POST', {
+    text: 'hello',
+    anchor: { leadingIds: 'bad', trailingIds: [] },
+  });
+  assert.equal(reinsertBadAnchor.status, 400);
+
   const archiveBad = await jsonReq('/api/threads/1/archive', 'POST', { archived: 'yes' });
   assert.equal(archiveBad.status, 400);
 

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { botSkillsDir, PATHS } from '../config.js';
+import { isPathInside, realpathOf } from './path-normalize.js';
 
 /**
  * Skill discovery. One resolver for the tools, the prompt index and anything added later — the three used
@@ -261,7 +262,7 @@ export function readSkill(skills: readonly Skill[], rawName: string): SkillReadR
   // while a whole symlinked skill directory stays usable — that is how dotfiles users install skills).
   const realFile = realpathOf(skill.file);
   const realDir = realpathOf(skill.dir);
-  if (!realFile || !realDir || !isInside(realDir, realFile)) {
+  if (!realFile || !realDir || !isPathInside(realDir, realFile)) {
     return { ok: false, reason: 'missing', name: skill.name };
   }
   try {
@@ -318,7 +319,7 @@ export function skillFileListing(skill: Skill): { files: SkillFile[]; total: num
       // A symlink is listed only when it resolves inside this skill directory (a helper pointing at
       // /etc/passwd is not a helper). A symlinked directory is listed by name, never walked, so no cycles.
       const real = realpathOf(absolute);
-      if (!real || !isInside(realDir, real)) continue;
+      if (!real || !isPathInside(realDir, real)) continue;
       let stat: fs.Stats;
       try {
         stat = fs.statSync(real);
@@ -366,7 +367,7 @@ export function readSkillHelper(skill: Skill, rawFile: string): SkillFileReadRes
   const realDir = realpathOf(skill.dir);
   if (!realDir) return { ok: false, reason: 'missing', path: file };
   const realTarget = realpathOf(path.join(skill.dir, ...file.split('/')));
-  if (!realTarget || !isInside(realDir, realTarget)) return { ok: false, reason: 'outside', path: file };
+  if (!realTarget || !isPathInside(realDir, realTarget)) return { ok: false, reason: 'outside', path: file };
   let stat: fs.Stats;
   try {
     stat = fs.statSync(realTarget);
@@ -501,18 +502,4 @@ function isOn(value: unknown): boolean {
 
 export function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
-}
-
-function isInside(root: string, target: string): boolean {
-  return target === root || target.startsWith(`${root}${path.sep}`);
-}
-
-/** Realpath of the closest existing ancestor, like `approvals.ts` needs it for not-yet-created paths. */
-function realpathOf(target: string): string | undefined {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    const parent = path.dirname(target);
-    return parent === target ? undefined : realpathOf(parent);
-  }
 }

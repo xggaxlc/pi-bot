@@ -19,6 +19,7 @@ interface ToolExecutionCardProps {
   text: string;
   textChars?: number;
   toolArgs?: Record<string, unknown>;
+  toolArgsPreview?: Record<string, unknown>;
   toolArgsChars?: number;
   /** `toolArgs` 只是截断预览：不得当完整值展示/复制，需按需补拉（#567 P2）。 */
   toolArgsTruncated?: boolean;
@@ -33,6 +34,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   text,
   textChars,
   toolArgs,
+  toolArgsPreview,
   toolArgsChars,
   toolArgsTruncated,
   durationMs,
@@ -115,8 +117,9 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
     };
   }, [expanded, needTextFetch, needArgsFetch, conversationId, entryId, retryNonce]);
 
-  const toolLabel = getToolLabel(toolName);
-  const inputSummary = getToolInputSummary(toolName, resolvedArgs);
+  const labelArgs = resolvedArgs ?? toolArgsPreview;
+  const toolLabel = getToolLabel(toolName, labelArgs);
+  const inputSummary = getToolInputSummary(toolName, labelArgs);
   const mappedStatus = status === 'running' ? 'running' : 'done';
   const isFailed = status === 'error';
 
@@ -214,6 +217,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
               conversationId,
               textChars,
               toolArgs: resolvedArgs,
+              ...(toolArgsPreview ? { toolArgsPreview } : {}),
               toolArgsChars,
               toolArgsTruncated: argsIncomplete ? toolArgsTruncated : undefined,
               failed: isFailed,

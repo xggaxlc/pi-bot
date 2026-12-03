@@ -22,6 +22,7 @@ import {
   validateExtensionManifest,
 } from '../domain/extensions-manifest.js';
 import { isBlockedMcpProcessEnvVar } from '../domain/mcp-secrets.js';
+import { isPathInside, samePath } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import {
   PRIVATE_FETCH_ENV,
@@ -294,8 +295,8 @@ function normalizeRelativeFilePath(raw: string, options?: { allowNodeModules?: b
 }
 
 function isInsideDir(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  // Same comparison rules as everywhere else (`domain/path-normalize.ts`); the root itself does not count as "inside".
+  return !samePath(root, target) && isPathInside(root, target);
 }
 
 /** Checks every path segment from `rootDir` down to `relPath` via `lstatSync` to detect any symlink. */

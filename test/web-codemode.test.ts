@@ -35,9 +35,9 @@ const { EditBotModal, readBotCodemodeChoice, buildBotCodemodePluginsPatch } = aw
 }>('components/EditBotModal');
 
 test('TOOL_LABELS 覆盖 codemode 及其内部模型工具且不漏原名', () => {
-  assert.equal(getToolLabel('codemode'), '脚本编排执行');
-  assert.equal(getToolLabel('pi.codemode.models.classify'), '分类模型调用');
-  assert.equal(getToolLabel('pi.codemode.models.generateImages'), '生图模型调用');
+  assert.equal(getToolLabel('codemode'), '运行编排脚本');
+  assert.equal(getToolLabel('pi.codemode.models.classify'), '调用分类模型');
+  assert.equal(getToolLabel('pi.codemode.models.generateImages'), '调用生图模型');
 });
 
 test('mergeLiveProcessGroup 按 parentCallId 归集 liveNestedTools 并在 ProcessStepGroup 中渲染进行中/已完成子步骤', async () => {
@@ -76,13 +76,13 @@ test('mergeLiveProcessGroup 按 parentCallId 归集 liveNestedTools 并在 Proce
   assert.equal(merged.items[0].nestedTools.length, 2);
 
   const html = await renderUi(h(ProcessStepGroup, { group: merged, defaultOpen: true }));
-  assert.ok(html.includes('脚本编排执行'));
+  assert.ok(html.includes('运行编排脚本'));
   assert.ok(html.includes('2 步'));
   assert.ok(html.includes('data-nested-tools=""'));
-  assert.ok(html.includes('文件读取'));
-  assert.ok(html.includes('终端命令调用'));
+  assert.ok(html.includes('读取文件'));
+  assert.ok(html.includes('执行本地命令'));
   assert.ok(html.includes('14ms'));
-  assert.ok(!html.includes('文件写入/编辑'), '不属于该 callId 的 nested tool 不应混入');
+  assert.ok(!html.includes('写入文件'), '不属于该 callId 的 nested tool 不应混入');
 });
 
 test('buildProcessGroupLayout 映射落库 entry.nestedCalls 并在多工具 ProcessStepGroup 中渲染嵌套失败与耗时', async () => {
@@ -121,9 +121,9 @@ test('buildProcessGroupLayout 映射落库 entry.nestedCalls 并在多工具 Pro
   assert.equal(group.items[0].nestedTools.length, 2);
 
   const html = await renderUi(h(ProcessStepGroup, { group, defaultOpen: true }));
-  assert.ok(html.includes('脚本编排执行'));
-  assert.ok(html.includes('文件读取'));
-  assert.ok(html.includes('终端命令调用'));
+  assert.ok(html.includes('运行编排脚本'));
+  assert.ok(html.includes('读取文件'));
+  assert.ok(html.includes('执行本地命令'));
   assert.ok(html.includes('exit 1'));
   assert.ok(html.includes('19ms'));
 });
