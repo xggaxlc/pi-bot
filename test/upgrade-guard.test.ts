@@ -1022,6 +1022,38 @@ test('在途检查: 归一化只放行 app.routine + wait —— 别的相位 / 
   );
 });
 
+test('在途检查: durable 1.8.0 schema v3 迁移将 `"app.routine"` 转为纯文本后仍不拦升级', async () => {
+  const dataDir = await makeDataDir({
+    tasks: [{ id: 25, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') }],
+  });
+  const runtimeDb = path.join(dataDir, 'runtime.db');
+
+  // 模拟从 1.5.2（durable_schema v2，kind 为 JSON 编码 `"app.routine"`）升级并由 1.8.0 重新打开 runtime.db。
+  const pre = new DatabaseSync(runtimeDb);
+  try {
+    pre.exec('UPDATE durable_schema SET version = 2 WHERE singleton = 1');
+  } finally {
+    pre.close();
+  }
+
+  const migrated = await openNodeSqliteStorage(runtimeDb);
+  await migrated.close();
+
+  const post = new DatabaseSync(runtimeDb);
+  try {
+    const schemaRow = post.prepare('SELECT version FROM durable_schema WHERE singleton = 1').get() as { version: number };
+    const taskRow = post.prepare('SELECT kind FROM tasks WHERE id = 25').get() as { kind: string };
+    assert.equal(schemaRow.version, 3);
+    assert.equal(taskRow.kind, 'app.routine', 'schema v3 迁移应把 tasks.kind 去引号为纯文本');
+  } finally {
+    post.close();
+  }
+
+  const report = checkInFlightWork({ dataDir });
+  assert.equal(report.blocked, false, 'v3 纯文本 app.routine + wait 仍不拦升级');
+  assert.equal(report.total, 0);
+});
+
 test('normalizeTaskKind: 解 durable 的 JSON 编码；解不出字符串就原样返回（不丢、也不放行）', () => {
   assert.equal(normalizeTaskKind('"app.routine"'), 'app.routine');
   assert.equal(normalizeTaskKind('"pi.tool"'), 'pi.tool');

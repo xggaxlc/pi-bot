@@ -1,6 +1,6 @@
 import { defineTool } from '@earendil-works/pi-durable';
 import type { ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable';
-import type { CodemodeNamespace } from '@earendil-works/pi-durable/codemode';
+import type { CodemodeNamespace } from '../plugins/codemode.js';
 import {
   McpClient,
   StdioTransport,

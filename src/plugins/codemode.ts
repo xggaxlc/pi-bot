@@ -1,6 +1,14 @@
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { renderToolOutputType, toCodemodeIdentifier } from '@earendil-works/pi-codemode/declarations';
-import { createCodemodeExtension, type CodemodeNamespace } from '@earendil-works/pi-durable/codemode';
+import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
+
+/** Prefix-based namespace descriptor for grouping MCP tools inside codemode prompt sections. */
+export type CodemodeNamespace = {
+  readonly name: string;
+  readonly description?: string;
+  readonly instructions?: string;
+  readonly prefix: string;
+};
 import type { Extension, PromptInput, PromptSection } from '@earendil-works/pi-durable';
 
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
@@ -35,8 +43,51 @@ function createWorkerLimiter(): () => () => void {
   };
 }
 
+function matchNamespace(name: string, namespaces: readonly CodemodeNamespace[]): CodemodeNamespace | undefined {
+  let matched: CodemodeNamespace | undefined;
+  for (const ns of namespaces) {
+    if (name.startsWith(ns.prefix) && (!matched || ns.prefix.length > matched.prefix.length)) {
+      matched = ns;
+    }
+  }
+  return matched;
+}
+
 function hasNamespace(name: string, namespaces: readonly CodemodeNamespace[]): boolean {
-  return namespaces.some((ns) => name.startsWith(ns.prefix));
+  return matchNamespace(name, namespaces) !== undefined;
+}
+
+function augmentExtensionsWithNamespaces(
+  tools: PromptInput['agent']['callable'],
+  extensions: PromptInput['agent']['extensions'],
+  namespaces: readonly CodemodeNamespace[],
+): PromptInput['agent']['extensions'] {
+  if (namespaces.length === 0) return extensions;
+  const grouped = new Map<string, { ns: CodemodeNamespace; tools: PromptInput['agent']['callable'][number][] }>();
+  for (const tool of tools) {
+    const ns = matchNamespace(tool.name, namespaces);
+    if (!ns) continue;
+    let bucket = grouped.get(ns.name);
+    if (!bucket) {
+      bucket = { ns, tools: [] };
+      grouped.set(ns.name, bucket);
+    }
+    bucket.tools.push(tool);
+  }
+  if (grouped.size === 0) return extensions;
+  const virtual: Extension[] = [];
+  for (const { ns, tools: nsTools } of grouped.values()) {
+    virtual.push({
+      name: `__codemode_ns:${ns.name}`,
+      namespace: {
+        name: ns.name,
+        description: ns.description ?? '',
+        ...(ns.instructions ? { instructions: ns.instructions } : {}),
+      },
+      tools: nsTools,
+    });
+  }
+  return [...virtual, ...extensions];
 }
 
 function createCompactCodemodeSection(
@@ -95,7 +146,14 @@ function createCompactCodemodeSection(
 
       if (extraTools.length > 0 && baseSection) {
         const extraRendered = await baseSection.render(
-          { ...input, agent: { ...input.agent, callable: extraTools } },
+          {
+            ...input,
+            agent: {
+              ...input.agent,
+              callable: extraTools,
+              extensions: augmentExtensionsWithNamespaces(extraTools, input.agent.extensions, namespaces),
+            },
+          },
           context,
         );
         if (extraRendered) blocks.push(extraRendered);
@@ -115,7 +173,6 @@ export function createCodemodePlugin(options?: { namespaces?: readonly CodemodeN
   const namespaces = options?.namespaces ?? [];
   const baseExtension = createCodemodeExtension({
     sandbox,
-    namespaces,
     models: true,
   });
   const baseSection = baseExtension.sections?.find((s) => s.key === 'codemode');

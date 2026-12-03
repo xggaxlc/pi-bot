@@ -38,7 +38,7 @@ const THINKING_MAP = {
 const CATALOG_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 const astra = {
-  id: 'gpt-6.2-astra',
+  id: 'gpt-99-astra-test',
   name: 'GPT 6.2 Astra',
   type: 'chat',
   provider: 'openai',
@@ -143,24 +143,24 @@ function patchEntry(id: string, patch: Record<string, unknown>): void {
 }
 
 test('a catalog-covered model is not written as an ID-only entry and keeps its thinking levels', async () => {
-  const provider = await seededProvider(['gpt-6.2-astra', 'gpt-6.2-sol'], []);
+  const provider = await seededProvider(['gpt-99-astra-test', 'gpt-99-sol-test'], []);
   try {
     writeCatalog([astra], Date.now());
     // Only `sol` is unknown to the catalog: `astra` must not be degraded into an entry of its own.
     assert.deepEqual(await provider.refresh(), { added: 1, discovered: 2, unknown: 1 });
     assert.deepEqual(modelEntries(), [
       {
-        id: 'gpt-6.2-sol',
-        name: 'gpt-6.2-sol',
+        id: 'gpt-99-sol-test',
+        name: 'gpt-99-sol-test',
         catalogMetadata: 'unknown',
-        catalogBaseline: { name: 'gpt-6.2-sol' },
+        catalogBaseline: { name: 'gpt-99-sol-test' },
       },
     ]);
 
     const manager = await freshManager();
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
     // The id the catalog really does not know stays honest: no fabricated capability.
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-sol' }), ['off']);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-sol-test' }), ['off']);
   } finally {
     await provider.close();
   }
@@ -170,20 +170,20 @@ test('a catalog-covered model is not written as an ID-only entry and keeps its t
 // which is exactly what #487 reported (no thinking selector). Drop the `catalog.has()` skip in
 // provider-refresh.ts and the first test goes red instead.
 test('without catalog coverage the same id is still stored as an unknown, off-only model', async () => {
-  const provider = await seededProvider(['gpt-6.2-astra'], []);
+  const provider = await seededProvider(['gpt-99-astra-test'], []);
   try {
     writeCatalog([], 0);
     assert.deepEqual(await provider.refresh(), { added: 1, discovered: 1, unknown: 1 });
     assert.deepEqual(modelEntries(), [
       {
-        id: 'gpt-6.2-astra',
-        name: 'gpt-6.2-astra',
+        id: 'gpt-99-astra-test',
+        name: 'gpt-99-astra-test',
         catalogMetadata: 'unknown',
-        catalogBaseline: { name: 'gpt-6.2-astra' },
+        catalogBaseline: { name: 'gpt-99-astra-test' },
       },
     ]);
     const manager = await freshManager();
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), ['off']);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), ['off']);
   } finally {
     await provider.close();
   }
@@ -193,20 +193,20 @@ test('without catalog coverage the same id is still stored as an unknown, off-on
 // `CAPABILITY_KEYS` guard in catalog-coverage.ts and this test goes red.
 test('an explicit reasoning:false survives both a refresh and the startup heal', async () => {
   const declared = [
-    { id: 'gpt-6.2-astra', name: 'Turned off on purpose', reasoning: false },
+    { id: 'gpt-99-astra-test', name: 'Turned off on purpose', reasoning: false },
     // The "not in the catalog" marker alone does not make the user's own declaration disposable.
-    { id: 'gpt-6.2-sol', catalogMetadata: 'unknown', reasoning: false },
+    { id: 'gpt-99-sol-test', catalogMetadata: 'unknown', reasoning: false },
   ];
-  const provider = await seededProvider(['gpt-6.2-astra', 'gpt-6.2-sol'], declared);
+  const provider = await seededProvider(['gpt-99-astra-test', 'gpt-99-sol-test'], declared);
   try {
-    writeCatalog([astra, { ...astra, id: 'gpt-6.2-sol', name: 'GPT 6.2 Sol' }], Date.now());
+    writeCatalog([astra, { ...astra, id: 'gpt-99-sol-test', name: 'GPT 6.2 Sol' }], Date.now());
     await provider.refresh();
     assert.deepEqual(modelEntries(), declared);
     assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 0 });
     assert.deepEqual(modelEntries(), declared);
 
     const manager = await freshManager();
-    for (const modelId of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+    for (const modelId of ['gpt-99-astra-test', 'gpt-99-sol-test']) {
       assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId }), ['off']);
     }
   } finally {
@@ -223,22 +223,22 @@ test('an explicit reasoning:false survives both a refresh and the startup heal',
  * and the heal compares against them.
  */
 test('a thin entry the user only renamed keeps the name and still gains the capability', async () => {
-  const provider = await seededProvider(['gpt-6.2-astra'], []);
+  const provider = await seededProvider(['gpt-99-astra-test'], []);
   try {
     writeCatalog([], 0);
     assert.deepEqual(await provider.refresh(), { added: 1, discovered: 1, unknown: 1 });
     // What the refresh wrote, baseline included — the only evidence the heal may trust.
     assert.deepEqual(modelEntries(), [
       {
-        id: 'gpt-6.2-astra',
-        name: 'gpt-6.2-astra',
+        id: 'gpt-99-astra-test',
+        name: 'gpt-99-astra-test',
         catalogMetadata: 'unknown',
-        catalogBaseline: { name: 'gpt-6.2-astra' },
+        catalogBaseline: { name: 'gpt-99-astra-test' },
       },
     ]);
     const runtime = await freshManager();
     assert.equal(runtime.models.getError(), undefined); // bookkeeping must not break models.json parsing
-    patchEntry('gpt-6.2-astra', { name: '我的 6.2' });
+    patchEntry('gpt-99-astra-test', { name: '我的 6.2' });
 
     // The catalog learns the id afterwards: the user's name has to survive the startup heal.
     writeCatalog([astra], Date.now());
@@ -251,8 +251,8 @@ test('a thin entry the user only renamed keeps the name and still gains the capa
     assert.equal('catalogBaseline' in entry, false);
 
     const manager = await freshManager();
-    assert.equal(manager.list().find((m) => m.id === 'gpt-6.2-astra')?.name, '我的 6.2');
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.equal(manager.list().find((m) => m.id === 'gpt-99-astra-test')?.name, '我的 6.2');
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
   } finally {
     await provider.close();
   }
@@ -260,20 +260,20 @@ test('a thin entry the user only renamed keeps the name and still gains the capa
 
 test('a thin entry the user only re-scoped keeps the context window and still gains the capability', async () => {
   // Discovery reports a context window here, so the writer records one in the baseline too.
-  const provider = await seededProvider([{ id: 'gpt-6.2-astra', context_window: 128_000 }], []);
+  const provider = await seededProvider([{ id: 'gpt-99-astra-test', context_window: 128_000 }], []);
   try {
     writeCatalog([], 0);
     assert.deepEqual(await provider.refresh(), { added: 1, discovered: 1, unknown: 1 });
     assert.deepEqual(modelEntries(), [
       {
-        id: 'gpt-6.2-astra',
-        name: 'gpt-6.2-astra',
+        id: 'gpt-99-astra-test',
+        name: 'gpt-99-astra-test',
         contextWindow: 128_000,
         catalogMetadata: 'unknown',
-        catalogBaseline: { name: 'gpt-6.2-astra', contextWindow: 128_000 },
+        catalogBaseline: { name: 'gpt-99-astra-test', contextWindow: 128_000 },
       },
     ]);
-    patchEntry('gpt-6.2-astra', { contextWindow: 200_000 });
+    patchEntry('gpt-99-astra-test', { contextWindow: 200_000 });
 
     writeCatalog([astra], Date.now());
     assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 1 });
@@ -282,8 +282,8 @@ test('a thin entry the user only re-scoped keeps the context window and still ga
     assert.equal(entry.reasoning, true);
 
     const manager = await freshManager();
-    assert.equal(manager.list().find((m) => m.id === 'gpt-6.2-astra')?.contextWindow, 200_000);
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.equal(manager.list().find((m) => m.id === 'gpt-99-astra-test')?.contextWindow, 200_000);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
   } finally {
     await provider.close();
   }
@@ -292,7 +292,7 @@ test('a thin entry the user only re-scoped keeps the context window and still ga
 // Negative control for the two tests above: judge "untouched" by field names again (drop every thin
 // entry) and both go red — the rename and the re-scoped context window are silently thrown away.
 test('an untouched entry this build wrote is still dropped once the catalog knows the id', async () => {
-  const provider = await seededProvider(['gpt-6.2-astra'], []);
+  const provider = await seededProvider(['gpt-99-astra-test'], []);
   try {
     writeCatalog([], 0);
     await provider.refresh();
@@ -302,11 +302,11 @@ test('an untouched entry this build wrote is still dropped once the catalog know
     assert.deepEqual(modelEntries(), []);
 
     const manager = await freshManager();
-    const listed = manager.list().find((m) => m.id === 'gpt-6.2-astra');
+    const listed = manager.list().find((m) => m.id === 'gpt-99-astra-test');
     // The catalog's own numbers, not the runtime default a kept entry would pin.
     assert.equal(listed?.contextWindow, astra.contextWindow);
     assert.equal(listed?.name, astra.name);
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
   } finally {
     await provider.close();
   }
@@ -317,14 +317,14 @@ test('an untouched entry this build wrote is still dropped once the catalog know
 // Negative control for the "capability is never lost" half: drop the backfill and this goes red on levels.
 test('a legacy entry without a baseline is kept, and the startup heal only fills its capability', async () => {
   const declared = [
-    { id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', contextWindow: 64_000, catalogMetadata: 'unknown' },
+    { id: 'gpt-99-astra-test', name: 'gpt-99-astra-test', contextWindow: 64_000, catalogMetadata: 'unknown' },
   ];
   const provider = await seededProvider([], declared);
   try {
     writeCatalog([astra], Date.now());
     assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 1 });
     const [entry] = modelEntries();
-    assert.equal(entry.name, 'gpt-6.2-astra');
+    assert.equal(entry.name, 'gpt-99-astra-test');
     assert.equal(entry.contextWindow, 64_000);
     assert.equal(entry.reasoning, true);
     assert.deepEqual(entry.thinkingLevelMap, { ...THINKING_MAP });
@@ -334,10 +334,10 @@ test('a legacy entry without a baseline is kept, and the startup heal only fills
     seedProvider(declared);
     const manager = await freshManager();
     assert.equal(modelEntries()[0]!.reasoning, true);
-    const listed = manager.list().find((m) => m.id === 'gpt-6.2-astra');
+    const listed = manager.list().find((m) => m.id === 'gpt-99-astra-test');
     assert.equal(listed?.contextWindow, 64_000);
-    assert.equal(listed?.name, 'gpt-6.2-astra');
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.equal(listed?.name, 'gpt-99-astra-test');
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
   } finally {
     await provider.close();
   }
@@ -347,9 +347,9 @@ test('a legacy entry without a baseline is kept, and the startup heal only fills
 // the entry cannot later be mistaken for bookkeeping this platform still owns.
 test('asserting a model\'s facts clears the write baseline along with the marker', () => {
   seedProvider([
-    { id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', catalogMetadata: 'unknown', catalogBaseline: { name: 'gpt-6.2-astra' } },
+    { id: 'gpt-99-astra-test', name: 'gpt-99-astra-test', catalogMetadata: 'unknown', catalogBaseline: { name: 'gpt-99-astra-test' } },
   ]);
-  saveProvider('openai', { models: [{ id: 'gpt-6.2-astra', catalogMetadata: null, reasoning: true }] }, modelsFile);
+  saveProvider('openai', { models: [{ id: 'gpt-99-astra-test', catalogMetadata: null, reasoning: true }] }, modelsFile);
   const [entry] = modelEntries();
   assert.equal(entry!.reasoning, true);
   assert.equal('catalogMetadata' in entry!, false);
@@ -359,7 +359,7 @@ test('asserting a model\'s facts clears the write baseline along with the marker
 test('a thin entry that also carries user fields is backfilled instead of deleted', async () => {
   const provider = await seededProvider([], [
     {
-      id: 'gpt-6.2-astra',
+      id: 'gpt-99-astra-test',
       name: 'My label',
       contextWindow: 1234,
       input: ['text', 'image'],
@@ -378,26 +378,26 @@ test('a thin entry that also carries user fields is backfilled instead of delete
     assert.equal('catalogMetadata' in entry, false);
 
     const manager = await freshManager();
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), CATALOG_LEVELS);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), CATALOG_LEVELS);
   } finally {
     await provider.close();
   }
 });
 
 test('a catalog older than the built-in model data is not treated as fact', async () => {
-  const provider = await seededProvider(['gpt-6.2-astra'], [
-    { id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', catalogMetadata: 'unknown' },
+  const provider = await seededProvider(['gpt-99-astra-test'], [
+    { id: 'gpt-99-astra-test', name: 'gpt-99-astra-test', catalogMetadata: 'unknown' },
   ]);
   try {
     // 1970: older than the data shipped with pi, so pi-ai itself would ignore this overlay.
     writeCatalog([astra], 1);
-    assert.equal(providerCatalog('openai').has('gpt-6.2-astra'), false);
+    assert.equal(providerCatalog('openai').has('gpt-99-astra-test'), false);
     assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 0 });
     assert.deepEqual(await provider.refresh(), { added: 0, discovered: 1, unknown: 0 });
-    assert.deepEqual(modelEntries(), [{ id: 'gpt-6.2-astra', name: 'gpt-6.2-astra', catalogMetadata: 'unknown' }]);
+    assert.deepEqual(modelEntries(), [{ id: 'gpt-99-astra-test', name: 'gpt-99-astra-test', catalogMetadata: 'unknown' }]);
 
     const manager = await freshManager();
-    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra' }), ['off']);
+    assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-test' }), ['off']);
   } finally {
     await provider.close();
   }
@@ -406,8 +406,8 @@ test('a catalog older than the built-in model data is not treated as fact', asyn
 // A catalog entry only answers for a connection that routes through the same API: here models.json is
 // what declares the routing, so the entry has to survive even though the catalog knows the id.
 test('a connection speaking another API keeps its own entry instead of trusting the catalog', async () => {
-  const declared = [{ id: 'gpt-6.2-astra', name: 'Routed elsewhere', catalogMetadata: 'unknown' }];
-  const provider = await seededProvider(['gpt-6.2-astra'], declared, 'anthropic-messages');
+  const declared = [{ id: 'gpt-99-astra-test', name: 'Routed elsewhere', catalogMetadata: 'unknown' }];
+  const provider = await seededProvider(['gpt-99-astra-test'], declared, 'anthropic-messages');
   try {
     writeCatalog([astra], Date.now());
     assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 0 });

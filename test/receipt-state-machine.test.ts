@@ -134,7 +134,7 @@ function submissionsOf(fx: Fixture): Array<{ id: number; requestId?: string; sta
   try {
     const rows = db
       .prepare(
-        "SELECT id, json_extract(request_id, '$') AS requestId, status FROM submissions WHERE conversation_id = ? ORDER BY id",
+        "SELECT id, request_id AS requestId, status FROM submissions WHERE conversation_id = ? ORDER BY id",
       )
       .all(fx.dmId) as unknown as Array<{ id: number; requestId: string | null; status: string }>;
     return rows.map((row) => ({

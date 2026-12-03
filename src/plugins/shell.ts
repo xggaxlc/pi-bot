@@ -357,6 +357,10 @@ export function createShellBashTool(
 
       try {
         const res = await base.execute({ ...args, timeout: seconds }, wrappedApi, context);
+        if ('kind' in res) {
+          finalizeSpills();
+          return res;
+        }
         const structured = res.structuredOutput as { fullOutputPath?: unknown } | undefined;
         if (typeof structured?.fullOutputPath === 'string' && structured.fullOutputPath) {
           spillPaths.add(structured.fullOutputPath);

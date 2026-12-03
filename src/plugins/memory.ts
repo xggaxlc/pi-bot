@@ -247,7 +247,7 @@ export function createMemoryPlugin(services: PluginServices) {
     beforeCompact: async (compaction, api) => {
       if (compaction.reason === 'threshold') {
         const allow = await services.allowThresholdCompaction(conversationKey(api.conversationId));
-        if (!allow) return { decline: true };
+        if (!allow) return { kind: 'decline' };
       }
       // M-e: distil **before** the re-freeze, while the transcript that is about to be compacted still exists. The
       // task is enqueued (background); a failure there must never break a compaction.

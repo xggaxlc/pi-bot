@@ -109,7 +109,7 @@ function submissionsOf(fx: Fixture): SubmissionRow[] {
   try {
     const rows = db
       .prepare(
-        `SELECT id, json_extract(request_id, '$') AS requestId, status,
+        `SELECT id, request_id AS requestId, status,
                 json_extract(record, '$.entry') IS NOT NULL AS hasEntry
            FROM submissions WHERE conversation_id = ? ORDER BY id`,
       )

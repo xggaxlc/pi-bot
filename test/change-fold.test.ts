@@ -76,7 +76,7 @@ function insertSubmission(requestId: string, status: 'queued' | 'placed' | 'done
     db.prepare('INSERT INTO submissions (id, conversation_id, request_id, status, record) VALUES (?, ?, ?, ?, ?)').run(
       id,
       workerConversation,
-      JSON.stringify(requestId),
+      requestId,
       status,
       JSON.stringify({
         id,
@@ -107,7 +107,7 @@ const submissionIdOf = (requestId: string): number | undefined => {
   try {
     const row = db
       .prepare('SELECT id FROM submissions WHERE request_id = ?')
-      .get(JSON.stringify(requestId)) as { id: number } | undefined;
+      .get(requestId) as { id: number } | undefined;
     return row?.id;
   } finally {
     db.close();
