@@ -5,15 +5,22 @@
  * `renderToStaticMarkup` 出字符串，证明不了**操作体验**——点击后多久出 pending、按钮真的禁不禁用、
  * 连点三次会不会发三个请求、375px 有没有横向滚动、下载文件名是不是服务端给的那个。这些只有真浏览器能测。
  *
- * 边界（写清楚，免得被当成全链路）：本机 Chromium 的 `socket()` 被沙箱拒绝（`CreatePlatformSocket() EACCES`），
- * 页面只能用 `file://` 打开、浏览器连不出网络，所以 `/api/*` 全部由注入的桩接管。桩里的响应形状取自真实例
- * （`test/bot-transfer-e2e.test.ts` 验的是真 HTTP 的那一半），这里验的是**界面这一半**。
+ * 边界（写清楚，免得被当成全链路）：页面由本地静态服务出（`127.0.0.1` 随机端口），`/api/*` 全部由注入的
+ * 桩接管——这里验的是**界面这一半**，桩里的响应形状取自真实例（`test/bot-transfer-e2e.test.ts` 验的是真
+ * HTTP 的那一半）。
+ *
+ * 为什么不再用 `file://` 打开构建产物：Ubuntu 的 `chromium` 是 snap 包，snap 有私有 `/tmp`，浏览器进程看不到
+ * 宿主 `/tmp` 下的产物，`Page.navigate` 只拿到 `ERR_FILE_NOT_FOUND`（jp-arm 上 6 条全红）。改走 http 之后，
+ * 既不再依赖临时目录对浏览器可见，也更接近生产（相对路径 chunk / module script / hash 路由解析都一样）。
+ * 少数机器对浏览器进程的 `socket()` 有限制（`CreatePlatformSocket() EACCES`）：http 打不开时**退回 `file://`
+ * 并把原因打到 stderr**——退回的仍是同一批断言，不 skip。
  *
  * 跑法：`PI_BOT_TEST=1 npx tsx --test test/web-transfer-ui.test.ts`
  * 没装 Chromium 的机器整份 skip（判据见 {@link findChromium}），不会把 CI 弄红。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -42,6 +49,84 @@ const SKIP_REASON =
       : '';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ------------------------------------------------------------------ 静态服务
+
+/**
+ * `dist` 的静态服务（`127.0.0.1` 随机端口，端口由内核分配——多人并跑不会撞）。
+ *
+ * 只用 `node:http`：这活就是「把构建产物按正确 content-type 发出去」，为它引一份静态服务依赖不值当。
+ * `/__probe` 是给「http 到底通不通」用的：一条几十字节的响应，不依赖前端启动，能单独把网络这条腿测出来。
+ */
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+interface StaticServer {
+  origin: string;
+  close: () => Promise<void>;
+}
+
+function serveDist(root: string): Promise<StaticServer> {
+  const server = http.createServer((request, response) => {
+    const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://127.0.0.1').pathname);
+    if (pathname === '/__probe') {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('probe-ok');
+      return;
+    }
+    const file = path.join(root, pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''));
+    // 只发产物目录里的东西：`..` 之类一律 403，别把临时目录以外的东西端出去。
+    if (file !== root && !file.startsWith(root + path.sep)) {
+      response.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end('forbidden');
+      return;
+    }
+    fs.readFile(file, (error, data) => {
+      if (error) {
+        response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found');
+        return;
+      }
+      response.writeHead(200, {
+        'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
+        'cache-control': 'no-store',
+      });
+      response.end(data);
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        reject(new Error('静态服务没拿到端口'));
+        return;
+      }
+      resolve({
+        origin: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+let server: StaticServer | undefined;
+/** 页面来源：`http://127.0.0.1:<port>`；浏览器连不出 http 时退回 `file://<dist>`（原因打到 stderr）。 */
+let pageBase = '';
+
+/** 「设置 → 迁移」的地址：两种来源（http / file）只差前缀，路由与断言完全一致。 */
+const transferUrl = (): string => `${pageBase}/index.html#/b/pi-bot/settings/transfer`;
 
 // ------------------------------------------------------------------ 桩接口
 
@@ -189,7 +274,7 @@ async function openTransferTab(stub: string): Promise<CdpPage> {
   const page = await browser.newPage();
   pages.push(page);
   await page.addInitScript(stub);
-  await page.navigate(`file://${DIST}/index.html#/b/pi-bot/settings/transfer`);
+  await page.navigate(transferUrl());
   await page.waitFor("document.querySelector('[data-testid=transfer-export]')", 20_000);
   return page;
 }
@@ -258,11 +343,25 @@ test.before(async () => {
   // 产物必须在临时目录里，`public/` 一个字节都不该动（红线：不把构建产物写进仓库）。
   assert.ok(fs.existsSync(path.join(DIST, 'index.html')), '构建产物里没有 index.html');
   assert.equal(DIST.startsWith(path.join(REPO, 'public')), false);
+  server = await serveDist(DIST);
+  pageBase = server.origin;
   browser = await launchChromium({ userDataDir: path.join(ROOT, 'chrome-profile') });
+  // 先用一条静态响应确认「浏览器能连本机的服务」：能就用 http 加载真页面，不能才退回 file://。
+  // 退回也要把原因打出来——静默降级会让「这台机器其实没按 http 跑」这件事没人知道。
+  const probe = await browser.newPage();
+  try {
+    await probe.navigate(`${pageBase}/__probe`);
+    await probe.waitFor("document.body && document.body.textContent.trim() === 'probe-ok'", 5_000);
+  } catch (error) {
+    const detail = String((error as Error).message ?? error).split('\n')[0];
+    console.error(`[transfer-ui] 本机浏览器连不到 127.0.0.1 的临时服务（${detail}），退回 file:// 加载产物`);
+    pageBase = `file://${DIST}`;
+  }
 });
 
 test.after(async () => {
   if (browser) await browser.close();
+  if (server) await server.close();
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
@@ -270,6 +369,14 @@ test.after(async () => {
 
 test('导出：默认不勾选 / 未选禁用并说明原因 / 三项默认开 / ≤100ms 出 pending / 下载文件名正确', { skip: SKIP_REASON || false }, async () => {
   const page = await openTransferTab(stubSource());
+  // 下载这件事由**浏览器自己记账**：CDP 的下载事件（`Browser.downloadWillBegin` / `downloadProgress`）。
+  // 不翻 `downloadPath` 目录——snap 版 chromium（Ubuntu 默认）有私有 `/tmp`，它真正写到的位置与宿主看到的
+  // `/tmp/...` 不是同一个地方，翻目录永远是空（jp-arm 实测）；事件里的 `suggestedFilename` / `receivedBytes` / `state`
+  // 才是浏览器认账的产物，换机器、换文件系统都成立。
+  const downloadBegins: any[] = [];
+  const downloadProgress: any[] = [];
+  browser.on('Browser.downloadWillBegin', (event) => downloadBegins.push(event));
+  browser.on('Browser.downloadProgress', (event) => downloadProgress.push(event));
 
   // 一只都不勾（避免误点一次把整台实例打成 zip）。
   assert.equal(
@@ -321,15 +428,25 @@ test('导出：默认不勾选 / 未选禁用并说明原因 / 三项默认开 /
     { ids: ['pi-bot', 'bot-gc2k', 'bot-ops'], include: { memory: true, skills: true, conversations: true } },
   ]);
 
-  // 文件名取自 Content-Disposition，而且浏览器真的把它落了盘。
+  // 文件名取自 Content-Disposition，而且浏览器真的把它下载完了（事件为证，不翻目录）。
   const doneText = await page.text('[data-testid=transfer-export-done]');
   assert.match(doneText, /pi-bot-bots-20261201-101500\.zip/);
-  await sleep(500);
-  const downloads = fs.readdirSync(path.join(ROOT, 'chrome-profile', 'downloads'));
+  const begin = downloadBegins.find((event) => event.suggestedFilename === 'pi-bot-bots-20261201-101500.zip');
   assert.ok(
-    downloads.includes('pi-bot-bots-20261201-101500.zip'),
-    `下载目录里没有预期的 zip：${downloads.join(', ') || '（空）'}`,
+    begin,
+    `浏览器没有按 Content-Disposition 的文件名下载：${JSON.stringify(downloadBegins) || '（没有任何下载事件）'}`,
   );
+  // 事件是异步的：给浏览器 10 秒把这份 4 字节的 zip 走完。
+  const downloadDeadline = Date.now() + 10_000;
+  while (Date.now() < downloadDeadline && !downloadProgress.some((event) => event.guid === begin.guid && event.state === 'completed')) {
+    await sleep(50);
+  }
+  const finished = downloadProgress.find((event) => event.guid === begin.guid && event.state === 'completed');
+  assert.ok(
+    finished,
+    `浏览器没把 zip 下载完：${JSON.stringify(downloadProgress.filter((event) => event.guid === begin.guid))}`,
+  );
+  assert.ok(Number(finished.receivedBytes) > 0, `下载下来的是空文件：${JSON.stringify(finished)}`);
   await shot(page, 'export-done');
 });
 
@@ -544,7 +661,7 @@ test('375px：无横向滚动、吸底操作条在视口内、列表自己滚、
     }),
   );
   await page.setViewport(375, 812, true);
-  await page.navigate(`file://${DIST}/index.html#/b/pi-bot/settings/transfer`);
+  await page.navigate(transferUrl());
   await page.waitFor("document.querySelector('[data-testid=transfer-export]')", 20_000);
   await sleep(300);
 
