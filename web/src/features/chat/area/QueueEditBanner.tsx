@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, X } from 'lucide-react';
+import { Info, Pencil, X } from 'lucide-react';
 
 export interface QueueEditBannerProps {
   mode: 'steer' | 'followUp';
@@ -7,8 +7,11 @@ export interface QueueEditBannerProps {
   waitingForUser?: boolean;
   cancelling?: boolean;
   error?: string | null;
+  /** 一次性提示（例：从服务端留底恢复的「上次编辑未保存，已恢复」）。 */
+  notice?: string | null;
   onCancel: () => void;
   onDismissError?: () => void;
+  onDismissNotice?: () => void;
 }
 
 /**
@@ -22,8 +25,10 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
   waitingForUser = false,
   cancelling = false,
   error = null,
+  notice = null,
   onCancel,
   onDismissError,
+  onDismissNotice,
 }) => {
   const modeLabel = mode === 'steer' ? '干预' : '排队';
   return (
@@ -52,6 +57,27 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
           {cancelling ? '放回中...' : '取消编辑'}
         </button>
       </div>
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-800 dark:text-sky-200"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Info className="h-3 w-3 shrink-0" />
+            <span className="min-w-0 break-words">{notice}</span>
+          </span>
+          {onDismissNotice && (
+            <button
+              type="button"
+              aria-label="关闭恢复提示"
+              onClick={onDismissNotice}
+              className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
       {error && (
         <div
           role="alert"

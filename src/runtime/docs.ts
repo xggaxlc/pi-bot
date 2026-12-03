@@ -172,6 +172,67 @@ export interface TodoItem extends JsonDoc {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
+/** 留底里的一个附件引用（`ThreadAttachment` 的 JSON 形状；接口类型不满足 `JsonValue` 索引签名）。 */
+export type QueueEditDraftAttachment = {
+  name: string;
+  kind: 'image' | 'video' | 'text' | 'file';
+  url: string;
+  bytes?: number;
+};
+
+export type QueueEditDraftReply = { entryId: string; preview: string };
+export type QueueEditDraftAnchor = { leadingIds: string[]; trailingIds: string[] };
+
+/**
+ * 一条**已从队列撤出、正在输入框里编辑**的消息在服务端的留底（N1）。
+ *
+ * `begin-edit` 是「撤出 + 交给前端」的两步操作，只有乐观的前端状态没有账本：响应丢失、编辑中关页面、
+ * 换设备时，消息已经从 `pi.inbox` 消失，而输入框里的文本/附件只活在那个页面里 —— 用户的消息就此永久丢失。
+ * 所以撤出的同时把整条记录写进这份文档，保存 / 取消 / 明确放弃时再清掉：
+ *
+ * - `item` 是撤出时那条 inbox 项的原样快照（`content` / `entry` / `requestId`），用于**无损放回队列**
+ *   （另一次 begin-edit 顶掉这份留底时走这条路，不能让后来的编辑把前一条消息吃掉）；
+ * - `text` / `attachments` / `reply` / `anchor` 是「重新打开会话 → 回填输入框」要的东西；
+ * - 附件在编辑期间靠 `queue-edit-draft.ts` 的 pin 排除在上传 GC 之外，否则一条被撤出的消息让文件变成
+ *   谁也引用不到的孤儿，扫描一到就被回收。
+ */
+// 与 `ThreadDoc` 同理声明成 `type`：可选属性（`attachments?` 等）在 `interface ... extends JsonDoc`
+// 下会被 `[key: string]: JsonValue` 的索引签名拒掉（`undefined` 不在 `JsonValue` 里）。
+export type QueueEditDraftDoc = {
+  /** 正在编辑的 submission id；`''` = 没有留底。 */
+  submissionId: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  /** 撤出时的附件引用，恢复时直接回填输入框。 */
+  attachments?: QueueEditDraftAttachment[];
+  reply?: QueueEditDraftReply;
+  anchor: QueueEditDraftAnchor;
+  /** 撤出时那条 inbox 项的原样快照，用来无损放回队列（见上面的说明）。 */
+  item?: {
+    content: JsonValue;
+    entry?: { kind: string; data?: JsonValue };
+  };
+  /** 撤出时间，`0` = 没有留底。前端用它区分「同一条消息的两次编辑」。 */
+  startedAt: number;
+};
+
+export const AppQueueEditDraft = defineDoc<QueueEditDraftDoc>({
+  kind: 'app.queue-edit',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  // 草稿不属于任何一段话题：reset / 压缩之后仍然指向同一条待编辑消息。
+  fork: 'current',
+  initial: () => ({
+    submissionId: '',
+    text: '',
+    mode: 'followUp',
+    anchor: { leadingIds: [], trailingIds: [] },
+    startedAt: 0,
+  }),
+  checkpointWhen: () => true,
+});
+
 /** Per-conversation todo list; state lives in the session, not in a file. */
 export interface TodosDoc extends JsonDoc {
   items: TodoItem[];

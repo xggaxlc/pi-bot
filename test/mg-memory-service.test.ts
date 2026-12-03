@@ -85,14 +85,15 @@ function publicMembers(relativePath: string): string[] {
  * `transcriptPage`（往更早一页一页翻）、`specEntry`（这条执行收到的首条指令，与窗口无关）、
  * `cursorBefore`（窗口最老一条之前的游标）。
  *
- * 排队消息回填主输入框编辑加了两个：`beginEditQueueItem`（原子撤出队列并返回完整载荷与原队列前后锚点）与
- * `reinsertQueueItem`（带既有/新暂存附件插回原队列位置，或空闲时直接发送）。
+ * 排队消息回填主输入框编辑加了三个：`beginEditQueueItem`（原子撤出队列并返回完整载荷与原队列前后锚点）、
+ * `reinsertQueueItem`（带既有/新暂存附件插回原队列位置，或空闲时直接发送）、`clearQueueEditDraft`（用户明确
+ * 「保留在输入框 / 放弃」时清掉撤出时写的服务端留底）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
   'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
   'archiveThread', 'assignTask', 'beginEditQueueItem', 'botStatuses', 'cancelQueueItem',
-  'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
+  'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearQueueEditDraft', 'clearTaskDriver',
   'closeDecisionsAnsweredByText', 'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
   'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
   'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',

@@ -663,6 +663,7 @@ export default function App() {
           onInterruptQueue={threadActions.handleInterruptQueue}
           onCancelQueue={threadActions.handleCancelQueue}
           onBeginEditQueue={threadActions.handleBeginEditQueue}
+          onClearQueueEditDraft={threadActions.handleClearQueueEditDraft}
           onReinsertQueue={threadActions.handleReinsertQueue}
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}

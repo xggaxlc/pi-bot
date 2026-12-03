@@ -490,6 +490,15 @@ export function registerThreads(app: Hono, platform: Platform): void {
     return c.json({ ok: success });
   });
 
+  /**
+   * 清掉「编辑中的排队消息」服务端留底（N1）：用户选了「保留在输入框」或「放弃」之后，这条消息不再属于
+   * 队列，下一次打开会话不该再被恢复一次。放在 `:submissionId` 之前：`edit-draft` 是固定路径段。
+   */
+  app.delete('/api/threads/:conversationId/queue/edit-draft', async (c) => {
+    const cleared = await platform.clearQueueEditDraft(c.req.param('conversationId'));
+    return c.json({ ok: true, cleared });
+  });
+
   app.delete('/api/threads/:conversationId/queue/:submissionId', async (c) => {
     const conversationId = c.req.param('conversationId');
     const submissionId = c.req.param('submissionId');

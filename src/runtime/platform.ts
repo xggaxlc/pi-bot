@@ -523,6 +523,8 @@ export class Platform {
   async reinsertQueueItem(input: Parameters<ConversationService['reinsertQueueItem']>[0]) { return await this.conversations.reinsertQueueItem(input); }
   async editQueueItem(conversationId: string, submissionId: string, text: string, options?: Parameters<ConversationService['editQueueItem']>[3]): Promise<boolean> { return await this.conversations.editQueueItem(conversationId, submissionId, text, options); }
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.cancelQueueItem(conversationId, submissionId); }
+  /** 清掉「编辑中的排队消息」服务端留底（N1）：用户选择保留在输入框 / 放弃时调用。 */
+  async clearQueueEditDraft(conversationId: string): Promise<boolean> { return await this.conversations.clearQueueEditDraft(conversationId); }
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> { return await this.conversations.transcript(conversationId, limit); }
   async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT, options?: { sliceBySeq?: boolean }) { return await this.conversations.transcriptWindow(conversationId, limit, options); }
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> { return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit); }

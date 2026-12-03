@@ -35,6 +35,7 @@ import {
 import { AppThread } from './docs.js';
 import { shouldKeepQueuedImage, type QueueImageFilterOptions } from './conversation-queue.js';
 import { conversationIdOf } from './ids.js';
+import { writeQueueEditDraft } from './queue-edit-draft.js';
 import { replyContext } from './message-reply.js';
 import { sanitizeLiveToolArgs } from './live-view-entry-helpers.js';
 import type { PluginServices } from './services.js';
@@ -606,7 +607,7 @@ export class AcpDirectChatRunner {
     return false;
   }
 
-  beginEditQueueItem(conversationId: string, submissionId: string): BeginEditQueueItemResult {
+  async beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
     const run = this.runs.get(conversationId);
     if (!run) return { ok: false, reason: 'already_placed' };
     const idx = run.queue.findIndex((item) => item.id === submissionId);
@@ -616,16 +617,27 @@ export class AcpDirectChatRunner {
 
     const leadingIds = run.queue.slice(0, idx).map((item) => item.id);
     const trailingIds = run.queue.slice(idx + 1).map((item) => item.id);
+    const attachments = visibleAttachments(target.attachments);
+    const text = cleanUserMessageText(target.displayText);
+    // ACP 的排队项只活在内存里，撤出后在页面上同样只靠输入框撑着：先落服务端留底再 splice，
+    // 关页面 / 响应丢失之后还能从 `live.pendingQueueEdit` 恢复（N1）。
+    await writeQueueEditDraft(this.deps.harness, conversationId, {
+      submissionId: target.id,
+      text,
+      mode: 'followUp',
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(target.reply ? { reply: target.reply } : {}),
+      anchor: { leadingIds, trailingIds },
+    });
     run.queue.splice(idx, 1);
     this.emitNow(conversationId, run);
 
-    const attachments = visibleAttachments(target.attachments);
     return {
       ok: true,
       item: {
         submissionId: target.id,
         conversationId,
-        text: cleanUserMessageText(target.displayText),
+        text,
         mode: 'followUp',
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(target.reply ? { reply: target.reply } : {}),
@@ -660,12 +672,14 @@ export class AcpDirectChatRunner {
     if (existing) {
       let insertAt = existing.queue.length;
       const anchor = input.anchor;
-      if (anchor && anchor.trailingIds.length > 0) {
-        const trailingSet = new Set(anchor.trailingIds);
-        const tIdx = existing.queue.findIndex((entry) => trailingSet.has(entry.id));
-        if (tIdx >= 0) {
-          insertAt = tIdx;
-        } else if (anchor.leadingIds.length > 0) {
+      if (anchor) {
+        // 降级顺序与 Pi 队列一致（N3）：原后继之前 → 原前驱之后 → 队尾。
+        if (anchor.trailingIds.length > 0) {
+          const trailingSet = new Set(anchor.trailingIds);
+          const tIdx = existing.queue.findIndex((entry) => trailingSet.has(entry.id));
+          if (tIdx >= 0) insertAt = tIdx;
+        }
+        if (insertAt === existing.queue.length && anchor.leadingIds.length > 0) {
           const leadingSet = new Set(anchor.leadingIds);
           for (let i = existing.queue.length - 1; i >= 0; i -= 1) {
             if (leadingSet.has(existing.queue[i]!.id)) {

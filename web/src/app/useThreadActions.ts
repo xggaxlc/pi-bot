@@ -292,6 +292,21 @@ export function useThreadActions(params: {
     [conversationId],
   );
 
+  /**
+   * 清掉「编辑中的排队消息」服务端留底（N1）：用户选了保留在输入框 / 放弃之后，这条消息不再属于队列，
+   * 下次打开会话不该再被恢复一次。
+   */
+  const handleClearQueueEditDraft = useCallback(
+    async (targetCid?: string) => {
+      const cid = targetCid || conversationId;
+      if (!cid) return;
+      await api<{ ok: boolean }>(`/api/threads/${encodeURIComponent(cid)}/queue/edit-draft`, {
+        method: 'DELETE',
+      });
+    },
+    [conversationId],
+  );
+
   const handleInterruptQueue = useCallback(
     async (submissionId: string) => {
       if (!conversationId) return;
@@ -426,6 +441,7 @@ export function useThreadActions(params: {
     handleSteerQueue,
     handleCancelQueue,
     handleBeginEditQueue,
+    handleClearQueueEditDraft,
     handleReinsertQueue,
     handleEditQueue,
     handleInterruptQueue,

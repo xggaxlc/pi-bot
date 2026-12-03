@@ -138,6 +138,8 @@ async function drainQueue(): Promise<void> {
 beforeEach(async () => {
   await drainQueue();
   await clearRunning();
+  // 留底是跨测试会残留的持久状态（上一条用例可能故意没结清）：每个用例从「没有正在编辑的消息」开始。
+  await platform.clearQueueEditDraft(dmKey);
 });
 
 async function waitFor<T>(
@@ -359,7 +361,9 @@ test('Pi 队列：编辑期间前序任务完成只剩后继+新排队消息时�
   assert.ok(sendWhenIdle.data.submissionId);
 
   // 等刚触发的测试运行（baseUrl=127.0.0.1:9 快速失败）收尾后清理
-  await waitForThread(dmKey, (d) => !d?.live?.running);
+  // 真的起了一轮（3 条排队消息一起放行）：停掉它，别把 15s 花在等一个必然失败的假 provider 上
+  await platform.abortThread(dmKey).catch(() => undefined);
+  await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
 });
 
 test('Pi 队列安全与边界：禁止引用其他 Bot 附件、禁止编辑 bot/system 消息、waitingForUser 时不误关决定卡', async () => {
@@ -674,4 +678,232 @@ test('前端：既有附件转换、QueueEditBanner、QueueEditIdleDialog、Comp
     const slice = threadActionsSrc.slice(idx, idx + 1500);
     assert.match(slice, /if \(!res\?\.ok\)/, `${fnName} 必须检查服务端 ok 字段`);
   }
+});
+
+test('Pi 队列（N1）：begin-edit 在服务端留底，重新打开会话带回文本/附件/锚点；保存后清空且附件不再 pin', async () => {
+  const { isUploadInFlight } = await import('../src/media/uploads-gc.js');
+
+  await fakeRunning();
+  // 第二条消息让 q1 不是队尾，锚点两边都有内容
+  const q1 = await platform.sendUserMessage({
+    botId: bot.id,
+    threadId: dmKey,
+    text: '编辑中断后不能丢的那条',
+    files: [{ name: 'draft-keep.png', mime: 'image/png', bytes: dummyPng }],
+  });
+  const q2 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '排在后面的那条' });
+
+  const beginRes = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(q1.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginRes.data.ok, true);
+
+  // 撤出后队列里没有它了 —— 消息此刻只存在于服务端留底和一个页面的输入框里
+  assert.deepEqual(
+    (await getInboxItems()).map((i) => String(i.id)),
+    [q2.submissionId],
+  );
+
+  // 「重新打开会话」（响应丢失 / 换设备 / 关页面之后）：GET 必须带回留底
+  const reopened = await apiJson('GET', `/api/threads/${encodeURIComponent(dmKey)}`);
+  const pending = reopened.data.live?.pendingQueueEdit;
+  assert.ok(pending, '重新打开会话必须能拿到「上次编辑未保存」的留底（N1）');
+  assert.equal(pending.submissionId, q1.submissionId);
+  assert.equal(pending.text, '编辑中断后不能丢的那条');
+  assert.equal(pending.mode, 'followUp');
+  assert.deepEqual(pending.anchor, { leadingIds: [], trailingIds: [q2.submissionId] });
+  assert.equal(pending.attachments?.length, 1);
+  assert.equal(pending.attachments[0].name, 'draft-keep.png');
+  assert.equal(typeof pending.startedAt, 'number');
+  assert.ok(pending.startedAt > 0);
+
+  // 附件在编辑期间必须保持可引用：文件还在，而且被 pin 在上传 GC 的名单外
+  const storedName = decodeURIComponent(String(pending.attachments[0].url).split('/').pop());
+  const uploadPath = path.join(dataDir, 'bots', bot.id, 'uploads', storedName);
+  assert.equal(fs.existsSync(uploadPath), true, '编辑期间附件文件必须还在');
+  assert.equal(isUploadInFlight(uploadPath), true, '编辑期间附件必须 pin 在上传 GC 之外，否则会被当孤儿回收');
+
+  // 保存（带锚点 reinsert）→ 回到队列，留底清空、pin 释放
+  const saved = await apiJson('POST', `/api/threads/${encodeURIComponent(dmKey)}/queue/reinsert`, {
+    text: '恢复后改过的文本',
+    mode: 'followUp',
+    existingAttachments: pending.attachments,
+    anchor: pending.anchor,
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.state, 'queued');
+  assert.deepEqual(
+    (await getInboxItems()).map((i) => i.entry?.data?.text),
+    ['恢复后改过的文本', '排在后面的那条'],
+  );
+  const afterSave = await apiJson('GET', `/api/threads/${encodeURIComponent(dmKey)}`);
+  assert.equal(afterSave.data.live?.pendingQueueEdit, undefined, '保存后必须清掉留底（N1）');
+  assert.equal(isUploadInFlight(uploadPath), false, '保存后必须释放附件 pin');
+});
+
+test('Pi 队列（N1）：明确放弃 / 保留在输入框清掉留底；另一次 begin-edit 先把上一条无损放回队列', async () => {
+  await fakeRunning();
+  const q1 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '第一条被编辑中' });
+
+  const begin1 = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(q1.submissionId)}/begin-edit`,
+  );
+  assert.equal(begin1.data.ok, true);
+
+  // 用户选了「保留在输入框」/「放弃」：清掉留底，下次打开会话不再恢复
+  const cleared = await apiJson('DELETE', `/api/threads/${encodeURIComponent(dmKey)}/queue/edit-draft`);
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.cleared, true);
+  assert.equal(
+    (await apiJson('GET', `/api/threads/${encodeURIComponent(dmKey)}`)).data.live?.pendingQueueEdit,
+    undefined,
+    '清掉之后不能再恢复',
+  );
+  const clearAgain = await apiJson('DELETE', `/api/threads/${encodeURIComponent(dmKey)}/queue/edit-draft`);
+  assert.equal(clearAgain.data.cleared, false, '没有留底时清空是幂等的');
+
+  // 上一条还在编辑时又编辑另一条：旧留底那条必须先原样回到队列（且回到原位），不能被后来的编辑吃掉
+  const q2 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '先被编辑的那条' });
+  const q3 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '后编辑的队尾那条' });
+  // 先编辑队尾那条，再编辑它前面那条：队尾那条的留底会被「顶掉」，必须被放回原位
+  const beginTail = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(q3.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginTail.data.ok, true);
+  const beginHead = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(q2.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginHead.data.ok, true);
+
+  assert.deepEqual(
+    (await getInboxItems()).map((i) => i.entry?.data?.text),
+    ['后编辑的队尾那条'],
+    '被后来的编辑顶掉的留底必须先无损放回队列',
+  );
+  const live = (await apiJson('GET', `/api/threads/${encodeURIComponent(dmKey)}`)).data.live;
+  assert.equal(live?.pendingQueueEdit?.submissionId, q2.submissionId, '留底只剩正在编辑的那一条');
+  assert.equal(live?.pendingQueueEdit?.text, '先被编辑的那条');
+
+  // 放回去：仍然排在刚被放回原位的那条之前，收尾不留悬空提交
+  const saved = await apiJson('POST', `/api/threads/${encodeURIComponent(dmKey)}/queue/reinsert`, {
+    text: '先被编辑的那条（改）',
+    mode: 'followUp',
+    anchor: beginHead.data.item.anchor,
+  });
+  assert.equal(saved.data.state, 'queued');
+  assert.deepEqual(
+    (await getInboxItems()).map((i) => i.entry?.data?.text),
+    ['先被编辑的那条（改）', '后编辑的队尾那条'],
+  );
+});
+
+test('Pi 队列（N3）：编辑原本在队尾的消息时来了新消息，保存后仍排在它前面', async () => {
+  await fakeRunning();
+  const q1 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '队首那条' });
+  const q2 = await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '队尾那条' });
+
+  const beginRes = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(q2.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginRes.data.ok, true);
+  // 队尾消息的锚点只有前驱：`trailingIds` 为空
+  assert.deepEqual(beginRes.data.item.anchor, { leadingIds: [q1.submissionId], trailingIds: [] });
+
+  // 编辑期间新消息入队（它会排到 q1 之后）
+  await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: '编辑期间新到的' });
+
+  const saved = await apiJson('POST', `/api/threads/${encodeURIComponent(dmKey)}/queue/reinsert`, {
+    text: '队尾那条（改）',
+    mode: 'followUp',
+    anchor: beginRes.data.item.anchor,
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.state, 'queued');
+
+  assert.deepEqual(
+    (await getInboxItems()).map((i) => i.entry?.data?.text),
+    ['队首那条', '队尾那条（改）', '编辑期间新到的'],
+    '队尾消息插回时必须排在编辑期间新到的消息之前（N3）',
+  );
+  // 新消息仍在队里（只是被暂时撤下再放回），不是被丢掉
+  assert.ok(
+    (await getInboxItems()).some((i) => i.entry?.data?.text === '编辑期间新到的'),
+  );
+});
+
+test('前端（N7）：队列非空但 running=false 时不弹空闲询问框；只有服务端 idle_rejected 才弹', async () => {
+  const { restoreQueueEdit } = await importWeb<
+    typeof import('../web/src/features/chat/area/queueEditRestore.js')
+  >('features/chat/area/queueEditRestore');
+  const { isUploadInFlight } = await import('../src/media/uploads-gc.js');
+  assert.equal(typeof isUploadInFlight, 'function');
+
+  const requests: Array<Record<string, any>> = [];
+  const session = {
+    conversationId: dmKey,
+    text: '队列非空时取消编辑',
+    mode: 'followUp' as const,
+    attachments: [{ name: 'keep.png', kind: 'image' as const, url: `/api/bots/${bot.id}/uploads/keep.png` }],
+    reply: { entryId: 'entry-1', preview: '被回复的内容' },
+    anchor: { leadingIds: ['lead-1'], trailingIds: [] },
+  };
+
+  // 1) 队列里还有消息（服务端判据 running || queue.length > 0）→ 服务端回 queued：
+  //    前端**必须**先问服务端，不能拿本地 running 预判（否则会误弹「智能体已空闲」）。
+  const restored = await restoreQueueEdit({
+    session,
+    reinsertQueue: async (request) => {
+      requests.push(request as unknown as Record<string, any>);
+      return { ok: true, state: 'queued', conversationId: dmKey };
+    },
+  });
+  assert.equal(restored, 'restored');
+  assert.equal(requests.length, 1, '总是先尝试放回队列（onlyIfBusy），不能用本地 running 预判');
+  assert.equal(requests[0]!.onlyIfBusy, true);
+  assert.deepEqual(requests[0]!.existingAttachments, session.attachments);
+  assert.equal(requests[0]!.replyToEntryId, 'entry-1');
+  assert.deepEqual(requests[0]!.anchor, session.anchor);
+
+  // 2) 只有服务端真的回 idle_rejected（既没在跑、队列也空）才让上层弹询问框
+  const idle = await restoreQueueEdit({
+    session,
+    reinsertQueue: async () => ({ ok: true, state: 'idle_rejected', conversationId: dmKey }),
+  });
+  assert.equal(idle, 'idle_rejected');
+
+  // 3) 源码级守卫：取消编辑的入口不得再用 liveState.running 预判空闲（N7 的那个 bug）
+  const chatAreaSrc = readWebSource('features/chat/ChatArea.tsx');
+  const idx = chatAreaSrc.indexOf('const handleCancelQueueEdit = useCallback');
+  assert.ok(idx >= 0, 'handleCancelQueueEdit 必须存在');
+  const slice = chatAreaSrc.slice(idx, idx + 2200);
+  assert.equal(
+    slice.includes('liveState?.running'),
+    false,
+    '取消编辑不得再用本地 liveState.running 预判「智能体已空闲」（N7）',
+  );
+  assert.match(slice, /restoreQueueEdit\(/, '取消编辑必须走 restoreQueueEdit（总是先请求服务端）');
+
+  // 4) 服务端侧的真行为：队列非空 + running=false 时必须排队（不是 idle_rejected）
+  await fakeRunning();
+  await platform.sendUserMessage({ botId: bot.id, threadId: dmKey, text: 'N7 前序在排队' });
+  await clearRunning();
+  const serverRes = await apiJson('POST', `/api/threads/${encodeURIComponent(dmKey)}/queue/reinsert`, {
+    text: '队列非空时取消编辑',
+    mode: 'followUp',
+    onlyIfBusy: true,
+  });
+  assert.equal(serverRes.status, 200);
+  assert.notEqual(
+    serverRes.data.state,
+    'idle_rejected',
+    '队列里还有消息时会话不算空闲：服务端必须把消息排进去，不能用 ConversationIdle 拒绝（N7）',
+  );
+  // 真的起了一轮（3 条排队消息一起放行）：停掉它，别把 15s 花在等一个必然失败的假 provider 上
+  await platform.abortThread(dmKey).catch(() => undefined);
+  await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
 });

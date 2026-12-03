@@ -324,6 +324,23 @@ export type BeginEditQueueItemResult =
   | { ok: true; item: EditableQueuedMessage }
   | { ok: false; reason: 'not_found' | 'already_placed' | 'not_editable' };
 
+/**
+ * 服务端留底的「正在编辑」状态（N1）：`begin-edit` 撤出消息后写进 `app.queue-edit`，保存 / 取消时清掉。
+ *
+ * 前端拿它做**重开恢复**：响应丢失、编辑中关页面、换设备之后，消息已经不在队列里，只有这份留底能把文本与
+ * 附件引用回填输入框，并提示「上次编辑未保存，已恢复」。
+ */
+export interface PendingQueueEditView {
+  submissionId: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  attachments?: ThreadAttachment[];
+  reply?: MessageReply;
+  anchor: QueuedEditAnchor;
+  /** 撤出时间：同一条消息的两次编辑靠它区分，也是留底多久没动的唯一线索。 */
+  startedAt: number;
+}
+
 export interface ReinsertQueueItemResult {
   ok: true;
   state: 'queued' | 'started' | 'idle_rejected';
@@ -391,6 +408,11 @@ export interface LiveStateView {
   }[];
   nestedTools?: LiveNestedToolProgress[];
   queue?: QueuedSubmission[];
+  /**
+   * 一条已从队列撤出、正在输入框里编辑的消息（N1）。重新打开会话时前端据此回填输入框并提示
+   * 「上次编辑未保存，已恢复」；保存 / 取消后消失。
+   */
+  pendingQueueEdit?: PendingQueueEditView;
   /** Tool rounds this run has taken. Resets to 0 on every run. */
   turns?: number;
   /** The conversation's cap, so a UI can show `turns/maxTurns`. */

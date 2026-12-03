@@ -91,6 +91,7 @@ export type {
   ModelRef,
   ModelsJsonFile,
   ParsedMemoryEntry,
+  PendingQueueEditView,
   PluginOverride,
   ProbeResult,
   PromptPreviewView,

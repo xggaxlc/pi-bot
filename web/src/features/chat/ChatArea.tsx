@@ -51,6 +51,7 @@ import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueueEditBanner } from './area/QueueEditBanner';
+import { restoreQueueEdit } from './area/queueEditRestore';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { ChatAreaModals } from './area/ChatAreaModals';
 import { useDecisionAnswers } from './useDecisionAnswers';
@@ -141,6 +142,11 @@ export interface ChatAreaProps {
   onInterruptQueue?: (submissionId: string) => Promise<void>;
   onCancelQueue?: (submissionId: string) => Promise<void>;
   onBeginEditQueue?: (submissionId: string) => Promise<EditableQueuedMessage>;
+  /**
+   * 清掉服务端的「编辑中」留底（N1）：用户在「智能体已空闲」弹窗里选了保留在输入框 / 放弃之后，
+   * 这条消息不再属于队列，下次打开会话不该再被恢复一次。
+   */
+  onClearQueueEditDraft?: (conversationId: string) => Promise<void>;
   onReinsertQueue?: (input: {
     conversationId?: string;
     text: string;
@@ -209,6 +215,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onInterruptQueue,
   onCancelQueue,
   onBeginEditQueue,
+  onClearQueueEditDraft,
   onReinsertQueue,
   onEditQueue,
   onDecideApproval,
@@ -357,6 +364,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [cancellingQueueEdit, setCancellingQueueEdit] = useState(false);
   const [queueEditError, setQueueEditError] = useState<string | null>(null);
   const [queueEditIdleOpen, setQueueEditIdleOpen] = useState(false);
+  /** 从服务端留底恢复过一次（提示「上次编辑未保存，已恢复」）。 */
+  const [queueEditRestored, setQueueEditRestored] = useState(false);
+  /** 已经恢复过的留底（`conversationId:submissionId:startedAt`）：同一条消息的两次编辑不互相顶掉。 */
+  const restoredQueueEditsRef = useRef<Set<string>>(new Set());
 
   const activeEditSession = activeConversationId ? (editingSessions[activeConversationId] ?? null) : null;
   const activeEditSessionRef = useRef(activeEditSession);
@@ -378,6 +389,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setHistoryTarget(null);
     setQueueEditError(null);
     setQueueEditIdleOpen(false);
+    setQueueEditRestored(false);
   }, [activeConversationId]);
   const handleReply = useCallback((entry: ThreadEntry) => {
     const editing = activeEditSessionRef.current;
@@ -401,13 +413,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       delete next[cid];
       return next;
     });
+    setQueueEditRestored(false);
   }, []);
 
-  const handleStartEditQueue = useCallback(async (submissionId: string) => {
+  /** 把一条已撤出队列的消息放进输入框并开始一次编辑会话（点「编辑」和「恢复留底」共用）。 */
+  const beginEditSession = useCallback((item: EditableQueuedMessage) => {
     const bot = activeBotRef.current;
-    if (!onBeginEditQueue || !bot) return;
-    setQueueEditError(null);
-    const item = await onBeginEditQueue(submissionId);
+    if (!bot) return;
     const swap = inputBarHandleRef.current?.swapForQueueEdit(bot.id, {
       text: item.text,
       attachments: item.attachments,
@@ -436,30 +448,54 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         savedDraftReply,
       },
     }));
-  }, [onBeginEditQueue]);
+  }, []);
+
+  const handleStartEditQueue = useCallback(async (submissionId: string) => {
+    if (!onBeginEditQueue || !activeBotRef.current) return;
+    setQueueEditError(null);
+    setQueueEditRestored(false);
+    const item = await onBeginEditQueue(submissionId);
+    beginEditSession(item);
+  }, [beginEditSession, onBeginEditQueue]);
+
+  /**
+   * 重新打开会话时把服务端留底（`live.pendingQueueEdit`）恢复进输入框（N1）：响应丢失、编辑中关页面、
+   * 换设备之后，那条消息已经不在队列里，只有这份留底还在。恢复后照常可以保存 / 取消编辑。
+   */
+  useEffect(() => {
+    const pending = liveState?.pendingQueueEdit;
+    const cid = activeConversationId;
+    if (!pending || !cid || !activeBot) return;
+    if (liveState?.conversationId && liveState.conversationId !== cid) return;
+    if (editingSessions[cid]) return;
+    const key = `${cid}:${pending.submissionId}:${pending.startedAt}`;
+    if (restoredQueueEditsRef.current.has(key)) return;
+    restoredQueueEditsRef.current.add(key);
+    beginEditSession({ ...pending, conversationId: cid });
+    setQueueEditRestored(true);
+  }, [activeBot, activeConversationId, beginEditSession, editingSessions, liveState?.conversationId, liveState?.pendingQueueEdit]);
 
   const handleCancelQueueEdit = useCallback(async () => {
     const session = activeEditSessionRef.current;
-    if (!session || cancellingQueueEdit) return;
+    if (!session || cancellingQueueEdit || !onReinsertQueue) return;
     setQueueEditError(null);
-
-    if (!liveState?.running || !onReinsertQueue) {
-      setQueueEditIdleOpen(true);
-      return;
-    }
 
     setCancellingQueueEdit(true);
     try {
-      const res = await onReinsertQueue({
-        conversationId: session.conversationId,
-        text: session.original.text,
-        mode: session.mode,
-        existingAttachments: session.original.attachments,
-        replyToEntryId: session.original.reply?.entryId,
-        anchor: session.anchor,
-        onlyIfBusy: true,
+      // N7：不再用本地 `liveState.running` 预判「智能体已空闲」。服务端的判据是 `running || queue.length > 0`，
+      // 队列里还有消息时会话并不空，预判会误弹询问框、让取消编辑走不完。总是先请求，只有 `idle_rejected` 才弹。
+      const outcome = await restoreQueueEdit({
+        session: {
+          conversationId: session.conversationId,
+          text: session.original.text,
+          mode: session.mode,
+          attachments: session.original.attachments,
+          reply: session.original.reply,
+          anchor: session.anchor,
+        },
+        reinsertQueue: onReinsertQueue,
       });
-      if (res.state === 'idle_rejected') {
+      if (outcome === 'idle_rejected') {
         setQueueEditIdleOpen(true);
         return;
       }
@@ -474,11 +510,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     } finally {
       setCancellingQueueEdit(false);
     }
-  }, [cancellingQueueEdit, clearEditSession, liveState?.running, onReinsertQueue]);
+  }, [cancellingQueueEdit, clearEditSession, onReinsertQueue]);
 
   const handleQueueEditIdleKeep = useCallback(() => {
     const session = activeEditSessionRef.current;
     if (!session) return;
+    // 不再放回队列：清掉服务端留底，否则下次打开会话又会把这条消息恢复出来（N1）。
+    void onClearQueueEditDraft?.(session.conversationId)?.catch(() => undefined);
     inputBarHandleRef.current?.finishQueueEdit(session.botId, { mode: 'keep-current' });
     setReplyTarget(
       session.editingReply
@@ -486,18 +524,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         : null,
     );
     clearEditSession(session.conversationId);
-  }, [clearEditSession]);
+  }, [clearEditSession, onClearQueueEditDraft]);
 
   const handleQueueEditIdleDiscard = useCallback(() => {
     const session = activeEditSessionRef.current;
     if (!session) return;
+    void onClearQueueEditDraft?.(session.conversationId)?.catch(() => undefined);
     inputBarHandleRef.current?.finishQueueEdit(session.botId, {
       mode: 'restore',
       cleanupCurrentStaged: true,
     });
     setReplyTarget(session.savedDraftReply);
     clearEditSession(session.conversationId);
-  }, [clearEditSession]);
+  }, [clearEditSession, onClearQueueEditDraft]);
 
   const handleSendReply = useCallback(async (
     text: string,
@@ -818,8 +857,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   waitingForUser={Boolean(liveState?.waitingForUser)}
                   cancelling={cancellingQueueEdit}
                   error={queueEditError}
+                  notice={queueEditRestored ? '上次编辑未保存，已恢复' : null}
                   onCancel={() => void handleCancelQueueEdit()}
                   onDismissError={() => setQueueEditError(null)}
+                  onDismissNotice={() => setQueueEditRestored(false)}
                 />
               )}
 

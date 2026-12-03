@@ -48,6 +48,8 @@ import {
 } from './acp-direct-chat.js';
 import type { PluginServices } from './services.js';
 import { replyContext } from './message-reply.js';
+import { pendingQueueEditView, readQueueEditDraft } from './queue-edit-draft.js';
+import { visibleAttachments } from '../media/uploads-gc.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from './conversation-queue.js';
 import { AppThread, AppTodos } from './docs.js';
@@ -67,6 +69,7 @@ import type { ThreadService, ThreadSummary } from './threads.js';
 import type {
   BeginEditQueueItemResult,
   MessageReply,
+  PendingQueueEditView,
   QueuedEditAnchor,
   ReinsertQueueItemResult,
   TodoItemView,
@@ -1087,11 +1090,14 @@ export class ConversationService {
       );
 
       if (isAcpDirect) {
-        return await this.acpDirect.reinsertEditedMessage({
+        const result = await this.acpDirect.reinsertEditedMessage({
           ...this.buildAcpDirectSendInput(conversation, input.conversationId, bot, input.text, prepared, reply),
           anchor: input.anchor,
           onlyIfBusy: input.onlyIfBusy,
         });
+        // 消息已经回到队列（或已开跑）：留底到此为止（N1）。只在拒绝时保留，等用户决定保留/放弃。
+        if (result.state !== 'idle_rejected') await this.clearQueueEditDraft(input.conversationId);
+        return result;
       }
 
       return await this.queue.reinsertQueueItem(
@@ -1115,6 +1121,14 @@ export class ConversationService {
       return this.acpDirect.cancelQueueItem(conversationId, submissionId);
     }
     return this.queue.cancelQueueItem(conversationId, submissionId);
+  }
+
+  /**
+   * 用户明确「不再放回队列」（保留在输入框 / 放弃）时清掉编辑留底（N1）。
+   * 不清的话下次打开会话会把这条消息再恢复一次，跟用户已经决定的事打架。
+   */
+  async clearQueueEditDraft(conversationId: string): Promise<boolean> {
+    return await this.queue.discardQueueEditDraft(conversationId);
   }
 
   // ------------------------------------------------------------- transcript
@@ -1247,8 +1261,10 @@ export class ConversationService {
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
+    // 编辑中的排队消息（N1）对 Pi 与 ACP 两种会话都是同一份留底：它是「重新打开会话 → 回填输入框」的唯一来源。
+    const pendingQueueEdit = await this.pendingQueueEditOf(conversationId);
     const acpLive = this.acpDirect.getLiveState(conversationId);
-    if (acpLive) return acpLive;
+    if (acpLive) return { ...acpLive, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
     const cid = conversationIdOf(conversationId);
     const conversation = await this.deps.harness().conversation(cid, ctx);
     if (!conversation) {
@@ -1262,10 +1278,24 @@ export class ConversationService {
       const watch = await conversation.watch(ctx);
       const state = this.liveFrom(watch.value, todosDoc);
       await watch.stop();
-      return state;
+      return { ...state, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
     } catch (error) {
       if (!isUnknownConversation(error)) throw error;
       return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
+    }
+  }
+
+  /**
+   * 服务端留底的「正在编辑」状态（N1）：读 `app.queue-edit`，附件按文件是否还在过滤。
+   * 读失败按「没有留底」处理——留底是恢复用的额外信息，不能让它把会话打开流程打挂。
+   */
+  private async pendingQueueEditOf(conversationId: string): Promise<PendingQueueEditView | undefined> {
+    try {
+      const doc = await readQueueEditDraft(this.deps.harness, conversationId);
+      return pendingQueueEditView(doc, (attachments) => visibleAttachments(attachments));
+    } catch (error) {
+      log.warn(`reading the pending queue edit of ${conversationId} failed`, error);
+      return undefined;
     }
   }
 
