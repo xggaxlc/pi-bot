@@ -247,7 +247,7 @@ build_gate_string() {
   else
     same="$5 tests / $6 pass / $7 fail / $8 skipped"
   fi
-  printf '`npm run check` %s tests / %s pass / %s fail / %s skipped；`test:empty-home` %s；`prompt:snapshot` %s 个场景与快照一致。' \
+  printf '`npm run check` %s tests / %s pass / %s fail / %s skipped；`test:empty-home:all` %s；`prompt:snapshot` %s 个场景与快照一致。' \
     "$1" "$2" "$3" "$4" "$same" "$9"
 }
 
