@@ -3,6 +3,12 @@ import type { TaskStatus } from '../domain/types.js';
 /** Default page size of the board lists (`listTasks` / `listSubagents`) when the caller passes no `limit`. */
 export const BOARD_PAGE = 200;
 
+/** Keyset cursor for `created_at DESC, id DESC` work-item pagination. */
+export interface WorkPageCursor {
+  createdAt: number;
+  id: string;
+}
+
 /** One SQL value bound into a prepared statement. Values are never interpolated into SQL. */
 export type SqlValue = string | number;
 
@@ -36,6 +42,10 @@ export interface TaskQuery {
   since?: number;
   /** Inclusive upper bound on `created_at` (epoch ms). */
   until?: number;
+  /** Only cross-bot assignments (`owner_bot_id != executor_bot_id`). */
+  crossBot?: boolean;
+  /** Keyset pagination cursor (rows strictly older than this point). */
+  cursor?: WorkPageCursor;
   /** Defaults to {@link BOARD_PAGE}. */
   limit?: number;
 }
@@ -52,6 +62,8 @@ export interface SubagentQuery {
   since?: number;
   /** Inclusive upper bound on `created_at` (epoch ms). */
   until?: number;
+  /** Keyset pagination cursor (rows strictly older than this point). */
+  cursor?: WorkPageCursor;
   /** Defaults to {@link BOARD_PAGE}. */
   limit?: number;
 }

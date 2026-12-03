@@ -2,7 +2,7 @@ import { useCallback, useRef } from 'react';
 import { api, renameGroup, reorderBots, reorderGroups } from '../lib/api';
 import { avatarDiffers } from '../lib/avatar';
 import { deleteBot } from '../lib/botData';
-import { store } from '../store/state';
+import { clearBoardCollaborations, store } from '../store/state';
 import type { BotAvatar, BotConfig, BotGroup, ReorderBotsRequest, ReorderGroupsRequest } from '../types';
 import {
   setActiveBotId,
@@ -43,6 +43,7 @@ export async function executeDeleteBot(
       setLiveState(null);
       writeTasks([]);
       writeTasksError(null);
+      clearBoardCollaborations();
       writeSchedules([]);
       writeApprovals([]);
     }

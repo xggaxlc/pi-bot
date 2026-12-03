@@ -1,13 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { BoardTask, SubagentRun } from '../domain/types.js';
+import { WORK_HISTORY_PAGE_SIZE, type PagedWorkList, type WorkListCounts } from '../contracts/work.js';
+import type { BoardTask, SubagentRun, TaskStatus } from '../domain/types.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   EXECUTION_CONVERSATION_SQL as WORK_ITEM_EXECUTION_SQL,
   assignmentByIdSql,
+  assignmentCountsSql,
   assignmentListSql,
+  assignmentPagedListSql,
+  encodeWorkCursor,
   readAssignment,
   readSubagent,
+  subagentCountsSql,
   subagentListSql,
+  subagentPagedListSql,
   type WorkItemRow,
 } from '../runtime/work-items-read.js';
 import {
@@ -15,9 +21,9 @@ import {
   upsertAssignment,
   upsertSubagentRow,
 } from '../runtime/work-items-mutate.js';
-import { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery } from './query-types.js';
+import { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
 
-export { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery } from './query-types.js';
+export { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
 
 /**
  * A `LIMIT` value is part of the statement text, not a parameter, so it is validated to a non-negative integer here
@@ -47,6 +53,12 @@ export function taskQuerySql(filter: TaskQuery = {}): SqlQuery {
 export function subagentQuerySql(filter: SubagentQuery = {}): SqlQuery {
   return subagentListSql(filter);
 }
+
+export function taskCountsSql(filter: Omit<TaskQuery, 'status' | 'cursor' | 'limit'> = {}): SqlQuery {
+  return assignmentCountsSql(filter);
+}
+
+export { subagentCountsSql };
 
 /**
  * `taskByConversation()` — the `whoIs()` fallback for a conversation the thread index does not know. Exported so a
@@ -197,6 +209,73 @@ export function listSubagents(db: DatabaseSync, filter: SubagentQuery = {}): Sub
   const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
   return rows.map((row) => readSubagent(row as unknown as WorkItemRow));
 }
+
+const ACTIVE_WORK_STATUSES: TaskStatus[] = ['queued', 'running'];
+const ARCHIVED_WORK_STATUSES: TaskStatus[] = ['completed', 'failed', 'cancelled', 'timeout'];
+const ACTIVE_WORK_MAX = 500;
+
+function readWorkCounts(db: DatabaseSync, query: SqlQuery): WorkListCounts {
+  const row = db.prepare(query.sql).get(...query.params) as { total?: unknown; active?: unknown } | undefined;
+  const total = Math.max(0, Number(row?.total ?? 0));
+  const active = Math.max(0, Number(row?.active ?? 0));
+  return { total, active, archived: Math.max(0, total - active) };
+}
+
+function readPagedWork<T extends { createdAt: number; id: string }, Q extends { status?: TaskStatus | TaskStatus[]; cursor?: WorkPageCursor; limit?: number }>(
+  db: DatabaseSync,
+  filter: Q,
+  countsQuery: SqlQuery,
+  listFn: (db: DatabaseSync, query: Q) => T[],
+): PagedWorkList<T> {
+  const limit = pageSize(filter.limit, WORK_HISTORY_PAGE_SIZE);
+  const counts = readWorkCounts(db, countsQuery);
+  const { status, cursor, ...scope } = filter;
+  if (limit === 0) {
+    return {
+      active: !status && !cursor ? listFn(db, { ...scope, status: ACTIVE_WORK_STATUSES, limit: ACTIVE_WORK_MAX } as Q) : [],
+      items: [],
+      nextCursor: null,
+      counts,
+    };
+  }
+  const active = !status && !cursor
+    ? listFn(db, { ...scope, status: ACTIVE_WORK_STATUSES, limit: ACTIVE_WORK_MAX } as Q)
+    : [];
+  const plusOne = listFn(db, {
+    ...scope,
+    status: status ?? ARCHIVED_WORK_STATUSES,
+    cursor,
+    limit: limit + 1,
+  } as Q);
+  const hasMore = plusOne.length > limit;
+  const items = hasMore ? plusOne.slice(0, limit) : plusOne;
+  const last = items[items.length - 1];
+  const nextCursor = hasMore && last ? encodeWorkCursor({ createdAt: last.createdAt, id: last.id }) : null;
+  return { active, items, nextCursor, counts };
+}
+
+function listTasksForPage(db: DatabaseSync, filter: TaskQuery = {}): BoardTask[] {
+  const { sql, params } = assignmentPagedListSql(filter);
+  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  return rows.map((row) => readAssignment(row as unknown as WorkItemRow));
+}
+
+function listSubagentsForPage(db: DatabaseSync, filter: SubagentQuery = {}): SubagentRun[] {
+  const { sql, params } = subagentPagedListSql(filter);
+  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  return rows.map((row) => readSubagent(row as unknown as WorkItemRow));
+}
+
+export function listTasksPaged(db: DatabaseSync, filter: TaskQuery = {}): PagedWorkList<BoardTask> {
+  const { status: _status, cursor: _cursor, limit: _limit, ...scope } = filter;
+  return readPagedWork(db, filter, assignmentCountsSql(scope), listTasksForPage);
+}
+
+export function listSubagentsPaged(db: DatabaseSync, filter: SubagentQuery = {}): PagedWorkList<SubagentRun> {
+  const { status: _status, cursor: _cursor, limit: _limit, ...scope } = filter;
+  return readPagedWork(db, filter, subagentCountsSql(scope), listSubagentsForPage);
+}
+
 
 /** The newest private subagent whose own session is `conversationId` (the `whoIs()` fallback). */
 export function subagentByConversation(db: DatabaseSync, conversationId: string): SubagentRun | undefined {
