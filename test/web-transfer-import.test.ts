@@ -38,6 +38,22 @@ const logic = await importWeb<{
   transferErrorView: (error: unknown) => any;
 }>('features/transfer/logic');
 
+/**
+ * 时区：本文件断言的是**具体钟点**（`16:10`、`2026-12-01 16:00`），而 `formatClock` / `formatTransferTime`
+ * 按**本地时区**渲染。把本进程的时区钉死在东八区，期望值才在任何机器上都成立：UTC 机器（jp-arm 默认
+ * `TZ=UTC`）上同一个时间戳会渲染成 `08:10`，那是机器的时区，不是产品的问题。
+ *
+ * 两个要点：
+ * 1. 必须在下面 `PREVIEW` 构造之前赋值——它用 `new Date(2026, 11, 1, 16, 10)` 按**本地时区**取时间戳，
+ *    晚一步就钉不住了（`expiresAt` 是 UTC 时间戳，取完再改时区，两边就对不上）；
+ * 2. 没有把期望值改成迁就 UTC：那样东八区机器上反而验不到「按本地时区展示」这件事。
+ */
+process.env.TZ = 'Asia/Shanghai';
+
+test('时区钉在 Asia/Shanghai：本文件的具体钟点才能跨机器成立', () => {
+  assert.equal(new Date(2026, 11, 1, 16, 10).getTimezoneOffset(), -480, 'TZ 没生效（机器缺 tzdata？）');
+});
+
 // --------------------------------------------------------------------------- 夹具（字段与 §3.2 / §3.3 逐字对齐）
 
 const PREVIEW = {
