@@ -54,12 +54,40 @@ export const ComposerActionButtons: React.FC<{
   modelsAvailable: boolean;
   /** 有附件还在准备：发送 / 加入排队这两个动作先置灰，显示「处理中…」。 */
   preparing?: boolean;
+  /** 正在编辑原排队消息：`busy` 表示会话仍在跑（保存回原队列），`false` 表示已空闲（直接发送）。 */
+  queueEditMode?: { busy: boolean; busyAction?: boolean } | null;
   onSubmit: () => void;
   onFollowUp: () => void;
   onAbort?: () => void;
-}> = ({ running, hasContent, sending, modelsAvailable, preparing = false, onSubmit, onFollowUp, onAbort }) => (
+}> = ({ running, hasContent, sending, modelsAvailable, preparing = false, queueEditMode = null, onSubmit, onFollowUp, onAbort }) => (
   <div className="flex items-center gap-1.5 flex-shrink-0">
-    {!running && preparing ? (
+    {queueEditMode ? (
+      preparing ? (
+        <PreparingButton />
+      ) : (
+        <Hint label={queueEditMode.busy ? '保存并放回原队列' : '发送'}>
+          <button
+            type="button"
+            onClick={onSubmit}
+            disabled={!hasContent || sending || Boolean(queueEditMode.busyAction) || modelsAvailable === false}
+            aria-label={queueEditMode.busy ? '保存并放回原队列' : '发送'}
+            className={`w-8 h-8 sm:h-7 sm:w-auto sm:px-2.5 rounded-full flex items-center justify-center gap-1 transition-[color,background-color,transform,opacity] duration-150 ${
+              hasContent && !sending && !queueEditMode.busyAction && modelsAvailable !== false
+                ? queueEditMode.busy
+                  ? 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 active:scale-95 text-white shadow-xs cursor-pointer'
+                  : 'bg-[var(--accent-brand-fill,var(--accent-brand))] hover:opacity-90 active:opacity-80 active:scale-95 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
+                : 'bg-[var(--bg-surface-2)] text-[color-mix(in_srgb,var(--text-muted)_60%,transparent)] cursor-not-allowed'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline text-[11px] font-medium whitespace-nowrap">
+              {queueEditMode.busy ? '保存回队列' : '发送'}
+            </span>
+            <span className="sr-only">{queueEditMode.busy ? '保存并放回原队列' : '发送'}</span>
+          </button>
+        </Hint>
+      )
+    ) : !running && preparing ? (
       /* 状态 A'：Bot 空闲、但附件还在准备：置灰胶囊代替发送（见 `PreparingButton`） */
       <PreparingButton />
     ) : !running ? (

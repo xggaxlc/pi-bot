@@ -662,6 +662,9 @@ export default function App() {
           onSteerQueue={threadActions.handleSteerQueue}
           onInterruptQueue={threadActions.handleInterruptQueue}
           onCancelQueue={threadActions.handleCancelQueue}
+          onBeginEditQueue={threadActions.handleBeginEditQueue}
+          onClearQueueEditDraft={threadActions.handleClearQueueEditDraft}
+          onReinsertQueue={threadActions.handleReinsertQueue}
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}
           onUpdateTodos={threadActions.handleUpdateTodos}

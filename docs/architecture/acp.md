@@ -65,8 +65,10 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
     前端主对话与执行控制台对 ACP Bot 隐藏「干预」按钮（保留「编辑 / 打断 / 取消」）。
   - ACP 直连排队项保存在 `AcpDirectChatRunner` 内存队列（id 为 `acp-*`），但用户的 `app.chat` 与插话的 `app.bot-message`
     不会在入队时提前写进转录，而是在 `drainLoop` 真正出队开跑那一轮前才落盘；因此取消（`DELETE /queue/:id`）可彻底撤回、
-    不会在下一轮复活或留下幽灵气泡。`ConversationService` 将 `acp-*` 的取消 / 编辑 / 打断路由到 `AcpDirectChatRunner`，
-    前端 `useThreadActions` 校验响应 `ok === true` 后再更新本地排队状态。
+    不会在下一轮复活或留下幽灵气泡。`ConversationService` 将 `acp-*` 的取消 / 编辑（含 `beginEditQueueItem` 与 `reinsertEditedMessage`）/ 打断路由到 `AcpDirectChatRunner`，
+    前端 `useThreadActions` 校验响应 `ok === true` 后再更新本地排队状态。主对话点「编辑」时先原子撤回主输入框（支持带图/文件及既有附件混排），编辑完按前后锚点插回原位；若期间智能体已空闲，保存时直接发送，取消时弹窗由用户决定保留草稿或放弃。
+  - 插回原位的降级顺序两条路径一致：**原后继之前 → 原前驱之后 → 队尾**。原来就在队尾的消息（`trailingIds` 为空）在编辑期间来了新消息时，必须插回那条新消息之前，不能排到它后面。
+  - ACP 的排队项虽然只活在内存里，`beginEditQueueItem` 也会先写同一份服务端留底（`app.queue-edit`，见 [常见坑](pitfalls.md) 的「编辑排队消息只活在前端输入框」）：撤出后关页面 / 响应丢失时，重新打开会话仍能从 `live.pendingQueueEdit` 把文本与附件回填输入框，保存 / 取消 / 明确放弃时清掉。
 
 ## 相关代码
 

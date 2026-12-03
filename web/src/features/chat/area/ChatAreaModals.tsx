@@ -51,6 +51,9 @@ const ScheduleRunsDialog = lazy(() =>
 const StopAllDialog = lazy(() =>
   import('../StopAllDialog').then((m) => ({ default: m.StopAllDialog })),
 );
+const QueueEditIdleDialog = lazy(() =>
+  import('../../dialogs/QueueEditIdleDialog').then((m) => ({ default: m.QueueEditIdleDialog })),
+);
 
 export interface ChatAreaModalsProps {
   activeBot: BotConfig | null;
@@ -96,6 +99,15 @@ export interface ChatAreaModalsProps {
   onConfirmReset: () => Promise<void>;
   stopAllOpen: boolean;
   onStopAllOpenChange: (open: boolean) => void;
+  queueEditIdlePrompt?: {
+    open: boolean;
+    previewText: string;
+    attachmentCount: number;
+    hasSavedDraft: boolean;
+  } | null;
+  onQueueEditIdleOpenChange?: (open: boolean) => void;
+  onQueueEditIdleKeep?: () => void;
+  onQueueEditIdleDiscard?: () => void;
   lightbox: { entryId?: string; images?: LightboxImage[]; index: number } | null;
   lightboxImages: LightboxImage[];
   onLightboxIndexChange: (nextIndex: number | null) => void;
@@ -147,6 +159,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onConfirmReset,
   stopAllOpen,
   onStopAllOpenChange,
+  queueEditIdlePrompt = null,
+  onQueueEditIdleOpenChange,
+  onQueueEditIdleKeep,
+  onQueueEditIdleDiscard,
   lightbox,
   lightboxImages,
   onLightboxIndexChange,
@@ -181,6 +197,9 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   const runsDialogTarget = runsDialogSchedule ? { schedule: runsDialogSchedule, runId: runsDialogRunId } : null;
   const runsDialogPresence = usePresenceValue(runsDialogTarget, 160);
   const retainedRunsTarget = runsDialogPresence.value;
+  const queueEditIdleTarget = queueEditIdlePrompt?.open ? queueEditIdlePrompt : null;
+  const queueEditIdlePresence = usePresenceValue(queueEditIdleTarget, 160);
+  const retainedQueueEditIdle = queueEditIdlePresence.value ?? null;
   const stopAllTarget = activeBot && stopAllOpen ? { bot: activeBot, conversationId: stopAllConversationId } : null;
   const stopAllPresence = usePresenceValue(stopAllTarget, 160);
   const stopAllDialogOpen = stopAllPresence.present && stopAllPresence.value !== null;
@@ -385,6 +404,21 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             />
           </Suspense>
         </ErrorBoundary>
+      ) : null}
+
+      {/* 编辑排队消息期间智能体空闲、用户点取消时的去留确认弹窗 */}
+      {queueEditIdlePresence.present && retainedQueueEditIdle && onQueueEditIdleOpenChange && onQueueEditIdleKeep && onQueueEditIdleDiscard ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载提示…" />}>
+          <QueueEditIdleDialog
+            open={queueEditIdlePresence.visible}
+            onOpenChange={onQueueEditIdleOpenChange}
+            previewText={retainedQueueEditIdle.previewText}
+            attachmentCount={retainedQueueEditIdle.attachmentCount}
+            hasSavedDraft={retainedQueueEditIdle.hasSavedDraft}
+            onKeepInComposer={onQueueEditIdleKeep}
+            onDiscard={onQueueEditIdleDiscard}
+          />
+        </Suspense>
       ) : null}
 
       {/* 图片放大预览 */}

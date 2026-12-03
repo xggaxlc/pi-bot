@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
@@ -99,6 +99,11 @@ export function decideEnterKeyAction(params: EnterKeyDecisionParams): EnterKeyAc
   return 'send';
 }
 
+export interface ComposerHandle {
+  getText: () => string;
+  setText: (nextText: string, options?: { focus?: boolean }) => void;
+}
+
 interface ComposerProps {
   /** 没有 activeBot 时：发送按钮不生效（输入框仍可打字，与旧实现一致）。 */
   disabled?: boolean;
@@ -159,6 +164,8 @@ interface ComposerProps {
    */
   draftKey?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement>;
+  composerHandleRef?: React.MutableRefObject<ComposerHandle | null>;
+  queueEditMode?: { busy: boolean; busyAction?: boolean } | null;
 }
 
 /**
@@ -195,6 +202,8 @@ export const Composer: React.FC<ComposerProps> = ({
   prefillRequest = null,
   draftKey,
   inputRef,
+  composerHandleRef,
+  queueEditMode = null,
 }) => {
   const [text, setText] = useState(() => readDraft(draftKey));
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -373,6 +382,32 @@ export const Composer: React.FC<ComposerProps> = ({
       });
     }
   };
+
+  useImperativeHandle(
+    composerHandleRef,
+    () => ({
+      getText: () => textRef.current,
+      setText: (nextValue: string, options?: { focus?: boolean }) => {
+        textRef.current = nextValue;
+        measureAfterSwapRef.current = true;
+        setText(nextValue);
+        setSlashDismissed(true);
+        setSlashIndex(0);
+        writeDraft(currentKeyRef.current, nextValue);
+        if (options?.focus && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.style.height = 'auto';
+            el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
+            el.focus();
+            el.setSelectionRange(nextValue.length, nextValue.length);
+          });
+        }
+      },
+    }),
+    [textareaRef],
+  );
 
   const lastPrefillSeqRef = useRef(0);
   const prefillFrameRef = useRef<number | null>(null);
@@ -741,6 +776,7 @@ export const Composer: React.FC<ComposerProps> = ({
             sending={sending}
             modelsAvailable={modelsAvailable}
             preparing={preparing}
+            queueEditMode={queueEditMode}
             onSubmit={() => void submit()}
             onFollowUp={() => void submit('followUp')}
             onAbort={() => void onAbort?.()}

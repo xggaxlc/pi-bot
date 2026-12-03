@@ -22,6 +22,7 @@ import {
   MAX_ATTACHMENTS,
   type AttachmentKind,
 } from './attachments';
+import type { ThreadAttachment } from '../types';
 import { readAttachments, writeAttachments, type AttachmentBuckets } from './pendingAttachments';
 import type { PreparedAttachmentItem } from './prepareAttachments';
 
@@ -39,6 +40,31 @@ export interface PendingAttachment {
   progress: number;
   stageId?: string;
   uploadError?: string;
+  /** 已落盘的既有附件（来自排队消息撤回编辑）：不走本地上传、移除时不删磁盘，发送时作为 existingAttachment 传回后端。 */
+  existingAttachment?: ThreadAttachment;
+}
+
+export function isBlobPreviewUrl(url?: string): boolean {
+  return Boolean(url && url.startsWith('blob:'));
+}
+
+export function pendingFromExistingAttachment(
+  att: ThreadAttachment,
+  index: number,
+  now: () => number = Date.now,
+  random: () => number = Math.random,
+): PendingAttachment {
+  const kind: AttachmentKind =
+    att.kind === 'image' ? 'image' : att.kind === 'text' ? 'text' : 'file';
+  return {
+    id: `existing-${now()}-${index}-${random().toString(36).slice(2, 7)}`,
+    file: typeof File !== 'undefined' ? new File([], att.name) : ({ name: att.name, size: 0, type: '' } as unknown as File),
+    kind,
+    previewUrl: kind === 'image' && att.url ? att.url : undefined,
+    uploadStatus: 'ready',
+    progress: 100,
+    existingAttachment: att,
+  };
 }
 
 /** 发送闸门文案：与老实现逐字一致（`uploading` / `error` 两条），另加一条「处理中」。 */

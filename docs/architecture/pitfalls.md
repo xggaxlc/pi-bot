@@ -154,7 +154,18 @@
 - **ACP 直连队列绕过 `InboxDoc` + 提前写入 `app.chat`（取消后下一轮复活 / 重复气泡）**：
   - **现象**：在 ACP Bot 生成中发送下一条消息，聊天记录里立刻出现用户气泡且下方同时挂着「排队中」；点「干预」只能排队，点「×」取消后在下一轮或下次 `live` 推送时又重新出现并被执行。
   - **原因**：ACP v1（`agy acp`）不支持回合中 `steer`，且 `AcpDirectChatRunner` 把排队消息放在内存 `run.queue`（`acp-*`）而非 `pi-durable` 的 `InboxDoc`，同时在 `sendMessage()` 入口就提前 `write` 了 `app.chat`；而 `ConversationService` 的 `cancel/edit/interrupt/steerQueueItem` 只查 `InboxDoc`，返回 `200 { ok: false }`，前端 `useThreadActions` 乐观删除后未校验 `ok`。
-  - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。
+  - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `beginEditQueueItem` / `reinsertEditedMessage` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。
+
+- **编辑排队消息只活在前端输入框（响应丢失 / 关页面 / 换设备 = 消息永久丢失）**：
+  - **现象**：点排队消息的「编辑」后消息从队列消失、进了输入框；此时刷新页面、换设备或响应在网络上丢了，那条消息**再也找不回来**——队列里没有、转录里没有、输入框里也没有（用户只记得自己写过）。
+  - **原因**：`POST /queue/:id/begin-edit` 是「撤出 + 交给前端」两步：撤出是持久的（`harness.abortSubmission`），交给前端只有一份页面内存里的响应。前端乐观状态一旦丢失，就没有任何账本知道那条消息曾经存在；附件同时变成没人引用的孤儿，会被上传 GC 按保留期/配额回收。
+  - **正确做法**：撤出**之前**先写服务端留底 `app.queue-edit`（`src/runtime/queue-edit-draft.ts`，文本/附件引用/引用回复/前后锚点/原 inbox 项快照），`live.pendingQueueEdit` 带出来，前端重新打开会话时回填输入框并提示「上次编辑未保存，已恢复」；保存/取消（消息回到队列）或用户明确「保留在输入框 / 放弃」（`DELETE /queue/edit-draft`）时清掉。留底期间用 `markUploadInFlight` 把附件 pin 在上传 GC 之外，清留底时释放。另一次 `begin-edit` 顶掉旧留底时，旧的那条必须按原锚点先放回队列，不能吃掉。
+  - **钉子**：`test/queue-composer-edit.test.ts` 的 N1 两例（重开恢复 / 清空与 pin 释放 / 顶掉后无损回队）。
+
+- **取消编辑用 `live.running` 预判「智能体已空闲」（队列非空时误弹窗）**：
+  - **现象**：队列里还有别的消息、Bot 暂时没在跑时点「取消编辑」，弹出「智能体已空闲」询问框，而实际上把消息放回队列完全正常。
+  - **原因**：前端拿 `live.running` 自己判空闲，服务端的判据却是 `running || queue.length > 0`；两套判据不一致。服务端还有第二层坑：`whenIdle: 'reject'` 在底座里只看 `live.run`，队列非空也会被 `ConversationIdle` 拒掉。
+  - **正确做法**：前端不看任何本地推断，总是带 `onlyIfBusy: true` 请求，只有服务端回 `idle_rejected` 才弹框（`web/src/features/chat/area/queueEditRestore.ts`）；服务端只在「检查时本来在跑」的情况下才带 `whenIdle: 'reject'` 竞态兜底，「不空闲」靠队列非空得出时不能带它。
 
 - **ACP 桥接 `remote_bash` 不能无上限同步等满 5–10 分钟（外部客户端 3m0s 硬断联 + stdio 串行互相堵死）**：
   - **现象**：外部 ACP 客户端（如 `agy`）调平台 MCP `remote_bash` 时，单次工具调用超过 **3 分钟（`3m0s: context deadline exceeded`）** 会被客户端强行报错掐断；而服务端的命令默认超时（`600s`）与人工审批等待（`5m`）都远大于 3 分钟。此外 `src/runtime/acp-mcp-stdio.mjs` 曾用 `chain = chain.then(...)` 串行转发请求，慢命令会把同会话其它轻量 MCP 工具一起拖到超时。

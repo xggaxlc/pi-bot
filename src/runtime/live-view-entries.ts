@@ -47,6 +47,7 @@ export {
 export {
   QUEUED_FILE_LINE,
   createAttachmentTombstoneCache,
+  queuedAllAttachments,
   queuedAttachments,
   queuedText,
   storedNameOf,

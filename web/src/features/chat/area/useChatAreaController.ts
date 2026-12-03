@@ -32,6 +32,7 @@ export interface UseChatAreaControllerParams {
     files?: File[],
     reply?: MessageReply,
     stagedUploads?: string[],
+    existingAttachments?: ThreadAttachment[],
   ) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
@@ -118,9 +119,10 @@ export function useChatAreaController({
     files?: File[],
     reply?: MessageReply,
     stagedUploads?: string[],
+    existingAttachments?: ThreadAttachment[],
   ) => {
     snapToBottomForSend();
-    await onSendMessage(text, mode, files, reply, stagedUploads);
+    await onSendMessage(text, mode, files, reply, stagedUploads, existingAttachments);
   }, [onSendMessage, snapToBottomForSend]);
 
   const handleAbort = useCallback(async () => {

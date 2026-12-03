@@ -22,7 +22,7 @@ export function buildPendingLightboxImages(items: readonly PendingAttachment[]):
     .map((item) => ({
       name: item.file.name,
       url: item.previewUrl!,
-      ...(item.preparing ? {} : { fullBlob: item.file }),
+      ...(item.preparing || item.existingAttachment ? {} : { fullBlob: item.file }),
     }));
 }
 

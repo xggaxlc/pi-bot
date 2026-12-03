@@ -5,7 +5,17 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
-import type { LiveStateView, MessageReply, QueuedSubmission, ThreadAttachment } from '../contracts/thread.js';
+import type {
+  BeginEditQueueItemResult,
+  LiveStateView,
+  MessageReply,
+  QueuedEditAnchor,
+  QueuedSubmission,
+  ReinsertQueueItemResult,
+  ThreadAttachment,
+} from '../contracts/thread.js';
+import { visibleAttachments } from '../media/uploads-gc.js';
+import { cleanUserMessageText } from './live-view-text.js';
 import { displayMessage } from '../media/inbound-attachments.js';
 import { loadAcpConfig } from '../domain/acp-config.js';
 import type { DomainStore } from '../domain/store.js';
@@ -25,6 +35,7 @@ import {
 import { AppThread } from './docs.js';
 import { shouldKeepQueuedImage, type QueueImageFilterOptions } from './conversation-queue.js';
 import { conversationIdOf } from './ids.js';
+import { writeQueueEditDraft } from './queue-edit-draft.js';
 import { replyContext } from './message-reply.js';
 import { sanitizeLiveToolArgs } from './live-view-entry-helpers.js';
 import type { PluginServices } from './services.js';
@@ -594,6 +605,119 @@ export class AcpDirectChatRunner {
   /** ACP v1 cannot inject prompts mid-turn; queued ACP messages cannot switch into steer mode. */
   steerQueueItem(_conversationId: string, _submissionId: string): boolean {
     return false;
+  }
+
+  async beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
+    const run = this.runs.get(conversationId);
+    if (!run) return { ok: false, reason: 'already_placed' };
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return { ok: false, reason: 'already_placed' };
+    const target = run.queue[idx]!;
+    if (target.origin !== 'user') return { ok: false, reason: 'not_editable' };
+
+    const leadingIds = run.queue.slice(0, idx).map((item) => item.id);
+    const trailingIds = run.queue.slice(idx + 1).map((item) => item.id);
+    const attachments = visibleAttachments(target.attachments);
+    const text = cleanUserMessageText(target.displayText);
+    // ACP 的排队项只活在内存里，撤出后在页面上同样只靠输入框撑着：先落服务端留底再 splice，
+    // 关页面 / 响应丢失之后还能从 `live.pendingQueueEdit` 恢复（N1）。
+    await writeQueueEditDraft(this.deps.harness, conversationId, {
+      submissionId: target.id,
+      text,
+      mode: 'followUp',
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(target.reply ? { reply: target.reply } : {}),
+      anchor: { leadingIds, trailingIds },
+    });
+    run.queue.splice(idx, 1);
+    this.emitNow(conversationId, run);
+
+    return {
+      ok: true,
+      item: {
+        submissionId: target.id,
+        conversationId,
+        text,
+        mode: 'followUp',
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(target.reply ? { reply: target.reply } : {}),
+        anchor: { leadingIds, trailingIds },
+      },
+    };
+  }
+
+  async reinsertEditedMessage(
+    input: AcpDirectSendInput & { anchor?: QueuedEditAnchor; onlyIfBusy?: boolean },
+  ): Promise<ReinsertQueueItemResult> {
+    const { conversation, conversationId, bot } = input;
+    const existing = this.runs.get(conversationId);
+    if (!existing && input.onlyIfBusy) {
+      return { ok: true, state: 'idle_rejected', conversationId };
+    }
+
+    const submissionId = `acp-${crypto.randomUUID()}`;
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: input.displayEntry },
+      ...(input.reply ? { reply: input.reply } : {}),
+      ...(input.savedAttachments ? { savedAttachments: input.savedAttachments } : {}),
+      attachments: input.attachments,
+      images: input.images,
+    };
+
+    if (existing) {
+      let insertAt = existing.queue.length;
+      const anchor = input.anchor;
+      if (anchor) {
+        // 降级顺序与 Pi 队列一致（N3）：原后继之前 → 原前驱之后 → 队尾。
+        if (anchor.trailingIds.length > 0) {
+          const trailingSet = new Set(anchor.trailingIds);
+          const tIdx = existing.queue.findIndex((entry) => trailingSet.has(entry.id));
+          if (tIdx >= 0) insertAt = tIdx;
+        }
+        if (insertAt === existing.queue.length && anchor.leadingIds.length > 0) {
+          const leadingSet = new Set(anchor.leadingIds);
+          for (let i = existing.queue.length - 1; i >= 0; i -= 1) {
+            if (leadingSet.has(existing.queue[i]!.id)) {
+              insertAt = i + 1;
+              break;
+            }
+          }
+        }
+      }
+      existing.queue.splice(insertAt, 0, item);
+      this.emitNow(conversationId, existing);
+      return {
+        ok: true,
+        state: 'queued',
+        conversationId,
+        submissionId,
+        mode: 'followUp',
+      };
+    }
+
+    let sessionKind: AcpBridgeSessionKind = 'dm';
+    let taskId: string | undefined;
+    try {
+      const resolved = await sessionKindOfThread(this.deps.harness, conversationId);
+      sessionKind = resolved.sessionKind;
+      taskId = resolved.taskId;
+    } catch (error) {
+      log.warn(`reading session kind of ${conversationId} failed; falling back to dm:`, error);
+    }
+
+    this.enqueueTurn(conversation, conversationId, bot, item, 'followUp', sessionKind, taskId);
+    return {
+      ok: true,
+      state: 'started',
+      conversationId,
+      submissionId,
+      mode: 'followUp',
+    };
   }
 
   cancelQueueItem(conversationId: string, submissionId: string): boolean {
