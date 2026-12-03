@@ -20,7 +20,7 @@
 
 ### 技术细节
 
-- `src/domain/provider-refresh.ts`：目录发现改用 `fetchCatalogDocument()`（`redirect: 'error'` + `AbortSignal` 超时 + 读流上限），不再复用 `guardedFetch`。`guardedFetch` 的 SSRF 判定与 `PI_BOT_ALLOW_PRIVATE_FETCH` 口径不变，继续服务 `web_fetch` 与扩展网络访问；`test/provider-refresh.test.ts` 把「loopback 必须能刷新」锁成回归用例。
+- `src/domain/provider-refresh.ts`：目录发现改用 `fetchCatalogDocument()`（`redirect: 'error'` + `AbortSignal` 超时 + 读流上限），不再复用 `guardedFetch`。`guardedFetch` 的 SSRF 判定与 `PI_BOT_ALLOW_PRIVATE_FETCH` 口径不变，继续服务 `web_fetch`、扩展网络访问与订阅目录；决策记录 D273（`docs/architecture/backend-structure.md` 同步）；`test/provider-refresh.test.ts` 把「loopback 必须能刷新」锁成回归用例。
 
 ## v0.40.27 — 2026-12-04
 

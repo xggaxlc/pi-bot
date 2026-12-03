@@ -5401,3 +5401,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. **前端 `catchUpTranscript` 补全页与超限整窗回退**：`web/src/app/useAppEvents.ts` 在 `incoming.length === 0` 但 `prevCursor` 非空（且不与上一游标重复）时不提前终止，继续翻下一页；当 5 页上限耗尽仍有 `prevCursor` 时，拉取 `GET /api/threads/:cid` 完整最新窗口并走 `applyTranscriptFallbackWindow` 收口。
 - **验证**：`test/sse-incremental-and-ondemand.test.ts`（新增 260 条跨页含尾部隐藏记录的 SSE/HTTP 增量测试及 1,010 条超限回退 `snapshot (delta: false)` 测试，原有陈旧水位/墓碑/reset 快照一并断言 `delta: false`）、`test/web-transcript-topic-boundary.test.ts`（`applyTranscriptFallbackWindow` 与 `applySnapshotEntries(delta=false)` 去断层实跑校验，及 `useAppEvents.ts` 空页续翻 / 超上限整窗回退 / `delta` 透传校验）；全量 `npm run check`。
 - **回滚**：revert 对应提交。无数据库 schema 变更；仅恢复单页 `sinceSeq` 阈值与并集行为（建议届时同时切 `reload`）。
+
+### D273. 「刷新模型」不走 `web_fetch` 的 SSRF 守卫：用户配置的目录端点可访问内网
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：厂商卡「刷新模型」复用 `guardedFetch` 抓远端目录，而它按 D150 的设计拒绝一切私网 / `.local` / 回环地址。结果 Ollama / vLLM / OneAPI / `magpie.local` 这类局域网网关**永远刷新不出来**，路由还把具体原因吞成一句「请检查连接后重试」；同一张卡上的「测试」走 `provider-probe`（不经该守卫），显示 HTTP 200，于是看起来像网络问题。实测 `magpie` 因此看不到上游新增的 minimax 模型。
+- **决定**：
+  1. **威胁模型不同**：`web_fetch` 的目标可能由模型或网页内容诱导（提示注入 → 读本机 API / 云元数据），必须挡；`refreshProviderCatalog` 的目标来自管理员自己保存的厂商配置，SSRF 前提不成立。所以**只对这条路径**不套 SSRF 判定。
+  2. **保留防护里真正有用的部分**：新增 `fetchCatalogDocument()` —— `redirect: 'error'`（不跟随，凭据不出第一条请求）、`AbortSignal` 30 秒超时、读流 4 MB 上限、失败不回显上游正文 / URL / 凭据。
+  3. **`guardedFetch` 与 `PI_BOT_ALLOW_PRIVATE_FETCH` 口径不变**：`web_fetch`、扩展网络访问、`direct-models` 的订阅目录**仍受原守卫约束**；不为了刷新长期打开全局开关（那会一并关掉 `web_fetch` 的内网防护）。
+- **不做**：不给 `guardedFetch` 加「按调用方豁免」的通用参数（容易扩散成到处豁免）；不放宽重定向（仍 `maxHops: 0`）。
+- **验证**：`test/provider-refresh.test.ts` 把「loopback 端点在不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 时也能刷新」锁成回归（在 `origin/master` 上报错正是用户看到的那句）；重定向 / 非 JSON / 空目录 / 401 等失败路径语义不变。
+- **回滚**：revert 对应提交即可，无 schema 变更；回滚后内网端点重新无法刷新。
