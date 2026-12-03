@@ -23,7 +23,7 @@ import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
 import { encodeHistoryCursor, resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
-import { inspectSinceSeqSafety } from '../runtime/since-seq-safety.js';
+import { readSafeSinceSeqDelta, SINCE_SEQ_DELTA_MAX_PAGES } from '../runtime/since-seq-safety.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../runtime/models.js';
 import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
@@ -135,24 +135,18 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const sinceSeq = !taskId && Number.isSafeInteger(parsedSinceSeq) && parsedSinceSeq > 0 ? parsedSinceSeq : 0;
 
     // 带有效水位 `sinceSeq` 的 DM 请求先尝试走增量 delta：有本地缓存时只返回新增条目，无新消息仅 ~200B；
-    // 水位过期 / 跨 reset / 有删除墓碑 / 超一页则透明回退到完整的 100 条首屏窗口。
+    // 水位过期 / 跨 reset / 有删除墓碑 / 超上限页数（5 页 × 200 条）则透明回退到完整的 100 条首屏窗口。
     if (!taskId && sinceSeq > 0) {
-      const [deltaSafe, delta, live, thread, topicSeq] = await Promise.all([
-        inspectSinceSeqSafety(platform, conversationId, sinceSeq),
-        platform.historyPage(conversationId, {
-          limit: HISTORY_PAGE_MAX,
-          cursor: { after: sinceSeq, order: 'ascending' },
-        }),
+      const [deltaResult, live, thread, topicSeq] = await Promise.all([
+        readSafeSinceSeqDelta(platform, conversationId, sinceSeq, { maxPages: SINCE_SEQ_DELTA_MAX_PAGES }),
         platform.liveState(conversationId),
         platform.thread(conversationId),
         platform.topicStartSeq(conversationId),
       ]);
-      const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
-      if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
-        const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
+      if (deltaResult.safe && (topicSeq === null || topicSeq <= sinceSeq)) {
         return c.json({
           thread,
-          entries: projectClientThreadEntries(fresh),
+          entries: projectClientThreadEntries(deltaResult.entries),
           delta: true,
           live,
           topicSeq,

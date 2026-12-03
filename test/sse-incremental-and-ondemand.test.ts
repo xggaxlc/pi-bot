@@ -206,13 +206,15 @@ test('W-q: /api/events?sinceSeq= sends incremental entries + live without full s
   assert.ok(caughtUpEvents.some((e) => e.event === 'live'));
   assert.ok(caughtUpEvents.some((e) => e.event === 'connected'));
 
-  // 4. Stale sinceSeq past DB tip (e.g. DB restore/reset): falls back to snapshot instead of stalling
+  // 4. Stale sinceSeq past DB tip (e.g. DB restore/reset): falls back to snapshot (delta: false) instead of stalling
   const staleEvents = await readSseUntilConnected(
     `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2 + 9999}`,
   );
-  assert.ok(staleEvents.some((e) => e.event === 'snapshot'), 'stale sinceSeq past DB tip must fall back to snapshot');
+  const staleSnap = staleEvents.find((e) => e.event === 'snapshot')?.data as { delta?: boolean } | undefined;
+  assert.ok(staleSnap, 'stale sinceSeq past DB tip must fall back to snapshot');
+  assert.equal(staleSnap.delta, false, 'fallback snapshot for sinceSeq > 0 must mark delta: false');
 
-  // 5. Attachment tombstone after sinceSeq: falls back to snapshot so client drops removed attachment
+  // 5. Attachment tombstone after sinceSeq: falls back to snapshot (delta: false) so client drops removed attachment
   await platform.harnessInstance.commit(async (tx) => {
     await tx.appendEntry(Number(cid) as never, {
       kind: 'app.bot-file-removed',
@@ -222,17 +224,21 @@ test('W-q: /api/events?sinceSeq= sends incremental entries + live without full s
   const tombstoneEvents = await readSseUntilConnected(
     `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
   );
+  const tombstoneSnap = tombstoneEvents.find((e) => e.event === 'snapshot')?.data as { delta?: boolean } | undefined;
   assert.ok(
-    tombstoneEvents.some((e) => e.event === 'snapshot'),
+    tombstoneSnap,
     'sinceSeq reconnect must fall back to snapshot when app.bot-file-removed tombstone exists after sinceSeq',
   );
+  assert.equal(tombstoneSnap.delta, false);
 
-  // 6. After reset: falls back to snapshot even with sinceSeq
+  // 6. After reset: falls back to snapshot (delta: false) even with sinceSeq
   await platform.resetThread(cid);
   const resetEvents = await readSseUntilConnected(
     `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${seq2}`,
   );
-  assert.ok(resetEvents.some((e) => e.event === 'snapshot'), 'sinceSeq reconnect must fall back to snapshot across pi.reset');
+  const resetSnap = resetEvents.find((e) => e.event === 'snapshot')?.data as { delta?: boolean } | undefined;
+  assert.ok(resetSnap, 'sinceSeq reconnect must fall back to snapshot across pi.reset');
+  assert.equal(resetSnap.delta, false);
 
   // 7. After disconnect, SSE-only subscription is torn down automatically
   await waitFor('SSE watch teardown on disconnect', () => !subscriptions().has(cid));
@@ -384,4 +390,90 @@ test('MCP OAuth store keeps foreign-host locks, recovers same-host same-PID orph
     fs.rmSync(lockPath, { force: true });
     fs.rmSync(holderLock, { force: true });
   }
+});
+
+test('多页 ?sinceSeq= 增量补拉（>200 且 <=1000 条原始记录，含尾部隐藏记录）与超限回退 snapshot (delta: false)', async () => {
+  const bot = platform.store.createBot({ name: 'MultiPageSseBot', model: { provider: 'mock', modelId: 'mock' } });
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+
+  const baseSeq = await appendEntry(cid, 'app.chat', 'anchor-before-background');
+
+  // 1. 写入 260 条（255 条可见消息 + 5 条隐藏 pi.system，且末尾是隐藏记录），跨 2 页（>200 且 <=1000）
+  await platform.harnessInstance.commit(async (tx) => {
+    for (let i = 0; i < 255; i += 1) {
+      await tx.appendEntry(Number(cid) as never, {
+        kind: 'app.chat',
+        model: [{ role: 'user', content: `bg-msg-${i}` }],
+        data: { author: 'user', text: `bg-msg-${i}`, at: Date.now() },
+      } as never);
+    }
+    for (let h = 0; h < 5; h += 1) {
+      await tx.appendEntry(Number(cid) as never, {
+        kind: 'app.work-answer',
+        model: [{ role: 'user', content: [{ type: 'text', text: `hidden-${h}` }] }],
+        data: { at: Date.now() },
+      } as never);
+    }
+  }, BACKGROUND_CONTEXT);
+
+  const sseMultiEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${baseSeq}`,
+  );
+  assert.equal(
+    sseMultiEvents.some((e) => e.event === 'snapshot'),
+    false,
+    '260 条原始记录仍在 5 页上限内，SSE ?sinceSeq= 不得回退成只带 100 条的 snapshot（否则丢中间 155 条）',
+  );
+  const sseMultiEntries = sseMultiEvents.find((e) => e.event === 'entries')?.data as
+    | { entries: Array<{ text: string; seq: number }> }
+    | undefined;
+  assert.ok(sseMultiEntries, 'SSE ?sinceSeq= 必须推送增量 entries');
+  assert.equal(sseMultiEntries.entries.length, 255, 'SSE 增量应完整包含跨页的全部 255 条可见消息');
+  assert.equal(sseMultiEntries.entries[0]?.text, 'bg-msg-0');
+  assert.equal(sseMultiEntries.entries[254]?.text, 'bg-msg-254');
+
+  const httpDeltaRes = await fetch(`http://127.0.0.1:${port}/api/threads/${encodeURIComponent(cid)}?sinceSeq=${baseSeq}`);
+  assert.equal(httpDeltaRes.status, 200);
+  const httpDeltaBody = (await httpDeltaRes.json()) as { delta: boolean; entries: Array<{ text: string }> };
+  assert.equal(httpDeltaBody.delta, true);
+  assert.equal(httpDeltaBody.entries.length, 255);
+
+  // 2. 再写入 750 条，使 baseSeq 之后总原始记录达到 1,010 条（> 5 页 × 200 = 1,000 上限）
+  await platform.harnessInstance.commit(async (tx) => {
+    for (let i = 255; i < 1005; i += 1) {
+      await tx.appendEntry(Number(cid) as never, {
+        kind: 'app.chat',
+        model: [{ role: 'user', content: `bg-msg-${i}` }],
+        data: { author: 'user', text: `bg-msg-${i}`, at: Date.now() },
+      } as never);
+    }
+  }, BACKGROUND_CONTEXT);
+
+  const sseFallbackEvents = await readSseUntilConnected(
+    `/api/events?conversationId=${encodeURIComponent(cid)}&sinceSeq=${baseSeq}`,
+  );
+  const fallbackSnap = sseFallbackEvents.find((e) => e.event === 'snapshot')?.data as
+    | {
+        delta?: boolean;
+        entries: Array<{ text: string; seq: number }>;
+        truncated: boolean;
+        entriesCursor: string | null;
+      }
+    | undefined;
+  assert.ok(fallbackSnap, '超过 1000 条原始记录时 SSE ?sinceSeq= 应回退到 snapshot');
+  assert.equal(fallbackSnap.delta, false, '超限回退的 snapshot 必须标记 delta: false');
+  assert.equal(fallbackSnap.entries.length, 100, '回退 snapshot 返回最新 100 条权威窗口');
+  assert.equal(fallbackSnap.entries[0]?.text, 'bg-msg-905');
+  assert.equal(fallbackSnap.entries[99]?.text, 'bg-msg-1004');
+  assert.equal(fallbackSnap.truncated, true);
+  assert.ok(fallbackSnap.entriesCursor, '超限回退 snapshot 必须带 entriesCursor 供上拉翻页补齐历史');
+
+  const httpFallbackRes = await fetch(
+    `http://127.0.0.1:${port}/api/threads/${encodeURIComponent(cid)}?sinceSeq=${baseSeq}`,
+  );
+  assert.equal(httpFallbackRes.status, 200);
+  const httpFallbackBody = (await httpFallbackRes.json()) as { delta: boolean; entries: Array<{ text: string }> };
+  assert.equal(httpFallbackBody.delta, false);
+  assert.equal(httpFallbackBody.entries.length, 100);
 });

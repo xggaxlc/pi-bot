@@ -16,12 +16,12 @@ import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
-import { HISTORY_PAGE_MAX, Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
+import { Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
 import type { LiveStateView, ThreadEntry } from './runtime/platform.js';
 import { projectClientThreadEntries } from './runtime/client-entry.js';
 import { projectClientWorkEvent } from './runtime/client-work.js';
 import { resolveDmWindowMeta } from './runtime/dm-window-meta.js';
-import { inspectSinceSeqSafety } from './runtime/since-seq-safety.js';
+import { readSafeSinceSeqDelta, SINCE_SEQ_DELTA_MAX_PAGES } from './runtime/since-seq-safety.js';
 import { listAcpAgentsStatus } from './runtime/acp-manager.js';
 import { registerAcp } from './routes/acp.js';
 import { registerApprovals } from './routes/approvals.js';
@@ -496,25 +496,43 @@ app.get('/api/events', async (c) => {
       });
 
     let maxSentSeq = sinceSeq;
+    const emitSnapshot = async (
+      transcript: Awaited<ReturnType<Platform['transcriptWindow']>>,
+      live: LiveStateView,
+      fallbackDeltaFalse: boolean,
+    ) => {
+      if (closed) return;
+      // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
+      maxSentSeq = 0;
+      for (const entry of transcript.entries) {
+        if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
+      }
+      const initLive = pendingLive ?? live;
+      pendingLive = undefined;
+      const meta = await resolveDmWindowMeta(platform, conversationId!, transcript);
+      if (closed) return;
+      await send('snapshot', {
+        conversationId,
+        ...(fallbackDeltaFalse ? { delta: false } : {}),
+        entries: projectClientThreadEntries(transcript.entries),
+        truncated: transcript.truncated,
+        live: initLive,
+        entriesCursor: meta.entriesCursor,
+        topicSeq: meta.topicSeq,
+      });
+    };
+
     if (conversationId && !closed) {
       if (sinceSeq > 0) {
-        const [deltaSafe, delta, live] = await Promise.all([
-          inspectSinceSeqSafety(platform, conversationId, sinceSeq),
-          platform.historyPage(conversationId, {
-            limit: HISTORY_PAGE_MAX,
-            cursor: { after: sinceSeq, order: 'ascending' },
-          }),
+        const [deltaResult, live] = await Promise.all([
+          readSafeSinceSeqDelta(platform, conversationId, sinceSeq, { maxPages: SINCE_SEQ_DELTA_MAX_PAGES }),
           platform.liveState(conversationId),
         ]);
         if (!closed) {
-          const hasReset = delta.ok && delta.page.entries.some((entry) => entry.kind === 'pi.reset');
-          if (deltaSafe && delta.ok && !delta.page.prevCursor && !hasReset) {
-            const fresh = delta.page.entries.filter((entry) => entry.seq > sinceSeq);
-            for (const entry of fresh) {
-              if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
-            }
-            if (fresh.length > 0) {
-              await send('entries', { conversationId, entries: projectClientThreadEntries(fresh) });
+          if (deltaResult.safe) {
+            maxSentSeq = Math.max(maxSentSeq, deltaResult.maxScannedSeq);
+            if (deltaResult.entries.length > 0) {
+              await send('entries', { conversationId, entries: projectClientThreadEntries(deltaResult.entries) });
             }
             if (!closed) {
               const initLive = pendingLive ?? live;
@@ -530,25 +548,7 @@ app.get('/api/events', async (c) => {
             }
           } else {
             const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true });
-            if (!closed) {
-              // Reset maxSentSeq so a stale sinceSeq past DB tip never suppresses live buffered entries.
-              maxSentSeq = 0;
-              for (const entry of transcript.entries) {
-                if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
-              }
-              const initLive = pendingLive ?? live;
-              pendingLive = undefined;
-              const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
-              if (closed) return;
-              await send('snapshot', {
-                conversationId,
-                entries: projectClientThreadEntries(transcript.entries),
-                truncated: transcript.truncated,
-                live: initLive,
-                entriesCursor: meta.entriesCursor,
-                topicSeq: meta.topicSeq,
-              });
-            }
+            await emitSnapshot(transcript, live, true);
           }
         }
       } else {
@@ -556,24 +556,7 @@ app.get('/api/events', async (c) => {
           platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
           platform.liveState(conversationId),
         ]);
-        if (!closed) {
-          maxSentSeq = 0;
-          for (const entry of transcript.entries) {
-            if (entry.seq > maxSentSeq) maxSentSeq = entry.seq;
-          }
-          const initLive = pendingLive ?? live;
-          pendingLive = undefined;
-          const meta = await resolveDmWindowMeta(platform, conversationId, transcript);
-          if (closed) return;
-          await send('snapshot', {
-            conversationId,
-            entries: projectClientThreadEntries(transcript.entries),
-            truncated: transcript.truncated,
-            live: initLive,
-            entriesCursor: meta.entriesCursor,
-            topicSeq: meta.topicSeq,
-          });
-        }
+        await emitSnapshot(transcript, live, false);
       }
     }
 
