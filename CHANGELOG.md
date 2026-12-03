@@ -8,6 +8,29 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.26 — 2026-12-04
+
+### 更新内容
+
+- **底座 SDK 升到 1.8.0**：`@earendil-works/*` 全家桶从 1.5.2 对齐到 1.8.0。这一版是纯底座对齐，业务语义、界面与提示词都没有变化（`prompt:snapshot` 五个场景逐字一致）。新特性（图片限额压缩、审批流重构、MCP 按服务拆注册）留到后续小版本逐个接。
+- **网络抖动时更耐心**：底座现在把 `ECONNRESET`、`EPIPE`、`ETIMEDOUT` 这类传输层错误也算进可重试，遇到连接被重置会先自动退避重试几次再判定失败并切换备用模型，而不是一次失败就走。代价是这类故障的切换会慢几秒。
+- **Windows 控制台中文输出照旧**：底座的 Windows 传统代码页解码补丁按 1.8.0 重做了一遍，GBK/CP936 输出仍然正常，不会变成乱码。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **降级回 0.40.25 及更早版本时，必须同时恢复升级前的 `runtime.db` 备份**，只回退代码会打不开库：这一版把运行时库升到 `durable_schema` v3，旧版本会以「schema version 3 is newer than supported version 2」拒绝启动。升级过程会自动备份，请确认备份还在。
+- 升级时库会自动迁移（本机实测 1.1GB 库约 1 秒），无配置迁移、无前端改动。
+
+### 技术细节
+
+- 依赖与补丁：#606。`@earendil-works/*` 七个包升到 `1.8.0`（`pi-durable` 精确锁 `"1.8.0"`）；Windows 解码补丁按 98% 相似度机械重做（只有行号偏移与上游 `readFile`→`stat` 导入变化），`check-pi-durable-patch.mjs` 的期望版本同步。`sharp` 与单 `mcp` 扩展架构不变。
+- 四处上游 API 断点：`card-hold.ts` 的 `runEndTask` → `hookTask`；`memory.ts` 的 `beforeCompact` 拒绝值改为 `{ kind: 'decline' }`；`shell.ts` / `plugins/index.ts` / `coding/file-tools.ts` 显式判别并透传 `ToolPark`；`codemode.ts` 上游删掉了 `CodemodeNamespace` 与 `createCodemodeExtension({ namespaces })`，改为本地保留最小描述类型 + 包一层虚拟 `Extension`，保住提示词里 MCP 工具的分组渲染。
+- 工具挂起（park）的透传判别收进 `src/plugins/coding/tool-park.ts` 的 `isToolPark()`，`file-tools.ts` 与 `legacy-text.ts` 两处诊断包装共用同一判据。判据是「`kind` 有值」而不是「对象里有 `kind` 键」：展开一个 park 会做出同时带 `kind` 与 `diagnostics` 的对象，底座会以「a park has no result field」当场拒绝。新增 `test/tool-park-passthrough.test.ts` 守着这两条路径。
+- Schema v3 适配：`tasks.kind`、`submissions.request_id`、`documents.kind`、`documents.key_value` 从 JSON 字符串字面量改为纯文本，直读 `runtime.db` 的八个测试夹具同步改口径；`upgrade-guard.test.ts` 新增「v2 的 `"app.routine"` 经 v3 迁移成纯文本后仍不拦升级」的回归。生产代码里读 `tasks.kind` 只有升级检查两处、都过 `normalizeTaskKind()`，`submissions.request_id` 在 `src/` 没有等值查询。
+- 两条不再成立的测试假设：`ECONNRESET` 进了底座重试名单（改用 `ENETUNREACH`，它在本项目的可切换名单里但不在底座重试正则里）；`gpt-6.2-astra/sol` 已被底座内置收录（改用 `gpt-99-*-test`）。
+- 发版门禁（e11dc23f）：`npm run check` 3357 tests / 3345 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.25 — 2026-12-03
 
 ### 更新内容
